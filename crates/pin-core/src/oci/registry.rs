@@ -291,7 +291,11 @@ impl fmt::Debug for RegistryClient {
 /// `Ctx`, not here (D19). `Debug` prints no secret (P-redact).
 #[derive(Clone)]
 pub struct RegistryClient {
+    /// Bodiless registry and Hub API requests (`Redirects::Registry`).
     http: reqwest::Client,
+    /// Token endpoint requests (`Redirects::Token`: no cross-origin
+    /// 307/308, D71).
+    token_http: reqwest::Client,
     creds: Creds,
     base_urls: HashMap<String, String>,
     /// Test hook: override the Docker Hub API base (M4b-1);
@@ -320,8 +324,10 @@ impl RegistryClient {
     /// is returned as `"http client: {e}"` (review L5).
     pub fn try_new(creds: Creds, base_urls: HashMap<String, String>) -> Result<Self, String> {
         let http = crate::net::http::client(crate::net::http::Redirects::Registry)?;
+        let token_http = crate::net::http::client(crate::net::http::Redirects::Token)?;
         Ok(Self {
             http,
+            token_http,
             creds,
             base_urls,
             hub_base: None,
@@ -745,7 +751,7 @@ impl RegistryClient {
         host: &str,
     ) -> Result<String, RegError> {
         let mut req = self
-            .http
+            .token_http
             .get(realm)
             .query(&[("service", service), ("scope", scope)]);
         match self.creds.for_host(host) {

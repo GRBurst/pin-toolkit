@@ -7,17 +7,26 @@ use std::time::{Duration, SystemTime};
 
 use crate::net::{NetConfig, Trace, backoff, retry_after};
 
-/// Which redirects a client follows.
+/// Which redirects a client follows. No client follows https -> http or
+/// more than 10 redirects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Redirects {
-    /// Registry client (manifests, tags, token endpoint): same origin, or
-    /// cross-origin for 301–303 only (reqwest turns those into a bodiless
-    /// GET and strips `Authorization` on a host or port change).
+    /// Registry client for bodiless requests (manifest HEAD/GET, tags/list,
+    /// Hub API GET): same origin, or cross-origin for 301–303, 307 and 308
+    /// (registry.k8s.io answers with a cross-origin 307). reqwest strips
+    /// `Authorization` on a host or port change; a 307/308 keeps the
+    /// method and body, so a request with a body never uses this client.
     Registry,
     /// GitLab client: same origin only (its custom token headers would
     /// survive any cross-origin hop).
     #[cfg_attr(not(feature = "gitlab"), allow(dead_code))] // only GitLab uses it
     SameOrigin,
+    /// Token endpoint (the token GET; M4b's refresh-token POST): same
+    /// origin, or cross-origin for 301–303 only. tower-http turns a POST
+    /// into a bodiless GET on 301/302 and every method but HEAD on 303; a
+    /// cross-origin 307/308 would re-send the body and is not followed.
+    #[cfg_attr(not(feature = "oci"), allow(dead_code))] // only the registry uses it
+    Token,
 }
 
 /// Same origin: scheme, host and port (the known default when absent).
@@ -39,7 +48,14 @@ pub(crate) fn follow(
     if hops >= 10 || (prev.scheme() == "https" && next.scheme() != "https") {
         return false;
     }
-    same_origin(prev, next) || (kind == Redirects::Registry && (301..=303).contains(&status))
+    if same_origin(prev, next) {
+        return true;
+    }
+    match kind {
+        Redirects::Registry => matches!(status, 301..=303 | 307 | 308),
+        Redirects::Token => (301..=303).contains(&status),
+        Redirects::SameOrigin => false,
+    }
 }
 
 /// Whether a challenge for a request to `request` may name `realm` as its
@@ -223,18 +239,27 @@ mod tests {
 
     #[test]
     fn redirect_decision_table() {
-        use Redirects::{Registry, SameOrigin};
+        use Redirects::{Registry, SameOrigin, Token};
         let a = "https://a:5000/v2/x";
         let a2 = "https://a:5000/other";
         let b = "https://b/v2/x";
-        let rows: [(Redirects, &str, &str, u16, usize, bool); 16] = [
+        let rows: [(Redirects, &str, &str, u16, usize, bool); 25] = [
             (Registry, a, a2, 307, 1, true),
             (Registry, a, a2, 308, 1, true),
             (Registry, a, b, 301, 1, true),
             (Registry, a, b, 302, 1, true),
             (Registry, a, b, 303, 1, true),
-            (Registry, a, b, 307, 1, false),
-            (Registry, a, b, 308, 1, false),
+            (Registry, a, b, 307, 1, true),
+            (Registry, a, b, 308, 1, true),
+            (Token, a, a2, 307, 1, true),
+            (Token, a, a2, 308, 1, true),
+            (Token, a, b, 301, 1, true),
+            (Token, a, b, 302, 1, true),
+            (Token, a, b, 303, 1, true),
+            (Token, a, b, 307, 1, false),
+            (Token, a, b, 308, 1, false),
+            (Token, "https://h/x", "http://h/x", 302, 1, false),
+            (Registry, "https://h/x", "http://g/x", 307, 1, false),
             (
                 Registry,
                 "https://h:5000/x",
@@ -284,6 +309,37 @@ mod tests {
     fn client_builds() {
         assert!(client(Redirects::Registry).is_ok());
         assert!(client(Redirects::SameOrigin).is_ok());
+        assert!(client(Redirects::Token).is_ok());
+    }
+
+    /// H2/H1: the token client never re-sends a body (M4b's refresh-token
+    /// form) across origins on a 307.
+    #[tokio::test]
+    async fn token_client_refuses_cross_origin_307_post() {
+        use wiremock::matchers::{any, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let a = MockServer::start().await;
+        let b = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&b)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(
+                ResponseTemplate::new(307).insert_header("location", format!("{}/token", b.uri())),
+            )
+            .mount(&a)
+            .await;
+        let resp = client(Redirects::Token)
+            .unwrap()
+            .post(format!("{}/token", a.uri()))
+            .body("refresh_token=SECRET-VALUE")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 307);
     }
 
     #[test]

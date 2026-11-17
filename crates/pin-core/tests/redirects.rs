@@ -5,7 +5,7 @@
 use pin_core::gitlab::GitLabClient;
 use pin_core::oci::image_ref::ImageRef;
 use pin_core::oci::registry::{Creds, RegistryClient};
-use wiremock::matchers::{any, method, path, query_param};
+use wiremock::matchers::{any, header, header_exists, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -189,4 +189,81 @@ async fn list_tags_relative_link_followed() {
         .await;
     let (c, r) = reg_r(&a);
     assert_eq!(c.list_tags(&r).await.unwrap(), vec!["1", "2"]);
+}
+
+/// An authenticated manifest HEAD (401 -> token -> `Bearer tok`) whose
+/// retry A answers with a cross-origin `status` to B: followed, and B never
+/// sees `Authorization` (reqwest strips it on a host or port change).
+async fn authed_cross_origin_hop(status: u16) {
+    let a = MockServer::start().await;
+    let b = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .and(header("authorization", "Bearer tok"))
+        .respond_with(
+            ResponseTemplate::new(status)
+                .insert_header("location", format!("{}{MANIFEST}", b.uri())),
+        )
+        .expect(1)
+        .mount(&a)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "www-authenticate",
+            format!(
+                r#"Bearer realm="{}/token",service="registry.mock",scope="repository:library/alpine:pull""#,
+                a.uri()
+            ),
+        ))
+        .mount(&a)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"token": "tok"})))
+        .expect(1)
+        .mount(&a)
+        .await;
+    Mock::given(header_exists("authorization"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&b)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+        .expect(1)
+        .mount(&b)
+        .await;
+    assert_eq!(registry(&a).digest(&alpine()).await.unwrap(), DIGEST);
+}
+
+/// H1 (registry.k8s.io 307s manifests to `*-docker.pkg.dev`): a bodiless
+/// request follows a cross-origin 307 without `Authorization`.
+#[tokio::test]
+async fn manifest_redirect_cross_origin_307_followed() {
+    authed_cross_origin_hop(307).await;
+}
+
+/// H1: tags/list follows a cross-origin 307 too.
+#[tokio::test]
+async fn tags_redirect_cross_origin_307_followed() {
+    let a = MockServer::start().await;
+    let b = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/r/tags/list"))
+        .respond_with(ResponseTemplate::new(307).insert_header(
+            "location",
+            format!("{}/v2/r/tags/list?n=1000", b.uri()),
+        ))
+        .mount(&a)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/r/tags/list"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"tags": ["1"]})))
+        .expect(1)
+        .mount(&b)
+        .await;
+    let (c, r) = reg_r(&a);
+    assert_eq!(c.list_tags(&r).await.unwrap(), vec!["1"]);
 }
