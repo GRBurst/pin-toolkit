@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use pin_core::net::{FakeClock, NetConfig, RetryPolicy};
+use pin_core::net::{FakeClock, NetConfig, RetryPolicy, Trace};
 use pin_core::oci::image_ref::ImageRef;
 use pin_core::oci::registry::{Creds, HostCreds, RegistryClient};
 use wiremock::matchers::{basic_auth, header, method, path};
@@ -419,4 +419,300 @@ async fn cooldown_shared_per_host() {
         "another host does not wait"
     );
     fast(start);
+}
+
+type Lines = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// A Trace that collects its lines in order.
+fn collect() -> (Trace, Lines) {
+    let lines: Lines = Arc::default();
+    let sink = Arc::clone(&lines);
+    (
+        Trace::to(move |l| sink.lock().unwrap().push(l.to_string())),
+        lines,
+    )
+}
+
+fn taken(lines: &Lines) -> Vec<String> {
+    lines.lock().unwrap().clone()
+}
+
+/// A Bearer challenge for alpine with the realm on `server`.
+fn bearer_www(server: &MockServer) -> String {
+    format!(
+        r#"Bearer realm="{}/token",service="registry.mock",scope="repository:library/alpine:pull""#,
+        server.uri()
+    )
+}
+
+/// 401 -> token `tok` -> the authed HEAD answers `first` once, then 200.
+async fn challenge_flow(server: &MockServer, token_body: serde_json::Value, auth: &str) {
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .and(header("authorization", auth))
+        .respond_with(ResponseTemplate::new(429))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .and(header("authorization", auth))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(
+            ResponseTemplate::new(401).insert_header("www-authenticate", bearer_www(server)),
+        )
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token_body))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+/// D66: the http and retry lines of a 401 -> token -> 429 -> 200 flow, in
+/// the exact design §5 formats (request URL, scope form-urlencoded as
+/// reqwest sends it).
+#[tokio::test]
+async fn debug_lines_http_and_retry() {
+    let start = Instant::now();
+    let server = MockServer::start().await;
+    challenge_flow(&server, serde_json::json!({"token": "tok"}), "Bearer tok").await;
+    let clock = fake();
+    let (trace, lines) = collect();
+    let c = client(
+        &server,
+        NetConfig {
+            trace,
+            ..net(&clock)
+        },
+    );
+    assert_eq!(c.digest(&alpine()).await.unwrap(), DIGEST);
+    let u = server.uri();
+    let port = server.address().port();
+    assert_eq!(
+        taken(&lines),
+        vec![
+            format!(
+                "http HEAD {u}{MANIFEST} -> 401 www-authenticate: {}",
+                bearer_www(&server)
+            ),
+            format!(
+                "http GET {u}/token?service=registry.mock&scope=repository%3Alibrary%2Falpine%3Apull -> 200"
+            ),
+            format!("http HEAD {u}{MANIFEST} -> 429"),
+            format!("retry 127.0.0.1:{port}: 429, attempt 2/4 in 0.5s (backoff)"),
+            format!("http HEAD {u}{MANIFEST} -> 200"),
+        ]
+    );
+    fast(start);
+}
+
+/// D66: the three give-up reasons.
+#[tokio::test]
+async fn debug_give_up_lines() {
+    let start = Instant::now();
+    let rows: [(ResponseTemplate, RetryPolicy, &str); 3] = [
+        (
+            ResponseTemplate::new(429).insert_header("retry-after", "60"),
+            RetryPolicy::default(),
+            "429, giving up (Retry-After 60s over the 30s cap)",
+        ),
+        (
+            ResponseTemplate::new(503),
+            RetryPolicy::default(),
+            "503, giving up (4 attempts)",
+        ),
+        (
+            ResponseTemplate::new(429),
+            RetryPolicy {
+                budget: s(2),
+                ..RetryPolicy::default()
+            },
+            "429, giving up (2s wait budget spent)",
+        ),
+    ];
+    for (resp, retry, want) in rows {
+        let server = MockServer::start().await;
+        Mock::given(method("HEAD"))
+            .and(path(MANIFEST))
+            .respond_with(resp)
+            .mount(&server)
+            .await;
+        let clock = fake();
+        let (trace, lines) = collect();
+        let c = client(
+            &server,
+            NetConfig {
+                trace,
+                retry,
+                ..net(&clock)
+            },
+        );
+        assert!(c.digest(&alpine()).await.is_err());
+        let port = server.address().port();
+        assert_eq!(
+            taken(&lines).last().unwrap(),
+            &format!("retry 127.0.0.1:{port}: {want}")
+        );
+    }
+    fast(start);
+}
+
+/// D66: the cooldown wait of the M3a-2.T3 flow has its line, before
+/// request B's http line.
+#[tokio::test]
+async fn debug_cooldown_line() {
+    let start = Instant::now();
+    let h = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "5"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&h)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+        .expect(2)
+        .mount(&h)
+        .await;
+    let clock = fake();
+    let (trace, lines) = collect();
+    let c = client(
+        &h,
+        NetConfig {
+            trace,
+            ..net(&clock)
+        },
+    );
+    assert_eq!(c.digest(&alpine()).await.unwrap(), DIGEST);
+    clock.set_now(UNIX_EPOCH + s(T));
+    assert_eq!(c.digest(&alpine()).await.unwrap(), DIGEST);
+    let (u, port) = (h.uri(), h.address().port());
+    assert_eq!(
+        taken(&lines),
+        vec![
+            format!("http HEAD {u}{MANIFEST} -> 429"),
+            format!("retry 127.0.0.1:{port}: 429, attempt 2/4 in 5.0s (retry-after)"),
+            format!("http HEAD {u}{MANIFEST} -> 200"),
+            format!("cooldown 127.0.0.1:{port}: waiting 5.0s"),
+            format!("http HEAD {u}{MANIFEST} -> 200"),
+        ]
+    );
+    fast(start);
+}
+
+/// D66: no line carries a credential, a token body or a GitLab token.
+#[tokio::test]
+async fn debug_never_prints_credentials() {
+    let start = Instant::now();
+    let server = MockServer::start().await;
+    challenge_flow(
+        &server,
+        serde_json::json!({"token": "tok-SECRET-VALUE-2"}),
+        "Bearer tok-SECRET-VALUE-2",
+    )
+    .await;
+    let clock = fake();
+    let (trace, lines) = collect();
+    let cfg = NetConfig {
+        trace,
+        ..net(&clock)
+    };
+    let c = RegistryClient::new(
+        Creds::none().with_host(
+            "docker.io",
+            HostCreds::Basic {
+                user: "u".to_string(),
+                password: "pw-SECRET-VALUE-1".to_string(),
+            },
+        ),
+        std::collections::HashMap::from([("docker.io".to_string(), server.uri())]),
+    )
+    .with_net(cfg.clone());
+    assert_eq!(c.digest(&alpine()).await.unwrap(), DIGEST);
+    #[cfg(feature = "gitlab")]
+    {
+        let gl = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/projects/g%2Fp/repository/tags/v1"))
+            .and(header("private-token", "glpat-SECRET-VALUE-3"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"commit": {"id": "e3262fdd0914fa823210cdb79a8c421e2cef79d8"}}),
+            ))
+            .expect(1)
+            .mount(&gl)
+            .await;
+        let g = pin_core::gitlab::GitLabClient::new(
+            gl.uri(),
+            Some("glpat-SECRET-VALUE-3".to_string()),
+            false,
+        )
+        .with_net(cfg);
+        g.resolve("g/p", "v1").await.unwrap();
+        let gl_line = format!(
+            "http GET {}/projects/g%2Fp/repository/tags/v1 -> 200",
+            gl.uri()
+        );
+        assert!(taken(&lines).contains(&gl_line), "{:?}", taken(&lines));
+    }
+    let lines = taken(&lines);
+    assert!(lines.len() >= 5, "{lines:?}");
+    // base64("u:pw-SECRET-VALUE-1")
+    for l in &lines {
+        assert!(!l.contains("SECRET-VALUE"), "{l}");
+        assert!(!l.contains("dTpwdy1TRUNSRVQtVkFMVUUtMQ"), "{l}");
+    }
+    fast(start);
+}
+
+/// D66: a transport error line names the redacted request URL and the
+/// error without its URL (so no query value leaks through the error).
+#[tokio::test]
+async fn transport_error_line_has_no_url_query() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "www-authenticate",
+            format!(r#"Bearer realm="http://127.0.0.1:{closed}/token?account=acct-Q",service="s",scope="x""#),
+        ))
+        .mount(&server)
+        .await;
+    let clock = fake();
+    let (trace, lines) = collect();
+    let c = client(
+        &server,
+        NetConfig {
+            trace,
+            ..net(&clock)
+        },
+    );
+    assert!(c.digest(&alpine()).await.is_err());
+    let lines = taken(&lines);
+    let last = lines.last().unwrap();
+    let head = format!(
+        "http GET http://127.0.0.1:{closed}/token?account=REDACTED&service=s&scope=x -> error: "
+    );
+    assert!(last.starts_with(&head), "{last}");
+    let err = &last[head.len()..];
+    assert!(
+        !err.is_empty() && !err.contains("127.0.0.1") && !err.contains("acct-Q"),
+        "{err}"
+    );
 }

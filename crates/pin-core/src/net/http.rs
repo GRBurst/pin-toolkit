@@ -137,7 +137,7 @@ pub(crate) fn client(kind: Redirects) -> Result<reqwest::Client, String> {
 }
 
 /// One client's sending path: the retry policy for 429/503, the per-host
-/// cooldown and (M3b) the debug lines. Clones share the cooldown.
+/// cooldown and the debug lines. Clones share the cooldown.
 #[cfg_attr(not(feature = "oci"), allow(dead_code))] // used by GitLab from M3b
 #[derive(Clone, Default)]
 pub(crate) struct Net {
@@ -167,9 +167,9 @@ impl Net {
         &self.cfg.trace
     }
 
-    /// Send with the retry policy (design §3). Returns the final response
-    /// (any status, so callers keep their error texts) or the transport
-    /// error.
+    /// Send with the retry policy (design §3) and its debug lines
+    /// (design §5). Returns the final response (any status, so callers
+    /// keep their error texts) or the transport error.
     pub(crate) async fn send(
         &self,
         req: reqwest::RequestBuilder,
@@ -179,43 +179,165 @@ impl Net {
         let key = origin_key(request.url());
         let policy = self.cfg.retry;
         let clock = &self.cfg.clock;
+        let trace = &self.cfg.trace;
+        let host = || host_label(request.url());
+        let http = || format!("http {} {}", request.method(), redact_url(request.url()));
         let mut waited = Duration::ZERO;
         let mut attempt: u32 = 1;
         loop {
             let remaining = self.cooldown().remaining(&key, clock.now());
             let pause = cooldown_wait(remaining, waited, policy.budget);
             if !pause.is_zero() {
+                trace.emit(|| format!("cooldown {}: waiting {:.1}s", host(), pause.as_secs_f64()));
                 clock.sleep(pause).await;
                 waited += pause;
             }
-            let resp = client
+            let resp = match client
                 .execute(request.try_clone().expect("buffered body"))
-                .await?;
+                .await
+            {
+                Ok(resp) => resp,
+                Err(e) => {
+                    let url = e.url().cloned();
+                    let e = e.without_url();
+                    trace.emit(|| format!("{} -> error: {e}", http()));
+                    return Err(match url {
+                        Some(url) => e.with_url(url),
+                        None => e,
+                    });
+                }
+            };
             let status = resp.status();
+            trace.emit(|| {
+                let www = resp
+                    .headers()
+                    .get(reqwest::header::WWW_AUTHENTICATE)
+                    .map(|v| sanitise_www(&String::from_utf8_lossy(v.as_bytes())));
+                match www {
+                    Some(www) => {
+                        format!("{} -> {} www-authenticate: {www}", http(), status.as_u16())
+                    }
+                    None => format!("{} -> {}", http(), status.as_u16()),
+                }
+            });
             if status != reqwest::StatusCode::TOO_MANY_REQUESTS
                 && status != reqwest::StatusCode::SERVICE_UNAVAILABLE
             {
                 return Ok(resp);
             }
+            let code = status.as_u16();
+            let give_up = |reason: String| {
+                trace.emit(|| format!("retry {}: {code}, giving up ({reason})", host()));
+            };
             let after = resp
                 .headers()
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| retry_after(v, clock.now()));
             let wait = match after {
-                Some(d) if d > policy.max_retry_after => return Ok(resp),
+                Some(d) if d > policy.max_retry_after => {
+                    give_up(format!(
+                        "Retry-After {}s over the {}s cap",
+                        d.as_secs(),
+                        policy.max_retry_after.as_secs()
+                    ));
+                    return Ok(resp);
+                }
                 Some(d) => d,
                 None => backoff(&policy, attempt, clock.jitter()),
             };
-            if attempt >= policy.max_attempts || waited.saturating_add(wait) > policy.budget {
+            if attempt >= policy.max_attempts {
+                give_up(format!("{} attempts", policy.max_attempts));
+                return Ok(resp);
+            }
+            if waited.saturating_add(wait) > policy.budget {
+                give_up(format!("{}s wait budget spent", policy.budget.as_secs()));
                 return Ok(resp);
             }
             drop(resp);
             self.cooldown().note(&key, clock.now() + wait);
+            trace.emit(|| {
+                format!(
+                    "retry {}: {code}, attempt {}/{} in {:.1}s ({})",
+                    host(),
+                    attempt + 1,
+                    policy.max_attempts,
+                    wait.as_secs_f64(),
+                    if after.is_some() {
+                        "retry-after"
+                    } else {
+                        "backoff"
+                    }
+                )
+            });
             clock.sleep(wait).await;
             waited += wait;
             attempt += 1;
         }
+    }
+}
+
+/// The debug-line form of a request URL (design §5): no userinfo, no
+/// fragment, and every query value whose name is outside the allow-list
+/// printed as `REDACTED` (names compared decoded).
+pub(crate) fn redact_url(url: &reqwest::Url) -> String {
+    const KEEP: [&str; 8] = [
+        "service",
+        "scope",
+        "page_size",
+        "page",
+        "per_page",
+        "n",
+        "last",
+        "search",
+    ];
+    let mut out = url.clone();
+    // Both fail only for URLs without a host, which have no userinfo.
+    let _ = out.set_username("");
+    let _ = out.set_password(None);
+    out.set_fragment(None);
+    if url.query().is_some() {
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(name, value)| {
+                let value = if KEEP.contains(&name.as_ref()) {
+                    value.into_owned()
+                } else {
+                    "REDACTED".to_string()
+                };
+                (name.into_owned(), value)
+            })
+            .collect();
+        if pairs.is_empty() {
+            out.set_query(None);
+        } else {
+            out.query_pairs_mut().clear().extend_pairs(pairs);
+        }
+    }
+    out.to_string()
+}
+
+/// A server's `WWW-Authenticate` value for a debug line: control
+/// characters as `?`, at most 512 bytes, cut on a char boundary.
+pub(crate) fn sanitise_www(www: &str) -> String {
+    let mut out = String::new();
+    for c in www.chars() {
+        let c = if c.is_control() { '?' } else { c };
+        if out.len() + c.len_utf8() > 512 {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `{host}` of the retry and cooldown lines: the URL's host, with its port
+/// when the URL names one.
+fn host_label(url: &reqwest::Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
     }
 }
 
@@ -392,6 +514,50 @@ mod tests {
                 want,
                 "{kind:?} {from} -> {location} {status}"
             );
+        }
+    }
+
+    #[test]
+    fn redact_url_table() {
+        let rows = [
+            ("https://u:p@h/x", "https://h/x"),
+            (
+                "https://h/token?service=a&scope=b",
+                "https://h/token?service=a&scope=b",
+            ),
+            (
+                "https://h/t?token=x&page=2",
+                "https://h/t?token=REDACTED&page=2",
+            ),
+            ("https://h/x#frag", "https://h/x"),
+            ("http://[::1]:5000/v2/", "http://[::1]:5000/v2/"),
+            ("https://h/t?to%6Ben=x", "https://h/t?token=REDACTED"),
+            (
+                "https://h/t?n=1000&last=z&per_page=5&page_size=9&search=m",
+                "https://h/t?n=1000&last=z&per_page=5&page_size=9&search=m",
+            ),
+            (
+                "https://h/t?access_token=a&refresh_token=b&account=c",
+                "https://h/t?access_token=REDACTED&refresh_token=REDACTED&account=REDACTED",
+            ),
+            (
+                "https://h/t?scope=repository%3Alibrary%2Falpine%3Apull",
+                "https://h/t?scope=repository%3Alibrary%2Falpine%3Apull",
+            ),
+        ];
+        for (url, want) in rows {
+            assert_eq!(redact_url(&u(url)), want, "{url}");
+        }
+    }
+
+    #[test]
+    fn www_sanitised() {
+        assert_eq!(sanitise_www("Bearer a\r\nb"), "Bearer a??b");
+        assert_eq!(sanitise_www("x\u{7f}\ty"), "x??y");
+        for input in ["é".repeat(600), format!("x{}", "é".repeat(600))] {
+            let out = sanitise_www(&input);
+            assert!(out.len() <= 512 && out.len() >= 510, "{}", out.len());
+            assert!(input.starts_with(&out));
         }
     }
 
