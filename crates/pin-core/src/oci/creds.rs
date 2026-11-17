@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::net::Trace;
+use std::time::Duration;
+
 use crate::oci::registry::HostCreds;
-use crate::run::CredLocations;
+use crate::run::{CredLocations, HelperEnv};
 
 /// Credential tiers (design §6.1): T1 per-host env, T2 explicitly named
 /// files, T3 default files.
@@ -407,6 +409,101 @@ pub(crate) fn server_for_host(host: &str) -> String {
     match canonical_host(host) {
         "docker.io" => "https://index.docker.io/v1/".to_string(),
         h => h.to_string(),
+    }
+}
+
+/// Run `program get` with `server` on stdin (design §6.5): the result,
+/// or a fixed failure reason (never helper output). The runtime thread is
+/// never blocked: the child runs on a `std::thread`.
+#[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
+pub(crate) async fn run_helper(
+    program: PathBuf,
+    server: String,
+    env: HelperEnv,
+    cwd: PathBuf,
+    timeout: Duration,
+) -> Result<HostCreds, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // A thread that cannot start drops `tx`: "helper failed".
+    let _ = std::thread::Builder::new()
+        .name("credential-helper".to_string())
+        .spawn(move || {
+            let _ = tx.send(run_helper_blocking(&program, &server, &env, &cwd, timeout));
+        });
+    rx.await
+        .unwrap_or_else(|_| Err("helper failed".to_string()))
+}
+
+/// Spawn `program get` by its absolute path, no shell: `env_clear()`
+/// plus `env`, `cwd`, stdin and stdout piped, stderr discarded. A fresh
+/// script may still be open for writing (ETXTBSY): 3 retries, 10 ms
+/// apart.
+fn spawn_helper(
+    program: &Path,
+    env: &HelperEnv,
+    cwd: &Path,
+) -> Result<std::process::Child, String> {
+    use std::process::{Command, Stdio};
+    let mut retries = 0;
+    loop {
+        let spawned = Command::new(program)
+            .arg("get")
+            .env_clear()
+            .envs(env.iter())
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        match spawned {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && retries < 3 => {
+                retries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(format!("spawn failed: {:?}", e.kind())),
+            Ok(child) => return Ok(child),
+        }
+    }
+}
+
+/// One helper run on the calling thread (design §6.5).
+fn run_helper_blocking(
+    program: &Path,
+    server: &str,
+    env: &HelperEnv,
+    cwd: &Path,
+    _timeout: Duration,
+) -> Result<HostCreds, String> {
+    use std::io::{Read, Write};
+    let mut child = spawn_helper(program, env, cwd)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // The server, no newline; dropping stdin closes it. A helper that
+        // exits without reading gives EPIPE: ignored.
+        let _ = stdin.write_all(server.as_bytes());
+    }
+    let mut out = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_end(&mut out);
+    }
+    let _ = child.wait();
+    helper_answer(&out)
+}
+
+/// A helper's stdout -> credentials: `Username` `<token>` is a refresh
+/// token, any other `Username` + `Secret` are Basic.
+fn helper_answer(out: &[u8]) -> Result<HostCreds, String> {
+    let bad = || "unexpected output".to_string();
+    let value: serde_json::Value = serde_json::from_slice(out).map_err(|_| bad())?;
+    let field = |name: &str| value.get(name).and_then(serde_json::Value::as_str);
+    match (field("Username"), field("Secret")) {
+        (Some("<token>"), Some(secret)) => Ok(HostCreds::Refresh {
+            token: secret.to_string(),
+        }),
+        (Some(user), Some(secret)) => Ok(HostCreds::Basic {
+            user: user.to_string(),
+            password: secret.to_string(),
+        }),
+        _ => Err(bad()),
     }
 }
 
@@ -979,6 +1076,149 @@ mod tests {
         assert!(!is_exec_file(&dir));
         assert!(!is_exec_file(&dir.join("missing")));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The helper runner over `#!/bin/sh` scripts (design §6.5). The
+    /// child's PATH is the test process's absolute PATH entries, so `cat`
+    /// and `readlink` resolve in the Nix sandbox too.
+    #[cfg(unix)]
+    mod runner {
+        use super::*;
+
+        const T: Duration = Duration::from_secs(10);
+
+        /// The test process's absolute PATH entries.
+        fn tool_path() -> String {
+            let path = std::env::var("PATH").unwrap_or_default();
+            let dirs = std::env::split_paths(&path).filter(|d| d.is_absolute());
+            std::env::join_paths(dirs).unwrap().into_string().unwrap()
+        }
+
+        /// An executable `#!/bin/sh` script `dir/name`.
+        pub(crate) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        }
+
+        /// A HelperEnv from `vars`, plus `PATH` = the tool dirs unless
+        /// `vars` names one.
+        fn env(vars: &[(&str, &str)]) -> HelperEnv {
+            let mut map: BTreeMap<String, String> = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            map.entry("PATH".to_string()).or_insert_with(tool_path);
+            HelperEnv::from_vars(&map)
+        }
+
+        /// The script's answer `{"Username": <shell word>, "Secret": "s"}`.
+        fn answer_user(word: &str) -> String {
+            format!(r#"printf '{{"Username":"%s","Secret":"s"}}' {word}"#)
+        }
+
+        fn user(r: Result<HostCreds, String>) -> String {
+            match r {
+                Ok(HostCreds::Basic { user, .. }) => user,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn run_helper_basic() {
+            let dir = scratch("run-helper-basic");
+            let body = r#"s=$(cat); printf '{"ServerURL":"x","Username":"%s","Secret":"pw"}' "$s""#;
+            let prog = script(&dir, "docker-credential-x", body);
+            let r = run_helper(prog, "h:5000".into(), env(&[]), dir.clone(), T).await;
+            assert_eq!(
+                r,
+                Ok(HostCreds::Basic {
+                    user: "h:5000".into(),
+                    password: "pw".into()
+                })
+            );
+            std::fs::remove_dir_all(&dir).ok();
+        }
+
+        #[tokio::test]
+        async fn run_helper_token_username_is_refresh() {
+            let dir = scratch("run-helper-token");
+            let body = r#"printf '{"Username":"<token>","Secret":"rt"}'"#;
+            let prog = script(&dir, "docker-credential-x", body);
+            let r = run_helper(prog, "h".into(), env(&[]), dir.clone(), T).await;
+            assert_eq!(r, Ok(HostCreds::Refresh { token: "rt".into() }));
+            std::fs::remove_dir_all(&dir).ok();
+        }
+
+        /// H3: env_clear() plus the allow-list; the test process's own
+        /// environment (CARGO_MANIFEST_DIR) never reaches the child.
+        #[tokio::test]
+        async fn helper_env_is_allow_listed() {
+            assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+            let dir = scratch("helper-env");
+            let word = r#""${AWS_PROFILE-unset}|${FOO-unset}|${GITLAB_TOKEN-unset}|${CARGO_MANIFEST_DIR-unset}""#;
+            let prog = script(&dir, "docker-credential-x", &answer_user(word));
+            let vars = [
+                ("AWS_PROFILE", "p"),
+                ("FOO", "bar"),
+                ("GITLAB_TOKEN", "SECRET-VALUE-G"),
+            ];
+            let r = run_helper(prog, "h".into(), env(&vars), dir.clone(), T).await;
+            assert_eq!(user(r), "p|unset|unset|unset");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+
+        /// H3: the helper runs in HOME, else in `/`; never in the
+        /// process cwd (the crate dir).
+        #[tokio::test]
+        async fn helper_cwd_is_home() {
+            let home = scratch("helper-cwd");
+            let prog = script(&home, "docker-credential-x", &answer_user(r#""$(pwd)""#));
+            let h = home.to_str().unwrap();
+            let cwd = crate::run::helper_cwd(Some(&home));
+            let r = run_helper(prog.clone(), "h".into(), env(&[("HOME", h)]), cwd, T).await;
+            assert_eq!(user(r), h);
+            let cwd = crate::run::helper_cwd(None);
+            let r = run_helper(prog, "h".into(), env(&[]), cwd, T).await;
+            assert_eq!(user(r), "/");
+            std::fs::remove_dir_all(&home).ok();
+        }
+
+        /// H3: a `tool` planted in a relative PATH dir or the cwd (an
+        /// empty entry) never runs for the helper.
+        #[tokio::test]
+        async fn helper_path_has_no_relative_entries() {
+            let home = scratch("helper-path");
+            let marker = home.join("marker");
+            let plant = format!(": > '{}'", marker.display());
+            std::fs::create_dir_all(home.join("rel")).unwrap();
+            script(&home.join("rel"), "tool", &plant);
+            script(&home, "tool", &plant);
+            let body = format!("tool 2>/dev/null\n{}", answer_user("ok"));
+            let prog = script(&home, "docker-credential-x", &body);
+            let path = format!(":rel:{}", tool_path());
+            let h = home.to_str().unwrap();
+            let vars = [("HOME", h), ("PATH", path.as_str())];
+            let r = run_helper(prog, "h".into(), env(&vars), home.clone(), T).await;
+            assert_eq!(user(r), "ok");
+            assert!(!marker.exists(), "a relative PATH entry ran `tool`");
+            std::fs::remove_dir_all(&home).ok();
+        }
+
+        /// Helpers may print secrets or prompts on stderr: it is
+        /// /dev/null, never read or inherited.
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn helper_stderr_is_null() {
+            let dir = scratch("helper-stderr");
+            let word = r#""$(readlink /proc/self/fd/2)""#;
+            let prog = script(&dir, "docker-credential-x", &answer_user(word));
+            let r = run_helper(prog, "h".into(), env(&[]), dir.clone(), T).await;
+            assert_eq!(user(r), "/dev/null");
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 
     #[test]
