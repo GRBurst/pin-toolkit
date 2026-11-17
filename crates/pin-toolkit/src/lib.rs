@@ -21,6 +21,7 @@ use pin_core::net::Trace;
 use pin_core::plugin::{DynPlugin, Selection};
 use pin_core::report::{ErrorEntry, Report};
 use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, now_unix, run};
+use pin_core::term::escape;
 
 use crate::cli::{Cli, Mode};
 use crate::config::global::HostBinding;
@@ -93,7 +94,8 @@ pub async fn execute_with(
     let sink = debug_sink(debug, &collected);
     if let Err(fatal) = run_mode(&p, &cli, mode, &mut out, tune, sink).await {
         out.stdout.clear();
-        out.stderr.push_str(&format!("{fatal}\n"));
+        out.stderr
+            .push_str(&format!("{}\n", escape_lines(&fatal.to_string())));
         out.code = 2;
     }
     let lines = std::mem::take(&mut *collected.lock().unwrap_or_else(PoisonError::into_inner));
@@ -175,13 +177,15 @@ async fn run_mode(
         let (listing, notices) = plugins_listing(eff)?;
         out.stdout = listing;
         for n in &notices {
-            out.stderr.push_str(&format!("pin-toolkit: {n}\n"));
+            out.stderr
+                .push_str(&format!("pin-toolkit: {}\n", escape(n)));
         }
         return Ok(());
     }
     let plan = enable(eff, &mode)?;
     for n in &plan.notices {
-        out.stderr.push_str(&format!("pin-toolkit: {n}\n"));
+        out.stderr
+            .push_str(&format!("pin-toolkit: {}\n", escape(n)));
     }
     let claims: Vec<(&'static str, &GlobSet)> =
         plan.plugins.iter().map(|(p, _, g)| (p.id(), g)).collect();
@@ -201,7 +205,8 @@ async fn run_mode(
     };
     let found = walk::inputs(&p.cwd, &root, cli.paths(), opts);
     for w in &found.warnings {
-        out.stderr.push_str(&format!("pin-toolkit: warning: {w}\n"));
+        out.stderr
+            .push_str(&format!("pin-toolkit: warning: {}\n", escape(w)));
     }
     let routed = walk::route(found.files, &claims, forced)?;
     tune(&mut renv);
@@ -313,16 +318,26 @@ fn plugin_of<'a>(plan: &'a Plan, id: &str) -> (&'static dyn DynPlugin, &'a Selec
 }
 
 /// One stderr line per file error (T-D21): `pin-toolkit: {file}[:{line}]:
-/// {message}`, plugins in report order.
+/// {message}`, plugins in report order; file and message [`escape`]d
+/// (review M5 P1).
 fn error_lines(report: &Report) -> String {
     let mut out = String::new();
     for e in report.plugins.values().flat_map(|p| &p.errors) {
+        let (file, message) = (escape(&e.file), escape(&e.message));
         match e.line {
-            Some(line) => out.push_str(&format!("pin-toolkit: {}:{line}: {}\n", e.file, e.message)),
-            None => out.push_str(&format!("pin-toolkit: {}: {}\n", e.file, e.message)),
+            Some(line) => out.push_str(&format!("pin-toolkit: {file}:{line}: {message}\n")),
+            None => out.push_str(&format!("pin-toolkit: {file}: {message}\n")),
         }
     }
     out
+}
+
+/// A fatal error for stderr: each line [`escape`]d (review M5 P1). A
+/// multi-line text (a TOML parse error with its snippet) keeps its line
+/// breaks; every other control or bidi character, from the repository or
+/// not, is shown as its escape.
+fn escape_lines(text: &str) -> String {
+    text.split('\n').map(escape).collect::<Vec<_>>().join("\n")
 }
 
 /// A clap outcome that is not a parsed command line: help and version on
