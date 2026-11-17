@@ -1009,9 +1009,12 @@ else `host[:port]`), as Docker does. They are isolated:
   (they end on their own); the run does not wait for them.
 - A failing helper, or a store that has no entry, yields nothing and the
   next step is tried: a `credsStore` miss falls through to the host
-  `auths` keys. (This deviates from Docker, which ignores `auths` when
-  `credsStore` is set.) A helper answer with the user `<token>` is an
-  OAuth2 refresh token, like `identitytoken`.
+  `auths` keys, and likewise a `credHelpers[host]` miss falls through to
+  the repository-path `auths` keys, `credsStore` and the host keys.
+  (This deviates from Docker, which ignores `auths` when `credsStore` is
+  set; Docker and podman also stop at a `credHelpers` entry.) A helper
+  answer with the user `<token>` is an OAuth2 refresh token, like
+  `identitytoken`.
 
 #### Fail loud (no silent skips)
 
