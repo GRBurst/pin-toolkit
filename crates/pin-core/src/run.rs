@@ -479,10 +479,11 @@ impl fmt::Debug for HelperEnv {
 }
 
 /// A credential helper's working directory (design §6.5, H3): `home`
-/// when it is absolute, else `/`; never the repository.
+/// when it is absolute and `is_dir` holds for it (review L2: a missing
+/// HOME would fail every spawn), else `/`; never the repository.
 #[cfg_attr(not(feature = "oci"), allow(dead_code))]
-pub(crate) fn helper_cwd(home: Option<&Path>) -> PathBuf {
-    home.filter(|h| h.is_absolute())
+pub(crate) fn helper_cwd(home: Option<&Path>, is_dir: impl Fn(&Path) -> bool) -> PathBuf {
+    home.filter(|h| h.is_absolute() && is_dir(h))
         .map_or_else(|| PathBuf::from("/"), Path::to_path_buf)
 }
 
@@ -1559,9 +1560,31 @@ mod tests {
     /// in `/`; never in the repository.
     #[test]
     fn helper_cwd_choice() {
-        assert_eq!(helper_cwd(Some(Path::new("/h"))), PathBuf::from("/h"));
-        assert_eq!(helper_cwd(Some(Path::new("rel"))), PathBuf::from("/"));
-        assert_eq!(helper_cwd(None), PathBuf::from("/"));
+        let dir = |_: &Path| true;
+        assert_eq!(helper_cwd(Some(Path::new("/h")), dir), PathBuf::from("/h"));
+        assert_eq!(helper_cwd(Some(Path::new("rel")), dir), PathBuf::from("/"));
+        assert_eq!(helper_cwd(None, dir), PathBuf::from("/"));
+    }
+
+    /// Review L2: an absolute HOME that is not a directory (Debian
+    /// `nobody`, many CI images) is no cwd: `/`, not `spawn failed`.
+    #[test]
+    fn helper_cwd_home_must_be_a_directory() {
+        let probed = std::cell::RefCell::new(Vec::new());
+        let not_dir = |p: &Path| {
+            probed.borrow_mut().push(p.to_path_buf());
+            false
+        };
+        assert_eq!(
+            helper_cwd(Some(Path::new("/nonexistent")), not_dir),
+            PathBuf::from("/")
+        );
+        assert_eq!(*probed.borrow(), [PathBuf::from("/nonexistent")]);
+        let is_dir = |p: &Path| p == Path::new("/h");
+        assert_eq!(
+            helper_cwd(Some(Path::new("/h")), is_dir),
+            PathBuf::from("/h")
+        );
     }
 
     /// H3 (main's answer): a helper never sees pin-toolkit's tokens, even

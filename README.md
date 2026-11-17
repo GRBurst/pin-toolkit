@@ -997,8 +997,8 @@ else `host[:port]`), as Docker does. They are isolated:
   are never passed, nor is any variable whose value is one of
   pin-toolkit's tokens (a `[hosts]` `token-env` variable, for example),
   even when its name is on the list.
-  Its working directory is `HOME` (`/` without an absolute `HOME`),
-  never the repository.
+  Its working directory is `HOME` when that is an absolute path to an
+  existing directory, else `/`; never the repository.
 - Its output is never logged: stderr is discarded, stdout (at most
   64 KiB) is only parsed. A failure is one `--debug` line with a fixed
   reason (`helper docker-credential-<name> for <server>: …`).

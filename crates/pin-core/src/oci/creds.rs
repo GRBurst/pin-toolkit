@@ -374,7 +374,7 @@ impl Helpers {
         Self {
             dirs: Arc::new(loc.path.clone()),
             env: loc.helper_env.clone(),
-            cwd: crate::run::helper_cwd(home),
+            cwd: crate::run::helper_cwd(home, Path::is_dir),
             ..Self::default()
         }
     }
@@ -1427,10 +1427,10 @@ mod tests {
             let home = scratch("helper-cwd");
             let prog = script(&home, "docker-credential-x", &answer_user(r#""$(pwd)""#));
             let h = home.to_str().unwrap();
-            let cwd = crate::run::helper_cwd(Some(&home));
+            let cwd = crate::run::helper_cwd(Some(&home), Path::is_dir);
             let r = run_helper(prog.clone(), "h".into(), env(&[("HOME", h)]), cwd, T).await;
             assert_eq!(user(r), h);
-            let cwd = crate::run::helper_cwd(None);
+            let cwd = crate::run::helper_cwd(None, Path::is_dir);
             let r = run_helper(prog, "h".into(), env(&[]), cwd, T).await;
             assert_eq!(user(r), "/");
             std::fs::remove_dir_all(&home).ok();
@@ -1722,6 +1722,37 @@ mod tests {
                 lines.contains(&"helper docker-credential-x for h.test: not found".to_string()),
                 "{lines:?}"
             );
+        }
+
+        /// Review L2: with an absolute HOME that does not exist (the
+        /// config via DOCKER_CONFIG), the helper runs in `/` instead of
+        /// failing with `spawn failed: NotFound`.
+        #[tokio::test]
+        async fn helper_cwd_missing_home_is_root() {
+            let home = Home::new("cwd-missing-home", serde_json::json!({"credsStore": "x"}));
+            home.helper("x", &answer("$(pwd)"));
+            let missing = home.dir.join("missing");
+            let vars: BTreeMap<String, String> = [
+                ("HOME", missing.display().to_string()),
+                (
+                    "DOCKER_CONFIG",
+                    home.dir.join(".docker").display().to_string(),
+                ),
+                ("PATH", format!("{}:{}", home.bin.display(), tool_path())),
+            ]
+            .map(|(k, v)| (k.to_string(), v))
+            .into();
+            let creds = Creds::load(Some(&missing), &CredLocations::from_vars(&vars), |_| None)
+                .with_helper_timeout(T);
+            let (trace, lines) = collecting();
+            let user = creds
+                .lookup("h.test", "r", &trace)
+                .await
+                .map(|f| match f.creds {
+                    HostCreds::Basic { user, .. } => user,
+                    other => panic!("{other:?}"),
+                });
+            assert_eq!(user.as_deref(), Some("/"), "{:?}", lines.lock().unwrap());
         }
 
         /// M5: four repositories of one host, 2 sequential and 2 joined:
