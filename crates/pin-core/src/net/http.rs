@@ -213,7 +213,7 @@ impl Net {
                 let www = resp
                     .headers()
                     .get(reqwest::header::WWW_AUTHENTICATE)
-                    .map(|v| sanitise_www(&String::from_utf8_lossy(v.as_bytes())));
+                    .map(|v| sanitise_www(&redact_www(&String::from_utf8_lossy(v.as_bytes()))));
                 match www {
                     Some(www) => {
                         format!("{} -> {} www-authenticate: {www}", http(), status.as_u16())
@@ -316,6 +316,44 @@ pub(crate) fn redact_url(url: &reqwest::Url) -> String {
         }
     }
     out.to_string()
+}
+
+/// A `WWW-Authenticate` value with every `realm` URL in the
+/// [`redact_url`] form, so a query in the realm follows the same rule as
+/// the token request's URL line. A realm that does not parse as a URL
+/// loses everything after its `?`.
+pub(crate) fn redact_www(www: &str) -> String {
+    const KEY: &str = "realm=";
+    let mut out = String::new();
+    let mut rest = www;
+    // ASCII lowercasing keeps byte offsets.
+    while let Some(i) = rest.to_ascii_lowercase().find(KEY) {
+        let start = i + KEY.len();
+        let quoted = rest[start..].starts_with('"');
+        let value_start = start + usize::from(quoted);
+        out.push_str(&rest[..value_start]);
+        let tail = &rest[value_start..];
+        let end = if quoted {
+            tail.find('"')
+        } else {
+            tail.find(|c: char| c == ',' || c.is_whitespace())
+        }
+        .unwrap_or(tail.len());
+        let realm = &tail[..end];
+        match reqwest::Url::parse(realm) {
+            Ok(url) => out.push_str(&redact_url(&url)),
+            Err(_) => match realm.split_once('?') {
+                Some((before, _)) => {
+                    out.push_str(before);
+                    out.push_str("?REDACTED");
+                }
+                None => out.push_str(realm),
+            },
+        }
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A server's `WWW-Authenticate` value for a debug line: control
@@ -544,6 +582,40 @@ mod tests {
         ];
         for (url, want) in rows {
             assert_eq!(redact_url(&u(url)), want, "{url}");
+        }
+    }
+
+    #[test]
+    fn www_realm_redacted() {
+        let rows = [
+            (
+                r#"Bearer realm="https://a/token?account=x&service=s",service="s",scope="y""#,
+                r#"Bearer realm="https://a/token?account=REDACTED&service=s",service="s",scope="y""#,
+            ),
+            (
+                r#"Bearer realm="https://a/token",service="s""#,
+                r#"Bearer realm="https://a/token",service="s""#,
+            ),
+            (r#"Basic realm="x""#, r#"Basic realm="x""#),
+            (
+                r#"Bearer REALM="https://u:p@a/t?token=x#f""#,
+                r#"Bearer REALM="https://a/t?token=REDACTED""#,
+            ),
+            (
+                "Bearer realm=https://a/t?token=x,service=s",
+                "Bearer realm=https://a/t?token=REDACTED,service=s",
+            ),
+            (
+                r#"Bearer realm="not a url?token=x", Basic realm="b?c""#,
+                r#"Bearer realm="not a url?REDACTED", Basic realm="b?REDACTED""#,
+            ),
+            (
+                r#"Bearer realm="https://a/t?x"#,
+                r#"Bearer realm="https://a/t?x=REDACTED"#,
+            ),
+        ];
+        for (www, want) in rows {
+            assert_eq!(redact_www(www), want, "{www}");
         }
     }
 

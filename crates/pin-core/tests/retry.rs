@@ -705,6 +705,14 @@ async fn transport_error_line_has_no_url_query() {
     );
     assert!(c.digest(&alpine()).await.is_err());
     let lines = taken(&lines);
+    let port = server.address().port();
+    assert_eq!(
+        lines[0],
+        format!(
+            r#"http HEAD http://127.0.0.1:{port}{MANIFEST} -> 401 www-authenticate: Bearer realm="http://127.0.0.1:{closed}/token?account=REDACTED",service="s",scope="x""#
+        ),
+        "the realm query follows the URL rule (stop-2 answer b)"
+    );
     let last = lines.last().unwrap();
     let head = format!(
         "http GET http://127.0.0.1:{closed}/token?account=REDACTED&service=s&scope=x -> error: "
