@@ -178,7 +178,7 @@ fn host_from_config_key(key: &str) -> &str {
 
 /// Config keys to look up for `host`, in precedence order (constraint 4;
 /// docker.io keeps the M1 key list and order).
-fn config_keys_for_host(host: &str) -> Vec<String> {
+pub(crate) fn config_keys_for_host(host: &str) -> Vec<String> {
     if host == "docker.io" {
         return vec![
             "https://index.docker.io/v1/".to_string(),
@@ -209,7 +209,7 @@ fn creds_from_auths(
 /// Config entry -> credentials: `username`+`password` -> Basic, else
 /// `auth` (base64 `user:password`) -> Basic, else `identitytoken` ->
 /// Bearer, else `None`.
-fn entry_to_creds(entry: &serde_json::Value) -> Option<HostCreds> {
+pub(crate) fn entry_to_creds(entry: &serde_json::Value) -> Option<HostCreds> {
     if let (Some(user), Some(pass)) = (
         entry.get("username").and_then(serde_json::Value::as_str),
         entry.get("password").and_then(serde_json::Value::as_str),

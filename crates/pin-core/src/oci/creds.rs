@@ -3,8 +3,10 @@
 //! candidates. `Creds`, `HostCreds` and `entry_to_creds` stay in
 //! `registry.rs` (small diff).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::oci::registry::HostCreds;
 use crate::run::CredLocations;
 
 /// Credential tiers (design §6.1): T1 per-host env, T2 explicitly named
@@ -117,6 +119,108 @@ pub(crate) fn auth_file_candidates(
         out.push(entry(Tier::T3, h.join(".docker").join("config.json")));
     }
     out
+}
+
+/// One `auths` entry: the raw key, its normalised form and its
+/// credentials (`None` = unusable).
+#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AuthEntry {
+    pub(crate) raw: String,
+    pub(crate) key: Key,
+    pub(crate) creds: Option<HostCreds>,
+}
+
+/// One parsed auth file (design §6.3): `auths` entries in raw-key order,
+/// `credHelpers` (host keys only) and `credsStore`.
+#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AuthFile {
+    pub(crate) tier: Tier,
+    pub(crate) label: String,
+    pub(crate) entries: Vec<AuthEntry>,
+    pub(crate) cred_helpers: BTreeMap<String, String>,
+    pub(crate) creds_store: Option<String>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
+impl AuthFile {
+    /// Parse an auth file's text. A text that does not parse gives the
+    /// fixed reason `invalid JSON`, never serde's text (it may quote the
+    /// file).
+    pub(crate) fn parse(tier: Tier, label: String, text: &str) -> Result<Self, &'static str> {
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|_| "invalid JSON")?;
+        let root = value.as_object().ok_or("invalid JSON")?;
+        let object = |name: &str| root.get(name).and_then(serde_json::Value::as_object);
+        let mut entries: Vec<AuthEntry> = object("auths")
+            .into_iter()
+            .flatten()
+            .map(|(raw, entry)| AuthEntry {
+                raw: raw.clone(),
+                key: normalise_key(raw),
+                creds: crate::oci::registry::entry_to_creds(entry),
+            })
+            .collect();
+        // serde_json's map is already sorted by key (no `preserve_order`);
+        // sorting keeps the raw-key order whatever its features.
+        entries.sort_by(|a, b| a.raw.cmp(&b.raw));
+        let mut cred_helpers = BTreeMap::new();
+        for (raw, helper) in object("credHelpers").into_iter().flatten() {
+            if let (Key::Host(host), Some(helper)) = (normalise_key(raw), helper.as_str()) {
+                cred_helpers
+                    .entry(host)
+                    .or_insert_with(|| helper.to_string());
+            }
+        }
+        let creds_store = root
+            .get("credsStore")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Ok(Self {
+            tier,
+            label,
+            entries,
+            cred_helpers,
+            creds_store,
+        })
+    }
+
+    /// The host `auths` step: today's exact spellings in order, then the
+    /// other host keys of `host` in raw-key order. The first present
+    /// entry decides; an unusable one yields no credentials (no
+    /// fall-through).
+    pub(crate) fn host_step(&self, host: &str) -> Option<(&AuthEntry, Option<&HostCreds>)> {
+        let host = canonical_host(host);
+        let exact = crate::oci::registry::config_keys_for_host(host);
+        let by_spelling = exact
+            .iter()
+            .find_map(|spelling| self.entries.iter().find(|e| &e.raw == spelling));
+        let want = Key::Host(host.to_string());
+        let entry = by_spelling.or_else(|| self.entries.iter().find(|e| e.key == want))?;
+        Some((entry, entry.creds.as_ref()))
+    }
+
+    /// The repository-path `auths` step: the longest path-segment prefix
+    /// first; an unusable entry is pushed to `skipped` (its raw key) and
+    /// the next candidate is tried.
+    pub(crate) fn repo_step(
+        &self,
+        host: &str,
+        repo: &str,
+        skipped: &mut Vec<String>,
+    ) -> Option<(&AuthEntry, &HostCreds)> {
+        for candidate in repo_candidates(canonical_host(host), repo) {
+            let want = Key::Repo(candidate);
+            for entry in self.entries.iter().filter(|e| e.key == want) {
+                match &entry.creds {
+                    Some(creds) => return Some((entry, creds)),
+                    None => skipped.push(entry.raw.clone()),
+                }
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -282,6 +386,148 @@ mod tests {
         // Without HOME there are no `~` files.
         assert_eq!(files(None, &loc), []);
         assert_eq!(files(None, &CredLocations::default()), []);
+    }
+
+    fn auth_file(text: &str) -> AuthFile {
+        AuthFile::parse(Tier::T3, "/f.json".to_string(), text).expect("parses")
+    }
+
+    fn basic(user: &str, password: &str) -> HostCreds {
+        HostCreds::Basic {
+            user: user.to_string(),
+            password: password.to_string(),
+        }
+    }
+
+    fn up(user: &str) -> serde_json::Value {
+        serde_json::json!({"username": user, "password": "p"})
+    }
+
+    fn host_user(file: &AuthFile, host: &str) -> Option<String> {
+        match file.host_step(host)?.1? {
+            HostCreds::Basic { user, .. } => Some(user.clone()),
+            other => panic!("not Basic: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn host_spelling_order_kept() {
+        let hub = auth_file(
+            &serde_json::json!({"auths": {
+                "docker.io": up("last"),
+                "https://index.docker.io/v1/": up("first"),
+            }})
+            .to_string(),
+        );
+        assert_eq!(host_user(&hub, "docker.io").as_deref(), Some("first"));
+        // The raw text lists the higher raw key first: the order is the
+        // raw-key order, not the text order.
+        let h = auth_file(
+            r#"{"auths": {"https://h/some/path": {"username": "path", "password": "p"},
+                          "http://h": {"username": "scheme", "password": "p"}}}"#,
+        );
+        assert_eq!(host_user(&h, "h").as_deref(), Some("scheme"));
+        assert_eq!(
+            h.host_step("h").map(|(e, _)| e.raw.as_str()),
+            Some("http://h")
+        );
+    }
+
+    #[test]
+    fn host_step_first_present_decides() {
+        let file = auth_file(
+            &serde_json::json!({"auths": {
+                "h": {"auth": "%%%"},
+                "https://h": up("usable"),
+                "http://h": up("other"),
+            }})
+            .to_string(),
+        );
+        let (entry, creds) = file.host_step("h").expect("present");
+        assert_eq!(entry.raw, "h");
+        assert_eq!(creds, None);
+    }
+
+    #[test]
+    fn explicit_index_docker_io_uses_docker_io_entry() {
+        let file = auth_file(
+            &serde_json::json!({"auths": {"https://index.docker.io/v1/": up("hub")}}).to_string(),
+        );
+        assert_eq!(host_user(&file, "index.docker.io").as_deref(), Some("hub"));
+        assert_eq!(
+            host_user(&file, "registry-1.docker.io").as_deref(),
+            Some("hub")
+        );
+    }
+
+    fn repo_user(file: &AuthFile, host: &str, repo: &str) -> (Option<String>, Vec<String>) {
+        let mut skipped = Vec::new();
+        let user = file
+            .repo_step(host, repo, &mut skipped)
+            .map(|(_, c)| match c {
+                HostCreds::Basic { user, .. } => user.clone(),
+                other => panic!("not Basic: {other:?}"),
+            });
+        (user, skipped)
+    }
+
+    #[test]
+    fn repo_path_longest_prefix_wins() {
+        let file = auth_file(
+            &serde_json::json!({"auths": {
+                "H": up("host"),
+                "H/a": up("a"),
+                "H/a/b": up("ab"),
+            }})
+            .to_string(),
+        );
+        assert_eq!(repo_user(&file, "H", "a/b/app").0.as_deref(), Some("ab"));
+        assert_eq!(repo_user(&file, "H", "a/x").0.as_deref(), Some("a"));
+        // The host key is not a repo-path key: the host step owns it.
+        assert_eq!(repo_user(&file, "H", "z/app").0, None);
+    }
+
+    #[test]
+    fn repo_path_segment_boundary() {
+        let file = auth_file(&serde_json::json!({"auths": {"h/team": up("team")}}).to_string());
+        assert_eq!(repo_user(&file, "h", "teamx/app").0, None);
+        assert_eq!(repo_user(&file, "h", "team/app").0.as_deref(), Some("team"));
+    }
+
+    #[test]
+    fn unusable_repo_entry_falls_through() {
+        let file = auth_file(
+            &serde_json::json!({"auths": {
+                "H/a/b": {"auth": "%%%"},
+                "H/a": up("a"),
+            }})
+            .to_string(),
+        );
+        let (user, skipped) = repo_user(&file, "H", "a/b/app");
+        assert_eq!(user.as_deref(), Some("a"));
+        assert_eq!(skipped, ["H/a/b"]);
+        assert_eq!(
+            file.repo_step("H", "a/b/app", &mut Vec::new())
+                .map(|(_, c)| c),
+            Some(&basic("a", "p"))
+        );
+    }
+
+    #[test]
+    fn cred_helpers_host_keys_only() {
+        let file = auth_file(r#"{"credHelpers":{"h":"x","h/ns":"y"}}"#);
+        assert_eq!(
+            file.cred_helpers,
+            BTreeMap::from([("h".to_string(), "x".to_string())])
+        );
+    }
+
+    #[test]
+    fn invalid_json_reason_is_fixed() {
+        assert_eq!(
+            AuthFile::parse(Tier::T2, "/f".to_string(), "{not json SECRET-VALUE"),
+            Err("invalid JSON")
+        );
     }
 
     #[test]
