@@ -139,7 +139,7 @@ async fn run_mode(
     } else {
         None
     };
-    let found = walk::inputs(&p.cwd, &root, cli.paths());
+    let found = walk::inputs(&p.cwd, &root, cli.paths(), walk::WalkOpts::default());
     for w in &found.warnings {
         out.stderr.push_str(&format!("pin-toolkit: warning: {w}\n"));
     }

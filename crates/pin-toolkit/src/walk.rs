@@ -159,8 +159,29 @@ pub struct Inputs {
     pub warnings: Vec<String>,
 }
 
+/// How a walk starts and what it honours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalkOpts {
+    /// Without paths, walk the git root instead of the current directory
+    /// (`--repo-root`).
+    pub from_root: bool,
+    /// Honour `.gitignore`, `.git/info/exclude` and git's global excludes
+    /// (`[walk] gitignore`, `--no-gitignore`). `.ignore` files always count.
+    pub gitignore: bool,
+}
+
+impl Default for WalkOpts {
+    fn default() -> Self {
+        Self {
+            from_root: false,
+            gitignore: true,
+        }
+    }
+}
+
 /// The inputs of a run: `paths` (relative to `cwd`; a directory is walked)
-/// or, without paths, the walked `root`. `rel` is relative to a base
+/// or, without paths, the walked cwd (`opts.from_root`: the git `root`).
+/// `rel` is relative to a base
 /// directory: `root` for whatever lies under it; outside it, the git root
 /// of the walked directory, else the directory itself (review-2 M1), and
 /// for an explicit file the same rule applied to its parent directory (M5d
@@ -169,8 +190,8 @@ pub struct Inputs {
 /// (review-2 M2), and the outermost base gives `rel` (the bases of one
 /// file are all its ancestors), so the claim does not depend on argument
 /// order. Sorted by display.
-pub fn inputs(cwd: &Path, root: &Path, paths: &[PathBuf]) -> Inputs {
-    inputs_with(cwd, root, paths, |p| p.exists())
+pub fn inputs(cwd: &Path, root: &Path, paths: &[PathBuf], opts: WalkOpts) -> Inputs {
+    inputs_with(cwd, root, paths, opts, |p| p.exists())
 }
 
 /// [`inputs`] with the `.git` existence check injected (tests).
@@ -178,6 +199,7 @@ fn inputs_with(
     cwd: &Path,
     root: &Path,
     paths: &[PathBuf],
+    opts: WalkOpts,
     exists: impl Fn(&Path) -> bool,
 ) -> Inputs {
     let (cwd, root) = (normalize(cwd), normalize(root));
@@ -220,7 +242,7 @@ fn inputs_with(
     };
     let mut all: Vec<Input> = Vec::new();
     if paths.is_empty() {
-        all.extend(walked(&root));
+        all.extend(walked(if opts.from_root { &root } else { &cwd }));
     }
     for p in paths {
         let path = normalize(&cwd.join(p));
@@ -411,7 +433,12 @@ mod tests {
     fn root_walk_respects_gitignore_and_hidden() {
         let root = tree("root_walk_respects_gitignore_and_hidden");
         let gl = gitlab_ci();
-        let r = route(inputs(&root, &root, &[]).files, &[("gitlab-ci", &gl)], None).unwrap();
+        let r = route(
+            inputs(&root, &root, &[], WalkOpts::default()).files,
+            &[("gitlab-ci", &gl)],
+            None,
+        )
+        .unwrap();
         assert_eq!(
             shown(&r),
             [
@@ -424,11 +451,67 @@ mod tests {
     }
 
     #[test]
+    fn default_walk_is_cwd() {
+        let root = tree("default_walk_is_cwd");
+        let cwd = root.join("ci");
+        let gl = gitlab_ci();
+        let r = route(
+            inputs(&cwd, &root, &[], WalkOpts::default()).files,
+            &[("gitlab-ci", &gl)],
+            None,
+        )
+        .unwrap();
+        assert_eq!(shown(&r), [(".gitlab-ci.yml".to_string(), "gitlab-ci")]);
+        let rels: Vec<_> = r.routes.iter().map(|(i, _)| i.rel.clone()).collect();
+        assert_eq!(rels, [Some("ci/.gitlab-ci.yml".to_string())]);
+    }
+
+    #[test]
+    fn repo_root_walks_root() {
+        let root = tree("repo_root_walks_root");
+        let cwd = root.join("ci");
+        let gl = gitlab_ci();
+        let opts = WalkOpts {
+            from_root: true,
+            ..WalkOpts::default()
+        };
+        let r = route(
+            inputs(&cwd, &root, &[], opts).files,
+            &[("gitlab-ci", &gl)],
+            None,
+        )
+        .unwrap();
+        let rels: Vec<_> = r
+            .routes
+            .iter()
+            .map(|(i, _)| i.rel.clone().unwrap())
+            .collect();
+        assert_eq!(
+            rels,
+            [".gitlab-ci.yml", ".gitlab/ci/a.yml", "ci/.gitlab-ci.yml"]
+        );
+    }
+
+    #[test]
     fn display_relative_to_cwd() {
         let root = tree("display_relative_to_cwd");
         let cwd = root.join("ci");
         let gl = gitlab_ci();
-        let r = route(inputs(&cwd, &root, &[]).files, &[("gitlab-ci", &gl)], None).unwrap();
+        let r = route(
+            inputs(
+                &cwd,
+                &root,
+                &[],
+                WalkOpts {
+                    from_root: true,
+                    ..WalkOpts::default()
+                },
+            )
+            .files,
+            &[("gitlab-ci", &gl)],
+            None,
+        )
+        .unwrap();
         let displays: Vec<_> = shown(&r).into_iter().map(|(d, _)| d).collect();
         assert_eq!(
             displays,
@@ -455,7 +538,7 @@ mod tests {
         let gl = gitlab_ci();
         let readme = paths(&["docs/readme.yml"]);
         let all = route(
-            inputs(&root, &root, &readme).files,
+            inputs(&root, &root, &readme, WalkOpts::default()).files,
             &[("gitlab-ci", &gl)],
             None,
         );
@@ -463,7 +546,7 @@ mod tests {
 
         let (p1, p2) = (set(&["**/*.yml"]), set(&["docs/*.yml"]));
         let two = route(
-            inputs(&root, &root, &readme).files,
+            inputs(&root, &root, &readme, WalkOpts::default()).files,
             &[("p1", &p1), ("p2", &p2)],
             None,
         );
@@ -473,7 +556,7 @@ mod tests {
         );
 
         let forced = route(
-            inputs(&root, &root, &readme).files,
+            inputs(&root, &root, &readme, WalkOpts::default()).files,
             &[("gitlab-ci", &gl)],
             Some("gitlab-ci"),
         )
@@ -486,7 +569,7 @@ mod tests {
 
         let twice = paths(&[".gitlab-ci.yml", ".gitlab-ci.yml"]);
         let once = route(
-            inputs(&root, &root, &twice).files,
+            inputs(&root, &root, &twice, WalkOpts::default()).files,
             &[("gitlab-ci", &gl)],
             None,
         )
@@ -499,7 +582,7 @@ mod tests {
         let root = tree("explicit_dir_is_walked");
         let gl = gitlab_ci();
         let r = route(
-            inputs(&root, &root, &paths(&["ci/"])).files,
+            inputs(&root, &root, &paths(&["ci/"]), WalkOpts::default()).files,
             &[("gitlab-ci", &gl)],
             None,
         )
@@ -510,7 +593,7 @@ mod tests {
         // `.gitlab/ci/**/*.yml` matches only the root-relative `.gitlab/ci/a.yml`
         // (relative to the walked directory it would be `ci/a.yml`).
         let r = route(
-            inputs(&root, &root, &paths(&[".gitlab"])).files,
+            inputs(&root, &root, &paths(&[".gitlab"]), WalkOpts::default()).files,
             &[("gitlab-ci", &gl)],
             None,
         )
@@ -527,7 +610,7 @@ mod tests {
         );
         let root = tree("no_git_root_falls_back_to_cwd");
         let cwd = root.join("ci");
-        let walked = inputs(&cwd, &cwd, &[]).files;
+        let walked = inputs(&cwd, &cwd, &[], WalkOpts::default()).files;
         let shown: Vec<_> = walked
             .iter()
             .map(|i| (i.display.as_str(), i.rel.as_deref()))
@@ -545,7 +628,13 @@ mod tests {
         let gl = gitlab_ci();
         let claims = [("gitlab-ci", &gl)];
 
-        let up = inputs(&cwd, &root, &paths(&["../.gitlab-ci.yml"])).files;
+        let up = inputs(
+            &cwd,
+            &root,
+            &paths(&["../.gitlab-ci.yml"]),
+            WalkOpts::default(),
+        )
+        .files;
         assert_eq!(up.len(), 1);
         assert_eq!(up[0].display, "../.gitlab-ci.yml");
         assert_eq!(up[0].rel.as_deref(), Some(".gitlab-ci.yml"));
@@ -558,7 +647,7 @@ mod tests {
         // parent (the search stops at `tmp`: this repository has a `.git`).
         let exists = |p: &Path| p.starts_with(&tmp) && p.exists();
         let out = paths(&["../../outside.gitlab-ci.yml"]);
-        let outside = inputs_with(&cwd, &root, &out, exists).files;
+        let outside = inputs_with(&cwd, &root, &out, WalkOpts::default(), exists).files;
         assert_eq!(outside.len(), 1);
         assert_eq!(outside[0].rel.as_deref(), Some("outside.gitlab-ci.yml"));
         assert_eq!(outside[0].path, tmp.join("outside.gitlab-ci.yml"));
@@ -570,7 +659,7 @@ mod tests {
         let unmatched = paths(&["../../outside.yml"]);
         assert_eq!(
             route(
-                inputs_with(&cwd, &root, &unmatched, exists).files,
+                inputs_with(&cwd, &root, &unmatched, WalkOpts::default(), exists).files,
                 &claims,
                 None
             )
@@ -578,7 +667,7 @@ mod tests {
             no_claim("../../outside.yml")
         );
         let forced = route(
-            inputs_with(&cwd, &root, &unmatched, exists).files,
+            inputs_with(&cwd, &root, &unmatched, WalkOpts::default(), exists).files,
             &claims,
             Some("gitlab-ci"),
         )
@@ -618,7 +707,7 @@ mod tests {
         // The git-root search stops at `tmp` (this repository has a `.git`).
         let exists = |p: &Path| p.starts_with(&tmp) && p.exists();
         let walk = |ps: &[&str]| {
-            let ins = inputs_with(&cwd, &root, &paths(ps), exists).files;
+            let ins = inputs_with(&cwd, &root, &paths(ps), WalkOpts::default(), exists).files;
             let rels: Vec<_> = ins.iter().map(|i| i.rel.clone()).collect();
             (shown(&route(ins, &claims, None).unwrap()), rels)
         };
@@ -686,6 +775,7 @@ mod tests {
             &cwd,
             &root,
             &paths(&["../../plain/.gitlab/ci/b.yml"]),
+            WalkOpts::default(),
             exists,
         );
         assert_eq!(lone.files[0].rel.as_deref(), Some("b.yml"));
@@ -693,7 +783,7 @@ mod tests {
             ["../../plain", "../../plain/.gitlab/ci/b.yml"],
             ["../../plain/.gitlab/ci/b.yml", "../../plain"],
         ] {
-            let ins = inputs_with(&cwd, &root, &paths(&order), exists).files;
+            let ins = inputs_with(&cwd, &root, &paths(&order), WalkOpts::default(), exists).files;
             let b: Vec<_> = ins.iter().filter(|i| i.path.ends_with("b.yml")).collect();
             assert_eq!(b.len(), 1, "{order:?}");
             assert_eq!(b[0].rel.as_deref(), Some(".gitlab/ci/b.yml"), "{order:?}");
@@ -705,7 +795,14 @@ mod tests {
             );
         }
         let forced = route(
-            inputs_with(&cwd, &root, &paths(&["../../other"]), exists).files,
+            inputs_with(
+                &cwd,
+                &root,
+                &paths(&["../../other"]),
+                WalkOpts::default(),
+                exists,
+            )
+            .files,
             &claims,
             Some("gitlab-ci"),
         )
@@ -728,7 +825,7 @@ mod tests {
             "ci/../a.gitlab-ci.yml",
         ]);
         let r = route(
-            inputs(&root, &root, &spelled).files,
+            inputs(&root, &root, &spelled, WalkOpts::default()).files,
             &[("gitlab-ci", &gl)],
             None,
         )
@@ -740,7 +837,7 @@ mod tests {
         // either argument order.
         std::fs::write(root.join("ci/notes.yml"), "").unwrap();
         for order in [["ci/", "ci/notes.yml"], ["ci/notes.yml", "ci/"]] {
-            let ins = inputs(&root, &root, &paths(&order)).files;
+            let ins = inputs(&root, &root, &paths(&order), WalkOpts::default()).files;
             let notes: Vec<_> = ins.iter().filter(|i| i.display == "ci/notes.yml").collect();
             assert_eq!(notes.len(), 1, "{order:?}: one input");
             assert!(notes[0].explicit, "{order:?}: explicit kept");
@@ -799,7 +896,11 @@ mod tests {
             eprintln!("skipped: permissions do not apply (running as root?)");
             return;
         }
-        let found = inputs(&root.join("ci"), &root, &[]);
+        let opts = WalkOpts {
+            from_root: true,
+            ..WalkOpts::default()
+        };
+        let found = inputs(&root.join("ci"), &root, &[], opts);
         let displays: Vec<_> = found.files.iter().map(|i| i.display.as_str()).collect();
         assert_eq!(displays, ["../.gitignore", "../.gitlab-ci.yml"]);
         assert_eq!(
@@ -825,7 +926,12 @@ mod tests {
         repo(&root, &["x.yml", "y.yml"]);
         let (p1, p2) = (set(&["*.yml"]), set(&["x.yml"]));
         let claims = [("p1", &p1), ("p2", &p2)];
-        let r = route(inputs(&root, &root, &[]).files, &claims, None).unwrap();
+        let r = route(
+            inputs(&root, &root, &[], WalkOpts::default()).files,
+            &claims,
+            None,
+        )
+        .unwrap();
         assert_eq!(shown(&r), [("y.yml".to_string(), "p1")]);
         assert_eq!(
             r.conflicts,
@@ -839,7 +945,7 @@ mod tests {
             )]
         );
         let explicit = route(
-            inputs(&root, &root, &paths(&["x.yml"])).files,
+            inputs(&root, &root, &paths(&["x.yml"]), WalkOpts::default()).files,
             &claims,
             None,
         );
