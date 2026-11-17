@@ -67,8 +67,17 @@ extra-trusted-public-keys = grburst-pin-toolkit.cachix.org-1:uq+dzxIgqZKNzUHyjno
 
 ### Home Manager
 
+The minimal setup, every plugin in the build (the cached package):
+
 ```nix
 # in your Home Manager modules (the flake input above)
+imports = [ inputs.pin-toolkit.homeManagerModules.default ];
+programs.pin-toolkit.enable = true;
+```
+
+Settings are optional. With some of them:
+
+```nix
 imports = [ inputs.pin-toolkit.homeManagerModules.default ];
 programs.pin-toolkit = {
   enable = true;
@@ -147,6 +156,33 @@ installs `pin-toolkit` only (no `pin-*` aliases):
 ```sh
 cargo install --locked --git https://github.com/GRBurst/pin-toolkit pin-toolkit
 ```
+
+## Usage in a repo
+
+1. `cd` into the repository and look at the plan: `pin-toolkit --dry-run`.
+   It walks the current directory (in a subfolder, only that subtree);
+   `pin-toolkit --repo-root --dry-run` walks the whole repository.
+2. Write the pins with `pin-toolkit`, then review them with `git diff`.
+3. In CI, fail while anything would still change: `pin-toolkit --check`
+   (exit `1`; see [CI image](#ci-image)).
+4. Optional: a `.pin-toolkit.toml` at the git root narrows or extends what
+   is pinned (see [Configuration](#configuration)):
+
+   ```toml
+   version = 1
+   [plugins.gitlab-ci]
+   files = [".gitlab-ci.yml", "ci/**/*.yml"]     # replaces the default globs
+   ignore = ["registry.example.com/legacy/*"]    # never touched
+   image-paths = ["include.*.inputs.image"]      # see Pinning image inputs
+   ```
+
+5. When a registry login fails: `pin-toolkit --debug --dry-run` shows on
+   stderr which credential source was used, never the secret (see
+   [Debugging](#debugging---debug)).
+
+Report paths are relative to the current directory. `files` globs,
+`ignore` patterns and `.pin-toolkit.toml` itself are relative to the git
+root, wherever you run pin-toolkit.
 
 ## CI image
 
