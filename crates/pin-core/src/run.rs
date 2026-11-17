@@ -247,20 +247,34 @@ impl GitlabEnv {
     /// `CI_SERVER_HOST`; else the non-empty `bound` token for `host`; else
     /// anonymous (T-D12, spec §7.3: env bindings win over the global config).
     pub fn auth_for(&self, host: &str) -> GitlabAuth {
+        self.auth_source(host).0
+    }
+
+    /// [`GitlabEnv::auth_for`] with the fixed label of the rule that bound
+    /// it, for the `creds gitlab {host}: {label}` debug line (D66; never
+    /// the value). The label sits next to the rule, so the line cannot
+    /// drift from the rule order.
+    pub fn auth_source(&self, host: &str) -> (GitlabAuth, &'static str) {
         if host == self.primary
             && let Some(t) = &self.gitlab_token
         {
-            return GitlabAuth::Private(t.clone());
+            return (
+                GitlabAuth::Private(t.clone()),
+                "GITLAB_TOKEN (PRIVATE-TOKEN)",
+            );
         }
         if self.ci_server_host.as_deref() == Some(host)
             && let Some(t) = &self.ci_job_token
         {
-            return GitlabAuth::Job(t.clone());
+            return (GitlabAuth::Job(t.clone()), "CI_JOB_TOKEN (JOB-TOKEN)");
         }
         if let Some(t) = self.bound.get(host).filter(|t| !t.is_empty()) {
-            return GitlabAuth::Private(t.clone());
+            return (
+                GitlabAuth::Private(t.clone()),
+                "[hosts] token-env binding (PRIVATE-TOKEN)",
+            );
         }
-        GitlabAuth::Anonymous
+        (GitlabAuth::Anonymous, "anonymous")
     }
 }
 
@@ -560,21 +574,11 @@ impl Ctx {
                 let g = &self.env.gitlab;
                 let mut clients = BTreeMap::new();
                 for host in g.resolve_set() {
-                    let auth = g.auth_for(&host);
-                    self.env.net.trace.emit(|| {
-                        let source = match &auth {
-                            GitlabAuth::Anonymous => "anonymous",
-                            GitlabAuth::Job(_) => "CI_JOB_TOKEN (JOB-TOKEN)",
-                            // auth_for's first rule: GITLAB_TOKEN on the primary.
-                            GitlabAuth::Private(_)
-                                if host == g.primary && g.gitlab_token.is_some() =>
-                            {
-                                "GITLAB_TOKEN (PRIVATE-TOKEN)"
-                            }
-                            GitlabAuth::Private(_) => "[hosts] token-env binding (PRIVATE-TOKEN)",
-                        };
-                        format!("creds gitlab {host}: {source}")
-                    });
+                    let (auth, source) = g.auth_source(&host);
+                    self.env
+                        .net
+                        .trace
+                        .emit(|| format!("creds gitlab {host}: {source}"));
                     let (token, job) = auth.into_parts();
                     let client = GitLabClient::try_new(self.gitlab_base(&host), token, job)
                         .map_err(|e| format!("gitlab: {host}: {e}"))?
@@ -1456,6 +1460,34 @@ mod tests {
             printed.contains(r#"bound: {"gitlab.com": <redacted>, "#),
             "{printed}"
         );
+    }
+
+    /// Review M3 L3: the `creds gitlab` label names the rule auth_for
+    /// applied, also where a later rule would match too.
+    #[test]
+    fn auth_source_names_each_rule() {
+        use GitlabAuth::{Anonymous, Job, Private};
+        const BT: &str = "b0und-s3cr3t";
+        let (com, ex, other) = ("gitlab.com", "gitlab.example.com", "other.example");
+        let mut env = gitlab_env(ex, Some(other), Some("pt"), Some("jt"));
+        env.bound = [ex, other, com]
+            .into_iter()
+            .map(|h| (h.to_string(), BT.to_string()))
+            .collect();
+        let rows = [
+            (ex, Private("pt".into()), "GITLAB_TOKEN (PRIVATE-TOKEN)"),
+            (other, Job("jt".into()), "CI_JOB_TOKEN (JOB-TOKEN)"),
+            (
+                com,
+                Private(BT.into()),
+                "[hosts] token-env binding (PRIVATE-TOKEN)",
+            ),
+            ("unbound.example", Anonymous, "anonymous"),
+        ];
+        for (host, auth, label) in rows {
+            assert_eq!(env.auth_source(host), (auth.clone(), label), "{host}");
+            assert_eq!(env.auth_for(host), auth, "{host}");
+        }
     }
 
     fn vars(kv: &[(&str, &str)]) -> BTreeMap<String, String> {
