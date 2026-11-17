@@ -338,6 +338,32 @@ explicit ones; routes are sorted by display. A walk error (e.g. an unreadable di
 `pin-toolkit: warning: {file}:{line}: {message}`, exit unaffected (review-2 L3, main). Files run
 sequentially (T-D20); the memo (§6.7) makes repeated refs cheap.
 
+**As built (DF1 fix batch 1, D62, D63; `.superpowers/sdd/2026-11-12-df1-fixes/design.md` §1–§2):**
+- **Walk start (D62).** Without PATHS the walk starts at the **current directory**, not the git root:
+  running in a subfolder means "this part of the repo". `--repo-root` (CLI only, global flag, no config
+  or env key) starts it at the git root, the M5d behaviour. `--repo-root` with PATHS → exit 2,
+  `pin-toolkit: --repo-root takes no paths (it chooses where the walk starts)`; `config show` and
+  `plugins` ignore it (they do not walk). Without a git repository root = cwd, so both are the same.
+- **What stays root-relative.** `.pin-toolkit.toml` is still found at the git root, and the `files`
+  globs still match the path relative to the git root (`Input.rel`), wherever the walk starts. (Design
+  §1 also lists the `ignore` patterns here; they match reference keys, not paths, so they are
+  location-independent anyway.) **Display paths stay relative to the cwd** (clickable from where you stand); the
+  owner's option text said "relative to the git root", main overruled that. The D62 rule in words:
+  *the walk starts where you stand; what is matched and configured is anchored at the git root; what
+  is printed is relative to where you stand.*
+- **Gitignore opt-out (D63).** `[walk] gitignore = false` (global or repo file),
+  `PIN_TOOLKIT_GITIGNORE=false` or `--no-gitignore` (presence-only) turn off git's ignore sources:
+  `WalkBuilder::git_ignore(g).git_global(g).git_exclude(g)`. `.ignore` files stay honoured, the
+  per-repo escape hatch. `hidden(false)` and skipping `.git` are unchanged. The flag applies to the
+  default walk and to explicit directories; an explicit file is never filtered. Precedence is the usual
+  global < repo < env < CLI, so `PIN_TOOLKIT_GITIGNORE=true` can turn a repo's `false` back on.
+- **The ignored-directory edge.** A walk that starts inside a git-ignored directory lists its files: the
+  `ignore` crate does not apply a parent's rule to the walk's own start directory (spike
+  `.tmp/df1fix-spike`). Documented as "you asked from there". Anchored parent rules for deeper paths
+  still apply.
+- Code: `walk::WalkOpts { from_root, gitignore }` (default `{ false, true }`),
+  `walk::inputs(cwd, root, paths, opts)`; `lib.rs::run_mode` raises the usage error before the walk.
+
 ### 6.4 Merged report
 
 Toolkit JSON keeps pin-ci's `{results[], summary}` shape and status strings and adds fields. That is
@@ -392,7 +418,7 @@ implements the table; `crates/pin-toolkit/tests/exit_codes.rs` pins it and recom
 ### 6.6 Front-ends
 
 - `pin-toolkit [OPTIONS] [PATHS]…` runs all enabled plugins. `pin-toolkit <plugin> …` runs one plugin, as does the argv[0] alias `pin-<plugin>`. Also `pin-toolkit plugins` (lists compiled-in plugins, kinds, effective enable state) and, from M5e', `pin-toolkit config show [--origin]`.
-- Options: `--dry-run --check --json --update --update-major --min-age-days N --concurrency N --only/--skip <p,…> --kind <p>:<k>=on|off --config FILE --no-config --gitlab-host H`.
+- Options: `--dry-run --check --json --update --update-major --min-age-days N --concurrency N --only/--skip <p,…> --kind <p>:<k>=on|off --config FILE --no-config --gitlab-host H`; added in DF1: `--repo-root --no-gitignore --image-path <PATH> --debug` (see the DF1 as-built list below).
 - **No `pin-ci` legacy mode** (D33). M5d deletes the crate's `[[bin]] pin-ci`. `pin-ci` may remain only as a plain argv[0] alias of `pin-toolkit gitlab-ci` (toolkit flags, config, output and exit codes) if it costs no more than one dispatch entry and one symlink; otherwise it is dropped. The README says which.
 
 **As built (M5d):**
@@ -414,6 +440,20 @@ implements the table; `crates/pin-toolkit/tests/exit_codes.rs` pins it and recom
   exits 2): it lists, exit 0, with the stderr note `pin-toolkit: note: plugin {id} not in this build
   (named by --only/PIN_TOOLKIT_ONLY; a run exits 2)` (M5d final L3, main). `config show` came in M5e'.
 
+**As built (DF1 fix batch 1, D62–D66):** four new options, all `global = true`:
+- `--repo-root`: without PATHS, walk from the git root instead of the cwd (D62, §6.3). CLI only;
+  with PATHS → exit 2.
+- `--no-gitignore`: also walk git-ignored files (D63, §6.3). Presence-only, no positive twin (T-D8);
+  `[walk] gitignore` and `PIN_TOOLKIT_GITIGNORE` are its config and env forms.
+- `--image-path <PATH>` (repeatable): also pin the image-valued key at this dot path, gitlab-ci only
+  (D65). Concatenated with the repo file's `[plugins.gitlab-ci] image-paths` and de-duplicated. An
+  invalid path → exit 2 (`pin-toolkit: --image-path: invalid path "im*ge": "*" must be a whole
+  segment`).
+- `--debug`: diagnostic lines on stderr, prefix `pin-toolkit: debug: ` (D66, §7.3);
+  `PIN_TOOLKIT_DEBUG` is its env form. Not a config-file key, not a `Layer` field, not in
+  `config show`. stdout is byte-identical with and without it.
+- `--concurrency` defaults to **4** (was 8, D64).
+
 ### 6.7 Resolver cache
 
 `Ctx.memo` is in-memory and lasts for one run. It is keyed by `(host, repo, tag)` for digests,
@@ -429,6 +469,25 @@ times, `(host, project, ref)` for GitLab. Errors are cached (`RegError: Clone`, 
 identical lookups are coalesced by `OnceCell::get_or_init`. The registry client's repo-keyed tag-list
 cache was removed (review-1 M1), so the memo is the one result cache; bearer tokens are cached per
 `(host, realm, service, scope)` (review-1 H1).
+
+**As built (DF1 fix batch 1, D64, D67–D69):** three more per-run memos and one piece of shared state,
+all in memory, none on disk:
+- **Credential lookups** are memoised per run by `(host, repository)` (`oci::creds::LookupMemo`, an
+  `Arc<OnceCell<Option<Found>>>` per key): the tier walk (§7.3) and its `creds …` debug line run once
+  per pair; "no credentials" is cached too.
+- **Credential-helper answers** are memoised per run by `(helper name, server)`
+  (`oci::creds::HelperMemo`, shared by every clone of `Helpers`): a helper runs at most once per server
+  per run, lazily, only for a host that challenged; a failure is cached as "no credentials from that
+  step" (D68).
+- **Bearer tokens** are keyed `(host, realm, service, scope, cred_id)`: `cred_id` is the non-secret
+  label of the credentials that obtained the token (tier, path, step, key or helper; `anonymous`
+  without credentials), so per-repository credentials never share a token (D69).
+- **Per-host cooldown** (D64): after a 429/503 schedules a retry, `not_before[host:port]` (port =
+  `port_or_known_default`) keeps the later deadline; every later request to that `host:port` waits
+  first, cut to its own 60 s wait budget. It lives in the client's `Net` (`Arc<Mutex<Cooldown>>`,
+  shared by the client's clones); keys are per `host:port`, so `auth.docker.io` and
+  `registry-1.docker.io` are separate. A give-up sets no cooldown. Not a result cache: the final
+  error after the last attempt is cached by the memo above like any other error.
 
 ### 6.8 Release age
 
@@ -547,8 +606,11 @@ major = false
 [release_age]
 min_days = 0
 unknown = "allow"
+[walk]              # DF1, D63; also allowed in the global file
+gitignore = true    # false: also walk git-ignored files (= --no-gitignore, PIN_TOOLKIT_GITIGNORE=false)
 [plugins.gitlab-ci]
 run = true          # runtime toggle (O1); a plugin not in the build is never run
+image-paths = []    # DF1, D65: more image-valued keys to pin, e.g. ["spec.inputs.image.default"]; repo file only (+ --image-path)
 ignore = ["registry.example.com/legacy/*"]   # refs never touched (concatenated across layers)
 files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]
 gitlab-hosts = ["gitlab.com", "gitlab.example.com"]  # hosts to resolve (not [hosts]); others → skipped (host not enabled). Tokens only if bound globally (§7.3)
@@ -613,6 +675,27 @@ aliases = { stable = "https://charts.helm.sh/stable" }   # name → URL only, ne
 - An explicit path outside the cwd repo pins with the cwd repo's config — documented in the README,
   no code change (M8).
 
+**As built (DF1 fix batch 1, D62–D66):**
+- Global schema: `version = 1` + `json` + `concurrency` + `[walk]` + `[hosts]` (the README and the HM
+  module doc name `json`, `concurrency`, `walk` and `[hosts]`). `concurrency` defaults to **4** (D64)
+  and stays global-only.
+- `[walk] gitignore` (bool, default `true`, D63) in the global **and** the repo file;
+  `WalkTable` is `deny_unknown_fields`. `Layer.gitignore: Option<bool>`, `Effective.gitignore: bool`.
+  `config show` prints `walk.gitignore = true  # default` next to `concurrency` (origin comments as
+  usual, e.g. `# cli` for `--no-gitignore`).
+- `[plugins.gitlab-ci] image-paths` (list of dot paths, default `[]`, D65): repo file only (not in the
+  global schema), concatenated with `--image-path` and de-duplicated; each path is validated at load
+  (`plugins.gitlab-ci.image-paths: {error}`, exit 2). `config show` prints
+  `plugins.gitlab-ci.image-paths = []  # default`.
+- No `walk.root` key: the repo-root walk is `--repo-root` only (D62, §14.1).
+- Env list, complete: `PIN_TOOLKIT_{UPDATE, UPDATE_MAJOR, MIN_AGE_DAYS, RELEASE_AGE_UNKNOWN, CONCURRENCY,
+  JSON, ONLY, SKIP, GITLAB_HOST, CONFIG, GITIGNORE, DEBUG}`. `GITIGNORE` and `DEBUG` are booleans with
+  the existing parser (a bad value → exit 2) and are known names, so they raise no unknown-variable
+  warning. `PIN_TOOLKIT_DEBUG` is not a `Layer` field and has no config-file key (D66).
+- Paths, said explicitly: the repo config file and the `files` globs are relative to the **git
+  root**; report and error paths are relative to the **cwd** (D62); `ignore` patterns match
+  references, not paths.
+
 ### 7.2 Where settings may live
 
 | Setting | Global (HM) | Repo | Env / CLI |
@@ -620,11 +703,15 @@ aliases = { stable = "https://charts.helm.sh/stable" }   # name → URL only, ne
 | `plugins.<p>.run`, `kinds`, `files`, `ignore`, `update`, `release_age`, plugin options | default | ✓ overrides, so CI and local runs agree | ✓ |
 | `concurrency`, output format | ✓ | — | ✓ |
 | **`[hosts]`**: GitLab hosts that may receive tokens, which env var holds each token, helm repo URL → credential env names, CA file, registry aliases/mirrors | **✓ only** | ✗ (exit 2) | ✓ (`--gitlab-host`, `CI_SERVER_HOST`) |
-| secrets | never | never | env, `~/.docker/config.json`/`$DOCKER_CONFIG`, `$HELM_REGISTRY_CONFIG`, `$HELM_REPOSITORY_CONFIG` |
+| secrets | never | never | env and the files of the registry credential-tier table (§7.3 as built, D67: T1 env, T2 `$REGISTRY_AUTH_FILE`, `$DOCKER_CONFIG/config.json`, T3 containers `auth.json`, `~/.docker/config.json`) plus the credential helpers they name (D68); `$HELM_REGISTRY_CONFIG`, `$HELM_REPOSITORY_CONFIG` |
 
 **As built (M5d):** `concurrency` in a repo file is exit 2 with the global-only message, like `[hosts]`
 (``{path}: `{key}` is a global-only key; it is not allowed in a repository config``). The output format,
 `--dry-run`/`--check` and `only`/`skip` have no repo key.
+
+**As built (DF1 fix batch 1):** `walk.gitignore`: global ✓, repo ✓, env/CLI ✓ (`PIN_TOOLKIT_GITIGNORE`,
+`--no-gitignore`). `plugins.gitlab-ci.image-paths`: repo ✓ (not in the global schema), CLI
+`--image-path`. `--repo-root`: CLI only. `--debug`: env/CLI only (`PIN_TOOLKIT_DEBUG`), never a file key.
 
 ### 7.3 Security rule: credentials bind to hosts only in global config or env
 
@@ -684,6 +771,95 @@ construction errors keep their texts. `GITLAB_URI` (D48) joins the primary chain
 is fatal even with `--gitlab-host`, and it never carries `CI_JOB_TOKEN` (D37). `helm-repo`/`oci`
 bindings are validated and shown by `config show` but not consumed yet (M8b / F3). Tests:
 pin-toolkit `credentials.rs` (extended), pin-core `gitlab_hosts.rs`.
+
+**As built (DF1 fix batch 1, D66–D72; design `.superpowers/sdd/2026-11-12-df1-fixes/design.md` §3a, §5,
+§6, §8).** Trust model: argv, the env, `HOME`, the files the env names and binaries in absolute PATH
+directories are trusted; repository content (CI files, component defaults, `.pin-toolkit.toml`, the
+cwd) is not; registry, token and GitLab servers may be hostile.
+
+*Registry credential tiers (D67, owner rule: more specific wins, explicit beats implicit).* The lookup
+key is `(host, repository)`: `host` = `canonical_host` of the image host with its port
+(`index.docker.io`, `registry-1.docker.io` → `docker.io`), `repository` = the API repository
+(`library/alpine` for Hub official images).
+
+| tier | source (in order) | condition |
+|---|---|---|
+| T1 per-host explicit env | `GITHUB_TOKEN` → ghcr.io (Bearer); `DOCKERHUB_USER`+`DOCKERHUB_TOKEN` → docker.io (Basic) | non-empty |
+| T2 explicitly named files | 1. `$REGISTRY_AUTH_FILE` 2. `$DOCKER_CONFIG/config.json` | variable set, non-empty, **absolute** path |
+| T3 default files (containers-auth.json(5) order) | 1. `$XDG_RUNTIME_DIR/containers/auth.json` 2. `$XDG_CONFIG_HOME/containers/auth.json`, or `$HOME/.config/containers/auth.json` when `XDG_CONFIG_HOME` is unset, empty or relative 3. `$HOME/.docker/config.json`, only while `DOCKER_CONFIG` is **unset** | `XDG_RUNTIME_DIR`/`XDG_CONFIG_HOME` absolute; `HOME` non-empty |
+
+- A relative or empty location value is ignored. A set `DOCKER_CONFIG` hides `~/.docker/config.json`,
+  even a relative one (as with Docker). `DOCKER_AUTH_CONFIG` is not read.
+- Within one file, the first step that yields wins: `credHelpers[host]` > repository-path `auths` keys
+  (longest path-segment prefix first; an unusable entry is skipped with a debug line) > `credsStore` >
+  host `auths` keys (the existing exact spellings first, then other keys that normalise to the host,
+  by raw key; the first present entry decides, no fall-through). Keys are normalised once
+  (`normalise_key`: scheme → host key, `<docker alias>/v1` → `docker.io`, `h/ns/repo` → repo-path
+  key); `credHelpers` keeps host keys only.
+- Across files there is **no merge**: the first file (or T1 source) that yields for `(host, repository)`
+  wins. Missing, unreadable or invalid-JSON files are skipped.
+- Deviations, documented in the README: a `credsStore` miss falls through to host `auths` (Docker
+  would stop); `$REGISTRY_AUTH_FILE` does not hide the other files (containers would).
+- `identitytoken` (D70): a non-empty one beats `auth` and username+password in the same entry, and a
+  helper answer with `Username = "<token>"` is one too. It is an OAuth2 refresh token:
+  `POST {realm}` with `grant_type=refresh_token`, no GET fallback (`az acr login` writes both fields).
+- Token cache key (D69) = `(host, realm, service, scope, cred_id)` (§6.7): a token is reused only with
+  the credentials that obtained it, and tokens never leave their host.
+
+*Credential helpers (D68, D72).* `docker-credential-<name> get` with `name` ∈ `[A-Za-z0-9_.-]+`,
+named only by the trusted files above:
+- Found in **absolute** `PATH` directories only, so a repository's `./docker-credential-x` never runs.
+- Isolation: `env_clear()` plus an allow-listed environment taken from the run's env map, never the
+  inherited process environment: fixed names (`HOME`, `USER`, `LANG`, `TZ`, `TMPDIR`, display and
+  D-Bus, GnuPG and `SSH_AUTH_SOCK`, the proxy and CA-bundle variables, `DOCKER_CONFIG`) and prefixes
+  (`XDG_`, `LC_`, `AWS_`, `CLOUDSDK_`, `GOOGLE_`, `AZURE_`, `PASSWORD_STORE_`); `PATH` rebuilt from its
+  absolute entries only; pin-toolkit's own credential variables (`GITLAB_TOKEN`, `CI_JOB_TOKEN`,
+  `GITHUB_TOKEN`, `DOCKERHUB_*`, `[hosts]` token variables) are never passed. cwd = `HOME`, else `/`,
+  so a repository-planted `./gpg` or `./gcloud` is never found. pin-core still reads no process
+  environment (`ResolverEnv.helper_env`, `run::HelperEnv`).
+- Protocol: the server (validated host syntax) on stdin, no shell, no argv interpolation; stderr
+  discarded; stdout capped at 64 KiB and never logged; 30 s timeout measured without joining the
+  reader thread; fixed failure reasons; failure = no credentials from that step. Lazy per challenged
+  host, memoised per run (§6.7).
+- A helper that times out or overflows is killed and reaped; its own children are not (no process-group
+  kill without libc and `unsafe`, D72). The run stays bounded because the reader is never joined.
+- Credentials a helper returns for host H are used only for requests to H.
+
+*Redirects and origins (D71): credentials stay on their origin.* One shared client builder:
+- No request with a body and no token-endpoint request follows a cross-origin 307/308.
+- Bodiless registry requests (manifests, tags, Hub API) follow same-origin redirects and cross-origin
+  301–303/307/308, with `Authorization` stripped (reqwest strips it on a host/port change).
+- The token endpoint follows same-origin redirects and cross-origin 301–303 only (POST → GET drops the
+  body).
+- The GitLab client follows same-origin redirects only, plus the same-host http → https upgrade
+  (`PRIVATE-TOKEN`/`JOB-TOKEN` are custom headers that reqwest would forward).
+- None follows https → http or more than 10 redirects; none sends `Referer`.
+- A 401 from another origin than the request is refused; tag-list paging never leaves the base origin;
+  an https registry never uses an http token realm.
+- A refused redirect reads `redirect to {origin} refused ({why})`.
+
+*Debug output (D66), an allow-list by construction.* `--debug`/`PIN_TOOLKIT_DEBUG` lines go to stderr
+with the prefix `pin-toolkit: debug: `: `http {METHOD} {url} -> {code}` (+ `www-authenticate: {www}`),
+`retry …`, `cooldown …`, `creds {host}/{repo}: {source}` or `none (searched: …)`,
+`helper docker-credential-{name} for {server}: {reason}`, `creds gitlab {host}: …`.
+- `{url}` = `redact_url` over `reqwest::Url`: userinfo and fragment dropped, every query value outside
+  `{service, scope, page_size, page, per_page, n, last, search}` printed as `REDACTED` (also in a
+  `www-authenticate` realm).
+- `{www}`: control and invisible-format (bidi) characters → `?`, cut to 512 bytes on a char boundary.
+- Never printed: request headers (`Authorization`, `PRIVATE-TOKEN`, `JOB-TOKEN`), request or response
+  bodies, credential values, helper stdout/stderr, serde or io error texts; reqwest errors are printed
+  `without_url()`.
+- `Trace::emit` replaces every control or invisible-format character of a line with `?` (code review
+  M5 L1), so a server-chosen or repository-chosen value cannot drive the terminal.
+- Leak tests: pin-toolkit `tests/debug.rs` plants `SECRET-VALUE` in every credential source and in a
+  token realm query, on the success, 401 and invalid-JSON paths.
+
+*Terminal output (code review M5 P1).* The human report on stdout and every stderr text that echoes
+repository values (file paths, references, reasons, follow-ups, per-file errors, warnings, notices,
+fatal errors) escape control characters (C0/C1, incl. ESC, BEL, CR, newline) and invisible-format
+characters (bidi overrides) visibly as `\u{1b}` (`pin_core::term::escape`). JSON output is unchanged
+(serde already escapes controls). Tests: pin-core `term::tests`, `report::tests::human_render_escapes_controls`;
+pin-toolkit `tests/terminal.rs`.
 
 ## 8. Packaging and distribution
 
@@ -960,6 +1136,17 @@ GitHub repo, and M5e' precedes M6 because the HM module writes the global config
 | D59 | Release gates: `tag-version` requires the tag commit to be an ancestor of `origin/main`; `create-release` fails on a published release and on `gh` errors other than "release not found"; `manifest` needs `[images, binaries]` so `:<ver>` and `:latest` appear only after every asset exists; a tag with `-` is a pre-release and never moves `:latest` | M6 review (code-review-m4-m6 B-M2, B-M4, N4), fixes cd3c021 | a tag from a branch cannot release; a published release is never modified by CI; a failed binaries job leaves no public tag to rewrite |
 | D60 | gitlab-ci scope of this repository: `.pin-toolkit.toml` sets `[plugins.gitlab-ci] files = [".gitlab-ci.yml", ".gitlab/ci/**/*.yml"]`, which replaces the defaults, so the repo-wide run checks only the real CI config; `ci/.gitlab-ci.yml` (the oracle's input) stays unpinned. No `ignore` entries (they are per reference, not per file) and no `.ignore` file (it would hide `ci/` from rg and fd) | orchestrator (DF1 design §1 fact 2, §2.1) | a repo-wide walk must neither pin the oracle sample nor hide it from developers' tools |
 | D61 | Tag job without a digest: `release-image` takes the pipeline input `spec:inputs:release-tag` (default `$CI_COMMIT_TAG`) and `image: ghcr.io/grburst/pin-toolkit:$[[ inputs.release-tag \| expand_vars \| truncate(1,64) ]]` (drops the `v`, GHCR tags have none); `when: delayed` and `start_in: 45 minutes` sit in its rule (never at job level); no CI/CD variable. Fallback (B), not built: the release tarball and its `.sha256` fetched in the digest-pinned ECR alpine, `sha256sum -c`, same delay; the owner switches only if gitlab.com rejects (A). `ci.yml` stays untouched | orchestrator (DF1 design §10 #1–2, §3) | the image is the artefact under test and is not there when the tag pipeline starts; the 45-minute delay is about 3× the measured 16-minute release run. Unverified on gitlab.com until the first `v*` tag (owner) |
+| D62 | Without PATHS the walk starts at the current directory; `--repo-root` (CLI only, no PATHS) starts at the git root. Repo config, `files` globs and `ignore` stay relative to the git root; display paths stay relative to the cwd. | owner (DF1 2026-11-12), main | Running in a subfolder means "this part"; cwd-relative paths stay clickable. |
+| D63 | `[walk] gitignore = false` (global + repo), `PIN_TOOLKIT_GITIGNORE`, `--no-gitignore` turn off git's ignore sources (.gitignore, info/exclude, global excludes); `.ignore` files stay honoured. | owner, planner | Opt-out for generated-but-pinned files; `.ignore` remains the per-repo hatch. |
+| D64 | Default concurrency 4. HTTP 429/503 are retried: ≤4 attempts, `Retry-After` (seconds/HTTP-date) honoured up to 30 s (longer, or a delta that overflows: give up at once), else 1 s·2ⁿ⁻¹ (cap 8 s) with half jitter, 60 s wait budget per request (cooldown waits included), a cooldown per `host:port` that keeps the later deadline; the final error text is unchanged; one debug line per retry, give-up and cooldown wait. Clock injected for tests. | owner, main, planner, plan review | public.ecr.aws rate-limited after 2 lookups; Hub's hourly limit must fail fast. |
+| D65 | Image-valued keys outside `image:`/`services:` are pinned only via `[plugins.gitlab-ci] image-paths` / `--image-path` (dot keys, `*` = one key or index segment, every YAML document), as kind `image`, and only on scalars no built-in rule claims. Not built in. | owner rule, main | Inputs named *image* often hold non-images; pinning a component default changes every consumer; built-in kinds and include refs must not be stolen. |
+| D66 | `--debug` / `PIN_TOOLKIT_DEBUG` print HTTP, retry, cooldown and credential-source lines to stderr (live), built from an allow-list (URLs redacted via `reqwest::Url`); never secrets, auth headers, bodies, helper output or serde/io texts; not a config-file key. | owner, main | Diagnose auth and rate limits without leaking. |
+| D67 | Registry credential tiers: T1 per-host env > T2 `$REGISTRY_AUTH_FILE`, `$DOCKER_CONFIG/config.json` > T3 `$XDG_RUNTIME_DIR/containers/auth.json`, `$XDG_CONFIG_HOME` (else `~/.config`)`/containers/auth.json`, `~/.docker/config.json` (only while DOCKER_CONFIG is unset). Relative location values are ignored. Within a file: credHelpers[host] > repo-path auths (longest prefix) > credsStore > host auths (today's spellings first, then other host keys by raw key; the first present decides). Keys are normalised (scheme → host key, `<docker alias>/v1/` → docker.io), and so is the lookup host. First file that yields wins; no cross-file merge. Deviations: a store miss falls through (Docker would not); `$REGISTRY_AUTH_FILE` does not hide the other files (containers would). | owner, main, plan review | More specific wins; explicit beats implicit; containers-auth.json(5) order. |
+| D68 | Credential helpers: `docker-credential-<[A-Za-z0-9_.-]+> get`, found in absolute PATH dirs only, run with `env_clear()` plus an allow-listed environment (absolute PATH only, never pin-toolkit's own credential variables) and HOME (else `/`) as cwd; server on stdin, stderr discarded, stdout ≤64 KiB never logged, 30 s timeout without joining the reader, fixed failure reasons; lazy per challenged host, memoised per run per (helper, server); failure = no credentials from that step. | owner, planner, main (H3, H4) | Docker-compatible; cannot run repo-planted binaries or tools; cannot leak via logs; a forking helper cannot stall the run. |
+| D69 | Bearer token cache key = (host, realm, service, scope, credential identity). | owner, planner | Per-repo credentials must not share a token when a registry's scope is not per repo. |
+| D70 | A non-empty `identitytoken` (config, beating `auth` and username+password in the same entry; or helper `<token>`) is an OAuth2 refresh token: `POST realm grant_type=refresh_token`; no GET fallback. | brief, planner, main (H1) | Docker/distribution semantics; `az acr login` writes both fields, and only the refresh token works. |
+| D71 | Credentials stay on their origin: one shared client builder; no request with a body and no token-endpoint request follows a cross-origin 307/308; bodiless registry requests (manifests, tags, Hub API) follow same-origin redirects and cross-origin 301–303/307/308 (Authorization stripped), the token endpoint same-origin and cross-origin 301–303 only, the GitLab client same-origin only plus the same-host http → https upgrade; none follows https → http or more than 10 redirects, none sends Referer; a 401 from another origin than the request is refused; tag-list paging never leaves the base origin; an https registry never uses an http token realm; a refused redirect says `redirect to {origin} refused ({why})`. (Revised after the M3r security review, H1: registry.k8s.io 307s cross-origin.) | main (plan review H2), planner | reqwest strips only Authorization/Cookie cross-host; custom headers (PRIVATE-TOKEN) and 307/308 bodies (refresh token) would follow. |
+| D72 | A helper that times out or overflows its output cap is killed and reaped; its own children are not (no process-group kill without libc and `unsafe`); the run is bounded regardless, because the reader thread is never joined. | main (plan review H4), planner | No new dependency or unsafe code; the timeout guarantee holds. |
 
 ## 13. Owner answers
 
@@ -989,7 +1176,7 @@ Open for the owner: retiring the oracle, decided after DF1 (D29).
 - Whether the `pin-ci` alias is kept (§6.6). The lazy-init primitive (`OnceCell` suffices).
 - Filing the saphyr-parser quoted-span bug upstream; drop the re-scan once a fixed release is pinned.
 - Whether `devShells.default` replaces devenv. Do not remove devenv without asking.
-- Hub API rate-limit handling (backoff or a clear `unresolved`).
+- ~~Hub API rate-limit handling (backoff or a clear `unresolved`).~~ **Done in DF1 fix batch 1 (D64):** 429/503 retried for every registry, token, Hub-API and GitLab request (≤ 4 attempts, `Retry-After` honoured up to 30 s, longer gives up at once, as Hub's hourly limit needs; else jittered backoff; 60 s wait budget; per-host cooldown); the final error text is unchanged.
 - DF1 (observed 2026-11-17, not fixed there): `include: - component: <host>/<path>@<ver>` is not pinned (G1, C3b; `crates/pin-gitlab-ci/src/discover.rs` asserts no targets for it). The DF1 smoke therefore pins a root `component:` fixture, not a pipeline. When G1 lands, change `ci/smoke/pins.yml`, the `pinned: 4` literal and the `has` lines in `ci/smoke/smoke.sh`.
 
 ### 14.1 Carry-overs from the code reviews (M5a–c: `.superpowers/sdd/2026-11-10-m5abc/code-review.md`; M5c-y below)
@@ -1017,3 +1204,21 @@ Open for the owner: retiring the oracle, decided after DF1 (D29).
   - **M7:** multi-plugin human lines, walked files claimed by 2+ plugins and per-plugin JSON errors are exercised only with fake plugin ids until a second plugin exists; add end-to-end rows then.
   - **Before M8:** per-finding splice validation (the first item of this list).
   - **M6 close-out, later (not in M6):** A-L3 static dependency size (a `pushFilter` for the static deps closure, and the Cachix budget); the strip decision (the binaries keep `.symtab`; a full strip saves 22% and drops backtrace symbol names; owner decision, §8.1); N3 per-architecture attestations (only the index digest is attested today, §8.4); N5 environment-scoped secrets (move `CACHIX_AUTH_TOKEN` into an environment restricted to `main` and `v*`, D57); the plugin-order canonicalisation in `nix/package.nix` (`lib.naturalSort (lib.unique plugins)`) is untested with more than one plugin, because only `gitlab-ci` exists.
+- **DF1 fix batch 1 (design `.superpowers/sdd/2026-11-12-df1-fixes/design.md` §10, plan `docs/plans/df1-fixes-1.md`), not done by design:**
+  - A `[hosts."<h>"] kind = "oci"` credential binding (`username-env`/`password-env`), if ever added, sits **above T1** (§7.3 tier table).
+  - Cross-file specificity merge (a more specific key in a later file) is not done, by design (D67). Revisit only on demand.
+  - Retry on transport errors and other 5xx (502/504) is not done (D64).
+  - "Give up on a host for the rest of the run after its first give-up" (plan review L5) is not done; the worst case (3 retry waits within the 60 s budget plus 4 × the 30 s client timeout per request) is in the README Rate limits section.
+  - Credential helpers on Windows (`.exe`, `PATHEXT`) are unsupported. containers `registries.conf` `credential-helpers` is not read.
+  - Killing a timed-out helper's process group (needs libc; D72).
+  - Host `auths` keys beyond the exact spellings are ordered by raw key, not file order (serde_json `preserve_order` is off).
+  - A `walk.root` config default (repo-root walk per repo or user) is not added; `--repo-root` is CLI only (D62).
+  - Manual test: real helpers (`desktop`, `pass`, `secretservice`, `gcloud`, `ecr-login`) under the `HelperEnv` allow-list (a missing variable shows as `exit status 1` in `--debug`) and a real ACR refresh token. Wiremock and script helpers cover only the protocol.
+- **DF1 code-review nits, open** (reviews `.superpowers/sdd/2026-11-12-df1-fixes/code-review-m3.md`, `code-review-m4ab.md`, `code-review-m4c.md`, `code-review-m5.md`, report `report-m4c-fixes-m5a.md`):
+  - *Retry (m3 N2, N3, N8):* public `RetryPolicy` knobs can panic with a custom policy (NaN jitter in `backoff`'s `mul_f64`; `clock.now() + wait` overflow with a `Duration::MAX` budget or cap); unreachable from the toolkit, fix with an `is_finite` guard and `checked_add`. An IMF-fixdate before 1970 counts as unparseable (backoff) instead of "past date = 0"; harmless. The shared cooldown removes the jitter: waiters on one host wake together; acceptable at concurrency 4.
+  - *Error texts (m3 N7, m4ab N7):* `token endpoint returned {status} at {realm}` and `token response has no token field: {realm}` echo the realm with its query (the debug lines redact it): use `redact_url`. `token response unreadable: {e}` / `token response is not JSON: {e}` embed reqwest/serde texts; serde never quotes the input (pinned by `tests/debug.rs::failure_paths_leak_no_secret`).
+  - *Tests (m3 N5, m5a report):* `tests/retry.rs::transport_error_line_has_no_url_query` binds port 0 and drops it, so a parallel MockServer may take the port; use `127.0.0.1:1`. No pin-core test asserts the `{label} auths["{key}"]: unusable entry` debug line.
+  - *Credentials (m4ab N1, N4, N6, N8; m5 N4):* `cred_id` is built from the lossy `printable(raw)` key; build it from the raw key (`{tier}\0{label}\0{raw}`), unreachable today. `term::is_invisible_format` misses U+0600–0605, U+06DD, U+070F, U+08E2, U+110BD, U+110CD, U+13430–1343F, U+1BCA0–1BCA3, U+1D173–1D17A, U+E0001, the tag block U+E0020–E007F, and U+2028/2029. After a same-host http → https upgrade the authenticated retry targets the original http URL; unreachable (bases are https, `base_urls` is test-support only). `is_docker_hub` omits `registry-1.docker.io`, so `registry-1.docker.io/alpine` looks up `docker.io/alpine`, not `library/alpine` (pre-existing). A raw `auths` key is printed verbatim in `creds` lines (only made printable): a hand-written `https://u:p@host/v1/` key prints its userinfo; route URL-like keys through `redact_url`.
+  - *Helpers (m4c N1, N2, N5, N6; m5a report):* the PATH probe (`is_exec_file`) runs on the runtime thread outside the helper timeout, so a hung network mount in PATH stalls the run (Docker's LookPath too). A helper that answers but leaves a background process holding stdout loses its answer and times out after 30 s (Docker would hang); the README could say so. Absolute PATH dirs, `HOME` or `DOCKER_CONFIG` inside the scanned repo (e.g. `CI_PROJECT_DIR/bin`, direnv `PATH_add`) make the repo trusted; no filtering. A dropped lookup future leaves its `OnceCell` empty, so a later lookup may run the helper again; unreachable (futures are joined, never cancelled). The helper debug line prints `{server}` unbounded, also in the over-1 KiB refusal (neutralised by `Trace::emit`, still unbounded).
+  - *Toolkit (m5 N3, N5, L5, P1):* `PIN_TOOLKIT_DEBUG` is parsed twice (`env::layer` and `run_mode`); carry the bool in `Loaded`. `show.rs` hard-codes `id == "gitlab-ci"` for `image-paths`. `image-paths` are validated at load and parsed again in `enable.rs` (`expect` since review M5 L5); parse once and carry `ImagePaths` in `PluginLayer`/`Effective`. `config show` quotes values as TOML, which escapes controls but lets bidi characters through; a fatal error text is escaped per line, so a raw newline inside a value still splits it.
+  - *Tests (M5b note):* the toolkit tests write their scratch repositories under `crates/pin-toolkit/.tmp` (`tests/support`, from `CARGO_MANIFEST_DIR`; git-ignored), not under `target/` as the plan invariant says; move them to `CARGO_TARGET_TMPDIR`.
