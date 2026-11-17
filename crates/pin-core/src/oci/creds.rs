@@ -547,6 +547,11 @@ pub(crate) async fn run_helper(
 /// The most helper stdout that is read (design §6.5).
 const HELPER_STDOUT_CAP: usize = 64 * 1024;
 
+/// The longest server a helper gets on stdin (review L1): the write is
+/// outside the deadline, so it must fit any pipe buffer. A registry host
+/// with its port is far shorter.
+const HELPER_SERVER_CAP: usize = 1024;
+
 fn timed_out(timeout: Duration) -> String {
     format!("timed out after {}s", timeout.as_secs_f64())
 }
@@ -609,6 +614,9 @@ fn run_helper_blocking(
     use std::io::{Read, Write};
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Instant;
+    if server.len() > HELPER_SERVER_CAP {
+        return Err("server over 1 KiB".to_string());
+    }
     let deadline = Instant::now() + timeout;
     let mut child = spawn_helper(program, env, cwd)?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -1513,6 +1521,26 @@ mod tests {
             let elapsed = start.elapsed();
             assert_eq!(r, want);
             assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+
+        /// Review L1: the stdin write is outside the deadline, so a
+        /// server over 1 KiB (which could fill the pipe of a helper that
+        /// does not read stdin) is refused before the spawn; 1 KiB passes.
+        #[test]
+        fn helper_server_over_1_kib_never_runs() {
+            let dir = scratch("helper-server-cap");
+            let marker = dir.join("marker");
+            let body = format!(": > '{}'\n{}", marker.display(), answer_user("ok"));
+            let prog = script(&dir, "docker-credential-x", &body);
+            let r = run_helper_blocking(&prog, &"a".repeat(1024), &env(&[]), &dir, T);
+            assert_eq!(user(r), "ok");
+            std::fs::remove_file(&marker).unwrap();
+            for len in [1025, 200 * 1024] {
+                let r = run_helper_blocking(&prog, &"a".repeat(len), &env(&[]), &dir, T);
+                assert_eq!(r, Err("server over 1 KiB".to_string()), "{len}");
+                assert!(!marker.exists(), "the helper ran for {len}");
+            }
             std::fs::remove_dir_all(&dir).ok();
         }
 
