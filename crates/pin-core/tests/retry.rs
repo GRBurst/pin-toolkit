@@ -219,6 +219,46 @@ async fn budget_caps_total_wait() {
     fast(start);
 }
 
+/// Review L1: a give-up sets no cooldown, so a later request to the same
+/// host is sent at once (Hub's `Retry-After: 3600` must not cost every
+/// later lookup its wait budget).
+#[tokio::test]
+async fn give_up_sets_no_cooldown() {
+    let start = Instant::now();
+    // Over the Retry-After cap.
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "60"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let clock = fake();
+    let c = client(&server, net(&clock));
+    for _ in 0..2 {
+        assert!(c.digest(&alpine()).await.is_err());
+    }
+    assert!(clock.slept().is_empty(), "{:?}", clock.slept());
+    // After the last attempt.
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(429))
+        .expect(8)
+        .mount(&server)
+        .await;
+    let clock = fake();
+    let c = client(&server, net(&clock));
+    for _ in 0..2 {
+        assert!(c.digest(&alpine()).await.is_err());
+    }
+    assert_eq!(
+        clock.slept(),
+        vec![ms(500), s(1), s(2), ms(500), s(1), s(2)]
+    );
+    fast(start);
+}
+
 #[tokio::test]
 async fn token_endpoint_retry_429() {
     let start = Instant::now();
