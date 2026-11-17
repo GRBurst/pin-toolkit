@@ -579,3 +579,123 @@ async fn no_image_paths_no_new_targets() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].line, 6);
 }
+
+// ---- G1 (C3b): include components resolve like the root `component:` -----
+
+/// Table V (Design notes §E.3): every value class the component policy sees.
+const COMPONENT_VALUES: [&str; 10] = [
+    "gitlab.com/g/p/c@1.0.0",
+    "gitlab.com/g/p/c@main",
+    "gitlab.com/g/p/c@~latest",
+    "gitlab.com/g/p/c@1.0",
+    "gitlab.com/g/p/c@e3262fdd0914fa823210cdb79a8c421e2cef79d8",
+    "other.example.com/g/p/c@1.0.0",
+    "$CI_SERVER_FQDN/g/p/c@1.0.0",
+    "$CI_SERVER_HOST/g/p/c@1.0.0",
+    "gitlab.com/g/missing/c@1.0.0",
+    "gitlab.com/g/p/c",
+];
+
+fn component_ctx(fakes: &common::Fakes) -> Ctx {
+    Ctx::new(Default::default(), 0, env()).with_gitlab("gitlab.com", Ok(gitlab_client(fakes)))
+}
+
+/// G1 property P-equiv (guard, green at RED): for every value of V, the
+/// include form and the root form have equal (kind, status, reason, new)
+/// and the same comment text; the include edits stay on the component line
+/// and leave the `inputs:` bytes unchanged.
+#[tokio::test]
+async fn include_component_resolves_like_root_component() {
+    let fakes = start_fakes().await;
+    for v in COMPONENT_VALUES {
+        let include = format!("include:\n  - component: {v}\n    inputs:\n      stage: build\n");
+        let root = format!("component: {v}\n");
+        let fi = resolve_one(&component_ctx(&fakes), &include).await;
+        let fr = resolve_one(&component_ctx(&fakes), &root).await;
+        let key = |f: &pin_core::plugin::Finding| {
+            let comment: Vec<&Splice> = f.edits.iter().filter(|e| e.start == e.end).collect();
+            (
+                f.kind,
+                f.status,
+                f.reason.clone(),
+                f.new.clone(),
+                comment.iter().map(|e| e.text.clone()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(key(&fi), key(&fr), "{v}");
+        assert_eq!(fi.kind, "component", "{v}");
+
+        // every include edit lies inside the component line (line 1)
+        let line_start = include.find("  - component").unwrap();
+        let line_end = include.find("\n    inputs").unwrap();
+        for e in &fi.edits {
+            assert!(
+                line_start <= e.start && e.end <= line_end,
+                "{v}: {e:?} outside the component line"
+            );
+        }
+        let edited = pin_core::edit::apply(&include, &fi.edits);
+        assert!(
+            edited.ends_with("    inputs:\n      stage: build\n"),
+            "{v}: {edited:?}"
+        );
+    }
+}
+
+/// G1 (C3b): a block include item pins like the root form: the token span
+/// is replaced and `  # 1.0.0` is inserted at the line end.
+#[tokio::test]
+async fn include_component_pin_has_replacement_and_comment() {
+    let fakes = start_fakes().await;
+    let text = "include:\n  - component: gitlab.com/g/p/c@1.0.0\n";
+    let f = resolve_one(&component_ctx(&fakes), text).await;
+    let sha = fake_hex("g%2Fp@1.0.0", 40);
+    let start = text.find("gitlab.com").unwrap();
+    let end = start + "gitlab.com/g/p/c@1.0.0".len();
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    assert_eq!(
+        f.edits,
+        [
+            Splice::replace(start, end, format!("gitlab.com/g/p/c@{sha}")),
+            Splice::insert(text.len() - 1, "  # 1.0.0"),
+        ]
+    );
+}
+
+/// G1 (R6): `component` off drops the include component; a sibling
+/// `project`/`ref` item stays an include target.
+#[tokio::test]
+async fn include_component_kind_off() {
+    let p = GitlabCi;
+    let text = "include:\n  - project: g/p\n    ref: main\n  - component: gitlab.com/g/p/c@1.0.0\n";
+    let mut off = KindSet::defaults(&KINDS);
+    off.set("component", false);
+    let targets = p.scan(Path::new("x.yml"), text, &off).unwrap();
+    assert_eq!(targets.len(), 1, "{targets:?}");
+    assert!(matches!(&targets[0], PinTarget::IncludeRef { value, .. } if value == "main"));
+}
+
+/// G1 (T-D17): the `ignore` key of a quoted include component is the value
+/// with quotes stripped, as for the root form.
+#[test]
+fn include_component_ignore_key() {
+    let p = GitlabCi;
+    let text = "include:\n  - component: \"gitlab.com/g/p/c@1.0.0\"\n";
+    let targets = p
+        .scan(Path::new("x.yml"), text, &KindSet::defaults(&KINDS))
+        .unwrap();
+    assert_eq!(
+        p.ignore_key(&targets[0]).as_deref(),
+        Some("gitlab.com/g/p/c@1.0.0")
+    );
+}
+
+/// G1 host gate (D45 path): a host outside the enabled set builds no client.
+#[tokio::test]
+async fn include_component_other_host_builds_no_client() {
+    let ctx = Ctx::new(Default::default(), 0, env());
+    let f = resolve_one(&ctx, "include:\n  - component: other.example/g/p/c@1.0.0\n").await;
+    assert_eq!(f.status, Status::Skipped);
+    assert_eq!(f.reason.as_deref(), Some("host not enabled: other.example"));
+    assert_eq!(ctx.resolvers_built(), Vec::<&str>::new());
+}
