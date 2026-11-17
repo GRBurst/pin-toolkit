@@ -245,6 +245,13 @@ async fn manifest_redirect_cross_origin_307_followed() {
     authed_cross_origin_hop(307).await;
 }
 
+/// L2: `Authorization` is gone after an allowed cross-origin 302 (pins
+/// reqwest's header stripping against a dependency bump).
+#[tokio::test]
+async fn auth_stripped_on_cross_origin_302() {
+    authed_cross_origin_hop(302).await;
+}
+
 /// H1: tags/list follows a cross-origin 307 too.
 #[tokio::test]
 async fn tags_redirect_cross_origin_307_followed() {
