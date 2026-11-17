@@ -421,7 +421,7 @@ fn global_precedence_global_repo_env_cli() {
     };
 
     let none = load_in(&root, &root, &["pin-toolkit"], &[]).unwrap();
-    assert_eq!((none.concurrency, none.json), (8, false), "no global file");
+    assert_eq!((none.concurrency, none.json), (4, false), "no global file");
     assert!(none.hosts.is_empty() && none.update.enabled);
 
     // No key is allowed in both files (a repo `concurrency`/`hosts` is exit
@@ -518,7 +518,7 @@ fn global_no_config_skips_global_and_repo() {
     let xdg = global_file(&root, "version = 1\nconcurrency = 2\n");
     let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
     let eff = load_in(&root, &root, &["pin-toolkit", "--no-config"], &vars).unwrap();
-    assert_eq!(eff.concurrency, 8, "a valid global file is skipped too");
+    assert_eq!(eff.concurrency, 4, "a valid global file is skipped too");
 }
 
 #[test]
@@ -570,9 +570,9 @@ fn global_file_discovery() {
     let (xdg, home) = (abs("xdg"), abs("home"));
 
     // Missing file = no layer (not an error), whichever variable names it.
-    assert_eq!(concurrency(&[("XDG_CONFIG_HOME", &xdg)]), 8);
-    assert_eq!(concurrency(&[("HOME", &home)]), 8);
-    assert_eq!(concurrency(&[]), 8, "neither variable set");
+    assert_eq!(concurrency(&[("XDG_CONFIG_HOME", &xdg)]), 4);
+    assert_eq!(concurrency(&[("HOME", &home)]), 4);
+    assert_eq!(concurrency(&[]), 4, "neither variable set");
 
     write(
         &root,

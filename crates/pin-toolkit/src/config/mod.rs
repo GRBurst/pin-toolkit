@@ -18,7 +18,7 @@ pub mod global;
 pub mod repo;
 
 /// The default `--concurrency`.
-pub const DEFAULT_CONCURRENCY: usize = 8;
+pub const DEFAULT_CONCURRENCY: usize = 4;
 
 /// A plugin id list (`--only`/`--skip`, `PIN_TOOLKIT_ONLY`/`_SKIP`): items
 /// trimmed, empty items dropped; nothing left = unset (T-D7, review-2 L1,
@@ -603,7 +603,7 @@ mod tests {
         assert!(e.check && e.dry_run, "check ⇒ dry_run");
 
         let d = Effective::fold(&[]);
-        assert_eq!(d.concurrency, 8);
+        assert_eq!(d.concurrency, 4);
         assert!(d.gitignore, "walk.gitignore defaults to true");
         assert_eq!(d.update, UpdatePolicy::default());
         assert!(!d.json && !d.dry_run && !d.check);

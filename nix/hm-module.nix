@@ -97,13 +97,13 @@ in
       default = { };
       example = lib.literalExpression ''
         {
-          concurrency = 8;
+          concurrency = 4;
           hosts."gitlab.example.com" = { kind = "gitlab"; token-env = "GITLAB_EXAMPLE_TOKEN"; };
         }
       '';
       description = ''
         The global configuration file `pin-toolkit/config.toml` (`version = 1`
-        is added): `json`, `concurrency` and `[hosts]`. Environment-variable
+        is added): `json`, `concurrency`, `walk` and `[hosts]`. Environment-variable
         names only, never secret values (the Nix store is world-readable).
       '';
     };

@@ -222,7 +222,7 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--update` | bump versioned references to the latest compatible stable tag before pinning |
 | `--update-major` | with `--update`, also allow a higher major version |
 | `--min-age-days <N>` | with `--update`, skip candidates younger than N days (`0` = off, the default; recommended `14`) |
-| `--concurrency <N>` | max resolutions in flight per file (default `8`) |
+| `--concurrency <N>` | max resolutions in flight per file (default `4`) |
 | `--only <P,…>` | run only these plugins |
 | `--skip <P,…>` | do not run these plugins |
 | `--kind <P:K=on\|off>` | turn one kind on or off, repeatable (e.g. `--kind gitlab-ci:service=off`) |
@@ -478,7 +478,7 @@ The file may set only the scalar keys `version`, `json` and
 ```toml
 version = 1              # required, must be 1
 
-concurrency = 2          # = --concurrency (default 8)
+concurrency = 2          # = --concurrency (default 4)
 json = true              # = --json
 
 [hosts.<host>]           # one table per host, a plain host with optional :port

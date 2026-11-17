@@ -81,7 +81,7 @@ pub struct Opts {
     /// With --update, skip candidates younger than N days (0 = off)
     #[arg(long, global = true, value_name = "N")]
     pub min_age_days: Option<u32>,
-    /// Max resolutions in flight per file (default 8)
+    /// Max resolutions in flight per file (default 4)
     #[arg(long, global = true, value_name = "N")]
     pub concurrency: Option<usize>,
     /// Run only these plugins

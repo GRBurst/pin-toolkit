@@ -170,7 +170,7 @@ async fn config_show_prints_defaults() {
          update.major = false\n\
          release-age.min-days = 0\n\
          release-age.unknown = allow\n\
-         concurrency = 8\n\
+         concurrency = 4\n\
          walk.gitignore = true\n\
          json = false\n\
          gitlab-host = gitlab.com\n\
