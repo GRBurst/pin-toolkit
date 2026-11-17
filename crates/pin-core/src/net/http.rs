@@ -385,18 +385,42 @@ pub(crate) fn redact_www(www: &str) -> String {
     out
 }
 
-/// A server's `WWW-Authenticate` value for a debug line: control
-/// characters as `?`, at most 512 bytes, cut on a char boundary.
+/// A server's `WWW-Authenticate` value for a debug line: control,
+/// bidi and invisible format characters as `?`, at most 512 bytes, cut on
+/// a char boundary.
 pub(crate) fn sanitise_www(www: &str) -> String {
     let mut out = String::new();
     for c in www.chars() {
-        let c = if c.is_control() { '?' } else { c };
+        let c = if c.is_control() || is_invisible_format(c) {
+            '?'
+        } else {
+            c
+        };
         if out.len() + c.len_utf8() > 512 {
             break;
         }
         out.push(c);
     }
     out
+}
+
+/// Bidi controls and the other invisible format characters (Unicode
+/// `Cf`) a terminal would act on or hide: the soft hyphen, the Arabic
+/// letter mark, the zero-width and directional marks, the bidi embeddings,
+/// overrides and isolates, the invisible operators, the BOM and the
+/// interlinear annotation controls.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
 }
 
 /// `{host}` of the retry and cooldown lines: the URL's host, with its port
@@ -677,6 +701,17 @@ mod tests {
         for (www, want) in rows {
             assert_eq!(redact_www(www), want, "{www}");
         }
+    }
+
+    /// Review M3 N4: bidi and other invisible format characters of the
+    /// server's text never reach the terminal.
+    #[test]
+    fn www_bidi_sanitised() {
+        assert_eq!(
+            sanitise_www("a\u{202E}b\u{2066}c\u{200F}d\u{FEFF}e\u{061C}f\u{2069}g\u{200B}h"),
+            "a?b?c?d?e?f?g?h"
+        );
+        assert_eq!(sanitise_www("é ü ✓"), "é ü ✓");
     }
 
     #[test]
