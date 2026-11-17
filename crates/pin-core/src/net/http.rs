@@ -73,13 +73,16 @@ pub(crate) fn client(kind: Redirects) -> Result<reqwest::Client, String> {
 
 /// One client's sending path: the retry policy for 429/503, the per-host
 /// cooldown and (M3b) the debug lines. Clones share the cooldown.
+#[cfg_attr(not(feature = "oci"), allow(dead_code))] // used by GitLab from M3b
 #[derive(Clone, Default)]
 pub(crate) struct Net {
     cfg: NetConfig,
     cooldown: Arc<Mutex<Cooldown>>,
 }
 
+#[cfg_attr(not(feature = "oci"), allow(dead_code))] // used by GitLab from M3b
 impl Net {
+    #[cfg_attr(not(test), allow(dead_code))] // used from M3b (Ctx::oci, Ctx::gitlab)
     pub(crate) fn new(cfg: NetConfig) -> Self {
         Self {
             cfg,
@@ -153,6 +156,7 @@ impl Net {
 
 /// The cooldown key of a URL: `host:port`, the port being the scheme's
 /// default when the URL names none.
+#[cfg_attr(not(feature = "oci"), allow(dead_code))] // used by GitLab from M3b
 fn origin_key(url: &reqwest::Url) -> String {
     format!(
         "{}:{}",
@@ -163,9 +167,11 @@ fn origin_key(url: &reqwest::Url) -> String {
 
 /// Per-`host:port` "not before" times after a scheduled 429/503 retry
 /// (D64): every later send to that origin waits until then.
+#[cfg_attr(not(feature = "oci"), allow(dead_code))] // used by GitLab from M3b
 #[derive(Debug, Default)]
 pub(crate) struct Cooldown(HashMap<String, SystemTime>);
 
+#[cfg_attr(not(feature = "oci"), allow(dead_code))] // used by GitLab from M3b
 impl Cooldown {
     /// Keep the later of the existing time and `until` for `key`.
     pub(crate) fn note(&mut self, key: &str, until: SystemTime) {
@@ -186,6 +192,7 @@ impl Cooldown {
 
 /// The cooldown wait to take: `remaining`, cut to what is left of the
 /// per-request budget (0 when spent).
+#[cfg_attr(not(feature = "oci"), allow(dead_code))] // used by GitLab from M3b
 pub(crate) fn cooldown_wait(remaining: Duration, waited: Duration, budget: Duration) -> Duration {
     remaining.min(budget.saturating_sub(waited))
 }
