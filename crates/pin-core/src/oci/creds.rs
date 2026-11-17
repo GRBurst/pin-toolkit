@@ -430,8 +430,27 @@ pub(crate) async fn run_helper(
         .spawn(move || {
             let _ = tx.send(run_helper_blocking(&program, &server, &env, &cwd, timeout));
         });
-    rx.await
-        .unwrap_or_else(|_| Err("helper failed".to_string()))
+    // Backstop: the runner itself ends at `timeout`.
+    match tokio::time::timeout(timeout + Duration::from_secs(1), rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_dropped)) => Err("helper failed".to_string()),
+        Err(_elapsed) => Err(timed_out(timeout)),
+    }
+}
+
+/// The most helper stdout that is read (design §6.5).
+const HELPER_STDOUT_CAP: usize = 64 * 1024;
+
+fn timed_out(timeout: Duration) -> String {
+    format!("timed out after {}s", timeout.as_secs_f64())
+}
+
+/// Kill and reap the direct child (its own children are not killed,
+/// D72); returns `reason`.
+fn stop(child: &mut std::process::Child, reason: impl Into<String>) -> String {
+    let _ = child.kill();
+    let _ = child.wait();
+    reason.into()
 }
 
 /// Spawn `program get` by its absolute path, no shell: `env_clear()`
@@ -466,36 +485,93 @@ fn spawn_helper(
     }
 }
 
-/// One helper run on the calling thread (design §6.5).
+/// The reader thread's result: stdout up to the cap, or over it.
+struct OverCap;
+
+/// One bounded helper run on the calling thread (design §6.5, H4). The
+/// reader thread sends stdout over a channel; the runner waits with
+/// `recv_timeout` and never joins the reader, because a forked grandchild
+/// may hold stdout open after the helper is killed (the reader then ends
+/// when the last holder exits). Every failure is a fixed reason.
 fn run_helper_blocking(
     program: &Path,
     server: &str,
     env: &HelperEnv,
     cwd: &Path,
-    _timeout: Duration,
+    timeout: Duration,
 ) -> Result<HostCreds, String> {
     use std::io::{Read, Write};
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Instant;
+    let deadline = Instant::now() + timeout;
     let mut child = spawn_helper(program, env, cwd)?;
     if let Some(mut stdin) = child.stdin.take() {
         // The server, no newline; dropping stdin closes it. A helper that
         // exits without reading gives EPIPE: ignored.
         let _ = stdin.write_all(server.as_bytes());
     }
-    let mut out = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_end(&mut out);
+    let Some(stdout) = child.stdout.take() else {
+        return Err(stop(&mut child, "helper failed"));
+    };
+    let (tx, rx) = mpsc::channel::<Result<Vec<u8>, OverCap>>();
+    // Detached: never joined. A read error (or a thread that cannot
+    // start) drops `tx`: "helper failed".
+    let _ = std::thread::Builder::new()
+        .name("credential-helper-stdout".to_string())
+        .spawn(move || {
+            let mut out = Vec::new();
+            if stdout
+                .take(HELPER_STDOUT_CAP as u64 + 1)
+                .read_to_end(&mut out)
+                .is_ok()
+            {
+                let _ = tx.send(if out.len() > HELPER_STDOUT_CAP {
+                    Err(OverCap)
+                } else {
+                    Ok(out)
+                });
+            }
+        });
+    let out = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Ok(out)) => out,
+        Ok(Err(OverCap)) => return Err(stop(&mut child, "output over 64 KiB")),
+        Err(RecvTimeoutError::Timeout) => return Err(stop(&mut child, timed_out(timeout))),
+        Err(RecvTimeoutError::Disconnected) => return Err(stop(&mut child, "helper failed")),
+    };
+    // stdout is at EOF; the helper may still be running.
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(stop(&mut child, timed_out(timeout)));
+                }
+                std::thread::sleep((deadline - now).min(Duration::from_millis(10)));
+            }
+            Err(_) => return Err(stop(&mut child, "helper failed")),
+        }
+    };
+    match status.code() {
+        Some(0) => helper_answer(&out),
+        Some(1) if out.trim_ascii() == b"credentials not found in native keychain" => {
+            Err("not found".to_string())
+        }
+        Some(code) => Err(format!("exit status {code}")),
+        None => Err("exit status signal".to_string()),
     }
-    let _ = child.wait();
-    helper_answer(&out)
 }
 
-/// A helper's stdout -> credentials: `Username` `<token>` is a refresh
-/// token, any other `Username` + `Secret` are Basic.
+/// A helper's stdout (exit 0) -> credentials: a JSON object with string
+/// `Username` and `Secret` (`ServerURL` ignored); `Username` `<token>` is
+/// a refresh token, any other is Basic. Anything else is one fixed reason,
+/// never serde's text (it may quote the output, L8).
 fn helper_answer(out: &[u8]) -> Result<HostCreds, String> {
-    let bad = || "unexpected output".to_string();
+    let bad = || "output is not credentials JSON".to_string();
     let value: serde_json::Value = serde_json::from_slice(out).map_err(|_| bad())?;
     let field = |name: &str| value.get(name).and_then(serde_json::Value::as_str);
     match (field("Username"), field("Secret")) {
+        (Some(_), Some("")) => Err("empty Secret".to_string()),
         (Some("<token>"), Some(secret)) => Ok(HostCreds::Refresh {
             token: secret.to_string(),
         }),
@@ -1218,6 +1294,89 @@ mod tests {
             let r = run_helper(prog, "h".into(), env(&[]), dir.clone(), T).await;
             assert_eq!(user(r), "/dev/null");
             std::fs::remove_dir_all(&dir).ok();
+        }
+
+        /// The reason of a helper that prints `out` (from a file, so any
+        /// text is printed verbatim) and runs `then`.
+        async fn reason(tag: &str, out: &str, then: &str, timeout: Duration) -> String {
+            let dir = scratch(tag);
+            let out_file = dir.join("out");
+            std::fs::write(&out_file, out).unwrap();
+            let body = format!("cat '{}'\n{then}", out_file.display());
+            let prog = script(&dir, "docker-credential-x", &body);
+            let r = run_helper(prog, "h".into(), env(&[]), dir.clone(), timeout).await;
+            std::fs::remove_dir_all(&dir).ok();
+            match r {
+                Err(reason) => reason,
+                Ok(c) => panic!("credentials {c:?}"),
+            }
+        }
+
+        /// L8: the reason is the exit status only, never the output.
+        #[tokio::test]
+        async fn helper_exit_1_is_reason_only() {
+            let r = reason("helper-exit-1", "SECRET-VALUE", "exit 1", T).await;
+            assert_eq!(r, "exit status 1");
+        }
+
+        /// N6: the helper protocol's "not found" answer.
+        #[tokio::test]
+        async fn helper_not_found_reason() {
+            let out = "credentials not found in native keychain\n";
+            let r = reason("helper-not-found", out, "exit 1", T).await;
+            assert_eq!(r, "not found");
+        }
+
+        /// H4: the run ends at the timeout although the forked `sleep`
+        /// keeps stdout open (the reader is never joined). Timed on
+        /// run_helper_blocking first: the async wrapper's backstop
+        /// (timeout + 1 s) would hide a join there.
+        #[tokio::test]
+        async fn helper_timeout() {
+            let dir = scratch("helper-timeout");
+            let prog = script(&dir, "docker-credential-x", "sleep 5\nexit 0");
+            let t = Duration::from_millis(200);
+            let want = Err("timed out after 0.2s".to_string());
+            let start = std::time::Instant::now();
+            let r = run_helper_blocking(&prog, "h", &env(&[]), &dir, t);
+            let elapsed = start.elapsed();
+            assert_eq!(r, want);
+            assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+            let start = std::time::Instant::now();
+            let r = run_helper(prog, "h".into(), env(&[]), dir.clone(), t).await;
+            let elapsed = start.elapsed();
+            assert_eq!(r, want);
+            assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+
+        #[tokio::test]
+        async fn helper_stdout_capped() {
+            let out = "a".repeat(100 * 1024);
+            let r = reason("helper-capped", &out, "exit 0", T).await;
+            assert_eq!(r, "output over 64 KiB");
+        }
+
+        /// L8: one fixed reason, never serde's text (it may quote the
+        /// output).
+        #[tokio::test]
+        async fn helper_bad_output_reason_is_fixed() {
+            for out in [
+                r#"{"ServerURL":1,"Secret":"SECRET-VALUE"}"#,
+                "not json SECRET-VALUE",
+                r#"{"Username":"u"}"#,
+                r#"["SECRET-VALUE"]"#,
+            ] {
+                let r = reason("helper-bad-output", out, "exit 0", T).await;
+                assert_eq!(r, "output is not credentials JSON", "{out}");
+            }
+        }
+
+        #[tokio::test]
+        async fn helper_empty_secret() {
+            let out = r#"{"Username":"u","Secret":""}"#;
+            let r = reason("helper-empty-secret", out, "exit 0", T).await;
+            assert_eq!(r, "empty Secret");
         }
     }
 
