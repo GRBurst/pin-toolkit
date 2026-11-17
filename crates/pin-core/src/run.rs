@@ -326,6 +326,9 @@ pub struct CredLocations {
     pub xdg_config_home: Option<PathBuf>,
     /// The absolute `PATH` entries (credential helpers).
     pub path: Vec<PathBuf>,
+    /// The credential-helper environment (design §6.5).
+    #[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
+    pub helper_env: HelperEnv,
 }
 
 impl CredLocations {
@@ -347,8 +350,118 @@ impl CredLocations {
                         .collect()
                 })
                 .unwrap_or_default(),
+            helper_env: HelperEnv::from_vars(vars),
         }
     }
+}
+
+/// Variables a credential helper gets by name (design §6.5, H3).
+const HELPER_VARS: [&str; 28] = [
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "TMPDIR",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "GNUPGHOME",
+    "GPG_AGENT_INFO",
+    "GPG_TTY",
+    "SSH_AUTH_SOCK",
+    "http_proxy",
+    "HTTP_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NIX_SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "DOCKER_CONFIG",
+];
+
+/// Variable-name prefixes a credential helper gets (design §6.5).
+const HELPER_PREFIXES: [&str; 7] = [
+    "XDG_",
+    "LC_",
+    "AWS_",
+    "CLOUDSDK_",
+    "GOOGLE_",
+    "AZURE_",
+    "PASSWORD_STORE_",
+];
+
+/// The environment of a credential-helper child (design §6.5, H3): the
+/// allow-listed variables of the env map, and `PATH` rebuilt from its
+/// absolute entries only (left out when there are none: an empty `PATH`
+/// would mean the cwd). pin-toolkit's own credential variables never
+/// match. The child gets `env_clear()` plus this map, never the inherited
+/// process env. `Debug` prints the names only (values may be secrets,
+/// e.g. `AWS_SECRET_ACCESS_KEY`).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct HelperEnv(BTreeMap<String, String>);
+
+impl HelperEnv {
+    /// The allow-listed variables of `vars` plus the absolute `PATH`.
+    pub fn from_vars(vars: &BTreeMap<String, String>) -> Self {
+        let allowed = |name: &str| {
+            HELPER_VARS.contains(&name) || HELPER_PREFIXES.iter().any(|p| name.starts_with(p))
+        };
+        let mut env: BTreeMap<String, String> = vars
+            .iter()
+            .filter(|(k, _)| allowed(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let absolute = vars
+            .get("PATH")
+            .map(|p| {
+                std::env::split_paths(p)
+                    .filter(|d| d.is_absolute())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if !absolute.is_empty()
+            && let Some(path) = std::env::join_paths(absolute)
+                .ok()
+                .and_then(|p| p.into_string().ok())
+        {
+            env.insert("PATH".to_string(), path);
+        }
+        Self(env)
+    }
+
+    /// One variable's value.
+    #[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
+    pub(crate) fn get(&self, name: &str) -> Option<&str> {
+        self.0.get(name).map(String::as_str)
+    }
+
+    /// The variables, by name.
+    #[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+}
+
+impl fmt::Debug for HelperEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
+/// A credential helper's working directory (design §6.5, H3): `home`
+/// when it is absolute, else `/`; never the repository.
+#[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
+pub(crate) fn helper_cwd(home: Option<&Path>) -> PathBuf {
+    home.filter(|h| h.is_absolute())
+        .map_or_else(|| PathBuf::from("/"), Path::to_path_buf)
 }
 
 /// Test hook: base-URL overrides of the resolvers (`test-support`, D38).
@@ -1283,6 +1396,7 @@ mod resolver_tests {
                 xdg_runtime_dir: Some(PathBuf::from("/run/user/1")),
                 xdg_config_home: None,
                 path: vec![PathBuf::from("/a"), PathBuf::from("/b")],
+                helper_env: HelperEnv::from_vars(&vars),
             }
         );
         assert_eq!(
@@ -1354,6 +1468,67 @@ mod resolver_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Design §6.5 (H3): the helper child's environment is an allow-list
+    /// (names and prefixes); PATH keeps its absolute entries only;
+    /// pin-toolkit's own credential variables never pass; Debug prints
+    /// names only.
+    #[test]
+    fn helper_env_allow_list() {
+        let keep = [
+            "HOME",
+            "LANG",
+            "LC_ALL",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "GNUPGHOME",
+            "PASSWORD_STORE_DIR",
+            "AWS_PROFILE",
+            "CLOUDSDK_CONFIG",
+            "AZURE_CONFIG_DIR",
+            "https_proxy",
+            "SSL_CERT_FILE",
+        ];
+        let drop = [
+            "GITLAB_TOKEN",
+            "CI_JOB_TOKEN",
+            "DOCKERHUB_USER",
+            "DOCKERHUB_TOKEN",
+            "GITHUB_TOKEN",
+            "FOO",
+        ];
+        let mut vars: BTreeMap<String, String> = keep
+            .iter()
+            .map(|k| (k.to_string(), format!("val-{k}")))
+            .collect();
+        for k in drop {
+            vars.insert(k.to_string(), format!("SECRET-VALUE-{k}"));
+        }
+        vars.insert("PATH".to_string(), ":rel:/a:/b".to_string());
+        let env = HelperEnv::from_vars(&vars);
+        for k in keep {
+            assert_eq!(env.get(k), Some(format!("val-{k}").as_str()), "{k}");
+        }
+        for k in drop {
+            assert_eq!(env.get(k), None, "{k}");
+        }
+        assert_eq!(env.get("PATH"), Some("/a:/b"));
+        assert_eq!(env.iter().count(), keep.len() + 1);
+        let printed = format!("{env:?}");
+        assert!(printed.contains("AWS_PROFILE"), "{printed}");
+        assert!(!printed.contains("val-"), "{printed}");
+        assert!(!printed.contains("SECRET-VALUE"), "{printed}");
+        assert!(!printed.contains("/a:/b"), "{printed}");
+    }
+
+    /// Design §6.5 (H3): the helper runs in HOME when it is absolute, else
+    /// in `/`; never in the repository.
+    #[test]
+    fn helper_cwd_choice() {
+        assert_eq!(helper_cwd(Some(Path::new("/h"))), PathBuf::from("/h"));
+        assert_eq!(helper_cwd(Some(Path::new("rel"))), PathBuf::from("/"));
+        assert_eq!(helper_cwd(None), PathBuf::from("/"));
+    }
 
     fn gitlab_env(
         primary: &str,

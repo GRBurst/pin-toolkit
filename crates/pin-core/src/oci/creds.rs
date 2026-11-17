@@ -354,6 +354,62 @@ pub(crate) fn find(
     None
 }
 
+/// A `credHelpers` / `credsStore` value names a program
+/// `docker-credential-{name}`: `[A-Za-z0-9_.-]+` only (design §6.5).
+#[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
+pub(crate) fn valid_helper_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// The first `{dir}/docker-credential-{name}` for which `exists` holds,
+/// probing the **absolute** `dirs` only: an empty entry (= the cwd) or a
+/// relative one is never probed (M4). The program is then run by this
+/// absolute path, never looked up by the OS.
+#[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
+pub(crate) fn helper_program(
+    name: &str,
+    dirs: &[PathBuf],
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let file = format!("docker-credential-{name}");
+    dirs.iter()
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(&file))
+        .find(|p| exists(p))
+}
+
+/// The production probe of [`helper_program`]: a regular file with an
+/// exec bit, by `fs::metadata` (symlinks followed, so Nix profile links
+/// work, N3).
+#[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
+pub(crate) fn is_exec_file(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && exec_bit(&m))
+}
+
+#[cfg(unix)]
+fn exec_bit(m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    m.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn exec_bit(_: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// What a helper gets on stdin for `host`: `https://index.docker.io/v1/`
+/// for docker.io (and its aliases), else `host[:port]`.
+#[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
+pub(crate) fn server_for_host(host: &str) -> String {
+    match canonical_host(host) {
+        "docker.io" => "https://index.docker.io/v1/".to_string(),
+        h => h.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,6 +540,7 @@ mod tests {
             xdg_runtime_dir: Some(p("run")),
             xdg_config_home: Some(p("cfg")),
             path: Vec::new(),
+            helper_env: crate::run::HelperEnv::default(),
         };
         assert_eq!(
             files(Some("/home/u"), &loc),
@@ -858,5 +915,81 @@ mod tests {
         let teamx = repo_candidates("h", "teamx/app");
         assert_eq!(teamx, ["h/teamx/app", "h/teamx"].map(String::from));
         assert!(!teamx.contains(&"h/team".to_string()), "segment boundary");
+    }
+
+    #[test]
+    fn helper_name_valid() {
+        for ok in ["desktop", "ecr-login", "a_b.c"] {
+            assert!(valid_helper_name(ok), "{ok}");
+        }
+        for bad in ["", "../x", "a/b", "a b", "$(x)"] {
+            assert!(!valid_helper_name(bad), "{bad:?}");
+        }
+    }
+
+    /// M4: empty (= cwd) and relative PATH entries are never probed, even
+    /// when a file would be found there.
+    #[test]
+    fn helper_program_probes_absolute_dirs_only() {
+        let probed = std::sync::Mutex::new(Vec::new());
+        let dirs = ["", "rel", "/abs/empty", "/abs/has"].map(PathBuf::from);
+        let found = helper_program("x", &dirs, |p: &Path| {
+            probed.lock().unwrap().push(p.to_path_buf());
+            p == Path::new("rel/docker-credential-x")
+                || p == Path::new("/abs/has/docker-credential-x")
+        });
+        assert_eq!(found, Some(p("/abs/has/docker-credential-x")));
+        let probed = probed.into_inner().unwrap();
+        assert!(!probed.is_empty());
+        assert!(probed.iter().all(|p| p.is_absolute()), "{probed:?}");
+    }
+
+    /// A fresh, canonical dir under the target dir (next to the test
+    /// binary's `deps/`), never under `crates/`.
+    fn scratch(tag: &str) -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        let dir = exe
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("tmp")
+            .join(format!("pin-core-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    /// N3: a regular file with an exec bit, symlinks followed.
+    #[cfg(unix)]
+    #[test]
+    fn is_exec_file_follows_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("is-exec");
+        let exec = dir.join("exec");
+        let plain = dir.join("plain");
+        for (f, mode) in [(&exec, 0o755), (&plain, 0o644)] {
+            std::fs::write(f, "").unwrap();
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::os::unix::fs::symlink(&exec, dir.join("link")).unwrap();
+        assert!(is_exec_file(&exec));
+        assert!(is_exec_file(&dir.join("link")));
+        assert!(!is_exec_file(&plain));
+        assert!(!is_exec_file(&dir));
+        assert!(!is_exec_file(&dir.join("missing")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn server_for_host() {
+        for h in ["docker.io", "index.docker.io", "registry-1.docker.io"] {
+            assert_eq!(
+                super::server_for_host(h),
+                "https://index.docker.io/v1/",
+                "{h}"
+            );
+        }
+        assert_eq!(super::server_for_host("h:5000"), "h:5000");
     }
 }
