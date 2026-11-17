@@ -90,8 +90,8 @@ pub fn enable(eff: &Effective, mode: &Mode) -> Result<Plan, Fatal> {
 }
 
 /// `p`'s kinds (its defaults, then `plugins.<id>.kinds` for its compiled
-/// kinds; known kinds it does not have yet, e.g. `helm-oci`, are ignored)
-/// and its `ignore` patterns.
+/// kinds; known kinds it does not have yet, e.g. `helm-oci`, are ignored),
+/// its `ignore` patterns and its `image-paths` (M5b).
 pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
     let mut kinds = KindSet::defaults(p.kinds());
     let pl = eff.plugins.get(p.id());
@@ -103,7 +103,12 @@ pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
     Selection {
         kinds,
         ignore: RefPatterns::new(pl.iter().flat_map(|pl| pl.ignore.iter().cloned())),
-        image_paths: ImagePaths::default(),
+        // Validated when the config loads (repo file and --image-path).
+        image_paths: ImagePaths::parse_all(
+            pl.iter()
+                .flat_map(|pl| pl.image_paths.iter().map(String::as_str)),
+        )
+        .unwrap_or_default(),
     }
 }
 
