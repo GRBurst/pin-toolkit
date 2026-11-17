@@ -317,6 +317,9 @@ pub struct ResolverEnv {
     pub home: Option<PathBuf>,
     pub gitlab: GitlabEnv,
     pub registry: RegistryEnv,
+    /// Debug lines, retry policy and clock of every resolver client
+    /// (D64, D66); the default is quiet with the real clock.
+    pub net: crate::net::NetConfig,
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub base_urls: BaseUrls,
@@ -335,6 +338,7 @@ impl ResolverEnv {
             home: non_empty(vars, "HOME").map(PathBuf::from),
             gitlab: GitlabEnv::from_vars(vars, primary, hosts)?,
             registry: RegistryEnv::from_vars(vars),
+            net: crate::net::NetConfig::default(),
             #[cfg(feature = "test-support")]
             base_urls: BaseUrls::default(),
         })
@@ -463,7 +467,7 @@ impl Ctx {
     }
 
     /// The registry client, built from `env` on first use (credentials from
-    /// the env map, PR-M2); a construction error is cached.
+    /// the env map, PR-M2; `env.net`); a construction error is cached.
     #[cfg(feature = "oci")]
     pub(crate) fn oci(&self) -> Result<&RegistryClient, &str> {
         self.oci
@@ -475,7 +479,8 @@ impl Ctx {
                 );
                 #[cfg(not(feature = "test-support"))]
                 let (bases, hub) = (HashMap::new(), None::<String>);
-                let client = RegistryClient::try_new(self.env.creds(), bases)?;
+                let client = RegistryClient::try_new(self.env.creds(), bases)?
+                    .with_net(self.env.net.clone());
                 Ok(match hub {
                     Some(h) => client.with_hub_base(&h),
                     None => client,
@@ -497,8 +502,9 @@ impl Ctx {
 
     /// The GitLab clients, one per `env.gitlab.resolve_set()` host, each
     /// with the credential [`GitlabEnv::auth_for`] binds to it (D31, D37,
-    /// spec §7.3 `[hosts]`); built on first use, a construction error
-    /// (`gitlab: {host}: {e}`) is cached.
+    /// spec §7.3 `[hosts]`) and `env.net`; built on first use, a
+    /// construction error (`gitlab: {host}: {e}`) is cached. Each build
+    /// emits `creds gitlab {host}: {source}` (D66; never the value).
     #[cfg(feature = "gitlab")]
     pub(crate) fn gitlab(&self) -> Result<&GitLabHosts, &str> {
         self.gitlab
@@ -506,9 +512,25 @@ impl Ctx {
                 let g = &self.env.gitlab;
                 let mut clients = BTreeMap::new();
                 for host in g.resolve_set() {
-                    let (token, job) = g.auth_for(&host).into_parts();
+                    let auth = g.auth_for(&host);
+                    self.env.net.trace.emit(|| {
+                        let source = match &auth {
+                            GitlabAuth::Anonymous => "anonymous",
+                            GitlabAuth::Job(_) => "CI_JOB_TOKEN (JOB-TOKEN)",
+                            // auth_for's first rule: GITLAB_TOKEN on the primary.
+                            GitlabAuth::Private(_)
+                                if host == g.primary && g.gitlab_token.is_some() =>
+                            {
+                                "GITLAB_TOKEN (PRIVATE-TOKEN)"
+                            }
+                            GitlabAuth::Private(_) => "[hosts] token-env binding (PRIVATE-TOKEN)",
+                        };
+                        format!("creds gitlab {host}: {source}")
+                    });
+                    let (token, job) = auth.into_parts();
                     let client = GitLabClient::try_new(self.gitlab_base(&host), token, job)
-                        .map_err(|e| format!("gitlab: {host}: {e}"))?;
+                        .map_err(|e| format!("gitlab: {host}: {e}"))?
+                        .with_net(self.env.net.clone());
                     clients.insert(host, client);
                 }
                 Ok(GitLabHosts::new(&g.primary, clients))
@@ -923,6 +945,134 @@ mod resolver_tests {
 
     fn env() -> ResolverEnv {
         ResolverEnv::default()
+    }
+
+    type Lines = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// A Trace that collects its lines in order.
+    fn collecting() -> (crate::net::Trace, Lines) {
+        let lines: Lines = Default::default();
+        let sink = std::sync::Arc::clone(&lines);
+        (
+            crate::net::Trace::to(move |l| sink.lock().unwrap().push(l.to_string())),
+            lines,
+        )
+    }
+
+    #[test]
+    fn resolver_env_net_default_is_off() {
+        let built = ResolverEnv::from_vars(&BTreeMap::new(), None, BTreeSet::new()).unwrap();
+        for e in [ResolverEnv::default(), built] {
+            assert!(!e.net.trace.is_on());
+            assert_eq!(e.net.retry, crate::net::RetryPolicy::default());
+        }
+    }
+
+    /// D64/D66: Ctx::oci() and Ctx::gitlab() use ResolverEnv.net (its
+    /// clock and trace).
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn ctx_clients_use_env_net() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        const SHA: &str = "e3262fdd0914fa823210cdb79a8c421e2cef79d8";
+        const DIGEST: &str =
+            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let server = MockServer::start().await;
+        let tag = "/projects/g%2Fp/repository/tags/v1";
+        let manifest = "/v2/library/alpine/manifests/3.20";
+        for (m, p) in [("GET", tag), ("HEAD", manifest)] {
+            Mock::given(method(m))
+                .and(path(p))
+                .respond_with(ResponseTemplate::new(429))
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path(tag))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"commit": {"id": SHA}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("HEAD"))
+            .and(path(manifest))
+            .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let clock = crate::net::FakeClock::new(std::time::UNIX_EPOCH);
+        let (trace, lines) = collecting();
+        let mut env = env();
+        env.net = crate::net::NetConfig {
+            trace,
+            clock: clock.clone(),
+            ..Default::default()
+        };
+        env.gitlab.primary = "gitlab.example".to_string();
+        env.base_urls
+            .gitlab
+            .insert("gitlab.example".to_string(), server.uri());
+        env.base_urls
+            .registry
+            .insert("docker.io".to_string(), server.uri());
+        let ctx = Ctx::new(Default::default(), 0, env);
+        assert_eq!(
+            ctx.gitlab_resolve(None, "g/p", "v1").await,
+            Ok(SHA.to_string())
+        );
+        let r = ImageRef::parse("alpine:3.20").unwrap();
+        assert_eq!(ctx.oci_digest(&r).await.unwrap(), DIGEST);
+        let retry = format!(
+            "retry 127.0.0.1:{}: 429, attempt 2/4 in 0.5s (backoff)",
+            server.address().port()
+        );
+        let lines = lines.lock().unwrap().clone();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.starts_with("retry "))
+                .collect::<Vec<_>>(),
+            [&retry, &retry],
+            "{lines:?}"
+        );
+        assert_eq!(clock.slept().len(), 2);
+    }
+
+    /// D66: one `creds gitlab {host}: …` line per host at the client build,
+    /// naming the source, never the value.
+    #[test]
+    fn gitlab_creds_line_per_auth() {
+        let (trace, lines) = collecting();
+        let mut env = env();
+        env.net.trace = trace;
+        env.gitlab = GitlabEnv {
+            primary: "gitlab.example".to_string(),
+            hosts: ["anon.example", "bound.example", "ci.example"]
+                .map(String::from)
+                .into(),
+            gitlab_token: Some("pt-SECRET-VALUE".to_string()),
+            ci_job_token: Some("jt-SECRET-VALUE".to_string()),
+            ci_server_host: Some("ci.example".to_string()),
+            bound: BTreeMap::from([("bound.example".to_string(), "bt-SECRET-VALUE".to_string())]),
+            global_config: None,
+        };
+        let ctx = Ctx::new(Default::default(), 0, env);
+        assert!(ctx.gitlab().is_ok());
+        assert!(ctx.gitlab().is_ok());
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [
+                "creds gitlab anon.example: anonymous",
+                "creds gitlab bound.example: [hosts] token-env binding (PRIVATE-TOKEN)",
+                "creds gitlab ci.example: CI_JOB_TOKEN (JOB-TOKEN)",
+                "creds gitlab gitlab.example: GITLAB_TOKEN (PRIVATE-TOKEN)",
+            ]
+        );
     }
 
     async fn run_fake(test: &str, fake: &Fake, ctx: &Ctx) {

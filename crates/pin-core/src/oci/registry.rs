@@ -338,7 +338,6 @@ impl RegistryClient {
 
     /// The network configuration (retry policy, clock, debug lines) for
     /// every request of this client (D64).
-    #[cfg_attr(not(test), allow(dead_code))] // used from M3b (Ctx::oci)
     pub fn with_net(mut self, cfg: crate::net::NetConfig) -> Self {
         self.net = crate::net::http::Net::new(cfg);
         self
