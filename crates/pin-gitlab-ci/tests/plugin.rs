@@ -433,3 +433,87 @@ include:
     assert_eq!(want.len(), 3);
     assert_eq!(kept, want);
 }
+
+/// M2: a Selection with `image-paths` plans the listed values through
+/// `scan_selected`; built-in kinds and an empty set keep their behaviour.
+async fn plan_selected(
+    fakes: &common::Fakes,
+    text: &str,
+    sel: &Selection,
+) -> Vec<pin_core::plugin::Finding> {
+    let ctx = Ctx::new(Default::default(), 0, env())
+        .with_oci(Ok(registry_client(fakes)))
+        .with_gitlab("gitlab.com", Ok(gitlab_client(fakes)));
+    GitlabCi
+        .plan(&ctx, Path::new("x.yml"), text, sel, 4)
+        .await
+        .unwrap()
+}
+
+const SPEC_DOC: &str =
+    "spec:\n  inputs:\n    image:\n      default: alpine:3.20\n---\njob:\n  image: alpine:3.20\n";
+
+fn spec_sel(kinds: KindSet) -> Selection {
+    Selection {
+        kinds,
+        ignore: RefPatterns::default(),
+        image_paths: ImagePaths::parse_all(["spec.inputs.image.default"]).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn scan_selected_pins_component_default() {
+    let fakes = start_fakes().await;
+    let rows = plan_selected(&fakes, SPEC_DOC, &spec_sel(KindSet::defaults(&KINDS))).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let digest = format!("@sha256:{}", fake_hex("library/alpine:3.20", 64));
+    let spec = rows.iter().find(|f| f.line == 3).expect("spec default row");
+    assert_eq!(spec.kind, "image");
+    assert_eq!(spec.status, Status::Pinned, "{:?}", spec.reason);
+    assert!(
+        spec.new.as_deref().is_some_and(|n| n.ends_with(&digest)),
+        "{:?}",
+        spec.new
+    );
+    let job = rows.iter().find(|f| f.line == 6).expect("job row");
+    assert_eq!(job.status, Status::Pinned, "{:?}", job.reason);
+}
+
+#[tokio::test]
+async fn image_paths_respect_kind_off() {
+    let fakes = start_fakes().await;
+    let mut kinds = KindSet::defaults(&KINDS);
+    kinds.set("image", false);
+    let rows = plan_selected(&fakes, SPEC_DOC, &spec_sel(kinds)).await;
+    assert!(rows.is_empty(), "{rows:?}");
+}
+
+#[tokio::test]
+async fn image_paths_keep_service_kind_off() {
+    let fakes = start_fakes().await;
+    let text = "job:\n  services: [postgres:16]\n";
+    let sel = |on: bool| {
+        let mut kinds = KindSet::defaults(&KINDS);
+        kinds.set("service", on);
+        Selection {
+            kinds,
+            ignore: RefPatterns::default(),
+            image_paths: ImagePaths::parse_all(["*.services.*"]).unwrap(),
+        }
+    };
+    let off = plan_selected(&fakes, text, &sel(false)).await;
+    assert!(off.is_empty(), "{off:?}");
+    let on = plan_selected(&fakes, text, &sel(true)).await;
+    assert_eq!(on.len(), 1, "{on:?}");
+    assert_eq!(on[0].kind, "service");
+}
+
+/// Guard: an empty `image-paths` set adds no targets to a spec-style header.
+#[tokio::test]
+async fn no_image_paths_no_new_targets() {
+    let fakes = start_fakes().await;
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    let rows = plan_selected(&fakes, SPEC_DOC, &sel).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].line, 6);
+}

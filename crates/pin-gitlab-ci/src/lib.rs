@@ -3,9 +3,11 @@ mod policy;
 
 use std::path::Path;
 
-use crate::discover::{PinTarget, discover};
+use crate::discover::{PinTarget, discover, discover_with};
 use pin_core::oci::pin_inline_image;
-use pin_core::plugin::{Finding, KindSet, KindSpec, Plugin, PluginMeta, ScanError, Source};
+use pin_core::plugin::{
+    Finding, KindSet, KindSpec, Plugin, PluginMeta, ScanError, Selection, Source,
+};
 use pin_core::run::Ctx;
 
 /// Kind id of `image:` references (review L10).
@@ -89,6 +91,20 @@ impl Plugin for GitlabCi {
             PinTarget::IncludeRef { project, value, .. } => format!("{project}@{value}"),
             _ => t.value().to_string(),
         })
+    }
+
+    /// M2: `discover_with(text, image_paths)` filtered by kind, so the
+    /// `image` kind switch also drops the `image-paths` targets.
+    fn scan_selected(
+        &self,
+        _path: &Path,
+        text: &str,
+        sel: &Selection,
+    ) -> Result<Vec<PinTarget>, ScanError> {
+        Ok(discover_with(text, &sel.image_paths)?
+            .into_iter()
+            .filter(|t| sel.kinds.contains(target_kind(t)))
+            .collect())
     }
 
     async fn resolve(&self, ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Finding {
