@@ -4,7 +4,10 @@
 //! (wiremock 0.6.5: `.and(path(...))`, `query_param`, `header`, `expect(n)`
 //! on `Mock` after `respond_with`; expectations verified on server drop).
 
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
 use pin_core::gitlab::{GitLabClient, GitLabError};
+use pin_core::net::{FakeClock, NetConfig};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -187,10 +190,44 @@ async fn http_429_unresolved() {
         .respond_with(ResponseTemplate::new(429))
         .mount(&server)
         .await;
-    let c = client(&server, Some("tok"), false);
+    // A FakeClock: under the default policy the retries would sleep 3.5 s
+    // for real.
+    let c = client(&server, Some("tok"), false).with_net(NetConfig {
+        clock: FakeClock::new(UNIX_EPOCH),
+        ..Default::default()
+    });
     // `GitLabError` has exactly one variant, so this binding is exhaustive.
     let GitLabError::Unresolved(msg) = c.resolve("g/p", "v1.0.0").await.unwrap_err();
     assert!(msg.contains("429"), "message: {msg}");
+}
+
+/// D64: a GitLab 429 is retried like the registry's; the FakeClock records
+/// the wait instead of sleeping.
+#[tokio::test]
+async fn gitlab_retry_429_then_200() {
+    let start = Instant::now();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/projects/g%2Fp/repository/tags/v1.0.0"))
+        .respond_with(ResponseTemplate::new(429))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/projects/g%2Fp/repository/tags/v1.0.0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(commit_body(SHA)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let clock = FakeClock::new(UNIX_EPOCH);
+    let c = client(&server, Some("tok"), false).with_net(NetConfig {
+        clock: clock.clone(),
+        ..Default::default()
+    });
+    assert_eq!(c.resolve("g/p", "v1.0.0").await.unwrap(), SHA);
+    assert_eq!(clock.slept().len(), 1, "one recorded wait");
+    assert!(start.elapsed() < Duration::from_secs(1), "no real sleep");
 }
 
 /// Job-token branch resolution MUST use the list endpoint

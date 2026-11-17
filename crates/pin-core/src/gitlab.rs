@@ -106,6 +106,8 @@ pub struct GitLabClient {
     /// resolved via the job-token-safe branch-list endpoint).
     job_token: bool,
     http: reqwest::Client,
+    /// Retry policy, per-host cooldown and debug lines (D64, D65).
+    net: crate::net::http::Net,
     /// Resolved commit SHAs keyed by `(project, ref)`; successful
     /// resolutions only.
     cache: Arc<Mutex<HashMap<(String, String), String>>>,
@@ -119,7 +121,7 @@ impl fmt::Debug for GitLabClient {
             .field("job_token", &self.job_token)
             .field("http", &self.http)
             .field("cache", &self.cache)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -147,8 +149,16 @@ impl GitLabClient {
             token,
             job_token,
             http,
+            net: crate::net::http::Net::default(),
             cache: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// The retry policy, clock and debug-line sink for this client's
+    /// requests (D64, D65).
+    pub fn with_net(mut self, cfg: crate::net::NetConfig) -> Self {
+        self.net = crate::net::http::Net::new(cfg);
+        self
     }
 
     /// Resolve `ref_name` in `project` to a full 40-hex commit SHA.
@@ -288,7 +298,7 @@ impl GitLabClient {
             };
             req = req.header(header_name, token.as_str());
         }
-        let resp = match req.send().await {
+        let resp = match self.net.send(req).await {
             Ok(r) => r,
             Err(e) => {
                 return Err(Lookup::Error(GitLabError::Unresolved(format!(
