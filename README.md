@@ -889,7 +889,12 @@ Within one file the steps are, in order (the first that yields wins):
    present entry decides; an unusable one yields nothing.
 
 Keys are compared without an `http://`/`https://` prefix or a trailing
-`/`. Credential helpers (steps 1 and 3) are not run yet; until then
+`/`, and case-sensitively. A key with a scheme is host-wide, as in
+Docker and podman: `https://ghcr.io/org-a` covers all of `ghcr.io`; for
+a per-repository login write the key without a scheme (`ghcr.io/org-a`).
+A Docker Hub repository key names the API repository, so official
+images need `library/`: `docker.io/library/alpine`, not
+`docker.io/alpine`. Credential helpers (steps 1 and 3) are not run yet; until then
 those steps yield nothing. A non-empty `identitytoken` in an entry is an
 OAuth2 refresh token and wins over the entry's other fields (it is
 exchanged by a form `POST` to the token realm, never a `GET`);

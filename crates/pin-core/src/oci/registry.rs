@@ -298,6 +298,10 @@ fn decode_basic_auth(b64: &str) -> Option<(String, String)> {
 }
 
 /// Token cache key: `[host, realm, service, scope, cred_id]` (design §6.2).
+/// `cred_id` (`Found::id`) is a label, not a value: it names the same
+/// credentials only while the `Creds` (files read once at load) and this
+/// cache share a lifetime, which `RegistryClient::try_new` guarantees (no
+/// API swaps the creds of a client).
 type TokenKey = [String; 5];
 
 impl fmt::Debug for RegistryClient {
@@ -333,9 +337,10 @@ pub struct RegistryClient {
     /// Test hook: override the Docker Hub API base (M4b-1);
     /// `None` → `DEFAULT_HUB_API_BASE` (tags URL `{base}/v2/repositories/…`).
     hub_base: Option<String>,
-    /// Bearer tokens keyed by `(host, realm, service, scope)`: a token is
-    /// only ever replayed to the host that challenged for it (§7.3,
-    /// review H1).
+    /// Bearer tokens keyed by [`TokenKey`] `[host, realm, service, scope,
+    /// cred_id]`: a token is only ever replayed to the host that
+    /// challenged for it (§7.3, review H1), and only with the credentials
+    /// that obtained it (design §6.2).
     tokens: Arc<Mutex<HashMap<TokenKey, String>>>,
     /// Retry policy, clock and debug lines for every request (D64).
     net: crate::net::http::Net,
@@ -893,11 +898,6 @@ impl RegistryClient {
     }
 }
 
-/// D71 (M3r review M1): a 401 for a request to `url` must come from `url`'s
-/// origin, or from its same-host http -> https upgrade (`from` is the
-/// response URL after redirects), so a redirect target never picks the
-/// realm or the retry for `host`'s credentials. Checked before any
-/// credential lookup.
 /// The checks before a 401 challenge is answered: it comes from the
 /// request's origin ([`challenge_origin`]), and a Bearer challenge
 /// answered over https never names an http token realm (D71). The realm
@@ -916,6 +916,11 @@ fn challenge_check(url: &str, from: &reqwest::Url, www: &str, host: &str) -> Res
     Ok(())
 }
 
+/// D71 (M3r review M1): a 401 for a request to `url` must come from `url`'s
+/// origin, or from its same-host http -> https upgrade (`from` is the
+/// response URL after redirects), so a redirect target never picks the
+/// realm or the retry for `host`'s credentials. Checked before any
+/// credential lookup.
 fn challenge_origin(url: &str, from: &reqwest::Url, host: &str) -> Result<(), RegError> {
     use crate::net::http::{same_host_upgrade, same_origin};
     match reqwest::Url::parse(url) {
