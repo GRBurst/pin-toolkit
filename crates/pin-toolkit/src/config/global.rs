@@ -41,7 +41,15 @@ struct GlobalFile {
     _version: IgnoredAny,
     json: Option<bool>,
     concurrency: Option<usize>,
+    walk: Option<WalkTable>,
     hosts: Option<BTreeMap<String, HostBinding>>,
+}
+
+/// `[walk]` in the global and the repo file (M1): `gitignore` only.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WalkTable {
+    pub gitignore: Option<bool>,
 }
 
 /// Parse the global config `text` read from `display` (shown in messages).
@@ -68,6 +76,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     Ok(Layer {
         json: file.json,
         concurrency: file.concurrency,
+        gitignore: file.walk.and_then(|w| w.gitignore),
         hosts: file.hosts,
         ..Layer::default()
     })

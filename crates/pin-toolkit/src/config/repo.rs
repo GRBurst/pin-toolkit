@@ -22,6 +22,7 @@ pub const GLOBAL_ONLY: [&str; 2] = ["hosts", "concurrency"];
 struct RepoFile {
     #[serde(rename = "version")]
     _version: IgnoredAny,
+    walk: Option<super::global::WalkTable>,
     update: Option<UpdateTable>,
     release_age: Option<ReleaseAgeTable>,
     plugins: Option<PluginsTable>,
@@ -144,7 +145,10 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
     let file: RepoFile =
         toml::from_str(text).map_err(|e| fatal(e.to_string().trim_end().to_string()))?;
 
-    let mut layer = Layer::default();
+    let mut layer = Layer {
+        gitignore: file.walk.and_then(|w| w.gitignore),
+        ..Layer::default()
+    };
     if let Some(u) = file.update {
         layer.update = u.enabled;
         layer.update_major = u.major;

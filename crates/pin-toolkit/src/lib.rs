@@ -146,7 +146,7 @@ async fn run_mode(
     }
     let opts = walk::WalkOpts {
         from_root: cli.opts.repo_root,
-        ..walk::WalkOpts::default()
+        gitignore: eff.gitignore,
     };
     let found = walk::inputs(&p.cwd, &root, cli.paths(), opts);
     for w in &found.warnings {

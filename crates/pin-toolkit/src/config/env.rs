@@ -23,11 +23,12 @@ pub const JSON: &str = "PIN_TOOLKIT_JSON";
 pub const ONLY: &str = "PIN_TOOLKIT_ONLY";
 pub const SKIP: &str = "PIN_TOOLKIT_SKIP";
 pub const GITLAB_HOST: &str = "PIN_TOOLKIT_GITLAB_HOST";
+pub const GITIGNORE: &str = "PIN_TOOLKIT_GITIGNORE";
 /// The repo config path (below `--config`); not a [`Layer`] field.
 pub const CONFIG: &str = "PIN_TOOLKIT_CONFIG";
 
 /// Every variable the toolkit reads.
-pub const KNOWN_VARS: [&str; 10] = [
+pub const KNOWN_VARS: [&str; 11] = [
     UPDATE,
     UPDATE_MAJOR,
     MIN_AGE_DAYS,
@@ -37,6 +38,7 @@ pub const KNOWN_VARS: [&str; 10] = [
     ONLY,
     SKIP,
     GITLAB_HOST,
+    GITIGNORE,
     CONFIG,
 ];
 
@@ -101,6 +103,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         min_age_days: number(vars, MIN_AGE_DAYS)?,
         unknown_age: age(vars, RELEASE_AGE_UNKNOWN)?,
         concurrency: number(vars, CONCURRENCY)?,
+        gitignore: boolean(vars, GITIGNORE)?,
         json: boolean(vars, JSON)?,
         only: list(vars, ONLY),
         skip: list(vars, SKIP),
@@ -237,6 +240,22 @@ mod tests {
                     ..Layer::default()
                 },
             ),
+            (
+                GITIGNORE,
+                "false",
+                Layer {
+                    gitignore: Some(false),
+                    ..Layer::default()
+                },
+            ),
+            (
+                GITIGNORE,
+                "yes",
+                Layer {
+                    gitignore: Some(true),
+                    ..Layer::default()
+                },
+            ),
             (CONFIG, "x.toml", Layer::default()),
         ];
         for (name, v, want) in rows {
@@ -276,6 +295,11 @@ mod tests {
                 format!("{UPDATE_MAJOR}: {boolean}, got \"2\""),
             ),
             (JSON, "y", format!("{JSON}: {boolean}, got \"y\"")),
+            (
+                GITIGNORE,
+                "maybe",
+                format!("{GITIGNORE}: {boolean}, got \"maybe\""),
+            ),
             (
                 MIN_AGE_DAYS,
                 "-1",

@@ -446,6 +446,47 @@ fn global_precedence_global_repo_env_cli() {
     assert_eq!(e.concurrency, 4, "CLI over env over global");
 }
 
+/// M1.T4: `walk.gitignore` folds global < repo < env < CLI; `[walk]` takes
+/// no other key.
+#[test]
+fn walk_gitignore_layers() {
+    let root = repo("layers-walk-gitignore");
+    let xdg = global_file(&root, "version = 1\n[walk]\ngitignore = false\n");
+    let gitignore = |argv: &[&str], extra: &[(&str, &str)]| {
+        let mut vars = vec![("XDG_CONFIG_HOME", xdg.as_str())];
+        vars.extend_from_slice(extra);
+        load_in(&root, &root, argv, &vars).unwrap().gitignore
+    };
+    assert!(!gitignore(&["pin-toolkit"], &[]), "global false");
+
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[walk]\ngitignore = true\n",
+    );
+    assert!(
+        gitignore(&["pin-toolkit"], &[]),
+        "repo true over global false"
+    );
+    let env_off = [("PIN_TOOLKIT_GITIGNORE", "false")];
+    assert!(
+        !gitignore(&["pin-toolkit"], &env_off),
+        "env false over repo true"
+    );
+    assert!(
+        !gitignore(&["pin-toolkit", "--no-gitignore"], &[]),
+        "CLI false"
+    );
+
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[walk]\nother = 1\n",
+    );
+    let err = load_in(&root, &root, &["pin-toolkit"], &[]).unwrap_err();
+    assert!(err.0.contains("unknown field `other`"), "{err}");
+}
+
 #[test]
 fn global_no_config_skips_global_and_repo() {
     let root = repo("global-no-config");

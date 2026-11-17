@@ -41,6 +41,8 @@ pub struct Layer {
     pub min_age_days: Option<u32>,
     pub unknown_age: Option<AgePolicy>,
     pub concurrency: Option<usize>,
+    /// `[walk] gitignore` / `PIN_TOOLKIT_GITIGNORE` / `--no-gitignore`.
+    pub gitignore: Option<bool>,
     pub json: Option<bool>,
     pub dry_run: Option<bool>,
     pub check: Option<bool>,
@@ -77,6 +79,8 @@ pub struct PluginLayer {
 pub struct Effective {
     pub update: UpdatePolicy,
     pub concurrency: usize,
+    /// Honour `.gitignore` and git's excludes (default true).
+    pub gitignore: bool,
     pub json: bool,
     /// `dry_run ∨ check`.
     pub dry_run: bool,
@@ -108,6 +112,7 @@ impl Effective {
                 unknown_age: acc.unknown_age.unwrap_or_default(),
             },
             concurrency: acc.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
+            gitignore: acc.gitignore.unwrap_or(true),
             json: acc.json.unwrap_or(false),
             dry_run: acc.dry_run.unwrap_or(false) || check,
             check,
@@ -135,6 +140,7 @@ impl Layer {
         over(&mut self.min_age_days, &h.min_age_days);
         over(&mut self.unknown_age, &h.unknown_age);
         over(&mut self.concurrency, &h.concurrency);
+        over(&mut self.gitignore, &h.gitignore);
         over(&mut self.json, &h.json);
         over(&mut self.dry_run, &h.dry_run);
         over(&mut self.check, &h.check);
@@ -416,6 +422,12 @@ mod tests {
                 want: |k| k.map_or(DEFAULT_CONCURRENCY, |k| 1 + k).to_string(),
             },
             Field {
+                name: "gitignore",
+                set: |l, k| l.gitignore = Some(b(k)),
+                get: |e| e.gitignore.to_string(),
+                want: |k| k.is_none_or(b).to_string(),
+            },
+            Field {
                 name: "json",
                 set: |l, k| l.json = Some(b(k)),
                 get: |e| e.json.to_string(),
@@ -592,6 +604,7 @@ mod tests {
 
         let d = Effective::fold(&[]);
         assert_eq!(d.concurrency, 8);
+        assert!(d.gitignore, "walk.gitignore defaults to true");
         assert_eq!(d.update, UpdatePolicy::default());
         assert!(!d.json && !d.dry_run && !d.check);
         assert_eq!((d.only, d.skip, d.gitlab_host), (None, vec![], None));

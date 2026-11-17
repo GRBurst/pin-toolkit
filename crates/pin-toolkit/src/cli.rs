@@ -102,6 +102,9 @@ pub struct Opts {
     /// Walk from the git root instead of the current directory (no PATHS)
     #[arg(long, global = true)]
     pub repo_root: bool,
+    /// Walk git-ignored files too (`[walk] gitignore = false`)
+    #[arg(long, global = true)]
+    pub no_gitignore: bool,
     /// Primary GitLab host (default: GITLAB_URI, else CI_SERVER_HOST, else
     /// gitlab.com)
     #[arg(long, global = true, value_name = "H")]
@@ -198,6 +201,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         update_major: flag(o.update_major),
         min_age_days: o.min_age_days,
         concurrency: o.concurrency,
+        gitignore: o.no_gitignore.then_some(false),
         json: flag(o.json),
         dry_run: flag(o.dry_run),
         check: flag(o.check),
@@ -291,6 +295,13 @@ mod tests {
                 &["--json"],
                 Layer {
                     json: Some(true),
+                    ..Layer::default()
+                },
+            ),
+            (
+                &["--no-gitignore"],
+                Layer {
+                    gitignore: Some(false),
                     ..Layer::default()
                 },
             ),
