@@ -177,12 +177,14 @@ impl Net {
     ) -> reqwest::Result<reqwest::Response> {
         let (client, request) = req.build_split();
         let request = request?;
-        let key = origin_key(request.url());
+        let url = request.url().clone();
+        let method = request.method().clone();
+        let key = origin_key(&url);
         let policy = self.cfg.retry;
         let clock = &self.cfg.clock;
         let trace = &self.cfg.trace;
-        let host = || host_label(request.url());
-        let http = || format!("http {} {}", request.method(), redact_url(request.url()));
+        let host = || host_label(&url);
+        let http = || format!("http {method} {}", redact_url(&url));
         let mut waited = Duration::ZERO;
         let mut attempt: u32 = 1;
         loop {
@@ -193,34 +195,13 @@ impl Net {
                 clock.sleep(pause).await;
                 waited += pause;
             }
-            let resp = match client
-                .execute(request.try_clone().expect("buffered body"))
-                .await
-            {
-                Ok(resp) => resp,
-                Err(e) => {
-                    let url = e.url().cloned();
-                    let e = e.without_url();
-                    trace.emit(|| format!("{} -> error: {e}", http()));
-                    return Err(match url {
-                        Some(url) => e.with_url(url),
-                        None => e,
-                    });
-                }
+            let Some(copy) = request.try_clone() else {
+                // A streaming body cannot be replayed: sent once, never
+                // retried (review M3 N1; every body is buffered today).
+                return execute(&client, request, trace, &http).await;
             };
+            let resp = execute(&client, copy, trace, &http).await?;
             let status = resp.status();
-            trace.emit(|| {
-                let www = resp
-                    .headers()
-                    .get(reqwest::header::WWW_AUTHENTICATE)
-                    .map(|v| sanitise_www(&redact_www(&String::from_utf8_lossy(v.as_bytes()))));
-                match www {
-                    Some(www) => {
-                        format!("{} -> {} www-authenticate: {www}", http(), status.as_u16())
-                    }
-                    None => format!("{} -> {}", http(), status.as_u16()),
-                }
-            });
             if status != reqwest::StatusCode::TOO_MANY_REQUESTS
                 && status != reqwest::StatusCode::SERVICE_UNAVAILABLE
             {
@@ -276,6 +257,40 @@ impl Net {
             attempt += 1;
         }
     }
+}
+
+/// One attempt with its `http …` debug line (design §5). A transport
+/// error's line has no URL; the returned error keeps it.
+async fn execute(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    trace: &Trace,
+    http: &dyn Fn() -> String,
+) -> reqwest::Result<reqwest::Response> {
+    let resp = match client.execute(request).await {
+        Ok(resp) => resp,
+        Err(e) => {
+            let url = e.url().cloned();
+            let e = e.without_url();
+            trace.emit(|| format!("{} -> error: {e}", http()));
+            return Err(match url {
+                Some(url) => e.with_url(url),
+                None => e,
+            });
+        }
+    };
+    trace.emit(|| {
+        let status = resp.status().as_u16();
+        let www = resp
+            .headers()
+            .get(reqwest::header::WWW_AUTHENTICATE)
+            .map(|v| sanitise_www(&redact_www(&String::from_utf8_lossy(v.as_bytes()))));
+        match www {
+            Some(www) => format!("{} -> {status} www-authenticate: {www}", http()),
+            None => format!("{} -> {status}", http()),
+        }
+    });
+    Ok(resp)
 }
 
 /// The debug-line form of a request URL (design §5): no userinfo, no
