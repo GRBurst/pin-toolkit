@@ -151,6 +151,68 @@ async fn component_other_host_builds_no_client() {
     assert_eq!(ctx.resolvers_built(), Vec::<&str>::new());
 }
 
+/// Scan `text` (one target expected) and resolve it on `ctx`.
+async fn resolve_one(ctx: &Ctx, text: &str) -> pin_core::plugin::Finding {
+    let p = GitlabCi;
+    let targets = p
+        .scan(Path::new("x.yml"), text, &KindSet::defaults(&KINDS))
+        .unwrap();
+    assert_eq!(targets.len(), 1, "{text:?}");
+    p.resolve(ctx, &Source::new(Path::new("x.yml"), text), &targets[0])
+        .await
+}
+
+/// G1 (C3b, D73): a `$`-host component, in either form, is `skipped
+/// (templated host)`: no client, no request, no host mapping.
+#[tokio::test]
+async fn include_component_templated_host_skipped() {
+    for host in ["$CI_SERVER_FQDN", "$CI_SERVER_HOST", "${CI_SERVER_FQDN}"] {
+        let text = format!("include:\n  - component: {host}/g/p/c@1.0.0\n");
+        let ctx = Ctx::new(Default::default(), 0, env());
+        let f = resolve_one(&ctx, &text).await;
+        assert_eq!(f.status, Status::Skipped, "{text:?}");
+        assert_eq!(f.reason.as_deref(), Some("templated host"), "{text:?}");
+        assert_eq!(f.kind, "component");
+        assert!(f.edits.is_empty());
+        assert_eq!(ctx.resolvers_built(), Vec::<&str>::new());
+    }
+}
+
+/// G1: the root form gets the same reason (C3b is "same as C3").
+#[tokio::test]
+async fn root_component_templated_host_skipped() {
+    for host in ["$CI_SERVER_FQDN", "$CI_SERVER_HOST", "${CI_SERVER_FQDN}"] {
+        let text = format!("component: {host}/g/p/c@1.0.0\n");
+        let ctx = Ctx::new(Default::default(), 0, env());
+        let f = resolve_one(&ctx, &text).await;
+        assert_eq!(f.status, Status::Skipped, "{text:?}");
+        assert_eq!(f.reason.as_deref(), Some("templated host"), "{text:?}");
+        assert!(f.edits.is_empty());
+        assert_eq!(ctx.resolvers_built(), Vec::<&str>::new());
+    }
+}
+
+/// Guard (green at RED): a parseable-looking reference without a version,
+/// and a `$` outside the host, stay `unparseable reference`.
+#[tokio::test]
+async fn component_unparseable_reason_unchanged() {
+    for value in ["gitlab.com/g/p/c", "gitlab.com/$G/c"] {
+        for text in [
+            format!("component: {value}\n"),
+            format!("include:\n  - component: {value}\n"),
+        ] {
+            let ctx = Ctx::new(Default::default(), 0, env());
+            let f = resolve_one(&ctx, &text).await;
+            assert_eq!(f.status, Status::Skipped, "{text:?}");
+            assert_eq!(
+                f.reason.as_deref(),
+                Some("unparseable reference"),
+                "{text:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn include_pin_has_replacement_and_comment() {
     let fakes = start_fakes().await;

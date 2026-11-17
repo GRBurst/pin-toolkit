@@ -28,6 +28,13 @@ fn is_catalog_managed(version: &str) -> bool {
         && parts.len() < 3
 }
 
+/// A component whose host segment is a CI variable (`$CI_SERVER_FQDN/…`,
+/// `${CI_SERVER_HOST}/…`): reported, never resolved or mapped (G1, D73;
+/// variable resolution V1 owns the alias).
+fn templated_host(value: &str) -> bool {
+    value.split('/').next().is_some_and(|h| h.contains('$'))
+}
+
 /// The finding skeleton for `t`: `reference` is the discovered value, `old`
 /// the token as written.
 fn base(src: &Source<'_>, t: &PinTarget, kind: &'static str) -> Finding {
@@ -93,7 +100,12 @@ pub(crate) async fn resolve_component(
 ) -> Finding {
     let f = base(src, t, COMPONENT);
     let Some(parts) = parts else {
-        return with(f, Status::Skipped, Some("unparseable reference".into()));
+        let reason = if templated_host(t.value()) {
+            "templated host"
+        } else {
+            "unparseable reference"
+        };
+        return with(f, Status::Skipped, Some(reason.into()));
     };
     if !ctx.gitlab_enabled(&parts.host) {
         let reason = format!("host not enabled: {}", parts.host);
@@ -158,5 +170,25 @@ mod tests {
         assert!(!is_catalog_managed("v1.0.0"));
         assert!(!is_catalog_managed("1.2.3.4"));
         assert!(!is_catalog_managed("rc1"));
+    }
+
+    #[test]
+    fn templated_host_table() {
+        for v in [
+            "$CI_SERVER_FQDN/g/p/c@1.0.0",
+            "$CI_SERVER_HOST/g/p/c@1",
+            "${CI_SERVER_FQDN}/g/p/c@1.0.0",
+            "$X",
+        ] {
+            assert!(templated_host(v), "{v}");
+        }
+        for v in [
+            "gitlab.com/$G/c",
+            "gitlab.com/g/p/c@$V",
+            "gitlab.com/g/p/c",
+            "",
+        ] {
+            assert!(!templated_host(v), "{v}");
+        }
     }
 }
