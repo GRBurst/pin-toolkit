@@ -122,12 +122,16 @@ fn issues(err: &ignore::Error, path: Option<&Path>, line: Option<u64>, out: &mut
     }
 }
 
-/// The files under `dir` (`.gitignore`, `.ignore` and global excludes
-/// respected; hidden files kept; `.git` skipped), normalised, and what
-/// could not be read.
-fn walk(dir: &Path) -> (Vec<PathBuf>, Vec<Issue>) {
+/// The files under `dir` (`.ignore` files always respected; `.gitignore`,
+/// `.git/info/exclude` and git's global excludes only with `gitignore`;
+/// hidden files kept; `.git` skipped), normalised, and what could not be
+/// read.
+fn walk(dir: &Path, gitignore: bool) -> (Vec<PathBuf>, Vec<Issue>) {
     let (mut files, mut found) = (Vec::new(), Vec::new());
     let entries = WalkBuilder::new(dir)
+        .git_ignore(gitignore)
+        .git_global(gitignore)
+        .git_exclude(gitignore)
         .hidden(false)
         .filter_entry(|e| e.file_name() != ".git")
         .build();
@@ -214,7 +218,7 @@ fn inputs_with(
     let mut found = Inputs::default();
     let mut walked = |dir: &Path| {
         let base = base_of(dir);
-        let (files, issues) = walk(dir);
+        let (files, issues) = walk(dir, opts.gitignore);
         for i in issues {
             let file = shown(&cwd, i.path.as_deref().unwrap_or(dir));
             if i.ignore_file {
@@ -489,6 +493,68 @@ mod tests {
         assert_eq!(
             rels,
             [".gitlab-ci.yml", ".gitlab/ci/a.yml", "ci/.gitlab-ci.yml"]
+        );
+    }
+
+    #[test]
+    fn no_gitignore_lists_ignored_files() {
+        let root = tree("no_gitignore_lists_ignored_files");
+        let gl = gitlab_ci();
+        let opts = WalkOpts {
+            from_root: true,
+            gitignore: false,
+        };
+        let r = route(
+            inputs(&root, &root, &[], opts).files,
+            &[("gitlab-ci", &gl)],
+            None,
+        )
+        .unwrap();
+        let rels: Vec<_> = r
+            .routes
+            .iter()
+            .map(|(i, _)| i.rel.clone().unwrap())
+            .collect();
+        assert_eq!(
+            rels,
+            [
+                ".gitlab-ci.yml",
+                ".gitlab/ci/a.yml",
+                "ci/.gitlab-ci.yml",
+                "ignored/x.gitlab-ci.yml",
+            ]
+        );
+    }
+
+    /// Guard: `.ignore` stays honoured when `.gitignore` is not.
+    #[test]
+    fn dot_ignore_still_hides_without_gitignore() {
+        let root = tree("dot_ignore_still_hides_without_gitignore");
+        std::fs::remove_file(root.join(".gitignore")).unwrap();
+        std::fs::write(root.join(".ignore"), "/ci/\n").unwrap();
+        let gl = gitlab_ci();
+        let opts = WalkOpts {
+            from_root: true,
+            gitignore: false,
+        };
+        let r = route(
+            inputs(&root, &root, &[], opts).files,
+            &[("gitlab-ci", &gl)],
+            None,
+        )
+        .unwrap();
+        let rels: Vec<_> = r
+            .routes
+            .iter()
+            .map(|(i, _)| i.rel.clone().unwrap())
+            .collect();
+        assert_eq!(
+            rels,
+            [
+                ".gitlab-ci.yml",
+                ".gitlab/ci/a.yml",
+                "ignored/x.gitlab-ci.yml"
+            ]
         );
     }
 
