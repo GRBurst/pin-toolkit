@@ -447,3 +447,58 @@ async fn refresh_token_not_sent_across_redirect() {
         b.verify().await;
     }
 }
+
+/// Review M4ab N5d: a same-origin 307 on the refresh-grant POST is
+/// followed with the form (the body is buffered) and the grant completes.
+#[tokio::test]
+async fn refresh_post_same_origin_307_completes() {
+    use wiremock::matchers::body_string_contains;
+    let a = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .and(header("authorization", "Bearer tok"))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+        .expect(1)
+        .mount(&a)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "www-authenticate",
+            format!(
+                r#"Bearer realm="{}/token",service="registry.mock",scope="repository:library/alpine:pull""#,
+                a.uri()
+            ),
+        ))
+        .mount(&a)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("location", format!("{}/token2", a.uri())),
+        )
+        .expect(1)
+        .mount(&a)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token2"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .and(body_string_contains("refresh_token=SECRET-VALUE-ACR"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"access_token": "tok"})),
+        )
+        .expect(1)
+        .mount(&a)
+        .await;
+    let c = RegistryClient::new(
+        Creds::none().with_host(
+            "docker.io",
+            HostCreds::Refresh {
+                token: "SECRET-VALUE-ACR".into(),
+            },
+        ),
+        std::collections::HashMap::from([("docker.io".to_string(), a.uri())]),
+    );
+    assert_eq!(c.digest(&alpine()).await, Ok(DIGEST.to_string()));
+    a.verify().await;
+}

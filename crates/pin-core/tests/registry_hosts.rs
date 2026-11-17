@@ -636,6 +636,66 @@ async fn per_repo_creds_never_share_a_token() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Review M4ab N5a: on one host with the same scope, an anonymous token
+/// and one obtained with credentials are never shared, in either order:
+/// 2 token requests, the anonymous one without Authorization.
+#[tokio::test]
+async fn anonymous_and_authenticated_never_share_a_token() {
+    let home =
+        home_with_config(r#"{"auths":{"repo.example/team-a":{"username":"a","password":"pa"}}}"#);
+    for anonymous_first in [true, false] {
+        let server = MockServer::start().await;
+        let challenge = format!(
+            r#"Bearer realm="{}/token",service="repo.example",scope="aws""#,
+            server.uri()
+        );
+        for (repo, token, digest) in [("team-a", "TA", D1), ("team-b", "T0", D2)] {
+            Mock::given(method("HEAD"))
+                .and(path(format!("/v2/{repo}/app/manifests/1")))
+                .and(header("authorization", format!("Bearer {token}").as_str()))
+                .respond_with(
+                    ResponseTemplate::new(200).insert_header("docker-content-digest", digest),
+                )
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .and(basic_auth("a", "pa"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "token": "TA" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .and(NoAuthorization)
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "token": "T0" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("HEAD"))
+            .respond_with(ResponseTemplate::new(401).insert_header("www-authenticate", &challenge))
+            .mount(&server)
+            .await;
+        let c = client_for(&server, "repo.example", Creds::load_from(Some(&home)));
+        let ra = ImageRef::parse("repo.example/team-a/app:1").unwrap();
+        let rb = ImageRef::parse("repo.example/team-b/app:1").unwrap();
+        if anonymous_first {
+            assert_eq!(c.digest(&rb).await, Ok(D2.to_string()));
+            assert_eq!(c.digest(&ra).await, Ok(D1.to_string()));
+        } else {
+            assert_eq!(c.digest(&ra).await, Ok(D1.to_string()));
+            assert_eq!(c.digest(&rb).await, Ok(D2.to_string()));
+        }
+        server.verify().await;
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// JFrog-style Basic challenge, design §6.1: the repo-path entry
 /// `H/docker-local` beats the host entry for `H/docker-local/app`.
 #[tokio::test]

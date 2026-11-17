@@ -330,6 +330,75 @@ async fn token_endpoint_retry_429() {
     fast(start);
 }
 
+/// Review M4ab N5c: a 503 on the refresh-grant POST is retried with the
+/// same form (the body is buffered), to the same URL.
+#[tokio::test]
+async fn refresh_post_retry_503_same_form() {
+    use wiremock::matchers::body_string_contains;
+    let start = Instant::now();
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .and(header("authorization", "Bearer tok"))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "www-authenticate",
+            format!(
+                r#"Bearer realm="{}/token",service="registry.mock",scope="repository:library/alpine:pull""#,
+                server.uri()
+            ),
+        ))
+        .mount(&server)
+        .await;
+    for (status, times) in [(503, Some(1)), (200, None)] {
+        let mock = Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .and(body_string_contains("refresh_token=SECRET-VALUE-R"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .set_body_json(serde_json::json!({"access_token": "tok"})),
+            )
+            .expect(1);
+        let mock = match times {
+            Some(n) => mock.up_to_n_times(n),
+            None => mock,
+        };
+        mock.mount(&server).await;
+    }
+    let clock = fake();
+    let creds = Creds::none().with_host(
+        "docker.io",
+        HostCreds::Refresh {
+            token: "SECRET-VALUE-R".into(),
+        },
+    );
+    let c = RegistryClient::new(
+        creds,
+        std::collections::HashMap::from([("docker.io".to_string(), server.uri())]),
+    )
+    .with_net(net(&clock));
+    assert_eq!(c.digest(&alpine()).await.unwrap(), DIGEST);
+    let posts: Vec<_> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == "POST")
+        .collect();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0].url, posts[1].url);
+    assert_eq!(posts[0].body, posts[1].body);
+    assert_eq!(clock.slept().len(), 1);
+    server.verify().await;
+    fast(start);
+}
+
 #[tokio::test]
 async fn hub_api_retry_429_then_200() {
     let start = Instant::now();

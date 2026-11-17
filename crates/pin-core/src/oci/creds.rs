@@ -1065,6 +1065,30 @@ mod tests {
         std::fs::remove_dir_all(&home).ok();
     }
 
+    /// Review M4ab N5b: the derived `Creds` Debug prints the parsed files
+    /// and the memo; after lookups over a file whose `password`, `auth` and
+    /// `identitytoken` hold secrets, none of them (nor the base64) shows.
+    #[tokio::test]
+    async fn creds_debug_after_lookup_has_no_secret() {
+        let home = fresh_home("debug-no-secret");
+        write(
+            &home.join(".docker/config.json"),
+            r#"{"auths":{
+                "h/a":{"username":"u","password":"SECRET-VALUE-P"},
+                "h/b":{"auth":"dTpTRUNSRVQtVkFMVUUtQQ=="},
+                "h/c":{"identitytoken":"SECRET-VALUE-I"}}}"#,
+        );
+        let creds = Creds::load(Some(&home), &CredLocations::default(), |_| None);
+        for repo in ["a", "b", "c"] {
+            assert!(creds.lookup("h", repo, &Trace::default()).await.is_some());
+        }
+        let printed = format!("{creds:?}");
+        assert!(printed.contains("h/a"), "{printed}");
+        assert!(!printed.contains("SECRET-VALUE"), "{printed}");
+        assert!(!printed.contains("dTpTRUNSRVQtVkFMVUUtQQ"), "{printed}");
+        std::fs::remove_dir_all(&home).ok();
+    }
+
     #[tokio::test]
     async fn lookup_memoised_line_once() {
         let home = fresh_home("memo-once");
