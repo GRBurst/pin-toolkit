@@ -397,14 +397,13 @@ pub struct PluginDefaults {
     pub run: bool,
     pub files: &'static [&'static str],
     pub follow: Option<bool>,      // None: the plugin has no such key
-    pub variables: Option<bool>,
 }
 pub const PLUGINS: [PluginDefaults; 3] = [
     PluginDefaults { id: "gitlab-ci", run: true,
         files: &[".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"],
-        follow: Some(true), variables: Some(true) },
-    PluginDefaults { id: "helm", run: true, files: &[], follow: None, variables: None },
-    PluginDefaults { id: "github-actions", run: true, files: &[], follow: None, variables: None },
+        follow: Some(true) },
+    PluginDefaults { id: "helm", run: true, files: &[], follow: None },
+    PluginDefaults { id: "github-actions", run: true, files: &[], follow: None },
 ];
 pub fn plugin(id: &str) -> &'static PluginDefaults;   // panics on an id not in KNOWN (test-covered)
 ```
@@ -546,6 +545,13 @@ overwriting the settings it sets. So, per setting: env/CLI beat files; then the 
 rule; then the closer layer; then the later rule. This order is total (index is unique per
 layer).
 
+Rule labels (used in `skipped (pinning off by …)`, the `-v`/debug lines and `Decision.rule`):
+`defaults` (built-in base and `RULES`); `pin in {origin}` for a file's `[pin]` table;
+`pin.rules[{i}] in {origin}` for a file rule, `{i}` = its index in the `config show` list
+(§8.8), `{origin}` ∈ `group`, `repo`; for env the variable name (`PIN_TOOLKIT_UPDATE`,
+`PIN_TOOLKIT_VARIABLES`, …); for cli the flag as given (`--update`, `--pin third-party=off`,
+`--no-variables`).
+
 ### 8.5 Decision
 
 ```
@@ -562,8 +568,17 @@ Kind pre-filter: `kind_off(p, k) = ∀ w ∈ {literal, variable, variable-part},
 third-party}: decide(p, k, w, o).style = off`. `Selection.kinds` is built from it, so a plugin
 does not even scan a kind that is off everywhere (today's `kinds = {x = false}` behaviour).
 
-`style = off` for a decision unit: no lookup, no edit, no row. With `-v` a note (§10.2). The unit
-still counts in the variable design's sharing rules.
+Variable pre-filter (variable design VD34: the project pass runs iff a variable class is on):
+`where_off(p, w) = ∀ kind k of p, ∀ o: decide(p, k, w, o).style = off`.
+
+`style = off` for a scanned reference or group: no lookup, no edit, one row
+`skipped (pinning off by {rule})` at its site (edit site for a group), where `{rule}` is the
+`Decision.rule` label (§8.9), e.g. `skipped (pinning off by pin.rules[1] in repo)`,
+`skipped (pinning off by --no-variables)`. A kind that is off everywhere is not scanned and
+has no rows (today's `kinds` behaviour). PD31: the variable design needs a visible row when a
+definition is not pinned because of its class (its S17), and one rule for every scanned
+reference is simpler than per-dimension exceptions. The unit still counts in the variable
+design's sharing rules (its VD35).
 
 ### 8.6 Mapping from today
 
@@ -659,7 +674,7 @@ pub struct Settings { pub style: Option<Style>, pub update: Option<bool>,
 pub struct BaseSettings { pub style: Style, pub update: bool, pub update_major: bool,
     pub min_age_days: u64, pub release_age_unknown: AgePolicy }
 pub struct Rule { pub what: Option<What>, pub where_: Option<Where>, pub whose: Option<Whose>,
-    pub set: Settings, pub key: (u8, u8, u8, u16, u16), pub label: String /* "pin.rules[1] (repo)" */ }
+    pub set: Settings, pub key: (u8, u8, u8, u16, u16), pub label: String /* §8.4, e.g. "pin.rules[1] in repo" */ }
 pub struct OwnEntry { pub host: String, pub port: Option<u16>, pub path: Option<String> }
 pub struct Location { pub host: String, pub port: Option<u16>, pub path: String }
 pub struct Subject<'a> { pub plugin: &'a str, pub kind: &'a str, pub where_: Where, pub whose: Whose }
@@ -670,6 +685,7 @@ impl Policy {
     pub fn whose(&self, l: &Location) -> Whose;
     pub fn decide(&self, s: &Subject) -> Decision;
     pub fn kind_off(&self, plugin: &str, kind: &str) -> bool;
+    pub fn where_off(&self, plugin: &str, kinds: &[&str], w: Where) -> bool;   // VD34
 }
 ```
 
@@ -709,8 +725,9 @@ through `Ctx::decide` (D38).
 
 ### 9.3 `where`, `whose`, `style`
 
-§8.2–§8.5, §8.9. For a group: `where` from its edit site; `whose` from the composed reference;
-`style = off` → no edit, no row, still counted for sharing.
+§8.2–§8.5, §8.9. For a group: `where` from its edit site (its class, VD33); `whose` from the
+composed reference; `style = off` → no edit, row `skipped (pinning off by {rule})`, still
+counted for sharing. `Policy::where_off(plugin, where)` answers VD34.
 
 ### 9.4 Diagnostics
 
@@ -719,8 +736,14 @@ through `Ctx::decide` (D38).
 
 ### 9.5 Defaults
 
-`variables` and `follow` defaults live in `defaults::PLUGINS` (§7.1); `variable-part` on = an
-empty `defaults::RULES`.
+`follow` lives in `defaults::PLUGINS` (§7.1); `variable` and `variable-part` on = an empty
+`defaults::RULES`. There is no `variables` key (variable design rev. 2, VD31).
+
+The variable design's opt-out shorthands (its Q4, owner): `PIN_TOOLKIT_VARIABLES=false`
+(boolean) and `--no-variables` (presence-only) add two rules at the env or cli layer:
+`where = "variable", style = "off"` and `where = "variable-part", style = "off"`, labels
+`PIN_TOOLKIT_VARIABLES` and `--no-variables`. `config show` lists them as `pin.rules[i]` with
+origin `env`/`cli`. `PIN_TOOLKIT_VARIABLES=true` adds nothing.
 
 ### 9.6 `follow`
 
@@ -786,7 +809,6 @@ Message inventory (stderr; every interpolated value `term::escape`d):
 | `pin-toolkit: warning: {file}:{line}: {message}` (ignore-file line) | warning |
 | variable design: unreadable external include, unfollowable include | warning |
 | `pin-toolkit: note: project {display}: group {files or none}; repo {file or none}` (one per project) | note |
-| `pin-toolkit: note: {file}:{line}: {reference}: not pinned (style = off by {rule})` | note |
 | variable design: include read from a local source | note |
 | `pin-toolkit: debug: …` existing D66 lines | debug |
 | `pin-toolkit: debug: policy {file}:{line} {plugin}:{kind} where={w} whose={o} -> style={s} update={on/off} major={…} min-age-days={n} ({rule})` | debug |
@@ -887,9 +909,11 @@ stays per run (§5.9).
 | C10 | `[update]` in a repo file | exit 2 "moved to [pin]" | `old_keys_point_to_pin` |
 | C11 | `where = "input-default"` | exit 2 reserved | unit |
 | C12 | `GITLAB_URI=https://gitlab.example.com`: component there = own; `CI_SERVER_HOST=gitlab.com`: not own | | unit `implicit_own` |
+| C13 | repo rule `whose = "third-party", style = "off"`; `alpine:3.20` | row `skipped (pinning off by pin.rules[0] in repo)`, no request | `off_rule_row` |
+| C14 | `--no-variables` / `PIN_TOOLKIT_VARIABLES=false` | `config show` lists two `where` rules, origin `cli`/`env`; `where_off` true for both classes | unit + `config_show_no_variables` |
 | V1 | default level | stderr texts per §10.2 inventory | verbosity.rs `default_prints_warnings` |
 | V2 | `-q` | stdout rows only pinned/updated/unresolved + totals; stderr errors only | `quiet_filters` |
-| V3 | `-v` | `note: project …` lines; off-by-policy notes | `verbose_notes` |
+| V3 | `-v` | `note: project …` lines | `verbose_notes` |
 | V4 | `--debug` | `debug: policy …` lines; stdout = default stdout | `debug_policy_lines` |
 | V5 | `--json` with a warning | `warnings[0].message`; stdout equal for `-q`, default, `-v`, `--debug` | `json_ignores_level` (property) |
 | V6 | any level | exit code equal to default level | property in `verbosity.rs` over all levels × fixtures |
@@ -986,6 +1010,7 @@ stays per run (§5.9).
 | PD28 | Informational lines get `warning:` prefix | one class per line, grep-able |
 | PD29 | Notes and debug not in JSON | JSON independent of level |
 | PD30 | Warnings never change exit codes | consequences already show as rows |
+| PD31 | A scanned reference turned off by a rule gets `skipped (pinning off by {rule})`; a kind off everywhere is not scanned | the variable design needs the row (its S17); one rule for all scanned references |
 
 ## 14. Open questions
 
@@ -1024,9 +1049,9 @@ stays per run (§5.9).
 |---|---|
 | spec §6.3 | project definition, discovery, per-project globs and gitignore (§5) |
 | spec §6.4 | per-project lines; JSON `projects`, `warnings` |
-| spec §6.6 | `-q`, `-v`, `--pin` (replaces `--kind`), `--no-follow`, `config show [PATH]` |
+| spec §6.6 | `-q`, `-v`, `--pin` (replaces `--kind`), `--no-follow`, `--no-variables` (variable design), `config show [PATH]` |
 | spec §6.7 / D66 | verbosity levels; `policy` debug line |
-| spec §7.1 | group layer; `[pin]` replaces `[update]`, `[release_age]`, `kinds`; `verbosity` global key; env `PIN_TOOLKIT_VERBOSITY`, `PIN_TOOLKIT_FOLLOW` in `KNOWN_VARS` |
+| spec §7.1 | group layer; `[pin]` replaces `[update]`, `[release_age]`, `kinds`; `verbosity` global key; env `PIN_TOOLKIT_VERBOSITY`, `PIN_TOOLKIT_FOLLOW`, `PIN_TOOLKIT_VARIABLES` in `KNOWN_VARS` |
 | spec §7.3 | group lookup and owner check |
 | spec §14.1 | carry-overs resolved: debug parsed once; `show.rs` plugin defaults; explicit path config; `config show` round-trip (rules) |
 | README | Usage in a repo (group folders); Configuration (group config, `[pin]`, defaults block); `config show`; Environment table; Debugging → Verbosity; caveat for `variable-part` |
