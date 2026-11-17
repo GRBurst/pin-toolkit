@@ -37,7 +37,9 @@ pub(crate) fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
 }
 
 /// Whether a client of `kind` follows the redirect `prev` -> `next` with
-/// `status`, after `hops` URLs so far. Never https -> http, at most 10.
+/// `status`. `hops` is the number of URLs so far (reqwest's `previous()`,
+/// the initial one included, so 1 on the first redirect). Never
+/// https -> http; at most 10 redirects, like reqwest's default limit.
 pub(crate) fn follow(
     kind: Redirects,
     prev: &reqwest::Url,
@@ -45,7 +47,7 @@ pub(crate) fn follow(
     status: u16,
     hops: usize,
 ) -> bool {
-    if hops >= 10 || (prev.scheme() == "https" && next.scheme() != "https") {
+    if hops > 10 || (prev.scheme() == "https" && next.scheme() != "https") {
         return false;
     }
     if same_origin(prev, next) {
@@ -243,7 +245,7 @@ mod tests {
         let a = "https://a:5000/v2/x";
         let a2 = "https://a:5000/other";
         let b = "https://b/v2/x";
-        let rows: [(Redirects, &str, &str, u16, usize, bool); 25] = [
+        let rows: [(Redirects, &str, &str, u16, usize, bool); 27] = [
             (Registry, a, a2, 307, 1, true),
             (Registry, a, a2, 308, 1, true),
             (Registry, a, b, 301, 1, true),
@@ -273,9 +275,11 @@ mod tests {
             (SameOrigin, a, a2, 307, 1, true),
             (SameOrigin, a, b, 301, 1, false),
             (SameOrigin, a, b, 302, 1, false),
-            (Registry, a, a2, 302, 10, false),
-            (SameOrigin, a, a2, 302, 10, false),
-            (Registry, a, b, 302, 9, true),
+            (Registry, a, a2, 302, 10, true),
+            (Registry, a, a2, 302, 11, false),
+            (SameOrigin, a, a2, 302, 11, false),
+            (Token, a, a2, 302, 11, false),
+            (Registry, a, b, 302, 10, true),
         ];
         for (kind, prev, next, status, hops, want) in rows {
             assert_eq!(
@@ -310,6 +314,34 @@ mod tests {
         assert!(client(Redirects::Registry).is_ok());
         assert!(client(Redirects::SameOrigin).is_ok());
         assert!(client(Redirects::Token).is_ok());
+    }
+
+    /// N1: like reqwest's default `Limit(10)`, 10 redirects are followed
+    /// and the 11th is not.
+    #[tokio::test]
+    async fn follows_ten_redirects_not_eleven() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let a = MockServer::start().await;
+        for i in 0..11 {
+            Mock::given(method("GET"))
+                .and(path(format!("/r{i}")))
+                .respond_with(
+                    ResponseTemplate::new(302).insert_header("location", format!("/r{}", i + 1)),
+                )
+                .mount(&a)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/r11"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&a)
+            .await;
+        let c = client(Redirects::Registry).unwrap();
+        let ten = c.get(format!("{}/r1", a.uri())).send().await.unwrap();
+        assert_eq!(ten.status(), 200);
+        let eleven = c.get(format!("{}/r0", a.uri())).send().await.unwrap();
+        assert_eq!(eleven.status(), 302);
     }
 
     /// H2/H1: the token client never re-sends a body (M4b's refresh-token
