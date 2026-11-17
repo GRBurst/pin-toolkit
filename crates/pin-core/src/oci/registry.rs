@@ -837,14 +837,16 @@ impl RegistryClient {
 }
 
 /// D71 (M3r review M1): a 401 for a request to `url` must come from `url`'s
-/// origin (`from` is the response URL after redirects), so a redirect
-/// target never picks the realm or the retry for `host`'s credentials.
-/// Checked before any credential lookup.
+/// origin, or from its same-host http -> https upgrade (`from` is the
+/// response URL after redirects), so a redirect target never picks the
+/// realm or the retry for `host`'s credentials. Checked before any
+/// credential lookup.
 fn challenge_origin(url: &str, from: &reqwest::Url, host: &str) -> Result<(), RegError> {
+    use crate::net::http::{same_host_upgrade, same_origin};
     match reqwest::Url::parse(url) {
-        Ok(request) if !crate::net::http::same_origin(&request, from) => Err(RegError::Unresolved(
-            format!("{host}: challenge from another origin"),
-        )),
+        Ok(request) if !same_origin(&request, from) && !same_host_upgrade(&request, from) => Err(
+            RegError::Unresolved(format!("{host}: challenge from another origin")),
+        ),
         _ => Ok(()),
     }
 }
@@ -921,6 +923,37 @@ fn parse_link_next(header: Option<&reqwest::header::HeaderValue>) -> Option<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M1 (main's answer to the stop-2 question): the challenge must come
+    /// from the request's origin; a same-host http -> https upgrade counts
+    /// as the same origin, every other origin change is refused.
+    #[test]
+    fn challenge_origin_table() {
+        let rows = [
+            ("https://r/v2/x", "https://r/v2/y", true),
+            ("https://r/v2/x", "https://r:443/v2/x", true),
+            ("http://r/v2/x", "https://r/v2/x", true),
+            ("http://r:5000/v2/x", "https://r:5000/v2/x", true),
+            ("http://r/v2/x", "https://r:8443/v2/x", false),
+            ("http://r:5000/v2/x", "https://r/v2/x", false),
+            ("https://r/v2/x", "http://r/v2/x", false),
+            ("https://r/v2/x", "https://b/v2/x", false),
+            ("http://r/v2/x", "https://b/v2/x", false),
+        ];
+        for (url, from, ok) in rows {
+            let got = challenge_origin(url, &reqwest::Url::parse(from).unwrap(), "r");
+            match got {
+                Ok(()) => assert!(ok, "{url} <- {from}: accepted"),
+                Err(e) => {
+                    assert!(!ok, "{url} <- {from}: {e}");
+                    assert_eq!(
+                        e.to_string(),
+                        "unresolved: r: challenge from another origin"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn reg_error_is_clone_and_eq() {

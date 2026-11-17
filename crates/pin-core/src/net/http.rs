@@ -58,13 +58,17 @@ pub(crate) fn follow(
     match kind {
         Redirects::Registry => matches!(status, 301..=303 | 307 | 308),
         Redirects::Token => (301..=303).contains(&status),
-        Redirects::SameOrigin => {
-            prev.scheme() == "http"
-                && next.scheme() == "https"
-                && prev.host_str() == next.host_str()
-                && prev.port() == next.port()
-        }
+        Redirects::SameOrigin => same_host_upgrade(prev, next),
     }
+}
+
+/// `prev` -> `next` is the same-host http -> https upgrade: same host, and
+/// the same explicit port or both default ports.
+pub(crate) fn same_host_upgrade(prev: &reqwest::Url, next: &reqwest::Url) -> bool {
+    prev.scheme() == "http"
+        && next.scheme() == "https"
+        && prev.host_str() == next.host_str()
+        && prev.port() == next.port()
 }
 
 /// Whether a challenge for a request to `request` may name `realm` as its
