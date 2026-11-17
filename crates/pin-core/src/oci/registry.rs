@@ -64,6 +64,10 @@ pub enum HostCreds {
     /// Pre-issued token sent as `Authorization: Bearer`, e.g. GitHub
     /// Packages.
     Bearer { token: String },
+    /// OAuth2 refresh token (a config `identitytoken`, design §6.4, D70),
+    /// exchanged at the token endpoint by
+    /// `POST grant_type=refresh_token`.
+    Refresh { token: String },
 }
 
 impl fmt::Debug for HostCreds {
@@ -76,6 +80,7 @@ impl fmt::Debug for HostCreds {
                 .field("password", &secret)
                 .finish(),
             HostCreds::Bearer { .. } => f.debug_struct("Bearer").field("token", &secret).finish(),
+            HostCreds::Refresh { .. } => f.debug_struct("Refresh").field("token", &secret).finish(),
         }
     }
 }
@@ -228,10 +233,22 @@ pub(crate) fn config_keys_for_host(host: &str) -> Vec<String> {
     vec![host.to_string(), format!("https://{host}")]
 }
 
-/// Config entry -> credentials: `username`+`password` -> Basic, else
-/// `auth` (base64 `user:password`) -> Basic, else `identitytoken` ->
-/// Bearer, else `None`.
+/// Config entry -> credentials: a non-empty `identitytoken` -> Refresh,
+/// else `username`+`password` -> Basic, else `auth` (base64
+/// `user:password`) -> Basic, else `None`.
 pub(crate) fn entry_to_creds(entry: &serde_json::Value) -> Option<HostCreds> {
+    // D70 / design §6.4 (H1): a non-empty identitytoken comes first.
+    // `docker login` / `az acr login` write it next to a placeholder
+    // `auth`, and only the refresh token is accepted by the registry.
+    if let Some(token) = entry
+        .get("identitytoken")
+        .and_then(serde_json::Value::as_str)
+        .filter(|t| !t.is_empty())
+    {
+        return Some(HostCreds::Refresh {
+            token: token.to_string(),
+        });
+    }
     if let (Some(user), Some(pass)) = (
         entry.get("username").and_then(serde_json::Value::as_str),
         entry.get("password").and_then(serde_json::Value::as_str),
@@ -242,22 +259,11 @@ pub(crate) fn entry_to_creds(entry: &serde_json::Value) -> Option<HostCreds> {
         });
     }
     // What `docker login` writes: `auth` = base64("user:password").
-    if let Some((user, password)) = entry
+    entry
         .get("auth")
         .and_then(serde_json::Value::as_str)
         .and_then(decode_basic_auth)
-    {
-        return Some(HostCreds::Basic { user, password });
-    }
-    if let Some(token) = entry
-        .get("identitytoken")
-        .and_then(serde_json::Value::as_str)
-    {
-        return Some(HostCreds::Bearer {
-            token: token.to_string(),
-        });
-    }
-    None
+        .map(|(user, password)| HostCreds::Basic { user, password })
 }
 
 /// `base64("user:password")` (standard alphabet, padding optional) ->
@@ -819,7 +825,7 @@ impl RegistryClient {
             Some(HostCreds::Basic { user, password }) => {
                 req = req.basic_auth(user, Some(password));
             }
-            Some(HostCreds::Bearer { token }) => {
+            Some(HostCreds::Bearer { token } | HostCreds::Refresh { token }) => {
                 req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
             }
             None => {}
@@ -1277,13 +1283,70 @@ mod tests {
             r#"{"auths":{"us-docker.pkg.dev":{"identitytoken":"ya29.xyz"}}}"#,
         );
         let c = Creds::load_from_env(Some(&home), |_| None);
+        // D70: an identitytoken is an OAuth2 refresh token (this test
+        // asserted Bearer before, the wrong semantics).
         assert_eq!(
             c.for_host("us-docker.pkg.dev"),
-            Some(&HostCreds::Bearer {
+            Some(&HostCreds::Refresh {
                 token: "ya29.xyz".to_string()
             })
         );
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// Design §6.4 (H1): the exact `az acr login` entry, a placeholder
+    /// `auth` (user 00000000-0000-0000-0000-000000000000, empty password)
+    /// next to the identitytoken: the identitytoken wins.
+    #[test]
+    fn acr_style_entry_uses_identitytoken() {
+        let entry = serde_json::json!({
+            "auth": "MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwOg==",
+            "identitytoken": "SECRET-VALUE-ACR"
+        });
+        assert_eq!(
+            entry_to_creds(&entry),
+            Some(HostCreds::Refresh {
+                token: "SECRET-VALUE-ACR".to_string()
+            })
+        );
+        let with_user = serde_json::json!({
+            "username": "u", "password": "p", "identitytoken": "SECRET-VALUE-ACR"
+        });
+        assert_eq!(
+            entry_to_creds(&with_user),
+            Some(HostCreds::Refresh {
+                token: "SECRET-VALUE-ACR".to_string()
+            })
+        );
+    }
+
+    /// Design §6.4: an empty identitytoken is ignored.
+    #[test]
+    fn empty_identitytoken_ignored() {
+        let entry = serde_json::json!({"auth": "dTpw", "identitytoken": ""});
+        assert_eq!(
+            entry_to_creds(&entry),
+            Some(HostCreds::Basic {
+                user: "u".to_string(),
+                password: "p".to_string()
+            })
+        );
+        assert_eq!(
+            entry_to_creds(&serde_json::json!({"identitytoken": ""})),
+            None
+        );
+    }
+
+    #[test]
+    fn refresh_debug_redacted() {
+        let printed = format!(
+            "{:?}",
+            HostCreds::Refresh {
+                token: "SECRET-VALUE-ACR".to_string()
+            }
+        );
+        assert!(!printed.contains("SECRET"), "{printed}");
+        assert!(printed.contains("Refresh"), "{printed}");
     }
 
     #[test]
