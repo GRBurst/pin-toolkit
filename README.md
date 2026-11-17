@@ -209,8 +209,9 @@ then checks it again); `release-image` tests the image of a `v*` tag after a
 45-minute delay, because that image cannot carry a digest before GitHub has
 built it. Only private registries need credentials: write them to `$HOME/.docker/config.json`
 (the image sets no `HOME`, so the runner's value applies; set `HOME` in the job
-if unsure. This is the only location pin-toolkit reads; it does not
-read `DOCKER_CONFIG` or `DOCKER_AUTH_CONFIG`). For GitLab, the
+if unsure), or to `config.json` in the directory an absolute `DOCKER_CONFIG`
+names. [Per-host logins](#per-host-logins) lists every location and its
+order; GitLab's `DOCKER_AUTH_CONFIG` variable is not read. For GitLab, the
 job's `CI_JOB_TOKEN` is used for `CI_SERVER_HOST` only; set `GITLAB_TOKEN`
 for the primary host (see [GitLab hosts and auth](#gitlab-hosts-and-auth)).
 
