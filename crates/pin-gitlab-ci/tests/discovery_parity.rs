@@ -3,8 +3,7 @@
 //! `tests/parity/legacy-discover.txt` (written once, in Y1, by the old
 //! code, then frozen: never regenerate). The `core::yaml` discovery is
 //! compared against that record, modulo an exact exception table (R7, R8,
-//! R9; G1 adds `include: - component:` targets to `ADDED` or retires this
-//! test).
+//! R9; G1 added no exception: no recorded fixture has an include component).
 //!
 //! Record format: line 1 is a header comment; then, per fixture (sorted),
 //! `## {name} bytes={len} hash={fake_hex(text, 16)}` followed by one

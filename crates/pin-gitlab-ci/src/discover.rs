@@ -8,8 +8,10 @@
 //! - `image`: `image` / `services` at the root or one key down (a job,
 //!   `default`, a hidden template), followed by nothing, `name`, an index,
 //!   or an index and `name`;
-//! - `component`: exactly the root key `component`; `parts` is `None` when
-//!   the value fails `parse_component_ref`;
+//! - `component`: the root key `component` (C3), or the `component` key of
+//!   a root `include:` mapping or of a root `include:` sequence item (C3b,
+//!   block or flow); `parts` is `None` when the value fails
+//!   `parse_component_ref`;
 //! - `include`: a mapping at `include` or `include[n]` (root only) with a
 //!   `project` and a `ref` scalar, grouped by mapping (first of each, any
 //!   order); the target is the `ref` value.
@@ -45,7 +47,9 @@ pub enum PinTarget {
         /// The value with quotes stripped.
         value: String,
     },
-    /// A top-level GitLab component reference (`component:` value).
+    /// A GitLab component reference: the top-level `component:` value (C3)
+    /// or the `include: - component:` value (C3b). Both are the `component`
+    /// kind.
     Component {
         /// 0-based line index in the file text.
         line: usize,
@@ -182,7 +186,8 @@ impl PinTarget {
 /// target when its path, relative to its document root, is
 /// - `image`: `image` / `services` (at the root or one key down: a job),
 ///   followed by nothing, `name`, an index, or an index and `name`;
-/// - `component`: exactly `component` (root only);
+/// - `component`: exactly `component` (root only, C3), or `component` as a
+///   key of a root `include:` mapping or sequence item (C3b);
 /// - `include`: a mapping at `include` or `include[n]` (root only) that has
 ///   a `project` and a `ref` scalar (first of each, any order, grouped by
 ///   mapping): the target is the `ref`.
@@ -230,6 +235,8 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
             match k.as_str() {
                 "project" => entry.0 = entry.0.or(Some(s)),
                 "ref" => entry.1 = entry.1.or(Some(s)),
+                // C3b (G1): GitLab's documented component include form
+                "component" => out.push(yaml_target(text, s, COMPONENT, comment_ok(s.line))),
                 _ => {}
             }
         } else if extra.matches(&s.path) {
@@ -995,7 +1002,7 @@ mod tests {
     fn yaml_include_forms() {
         // (line, value, project, flow)
         type Hit = (usize, &'static str, &'static str, bool);
-        let cases: [(&str, Vec<Hit>); 12] = [
+        let cases: [(&str, Vec<Hit>); 11] = [
             (
                 "include: { project: g/p, ref: main }\n",
                 vec![(0, "main", "g/p", true)],
@@ -1020,7 +1027,6 @@ mod tests {
             ("include: {project: p, ref}\n", vec![]),
             ("include: {ref, project: p}\n", vec![]),
             ("job:\n  include: {project: g/p, ref: main}\n", vec![]),
-            ("include:\n  - component: gitlab.com/g/p/c@1.0\n", vec![]),
             (
                 "include: [{project: g/p, ref: main, inputs: {a: 1}}]\n",
                 vec![(0, "main", "g/p", true)],
@@ -1116,8 +1122,8 @@ mod tests {
                 other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(kinds, ["component", "image"]);
-        assert_eq!(t[1].value(), "alpine:3.20");
+        assert_eq!(kinds, ["component", "component", "image"]);
+        assert_eq!(t[2].value(), "alpine:3.20");
     }
 
     #[test]
@@ -1162,5 +1168,191 @@ mod tests {
             &["spec.inputs.image"],
         );
         assert!(t.is_empty(), "{t:?}");
+    }
+
+    // ---- G1 (C3b): `include: - component:` is the `component` kind ----------
+
+    /// `(kind, line, value)` of every target, for the include-component tests.
+    fn summary(text: &str) -> Vec<(&'static str, usize, String)> {
+        discover(text)
+            .unwrap()
+            .iter()
+            .map(|t| {
+                let kind = match t {
+                    PinTarget::Image { kind, .. } | PinTarget::Unsupported { kind, .. } => *kind,
+                    PinTarget::Component { .. } => COMPONENT,
+                    PinTarget::IncludeRef { .. } => INCLUDE,
+                };
+                (kind, t.line(), t.value().to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn include_component_block_list_item() {
+        let text = "include:\n  - component: gitlab.com/g/p/c@1.0.0\n";
+        let t = yaml(text);
+        assert_eq!(
+            summary(text),
+            [("component", 1, "gitlab.com/g/p/c@1.0.0".into())]
+        );
+        assert_eq!(&text[t[0].start()..t[0].end()], "gitlab.com/g/p/c@1.0.0");
+        assert!(
+            matches!(
+                &t[0],
+                PinTarget::Component { parts: Some(p), comment_ok: true, .. }
+                    if p.host == "gitlab.com" && p.project == "g/p" && p.name == "c" && p.version == "1.0.0"
+            ),
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn include_component_single_block_map() {
+        let text = "include:\n  component: gitlab.com/g/p/c@1.0.0\n  inputs:\n    stage: test\n";
+        assert_eq!(
+            summary(text),
+            [("component", 1, "gitlab.com/g/p/c@1.0.0".into())]
+        );
+    }
+
+    #[test]
+    fn include_component_single_flow_map() {
+        let text = "include: { component: \"gitlab.com/g/p/c@1.0.0\", inputs: { a: 1 } }\n";
+        let t = yaml(text);
+        assert_eq!(
+            summary(text),
+            [("component", 0, "gitlab.com/g/p/c@1.0.0".into())]
+        );
+        assert_eq!(
+            &text[t[0].start()..t[0].end()],
+            "\"gitlab.com/g/p/c@1.0.0\""
+        );
+    }
+
+    #[test]
+    fn include_component_flow_sequence() {
+        let text = "include: [{component: gitlab.com/g/p/a@1.0.0}, \"x.yml\", {component: gitlab.com/g/p/b@2.0.0}, {project: g/p, ref: main}]\n";
+        assert_eq!(
+            summary(text),
+            [
+                ("component", 0, "gitlab.com/g/p/a@1.0.0".into()),
+                ("component", 0, "gitlab.com/g/p/b@2.0.0".into()),
+                ("include", 0, "main".into()),
+            ]
+        );
+    }
+
+    /// `inputs:` descendants named `component` are never targets.
+    #[test]
+    fn include_component_inputs_untouched() {
+        let text = "include:\n  - component: gitlab.com/g/p/c@1.0.0\n    inputs:\n      component: gitlab.com/g/p/x@1.0.0\n      image: alpine:3.20\n      nested:\n        component: gitlab.com/g/p/y@1.0.0\n";
+        assert_eq!(
+            summary(text),
+            [("component", 1, "gitlab.com/g/p/c@1.0.0".into())]
+        );
+    }
+
+    #[test]
+    fn include_string_items_not_components() {
+        for text in [
+            "include:\n  - gitlab.com/g/p/c@1.0.0\n  - local: a.yml\n  - remote: https://example.com/c.yml\n  - template: Auto-DevOps.gitlab-ci.yml\n",
+            "include: gitlab.com/g/p/c@1.0.0\n",
+        ] {
+            assert!(summary(text).is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn include_component_root_only() {
+        for text in [
+            "job:\n  include:\n    - component: gitlab.com/g/p/c@1.0.0\n",
+            "job:\n  trigger:\n    include:\n      - component: gitlab.com/g/p/c@1.0.0\n",
+            "x:\n  - include:\n      component: gitlab.com/g/p/c@1.0.0\n",
+        ] {
+            assert!(summary(text).is_empty(), "{text:?}");
+        }
+    }
+
+    /// `$`-hosts stay targets (`parts` is `None`); the policy reports them.
+    #[test]
+    fn include_component_templated_host_kept() {
+        for host in ["$CI_SERVER_FQDN", "$CI_SERVER_HOST", "${CI_SERVER_FQDN}"] {
+            let text = format!("include:\n  - component: {host}/g/p/c@1.0.0\n");
+            let t = yaml(&text);
+            assert!(
+                matches!(&t[..], [PinTarget::Component { parts: None, .. }]),
+                "{text:?}: {t:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn include_component_block_scalar_unsupported() {
+        let t = yaml("include:\n  - component: >-\n      gitlab.com/g/p/c@1.0.0\n");
+        assert!(
+            matches!(
+                &t[..],
+                [PinTarget::Unsupported {
+                    kind: "component",
+                    reason: "block scalar",
+                    ..
+                }]
+            ),
+            "{t:?}"
+        );
+        let t = yaml("include: [{component: \"gitlab.com/g/p/c\\\n  @1.0.0\"}]\n");
+        assert!(
+            matches!(
+                &t[..],
+                [PinTarget::Unsupported {
+                    kind: "component",
+                    reason: "multi-line scalar",
+                    ..
+                }]
+            ),
+            "{t:?}"
+        );
+    }
+
+    /// The trailing comment is refused only when a sibling sits on a
+    /// multi-line token of the same line.
+    #[test]
+    fn include_component_comment_ok_false_inside_multiline_sibling() {
+        let comment_ok = |text: &str| match &yaml(text)[..] {
+            [PinTarget::Component { comment_ok, .. }] => *comment_ok,
+            other => panic!("{text:?}: {other:?}"),
+        };
+        assert!(comment_ok(
+            "include: [{component: gitlab.com/g/p/c@1.0.0}]\n"
+        ));
+        assert!(comment_ok(
+            "include:\n  - component: gitlab.com/g/p/c@1.0.0\n    inputs:\n      a: 1\n"
+        ));
+        assert!(!comment_ok(
+            "include: [{component: gitlab.com/g/p/c@1.0.0, inputs: {a: \"x\\\n  y\"}}]\n"
+        ));
+    }
+
+    #[test]
+    fn include_component_multidoc() {
+        let text = "spec:\n  inputs:\n    v:\n      default: x\n---\ninclude:\n  - component: gitlab.com/g/p/c@1.0.0\n";
+        assert_eq!(
+            summary(text),
+            [("component", 6, "gitlab.com/g/p/c@1.0.0".into())]
+        );
+    }
+
+    #[test]
+    fn include_and_root_components_sorted() {
+        let text = "component: gitlab.com/g/p/r@1.0.0\ninclude:\n  - component: gitlab.com/g/p/i@1.0.0\n  - project: g/p\n    ref: main\n";
+        assert_eq!(
+            summary(text),
+            [
+                ("component", 0, "gitlab.com/g/p/r@1.0.0".into()),
+                ("component", 2, "gitlab.com/g/p/i@1.0.0".into()),
+                ("include", 4, "main".into()),
+            ]
+        );
     }
 }

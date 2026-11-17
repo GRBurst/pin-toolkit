@@ -34,7 +34,7 @@ pub const KINDS: [KindSpec; 4] = [
     KindSpec {
         id: COMPONENT,
         default_on: true,
-        help: "top-level component: references (C3)",
+        help: "component: references, top-level and include: items (C3, C3b)",
     },
     KindSpec {
         id: INCLUDE,
