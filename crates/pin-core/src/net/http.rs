@@ -12,6 +12,7 @@ pub(crate) enum Redirects {
     Registry,
     /// GitLab client: same origin only (its custom token headers would
     /// survive any cross-origin hop).
+    #[cfg_attr(not(feature = "gitlab"), allow(dead_code))] // only GitLab uses it
     SameOrigin,
 }
 
@@ -40,6 +41,7 @@ pub(crate) fn follow(
 /// Whether a challenge for a request to `request` may name `realm` as its
 /// token endpoint: an https request never gets an http realm. An
 /// unparseable realm passes, so the request builder reports it as today.
+#[cfg_attr(not(feature = "oci"), allow(dead_code))] // only the registry uses it
 pub(crate) fn realm_allowed(request: &reqwest::Url, realm: &str) -> bool {
     match reqwest::Url::parse(realm) {
         Ok(realm) => !(request.scheme() == "https" && realm.scheme() == "http"),
