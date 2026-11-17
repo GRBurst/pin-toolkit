@@ -99,6 +99,9 @@ pub struct Opts {
     /// Do not read the global or repo config file
     #[arg(long, global = true)]
     pub no_config: bool,
+    /// Walk from the git root instead of the current directory (no PATHS)
+    #[arg(long, global = true)]
+    pub repo_root: bool,
     /// Primary GitLab host (default: GITLAB_URI, else CI_SERVER_HOST, else
     /// gitlab.com)
     #[arg(long, global = true, value_name = "H")]

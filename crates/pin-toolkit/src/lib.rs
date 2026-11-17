@@ -139,7 +139,16 @@ async fn run_mode(
     } else {
         None
     };
-    let found = walk::inputs(&p.cwd, &root, cli.paths(), walk::WalkOpts::default());
+    if cli.opts.repo_root && !cli.paths().is_empty() {
+        return Err(Fatal(
+            "--repo-root takes no paths (it chooses where the walk starts)".into(),
+        ));
+    }
+    let opts = walk::WalkOpts {
+        from_root: cli.opts.repo_root,
+        ..walk::WalkOpts::default()
+    };
+    let found = walk::inputs(&p.cwd, &root, cli.paths(), opts);
     for w in &found.warnings {
         out.stderr.push_str(&format!("pin-toolkit: warning: {w}\n"));
     }
