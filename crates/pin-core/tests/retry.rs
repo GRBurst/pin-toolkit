@@ -107,6 +107,30 @@ async fn retry_after_seconds_honoured() {
     fast(start);
 }
 
+/// Review L2: the cap is inclusive: `Retry-After: 30` is honoured (31
+/// gives up, see retry_after_over_cap_gives_up_at_once).
+#[tokio::test]
+async fn retry_after_at_cap_honoured() {
+    let start = Instant::now();
+    let server = MockServer::start().await;
+    manifest_then_200(
+        &server,
+        ResponseTemplate::new(429).insert_header("retry-after", "30"),
+        1,
+    )
+    .await;
+    let clock = fake();
+    assert_eq!(
+        client(&server, net(&clock))
+            .digest(&alpine())
+            .await
+            .unwrap(),
+        DIGEST
+    );
+    assert_eq!(clock.slept(), vec![s(30)]);
+    fast(start);
+}
+
 #[tokio::test]
 async fn retry_after_http_date_honoured() {
     let start = Instant::now();
