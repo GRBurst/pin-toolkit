@@ -655,8 +655,10 @@ one line.
 - An `http` line names the **request** URL, before any redirect, without
   user info or fragment; every query value except `service`, `scope`,
   `page_size`, `page`, `per_page`, `n`, `last` and `search` is printed
-  as `REDACTED`. A `www-authenticate` value has control characters
-  replaced by `?` and is cut at 512 bytes.
+  as `REDACTED`. A `www-authenticate` value has control, bidi and
+  invisible format characters replaced by `?`, the query values of its
+  `realm` URL redacted by the same rule (`realm="…/token?account=REDACTED"`),
+  and is cut at 512 bytes.
 - The host of `retry` and `cooldown` lines is the request URL's host,
   with the port when the URL names one.
 - A `creds` line is printed once per (host, repository), after the
@@ -950,8 +952,12 @@ A consumer pins the image it passes to an include:
 ```toml
 # .pin-toolkit.toml in the consumer project
 [plugins.gitlab-ci]
-image-paths = ["include.*.inputs.image"]
+image-paths = ["include.*.inputs.image", "include.inputs.image"]
 ```
+
+`include.*.inputs.image` matches the list form (`include: [{component: …,
+inputs: …}]`); `include.inputs.image` matches a single `include:` mapping.
+List the one your files use, or both.
 
 For one run: `pin-toolkit --image-path spec.inputs.image.default`.
 
