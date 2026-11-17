@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
@@ -318,10 +317,7 @@ impl RegistryClient {
     /// Like [`RegistryClient::new`], but an HTTP client construction error
     /// is returned as `"http client: {e}"` (review L5).
     pub fn try_new(creds: Creds, base_urls: HashMap<String, String>) -> Result<Self, String> {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| format!("http client: {e}"))?;
+        let http = crate::net::http::client(crate::net::http::Redirects::Registry)?;
         Ok(Self {
             http,
             creds,

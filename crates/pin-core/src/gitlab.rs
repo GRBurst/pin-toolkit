@@ -21,7 +21,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 
 use reqwest::StatusCode;
 use tokio::sync::Mutex;
@@ -142,10 +141,7 @@ impl GitLabClient {
         token: Option<String>,
         job_token: bool,
     ) -> Result<Self, String> {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| format!("http client: {e}"))?;
+        let http = crate::net::http::client(crate::net::http::Redirects::SameOrigin)?;
         Ok(Self {
             base_url,
             token,

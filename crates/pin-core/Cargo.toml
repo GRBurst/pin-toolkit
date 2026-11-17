@@ -57,3 +57,7 @@ required-features = ["oci", "gitlab", "test-support"]
 [[test]]
 name = "gitlab_hosts"
 required-features = ["gitlab", "test-support"]
+
+[[test]]
+name = "redirects"
+required-features = ["oci", "gitlab", "test-support"]
