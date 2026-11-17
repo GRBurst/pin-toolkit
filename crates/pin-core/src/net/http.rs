@@ -323,16 +323,29 @@ pub(crate) fn redact_url(url: &reqwest::Url) -> String {
 /// the token request's URL line. A realm that does not parse as a URL
 /// loses everything after its `?`.
 pub(crate) fn redact_www(www: &str) -> String {
-    const KEY: &str = "realm=";
+    // Lowercased once: ASCII lowercasing keeps byte offsets, and every
+    // search below starts where the previous one ended (linear).
+    let lower = www.to_ascii_lowercase();
+    let skip_ws = |i: usize| {
+        i + www[i..]
+            .find(|c: char| c != ' ' && c != '\t')
+            .unwrap_or(www.len() - i)
+    };
     let mut out = String::new();
-    let mut rest = www;
-    // ASCII lowercasing keeps byte offsets.
-    while let Some(i) = rest.to_ascii_lowercase().find(KEY) {
-        let start = i + KEY.len();
-        let quoted = rest[start..].starts_with('"');
+    let mut copied = 0;
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("realm") {
+        let key_end = from + i + "realm".len();
+        let eq = skip_ws(key_end);
+        if !www[eq..].starts_with('=') {
+            from = key_end;
+            continue;
+        }
+        let start = skip_ws(eq + 1);
+        let quoted = www[start..].starts_with('"');
         let value_start = start + usize::from(quoted);
-        out.push_str(&rest[..value_start]);
-        let tail = &rest[value_start..];
+        out.push_str(&www[copied..value_start]);
+        let tail = &www[value_start..];
         let end = if quoted {
             tail.find('"')
         } else {
@@ -350,9 +363,10 @@ pub(crate) fn redact_www(www: &str) -> String {
                 None => out.push_str(realm),
             },
         }
-        rest = &tail[end..];
+        copied = value_start + end;
+        from = copied;
     }
-    out.push_str(rest);
+    out.push_str(&www[copied..]);
     out
 }
 
@@ -583,6 +597,37 @@ mod tests {
         for (url, want) in rows {
             assert_eq!(redact_url(&u(url)), want, "{url}");
         }
+    }
+
+    /// Review M3 addendum: `realm = "…"` (RFC 9110 allows whitespace
+    /// around `=`) is redacted too.
+    #[test]
+    fn www_realm_with_spaces_redacted() {
+        let rows = [
+            (
+                r#"Bearer realm = "https://a/t?account=x",service="s""#,
+                r#"Bearer realm = "https://a/t?account=REDACTED",service="s""#,
+            ),
+            (
+                "Bearer Realm\t=https://a/t?token=x",
+                "Bearer Realm\t=https://a/t?token=REDACTED",
+            ),
+            (r#"Bearer realmx="y""#, r#"Bearer realmx="y""#),
+        ];
+        for (www, want) in rows {
+            assert_eq!(redact_www(www), want, "{www}");
+        }
+    }
+
+    /// Review M3 addendum: one pass over the header, so a hostile
+    /// `realm=,realm=,…` of hyper's buffer size costs no quadratic copying.
+    #[test]
+    fn redact_www_is_linear() {
+        let www = format!("Bearer {}", "realm=,".repeat(60_000));
+        let start = std::time::Instant::now();
+        assert_eq!(redact_www(&www), www);
+        let elapsed = start.elapsed();
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
     }
 
     #[test]
