@@ -314,6 +314,29 @@ pub struct CredLocations {
     pub path: Vec<PathBuf>,
 }
 
+impl CredLocations {
+    /// `REGISTRY_AUTH_FILE`, `DOCKER_CONFIG`, `XDG_RUNTIME_DIR` and
+    /// `XDG_CONFIG_HOME` from the env map (empty values dropped, relative
+    /// ones kept for the candidate list to judge); `PATH` keeps only its
+    /// absolute entries.
+    pub fn from_vars(vars: &BTreeMap<String, String>) -> Self {
+        let path_var = |name: &str| non_empty(vars, name).map(PathBuf::from);
+        Self {
+            registry_auth_file: path_var("REGISTRY_AUTH_FILE"),
+            docker_config: path_var("DOCKER_CONFIG"),
+            xdg_runtime_dir: path_var("XDG_RUNTIME_DIR"),
+            xdg_config_home: path_var("XDG_CONFIG_HOME"),
+            path: non_empty(vars, "PATH")
+                .map(|p| {
+                    std::env::split_paths(&p)
+                        .filter(|d| d.is_absolute())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+}
+
 /// Test hook: base-URL overrides of the resolvers (`test-support`, D38).
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -335,6 +358,8 @@ pub struct ResolverEnv {
     pub home: Option<PathBuf>,
     pub gitlab: GitlabEnv,
     pub registry: RegistryEnv,
+    /// Where registry auth files may live (design §6.1).
+    pub cred_locations: CredLocations,
     /// Debug lines, retry policy and clock of every resolver client
     /// (D64, D66); the default is quiet with the real clock.
     pub net: crate::net::NetConfig,
@@ -346,7 +371,8 @@ pub struct ResolverEnv {
 impl ResolverEnv {
     /// `home` = `HOME` (empty = unset: never a cwd-relative
     /// `.docker/config.json`), `gitlab` = [`GitlabEnv::from_vars`] (its
-    /// error is this one's), `registry` = [`REGISTRY_VARS`] from `vars`.
+    /// error is this one's), `registry` = [`REGISTRY_VARS`] from `vars`,
+    /// `cred_locations` = [`CredLocations::from_vars`].
     pub fn from_vars(
         vars: &BTreeMap<String, String>,
         primary: Option<String>,
@@ -356,17 +382,21 @@ impl ResolverEnv {
             home: non_empty(vars, "HOME").map(PathBuf::from),
             gitlab: GitlabEnv::from_vars(vars, primary, hosts)?,
             registry: RegistryEnv::from_vars(vars),
+            cred_locations: CredLocations::from_vars(vars),
             net: crate::net::NetConfig::default(),
             #[cfg(feature = "test-support")]
             base_urls: BaseUrls::default(),
         })
     }
 
-    /// Registry credentials: env-map variables over `~/.docker/config.json`
-    /// under `home`; never the process env (PR-M2).
+    /// Registry credentials over all tiers (design §6.1): env-map
+    /// variables, then the auth files of `home` and `cred_locations`;
+    /// never the process env (PR-M2).
     #[cfg(feature = "oci")]
     pub(crate) fn creds(&self) -> Creds {
-        Creds::load_from_env(self.home.as_deref(), |v| self.registry.get(v))
+        Creds::load(self.home.as_deref(), &self.cred_locations, |v| {
+            self.registry.get(v)
+        })
     }
 
     /// [`ResolverEnv::from_vars`] over the process environment (UTF-8
@@ -1223,6 +1253,49 @@ mod resolver_tests {
         };
         assert_eq!(home(""), None);
         assert_eq!(home("/h"), Some(PathBuf::from("/h")));
+    }
+
+    /// Design §6.3: the location variables go into `cred_locations`, never
+    /// into REGISTRY_VARS; PATH keeps its absolute entries only.
+    #[test]
+    fn from_vars_builds_cred_locations() {
+        let vars: BTreeMap<String, String> = [
+            ("DOCKER_CONFIG", "/dc"),
+            ("REGISTRY_AUTH_FILE", "rel/a.json"),
+            ("XDG_RUNTIME_DIR", "/run/user/1"),
+            ("XDG_CONFIG_HOME", ""),
+            ("PATH", ":rel:/a:./b:/b:"),
+            ("DOCKERHUB_USER", "SECRET-VALUE-U"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let env = ResolverEnv::from_vars(&vars, None, BTreeSet::new()).unwrap();
+        assert_eq!(
+            env.cred_locations,
+            CredLocations {
+                registry_auth_file: Some(PathBuf::from("rel/a.json")),
+                docker_config: Some(PathBuf::from("/dc")),
+                xdg_runtime_dir: Some(PathBuf::from("/run/user/1")),
+                xdg_config_home: None,
+                path: vec![PathBuf::from("/a"), PathBuf::from("/b")],
+            }
+        );
+        assert_eq!(
+            REGISTRY_VARS,
+            ["DOCKERHUB_USER", "DOCKERHUB_TOKEN", "GITHUB_TOKEN"]
+        );
+        for var in [
+            "DOCKER_CONFIG",
+            "REGISTRY_AUTH_FILE",
+            "XDG_RUNTIME_DIR",
+            "PATH",
+        ] {
+            assert_eq!(env.registry.get(var), None, "{var}");
+        }
+        let printed = format!("{:?}", env.registry);
+        assert!(printed.contains("DOCKERHUB_USER"), "{printed}");
+        assert!(!printed.contains("SECRET-VALUE"), "{printed}");
     }
 
     /// PR-M5 (P-redact): no token-holding value prints its secret in `Debug`.
