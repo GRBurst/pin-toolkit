@@ -415,7 +415,7 @@ impl RegistryClient {
                         "401 without WWW-Authenticate at {path}"
                     )));
                 };
-                challenge_origin(&format!("{base}{path}"), first.url(), r.host_str())?;
+                challenge_check(&format!("{base}{path}"), first.url(), www, r.host_str())?;
                 let retry = self
                     .challenge_retry(
                         reqwest::Method::HEAD,
@@ -533,13 +533,13 @@ impl RegistryClient {
                 "401 without WWW-Authenticate at {url}"
             )));
         };
-        challenge_origin(url, first.url(), host)?;
+        challenge_check(url, first.url(), www, host)?;
         self.challenge_retry(reqwest::Method::GET, url, accept, host, www, url)
             .await
     }
 
     /// Dispatch a 401 challenge (`www` header) for a request to `url`
-    /// (callers check [`challenge_origin`] first), returning the
+    /// (callers check [`challenge_check`] first), returning the
     /// authenticated retry response:
     /// - `Bearer realm=…` → the per-host token (cached per host and
     ///   challenge; the token request itself carries the per-host
@@ -562,15 +562,7 @@ impl RegistryClient {
         label: &str,
     ) -> Result<reqwest::Response, RegError> {
         if let Some((realm, service, scope)) = parse_www_authenticate(www) {
-            // D71: an https registry never gets an http token realm; checked
-            // before any credential is looked up.
-            if let Ok(request) = reqwest::Url::parse(url)
-                && !crate::net::http::realm_allowed(&request, &realm)
-            {
-                return Err(RegError::Unresolved(format!(
-                    "{host}: token realm is not https"
-                )));
-            }
+            // D71: the realm was checked by challenge_check.
             let token = self.cached_token(&scope, &realm, &service, host).await?;
             return self
                 .retry_request(method, url, accept, format!("Bearer {token}"))
@@ -862,6 +854,24 @@ impl RegistryClient {
 /// response URL after redirects), so a redirect target never picks the
 /// realm or the retry for `host`'s credentials. Checked before any
 /// credential lookup.
+/// The checks before a 401 challenge is answered: it comes from the
+/// request's origin ([`challenge_origin`]), and a Bearer challenge
+/// answered over https never names an http token realm (D71). The realm
+/// is judged against `from`, the URL that answered, so after a same-host
+/// http -> https upgrade an http realm is refused. Runs before any
+/// credential is looked up.
+fn challenge_check(url: &str, from: &reqwest::Url, www: &str, host: &str) -> Result<(), RegError> {
+    challenge_origin(url, from, host)?;
+    if let Some((realm, _, _)) = parse_www_authenticate(www)
+        && !crate::net::http::realm_allowed(from, &realm)
+    {
+        return Err(RegError::Unresolved(format!(
+            "{host}: token realm is not https"
+        )));
+    }
+    Ok(())
+}
+
 fn challenge_origin(url: &str, from: &reqwest::Url, host: &str) -> Result<(), RegError> {
     use crate::net::http::{same_host_upgrade, same_origin};
     match reqwest::Url::parse(url) {
@@ -948,6 +958,61 @@ mod tests {
     /// M1 (main's answer to the stop-2 question): the challenge must come
     /// from the request's origin; a same-host http -> https upgrade counts
     /// as the same origin, every other origin change is refused.
+    /// Review M3 addendum: the realm is judged against the URL that
+    /// answered, so an http realm after an http -> https upgrade is refused.
+    #[test]
+    fn challenge_check_realm_against_answering_url() {
+        let bearer = |realm: &str| format!(r#"Bearer realm="{realm}",service="s",scope="x""#);
+        let realm_err = "unresolved: r: token realm is not https";
+        let origin_err = "unresolved: r: challenge from another origin";
+        let rows = [
+            (
+                "http://r/v2/x",
+                "https://r/v2/x",
+                bearer("http://r/token"),
+                Some(realm_err),
+            ),
+            (
+                "https://r/v2/x",
+                "https://r/v2/x",
+                bearer("http://r/token"),
+                Some(realm_err),
+            ),
+            (
+                "http://r/v2/x",
+                "http://r/v2/x",
+                bearer("http://r/token"),
+                None,
+            ),
+            (
+                "http://r/v2/x",
+                "https://r/v2/x",
+                bearer("https://r/token"),
+                None,
+            ),
+            (
+                "http://r/v2/x",
+                "https://r/v2/x",
+                r#"Basic realm="x""#.to_string(),
+                None,
+            ),
+            (
+                "https://r/v2/x",
+                "https://b/v2/x",
+                bearer("https://b/token"),
+                Some(origin_err),
+            ),
+        ];
+        for (url, from, www, want) in rows {
+            let got = challenge_check(url, &reqwest::Url::parse(from).unwrap(), &www, "r");
+            assert_eq!(
+                got.err().map(|e| e.to_string()).as_deref(),
+                want,
+                "{url} <- {from}: {www}"
+            );
+        }
+    }
+
     #[test]
     fn challenge_origin_table() {
         let rows = [
