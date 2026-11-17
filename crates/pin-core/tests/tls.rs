@@ -1,0 +1,163 @@
+//! F3 on the wire: the run's clients trust a private CA named by the env
+//! map's `SSL_CERT_FILE`/`SSL_CERT_DIR` (every host) or by a `[hosts]`
+//! `ca-file` (that host only, not inherited by a redirect to another
+//! host), over real TLS (rcgen CA, rustls endpoint in front of wiremock).
+
+mod tls_support;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use pin_core::net::tls::CaCerts;
+use pin_core::oci::{ImageRef, RegError};
+use pin_core::run::{Ctx, ResolverEnv};
+use tls_support::{TestCa, TlsProxy, scratch, tls_proxy};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const DIGEST: &str = "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
+const MANIFEST: &str = "/v2/app/manifests/1";
+
+/// A registry answering the manifest HEAD with `DIGEST`.
+async fn registry() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// `registry()` behind TLS at `127.0.0.1:{port}`, certificate by `ca`.
+async fn tls_registry(ca: &TestCa) -> (MockServer, TlsProxy) {
+    let server = registry().await;
+    let proxy = tls_proxy(*server.address(), ca, &["127.0.0.1"]).await;
+    (server, proxy)
+}
+
+fn env(vars: &[(&str, &str)]) -> ResolverEnv {
+    let vars: BTreeMap<String, String> = vars
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    ResolverEnv::from_vars(&vars, None, BTreeSet::new()).unwrap()
+}
+
+async fn digest(env: ResolverEnv, host: &str) -> Result<String, RegError> {
+    let r = ImageRef::parse(&format!("{host}/app:1")).unwrap();
+    Ctx::new(Default::default(), 0, env).oci_digest(&r).await
+}
+
+fn is_cert_error(r: &Result<String, RegError>) -> bool {
+    matches!(r, Err(RegError::Network(_)))
+}
+
+#[tokio::test]
+async fn private_ca_untrusted_by_default() {
+    let ca = TestCa::new("corp");
+    let (_s, proxy) = tls_registry(&ca).await;
+    let got = digest(env(&[]), &format!("127.0.0.1:{}", proxy.port)).await;
+    assert!(is_cert_error(&got), "{got:?}");
+}
+
+#[tokio::test]
+async fn ssl_cert_file_of_the_env_map_trusts_a_private_ca() {
+    let ca = TestCa::new("corp");
+    let file = ca.write(&scratch("cert-file"), "corp.pem");
+    let (_s, proxy) = tls_registry(&ca).await;
+    let host = format!("127.0.0.1:{}", proxy.port);
+    let vars = [("SSL_CERT_FILE", file.to_str().unwrap())];
+    assert_eq!(digest(env(&vars), &host).await, Ok(DIGEST.into()));
+}
+
+#[tokio::test]
+async fn ssl_cert_dir_of_the_env_map_trusts_a_private_ca() {
+    let ca = TestCa::new("corp");
+    let dir = scratch("cert-dir");
+    ca.write(&dir, "corp.pem");
+    let (_s, proxy) = tls_registry(&ca).await;
+    let host = format!("127.0.0.1:{}", proxy.port);
+    let dirs = format!("/nonexistent/pin-f3:{}", dir.display());
+    assert_eq!(
+        digest(env(&[("SSL_CERT_DIR", &dirs)]), &host).await,
+        Ok(DIGEST.into())
+    );
+}
+
+#[tokio::test]
+async fn host_ca_file_trusts_its_host() {
+    let ca = TestCa::new("corp");
+    let file = ca.write(&scratch("host-ca"), "corp.pem");
+    let (_s, proxy) = tls_registry(&ca).await;
+    let host = format!("127.0.0.1:{}", proxy.port);
+    let mut e = env(&[]);
+    e.tls
+        .host_cas
+        .insert(host.clone(), CaCerts::read(&file).unwrap());
+    assert_eq!(digest(e, &host).await, Ok(DIGEST.into()));
+}
+
+/// F3 (2), D71 intact: the registry client follows the cross-origin 307
+/// from `127.0.0.1` to `localhost`, but `localhost` is verified with its
+/// own trust: the CA of `127.0.0.1` does not carry over.
+#[tokio::test]
+async fn redirect_to_another_host_does_not_inherit_the_ca() {
+    let ca = TestCa::new("corp");
+    let file = ca.write(&scratch("redirect"), "corp.pem");
+    let target = registry().await;
+    let b = tls_proxy(*target.address(), &ca, &["localhost"]).await;
+    let origin = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(307).insert_header(
+            "location",
+            format!("https://localhost:{}{MANIFEST}", b.port),
+        ))
+        .mount(&origin)
+        .await;
+    let a = tls_proxy(*origin.address(), &ca, &["127.0.0.1"]).await;
+    let host_a = format!("127.0.0.1:{}", a.port);
+    let cas = CaCerts::read(&file).unwrap();
+
+    let mut only_a = env(&[]);
+    only_a.tls.host_cas.insert(host_a.clone(), cas.clone());
+    let got = digest(only_a, &host_a).await;
+    assert!(is_cert_error(&got), "{got:?}");
+
+    let mut both = env(&[]);
+    both.tls.host_cas.insert(host_a.clone(), cas.clone());
+    both.tls
+        .host_cas
+        .insert(format!("localhost:{}", b.port), cas);
+    assert_eq!(digest(both, &host_a).await, Ok(DIGEST.into()));
+}
+
+/// The GitLab clients use the run's trust too.
+#[tokio::test]
+async fn gitlab_client_trusts_ssl_cert_file() {
+    const SHA: &str = "e3262fdd0914fa823210cdb79a8c421e2cef79d8";
+    let ca = TestCa::new("corp");
+    let file = ca.write(&scratch("gitlab"), "corp.pem");
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/projects/g%2Fp/repository/tags/v1"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"commit": {"id": SHA}})),
+        )
+        .mount(&server)
+        .await;
+    let proxy = tls_proxy(*server.address(), &ca, &["127.0.0.1"]).await;
+    let base = format!("https://127.0.0.1:{}/api/v4", proxy.port);
+    let resolve = |vars: &[(&str, &str)]| {
+        let mut e = env(vars);
+        e.base_urls.gitlab.insert("gitlab.com".into(), base.clone());
+        async move {
+            Ctx::new(Default::default(), 0, e)
+                .gitlab_resolve(None, "g/p", "v1")
+                .await
+        }
+    };
+    assert!(resolve(&[]).await.is_err());
+    let vars = [("SSL_CERT_FILE", file.to_str().unwrap())];
+    assert_eq!(resolve(&vars).await, Ok(SHA.into()));
+}

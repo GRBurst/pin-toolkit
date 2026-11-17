@@ -7,8 +7,8 @@ publish = false
 
 [features]
 default = []
-oci = ["dep:reqwest", "dep:sha2"]
-gitlab = ["dep:reqwest"]
+oci = ["dep:reqwest", "dep:sha2", "dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots"]
+gitlab = ["dep:reqwest", "dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots"]
 yaml = ["dep:saphyr-parser"]
 # Test hooks (base-URL overrides; raw registry/GitLab clients, preset Ctx
 # resolvers, process-env ResolverEnv); enabled only by dev-dependencies (D38).
@@ -19,12 +19,19 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 reqwest = { workspace = true, optional = true }
+# PEM parsing of `[hosts]` ca-file (front-end check, every feature set).
+rustls-pki-types = { workspace = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 saphyr-parser = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }
 wiremock = { workspace = true }
+rcgen = { workspace = true }
+tokio-rustls = { workspace = true }
 
 [[test]]
 name = "mock_registry"
@@ -65,3 +72,7 @@ required-features = ["oci", "gitlab", "test-support"]
 [[test]]
 name = "retry"
 required-features = ["oci", "test-support"]
+
+[[test]]
+name = "tls"
+required-features = ["oci", "gitlab", "test-support"]

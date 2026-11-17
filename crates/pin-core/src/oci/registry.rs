@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::net::Trace;
+use crate::net::tls::Tls;
 use crate::oci::creds::{
     AuthFile, Found, Helpers, LookupMemo, canonical_host, find, read_auth_files,
 };
@@ -371,10 +372,23 @@ impl RegistryClient {
     }
 
     /// Like [`RegistryClient::new`], but an HTTP client construction error
-    /// is returned as `"http client: {e}"` (review L5).
+    /// is returned as `"http client: {e}"` (review L5). Trusts the bundled
+    /// roots only; a run's client gets its TLS from `Ctx` (F3).
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
     pub fn try_new(creds: Creds, base_urls: HashMap<String, String>) -> Result<Self, String> {
-        let http = crate::net::http::client(crate::net::http::Redirects::Registry)?;
-        let token_http = crate::net::http::client(crate::net::http::Redirects::Token)?;
+        Self::try_with_tls(creds, base_urls, &Tls::bundled()?)
+    }
+
+    /// [`RegistryClient::try_new`] with the TLS trust `tls` for both the
+    /// registry and the token client.
+    pub(crate) fn try_with_tls(
+        creds: Creds,
+        base_urls: HashMap<String, String>,
+        tls: &Tls,
+    ) -> Result<Self, String> {
+        let http = crate::net::http::client(crate::net::http::Redirects::Registry, tls)?;
+        let token_http = crate::net::http::client(crate::net::http::Redirects::Token, tls)?;
         Ok(Self {
             http,
             token_http,

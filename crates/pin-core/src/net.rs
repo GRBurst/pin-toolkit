@@ -1,7 +1,7 @@
 //! Network policy shared by the registry and GitLab clients: the retry
-//! policy for 429/503 (D64, design §3) and the origin-keeping HTTP client
-//! builder (`http`, D71, design §3a). This file is always compiled and
-//! holds no reqwest types.
+//! policy for 429/503 (D64, design §3), the origin-keeping HTTP client
+//! builder (`http`, D71, design §3a) and the TLS trust (`tls`, F3, D73).
+//! This file is always compiled and holds no reqwest types.
 
 use std::fmt;
 use std::future::Future;
@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 pub(crate) mod http;
+pub mod tls;
 
 /// Retry knobs for 429/503 responses (D64).
 #[derive(Debug, Clone, Copy, PartialEq)]

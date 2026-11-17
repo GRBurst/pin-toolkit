@@ -17,6 +17,8 @@ use std::rc::Rc;
 use crate::edit::{Splice, apply, coalesce_comments};
 #[cfg(feature = "gitlab")]
 use crate::gitlab::{GitLabClient, GitLabHosts};
+#[cfg(any(feature = "oci", feature = "gitlab"))]
+use crate::net::tls::Tls;
 #[cfg(feature = "oci")]
 use crate::oci::ImageRef;
 #[cfg(feature = "oci")]
@@ -513,6 +515,9 @@ pub struct ResolverEnv {
     /// Debug lines, retry policy and clock of every resolver client
     /// (D64, D66); the default is quiet with the real clock.
     pub net: crate::net::NetConfig,
+    /// TLS trust inputs (F3, D73): `SSL_CERT_FILE`/`SSL_CERT_DIR` of the
+    /// env map; the front-end adds the `[hosts]` CA files.
+    pub tls: crate::net::tls::TlsEnv,
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub base_urls: BaseUrls,
@@ -523,7 +528,8 @@ impl ResolverEnv {
     /// no `~` auth file and is never the helper cwd, so nothing
     /// cwd-relative is read), `gitlab` = [`GitlabEnv::from_vars`] (its
     /// error is this one's), `registry` = [`REGISTRY_VARS`] from `vars`,
-    /// `cred_locations` = [`CredLocations::from_vars`].
+    /// `cred_locations` = [`CredLocations::from_vars`], `tls` =
+    /// [`TlsEnv::from_vars`](crate::net::tls::TlsEnv::from_vars).
     pub fn from_vars(
         vars: &BTreeMap<String, String>,
         primary: Option<String>,
@@ -535,6 +541,7 @@ impl ResolverEnv {
             registry: RegistryEnv::from_vars(vars),
             cred_locations: CredLocations::from_vars(vars),
             net: crate::net::NetConfig::default(),
+            tls: crate::net::tls::TlsEnv::from_vars(vars),
             #[cfg(feature = "test-support")]
             base_urls: BaseUrls::default(),
         })
@@ -632,6 +639,9 @@ pub struct Ctx {
     env: ResolverEnv,
     #[cfg(any(feature = "oci", feature = "gitlab"))]
     memo: Memos,
+    /// The TLS trust of every client of the run (F3), built on first use.
+    #[cfg(any(feature = "oci", feature = "gitlab"))]
+    tls: OnceCell<Result<Tls, String>>,
     #[cfg(feature = "oci")]
     oci: OnceCell<Result<RegistryClient, String>>,
     #[cfg(feature = "gitlab")]
@@ -647,6 +657,8 @@ impl Ctx {
             env,
             #[cfg(any(feature = "oci", feature = "gitlab"))]
             memo: Memos::default(),
+            #[cfg(any(feature = "oci", feature = "gitlab"))]
+            tls: OnceCell::new(),
             #[cfg(feature = "oci")]
             oci: OnceCell::new(),
             #[cfg(feature = "gitlab")]
@@ -676,8 +688,21 @@ impl Ctx {
         v
     }
 
+    /// The TLS trust of the run's clients from `env.tls` (F3, D73), built
+    /// once on first use (the env-map CA paths or the platform store are
+    /// read then, never for `config show`); its debug lines go to
+    /// `env.net.trace`. An error is cached.
+    #[cfg(any(feature = "oci", feature = "gitlab"))]
+    fn tls(&self) -> Result<&Tls, String> {
+        self.tls
+            .get_or_init(|| Tls::build(&self.env.tls, &self.env.net.trace))
+            .as_ref()
+            .map_err(String::clone)
+    }
+
     /// The registry client, built from `env` on first use (credentials from
-    /// the env map, PR-M2; `env.net`); a construction error is cached.
+    /// the env map, PR-M2; `env.net`; the run's TLS); a construction error
+    /// is cached.
     #[cfg(feature = "oci")]
     pub(crate) fn oci(&self) -> Result<&RegistryClient, &str> {
         self.oci
@@ -689,7 +714,7 @@ impl Ctx {
                 );
                 #[cfg(not(feature = "test-support"))]
                 let (bases, hub) = (HashMap::new(), None::<String>);
-                let client = RegistryClient::try_new(self.env.creds(), bases)?
+                let client = RegistryClient::try_with_tls(self.env.creds(), bases, self.tls()?)?
                     .with_net(self.env.net.clone());
                 Ok(match hub {
                     Some(h) => client.with_hub_base(&h),
@@ -720,6 +745,7 @@ impl Ctx {
         self.gitlab
             .get_or_init(|| {
                 let g = &self.env.gitlab;
+                let tls = self.tls().map_err(|e| format!("gitlab: {e}"))?;
                 let mut clients = BTreeMap::new();
                 for host in g.resolve_set() {
                     let (auth, source) = g.auth_source(&host);
@@ -728,9 +754,10 @@ impl Ctx {
                         .trace
                         .emit(|| format!("creds gitlab {host}: {source}"));
                     let (token, job) = auth.into_parts();
-                    let client = GitLabClient::try_new(self.gitlab_base(&host), token, job)
-                        .map_err(|e| format!("gitlab: {host}: {e}"))?
-                        .with_net(self.env.net.clone());
+                    let client =
+                        GitLabClient::try_with_tls(self.gitlab_base(&host), token, job, tls)
+                            .map_err(|e| format!("gitlab: {host}: {e}"))?
+                            .with_net(self.env.net.clone());
                     clients.insert(host, client);
                 }
                 Ok(GitLabHosts::new(&g.primary, clients))
@@ -1264,8 +1291,12 @@ mod resolver_tests {
         let ctx = Ctx::new(Default::default(), 0, env);
         assert!(ctx.gitlab().is_ok());
         assert!(ctx.gitlab().is_ok());
+        let lines = lines.lock().unwrap();
         assert_eq!(
-            *lines.lock().unwrap(),
+            lines
+                .iter()
+                .filter(|l| l.starts_with("creds "))
+                .collect::<Vec<_>>(),
             [
                 "creds gitlab anon.example: anonymous",
                 "creds gitlab bound.example: [hosts] token-env binding (PRIVATE-TOKEN)",
@@ -1273,6 +1304,22 @@ mod resolver_tests {
                 "creds gitlab gitlab.example: GITLAB_TOKEN (PRIVATE-TOKEN)",
             ]
         );
+    }
+
+    /// F3: one TLS build per run, shared by the registry and GitLab
+    /// clients (one `tls roots` line).
+    #[test]
+    fn tls_built_once_per_run() {
+        let (trace, lines) = collecting();
+        let mut env = env();
+        env.net.trace = trace;
+        let ctx = Ctx::new(Default::default(), 0, env);
+        assert!(ctx.oci().is_ok());
+        assert!(ctx.gitlab().is_ok());
+        let lines = lines.lock().unwrap();
+        let tls: Vec<_> = lines.iter().filter(|l| l.starts_with("tls ")).collect();
+        assert_eq!(tls.len(), 1, "{lines:?}");
+        assert!(tls[0].starts_with("tls roots: "), "{lines:?}");
     }
 
     async fn run_fake(test: &str, fake: &Fake, ctx: &Ctx) {

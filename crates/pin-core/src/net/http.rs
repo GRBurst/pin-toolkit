@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use crate::net::tls::Tls;
 use crate::net::{NetConfig, Trace, backoff, retry_after};
 
 /// Which redirects a client follows. No client follows https -> http or
@@ -121,10 +122,11 @@ pub(crate) fn refused_redirect(kind: Redirects, resp: &reqwest::Response) -> Str
 }
 
 /// The client builder for registry and GitLab clients: 30 s timeout, the
-/// redirect policy of `kind`, no `Referer` on a followed redirect. A build
-/// error is `"http client: {e}"`.
-pub(crate) fn client(kind: Redirects) -> Result<reqwest::Client, String> {
+/// redirect policy of `kind`, no `Referer` on a followed redirect, the
+/// run's TLS trust `tls` (F3). A build error is `"http client: {e}"`.
+pub(crate) fn client(kind: Redirects, tls: &Tls) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .use_preconfigured_tls(tls.rustls())
         .timeout(Duration::from_secs(30))
         .referer(false)
         .redirect(reqwest::redirect::Policy::custom(move |a| {
@@ -719,6 +721,10 @@ mod tests {
                 "{request} / {realm}"
             );
         }
+    }
+
+    fn client(kind: Redirects) -> Result<reqwest::Client, String> {
+        super::client(kind, &Tls::bundled().unwrap())
     }
 
     #[test]

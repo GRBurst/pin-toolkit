@@ -137,13 +137,31 @@ impl GitLabClient {
     }
 
     /// Like [`GitLabClient::new`], but an HTTP client construction error is
-    /// returned as `"http client: {e}"` (review L5).
+    /// returned as `"http client: {e}"` (review L5). Trusts the bundled
+    /// roots only; a run's clients get their TLS from `Ctx` (F3).
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
     pub fn try_new(
         base_url: String,
         token: Option<String>,
         job_token: bool,
     ) -> Result<Self, String> {
-        let http = crate::net::http::client(crate::net::http::Redirects::SameOrigin)?;
+        Self::try_with_tls(
+            base_url,
+            token,
+            job_token,
+            &crate::net::tls::Tls::bundled()?,
+        )
+    }
+
+    /// [`GitLabClient::try_new`] with the TLS trust `tls`.
+    pub(crate) fn try_with_tls(
+        base_url: String,
+        token: Option<String>,
+        job_token: bool,
+        tls: &crate::net::tls::Tls,
+    ) -> Result<Self, String> {
+        let http = crate::net::http::client(crate::net::http::Redirects::SameOrigin, tls)?;
         Ok(Self {
             base_url,
             token,
