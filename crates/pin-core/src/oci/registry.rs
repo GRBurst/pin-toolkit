@@ -543,7 +543,8 @@ impl RegistryClient {
                         req = req.header(reqwest::header::ACCEPT, a);
                     }
                     req = req.basic_auth(user, Some(password));
-                    req.send()
+                    self.net
+                        .send(req)
                         .await
                         .map_err(|e| RegError::Network(e.to_string()))
                 }
@@ -586,7 +587,8 @@ impl RegistryClient {
     /// Per tag, `tag_last_pushed` is preferred over `last_updated`; a tag
     /// with neither gets no entry. A 404 (unknown repo) yields `Ok(empty)`;
     /// any other failure (network, 429, malformed page) is a `RegError`
-    /// with the `hub api:` prefix. No retry on 429 (M4a precedent).
+    /// with the `hub api:` prefix. A 429/503 is retried per the client's
+    /// retry policy (D64); the give-up keeps the `hub api:` text.
     pub async fn tag_timestamps(&self, r: &ImageRef) -> Result<BTreeMap<String, i64>, RegError> {
         if !r.is_docker_hub() {
             return Ok(BTreeMap::new());
@@ -599,9 +601,8 @@ impl RegistryClient {
         let mut out: BTreeMap<String, i64> = BTreeMap::new();
         loop {
             let resp = self
-                .http
-                .get(&url)
-                .send()
+                .net
+                .send(self.http.get(&url))
                 .await
                 .map_err(|e| RegError::Network(e.to_string()))?;
             let status = resp.status();
@@ -755,8 +756,9 @@ impl RegistryClient {
             }
             None => {}
         }
-        let resp = req
-            .send()
+        let resp = self
+            .net
+            .send(req)
             .await
             .map_err(|e| RegError::Network(e.to_string()))?;
         let status = resp.status();
