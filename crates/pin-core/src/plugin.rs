@@ -122,8 +122,8 @@ pub enum PathPat {
 pub struct ImagePath(Vec<PathPat>);
 
 impl ImagePath {
-    /// The path syntax of design §4. `Err` is the reason only; the caller
-    /// adds the `invalid path "{p}": ` prefix.
+    /// The path syntax of design §4. `Err` is the reason only;
+    /// [`ImagePaths::parse_all`] adds the `invalid path "{p}": ` prefix.
     pub fn parse(s: &str) -> Result<Self, String> {
         if s.is_empty() {
             return Err("empty path".into());
@@ -165,11 +165,12 @@ impl ImagePath {
 pub struct ImagePaths(Vec<ImagePath>);
 
 impl ImagePaths {
-    /// Every entry parsed, in order; the first bad entry is the error.
+    /// Every entry parsed, in order; the first bad entry is the error, as
+    /// `invalid path "{p}": {reason}` (the caller adds nothing).
     pub fn parse_all<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<Self, String> {
         paths
             .into_iter()
-            .map(ImagePath::parse)
+            .map(|p| ImagePath::parse(p).map_err(|e| format!("invalid path \"{p}\": {e}")))
             .collect::<Result<Vec<_>, _>>()
             .map(Self)
     }
@@ -439,6 +440,9 @@ mod tests {
             "*.services.*",
             "image",
             "*",
+            "a-b",
+            "0",
+            "a[0]",
         ] {
             assert!(ImagePath::parse(ok).is_ok(), "{ok}");
         }
@@ -464,13 +468,19 @@ mod tests {
             ("a.x*y", "\"*\" must be a whole segment"),
             ("a b", "whitespace in a key"),
             ("a.b\tc", "whitespace in a key"),
+            ("**", "\"*\" must be a whole segment"),
+            ("a.**", "\"*\" must be a whole segment"),
+            (".", "empty segment"),
+            ("*.", "empty segment"),
+            (" ", "whitespace in a key"),
         ];
         for (p, reason) in errors {
             assert_eq!(ImagePath::parse(p), Err(reason.to_string()), "{p:?}");
         }
     }
 
-    /// M2: `ImagePaths::parse_all` keeps the order and stops at the first bad entry.
+    /// M2: `ImagePaths::parse_all` keeps the order, stops at the first bad entry and
+    /// names it: the `invalid path "{p}": ` prefix is formatted here (review M2).
     #[test]
     fn image_paths_parse_all() {
         let set = ImagePaths::parse_all(["a.b", "*"]).unwrap();
@@ -478,7 +488,7 @@ mod tests {
         assert!(ImagePaths::default().is_empty());
         assert_eq!(
             ImagePaths::parse_all(["a", "b..c"]),
-            Err("empty segment".into())
+            Err("invalid path \"b..c\": empty segment".into())
         );
     }
 

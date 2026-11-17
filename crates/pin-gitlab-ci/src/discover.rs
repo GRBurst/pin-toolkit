@@ -1145,6 +1145,15 @@ mod tests {
         assert_eq!(image_values(&t), [("image", "alpine:3.20")]);
     }
 
+    /// Guard (green at RED): the component claim is built in, so `image-paths`
+    /// never steals a component target (M2 review M1).
+    #[test]
+    fn image_paths_never_steal_component() {
+        let t = with_paths("component: gitlab.com/g/p/c@1.0\n", &["component"]);
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert!(matches!(&t[0], PinTarget::Component { .. }), "{t:?}");
+    }
+
     /// Guard (green at RED): a pattern that resolves to a mapping yields nothing.
     #[test]
     fn image_paths_mapping_is_not_a_target() {
