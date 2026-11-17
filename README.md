@@ -842,7 +842,8 @@ Artifactory, and any self-hosted registry.
 |---|---|
 | `docker.io` | `DOCKERHUB_USER` + `DOCKERHUB_TOKEN` (env, used first) or `~/.docker/config.json` |
 | `ghcr.io` | `GITHUB_TOKEN` (a PAT with `read:packages`), sent as Bearer on the token request, or config.json |
-| GCP Artifact Registry (`<region>-docker.pkg.dev`) | `gcloud auth configure-docker <host>` — writes an `identitytoken` entry to config.json, sent as Bearer |
+| GCP Artifact Registry (`<region>-docker.pkg.dev`) | `gcloud auth configure-docker <host>` configures `credHelpers` → `docker-credential-gcloud`, which answers Basic `oauth2accesstoken` + an access token (credential helpers are not run yet, see below); meanwhile `docker login -u oauth2accesstoken -p "$(gcloud auth print-access-token)" <host>` |
+| Azure Container Registry (`<name>.azurecr.io`) | `az acr login --name <name>` — writes an `identitytoken`, used as an OAuth2 refresh token (`POST grant_type=refresh_token` to the token realm); it beats the placeholder `auth` in the same entry |
 | ECR public (`public.ecr.aws`) | none — anonymous |
 | ECR private (`registry-…amazonaws.com`) | `docker login -u AWS -p "$(aws ecr get-login-password …)" registry-…` — lands in config.json. SigV4 credential minting is deliberately **not** in the tool |
 | JFrog Artifactory / self-hosted | `docker login <host>` — lands in config.json; both `Basic` and `Bearer` challenges are handled |
@@ -888,10 +889,12 @@ Within one file the steps are, in order (the first that yields wins):
 
 Keys are compared without an `http://`/`https://` prefix or a trailing
 `/`. Credential helpers (steps 1 and 3) are not run yet; until then
-those steps yield nothing. An entry's `username` + `password` are Basic
-credentials, otherwise its `auth` field (base64 `user:password`, what
-`docker login` writes) is, otherwise an `identitytoken` is a Bearer
-token. A registry token is only ever sent to the host it was issued for,
+those steps yield nothing. A non-empty `identitytoken` in an entry is an
+OAuth2 refresh token and wins over the entry's other fields (it is
+exchanged by a form `POST` to the token realm, never a `GET`);
+otherwise `username` + `password` are Basic credentials, otherwise the
+`auth` field (base64 `user:password`, what `docker login` writes) is. A
+registry token is only ever sent to the host it was issued for,
 and reused only with the credentials that obtained it. Run with
 `--debug` to see which source won for each (host, repository) and which
 files were searched (`creds <host>/<repo>: …`).
