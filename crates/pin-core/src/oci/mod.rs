@@ -1,4 +1,6 @@
 #[cfg(feature = "oci")]
+pub(crate) mod creds;
+#[cfg(feature = "oci")]
 mod decide;
 pub mod image_ref;
 // D38 (review M3): the raw registry client is reachable from outside the
