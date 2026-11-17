@@ -9,7 +9,7 @@ use crate::run::CredLocations;
 
 /// Credential tiers (design §6.1): T1 per-host env, T2 explicitly named
 /// files, T3 default files.
-#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
+#[allow(dead_code)] // used from M4a-2 (T1)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tier {
     T1,
