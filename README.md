@@ -379,7 +379,9 @@ The JSON report keeps the values unchanged (JSON escapes them itself).
 Kinds of the gitlab-ci plugin: `image`, `service`, `component`, `include`
 (`helm-oci` is accepted in config and `--kind` but has no targets until M7).
 `services:` items are reported as `service` (before M5d: `image`). A
-disabled kind produces no row.
+disabled kind produces no row. Since G1 an `include: - component:` item
+gets `component` rows too; `--kind gitlab-ci:component=off` turns both forms
+off (R6).
 
 JSON (`--json`, stdout), schema version 1:
 
@@ -816,6 +818,23 @@ The same run resolves and pins:
   component: gitlab.com/acme/widget@0d7a3b1c2e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b  # 1.0.0
   ```
 
+  The same form under `include:` is pinned too (GitLab's component include,
+  since G1): a `component:` key of a top-level `include:` item, as a block
+  list item, a single mapping or a flow item. Only the value token is
+  rewritten; `inputs:` and the other keys stay byte-identical:
+
+  ```yaml
+  include:
+    - component: gitlab.com/acme/widget/build@1.0.0
+      inputs:
+        stage: build
+  # →
+  include:
+    - component: gitlab.com/acme/widget/build@0d7a3b1c2e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b  # 1.0.0
+      inputs:
+        stage: build
+  ```
+
 - **classic includes with an explicit `ref`** — a top-level `include:`
   mapping (block or flow, any key order) carrying both `project` and
   `ref`. The ref is resolved on the primary GitLab host to a commit SHA
@@ -880,6 +899,11 @@ Skipped targets are left untouched and keep the exit code `0`:
   exists the reference is `unresolved` (fail loud). Documented edges:
   `2024` (one numeric component) is catalog-managed; `1.2.3.4` is treated
   as a tag name.
+- **templated host** — a component whose host is a CI variable, in either
+  form: `component: $CI_SERVER_FQDN/…`, or the include item
+  `- component: $CI_SERVER_HOST/…` (GitLab's form for the instance's own
+  components): `skipped (templated host)`. Not resolved yet: no client is
+  built and no request is sent for it.
 - **templated references** — a ref value containing `$` (e.g.
   `ref: ${CI_REF}`): `skipped (templated reference)`.
 - **unparseable references** — an image value that does not parse as an
@@ -904,7 +928,9 @@ line as commented and adds none for the rest.
 Never targets at all (not even reported): include mappings with
 `project` but no `ref` (bare `{project}`); include items that are plain
 local templates (`"local-template.yml"`), `remote:` URLs, or `template:`
-names; indented (job-level) `component:` / `include:`.
+names; a `component:` below an `inputs:` key; job-level and `trigger:`
+includes (`job: include:`, `job: trigger: include:`); indented (job-level)
+`component:` / `include:`.
 
 #### GitLab hosts and auth
 
@@ -921,7 +947,8 @@ names; indented (job-level) `component:` / `include:`.
   `CI_JOB_TOKEN`; and like it, a URL under a relative URL root
   (`https://ex.com/gitlab`) makes `ex.com` the primary.
 - **Resolved hosts:** the primary plus `plugins.gitlab-ci.gitlab-hosts`;
-  components on other hosts are `skipped (host not enabled: …)`.
+  components (either form) on other hosts are
+  `skipped (host not enabled: …)`.
   `CI_SERVER_HOST` is not added implicitly when it is not the primary.
 - **`GITLAB_TOKEN`** is sent as `PRIVATE-TOKEN` to the primary host only.
 - **`CI_JOB_TOKEN`** is sent as `JOB-TOKEN` to `CI_SERVER_HOST` only —
@@ -1015,7 +1042,8 @@ For one run: `pin-toolkit --image-path spec.inputs.image.default`.
 - **Built-in locations keep their kind.** A value that a built-in rule already
   claims (`image:`, `services:`, `component:`, the keys of an `include:` mapping)
   is never pinned twice and never changes kind: `*.services.*` stays `service`,
-  and `include.*.ref` matches no image.
+  and `include.*.ref` matches no image. An include item's `component` is
+  pinned as `component` (G1), not as an image input.
 - **Errors.** An invalid path exits `2`, for example
   `pin-toolkit: --image-path: invalid path "im*ge": "*" must be a whole segment`.
 
