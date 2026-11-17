@@ -397,11 +397,22 @@ const HELPER_PREFIXES: [&str; 7] = [
     "PASSWORD_STORE_",
 ];
 
+/// pin-toolkit's own credential variables: never in a helper's
+/// environment, whatever the allow-list says.
+const HELPER_DENIED: [&str; 5] = [
+    "GITLAB_TOKEN",
+    "CI_JOB_TOKEN",
+    "GITHUB_TOKEN",
+    "DOCKERHUB_TOKEN",
+    "DOCKERHUB_USER",
+];
+
 /// The environment of a credential-helper child (design §6.5, H3): the
 /// allow-listed variables of the env map, and `PATH` rebuilt from its
 /// absolute entries only (left out when there are none: an empty `PATH`
-/// would mean the cwd). pin-toolkit's own credential variables never
-/// match. The child gets `env_clear()` plus this map, never the inherited
+/// would mean the cwd). pin-toolkit's own credential variables are
+/// denied by name, and [`ResolverEnv`] drops every variable that holds
+/// one of its tokens. The child gets `env_clear()` plus this map, never the inherited
 /// process env. `Debug` prints the names only (values may be secrets,
 /// e.g. `AWS_SECRET_ACCESS_KEY`).
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -411,7 +422,9 @@ impl HelperEnv {
     /// The allow-listed variables of `vars` plus the absolute `PATH`.
     pub fn from_vars(vars: &BTreeMap<String, String>) -> Self {
         let allowed = |name: &str| {
-            HELPER_VARS.contains(&name) || HELPER_PREFIXES.iter().any(|p| name.starts_with(p))
+            !HELPER_DENIED.contains(&name)
+                && (HELPER_VARS.contains(&name)
+                    || HELPER_PREFIXES.iter().any(|p| name.starts_with(p)))
         };
         let mut env: BTreeMap<String, String> = vars
             .iter()
@@ -446,6 +459,16 @@ impl HelperEnv {
     #[cfg_attr(not(feature = "oci"), allow(dead_code))]
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
+    /// Without every variable whose value is one of the non-empty
+    /// `secrets`: an allowed name (e.g. a `[hosts]` token-env variable
+    /// `AWS_…`) never carries one of pin-toolkit's tokens to a helper.
+    #[cfg_attr(not(feature = "oci"), allow(dead_code))]
+    pub(crate) fn without_values<'a>(mut self, secrets: impl IntoIterator<Item = &'a str>) -> Self {
+        let secrets: BTreeSet<&str> = secrets.into_iter().filter(|s| !s.is_empty()).collect();
+        self.0.retain(|_, v| !secrets.contains(v.as_str()));
+        self
     }
 }
 
@@ -521,9 +544,20 @@ impl ResolverEnv {
     /// never the process env (PR-M2).
     #[cfg(feature = "oci")]
     pub(crate) fn creds(&self) -> Creds {
-        Creds::load(self.home.as_deref(), &self.cred_locations, |v| {
-            self.registry.get(v)
-        })
+        // pin-toolkit's tokens never reach a helper, under any name
+        // (`[hosts]` token-env variables included: only their values are
+        // known here).
+        let g = &self.gitlab;
+        let registry = ["DOCKERHUB_TOKEN", "GITHUB_TOKEN"].map(|v| self.registry.get(v));
+        let tokens = [&g.gitlab_token, &g.ci_job_token]
+            .into_iter()
+            .chain(&registry)
+            .flatten()
+            .map(String::as_str)
+            .chain(g.bound.values().map(String::as_str));
+        let mut loc = self.cred_locations.clone();
+        loc.helper_env = loc.helper_env.without_values(tokens);
+        Creds::load(self.home.as_deref(), &loc, |v| self.registry.get(v))
     }
 
     /// [`ResolverEnv::from_vars`] over the process environment (UTF-8
@@ -1528,6 +1562,60 @@ mod tests {
         assert_eq!(helper_cwd(Some(Path::new("/h"))), PathBuf::from("/h"));
         assert_eq!(helper_cwd(Some(Path::new("rel"))), PathBuf::from("/"));
         assert_eq!(helper_cwd(None), PathBuf::from("/"));
+    }
+
+    /// H3 (main's answer): a helper never sees pin-toolkit's tokens, even
+    /// under an allowed name: not a `[hosts]` token-env variable
+    /// (`AWS_GITLAB_TOKEN`, bound below), not a copy of `GITLAB_TOKEN`.
+    #[cfg(all(unix, feature = "oci"))]
+    #[tokio::test]
+    async fn helper_env_drops_pin_toolkit_tokens() {
+        use std::os::unix::fs::PermissionsExt;
+        let exe = std::env::current_exe().unwrap();
+        let home = exe
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("tmp")
+            .join(format!("pin-core-helper-env-tokens-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(home.join(".docker")).unwrap();
+        std::fs::write(home.join(".docker/config.json"), r#"{"credsStore":"x"}"#).unwrap();
+        let helper = bin.join("docker-credential-x");
+        let answer = r#"${AWS_GITLAB_TOKEN-unset}|${AWS_COPY-unset}|${AWS_PROFILE-unset}"#;
+        let body =
+            format!("#!/bin/sh\nprintf '{{\"Username\":\"%s\",\"Secret\":\"s\"}}' \"{answer}\"\n");
+        std::fs::write(&helper, body).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = std::env::var("PATH").unwrap_or_default();
+        let dirs = std::iter::once(bin.clone())
+            .chain(std::env::split_paths(&tools).filter(|d| d.is_absolute()));
+        let search = std::env::join_paths(dirs).unwrap().into_string().unwrap();
+        let vars = vars(&[
+            ("HOME", home.to_str().unwrap()),
+            ("PATH", &search),
+            ("GITLAB_TOKEN", "SECRET-VALUE-G"),
+            ("AWS_COPY", "SECRET-VALUE-G"),
+            ("AWS_GITLAB_TOKEN", "bt-SECRET-VALUE"),
+            ("AWS_PROFILE", "p"),
+        ]);
+        let mut env = ResolverEnv::from_vars(&vars, None, BTreeSet::new()).unwrap();
+        env.gitlab.bound =
+            BTreeMap::from([("bound.example".to_string(), "bt-SECRET-VALUE".to_string())]);
+        let found = env
+            .creds()
+            .lookup("h.test", "r", &crate::net::Trace::default())
+            .await
+            .map(|f| f.creds);
+        let user = match found {
+            Some(crate::oci::registry::HostCreds::Basic { user, .. }) => user,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(user, "unset|unset|p");
+        std::fs::remove_dir_all(&home).ok();
     }
 
     fn gitlab_env(

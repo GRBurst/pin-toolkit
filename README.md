@@ -923,8 +923,11 @@ else `host[:port]`), as Docker does. They are isolated:
   `CURL_CA_BUNDLE`), and every `XDG_*`, `AWS_*`, `CLOUDSDK_*`,
   `GOOGLE_*`, `AZURE_*` and `PASSWORD_STORE_*` variable; `PATH` holds
   its absolute entries only.
-  pin-toolkit's own tokens (`GITLAB_TOKEN`, `CI_JOB_TOKEN`,
-  `DOCKERHUB_USER`, `DOCKERHUB_TOKEN`, `GITHUB_TOKEN`) are not passed.
+  pin-toolkit's own credential variables (`GITLAB_TOKEN`,
+  `CI_JOB_TOKEN`, `DOCKERHUB_USER`, `DOCKERHUB_TOKEN`, `GITHUB_TOKEN`)
+  are never passed, nor is any variable whose value is one of
+  pin-toolkit's tokens (a `[hosts]` `token-env` variable, for example),
+  even when its name is on the list.
   Its working directory is `HOME` (`/` without an absolute `HOME`),
   never the repository.
 - Its output is never logged: stderr is discarded, stdout (at most
