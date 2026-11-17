@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pin_core::edit::{Splice, apply};
 use pin_core::plugin::{
-    Finding, KindSet, KindSpec, Plugin, PluginMeta, RefPatterns, ScanError, Selection, Source,
+    Finding, ImagePaths, KindSet, KindSpec, Plugin, PluginMeta, RefPatterns, ScanError, Selection,
+    Source,
 };
 use pin_core::report::Status;
 use pin_core::run::{Ctx, FileError, ResolverEnv, RunOptions, pin_file};
@@ -437,6 +438,7 @@ async fn ignored_targets_have_no_row_and_no_resolve() {
     let sel = Selection {
         kinds: KindSet::defaults(&KINDS),
         ignore: RefPatterns::new(["r1".to_string()]),
+        image_paths: ImagePaths::default(),
     };
     let rows = pin_file(&fake, &ctx(), &p, &sel, &opts(4)).await.unwrap();
     assert_eq!(rows, want);

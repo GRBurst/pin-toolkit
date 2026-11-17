@@ -2,7 +2,7 @@
 //! (spec §6.5, §6.6, §8.2/O1; T-D11, T-D28).
 
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
-use pin_core::plugin::{DynPlugin, KindSet, RefPatterns, Selection};
+use pin_core::plugin::{DynPlugin, ImagePaths, KindSet, RefPatterns, Selection};
 
 use crate::cli::Mode;
 use crate::config::repo::unknown_plugin;
@@ -103,6 +103,7 @@ pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
     Selection {
         kinds,
         ignore: RefPatterns::new(pl.iter().flat_map(|pl| pl.ignore.iter().cloned())),
+        image_paths: ImagePaths::default(),
     }
 }
 

@@ -107,22 +107,102 @@ fn wildcard(p: &[char], s: &[char]) -> bool {
     i == p.len()
 }
 
-/// What one plugin plans in a file: the enabled kinds and the `ignore`
-/// patterns. No `Default` (review-1 N1): the default would be an empty
+/// One segment of an `image-paths` pattern (design §4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathPat {
+    /// A mapping key, matched case-sensitively.
+    Key(String),
+    /// `*`: exactly one key or sequence index.
+    Any,
+}
+
+/// One `image-paths` entry: `seg ("." seg)*` matched against a whole
+/// YAML value path (design §4). Built by [`ImagePath::parse`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImagePath(Vec<PathPat>);
+
+impl ImagePath {
+    /// The path syntax of design §4. `Err` is the reason only; the caller
+    /// adds the `invalid path "{p}": ` prefix.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        if s.is_empty() {
+            return Err("empty path".into());
+        }
+        s.split('.')
+            .map(|seg| {
+                if seg.is_empty() {
+                    Err("empty segment".into())
+                } else if seg == "*" {
+                    Ok(PathPat::Any)
+                } else if seg.contains('*') {
+                    Err("\"*\" must be a whole segment".into())
+                } else if seg.chars().any(char::is_whitespace) {
+                    Err("whitespace in a key".into())
+                } else {
+                    Ok(PathPat::Key(seg.to_string()))
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Self)
+    }
+
+    /// The pattern matches the whole `path`: equal length, each key equal,
+    /// `*` a key or an index (never a complex key).
+    #[cfg(feature = "yaml")]
+    pub fn matches(&self, path: &[crate::yaml::PathSeg]) -> bool {
+        use crate::yaml::PathSeg;
+        self.0.len() == path.len()
+            && self.0.iter().zip(path).all(|(pat, seg)| match (pat, seg) {
+                (PathPat::Any, PathSeg::Key(_) | PathSeg::Index(_)) => true,
+                (PathPat::Key(k), PathSeg::Key(s)) => k == s,
+                _ => false,
+            })
+    }
+}
+
+/// The `image-paths` of one plugin: a value path matches when any entry does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImagePaths(Vec<ImagePath>);
+
+impl ImagePaths {
+    /// Every entry parsed, in order; the first bad entry is the error.
+    pub fn parse_all<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<Self, String> {
+        paths
+            .into_iter()
+            .map(ImagePath::parse)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Self)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Some entry matches the whole `path`.
+    #[cfg(feature = "yaml")]
+    pub fn matches(&self, path: &[crate::yaml::PathSeg]) -> bool {
+        self.0.iter().any(|p| p.matches(path))
+    }
+}
+
+/// What one plugin plans in a file: the enabled kinds, the `ignore`
+/// patterns and the `image-paths` (M2). No `Default` (review-1 N1): the default would be an empty
 /// `KindSet` that scans nothing, so a `..Default::default()` would silently
 /// disable every kind. Build one with [`From<KindSet>`] instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     pub kinds: KindSet,
     pub ignore: RefPatterns,
+    pub image_paths: ImagePaths,
 }
 
 impl From<KindSet> for Selection {
-    /// `kinds`, nothing ignored.
+    /// `kinds`, nothing ignored, no image paths.
     fn from(kinds: KindSet) -> Self {
         Self {
             kinds,
             ignore: RefPatterns::default(),
+            image_paths: ImagePaths::default(),
         }
     }
 }
@@ -337,5 +417,97 @@ mod tests {
         let two = RefPatterns::new(["a".to_string(), "b*".to_string()]);
         assert!(!two.is_empty());
         assert!(two.matches("a") && two.matches("bc") && !two.matches("c"));
+    }
+
+    /// M2: `image-paths` syntax (design §4): the parse reason is the fixed
+    /// text the toolkit prints after `invalid path "{p}": `.
+    #[test]
+    fn image_path_parse() {
+        for ok in [
+            "spec.inputs.image.default",
+            "include.*.inputs.image",
+            "*.services.*",
+            "image",
+            "*",
+        ] {
+            assert!(ImagePath::parse(ok).is_ok(), "{ok}");
+        }
+        assert_eq!(
+            ImagePath::parse("include.*.inputs.image")
+                .unwrap()
+                .0
+                .as_slice(),
+            [
+                PathPat::Key("include".into()),
+                PathPat::Any,
+                PathPat::Key("inputs".into()),
+                PathPat::Key("image".into()),
+            ]
+        );
+        let errors = [
+            ("", "empty path"),
+            ("a..b", "empty segment"),
+            (".a", "empty segment"),
+            ("a.", "empty segment"),
+            ("a*", "\"*\" must be a whole segment"),
+            ("*a.b", "\"*\" must be a whole segment"),
+            ("a.x*y", "\"*\" must be a whole segment"),
+            ("a b", "whitespace in a key"),
+            ("a.b\tc", "whitespace in a key"),
+        ];
+        for (p, reason) in errors {
+            assert_eq!(ImagePath::parse(p), Err(reason.to_string()), "{p:?}");
+        }
+    }
+
+    /// M2: `ImagePaths::parse_all` keeps the order and stops at the first bad entry.
+    #[test]
+    fn image_paths_parse_all() {
+        let set = ImagePaths::parse_all(["a.b", "*"]).unwrap();
+        assert!(!set.is_empty());
+        assert!(ImagePaths::default().is_empty());
+        assert_eq!(
+            ImagePaths::parse_all(["a", "b..c"]),
+            Err("empty segment".into())
+        );
+    }
+
+    #[cfg(feature = "yaml")]
+    #[test]
+    fn image_path_matches() {
+        use crate::yaml::PathSeg;
+        use crate::yaml::PathSeg::{Complex, Index, Key};
+        let k = |s: &str| Key(s.to_string());
+        let m = |p: &str, path: &[PathSeg]| ImagePath::parse(p).unwrap().matches(path);
+        assert!(m(
+            "spec.inputs.image.default",
+            &[k("spec"), k("inputs"), k("image"), k("default")]
+        ));
+        assert!(
+            !m(
+                "spec.inputs.image",
+                &[k("spec"), k("inputs"), k("image"), k("default")]
+            ),
+            "length"
+        );
+        assert!(!m("spec.inputs.image", &[k("spec"), k("inputs")]), "length");
+        assert!(m(
+            "include.*.inputs.image",
+            &[k("include"), Index(0), k("inputs"), k("image")]
+        ));
+        assert!(m(
+            "include.*.inputs.image",
+            &[k("include"), k("x"), k("inputs"), k("image")]
+        ));
+        assert!(!m(
+            "include.*.inputs.image",
+            &[k("include"), Complex, k("inputs"), k("image")]
+        ));
+        assert!(
+            !m("Spec.inputs", &[k("spec"), k("inputs")]),
+            "case-sensitive"
+        );
+        assert!(!m("a.0", &[k("a"), Index(0)]), "literal 0 is not an index");
+        assert!(m("a.0", &[k("a"), k("0")]));
     }
 }

@@ -9,7 +9,7 @@ use common::*;
 use pin_core::edit::Splice;
 use pin_core::oci::RegistryClient;
 use pin_core::plugin::{
-    DynPlugin, KindSet, Plugin, PluginMeta, RefPatterns, ScanError, Selection, Source,
+    DynPlugin, ImagePaths, KindSet, Plugin, PluginMeta, RefPatterns, ScanError, Selection, Source,
 };
 use pin_core::report::Status;
 use pin_core::run::{Ctx, FileError, GitlabEnv, ResolverEnv, RunOptions, pin_file};
@@ -423,6 +423,7 @@ include:
             "registry.example.com/legacy/*".to_string(),
             "g/p@main".to_string(),
         ]),
+        image_paths: ImagePaths::default(),
     };
     let kept = GitlabCi.plan(&ctx(), path, text, &sel, 4).await.unwrap();
     let want: Vec<_> = all
