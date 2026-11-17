@@ -180,15 +180,16 @@ pub const REPO_FILE: &str = ".pin-toolkit.toml";
 /// The global config file: `<config dir>/pin-toolkit/config.toml`, where
 /// the config dir is `$XDG_CONFIG_HOME` when it is non-empty and absolute
 /// (the XDG rule: a relative value is invalid and ignored), else
-/// `$HOME/.config` (the same on macOS, §7.1). `None` when neither gives a
-/// directory. Pure: `env` is the process env map read at the edge.
+/// `$HOME/.config` when `HOME` is non-empty and absolute (the same on
+/// macOS, §7.1). `None` when neither gives a directory. A relative value
+/// counts as unset: it would put the trusted file (`[hosts]` token
+/// bindings) inside the scanned repository (review M4c L3). Pure: `env`
+/// is the process env map read at the edge.
 pub fn global_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    let non_empty = |k: &str| env.get(k).map(String::as_str).filter(|v| !v.is_empty());
-    let dir = non_empty("XDG_CONFIG_HOME")
-        .map(Path::new)
-        .filter(|p| p.is_absolute())
+    let absolute = |k: &str| env.get(k).map(Path::new).filter(|p| p.is_absolute());
+    let dir = absolute("XDG_CONFIG_HOME")
         .map(Path::to_path_buf)
-        .or_else(|| non_empty("HOME").map(|h| Path::new(h).join(".config")))?;
+        .or_else(|| absolute("HOME").map(|h| h.join(".config")))?;
     Some(dir.join("pin-toolkit").join("config.toml"))
 }
 
@@ -657,6 +658,26 @@ mod tests {
             global_path(&env_of(&[("XDG_CONFIG_HOME", "rel"), ("HOME", "")])),
             None,
             "relative XDG and empty HOME"
+        );
+    }
+
+    /// Review M4c L3 (security): a relative HOME counts as unset, like a
+    /// relative XDG_CONFIG_HOME, so the trusted global file is never
+    /// read from the scanned repository (the cwd).
+    #[test]
+    fn global_path_relative_home_is_unset() {
+        for home in ["rel", "./h", "../h", "."] {
+            assert_eq!(global_path(&env_of(&[("HOME", home)])), None, "{home}");
+            assert_eq!(
+                global_path(&env_of(&[("XDG_CONFIG_HOME", "rel"), ("HOME", home)])),
+                None,
+                "relative XDG and HOME {home}"
+            );
+        }
+        assert_eq!(
+            global_path(&env_of(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "rel")])),
+            Some(PathBuf::from("/xdg/pin-toolkit/config.toml")),
+            "an absolute XDG still applies"
         );
     }
 

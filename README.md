@@ -484,8 +484,11 @@ An ignored reference has no row and is never resolved.
 
 `$XDG_CONFIG_HOME/pin-toolkit/config.toml` — only when `XDG_CONFIG_HOME`
 is set to a non-empty absolute path — else
-`$HOME/.config/pin-toolkit/config.toml` (the same on macOS); if neither
-variable is set, there is no global layer. A missing file is simply no
+`$HOME/.config/pin-toolkit/config.toml` when `HOME` is absolute (the same
+on macOS). A relative value counts as unset: it would point into the
+scanned repository, and this file is trusted with `[hosts]` token
+bindings. If neither variable gives a directory, there is no global
+layer. A missing file is simply no
 layer; an unreadable or invalid one exits `2` naming the path (shown
 relative to the current directory, like the repo file).
 
@@ -852,7 +855,7 @@ other targets in the file are still written:
   in /home/user/.config/pin-toolkit/config.toml)`; that path is
   `$XDG_CONFIG_HOME/pin-toolkit/config.toml` when set, else
   `$HOME/.config/pin-toolkit/config.toml` (or `~/.config/…` when neither
-  variable is set)
+  variable is set to an absolute path)
 
 ### Pinning image inputs (image-paths)
 

@@ -295,6 +295,53 @@ async fn bound_token_host_is_not_added_to_the_resolve_set() {
     );
 }
 
+/// Review M4c L3 (security): with a relative `HOME`, a "global" config
+/// planted in the scanned repository (`<cwd>/home/.config/pin-toolkit/`)
+/// is never read, so it cannot bind `GITLAB_TOKEN` to the repository's own
+/// host A: the component on A resolves anonymously and the token appears
+/// nowhere.
+#[tokio::test]
+async fn relative_home_never_locates_the_global_config() {
+    const SECRET: &str = "SECRET-VALUE-GL";
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    for server in [&a, &b] {
+        forbid(server, "PRIVATE-TOKEN").await;
+    }
+    allow(&a).await;
+    let root = repo("cred-relative-home");
+    write(
+        &root,
+        "home/.config/pin-toolkit/config.toml",
+        &format!("version = 1\n[hosts.\"{A}\"]\nkind = \"gitlab\"\ntoken-env = \"GITLAB_TOKEN\"\n"),
+    );
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        &format!("version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{A}\"]\n"),
+    );
+    write(
+        &root,
+        ".gitlab-ci.yml",
+        &format!("component: {A}/g/q/c@main\n"),
+    );
+    let bases = BTreeMap::from([(A.to_string(), a.uri()), (B.to_string(), b.uri())]);
+    let vars = [("HOME", "home"), ("GITLAB_TOKEN", SECRET)];
+    let argv = ["pin-toolkit", "--gitlab-host", B];
+    let out = run_tuned(&root, &argv, &vars, |env| env.base_urls.gitlab = bases).await;
+    assert_eq!(
+        out.code, 0,
+        "stdout: {}\nstderr: {}",
+        out.stdout, out.stderr
+    );
+    assert!(
+        out.stdout
+            .ends_with("pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0\n"),
+        "the component resolved anonymously: {}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains(SECRET) && !out.stderr.contains(SECRET));
+}
+
 /// `GITLAB_URI` (a URL with a trailing slash) is the default primary: the
 /// include goes to A with `GITLAB_TOKEN`; the component on B gets none.
 #[tokio::test]
