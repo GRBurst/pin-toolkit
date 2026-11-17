@@ -171,6 +171,7 @@ async fn config_show_prints_defaults() {
          release-age.min-days = 0\n\
          release-age.unknown = allow\n\
          concurrency = 8\n\
+         walk.gitignore = true\n\
          json = false\n\
          gitlab-host = gitlab.com\n\
          {}",
@@ -217,6 +218,7 @@ async fn config_show_prints_global_and_repo_values() {
          release-age.min-days = 7\n\
          release-age.unknown = block\n\
          concurrency = 3\n\
+         walk.gitignore = true\n\
          json = true\n\
          gitlab-host = gitlab.com\n",
     );
@@ -494,7 +496,7 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..9],
+        lines[..10],
         [
             "config.global-file = xdg/pin-toolkit/config.toml  # global",
             "config.repo-file = .pin-toolkit.toml  # repo",
@@ -503,13 +505,14 @@ async fn config_show_origin_global_repo_env_cli() {
             "release-age.min-days = 7  # repo",
             "release-age.unknown = allow  # default",
             "concurrency = 3  # env",
+            "walk.gitignore = true  # default",
             "json = true  # global",
             "gitlab-host = uri.example.com  # env",
         ],
         "{}",
         out.stdout
     );
-    let plugin_lines: Vec<&str> = lines[9..]
+    let plugin_lines: Vec<&str> = lines[10..]
         .iter()
         .copied()
         .filter(|l| l.starts_with("plugins."))
@@ -574,13 +577,14 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[2..8],
+        lines[2..9],
         [
             "update.enabled = true  # cli",
             "update.major = false  # default",
             "release-age.min-days = 30  # cli",
             "release-age.unknown = allow  # default",
             "concurrency = 4  # cli",
+            "walk.gitignore = true  # default",
             "json = true  # cli",
         ],
         "{}",
@@ -590,13 +594,39 @@ async fn config_show_origin_cli_over_env_repo_global() {
     let out = run_config(&root, &["pin-toolkit", "config", "show", "--origin"], &vars).await;
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        (lines[2], lines[4], lines[6], lines[7]),
+        (lines[2], lines[4], lines[6], lines[8]),
         (
             "update.enabled = false  # repo",
             "release-age.min-days = 9  # env",
             "concurrency = 3  # env",
             "json = false  # env"
         )
+    );
+}
+
+/// M1.T5: `--no-gitignore` shows as the CLI origin of `walk.gitignore`.
+#[tokio::test]
+async fn config_show_origin_walk_gitignore() {
+    let root = repo("cli-config-show-origin-walk");
+    let out = run_config(
+        &root,
+        &[
+            "pin-toolkit",
+            "--no-gitignore",
+            "config",
+            "show",
+            "--origin",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    assert!(
+        out.stdout
+            .lines()
+            .any(|l| l == "walk.gitignore = false  # cli"),
+        "{}",
+        out.stdout
     );
 }
 

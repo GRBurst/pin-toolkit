@@ -107,6 +107,7 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
         e.concurrency,
         at(|x| x.concurrency.is_some()),
     );
+    out.push("walk.gitignore", e.gitignore, at(|x| x.gitignore.is_some()));
     out.push("json", e.json, at(|x| x.json.is_some()));
     // No layer names the host: the env vars the run reads (`GITLAB_URI`,
     // `CI_SERVER_HOST`) or the built-in default.
@@ -277,6 +278,7 @@ mod tests {
                 "release-age.min-days = 0",
                 "release-age.unknown = allow",
                 "concurrency = 8",
+                "walk.gitignore = true",
                 "json = false",
                 "gitlab-host = gitlab.com",
             ]
@@ -312,6 +314,7 @@ mod tests {
                 "release-age.min-days = 7",
                 "release-age.unknown = block",
                 "concurrency = 2",
+                "walk.gitignore = true",
                 "json = true",
                 "gitlab-host = gitlab.example.com:8443",
             ]
@@ -569,6 +572,7 @@ mod tests {
                 "release-age.min-days = 0  # default",
                 "release-age.unknown = allow  # default",
                 "concurrency = 8  # default",
+                "walk.gitignore = true  # default",
                 "json = false  # default",
                 "gitlab-host = gitlab.com  # default",
             ]
@@ -629,6 +633,7 @@ mod tests {
                 "release-age.min-days = 30  # cli",
                 "release-age.unknown = block  # env",
                 "concurrency = 5  # env",
+                "walk.gitignore = true  # default",
                 "json = true  # global",
                 "gitlab-host = gitlab.com  # default",
             ]

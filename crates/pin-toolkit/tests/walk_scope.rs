@@ -74,6 +74,50 @@ async fn repo_root_flag_walks_the_repo() {
     );
 }
 
+/// A `.gitignore`d directory with a CI file in it, next to a root file.
+fn ignored_dir(name: &str) -> std::path::PathBuf {
+    let root = repo(name);
+    write(&root, ".gitignore", "ignored/\n");
+    write(&root, ".gitlab-ci.yml", "image: alpine:3.20\n");
+    write(&root, "ignored/.gitlab-ci.yml", "image: alpine:3.20\n");
+    root
+}
+
+const PINNED_1: &str = "pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0\n";
+const PINNED_2: &str = "pinned: 2, ok: 0, updated: 0, skipped: 0, unresolved: 0\n";
+
+#[tokio::test]
+async fn no_gitignore_flag_walks_ignored() {
+    let f = start_fakes().await;
+    let root = ignored_dir("walk-scope-no-gitignore");
+    let out = run_tuned(&root, &["pin-toolkit", "--dry-run"], &[], tune(&f)).await;
+    assert_eq!(out.code, 0, "stderr: {}", out.stderr);
+    assert!(out.stdout.ends_with(PINNED_1), "{}", out.stdout);
+    let out = run_tuned(
+        &root,
+        &["pin-toolkit", "--no-gitignore", "--dry-run"],
+        &[],
+        tune(&f),
+    )
+    .await;
+    assert_eq!(out.code, 0, "stderr: {}", out.stderr);
+    assert!(out.stdout.ends_with(PINNED_2), "{}", out.stdout);
+}
+
+#[tokio::test]
+async fn repo_config_gitignore_false() {
+    let f = start_fakes().await;
+    let root = ignored_dir("walk-scope-repo-config");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[walk]\ngitignore = false\n",
+    );
+    let out = run_tuned(&root, &["pin-toolkit", "--dry-run"], &[], tune(&f)).await;
+    assert_eq!(out.code, 0, "stderr: {}", out.stderr);
+    assert!(out.stdout.ends_with(PINNED_2), "{}", out.stdout);
+}
+
 #[tokio::test]
 async fn repo_root_with_paths_is_usage_error() {
     let f = start_fakes().await;
