@@ -807,7 +807,11 @@ impl RegistryClient {
     /// `GET {realm}?service={service}&scope={scope}` with `creds` (the
     /// ones named in the token's cache key): `Basic` -> HTTP Basic auth,
     /// `Bearer` -> `Authorization: Bearer {token}`, none -> no
-    /// `Authorization` header.
+    /// `Authorization` header. `Refresh` -> the OAuth2 refresh grant
+    /// instead (design §6.4): `POST {realm}` with the form
+    /// `grant_type=refresh_token&service&scope&client_id=pin-toolkit&refresh_token`,
+    /// never a GET; the form body is never logged and, through
+    /// `Redirects::Token`, never leaves the realm's origin.
     /// Expects JSON `{"token": ...}` or `{"access_token": ...}`.
     async fn fetch_token(
         &self,
@@ -817,19 +821,25 @@ impl RegistryClient {
         host: &str,
         creds: Option<&HostCreds>,
     ) -> Result<String, RegError> {
-        let mut req = self
-            .token_http
-            .get(realm)
-            .query(&[("service", service), ("scope", scope)]);
-        match creds {
-            Some(HostCreds::Basic { user, password }) => {
-                req = req.basic_auth(user, Some(password));
+        let get = || {
+            self.token_http
+                .get(realm)
+                .query(&[("service", service), ("scope", scope)])
+        };
+        let req = match creds {
+            Some(HostCreds::Basic { user, password }) => get().basic_auth(user, Some(password)),
+            Some(HostCreds::Bearer { token }) => {
+                get().header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
             }
-            Some(HostCreds::Bearer { token } | HostCreds::Refresh { token }) => {
-                req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
-            }
-            None => {}
-        }
+            Some(HostCreds::Refresh { token }) => self.token_http.post(realm).form(&[
+                ("grant_type", "refresh_token"),
+                ("service", service),
+                ("scope", scope),
+                ("client_id", "pin-toolkit"),
+                ("refresh_token", token.as_str()),
+            ]),
+            None => get(),
+        };
         let resp = self
             .net
             .send(req)

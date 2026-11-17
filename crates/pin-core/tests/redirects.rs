@@ -6,7 +6,7 @@ use pin_core::gitlab::GitLabClient;
 use pin_core::oci::image_ref::ImageRef;
 use pin_core::oci::registry::{Creds, HostCreds, RegistryClient};
 use wiremock::matchers::{any, header, header_exists, method, path, query_param};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const SHA: &str = "e3262fdd0914fa823210cdb79a8c421e2cef79d8";
@@ -373,4 +373,77 @@ async fn refused_redirect_has_clear_text() {
             a.uri()
         )
     );
+}
+
+/// Matches a request that carries the refresh token anywhere: the
+/// `refresh_token` field or the secret itself in the body, the query or a
+/// header.
+struct CarriesRefresh;
+
+impl Match for CarriesRefresh {
+    fn matches(&self, request: &Request) -> bool {
+        let leaks =
+            |text: &str| text.contains("refresh_token") || text.contains("SECRET-VALUE-ACR");
+        leaks(&String::from_utf8_lossy(&request.body))
+            || leaks(request.url.query().unwrap_or(""))
+            || request
+                .headers
+                .values()
+                .any(|v| leaks(&String::from_utf8_lossy(v.as_bytes())))
+    }
+}
+
+/// Design §6.4 / §3a (guard, green at RED): the refresh token never
+/// leaves the realm's origin. A cross-origin 307 from the realm is not
+/// followed (B untouched); a cross-origin 302 is followed as a GET without
+/// the body, so B never sees the token.
+#[tokio::test]
+async fn refresh_token_not_sent_across_redirect() {
+    for status in [307, 302] {
+        let a = MockServer::start().await;
+        let b = MockServer::start().await;
+        if status == 307 {
+            untouched(&b).await;
+        } else {
+            Mock::given(CarriesRefresh)
+                .respond_with(ResponseTemplate::new(500))
+                .expect(0)
+                .named("refresh token delivered to B")
+                .mount(&b)
+                .await;
+            Mock::given(any())
+                .respond_with(ResponseTemplate::new(404))
+                .mount(&b)
+                .await;
+        }
+        Mock::given(method("HEAD"))
+            .and(path(MANIFEST))
+            .respond_with(ResponseTemplate::new(401).insert_header(
+                "www-authenticate",
+                format!(
+                    r#"Bearer realm="{}/token",service="registry.mock",scope="repository:library/alpine:pull""#,
+                    a.uri()
+                ),
+            ))
+            .mount(&a)
+            .await;
+        Mock::given(path("/token"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("location", format!("{}/token", b.uri())),
+            )
+            .mount(&a)
+            .await;
+        let c = RegistryClient::new(
+            Creds::none().with_host(
+                "docker.io",
+                HostCreds::Refresh {
+                    token: "SECRET-VALUE-ACR".into(),
+                },
+            ),
+            std::collections::HashMap::from([("docker.io".to_string(), a.uri())]),
+        );
+        assert!(c.digest(&alpine()).await.is_err(), "{status}");
+        b.verify().await;
+    }
 }

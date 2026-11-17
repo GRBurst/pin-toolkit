@@ -1,11 +1,13 @@
 //! M4a Task 3 — challenge-driven registry auth against wiremock:
-//! GHCR bearer-PAT, ECR-public anonymous, GCP identitytoken, JFrog Basic
-//! challenge, no-credentials fail-loud paths, and the unchanged
-//! no-challenge 401 error.
+//! GHCR bearer-PAT, ECR-public anonymous, ACR identitytoken (refresh
+//! token), JFrog Basic challenge, no-credentials fail-loud paths, and the
+//! unchanged no-challenge 401 error.
 
 use pin_core::oci::image_ref::ImageRef;
 use pin_core::oci::registry::{Creds, HostCreds, RegistryClient};
-use wiremock::matchers::{basic_auth, header, method, path, query_param};
+use wiremock::matchers::{
+    basic_auth, body_string_contains, header, header_exists, method, path, query_param,
+};
 use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
 // M1 lesson: wiremock 0.6.5 has no 2-arg header matcher — the NoAuthorization
@@ -130,47 +132,127 @@ async fn ecr_public_anon_flow() {
     assert_eq!(c.digest(&r).await.unwrap(), D2);
 }
 
-#[tokio::test]
-async fn gcp_identitytoken_flow() {
-    let home =
-        home_with_config(r#"{"auths":{"us-docker.pkg.dev":{"identitytoken":"ya29.gcp-token"}}}"#);
-    let server = MockServer::start().await;
+/// The exact `az acr login` entry (design §6.4): a placeholder `auth`
+/// next to the identitytoken, which wins.
+const ACR_ENTRY: &str = r#"{"auths":{"myreg.azurecr.io":{
+    "auth":"MDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwOg==",
+    "identitytoken":"SECRET-VALUE-ACR"}}}"#;
+
+/// Host `myreg.azurecr.io` (served by `server`) challenges `app` for a
+/// Bearer token at `{server}/oauth2/token`.
+async fn acr_challenge(server: &MockServer) {
     let challenge = format!(
-        r#"Bearer realm="{}/token",service="us-docker.pkg.dev",scope="repository:myproj/img:pull""#,
+        r#"Bearer realm="{}/oauth2/token",service="myreg.azurecr.io",scope="repository:app:pull""#,
         server.uri()
     );
     Mock::given(method("HEAD"))
-        .and(path("/v2/myproj/img/manifests/1"))
+        .and(path("/v2/app/manifests/1"))
         .and(NoAuthorization)
         .respond_with(ResponseTemplate::new(401).insert_header("www-authenticate", &challenge))
-        .mount(&server)
+        .mount(server)
         .await;
-    // The identitytoken (gcloud) goes on the token request as Bearer.
+    // No GET fallback with a refresh token (design §6.4).
     Mock::given(method("GET"))
-        .and(path("/token"))
-        .and(header("authorization", "Bearer ya29.gcp-token"))
+        .and(path("/oauth2/token"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .named("token GET with a refresh token")
+        .mount(server)
+        .await;
+}
+
+/// D70 (rewrites `gcp_identitytoken_flow`, which asserted the wrong
+/// semantics): an identitytoken is an OAuth2 refresh token, exchanged by
+/// a form POST to the realm; the access token goes on the retry.
+#[tokio::test]
+async fn identitytoken_refresh_flow() {
+    let home = home_with_config(ACR_ENTRY);
+    let server = MockServer::start().await;
+    acr_challenge(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/oauth2/token"))
+        .and(NoAuthorization)
+        .and(header("content-type", "application/x-www-form-urlencoded"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .and(body_string_contains("refresh_token=SECRET-VALUE-ACR"))
+        .and(body_string_contains("service=myreg.azurecr.io"))
+        .and(body_string_contains("scope=repository%3Aapp%3Apull"))
+        .and(body_string_contains("client_id=pin-toolkit"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "token": "gcp-access" })),
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "access_token": "acr-access" })),
         )
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("HEAD"))
-        .and(path("/v2/myproj/img/manifests/1"))
-        .and(header("authorization", "Bearer gcp-access"))
+        .and(path("/v2/app/manifests/1"))
+        .and(header("authorization", "Bearer acr-access"))
         .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", D3))
         .mount(&server)
         .await;
     let creds = Creds::load_from(Some(&home));
     assert_eq!(
-        creds.for_host("us-docker.pkg.dev"),
-        Some(&HostCreds::Bearer {
-            token: "ya29.gcp-token".into()
+        creds.for_host("myreg.azurecr.io"),
+        Some(&HostCreds::Refresh {
+            token: "SECRET-VALUE-ACR".into()
         })
     );
-    let c = client_for(&server, "us-docker.pkg.dev", creds);
-    let r = ImageRef::parse("us-docker.pkg.dev/myproj/img:1").unwrap();
-    assert_eq!(c.digest(&r).await.unwrap(), D3);
+    let c = client_for(&server, "myreg.azurecr.io", creds);
+    let r = ImageRef::parse("myreg.azurecr.io/app:1").unwrap();
+    assert_eq!(c.digest(&r).await, Ok(D3.to_string()));
+    server.verify().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Design §6.4: a denied refresh grant gives the existing denied text.
+#[tokio::test]
+async fn refresh_token_denied_text() {
+    let home = home_with_config(ACR_ENTRY);
+    let server = MockServer::start().await;
+    acr_challenge(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/oauth2/token"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let c = client_for(&server, "myreg.azurecr.io", Creds::load_from(Some(&home)));
+    let r = ImageRef::parse("myreg.azurecr.io/app:1").unwrap();
+    assert_eq!(
+        c.digest(&r).await.unwrap_err().to_string(),
+        "unresolved: myreg.azurecr.io: token denied — docker login myreg.azurecr.io"
+    );
+    server.verify().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Design §6.4: a Basic challenge with Refresh credentials gives the
+/// existing basic-login error; the refresh token is never sent.
+#[tokio::test]
+async fn refresh_creds_on_basic_challenge() {
+    let home = home_with_config(ACR_ENTRY);
+    let server = MockServer::start().await;
+    Mock::given(header_exists("authorization"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .named("credentials sent on a Basic challenge")
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .respond_with(
+            ResponseTemplate::new(401).insert_header("www-authenticate", r#"Basic realm="x""#),
+        )
+        .mount(&server)
+        .await;
+    let c = client_for(&server, "myreg.azurecr.io", Creds::load_from(Some(&home)));
+    let r = ImageRef::parse("myreg.azurecr.io/app:1").unwrap();
+    assert_eq!(
+        c.digest(&r).await.unwrap_err().to_string(),
+        "unresolved: myreg.azurecr.io: registry requires basic login — docker login myreg.azurecr.io"
+    );
+    server.verify().await;
     let _ = std::fs::remove_dir_all(&home);
 }
 
