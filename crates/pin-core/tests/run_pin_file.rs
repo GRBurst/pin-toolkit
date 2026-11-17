@@ -80,6 +80,47 @@ impl Plugin for Fake {
     }
 }
 
+/// M2: a plugin that overrides `scan_selected` and records the image paths
+/// it was handed. Its `scan` finds nothing, so a plan that skips the
+/// override yields no rows.
+struct Spy {
+    seen: std::cell::RefCell<Option<ImagePaths>>,
+}
+
+impl PluginMeta for Spy {
+    fn id(&self) -> &'static str {
+        "spy"
+    }
+    fn kinds(&self) -> &'static [KindSpec] {
+        &KINDS
+    }
+    fn default_files(&self) -> &'static [&'static str] {
+        &[]
+    }
+}
+
+impl Plugin for Spy {
+    type Target = usize;
+
+    fn scan(&self, _path: &Path, _text: &str, _on: &KindSet) -> Result<Vec<usize>, ScanError> {
+        Ok(vec![])
+    }
+
+    fn scan_selected(
+        &self,
+        _path: &Path,
+        _text: &str,
+        sel: &Selection,
+    ) -> Result<Vec<usize>, ScanError> {
+        *self.seen.borrow_mut() = Some(sel.image_paths.clone());
+        Ok(vec![0])
+    }
+
+    async fn resolve(&self, _ctx: &Ctx, _src: &Source<'_>, _t: &usize) -> Finding {
+        finding(0, Status::Ok, vec![])
+    }
+}
+
 fn finding(line: usize, status: Status, edits: Vec<Splice>) -> Finding {
     Finding {
         line,
@@ -444,5 +485,39 @@ async fn ignored_targets_have_no_row_and_no_resolve() {
     assert_eq!(rows, want);
     assert_eq!(rows.iter().map(|r| r.line).collect::<Vec<_>>(), [1, 3]);
     assert_eq!(fake.resolved.get(), 3 - 1);
+    cleanup(&p);
+}
+
+/// M2: `plan` hands the whole Selection to `scan_selected`; a plugin that
+/// does not override it still gets the kinds through `scan`.
+#[tokio::test]
+async fn plan_passes_selection_to_scan_selected() {
+    use pin_core::plugin::DynPlugin;
+    let p = scratch("scansel", TEXT);
+    let paths = ImagePaths::parse_all(["spec.inputs.image.default"]).unwrap();
+    let sel = Selection {
+        kinds: KindSet::defaults(&KINDS),
+        ignore: RefPatterns::default(),
+        image_paths: paths.clone(),
+    };
+    let spy = Spy {
+        seen: std::cell::RefCell::new(None),
+    };
+    let rows = spy.plan(&ctx(), &p, TEXT, &sel, 1).await.unwrap();
+    assert_eq!(rows.len(), 1, "scan_selected's target is planned");
+    assert_eq!(*spy.seen.borrow(), Some(paths));
+
+    let fake = Fake::new(vec![finding(0, Status::Ok, vec![])]);
+    let off = Selection {
+        kinds: KindSet::default(),
+        ignore: RefPatterns::default(),
+        image_paths: ImagePaths::default(),
+    };
+    assert!(
+        fake.plan(&ctx(), &p, TEXT, &off, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     cleanup(&p);
 }

@@ -267,6 +267,16 @@ pub trait Plugin: PluginMeta {
     type Target;
     /// Pure; targets sorted by (line, start); `Err` = the file does not parse.
     fn scan(&self, path: &Path, text: &str, on: &KindSet) -> Result<Vec<Self::Target>, ScanError>;
+    /// Scan with the whole selection (M2). The default ignores
+    /// `sel.image_paths`; a plugin that reads them overrides this.
+    fn scan_selected(
+        &self,
+        path: &Path,
+        text: &str,
+        sel: &Selection,
+    ) -> Result<Vec<Self::Target>, ScanError> {
+        self.scan(path, text, &sel.kinds)
+    }
     /// The key `ignore` patterns match (spec §7.1); `None` = never
     /// ignored.
     fn ignore_key(&self, _t: &Self::Target) -> Option<String> {
@@ -300,7 +310,7 @@ impl<P: Plugin> DynPlugin for P {
         concurrency: usize,
     ) -> LocalBoxFuture<'a, Result<Vec<Finding>, ScanError>> {
         Box::pin(async move {
-            let mut targets = self.scan(path, text, &sel.kinds)?;
+            let mut targets = self.scan_selected(path, text, sel)?;
             if !sel.ignore.is_empty() {
                 targets.retain(|t| !self.ignore_key(t).is_some_and(|k| sel.ignore.matches(&k)));
             }
