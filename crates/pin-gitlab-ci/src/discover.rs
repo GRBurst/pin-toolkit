@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 
-use pin_core::plugin::ScanError;
+use pin_core::plugin::{ImagePaths, ScanError};
 use pin_core::text::LineIndex;
 use pin_core::yaml::{self, Node, PathSeg, ScalarRef, ScanOpts, Style};
 
@@ -192,6 +192,13 @@ impl PinTarget {
 /// Aliases, merge keys and `!reference` nodes are not scalars here, so they
 /// are never targets.
 pub fn discover(text: &str) -> Result<Vec<PinTarget>, ScanError> {
+    discover_with(text, &ImagePaths::default())
+}
+
+/// [`discover`] plus the opt-in `image-paths` (M2, design §4): a scalar
+/// that no built-in rule claims becomes an `image` target when `extra`
+/// matches its path. Built-in rules always claim first.
+pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, ScanError> {
     let nodes = yaml::scan(
         text,
         ScanOpts {
@@ -225,6 +232,8 @@ pub fn discover(text: &str) -> Result<Vec<PinTarget>, ScanError> {
                 "ref" => entry.1 = entry.1.or(Some(s)),
                 _ => {}
             }
+        } else if extra.matches(&s.path) {
+            out.push(yaml_target(text, s, IMAGE, true));
         }
     }
     for (project, git_ref) in includes.into_values() {
@@ -1066,5 +1075,83 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    // ---- M2: image-paths (design §4) ------------------------------------
+
+    fn with_paths(text: &str, paths: &[&str]) -> Vec<PinTarget> {
+        let extra = ImagePaths::parse_all(paths.iter().copied()).unwrap();
+        discover_with(text, &extra).unwrap()
+    }
+
+    fn image_values(t: &[PinTarget]) -> Vec<(&'static str, &str)> {
+        t.iter()
+            .map(|x| match x {
+                PinTarget::Image { kind, .. } => (*kind, x.value()),
+                other => panic!("not an image target: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn image_paths_component_default() {
+        let text = "spec:\n  inputs:\n    image:\n      default: alpine:3.20\n---\njob:\n  image: busybox:1\n";
+        let t = with_paths(text, &["spec.inputs.image.default"]);
+        assert_eq!(
+            image_values(&t),
+            [("image", "alpine:3.20"), ("image", "busybox:1")]
+        );
+        assert_eq!(discover(text).unwrap().len(), 1, "no paths, no spec target");
+    }
+
+    #[test]
+    fn image_paths_include_inputs() {
+        let text = "component: gitlab.com/g/p/c@1.0\ninclude:\n  - component: gitlab.com/g/p/d@2.0\n    inputs:\n      image: alpine:3.20\n";
+        let t = with_paths(text, &["include.*.inputs.image"]);
+        let kinds: Vec<&str> = t
+            .iter()
+            .map(|x| match x {
+                PinTarget::Image { kind, .. } => *kind,
+                PinTarget::Component { .. } => "component",
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds, ["component", "image"]);
+        assert_eq!(t[1].value(), "alpine:3.20");
+    }
+
+    #[test]
+    fn image_paths_keep_builtin_kind() {
+        let text = "job:\n  services: [postgres:16]\n";
+        let t = with_paths(text, &["*.services.*"]);
+        assert_eq!(image_values(&t), [("service", "postgres:16")]);
+    }
+
+    #[test]
+    fn image_paths_never_steal_include_ref() {
+        let text = "include:\n  - project: g/p\n    ref: v1\n";
+        let t = with_paths(text, &["include.*.ref"]);
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert!(matches!(
+            &t[0],
+            PinTarget::IncludeRef { value, .. } if value == "v1"
+        ));
+    }
+
+    /// Guard (green at RED): one scalar never yields two targets.
+    #[test]
+    fn image_paths_no_duplicate_builtin() {
+        let t = with_paths("job:\n  image: alpine:3.20\n", &["*.image"]);
+        assert_eq!(image_values(&t), [("image", "alpine:3.20")]);
+    }
+
+    /// Guard (green at RED): a pattern that resolves to a mapping yields nothing.
+    #[test]
+    fn image_paths_mapping_is_not_a_target() {
+        let t = with_paths(
+            "spec:\n  inputs:\n    image:\n      default: x\n",
+            &["spec.inputs.image"],
+        );
+        assert!(t.is_empty(), "{t:?}");
     }
 }
