@@ -228,6 +228,57 @@ async fn refresh_token_denied_text() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Review M4ab L2: an expired or revoked refresh token comes back as
+/// RFC 6749 §5.2 `400 invalid_grant`; with Refresh credentials that is
+/// the denied text too (never the body). A 400 to a GET token request
+/// keeps the status text.
+#[tokio::test]
+async fn refresh_grant_400_denied_text() {
+    let home = home_with_config(ACR_ENTRY);
+    let server = MockServer::start().await;
+    acr_challenge(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/oauth2/token"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "error": "invalid_grant",
+            "error_description": "SECRET-VALUE-BODY"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let c = client_for(&server, "myreg.azurecr.io", Creds::load_from(Some(&home)));
+    let r = ImageRef::parse("myreg.azurecr.io/app:1").unwrap();
+    assert_eq!(
+        c.digest(&r).await.unwrap_err().to_string(),
+        "unresolved: myreg.azurecr.io: token denied — docker login myreg.azurecr.io"
+    );
+    server.verify().await;
+    let _ = std::fs::remove_dir_all(&home);
+
+    let server = MockServer::start().await;
+    let challenge = format!(
+        r#"Bearer realm="{}/oauth2/token",service="myreg.azurecr.io",scope="repository:app:pull""#,
+        server.uri()
+    );
+    Mock::given(method("HEAD"))
+        .respond_with(ResponseTemplate::new(401).insert_header("www-authenticate", &challenge))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/oauth2/token"))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let c = client_for(&server, "myreg.azurecr.io", Creds::none());
+    let err = c.digest(&r).await.unwrap_err().to_string();
+    assert!(
+        err.starts_with("unresolved: token endpoint returned 400 Bad Request at "),
+        "{err}"
+    );
+}
+
 /// Design §6.4: a Basic challenge with Refresh credentials gives the
 /// existing basic-login error; the refresh token is never sent.
 #[tokio::test]

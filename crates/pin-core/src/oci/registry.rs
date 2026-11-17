@@ -846,7 +846,12 @@ impl RegistryClient {
             .await
             .map_err(|e| RegError::Network(e.to_string()))?;
         let status = resp.status();
-        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        // A refused refresh grant is RFC 6749 §5.2 `400 invalid_grant`
+        // (review M4ab L2); the body is never read for the text.
+        let refresh = matches!(creds, Some(HostCreds::Refresh { .. }));
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+            || (refresh && status == StatusCode::BAD_REQUEST)
+        {
             let hint = if host == "ghcr.io" {
                 "set GITHUB_TOKEN (PAT with read:packages) or docker login ghcr.io".to_string()
             } else {
