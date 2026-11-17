@@ -30,7 +30,9 @@ pub enum HostBinding {
         username_env: String,
         password_env: String,
     },
-    /// An OCI registry: a PEM file of extra CA certificates.
+    /// An OCI registry: a PEM file of extra CA certificates, trusted for
+    /// that host name only (F3, D73). An absolute path; read at the start
+    /// of a run, never by `config show` (D50).
     Oci { ca_file: PathBuf },
 }
 
@@ -72,6 +74,17 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         .find(|h| !valid_gitlab_host(h))
     {
         return Err(fatal(format!("invalid GitLab host `{h}` in hosts")));
+    }
+    // F3: a relative path would be read from the cwd (the scanned repo).
+    for (host, binding) in file.hosts.iter().flatten() {
+        if let HostBinding::Oci { ca_file } = binding
+            && !ca_file.is_absolute()
+        {
+            return Err(fatal(format!(
+                "hosts.\"{host}\".ca-file: expected an absolute path, got \"{}\"",
+                ca_file.display()
+            )));
+        }
     }
     Ok(Layer {
         json: file.json,
@@ -252,6 +265,24 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
                 "{text}: {got}"
             );
         }
+    }
+
+    /// F3: a relative `ca-file` would be read relative to the current
+    /// directory, i.e. from the scanned repository (untrusted): rejected
+    /// at load, so `config show` (the HM build check) catches it too.
+    #[test]
+    fn hosts_relative_ca_file() {
+        for path in ["ca.pem", "./certs/ca.pem", "~/ca.pem", ""] {
+            let text = binding("oci", &format!("ca-file = \"{path}\"\n"));
+            assert_eq!(
+                parse_text(&text),
+                Err(Fatal(format!(
+                    "{PATH}: hosts.\"h.example\".ca-file: expected an absolute path, got \"{path}\""
+                ))),
+                "{path}"
+            );
+        }
+        assert!(parse_text(&binding("oci", "ca-file = \"/ca.pem\"\n")).is_ok());
     }
 
     #[test]

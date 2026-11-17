@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use globset::GlobSet;
 use pin_core::net::Trace;
+use pin_core::net::tls::CaCerts;
 use pin_core::plugin::{DynPlugin, Selection};
 use pin_core::report::{ErrorEntry, Report};
 use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, now_unix, run};
@@ -182,6 +183,9 @@ async fn run_mode(
         }
         return Ok(());
     }
+    // F3: the CA files are read now (never by `config show`, D50); an
+    // unreadable or invalid one is fatal before any request.
+    renv.tls.host_cas = host_cas(eff)?;
     let plan = enable(eff, &mode)?;
     for n in &plan.notices {
         out.stderr
@@ -292,6 +296,24 @@ fn bound_tokens(eff: &Effective, env: &BTreeMap<String, String>) -> BTreeMap<Str
                 .filter(|t| !t.is_empty())
                 .map(|t| (host.clone(), t.clone())),
             _ => None,
+        })
+        .collect()
+}
+
+/// The certificates of every `[hosts]` `kind = "oci"` `ca-file` (spec
+/// §7.3, F3), keyed by host. Unreadable or invalid → `hosts."{host}".ca-file:
+/// {path}: {reason}` (exit 2), never the file's content.
+fn host_cas(eff: &Effective) -> Result<BTreeMap<String, CaCerts>, Fatal> {
+    eff.hosts
+        .iter()
+        .filter_map(|(host, binding)| match binding {
+            HostBinding::Oci { ca_file } => Some((host, ca_file)),
+            _ => None,
+        })
+        .map(|(host, path)| {
+            CaCerts::read(path)
+                .map(|certs| (host.clone(), certs))
+                .map_err(|e| Fatal(format!("hosts.\"{host}\".ca-file: {e}")))
         })
         .collect()
 }
