@@ -411,6 +411,63 @@ async fn token_denied_no_creds() {
     );
 }
 
+/// An anonymous Bearer flow on host `h.test` whose token endpoint answers
+/// `body`; the manifest answers only `Bearer x`.
+async fn digest_with_token_body(body: serde_json::Value) -> Result<String, String> {
+    let server = MockServer::start().await;
+    let challenge = format!(
+        r#"Bearer realm="{}/token",service="h.test",scope="repository:app:pull""#,
+        server.uri()
+    );
+    Mock::given(method("HEAD"))
+        .and(NoAuthorization)
+        .respond_with(ResponseTemplate::new(401).insert_header("www-authenticate", &challenge))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(header("authorization", "Bearer x"))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", D1))
+        .mount(&server)
+        .await;
+    let c = client_for(&server, "h.test", Creds::none());
+    let r = ImageRef::parse("h.test/app:1").unwrap();
+    c.digest(&r).await.map_err(|e| e.to_string())
+}
+
+/// Review M4ab L3: the first non-empty string of `access_token` (the
+/// OAuth2 field, docker/distribution's preference) and `token`; a null or
+/// empty field never shadows the other, and an empty token is never sent.
+#[tokio::test]
+async fn token_field_first_non_empty() {
+    use serde_json::json;
+    for body in [
+        json!({ "token": null, "access_token": "x" }),
+        json!({ "token": "", "access_token": "x" }),
+        json!({ "access_token": "x", "token": "y" }),
+        json!({ "access_token": "", "token": "x" }),
+        json!({ "access_token": 1, "token": "x" }),
+        json!({ "token": "x" }),
+    ] {
+        assert_eq!(
+            digest_with_token_body(body.clone()).await,
+            Ok(D1.to_string()),
+            "{body}"
+        );
+    }
+    let err = digest_with_token_body(json!({ "token": "", "access_token": "" }))
+        .await
+        .unwrap_err();
+    assert!(
+        err.starts_with("unresolved: token response has no token field: "),
+        "{err}"
+    );
+}
+
 #[tokio::test]
 async fn no_challenge_401_unchanged() {
     let server = MockServer::start().await;

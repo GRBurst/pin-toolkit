@@ -812,7 +812,7 @@ impl RegistryClient {
     /// `grant_type=refresh_token&service&scope&client_id=pin-toolkit&refresh_token`,
     /// never a GET; the form body is never logged and, through
     /// `Redirects::Token`, never leaves the realm's origin.
-    /// Expects JSON `{"token": ...}` or `{"access_token": ...}`.
+    /// Expects JSON with a non-empty `access_token` or `token` string.
     async fn fetch_token(
         &self,
         realm: &str,
@@ -875,10 +875,12 @@ impl RegistryClient {
             .map_err(|e| RegError::Unresolved(format!("token response unreadable: {e}")))?;
         let body: serde_json::Value = serde_json::from_str(&text)
             .map_err(|e| RegError::Unresolved(format!("token response is not JSON: {e}")))?;
-        let token = body
-            .get("token")
-            .or_else(|| body.get("access_token"))
-            .and_then(|v| v.as_str())
+        // The first non-empty string of `access_token` (the OAuth2 field,
+        // preferred as in docker/distribution) and `token`: a null or
+        // empty field never shadows the other (review M4ab L3).
+        let token = ["access_token", "token"]
+            .iter()
+            .find_map(|k| body.get(k)?.as_str().filter(|t| !t.is_empty()))
             .map(str::to_string)
             .ok_or_else(|| {
                 RegError::Unresolved(format!("token response has no token field: {realm}"))
