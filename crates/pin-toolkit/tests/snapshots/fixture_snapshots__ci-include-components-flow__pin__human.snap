@@ -1,0 +1,11 @@
+---
+source: crates/pin-toolkit/tests/fixture_snapshots.rs
+expression: redact(&stdout)
+---
+ci-include-components-flow.yml:6  gitlab-ci:component  pinned  gitlab.com/g/p/a@1.0.0 -> gitlab.com/g/p/a@6daf17a74fa888c76d61a72274f7013ca6f4cdd0  # gitlab.com/g/p/a@1.0.0
+ci-include-components-flow.yml:6  gitlab-ci:component  pinned  "gitlab.com/g/p/b@2.0.0" -> "gitlab.com/g/p/b@a843fd6eba35d1466a6d2ffb1761f1b595b36a1e"  # gitlab.com/g/p/b@2.0.0
+ci-include-components-flow.yml:8  gitlab-ci:component  pinned  'gitlab.com/g/p/single-flow@1.0.0' -> 'gitlab.com/g/p/single-flow@6daf17a74fa888c76d61a72274f7013ca6f4cdd0'  # gitlab.com/g/p/single-flow@1.0.0
+ci-include-components-flow.yml:11  gitlab-ci:component  pinned  gitlab.com/g/p/single-block@1.0.0 -> gitlab.com/g/p/single-block@6daf17a74fa888c76d61a72274f7013ca6f4cdd0  # gitlab.com/g/p/single-block@1.0.0
+ci-include-components-flow.yml:16  gitlab-ci:component  pinned  gitlab.com/g/p/c@3.0.0 -> gitlab.com/g/p/c@7a12bf875f0551da93b28daaf2da58a1e4a852df  # gitlab.com/g/p/c@3.0.0
+ci-include-components-flow.yml:17  gitlab-ci:component  pinned  gitlab.com/g/p/d@v4.0.0 -> gitlab.com/g/p/d@117901eb1bc651a044e54884c075f2ed90ab250d  # gitlab.com/g/p/d@v4.0.0
+pinned: 6, ok: 0, updated: 0, skipped: 0, unresolved: 0

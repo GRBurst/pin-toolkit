@@ -1,0 +1,25 @@
+# G1 (spec C3b): include: - component: items, block form
+include:
+  - component: gitlab.com/g/p/build@1.0.0
+    inputs:
+      stage: build
+      image: alpine:3.20
+      component: gitlab.com/g/p/not-a-target@1.0.0
+  - component: "gitlab.com/g/sub/p/lint@v2.1.0"
+  - component: gitlab.com/g/p/kept@1.2.3  # keep this note
+  - local: /ci/local.yml
+  - "templates/plain.yml"
+  - project: g/p
+    ref: main
+    file: /a.yml
+  - component: gitlab.com/g/p/cat@~latest
+  - component: gitlab.com/g/p/partial@1.0
+  - component: $CI_SERVER_FQDN/g/p/self@1.0.0
+  - component: other.example.com/g/p/foreign@1.0.0
+  - component: gitlab.com/g/p/sha@e3262fdd0914fa823210cdb79a8c421e2cef79d8
+  - component: gitlab.com/g/missing/x@1.0.0
+  - component: gitlab.com/g/p/branch@main
+job:
+  image: alpine:3.20
+  include:
+    - component: gitlab.com/g/p/nested@1.0.0

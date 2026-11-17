@@ -1,0 +1,17 @@
+---
+source: crates/pin-toolkit/tests/fixture_snapshots.rs
+expression: redact(&stdout)
+---
+ci-include-components.yml:3  gitlab-ci:component  pinned  gitlab.com/g/p/build@1.0.0 -> gitlab.com/g/p/build@6daf17a74fa888c76d61a72274f7013ca6f4cdd0  # gitlab.com/g/p/build@1.0.0
+ci-include-components.yml:8  gitlab-ci:component  pinned  "gitlab.com/g/sub/p/lint@v2.1.0" -> "gitlab.com/g/sub/p/lint@1e5aa30f8393a80e68ba2bc1f592934c37435064"  # gitlab.com/g/sub/p/lint@v2.1.0
+ci-include-components.yml:9  gitlab-ci:component  pinned  gitlab.com/g/p/kept@1.2.3 -> gitlab.com/g/p/kept@4667a8de5f1a3d68fae2793573e8a71f652ea1c0  # gitlab.com/g/p/kept@1.2.3
+ci-include-components.yml:13  gitlab-ci:include  pinned  main -> 5b0d6dd77c40c7fdb58e102ab44cb15acd1af5b5  # main
+ci-include-components.yml:15  gitlab-ci:component  skipped (catalog-managed version)  gitlab.com/g/p/cat@~latest -> -  # gitlab.com/g/p/cat@~latest
+ci-include-components.yml:16  gitlab-ci:component  skipped (catalog-managed version)  gitlab.com/g/p/partial@1.0 -> -  # gitlab.com/g/p/partial@1.0
+ci-include-components.yml:17  gitlab-ci:component  skipped (templated host)  $CI_SERVER_FQDN/g/p/self@1.0.0 -> -  # $CI_SERVER_FQDN/g/p/self@1.0.0
+ci-include-components.yml:18  gitlab-ci:component  skipped (host not enabled: other.example.com)  other.example.com/g/p/foreign@1.0.0 -> -  # other.example.com/g/p/foreign@1.0.0
+ci-include-components.yml:19  gitlab-ci:component  ok  gitlab.com/g/p/sha@e3262fdd0914fa823210cdb79a8c421e2cef79d8 -> -  # gitlab.com/g/p/sha@e3262fdd0914fa823210cdb79a8c421e2cef79d8
+ci-include-components.yml:20  gitlab-ci:component  unresolved (g/missing:1.0.0 not found (no tag or branch))  gitlab.com/g/missing/x@1.0.0 -> -  # gitlab.com/g/missing/x@1.0.0
+ci-include-components.yml:21  gitlab-ci:component  pinned  gitlab.com/g/p/branch@main -> gitlab.com/g/p/branch@5b0d6dd77c40c7fdb58e102ab44cb15acd1af5b5  # gitlab.com/g/p/branch@main
+ci-include-components.yml:23  gitlab-ci:image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+pinned: 6, ok: 1, updated: 0, skipped: 4, unresolved: 1

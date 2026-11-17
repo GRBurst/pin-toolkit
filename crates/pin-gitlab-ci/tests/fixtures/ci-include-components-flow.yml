@@ -1,0 +1,18 @@
+spec:
+  inputs:
+    stage:
+      default: test
+---
+include: [{ component: gitlab.com/g/p/a@1.0.0 }, { component: "gitlab.com/g/p/b@2.0.0", inputs: { stage: "$[[ inputs.stage ]]" } }]
+---
+include: { component: 'gitlab.com/g/p/single-flow@1.0.0', inputs: { stage: build } }
+---
+include:
+  component: gitlab.com/g/p/single-block@1.0.0
+  inputs:
+    stage: build
+---
+include: [
+  { component: gitlab.com/g/p/c@3.0.0 },
+  { component: gitlab.com/g/p/d@v4.0.0, inputs: { x: 1 } },
+]

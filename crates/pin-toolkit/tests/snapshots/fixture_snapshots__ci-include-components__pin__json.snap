@@ -1,0 +1,154 @@
+---
+source: crates/pin-toolkit/tests/fixture_snapshots.rs
+expression: redact(&stdout)
+---
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components.yml",
+      "line": 3,
+      "reference": "gitlab.com/g/p/build@1.0.0",
+      "old": "gitlab.com/g/p/build@1.0.0",
+      "new": "gitlab.com/g/p/build@6daf17a74fa888c76d61a72274f7013ca6f4cdd0",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components.yml",
+      "line": 8,
+      "reference": "gitlab.com/g/sub/p/lint@v2.1.0",
+      "old": "\"gitlab.com/g/sub/p/lint@v2.1.0\"",
+      "new": "\"gitlab.com/g/sub/p/lint@1e5aa30f8393a80e68ba2bc1f592934c37435064\"",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components.yml",
+      "line": 9,
+      "reference": "gitlab.com/g/p/kept@1.2.3",
+      "old": "gitlab.com/g/p/kept@1.2.3",
+      "new": "gitlab.com/g/p/kept@4667a8de5f1a3d68fae2793573e8a71f652ea1c0",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "include",
+      "file": "ci-include-components.yml",
+      "line": 13,
+      "reference": "main",
+      "old": "main",
+      "new": "5b0d6dd77c40c7fdb58e102ab44cb15acd1af5b5",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components.yml",
+      "line": 15,
+      "reference": "gitlab.com/g/p/cat@~latest",
+      "old": "gitlab.com/g/p/cat@~latest",
+      "new": null,
+      "status": "skipped",
+      "reason": "catalog-managed version"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components.yml",
+      "line": 16,
+      "reference": "gitlab.com/g/p/partial@1.0",
+      "old": "gitlab.com/g/p/partial@1.0",
+      "new": null,
+      "status": "skipped",
+      "reason": "catalog-managed version"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components.yml",
+      "line": 17,
+      "reference": "$CI_SERVER_FQDN/g/p/self@1.0.0",
+      "old": "$CI_SERVER_FQDN/g/p/self@1.0.0",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated host"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components.yml",
+      "line": 18,
+      "reference": "other.example.com/g/p/foreign@1.0.0",
+      "old": "other.example.com/g/p/foreign@1.0.0",
+      "new": null,
+      "status": "skipped",
+      "reason": "host not enabled: other.example.com"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components.yml",
+      "line": 19,
+      "reference": "gitlab.com/g/p/sha@e3262fdd0914fa823210cdb79a8c421e2cef79d8",
+      "old": "gitlab.com/g/p/sha@e3262fdd0914fa823210cdb79a8c421e2cef79d8",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components.yml",
+      "line": 20,
+      "reference": "gitlab.com/g/missing/x@1.0.0",
+      "old": "gitlab.com/g/missing/x@1.0.0",
+      "new": null,
+      "status": "unresolved",
+      "reason": "g/missing:1.0.0 not found (no tag or branch)"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components.yml",
+      "line": 21,
+      "reference": "gitlab.com/g/p/branch@main",
+      "old": "gitlab.com/g/p/branch@main",
+      "new": "gitlab.com/g/p/branch@5b0d6dd77c40c7fdb58e102ab44cb15acd1af5b5",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "ci-include-components.yml",
+      "line": 23,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    }
+  ],
+  "summary": {
+    "pinned": 6,
+    "ok": 1,
+    "updated": 0,
+    "skipped": 4,
+    "unresolved": 1
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 6,
+        "ok": 1,
+        "updated": 0,
+        "skipped": 4,
+        "unresolved": 1
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": []
+}

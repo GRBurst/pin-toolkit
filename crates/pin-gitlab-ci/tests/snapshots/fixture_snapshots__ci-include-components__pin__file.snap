@@ -1,0 +1,29 @@
+---
+source: crates/pin-gitlab-ci/tests/fixture_snapshots.rs
+expression: visible(&edited)
+---
+# G1 (spec C3b): include: - component: items, block form
+include:
+  - component: gitlab.com/g/p/build@6daf17a74fa888c76d61a72274f7013ca6f4cdd0  # 1.0.0
+    inputs:
+      stage: build
+      image: alpine:3.20
+      component: gitlab.com/g/p/not-a-target@1.0.0
+  - component: "gitlab.com/g/sub/p/lint@1e5aa30f8393a80e68ba2bc1f592934c37435064"  # v2.1.0
+  - component: gitlab.com/g/p/kept@4667a8de5f1a3d68fae2793573e8a71f652ea1c0  # keep this note
+  - local: /ci/local.yml
+  - "templates/plain.yml"
+  - project: g/p
+    ref: 5b0d6dd77c40c7fdb58e102ab44cb15acd1af5b5  # main
+    file: /a.yml
+  - component: gitlab.com/g/p/cat@~latest
+  - component: gitlab.com/g/p/partial@1.0
+  - component: $CI_SERVER_FQDN/g/p/self@1.0.0
+  - component: other.example.com/g/p/foreign@1.0.0
+  - component: gitlab.com/g/p/sha@e3262fdd0914fa823210cdb79a8c421e2cef79d8
+  - component: gitlab.com/g/missing/x@1.0.0
+  - component: gitlab.com/g/p/branch@5b0d6dd77c40c7fdb58e102ab44cb15acd1af5b5  # main
+job:
+  image: alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+  include:
+    - component: gitlab.com/g/p/nested@1.0.0

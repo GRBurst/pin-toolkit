@@ -1,0 +1,22 @@
+---
+source: crates/pin-gitlab-ci/tests/fixture_snapshots.rs
+expression: visible(&edited)
+---
+spec:
+  inputs:
+    stage:
+      default: test
+---
+include: [{ component: gitlab.com/g/p/a@6daf17a74fa888c76d61a72274f7013ca6f4cdd0 }, { component: "gitlab.com/g/p/b@a843fd6eba35d1466a6d2ffb1761f1b595b36a1e", inputs: { stage: "$[[ inputs.stage ]]" } }]  # 1.0.0, 2.0.0
+---
+include: { component: 'gitlab.com/g/p/single-flow@6daf17a74fa888c76d61a72274f7013ca6f4cdd0', inputs: { stage: build } }  # 1.0.0
+---
+include:
+  component: gitlab.com/g/p/single-block@6daf17a74fa888c76d61a72274f7013ca6f4cdd0  # 1.0.0
+  inputs:
+    stage: build
+---
+include: [
+  { component: gitlab.com/g/p/c@7a12bf875f0551da93b28daaf2da58a1e4a852df },  # 3.0.0
+  { component: gitlab.com/g/p/d@117901eb1bc651a044e54884c075f2ed90ab250d, inputs: { x: 1 } },  # v4.0.0
+]

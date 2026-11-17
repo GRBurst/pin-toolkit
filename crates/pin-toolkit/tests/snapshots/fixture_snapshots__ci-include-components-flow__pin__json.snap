@@ -1,0 +1,89 @@
+---
+source: crates/pin-toolkit/tests/fixture_snapshots.rs
+expression: redact(&stdout)
+---
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components-flow.yml",
+      "line": 6,
+      "reference": "gitlab.com/g/p/a@1.0.0",
+      "old": "gitlab.com/g/p/a@1.0.0",
+      "new": "gitlab.com/g/p/a@6daf17a74fa888c76d61a72274f7013ca6f4cdd0",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components-flow.yml",
+      "line": 6,
+      "reference": "gitlab.com/g/p/b@2.0.0",
+      "old": "\"gitlab.com/g/p/b@2.0.0\"",
+      "new": "\"gitlab.com/g/p/b@a843fd6eba35d1466a6d2ffb1761f1b595b36a1e\"",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components-flow.yml",
+      "line": 8,
+      "reference": "gitlab.com/g/p/single-flow@1.0.0",
+      "old": "'gitlab.com/g/p/single-flow@1.0.0'",
+      "new": "'gitlab.com/g/p/single-flow@6daf17a74fa888c76d61a72274f7013ca6f4cdd0'",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components-flow.yml",
+      "line": 11,
+      "reference": "gitlab.com/g/p/single-block@1.0.0",
+      "old": "gitlab.com/g/p/single-block@1.0.0",
+      "new": "gitlab.com/g/p/single-block@6daf17a74fa888c76d61a72274f7013ca6f4cdd0",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components-flow.yml",
+      "line": 16,
+      "reference": "gitlab.com/g/p/c@3.0.0",
+      "old": "gitlab.com/g/p/c@3.0.0",
+      "new": "gitlab.com/g/p/c@7a12bf875f0551da93b28daaf2da58a1e4a852df",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "ci-include-components-flow.yml",
+      "line": 17,
+      "reference": "gitlab.com/g/p/d@v4.0.0",
+      "old": "gitlab.com/g/p/d@v4.0.0",
+      "new": "gitlab.com/g/p/d@117901eb1bc651a044e54884c075f2ed90ab250d",
+      "status": "pinned"
+    }
+  ],
+  "summary": {
+    "pinned": 6,
+    "ok": 0,
+    "updated": 0,
+    "skipped": 0,
+    "unresolved": 0
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 6,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 0,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": []
+}
