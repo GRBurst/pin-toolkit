@@ -2,6 +2,7 @@
 //! origin rules that keep credentials on their origin (D71, design §3a).
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use crate::net::{NetConfig, Trace, backoff, retry_after};
@@ -70,16 +71,26 @@ pub(crate) fn client(kind: Redirects) -> Result<reqwest::Client, String> {
         .map_err(|e| format!("http client: {e}"))
 }
 
-/// One client's sending path: the retry policy for 429/503 and (M3b) the
-/// debug lines. Clones share the cooldown.
+/// One client's sending path: the retry policy for 429/503, the per-host
+/// cooldown and (M3b) the debug lines. Clones share the cooldown.
 #[derive(Clone, Default)]
 pub(crate) struct Net {
     cfg: NetConfig,
+    cooldown: Arc<Mutex<Cooldown>>,
 }
 
 impl Net {
     pub(crate) fn new(cfg: NetConfig) -> Self {
-        Self { cfg }
+        Self {
+            cfg,
+            cooldown: Arc::default(),
+        }
+    }
+
+    /// The cooldown map. A poisoned lock still holds valid times. Callers
+    /// drop the guard in the same statement, never across an `.await`.
+    fn cooldown(&self) -> MutexGuard<'_, Cooldown> {
+        self.cooldown.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The debug-line sink of this client.
@@ -97,11 +108,18 @@ impl Net {
     ) -> reqwest::Result<reqwest::Response> {
         let (client, request) = req.build_split();
         let request = request?;
+        let key = origin_key(request.url());
         let policy = self.cfg.retry;
         let clock = &self.cfg.clock;
         let mut waited = Duration::ZERO;
         let mut attempt: u32 = 1;
         loop {
+            let remaining = self.cooldown().remaining(&key, clock.now());
+            let pause = cooldown_wait(remaining, waited, policy.budget);
+            if !pause.is_zero() {
+                clock.sleep(pause).await;
+                waited += pause;
+            }
             let resp = client
                 .execute(request.try_clone().expect("buffered body"))
                 .await?;
@@ -125,6 +143,7 @@ impl Net {
                 return Ok(resp);
             }
             drop(resp);
+            self.cooldown().note(&key, clock.now() + wait);
             clock.sleep(wait).await;
             waited += wait;
             attempt += 1;
@@ -132,13 +151,21 @@ impl Net {
     }
 }
 
+/// The cooldown key of a URL: `host:port`, the port being the scheme's
+/// default when the URL names none.
+fn origin_key(url: &reqwest::Url) -> String {
+    format!(
+        "{}:{}",
+        url.host_str().unwrap_or_default(),
+        url.port_or_known_default().unwrap_or_default()
+    )
+}
+
 /// Per-`host:port` "not before" times after a scheduled 429/503 retry
 /// (D64): every later send to that origin waits until then.
-#[cfg_attr(not(test), allow(dead_code))] // used from M3a-2
 #[derive(Debug, Default)]
 pub(crate) struct Cooldown(HashMap<String, SystemTime>);
 
-#[cfg_attr(not(test), allow(dead_code))] // used from M3a-2
 impl Cooldown {
     /// Keep the later of the existing time and `until` for `key`.
     pub(crate) fn note(&mut self, key: &str, until: SystemTime) {
@@ -159,7 +186,6 @@ impl Cooldown {
 
 /// The cooldown wait to take: `remaining`, cut to what is left of the
 /// per-request budget (0 when spent).
-#[cfg_attr(not(test), allow(dead_code))] // used from M3a-2
 pub(crate) fn cooldown_wait(remaining: Duration, waited: Duration, budget: Duration) -> Duration {
     remaining.min(budget.saturating_sub(waited))
 }

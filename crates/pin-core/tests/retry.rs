@@ -369,3 +369,54 @@ async fn list_tags_retry_429() {
     assert_eq!(clock.slept(), vec![ms(500)]);
     fast(start);
 }
+
+/// H5: sequential, so it is deterministic. A 429 + `Retry-After: 5` on
+/// host H sets H's cooldown; the next request to H waits it out first,
+/// another host:port does not.
+#[tokio::test]
+async fn cooldown_shared_per_host() {
+    let start = Instant::now();
+    let h = MockServer::start().await;
+    let other = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "5"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&h)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+        .expect(2)
+        .mount(&h)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path("/v2/r/manifests/1"))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+        .expect(1)
+        .mount(&other)
+        .await;
+    let clock = fake();
+    let c = RegistryClient::new(
+        Creds::none(),
+        std::collections::HashMap::from([
+            ("docker.io".to_string(), h.uri()),
+            ("other.example".to_string(), other.uri()),
+        ]),
+    )
+    .with_net(net(&clock));
+    assert_eq!(c.digest(&alpine()).await.unwrap(), DIGEST);
+    assert_eq!(clock.slept(), vec![s(5)]);
+    clock.set_now(UNIX_EPOCH + s(T));
+    assert_eq!(c.digest(&alpine()).await.unwrap(), DIGEST);
+    assert_eq!(clock.slept(), vec![s(5), s(5)], "B waits out H's cooldown");
+    let r = ImageRef::parse("other.example/r:1").unwrap();
+    assert_eq!(c.digest(&r).await.unwrap(), DIGEST);
+    assert_eq!(
+        clock.slept(),
+        vec![s(5), s(5)],
+        "another host does not wait"
+    );
+    fast(start);
+}
