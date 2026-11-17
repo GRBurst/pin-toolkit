@@ -3,6 +3,20 @@
 //! candidates. `Creds`, `HostCreds` and `entry_to_creds` stay in
 //! `registry.rs` (small diff).
 
+use std::path::{Path, PathBuf};
+
+use crate::run::CredLocations;
+
+/// Credential tiers (design §6.1): T1 per-host env, T2 explicitly named
+/// files, T3 default files.
+#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    T1,
+    T2,
+    T3,
+}
+
 /// A normalised `auths` / `credHelpers` key (design §6.1).
 #[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +77,48 @@ pub(crate) fn repo_candidates(host: &str, repo: &str) -> Vec<String> {
         .collect()
 }
 
+/// The auth files to read, in tier order, as `(tier, label, path)`
+/// (design §6.1). Pure: no file is touched. A relative or empty location
+/// is never a candidate; a set `DOCKER_CONFIG` hides `~/.docker`, even a
+/// relative one.
+#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
+pub(crate) fn auth_file_candidates(
+    home: Option<&Path>,
+    loc: &CredLocations,
+) -> Vec<(Tier, String, PathBuf)> {
+    fn absolute(p: &Option<PathBuf>) -> Option<&Path> {
+        p.as_deref().filter(|p| p.is_absolute())
+    }
+    fn entry(tier: Tier, path: PathBuf) -> (Tier, String, PathBuf) {
+        (tier, path.display().to_string(), path)
+    }
+    let mut out = Vec::new();
+    if let Some(f) = absolute(&loc.registry_auth_file) {
+        let label = format!("$REGISTRY_AUTH_FILE {}", f.display());
+        out.push((Tier::T2, label, f.to_path_buf()));
+    }
+    if let Some(d) = absolute(&loc.docker_config) {
+        out.push(entry(Tier::T2, d.join("config.json")));
+    }
+    if let Some(d) = absolute(&loc.xdg_runtime_dir) {
+        out.push(entry(Tier::T3, d.join("containers").join("auth.json")));
+    }
+    let config_home = absolute(&loc.xdg_config_home)
+        .map(Path::to_path_buf)
+        .or_else(|| home.map(|h| h.join(".config")));
+    if let Some(d) = config_home {
+        out.push(entry(Tier::T3, d.join("containers").join("auth.json")));
+    }
+    let docker_config_set = loc
+        .docker_config
+        .as_deref()
+        .is_some_and(|d| !d.as_os_str().is_empty());
+    if !docker_config_set && let Some(h) = home {
+        out.push(entry(Tier::T3, h.join(".docker").join("config.json")));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +129,159 @@ mod tests {
 
     fn repo(r: &str) -> Key {
         Key::Repo(r.to_string())
+    }
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    fn files(home: Option<&str>, loc: &CredLocations) -> Vec<(Tier, String, PathBuf)> {
+        auth_file_candidates(home.map(Path::new), loc)
+    }
+
+    fn file(tier: Tier, label: &str, path: &str) -> (Tier, String, PathBuf) {
+        (tier, label.to_string(), p(path))
+    }
+
+    #[test]
+    fn t2_order_registry_auth_file_then_docker_config() {
+        let loc = CredLocations {
+            registry_auth_file: Some(p("/run/a.json")),
+            docker_config: Some(p("/etc/dc")),
+            ..CredLocations::default()
+        };
+        assert_eq!(
+            files(Some("/home/u"), &loc),
+            [
+                file(Tier::T2, "$REGISTRY_AUTH_FILE /run/a.json", "/run/a.json"),
+                file(Tier::T2, "/etc/dc/config.json", "/etc/dc/config.json"),
+                file(
+                    Tier::T3,
+                    "/home/u/.config/containers/auth.json",
+                    "/home/u/.config/containers/auth.json"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn t3_order_xdg_runtime_then_config_then_docker() {
+        let loc = CredLocations {
+            xdg_runtime_dir: Some(p("/run/user/1")),
+            ..CredLocations::default()
+        };
+        assert_eq!(
+            files(Some("/home/u"), &loc),
+            [
+                file(
+                    Tier::T3,
+                    "/run/user/1/containers/auth.json",
+                    "/run/user/1/containers/auth.json"
+                ),
+                file(
+                    Tier::T3,
+                    "/home/u/.config/containers/auth.json",
+                    "/home/u/.config/containers/auth.json"
+                ),
+                file(
+                    Tier::T3,
+                    "/home/u/.docker/config.json",
+                    "/home/u/.docker/config.json"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn xdg_config_home_replaces_dot_config() {
+        let loc = CredLocations {
+            xdg_config_home: Some(p("/cfg")),
+            ..CredLocations::default()
+        };
+        assert_eq!(
+            files(Some("/home/u"), &loc),
+            [
+                file(
+                    Tier::T3,
+                    "/cfg/containers/auth.json",
+                    "/cfg/containers/auth.json"
+                ),
+                file(
+                    Tier::T3,
+                    "/home/u/.docker/config.json",
+                    "/home/u/.docker/config.json"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn docker_config_hides_home_docker() {
+        let dot_config = file(
+            Tier::T3,
+            "/home/u/.config/containers/auth.json",
+            "/home/u/.config/containers/auth.json",
+        );
+        let absolute = CredLocations {
+            docker_config: Some(p("/etc/dc")),
+            ..CredLocations::default()
+        };
+        assert_eq!(
+            files(Some("/home/u"), &absolute),
+            [
+                file(Tier::T2, "/etc/dc/config.json", "/etc/dc/config.json"),
+                dot_config.clone(),
+            ]
+        );
+        let relative = CredLocations {
+            docker_config: Some(p("dc")),
+            ..CredLocations::default()
+        };
+        assert_eq!(files(Some("/home/u"), &relative), [dot_config]);
+    }
+
+    #[test]
+    fn relative_locations_ignored() {
+        let loc = CredLocations {
+            registry_auth_file: Some(p("a.json")),
+            docker_config: Some(p("dc")),
+            xdg_runtime_dir: Some(p("run")),
+            xdg_config_home: Some(p("cfg")),
+            path: Vec::new(),
+        };
+        assert_eq!(
+            files(Some("/home/u"), &loc),
+            [file(
+                Tier::T3,
+                "/home/u/.config/containers/auth.json",
+                "/home/u/.config/containers/auth.json"
+            )]
+        );
+        let empty = CredLocations {
+            registry_auth_file: Some(p("")),
+            docker_config: Some(p("")),
+            xdg_runtime_dir: Some(p("")),
+            xdg_config_home: Some(p("")),
+            ..CredLocations::default()
+        };
+        assert_eq!(
+            files(Some("/home/u"), &empty),
+            [
+                file(
+                    Tier::T3,
+                    "/home/u/.config/containers/auth.json",
+                    "/home/u/.config/containers/auth.json"
+                ),
+                file(
+                    Tier::T3,
+                    "/home/u/.docker/config.json",
+                    "/home/u/.docker/config.json"
+                ),
+            ]
+        );
+        // Without HOME there are no `~` files.
+        assert_eq!(files(None, &loc), []);
+        assert_eq!(files(None, &CredLocations::default()), []);
     }
 
     #[test]

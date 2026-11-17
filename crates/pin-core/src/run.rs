@@ -296,6 +296,24 @@ impl fmt::Debug for RegistryEnv {
     }
 }
 
+/// Where registry auth files may live (design §6.1), from the env map:
+/// non-empty raw values; [`crate::oci`]'s candidate list judges relative
+/// ones. No home field: [`ResolverEnv::home`] is the one source. Paths
+/// only, no secrets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CredLocations {
+    /// `REGISTRY_AUTH_FILE`.
+    pub registry_auth_file: Option<PathBuf>,
+    /// `DOCKER_CONFIG` (a directory holding `config.json`).
+    pub docker_config: Option<PathBuf>,
+    /// `XDG_RUNTIME_DIR`.
+    pub xdg_runtime_dir: Option<PathBuf>,
+    /// `XDG_CONFIG_HOME`.
+    pub xdg_config_home: Option<PathBuf>,
+    /// The absolute `PATH` entries (credential helpers).
+    pub path: Vec<PathBuf>,
+}
+
 /// Test hook: base-URL overrides of the resolvers (`test-support`, D38).
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
