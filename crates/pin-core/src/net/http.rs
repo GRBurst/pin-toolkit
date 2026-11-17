@@ -18,7 +18,8 @@ pub(crate) enum Redirects {
     /// method and body, so a request with a body never uses this client.
     Registry,
     /// GitLab client: same origin only (its custom token headers would
-    /// survive any cross-origin hop).
+    /// survive any cross-origin hop), plus the same-host http -> https
+    /// upgrade (same host, same port or both defaults).
     #[cfg_attr(not(feature = "gitlab"), allow(dead_code))] // only GitLab uses it
     SameOrigin,
     /// Token endpoint (the token GET; M4b's refresh-token POST): same
@@ -56,7 +57,12 @@ pub(crate) fn follow(
     match kind {
         Redirects::Registry => matches!(status, 301..=303 | 307 | 308),
         Redirects::Token => (301..=303).contains(&status),
-        Redirects::SameOrigin => false,
+        Redirects::SameOrigin => {
+            prev.scheme() == "http"
+                && next.scheme() == "https"
+                && prev.host_str() == next.host_str()
+                && prev.port() == next.port()
+        }
     }
 }
 
@@ -247,7 +253,7 @@ mod tests {
         let a = "https://a:5000/v2/x";
         let a2 = "https://a:5000/other";
         let b = "https://b/v2/x";
-        let rows: [(Redirects, &str, &str, u16, usize, bool); 27] = [
+        let rows: [(Redirects, &str, &str, u16, usize, bool); 33] = [
             (Registry, a, a2, 307, 1, true),
             (Registry, a, a2, 308, 1, true),
             (Registry, a, b, 301, 1, true),
@@ -281,6 +287,12 @@ mod tests {
             (Registry, a, a2, 302, 11, false),
             (SameOrigin, a, a2, 302, 11, false),
             (Token, a, a2, 302, 11, false),
+            (SameOrigin, "http://g/x", "https://g/x", 301, 1, true),
+            (SameOrigin, "http://g:8080/x", "https://g:8080/x", 307, 1, true),
+            (SameOrigin, "http://g/x", "https://h/x", 301, 1, false),
+            (SameOrigin, "http://g/x", "https://g:8443/x", 301, 1, false),
+            (SameOrigin, "http://g:8080/x", "https://g/x", 301, 1, false),
+            (Token, "http://g/x", "https://g/x", 307, 1, false),
             (Registry, a, b, 302, 10, true),
         ];
         for (kind, prev, next, status, hops, want) in rows {
