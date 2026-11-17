@@ -167,9 +167,10 @@ fn main_with_writes_lines_live() {
 
 #[cfg(unix)]
 mod leaks {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
 
     use pin_core::net::FakeClock;
@@ -223,14 +224,32 @@ mod leaks {
         format!("Basic {}", b64(&format!("{user}:{secret}")))
     }
 
+    /// What the token endpoint and GitLab answer (review M5 L3: the
+    /// failure paths run with every secret in play too).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Mode {
+        /// The token for the expected credentials; GitLab answers.
+        Ok,
+        /// 401 to every token request (GET and refresh POST) and to GitLab.
+        Deny,
+        /// 200 with a body that is not JSON but holds a secret, on the
+        /// token endpoint and GitLab; the store helper answers broken JSON
+        /// around its Secret.
+        Garbage,
+    }
+
     /// Fake registry for every mapped host (repos tell them apart): a
     /// manifest request without the issued token gets a Bearer challenge;
     /// `/token` issues [`TOKEN`] only for the expected credentials of the
-    /// scope's repository (GET), or the az refresh form (POST); the first
-    /// authorised `library/alpine` request gets `429 Retry-After: 1`.
+    /// scope's repository (GET), or the az refresh form (POST), in
+    /// [`Mode::Ok`]; the first authorised `library/alpine` request gets
+    /// `429 Retry-After: 1`. `presented` records each repository whose
+    /// expected credentials reached `/token`.
     struct Registry {
         uri: String,
         limited: AtomicBool,
+        mode: Mode,
+        presented: Arc<Mutex<BTreeSet<String>>>,
     }
 
     impl Registry {
@@ -259,16 +278,26 @@ mod leaks {
                 .and_then(|s| s.strip_prefix("repository:"))
                 .and_then(|s| s.strip_suffix(":pull"))
                 .unwrap_or_default();
-            match req.method.as_str() {
-                "GET" if Self::expected(repo).as_deref() == Some(auth) => {
+            let post = req.method.as_str() == "POST";
+            let presented = if post {
+                repo == "o/z"
+                    && q.get("grant_type").map(String::as_str) == Some("refresh_token")
+                    && q.get("refresh_token").map(String::as_str) == Some(ACR_REFRESH)
+            } else {
+                Self::expected(repo).as_deref() == Some(auth)
+            };
+            if presented {
+                self.presented.lock().unwrap().insert(repo.to_string());
+            }
+            match (self.mode, presented) {
+                (Mode::Ok, true) if post => {
+                    ResponseTemplate::new(200).set_body_json(json!({ "access_token": TOKEN }))
+                }
+                (Mode::Ok, true) => {
                     ResponseTemplate::new(200).set_body_json(json!({ "token": TOKEN }))
                 }
-                "POST"
-                    if repo == "o/z"
-                        && q.get("grant_type").map(String::as_str) == Some("refresh_token")
-                        && q.get("refresh_token").map(String::as_str) == Some(ACR_REFRESH) =>
-                {
-                    ResponseTemplate::new(200).set_body_json(json!({ "access_token": TOKEN }))
+                (Mode::Garbage, _) => {
+                    ResponseTemplate::new(200).set_body_string(format!("{{\"token\": \"{TOKEN}\""))
                 }
                 _ => ResponseTemplate::new(401),
             }
@@ -313,11 +342,17 @@ mod leaks {
     }
 
     async fn registry() -> MockServer {
+        registry_with(Mode::Ok, Arc::default()).await
+    }
+
+    async fn registry_with(mode: Mode, presented: Arc<Mutex<BTreeSet<String>>>) -> MockServer {
         let server = MockServer::start().await;
         Mock::given(wiremock::matchers::any())
             .respond_with(Registry {
                 uri: server.uri(),
                 limited: AtomicBool::new(false),
+                mode,
+                presented,
             })
             .mount(&server)
             .await;
@@ -383,18 +418,24 @@ mod leaks {
     ];
     const GITLAB_HOSTS: [&str; 3] = ["gitlab.com", "ci.example.com", "bound.example.com"];
 
-    fn ok(list: bool) -> ResponseTemplate {
+    /// The branch (or branch list) answer in `mode`.
+    fn ok(mode: Mode, list: bool) -> ResponseTemplate {
         let commit = json!({"id": "e3262fdd0914fa823210cdb79a8c421e2cef79d8"});
-        ResponseTemplate::new(200).set_body_json(if list {
-            json!([{"name": "main", "commit": commit}])
-        } else {
-            json!({ "commit": commit })
-        })
+        match mode {
+            Mode::Ok => ResponseTemplate::new(200).set_body_json(if list {
+                json!([{"name": "main", "commit": commit}])
+            } else {
+                json!({ "commit": commit })
+            }),
+            Mode::Deny => ResponseTemplate::new(401),
+            Mode::Garbage => ResponseTemplate::new(200)
+                .set_body_string("{\"commit\": {\"id\": \"SECRET-VALUE-GJ\""),
+        }
     }
 
     /// Branch `main` of `g/pa` (GITLAB_TOKEN), `g/pb` (CI_JOB_TOKEN, list
     /// endpoint) and `g/pc` (bound token) answers only with its token.
-    async fn gitlab() -> MockServer {
+    async fn gitlab(mode: Mode) -> MockServer {
         let gl = MockServer::start().await;
         for (project, name, value) in [
             ("g%2Fpa", "PRIVATE-TOKEN", GL_TOKEN),
@@ -405,7 +446,7 @@ mod leaks {
                     "/projects/{project}/repository/branches/main"
                 )))
                 .and(header(name, value))
-                .respond_with(ok(false))
+                .respond_with(ok(mode, false))
                 .expect(1..)
                 .mount(&gl)
                 .await;
@@ -414,22 +455,30 @@ mod leaks {
             .and(path("/projects/g%2Fpb/repository/branches"))
             .and(query_param("search", "main"))
             .and(header("JOB-TOKEN", JOB_TOKEN))
-            .respond_with(ok(true))
+            .respond_with(ok(mode, true))
             .expect(1..)
             .mount(&gl)
             .await;
         gl
     }
 
-    /// Design §5 / M5a.T2: every credential source holds a `SECRET-VALUE`
-    /// marker (T1 env, config `auth`, `password`, the az acr login entry's
-    /// identitytoken and its refresh POST, a credsStore helper Secret, the
-    /// token body, the GitLab tokens); a 401 -> token -> 429 -> 200 flow.
-    /// Every source is used (all 9 rows pinned), none leaks.
-    #[tokio::test]
-    async fn debug_leaks_no_secret() {
-        let (reg, gl) = (registry().await, gitlab().await);
-        let root = repo("debug-leak");
+    /// One `--debug --dry-run` over 9 references, each served by another
+    /// credential source holding a `SECRET-VALUE` marker, against fakes in
+    /// `mode`.
+    struct LeakRun {
+        out: Output,
+        gl: MockServer,
+        clock: Arc<FakeClock>,
+        presented: Arc<Mutex<BTreeSet<String>>>,
+    }
+
+    async fn leak_run(tag: &str, mode: Mode) -> LeakRun {
+        let presented = Arc::default();
+        let (reg, gl) = (
+            registry_with(mode, Arc::clone(&presented)).await,
+            gitlab(mode).await,
+        );
+        let root = repo(tag);
         write(
             &root,
             ".pin-toolkit.toml",
@@ -453,7 +502,7 @@ mod leaks {
             "component: bound.example.com/g/pc/c@main\n",
         );
         let home = home(
-            "debug-leak-home",
+            &format!("{tag}-home"),
             json!({
                 "credsStore": "pintest",
                 "auths": {
@@ -472,9 +521,11 @@ mod leaks {
             &format!(
                 "read -r server\n\
                  if [ \"$server\" = store.example.com ]; then\n  \
-                 printf '%s' '{{\"Username\":\"{}\",\"Secret\":\"{}\"}}'\n  exit 0\nfi\n\
+                 printf '%s' '{{\"Username\":\"{}\",\"Secret\":\"{}\"{}'\n  exit 0\nfi\n\
                  echo 'no entry SECRET-VALUE-HM'\necho HELPER-STDERR-MARK >&2\nexit 1",
-                BASIC[3].0, BASIC[3].1
+                BASIC[3].0,
+                BASIC[3].1,
+                if mode == Mode::Garbage { "" } else { "}" }
             ),
         );
         write(
@@ -520,6 +571,35 @@ mod leaks {
             "gitlab.com",
         ];
         let out = run_tuned(&root, &argv, &vars, tune).await;
+        LeakRun {
+            out,
+            gl,
+            clock,
+            presented,
+        }
+    }
+
+    /// The repositories whose expected credentials reach `/token`: every
+    /// registry source.
+    const REPOS: [&str; 6] = ["library/alpine", "o/a", "o/gh", "o/p", "o/s", "o/z"];
+
+    /// Design §5 / M5a.T2: every credential source holds a `SECRET-VALUE`
+    /// marker (T1 env, config `auth`, `password`, the az acr login entry's
+    /// identitytoken and its refresh POST, a credsStore helper Secret, the
+    /// token body, the GitLab tokens); a 401 -> token -> 429 -> 200 flow.
+    /// Every source is used (all 9 rows pinned), none leaks.
+    #[tokio::test]
+    async fn debug_leaks_no_secret() {
+        let LeakRun {
+            out,
+            gl,
+            clock,
+            presented,
+        } = leak_run("debug-leak", Mode::Ok).await;
+        assert_eq!(
+            *presented.lock().unwrap(),
+            BTreeSet::from(REPOS.map(String::from))
+        );
         assert_eq!(
             out.code, 0,
             "stdout: {}\nstderr: {}",
@@ -549,6 +629,45 @@ mod leaks {
         }
         assert_eq!(clock.slept(), [Duration::from_secs(1)]);
         gl.verify().await;
+    }
+
+    /// Review M5 L3: the failure paths with every secret in play. The
+    /// token endpoint and GitLab deny every credential (401), or answer a
+    /// body that is not JSON but holds a secret (the store helper too):
+    /// every row is unresolved with a fixed reason, and nothing leaks.
+    #[tokio::test]
+    async fn failure_paths_leak_no_secret() {
+        for (mode, reason) in [
+            (Mode::Deny, "token denied"),
+            (Mode::Garbage, "token response is not JSON"),
+        ] {
+            let tag = format!("debug-leak-{mode:?}").to_lowercase();
+            let LeakRun {
+                out, gl, presented, ..
+            } = leak_run(&tag, mode).await;
+            assert_eq!(out.code, 1, "{mode:?}: {}\n{}", out.stdout, out.stderr);
+            assert!(
+                out.stdout
+                    .ends_with("pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 9\n"),
+                "{mode:?}: {}",
+                out.stdout
+            );
+            assert!(out.stdout.contains(reason), "{mode:?}: {}", out.stdout);
+            assert_no_secret(&out);
+            // Each credential reached its endpoint (the helper's broken
+            // answer is no credential, so `o/s` asks anonymously).
+            let want: BTreeSet<String> = REPOS
+                .iter()
+                .filter(|r| mode == Mode::Deny || **r != "o/s")
+                .map(|r| r.to_string())
+                .collect();
+            assert_eq!(*presented.lock().unwrap(), want, "{mode:?}");
+            if mode == Mode::Garbage {
+                let line = "pin-toolkit: debug: helper docker-credential-pintest for store.example.com: output is not credentials JSON\n";
+                assert!(out.stderr.contains(line), "{}", out.stderr);
+            }
+            gl.verify().await;
+        }
     }
 
     /// A config whose `credsStore` is `name`, no `auths`.
