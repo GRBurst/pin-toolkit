@@ -847,17 +847,54 @@ Artifactory, and any self-hosted registry.
 | ECR private (`registry-…amazonaws.com`) | `docker login -u AWS -p "$(aws ecr get-login-password …)" registry-…` — lands in config.json. SigV4 credential minting is deliberately **not** in the tool |
 | JFrog Artifactory / self-hosted | `docker login <host>` — lands in config.json; both `Basic` and `Bearer` challenges are handled |
 
-config.json (`$HOME/.docker/config.json`) entries resolve per host, `auths`
-keys in order `https://index.docker.io/v1/`, `https://docker.io`,
-`index.docker.io/v1/`, `docker.io` for Docker Hub; `ghcr.io` /
-`https://ghcr.io` for GitHub; `{host}` / `https://{host}` for anything
-else. An entry's `username` + `password` are Basic credentials, otherwise
-its `auth` field (base64 `user:password`, what `docker login` writes) is,
-otherwise an `identitytoken` is a Bearer token. Credential helpers
-(`credsStore`, `credHelpers`) are not read yet. Precedence is per host: env vars
-first, then config.json. A missing or malformed config.json is never
-fatal — the host simply has no credentials. A registry token is only ever
-sent to the host it was issued for.
+Credentials are looked up per **(host, repository)**: the host with its
+port (`index.docker.io` and `registry-1.docker.io` count as `docker.io`)
+and the repository as the registry API names it (`library/alpine` for a
+Docker Hub official image). The sources are tried in tier order; the
+first source that yields credentials wins:
+
+| Tier | Sources, in order | Used when |
+|---|---|---|
+| T1 env | `GITHUB_TOKEN` → `ghcr.io` (Bearer); `DOCKERHUB_USER` + `DOCKERHUB_TOKEN` → `docker.io` (Basic) | non-empty |
+| T2 named files | 1. `$REGISTRY_AUTH_FILE` 2. `$DOCKER_CONFIG/config.json` | the variable is an absolute path |
+| T3 default files | 1. `$XDG_RUNTIME_DIR/containers/auth.json` 2. `$XDG_CONFIG_HOME/containers/auth.json`, or `$HOME/.config/containers/auth.json` when `XDG_CONFIG_HOME` is unset, empty or relative 3. `$HOME/.docker/config.json`, only when `DOCKER_CONFIG` is unset | `XDG_RUNTIME_DIR` / `XDG_CONFIG_HOME` absolute; `HOME` non-empty |
+
+- A relative or empty location is ignored. A set `DOCKER_CONFIG` hides
+  `~/.docker/config.json`, even a relative one (which is itself
+  ignored), as with Docker.
+- `$REGISTRY_AUTH_FILE` does **not** hide the other files: it is the
+  first T2 file and the others still follow. (This deviates from the
+  containers tools, which read only that file when it is set.)
+- The podman/skopeo files (`containers/auth.json`) come before
+  `~/.docker/config.json`: with a podman login and a docker login for
+  the same host, the podman entry is used.
+- **First file wins, no cross-file merge:** the first file that yields
+  credentials for the (host, repository) is used, even when a later file
+  has a more specific entry.
+- A missing, unreadable or malformed file is never fatal; it is skipped.
+
+Within one file the steps are, in order (the first that yields wins):
+
+1. `credHelpers[host]`: a host-specific credential helper;
+2. repository-path `auths` keys, the longest path-segment prefix first:
+   for `host/a/b/c` the keys `host/a/b/c`, `host/a/b`, `host/a`
+   (`host/a` never covers `host/ab`); an unusable entry is skipped;
+3. `credsStore`: the global credential helper;
+4. host `auths` keys: for Docker Hub `https://index.docker.io/v1/`,
+   `https://docker.io`, `index.docker.io/v1/`, `docker.io`; for any other
+   host `{host}`, `https://{host}`; then other spellings of the same host
+   (`http://{host}`, `https://{host}/path`) in key order. The first
+   present entry decides; an unusable one yields nothing.
+
+Keys are compared without an `http://`/`https://` prefix or a trailing
+`/`. Credential helpers (steps 1 and 3) are not run yet; until then
+those steps yield nothing. An entry's `username` + `password` are Basic
+credentials, otherwise its `auth` field (base64 `user:password`, what
+`docker login` writes) is, otherwise an `identitytoken` is a Bearer
+token. A registry token is only ever sent to the host it was issued for,
+and reused only with the credentials that obtained it. Run with
+`--debug` to see which source won for each (host, repository) and which
+files were searched (`creds <host>/<repo>: …`).
 
 #### Fail loud (no silent skips)
 
