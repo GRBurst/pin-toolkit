@@ -30,6 +30,18 @@ pub fn escape(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// `s` for a debug line: each [`is_unsafe`] character as `?`.
+pub fn neutralise(s: &str) -> Cow<'_, str> {
+    if !s.chars().any(is_unsafe) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(
+        s.chars()
+            .map(|c| if is_unsafe(c) { '?' } else { c })
+            .collect(),
+    )
+}
+
 /// Bidi controls and the other invisible format characters (Unicode
 /// `Cf`) a terminal would act on or hide: the soft hyphen, the Arabic
 /// letter mark, the zero-width and directional marks, the bidi embeddings,
@@ -71,5 +83,16 @@ mod tests {
             assert_eq!(escape(input), want, "{input:?}");
         }
         assert!(matches!(escape("plain"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn neutralise_table() {
+        for (input, want) in [
+            ("a\nb\x1b]0;x\x07", "a?b?]0;x?"),
+            ("plain é \\u{1b}", "plain é \\u{1b}"),
+            ("\r\t\u{85}\u{202e}\u{2066}", "?????"),
+        ] {
+            assert_eq!(neutralise(input), want, "{input:?}");
+        }
     }
 }

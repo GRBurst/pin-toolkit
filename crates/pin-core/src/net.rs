@@ -186,9 +186,11 @@ impl Trace {
     }
 
     /// Emit the line built by `line`; `line` runs only when the trace is on.
+    /// The sink gets it [`crate::term::neutralise`]d: one line, no control
+    /// or bidi character (review M5 L1).
     pub fn emit(&self, line: impl FnOnce() -> String) {
         if let Some(f) = &self.0 {
-            f(&line());
+            f(&crate::term::neutralise(&line()));
         }
     }
 }
@@ -337,6 +339,18 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
         assert_eq!(format!("{off:?}"), "Trace(off)");
         assert_eq!(format!("{t:?}"), "Trace(on)");
+    }
+
+    /// Review M5 L1: every sink gets one line with no control, newline or
+    /// bidi character, whatever a line kind interpolates.
+    #[test]
+    fn trace_neutralises_controls() {
+        let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&lines);
+        let t = Trace::to(move |l| sink.lock().unwrap().push(l.to_string()));
+        t.emit(|| "a\nb\x1b]0;x\x07".to_string());
+        t.emit(|| "c\r\u{202e}d".to_string());
+        assert_eq!(*lines.lock().unwrap(), ["a?b?]0;x?", "c??d"]);
     }
 
     #[test]
