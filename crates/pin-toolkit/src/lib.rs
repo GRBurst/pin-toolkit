@@ -12,9 +12,12 @@ pub mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use globset::GlobSet;
+use pin_core::net::Trace;
 use pin_core::plugin::{DynPlugin, Selection};
 use pin_core::report::{ErrorEntry, Report};
 use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, now_unix, run};
@@ -55,9 +58,26 @@ pub struct Output {
     pub code: u8,
 }
 
+/// Where debug lines go (design §5): collected at the start of
+/// [`Output::stderr`], or written to the process stderr as they occur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugOut {
+    Collect,
+    Live,
+}
+
 /// One invocation. `tune` adjusts the resolver env before the run (tests
-/// point resolvers at fakes).
+/// point resolvers at fakes). Debug lines are collected.
 pub async fn execute(p: Process, tune: impl FnOnce(&mut ResolverEnv)) -> Output {
+    execute_with(p, tune, DebugOut::Collect).await
+}
+
+/// [`execute`] with debug lines (when on) sent to `debug`.
+pub async fn execute_with(
+    p: Process,
+    tune: impl FnOnce(&mut ResolverEnv),
+    debug: DebugOut,
+) -> Output {
     let args = cli::dispatch_argv0(p.args.clone());
     let (cli, mode) = match cli::parse(&args) {
         Ok(parsed) => parsed,
@@ -69,12 +89,38 @@ pub async fn execute(p: Process, tune: impl FnOnce(&mut ResolverEnv)) -> Output 
             "pin-toolkit: ignoring unknown environment variable {var}\n"
         ));
     }
-    if let Err(fatal) = run_mode(&p, &cli, mode, &mut out, tune).await {
+    let collected = Arc::new(Mutex::new(String::new()));
+    let sink = debug_sink(debug, &collected);
+    if let Err(fatal) = run_mode(&p, &cli, mode, &mut out, tune, sink).await {
         out.stdout.clear();
         out.stderr.push_str(&format!("{fatal}\n"));
         out.code = 2;
     }
+    let lines = std::mem::take(&mut *collected.lock().unwrap_or_else(PoisonError::into_inner));
+    out.stderr.insert_str(0, &lines);
     out
+}
+
+/// The debug trace of a run: each line prefixed, then appended to
+/// `collected` or written to the process stderr (write errors ignored:
+/// debug output never fails a run). Never stdout (design §5).
+fn debug_sink(to: DebugOut, collected: &Arc<Mutex<String>>) -> Trace {
+    fn prefixed(line: &str) -> String {
+        format!("pin-toolkit: debug: {line}\n")
+    }
+    match to {
+        DebugOut::Collect => {
+            let buf = Arc::clone(collected);
+            Trace::to(move |line| {
+                buf.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push_str(&prefixed(line));
+            })
+        }
+        DebugOut::Live => Trace::to(|line| {
+            let _ = std::io::stderr().write_all(prefixed(line).as_bytes());
+        }),
+    }
 }
 
 /// Everything after parsing: config, enablement, routing, then one pass
@@ -87,6 +133,7 @@ async fn run_mode(
     mode: Mode,
     out: &mut Output,
     tune: impl FnOnce(&mut ResolverEnv),
+    debug: Trace,
 ) -> Result<(), Fatal> {
     // CLI values only: env ONLY/SKIP are ignored in these modes (T-D28).
     if cli.opts.only.is_some() || cli.opts.skip.is_some() {
@@ -111,6 +158,10 @@ async fn run_mode(
     // (M5d final M1).
     let mut renv = ResolverEnv::from_vars(&p.env, eff.gitlab_host.clone(), gitlab_hosts(eff))
         .map_err(Fatal)?;
+    // Before `tune`, so tests may replace it.
+    if cli.opts.debug || env::debug(&p.env)? {
+        renv.net.trace = debug;
+    }
     // `config show` reads no file and builds no resolver: configuration only.
     if let Mode::Config { origin } = mode {
         out.stdout = show::render(&loaded, &renv.gitlab.primary, origin);
@@ -324,13 +375,13 @@ fn plugins_listing(eff: &Effective) -> Result<(String, Vec<String>), Fatal> {
 }
 
 /// [`execute`] on a current-thread runtime (`Ctx` is not `Send`: the run is
-/// never spawned).
+/// never spawned), debug lines streamed live to stderr.
 pub fn main_with(p: Process) -> Output {
     match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
-        Ok(rt) => rt.block_on(execute(p, |_| {})),
+        Ok(rt) => rt.block_on(execute_with(p, |_| {}, DebugOut::Live)),
         Err(e) => Output {
             stderr: format!("pin-toolkit: cannot start the runtime: {e}\n"),
             code: 2,

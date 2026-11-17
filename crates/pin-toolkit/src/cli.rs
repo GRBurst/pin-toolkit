@@ -113,6 +113,10 @@ pub struct Opts {
     /// gitlab.com)
     #[arg(long, global = true, value_name = "H")]
     pub gitlab_host: Option<String>,
+    /// Print debug lines on stderr (requests, retries, credential sources;
+    /// never a secret)
+    #[arg(long, global = true)]
+    pub debug: bool,
 }
 
 /// What a run does: every enabled plugin, one plugin, the plugin listing,
@@ -419,6 +423,13 @@ mod tests {
             Ok(Layer::default()),
             "meta options are no fields"
         );
+        // M5a: `--debug` is presence-only, global, and no layer field.
+        for argv in [&["--debug"][..], &["gitlab-ci", "--debug"]] {
+            let (cli, _) = parsed(argv);
+            assert!(cli.opts.debug, "{argv:?}");
+            assert_eq!(layer(&cli), Ok(Layer::default()), "{argv:?}");
+        }
+        assert!(!parsed(&[]).0.opts.debug);
 
         for h in [
             "https://gitlab.example.com",

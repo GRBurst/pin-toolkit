@@ -26,9 +26,11 @@ pub const GITLAB_HOST: &str = "PIN_TOOLKIT_GITLAB_HOST";
 pub const GITIGNORE: &str = "PIN_TOOLKIT_GITIGNORE";
 /// The repo config path (below `--config`); not a [`Layer`] field.
 pub const CONFIG: &str = "PIN_TOOLKIT_CONFIG";
+/// Debug lines on stderr (design §5); not a [`Layer`] field.
+pub const DEBUG: &str = "PIN_TOOLKIT_DEBUG";
 
 /// Every variable the toolkit reads.
-pub const KNOWN_VARS: [&str; 11] = [
+pub const KNOWN_VARS: [&str; 12] = [
     UPDATE,
     UPDATE_MAJOR,
     MIN_AGE_DAYS,
@@ -40,6 +42,7 @@ pub const KNOWN_VARS: [&str; 11] = [
     GITLAB_HOST,
     GITIGNORE,
     CONFIG,
+    DEBUG,
 ];
 
 /// `vars[name]` unless missing or empty.
@@ -97,6 +100,8 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
     {
         return Err(Fatal(format!("{GITLAB_HOST}: invalid GitLab host `{h}`")));
     }
+    // Not a field; checked here so a bad value fails like the others.
+    debug(vars)?;
     Ok(Layer {
         update: boolean(vars, UPDATE)?,
         update_major: boolean(vars, UPDATE_MAJOR)?,
@@ -119,6 +124,11 @@ pub fn unknown_vars(vars: &BTreeMap<String, String>) -> Vec<String> {
         .filter(|k| k.starts_with(PREFIX) && !KNOWN_VARS.contains(&k.as_str()))
         .cloned()
         .collect()
+}
+
+/// `PIN_TOOLKIT_DEBUG` (design §5): unset is off; a bad value is fatal.
+pub fn debug(vars: &BTreeMap<String, String>) -> Result<bool, Fatal> {
+    Ok(boolean(vars, DEBUG)?.unwrap_or(false))
 }
 
 /// `PIN_TOOLKIT_CONFIG`, if set.
@@ -257,6 +267,8 @@ mod tests {
                 },
             ),
             (CONFIG, "x.toml", Layer::default()),
+            (DEBUG, "1", Layer::default()),
+            (DEBUG, "true", Layer::default()),
         ];
         for (name, v, want) in rows {
             assert_eq!(one(name, v), Ok(want), "{name}={v}");
@@ -300,6 +312,7 @@ mod tests {
                 "maybe",
                 format!("{GITIGNORE}: {boolean}, got \"maybe\""),
             ),
+            (DEBUG, "maybe", format!("{DEBUG}: {boolean}, got \"maybe\"")),
             (
                 MIN_AGE_DAYS,
                 "-1",
@@ -369,6 +382,18 @@ mod tests {
             })
         );
         assert_eq!(unknown_vars(&v), ["PIN_TOOLKIT_FOO", "PIN_TOOLKIT_VERSION"]);
+    }
+
+    /// M5a: `PIN_TOOLKIT_DEBUG` is known (no warning), a boolean, and no
+    /// layer field.
+    #[test]
+    fn env_debug_is_known_and_boolean() {
+        assert!(unknown_vars(&vars(&[(DEBUG, "1")])).is_empty());
+        for (v, want) in [("1", true), ("true", true), ("0", false), ("", false)] {
+            assert_eq!(debug(&vars(&[(DEBUG, v)])), Ok(want), "{DEBUG}={v}");
+        }
+        assert_eq!(debug(&vars(&[])), Ok(false));
+        assert!(debug(&vars(&[(DEBUG, "maybe")])).is_err());
     }
 
     #[test]
