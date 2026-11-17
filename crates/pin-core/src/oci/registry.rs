@@ -19,7 +19,9 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::net::Trace;
-use crate::oci::creds::{AuthFile, Found, LookupMemo, canonical_host, find, read_auth_files};
+use crate::oci::creds::{
+    AuthFile, Found, Helpers, LookupMemo, canonical_host, find, read_auth_files,
+};
 use crate::oci::image_ref::ImageRef;
 use crate::run::CredLocations;
 use crate::ver::age::parse_rfc3339_unix;
@@ -96,9 +98,12 @@ pub struct Creds {
     /// The `none` line's list: `T1 env`, then every candidate file.
     searched: Arc<Vec<String>>,
     memo: Arc<LookupMemo>,
+    /// Credential helpers: PATH dirs, environment, cwd, timeout and the
+    /// (helper, server) memo (design §6.5).
+    helpers: Helpers,
 }
 
-/// T1 map and files; `searched` and the memo are ignored, and a parsed
+/// T1 map and files; `searched`, the memo and the helpers are ignored, and a parsed
 /// file without auths, credHelpers or credsStore counts as absent.
 impl PartialEq for Creds {
     fn eq(&self, other: &Self) -> bool {
@@ -165,6 +170,7 @@ impl Creds {
             files: Arc::new(files),
             searched: Arc::new(searched),
             memo: Arc::default(),
+            helpers: Helpers::new(home, loc),
         }
     }
 
@@ -197,7 +203,7 @@ impl Creds {
             )
         };
         cell.get_or_init(|| async {
-            let found = find(&self.hosts, &self.files, host, repo, trace);
+            let found = find(&self.hosts, &self.files, &self.helpers, host, repo, trace).await;
             match &found {
                 Some(f) => trace.emit(|| format!("creds {host}/{repo}: {}", f.source)),
                 None => trace.emit(|| {
@@ -219,6 +225,13 @@ impl Creds {
     #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub fn with_host(mut self, host: &str, creds: HostCreds) -> Self {
         self.hosts.insert(host.to_string(), creds);
+        self
+    }
+
+    /// Test hook: the credential-helper timeout (default 30 s).
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
+    pub fn with_helper_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.helpers.timeout = timeout;
         self
     }
 }

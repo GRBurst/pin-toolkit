@@ -311,6 +311,20 @@ impl AuthFile {
         }
     }
 
+    /// `{tier} {label} {step} -> docker-credential-{name}`; the helper
+    /// name is valid here (it ran).
+    fn found_helper(&self, step: &str, name: &str, creds: HostCreds) -> Found {
+        let source = format!(
+            "{} {} {step} -> docker-credential-{name}",
+            self.tier, self.label
+        );
+        Found {
+            creds,
+            id: source.clone(),
+            source,
+        }
+    }
+
     fn unusable(&self, raw: &str, trace: &Trace) {
         trace.emit(|| {
             format!(
@@ -322,12 +336,96 @@ impl AuthFile {
     }
 }
 
+/// The per-run memo of helper answers, keyed (helper name, server)
+/// (design §6.5): the cell is taken under the std mutex, the guard
+/// dropped, then the cell is initialised, so one helper runs once per
+/// server, also for concurrent lookups and other repositories.
+pub(crate) type HelperMemo =
+    std::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::OnceCell<Option<HostCreds>>>>>;
+
+/// What helper runs need (design §6.5): the absolute PATH dirs, the
+/// allow-listed environment, the cwd, the timeout and the memo. Clones
+/// share the memo.
+#[derive(Debug, Clone)]
+pub(crate) struct Helpers {
+    dirs: Arc<Vec<PathBuf>>,
+    env: HelperEnv,
+    cwd: PathBuf,
+    pub(crate) timeout: Duration,
+    memo: Arc<HelperMemo>,
+}
+
+/// No PATH dirs (so no helper is ever found), cwd `/`, 30 s.
+impl Default for Helpers {
+    fn default() -> Self {
+        Self {
+            dirs: Arc::default(),
+            env: HelperEnv::default(),
+            cwd: PathBuf::from("/"),
+            timeout: Duration::from_secs(30),
+            memo: Arc::default(),
+        }
+    }
+}
+
+impl Helpers {
+    /// From `loc` (PATH dirs, helper environment) and `home` (the cwd).
+    pub(crate) fn new(home: Option<&Path>, loc: &CredLocations) -> Self {
+        Self {
+            dirs: Arc::new(loc.path.clone()),
+            env: loc.helper_env.clone(),
+            cwd: crate::run::helper_cwd(home),
+            ..Self::default()
+        }
+    }
+
+    /// `docker-credential-{name} get` for `host`, run at most once per
+    /// (name, server) per run. Every failure is one debug line with a
+    /// fixed reason and yields `None` (the lookup falls through).
+    async fn get(&self, name: &str, host: &str, trace: &Trace) -> Option<HostCreds> {
+        let server = server_for_host(host);
+        let cell = {
+            let mut memo = self
+                .memo
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(memo.entry((name.to_string(), server.clone())).or_default())
+        };
+        cell.get_or_init(|| async {
+            let fail = |reason: &str| {
+                trace.emit(|| {
+                    format!(
+                        "helper docker-credential-{} for {server}: {reason}",
+                        printable(name)
+                    )
+                });
+                None
+            };
+            if !valid_helper_name(name) {
+                return fail("invalid helper name");
+            }
+            let Some(program) = helper_program(name, &self.dirs, is_exec_file) else {
+                return fail("not found on PATH (absolute directories only)");
+            };
+            let env = self.env.clone();
+            match run_helper(program, server.clone(), env, self.cwd.clone(), self.timeout).await {
+                Ok(creds) => Some(creds),
+                Err(reason) => fail(&reason),
+            }
+        })
+        .await
+        .clone()
+    }
+}
+
 /// The search of design §6.1 for canonical `host` and `repo`: T1, then
 /// the files in tier order, the first file that yields wins; within a
-/// file the repository-path step, then the host step.
-pub(crate) fn find(
+/// file `credHelpers[host]`, the repository-path step, `credsStore`,
+/// then the host step. A helper runs only here, i.e. after a challenge.
+pub(crate) async fn find(
     t1: &HashMap<String, HostCreds>,
     files: &[AuthFile],
+    helpers: &Helpers,
     host: &str,
     repo: &str,
     trace: &Trace,
@@ -341,6 +439,12 @@ pub(crate) fn find(
         });
     }
     for file in files {
+        if let Some(name) = file.cred_helpers.get(host)
+            && let Some(creds) = helpers.get(name, host, trace).await
+        {
+            let step = format!("credHelpers[\"{}\"]", printable(host));
+            return Some(file.found_helper(&step, name, creds));
+        }
         let mut skipped = Vec::new();
         let hit = file.repo_step(host, repo, &mut skipped);
         for raw in &skipped {
@@ -348,6 +452,11 @@ pub(crate) fn find(
         }
         if let Some((entry, creds)) = hit {
             return Some(file.found(entry, creds));
+        }
+        if let Some(name) = &file.creds_store
+            && let Some(creds) = helpers.get(name, host, trace).await
+        {
+            return Some(file.found_helper("credsStore", name, creds));
         }
         match file.host_step(host) {
             Some((entry, Some(creds))) => return Some(file.found(entry, creds)),
@@ -1226,7 +1335,7 @@ mod tests {
         const T: Duration = Duration::from_secs(10);
 
         /// The test process's absolute PATH entries.
-        fn tool_path() -> String {
+        pub(super) fn tool_path() -> String {
             let path = std::env::var("PATH").unwrap_or_default();
             let dirs = std::env::split_paths(&path).filter(|d| d.is_absolute());
             std::env::join_paths(dirs).unwrap().into_string().unwrap()
@@ -1439,6 +1548,322 @@ mod tests {
             let out = r#"{"Username":"u","Secret":""}"#;
             let r = reason("helper-empty-secret", out, "exit 0", T).await;
             assert_eq!(r, "empty Secret");
+        }
+    }
+
+    /// M4c-2: the helper steps of the lookup (design §6.1 steps 1 and 3,
+    /// §6.5), over `~/.docker/config.json` of a fresh home under target/.
+    #[cfg(unix)]
+    mod lookup_helpers {
+        use super::runner::{script, tool_path};
+        use super::*;
+
+        const T: Duration = Duration::from_secs(10);
+
+        /// The `docker-credential-{name}` answer: Basic `user` / `hs`.
+        fn answer(user: &str) -> String {
+            format!(r#"printf '{{"Username":"%s","Secret":"hs"}}' "{user}""#)
+        }
+
+        struct Home {
+            dir: PathBuf,
+            config: PathBuf,
+            bin: PathBuf,
+        }
+
+        impl Home {
+            /// A fresh home with `config` as `~/.docker/config.json` and an
+            /// empty `bin` dir for helper scripts.
+            fn new(tag: &str, config: serde_json::Value) -> Self {
+                let dir = scratch(tag);
+                let config_path = dir.join(".docker/config.json");
+                write(&config_path, &config.to_string());
+                let bin = dir.join("bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                Self {
+                    dir,
+                    config: config_path,
+                    bin,
+                }
+            }
+
+            fn helper(&self, name: &str, body: &str) {
+                script(&self.bin, &format!("docker-credential-{name}"), body);
+            }
+
+            /// `Creds::load` over this home: HOME, PATH = bin + the tool dirs.
+            fn creds(&self) -> Creds {
+                let path = format!("{}:{}", self.bin.display(), tool_path());
+                self.creds_with_path(&path)
+            }
+
+            fn creds_with_path(&self, path: &str) -> Creds {
+                let vars: BTreeMap<String, String> = [
+                    ("HOME".to_string(), self.dir.display().to_string()),
+                    ("PATH".to_string(), path.to_string()),
+                ]
+                .into();
+                Creds::load(Some(&self.dir), &CredLocations::from_vars(&vars), |_| None)
+                    .with_helper_timeout(T)
+            }
+
+            fn source(&self, step: &str) -> String {
+                format!("T3 {} {step}", self.config.display())
+            }
+
+            fn marker(&self, name: &str) -> bool {
+                self.dir.join(name).exists()
+            }
+        }
+
+        impl Drop for Home {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.dir).ok();
+            }
+        }
+
+        async fn found(creds: &Creds, host: &str, repo: &str, trace: &Trace) -> (String, String) {
+            let f = creds.lookup(host, repo, trace).await.expect("found");
+            match f.creds {
+                HostCreds::Basic { user, .. } => (f.source, user),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// Step 1 beats step 2; the server on stdin is `host[:port]`, and
+        /// `https://index.docker.io/v1/` for docker.io.
+        #[tokio::test]
+        async fn credhelpers_beats_repo_path_auths() {
+            let home = Home::new(
+                "credhelpers-beats-repo",
+                serde_json::json!({
+                    "credHelpers": {"h.test": "x", "index.docker.io": "x"},
+                    "auths": {"h.test/r": up("repo"), "docker.io/library/alpine": up("repo")},
+                }),
+            );
+            home.helper("x", &answer("$(cat)"));
+            let creds = home.creds();
+            let t = Trace::default();
+            assert_eq!(
+                found(&creds, "h.test", "r", &t).await,
+                (
+                    home.source(r#"credHelpers["h.test"] -> docker-credential-x"#),
+                    "h.test".to_string()
+                )
+            );
+            assert_eq!(
+                found(&creds, "docker.io", "library/alpine", &t).await,
+                (
+                    home.source(r#"credHelpers["docker.io"] -> docker-credential-x"#),
+                    "https://index.docker.io/v1/".to_string()
+                )
+            );
+        }
+
+        /// Step 2 beats step 3: the store is never asked.
+        #[tokio::test]
+        async fn repo_path_auths_beats_credsstore() {
+            let home = Home::new(
+                "repo-beats-store",
+                serde_json::json!({"credsStore": "x", "auths": {"h.test/r": up("repo")}}),
+            );
+            home.helper("x", &format!("touch \"$HOME/ran\"; {}", answer("store")));
+            let creds = home.creds();
+            assert_eq!(
+                found(&creds, "h.test", "r", &Trace::default()).await,
+                (home.source(r#"auths["h.test/r"]"#), "repo".to_string())
+            );
+            assert!(!home.marker("ran"), "the store ran");
+        }
+
+        /// A store miss falls through to the host auths (a deviation from
+        /// Docker), with a debug line.
+        #[tokio::test]
+        async fn credsstore_miss_falls_through_to_host_auths() {
+            let home = Home::new(
+                "store-miss",
+                serde_json::json!({"credsStore": "x", "auths": {"h.test": up("host")}}),
+            );
+            home.helper(
+                "x",
+                "echo 'credentials not found in native keychain'; exit 1",
+            );
+            let creds = home.creds();
+            let (trace, lines) = collecting();
+            assert_eq!(
+                found(&creds, "h.test", "r", &trace).await,
+                (home.source(r#"auths["h.test"]"#), "host".to_string())
+            );
+            let lines = lines.lock().unwrap();
+            assert!(
+                lines.contains(&"helper docker-credential-x for h.test: not found".to_string()),
+                "{lines:?}"
+            );
+        }
+
+        /// M5: four repositories of one host, 2 sequential and 2 joined:
+        /// one run per (helper, server). Step 3 beats step 4.
+        #[tokio::test]
+        async fn helper_runs_once_per_server() {
+            let home = Home::new(
+                "once-per-server",
+                serde_json::json!({"credsStore": "x", "auths": {"h.test": up("host")}}),
+            );
+            home.helper(
+                "x",
+                &format!("echo run >> \"$HOME/count\"; {}", answer("store")),
+            );
+            let creds = home.creds();
+            let t = Trace::default();
+            let want = (
+                home.source("credsStore -> docker-credential-x"),
+                "store".to_string(),
+            );
+            assert_eq!(found(&creds, "h.test", "a", &t).await, want);
+            assert_eq!(found(&creds, "h.test", "b", &t).await, want);
+            let (c, d) = tokio::join!(
+                found(&creds, "h.test", "c", &t),
+                found(&creds, "h.test", "d", &t)
+            );
+            assert_eq!((c, d), (want.clone(), want));
+            let runs = std::fs::read_to_string(home.dir.join("count")).unwrap();
+            assert_eq!(runs.lines().count(), 1, "{runs:?}");
+        }
+
+        /// L9: two joined lookups of one (host, repo) that reach a helper
+        /// emit one creds line.
+        #[tokio::test]
+        async fn creds_line_once_under_concurrency() {
+            let home = Home::new(
+                "line-once-concurrent",
+                serde_json::json!({"credsStore": "x"}),
+            );
+            home.helper("x", &answer("store"));
+            let creds = home.creds();
+            let (trace, lines) = collecting();
+            let (a, b) = tokio::join!(
+                found(&creds, "h.test", "r", &trace),
+                found(&creds, "h.test", "r", &trace)
+            );
+            let want = (
+                home.source("credsStore -> docker-credential-x"),
+                "store".to_string(),
+            );
+            assert_eq!((a, b), (want.clone(), want));
+            let lines = lines.lock().unwrap();
+            let creds_lines = lines.iter().filter(|l| l.starts_with("creds h.test/r: "));
+            assert_eq!(creds_lines.count(), 1, "{lines:?}");
+        }
+
+        /// A smoke test only: that relative dirs are never probed is
+        /// proven by helper_program_probes_absolute_dirs_only.
+        #[tokio::test]
+        async fn helper_not_found_on_path_smoke() {
+            let home = Home::new(
+                "not-found-on-path",
+                serde_json::json!({"credsStore": "x", "auths": {"h.test": up("host")}}),
+            );
+            let empty = home.dir.join("empty");
+            std::fs::create_dir_all(&empty).unwrap();
+            let creds = home.creds_with_path(&format!(":rel/bin:{}", empty.display()));
+            let (trace, lines) = collecting();
+            assert_eq!(
+                found(&creds, "h.test", "r", &trace).await,
+                (home.source(r#"auths["h.test"]"#), "host".to_string())
+            );
+            let want = "helper docker-credential-x for h.test: not found on PATH (absolute directories only)";
+            let lines = lines.lock().unwrap();
+            assert!(lines.contains(&want.to_string()), "{lines:?}");
+        }
+
+        /// A name outside `[A-Za-z0-9_.-]+` is never run, even when a
+        /// matching program exists; the step falls through.
+        #[tokio::test]
+        async fn helper_invalid_name_never_runs() {
+            for (i, name) in ["../x", "a/b", "a b", ""].into_iter().enumerate() {
+                for step in ["credHelpers", "credsStore"] {
+                    let config = if step == "credsStore" {
+                        serde_json::json!({"credsStore": name, "auths": {"h.test": up("host")}})
+                    } else {
+                        serde_json::json!({"credHelpers": {"h.test": name}, "auths": {"h.test": up("host")}})
+                    };
+                    let home = Home::new(&format!("invalid-name-{i}-{step}"), config);
+                    // What a missing name check would run.
+                    let program = home.bin.join(format!("docker-credential-{name}"));
+                    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+                    if !name.is_empty() {
+                        let dir = program.parent().unwrap();
+                        let file = program.file_name().unwrap().to_str().unwrap();
+                        let body = format!("touch \"$HOME/ran\"; {}", answer("bad"));
+                        script(dir, file, &body);
+                    }
+                    let creds = home.creds();
+                    let (trace, lines) = collecting();
+                    let got = found(&creds, "h.test", "r", &trace).await;
+                    assert_eq!(
+                        got,
+                        (home.source(r#"auths["h.test"]"#), "host".to_string()),
+                        "{step} {name:?}"
+                    );
+                    assert!(!home.marker("ran"), "{step} {name:?} ran");
+                    let lines = lines.lock().unwrap();
+                    if !name.is_empty() {
+                        let want = format!(
+                            "helper docker-credential-{name} for h.test: invalid helper name"
+                        );
+                        assert!(lines.contains(&want), "{step} {name:?}: {lines:?}");
+                    }
+                }
+            }
+        }
+
+        /// L8: a failing helper's output (stdout and stderr) never reaches
+        /// a debug line; each failure falls through.
+        #[tokio::test]
+        async fn helper_failure_output_not_logged() {
+            let home = Home::new(
+                "failure-not-logged",
+                serde_json::json!({
+                    "credHelpers": {"h.test": "a"},
+                    "credsStore": "b",
+                    "auths": {"h.test": up("host")},
+                }),
+            );
+            home.helper("a", "echo SECRET-VALUE-A; echo SECRET-VALUE-E >&2; exit 1");
+            home.helper("b", "echo 'not json SECRET-VALUE-B'");
+            let creds = home.creds();
+            let (trace, lines) = collecting();
+            assert_eq!(
+                found(&creds, "h.test", "r", &trace).await,
+                (home.source(r#"auths["h.test"]"#), "host".to_string())
+            );
+            let lines = lines.lock().unwrap();
+            for want in [
+                "helper docker-credential-a for h.test: exit status 1",
+                "helper docker-credential-b for h.test: output is not credentials JSON",
+            ] {
+                assert!(lines.contains(&want.to_string()), "{lines:?}");
+            }
+            assert!(
+                !lines.iter().any(|l| l.contains("SECRET-VALUE")),
+                "{lines:?}"
+            );
+        }
+
+        /// `Creds::with_helper_timeout` reaches the runner.
+        #[tokio::test]
+        async fn with_helper_timeout_applies() {
+            let home = Home::new(
+                "with-helper-timeout",
+                serde_json::json!({"credsStore": "x"}),
+            );
+            home.helper("x", "sleep 1");
+            let creds = home.creds().with_helper_timeout(Duration::from_millis(200));
+            let (trace, lines) = collecting();
+            assert_eq!(creds.lookup("h.test", "r", &trace).await, None);
+            let want = "helper docker-credential-x for h.test: timed out after 0.2s";
+            let lines = lines.lock().unwrap();
+            assert!(lines.contains(&want.to_string()), "{lines:?}");
         }
     }
 
