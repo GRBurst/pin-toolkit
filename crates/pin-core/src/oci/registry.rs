@@ -395,6 +395,7 @@ impl RegistryClient {
                         "401 without WWW-Authenticate at {path}"
                     )));
                 };
+                challenge_origin(&format!("{base}{path}"), first.url(), r.host_str())?;
                 let retry = self
                     .challenge_retry(
                         reqwest::Method::HEAD,
@@ -497,12 +498,14 @@ impl RegistryClient {
                 "401 without WWW-Authenticate at {url}"
             )));
         };
+        challenge_origin(url, first.url(), host)?;
         self.challenge_retry(reqwest::Method::GET, url, accept, host, www, url)
             .await
     }
 
-    /// Dispatch a 401 challenge (`www` header) for a request to `url`,
-    /// returning the authenticated retry response:
+    /// Dispatch a 401 challenge (`www` header) for a request to `url`
+    /// (callers check [`challenge_origin`] first), returning the
+    /// authenticated retry response:
     /// - `Bearer realm=…` → the per-host token (cached per host and
     ///   challenge; the token request itself carries the per-host
     ///   credential, M4a T1) and
@@ -801,6 +804,19 @@ impl RegistryClient {
                 RegError::Unresolved(format!("token response has no token field: {realm}"))
             })?;
         Ok(token)
+    }
+}
+
+/// D71 (M3r review M1): a 401 for a request to `url` must come from `url`'s
+/// origin (`from` is the response URL after redirects), so a redirect
+/// target never picks the realm or the retry for `host`'s credentials.
+/// Checked before any credential lookup.
+fn challenge_origin(url: &str, from: &reqwest::Url, host: &str) -> Result<(), RegError> {
+    match reqwest::Url::parse(url) {
+        Ok(request) if !crate::net::http::same_origin(&request, from) => Err(RegError::Unresolved(
+            format!("{host}: challenge from another origin"),
+        )),
+        _ => Ok(()),
     }
 }
 

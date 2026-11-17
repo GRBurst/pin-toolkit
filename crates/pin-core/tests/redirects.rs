@@ -4,7 +4,7 @@
 
 use pin_core::gitlab::GitLabClient;
 use pin_core::oci::image_ref::ImageRef;
-use pin_core::oci::registry::{Creds, RegistryClient};
+use pin_core::oci::registry::{Creds, HostCreds, RegistryClient};
 use wiremock::matchers::{any, header, header_exists, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -252,10 +252,10 @@ async fn tags_redirect_cross_origin_307_followed() {
     let b = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v2/r/tags/list"))
-        .respond_with(ResponseTemplate::new(307).insert_header(
-            "location",
-            format!("{}/v2/r/tags/list?n=1000", b.uri()),
-        ))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("{}/v2/r/tags/list?n=1000", b.uri())),
+        )
         .mount(&a)
         .await;
     Mock::given(method("GET"))
@@ -266,4 +266,79 @@ async fn tags_redirect_cross_origin_307_followed() {
         .await;
     let (c, r) = reg_r(&a);
     assert_eq!(c.list_tags(&r).await.unwrap(), vec!["1"]);
+}
+
+/// A `reg.example` client on A with Basic credentials carrying a marker.
+fn reg_secret(a: &MockServer) -> (RegistryClient, ImageRef) {
+    let c = RegistryClient::new(
+        Creds::none().with_host(
+            "reg.example",
+            HostCreds::Basic {
+                user: "u".to_string(),
+                password: "SECRET-VALUE-M1".to_string(),
+            },
+        ),
+        std::collections::HashMap::from([("reg.example".to_string(), a.uri())]),
+    );
+    (c, ImageRef::parse("reg.example/r:1").unwrap())
+}
+
+/// A redirects `request_path` to B; B challenges with a realm on C.
+async fn challenge_from_b(a: &MockServer, b: &MockServer, c: &MockServer, request_path: &str) {
+    untouched(c).await;
+    Mock::given(path(request_path))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}{request_path}", b.uri())),
+        )
+        .mount(a)
+        .await;
+    Mock::given(path(request_path))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "www-authenticate",
+            format!(
+                r#"Bearer realm="{}/token",service="c",scope="repository:r:pull""#,
+                c.uri()
+            ),
+        ))
+        .expect(1)
+        .mount(b)
+        .await;
+}
+
+/// M1: a 401 from a redirect target never spends A's credentials on a
+/// realm that the target chose (manifest HEAD path).
+#[tokio::test]
+async fn challenge_from_redirect_target_refused_digest() {
+    let (a, b, c) = (
+        MockServer::start().await,
+        MockServer::start().await,
+        MockServer::start().await,
+    );
+    challenge_from_b(&a, &b, &c, "/v2/r/manifests/1").await;
+    let (client, r) = reg_secret(&a);
+    let err = client.digest(&r).await.unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "unresolved: reg.example: challenge from another origin"
+    );
+    assert!(!err.contains("SECRET-VALUE"));
+}
+
+/// M1, the GET path (get_authed: tags/list, manifest GET).
+#[tokio::test]
+async fn challenge_from_redirect_target_refused_tags() {
+    let (a, b, c) = (
+        MockServer::start().await,
+        MockServer::start().await,
+        MockServer::start().await,
+    );
+    challenge_from_b(&a, &b, &c, "/v2/r/tags/list").await;
+    let (client, r) = reg_secret(&a);
+    let err = client.list_tags(&r).await.unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "unresolved: reg.example: challenge from another origin"
+    );
+    assert!(!err.contains("SECRET-VALUE"));
 }
