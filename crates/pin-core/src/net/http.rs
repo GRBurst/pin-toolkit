@@ -71,11 +71,13 @@ pub(crate) fn realm_allowed(request: &reqwest::Url, realm: &str) -> bool {
     }
 }
 
-/// The client builder for registry and GitLab clients: 30 s timeout and
-/// the redirect policy of `kind`. A build error is `"http client: {e}"`.
+/// The client builder for registry and GitLab clients: 30 s timeout, the
+/// redirect policy of `kind`, no `Referer` on a followed redirect. A build
+/// error is `"http client: {e}"`.
 pub(crate) fn client(kind: Redirects) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
+        .referer(false)
         .redirect(reqwest::redirect::Policy::custom(move |a| {
             let prev = a.previous().last().cloned();
             match prev {
@@ -342,6 +344,41 @@ mod tests {
         assert_eq!(ten.status(), 200);
         let eleven = c.get(format!("{}/r0", a.uri())).send().await.unwrap();
         assert_eq!(eleven.status(), 302);
+    }
+
+    /// L1: a followed redirect sends no `Referer` (the previous URL with
+    /// its query) to the next origin.
+    #[tokio::test]
+    async fn no_referer_on_redirect() {
+        use wiremock::matchers::{header_exists, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let a = MockServer::start().await;
+        let b = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/x"))
+            .respond_with(
+                ResponseTemplate::new(302).insert_header("location", format!("{}/y", b.uri())),
+            )
+            .mount(&a)
+            .await;
+        Mock::given(header_exists("referer"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&b)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/y"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&b)
+            .await;
+        let resp = client(Redirects::Registry)
+            .unwrap()
+            .get(format!("{}/x?n=1000&last=z", a.uri()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
     }
 
     /// H2/H1: the token client never re-sends a body (M4b's refresh-token
