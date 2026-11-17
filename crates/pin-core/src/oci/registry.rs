@@ -118,19 +118,23 @@ impl Creds {
         Self::default()
     }
 
-    /// Environment (R2) + `~/.docker/config.json` per the constraint-4
-    /// precedence table. Env vars win per host: `DOCKERHUB_USER`+
-    /// `DOCKERHUB_TOKEN` -> `docker.io` Basic, `GITHUB_TOKEN` -> `ghcr.io`
-    /// Bearer. A missing or malformed config.json yields no entry for that
-    /// host, never fatal.
+    /// Test-support reader (the pin-ci driver and live tests): T1 from the
+    /// **process** environment (`DOCKERHUB_USER`+`DOCKERHUB_TOKEN` ->
+    /// `docker.io` Basic, `GITHUB_TOKEN` -> `ghcr.io` Bearer), then the T3
+    /// default files of `home` in order: `~/.config/containers/auth.json`,
+    /// then `~/.docker/config.json` (design §6.1; no location variables,
+    /// no PATH, so no credential helper is ever found). Missing or
+    /// malformed files are skipped, never fatal. Production builds
+    /// `Creds` through `ResolverEnv::creds` (`Creds::load`).
     #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub fn load_from(home: Option<&Path>) -> Self {
         Self::load_from_env(home, |var| std::env::var(var).ok())
     }
 
-    /// Same as [`Creds::load_from`] but env vars are read through `env`
-    /// (`Ctx` passes the env map, PR-M2; unit tests inject): [`Creds::load`]
-    /// without location variables.
+    /// [`Creds::load_from`] with the T1 variables read through `env`
+    /// (unit tests inject): [`Creds::load`] without location variables,
+    /// i.e. T1, then `~/.config/containers/auth.json`, then
+    /// `~/.docker/config.json`.
     pub(crate) fn load_from_env<F>(home: Option<&Path>, env: F) -> Self
     where
         F: Fn(&str) -> Option<String>,
