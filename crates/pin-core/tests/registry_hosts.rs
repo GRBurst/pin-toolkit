@@ -778,3 +778,86 @@ async fn repo_path_entry_not_used_for_sibling_repo() {
         let _ = std::fs::remove_dir_all(&home);
     }
 }
+
+/// Design §6.5 end to end: `credsStore` answers a Basic challenge with the
+/// server it got on stdin; the unchallenged host's `credHelpers` entry
+/// never runs (a helper runs only after a challenge from its host).
+#[cfg(unix)]
+#[tokio::test]
+async fn credsstore_helper_end_to_end() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("registry-hosts-helper-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(home.join(".docker")).unwrap();
+    std::fs::write(
+        home.join(".docker/config.json"),
+        r#"{"credsStore":"store","credHelpers":{"quiet.example":"quiet"}}"#,
+    )
+    .unwrap();
+    for (name, body) in [
+        (
+            "store",
+            r#"s=$(cat); touch "$HOME/store-ran"; printf '{"Username":"%s","Secret":"hs"}' "$s""#,
+        ),
+        (
+            "quiet",
+            r#"touch "$HOME/quiet-ran"; printf '{"Username":"q","Secret":"qs"}'"#,
+        ),
+    ] {
+        let path = bin.join(format!("docker-credential-{name}"));
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // PATH = the helper dir + the test process's absolute dirs (cat, touch).
+    let tools = std::env::var("PATH").unwrap_or_default();
+    let dirs = std::iter::once(bin.clone())
+        .chain(std::env::split_paths(&tools).filter(|d| d.is_absolute()));
+    let search = std::env::join_paths(dirs).unwrap().into_string().unwrap();
+    let vars = std::collections::BTreeMap::from([
+        ("HOME".to_string(), home.display().to_string()),
+        ("PATH".to_string(), search),
+    ]);
+    let loc = pin_core::run::CredLocations::from_vars(&vars);
+    let creds = Creds::load(Some(&home), &loc, |_| None);
+
+    let challenged = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path("/v2/team/app/manifests/1"))
+        .and(basic_auth("helper.example", "hs"))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", D4))
+        .mount(&challenged)
+        .await;
+    Mock::given(method("HEAD"))
+        .respond_with(
+            ResponseTemplate::new(401).insert_header("www-authenticate", r#"Basic realm="x""#),
+        )
+        .mount(&challenged)
+        .await;
+    let quiet = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path("/v2/app/manifests/1"))
+        .and(NoAuthorization)
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", D1))
+        .mount(&quiet)
+        .await;
+    let c = RegistryClient::new(
+        creds,
+        std::collections::HashMap::from([
+            ("helper.example".to_string(), challenged.uri()),
+            ("quiet.example".to_string(), quiet.uri()),
+        ]),
+    );
+    let r = ImageRef::parse("quiet.example/app:1").unwrap();
+    assert_eq!(c.digest(&r).await, Ok(D1.to_string()));
+    let r = ImageRef::parse("helper.example/team/app:1").unwrap();
+    assert_eq!(c.digest(&r).await, Ok(D4.to_string()));
+    assert!(home.join("store-ran").exists(), "the store never ran");
+    assert!(
+        !home.join("quiet-ran").exists(),
+        "an unchallenged host's helper ran"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}

@@ -469,7 +469,6 @@ pub(crate) async fn find(
 
 /// A `credHelpers` / `credsStore` value names a program
 /// `docker-credential-{name}`: `[A-Za-z0-9_.-]+` only (design §6.5).
-#[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
 pub(crate) fn valid_helper_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -481,7 +480,6 @@ pub(crate) fn valid_helper_name(name: &str) -> bool {
 /// probing the **absolute** `dirs` only: an empty entry (= the cwd) or a
 /// relative one is never probed (M4). The program is then run by this
 /// absolute path, never looked up by the OS.
-#[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
 pub(crate) fn helper_program(
     name: &str,
     dirs: &[PathBuf],
@@ -497,7 +495,6 @@ pub(crate) fn helper_program(
 /// The production probe of [`helper_program`]: a regular file with an
 /// exec bit, by `fs::metadata` (symlinks followed, so Nix profile links
 /// work, N3).
-#[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
 pub(crate) fn is_exec_file(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && exec_bit(&m))
 }
@@ -515,7 +512,6 @@ fn exec_bit(_: &std::fs::Metadata) -> bool {
 
 /// What a helper gets on stdin for `host`: `https://index.docker.io/v1/`
 /// for docker.io (and its aliases), else `host[:port]`.
-#[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
 pub(crate) fn server_for_host(host: &str) -> String {
     match canonical_host(host) {
         "docker.io" => "https://index.docker.io/v1/".to_string(),
@@ -526,7 +522,6 @@ pub(crate) fn server_for_host(host: &str) -> String {
 /// Run `program get` with `server` on stdin (design §6.5): the result,
 /// or a fixed failure reason (never helper output). The runtime thread is
 /// never blocked: the child runs on a `std::thread`.
-#[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
 pub(crate) async fn run_helper(
     program: PathBuf,
     server: String,

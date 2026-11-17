@@ -842,7 +842,7 @@ Artifactory, and any self-hosted registry.
 |---|---|
 | `docker.io` | `DOCKERHUB_USER` + `DOCKERHUB_TOKEN` (env, used first) or `~/.docker/config.json` |
 | `ghcr.io` | `GITHUB_TOKEN` (a PAT with `read:packages`), sent as Bearer on the token request, or config.json |
-| GCP Artifact Registry (`<region>-docker.pkg.dev`) | `gcloud auth configure-docker <host>` configures `credHelpers` → `docker-credential-gcloud`, which answers Basic `oauth2accesstoken` + an access token (credential helpers are not run yet, see below); meanwhile `docker login -u oauth2accesstoken -p "$(gcloud auth print-access-token)" <host>` |
+| GCP Artifact Registry (`<region>-docker.pkg.dev`) | `gcloud auth configure-docker <host>` configures `credHelpers` → `docker-credential-gcloud`, which answers Basic `oauth2accesstoken` + an access token; `docker-credential-gcloud` must be in an absolute `PATH` directory (see credential helpers below) |
 | Azure Container Registry (`<name>.azurecr.io`) | `az acr login --name <name>` — writes an `identitytoken`, used as an OAuth2 refresh token (`POST grant_type=refresh_token` to the token realm); it beats the placeholder `auth` in the same entry |
 | ECR public (`public.ecr.aws`) | none — anonymous |
 | ECR private (`registry-…amazonaws.com`) | `docker login -u AWS -p "$(aws ecr get-login-password …)" registry-…` — lands in config.json. SigV4 credential minting is deliberately **not** in the tool |
@@ -894,8 +894,7 @@ Docker and podman: `https://ghcr.io/org-a` covers all of `ghcr.io`; for
 a per-repository login write the key without a scheme (`ghcr.io/org-a`).
 A Docker Hub repository key names the API repository, so official
 images need `library/`: `docker.io/library/alpine`, not
-`docker.io/alpine`. Credential helpers (steps 1 and 3) are not run yet; until then
-those steps yield nothing. A non-empty `identitytoken` in an entry is an
+`docker.io/alpine`. A non-empty `identitytoken` in an entry is an
 OAuth2 refresh token and wins over the entry's other fields (it is
 exchanged by a form `POST` to the token realm, never a `GET`);
 otherwise `username` + `password` are Basic credentials, otherwise the
@@ -904,6 +903,40 @@ registry token is only ever sent to the host it was issued for,
 and reused only with the credentials that obtained it. Run with
 `--debug` to see which source won for each (host, repository) and which
 files were searched (`creds <host>/<repo>: …`).
+
+Credential helpers (steps 1 and 3) run as `docker-credential-<name> get`,
+with the server on stdin (`https://index.docker.io/v1/` for Docker Hub,
+else `host[:port]`), as Docker does. They are isolated:
+
+- A helper runs only after a registry challenge from that host, never
+  for a host that did not ask, and at most once per (helper, server) in
+  a run.
+- `<name>` must match `[A-Za-z0-9_.-]+`. The program is looked up in the
+  absolute `PATH` directories only (an empty or relative entry, which
+  would point into the scanned repository, is never searched) and run by
+  its absolute path, without a shell.
+- It gets a reduced environment, nothing else: `HOME`, `USER`,
+  `LOGNAME`, `TZ`, `TMPDIR`, `DOCKER_CONFIG`, the locale (`LANG`,
+  `LANGUAGE`, `LC_*`), display, D-Bus, GnuPG and SSH-agent variables,
+  the proxy variables, the CA-bundle variables (`SSL_CERT_FILE`,
+  `SSL_CERT_DIR`, `NIX_SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
+  `CURL_CA_BUNDLE`), and every `XDG_*`, `AWS_*`, `CLOUDSDK_*`,
+  `GOOGLE_*`, `AZURE_*` and `PASSWORD_STORE_*` variable; `PATH` holds
+  its absolute entries only.
+  pin-toolkit's own tokens (`GITLAB_TOKEN`, `CI_JOB_TOKEN`,
+  `DOCKERHUB_USER`, `DOCKERHUB_TOKEN`, `GITHUB_TOKEN`) are not passed.
+  Its working directory is `HOME` (`/` without an absolute `HOME`),
+  never the repository.
+- Its output is never logged: stderr is discarded, stdout (at most
+  64 KiB) is only parsed. A failure is one `--debug` line with a fixed
+  reason (`helper docker-credential-<name> for <server>: …`).
+- It is stopped after 30 s. Programs it started itself are not killed
+  (they end on their own); the run does not wait for them.
+- A failing helper, or a store that has no entry, yields nothing and the
+  next step is tried: a `credsStore` miss falls through to the host
+  `auths` keys. (This deviates from Docker, which ignores `auths` when
+  `credsStore` is set.) A helper answer with the user `<token>` is an
+  OAuth2 refresh token, like `identitytoken`.
 
 #### Fail loud (no silent skips)
 

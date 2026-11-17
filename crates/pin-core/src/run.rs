@@ -327,7 +327,6 @@ pub struct CredLocations {
     /// The absolute `PATH` entries (credential helpers).
     pub path: Vec<PathBuf>,
     /// The credential-helper environment (design §6.5).
-    #[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
     pub helper_env: HelperEnv,
 }
 
@@ -438,13 +437,13 @@ impl HelperEnv {
     }
 
     /// One variable's value.
-    #[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
+    #[cfg(test)]
     pub(crate) fn get(&self, name: &str) -> Option<&str> {
         self.0.get(name).map(String::as_str)
     }
 
     /// The variables, by name.
-    #[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
+    #[cfg_attr(not(feature = "oci"), allow(dead_code))]
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
     }
@@ -458,7 +457,7 @@ impl fmt::Debug for HelperEnv {
 
 /// A credential helper's working directory (design §6.5, H3): `home`
 /// when it is absolute, else `/`; never the repository.
-#[cfg_attr(not(test), allow(dead_code))] // used from M4c-2
+#[cfg_attr(not(feature = "oci"), allow(dead_code))]
 pub(crate) fn helper_cwd(home: Option<&Path>) -> PathBuf {
     home.filter(|h| h.is_absolute())
         .map_or_else(|| PathBuf::from("/"), Path::to_path_buf)
