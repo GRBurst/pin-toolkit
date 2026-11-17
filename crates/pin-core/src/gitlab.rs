@@ -156,6 +156,7 @@ impl GitLabClient {
 
     /// The retry policy, clock and debug-line sink for this client's
     /// requests (D64, D65).
+    #[cfg_attr(not(test), allow(dead_code))] // used from M3b.T3 (Ctx::gitlab)
     pub fn with_net(mut self, cfg: crate::net::NetConfig) -> Self {
         self.net = crate::net::http::Net::new(cfg);
         self

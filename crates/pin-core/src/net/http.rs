@@ -16,6 +16,7 @@ pub(crate) enum Redirects {
     /// (registry.k8s.io answers with a cross-origin 307). reqwest strips
     /// `Authorization` on a host or port change; a 307/308 keeps the
     /// method and body, so a request with a body never uses this client.
+    #[cfg_attr(not(feature = "oci"), allow(dead_code))] // only the registry uses it
     Registry,
     /// GitLab client: same origin only (its custom token headers would
     /// survive any cross-origin hop), plus the same-host http -> https
