@@ -180,9 +180,10 @@ cargo install --locked --git https://github.com/GRBurst/pin-toolkit pin-toolkit
    stderr which credential source was used, never the secret (see
    [Debugging](#debugging---debug)).
 
-Report paths are relative to the current directory. `files` globs,
-`ignore` patterns and `.pin-toolkit.toml` itself are relative to the git
-root, wherever you run pin-toolkit.
+Report paths are relative to the current directory. `files` globs and
+`.pin-toolkit.toml` itself are relative to the git root, wherever you run
+pin-toolkit; `ignore` patterns match references, not paths, so they do not
+depend on where you run it either.
 
 ## CI image
 
