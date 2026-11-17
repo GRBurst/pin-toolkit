@@ -330,6 +330,14 @@ pinned: N, ok: N, updated: N, skipped: N, unresolved: N
 follow-up: {text}
 ```
 
+Text from the repository or a server (file names, references, reasons,
+follow-ups) is printed with each control character (ESC, BEL, CR, newline,
+tab, C1) and each bidi or invisible format character written as its escape,
+for example `\u{1b}`. A hostile CI file cannot retitle the terminal, hide
+text or forge report lines. The stderr lines (per-file errors, warnings,
+fatal errors) do the same; a multi-line fatal error keeps its line breaks.
+The JSON report keeps the values unchanged (JSON escapes them itself).
+
 Kinds of the gitlab-ci plugin: `image`, `service`, `component`, `include`
 (`helm-oci` is accepted in config and `--kind` but has no targets until M7).
 `services:` items are reported as `service` (before M5d: `image`). A
@@ -626,7 +634,9 @@ logs.
 event on **stderr**, prefixed `pin-toolkit: debug: `. stdout (the human
 or JSON report) and the exit code are the same with and without it. The
 lines are printed as they happen, so a slow run shows where it waits;
-lines of concurrent lookups interleave.
+lines of concurrent lookups interleave. Each line has its control, bidi
+and invisible format characters replaced by `?`, so one event is always
+one line.
 
 | Line | Example |
 |---|---|
