@@ -194,6 +194,10 @@ mod leaks {
         ("su", "store-SECRET-VALUE-S"),
     ];
     const GH_TOKEN: &str = "ghp-SECRET-VALUE-G";
+    /// A query value in the token realm the fake names (review M5 L2): the
+    /// `http GET {realm}?…` and `www-authenticate` lines must print it as
+    /// `REDACTED`, so `redact_url`/`redact_www` are pinned end to end.
+    const REALM_SECRET: &str = "SECRET-VALUE-R";
 
     /// Standard base64 with padding (no dependency for one test).
     fn b64(s: &str) -> String {
@@ -293,7 +297,7 @@ mod leaks {
                 return ResponseTemplate::new(401).insert_header(
                     "www-authenticate",
                     format!(
-                        r#"Bearer realm="{}/token",service="reg",scope="repository:{repo}:pull""#,
+                        r#"Bearer realm="{}/token?token={REALM_SECRET}",service="reg",scope="repository:{repo}:pull""#,
                         self.uri
                     ),
                 );
@@ -538,6 +542,8 @@ mod leaks {
             "pin-toolkit: debug: creds gitlab gitlab.com: GITLAB_TOKEN (PRIVATE-TOKEN)",
             "pin-toolkit: debug: creds gitlab ci.example.com: CI_JOB_TOKEN (JOB-TOKEN)",
             "pin-toolkit: debug: creds gitlab bound.example.com: [hosts] token-env binding (PRIVATE-TOKEN)",
+            "/token?token=REDACTED&service=reg&scope=",
+            "/token?token=REDACTED\",service=\"reg\"",
         ] {
             assert!(out.stderr.contains(want), "{want}: {}", out.stderr);
         }
