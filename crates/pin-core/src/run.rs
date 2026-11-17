@@ -496,8 +496,9 @@ pub struct ResolverEnv {
 }
 
 impl ResolverEnv {
-    /// `home` = `HOME` (empty = unset: never a cwd-relative
-    /// `.docker/config.json`), `gitlab` = [`GitlabEnv::from_vars`] (its
+    /// `home` = `HOME` (empty = unset; a relative one is kept but reads
+    /// no `~` auth file and is never the helper cwd, so nothing
+    /// cwd-relative is read), `gitlab` = [`GitlabEnv::from_vars`] (its
     /// error is this one's), `registry` = [`REGISTRY_VARS`] from `vars`,
     /// `cred_locations` = [`CredLocations::from_vars`].
     pub fn from_vars(

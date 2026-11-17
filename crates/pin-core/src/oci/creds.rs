@@ -107,12 +107,14 @@ pub(crate) fn repo_candidates(host: &str, repo: &str) -> Vec<String> {
 
 /// The auth files to read, in tier order, as `(tier, label, path)`
 /// (design §6.1). Pure: no file is touched. A relative or empty location
-/// is never a candidate; a set `DOCKER_CONFIG` hides `~/.docker`, even a
-/// relative one.
+/// is never a candidate, nor is a `~` file of a relative `home` (it would
+/// be inside the scanned repository); a set `DOCKER_CONFIG` hides
+/// `~/.docker`, even a relative one.
 pub(crate) fn auth_file_candidates(
     home: Option<&Path>,
     loc: &CredLocations,
 ) -> Vec<(Tier, String, PathBuf)> {
+    let home = home.filter(|h| h.is_absolute());
     fn absolute(p: &Option<PathBuf>) -> Option<&Path> {
         p.as_deref().filter(|p| p.is_absolute())
     }
@@ -748,6 +750,42 @@ mod tests {
         // Without HOME there are no `~` files.
         assert_eq!(files(None, &loc), []);
         assert_eq!(files(None, &CredLocations::default()), []);
+        // A relative HOME is ignored like any other relative location:
+        // no cwd-relative file of the scanned repository is a candidate
+        // (review M4ab L1).
+        for home in ["rel", "./h", "../h"] {
+            assert_eq!(files(Some(home), &CredLocations::default()), [], "{home}");
+            assert_eq!(files(Some(home), &loc), [], "{home}");
+        }
+        // Each relative location alone, with an absolute HOME.
+        let config = file(
+            Tier::T3,
+            "/home/u/.config/containers/auth.json",
+            "/home/u/.config/containers/auth.json",
+        );
+        let docker = file(
+            Tier::T3,
+            "/home/u/.docker/config.json",
+            "/home/u/.docker/config.json",
+        );
+        let rows = [
+            ("REGISTRY_AUTH_FILE", vec![config.clone(), docker.clone()]),
+            // A set DOCKER_CONFIG hides `~/.docker`, even a relative one.
+            ("DOCKER_CONFIG", vec![config.clone()]),
+            ("XDG_RUNTIME_DIR", vec![config.clone(), docker.clone()]),
+            ("XDG_CONFIG_HOME", vec![config.clone(), docker.clone()]),
+        ];
+        for (var, want) in rows {
+            let mut one = CredLocations::default();
+            let slot = match var {
+                "REGISTRY_AUTH_FILE" => &mut one.registry_auth_file,
+                "DOCKER_CONFIG" => &mut one.docker_config,
+                "XDG_RUNTIME_DIR" => &mut one.xdg_runtime_dir,
+                _ => &mut one.xdg_config_home,
+            };
+            *slot = Some(p("rel"));
+            assert_eq!(files(Some("/home/u"), &one), want, "{var}");
+        }
     }
 
     fn auth_file(text: &str) -> AuthFile {

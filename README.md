@@ -858,10 +858,11 @@ first source that yields credentials wins:
 |---|---|---|
 | T1 env | `GITHUB_TOKEN` → `ghcr.io` (Bearer); `DOCKERHUB_USER` + `DOCKERHUB_TOKEN` → `docker.io` (Basic) | non-empty |
 | T2 named files | 1. `$REGISTRY_AUTH_FILE` 2. `$DOCKER_CONFIG/config.json` | the variable is an absolute path |
-| T3 default files | 1. `$XDG_RUNTIME_DIR/containers/auth.json` 2. `$XDG_CONFIG_HOME/containers/auth.json`, or `$HOME/.config/containers/auth.json` when `XDG_CONFIG_HOME` is unset, empty or relative 3. `$HOME/.docker/config.json`, only when `DOCKER_CONFIG` is unset | `XDG_RUNTIME_DIR` / `XDG_CONFIG_HOME` absolute; `HOME` non-empty |
+| T3 default files | 1. `$XDG_RUNTIME_DIR/containers/auth.json` 2. `$XDG_CONFIG_HOME/containers/auth.json`, or `$HOME/.config/containers/auth.json` when `XDG_CONFIG_HOME` is unset, empty or relative 3. `$HOME/.docker/config.json`, only when `DOCKER_CONFIG` is unset | `XDG_RUNTIME_DIR` / `XDG_CONFIG_HOME` absolute; `HOME` absolute |
 
-- A relative or empty location is ignored. A set `DOCKER_CONFIG` hides
-  `~/.docker/config.json`, even a relative one (which is itself
+- A relative or empty location is ignored, `HOME` included (a relative
+  path would point into the scanned repository). A set `DOCKER_CONFIG`
+  hides `~/.docker/config.json`, even a relative one (which is itself
   ignored), as with Docker.
 - `$REGISTRY_AUTH_FILE` does **not** hide the other files: it is the
   first T2 file and the others still follow. (This deviates from the
