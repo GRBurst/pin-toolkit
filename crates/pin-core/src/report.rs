@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+use crate::term::escape;
+
 /// Outcome of one reference. Serialises lowercase (`"pinned"`, …).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -190,17 +192,28 @@ impl Report {
     /// `pinned: {n}, ok: {n}, updated: {n}, skipped: {n}, unresolved: {n}`
     /// `{plugin}: pinned: {n}, …`
     /// `follow-up: {text}`
+    ///
+    /// Values from the repository or a server (file, reference, old, new,
+    /// reason, follow-up) are [`escape`]d: no raw control or bidi
+    /// character reaches the terminal (review M5 P1).
     pub fn render_human(&self) -> String {
         let mut out = String::new();
         for r in &self.results {
             let status = match &r.reason {
-                Some(reason) => format!("{} ({})", r.status, reason),
+                Some(reason) => format!("{} ({})", r.status, escape(reason)),
                 None => r.status.to_string(),
             };
             let new = r.new.as_deref().unwrap_or("-");
             out.push_str(&format!(
                 "{}:{}  {}:{}  {}  {} -> {}  # {}\n",
-                r.file, r.line, r.plugin, r.kind, status, r.old, new, r.reference
+                escape(&r.file),
+                r.line,
+                r.plugin,
+                r.kind,
+                status,
+                escape(&r.old),
+                escape(new),
+                escape(&r.reference)
             ));
         }
         out.push_str(&summary_line(&self.summary));
@@ -214,7 +227,7 @@ impl Report {
             }
         }
         for f in &self.follow_ups {
-            out.push_str(&format!("follow-up: {f}\n"));
+            out.push_str(&format!("follow-up: {}\n", escape(f)));
         }
         out
     }
@@ -282,6 +295,38 @@ mod tests {
                     ci/.gitlab-ci.yml:5  gitlab-ci:image  skipped (registry not enabled: ghcr.io)  ghcr.io/o/i:v1 -> -  # ghcr.io/o/i:v1\n\
                     pinned: 1, ok: 0, updated: 1, skipped: 1, unresolved: 0\n";
         assert_eq!(r.render_human(), expected);
+    }
+
+    /// Review M5 P1: repository values (file, reference, old, new,
+    /// reason, follow-up) never reach the terminal with a raw control or
+    /// bidi character; each is escaped visibly. The JSON keeps the values.
+    #[test]
+    fn human_render_escapes_controls() {
+        let evil = "evil\x1b]0;PWNED\x07.example/x:1";
+        let mut r = Report::new(vec![Row {
+            plugin: "gitlab-ci",
+            kind: "image",
+            file: "ci/a\nb\r.yml".into(),
+            line: 2,
+            reference: evil.into(),
+            old: evil.into(),
+            new: Some("x\u{9b}2J".into()),
+            status: Status::Unresolved,
+            reason: Some("bad \u{202e}ref".into()),
+            follow_up: None,
+        }]);
+        r.follow_ups.push("see\x1b[2J".into());
+        let esc = "evil\\u{1b}]0;PWNED\\u{7}.example/x:1";
+        let expected = format!(
+            "ci/a\\u{{a}}b\\u{{d}}.yml:2  gitlab-ci:image  unresolved (bad \\u{{202e}}ref)  {esc} -> x\\u{{9b}}2J  # {esc}\n\
+             pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 1\n\
+             follow-up: see\\u{{1b}}[2J\n"
+        );
+        assert_eq!(r.render_human(), expected);
+        assert!(
+            r.to_json()
+                .contains(r#""evil\u001b]0;PWNED\u0007.example/x:1""#)
+        );
     }
 
     #[test]

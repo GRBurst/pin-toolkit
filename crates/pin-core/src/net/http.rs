@@ -391,36 +391,13 @@ pub(crate) fn redact_www(www: &str) -> String {
 pub(crate) fn sanitise_www(www: &str) -> String {
     let mut out = String::new();
     for c in www.chars() {
-        let c = if c.is_control() || is_invisible_format(c) {
-            '?'
-        } else {
-            c
-        };
+        let c = if crate::term::is_unsafe(c) { '?' } else { c };
         if out.len() + c.len_utf8() > 512 {
             break;
         }
         out.push(c);
     }
     out
-}
-
-/// Bidi controls and the other invisible format characters (Unicode
-/// `Cf`) a terminal would act on or hide: the soft hyphen, the Arabic
-/// letter mark, the zero-width and directional marks, the bidi embeddings,
-/// overrides and isolates, the invisible operators, the BOM and the
-/// interlinear annotation controls.
-pub(crate) fn is_invisible_format(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{061C}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{FEFF}'
-            | '\u{FFF9}'..='\u{FFFB}'
-    )
 }
 
 /// `{host}` of the retry and cooldown lines: the URL's host, with its port

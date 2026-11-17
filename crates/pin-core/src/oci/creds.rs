@@ -286,13 +286,7 @@ pub(crate) fn read_auth_files(
 /// format characters become `?` (as in the `www-authenticate` line).
 fn printable(raw: &str) -> String {
     raw.chars()
-        .map(|c| {
-            if c.is_control() || crate::net::http::is_invisible_format(c) {
-                '?'
-            } else {
-                c
-            }
-        })
+        .map(|c| if crate::term::is_unsafe(c) { '?' } else { c })
         .collect()
 }
 

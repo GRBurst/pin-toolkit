@@ -12,6 +12,7 @@ pub mod plugin;
 pub mod report;
 pub mod run;
 pub(crate) mod secret;
+pub mod term;
 pub mod text;
 pub mod ver;
 #[cfg(feature = "yaml")]
