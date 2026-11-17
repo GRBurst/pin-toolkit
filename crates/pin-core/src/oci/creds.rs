@@ -3,15 +3,17 @@
 //! candidates. `Creds`, `HostCreds` and `entry_to_creds` stay in
 //! `registry.rs` (small diff).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use crate::net::Trace;
 use crate::oci::registry::HostCreds;
 use crate::run::CredLocations;
 
 /// Credential tiers (design §6.1): T1 per-host env, T2 explicitly named
 /// files, T3 default files.
-#[allow(dead_code)] // used from M4a-2 (T1)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tier {
     T1,
@@ -19,8 +21,33 @@ pub enum Tier {
     T3,
 }
 
+impl fmt::Display for Tier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Tier::T1 => "T1",
+            Tier::T2 => "T2",
+            Tier::T3 => "T3",
+        })
+    }
+}
+
+/// Credentials found for (host, repository): `source` is the debug text
+/// (`T2 $REGISTRY_AUTH_FILE /run/a.json auths["h/ns"]`), `id` the stable,
+/// non-secret identity the token cache keys on (design §6.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub creds: HostCreds,
+    pub source: String,
+    pub id: String,
+}
+
+/// The (host, repository) memo of [`crate::oci::registry::Creds`]: the
+/// cell is taken under the std mutex, the guard dropped, then the cell is
+/// initialised (L9).
+pub(crate) type LookupMemo =
+    std::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::OnceCell<Option<Found>>>>>;
+
 /// A normalised `auths` / `credHelpers` key (design §6.1).
-#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Key {
     /// A registry host (with its port), docker.io aliases folded.
@@ -31,7 +58,6 @@ pub(crate) enum Key {
 
 /// The docker.io aliases fold to `docker.io`; every other host is
 /// unchanged.
-#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
 pub(crate) fn canonical_host(h: &str) -> &str {
     match h {
         "index.docker.io" | "registry-1.docker.io" => "docker.io",
@@ -41,7 +67,6 @@ pub(crate) fn canonical_host(h: &str) -> &str {
 
 /// One function for `auths` and `credHelpers` keys, after
 /// containers/image `normalizeAuthFileKey` (design §6.1).
-#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
 pub(crate) fn normalise_key(raw: &str) -> Key {
     // 1. A scheme makes a host key: the part before the first `/`.
     if let Some(rest) = raw
@@ -67,7 +92,6 @@ pub(crate) fn normalise_key(raw: &str) -> Key {
 
 /// Repository-path candidates for `host/repo`, longest path-segment
 /// prefix first: `h`, `a/b/c` -> `h/a/b/c`, `h/a/b`, `h/a`.
-#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
 pub(crate) fn repo_candidates(host: &str, repo: &str) -> Vec<String> {
     if repo.is_empty() {
         return Vec::new();
@@ -83,7 +107,6 @@ pub(crate) fn repo_candidates(host: &str, repo: &str) -> Vec<String> {
 /// (design §6.1). Pure: no file is touched. A relative or empty location
 /// is never a candidate; a set `DOCKER_CONFIG` hides `~/.docker`, even a
 /// relative one.
-#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
 pub(crate) fn auth_file_candidates(
     home: Option<&Path>,
     loc: &CredLocations,
@@ -123,7 +146,6 @@ pub(crate) fn auth_file_candidates(
 
 /// One `auths` entry: the raw key, its normalised form and its
 /// credentials (`None` = unusable).
-#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AuthEntry {
     pub(crate) raw: String,
@@ -133,7 +155,6 @@ pub(crate) struct AuthEntry {
 
 /// One parsed auth file (design §6.3): `auths` entries in raw-key order,
 /// `credHelpers` (host keys only) and `credsStore`.
-#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AuthFile {
     pub(crate) tier: Tier,
@@ -143,7 +164,6 @@ pub(crate) struct AuthFile {
     pub(crate) creds_store: Option<String>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // used from M4a-2
 impl AuthFile {
     /// Parse an auth file's text. A text that does not parse gives the
     /// fixed reason `invalid JSON`, never serde's text (it may quote the
@@ -186,6 +206,11 @@ impl AuthFile {
         })
     }
 
+    /// No auths, credHelpers or credsStore: counts as absent.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.cred_helpers.is_empty() && self.creds_store.is_none()
+    }
+
     /// The host `auths` step: today's exact spellings in order, then the
     /// other host keys of `host` in raw-key order. The first present
     /// entry decides; an unusable one yields no credentials (no
@@ -223,9 +248,109 @@ impl AuthFile {
     }
 }
 
+/// Read and parse the candidate files of `home` and `loc` in tier order.
+/// Returns the parsed files and the `none` line's list: `T1 env`, then
+/// every candidate, a failed one with the fixed word `missing`,
+/// `unreadable` or `invalid JSON` (never an io or serde text).
+pub(crate) fn read_auth_files(
+    home: Option<&Path>,
+    loc: &CredLocations,
+) -> (Vec<AuthFile>, Vec<String>) {
+    let mut files = Vec::new();
+    let mut searched = vec![format!("{} env", Tier::T1)];
+    for (tier, label, path) in auth_file_candidates(home, loc) {
+        let name = format!("{tier} {label}");
+        let parsed = match std::fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("missing"),
+            Err(_) => Err("unreadable"),
+            Ok(bytes) => String::from_utf8(bytes)
+                .map_err(|_| "invalid JSON")
+                .and_then(|text| AuthFile::parse(tier, label, &text)),
+        };
+        match parsed {
+            Ok(file) => {
+                searched.push(name);
+                files.push(file);
+            }
+            Err(reason) => searched.push(format!("{name} ({reason})")),
+        }
+    }
+    (files, searched)
+}
+
+/// A raw key as printed in a debug line: control characters become `?`.
+fn printable(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+impl AuthFile {
+    fn found(&self, entry: &AuthEntry, creds: &HostCreds) -> Found {
+        let source = format!(
+            "{} {} auths[\"{}\"]",
+            self.tier,
+            self.label,
+            printable(&entry.raw)
+        );
+        Found {
+            creds: creds.clone(),
+            id: source.clone(),
+            source,
+        }
+    }
+
+    fn unusable(&self, raw: &str, trace: &Trace) {
+        trace.emit(|| {
+            format!(
+                "{} auths[\"{}\"]: unusable entry",
+                self.label,
+                printable(raw)
+            )
+        });
+    }
+}
+
+/// The search of design §6.1 for canonical `host` and `repo`: T1, then
+/// the files in tier order, the first file that yields wins; within a
+/// file the repository-path step, then the host step.
+pub(crate) fn find(
+    t1: &HashMap<String, HostCreds>,
+    files: &[AuthFile],
+    host: &str,
+    repo: &str,
+    trace: &Trace,
+) -> Option<Found> {
+    if let Some(creds) = t1.get(host) {
+        let source = format!("{} env", Tier::T1);
+        return Some(Found {
+            creds: creds.clone(),
+            id: source.clone(),
+            source,
+        });
+    }
+    for file in files {
+        let mut skipped = Vec::new();
+        let hit = file.repo_step(host, repo, &mut skipped);
+        for raw in &skipped {
+            file.unusable(raw, trace);
+        }
+        if let Some((entry, creds)) = hit {
+            return Some(file.found(entry, creds));
+        }
+        match file.host_step(host) {
+            Some((entry, Some(creds))) => return Some(file.found(entry, creds)),
+            Some((entry, None)) => file.unusable(&entry.raw, trace),
+            None => {}
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oci::registry::Creds;
 
     fn host(h: &str) -> Key {
         Key::Host(h.to_string())
@@ -528,6 +653,157 @@ mod tests {
             AuthFile::parse(Tier::T2, "/f".to_string(), "{not json SECRET-VALUE"),
             Err("invalid JSON")
         );
+    }
+
+    /// A fresh per-test home dir under `std::env::temp_dir()`.
+    fn fresh_home(tag: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("pin-ci-creds-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn user_file(key: &str, user: &str) -> String {
+        serde_json::json!({"auths": {key: up(user)}}).to_string()
+    }
+
+    fn collecting() -> (Trace, Arc<std::sync::Mutex<Vec<String>>>) {
+        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&lines);
+        let trace = Trace::to(move |l| sink.lock().unwrap().push(l.to_string()));
+        (trace, lines)
+    }
+
+    fn hub_env(var: &str) -> Option<String> {
+        match var {
+            "DOCKERHUB_USER" => Some("eu".to_string()),
+            "DOCKERHUB_TOKEN" => Some("ep".to_string()),
+            _ => None,
+        }
+    }
+
+    async fn source(creds: &Creds, host: &str, repo: &str) -> Option<String> {
+        creds
+            .lookup(host, repo, &Trace::default())
+            .await
+            .map(|f| f.source)
+    }
+
+    #[tokio::test]
+    async fn t1_env_beats_files() {
+        let home = fresh_home("t1-beats-files");
+        write(
+            &home.join(".docker/config.json"),
+            &user_file("docker.io", "file"),
+        );
+        let creds = Creds::load(Some(&home), &CredLocations::default(), hub_env);
+        let found = creds
+            .lookup("docker.io", "library/alpine", &Trace::default())
+            .await;
+        let found = found.expect("found");
+        assert_eq!(found.source, "T1 env");
+        assert_eq!(found.creds, basic("eu", "ep"));
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[tokio::test]
+    async fn t1_env_applies_to_docker_aliases() {
+        let creds = Creds::load(None, &CredLocations::default(), hub_env);
+        for host in ["index.docker.io", "registry-1.docker.io"] {
+            let found = creds.lookup(host, "library/x", &Trace::default()).await;
+            assert_eq!(found.map(|f| f.creds), Some(basic("eu", "ep")), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn registry_auth_file_beats_docker_config() {
+        let home = fresh_home("raf-beats-dc");
+        let raf = home.join("run/a.json");
+        write(&raf, &user_file("h", "raf"));
+        write(&home.join("dc/config.json"), &user_file("h", "dc"));
+        let loc = CredLocations {
+            registry_auth_file: Some(raf.clone()),
+            docker_config: Some(home.join("dc")),
+            ..CredLocations::default()
+        };
+        let creds = Creds::load(Some(&home), &loc, |_| None);
+        assert_eq!(
+            source(&creds, "h", "r").await,
+            Some(format!(
+                r#"T2 $REGISTRY_AUTH_FILE {} auths["h"]"#,
+                raf.display()
+            ))
+        );
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[tokio::test]
+    async fn first_file_wins_no_merge() {
+        let home = fresh_home("first-file-wins");
+        let dc = home.join("dc/config.json");
+        write(&dc, &user_file("h", "host"));
+        // A later file has the more specific key: no cross-file merge.
+        write(
+            &home.join(".config/containers/auth.json"),
+            &user_file("h/r", "repo"),
+        );
+        let loc = CredLocations {
+            docker_config: Some(home.join("dc")),
+            ..CredLocations::default()
+        };
+        let creds = Creds::load(Some(&home), &loc, |_| None);
+        assert_eq!(
+            source(&creds, "h", "r").await,
+            Some(format!(r#"T2 {} auths["h"]"#, dc.display()))
+        );
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[tokio::test]
+    async fn missing_and_invalid_files_listed_in_none() {
+        let home = fresh_home("missing-invalid");
+        let p = home.join("missing.json");
+        let q = home.join(".config/containers/auth.json");
+        write(&q, "{not json SECRET-VALUE");
+        let loc = CredLocations {
+            registry_auth_file: Some(p.clone()),
+            // A relative DOCKER_CONFIG hides `~/.docker` and is ignored.
+            docker_config: Some(PathBuf::from("rel")),
+            ..CredLocations::default()
+        };
+        let creds = Creds::load(Some(&home), &loc, |_| None);
+        let (trace, lines) = collecting();
+        assert_eq!(creds.lookup("h", "r", &trace).await, None);
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [format!(
+                "creds h/r: none (searched: T1 env; T2 $REGISTRY_AUTH_FILE {} (missing); T3 {} (invalid JSON))",
+                p.display(),
+                q.display()
+            )]
+        );
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[tokio::test]
+    async fn lookup_memoised_line_once() {
+        let home = fresh_home("memo-once");
+        write(&home.join(".docker/config.json"), &user_file("h", "u"));
+        let creds = Creds::load(Some(&home), &CredLocations::default(), |_| None);
+        let (trace, lines) = collecting();
+        for _ in 0..4 {
+            let found = creds.lookup("h", "r", &trace).await;
+            assert_eq!(found.map(|f| f.creds), Some(basic("u", "p")));
+        }
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("creds h/r: T3 "), "{lines:?}");
+        std::fs::remove_dir_all(&home).ok();
     }
 
     #[test]

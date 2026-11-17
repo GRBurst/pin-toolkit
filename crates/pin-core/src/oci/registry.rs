@@ -18,7 +18,10 @@ use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
+use crate::net::Trace;
+use crate::oci::creds::{AuthFile, Found, LookupMemo, canonical_host, find, read_auth_files};
 use crate::oci::image_ref::ImageRef;
+use crate::run::CredLocations;
 use crate::ver::age::parse_rfc3339_unix;
 
 const DEFAULT_DOCKER_HUB_BASE: &str = "https://registry-1.docker.io";
@@ -77,11 +80,28 @@ impl fmt::Debug for HostCreds {
     }
 }
 
-/// Registry credentials keyed by registry host (e.g. `"docker.io"`,
-/// `"ghcr.io"`). M4a: per-host Basic or Bearer.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Registry credentials (design §6): the T1 env map (keyed by registry
+/// host, e.g. `"docker.io"`, `"ghcr.io"`; also the `with_host` test hook)
+/// and the parsed auth files of T2 and T3 in tier order, looked up per
+/// (host, repository) and memoised.
+#[derive(Debug, Clone, Default)]
 pub struct Creds {
     hosts: HashMap<String, HostCreds>,
+    files: Arc<Vec<AuthFile>>,
+    /// The `none` line's list: `T1 env`, then every candidate file.
+    searched: Arc<Vec<String>>,
+    memo: Arc<LookupMemo>,
+}
+
+/// T1 map and files; `searched` and the memo are ignored, and a parsed
+/// file without auths, credHelpers or credsStore counts as absent.
+impl PartialEq for Creds {
+    fn eq(&self, other: &Self) -> bool {
+        fn present(files: &[AuthFile]) -> Vec<&AuthFile> {
+            files.iter().filter(|f| !f.is_empty()).collect()
+        }
+        self.hosts == other.hosts && present(&self.files) == present(&other.files)
+    }
 }
 
 impl Creds {
@@ -104,18 +124,23 @@ impl Creds {
     }
 
     /// Same as [`Creds::load_from`] but env vars are read through `env`
-    /// (`Ctx` passes the env map, PR-M2; unit tests inject).
+    /// (`Ctx` passes the env map, PR-M2; unit tests inject): [`Creds::load`]
+    /// without location variables.
     pub(crate) fn load_from_env<F>(home: Option<&Path>, env: F) -> Self
     where
         F: Fn(&str) -> Option<String>,
     {
+        Self::load(home, &CredLocations::default(), env)
+    }
+
+    /// All tiers (design §6.1): T1 from `env`, then the T2 and T3 auth
+    /// files of `home` and `loc`, read now. Missing, unreadable and invalid
+    /// files are skipped and named in the `none` debug line.
+    pub fn load<F>(home: Option<&Path>, loc: &CredLocations, env: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         let mut hosts: HashMap<String, HostCreds> = HashMap::new();
-        // config.json first (lower precedence); env vars override per host.
-        if let Some(home) = home
-            && let Some(from_config) = Self::hosts_from_config(home)
-        {
-            hosts.extend(from_config);
-        }
         if let (Some(user), Some(password)) = (
             env("DOCKERHUB_USER").filter(|s| !s.is_empty()),
             env("DOCKERHUB_TOKEN").filter(|s| !s.is_empty()),
@@ -125,12 +150,59 @@ impl Creds {
         if let Some(token) = env("GITHUB_TOKEN").filter(|s| !s.is_empty()) {
             hosts.insert("ghcr.io".to_string(), HostCreds::Bearer { token });
         }
-        Self { hosts }
+        let (files, searched) = read_auth_files(home, loc);
+        Self {
+            hosts,
+            files: Arc::new(files),
+            searched: Arc::new(searched),
+            memo: Arc::default(),
+        }
     }
 
-    /// Credentials for `host`, if any.
+    /// Credentials for `host`, if any: static and host-only (T1, then the
+    /// first file whose host `auths` step yields).
     pub fn for_host(&self, host: &str) -> Option<&HostCreds> {
-        self.hosts.get(host)
+        let host = canonical_host(host);
+        self.hosts.get(host).or_else(|| {
+            self.files
+                .iter()
+                .find_map(|f| f.host_step(host).and_then(|(_, c)| c))
+        })
+    }
+
+    /// The credentials for (host, repository) per design §6.1, memoised:
+    /// one `creds {host}/{repo}: …` debug line per pair, also under
+    /// concurrency (the line is emitted inside the cell's init).
+    #[cfg_attr(not(test), allow(dead_code))] // used from M4a-3
+    pub(crate) async fn lookup(&self, host: &str, repo: &str, trace: &Trace) -> Option<Found> {
+        let host = canonical_host(host);
+        let cell = {
+            let mut memo = self
+                .memo
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(
+                memo.entry((host.to_string(), repo.to_string()))
+                    .or_default(),
+            )
+        };
+        cell.get_or_init(|| async {
+            let found = find(&self.hosts, &self.files, host, repo, trace);
+            match &found {
+                Some(f) => trace.emit(|| format!("creds {host}/{repo}: {}", f.source)),
+                None => trace.emit(|| {
+                    let searched = if self.searched.is_empty() {
+                        "T1 env".to_string()
+                    } else {
+                        self.searched.join("; ")
+                    };
+                    format!("creds {host}/{repo}: none (searched: {searched})")
+                }),
+            }
+            found
+        })
+        .await
+        .clone()
     }
 
     /// Test hook: add/replace the credentials for one host.
@@ -138,41 +210,6 @@ impl Creds {
     pub fn with_host(mut self, host: &str, creds: HostCreds) -> Self {
         self.hosts.insert(host.to_string(), creds);
         self
-    }
-
-    /// Credentials from `home/.docker/config.json` per the constraint-4
-    /// key table. Missing or malformed file -> `None` (never fatal).
-    fn hosts_from_config(home: &Path) -> Option<HashMap<String, HostCreds>> {
-        let raw = std::fs::read_to_string(home.join(".docker").join("config.json")).ok()?;
-        let config: serde_json::Value = serde_json::from_str(&raw).ok()?;
-        let auths = config.get("auths")?.as_object()?;
-        // Distinct hosts present in config.json (reverse key -> host map).
-        let mut host_list: Vec<&str> = Vec::new();
-        for key in auths.keys() {
-            let host = host_from_config_key(key);
-            if !host_list.contains(&host) {
-                host_list.push(host);
-            }
-        }
-        let mut hosts: HashMap<String, HostCreds> = HashMap::new();
-        for host in host_list {
-            if let Some(creds) = creds_from_auths(auths, host) {
-                hosts.insert(host.to_string(), creds);
-            }
-        }
-        Some(hosts)
-    }
-}
-
-/// Reverse config.json key -> host map (constraint 4).
-fn host_from_config_key(key: &str) -> &str {
-    match key {
-        "docker.io"
-        | "index.docker.io/v1/"
-        | "https://docker.io"
-        | "https://index.docker.io/v1/" => "docker.io",
-        "ghcr.io" | "https://ghcr.io" => "ghcr.io",
-        k => k.strip_prefix("https://").unwrap_or(k),
     }
 }
 
@@ -188,22 +225,6 @@ pub(crate) fn config_keys_for_host(host: &str) -> Vec<String> {
         ];
     }
     vec![host.to_string(), format!("https://{host}")]
-}
-
-/// For host `host`, the first key present in `auths` decides (M1
-/// semantics): its entry is converted, and a malformed entry yields `None`
-/// for the host (no fall-through to later keys).
-fn creds_from_auths(
-    auths: &serde_json::Map<String, serde_json::Value>,
-    host: &str,
-) -> Option<HostCreds> {
-    for key in config_keys_for_host(host) {
-        let Some(entry) = auths.get(&key) else {
-            continue;
-        };
-        return entry_to_creds(entry);
-    }
-    None
 }
 
 /// Config entry -> credentials: `username`+`password` -> Basic, else
