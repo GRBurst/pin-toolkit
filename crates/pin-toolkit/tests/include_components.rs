@@ -152,3 +152,88 @@ async fn include_component_check_then_pin_then_check() {
         out.stdout
     );
 }
+
+/// The repo of the walk-scope tests: `.gitlab-ci.yml` includes two local
+/// files; each local file has a component include item.
+fn local_include_repo(name: &str) -> std::path::PathBuf {
+    let root = repo(name);
+    write(
+        &root,
+        ".gitlab-ci.yml",
+        "include:\n  - local: .gitlab/ci/build.yml\n  - local: ci/other.yml\n",
+    );
+    let item = "include:\n  - component: gitlab.com/g/p/c@1.0.0\n";
+    write(&root, ".gitlab/ci/build.yml", item);
+    write(&root, "ci/other.yml", item);
+    root
+}
+
+/// G1 walk scope (guard, green at RED): the default `files` claim
+/// `.gitlab/ci/**/*.yml` and not `ci/other.yml`; the `local:` include is
+/// never followed.
+#[tokio::test]
+async fn include_component_in_claimed_local_file() {
+    let f = start_fakes().await;
+    let root = local_include_repo("inc-claimed");
+    let other = std::fs::read_to_string(root.join("ci/other.yml")).unwrap();
+    let out = run_tuned(&root, &["pin-toolkit"], &[], tune(&f)).await;
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stdout
+            .contains(".gitlab/ci/build.yml:2  gitlab-ci:component  pinned  "),
+        "{}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains("ci/other.yml"), "{}", out.stdout);
+    assert!(
+        out.stdout
+            .ends_with("pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0\n"),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("ci/other.yml")).unwrap(),
+        other
+    );
+    assert_ne!(
+        std::fs::read_to_string(root.join(".gitlab/ci/build.yml")).unwrap(),
+        "include:\n  - component: gitlab.com/g/p/c@1.0.0\n"
+    );
+}
+
+/// G1 walk scope (guard, green at RED): `files` in `.pin-toolkit.toml`
+/// decides; with `ci/*.yml` only `ci/other.yml` is pinned.
+#[tokio::test]
+async fn include_component_files_glob_decides() {
+    let f = start_fakes().await;
+    let root = local_include_repo("inc-glob");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[plugins.gitlab-ci]\nfiles = [\"ci/*.yml\"]\n",
+    );
+    let build = std::fs::read_to_string(root.join(".gitlab/ci/build.yml")).unwrap();
+    let out = run_tuned(&root, &["pin-toolkit"], &[], tune(&f)).await;
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stdout
+            .contains("ci/other.yml:2  gitlab-ci:component  pinned  "),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        !out.stdout.contains(".gitlab/ci/build.yml"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout
+            .ends_with("pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0\n"),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join(".gitlab/ci/build.yml")).unwrap(),
+        build
+    );
+}
