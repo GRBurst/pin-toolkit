@@ -6,6 +6,7 @@ pub mod git;
 pub mod gitlab;
 #[cfg(all(feature = "gitlab", not(feature = "test-support")))]
 pub(crate) mod gitlab;
+pub mod net;
 pub mod oci;
 pub mod plugin;
 pub mod report;

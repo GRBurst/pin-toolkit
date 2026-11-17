@@ -1,0 +1,120 @@
+//! The one HTTP client builder for the registry and GitLab clients, and the
+//! origin rules that keep credentials on their origin (D71, design §3a).
+
+use std::time::Duration;
+
+/// Which redirects a client follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Redirects {
+    /// Registry client (manifests, tags, token endpoint): same origin, or
+    /// cross-origin for 301–303 only (reqwest turns those into a bodiless
+    /// GET and strips `Authorization` on a host or port change).
+    Registry,
+    /// GitLab client: same origin only (its custom token headers would
+    /// survive any cross-origin hop).
+    SameOrigin,
+}
+
+/// Same origin: scheme, host and port (the known default when absent).
+pub(crate) fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// Whether a client of `kind` follows the redirect `prev` -> `next` with
+/// `status`, after `hops` URLs so far. Never https -> http, at most 10.
+pub(crate) fn follow(
+    kind: Redirects,
+    prev: &reqwest::Url,
+    next: &reqwest::Url,
+    status: u16,
+    hops: usize,
+) -> bool {
+    if hops >= 10 || (prev.scheme() == "https" && next.scheme() != "https") {
+        return false;
+    }
+    same_origin(prev, next) || (kind == Redirects::Registry && (301..=303).contains(&status))
+}
+
+/// The client builder for registry and GitLab clients: 30 s timeout and
+/// the redirect policy of `kind`. A build error is `"http client: {e}"`.
+pub(crate) fn client(kind: Redirects) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::custom(move |a| {
+            let prev = a.previous().last().cloned();
+            match prev {
+                Some(p) if follow(kind, &p, a.url(), a.status().as_u16(), a.previous().len()) => {
+                    a.follow()
+                }
+                _ => a.stop(),
+            }
+        }))
+        .build()
+        .map_err(|e| format!("http client: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn u(s: &str) -> reqwest::Url {
+        reqwest::Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn same_origin_table() {
+        let rows = [
+            ("https://h/a", "https://h/b", true),
+            ("https://h", "https://h:443/x", true),
+            ("http://h", "http://h:80/x", true),
+            ("http://h:5000", "https://h:5000", false),
+            ("https://h:5000", "https://h:5001", false),
+            ("https://h", "https://g", false),
+            ("https://h:443", "https://h:8443", false),
+        ];
+        for (a, b, want) in rows {
+            assert_eq!(same_origin(&u(a), &u(b)), want, "{a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn redirect_decision_table() {
+        use Redirects::{Registry, SameOrigin};
+        let a = "https://a:5000/v2/x";
+        let a2 = "https://a:5000/other";
+        let b = "https://b/v2/x";
+        let rows: [(Redirects, &str, &str, u16, usize, bool); 16] = [
+            (Registry, a, a2, 307, 1, true),
+            (Registry, a, a2, 308, 1, true),
+            (Registry, a, b, 301, 1, true),
+            (Registry, a, b, 302, 1, true),
+            (Registry, a, b, 303, 1, true),
+            (Registry, a, b, 307, 1, false),
+            (Registry, a, b, 308, 1, false),
+            (Registry, "https://h:5000/x", "http://h:5000/x", 302, 1, false),
+            (Registry, "https://h/x", "http://h/x", 301, 1, false),
+            (SameOrigin, a, a2, 302, 1, true),
+            (SameOrigin, a, a2, 307, 1, true),
+            (SameOrigin, a, b, 301, 1, false),
+            (SameOrigin, a, b, 302, 1, false),
+            (Registry, a, a2, 302, 10, false),
+            (SameOrigin, a, a2, 302, 10, false),
+            (Registry, a, b, 302, 9, true),
+        ];
+        for (kind, prev, next, status, hops, want) in rows {
+            assert_eq!(
+                follow(kind, &u(prev), &u(next), status, hops),
+                want,
+                "{kind:?} {prev} -> {next} {status} hops {hops}"
+            );
+        }
+    }
+
+    #[test]
+    fn client_builds() {
+        assert!(client(Redirects::Registry).is_ok());
+        assert!(client(Redirects::SameOrigin).is_ok());
+    }
+}
