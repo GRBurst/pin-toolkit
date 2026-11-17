@@ -236,6 +236,7 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--image-path <PATH>` | also pin the image-valued key at this dot path (gitlab-ci; repeatable; see [Pinning image inputs](#pinning-image-inputs-image-paths)) |
 | `--no-gitignore` | also walk git-ignored files (`.gitignore`, `.git/info/exclude`, git's global excludes); `[walk] gitignore = false` and `PIN_TOOLKIT_GITIGNORE=false` do the same; `.ignore` files still hide |
 | `--gitlab-host <H>` | primary GitLab host (default: `PIN_TOOLKIT_GITLAB_HOST`, `GITLAB_URI`, `CI_SERVER_HOST`, else `gitlab.com`; see [GitLab hosts and auth](#gitlab-hosts-and-auth)) |
+| `--debug` | print debug lines on stderr: requests, retries, credential sources, never a secret (see [Debugging](#debugging---debug)) |
 
 Flags are presence-only (there is no `--no-update`; use
 `PIN_TOOLKIT_UPDATE=0` over a repo `enabled = true`).
@@ -601,6 +602,7 @@ Paths are shown relative to the current directory — in this example
 | `PIN_TOOLKIT_ONLY`, `PIN_TOOLKIT_SKIP` | `--only`, `--skip` | comma list of plugin ids (as on the CLI) |
 | `PIN_TOOLKIT_GITLAB_HOST` | `--gitlab-host` | host |
 | `PIN_TOOLKIT_CONFIG` | repo config path (below `--config`) | path |
+| `PIN_TOOLKIT_DEBUG` | `--debug` (not a config key) | boolean |
 
 - An empty value counts as unset.
 - A bad value exits `2`: `PIN_TOOLKIT_UPDATE: expected a boolean (1/0, true/false, yes/no, on/off), got "maybe"`,
@@ -617,6 +619,66 @@ Credentials are read from the environment too, see
 [GitLab hosts and auth](#gitlab-hosts-and-auth) and
 [Per-host logins](#per-host-logins). Nothing secret is written to files or
 logs.
+
+## Debugging (--debug)
+
+`--debug` (or `PIN_TOOLKIT_DEBUG=1`/`true`) prints one line per network
+event on **stderr**, prefixed `pin-toolkit: debug: `. stdout (the human
+or JSON report) and the exit code are the same with and without it. The
+lines are printed as they happen, so a slow run shows where it waits;
+lines of concurrent lookups interleave.
+
+| Line | Example |
+|---|---|
+| response | `http HEAD https://registry-1.docker.io/v2/library/alpine/manifests/3.20 -> 401 www-authenticate: Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:library/alpine:pull"` |
+| network error | `http HEAD https://registry.example.com/v2/app/manifests/1 -> error: error sending request` |
+| retry | `retry registry-1.docker.io: 429, attempt 2/4 in 1.0s (retry-after)` |
+| give up | `retry registry-1.docker.io: 429, giving up (Retry-After 3600s over the 30s cap)` |
+| cooldown | `cooldown registry-1.docker.io: waiting 0.5s` |
+| registry credentials | `creds ghcr.io/org/app: T2 $REGISTRY_AUTH_FILE /run/a.json auths["ghcr.io/org"]` |
+| no registry credentials | `creds registry.example.com/app: none (searched: T1 env; T2 $REGISTRY_AUTH_FILE /run/a.json (missing); T3 /home/me/.docker/config.json (invalid JSON))` |
+| credential helper | `helper docker-credential-pass for registry.example.com: not found on PATH (absolute directories only)` |
+| unusable entry | `/home/me/.docker/config.json auths["registry.example.com"]: unusable entry` |
+| GitLab credentials | `creds gitlab gitlab.example.com: CI_JOB_TOKEN (JOB-TOKEN)` |
+
+- An `http` line names the **request** URL, before any redirect, without
+  user info or fragment; every query value except `service`, `scope`,
+  `page_size`, `page`, `per_page`, `n`, `last` and `search` is printed
+  as `REDACTED`. A `www-authenticate` value has control characters
+  replaced by `?` and is cut at 512 bytes.
+- The host of `retry` and `cooldown` lines is the request URL's host,
+  with the port when the URL names one.
+- A `creds` line is printed once per (host, repository), after the
+  registry asked for credentials: the tier, the file and the step of
+  [Per-host logins](#per-host-logins). A file that could not be used is
+  named with a fixed word: `missing`, `unreadable` or `invalid JSON`.
+- **Never printed:** request headers (`Authorization`, `PRIVATE-TOKEN`,
+  `JOB-TOKEN`), request and response bodies (token responses, the
+  refresh-token form), credential values, credential-helper output, and
+  the text of file or JSON errors.
+
+### Rate limits
+
+Every HTTP request (registry, token endpoint, Docker Hub API, GitLab
+API) is retried on `429 Too Many Requests` and `503 Service
+Unavailable`; other statuses and network errors are not retried.
+
+- At most 4 attempts (1 + 3 retries).
+- A `Retry-After` header (seconds or an HTTP date) is honoured up to
+  30 s; a longer one (Docker Hub's hourly pull limit) gives up at once.
+- Without `Retry-After` the waits back off: 0.5–1 s, then 1–2 s, then
+  2–4 s (random jitter).
+- One request waits at most 60 s in total.
+- After a scheduled retry, other requests to the same host and port wait
+  out the same pause (a `cooldown` line); `auth.docker.io` and
+  `registry-1.docker.io` count separately. Giving up sets no cooldown.
+- When the retries run out, the final response is reported with the
+  usual message (`…429 Too Many Requests at /v2/…`,
+  `gitlab api: rate limited (429), retry later`, …).
+- Worst case for one request: 60 s of waits plus 4 × the 30 s request
+  timeout. Up to `--concurrency` lookups per file (default 4) run at
+  once; for a registry with a strict limit, lower it
+  (`--concurrency 1`).
 
 ## Plugin: gitlab-ci
 
@@ -844,7 +906,7 @@ other targets in the file are still written:
 - `401`/`403`:
   `unresolved (gitlab api: <status> unauthorized (check GITLAB_TOKEN/CI_JOB_TOKEN))`
 - `429`: `unresolved (gitlab api: rate limited (429), retry later)` —
-  **no retry**; run again later
+  after the retries in [Rate limits](#rate-limits); run again later
 - other API/network failures: `unresolved (gitlab api: …)`
 - a failed lookup on a host that has **no credential** — not the
   primary with `GITLAB_TOKEN`, not `CI_SERVER_HOST` with `CI_JOB_TOKEN`,
