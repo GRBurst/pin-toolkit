@@ -103,12 +103,14 @@ pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
     Selection {
         kinds,
         ignore: RefPatterns::new(pl.iter().flat_map(|pl| pl.ignore.iter().cloned())),
-        // Validated when the config loads (repo file and --image-path).
+        // Validated when the config loads (repo file and --image-path); a
+        // source that skips it is a bug, never a silent empty selection
+        // (review M5 L5).
         image_paths: ImagePaths::parse_all(
             pl.iter()
                 .flat_map(|pl| pl.image_paths.iter().map(String::as_str)),
         )
-        .unwrap_or_default(),
+        .expect("image-paths are validated when the config loads"),
     }
 }
 
@@ -137,4 +139,28 @@ fn globs(eff: &Effective, p: &dyn DynPlugin) -> Result<GlobSet, Fatal> {
     }
     set.build()
         .map_err(|e| Fatal(format!("plugins.{}.files: {}", p.id(), e.kind())))
+}
+
+#[cfg(all(test, feature = "gitlab-ci"))]
+mod tests {
+    use super::*;
+    use crate::config::PluginLayer;
+    use crate::known::compiled_plugin;
+
+    /// Review M5 L5: an image path that bypassed the load-time validation
+    /// is a bug, not an empty selection (exit 0, nothing pinned).
+    #[test]
+    #[should_panic(expected = "image-paths are validated when the config loads")]
+    fn invalid_image_path_is_a_bug() {
+        let mut eff = Effective::fold(&[]);
+        eff.plugins.insert(
+            "gitlab-ci".into(),
+            PluginLayer {
+                image_paths: vec!["a..b".into()],
+                ..PluginLayer::default()
+            },
+        );
+        let p = compiled_plugin("gitlab-ci").expect("gitlab-ci compiled");
+        let _ = selection(&eff, p);
+    }
 }
