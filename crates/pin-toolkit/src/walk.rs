@@ -1,6 +1,7 @@
 //! Inputs of a run (spec §6.3) and their routing to plugins (§6.2; T-D10,
-//! T-D23): explicit files/directories or the git root, `.gitignore`
-//! respected, sorted by display path.
+//! T-D23): explicit files/directories or the cwd (or the git root with
+//! `--repo-root`), `.gitignore` respected unless opted out, sorted by
+//! display path.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -185,8 +186,8 @@ impl Default for WalkOpts {
 
 /// The inputs of a run: `paths` (relative to `cwd`; a directory is walked)
 /// or, without paths, the walked cwd (`opts.from_root`: the git `root`).
-/// `rel` is relative to a base
-/// directory: `root` for whatever lies under it; outside it, the git root
+/// `rel` is relative to a base directory: `root` for whatever lies under
+/// it; outside it, the git root
 /// of the walked directory, else the directory itself (review-2 M1), and
 /// for an explicit file the same rule applied to its parent directory (M5d
 /// final L1). Unique by normalised path: the first spelling in argument
@@ -494,6 +495,34 @@ mod tests {
             rels,
             [".gitlab-ci.yml", ".gitlab/ci/a.yml", "ci/.gitlab-ci.yml"]
         );
+    }
+
+    /// `.git/info/exclude` is part of the `gitignore` opt-out too.
+    #[test]
+    fn git_exclude_follows_the_flag() {
+        let root = tree("git_exclude_follows_the_flag");
+        std::fs::remove_file(root.join(".gitignore")).unwrap();
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "ignored/\n").unwrap();
+        let gl = gitlab_ci();
+        let rels = |gitignore: bool| {
+            let opts = WalkOpts {
+                from_root: true,
+                gitignore,
+            };
+            let r = route(
+                inputs(&root, &root, &[], opts).files,
+                &[("gitlab-ci", &gl)],
+                None,
+            )
+            .unwrap();
+            r.routes
+                .iter()
+                .map(|(i, _)| i.rel.clone().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(!rels(true).contains(&"ignored/x.gitlab-ci.yml".to_string()));
+        assert!(rels(false).contains(&"ignored/x.gitlab-ci.yml".to_string()));
     }
 
     #[test]

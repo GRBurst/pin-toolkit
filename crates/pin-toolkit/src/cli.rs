@@ -22,8 +22,8 @@ use crate::known::{ALIASES, KNOWN, known};
 pub struct Cli {
     #[command(flatten)]
     pub opts: Opts,
-    /// Files or directories (default: the git root, else the current
-    /// directory)
+    /// Files or directories (default: the current directory; with
+    /// --repo-root: the git root)
     pub paths: Vec<PathBuf>,
     #[command(subcommand)]
     pub cmd: Option<Cmd>,

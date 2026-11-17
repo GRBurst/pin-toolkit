@@ -485,6 +485,10 @@ fn walk_gitignore_layers() {
     );
     let err = load_in(&root, &root, &["pin-toolkit"], &[]).unwrap_err();
     assert!(err.0.contains("unknown field `other`"), "{err}");
+    let xdg_other = global_file(&root, "version = 1\n[walk]\nother = 1\n");
+    let vars = [("XDG_CONFIG_HOME", xdg_other.as_str())];
+    let err = load_in(&root, &root, &["pin-toolkit"], &vars).unwrap_err();
+    assert!(err.0.contains("unknown field `other`"), "{err}");
 }
 
 #[test]

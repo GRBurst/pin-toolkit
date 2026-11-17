@@ -206,8 +206,8 @@ pin-toolkit config show [--origin]           # the effective configuration
   `pin-toolkit --repo-root a.yml` exits `2` with
   `pin-toolkit: --repo-root takes no paths (it chooses where the walk starts)`.
   Paths are shown relative to the current directory (`../.gitlab-ci.yml`);
-  `files` globs, `ignore` patterns and `.pin-toolkit.toml` are relative to
-  the git root, in both cases. See [Which files are pinned](#which-files-are-pinned).
+  `files` globs match paths relative to the git root, and
+  `.pin-toolkit.toml` is read from the git root, in both cases. See [Which files are pinned](#which-files-are-pinned).
 - A plugin subcommand must come **before** the paths:
   `pin-toolkit a.yml gitlab-ci` treats `gitlab-ci` as a path, so it is an
   all-plugins run that fails with `no plugin claims …` (exit `2`).
