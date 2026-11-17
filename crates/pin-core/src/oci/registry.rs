@@ -504,6 +504,15 @@ impl RegistryClient {
         label: &str,
     ) -> Result<reqwest::Response, RegError> {
         if let Some((realm, service, scope)) = parse_www_authenticate(www) {
+            // D71: an https registry never gets an http token realm; checked
+            // before any credential is looked up.
+            if let Ok(request) = reqwest::Url::parse(url)
+                && !crate::net::http::realm_allowed(&request, &realm)
+            {
+                return Err(RegError::Unresolved(format!(
+                    "{host}: token realm is not https"
+                )));
+            }
             let token = self.cached_token(&scope, &realm, &service, host).await?;
             return self
                 .retry_request(method, url, accept, format!("Bearer {token}"))
@@ -667,7 +676,20 @@ impl RegistryClient {
                 }
             }
             match parse_link_next(next_link.as_ref()) {
-                Some(next) => url = resolve_link_url(&next, &base),
+                Some(next) => {
+                    let next = resolve_link_url(&next, &base);
+                    // D71: paging never leaves the base origin (this
+                    // host's credentials go with it). An unparseable URL
+                    // keeps today's request-builder error.
+                    if let (Ok(b), Ok(n)) = (reqwest::Url::parse(&base), reqwest::Url::parse(&next))
+                        && !crate::net::http::same_origin(&b, &n)
+                    {
+                        return Err(RegError::Unresolved(format!(
+                            "{repo}: tag list next page is on another origin"
+                        )));
+                    }
+                    url = next;
+                }
                 None => break,
             }
         }

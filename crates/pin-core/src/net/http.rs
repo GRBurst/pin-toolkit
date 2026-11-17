@@ -37,6 +37,16 @@ pub(crate) fn follow(
     same_origin(prev, next) || (kind == Redirects::Registry && (301..=303).contains(&status))
 }
 
+/// Whether a challenge for a request to `request` may name `realm` as its
+/// token endpoint: an https request never gets an http realm. An
+/// unparseable realm passes, so the request builder reports it as today.
+pub(crate) fn realm_allowed(request: &reqwest::Url, realm: &str) -> bool {
+    match reqwest::Url::parse(realm) {
+        Ok(realm) => !(request.scheme() == "https" && realm.scheme() == "http"),
+        Err(_) => true,
+    }
+}
+
 /// The client builder for registry and GitLab clients: 30 s timeout and
 /// the redirect policy of `kind`. A build error is `"http client: {e}"`.
 pub(crate) fn client(kind: Redirects) -> Result<reqwest::Client, String> {
@@ -115,6 +125,25 @@ mod tests {
                 follow(kind, &u(prev), &u(next), status, hops),
                 want,
                 "{kind:?} {prev} -> {next} {status} hops {hops}"
+            );
+        }
+    }
+
+    #[test]
+    fn realm_allowed_table() {
+        let rows = [
+            ("https://r/v2/x", "https://auth/token", true),
+            ("https://r/v2/x", "http://auth/token", false),
+            ("https://r:5000/v2/x", "http://r:5000/token", false),
+            ("http://r/v2/x", "http://auth/token", true),
+            ("http://r/v2/x", "https://auth/token", true),
+            ("https://r/v2/x", "not a url", true),
+        ];
+        for (request, realm, want) in rows {
+            assert_eq!(
+                realm_allowed(&u(request), realm),
+                want,
+                "{request} / {realm}"
             );
         }
     }

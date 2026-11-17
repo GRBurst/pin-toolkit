@@ -5,7 +5,7 @@
 use pin_core::gitlab::GitLabClient;
 use pin_core::oci::image_ref::ImageRef;
 use pin_core::oci::registry::{Creds, RegistryClient};
-use wiremock::matchers::{any, method, path};
+use wiremock::matchers::{any, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -130,4 +130,63 @@ async fn gitlab_redirect_same_origin_followed() {
         .await;
     let c = GitLabClient::new(a.uri(), Some("glpat-SECRET-VALUE-R".to_string()), false);
     assert_eq!(c.resolve("g/p", "v1").await.unwrap(), SHA);
+}
+
+fn reg_r(a: &MockServer) -> (RegistryClient, ImageRef) {
+    let c = RegistryClient::new(
+        Creds::none(),
+        std::collections::HashMap::from([("reg.example".to_string(), a.uri())]),
+    );
+    (c, ImageRef::parse("reg.example/r:1").unwrap())
+}
+
+#[tokio::test]
+async fn list_tags_cross_origin_link_not_followed() {
+    let a = MockServer::start().await;
+    let b = MockServer::start().await;
+    untouched(&b).await;
+    Mock::given(method("GET"))
+        .and(path("/v2/r/tags/list"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"tags": ["1"]}))
+                .insert_header(
+                    "link",
+                    format!(r#"<{}/v2/r/tags/list?last=1>; rel="next""#, b.uri()),
+                ),
+        )
+        .mount(&a)
+        .await;
+    let (c, r) = reg_r(&a);
+    let err = c.list_tags(&r).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "unresolved: r: tag list next page is on another origin"
+    );
+}
+
+/// Guard: a Hub-style relative `Link` stays on the base origin and is
+/// followed.
+#[tokio::test]
+async fn list_tags_relative_link_followed() {
+    let a = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/r/tags/list"))
+        .and(query_param("n", "1000"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"tags": ["1"]}))
+                .insert_header("link", r#"</v2/r/tags/list?last=1>; rel="next""#),
+        )
+        .mount(&a)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/r/tags/list"))
+        .and(query_param("last", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"tags": ["2"]})))
+        .expect(1)
+        .mount(&a)
+        .await;
+    let (c, r) = reg_r(&a);
+    assert_eq!(c.list_tags(&r).await.unwrap(), vec!["1", "2"]);
 }
