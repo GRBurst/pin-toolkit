@@ -409,7 +409,7 @@ pub(crate) fn sanitise_www(www: &str) -> String {
 /// letter mark, the zero-width and directional marks, the bidi embeddings,
 /// overrides and isolates, the invisible operators, the BOM and the
 /// interlinear annotation controls.
-fn is_invisible_format(c: char) -> bool {
+pub(crate) fn is_invisible_format(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'

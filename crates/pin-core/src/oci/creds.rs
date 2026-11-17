@@ -278,10 +278,17 @@ pub(crate) fn read_auth_files(
     (files, searched)
 }
 
-/// A raw key as printed in a debug line: control characters become `?`.
+/// A raw key as printed in a debug line: control, bidi and invisible
+/// format characters become `?` (as in the `www-authenticate` line).
 fn printable(raw: &str) -> String {
     raw.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
+        .map(|c| {
+            if c.is_control() || crate::net::http::is_invisible_format(c) {
+                '?'
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -804,6 +811,11 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with("creds h/r: T3 "), "{lines:?}");
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn debug_key_printable() {
+        assert_eq!(printable("h/a\u{1b}[31m\u{202E}b"), "h/a?[31m?b");
     }
 
     #[test]
