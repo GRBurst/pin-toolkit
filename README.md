@@ -84,7 +84,7 @@ programs.pin-toolkit = {
 ```
 
 `settings` is written to the global config file `pin-toolkit/config.toml`
-(`version = 1` is added). It takes `json`, `concurrency` and `[hosts]` only;
+(`version = 1` is added). It takes `json`, `concurrency`, `walk` and `[hosts]` only;
 `update`, `release_age`, `plugins` and `version` belong in a repository's
 `.pin-toolkit.toml`. The `*-env` host values are environment-variable **names**: a value
 that is not a valid variable name (for example a pasted `glpat-…` token with a
@@ -199,11 +199,15 @@ pin-toolkit plugins                          # compiled-in plugins, kinds, enabl
 pin-toolkit config show [--origin]           # the effective configuration
 ```
 
-- `PATHS` — files or directories. Default: the git root (the first
-  ancestor of the current directory that contains `.git`), else the
-  current directory. Without paths the whole repository is walked, also
-  from a subdirectory; paths are shown relative to the current directory
-  (`../.gitlab-ci.yml`). See [Which files are pinned](#which-files-are-pinned).
+- `PATHS` — files or directories. Default: the current directory is
+  walked (a subfolder walks only that subtree). `--repo-root` walks the
+  git root instead (the first ancestor of the current directory that
+  contains `.git`; else the current directory) and takes no paths:
+  `pin-toolkit --repo-root a.yml` exits `2` with
+  `pin-toolkit: --repo-root takes no paths (it chooses where the walk starts)`.
+  Paths are shown relative to the current directory (`../.gitlab-ci.yml`);
+  `files` globs, `ignore` patterns and `.pin-toolkit.toml` are relative to
+  the git root, in both cases. See [Which files are pinned](#which-files-are-pinned).
 - A plugin subcommand must come **before** the paths:
   `pin-toolkit a.yml gitlab-ci` treats `gitlab-ci` as a path, so it is an
   all-plugins run that fails with `no plugin claims …` (exit `2`).
@@ -228,6 +232,8 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--kind <P:K=on\|off>` | turn one kind on or off, repeatable (e.g. `--kind gitlab-ci:service=off`) |
 | `--config <FILE>` | repository config file (default: `.pin-toolkit.toml` at the git root); the [global config file](#global-config-file) is read separately |
 | `--no-config` | read neither the repository config nor the [global config file](#global-config-file) |
+| `--repo-root` | walk the git root instead of the current directory (takes no PATHS; see [Which files are pinned](#which-files-are-pinned)) |
+| `--no-gitignore` | also walk git-ignored files (`.gitignore`, `.git/info/exclude`, git's global excludes); `[walk] gitignore = false` and `PIN_TOOLKIT_GITIGNORE=false` do the same; `.ignore` files still hide |
 | `--gitlab-host <H>` | primary GitLab host (default: `PIN_TOOLKIT_GITLAB_HOST`, `GITLAB_URI`, `CI_SERVER_HOST`, else `gitlab.com`; see [GitLab hosts and auth](#gitlab-hosts-and-auth)) |
 
 Flags are presence-only (there is no `--no-update`; use
@@ -261,19 +267,27 @@ pinned: 0, ok: 0, updated: 2, skipped: 0, unresolved: 0
 output and exit codes. The `pin-ci` alias is kept as one dispatch entry;
 the Nix package and the release tarballs ship the symlinks. Elsewhere (for
 example `cargo install`), create one by hand (`ln -s pin-toolkit pin-ci`). `pin-ci` has no legacy mode: without paths it
-walks the repository (there is no `ci/.gitlab-ci.yml` default any more),
+walks the current directory (there is no `ci/.gitlab-ci.yml` default any more),
 and it accepts any explicit file. Usage and help texts always say
 `pin-toolkit`. `pin-helm` (a known plugin that is not built) exits `2` with
 `plugin helm not in this build`.
 
 ### Which files are pinned
 
-- **Walk.** A directory (the default git root, or one passed as a path) is
-  walked with the `ignore` crate's defaults: `.ignore` files and, inside a
-  git repository, `.gitignore`, `.git/info/exclude` and the user's global
-  gitignore are honoured, so results can differ per machine. Hidden files are walked
-  (`.gitlab-ci.yml`, `.gitlab/`); `.git` is skipped. Symlinks are not
-  followed during a walk; a symlink passed explicitly is used as given.
+- **Walk start.** Without PATHS the walk starts at the current directory,
+  so from `ci/` only `ci/` is walked; `--repo-root` starts at the git root
+  instead. A directory passed as a path is walked the same way.
+- **Gitignore.** Inside a git repository `.gitignore`, `.git/info/exclude`
+  and the user's global gitignore are honoured, so results can differ per
+  machine. `[walk] gitignore = false` (global or repo file),
+  `PIN_TOOLKIT_GITIGNORE=false` and `--no-gitignore` walk git-ignored files
+  too. A `.ignore` file is always honoured, so it is the escape hatch that
+  hides files whatever the gitignore setting.
+- **Ignored directories.** A walk that starts inside an ignored directory
+  lists its files (you asked from there); deeper ignored paths stay hidden.
+- Hidden files are walked (`.gitlab-ci.yml`, `.gitlab/`); `.git` is
+  skipped. Symlinks are not followed during a walk; a symlink passed
+  explicitly is used as given.
 - **Globs.** Each walked file is matched against the `files` globs of
   every enabled plugin, **relative to the git root** (also for an explicit
   directory such as `ci/`). gitlab-ci defaults:
@@ -421,6 +435,8 @@ files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]   # repl
 ignore = ["registry.example.com/legacy/*"]    # references never touched
 gitlab-hosts = ["gitlab.com", "gitlab.example.com"]   # hosts to resolve; never credentials
 kinds = { image = true, service = true, component = true, include = true, helm-oci = true }
+[walk]
+gitignore = true                              # false: also walk git-ignored files (= --no-gitignore)
 [plugins.helm]                                # accepted and validated, unused until helm is built
 run = true
 kinds = { chart-dependency = true, values-image = true, helmfile-release = true }
@@ -472,14 +488,18 @@ layer; an unreadable or invalid one exits `2` naming the path (shown
 relative to the current directory, like the repo file).
 
 The file may set only the scalar keys `version`, `json` and
-`concurrency` and the `[hosts]` table — not `update`, `release_age` or
-`[plugins]` (those are repository-level; an unknown key exits `2`):
+`concurrency` and the `[walk]` and `[hosts]` tables — not `update`,
+`release_age` or `[plugins]` (those are repository-level; an unknown key
+exits `2`):
 
 ```toml
 version = 1              # required, must be 1
 
 concurrency = 2          # = --concurrency (default 4)
 json = true              # = --json
+
+[walk]
+gitignore = false        # = --no-gitignore (default true)
 
 [hosts.<host>]           # one table per host, a plain host with optional :port
 kind = "gitlab"          # "gitlab" | "helm-repo" | "oci"
@@ -540,6 +560,7 @@ update.major = false  # default
 release-age.min-days = 0  # default
 release-age.unknown = allow  # default
 concurrency = 2  # global
+walk.gitignore = true  # default
 json = false  # default
 gitlab-host = gitlab.com  # default
 plugins.gitlab-ci.run = true  # default
@@ -571,6 +592,7 @@ Paths are shown relative to the current directory — in this example
 | `PIN_TOOLKIT_MIN_AGE_DAYS` | `--min-age-days` | number |
 | `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN` | `release_age.unknown` | `allow`, `block` (any case) |
 | `PIN_TOOLKIT_CONCURRENCY` | `--concurrency` | number |
+| `PIN_TOOLKIT_GITIGNORE` | `[walk] gitignore` (`--no-gitignore`) | boolean |
 | `PIN_TOOLKIT_ONLY`, `PIN_TOOLKIT_SKIP` | `--only`, `--skip` | comma list of plugin ids (as on the CLI) |
 | `PIN_TOOLKIT_GITLAB_HOST` | `--gitlab-host` | host |
 | `PIN_TOOLKIT_CONFIG` | repo config path (below `--config`) | path |
