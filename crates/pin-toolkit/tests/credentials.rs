@@ -491,3 +491,97 @@ async fn untrusted_host_primary_failure_keeps_its_text() {
         "stdout: {stdout}"
     );
 }
+
+// ---- G1 (C3b): the include form of a component follows the same credential
+// rules. `pin_ci` / `failing_ci` are `pin` / `failing_component` with the
+// `.gitlab-ci.yml` text as a parameter (planner's call: duplicated lines
+// instead of a refactor of the helpers ten existing tests use).
+
+async fn pin_ci(
+    name: &str,
+    ci_text: &str,
+    extra: &str,
+    args: &[&str],
+    vars: &[(&str, &str)],
+    a: &MockServer,
+    b: &MockServer,
+) {
+    let root = repo(name);
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        &format!("version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{extra}\"]\n"),
+    );
+    write(&root, ".gitlab-ci.yml", ci_text);
+    let argv: Vec<&str> = std::iter::once("pin-toolkit")
+        .chain(args.iter().copied())
+        .collect();
+    let bases = BTreeMap::from([(A.to_string(), a.uri()), (B.to_string(), b.uri())]);
+    let out = run_tuned(&root, &argv, vars, |env| env.base_urls.gitlab = bases).await;
+    assert_eq!(
+        out.code, 0,
+        "stdout: {}\nstderr: {}",
+        out.stdout, out.stderr
+    );
+    assert!(
+        out.stdout
+            .ends_with("pinned: 2, ok: 0, updated: 0, skipped: 0, unresolved: 0\n"),
+        "both rows pinned: {}",
+        out.stdout
+    );
+}
+
+async fn failing_ci(name: &str, ci_text: &str, host: &str, args: &[&str]) -> (String, String) {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    for server in [&a, &b] {
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(server)
+            .await;
+    }
+    let xdg = repo(&format!("{name}-xdg"));
+    let xdg = xdg.to_str().unwrap().to_string();
+    let root = repo(name);
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        &format!("version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{host}\"]\n"),
+    );
+    write(&root, ".gitlab-ci.yml", ci_text);
+    let argv: Vec<&str> = ["pin-toolkit", "--gitlab-host", A]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    let bases = BTreeMap::from([(A.to_string(), a.uri()), (B.to_string(), b.uri())]);
+    let out = run_tuned(&root, &argv, &[("XDG_CONFIG_HOME", &xdg)], |env| {
+        env.base_urls.gitlab = bases;
+        // `--no-config` skips the repo file, so the host is added here.
+        env.gitlab.hosts.insert(host.to_string());
+    })
+    .await;
+    (out.stdout, xdg)
+}
+
+/// D37 for the include form (as `ci_job_token_never_sent_to_another_host`):
+/// the job token goes only to `CI_SERVER_HOST`, where the component lives.
+#[tokio::test]
+async fn include_component_job_token_only_to_ci_server_host() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    require(&a, "JOB-TOKEN", "jt").await;
+    forbid(&b, "JOB-TOKEN").await;
+    allow(&b).await;
+    let vars = [("CI_JOB_TOKEN", "jt"), ("CI_SERVER_HOST", A)];
+    let ci = format!("include:\n  - project: g/p\n    ref: main\n  - component: {A}/g/q/c@main\n");
+    pin_ci("cred-inc-job", &ci, A, &["--gitlab-host", B], &vars, &a, &b).await;
+}
+
+/// D45 for the include form (as `untrusted_host_failure_names_the_global_config`).
+#[tokio::test]
+async fn include_component_untrusted_host_names_the_global_config() {
+    let ci = format!("include:\n  - component: {B}/g/q/c@main\n");
+    let (stdout, xdg) = failing_ci("cred-inc-untrusted", &ci, B, &[]).await;
+    let want = format!(
+        "unresolved ({B}: not trusted for credentials — bind it in {xdg}/pin-toolkit/config.toml)"
+    );
+    assert!(stdout.contains(&want), "want `{want}` in: {stdout}");
+}
