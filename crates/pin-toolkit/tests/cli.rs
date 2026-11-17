@@ -146,6 +146,7 @@ fn gitlab_ci_defaults() -> &'static str {
             "plugins.gitlab-ci.run = true\n",
             "plugins.gitlab-ci.files = [\".gitlab-ci.yml\", \"**/*.gitlab-ci.yml\", \".gitlab/ci/**/*.yml\"]\n",
             "plugins.gitlab-ci.ignore = []\n",
+            "plugins.gitlab-ci.image-paths = []\n",
             "plugins.gitlab-ci.kinds.image = true\n",
             "plugins.gitlab-ci.kinds.service = true\n",
             "plugins.gitlab-ci.kinds.component = true\n",

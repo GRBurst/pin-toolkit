@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use pin_core::plugin::ImagePaths;
 use pin_core::run::{AgePolicy, valid_gitlab_host};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -70,6 +71,8 @@ struct GitlabCiTable {
     #[serde(default)]
     kinds: BTreeMap<String, bool>,
     gitlab_hosts: Option<Vec<String>>,
+    #[serde(default)]
+    image_paths: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -174,12 +177,15 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
                 "invalid GitLab host `{h}` in plugins.gitlab-ci.gitlab-hosts"
             )));
         }
+        ImagePaths::parse_all(t.image_paths.iter().map(String::as_str))
+            .map_err(|e| fatal(format!("plugins.gitlab-ci.image-paths: {e}")))?;
         let pl = PluginLayer {
             run: t.run,
             files: t.files,
             ignore: t.ignore,
             kinds: t.kinds,
             gitlab_hosts: t.gitlab_hosts,
+            image_paths: t.image_paths,
             options: None,
         };
         layer.plugins.insert("gitlab-ci".into(), pl);
@@ -206,6 +212,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             ignore: t.ignore,
             kinds: t.kinds,
             gitlab_hosts: None,
+            image_paths: Vec::new(),
             options: (!options.is_empty()).then_some(options),
         };
         layer.plugins.insert("helm".into(), pl);
@@ -217,6 +224,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             ignore: t.ignore,
             kinds: t.kinds,
             gitlab_hosts: None,
+            image_paths: Vec::new(),
             options: None,
         };
         layer.plugins.insert("github-actions".into(), pl);
@@ -318,6 +326,7 @@ kinds = { action = true, docker-action = true, container = true }
                     ".gitlab/ci/**/*.yml",
                 ])),
                 ignore: strings(&["registry.example.com/legacy/*"]),
+                image_paths: Vec::new(),
                 kinds: kinds(&["image", "service", "component", "include", "helm-oci"]),
                 gitlab_hosts: Some(strings(&["gitlab.com", "gitlab.example.com"])),
                 options: None,

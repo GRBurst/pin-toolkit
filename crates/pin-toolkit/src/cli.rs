@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use pin_core::plugin::ImagePaths;
 use pin_core::run::valid_gitlab_host;
 
 use crate::config::repo::{unknown_kind, unknown_plugin};
@@ -105,6 +106,9 @@ pub struct Opts {
     /// Walk git-ignored files too (`[walk] gitignore = false`)
     #[arg(long, global = true)]
     pub no_gitignore: bool,
+    /// Pin an image-valued key too (gitlab-ci `image-paths`; repeatable)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub image_path: Vec<String>,
     /// Primary GitLab host (default: GITLAB_URI, else CI_SERVER_HOST, else
     /// gitlab.com)
     #[arg(long, global = true, value_name = "H")]
@@ -216,6 +220,15 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         gitlab_host: o.gitlab_host.clone(),
         ..Layer::default()
     };
+    if !o.image_path.is_empty() {
+        ImagePaths::parse_all(o.image_path.iter().map(String::as_str))
+            .map_err(|e| Fatal(format!("--image-path: {e}")))?;
+        layer
+            .plugins
+            .entry("gitlab-ci".into())
+            .or_default()
+            .image_paths = o.image_path.clone();
+    }
     for v in &o.kind {
         let (id, kind, on) = parse_kind(v)?;
         layer
@@ -252,6 +265,7 @@ fn parse_kind(v: &str) -> Result<(&str, &str, bool), Fatal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::PluginLayer;
 
     fn os(v: &[&str]) -> Vec<OsString> {
         v.iter().map(OsString::from).collect()
@@ -281,6 +295,20 @@ mod tests {
                 &["--dry-run"],
                 Layer {
                     dry_run: Some(true),
+                    ..Layer::default()
+                },
+            ),
+            (
+                &["--image-path", "c.*"],
+                Layer {
+                    plugins: [(
+                        "gitlab-ci".to_string(),
+                        PluginLayer {
+                            image_paths: vec!["c.*".to_string()],
+                            ..PluginLayer::default()
+                        },
+                    )]
+                    .into(),
                     ..Layer::default()
                 },
             ),

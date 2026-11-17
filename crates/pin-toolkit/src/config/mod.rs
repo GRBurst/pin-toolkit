@@ -69,6 +69,8 @@ pub struct PluginLayer {
     pub kinds: BTreeMap<String, bool>,
     /// gitlab-ci: hosts to resolve (replaces lower layers' lists).
     pub gitlab_hosts: Option<Vec<String>>,
+    /// gitlab-ci: `image-paths` (design §4), concatenated, de-duplicated.
+    pub image_paths: Vec<String>,
     /// Plugin options without a toolkit field yet (helm `values`,
     /// `helmfile`, `aliases`): validated, unused until the plugin exists.
     pub options: Option<toml::Table>,
@@ -160,6 +162,11 @@ impl PluginLayer {
         over(&mut self.run, &h.run);
         over(&mut self.files, &h.files);
         self.ignore.extend(h.ignore.iter().cloned());
+        for p in &h.image_paths {
+            if !self.image_paths.contains(p) {
+                self.image_paths.push(p.clone());
+            }
+        }
         self.kinds
             .extend(h.kinds.iter().map(|(k, on)| (k.clone(), *on)));
         over(&mut self.gitlab_hosts, &h.gitlab_hosts);

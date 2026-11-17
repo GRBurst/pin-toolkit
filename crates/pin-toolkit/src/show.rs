@@ -163,6 +163,12 @@ fn plugin(
         });
         out.push(&key("ignore"), list(&pl.ignore), joined(&layers));
     }
+    if (built.is_some() && id == "gitlab-ci") || !pl.image_paths.is_empty() {
+        let layers = origins_of(&l.layers, |x| {
+            x.plugins.get(id).is_some_and(|x| !x.image_paths.is_empty())
+        });
+        out.push(&key("image-paths"), list(&pl.image_paths), joined(&layers));
+    }
     // The compiled kinds (in the plugin's order), then the other kinds the
     // config sets (known, not compiled in yet).
     let mut kinds: Vec<(String, bool)> = built.map_or_else(Vec::new, |p| {
@@ -398,6 +404,7 @@ mod tests {
                 "plugins.gitlab-ci.run = true",
                 r#"plugins.gitlab-ci.files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]"#,
                 "plugins.gitlab-ci.ignore = []",
+                "plugins.gitlab-ci.image-paths = []",
                 "plugins.gitlab-ci.kinds.image = true",
                 "plugins.gitlab-ci.kinds.service = true",
                 "plugins.gitlab-ci.kinds.component = true",
@@ -449,6 +456,7 @@ mod tests {
                 // A TOML literal string where a basic one would need escapes.
                 r#"plugins.gitlab-ci.files = ["ci/*.yml", 'q"x']"#,
                 r#"plugins.gitlab-ci.ignore = ["a/*", "b/*"]"#,
+                "plugins.gitlab-ci.image-paths = []",
                 "plugins.gitlab-ci.kinds.image = false",
                 "plugins.gitlab-ci.kinds.service = true",
                 "plugins.gitlab-ci.kinds.component = true",
@@ -757,6 +765,7 @@ mod tests {
                 "plugins.gitlab-ci.run = true  # default",
                 r#"plugins.gitlab-ci.files = ["ci/*.yml"]  # repo"#,
                 r#"plugins.gitlab-ci.ignore = ["r/*"]  # repo"#,
+                "plugins.gitlab-ci.image-paths = []  # default",
                 "plugins.gitlab-ci.kinds.image = false  # cli",
                 "plugins.gitlab-ci.kinds.service = true  # default",
                 "plugins.gitlab-ci.kinds.component = true  # default",
@@ -769,6 +778,34 @@ mod tests {
             render(&none, "gitlab.com", true)
                 .contains("plugins.gitlab-ci.ignore = []  # default\n"),
             "no layer contributes"
+        );
+    }
+
+    /// M5b: `image-paths` shows the concatenated list with its layers.
+    #[cfg(feature = "gitlab-ci")]
+    #[test]
+    fn origin_gitlab_ci_image_paths() {
+        let repo = plugin_layer(
+            "gitlab-ci",
+            PluginLayer {
+                image_paths: strings(&["spec.inputs.image.default"]),
+                ..PluginLayer::default()
+            },
+        );
+        let cli = plugin_layer(
+            "gitlab-ci",
+            PluginLayer {
+                image_paths: strings(&["include.*.inputs.image"]),
+                ..PluginLayer::default()
+            },
+        );
+        let l = loaded(None, None, vec![(Origin::Repo, repo), (Origin::Cli, cli)]);
+        assert!(
+            render(&l, "gitlab.com", true).contains(
+                r#"plugins.gitlab-ci.image-paths = ["spec.inputs.image.default", "include.*.inputs.image"]  # repo+cli"#
+            ),
+            "{}",
+            render(&l, "gitlab.com", true)
         );
     }
 

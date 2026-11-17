@@ -448,6 +448,56 @@ fn global_precedence_global_repo_env_cli() {
 
 /// M1.T4: `walk.gitignore` folds global < repo < env < CLI; `[walk]` takes
 /// no other key.
+/// M5b: `image-paths` concatenates repo then CLI, de-duplicated in order.
+#[test]
+fn image_paths_repo_and_cli_append() {
+    let root = repo("layers-image-paths");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[plugins.gitlab-ci]\nimage-paths = [\"a.b\"]\n",
+    );
+    let paths = |argv: &[&str]| {
+        load_in(&root, &root, argv, &[])
+            .unwrap()
+            .plugins
+            .get("gitlab-ci")
+            .map(|p| p.image_paths.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(paths(&["pin-toolkit"]), ["a.b"], "repo only");
+    assert_eq!(
+        paths(&["pin-toolkit", "--image-path", "c.*"]),
+        ["a.b", "c.*"],
+        "CLI appended"
+    );
+    assert_eq!(
+        paths(&["pin-toolkit", "--image-path", "a.b", "--image-path", "c.*"]),
+        ["a.b", "c.*"],
+        "repeating a.b is de-duplicated"
+    );
+}
+
+/// M5b: an invalid path is fatal, from the repo file or from the CLI.
+#[test]
+fn image_paths_invalid_is_fatal() {
+    let root = repo("layers-image-paths-bad");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[plugins.gitlab-ci]\nimage-paths = [\"a..b\"]\n",
+    );
+    let err = load_in(&root, &root, &["pin-toolkit"], &[]).unwrap_err();
+    assert!(
+        err.0
+            .contains(r#"plugins.gitlab-ci.image-paths: invalid path "a..b": empty segment"#),
+        "{err}"
+    );
+    write(&root, ".pin-toolkit.toml", "version = 1\n");
+    let err = load_in(&root, &root, &["pin-toolkit", "--image-path", "im*ge"], &[]).unwrap_err();
+    assert!(err.0.contains(r#""*" must be a whole segment"#), "{err}");
+}
+
 #[test]
 fn walk_gitignore_layers() {
     let root = repo("layers-walk-gitignore");
