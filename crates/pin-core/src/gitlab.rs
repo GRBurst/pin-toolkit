@@ -319,7 +319,13 @@ impl GitLabClient {
                 StatusCode::TOO_MANY_REQUESTS => {
                     "gitlab api: rate limited (429), retry later".to_string()
                 }
-                _ => format!("gitlab api: {status}"),
+                _ => format!(
+                    "gitlab api: {status}{}",
+                    crate::net::http::refused_redirect(
+                        crate::net::http::Redirects::SameOrigin,
+                        &resp
+                    )
+                ),
             };
             return Err(Lookup::Error(GitLabError::Unresolved(msg)));
         }

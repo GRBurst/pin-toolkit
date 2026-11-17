@@ -77,6 +77,44 @@ pub(crate) fn realm_allowed(request: &reqwest::Url, realm: &str) -> bool {
     }
 }
 
+/// Why a client of `kind` did not follow a `status` redirect from `from`
+/// to `location`: `redirect to {origin} refused ({why})`, the origin
+/// without userinfo, path or query. `None` for a status that tower-http
+/// never follows or a `location` that does not resolve.
+pub(crate) fn refusal(
+    kind: Redirects,
+    from: &reqwest::Url,
+    location: &str,
+    status: u16,
+) -> Option<String> {
+    if !matches!(status, 301..=303 | 307 | 308) {
+        return None;
+    }
+    let next = from.join(location).ok()?;
+    let why = if from.scheme() == "https" && next.scheme() != "https" {
+        "https to http"
+    } else if follow(kind, from, &next, status, 1) {
+        "more than 10 redirects"
+    } else {
+        "credentials stay on their origin"
+    };
+    Some(format!(
+        "redirect to {} refused ({why})",
+        next.origin().ascii_serialization()
+    ))
+}
+
+/// The error-text suffix for a redirect response a client of `kind`
+/// returned instead of following: `": {refusal}"`, else empty (L3).
+pub(crate) fn refused_redirect(kind: Redirects, resp: &reqwest::Response) -> String {
+    resp.headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|loc| refusal(kind, resp.url(), loc, resp.status().as_u16()))
+        .map(|r| format!(": {r}"))
+        .unwrap_or_default()
+}
+
 /// The client builder for registry and GitLab clients: 30 s timeout, the
 /// redirect policy of `kind`, no `Referer` on a followed redirect. A build
 /// error is `"http client: {e}"`.
@@ -307,6 +345,51 @@ mod tests {
                 follow(kind, &u(prev), &u(next), status, hops),
                 want,
                 "{kind:?} {prev} -> {next} {status} hops {hops}"
+            );
+        }
+    }
+
+    #[test]
+    fn refusal_table() {
+        use Redirects::{Registry, SameOrigin, Token};
+        let rows: [(Redirects, &str, &str, u16, Option<&str>); 7] = [
+            (
+                Registry,
+                "https://a/x",
+                "http://a/y",
+                302,
+                Some("redirect to http://a refused (https to http)"),
+            ),
+            (
+                Token,
+                "https://a/x",
+                "https://u:p@b:8443/t?secret=1#f",
+                307,
+                Some("redirect to https://b:8443 refused (credentials stay on their origin)"),
+            ),
+            (
+                SameOrigin,
+                "https://a/x",
+                "https://b/x",
+                302,
+                Some("redirect to https://b refused (credentials stay on their origin)"),
+            ),
+            (
+                SameOrigin,
+                "https://a:5000/x",
+                "/y?token=SECRET",
+                301,
+                Some("redirect to https://a:5000 refused (more than 10 redirects)"),
+            ),
+            (Registry, "https://a/x", "https://b/y", 200, None),
+            (Registry, "https://a/x", "https://b/y", 300, None),
+            (Registry, "https://a/x", "http://[::1", 302, None),
+        ];
+        for (kind, from, location, status, want) in rows {
+            assert_eq!(
+                refusal(kind, &u(from), location, status).as_deref(),
+                want,
+                "{kind:?} {from} -> {location} {status}"
             );
         }
     }

@@ -412,11 +412,20 @@ impl RegistryClient {
                         Err(RegError::Unresolved("authentication failed".to_string()))
                     }
                     StatusCode::NOT_FOUND => Err(not_found()),
-                    s => Err(RegError::Network(format!("{s} at {path}"))),
+                    s => Err(RegError::Network(format!(
+                        "{s} at {path}{}",
+                        crate::net::http::refused_redirect(
+                            crate::net::http::Redirects::Registry,
+                            &retry
+                        )
+                    ))),
                 }
             }
             StatusCode::NOT_FOUND => Err(not_found()),
-            s => Err(RegError::Network(format!("{s} at {path}"))),
+            s => Err(RegError::Network(format!(
+                "{s} at {path}{}",
+                crate::net::http::refused_redirect(crate::net::http::Redirects::Registry, &first)
+            ))),
         }
     }
 
@@ -453,7 +462,13 @@ impl RegistryClient {
                     r.effective_tag()
                 )))
             } else {
-                Err(RegError::Network(format!("{status} at {path}")))
+                Err(RegError::Network(format!(
+                    "{status} at {path}{}",
+                    crate::net::http::refused_redirect(
+                        crate::net::http::Redirects::Registry,
+                        &resp
+                    )
+                )))
             };
         }
         let body = resp
@@ -620,7 +635,13 @@ impl RegistryClient {
                 return Ok(BTreeMap::new());
             }
             if !status.is_success() {
-                return Err(RegError::Unresolved(format!("hub api: {status} at {url}")));
+                return Err(RegError::Unresolved(format!(
+                    "hub api: {status} at {url}{}",
+                    crate::net::http::refused_redirect(
+                        crate::net::http::Redirects::Registry,
+                        &resp
+                    )
+                )));
             }
             let text = resp
                 .text()
@@ -680,7 +701,15 @@ impl RegistryClient {
                     return Err(RegError::Unresolved("authentication failed".to_string()));
                 }
                 s if s.is_success() => {}
-                s => return Err(RegError::Network(format!("{s} at {url}"))),
+                s => {
+                    return Err(RegError::Network(format!(
+                        "{s} at {url}{}",
+                        crate::net::http::refused_redirect(
+                            crate::net::http::Redirects::Registry,
+                            &resp
+                        )
+                    )));
+                }
             }
             // `text()` consumes the response; take the `Link` header first.
             let next_link = resp.headers().get(reqwest::header::LINK).cloned();
@@ -784,7 +813,8 @@ impl RegistryClient {
         }
         if !status.is_success() {
             return Err(RegError::Unresolved(format!(
-                "token endpoint returned {status} at {realm}"
+                "token endpoint returned {status} at {realm}{}",
+                crate::net::http::refused_redirect(crate::net::http::Redirects::Token, &resp)
             )));
         }
         // reqwest's `json()` method needs its `json` feature (not enabled);

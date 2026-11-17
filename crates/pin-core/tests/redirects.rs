@@ -59,8 +59,10 @@ async fn token_redirect_307_cross_origin_not_followed() {
     assert_eq!(
         err.to_string(),
         format!(
-            "unresolved: token endpoint returned 307 Temporary Redirect at {}/token",
-            a.uri()
+            "unresolved: token endpoint returned 307 Temporary Redirect at {}/token: \
+             redirect to {} refused (credentials stay on their origin)",
+            a.uri(),
+            b.uri()
         )
     );
 }
@@ -80,9 +82,12 @@ async fn gitlab_redirect_cross_origin_not_followed() {
         .await;
     let c = GitLabClient::new(a.uri(), Some("glpat-SECRET-VALUE-R".to_string()), false);
     let err = c.resolve("g/p", "v1").await.unwrap_err();
-    assert!(
-        err.to_string().contains("gitlab api: 302 Found"),
-        "got: {err}"
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "gitlab api: 302 Found: redirect to {} refused (credentials stay on their origin)",
+            b.uri()
+        )
     );
 }
 
@@ -348,4 +353,24 @@ async fn challenge_from_redirect_target_refused_tags() {
         "unresolved: reg.example: challenge from another origin"
     );
     assert!(!err.contains("SECRET-VALUE"));
+}
+
+/// L3: a redirect the client did not follow says so (here the 11th hop of
+/// a same-origin loop on the manifest HEAD).
+#[tokio::test]
+async fn refused_redirect_has_clear_text() {
+    let a = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", MANIFEST))
+        .mount(&a)
+        .await;
+    let err = registry(&a).digest(&alpine()).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "network error: 302 Found at {MANIFEST}: redirect to {} refused (more than 10 redirects)",
+            a.uri()
+        )
+    );
 }
