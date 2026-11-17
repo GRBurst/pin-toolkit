@@ -386,3 +386,145 @@ async fn bearer_token_is_not_replayed_to_another_host() {
 async fn identical_challenge_on_two_hosts_gets_two_tokens() {
     token_stays_with_its_host(true).await;
 }
+
+/// Design §6.2 (D69): host `repo.example` has repo-path logins for
+/// `team-a` and `team-b`, and its registry challenges both repositories
+/// with the same `scope="aws"`. Each repository gets the token its own
+/// login obtained; a token is reused only with the credentials that
+/// obtained it, so the token endpoint sees exactly 2 requests.
+#[tokio::test]
+async fn per_repo_creds_never_share_a_token() {
+    let home = home_with_config(
+        r#"{"auths":{
+            "repo.example/team-a":{"username":"a","password":"pa"},
+            "repo.example/team-b":{"username":"b","password":"pb"}}}"#,
+    );
+    let server = MockServer::start().await;
+    let challenge = format!(
+        r#"Bearer realm="{}/token",service="repo.example",scope="aws""#,
+        server.uri()
+    );
+    for (repo, token, digest) in [("team-a", "TA", D1), ("team-b", "TB", D2)] {
+        Mock::given(method("HEAD"))
+            .and(path(format!("/v2/{repo}/app/manifests/1")))
+            .and(header("authorization", format!("Bearer {token}").as_str()))
+            .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", digest))
+            .mount(&server)
+            .await;
+    }
+    for (user, password, token) in [("a", "pa", "TA"), ("b", "pb", "TB")] {
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .and(query_param("scope", "aws"))
+            .and(basic_auth(user, password))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "token": token })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    // Anything else (the anonymous probe, a wrong token): 401 + challenge.
+    Mock::given(method("HEAD"))
+        .respond_with(ResponseTemplate::new(401).insert_header("www-authenticate", &challenge))
+        .mount(&server)
+        .await;
+    let c = client_for(&server, "repo.example", Creds::load_from(Some(&home)));
+    let ra = ImageRef::parse("repo.example/team-a/app:1").unwrap();
+    let rb = ImageRef::parse("repo.example/team-b/app:1").unwrap();
+    assert_eq!(c.digest(&ra).await, Ok(D1.to_string()));
+    assert_eq!(c.digest(&rb).await, Ok(D2.to_string()));
+    let token_requests = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/token")
+        .count();
+    assert_eq!(token_requests, 2);
+    server.verify().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// JFrog-style Basic challenge, design §6.1: the repo-path entry
+/// `H/docker-local` beats the host entry for `H/docker-local/app`.
+#[tokio::test]
+async fn basic_challenge_uses_repo_path_entry() {
+    let home = home_with_config(
+        r#"{"auths":{
+            "jfrog.example":{"username":"host","password":"hp"},
+            "jfrog.example/docker-local":{"username":"repo","password":"rp"}}}"#,
+    );
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path("/v2/docker-local/app/manifests/1"))
+        .and(basic_auth("repo", "rp"))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", D4))
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .respond_with(
+            ResponseTemplate::new(401).insert_header("www-authenticate", r#"Basic realm="x""#),
+        )
+        .mount(&server)
+        .await;
+    let c = client_for(&server, "jfrog.example", Creds::load_from(Some(&home)));
+    let r = ImageRef::parse("jfrog.example/docker-local/app:1").unwrap();
+    assert_eq!(c.digest(&r).await, Ok(D4.to_string()));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Design §6.1: a repo-path entry covers its own path only. `H/other/app`
+/// and `H/docker-local2/app` (not on a segment boundary) get the host
+/// entry; without a host entry they get the existing basic-login error.
+#[tokio::test]
+async fn repo_path_entry_not_used_for_sibling_repo() {
+    for (with_host_entry, expected) in [
+        (true, Ok(D4.to_string())),
+        (
+            false,
+            Err(pin_core::oci::registry::RegError::Unresolved(
+                "jfrog.example: registry requires basic login — docker login jfrog.example"
+                    .to_string(),
+            )),
+        ),
+    ] {
+        let host_entry = if with_host_entry {
+            r#""jfrog.example":{"username":"host","password":"hp"},"#
+        } else {
+            ""
+        };
+        let home = home_with_config(&format!(
+            r#"{{"auths":{{{host_entry}
+                "jfrog.example/docker-local":{{"username":"repo","password":"rp"}}}}}}"#
+        ));
+        let server = MockServer::start().await;
+        Mock::given(basic_auth("repo", "rp"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .named("repo-path entry sent for a sibling repository")
+            .mount(&server)
+            .await;
+        Mock::given(method("HEAD"))
+            .and(basic_auth("host", "hp"))
+            .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", D4))
+            .mount(&server)
+            .await;
+        Mock::given(method("HEAD"))
+            .respond_with(
+                ResponseTemplate::new(401).insert_header("www-authenticate", r#"Basic realm="x""#),
+            )
+            .mount(&server)
+            .await;
+        let c = client_for(&server, "jfrog.example", Creds::load_from(Some(&home)));
+        for image in [
+            "jfrog.example/other/app:1",
+            "jfrog.example/docker-local2/app:1",
+        ] {
+            let r = ImageRef::parse(image).unwrap();
+            assert_eq!(c.digest(&r).await, expected, "{image}");
+        }
+        server.verify().await;
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

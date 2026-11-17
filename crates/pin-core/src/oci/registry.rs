@@ -160,7 +160,9 @@ impl Creds {
     }
 
     /// Credentials for `host`, if any: static and host-only (T1, then the
-    /// first file whose host `auths` step yields).
+    /// first file whose host `auths` step yields). The registry client
+    /// uses `Creds::lookup`; this stays for tests.
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub fn for_host(&self, host: &str) -> Option<&HostCreds> {
         let host = canonical_host(host);
         self.hosts.get(host).or_else(|| {
@@ -173,7 +175,6 @@ impl Creds {
     /// The credentials for (host, repository) per design §6.1, memoised:
     /// one `creds {host}/{repo}: …` debug line per pair, also under
     /// concurrency (the line is emitted inside the cell's init).
-    #[cfg_attr(not(test), allow(dead_code))] // used from M4a-3
     pub(crate) async fn lookup(&self, host: &str, repo: &str, trace: &Trace) -> Option<Found> {
         let host = canonical_host(host);
         let cell = {
@@ -286,8 +287,8 @@ fn decode_basic_auth(b64: &str) -> Option<(String, String)> {
     (!user.is_empty()).then(|| (user.to_string(), password.to_string()))
 }
 
-/// Token cache key: `[host, realm, service, scope]`.
-type TokenKey = [String; 4];
+/// Token cache key: `[host, realm, service, scope, cred_id]` (design §6.2).
+type TokenKey = [String; 5];
 
 impl fmt::Debug for RegistryClient {
     /// `creds` print redacted; cached bearer tokens are never printed
@@ -421,7 +422,7 @@ impl RegistryClient {
                         reqwest::Method::HEAD,
                         &format!("{base}{path}"),
                         Some(MANIFEST_ACCEPT),
-                        r.host_str(),
+                        r,
                         www,
                         &path,
                     )
@@ -467,11 +468,7 @@ impl RegistryClient {
             return Ok(digest.to_string());
         }
         let resp = self
-            .get_authed(
-                &format!("{base}{path}"),
-                Some(MANIFEST_ACCEPT),
-                r.host_str(),
-            )
+            .get_authed(&format!("{base}{path}"), Some(MANIFEST_ACCEPT), r)
             .await?;
         let status = resp.status();
         if !status.is_success() {
@@ -510,7 +507,7 @@ impl RegistryClient {
         &self,
         url: &str,
         accept: Option<&str>,
-        host: &str,
+        r: &ImageRef,
     ) -> Result<reqwest::Response, RegError> {
         let mut req = self.http.get(url);
         if let Some(accept) = accept {
@@ -533,37 +530,40 @@ impl RegistryClient {
                 "401 without WWW-Authenticate at {url}"
             )));
         };
-        challenge_check(url, first.url(), www, host)?;
-        self.challenge_retry(reqwest::Method::GET, url, accept, host, www, url)
+        challenge_check(url, first.url(), www, r.host_str())?;
+        self.challenge_retry(reqwest::Method::GET, url, accept, r, www, url)
             .await
     }
 
     /// Dispatch a 401 challenge (`www` header) for a request to `url`
     /// (callers check [`challenge_check`] first), returning the
-    /// authenticated retry response:
-    /// - `Bearer realm=…` → the per-host token (cached per host and
-    ///   challenge; the token request itself carries the per-host
-    ///   credential, M4a T1) and
+    /// authenticated retry response. Credentials are looked up by
+    /// (host, repository) of `r` (design §6.1):
+    /// - `Bearer realm=…` → the token (cached per host, challenge and
+    ///   credential identity, design §6.2; the token request itself
+    ///   carries the credential) and
     ///   `Authorization: Bearer` on the retry. The scope is trusted as
     ///   issued by the registry (ECR public uses `scope=aws`, not the
     ///   Docker-Hub `repository:…:pull` grammar).
     /// - `Basic realm=…` → the manifest is retried directly with the
-    ///   per-host Basic login (no token round-trip, JFrog style); a
-    ///   missing or Bearer-only per-host entry fails loud with a
-    ///   `docker login` hint (R1).
+    ///   Basic login (no token round-trip, JFrog style); a missing or
+    ///   Bearer-only entry fails loud with a `docker login` hint (R1).
     /// - any other scheme → the M1 unparseable-challenge error.
     async fn challenge_retry(
         &self,
         method: reqwest::Method,
         url: &str,
         accept: Option<&str>,
-        host: &str,
+        r: &ImageRef,
         www: &str,
         label: &str,
     ) -> Result<reqwest::Response, RegError> {
+        let (host, repo) = (r.host_str(), r.api_repo());
         if let Some((realm, service, scope)) = parse_www_authenticate(www) {
             // D71: the realm was checked by challenge_check.
-            let token = self.cached_token(&scope, &realm, &service, host).await?;
+            let token = self
+                .cached_token(&scope, &realm, &service, host, &repo)
+                .await?;
             return self
                 .retry_request(method, url, accept, format!("Bearer {token}"))
                 .await;
@@ -573,7 +573,8 @@ impl RegistryClient {
             .next()
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic"))
         {
-            return match self.creds.for_host(host) {
+            let found = self.creds.lookup(host, &repo, self.net.trace()).await;
+            return match found.map(|f| f.creds) {
                 Some(HostCreds::Basic { user, password }) => {
                     let mut req = self.http.request(method, url);
                     if let Some(a) = accept {
@@ -704,7 +705,7 @@ impl RegistryClient {
         let mut tags: Vec<String> = Vec::new();
         let mut url = format!("{base}/v2/{repo}/tags/list?n=1000");
         loop {
-            let resp = self.get_authed(&url, None, r.host_str()).await?;
+            let resp = self.get_authed(&url, None, r).await?;
             match resp.status() {
                 StatusCode::NOT_FOUND => {
                     return Err(RegError::Unresolved(format!("{repo} not found")));
@@ -763,29 +764,44 @@ impl RegistryClient {
     }
 
     /// Bearer token for `host`'s challenge `(realm, service, scope)`, from
-    /// the cache or the token endpoint (authed per `host`).
+    /// the cache or the token endpoint, authed with the credentials for
+    /// (`host`, `repo`). The cache key carries the credential identity
+    /// (`Found::id`, `"anonymous"` without credentials, design §6.2), so a
+    /// token is reused only with the credentials that obtained it.
     async fn cached_token(
         &self,
         scope: &str,
         realm: &str,
         service: &str,
         host: &str,
+        repo: &str,
     ) -> Result<String, RegError> {
-        let key: TokenKey = [host, realm, service, scope].map(str::to_string);
+        let found = self.creds.lookup(host, repo, self.net.trace()).await;
+        let cred_id = found.as_ref().map_or("anonymous", |f| f.id.as_str());
+        let key: TokenKey = [host, realm, service, scope, cred_id].map(str::to_string);
         {
             let cache = self.tokens.lock().await;
             if let Some(token) = cache.get(&key) {
                 return Ok(token.clone());
             }
         }
-        let token = self.fetch_token(realm, service, scope, host).await?;
+        let token = self
+            .fetch_token(
+                realm,
+                service,
+                scope,
+                host,
+                found.as_ref().map(|f| &f.creds),
+            )
+            .await?;
         self.tokens.lock().await.insert(key, token.clone());
         Ok(token)
     }
 
-    /// `GET {realm}?service={service}&scope={scope}` with the host's
-    /// credentials: `Basic` -> HTTP Basic auth, `Bearer` ->
-    /// `Authorization: Bearer {token}`, none -> no `Authorization` header.
+    /// `GET {realm}?service={service}&scope={scope}` with `creds` (the
+    /// ones named in the token's cache key): `Basic` -> HTTP Basic auth,
+    /// `Bearer` -> `Authorization: Bearer {token}`, none -> no
+    /// `Authorization` header.
     /// Expects JSON `{"token": ...}` or `{"access_token": ...}`.
     async fn fetch_token(
         &self,
@@ -793,12 +809,13 @@ impl RegistryClient {
         service: &str,
         scope: &str,
         host: &str,
+        creds: Option<&HostCreds>,
     ) -> Result<String, RegError> {
         let mut req = self
             .token_http
             .get(realm)
             .query(&[("service", service), ("scope", scope)]);
-        match self.creds.for_host(host) {
+        match creds {
             Some(HostCreds::Basic { user, password }) => {
                 req = req.basic_auth(user, Some(password));
             }
@@ -1119,7 +1136,7 @@ mod tests {
             HashMap::new(),
         );
         c.tokens.try_lock().unwrap().insert(
-            ["h", "r", "s", "sc"].map(str::to_string),
+            ["h", "r", "s", "sc", "anonymous"].map(str::to_string),
             "tok-s3cr3t".into(),
         );
         let printed = format!("{c:?}");

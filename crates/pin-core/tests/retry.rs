@@ -569,6 +569,8 @@ async fn debug_lines_http_and_retry() {
                 "http HEAD {u}{MANIFEST} -> 401 www-authenticate: {}",
                 bearer_www(&server)
             ),
+            // M4a-3: the token request looks the credentials up first.
+            "creds docker.io/library/alpine: none (searched: T1 env)".to_string(),
             format!(
                 "http GET {u}/token?service=registry.mock&scope=repository%3Alibrary%2Falpine%3Apull -> 200"
             ),

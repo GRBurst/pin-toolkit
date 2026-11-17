@@ -163,7 +163,7 @@ impl Net {
     }
 
     /// The debug-line sink of this client.
-    #[allow(dead_code)] // used from M4a-3
+    #[cfg_attr(not(feature = "oci"), allow(dead_code))] // only the registry uses it
     pub(crate) fn trace(&self) -> &Trace {
         &self.cfg.trace
     }
