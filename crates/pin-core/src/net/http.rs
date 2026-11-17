@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
+use crate::net::{NetConfig, Trace, backoff, retry_after};
+
 /// Which redirects a client follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Redirects {
@@ -66,6 +68,68 @@ pub(crate) fn client(kind: Redirects) -> Result<reqwest::Client, String> {
         }))
         .build()
         .map_err(|e| format!("http client: {e}"))
+}
+
+/// One client's sending path: the retry policy for 429/503 and (M3b) the
+/// debug lines. Clones share the cooldown.
+#[derive(Clone, Default)]
+pub(crate) struct Net {
+    cfg: NetConfig,
+}
+
+impl Net {
+    pub(crate) fn new(cfg: NetConfig) -> Self {
+        Self { cfg }
+    }
+
+    /// The debug-line sink of this client.
+    #[allow(dead_code)] // used from M4a-3
+    pub(crate) fn trace(&self) -> &Trace {
+        &self.cfg.trace
+    }
+
+    /// Send with the retry policy (design §3). Returns the final response
+    /// (any status, so callers keep their error texts) or the transport
+    /// error.
+    pub(crate) async fn send(
+        &self,
+        req: reqwest::RequestBuilder,
+    ) -> reqwest::Result<reqwest::Response> {
+        let (client, request) = req.build_split();
+        let request = request?;
+        let policy = self.cfg.retry;
+        let clock = &self.cfg.clock;
+        let mut waited = Duration::ZERO;
+        let mut attempt: u32 = 1;
+        loop {
+            let resp = client
+                .execute(request.try_clone().expect("buffered body"))
+                .await?;
+            let status = resp.status();
+            if status != reqwest::StatusCode::TOO_MANY_REQUESTS
+                && status != reqwest::StatusCode::SERVICE_UNAVAILABLE
+            {
+                return Ok(resp);
+            }
+            let after = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| retry_after(v, clock.now()));
+            let wait = match after {
+                Some(d) if d > policy.max_retry_after => return Ok(resp),
+                Some(d) => d,
+                None => backoff(&policy, attempt, clock.jitter()),
+            };
+            if attempt >= policy.max_attempts || waited.saturating_add(wait) > policy.budget {
+                return Ok(resp);
+            }
+            drop(resp);
+            clock.sleep(wait).await;
+            waited += wait;
+            attempt += 1;
+        }
+    }
 }
 
 /// Per-`host:port` "not before" times after a scheduled 429/503 retry

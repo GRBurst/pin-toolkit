@@ -301,6 +301,8 @@ pub struct RegistryClient {
     /// only ever replayed to the host that challenged for it (§7.3,
     /// review H1).
     tokens: Arc<Mutex<HashMap<TokenKey, String>>>,
+    /// Retry policy, clock and debug lines for every request (D64).
+    net: crate::net::http::Net,
 }
 
 impl RegistryClient {
@@ -324,7 +326,15 @@ impl RegistryClient {
             base_urls,
             hub_base: None,
             tokens: Arc::new(Mutex::new(HashMap::new())),
+            net: crate::net::http::Net::default(),
         })
+    }
+
+    /// The network configuration (retry policy, clock, debug lines) for
+    /// every request of this client (D64).
+    pub fn with_net(mut self, cfg: crate::net::NetConfig) -> Self {
+        self.net = crate::net::http::Net::new(cfg);
+        self
     }
 
     /// Test hook: point the Docker Hub API (M4b-1 `tag_timestamps`) at a
@@ -357,10 +367,12 @@ impl RegistryClient {
             || RegError::Unresolved(format!("{}:{} not found", r.api_repo(), r.effective_tag()));
 
         let first = self
-            .http
-            .head(format!("{base}{path}"))
-            .header(reqwest::header::ACCEPT, MANIFEST_ACCEPT)
-            .send()
+            .net
+            .send(
+                self.http
+                    .head(format!("{base}{path}"))
+                    .header(reqwest::header::ACCEPT, MANIFEST_ACCEPT),
+            )
             .await
             .map_err(|e| RegError::Network(e.to_string()))?;
 
@@ -461,8 +473,9 @@ impl RegistryClient {
         if let Some(accept) = accept {
             req = req.header(reqwest::header::ACCEPT, accept);
         }
-        let first = req
-            .send()
+        let first = self
+            .net
+            .send(req)
             .await
             .map_err(|e| RegError::Network(e.to_string()))?;
         if first.status() != StatusCode::UNAUTHORIZED {
@@ -560,7 +573,8 @@ impl RegistryClient {
         if let Some(a) = accept {
             req = req.header(reqwest::header::ACCEPT, a);
         }
-        req.send()
+        self.net
+            .send(req)
             .await
             .map_err(|e| RegError::Network(e.to_string()))
     }
