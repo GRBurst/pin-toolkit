@@ -1,7 +1,8 @@
 //! The one HTTP client builder for the registry and GitLab clients, and the
 //! origin rules that keep credentials on their origin (D71, design §3a).
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::time::{Duration, SystemTime};
 
 /// Which redirects a client follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +66,38 @@ pub(crate) fn client(kind: Redirects) -> Result<reqwest::Client, String> {
         }))
         .build()
         .map_err(|e| format!("http client: {e}"))
+}
+
+/// Per-`host:port` "not before" times after a scheduled 429/503 retry
+/// (D64): every later send to that origin waits until then.
+#[cfg_attr(not(test), allow(dead_code))] // used from M3a-2
+#[derive(Debug, Default)]
+pub(crate) struct Cooldown(HashMap<String, SystemTime>);
+
+#[cfg_attr(not(test), allow(dead_code))] // used from M3a-2
+impl Cooldown {
+    /// Keep the later of the existing time and `until` for `key`.
+    pub(crate) fn note(&mut self, key: &str, until: SystemTime) {
+        let slot = self.0.entry(key.to_string()).or_insert(until);
+        if *slot < until {
+            *slot = until;
+        }
+    }
+
+    /// Time left for `key` at `now`; 0 when past or absent.
+    pub(crate) fn remaining(&self, key: &str, now: SystemTime) -> Duration {
+        self.0
+            .get(key)
+            .and_then(|t| t.duration_since(now).ok())
+            .unwrap_or(Duration::ZERO)
+    }
+}
+
+/// The cooldown wait to take: `remaining`, cut to what is left of the
+/// per-request budget (0 when spent).
+#[cfg_attr(not(test), allow(dead_code))] // used from M3a-2
+pub(crate) fn cooldown_wait(remaining: Duration, waited: Duration, budget: Duration) -> Duration {
+    remaining.min(budget.saturating_sub(waited))
 }
 
 #[cfg(test)]
@@ -154,5 +187,28 @@ mod tests {
     fn client_builds() {
         assert!(client(Redirects::Registry).is_ok());
         assert!(client(Redirects::SameOrigin).is_ok());
+    }
+
+    #[test]
+    fn cooldown_keeps_max_and_counts_down() {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let s = Duration::from_secs;
+        let mut c = Cooldown::default();
+        c.note("h:443", t + s(5));
+        c.note("h:443", t + s(3));
+        assert_eq!(c.remaining("h:443", t), s(5));
+        assert_eq!(c.remaining("h:443", t + s(2)), s(3));
+        assert_eq!(c.remaining("h:443", t + s(5)), Duration::ZERO);
+        assert_eq!(c.remaining("h:443", t + s(9)), Duration::ZERO);
+        assert_eq!(c.remaining("other:443", t), Duration::ZERO);
+    }
+
+    #[test]
+    fn cooldown_wait_capped_by_budget() {
+        let s = Duration::from_secs;
+        assert_eq!(cooldown_wait(s(5), s(58), s(60)), s(2));
+        assert_eq!(cooldown_wait(s(5), s(0), s(60)), s(5));
+        assert_eq!(cooldown_wait(s(5), s(60), s(60)), Duration::ZERO);
+        assert_eq!(cooldown_wait(s(5), s(61), s(60)), Duration::ZERO);
     }
 }
