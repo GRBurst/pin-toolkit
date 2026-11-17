@@ -233,6 +233,7 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--config <FILE>` | repository config file (default: `.pin-toolkit.toml` at the git root); the [global config file](#global-config-file) is read separately |
 | `--no-config` | read neither the repository config nor the [global config file](#global-config-file) |
 | `--repo-root` | walk the git root instead of the current directory (takes no PATHS; see [Which files are pinned](#which-files-are-pinned)) |
+| `--image-path <PATH>` | also pin the image-valued key at this dot path (gitlab-ci; repeatable; see [Pinning image inputs](#pinning-image-inputs-image-paths)) |
 | `--no-gitignore` | also walk git-ignored files (`.gitignore`, `.git/info/exclude`, git's global excludes); `[walk] gitignore = false` and `PIN_TOOLKIT_GITIGNORE=false` do the same; `.ignore` files still hide |
 | `--gitlab-host <H>` | primary GitLab host (default: `PIN_TOOLKIT_GITLAB_HOST`, `GITLAB_URI`, `CI_SERVER_HOST`, else `gitlab.com`; see [GitLab hosts and auth](#gitlab-hosts-and-auth)) |
 
@@ -433,6 +434,7 @@ unknown = "allow"                             # "allow" | "block", see Release a
 run = true                                    # false: not run in all-plugins mode
 files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]   # replaces the defaults
 ignore = ["registry.example.com/legacy/*"]    # references never touched
+image-paths = ["spec.inputs.image.default"]   # more image-valued keys to pin (repo file only, see Pinning image inputs)
 gitlab-hosts = ["gitlab.com", "gitlab.example.com"]   # hosts to resolve; never credentials
 kinds = { image = true, service = true, component = true, include = true, helm-oci = true }
 [walk]
@@ -851,6 +853,51 @@ other targets in the file are still written:
   `$XDG_CONFIG_HOME/pin-toolkit/config.toml` when set, else
   `$HOME/.config/pin-toolkit/config.toml` (or `~/.config/…` when neither
   variable is set)
+
+### Pinning image inputs (image-paths)
+
+pin-toolkit does not look for image-valued inputs by their names: a name like
+`image_name: myapp` is not an image. Name the keys to pin in
+`[plugins.gitlab-ci] image-paths` (repo file only) or with `--image-path`.
+
+A component author pins the default of its image input in the component project:
+
+```toml
+# .pin-toolkit.toml in the component project
+[plugins.gitlab-ci]
+files = [".gitlab-ci.yml", "templates/*.yml"]
+image-paths = ["spec.inputs.image.default"]
+```
+
+A consumer pins the image it passes to an include:
+
+```toml
+# .pin-toolkit.toml in the consumer project
+[plugins.gitlab-ci]
+image-paths = ["include.*.inputs.image"]
+```
+
+For one run: `pin-toolkit --image-path spec.inputs.image.default`.
+
+- **Pinning a default changes it for every consumer.** Pin the one input you
+  mean, `spec.inputs.image.default`. Do not write `spec.inputs.*.default`: it
+  pins the default of every input, and the inputs that are not images too.
+- **Syntax.** A path is dot-separated segments. A segment is a key, or `*`,
+  which matches exactly one key or sequence index. The whole path must match,
+  and a key cannot contain `.`, `*` or whitespace. Hidden jobs (names that
+  start with `.`, like `.tpl`) are matched with `*`, as in `*.inputs.image`;
+  list indices such as `[0]` are not supported: write `include.*.x`, not
+  `include[0].x` (that never matches).
+- **Where.** Every YAML document of a matched file is searched.
+- **What.** Only a scalar that matches is pinned, as kind `image`: the same
+  pinning, comments, `--update` and `ignore` rules as `image:`, and
+  `--kind gitlab-ci:image=off` turns it off.
+- **Built-in locations keep their kind.** A value that a built-in rule already
+  claims (`image:`, `services:`, `component:`, the keys of an `include:` mapping)
+  is never pinned twice and never changes kind: `*.services.*` stays `service`,
+  and `include.*.ref` matches no image.
+- **Errors.** An invalid path exits `2`, for example
+  `pin-toolkit: --image-path: invalid path "im*ge": "*" must be a whole segment`.
 
 ### Multi-registry support
 
