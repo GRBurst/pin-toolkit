@@ -580,6 +580,7 @@ gitlab-host = gitlab.com  # default
 plugins.gitlab-ci.run = true  # default
 plugins.gitlab-ci.files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]  # default
 plugins.gitlab-ci.ignore = ["registry.example.com/legacy/*"]  # repo
+plugins.gitlab-ci.image-paths = []  # default
 plugins.gitlab-ci.kinds.image = true  # default
 plugins.gitlab-ci.kinds.service = true  # default
 plugins.gitlab-ci.kinds.component = true  # default
