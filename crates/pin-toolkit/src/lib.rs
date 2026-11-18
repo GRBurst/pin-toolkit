@@ -291,7 +291,7 @@ fn bound_tokens(eff: &Effective, env: &BTreeMap<String, String>) -> BTreeMap<Str
     eff.hosts
         .iter()
         .filter_map(|(host, binding)| match binding {
-            HostBinding::Gitlab { token_env } => env
+            HostBinding::Gitlab { token_env, .. } => env
                 .get(token_env)
                 .filter(|t| !t.is_empty())
                 .map(|t| (host.clone(), t.clone())),
@@ -300,16 +300,14 @@ fn bound_tokens(eff: &Effective, env: &BTreeMap<String, String>) -> BTreeMap<Str
         .collect()
 }
 
-/// The certificates of every `[hosts]` `kind = "oci"` `ca-file` (spec
-/// §7.3, F3), keyed by host. Unreadable or invalid → `hosts."{host}".ca-file:
-/// {path}: {reason}` (exit 2), never the file's content.
+/// The certificates of every `[hosts]` `ca-file` (`kind = "oci"` or
+/// `"gitlab"`; spec §7.3, F3), keyed by host. Unreadable or invalid →
+/// `hosts."{host}".ca-file: {path}: {reason}` (exit 2), never the file's
+/// content.
 fn host_cas(eff: &Effective) -> Result<BTreeMap<String, CaCerts>, Fatal> {
     eff.hosts
         .iter()
-        .filter_map(|(host, binding)| match binding {
-            HostBinding::Oci { ca_file } => Some((host, ca_file)),
-            _ => None,
-        })
+        .filter_map(|(host, binding)| binding.ca_file().map(|path| (host, path)))
         .map(|(host, path)| {
             CaCerts::read(path)
                 .map(|certs| (host.clone(), certs))

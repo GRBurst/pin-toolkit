@@ -23,8 +23,14 @@ use super::{Fatal, Layer};
     deny_unknown_fields
 )]
 pub enum HostBinding {
-    /// A GitLab host: the env var holding its `PRIVATE-TOKEN`.
-    Gitlab { token_env: String },
+    /// A GitLab host: the env var holding its `PRIVATE-TOKEN`, and
+    /// optionally a PEM file of extra CA certificates for that host name
+    /// (as `Oci`'s `ca_file`; F3 review M).
+    Gitlab {
+        token_env: String,
+        #[serde(default)]
+        ca_file: Option<PathBuf>,
+    },
     /// A Helm repository: the env vars holding its basic-auth pair.
     HelmRepo {
         username_env: String,
@@ -34,6 +40,17 @@ pub enum HostBinding {
     /// that host name only (F3, D74). An absolute path; read at the start
     /// of a run, never by `config show` (D50).
     Oci { ca_file: PathBuf },
+}
+
+impl HostBinding {
+    /// The binding's `ca-file`: always for `oci`, optional for `gitlab`.
+    pub fn ca_file(&self) -> Option<&Path> {
+        match self {
+            Self::Gitlab { ca_file, .. } => ca_file.as_deref(),
+            Self::Oci { ca_file } => Some(ca_file),
+            Self::HelmRepo { .. } => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -77,7 +94,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     }
     // F3: a relative path would be read from the cwd (the scanned repo).
     for (host, binding) in file.hosts.iter().flatten() {
-        if let HostBinding::Oci { ca_file } = binding
+        if let Some(ca_file) = binding.ca_file()
             && !ca_file.is_absolute()
         {
             return Err(fatal(format!(
@@ -169,6 +186,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
                 "gitlab.example.com".to_string(),
                 HostBinding::Gitlab {
                     token_env: "GITLAB_EXAMPLE_TOKEN".into(),
+                    ca_file: None,
                 },
             ),
             (
@@ -239,11 +257,6 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
                 "token-env = \"T\"\nusername-env = \"U\"\n",
                 "username-env",
             ),
-            (
-                "gitlab",
-                "token-env = \"T\"\nca-file = \"/ca.pem\"\n",
-                "ca-file",
-            ),
             ("gitlab", "token-env = \"T\"\ntoken = \"secret\"\n", "token"),
             (
                 "helm-repo",
@@ -267,22 +280,56 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
         }
     }
 
+    /// F3 review M: a GitLab host with a private CA keeps its token
+    /// binding and adds an optional `ca-file`; `token-env` stays required.
+    #[test]
+    fn hosts_gitlab_ca_file() {
+        let text = binding("gitlab", "token-env = \"T\"\nca-file = \"/ca.pem\"\n");
+        let want = HostBinding::Gitlab {
+            token_env: "T".into(),
+            ca_file: Some("/ca.pem".into()),
+        };
+        assert_eq!(
+            parse_text(&text).unwrap().hosts,
+            Some([("h.example".to_string(), want.clone())].into())
+        );
+        assert_eq!(want.ca_file(), Some(Path::new("/ca.pem")));
+        let without = HostBinding::Gitlab {
+            token_env: "T".into(),
+            ca_file: None,
+        };
+        assert_eq!(
+            parse_text(&binding("gitlab", "token-env = \"T\"\n"))
+                .unwrap()
+                .hosts,
+            Some([("h.example".to_string(), without.clone())].into())
+        );
+        assert_eq!(without.ca_file(), None);
+        let got = parse_text(&binding("gitlab", "ca-file = \"/ca.pem\"\n"))
+            .expect_err("token-env stays required")
+            .0;
+        assert!(got.contains("missing field `token-env`"), "{got}");
+    }
+
     /// F3: a relative `ca-file` would be read relative to the current
     /// directory, i.e. from the scanned repository (untrusted): rejected
     /// at load, so `config show` (the HM build check) catches it too.
     #[test]
     fn hosts_relative_ca_file() {
-        for path in ["ca.pem", "./certs/ca.pem", "~/ca.pem", ""] {
-            let text = binding("oci", &format!("ca-file = \"{path}\"\n"));
-            assert_eq!(
-                parse_text(&text),
-                Err(Fatal(format!(
-                    "{PATH}: hosts.\"h.example\".ca-file: expected an absolute path, got \"{path}\""
-                ))),
-                "{path}"
-            );
+        for (kind, other) in [("oci", ""), ("gitlab", "token-env = \"T\"\n")] {
+            for path in ["ca.pem", "./certs/ca.pem", "~/ca.pem", ""] {
+                let text = binding(kind, &format!("{other}ca-file = \"{path}\"\n"));
+                assert_eq!(
+                    parse_text(&text),
+                    Err(Fatal(format!(
+                        "{PATH}: hosts.\"h.example\".ca-file: expected an absolute path, got \"{path}\""
+                    ))),
+                    "{kind} {path}"
+                );
+            }
+            let ok = binding(kind, &format!("{other}ca-file = \"/ca.pem\"\n"));
+            assert!(parse_text(&ok).is_ok(), "{kind}");
         }
-        assert!(parse_text(&binding("oci", "ca-file = \"/ca.pem\"\n")).is_ok());
     }
 
     #[test]

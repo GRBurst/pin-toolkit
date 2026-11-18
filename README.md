@@ -565,7 +565,9 @@ Each `[hosts.<host>]` table carries exactly the keys of its kind:
 - `kind = "gitlab"`: `token-env = "ENV"` — the **name** of an
   environment variable that holds the token; its value is sent as
   `PRIVATE-TOKEN` to that host (see
-  [GitLab hosts and auth](#gitlab-hosts-and-auth)).
+  [GitLab hosts and auth](#gitlab-hosts-and-auth)). Optionally
+  `ca-file = "PATH"`, as for `oci`: the CA certificates of a self-hosted
+  GitLab with a private CA, trusted for that host only.
 - `kind = "helm-repo"`: `username-env = "ENV"` and
   `password-env = "ENV"` — variable names for a helm repository
   (validated and shown by [`config show`](#config-show); consumed by
@@ -684,7 +686,8 @@ API, the GitLab API) trusts:
    otherwise the platform store (the macOS keychain; on Linux the bundle
    OpenSSL uses, e.g. `/etc/ssl/certs/ca-certificates.crt`);
 3. for one host only, the `ca-file` of its
-   [`[hosts."<host>"] kind = "oci"`](#global-config-file) binding.
+   [`[hosts."<host>"]`](#global-config-file) binding (`kind = "oci"`, or
+   `kind = "gitlab"` next to its `token-env`).
 
 So a private CA installed in the system store (`update-ca-certificates`,
 the macOS keychain) or named by `SSL_CERT_FILE` works without any

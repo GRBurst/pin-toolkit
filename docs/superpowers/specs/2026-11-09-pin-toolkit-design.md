@@ -734,6 +734,7 @@ grants credentials. `[hosts]` shape (global file only; the builder may extend it
 [hosts."gitlab.example.com"]
 kind = "gitlab"
 token-env = "GITLAB_EXAMPLE_TOKEN"     # env var NAME, sent as PRIVATE-TOKEN
+ca-file = "/etc/ssl/certs/corp-ca.pem"  # optional: private CA of this GitLab host (F3 review M; §8.4)
 [hosts."charts.example.com"]
 kind = "helm-repo"
 username-env = "CHARTS_USER"
@@ -770,7 +771,7 @@ construction errors keep their texts. `GITLAB_URI` (D48) joins the primary chain
 `PIN_TOOLKIT_GITLAB_HOST`; the value is reduced to `host[:port]`, `@` is rejected, an invalid value
 is fatal even with `--gitlab-host`, and it never carries `CI_JOB_TOKEN` (D37). `helm-repo`
 bindings are validated and shown by `config show` but not consumed yet (M8b); the `oci` `ca-file` is consumed
-since F3 (§8.4 as built, D74). Tests:
+since F3 (§8.4 as built, D74), and so is the optional `gitlab` `ca-file` (F3 review M). Tests:
 pin-toolkit `credentials.rs` (extended), pin-core `gitlab_hosts.rs`.
 
 **As built (DF1 fix batch 1, D66–D72; design `.superpowers/sdd/2026-11-12-df1-fixes/design.md` §3a, §5,
@@ -998,8 +999,9 @@ bullet below and D74.
   certificates of `SSL_CERT_FILE` / `SSL_CERT_DIR` (`:`-list) **of the env map** (`ResolverEnv.tls: TlsEnv`, filled by
   `TlsEnv::from_vars`; empty = unset) via `rustls_native_certs::load_certs_from_paths`, which replace the platform
   store when either is set, else `rustls_native_certs::load_native_certs()` (the platform store). A missing or
-  unreadable variable target is not fatal (`tls roots: …` debug lines). `[hosts."<h>"] kind = "oci"` `ca-file`
-  (absolute path, else a load error; PEM `CERTIFICATE` blocks) is read by pin-toolkit at the start of every
+  unreadable variable target is not fatal (`tls roots: …` debug lines). A `[hosts."<h>"]` `ca-file` (`kind =
+  "oci"`: required; `kind = "gitlab"`: optional next to the unchanged, required `token-env`, F3 review M; an
+  absolute path, else a load error; PEM `CERTIFICATE` blocks) is read by pin-toolkit at the start of every
   run (after `config show` returned) into `TlsEnv.host_cas`; an unreadable/invalid file is fatal, exit 2,
   `hosts."<h>".ca-file: {path}: {reason}` (I/O error, `invalid PEM`, `no PEM certificate`, `invalid
   certificate`; never content). A custom `ServerCertVerifier` picks the root store per TLS server name: the
@@ -1166,7 +1168,7 @@ GitHub repo, and M5e' precedes M6 because the HM module writes the global config
 | D71 | Credentials stay on their origin: one shared client builder; no request with a body and no token-endpoint request follows a cross-origin 307/308; bodiless registry requests (manifests, tags, Hub API) follow same-origin redirects and cross-origin 301–303/307/308 (Authorization stripped), the token endpoint same-origin and cross-origin 301–303 only, the GitLab client same-origin only plus the same-host http → https upgrade; none follows https → http or more than 10 redirects, none sends Referer; a 401 from another origin than the request is refused; tag-list paging never leaves the base origin; an https registry never uses an http token realm; a refused redirect says `redirect to {origin} refused ({why})`. (Revised after the M3r security review, H1: registry.k8s.io 307s cross-origin.) | main (plan review H2), planner | reqwest strips only Authorization/Cookie cross-host; custom headers (PRIVATE-TOKEN) and 307/308 bodies (refresh token) would follow. |
 | D72 | A helper that times out or overflows its output cap is killed and reaped; its own children are not (no process-group kill without libc and `unsafe`); the run is bounded regardless, because the reader thread is never joined. | main (plan review H4), planner | No new dependency or unsafe code; the timeout guarantee holds. |
 | D73 | G1 pins C3b for literal hosts only. A component whose host is a CI variable (`$CI_SERVER_FQDN`, `$CI_SERVER_HOST`, `${…}`), in either form (C3, C3b), is `skipped (templated host)`: no client, no request, no host mapping. The `$CI_SERVER_FQDN`/`$CI_SERVER_HOST` alias moves to variable resolution V1 (its design §6.6/VD23 computes the host with different rules) | owner (2026-11-12, `.superpowers/sdd/2026-11-12-variables/open-questions.md` Q6); reason text planner's call | one rule set for the alias; no silent skips; no credential sent to an assumed host. Review M1 (2026-11-13): a `$` after a literal host (`…@$CI_COMMIT_SHA`, `@$[[ inputs.version ]]`) is `skipped (templated reference)` without a request, as `include: ref: $X` (before: a credentialed request that 404s, turning a green `--check` red) |
-| D74 | TLS trust (F3): bundled `webpki-roots` always + system roots (`SSL_CERT_FILE`/`SSL_CERT_DIR` of the env map, else the platform store) + a per-host `ca-file`, in **one** client per kind with a per-server-name verifier instead of per-host clients. The `ca-file` covers its host name on every port, case-insensitively, for every client of the run (registry, token endpoint, GitLab API), and no other name. Unusable `ca-file` = exit 2, naming the file, never content; relative `ca-file` = config error; missing `SSL_CERT_FILE` = debug line only. pin-core reads `SSL_CERT_*` from the env map; only `rustls_native_certs::load_native_certs()` (called when the env map has neither) consults the process env itself — in the binary the env map is the process env, so the result is the same (except an empty or non-UTF-8 value, §14.1; in tests it is not: the Nix sandbox sets `SSL_CERT_FILE=/no-cert-file.crt`, so tests that count `tls roots` lines set the env-map path). Not reqwest's `rustls-tls-native-roots`: it reads the process env below the binary edge and cannot scope a CA to a host. | main (F3 brief), impl-f3 | Private CAs (corporate machines, the static container's `SSL_CERT_FILE`) without weakening D62–D72: token cache, redirect, cooldown and credential rules stay per host; a redirect to another host is verified against that host's roots only. |
+| D74 | TLS trust (F3): bundled `webpki-roots` always + system roots (`SSL_CERT_FILE`/`SSL_CERT_DIR` of the env map, else the platform store) + a per-host `ca-file`, in **one** client per kind with a per-server-name verifier instead of per-host clients. The `ca-file` sits on a `kind = "oci"` binding (required) or a `kind = "gitlab"` binding (optional, next to the required `token-env`; F3 review M: one key per host, so a self-hosted GitLab with a private CA and a token binding needs no alias key); it covers its host name on every port, case-insensitively, for every client of the run (registry, token endpoint, GitLab API), and no other name. Unusable `ca-file` = exit 2, naming the file, never content; relative `ca-file` = config error; missing `SSL_CERT_FILE` = debug line only. pin-core reads `SSL_CERT_*` from the env map; only `rustls_native_certs::load_native_certs()` (called when the env map has neither) consults the process env itself — in the binary the env map is the process env, so the result is the same (except an empty or non-UTF-8 value, §14.1; in tests it is not: the Nix sandbox sets `SSL_CERT_FILE=/no-cert-file.crt`, so tests that count `tls roots` lines set the env-map path). Not reqwest's `rustls-tls-native-roots`: it reads the process env below the binary edge and cannot scope a CA to a host. | main (F3 brief), impl-f3 | Private CAs (corporate machines, the static container's `SSL_CERT_FILE`) without weakening D62–D72: token cache, redirect, cooldown and credential rules stay per host; a redirect to another host is verified against that host's roots only. |
 
 ## 13. Owner answers
 

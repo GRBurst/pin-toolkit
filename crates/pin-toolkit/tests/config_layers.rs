@@ -434,7 +434,8 @@ fn global_precedence_global_repo_env_cli() {
         BTreeMap::from([(
             "gitlab.example.com".to_string(),
             HostBinding::Gitlab {
-                token_env: "EXAMPLE_TOKEN".into()
+                token_env: "EXAMPLE_TOKEN".into(),
+                ca_file: None,
             }
         )])
     );

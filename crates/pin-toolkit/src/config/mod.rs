@@ -479,6 +479,7 @@ mod tests {
                             format!("h{k}.example"),
                             HostBinding::Gitlab {
                                 token_env: format!("T{k}"),
+                                ca_file: None,
                             },
                         )]
                         .into(),
@@ -493,6 +494,7 @@ mod tests {
                                 format!("h{k}.example"),
                                 HostBinding::Gitlab {
                                     token_env: format!("T{k}"),
+                                    ca_file: None,
                                 },
                             )
                         })

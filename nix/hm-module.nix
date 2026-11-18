@@ -34,7 +34,7 @@ let
       ca-file = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;
-        description = "oci: path of a PEM file of extra CA certificates (a runtime path, not copied into the store).";
+        description = "oci (required) or gitlab (optional): absolute path of a PEM file of extra CA certificates, trusted for that host name only (a runtime path, not copied into the store).";
       };
     };
   };

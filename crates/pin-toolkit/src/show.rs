@@ -219,16 +219,20 @@ fn option(out: &mut Lines, key: &str, value: &toml::Value, origin: Origin) {
     }
 }
 
-/// `hosts.<host>.*`: the binding's kind and the env-var names it names. The
-/// map is replaced as a whole by the highest layer that has one.
+/// `hosts.<host>.*`: the binding's kind, the env-var names it names and
+/// its `ca-file` path (never read here, D50). The map is replaced as a
+/// whole by the highest layer that has one.
 fn hosts(out: &mut Lines, l: &Loaded) {
     let origin = origin_of(&l.layers, |x| x.hosts.is_some());
     for (host, binding) in &l.eff.hosts {
         let key = |field: &str| format!("hosts.{host}.{field}");
         match binding {
-            HostBinding::Gitlab { token_env } => {
+            HostBinding::Gitlab { token_env, ca_file } => {
                 out.push(&key("kind"), "gitlab", origin);
                 out.push(&key("token-env"), token_env, origin);
+                if let Some(ca_file) = ca_file {
+                    out.push(&key("ca-file"), ca_file.display(), origin);
+                }
             }
             HostBinding::HelmRepo {
                 username_env,
@@ -336,6 +340,14 @@ mod tests {
                         "gitlab.example.com".to_string(),
                         HostBinding::Gitlab {
                             token_env: "GITLAB_EXAMPLE_TOKEN".into(),
+                            ca_file: None,
+                        },
+                    ),
+                    (
+                        "gitlab.corp".to_string(),
+                        HostBinding::Gitlab {
+                            token_env: "CORP_TOKEN".into(),
+                            ca_file: Some("/etc/ssl/corp-gitlab.pem".into()),
                         },
                     ),
                     (
@@ -365,6 +377,9 @@ mod tests {
                 "hosts.charts.example.com.kind = helm-repo",
                 "hosts.charts.example.com.username-env = CHARTS_USER",
                 "hosts.charts.example.com.password-env = CHARTS_PASSWORD",
+                "hosts.gitlab.corp.kind = gitlab",
+                "hosts.gitlab.corp.token-env = CORP_TOKEN",
+                "hosts.gitlab.corp.ca-file = /etc/ssl/corp-gitlab.pem",
                 "hosts.gitlab.example.com.kind = gitlab",
                 "hosts.gitlab.example.com.token-env = GITLAB_EXAMPLE_TOKEN",
                 "hosts.registry.example.com.kind = oci",
@@ -827,6 +842,7 @@ mod tests {
                     "gitlab.example.com".to_string(),
                     HostBinding::Gitlab {
                         token_env: "T".into(),
+                        ca_file: None,
                     },
                 )]
                 .into(),
