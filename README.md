@@ -990,7 +990,7 @@ The same run resolves and pins:
   verifies that comment and SHA agree. Not verified (left `ok`, no
   request): a SHA without a comment, a prose comment (`# keep this note`),
   a list (`# main, dev`), a SHA, `$…` or catalog-managed comment, and lines
-  with several components/includes. A stray one-word comment (`# TODO`) is
+  with several targets (components, includes or images). A stray one-word comment (`# TODO`) is
   read as a version and fails loud: `unresolved (… not found …)`.
 
 #### What gets skipped

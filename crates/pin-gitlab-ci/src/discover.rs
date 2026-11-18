@@ -169,10 +169,10 @@ impl PinTarget {
         }
     }
 
-    /// Another component or include target lies on the same line (M4b-2):
-    /// a version comment there cannot be attributed to this target (a
-    /// coalesced `# a, b` or a partial pin). Always false for images and
-    /// unsupported targets.
+    /// Another target of any kind lies on the same line (M4b-2, review
+    /// N4): a version comment there cannot be attributed to this target (a
+    /// coalesced `# a, b`, a partial pin, an image's comment). Always false
+    /// for images and unsupported targets.
     pub fn shared_line(&self) -> bool {
         match self {
             Self::Component { shared_line, .. } | Self::IncludeRef { shared_line, .. } => {
@@ -279,15 +279,11 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
     }
     out.sort_by_key(|t| (t.line(), t.start()));
     // M4b-2: a version comment is attributable only when its line holds one
-    // component/include target (coalesced `# a, b` and partial pins are not).
+    // target of any kind (coalesced `# a, b`, partial pins and an image on
+    // the same line are not; review N4).
     let mut per_line: HashMap<usize, usize> = HashMap::new();
     for t in &out {
-        if matches!(
-            t,
-            PinTarget::Component { .. } | PinTarget::IncludeRef { .. }
-        ) {
-            *per_line.entry(t.line()).or_default() += 1;
-        }
+        *per_line.entry(t.line()).or_default() += 1;
     }
     for t in &mut out {
         if let PinTarget::Component {
@@ -561,6 +557,15 @@ mod tests {
             ),
             [true, true]
         );
+    }
+
+    /// Review N4: an image on the same line counts too (a one-line flow
+    /// document); its comment is not the component's version.
+    #[test]
+    fn shared_line_with_an_image() {
+        let text = "{include: [{component: gitlab.com/g/p/c@1.0.0}], image: alpine:3.20}\n";
+        assert_eq!(discover(text).unwrap().len(), 2, "both targets found");
+        assert_eq!(shared(text), [true]);
     }
 
     #[test]
