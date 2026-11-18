@@ -252,10 +252,12 @@ impl GitLabClient {
     }
 
     /// All tags of `project` (M4b-2): `GET {base}/projects/{id}/repository/tags?order_by=version&sort=desc&per_page=100&page={n}`,
-    /// n = 1, then each `x-next-page` until it is absent or empty. Page URLs
-    /// come from `base_url` only (D71). A next page beyond `tag_list_pages`
-    /// (default 1000) → `Unresolved("more than 1000 pages (limits.tag-list-pages)")`,
-    /// all pages' bodies over `tag_list_mib` (default 64) →
+    /// n = 1, then each `x-next-page` until it is absent or empty
+    /// ([`GitLabClient::get_all_pages`]; the pages are parsed after the last
+    /// one is read). Page URLs come from `base_url` only (D71). A next page
+    /// beyond `tag_list_pages` (default 1000) →
+    /// `Unresolved("more than 1000 pages (limits.tag-list-pages)")`, all
+    /// pages' bodies over `tag_list_mib` (default 64) →
     /// `Unresolved("tag list: larger than 64 MiB in total (limits.tag-list-mib)")` (review L1). 404 →
     /// `Unresolved("{project} not found")` (page 1) or `gitlab api: tag list
     /// page {n} not found` (review N3); a body that is not an array, an
@@ -263,27 +265,56 @@ impl GitLabClient {
     /// integer > n → `gitlab api: malformed response`; other failures as
     /// [`GitLabClient::resolve`]. `created_at` null/unparseable → `None`.
     pub async fn tags(&self, project: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
+        let not_found = || GitLabError::Unresolved(format!("{project} not found"));
         if dot_segment(project) {
-            return Err(GitLabError::Unresolved(format!("{project} not found")));
+            return Err(not_found());
         }
+        let url = |page: u32| {
+            format!(
+                "{}/projects/{}/repository/tags?order_by=version&sort=desc&per_page=100&page={page}",
+                self.base(),
+                url_encode(project)
+            )
+        };
+        let pages = self
+            .get_all_pages(url, "tag list")
+            .await?
+            .ok_or_else(not_found)?;
+        let mut out = Vec::new();
+        for body in &pages {
+            out.extend(parse_tags(body)?);
+        }
+        Ok(out)
+    }
+
+    /// Every page of a paged list (M4b-2 loop, shared by M4b-3) under the
+    /// client's [`Limits`]: page 1, then each `x-next-page` until it is
+    /// absent or empty; `url(n)` builds page n from the base only (D71). An
+    /// `x-next-page` that is not an integer > n → `gitlab api: malformed
+    /// response`; > `tag_list_pages` → `more than {N} pages
+    /// (limits.tag-list-pages)`; all bodies together over `tag_list_mib` →
+    /// `{list}: larger than {N} MiB in total (limits.tag-list-mib)` (each
+    /// body is capped by `response_mib` in [`GitLabClient::get_page`]).
+    /// `Ok(None)` = 404 on page 1; a 404 later → `gitlab api: {list} page
+    /// {n} not found` (review N3); other failures as
+    /// [`GitLabClient::resolve`]. The bodies are returned unparsed, in page
+    /// order.
+    async fn get_all_pages(
+        &self,
+        url: impl Fn(u32) -> String,
+        list: &str,
+    ) -> Result<Option<Vec<String>>, GitLabError> {
         let (max_pages, max_total) = (self.limits.tag_list_pages, self.limits.tag_list_bytes());
         let mut out = Vec::new();
         let mut page: u32 = 1;
         let mut total: usize = 0;
         loop {
-            let url = format!(
-                "{}/projects/{}/repository/tags?order_by=version&sort=desc&per_page=100&page={page}",
-                self.base(),
-                url_encode(project)
-            );
-            let (body, next) = match self.get_page(&url).await {
+            let (body, next) = match self.get_page(&url(page)).await {
                 Ok(Some(p)) => p,
-                Ok(None) if page == 1 => {
-                    return Err(GitLabError::Unresolved(format!("{project} not found")));
-                }
+                Ok(None) if page == 1 => return Ok(None),
                 Ok(None) => {
                     return Err(GitLabError::Unresolved(format!(
-                        "gitlab api: tag list page {page} not found"
+                        "gitlab api: {list} page {page} not found"
                     )));
                 }
                 Err(Lookup::Error(e)) => return Err(e),
@@ -292,13 +323,13 @@ impl GitLabClient {
             total += body.len();
             if total > max_total {
                 return Err(GitLabError::Unresolved(format!(
-                    "tag list: larger than {} MiB in total (limits.tag-list-mib)",
+                    "{list}: larger than {} MiB in total (limits.tag-list-mib)",
                     self.limits.tag_list_mib
                 )));
             }
-            out.extend(parse_tags(&body)?);
+            out.push(body);
             match next.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                None => return Ok(out),
+                None => return Ok(Some(out)),
                 Some(n) => match n.parse::<u32>() {
                     Ok(n) if n > max_pages => {
                         return Err(GitLabError::Unresolved(format!(
