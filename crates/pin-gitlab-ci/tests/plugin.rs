@@ -936,3 +936,27 @@ async fn repin_keeps_gates() {
         assert_eq!(ctx.resolvers_built(), Vec::<&str>::new());
     }
 }
+
+/// M4b-2 T9: the fake tag list pages with `x-next-page` (250 tags in three
+/// requests of 100) and agrees with the single-tag endpoint on every id.
+#[tokio::test]
+async fn fake_tag_list_pages_and_ids() {
+    let fakes = start_fakes().await;
+    let ctx = component_ctx(&fakes);
+    let before = requests(&fakes).await;
+    let many = ctx.gitlab_tags(None, "g/many").await.unwrap();
+    assert_eq!(many.len(), 250);
+    assert_eq!(requests(&fakes).await - before, 3);
+    let names: Vec<&str> = many.iter().map(|t| t.name.as_str()).collect();
+    let want: Vec<String> = common::fake_tag_list("g%2Fmany")
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(names, want);
+    let tags = ctx.gitlab_tags(None, "g/p").await.unwrap();
+    assert_eq!(tags.len(), common::fake_tag_list("g%2Fp").len());
+    for t in &tags {
+        let sha = ctx.gitlab_resolve(None, "g/p", &t.name).await.unwrap();
+        assert_eq!(t.commit, sha, "{}", t.name);
+    }
+}

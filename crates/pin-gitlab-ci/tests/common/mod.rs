@@ -117,7 +117,79 @@ impl Respond for FakeRegistry {
 /// GitLab fake: `/projects/{p}/repository/{tags|branches}/{ref}`. Projects
 /// starting `g%2Fmissing` 404; tag-looking refs (digit first, or `v` +
 /// digit) exist only as tags, everything else only as branches.
+/// Tag lists (M4b-2): `/projects/{p}/repository/tags?page=&per_page=` from
+/// [`fake_tag_list`], paged with `x-next-page` (empty on the last page);
+/// `g%2Fbroken` → 500.
 struct FakeGitLab;
+
+/// A tag date old enough for any test (`created_at`).
+pub const TAG_OLD: &str = "2020-01-01T00:00:00Z";
+/// A tag date in the far future: never old enough with a real `now`.
+pub const TAG_YOUNG: &str = "2999-01-01T00:00:00.000+02:00";
+
+/// The fake tag list of project `p` (URL-encoded) as (name, `created_at`;
+/// `None` = lightweight tag), in list order (spec plan M4b-2 §G.4). Every
+/// tag's commit id is `fake_hex("{p}@{name}", 40)`, as the single-tag endpoint.
+pub fn fake_tag_list(p: &str) -> Vec<(String, Option<&'static str>)> {
+    let fixed: &[(&str, Option<&'static str>)] = match p {
+        "g%2Fp" => &[
+            ("1.0.0", Some(TAG_OLD)),
+            ("1.1.0", Some(TAG_OLD)),
+            ("1.2.0", Some(TAG_YOUNG)),
+            ("2.0.0", Some(TAG_OLD)),
+            ("1.3.0beta1", Some(TAG_OLD)),
+            ("1.2.0-alpine", Some(TAG_OLD)),
+        ],
+        "g%2Fv" => &[
+            ("v1.2.3", Some(TAG_OLD)),
+            ("v1.3.0", None),
+            ("v1.4.0", Some(TAG_YOUNG)),
+            ("v2.0.0", Some(TAG_OLD)),
+        ],
+        "g%2Fmany" => {
+            return (0..250)
+                .map(|i| (format!("3.0.{i}"), Some(TAG_OLD)))
+                .collect();
+        }
+        _ => &[],
+    };
+    fixed.iter().map(|(n, d)| (n.to_string(), *d)).collect()
+}
+
+fn fake_tag_page(req: &Request, p: &str) -> ResponseTemplate {
+    if p == "g%2Fbroken" {
+        return ResponseTemplate::new(500);
+    }
+    let q = |k: &str| {
+        req.url
+            .query_pairs()
+            .find(|(n, _)| n == k)
+            .and_then(|(_, v)| v.parse::<usize>().ok())
+    };
+    let page = q("page").unwrap_or(1).max(1);
+    let per_page = q("per_page").unwrap_or(20).max(1);
+    let all = fake_tag_list(p);
+    let items: Vec<serde_json::Value> = all
+        .iter()
+        .skip((page - 1) * per_page)
+        .take(per_page)
+        .map(|(name, created)| {
+            serde_json::json!({
+                "name": name,
+                "commit": { "id": fake_hex(&format!("{p}@{name}"), 40) },
+                "created_at": created,
+            })
+        })
+        .collect();
+    let next = if page * per_page < all.len() {
+        (page + 1).to_string()
+    } else {
+        String::new()
+    };
+    ResponseTemplate::new(200)
+        .insert_header("x-next-page", next)
+        .set_body_json(items)
+}
 
 fn tagish(r: &str) -> bool {
     let mut c = r.chars();
@@ -132,6 +204,12 @@ impl Respond for FakeGitLab {
     fn respond(&self, req: &Request) -> ResponseTemplate {
         let path = req.url.path();
         let parts: Vec<&str> = path.split('/').collect(); // "", projects, p, repository, kind, ref
+        if let [_, "projects", p, "repository", "tags"] = parts[..] {
+            if p.starts_with("g%2Fmissing") {
+                return ResponseTemplate::new(404);
+            }
+            return fake_tag_page(req, p);
+        }
         let [_, "projects", p, "repository", kind, r] = parts[..] else {
             return ResponseTemplate::new(404);
         };
