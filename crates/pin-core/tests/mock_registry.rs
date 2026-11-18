@@ -350,7 +350,10 @@ async fn list_tags_1001_pages_is_an_error() {
     mount_paged_tags(&server, 1001).await;
     let c = client(&server, Creds::none());
     match c.list_tags(&alpine()).await.unwrap_err() {
-        RegError::Unresolved(msg) => assert_eq!(msg, "tag list: more than 1000 pages"),
+        RegError::Unresolved(msg) => assert_eq!(
+            msg,
+            "tag list: more than 1000 pages (limits.tag-list-pages)"
+        ),
         other => panic!("expected Unresolved, got {other:?}"),
     }
 }
@@ -424,7 +427,10 @@ async fn list_tags_body_over_8_mib_is_an_error() {
         .await;
     let c = client(&server, Creds::none());
     match c.list_tags(&alpine()).await.unwrap_err() {
-        RegError::Unresolved(msg) => assert_eq!(msg, "tag list: response larger than 8 MiB"),
+        RegError::Unresolved(msg) => assert_eq!(
+            msg,
+            "tag list: response larger than 8 MiB (limits.response-mib)"
+        ),
         other => panic!("expected Unresolved, got {other:?}"),
     }
 }

@@ -56,7 +56,7 @@ fn joined(highest_first: &[Origin]) -> String {
 }
 
 /// The `config show` text: `config.*`, `update.*`, `release-age.*`,
-/// `concurrency`, `json`, `gitlab-host` (`primary`, the host the run would
+/// `concurrency`, `json`, `limits.*`, `gitlab-host` (`primary`, the host the run would
 /// use: it may come from `GITLAB_URI`/`CI_SERVER_HOST`), `plugins.*`, then
 /// `hosts.*`; with `origin`, each line ends with its origin.
 pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
@@ -109,6 +109,21 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     );
     out.push("walk.gitignore", e.gitignore, at(|x| x.gitignore.is_some()));
     out.push("json", e.json, at(|x| x.json.is_some()));
+    out.push(
+        "limits.tag-list-pages",
+        e.limits.tag_list_pages,
+        at(|x| x.tag_list_pages.is_some()),
+    );
+    out.push(
+        "limits.tag-list-mib",
+        e.limits.tag_list_mib,
+        at(|x| x.tag_list_mib.is_some()),
+    );
+    out.push(
+        "limits.response-mib",
+        e.limits.response_mib,
+        at(|x| x.response_mib.is_some()),
+    );
     // No layer names the host: the env vars the run reads (`GITLAB_URI`,
     // `CI_SERVER_HOST`) or the built-in default.
     let host_origin = match at(|x| x.gitlab_host.is_some()) {
@@ -290,6 +305,9 @@ mod tests {
                 "concurrency = 4",
                 "walk.gitignore = true",
                 "json = false",
+                "limits.tag-list-pages = 1000",
+                "limits.tag-list-mib = 64",
+                "limits.response-mib = 8",
                 "gitlab-host = gitlab.com",
             ]
         );
@@ -326,6 +344,9 @@ mod tests {
                 "concurrency = 2",
                 "walk.gitignore = true",
                 "json = true",
+                "limits.tag-list-pages = 1000",
+                "limits.tag-list-mib = 64",
+                "limits.response-mib = 8",
                 "gitlab-host = gitlab.example.com:8443",
             ]
         );
@@ -597,6 +618,9 @@ mod tests {
                 "concurrency = 4  # default",
                 "walk.gitignore = true  # default",
                 "json = false  # default",
+                "limits.tag-list-pages = 1000  # default",
+                "limits.tag-list-mib = 64  # default",
+                "limits.response-mib = 8  # default",
                 "gitlab-host = gitlab.com  # default",
             ]
         );
@@ -625,6 +649,7 @@ mod tests {
             l.json = Some(true);
             l.concurrency = Some(2);
             l.update = Some(false);
+            l.tag_list_pages = Some(2000);
         });
         let repo = layer_of(|l| {
             l.update = Some(true);
@@ -634,6 +659,7 @@ mod tests {
         let env = layer_of(|l| {
             l.concurrency = Some(5);
             l.unknown_age = Some(AgePolicy::Block);
+            l.response_mib = Some(16);
         });
         let cli = layer_of(|l| l.min_age_days = Some(30));
         let l = loaded(
@@ -658,6 +684,9 @@ mod tests {
                 "concurrency = 5  # env",
                 "walk.gitignore = true  # default",
                 "json = true  # global",
+                "limits.tag-list-pages = 2000  # global",
+                "limits.tag-list-mib = 64  # default",
+                "limits.response-mib = 16  # env",
                 "gitlab-host = gitlab.com  # default",
             ]
         );

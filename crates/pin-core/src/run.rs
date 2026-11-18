@@ -502,6 +502,45 @@ pub struct BaseUrls {
     pub gitlab: BTreeMap<String, String>,
 }
 
+/// Resource limits of the user's machine (spec §7.2 `[limits]`): set from
+/// the global config, env and CLI only, never by a repository. The
+/// defaults are the built-in caps; `ResolverEnv::default()` has them too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Pages read per tag list (registry and GitLab).
+    pub tag_list_pages: u32,
+    /// Total MiB of all pages' bodies per tag list.
+    pub tag_list_mib: u32,
+    /// MiB per response body (tag-list pages, GitLab API bodies).
+    pub response_mib: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            tag_list_pages: 1000,
+            tag_list_mib: 64,
+            response_mib: 8,
+        }
+    }
+}
+
+impl Limits {
+    /// `tag_list_mib` in bytes (saturating: a huge value is no cap).
+    pub fn tag_list_bytes(&self) -> usize {
+        mib_bytes(self.tag_list_mib)
+    }
+
+    /// `response_mib` in bytes (saturating).
+    pub fn response_bytes(&self) -> usize {
+        mib_bytes(self.response_mib)
+    }
+}
+
+fn mib_bytes(mib: u32) -> usize {
+    (mib as usize).saturating_mul(1024 * 1024)
+}
+
 /// What resolvers are built from: read once per run, from the env map the
 /// front-end passes (no process-env reads below the binary edge).
 #[derive(Debug, Clone, Default)]
@@ -518,6 +557,8 @@ pub struct ResolverEnv {
     /// TLS trust inputs (F3, D74): `SSL_CERT_FILE`/`SSL_CERT_DIR` of the
     /// env map; the front-end adds the `[hosts]` CA files.
     pub tls: crate::net::tls::TlsEnv,
+    /// Resource caps of the clients (`[limits]`); the front-end sets them.
+    pub limits: Limits,
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub base_urls: BaseUrls,
@@ -542,6 +583,7 @@ impl ResolverEnv {
             cred_locations: CredLocations::from_vars(vars),
             net: crate::net::NetConfig::default(),
             tls: crate::net::tls::TlsEnv::from_vars(vars),
+            limits: Limits::default(),
             #[cfg(feature = "test-support")]
             base_urls: BaseUrls::default(),
         })
@@ -718,7 +760,8 @@ impl Ctx {
                 #[cfg(not(feature = "test-support"))]
                 let (bases, hub) = (HashMap::new(), None::<String>);
                 let client = RegistryClient::try_with_tls(self.env.creds(), bases, self.tls()?)?
-                    .with_net(self.env.net.clone());
+                    .with_net(self.env.net.clone())
+                    .with_limits(self.env.limits);
                 Ok(match hub {
                     Some(h) => client.with_hub_base(&h),
                     None => client,
@@ -761,7 +804,8 @@ impl Ctx {
                     let client =
                         GitLabClient::try_with_tls(self.gitlab_base(&host), token, job, tls)
                             .map_err(|e| format!("gitlab: {host}: {e}"))?
-                            .with_net(self.env.net.clone());
+                            .with_net(self.env.net.clone())
+                            .with_limits(self.env.limits);
                     clients.insert(host, client);
                 }
                 Ok(GitLabHosts::new(&g.primary, clients))

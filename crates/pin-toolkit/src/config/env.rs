@@ -9,7 +9,7 @@ use std::str::FromStr;
 
 use pin_core::run::{AgePolicy, valid_gitlab_host};
 
-use super::{Fatal, Layer, id_list};
+use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, id_list, limit_opt};
 
 /// Prefix of the toolkit's variables.
 pub const PREFIX: &str = "PIN_TOOLKIT_";
@@ -19,6 +19,9 @@ pub const UPDATE_MAJOR: &str = "PIN_TOOLKIT_UPDATE_MAJOR";
 pub const MIN_AGE_DAYS: &str = "PIN_TOOLKIT_MIN_AGE_DAYS";
 pub const RELEASE_AGE_UNKNOWN: &str = "PIN_TOOLKIT_RELEASE_AGE_UNKNOWN";
 pub const CONCURRENCY: &str = "PIN_TOOLKIT_CONCURRENCY";
+pub const TAG_LIST_PAGES: &str = "PIN_TOOLKIT_TAG_LIST_PAGES";
+pub const TAG_LIST_MIB: &str = "PIN_TOOLKIT_TAG_LIST_MIB";
+pub const RESPONSE_MIB: &str = "PIN_TOOLKIT_RESPONSE_MIB";
 pub const JSON: &str = "PIN_TOOLKIT_JSON";
 pub const ONLY: &str = "PIN_TOOLKIT_ONLY";
 pub const SKIP: &str = "PIN_TOOLKIT_SKIP";
@@ -30,12 +33,15 @@ pub const CONFIG: &str = "PIN_TOOLKIT_CONFIG";
 pub const DEBUG: &str = "PIN_TOOLKIT_DEBUG";
 
 /// Every variable the toolkit reads.
-pub const KNOWN_VARS: [&str; 12] = [
+pub const KNOWN_VARS: [&str; 15] = [
     UPDATE,
     UPDATE_MAJOR,
     MIN_AGE_DAYS,
     RELEASE_AGE_UNKNOWN,
     CONCURRENCY,
+    TAG_LIST_PAGES,
+    TAG_LIST_MIB,
+    RESPONSE_MIB,
     JSON,
     ONLY,
     SKIP,
@@ -70,6 +76,12 @@ fn number<T: FromStr>(vars: &BTreeMap<String, String>, name: &str) -> Result<Opt
     v.parse()
         .map(Some)
         .map_err(|_| Fatal(format!("{name}: expected a number, got \"{v}\"")))
+}
+
+/// A `[limits]` variable: a number, then [`limit_opt`]'s bounds.
+fn limit(vars: &BTreeMap<String, String>, name: &str, max: u32) -> Result<Option<u32>, Fatal> {
+    let v = number::<u64>(vars, name)?;
+    limit_opt(name, v, max).map_err(Fatal)
 }
 
 fn age(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<AgePolicy>, Fatal> {
@@ -108,6 +120,9 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         min_age_days: number(vars, MIN_AGE_DAYS)?,
         unknown_age: age(vars, RELEASE_AGE_UNKNOWN)?,
         concurrency: number(vars, CONCURRENCY)?,
+        tag_list_pages: limit(vars, TAG_LIST_PAGES, MAX_TAG_LIST_PAGES)?,
+        tag_list_mib: limit(vars, TAG_LIST_MIB, MAX_LIMIT_MIB)?,
+        response_mib: limit(vars, RESPONSE_MIB, MAX_LIMIT_MIB)?,
         gitignore: boolean(vars, GITIGNORE)?,
         json: boolean(vars, JSON)?,
         only: list(vars, ONLY),
@@ -203,6 +218,30 @@ mod tests {
                 "3",
                 Layer {
                     concurrency: Some(3),
+                    ..Layer::default()
+                },
+            ),
+            (
+                TAG_LIST_PAGES,
+                "2000",
+                Layer {
+                    tag_list_pages: Some(2000),
+                    ..Layer::default()
+                },
+            ),
+            (
+                TAG_LIST_MIB,
+                "128",
+                Layer {
+                    tag_list_mib: Some(128),
+                    ..Layer::default()
+                },
+            ),
+            (
+                RESPONSE_MIB,
+                "16",
+                Layer {
+                    response_mib: Some(16),
                     ..Layer::default()
                 },
             ),
@@ -339,6 +378,31 @@ mod tests {
                 format!("{GITLAB_HOST}: invalid GitLab host `a b`"),
             ),
             // Review-2 L6 (`pin_core::run::valid_gitlab_host`).
+            (
+                TAG_LIST_PAGES,
+                "0",
+                format!("{TAG_LIST_PAGES}: expected an integer from 1 to 100000, got 0"),
+            ),
+            (
+                TAG_LIST_PAGES,
+                "100001",
+                format!("{TAG_LIST_PAGES}: expected an integer from 1 to 100000, got 100001"),
+            ),
+            (
+                TAG_LIST_MIB,
+                "4097",
+                format!("{TAG_LIST_MIB}: expected an integer from 1 to 4096, got 4097"),
+            ),
+            (
+                RESPONSE_MIB,
+                "0",
+                format!("{RESPONSE_MIB}: expected an integer from 1 to 4096, got 0"),
+            ),
+            (
+                RESPONSE_MIB,
+                "x",
+                format!("{RESPONSE_MIB}: expected a number, got \"x\""),
+            ),
             (
                 GITLAB_HOST,
                 "gitlab.com@evil.example",

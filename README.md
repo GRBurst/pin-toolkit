@@ -93,7 +93,7 @@ programs.pin-toolkit = {
 ```
 
 `settings` is written to the global config file `pin-toolkit/config.toml`
-(`version = 1` is added). It takes `json`, `concurrency`, `walk` and `[hosts]` only;
+(`version = 1` is added). It takes `json`, `concurrency`, `walk`, `limits` and `[hosts]` only;
 `update`, `release_age`, `plugins` and `version` belong in a repository's
 `.pin-toolkit.toml`. The `*-env` host values are environment-variable **names**: a value
 that is not a valid variable name (for example a pasted `glpat-…` token with a
@@ -266,6 +266,9 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--update-major` | with `--update`, also allow a higher major version |
 | `--min-age-days <N>` | with `--update`, skip candidates younger than N days (`0` = off, the default; recommended `14`) |
 | `--concurrency <N>` | max resolutions in flight per file (default `4`) |
+| `--tag-list-pages <N>` | max pages per tag list, `1`–`100000` (default `1000`; `limits.tag-list-pages`, global file, env and CLI only) |
+| `--tag-list-mib <N>` | max MiB of all pages of one tag list, `1`–`4096` (default `64`; `limits.tag-list-mib`) |
+| `--response-mib <N>` | max MiB per response body, `1`–`4096` (default `8`; `limits.response-mib`) |
 | `--only <P,…>` | run only these plugins |
 | `--skip <P,…>` | do not run these plugins |
 | `--kind <P:K=on\|off>` | turn one kind on or off, repeatable (e.g. `--kind gitlab-ci:service=off`) |
@@ -519,7 +522,7 @@ invalid glob in any plugin's `files`
 entry that is not a plain host (see [GitLab hosts and auth](#gitlab-hosts-and-auth));
 a helm `aliases` URL with credentials
 (`plugins.helm.aliases.<name>: a repository URL must not contain credentials`);
-and the **global-only** keys `hosts` and `concurrency`
+and the **global-only** keys `hosts`, `concurrency` and `limits`
 (`` `hosts` is a global-only key; it is not allowed in a repository config ``).
 A repository cannot set the primary GitLab host, the output format,
 `--dry-run`/`--check` or `--only`/`--skip`: no such key exists.
@@ -555,7 +558,7 @@ layer; an unreadable or invalid one exits `2` naming the path (shown
 relative to the current directory, like the repo file).
 
 The file may set only the scalar keys `version`, `json` and
-`concurrency` and the `[walk]` and `[hosts]` tables — not `update`,
+`concurrency` and the `[walk]`, `[limits]` and `[hosts]` tables — not `update`,
 `release_age` or `[plugins]` (those are repository-level; an unknown key
 exits `2`):
 
@@ -567,6 +570,11 @@ json = true              # = --json
 
 [walk]
 gitignore = false        # = --no-gitignore (default true)
+
+[limits]                 # resource caps: global file, env and CLI only
+tag-list-pages = 1000    # = --tag-list-pages, 1 to 100000 (default 1000)
+tag-list-mib = 64        # = --tag-list-mib, 1 to 4096 (default 64)
+response-mib = 8         # = --response-mib, 1 to 4096 (default 8)
 
 [hosts.<host>]           # one table per host, a plain host with optional :port
 kind = "gitlab"          # "gitlab" | "helm-repo" | "oci"
@@ -632,6 +640,9 @@ release-age.unknown = allow  # default
 concurrency = 2  # global
 walk.gitignore = true  # default
 json = false  # default
+limits.tag-list-pages = 1000  # default
+limits.tag-list-mib = 64  # default
+limits.response-mib = 8  # default
 gitlab-host = gitlab.com  # default
 plugins.gitlab-ci.run = true  # default
 plugins.gitlab-ci.files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]  # default
@@ -663,6 +674,9 @@ Paths are shown relative to the current directory — in this example
 | `PIN_TOOLKIT_MIN_AGE_DAYS` | `--min-age-days` | number |
 | `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN` | `release_age.unknown` | `allow`, `block` (any case) |
 | `PIN_TOOLKIT_CONCURRENCY` | `--concurrency` | number |
+| `PIN_TOOLKIT_TAG_LIST_PAGES` | `--tag-list-pages` (`limits.tag-list-pages`) | number, `1`–`100000` |
+| `PIN_TOOLKIT_TAG_LIST_MIB` | `--tag-list-mib` (`limits.tag-list-mib`) | number, `1`–`4096` |
+| `PIN_TOOLKIT_RESPONSE_MIB` | `--response-mib` (`limits.response-mib`) | number, `1`–`4096` |
 | `PIN_TOOLKIT_GITIGNORE` | `[walk] gitignore` (`--no-gitignore`) | boolean |
 | `PIN_TOOLKIT_ONLY`, `PIN_TOOLKIT_SKIP` | `--only`, `--skip` | comma list of plugin ids (as on the CLI) |
 | `PIN_TOOLKIT_GITLAB_HOST` | `--gitlab-host` | host |
@@ -840,12 +854,16 @@ A reference is never bumped (digest/SHA re-pin only) when:
 If the tag list cannot be fetched, the reference is reported as
 `unresolved (tag list: <reason>)`, the tool exits `1`, and all other
 references in the file are still written. The registry tag list is capped
-like the GitLab one: more than 1000 pages (`tag list: more than 1000 pages`), a
+like the GitLab one: more than 1000 pages (`tag list: more than 1000 pages (limits.tag-list-pages)`), a
 `Link` that repeats an already requested URL (`tag list: paging loop at <url>`),
-a body over 8 MiB (`tag list: response larger than 8 MiB`), or a list over
-64 MiB in total (`tag list: larger than 64 MiB in total`) is an error, never a
+a body over 8 MiB (`tag list: response larger than 8 MiB (limits.response-mib)`), or a list over
+64 MiB in total (`tag list: larger than 64 MiB in total (limits.tag-list-mib)`) is an error, never a
 truncated list: registries that list oldest first would hide the newest tags,
-and Renovate reads up to 1000 pages for such hosts.
+and Renovate reads up to 1000 pages for such hosts. The three caps are
+`limits.tag-list-pages` (default 1000), `limits.tag-list-mib` (64) and
+`limits.response-mib` (8), set with `--tag-list-pages`, `--tag-list-mib`,
+`--response-mib` or the matching `PIN_TOOLKIT_*` variables; the message names
+the cap that was hit. A repository file cannot raise them.
 
 **Components and includes (since M4b-2).** `--update` also bumps
 [components and classic includes](#components--includes). The tag list is
@@ -867,9 +885,12 @@ Not bumped: branches (`@main`, `ref: main` — re-pinned to the branch
 head), catalog-managed versions (`~latest`, `1.0`), and SHAs without a
 version comment (left as they are). A failing tag list is
 `unresolved (tag list: <reason>)`, as for images; so is a list of more
-than 100000 tags (1000 pages; `tag list: more than 100000 tags`) or over
-64 MiB in total (`tag list: larger than 64 MiB in total`), for the same reason
-as for images. A GitLab
+more than 1000 pages (`more than 1000 pages (limits.tag-list-pages)`) or over
+64 MiB in total (`tag list: larger than 64 MiB in total (limits.tag-list-mib)`),
+for the same reason as for images; a body over 8 MiB reads
+`gitlab api: response larger than 8 MiB (limits.response-mib)`. The three
+caps are the `[limits]` keys of the global config (see
+[Configuration](#configuration)). A GitLab
 answer whose commit id is not a 40-hex SHA is never written:
 `unresolved (gitlab api: malformed response)`.
 

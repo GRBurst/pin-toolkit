@@ -10,7 +10,7 @@ use pin_core::plugin::ImagePaths;
 use pin_core::run::valid_gitlab_host;
 
 use crate::config::repo::{unknown_kind, unknown_plugin};
-use crate::config::{Fatal, Layer, id_list};
+use crate::config::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, id_list, limit_opt};
 use crate::known::{ALIASES, KNOWN, known};
 
 // No `args_conflicts_with_subcommands` (PR-H1): with it, clap stops
@@ -85,6 +85,15 @@ pub struct Opts {
     /// Max resolutions in flight per file (default 4)
     #[arg(long, global = true, value_name = "N")]
     pub concurrency: Option<usize>,
+    /// Max pages per tag list, 1 to 100000 (default 1000; `limits.tag-list-pages`)
+    #[arg(long, global = true, value_name = "N")]
+    pub tag_list_pages: Option<u64>,
+    /// Max MiB of all pages of one tag list, 1 to 4096 (default 64; `limits.tag-list-mib`)
+    #[arg(long, global = true, value_name = "N")]
+    pub tag_list_mib: Option<u64>,
+    /// Max MiB per response body, 1 to 4096 (default 8; `limits.response-mib`)
+    #[arg(long, global = true, value_name = "N")]
+    pub response_mib: Option<u64>,
     /// Run only these plugins
     #[arg(long, global = true, value_delimiter = ',', value_name = "P,…")]
     pub only: Option<Vec<String>>,
@@ -209,6 +218,10 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         update_major: flag(o.update_major),
         min_age_days: o.min_age_days,
         concurrency: o.concurrency,
+        tag_list_pages: limit_opt("--tag-list-pages", o.tag_list_pages, MAX_TAG_LIST_PAGES)
+            .map_err(Fatal)?,
+        tag_list_mib: limit_opt("--tag-list-mib", o.tag_list_mib, MAX_LIMIT_MIB).map_err(Fatal)?,
+        response_mib: limit_opt("--response-mib", o.response_mib, MAX_LIMIT_MIB).map_err(Fatal)?,
         gitignore: o.no_gitignore.then_some(false),
         json: flag(o.json),
         dry_run: flag(o.dry_run),
@@ -286,6 +299,25 @@ mod tests {
             .iter()
             .map(|p| p.display().to_string())
             .collect()
+    }
+
+    /// The `[limits]` flags: the same bounds as the config keys.
+    #[test]
+    fn cli_limits_bounds() {
+        let bad = |args: &[&str]| layer(&parsed(args).0);
+        assert_eq!(
+            bad(&["--tag-list-pages", "0"]),
+            Err(Fatal(
+                "--tag-list-pages: expected an integer from 1 to 100000, got 0".into()
+            ))
+        );
+        assert_eq!(
+            bad(&["--response-mib", "4097"]),
+            Err(Fatal(
+                "--response-mib: expected an integer from 1 to 4096, got 4097".into()
+            ))
+        );
+        assert!(bad(&["--tag-list-mib", "4096"]).is_ok());
     }
 
     #[test]
@@ -390,6 +422,22 @@ mod tests {
                 },
             ),
             (&["--only", ",", "--skip", " "], Layer::default()),
+            (
+                &[
+                    "--tag-list-pages",
+                    "2",
+                    "--tag-list-mib",
+                    "3",
+                    "--response-mib",
+                    "4",
+                ],
+                Layer {
+                    tag_list_pages: Some(2),
+                    tag_list_mib: Some(3),
+                    response_mib: Some(4),
+                    ..Layer::default()
+                },
+            ),
             (
                 &["--gitlab-host", "gitlab.example.com"],
                 Layer {

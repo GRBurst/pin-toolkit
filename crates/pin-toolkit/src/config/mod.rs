@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use pin_core::run::{AgePolicy, UpdatePolicy};
+use pin_core::run::{AgePolicy, Limits, UpdatePolicy};
 
 use crate::Process;
 use crate::cli::{self, Cli};
@@ -19,6 +19,25 @@ pub mod repo;
 
 /// The default `--concurrency`.
 pub const DEFAULT_CONCURRENCY: usize = 4;
+
+/// The largest `limits.tag-list-pages` (the built-in default is
+/// [`Limits::default`]'s, in pin-core).
+pub const MAX_TAG_LIST_PAGES: u32 = 100_000;
+
+/// The largest `limits.tag-list-mib` and `limits.response-mib`.
+pub const MAX_LIMIT_MIB: u32 = 4096;
+
+/// One `[limits]` value (global key, env variable or CLI flag, all named
+/// as given): an integer from 1 to `max`, or the message to exit 2 with.
+pub fn limit_opt(name: &str, v: Option<u64>, max: u32) -> Result<Option<u32>, String> {
+    v.map(|v| {
+        u32::try_from(v)
+            .ok()
+            .filter(|v| (1..=max).contains(v))
+            .ok_or_else(|| format!("{name}: expected an integer from 1 to {max}, got {v}"))
+    })
+    .transpose()
+}
 
 /// A plugin id list (`--only`/`--skip`, `PIN_TOOLKIT_ONLY`/`_SKIP`): items
 /// trimmed, empty items dropped; nothing left = unset (T-D7, review-2 L1,
@@ -41,6 +60,11 @@ pub struct Layer {
     pub min_age_days: Option<u32>,
     pub unknown_age: Option<AgePolicy>,
     pub concurrency: Option<usize>,
+    /// `[limits]` (global file, env, CLI only; spec §7.2): the caps of
+    /// [`Limits`], each set on its own.
+    pub tag_list_pages: Option<u32>,
+    pub tag_list_mib: Option<u32>,
+    pub response_mib: Option<u32>,
     /// `[walk] gitignore` / `PIN_TOOLKIT_GITIGNORE` / `--no-gitignore`.
     pub gitignore: Option<bool>,
     pub json: Option<bool>,
@@ -81,6 +105,8 @@ pub struct PluginLayer {
 pub struct Effective {
     pub update: UpdatePolicy,
     pub concurrency: usize,
+    /// The resource caps of the resolvers (`[limits]`).
+    pub limits: Limits,
     /// Honour `.gitignore` and git's excludes (default true).
     pub gitignore: bool,
     pub json: bool,
@@ -114,6 +140,14 @@ impl Effective {
                 unknown_age: acc.unknown_age.unwrap_or_default(),
             },
             concurrency: acc.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
+            limits: {
+                let d = Limits::default();
+                Limits {
+                    tag_list_pages: acc.tag_list_pages.unwrap_or(d.tag_list_pages),
+                    tag_list_mib: acc.tag_list_mib.unwrap_or(d.tag_list_mib),
+                    response_mib: acc.response_mib.unwrap_or(d.response_mib),
+                }
+            },
             gitignore: acc.gitignore.unwrap_or(true),
             json: acc.json.unwrap_or(false),
             dry_run: acc.dry_run.unwrap_or(false) || check,
@@ -142,6 +176,9 @@ impl Layer {
         over(&mut self.min_age_days, &h.min_age_days);
         over(&mut self.unknown_age, &h.unknown_age);
         over(&mut self.concurrency, &h.concurrency);
+        over(&mut self.tag_list_pages, &h.tag_list_pages);
+        over(&mut self.tag_list_mib, &h.tag_list_mib);
+        over(&mut self.response_mib, &h.response_mib);
         over(&mut self.gitignore, &h.gitignore);
         over(&mut self.json, &h.json);
         over(&mut self.dry_run, &h.dry_run);
@@ -430,6 +467,33 @@ mod tests {
                 want: |k| k.map_or(DEFAULT_CONCURRENCY, |k| 1 + k).to_string(),
             },
             Field {
+                name: "limits.tag_list_pages",
+                set: |l, k| l.tag_list_pages = Some(10 + k as u32),
+                get: |e| e.limits.tag_list_pages.to_string(),
+                want: |k| {
+                    k.map_or(Limits::default().tag_list_pages, |k| 10 + k as u32)
+                        .to_string()
+                },
+            },
+            Field {
+                name: "limits.tag_list_mib",
+                set: |l, k| l.tag_list_mib = Some(20 + k as u32),
+                get: |e| e.limits.tag_list_mib.to_string(),
+                want: |k| {
+                    k.map_or(Limits::default().tag_list_mib, |k| 20 + k as u32)
+                        .to_string()
+                },
+            },
+            Field {
+                name: "limits.response_mib",
+                set: |l, k| l.response_mib = Some(30 + k as u32),
+                get: |e| e.limits.response_mib.to_string(),
+                want: |k| {
+                    k.map_or(Limits::default().response_mib, |k| 30 + k as u32)
+                        .to_string()
+                },
+            },
+            Field {
                 name: "gitignore",
                 set: |l, k| l.gitignore = Some(b(k)),
                 get: |e| e.gitignore.to_string(),
@@ -619,6 +683,26 @@ mod tests {
         assert!(!d.json && !d.dry_run && !d.check);
         assert_eq!((d.only, d.skip, d.gitlab_host), (None, vec![], None));
         assert!(d.hosts.is_empty() && d.plugins.is_empty());
+        assert_eq!(d.limits, Limits::default(), "the built-in caps");
+    }
+
+    /// `[limits]` values are integers from 1 to the key's maximum (pages
+    /// 100000, MiB 4096); the message names the key as given.
+    #[test]
+    fn limit_bounds() {
+        let range =
+            |max: u32, got: &str| format!("--x: expected an integer from 1 to {max}, got {got}");
+        assert_eq!(limit_opt("--x", None, 5), Ok(None));
+        assert_eq!(limit_opt("--x", Some(1), 5), Ok(Some(1)));
+        assert_eq!(limit_opt("--x", Some(5), 5), Ok(Some(5)));
+        assert_eq!(limit_opt("--x", Some(0), 5), Err(range(5, "0")));
+        assert_eq!(limit_opt("--x", Some(6), 5), Err(range(5, "6")));
+        assert_eq!(
+            limit_opt("--x", Some(u64::MAX), 100_000),
+            Err(range(100_000, "18446744073709551615"))
+        );
+        assert_eq!(MAX_TAG_LIST_PAGES, 100_000);
+        assert_eq!(MAX_LIMIT_MIB, 4096);
     }
 
     fn env_of(vars: &[(&str, &str)]) -> BTreeMap<String, String> {

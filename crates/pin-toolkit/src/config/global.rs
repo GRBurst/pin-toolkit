@@ -10,7 +10,7 @@ use pin_core::run::valid_gitlab_host;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::{Fatal, Layer};
+use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, limit_opt};
 
 /// One `[hosts."<host>"]` binding (spec §7.3), exactly one shape per
 /// `kind`. Env-var NAMES (and a CA file path) only: secret values are
@@ -62,6 +62,17 @@ struct GlobalFile {
     concurrency: Option<usize>,
     walk: Option<WalkTable>,
     hosts: Option<BTreeMap<String, HostBinding>>,
+    limits: Option<LimitsTable>,
+}
+
+/// `[limits]` (spec §7.2): global file only. Read as wide integers, then
+/// checked by [`limit_opt`] (1 to the key's maximum).
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct LimitsTable {
+    tag_list_pages: Option<u64>,
+    tag_list_mib: Option<u64>,
+    response_mib: Option<u64>,
 }
 
 /// `[walk]` in the global and the repo file (M1): `gitignore` only.
@@ -103,11 +114,18 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
             )));
         }
     }
+    let limits = file.limits.unwrap_or_default();
+    let check = |key: &str, v: Option<u64>, max: u32| {
+        limit_opt(&format!("limits.{key}"), v, max).map_err(fatal)
+    };
     Ok(Layer {
         json: file.json,
         concurrency: file.concurrency,
         gitignore: file.walk.and_then(|w| w.gitignore),
         hosts: file.hosts,
+        tag_list_pages: check("tag-list-pages", limits.tag_list_pages, MAX_TAG_LIST_PAGES)?,
+        tag_list_mib: check("tag-list-mib", limits.tag_list_mib, MAX_LIMIT_MIB)?,
+        response_mib: check("response-mib", limits.response_mib, MAX_LIMIT_MIB)?,
         ..Layer::default()
     })
 }
@@ -135,6 +153,57 @@ mod tests {
             }
         );
         assert_eq!(parse_text("version = 1\n"), Ok(Layer::default()));
+    }
+
+    #[test]
+    fn global_limits_table() {
+        let layer = parse_text(
+            "version = 1\n[limits]\ntag-list-pages = 2000\ntag-list-mib = 128\nresponse-mib = 16\n",
+        )
+        .unwrap();
+        assert_eq!(
+            (layer.tag_list_pages, layer.tag_list_mib, layer.response_mib),
+            (Some(2000), Some(128), Some(16))
+        );
+        assert_eq!(
+            parse_text("version = 1\n"),
+            Ok(Layer::default()),
+            "no table"
+        );
+    }
+
+    #[test]
+    fn global_limits_bounds_and_keys() {
+        let rows = [
+            (
+                "[limits]\ntag-list-pages = 0\n",
+                "limits.tag-list-pages: expected an integer from 1 to 100000, got 0",
+            ),
+            (
+                "[limits]\ntag-list-pages = 100001\n",
+                "limits.tag-list-pages: expected an integer from 1 to 100000, got 100001",
+            ),
+            (
+                "[limits]\ntag-list-mib = 4097\n",
+                "limits.tag-list-mib: expected an integer from 1 to 4096, got 4097",
+            ),
+            (
+                "[limits]\nresponse-mib = 0\n",
+                "limits.response-mib: expected an integer from 1 to 4096, got 0",
+            ),
+            ("[limits]\nresponse-mib = -1\n", "expected"),
+            (
+                "[limits]\nresponse_mib = 1\n",
+                "unknown field `response_mib`",
+            ),
+        ];
+        for (table, want) in rows {
+            let got = parse_text(&format!("version = 1\n{table}"))
+                .expect_err(table)
+                .0;
+            assert!(got.starts_with(&format!("{PATH}: ")), "{table}: {got}");
+            assert!(got.contains(want), "{table}: {got}");
+        }
     }
 
     #[test]

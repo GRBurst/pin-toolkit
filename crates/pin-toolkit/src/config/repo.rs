@@ -16,7 +16,7 @@ use crate::enable::file_glob;
 use crate::known::{KNOWN, known};
 
 /// Keys only the global config may set (§7.2): exit 2 in a repo file.
-pub const GLOBAL_ONLY: [&str; 2] = ["hosts", "concurrency"];
+pub const GLOBAL_ONLY: [&str; 3] = ["hosts", "concurrency", "limits"];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -468,6 +468,7 @@ aliases = { stable = "https://charts.helm.sh/stable" }"#,
                 "hosts",
             ),
             ("version = 1\nconcurrency = 4\n", "concurrency"),
+            ("version = 1\n[limits]\ntag-list-pages = 5\n", "limits"),
         ] {
             assert_eq!(
                 parse_text(text),
