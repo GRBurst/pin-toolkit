@@ -19,8 +19,8 @@ rewritten in place as `original-as-written@sha256:<digest>` (an existing
 [Multi-registry support](#multi-registry-support)). With `--update`, each
 reference's tag is first bumped to the latest eligible stable tag (see
 [Tag updates](#tag-updates---update)). The same run pins GitLab
-**components** and **classic includes** to commit SHAs (see
-[Components & includes](#components--includes)).
+**components** and **classic includes** to commit SHAs, and bumps them
+with `--update` too (see [Components & includes](#components--includes)).
 
 Edits are byte-exact and idempotent: bytes outside a reference are never
 touched, and a second run reports everything `ok` and writes nothing.
@@ -829,6 +829,27 @@ If the tag list cannot be fetched, the reference is reported as
 `unresolved (tag list: <reason>)`, the tool exits `1`, and all other
 references in the file are still written.
 
+**Components and includes (since M4b-2).** `--update` also bumps
+[components and classic includes](#components--includes). The tag list is
+the GitLab tag list of the component's project (on the component's host)
+or of the include's `project` (on the primary GitLab host), all pages. The
+same versioning and `--update-major` rule as for images picks the new tag;
+its commit SHA is written together with the new version comment:
+
+```yaml
+component: gitlab.com/acme/widget@1.0.0
+# → with --update (tags 1.0.0, 1.2.0, 2.0.0)
+component: gitlab.com/acme/widget@<sha of 1.2.0>  # 1.2.0
+```
+
+Unlike images, **pinned refs with a version comment are bumped too**
+(`…@<sha>  # 1.0.0` → `…@<new sha>  # 1.2.0`, the comment item replaced):
+Renovate does not read these forms, so pin-toolkit is their only updater.
+Not bumped: branches (`@main`, `ref: main` — re-pinned to the branch
+head), catalog-managed versions (`~latest`, `1.0`), and SHAs without a
+version comment (left as they are). A failing tag list is
+`unresolved (tag list: <reason>)`, as for images.
+
 #### Differences from the old pipeline
 
 Two deliberate divergences from `pin-ci-images.sh` (renovate + crane):
@@ -848,13 +869,20 @@ Two deliberate divergences from `pin-ci-images.sh` (renovate + crane):
 `--min-age-days <N>` (default `0` = off) makes `--update` wait for newly
 published tags: a bump candidate must have been pushed at least N days
 before the run, per its Docker Hub push timestamp (`tag_last_pushed`,
-fallback `last_updated`).
+fallback `last_updated`) for images, or its GitLab tag creation date for
+components and includes.
 
 - **Default off.** Without the flag, pin/update behaviour is unchanged —
   the newest stable tag is picked even if it was pushed minutes ago.
-- **Docker Hub refs only.** Timestamps exist only for `docker.io`
-  references (including the no-slash default).
-- **Other hosts: `release_age.unknown`.** Their age is unknown. With
+- **Images: Docker Hub refs only.** Image timestamps exist only for
+  `docker.io` references (including the no-slash default).
+- **Components and includes: the GitLab tag's creation date**
+  (`created_at`, since M4b-2). Lightweight tags have none: their age is
+  unknown and follows `release_age.unknown` below (`allow`, the default:
+  eligible; `block`: not eligible, and when the newest candidate is such a
+  tag and nothing older qualifies, the reference is
+  `skipped (release age unknown (<host>; release_age.unknown = block))`).
+- **Other image hosts: `release_age.unknown`.** Their age is unknown. With
   `allow` (the default) they update as without the guard. With `block`
   (`[release_age] unknown = "block"` or `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN=block`)
   and `N > 0`, a reference with an update candidate is left untouched:
@@ -950,10 +978,20 @@ The same run resolves and pins:
   multi-line flow includes are found, and a value followed by
   `\t# comment` no longer includes the comment.
 
-  A line that already has a trailing comment is left as-is (no second
-  comment is added). The original version is then not recorded: a
-  `component: …@1.0.0  # keep this note` becomes `…@<sha>  # keep this
-  note`. Put the note on its own line if you want the version comment.
+  A line that already has a trailing comment gets the version comment
+  appended after it (since M4b-2): `component: …@1.0.0  # keep this note`
+  becomes `component: …@<sha>  # keep this note  # 1.0.0`. The last
+  comment segment is the version comment.
+
+  **Re-pin and `--check`** (since M4b-2). A pinned SHA whose line ends in
+  one version comment (`…@<sha>  # 1.0.0`, `ref: <sha>  # main`) is
+  re-resolved on every run: when the tag or branch has moved, the SHA is
+  re-pinned (`pinned`, the comment kept), so `--check` exits `1` — it
+  verifies that comment and SHA agree. Not verified (left `ok`, no
+  request): a SHA without a comment, a prose comment (`# keep this note`),
+  a list (`# main, dev`), a SHA, `$…` or catalog-managed comment, and lines
+  with several components/includes. A stray one-word comment (`# TODO`) is
+  read as a version and fails loud: `unresolved (… not found …)`.
 
 #### What gets skipped
 
@@ -998,8 +1036,8 @@ Skipped targets are left untouched and keep the exit code `0`:
 - **release age** — see [Release age guard](#release-age-guard).
 
 On a flow line with several includes where only some are pinned, the
-combined `# …` comment lists only the pinned refs; a later run treats the
-line as commented and adds none for the rest.
+combined `# …` comment lists only the pinned refs; a later run that pins
+the rest appends a second comment for them (`# main  # dev`).
 
 Never targets at all (not even reported): include mappings with
 `project` but no `ref` (bare `{project}`); include items that are plain
