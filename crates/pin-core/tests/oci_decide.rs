@@ -194,6 +194,7 @@ async fn ghcr_update(
         allow_major,
         min_age_days: 7,
         unknown_age,
+        ..Default::default()
     };
     let ctx = Ctx::new(update, 0, ResolverEnv::default()).with_oci(Ok(client));
     let d = decide_image(&ctx, &parse("ghcr.io/org/img:v1")).await;

@@ -39,8 +39,20 @@ pub enum AgePolicy {
     Block,
 }
 
+/// `release_age.undated` (M4b-3, D84): what dates a GitLab tag that is
+/// still undated after the Releases API.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Undated {
+    /// No date: `release_age.unknown` decides.
+    #[default]
+    Unknown,
+    /// The tag's commit date (`commit.committed_date`; author-controlled,
+    /// hence opt-in).
+    CommitDate,
+}
+
 /// `--update` policy for one run.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdatePolicy {
     pub enabled: bool,
     pub allow_major: bool,
@@ -48,6 +60,24 @@ pub struct UpdatePolicy {
     pub min_age_days: u32,
     /// The guard for hosts without timestamps (every host but docker.io).
     pub unknown_age: AgePolicy,
+    /// `release_age.releases` (M4b-3, D83): ask the GitLab Releases API for
+    /// tag dates while the guard is on (default true).
+    pub releases: bool,
+    /// `release_age.undated` (M4b-3, D84).
+    pub undated: Undated,
+}
+
+impl Default for UpdatePolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allow_major: false,
+            min_age_days: 0,
+            unknown_age: AgePolicy::Allow,
+            releases: true,
+            undated: Undated::Unknown,
+        }
+    }
 }
 
 /// The credential one GitLab host gets (D31, D37). Pure data, no client.

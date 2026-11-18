@@ -138,6 +138,8 @@ impl Effective {
                 allow_major: acc.update_major.unwrap_or(false),
                 min_age_days: acc.min_age_days.unwrap_or(0),
                 unknown_age: acc.unknown_age.unwrap_or_default(),
+                // M4b-3: the [release_age] layers arrive in T19.
+                ..UpdatePolicy::default()
             },
             concurrency: acc.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
             limits: {

@@ -152,11 +152,43 @@ pub fn pick_dated(
     }
 }
 
+/// Whether the GitLab release list is asked for dates (D83, as amended by
+/// T13 review M1): the guard is on and `release_age.releases`. The caller
+/// has already checked `--update` and a parseable current version. Dated
+/// candidates count too: a release can make an annotated tag younger.
+pub fn wants_release_dates(u: &crate::run::UpdatePolicy) -> bool {
+    u.enabled && u.min_age_days > 0 && u.releases
+}
+
+/// Merge release dates into `tags` (D83, T13 review M1): every entry whose
+/// name has a release gets the later of its own date and the release date,
+/// so a backdated annotated tag (its `created_at` is the client-set tagger
+/// date) cannot outrank a fresh release (server-set `created_at`). Entries
+/// without a release are unchanged; no entries are added.
+pub fn merge_release_dates(
+    tags: &mut [(String, Option<i64>)],
+    release: impl Fn(&str) -> Option<i64>,
+) {
+    for t in tags.iter_mut() {
+        if let Some(r) = release(&t.0) {
+            t.1 = Some(t.1.map_or(r, |d| d.max(r)));
+        }
+    }
+}
+
+/// Fill unknown dates from `date` (D84's opt-in commit date); known dates
+/// are kept.
+pub fn fill_dates(tags: &mut [(String, Option<i64>)], date: impl Fn(&str) -> Option<i64>) {
+    for t in tags.iter_mut().filter(|t| t.1.is_none()) {
+        t.1 = date(&t.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use crate::run::{AgePolicy, UpdatePolicy};
+    use crate::run::{AgePolicy, Undated, UpdatePolicy};
     use crate::ver::docker;
 
     const NOW: i64 = 1_800_000_000;
@@ -186,6 +218,7 @@ mod tests {
             allow_major,
             min_age_days,
             unknown_age,
+            ..Default::default()
         }
     }
 
@@ -345,5 +378,119 @@ mod tests {
         assert!(!is_old_enough(now + 1, now, 0));
         // Far older.
         assert!(is_old_enough(0, now, 14));
+    }
+
+    #[test]
+    fn update_policy_defaults() {
+        let u = UpdatePolicy::default();
+        assert!(u.releases);
+        assert_eq!(u.undated, Undated::Unknown);
+        assert!(!u.enabled && !u.allow_major);
+        assert_eq!((u.min_age_days, u.unknown_age), (0, AgePolicy::Allow));
+    }
+
+    /// D83 as amended by T13 review M1: releases are asked iff `--update`,
+    /// the guard is on and `release_age.releases`, whatever the dates.
+    #[test]
+    fn wants_release_dates_table() {
+        for enabled in [false, true] {
+            for d in [0, 14] {
+                for releases in [false, true] {
+                    let u = UpdatePolicy {
+                        enabled,
+                        min_age_days: d,
+                        releases,
+                        ..Default::default()
+                    };
+                    assert_eq!(
+                        wants_release_dates(&u),
+                        enabled && d > 0 && releases,
+                        "{u:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// ∀ tag date × release date: the merged date is the later of the two
+    /// known ones; a tag without a release is unchanged; every entry of a
+    /// duplicated name gets the max (N3); names only in the releases are
+    /// not added.
+    #[test]
+    fn merge_release_dates_takes_the_later() {
+        let dates = [None, Some(NOW - 400 * DAY), Some(NOW - 3 * DAY)];
+        for t in dates {
+            for r in dates {
+                let mut tags = vec![
+                    ("1.0.0".to_string(), t),
+                    ("1.0.0".to_string(), Some(NOW - 500 * DAY)),
+                    ("2.0.0".to_string(), t),
+                ];
+                merge_release_dates(&mut tags, |n| match n {
+                    "1.0.0" => r,
+                    "9.9.9" => Some(NOW),
+                    _ => None,
+                });
+                let later = |a: Option<i64>| match (a, r) {
+                    (a, None) => a,
+                    (None, Some(r)) => Some(r),
+                    (Some(a), Some(r)) => Some(a.max(r)),
+                };
+                assert_eq!(
+                    tags,
+                    vec![
+                        ("1.0.0".to_string(), later(t)),
+                        ("1.0.0".to_string(), later(Some(NOW - 500 * DAY))),
+                        ("2.0.0".to_string(), t),
+                    ],
+                    "tag {t:?} release {r:?}"
+                );
+            }
+        }
+    }
+
+    /// T13 review M1: an annotated tag backdated to 400 days ago whose
+    /// release was created 3 days ago is blocked by a 14-day guard.
+    #[test]
+    fn backdated_tag_with_fresh_release_is_blocked() {
+        let mut tags = vec![
+            ("1.0.0".to_string(), Some(NOW - 500 * DAY)),
+            ("1.1.0".to_string(), Some(NOW - 400 * DAY)),
+        ];
+        let u = policy(14, AgePolicy::Allow, false);
+        assert_eq!(
+            pick_dated("1.0.0", &tags, &u, NOW, "gitlab.com"),
+            Pick::To("1.1.0".into()),
+            "without the release the backdated tag passes"
+        );
+        merge_release_dates(&mut tags, |n| (n == "1.1.0").then_some(NOW - 3 * DAY));
+        assert_eq!(
+            pick_dated("1.0.0", &tags, &u, NOW, "gitlab.com"),
+            Pick::Blocked("release age: no candidate ≥ 14d".into())
+        );
+    }
+
+    /// ∀ fills over the G.2 set: known dates never change; an unknown one
+    /// is filled iff the source answers.
+    #[test]
+    fn fill_dates_keeps_known_dates() {
+        let fills: [fn(&str) -> Option<i64>; 3] = [
+            |_| None,
+            |_| Some(NOW),
+            |n| n.starts_with("1.").then_some(NOW - DAY),
+        ];
+        for fill in fills {
+            let before = dated_set();
+            let mut after = before.clone();
+            fill_dates(&mut after, fill);
+            assert_eq!(after.len(), before.len());
+            for ((n, b), (n2, a)) in before.iter().zip(&after) {
+                assert_eq!(n, n2);
+                match b {
+                    Some(_) => assert_eq!(a, b, "{n}: a known date changed"),
+                    None => assert_eq!(*a, fill(n), "{n}"),
+                }
+            }
+        }
     }
 }
