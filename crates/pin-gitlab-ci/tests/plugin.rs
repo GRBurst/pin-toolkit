@@ -1739,6 +1739,17 @@ async fn release_requests(fakes: &common::Fakes) -> usize {
         .count()
 }
 
+/// (project, min_age_days, releases, undated, unknown, the written version
+/// or the skip reason).
+type DatesRow = (
+    &'static str,
+    u32,
+    bool,
+    Undated,
+    AgePolicy,
+    Result<&'static str, &'static str>,
+);
+
 /// §G.5 literal rows (cur 1.0.0 on g/rel, d = 14 unless noted) and the
 /// T13 review M1 row (g/backdated: an OLD annotated tag with a YOUNG
 /// release is too young; without releases its tagger date passes).
@@ -1746,7 +1757,7 @@ async fn release_requests(fakes: &common::Fakes) -> usize {
 async fn release_dates_fill_undated_tags() {
     use AgePolicy::{Allow, Block};
     use Undated::{CommitDate, Unknown};
-    let rows: [(&str, u32, bool, Undated, AgePolicy, Result<&str, &str>); 8] = [
+    let rows: [DatesRow; 8] = [
         ("g/rel", 14, true, Unknown, Block, Ok("1.1.0")),
         ("g/rel", 14, false, CommitDate, Block, Ok("1.2.0")),
         ("g/rel", 14, true, CommitDate, Block, Ok("1.1.0")),

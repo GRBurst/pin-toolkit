@@ -767,3 +767,270 @@ async fn update_skips_disabled_host_without_request() {
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 }
+
+// ---- M4b-3 (spec D83): the release list of `--update --min-age-days N`
+// follows the same credential rules as the tag list (D37, D45; host gate
+// first), and is requested only when the guard asks for release dates
+// (T13 review M1: update ∧ min_age_days > 0 ∧ release_age.releases).
+
+/// `GET /projects/{p}/repository/tags/{tag}` → `SHA`, the tag list of `p`
+/// → `[tag]` dated 2020 (nothing to bump: the row stays `pinned`), and the
+/// release list of `p` → `[]`; each answered only with `header` when given.
+async fn tags_and_releases(
+    server: &MockServer,
+    p: &str,
+    tag: &str,
+    header_kv: Option<(&str, &str)>,
+) {
+    let single = Mock::given(method("GET"))
+        .and(path_regex(format!("^/projects/{p}/repository/tags/{tag}$")));
+    let list =
+        Mock::given(method("GET")).and(path_regex(format!("^/projects/{p}/repository/tags$")));
+    let releases = Mock::given(method("GET")).and(path_regex(format!("^/projects/{p}/releases$")));
+    let (single, list, releases) = match header_kv {
+        Some((k, v)) => (
+            single.and(header(k, v)),
+            list.and(header(k, v)),
+            releases.and(header(k, v)),
+        ),
+        None => (single, list, releases),
+    };
+    single
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"commit": {"id": SHA}})))
+        .mount(server)
+        .await;
+    list.respond_with(
+        ResponseTemplate::new(200)
+            .insert_header("x-next-page", "")
+            .set_body_json(json!([{
+                "name": tag,
+                "commit": {"id": SHA},
+                "created_at": "2020-01-01T00:00:00Z"
+            }])),
+    )
+    .mount(server)
+    .await;
+    releases
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-next-page", "")
+                .set_body_json(json!([])),
+        )
+        .mount(server)
+        .await;
+}
+
+/// The release-list requests `server` received.
+async fn release_requests(server: &MockServer) -> Vec<wiremock::Request> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path().ends_with("/releases"))
+        .collect()
+}
+
+/// The component on A (`1.0.0`) and the include on the primary B (`v1.0.0`).
+fn component_a_include_b() -> String {
+    format!("component: {A}/g/q/c@1.0.0\ninclude:\n  - project: g/p\n    ref: v1.0.0\n")
+}
+
+/// D37 for the release list: A (the `CI_SERVER_HOST`, where the component
+/// lives) gets `JOB-TOKEN: jt` on its release list; B (primary, the
+/// include) is asked too, never with the job token.
+#[tokio::test]
+async fn release_list_job_token_only_to_ci_server_host() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    forbid(&b, "JOB-TOKEN").await;
+    tags_and_releases(&a, "g%2Fq", "1.0.0", Some(("JOB-TOKEN", "jt"))).await;
+    tags_and_releases(&b, "g%2Fp", "v1.0.0", None).await;
+    let vars = [("CI_JOB_TOKEN", "jt"), ("CI_SERVER_HOST", A)];
+    let args = ["--gitlab-host", B, "--update", "--min-age-days", "14"];
+    let ci = component_a_include_b();
+    pin_ci("cred-rel-job", &ci, A, &args, &vars, &a, &b).await;
+    let got = release_requests(&a).await;
+    assert_eq!(got.len(), 1, "one release list on A (memoised)");
+    assert_eq!(got[0].url.path(), "/projects/g%2Fq/releases");
+    assert_eq!(
+        got[0].headers.get("JOB-TOKEN").map(|v| v.to_str().unwrap()),
+        Some("jt")
+    );
+    let got = release_requests(&b).await;
+    assert_eq!(got.len(), 1, "one release list on B");
+    assert_eq!(got[0].url.path(), "/projects/g%2Fp/releases");
+    assert!(!got[0].headers.contains_key("JOB-TOKEN"));
+}
+
+/// D45 for the release list: on an unbound non-primary host the single
+/// tag and the tag list answer, the release list answers 401 → the row
+/// names the global config, prefixed `releases: `; `GITLAB_TOKEN` (the
+/// primary A's) never reaches B.
+#[tokio::test]
+async fn release_list_untrusted_host_names_the_global_config() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    forbid(&b, "PRIVATE-TOKEN").await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/projects/g%2Fq/repository/tags/1\.0\.0$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"commit": {"id": SHA}})))
+        .expect(1)
+        .mount(&b)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/projects/g%2Fq/repository/tags$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-next-page", "")
+                .set_body_json(
+                    json!([{"name": "1.0.0", "commit": {"id": SHA}, "created_at": null}]),
+                ),
+        )
+        .expect(1)
+        .mount(&b)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/projects/g%2Fq/releases$"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&b)
+        .await;
+    let xdg = repo("cred-rel-untrusted-xdg");
+    let xdg = xdg.to_str().unwrap().to_string();
+    let root = repo("cred-rel-untrusted");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        &format!("version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{B}\"]\n"),
+    );
+    write(
+        &root,
+        ".gitlab-ci.yml",
+        &format!("component: {B}/g/q/c@1.0.0\n"),
+    );
+    let bases = BTreeMap::from([(A.to_string(), a.uri()), (B.to_string(), b.uri())]);
+    let out = run_tuned(
+        &root,
+        &[
+            "pin-toolkit",
+            "--gitlab-host",
+            A,
+            "--update",
+            "--min-age-days",
+            "14",
+        ],
+        &[("XDG_CONFIG_HOME", &xdg), ("GITLAB_TOKEN", "pt")],
+        |env| env.base_urls.gitlab = bases,
+    )
+    .await;
+    let got = b.received_requests().await.unwrap();
+    assert_eq!(got.len(), 3, "single tag, tag list and release list on B");
+    assert!(got.iter().all(|r| !r.headers.contains_key("PRIVATE-TOKEN")));
+    let want = format!(
+        "unresolved (releases: {B}: not trusted for credentials — bind it in {xdg}/pin-toolkit/config.toml)"
+    );
+    assert!(
+        out.stdout.contains(&want),
+        "want `{want}` in: {}",
+        out.stdout
+    );
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(a.received_requests().await.unwrap().is_empty());
+}
+
+/// D45 for the release list: a `[hosts]`-bound token goes as
+/// `PRIVATE-TOKEN` to its own host's release list (A, the component's) and
+/// never to B (the anonymous primary, the include).
+#[tokio::test]
+async fn release_list_bound_token_only_to_bound_host() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    forbid(&b, "PRIVATE-TOKEN").await;
+    tags_and_releases(&a, "g%2Fq", "1.0.0", Some(("PRIVATE-TOKEN", "bt"))).await;
+    tags_and_releases(&b, "g%2Fp", "v1.0.0", None).await;
+    let xdg = global_binding("cred-rel-bound");
+    let vars = [
+        ("XDG_CONFIG_HOME", xdg.as_str()),
+        ("A_TOK", "bt"),
+        ("B_TOK", ""),
+    ];
+    let args = ["--gitlab-host", B, "--update", "--min-age-days", "14"];
+    let ci = component_a_include_b();
+    pin_ci("cred-rel-bound", &ci, A, &args, &vars, &a, &b).await;
+    let got = release_requests(&a).await;
+    assert_eq!(got.len(), 1, "one release list on A");
+    assert_eq!(
+        got[0]
+            .headers
+            .get("PRIVATE-TOKEN")
+            .map(|v| v.to_str().unwrap()),
+        Some("bt")
+    );
+    let got = release_requests(&b).await;
+    assert_eq!(got.len(), 1, "one release list on B");
+    assert!(!got[0].headers.contains_key("PRIVATE-TOKEN"));
+}
+
+/// A named run setting: flags and env variables.
+type Setting = (
+    &'static str,
+    &'static [&'static str],
+    &'static [(&'static str, &'static str)],
+);
+
+/// No release request unless the guard needs dates (D83, T13 review M1):
+/// no `--update`, no `--min-age-days`, or `release_age.releases = false`
+/// → zero `/releases` requests on A and B (the rows still pin).
+#[tokio::test]
+async fn release_list_not_requested_unless_needed() {
+    let rows: [Setting; 3] = [
+        ("no-update", &["--min-age-days", "14"], &[]),
+        ("no-min-age", &["--update"], &[]),
+        (
+            "releases-off",
+            &["--update", "--min-age-days", "14"],
+            &[("PIN_TOOLKIT_RELEASE_AGE_RELEASES", "false")],
+        ),
+    ];
+    for (name, flags, env) in rows {
+        let (a, b) = (MockServer::start().await, MockServer::start().await);
+        tags_and_releases(&a, "g%2Fq", "1.0.0", None).await;
+        tags_and_releases(&b, "g%2Fp", "v1.0.0", None).await;
+        let args: Vec<&str> = ["--gitlab-host", B].iter().chain(flags).copied().collect();
+        let ci = component_a_include_b();
+        pin_ci(&format!("cred-rel-none-{name}"), &ci, A, &args, env, &a, &b).await;
+        for server in [&a, &b] {
+            assert!(release_requests(server).await.is_empty(), "{name}");
+        }
+    }
+}
+
+/// Host gate first: a component on a host that is not enabled is skipped
+/// under `--update --min-age-days` without any request (no single tag, no
+/// tag list, no release list).
+#[tokio::test]
+async fn release_list_skipped_for_disabled_host() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    let root = repo("cred-rel-disabled");
+    write(
+        &root,
+        ".gitlab-ci.yml",
+        "component: other.example/g/p/c@1.0.0\n",
+    );
+    let bases = BTreeMap::from([(A.to_string(), a.uri()), (B.to_string(), b.uri())]);
+    let out = run_tuned(
+        &root,
+        &["pin-toolkit", "--update", "--min-age-days", "14"],
+        &[],
+        |env| env.base_urls.gitlab = bases,
+    )
+    .await;
+    assert!(
+        out.stdout
+            .contains("gitlab-ci:component  skipped (host not enabled: other.example)"),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    for server in [&a, &b] {
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+}
