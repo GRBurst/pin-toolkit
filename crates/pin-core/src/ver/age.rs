@@ -33,8 +33,11 @@ fn civil_to_days(y: i64, m: u32, d: u32) -> i64 {
 /// string is not a valid, in-range timestamp.
 pub fn parse_rfc3339_unix(s: &str) -> Option<i64> {
     let b = s.as_bytes();
+    // Digits only: `str::parse` would also take a sign (T13 review N2).
     let digit = |r: std::ops::Range<usize>| -> Option<i64> {
-        std::str::from_utf8(b.get(r)?).ok()?.parse().ok()
+        let f = b.get(r)?;
+        f.iter().all(u8::is_ascii_digit).then_some(())?;
+        std::str::from_utf8(f).ok()?.parse().ok()
     };
     if b.len() < 20 {
         return None;
@@ -308,6 +311,24 @@ mod tests {
         assert_eq!(parse_rfc3339_unix("2026-11-08 14:24:40Z"), None);
         assert_eq!(parse_rfc3339_unix("2026-11-08T14:24:40"), None);
         assert_eq!(parse_rfc3339_unix(""), None);
+    }
+
+    /// T13 review N2: every numeric field is digits only (no `+`/`-` sign).
+    #[test]
+    fn rfc3339_rejects_signed_fields() {
+        for s in [
+            "+999-01-01T00:00:00Z",
+            "-999-01-01T00:00:00Z",
+            "2020-+1-01T00:00:00Z",
+            "2020-01-+1T00:00:00Z",
+            "2020-01-01T+1:00:00Z",
+            "2020-01-01T00:-1:00Z",
+            "2020-01-01T00:00:+1Z",
+            "2020-01-01T00:00:00+-1:00",
+            "2020-01-01T00:00:00+01:+1",
+        ] {
+            assert_eq!(parse_rfc3339_unix(s), None, "{s}");
+        }
     }
 
     #[test]
