@@ -734,7 +734,7 @@ one line.
 | response | `http HEAD https://registry-1.docker.io/v2/library/alpine/manifests/3.20 -> 401 www-authenticate: Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:library/alpine:pull"` |
 | network error | `http HEAD https://registry.example.com/v2/app/manifests/1 -> error: error sending request` |
 | TLS error | `http HEAD https://registry.example.com/v2/app/manifests/1 -> error: error sending request: TLS: unknown certificate issuer` |
-| TLS roots | `tls roots: 118 bundled + 1 from SSL_CERT_FILE /etc/ssl/corp.pem` (or `from the platform store`; `(2 unusable)` appended for skipped certificates) |
+| TLS roots | `tls roots: 118 bundled + 1 from SSL_CERT_FILE /etc/ssl/corp.pem` (or `from the platform store (or the process SSL_CERT_FILE/SSL_CERT_DIR)` when neither variable is set: an empty or non-UTF-8 one is still read by the platform loader; `(2 unusable)` appended for skipped certificates) |
 | unusable roots | `tls roots: /etc/ssl/corp.pem: missing` (or `unreadable`), `tls roots: SSL_CERT_FILE /etc/ssl/corp.pem: invalid PEM` |
 | host CA file | `tls registry.example.com: ca-file /etc/ssl/corp.pem (1 certificates)` |
 | retry | `retry registry-1.docker.io: 429, attempt 2/4 in 1.0s (retry-after)` |

@@ -1256,7 +1256,8 @@ Open for the owner: retiring the oracle, decided after DF1 (D29).
   - An empty process `SSL_CERT_FILE` is unset for the env map, so `rustls_native_certs::load_native_certs()` runs and
     loads the path `""` itself: only the bundled roots are trusted (debug `tls roots: : missing`). A non-UTF-8 value is
     missing from the env map and then honoured by the same loader. Removing this residual needs an own platform probe
-    (openssl-probe's locations without its env lookup on Linux; Security framework on macOS); not done.
+    (openssl-probe's locations without its env lookup on Linux; Security framework on macOS); not done. Until then
+    the roots line names its source `the platform store (or the process SSL_CERT_FILE/SSL_CERT_DIR)` (review L5).
   - `NIX_SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` are not honoured (only passed to credential
     helpers); DER `ca-file`s are unsupported (PEM only).
   - A `ca-file` is per host **name**, not per port: `[hosts."r.example:5000"]` also covers `r.example:443`. IPv6

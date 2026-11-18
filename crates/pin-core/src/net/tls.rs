@@ -195,7 +195,12 @@ mod client {
         platform: impl FnOnce() -> CertificateResult,
     ) -> (String, CertificateResult) {
         if env.cert_file.is_none() && env.cert_dirs.is_empty() {
-            return ("the platform store".to_string(), platform());
+            // The loader also reads the process SSL_CERT_FILE/SSL_CERT_DIR,
+            // which the env map lacks only when empty or non-UTF-8 (§14.1).
+            return (
+                "the platform store (or the process SSL_CERT_FILE/SSL_CERT_DIR)".to_string(),
+                platform(),
+            );
         }
         let mut out = CertificateResult::default();
         let mut add = |r: CertificateResult| {
@@ -557,7 +562,12 @@ mod tests {
                 .unwrap()
                 .certs;
             let (source, got) = extra_roots(&TlsEnv::default(), platform(der.clone()));
-            assert_eq!(source, "the platform store");
+            // Review L5: the loader also honours a process SSL_CERT_FILE /
+            // SSL_CERT_DIR the env map lacks (empty, non-UTF-8; §14.1).
+            assert_eq!(
+                source,
+                "the platform store (or the process SSL_CERT_FILE/SSL_CERT_DIR)"
+            );
             assert_eq!(got.certs, der);
         }
 
@@ -616,7 +626,8 @@ mod tests {
             assert_eq!(
                 *lines.lock().unwrap(),
                 [format!(
-                    "tls roots: {n} bundled + 1 from the platform store (1 unusable)"
+                    "tls roots: {n} bundled + 1 from the platform store \
+                     (or the process SSL_CERT_FILE/SSL_CERT_DIR) (1 unusable)"
                 )]
             );
         }
