@@ -520,7 +520,7 @@ impl Default for Limits {
         Self {
             tag_list_pages: 1000,
             tag_list_mib: 64,
-            response_mib: 8,
+            response_mib: 32,
         }
     }
 }

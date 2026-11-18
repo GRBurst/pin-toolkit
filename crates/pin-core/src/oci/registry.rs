@@ -1730,7 +1730,7 @@ mod tests {
         assert_eq!(client(2).list_tags(&r).await.unwrap(), vec!["a"]);
     }
 
-    /// The defaults: 1000 pages, 64 MiB in total, 8 MiB per response.
+    /// The defaults: 1000 pages, 64 MiB in total, 32 MiB per response.
     #[test]
     fn tag_list_limits() {
         assert_eq!(
@@ -1738,7 +1738,7 @@ mod tests {
             Limits {
                 tag_list_pages: 1000,
                 tag_list_mib: 64,
-                response_mib: 8,
+                response_mib: 32,
             }
         );
     }

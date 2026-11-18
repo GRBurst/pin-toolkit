@@ -404,11 +404,11 @@ fn padded_tag_body(len: usize) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn list_tags_body_at_8_mib_is_ok() {
+async fn list_tags_body_at_32_mib_is_ok() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v2/library/alpine/tags/list"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(padded_tag_body(8 * 1024 * 1024)))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(padded_tag_body(32 * 1024 * 1024)))
         .mount(&server)
         .await;
     let c = client(&server, Creds::none());
@@ -416,12 +416,12 @@ async fn list_tags_body_at_8_mib_is_ok() {
 }
 
 #[tokio::test]
-async fn list_tags_body_over_8_mib_is_an_error() {
+async fn list_tags_body_over_32_mib_is_an_error() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v2/library/alpine/tags/list"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_bytes(padded_tag_body(8 * 1024 * 1024 + 1)),
+            ResponseTemplate::new(200).set_body_bytes(padded_tag_body(32 * 1024 * 1024 + 1)),
         )
         .mount(&server)
         .await;
@@ -429,7 +429,7 @@ async fn list_tags_body_over_8_mib_is_an_error() {
     match c.list_tags(&alpine()).await.unwrap_err() {
         RegError::Unresolved(msg) => assert_eq!(
             msg,
-            "tag list: response larger than 8 MiB (limits.response-mib)"
+            "tag list: response larger than 32 MiB (limits.response-mib)"
         ),
         other => panic!("expected Unresolved, got {other:?}"),
     }

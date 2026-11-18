@@ -415,7 +415,7 @@ impl GitLabClient {
 
     /// Authenticated `GET url`. 404 → `Ok(None)` (the internal not-found
     /// sentinel); other non-2xx → `Err` with the plan's error mapping;
-    /// 2xx → the body text, at most 8 MiB (review L1).
+    /// 2xx → the body text, at most 32 MiB by default (review L1).
     async fn get_text(&self, url: &str) -> Result<Option<String>, Lookup> {
         self.get_page(url).await.map(|o| o.map(|(b, _)| b))
     }
@@ -856,11 +856,11 @@ mod tests {
         }
     }
 
-    /// Review L1: a response body over 8 MiB is an error (tag list and
-    /// single ref alike); exactly 8 MiB is read.
+    /// Review L1: a response body over the default 32 MiB is an error (tag
+    /// list and single ref alike); exactly 32 MiB is read.
     #[tokio::test]
     async fn body_over_8_mib_is_an_error() {
-        const MAX: usize = 8 * 1024 * 1024;
+        const MAX: usize = 32 * 1024 * 1024;
         let padded = |len: usize, head: String, tail: &str| {
             let pad = len - head.len() - tail.len();
             format!("{head}{}{tail}", " ".repeat(pad))
@@ -873,7 +873,7 @@ mod tests {
                 "}",
             )
         };
-        let too_big = "gitlab api: response larger than 8 MiB (limits.response-mib)";
+        let too_big = "gitlab api: response larger than 32 MiB (limits.response-mib)";
         for (len, ok) in [(MAX, true), (MAX + 1, false)] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
@@ -1058,6 +1058,6 @@ mod tests {
     fn default_limits_are_the_caps() {
         assert_eq!(Limits::default().tag_list_pages, 1000);
         assert_eq!(Limits::default().tag_list_mib, 64);
-        assert_eq!(Limits::default().response_mib, 8);
+        assert_eq!(Limits::default().response_mib, 32);
     }
 }

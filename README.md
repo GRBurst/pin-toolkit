@@ -268,7 +268,7 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--concurrency <N>` | max resolutions in flight per file (default `4`) |
 | `--tag-list-pages <N>` | max pages per tag list, `1`–`100000` (default `1000`; `limits.tag-list-pages`, global file, env and CLI only) |
 | `--tag-list-mib <N>` | max MiB of all pages of one tag list, `1`–`4096` (default `64`; `limits.tag-list-mib`) |
-| `--response-mib <N>` | max MiB per response body, `1`–`4096` (default `8`; `limits.response-mib`) |
+| `--response-mib <N>` | max MiB per response body, `1`–`4096` (default `32`; `limits.response-mib`) |
 | `--only <P,…>` | run only these plugins |
 | `--skip <P,…>` | do not run these plugins |
 | `--kind <P:K=on\|off>` | turn one kind on or off, repeatable (e.g. `--kind gitlab-ci:service=off`) |
@@ -574,7 +574,7 @@ gitignore = false        # = --no-gitignore (default true)
 [limits]                 # resource caps: global file, env and CLI only
 tag-list-pages = 1000    # = --tag-list-pages, 1 to 100000 (default 1000)
 tag-list-mib = 64        # = --tag-list-mib, 1 to 4096 (default 64)
-response-mib = 8         # = --response-mib, 1 to 4096 (default 8)
+response-mib = 32        # = --response-mib, 1 to 4096 (default 32)
 
 [hosts.<host>]           # one table per host, a plain host with optional :port
 kind = "gitlab"          # "gitlab" | "helm-repo" | "oci"
@@ -642,7 +642,7 @@ walk.gitignore = true  # default
 json = false  # default
 limits.tag-list-pages = 1000  # default
 limits.tag-list-mib = 64  # default
-limits.response-mib = 8  # default
+limits.response-mib = 32  # default
 gitlab-host = gitlab.com  # default
 plugins.gitlab-ci.run = true  # default
 plugins.gitlab-ci.files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]  # default
@@ -856,14 +856,16 @@ If the tag list cannot be fetched, the reference is reported as
 references in the file are still written. The registry tag list is capped
 like the GitLab one: more than 1000 pages (`tag list: more than 1000 pages (limits.tag-list-pages)`), a
 `Link` that repeats an already requested URL (`tag list: paging loop at <url>`),
-a body over 8 MiB (`tag list: response larger than 8 MiB (limits.response-mib)`), or a list over
+a body over 32 MiB (`tag list: response larger than 32 MiB (limits.response-mib)`), or a list over
 64 MiB in total (`tag list: larger than 64 MiB in total (limits.tag-list-mib)`) is an error, never a
 truncated list: registries that list oldest first would hide the newest tags,
 and Renovate reads up to 1000 pages for such hosts. The three caps are
 `limits.tag-list-pages` (default 1000), `limits.tag-list-mib` (64) and
-`limits.response-mib` (8), set with `--tag-list-pages`, `--tag-list-mib`,
+`limits.response-mib` (32), set with `--tag-list-pages`, `--tag-list-mib`,
 `--response-mib` or the matching `PIN_TOOLKIT_*` variables; the message names
-the cap that was hit. A repository file cannot raise them.
+the cap that was hit. The response default is 32 MiB because some registries
+(gcr.io, `*.pkg.dev`, registry.k8s.io, mcr.microsoft.com) ignore `n` and send the
+whole tag list in one response: gcr.io/distroless/static alone is about 10 MB. A repository file cannot raise them.
 
 **Components and includes (since M4b-2).** `--update` also bumps
 [components and classic includes](#components--includes). The tag list is
@@ -887,8 +889,8 @@ version comment (left as they are). A failing tag list is
 `unresolved (tag list: <reason>)`, as for images; so is a list of more
 more than 1000 pages (`more than 1000 pages (limits.tag-list-pages)`) or over
 64 MiB in total (`tag list: larger than 64 MiB in total (limits.tag-list-mib)`),
-for the same reason as for images; a body over 8 MiB reads
-`gitlab api: response larger than 8 MiB (limits.response-mib)`. The three
+for the same reason as for images; a body over 32 MiB reads
+`gitlab api: response larger than 32 MiB (limits.response-mib)`. The three
 caps are the `[limits]` keys of the global config (see
 [Configuration](#configuration)). A GitLab
 answer whose commit id is not a 40-hex SHA is never written:

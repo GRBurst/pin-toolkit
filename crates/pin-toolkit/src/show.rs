@@ -307,7 +307,7 @@ mod tests {
                 "json = false",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
-                "limits.response-mib = 8",
+                "limits.response-mib = 32",
                 "gitlab-host = gitlab.com",
             ]
         );
@@ -346,7 +346,7 @@ mod tests {
                 "json = true",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
-                "limits.response-mib = 8",
+                "limits.response-mib = 32",
                 "gitlab-host = gitlab.example.com:8443",
             ]
         );
@@ -620,7 +620,7 @@ mod tests {
                 "json = false  # default",
                 "limits.tag-list-pages = 1000  # default",
                 "limits.tag-list-mib = 64  # default",
-                "limits.response-mib = 8  # default",
+                "limits.response-mib = 32  # default",
                 "gitlab-host = gitlab.com  # default",
             ]
         );

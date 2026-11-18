@@ -176,7 +176,7 @@ async fn config_show_prints_defaults() {
          json = false\n\
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
-         limits.response-mib = 8\n\
+         limits.response-mib = 32\n\
          gitlab-host = gitlab.com\n\
          {}",
         gitlab_ci_defaults()
@@ -226,7 +226,7 @@ async fn config_show_prints_global_and_repo_values() {
          json = true\n\
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
-         limits.response-mib = 8\n\
+         limits.response-mib = 32\n\
          gitlab-host = gitlab.com\n",
     );
     want.push_str(gitlab_ci_defaults());
@@ -516,7 +516,7 @@ async fn config_show_origin_global_repo_env_cli() {
             "json = true  # global",
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
-            "limits.response-mib = 8  # default",
+            "limits.response-mib = 32  # default",
             "gitlab-host = uri.example.com  # env",
         ],
         "{}",
@@ -598,7 +598,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
             "json = true  # cli",
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
-            "limits.response-mib = 8  # default",
+            "limits.response-mib = 32  # default",
         ],
         "{}",
         out.stdout
