@@ -2,7 +2,7 @@
 //! host gate first (no client is built before it is needed), then
 //! resolution through `Ctx::gitlab_resolve` only (D38).
 
-use pin_core::edit::{Splice, requote, trailing_comment};
+use pin_core::edit::{Splice, comment_insert, requote};
 use pin_core::git::is_commit_sha;
 use pin_core::plugin::{Finding, Source};
 use pin_core::report::Status;
@@ -60,11 +60,12 @@ fn with(mut f: Finding, status: Status, reason: Option<String>) -> Finding {
 }
 
 /// `f` pinned to `new_value` (re-quoted like the token), plus the trailing
-/// `  # {orig}` comment when the line has room for one (M3 constraint 4).
+/// `  # {orig}` comment at the line end, also after an existing comment
+/// (M3 constraint 4; M4b-2, G1 review M2).
 /// A comment that has no safe place (the line break is inside another
 /// scalar, review M2) makes the finding `skipped`: nothing is written.
 fn pinned(mut f: Finding, src: &Source<'_>, t: &PinTarget, new_value: &str, orig: &str) -> Finding {
-    let comment = trailing_comment(src.text, &src.lines, t.line(), t.end(), orig);
+    let comment = comment_insert(&src.lines, t.line(), t.end(), orig);
     if comment.is_some() && !t.comment_ok() {
         return with(f, Status::Skipped, Some("no safe place for comment".into()));
     }

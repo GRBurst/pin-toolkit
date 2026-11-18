@@ -414,20 +414,27 @@ pub fn check_crlf(o: &str, e: &str, ins: &[Option<Insertion>]) -> Result<(), Str
 }
 
 /// P-comment-present (R2, C12): a line with a pinned component/include row
-/// (`new` without `@sha256:`) and no `#` in the original gets an inserted
-/// comment (insertions from [`check_byte_exact`]).
+/// (`new` without `@sha256:`) gets an inserted comment (insertions from
+/// [`check_byte_exact`]), also when the original line already has a comment
+/// (M4b-2, G1 review M2). A re-pin row (`old` already a commit SHA) writes
+/// no comment: its version comment is already there.
 pub fn check_comments_present(
     o: &str,
     report: &Report,
     ins: &[Option<Insertion>],
 ) -> Result<(), String> {
+    let repin = |old: &str| {
+        let old = old.trim_matches(['"', '\'']);
+        pin_core::git::is_commit_sha(old.rsplit_once('@').map_or(old, |(_, v)| v))
+    };
     for (i, (o_line, ins)) in o.split_inclusive('\n').zip(ins).enumerate() {
         let needs = report.results.iter().any(|r| {
             r.line == i + 1
                 && r.status == Status::Pinned
                 && r.new.as_deref().is_some_and(|n| !n.contains("@sha256:"))
+                && !repin(&r.old)
         });
-        if needs && !o_line.contains('#') && ins.is_none() {
+        if needs && ins.is_none() {
             return Err(format!(
                 "line {}: pinned ref without comment: {o_line:?}",
                 i + 1

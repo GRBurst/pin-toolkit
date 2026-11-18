@@ -223,10 +223,10 @@ async fn unresolved_exit_one() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 5. A `ref:` line that already carries a trailing comment keeps it
-///    untouched — no second comment is added.
+/// 5. A `ref:` line that already carries a trailing comment keeps it and
+///    gets the version appended (spec §14.1 G1 review M2, M4b-2).
 #[tokio::test]
-async fn existing_comment_unchanged() {
+async fn existing_comment_gets_the_version_appended() {
     let gs = gitlab_server().await;
     let reg = RegistryClient::new(Default::default(), std::collections::HashMap::new());
     let gitlab = gitlab_client(&gs);
@@ -238,7 +238,7 @@ async fn existing_comment_unchanged() {
     assert_eq!(report.summary.pinned, 1);
     assert_eq!(
         std::fs::read_to_string(&p).unwrap(),
-        format!("include:\n  project: g/p\n  ref: {SHA2}  # keep\n")
+        format!("include:\n  project: g/p\n  ref: {SHA2}  # keep  # main\n")
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

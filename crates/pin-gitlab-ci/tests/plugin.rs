@@ -727,3 +727,52 @@ async fn include_component_other_host_builds_no_client() {
     assert_eq!(f.reason.as_deref(), Some("host not enabled: other.example"));
     assert_eq!(ctx.resolvers_built(), Vec::<&str>::new());
 }
+
+/// M4b-2 (G1 review M2): a line that already has a comment gets the version
+/// appended at its end (`…  # keep this note  # 1.0.0`), before a CRLF.
+#[tokio::test]
+async fn pin_appends_version_after_existing_comment() {
+    let fakes = start_fakes().await;
+    let c_sha = fake_hex("g%2Fp@1.0.0", 40);
+    let i_sha = fake_hex("g%2Fp@main", 40);
+    let c_tok = "gitlab.com/g/p/c@1.0.0";
+    for (text, token, new, comment) in [
+        (
+            "component: gitlab.com/g/p/c@1.0.0  # keep this note\n",
+            c_tok,
+            format!("gitlab.com/g/p/c@{c_sha}"),
+            "  # 1.0.0",
+        ),
+        (
+            "include:\n  project: g/p\n  ref: main  # keep\n",
+            "main",
+            i_sha.clone(),
+            "  # main",
+        ),
+        (
+            "include: { project: g/p, ref: main }  # flow\n",
+            "main",
+            i_sha.clone(),
+            "  # main",
+        ),
+        (
+            "component: gitlab.com/g/p/c@1.0.0  # keep this note\r\n",
+            c_tok,
+            format!("gitlab.com/g/p/c@{c_sha}"),
+            "  # 1.0.0",
+        ),
+    ] {
+        let f = resolve_one(&component_ctx(&fakes), text).await;
+        let start = text.find(token).unwrap();
+        let line_end = text.trim_end_matches(['\r', '\n']).len();
+        assert_eq!(f.status, Status::Pinned, "{text:?}: {:?}", f.reason);
+        assert_eq!(
+            f.edits,
+            [
+                Splice::replace(start, start + token.len(), new),
+                Splice::insert(line_end, comment),
+            ],
+            "{text:?}"
+        );
+    }
+}

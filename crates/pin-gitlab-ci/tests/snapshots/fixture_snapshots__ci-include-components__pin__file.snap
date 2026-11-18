@@ -10,7 +10,7 @@ include:
       image: alpine:3.20
       component: gitlab.com/g/p/not-a-target@1.0.0
   - component: "gitlab.com/g/sub/p/lint@1e5aa30f8393a80e68ba2bc1f592934c37435064"  # v2.1.0
-  - component: gitlab.com/g/p/kept@4667a8de5f1a3d68fae2793573e8a71f652ea1c0  # keep this note
+  - component: gitlab.com/g/p/kept@4667a8de5f1a3d68fae2793573e8a71f652ea1c0  # keep this note  # 1.2.3
   - local: /ci/local.yml
   - "templates/plain.yml"
   - project: g/p
