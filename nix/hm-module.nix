@@ -103,7 +103,8 @@ in
       '';
       description = ''
         The global configuration file `pin-toolkit/config.toml` (`version = 1`
-        is added): `json`, `concurrency`, `walk` and `[hosts]`. Environment-variable
+        is added): `json`, `concurrency`, `walk`, `limits` (`tag-list-pages`,
+        `tag-list-mib`, `response-mib`: resource caps) and `[hosts]`. Environment-variable
         names only, never secret values (the Nix store is world-readable).
       '';
     };
