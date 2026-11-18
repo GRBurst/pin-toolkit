@@ -119,7 +119,10 @@ impl Respond for FakeRegistry {
 /// digit) exist only as tags, everything else only as branches.
 /// Tag lists (M4b-2): `/projects/{p}/repository/tags?page=&per_page=` from
 /// [`fake_tag_list`], paged with `x-next-page` (empty on the last page);
-/// `g%2Fbroken` → 500.
+/// `g%2Fbroken` → 500. Each tag item carries `commit.committed_date` from
+/// [`fake_commit_date`] (M4b-3). Release lists (M4b-3):
+/// `/projects/{p}/releases?page=&per_page=` from [`fake_releases`], paged
+/// the same way; `g%2Fbrokenrel` → 500; any other project `[]`.
 struct FakeGitLab;
 
 /// A tag date old enough for any test (`created_at`).
@@ -156,15 +159,57 @@ pub fn fake_tag_list(p: &str) -> Vec<(String, Option<&'static str>)> {
                 .map(|i| (format!("3.0.{i}"), Some(TAG_OLD)))
                 .collect();
         }
+        // M4b-3 §G.5: lightweight candidates dated by a release or the
+        // commit date (see `fake_releases`, `fake_commit_date`).
+        "g%2Frel" => &[
+            ("1.0.0", Some(TAG_OLD)),
+            ("1.1.0", None),
+            ("1.2.0", None),
+            ("1.3.0", None),
+            ("1.4.0", None),
+        ],
+        "g%2Fbrokenrel" => &[("1.0.0", Some(TAG_OLD)), ("1.1.0", None)],
+        // M4b-3, T13 review M1: an annotated 1.1.0 whose tagger date is
+        // backdated (OLD) but whose release was created recently (YOUNG).
+        "g%2Fbackdated" => &[("1.0.0", Some(TAG_OLD)), ("1.1.0", Some(TAG_OLD))],
         _ => &[],
     };
     fixed.iter().map(|(n, d)| (n.to_string(), *d)).collect()
 }
 
-fn fake_tag_page(req: &Request, p: &str) -> ResponseTemplate {
-    if p == "g%2Fbroken" {
-        return ResponseTemplate::new(500);
+/// An old release `created_at` before [`TAG_OLD`], so a release whose
+/// `released_at` is `TAG_OLD` dates by `released_at` (the max).
+pub const REL_OLDER: &str = "2019-06-01T00:00:00Z";
+
+/// The fake `commit.committed_date` of tag `name` in project `p` (M4b-3
+/// §G.5): `g%2Frel` 1.3.0/1.4.0 → [`TAG_YOUNG`], everything else
+/// [`TAG_OLD`].
+pub fn fake_commit_date(p: &str, name: &str) -> &'static str {
+    match (p, name) {
+        ("g%2Frel", "1.3.0" | "1.4.0") => TAG_YOUNG,
+        _ => TAG_OLD,
     }
+}
+
+/// The fake release list of project `p` as (`tag_name`, `created_at`,
+/// `released_at`) in list order (M4b-3 §G.5): `g%2Frel` 1.1.0 (older than
+/// OLD, OLD: dated OLD by `released_at`), 1.2.0 (YOUNG, OLD: a backdated
+/// historical release); `g%2Fbackdated` 1.1.0 (YOUNG, OLD). Every other
+/// project has none.
+pub fn fake_releases(p: &str) -> Vec<(&'static str, Option<&'static str>, Option<&'static str>)> {
+    match p {
+        "g%2Frel" => vec![
+            ("1.2.0", Some(TAG_YOUNG), Some(TAG_OLD)),
+            ("1.1.0", Some(REL_OLDER), Some(TAG_OLD)),
+        ],
+        "g%2Fbackdated" => vec![("1.1.0", Some(TAG_YOUNG), Some(TAG_OLD))],
+        _ => Vec::new(),
+    }
+}
+
+/// Page `page` of `all` (`per_page` items) with `x-next-page` (empty on
+/// the last page), as GitLab pages its lists.
+fn fake_page(req: &Request, all: Vec<serde_json::Value>) -> ResponseTemplate {
     let q = |k: &str| {
         req.url
             .query_pairs()
@@ -173,27 +218,56 @@ fn fake_tag_page(req: &Request, p: &str) -> ResponseTemplate {
     };
     let page = q("page").unwrap_or(1).max(1);
     let per_page = q("per_page").unwrap_or(20).max(1);
-    let all = fake_tag_list(p);
-    let items: Vec<serde_json::Value> = all
-        .iter()
-        .skip((page - 1) * per_page)
-        .take(per_page)
-        .map(|(name, created)| {
-            serde_json::json!({
-                "name": name,
-                "commit": { "id": fake_hex(&format!("{p}@{name}"), 40) },
-                "created_at": created,
-            })
-        })
-        .collect();
     let next = if page * per_page < all.len() {
         (page + 1).to_string()
     } else {
         String::new()
     };
+    let items: Vec<serde_json::Value> = all
+        .into_iter()
+        .skip((page - 1) * per_page)
+        .take(per_page)
+        .collect();
     ResponseTemplate::new(200)
         .insert_header("x-next-page", next)
         .set_body_json(items)
+}
+
+fn fake_release_page(req: &Request, p: &str) -> ResponseTemplate {
+    if p == "g%2Fbrokenrel" {
+        return ResponseTemplate::new(500);
+    }
+    let all = fake_releases(p)
+        .into_iter()
+        .map(|(tag, created, released)| {
+            serde_json::json!({
+                "tag_name": tag,
+                "created_at": created,
+                "released_at": released,
+            })
+        })
+        .collect();
+    fake_page(req, all)
+}
+
+fn fake_tag_page(req: &Request, p: &str) -> ResponseTemplate {
+    if p == "g%2Fbroken" {
+        return ResponseTemplate::new(500);
+    }
+    let all = fake_tag_list(p)
+        .iter()
+        .map(|(name, created)| {
+            serde_json::json!({
+                "name": name,
+                "commit": {
+                    "id": fake_hex(&format!("{p}@{name}"), 40),
+                    "committed_date": fake_commit_date(p, name),
+                },
+                "created_at": created,
+            })
+        })
+        .collect();
+    fake_page(req, all)
 }
 
 fn tagish(r: &str) -> bool {
@@ -214,6 +288,12 @@ impl Respond for FakeGitLab {
                 return ResponseTemplate::new(404);
             }
             return fake_tag_page(req, p);
+        }
+        if let [_, "projects", p, "releases"] = parts[..] {
+            if p.starts_with("g%2Fmissing") {
+                return ResponseTemplate::new(404);
+            }
+            return fake_release_page(req, p);
         }
         let [_, "projects", p, "repository", kind, r] = parts[..] else {
             return ResponseTemplate::new(404);

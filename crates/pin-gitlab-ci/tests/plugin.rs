@@ -1140,6 +1140,38 @@ async fn fake_tag_list_pages_and_ids() {
     }
 }
 
+/// M4b-3 T15: the fake release lists date by the later of `created_at` and
+/// `released_at` (§G.5), other projects have none, `g/brokenrel` fails, and
+/// every tag's `committed_unix` is its fake commit date.
+#[tokio::test]
+async fn fake_releases_and_commit_dates() {
+    let fakes = start_fakes().await;
+    let ctx = component_ctx(&fakes);
+    let date = |s: &str| pin_core::ver::age::parse_rfc3339_unix(s).unwrap();
+    for p in ["g/rel", "g/backdated", "g/p"] {
+        let enc = p.replace('/', "%2F");
+        let want: std::collections::BTreeMap<String, i64> = common::fake_releases(&enc)
+            .into_iter()
+            .map(|(t, c, r)| (t.to_string(), date(c.unwrap()).max(date(r.unwrap()))))
+            .collect();
+        assert_eq!(ctx.gitlab_releases(None, p).await.unwrap(), want, "{p}");
+    }
+    let rel = ctx.gitlab_releases(None, "g/rel").await.unwrap();
+    assert_eq!(rel.get("1.1.0"), Some(&date(common::TAG_OLD)));
+    assert_eq!(rel.get("1.2.0"), Some(&date(common::TAG_YOUNG)));
+    assert_eq!(
+        ctx.gitlab_releases(None, "g/brokenrel").await.unwrap_err(),
+        "gitlab api: 500 Internal Server Error"
+    );
+    for p in ["g/rel", "g/p"] {
+        let enc = p.replace('/', "%2F");
+        for t in ctx.gitlab_tags(None, p).await.unwrap() {
+            let want = date(common::fake_commit_date(&enc, &t.name));
+            assert_eq!(t.committed_unix, Some(want), "{p} {}", t.name);
+        }
+    }
+}
+
 /// A Ctx with `--update` (and `--update-major` iff `allow_major`) on the
 /// fake GitLab as `gitlab.com`.
 fn update_ctx(fakes: &common::Fakes, allow_major: bool) -> Ctx {
