@@ -776,3 +776,163 @@ async fn pin_appends_version_after_existing_comment() {
         );
     }
 }
+
+// ── M4b-2 T8: comment-aware re-pin (D14 verify) ─────────────────────
+
+/// A commit SHA no fake ever answers (the "moved tag" stand-in).
+const SHA0: &str = "e3262fdd0914fa823210cdb79a8c421e2cef79d8";
+
+/// S(p, r): the commit the fake GitLab answers for project `p` (URL-encoded)
+/// and ref `r`.
+fn s(p: &str, r: &str) -> String {
+    fake_hex(&format!("{p}@{r}"), 40)
+}
+
+async fn requests(fakes: &common::Fakes) -> usize {
+    fakes.gitlab.received_requests().await.unwrap().len()
+}
+
+/// Scan `text` and resolve every target on `ctx`.
+async fn resolve_all(ctx: &Ctx, text: &str) -> Vec<pin_core::plugin::Finding> {
+    let p = GitlabCi;
+    let src = Source::new(Path::new("x.yml"), text);
+    let mut out = Vec::new();
+    for t in p
+        .scan(Path::new("x.yml"), text, &KindSet::defaults(&KINDS))
+        .unwrap()
+    {
+        out.push(p.resolve(ctx, &src, &t).await);
+    }
+    out
+}
+
+/// A pinned component whose version comment resolves to its SHA is `ok`
+/// after one resolve request; nothing is edited.
+#[tokio::test]
+async fn repin_component_matching_comment_is_ok() {
+    let fakes = start_fakes().await;
+    let text = format!(
+        "component: gitlab.com/g/p/c@{}  # 1.0.0\n",
+        s("g%2Fp", "1.0.0")
+    );
+    let before = requests(&fakes).await;
+    let f = resolve_one(&component_ctx(&fakes), &text).await;
+    assert_eq!(f.status, Status::Ok, "{:?}", f.reason);
+    assert!(f.edits.is_empty());
+    assert_eq!(f.new, None);
+    assert_eq!(
+        requests(&fakes).await,
+        before + 1,
+        "the comment is re-resolved"
+    );
+}
+
+/// D14: the tag named by the comment moved → `pinned`, the token is
+/// replaced, the comment is kept (no comment edit).
+#[tokio::test]
+async fn repin_component_moved_tag_is_pinned() {
+    let fakes = start_fakes().await;
+    let text = format!("component: gitlab.com/g/p/c@{SHA0}  # 1.0.0\n");
+    let f = resolve_one(&component_ctx(&fakes), &text).await;
+    let start = text.find("gitlab.com").unwrap();
+    let end = text.find("  #").unwrap();
+    let new = format!("gitlab.com/g/p/c@{}", s("g%2Fp", "1.0.0"));
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    assert_eq!(f.new.as_deref(), Some(new.as_str()));
+    assert_eq!(f.edits, [Splice::replace(start, end, new)]);
+}
+
+/// An include pinned to a branch head re-pins to the branch's commit.
+#[tokio::test]
+async fn repin_include_branch_comment() {
+    let fakes = start_fakes().await;
+    let text = format!("include:\n  project: g/p\n  ref: {SHA0}  # main\n");
+    let f = resolve_one(&component_ctx(&fakes), &text).await;
+    let start = text.find(SHA0).unwrap();
+    let sha = s("g%2Fp", "main");
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    assert_eq!(f.new.as_deref(), Some(sha.as_str()));
+    assert_eq!(f.edits, [Splice::replace(start, start + 40, sha)]);
+}
+
+/// A flow single include: the version comment after `}` is read.
+#[tokio::test]
+async fn repin_include_flow_comment() {
+    let fakes = start_fakes().await;
+    let text = format!("include: {{ project: g/p, ref: {SHA0} }}  # v1.2.3\n");
+    let f = resolve_one(&component_ctx(&fakes), &text).await;
+    let start = text.find(SHA0).unwrap();
+    let sha = s("g%2Fp", "v1.2.3");
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    assert_eq!(f.edits, [Splice::replace(start, start + 40, sha)]);
+}
+
+/// P-no-request: a SHA whose line has no usable version comment is `ok`
+/// and sends no request (as before M4b-2).
+#[tokio::test]
+async fn sha_without_usable_comment_is_ok_without_request() {
+    let fakes = start_fakes().await;
+    let c = |comment: &str| format!("component: gitlab.com/g/p/c@{SHA0}{comment}\n");
+    let texts = [
+        c(""),
+        c("  # keep this note"),
+        c("  # main, dev"),
+        c("  # ~latest"),
+        c("  # $V"),
+        c(&format!("  # {SHA0}")),
+        format!("include:\n  project: g/p\n  ref: {SHA0}\n"),
+        format!(
+            "include: [{{project: g/a, ref: {SHA0}}}, {{project: g/b, ref: {SHA0}}}]  # main, dev\n"
+        ),
+        format!(
+            "include: [{{project: g/a, ref: {SHA0}}}, {{project: g/b, ref: {SHA0}}}]  # main\n"
+        ),
+        // comment_ok = false: the line break lies inside a quoted sibling
+        format!("include: {{project: g/p, ref: {SHA0}, file: \"a  # main\n  .yml\"}}\n"),
+    ];
+    for text in &texts {
+        let before = requests(&fakes).await;
+        let fs = resolve_all(&component_ctx(&fakes), text).await;
+        assert!(!fs.is_empty(), "{text:?}");
+        for f in &fs {
+            assert_eq!(f.status, Status::Ok, "{text:?}: {:?}", f.reason);
+            assert!(f.edits.is_empty(), "{text:?}");
+        }
+        assert_eq!(requests(&fakes).await, before, "{text:?}: request sent");
+    }
+}
+
+/// The comment names a ref that does not exist → the client's text.
+#[tokio::test]
+async fn repin_comment_not_found_is_unresolved() {
+    let fakes = start_fakes().await;
+    let text = format!("component: gitlab.com/g/missing/c@{SHA0}  # 1.0.0\n");
+    let f = resolve_one(&component_ctx(&fakes), &text).await;
+    assert_eq!(f.status, Status::Unresolved);
+    assert_eq!(
+        f.reason.as_deref(),
+        Some("g/missing:1.0.0 not found (no tag or branch)")
+    );
+    assert!(f.edits.is_empty());
+}
+
+/// The gates come first: a disabled host or a `$` host builds no client.
+#[tokio::test]
+async fn repin_keeps_gates() {
+    for (text, reason) in [
+        (
+            format!("component: other.example/g/p/c@{SHA0}  # 1.0.0\n"),
+            "host not enabled: other.example",
+        ),
+        (
+            format!("component: $CI_SERVER_FQDN/g/p/c@{SHA0}  # 1.0.0\n"),
+            "templated host",
+        ),
+    ] {
+        let ctx = Ctx::new(Default::default(), 0, env());
+        let f = resolve_one(&ctx, &text).await;
+        assert_eq!(f.status, Status::Skipped, "{text:?}");
+        assert_eq!(f.reason.as_deref(), Some(reason), "{text:?}");
+        assert_eq!(ctx.resolvers_built(), Vec::<&str>::new());
+    }
+}

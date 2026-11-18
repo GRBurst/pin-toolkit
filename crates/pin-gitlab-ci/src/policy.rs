@@ -2,7 +2,9 @@
 //! host gate first (no client is built before it is needed), then
 //! resolution through `Ctx::gitlab_resolve` only (D38).
 
-use pin_core::edit::{Splice, comment_insert, requote};
+use std::ops::Range;
+
+use pin_core::edit::{Splice, comment_insert, requote, version_comment};
 use pin_core::git::is_commit_sha;
 use pin_core::plugin::{Finding, Source};
 use pin_core::report::Status;
@@ -59,18 +61,90 @@ fn with(mut f: Finding, status: Status, reason: Option<String>) -> Finding {
     f
 }
 
-/// `f` pinned to `new_value` (re-quoted like the token), plus the trailing
-/// `  # {orig}` comment at the line end, also after an existing comment
-/// (M3 constraint 4; M4b-2, G1 review M2).
-/// A comment that has no safe place (the line break is inside another
-/// scalar, review M2) makes the finding `skipped`: nothing is written.
-fn pinned(mut f: Finding, src: &Source<'_>, t: &PinTarget, new_value: &str, orig: &str) -> Finding {
-    let comment = comment_insert(&src.lines, t.line(), t.end(), orig);
+/// The version a target stands for (M4b-2): the token, or — for a token
+/// that is already a commit SHA — its line's version comment (spec D75).
+struct Current<'a> {
+    /// The tag or branch to resolve.
+    version: &'a str,
+    /// The SHA token when the target is already pinned.
+    pinned: Option<&'a str>,
+    /// The byte range of the version comment item (pinned only).
+    comment: Option<Range<usize>>,
+}
+
+/// [`Current`] of `t` with token `token` (the version part). `None` =
+/// nothing to decide: `ok`, no request (a SHA without a usable version
+/// comment: none, prose, a list, a shared line, no safe comment place, or a
+/// comment that is itself a SHA, templated or catalog-managed).
+fn current<'a>(src: &'a Source<'_>, t: &PinTarget, token: &'a str) -> Option<Current<'a>> {
+    if !is_commit_sha(token) {
+        return Some(Current {
+            version: token,
+            pinned: None,
+            comment: None,
+        });
+    }
+    if !t.comment_ok() || t.shared_line() {
+        return None;
+    }
+    let r = version_comment(src.text, &src.lines, t.line(), t.end())?;
+    let v = &src.text[r.clone()];
+    (!is_commit_sha(v) && !v.contains('$') && !is_catalog_managed(v)).then_some(Current {
+        version: v,
+        pinned: Some(token),
+        comment: Some(r),
+    })
+}
+
+/// What a component/include target becomes.
+enum RefDecision {
+    /// Already pinned to the resolved SHA.
+    Current,
+    /// (Re-)pin to `sha`.
+    Pin { sha: String },
+}
+
+/// Resolve `cur.version` on GitLab `host` (`None` = primary).
+async fn decide_ref(
+    ctx: &Ctx,
+    host: Option<&str>,
+    project: &str,
+    cur: &Current<'_>,
+) -> Result<RefDecision, String> {
+    let sha = ctx.gitlab_resolve(host, project, cur.version).await?;
+    Ok(if cur.pinned == Some(sha.as_str()) {
+        RefDecision::Current
+    } else {
+        RefDecision::Pin { sha }
+    })
+}
+
+/// `f` written: the token → `new_value` (re-quoted like the token); the
+/// comment: `  # {version}` appended at the line end for an unpinned token
+/// (also after an existing comment: M3 constraint 4; M4b-2, G1 review M2),
+/// the comment item replaced for an updated pinned one, nothing for a
+/// re-pin. A needed comment edit without a safe place (the line break is
+/// inside another scalar, review M2) makes the finding `skipped`: nothing
+/// is written.
+fn written(
+    mut f: Finding,
+    src: &Source<'_>,
+    t: &PinTarget,
+    cur: &Current<'_>,
+    new_value: &str,
+    status: Status,
+    version: &str,
+) -> Finding {
+    let comment = match &cur.comment {
+        Some(r) if status == Status::Updated => Some(Splice::replace(r.start, r.end, version)),
+        Some(_) => None,
+        None => comment_insert(&src.lines, t.line(), t.end(), version),
+    };
     if comment.is_some() && !t.comment_ok() {
         return with(f, Status::Skipped, Some("no safe place for comment".into()));
     }
     let new_token = requote(&src.text[t.start()..t.end()], new_value);
-    f.status = Status::Pinned;
+    f.status = status;
     f.edits = std::iter::once(Splice::replace(t.start(), t.end(), new_token.clone()))
         .chain(comment)
         .collect();
@@ -121,20 +195,18 @@ pub(crate) async fn resolve_component(
     {
         return with(f, Status::Skipped, Some("templated reference".into()));
     }
-    if is_commit_sha(&parts.version) {
+    let Some(cur) = current(src, t, &parts.version) else {
         return with(f, Status::Ok, None);
-    }
-    if is_catalog_managed(&parts.version) {
+    };
+    if cur.pinned.is_none() && is_catalog_managed(cur.version) {
         return with(f, Status::Skipped, Some("catalog-managed version".into()));
     }
-    match ctx
-        .gitlab_resolve(Some(&parts.host), &parts.project, &parts.version)
-        .await
-    {
+    match decide_ref(ctx, Some(&parts.host), &parts.project, &cur).await {
         Err(e) => with(f, Status::Unresolved, Some(e)),
-        Ok(sha) => {
-            let new_value = format!("{}/{}/{}@{}", parts.host, parts.project, parts.name, sha);
-            pinned(f, src, t, &new_value, &parts.version)
+        Ok(RefDecision::Current) => with(f, Status::Ok, None),
+        Ok(RefDecision::Pin { sha }) => {
+            let new_value = format!("{}/{}/{}@{sha}", parts.host, parts.project, parts.name);
+            written(f, src, t, &cur, &new_value, Status::Pinned, cur.version)
         }
     }
 }
@@ -148,17 +220,17 @@ pub(crate) async fn resolve_include(
     t: &PinTarget,
     project: &str,
 ) -> Finding {
-    let value = t.value();
     let f = base(src, t, INCLUDE);
-    if is_commit_sha(value) {
+    let Some(cur) = current(src, t, t.value()) else {
         return with(f, Status::Ok, None);
-    }
-    if value.contains('$') {
+    };
+    if cur.pinned.is_none() && cur.version.contains('$') {
         return with(f, Status::Skipped, Some("templated reference".into()));
     }
-    match ctx.gitlab_resolve(None, project, value).await {
+    match decide_ref(ctx, None, project, &cur).await {
         Err(e) => with(f, Status::Unresolved, Some(e)),
-        Ok(sha) => pinned(f, src, t, &sha, value),
+        Ok(RefDecision::Current) => with(f, Status::Ok, None),
+        Ok(RefDecision::Pin { sha }) => written(f, src, t, &cur, &sha, Status::Pinned, cur.version),
     }
 }
 
