@@ -171,9 +171,17 @@ async fn config_show_prints_defaults() {
          update.major = false\n\
          release-age.min-days = 0\n\
          release-age.unknown = allow\n\
+         release-age.releases = true\n\
+         release-age.undated = unknown\n\
+         moved-tags.git-exact = block\n\
+         moved-tags.image-exact = warn\n\
+         moved-tags.floating = quiet\n\
+         moved-tags.rules = []\n\
+         moved-tags.accept = false\n\
          concurrency = 4\n\
          walk.gitignore = true\n\
          json = false\n\
+         verbosity = default\n\
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
          limits.response-mib = 32\n\
@@ -221,9 +229,17 @@ async fn config_show_prints_global_and_repo_values() {
          update.major = true\n\
          release-age.min-days = 7\n\
          release-age.unknown = block\n\
+         release-age.releases = true\n\
+         release-age.undated = unknown\n\
+         moved-tags.git-exact = block\n\
+         moved-tags.image-exact = warn\n\
+         moved-tags.floating = quiet\n\
+         moved-tags.rules = []\n\
+         moved-tags.accept = false\n\
          concurrency = 3\n\
          walk.gitignore = true\n\
          json = true\n\
+         verbosity = default\n\
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
          limits.response-mib = 32\n\
@@ -503,7 +519,7 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..13],
+        lines[..21],
         [
             "config.global-file = xdg/pin-toolkit/config.toml  # global",
             "config.repo-file = .pin-toolkit.toml  # repo",
@@ -511,9 +527,17 @@ async fn config_show_origin_global_repo_env_cli() {
             "update.major = true  # cli",
             "release-age.min-days = 7  # repo",
             "release-age.unknown = allow  # default",
+            "release-age.releases = true  # default",
+            "release-age.undated = unknown  # default",
+            "moved-tags.git-exact = block  # default",
+            "moved-tags.image-exact = warn  # default",
+            "moved-tags.floating = quiet  # default",
+            "moved-tags.rules = []  # default",
+            "moved-tags.accept = false  # default",
             "concurrency = 3  # env",
             "walk.gitignore = true  # default",
             "json = true  # global",
+            "verbosity = default  # default",
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
             "limits.response-mib = 32  # default",
@@ -522,7 +546,7 @@ async fn config_show_origin_global_repo_env_cli() {
         "{}",
         out.stdout
     );
-    let plugin_lines: Vec<&str> = lines[10..]
+    let plugin_lines: Vec<&str> = lines[18..]
         .iter()
         .copied()
         .filter(|l| l.starts_with("plugins."))
@@ -587,15 +611,23 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[2..12],
+        lines[2..20],
         [
             "update.enabled = true  # cli",
             "update.major = false  # default",
             "release-age.min-days = 30  # cli",
             "release-age.unknown = allow  # default",
+            "release-age.releases = true  # default",
+            "release-age.undated = unknown  # default",
+            "moved-tags.git-exact = block  # default",
+            "moved-tags.image-exact = warn  # default",
+            "moved-tags.floating = quiet  # default",
+            "moved-tags.rules = []  # default",
+            "moved-tags.accept = false  # default",
             "concurrency = 4  # cli",
             "walk.gitignore = true  # default",
             "json = true  # cli",
+            "verbosity = default  # default",
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
             "limits.response-mib = 32  # default",
@@ -607,7 +639,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     let out = run_config(&root, &["pin-toolkit", "config", "show", "--origin"], &vars).await;
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        (lines[2], lines[4], lines[6], lines[8]),
+        (lines[2], lines[4], lines[13], lines[15]),
         (
             "update.enabled = false  # repo",
             "release-age.min-days = 9  # env",

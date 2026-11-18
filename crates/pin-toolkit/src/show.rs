@@ -11,8 +11,9 @@
 
 use std::fmt::Display;
 
+use pin_core::moved::RuleSpec;
 use pin_core::plugin::DynPlugin;
-use pin_core::run::AgePolicy;
+use pin_core::run::{AgePolicy, Undated};
 
 use crate::config::global::HostBinding;
 use crate::config::{Layer, Loaded, Origin, PluginLayer, origin_of, origins_of};
@@ -44,6 +45,22 @@ fn list(items: &[String]) -> String {
     format!("[{}]", quoted.join(", "))
 }
 
+/// `[moved_tags] rules` as a TOML inline array of `{ action, match }`
+/// tables (keys sorted, as `toml::Value` renders them).
+fn rules(rules: &[RuleSpec]) -> toml::Value {
+    toml::Value::Array(
+        rules
+            .iter()
+            .map(|r| {
+                let mut t = toml::Table::new();
+                t.insert("action".into(), r.action.as_str().into());
+                t.insert("match".into(), r.pattern.clone().into());
+                toml::Value::Table(t)
+            })
+            .collect(),
+    )
+}
+
 /// The layers a concatenated value comes from (`highest_first`, as
 /// [`origins_of`] gives them) joined by `+` in layer order, the order the
 /// items concatenate in: `global+repo` (`default` for none).
@@ -56,7 +73,7 @@ fn joined(highest_first: &[Origin]) -> String {
 }
 
 /// The `config show` text: `config.*`, `update.*`, `release-age.*`,
-/// `concurrency`, `json`, `limits.*`, `gitlab-host` (`primary`, the host the run would
+/// `moved-tags.*`, `concurrency`, `walk.gitignore`, `json`, `verbosity`, `limits.*`, `gitlab-host` (`primary`, the host the run would
 /// use: it may come from `GITLAB_URI`/`CI_SERVER_HOST`), `plugins.*`, then
 /// `hosts.*`; with `origin`, each line ends with its origin.
 pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
@@ -103,12 +120,56 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
         at(|x| x.unknown_age.is_some()),
     );
     out.push(
+        "release-age.releases",
+        e.update.releases,
+        at(|x| x.releases.is_some()),
+    );
+    out.push(
+        "release-age.undated",
+        match e.update.undated {
+            Undated::Unknown => "unknown",
+            Undated::CommitDate => "commit-date",
+        },
+        at(|x| x.undated.is_some()),
+    );
+    let m = &e.moved;
+    out.push(
+        "moved-tags.git-exact",
+        m.git_exact.as_str(),
+        at(|x| x.moved_git_exact.is_some()),
+    );
+    out.push(
+        "moved-tags.image-exact",
+        m.image_exact.as_str(),
+        at(|x| x.moved_image_exact.is_some()),
+    );
+    out.push(
+        "moved-tags.floating",
+        m.floating.as_str(),
+        at(|x| x.moved_floating.is_some()),
+    );
+    out.push(
+        "moved-tags.rules",
+        rules(&m.rules),
+        at(|x| x.moved_rules.is_some()),
+    );
+    out.push(
+        "moved-tags.accept",
+        m.accept,
+        at(|x| x.accept_moved.is_some()),
+    );
+    out.push(
         "concurrency",
         e.concurrency,
         at(|x| x.concurrency.is_some()),
     );
     out.push("walk.gitignore", e.gitignore, at(|x| x.gitignore.is_some()));
     out.push("json", e.json, at(|x| x.json.is_some()));
+    out.push(
+        "verbosity",
+        if e.verbose { "verbose" } else { "default" },
+        at(|x| x.verbosity.is_some()),
+    );
     out.push(
         "limits.tag-list-pages",
         e.limits.tag_list_pages,
@@ -268,7 +329,9 @@ fn hosts(out: &mut Lines, l: &Loaded) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Effective, Layer, Origin};
+    use crate::config::{Effective, Layer, Origin, Verbosity};
+    use pin_core::moved::{MoveAction, RuleSpec};
+    use pin_core::run::Undated;
 
     /// A `Loaded` over `layers` (lowest first) read from the given files.
     fn loaded(global: Option<&str>, repo: Option<&str>, layers: Vec<(Origin, Layer)>) -> Loaded {
@@ -302,9 +365,17 @@ mod tests {
                 "update.major = false",
                 "release-age.min-days = 0",
                 "release-age.unknown = allow",
+                "release-age.releases = true",
+                "release-age.undated = unknown",
+                "moved-tags.git-exact = block",
+                "moved-tags.image-exact = warn",
+                "moved-tags.floating = quiet",
+                "moved-tags.rules = []",
+                "moved-tags.accept = false",
                 "concurrency = 4",
                 "walk.gitignore = true",
                 "json = false",
+                "verbosity = default",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
@@ -325,6 +396,10 @@ mod tests {
             update_major: Some(true),
             min_age_days: Some(7),
             unknown_age: Some(AgePolicy::Block),
+            releases: Some(false),
+            undated: Some(Undated::CommitDate),
+            moved_git_exact: Some(MoveAction::Warn),
+            moved_image_exact: Some(MoveAction::Block),
             ..Layer::default()
         };
         let l = loaded(
@@ -341,9 +416,17 @@ mod tests {
                 "update.major = true",
                 "release-age.min-days = 7",
                 "release-age.unknown = block",
+                "release-age.releases = false",
+                "release-age.undated = commit-date",
+                "moved-tags.git-exact = warn",
+                "moved-tags.image-exact = block",
+                "moved-tags.floating = quiet",
+                "moved-tags.rules = []",
+                "moved-tags.accept = false",
                 "concurrency = 2",
                 "walk.gitignore = true",
                 "json = true",
+                "verbosity = default",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
@@ -615,9 +698,17 @@ mod tests {
                 "update.major = false  # default",
                 "release-age.min-days = 0  # default",
                 "release-age.unknown = allow  # default",
+                "release-age.releases = true  # default",
+                "release-age.undated = unknown  # default",
+                "moved-tags.git-exact = block  # default",
+                "moved-tags.image-exact = warn  # default",
+                "moved-tags.floating = quiet  # default",
+                "moved-tags.rules = []  # default",
+                "moved-tags.accept = false  # default",
                 "concurrency = 4  # default",
                 "walk.gitignore = true  # default",
                 "json = false  # default",
+                "verbosity = default  # default",
                 "limits.tag-list-pages = 1000  # default",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 32  # default",
@@ -655,13 +746,21 @@ mod tests {
             l.update = Some(true);
             l.update_major = Some(true);
             l.min_age_days = Some(7);
+            l.releases = Some(false);
+            l.moved_git_exact = Some(MoveAction::Warn);
         });
         let env = layer_of(|l| {
             l.concurrency = Some(5);
             l.unknown_age = Some(AgePolicy::Block);
             l.response_mib = Some(16);
+            l.undated = Some(Undated::CommitDate);
+            l.moved_image_exact = Some(MoveAction::Quiet);
+            l.verbosity = Some(Verbosity::Verbose);
         });
-        let cli = layer_of(|l| l.min_age_days = Some(30));
+        let cli = layer_of(|l| {
+            l.min_age_days = Some(30);
+            l.accept_moved = Some(true);
+        });
         let l = loaded(
             Some("g.toml"),
             Some(".pin-toolkit.toml"),
@@ -681,14 +780,90 @@ mod tests {
                 "update.major = true  # repo",
                 "release-age.min-days = 30  # cli",
                 "release-age.unknown = block  # env",
+                "release-age.releases = false  # repo",
+                "release-age.undated = commit-date  # env",
+                "moved-tags.git-exact = warn  # repo",
+                "moved-tags.image-exact = quiet  # env",
+                "moved-tags.floating = quiet  # default",
+                "moved-tags.rules = []  # default",
+                "moved-tags.accept = true  # cli",
                 "concurrency = 5  # env",
                 "walk.gitignore = true  # default",
                 "json = true  # global",
+                "verbosity = verbose  # env",
                 "limits.tag-list-pages = 2000  # global",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 16  # env",
                 "gitlab-host = gitlab.com  # default",
             ]
+        );
+    }
+
+    /// M4b-3 (D81): repo rules render as a TOML inline array (keys
+    /// sorted); a higher layer's class setting and `--accept-moved` name
+    /// their layer.
+    #[test]
+    fn renders_moved_rules_and_origins() {
+        let repo = layer_of(|l| {
+            l.moved_rules = Some(vec![RuleSpec {
+                pattern: r"^docker\.io/library/".into(),
+                action: MoveAction::Warn,
+            }]);
+            l.moved_floating = Some(MoveAction::Block);
+        });
+        let env = layer_of(|l| l.moved_floating = Some(MoveAction::Warn));
+        let cli = layer_of(|l| l.accept_moved = Some(true));
+        let l = loaded(
+            None,
+            Some(".pin-toolkit.toml"),
+            vec![(Origin::Repo, repo), (Origin::Env, env), (Origin::Cli, cli)],
+        );
+        assert_eq!(
+            under(&render(&l, "gitlab.com", true), "moved-tags."),
+            [
+                "moved-tags.git-exact = block  # default",
+                "moved-tags.image-exact = warn  # default",
+                "moved-tags.floating = warn  # env",
+                // A TOML literal string where a basic one would need escapes
+                // (as `toml::Value` renders `files`).
+                r#"moved-tags.rules = [{ action = "warn", match = '^docker\.io/library/' }]  # repo"#,
+                "moved-tags.accept = true  # cli",
+            ]
+        );
+        let two = loaded(
+            None,
+            None,
+            vec![(
+                Origin::Repo,
+                layer_of(|l| {
+                    l.moved_rules = Some(vec![
+                        RuleSpec {
+                            pattern: "a'b".into(),
+                            action: MoveAction::Quiet,
+                        },
+                        RuleSpec {
+                            pattern: "^x$".into(),
+                            action: MoveAction::Block,
+                        },
+                    ])
+                }),
+            )],
+        );
+        let text = render(&two, "gitlab.com", false);
+        let line = under(&text, "moved-tags.rules")[0];
+        let parsed: toml::Table = toml::from_str(line).unwrap();
+        assert_eq!(
+            parsed["moved-tags"]["rules"].as_array().unwrap().len(),
+            2,
+            "the value is valid TOML: {line}"
+        );
+        assert_eq!(
+            parsed["moved-tags"]["rules"][0]["match"].as_str(),
+            Some("a'b")
+        );
+        assert_eq!(
+            parsed["moved-tags"]["rules"][1]["action"].as_str(),
+            Some("block")
         );
     }
 
