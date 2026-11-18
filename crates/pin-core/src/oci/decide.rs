@@ -3,6 +3,7 @@
 //! `Ctx` entry points (D38), so every error text is today's.
 
 use crate::edit::Splice;
+use crate::moved::{Move, MoveClass, MoveFamily, Verdict};
 use crate::oci::registry::RegError;
 use crate::oci::{ImageRef, splice_update, splice_value};
 use crate::plugin::Finding;
@@ -18,6 +19,13 @@ pub enum ImageDecision {
     Current,
     /// Pin the current tag's digest.
     Pin { digest: String },
+    /// A pinned digest moved (M4b-3): re-pin to `digest`, reporting
+    /// `reason` with `notice` (a blocked move is an `Err`).
+    Repin {
+        digest: String,
+        reason: String,
+        notice: Notice,
+    },
     /// Bump to `tag` and pin its digest (`--update`).
     Update { tag: String, digest: String },
     /// Leave unchanged, with a reason.
@@ -38,6 +46,27 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, Stri
     let digest = ctx.oci_digest(r).await.map_err(inner)?;
     if r.digest.as_deref() == Some(digest.as_str()) {
         return Ok(ImageDecision::Current);
+    }
+    // M4b-3 (D79): a pinned digest that differs has moved; pinned refs are
+    // never bumped, so the verdict decides (block → unresolved).
+    if let Some(old) = r.digest.as_deref() {
+        let full = r.canonical();
+        let m = Move {
+            family: MoveFamily::Image,
+            class: MoveClass::of(r.tag.as_deref()),
+            full_ref: &full,
+            version: r.effective_tag(),
+            old,
+            new: &digest,
+        };
+        return match ctx.moved.verdict(&m) {
+            Verdict::Block(reason) => Err(reason),
+            Verdict::Repin { reason, notice } => Ok(ImageDecision::Repin {
+                digest,
+                reason,
+                notice,
+            }),
+        };
     }
     if ctx.update.enabled && r.digest.is_none() {
         // Pinned refs never reach here (re-pin only); only non-empty,
@@ -126,6 +155,7 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, Stri
             }
         }
     }
+    // Reached only for unpinned refs (the update branch requires no digest).
     Ok(ImageDecision::Pin { digest })
 }
 
@@ -166,6 +196,15 @@ pub async fn pin_inline_image(
     let (status, new_token) = match decide_image(ctx, &r).await {
         Ok(ImageDecision::Current) => (Status::Ok, None),
         Ok(ImageDecision::Pin { digest }) => {
+            (Status::Pinned, Some(splice_value(token, &r, &digest)))
+        }
+        Ok(ImageDecision::Repin {
+            digest,
+            reason,
+            notice,
+        }) => {
+            f.reason = Some(reason);
+            f.notice = notice;
             (Status::Pinned, Some(splice_value(token, &r, &digest)))
         }
         Ok(ImageDecision::Update { tag, digest }) => {

@@ -17,6 +17,7 @@ use std::rc::Rc;
 use crate::edit::{Splice, apply, coalesce_comments};
 #[cfg(feature = "gitlab")]
 use crate::gitlab::{GitLabClient, GitLabHosts};
+use crate::moved::MovedPolicy;
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use crate::net::tls::Tls;
 #[cfg(feature = "oci")]
@@ -679,6 +680,8 @@ struct Memos {
 pub struct Ctx {
     pub update: UpdatePolicy,
     pub now_unix: i64,
+    /// The moved-tag guard (M4b-3, D79/D80).
+    pub moved: MovedPolicy,
     // Read only by the resolver builders; never exposed to plugins (D37/D38).
     #[cfg_attr(not(any(feature = "oci", feature = "gitlab")), allow(dead_code))]
     env: ResolverEnv,
@@ -699,6 +702,7 @@ impl Ctx {
         Self {
             update,
             now_unix,
+            moved: MovedPolicy::default(),
             env,
             #[cfg(any(feature = "oci", feature = "gitlab"))]
             memo: Memos::default(),
@@ -709,6 +713,11 @@ impl Ctx {
             #[cfg(feature = "gitlab")]
             gitlab: OnceCell::new(),
         }
+    }
+
+    /// The run's moved-tag guard (M4b-3): rules compiled by the front end.
+    pub fn with_moved(self, moved: MovedPolicy) -> Self {
+        Self { moved, ..self }
     }
 
     /// GitLab `host` resolves (the primary or one of `gitlab-hosts`): the

@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 
 use pin_core::edit::Splice;
+use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec, short_id};
 use pin_core::oci::{ImageDecision, ImageRef, RegistryClient, decide_image, pin_inline_image};
-use pin_core::report::Status;
+use pin_core::report::{Notice, Status};
 use pin_core::run::{AgePolicy, Ctx, ResolverEnv, UpdatePolicy};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -241,4 +242,178 @@ async fn unknown_age_block_without_candidate_pins() {
         })
     );
     hub.verify().await;
+}
+
+// ---- M4b-3 moved-tag guard (D79/D80) ----
+
+/// A pinned digest that no tag resolves to.
+fn z() -> String {
+    format!("sha256:{}", "0".repeat(64))
+}
+
+/// `alpine` 3.20.1, 3.20 and latest all resolve to D1 (≠ Z): every
+/// `alpine…@{Z}` has moved. A tag list is mounted so an update would find
+/// a candidate (3.24) if a pinned ref were ever bumped.
+async fn moved_server() -> MockServer {
+    let s = mock_server().await;
+    head("library/alpine:3.20.1", 200, Some(D1)).mount(&s).await;
+    head("library/alpine:latest", 200, Some(D1)).mount(&s).await;
+    s
+}
+
+fn policy(spec: MovedSpec) -> MovedPolicy {
+    MovedPolicy::compile(spec).unwrap()
+}
+
+fn repin(reason: String, notice: Notice) -> Result<ImageDecision, String> {
+    Ok(ImageDecision::Repin {
+        digest: D1.to_string(),
+        reason,
+        notice,
+    })
+}
+
+#[tokio::test]
+async fn moved_image_exact_default_warns() {
+    let s = moved_server().await;
+    let r = parse(&format!("alpine:3.20.1@{}", z()));
+    let d = decide_image(&ctx(&s, Default::default()), &r).await;
+    let reason = format!(
+        "tag moved: 3.20.1 was sha256:000000000000, now {}; re-pinned (moved_tags.image_exact = warn)",
+        short_id(D1)
+    );
+    assert_eq!(d, repin(reason, Notice::Warn));
+}
+
+#[tokio::test]
+async fn moved_image_floating_default_is_quiet() {
+    let s = moved_server().await;
+    let r = parse(&format!("alpine:3.20@{}", z()));
+    let d = decide_image(&ctx(&s, Default::default()), &r).await;
+    let reason = format!(
+        "tag moved: 3.20 was sha256:000000000000, now {}; re-pinned (moved_tags.floating = quiet)",
+        short_id(D1)
+    );
+    assert_eq!(d, repin(reason, Notice::Quiet));
+}
+
+#[tokio::test]
+async fn moved_image_untagged_is_floating() {
+    let s = moved_server().await;
+    let r = parse(&format!("alpine@{}", z()));
+    let d = decide_image(&ctx(&s, Default::default()), &r).await;
+    let reason = format!(
+        "tag moved: latest was sha256:000000000000, now {}; re-pinned (moved_tags.floating = quiet)",
+        short_id(D1)
+    );
+    assert_eq!(d, repin(reason, Notice::Quiet));
+}
+
+#[tokio::test]
+async fn moved_image_block_is_unresolved() {
+    let s = moved_server().await;
+    let ctx = ctx(&s, Default::default()).with_moved(policy(MovedSpec {
+        image_exact: MoveAction::Block,
+        ..MovedSpec::default()
+    }));
+    let d = decide_image(&ctx, &parse(&format!("alpine:3.20.1@{}", z()))).await;
+    assert_eq!(
+        d,
+        Err(format!(
+            "tag moved: 3.20.1 was sha256:000000000000, now {} — possible supply-chain attack; verify it, then re-run with --accept-moved",
+            short_id(D1)
+        ))
+    );
+}
+
+#[tokio::test]
+async fn moved_image_rule_first_match() {
+    let s = moved_server().await;
+    let rule = |p: &str, action| RuleSpec {
+        pattern: p.to_string(),
+        action,
+    };
+    let ctx = ctx(&s, Default::default()).with_moved(policy(MovedSpec {
+        rules: vec![
+            rule(r"^docker\.io/library/alpine:", MoveAction::Quiet),
+            rule(r"^docker\.io/", MoveAction::Block),
+        ],
+        ..MovedSpec::default()
+    }));
+    let d = decide_image(&ctx, &parse(&format!("alpine:3.20.1@{}", z()))).await;
+    let reason = format!(
+        "tag moved: 3.20.1 was sha256:000000000000, now {}; re-pinned (moved_tags.rules[0])",
+        short_id(D1)
+    );
+    assert_eq!(d, repin(reason, Notice::Quiet));
+}
+
+#[tokio::test]
+async fn moved_image_accept_turns_block_into_warn() {
+    let s = moved_server().await;
+    let ctx = ctx(&s, Default::default()).with_moved(policy(MovedSpec {
+        image_exact: MoveAction::Block,
+        accept: true,
+        ..MovedSpec::default()
+    }));
+    let d = decide_image(&ctx, &parse(&format!("alpine:3.20.1@{}", z()))).await;
+    let reason = format!(
+        "tag moved: 3.20.1 was sha256:000000000000, now {}; re-pinned (--accept-moved)",
+        short_id(D1)
+    );
+    assert_eq!(d, repin(reason, Notice::Warn));
+}
+
+/// Pinned images are never bumped (D81): under `--update` a moved exact
+/// image gets the default verdict and the tag list is never asked.
+#[tokio::test]
+async fn moved_image_pinned_never_bumped_under_update() {
+    let s = moved_server().await;
+    let r = parse(&format!("alpine:3.20.1@{}", z()));
+    let d = decide_image(&ctx(&s, update_on()), &r).await;
+    let reason = format!(
+        "tag moved: 3.20.1 was sha256:000000000000, now {}; re-pinned (moved_tags.image_exact = warn)",
+        short_id(D1)
+    );
+    assert_eq!(d, repin(reason, Notice::Warn));
+    let reqs = s.received_requests().await.unwrap();
+    assert!(
+        reqs.iter().all(|q| !q.url.path().ends_with("/tags/list")),
+        "{:?}",
+        reqs.iter()
+            .map(|q| q.url.path().to_string())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// The inline finding of a quiet move: pinned, today's one-token re-pin
+/// edit, the reason kept for JSON, notice quiet.
+#[tokio::test]
+async fn inline_moved_quiet_finding() {
+    let s = moved_server().await;
+    let value = format!("alpine:3.20@{}", z());
+    let text = format!("image: {value}\n");
+    let end = 7 + value.len();
+    let f = pin_inline_image(
+        &ctx(&s, Default::default()),
+        &text,
+        0,
+        7,
+        end,
+        &value,
+        "image",
+    )
+    .await;
+    let token = format!("alpine:3.20@{D1}");
+    assert_eq!(f.status, Status::Pinned);
+    assert_eq!(f.edits, [Splice::replace(7, end, token.clone())]);
+    assert_eq!(f.new, Some(token));
+    assert_eq!(f.notice, Notice::Quiet);
+    assert_eq!(
+        f.reason,
+        Some(format!(
+            "tag moved: 3.20 was sha256:000000000000, now {}; re-pinned (moved_tags.floating = quiet)",
+            short_id(D1)
+        ))
+    );
 }

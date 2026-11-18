@@ -150,6 +150,17 @@ impl ImageRef {
         }
     }
 
+    /// `{host}/{api_repo}:{effective_tag}`, Docker Hub hosts as `docker.io`
+    /// (moved-tag rules match it, D80): `alpine` → `docker.io/library/alpine:latest`.
+    pub fn canonical(&self) -> String {
+        let host = if self.is_docker_hub() {
+            "docker.io"
+        } else {
+            self.host_str()
+        };
+        format!("{host}/{}:{}", self.api_repo(), self.effective_tag())
+    }
+
     /// URL base key for registry lookups; always `host_str()` for M1.
     pub fn base_url_key(&self) -> &str {
         self.host_str()
@@ -161,6 +172,28 @@ mod tests {
     use super::*;
 
     const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// G.3: the full reference moved-tag rules match (D80).
+    #[test]
+    fn canonical_table() {
+        let rows = [
+            ("alpine", "docker.io/library/alpine:latest"),
+            (
+                "alpine:3.20@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "docker.io/library/alpine:3.20",
+            ),
+            ("docker.io/x/y:1", "docker.io/x/y:1"),
+            (
+                "index.docker.io/library/alpine:3",
+                "docker.io/library/alpine:3",
+            ),
+            ("ghcr.io/o/i:v1", "ghcr.io/o/i:v1"),
+            ("reg:5000/a/b", "reg:5000/a/b:latest"),
+        ];
+        for (input, want) in rows {
+            assert_eq!(ImageRef::parse(input).unwrap().canonical(), want, "{input}");
+        }
+    }
 
     #[test]
     fn parse_table() {
