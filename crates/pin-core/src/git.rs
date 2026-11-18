@@ -5,6 +5,11 @@ pub fn is_commit_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// The tail of a ref-not-found error (`{project}:{ref} not found (no tag or
+/// branch)`, the GitLab client); the plugin recognises it to explain a
+/// comment-derived version (M4b-3, D84).
+pub const REF_NOT_FOUND: &str = "not found (no tag or branch)";
+
 /// One tag of a GitLab project's tag list (M4b-2, `GitLabClient::tags`):
 /// its name, the commit SHA it points at (`commit.id`) and its creation
 /// time (`created_at`, unix seconds; `None` for a lightweight tag or an

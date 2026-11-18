@@ -120,6 +120,19 @@ enum RefDecision {
     Skip(String),
 }
 
+/// Q3 (D84): a comment-derived version that does not exist names the
+/// comment; every other error is passed through unchanged.
+fn comment_hint(e: String, cur: &Current<'_>) -> String {
+    if cur.pinned.is_some() && e.ends_with(pin_core::git::REF_NOT_FOUND) {
+        format!(
+            "{e} — the comment \"# {}\" after a pinned SHA is read as its version (--update would overwrite it); correct it, or move the note to its own line",
+            cur.version
+        )
+    } else {
+        e
+    }
+}
+
 /// Resolve `cur.version` on GitLab `host` (`None` = primary); under
 /// `update.enabled` a version-like `cur.version` is bumped over the tag list
 /// with the image rules and the release-age guard (spec D76, D77). A pinned
@@ -138,7 +151,10 @@ async fn decide_ref(
     full: &str,
     cur: &Current<'_>,
 ) -> Result<RefDecision, String> {
-    let sha = ctx.gitlab_resolve(host, project, cur.version).await?;
+    let sha = ctx
+        .gitlab_resolve(host, project, cur.version)
+        .await
+        .map_err(|e| comment_hint(e, cur))?;
     let full_ref = format!("{full}@{}", cur.version);
     let mv = cur.pinned.filter(|p| *p != sha).map(|old| Move {
         family: MoveFamily::Git,

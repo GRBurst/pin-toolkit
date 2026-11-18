@@ -1088,7 +1088,9 @@ async fn repin_comment_not_found_is_unresolved() {
     assert_eq!(f.status, Status::Unresolved);
     assert_eq!(
         f.reason.as_deref(),
-        Some("g/missing:1.0.0 not found (no tag or branch)")
+        Some(
+            "g/missing:1.0.0 not found (no tag or branch) — the comment \"# 1.0.0\" after a pinned SHA is read as its version (--update would overwrite it); correct it, or move the note to its own line"
+        )
     );
     assert!(f.edits.is_empty());
 }
@@ -1601,4 +1603,74 @@ async fn update_age_blocked_unmoved_still_skips() {
     );
     assert!(f.edits.is_empty());
     assert_eq!(f.notice, Notice::Plain);
+}
+
+// ── M4b-3 T8: Q3 — a comment-derived not-found names the comment (D84) ──
+
+/// A Ctx whose GitLab `gitlab.com` (primary) is the server at `uri`.
+fn ctx_at(uri: String) -> Ctx {
+    let client = pin_core::gitlab::GitLabClient::new(uri, None, false);
+    Ctx::new(Default::default(), 0, env()).with_gitlab("gitlab.com", Ok(client))
+}
+
+/// A typo in the version comment after a SHA (component and include): the
+/// not-found names the comment and why it matters. The fake GitLab knows
+/// every branch, so an empty MockServer (every ref 404) stands in for it.
+#[tokio::test]
+async fn comment_typo_explains_why() {
+    let empty = wiremock::MockServer::start().await;
+    let ctx = ctx_at(empty.uri());
+    for text in [
+        format!("component: gitlab.com/g/p/c@{SHA0}  # TODO\n"),
+        format!("include:\n  project: g/p\n  ref: {SHA0}  # TODO\n"),
+    ] {
+        let f = resolve_one(&ctx, &text).await;
+        assert_eq!(f.status, Status::Unresolved, "{text:?}");
+        assert_eq!(
+            f.reason.as_deref(),
+            Some(
+                "g/p:TODO not found (no tag or branch) — the comment \"# TODO\" after a pinned SHA is read as its version (--update would overwrite it); correct it, or move the note to its own line"
+            ),
+            "{text:?}"
+        );
+        assert!(f.edits.is_empty(), "{text:?}");
+    }
+}
+
+/// An unpinned reference that does not exist: the client's text alone.
+#[tokio::test]
+async fn unpinned_not_found_has_no_hint() {
+    let fakes = start_fakes().await;
+    let f = resolve_one(
+        &component_ctx(&fakes),
+        "component: gitlab.com/g/missing/c@1.0.0\n",
+    )
+    .await;
+    assert_eq!(f.status, Status::Unresolved);
+    assert_eq!(
+        f.reason.as_deref(),
+        Some("g/missing:1.0.0 not found (no tag or branch)")
+    );
+}
+
+/// Other errors on a comment-derived version carry no hint (a closed port:
+/// network error; a dropped MockServer returns to wiremock's pool and keeps
+/// answering 404).
+#[tokio::test]
+async fn comment_other_errors_have_no_hint() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let uri = format!("http://127.0.0.1:{port}");
+    let text = format!("component: gitlab.com/g/p/c@{SHA0}  # 1.0.0\n");
+    let f = resolve_one(&ctx_at(uri), &text).await;
+    assert_eq!(f.status, Status::Unresolved);
+    let reason = f.reason.unwrap();
+    assert!(
+        reason.starts_with("gitlab api: network error: "),
+        "{reason}"
+    );
+    assert!(!reason.contains("the comment"), "{reason}");
 }

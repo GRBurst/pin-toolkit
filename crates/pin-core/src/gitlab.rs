@@ -26,6 +26,7 @@ use std::sync::Arc;
 use reqwest::StatusCode;
 use tokio::sync::Mutex;
 
+use crate::git::REF_NOT_FOUND;
 use crate::run::Limits;
 
 /// Errors from GitLab lookups.
@@ -313,9 +314,7 @@ impl GitLabClient {
 
     /// The resolution flow without the cache (plan constraint 7).
     async fn resolve_uncached(&self, project: &str, ref_name: &str) -> Result<String, GitLabError> {
-        let not_found = || {
-            GitLabError::Unresolved(format!("{project}:{ref_name} not found (no tag or branch)"))
-        };
+        let not_found = || GitLabError::Unresolved(format!("{project}:{ref_name} {REF_NOT_FOUND}"));
         let kind = classify_ref(ref_name);
         let (RefKind::Tag(name) | RefKind::Branch(name) | RefKind::Bare(name)) = kind;
         if dot_segment(project) || dot_segment(name) {
