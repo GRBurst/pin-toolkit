@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use pin_core::moved::MoveAction;
-use pin_core::run::{AgePolicy, valid_gitlab_host};
+use pin_core::run::{AgePolicy, Undated, valid_gitlab_host};
 
 use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, id_list, limit_opt};
 
@@ -19,6 +19,8 @@ pub const UPDATE: &str = "PIN_TOOLKIT_UPDATE";
 pub const UPDATE_MAJOR: &str = "PIN_TOOLKIT_UPDATE_MAJOR";
 pub const MIN_AGE_DAYS: &str = "PIN_TOOLKIT_MIN_AGE_DAYS";
 pub const RELEASE_AGE_UNKNOWN: &str = "PIN_TOOLKIT_RELEASE_AGE_UNKNOWN";
+pub const RELEASE_AGE_RELEASES: &str = "PIN_TOOLKIT_RELEASE_AGE_RELEASES";
+pub const RELEASE_AGE_UNDATED: &str = "PIN_TOOLKIT_RELEASE_AGE_UNDATED";
 pub const CONCURRENCY: &str = "PIN_TOOLKIT_CONCURRENCY";
 pub const TAG_LIST_PAGES: &str = "PIN_TOOLKIT_TAG_LIST_PAGES";
 pub const TAG_LIST_MIB: &str = "PIN_TOOLKIT_TAG_LIST_MIB";
@@ -38,11 +40,13 @@ pub const CONFIG: &str = "PIN_TOOLKIT_CONFIG";
 pub const DEBUG: &str = "PIN_TOOLKIT_DEBUG";
 
 /// Every variable the toolkit reads.
-pub const KNOWN_VARS: [&str; 18] = [
+pub const KNOWN_VARS: [&str; 20] = [
     UPDATE,
     UPDATE_MAJOR,
     MIN_AGE_DAYS,
     RELEASE_AGE_UNKNOWN,
+    RELEASE_AGE_RELEASES,
+    RELEASE_AGE_UNDATED,
     CONCURRENCY,
     TAG_LIST_PAGES,
     TAG_LIST_MIB,
@@ -105,6 +109,20 @@ fn age(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<AgePolicy>,
     }
 }
 
+/// `release_age.undated` (D84), case-insensitive.
+fn undated(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<Undated>, Fatal> {
+    let Some(v) = get(vars, name) else {
+        return Ok(None);
+    };
+    match v.to_ascii_lowercase().as_str() {
+        "unknown" => Ok(Some(Undated::Unknown)),
+        "commit-date" => Ok(Some(Undated::CommitDate)),
+        _ => Err(Fatal(format!(
+            "{name}: expected unknown or commit-date, got \"{v}\""
+        ))),
+    }
+}
+
 /// A moved-tag action (D81), case-insensitive.
 fn action(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<MoveAction>, Fatal> {
     let Some(v) = get(vars, name) else {
@@ -142,6 +160,8 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         update_major: boolean(vars, UPDATE_MAJOR)?,
         min_age_days: number(vars, MIN_AGE_DAYS)?,
         unknown_age: age(vars, RELEASE_AGE_UNKNOWN)?,
+        releases: boolean(vars, RELEASE_AGE_RELEASES)?,
+        undated: undated(vars, RELEASE_AGE_UNDATED)?,
         moved_git_exact: action(vars, MOVED_GIT_EXACT)?,
         moved_image_exact: action(vars, MOVED_IMAGE_EXACT)?,
         moved_floating: action(vars, MOVED_FLOATING)?,
@@ -332,6 +352,38 @@ mod tests {
                 },
             ),
             (
+                RELEASE_AGE_RELEASES,
+                "off",
+                Layer {
+                    releases: Some(false),
+                    ..Layer::default()
+                },
+            ),
+            (
+                RELEASE_AGE_RELEASES,
+                "1",
+                Layer {
+                    releases: Some(true),
+                    ..Layer::default()
+                },
+            ),
+            (
+                RELEASE_AGE_UNDATED,
+                "commit-date",
+                Layer {
+                    undated: Some(Undated::CommitDate),
+                    ..Layer::default()
+                },
+            ),
+            (
+                RELEASE_AGE_UNDATED,
+                "Unknown",
+                Layer {
+                    undated: Some(Undated::Unknown),
+                    ..Layer::default()
+                },
+            ),
+            (
                 MOVED_GIT_EXACT,
                 "warn",
                 Layer {
@@ -467,6 +519,16 @@ mod tests {
                 GITLAB_HOST,
                 "h?x",
                 format!("{GITLAB_HOST}: invalid GitLab host `h?x`"),
+            ),
+            (
+                RELEASE_AGE_RELEASES,
+                "maybe",
+                format!("{RELEASE_AGE_RELEASES}: {boolean}, got \"maybe\""),
+            ),
+            (
+                RELEASE_AGE_UNDATED,
+                "commit",
+                format!("{RELEASE_AGE_UNDATED}: expected unknown or commit-date, got \"commit\""),
             ),
             (
                 MOVED_GIT_EXACT,

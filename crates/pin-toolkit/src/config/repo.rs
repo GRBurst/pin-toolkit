@@ -8,7 +8,7 @@ use std::path::Path;
 
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
-use pin_core::run::{AgePolicy, valid_gitlab_host};
+use pin_core::run::{AgePolicy, Undated, valid_gitlab_host};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -79,6 +79,15 @@ struct UpdateTable {
 struct ReleaseAgeTable {
     min_days: Option<u32>,
     unknown: Option<AgeValue>,
+    releases: Option<bool>,
+    undated: Option<UndatedValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum UndatedValue {
+    Unknown,
+    CommitDate,
 }
 
 #[derive(Deserialize)]
@@ -199,6 +208,11 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         layer.unknown_age = r.unknown.map(|u| match u {
             AgeValue::Allow => AgePolicy::Allow,
             AgeValue::Block => AgePolicy::Block,
+        });
+        layer.releases = r.releases;
+        layer.undated = r.undated.map(|u| match u {
+            UndatedValue::Unknown => Undated::Unknown,
+            UndatedValue::CommitDate => Undated::CommitDate,
         });
     }
     if let Some(m) = file.moved_tags {
@@ -462,6 +476,21 @@ rules = [
         assert!(parse_text("version = 1\n[moved_tags]\naccept = true\n").is_err());
     }
 
+    #[test]
+    fn repo_release_age_dates_parse() {
+        use pin_core::run::Undated;
+        let l = parse_text(
+            "version = 1\n[release_age]\nreleases = false\nundated = \"commit-date\"\n",
+        )
+        .unwrap();
+        assert_eq!((l.releases, l.undated), (Some(false), Some(Undated::CommitDate)));
+        let l = parse_text("version = 1\n[release_age]\nreleases = true\nundated = \"unknown\"\n")
+            .unwrap();
+        assert_eq!((l.releases, l.undated), (Some(true), Some(Undated::Unknown)));
+        let l = parse_text("version = 1\n[release_age]\nmin_days = 3\n").unwrap();
+        assert_eq!((l.releases, l.undated), (None, None), "unset keys stay unset");
+    }
+
     /// `Exact` = the whole message; `Contains` = a toml/serde message.
     enum Want {
         Exact(&'static str),
@@ -544,6 +573,11 @@ rules = [
             (
                 "version = 1\n[plugins.github-actions]\nfiles = [\"a{b\"]\n",
                 Contains("invalid glob `a{b` in plugins.github-actions.files: "),
+            ),
+            // M4b-3 `[release_age] undated` (D84).
+            (
+                "version = 1\n[release_age]\nundated = \"commit\"\n",
+                Contains("unknown variant `commit`"),
             ),
             // M4b-3 `[moved_tags]` (D81).
             (

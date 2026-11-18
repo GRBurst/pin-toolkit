@@ -7,7 +7,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
-use pin_core::run::{AgePolicy, Limits, UpdatePolicy};
+use pin_core::run::{AgePolicy, Limits, Undated, UpdatePolicy};
 
 use crate::Process;
 use crate::cli::{self, Cli};
@@ -60,6 +60,9 @@ pub struct Layer {
     pub update_major: Option<bool>,
     pub min_age_days: Option<u32>,
     pub unknown_age: Option<AgePolicy>,
+    /// `[release_age] releases` / `undated` (D83, D84).
+    pub releases: Option<bool>,
+    pub undated: Option<Undated>,
     /// `[moved_tags]` (repo, env, CLI; D81): the class settings, the
     /// rules (a higher layer's list replaces the lower ones) and
     /// `--accept-moved`.
@@ -149,8 +152,8 @@ impl Effective {
                 allow_major: acc.update_major.unwrap_or(false),
                 min_age_days: acc.min_age_days.unwrap_or(0),
                 unknown_age: acc.unknown_age.unwrap_or_default(),
-                // M4b-3: the [release_age] layers arrive in T19.
-                ..UpdatePolicy::default()
+                releases: acc.releases.unwrap_or(UpdatePolicy::default().releases),
+                undated: acc.undated.unwrap_or(UpdatePolicy::default().undated),
             },
             moved: {
                 let d = MovedSpec::default();
@@ -198,6 +201,8 @@ impl Layer {
         over(&mut self.update_major, &h.update_major);
         over(&mut self.min_age_days, &h.min_age_days);
         over(&mut self.unknown_age, &h.unknown_age);
+        over(&mut self.releases, &h.releases);
+        over(&mut self.undated, &h.undated);
         over(&mut self.moved_git_exact, &h.moved_git_exact);
         over(&mut self.moved_image_exact, &h.moved_image_exact);
         over(&mut self.moved_floating, &h.moved_floating);
@@ -497,6 +502,33 @@ mod tests {
                         } else {
                             AgePolicy::Allow
                         }
+                    )
+                },
+            },
+            Field {
+                name: "releases",
+                set: |l, k| l.releases = Some(b(k)),
+                get: |e| e.update.releases.to_string(),
+                want: |k| k.map_or(UpdatePolicy::default().releases, b).to_string(),
+            },
+            Field {
+                name: "undated",
+                set: |l, k| {
+                    l.undated = Some(if b(k) {
+                        Undated::CommitDate
+                    } else {
+                        Undated::Unknown
+                    })
+                },
+                get: |e| format!("{:?}", e.update.undated),
+                want: |k| {
+                    format!(
+                        "{:?}",
+                        k.map_or(UpdatePolicy::default().undated, |k| if b(k) {
+                            Undated::CommitDate
+                        } else {
+                            Undated::Unknown
+                        })
                     )
                 },
             },
