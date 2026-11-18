@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use pin_core::moved::MoveAction;
 use pin_core::run::{AgePolicy, valid_gitlab_host};
 
 use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, id_list, limit_opt};
@@ -27,13 +28,17 @@ pub const ONLY: &str = "PIN_TOOLKIT_ONLY";
 pub const SKIP: &str = "PIN_TOOLKIT_SKIP";
 pub const GITLAB_HOST: &str = "PIN_TOOLKIT_GITLAB_HOST";
 pub const GITIGNORE: &str = "PIN_TOOLKIT_GITIGNORE";
+/// `[moved_tags]` class settings (D81); `--accept-moved` has no env twin.
+pub const MOVED_GIT_EXACT: &str = "PIN_TOOLKIT_MOVED_GIT_EXACT";
+pub const MOVED_IMAGE_EXACT: &str = "PIN_TOOLKIT_MOVED_IMAGE_EXACT";
+pub const MOVED_FLOATING: &str = "PIN_TOOLKIT_MOVED_FLOATING";
 /// The repo config path (below `--config`); not a [`Layer`] field.
 pub const CONFIG: &str = "PIN_TOOLKIT_CONFIG";
 /// Debug lines on stderr (design §5); not a [`Layer`] field.
 pub const DEBUG: &str = "PIN_TOOLKIT_DEBUG";
 
 /// Every variable the toolkit reads.
-pub const KNOWN_VARS: [&str; 15] = [
+pub const KNOWN_VARS: [&str; 18] = [
     UPDATE,
     UPDATE_MAJOR,
     MIN_AGE_DAYS,
@@ -47,6 +52,9 @@ pub const KNOWN_VARS: [&str; 15] = [
     SKIP,
     GITLAB_HOST,
     GITIGNORE,
+    MOVED_GIT_EXACT,
+    MOVED_IMAGE_EXACT,
+    MOVED_FLOATING,
     CONFIG,
     DEBUG,
 ];
@@ -97,6 +105,21 @@ fn age(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<AgePolicy>,
     }
 }
 
+/// A moved-tag action (D81), case-insensitive.
+fn action(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<MoveAction>, Fatal> {
+    let Some(v) = get(vars, name) else {
+        return Ok(None);
+    };
+    match v.to_ascii_lowercase().as_str() {
+        "block" => Ok(Some(MoveAction::Block)),
+        "warn" => Ok(Some(MoveAction::Warn)),
+        "quiet" => Ok(Some(MoveAction::Quiet)),
+        _ => Err(Fatal(format!(
+            "{name}: expected block, warn or quiet, got \"{v}\""
+        ))),
+    }
+}
+
 /// A comma list per [`id_list`]. Ids are checked where they are used
 /// (enablement), so a value that does not apply to a run cannot fail it.
 fn list(vars: &BTreeMap<String, String>, name: &str) -> Option<Vec<String>> {
@@ -119,6 +142,9 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         update_major: boolean(vars, UPDATE_MAJOR)?,
         min_age_days: number(vars, MIN_AGE_DAYS)?,
         unknown_age: age(vars, RELEASE_AGE_UNKNOWN)?,
+        moved_git_exact: action(vars, MOVED_GIT_EXACT)?,
+        moved_image_exact: action(vars, MOVED_IMAGE_EXACT)?,
+        moved_floating: action(vars, MOVED_FLOATING)?,
         concurrency: number(vars, CONCURRENCY)?,
         tag_list_pages: limit(vars, TAG_LIST_PAGES, MAX_TAG_LIST_PAGES)?,
         tag_list_mib: limit(vars, TAG_LIST_MIB, MAX_LIMIT_MIB)?,
@@ -305,6 +331,30 @@ mod tests {
                     ..Layer::default()
                 },
             ),
+            (
+                MOVED_GIT_EXACT,
+                "warn",
+                Layer {
+                    moved_git_exact: Some(MoveAction::Warn),
+                    ..Layer::default()
+                },
+            ),
+            (
+                MOVED_IMAGE_EXACT,
+                "BLOCK",
+                Layer {
+                    moved_image_exact: Some(MoveAction::Block),
+                    ..Layer::default()
+                },
+            ),
+            (
+                MOVED_FLOATING,
+                "Quiet",
+                Layer {
+                    moved_floating: Some(MoveAction::Quiet),
+                    ..Layer::default()
+                },
+            ),
             (CONFIG, "x.toml", Layer::default()),
             (DEBUG, "1", Layer::default()),
             (DEBUG, "true", Layer::default()),
@@ -418,6 +468,21 @@ mod tests {
                 "h?x",
                 format!("{GITLAB_HOST}: invalid GitLab host `h?x`"),
             ),
+            (
+                MOVED_GIT_EXACT,
+                "allow",
+                format!("{MOVED_GIT_EXACT}: expected block, warn or quiet, got \"allow\""),
+            ),
+            (
+                MOVED_IMAGE_EXACT,
+                "warning",
+                format!("{MOVED_IMAGE_EXACT}: expected block, warn or quiet, got \"warning\""),
+            ),
+            (
+                MOVED_FLOATING,
+                "1",
+                format!("{MOVED_FLOATING}: expected block, warn or quiet, got \"1\""),
+            ),
         ];
         for (name, v, want) in rows {
             assert_eq!(one(name, v), Err(Fatal(want)), "{name}={v}");
@@ -446,6 +511,21 @@ mod tests {
             })
         );
         assert_eq!(unknown_vars(&v), ["PIN_TOOLKIT_FOO", "PIN_TOOLKIT_VERSION"]);
+    }
+
+    /// M4b-3 (D81): the moved-tag variables are known (no warning); there
+    /// is no `PIN_TOOLKIT_ACCEPT_MOVED` (a per-run flag only).
+    #[test]
+    fn env_moved_vars_are_known() {
+        let v = vars(&[
+            (MOVED_GIT_EXACT, "warn"),
+            (MOVED_IMAGE_EXACT, "warn"),
+            (MOVED_FLOATING, "warn"),
+        ]);
+        assert!(unknown_vars(&v).is_empty(), "{:?}", unknown_vars(&v));
+        let accept = vars(&[("PIN_TOOLKIT_ACCEPT_MOVED", "1")]);
+        assert_eq!(unknown_vars(&accept), ["PIN_TOOLKIT_ACCEPT_MOVED"]);
+        assert_eq!(layer(&accept), Ok(Layer::default()));
     }
 
     /// M5a: `PIN_TOOLKIT_DEBUG` is known (no warning), a boolean, and no

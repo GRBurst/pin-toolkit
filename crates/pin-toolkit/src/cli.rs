@@ -82,6 +82,10 @@ pub struct Opts {
     /// With --update, skip candidates younger than N days (0 = off)
     #[arg(long, global = true, value_name = "N")]
     pub min_age_days: Option<u32>,
+    /// Re-pin moved tags this run even where the guard blocks them
+    /// (`block` → `warn`; see "Moved tags")
+    #[arg(long, global = true)]
+    pub accept_moved: bool,
     /// Max resolutions in flight per file (default 4)
     #[arg(long, global = true, value_name = "N")]
     pub concurrency: Option<usize>,
@@ -217,6 +221,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         update: flag(o.update),
         update_major: flag(o.update_major),
         min_age_days: o.min_age_days,
+        accept_moved: flag(o.accept_moved),
         concurrency: o.concurrency,
         tag_list_pages: limit_opt("--tag-list-pages", o.tag_list_pages, MAX_TAG_LIST_PAGES)
             .map_err(Fatal)?,
@@ -442,6 +447,20 @@ mod tests {
                 &["--gitlab-host", "gitlab.example.com"],
                 Layer {
                     gitlab_host: Some("gitlab.example.com".into()),
+                    ..Layer::default()
+                },
+            ),
+            (
+                &["--accept-moved"],
+                Layer {
+                    accept_moved: Some(true),
+                    ..Layer::default()
+                },
+            ),
+            (
+                &["gitlab-ci", "--accept-moved", "a.yml"],
+                Layer {
+                    accept_moved: Some(true),
                     ..Layer::default()
                 },
             ),
