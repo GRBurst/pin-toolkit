@@ -62,6 +62,13 @@ fn malformed() -> Lookup {
     ))
 }
 
+/// Tag-list pages read at most (review L1): 100 × 100 = 10000 tags; a list
+/// that names a later page fails loudly instead of being truncated.
+const MAX_TAG_PAGES: u32 = 100;
+
+/// Largest response body read (review L1); a larger one is an error.
+const MAX_BODY: usize = 8 * 1024 * 1024;
+
 fn malformed_err() -> GitLabError {
     GitLabError::Unresolved("gitlab api: malformed response".to_string())
 }
@@ -240,7 +247,8 @@ impl GitLabClient {
 
     /// All tags of `project` (M4b-2): `GET {base}/projects/{id}/repository/tags?order_by=version&sort=desc&per_page=100&page={n}`,
     /// n = 1, then each `x-next-page` until it is absent or empty. Page URLs
-    /// come from `base_url` only (D71); there is no page cap. 404 →
+    /// come from `base_url` only (D71). A next page beyond 100 →
+    /// `Unresolved("more than 10000 tags")` (review L1). 404 →
     /// `Unresolved("{project} not found")`; a body that is not an array, an
     /// item without `name` or a 40-hex `commit.id`, or an `x-next-page` that is not an
     /// integer > n → `gitlab api: malformed response`; other failures as
@@ -264,6 +272,12 @@ impl GitLabClient {
             match next.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 None => return Ok(out),
                 Some(n) => match n.parse::<u32>() {
+                    Ok(n) if n > MAX_TAG_PAGES => {
+                        return Err(GitLabError::Unresolved(format!(
+                            "more than {} tags",
+                            MAX_TAG_PAGES * 100
+                        )));
+                    }
                     Ok(n) if n > page => page = n,
                     _ => return Err(malformed_err()),
                 },
@@ -370,7 +384,7 @@ impl GitLabClient {
 
     /// Authenticated `GET url`. 404 → `Ok(None)` (the internal not-found
     /// sentinel); other non-2xx → `Err` with the plan's error mapping;
-    /// 2xx → the body text.
+    /// 2xx → the body text, at most 8 MiB (review L1).
     async fn get_text(&self, url: &str) -> Result<Option<String>, Lookup> {
         self.get_page(url).await.map(|o| o.map(|(b, _)| b))
     }
@@ -387,7 +401,7 @@ impl GitLabClient {
             };
             req = req.header(header_name, token.as_str());
         }
-        let resp = match self.net.send(req).await {
+        let mut resp = match self.net.send(req).await {
             Ok(r) => r,
             Err(e) => {
                 return Err(Lookup::Error(GitLabError::Unresolved(format!(
@@ -424,13 +438,25 @@ impl GitLabClient {
             .get("x-next-page")
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
-        let text = resp.text().await.map_err(|e| {
-            Lookup::Error(GitLabError::Unresolved(format!(
-                "gitlab api: network error: {}",
-                crate::net::http::transport_error(&e)
-            )))
-        })?;
-        Ok(Some((text, next)))
+        let mut body = Vec::new();
+        loop {
+            match resp.chunk().await {
+                Ok(Some(c)) if body.len() + c.len() > MAX_BODY => {
+                    return Err(Lookup::Error(GitLabError::Unresolved(
+                        "gitlab api: response larger than 8 MiB".to_string(),
+                    )));
+                }
+                Ok(Some(c)) => body.extend_from_slice(&c),
+                Ok(None) => break,
+                Err(e) => {
+                    return Err(Lookup::Error(GitLabError::Unresolved(format!(
+                        "gitlab api: network error: {}",
+                        crate::net::http::transport_error(&e)
+                    ))));
+                }
+            }
+        }
+        Ok(Some((String::from_utf8_lossy(&body).into_owned(), next)))
     }
 
     /// The base URL without a trailing slash (callers append paths).
@@ -724,6 +750,92 @@ mod tests {
                 "gitlab api: malformed response",
                 "page {pages} next {next:?}"
             );
+        }
+    }
+
+    /// Every tag-list page `n` holds one tag and names `n + 1` as the next
+    /// page, up to page `last`.
+    struct Pages {
+        last: u32,
+    }
+
+    impl wiremock::Respond for Pages {
+        fn respond(&self, r: &wiremock::Request) -> ResponseTemplate {
+            let n: u32 = r
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "page")
+                .and_then(|(_, v)| v.parse().ok())
+                .expect("page query");
+            let resp = ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!([item(&format!("1.{n}.0"), &sha(1))]));
+            if n >= self.last {
+                resp
+            } else {
+                resp.insert_header("x-next-page", (n + 1).to_string())
+            }
+        }
+    }
+
+    /// Review L1: at most 100 pages (10000 tags at 100 per page); a list
+    /// that names page 101 fails loudly after 100 requests, never a silently
+    /// truncated list (and never u32::MAX requests).
+    #[tokio::test]
+    async fn tags_page_cap_fails_loudly() {
+        for (last, want) in [(100, Ok(100)), (150, Err("more than 10000 tags"))] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path(TAGS))
+                .respond_with(Pages { last })
+                .mount(&server)
+                .await;
+            let c = GitLabClient::new(server.uri(), None, false);
+            let got = c.tags("g/p").await.map(|t| t.len());
+            assert_eq!(got.map_err(|e| e.to_string()), want.map_err(String::from));
+            assert_eq!(server.received_requests().await.unwrap().len(), 100);
+        }
+    }
+
+    /// Review L1: a response body over 8 MiB is an error (tag list and
+    /// single ref alike); exactly 8 MiB is read.
+    #[tokio::test]
+    async fn body_over_8_mib_is_an_error() {
+        const MAX: usize = 8 * 1024 * 1024;
+        let padded = |len: usize, head: String, tail: &str| {
+            let pad = len - head.len() - tail.len();
+            format!("{head}{}{tail}", " ".repeat(pad))
+        };
+        let list = |len| padded(len, format!("[{}", item("1.0.0", &sha(1))), "]");
+        let one = |len| {
+            padded(
+                len,
+                format!("{{\"commit\": {{\"id\": \"{}\"}}", sha(2)),
+                "}",
+            )
+        };
+        let too_big = "gitlab api: response larger than 8 MiB";
+        for (len, ok) in [(MAX, true), (MAX + 1, false)] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path(TAGS))
+                .respond_with(ResponseTemplate::new(200).set_body_string(list(len)))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("{TAGS}/v1")))
+                .respond_with(ResponseTemplate::new(200).set_body_string(one(len)))
+                .mount(&server)
+                .await;
+            let c = GitLabClient::new(server.uri(), None, false);
+            let tags = c.tags("g/p").await.map(|t| names(&t).join(","));
+            let one = c.resolve("g/p", "v1").await;
+            if ok {
+                assert_eq!(tags.unwrap(), "1.0.0");
+                assert_eq!(one.unwrap(), sha(2));
+            } else {
+                assert_eq!(tags.unwrap_err().to_string(), too_big);
+                assert_eq!(one.unwrap_err().to_string(), too_big);
+            }
         }
     }
 
