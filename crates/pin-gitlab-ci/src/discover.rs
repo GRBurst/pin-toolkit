@@ -21,7 +21,7 @@
 //! merge keys and `!reference` nodes are not scalars: never targets. A file
 //! that does not parse is a [`ScanError`] (no fallback, D32).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use pin_core::plugin::{ImagePaths, ScanError};
 use pin_core::text::LineIndex;
@@ -65,6 +65,8 @@ pub enum PinTarget {
         parts: Option<ComponentParts>,
         /// See [`PinTarget::comment_ok`].
         comment_ok: bool,
+        /// See [`PinTarget::shared_line`].
+        shared_line: bool,
     },
     /// A classic `include:` mapping (the root key `include` of a document)
     /// with explicit `project` and `ref` keys: the span points at the `ref`
@@ -86,6 +88,8 @@ pub enum PinTarget {
         flow: bool,
         /// See [`PinTarget::comment_ok`].
         comment_ok: bool,
+        /// See [`PinTarget::shared_line`].
+        shared_line: bool,
     },
     /// A reference at a target path that cannot be spliced (a block or
     /// multi-line scalar): reported `skipped (<reason>)`, never edited.
@@ -162,6 +166,19 @@ impl PinTarget {
         match self {
             Self::Component { comment_ok, .. } | Self::IncludeRef { comment_ok, .. } => *comment_ok,
             Self::Image { .. } | Self::Unsupported { .. } => true,
+        }
+    }
+
+    /// Another component or include target lies on the same line (M4b-2):
+    /// a version comment there cannot be attributed to this target (a
+    /// coalesced `# a, b` or a partial pin). Always false for images and
+    /// unsupported targets.
+    pub fn shared_line(&self) -> bool {
+        match self {
+            Self::Component { shared_line, .. } | Self::IncludeRef { shared_line, .. } => {
+                *shared_line
+            }
+            Self::Image { .. } | Self::Unsupported { .. } => false,
         }
     }
 
@@ -256,10 +273,33 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
                 project: project.value.clone(),
                 flow: git_ref.in_flow,
                 comment_ok: comment_ok(git_ref.line),
+                shared_line: false,
             }),
         );
     }
     out.sort_by_key(|t| (t.line(), t.start()));
+    // M4b-2: a version comment is attributable only when its line holds one
+    // component/include target (coalesced `# a, b` and partial pins are not).
+    let mut per_line: HashMap<usize, usize> = HashMap::new();
+    for t in &out {
+        if matches!(
+            t,
+            PinTarget::Component { .. } | PinTarget::IncludeRef { .. }
+        ) {
+            *per_line.entry(t.line()).or_default() += 1;
+        }
+    }
+    for t in &mut out {
+        if let PinTarget::Component {
+            line, shared_line, ..
+        }
+        | PinTarget::IncludeRef {
+            line, shared_line, ..
+        } = t
+        {
+            *shared_line = per_line[line] > 1;
+        }
+    }
     Ok(out)
 }
 
@@ -298,6 +338,7 @@ fn yaml_target(text: &str, s: &ScalarRef, kind: &'static str, comment_ok: bool) 
             parts: parse_component_ref(&value),
             value,
             comment_ok,
+            shared_line: false,
         }
     } else {
         PinTarget::Image {
@@ -487,6 +528,59 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    /// M4b-2: `shared_line` per component/include target.
+    fn shared(text: &str) -> Vec<bool> {
+        discover(text)
+            .unwrap()
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t,
+                    PinTarget::Component { .. } | PinTarget::IncludeRef { .. }
+                )
+            })
+            .map(PinTarget::shared_line)
+            .collect()
+    }
+
+    #[test]
+    fn shared_line_flow_sequence() {
+        assert_eq!(
+            shared("include: [{project: g/a, ref: main}, {project: g/b, ref: dev}]\n"),
+            [true, true]
+        );
+    }
+
+    #[test]
+    fn shared_line_component_pair() {
+        assert_eq!(
+            shared(
+                "include: [{component: gitlab.com/g/p/a@1.0.0}, {component: gitlab.com/g/p/b@1.0.0}]\n"
+            ),
+            [true, true]
+        );
+    }
+
+    #[test]
+    fn shared_line_single_targets() {
+        for (text, n) in [
+            (
+                "include:\n  - project: g/a\n    ref: main\n  - project: g/b\n    ref: dev\n  - component: gitlab.com/g/p/c@1.0.0\n",
+                3,
+            ),
+            ("component: gitlab.com/g/p/c@1.0.0\n", 1),
+            ("include: { project: g/p, ref: main }\n", 1),
+            (
+                "include: [\n  {project: g/a, ref: main},\n  {project: g/b, ref: dev},\n  {component: gitlab.com/g/p/c@1.0.0},\n]\n",
+                3,
+            ),
+        ] {
+            assert_eq!(shared(text), vec![false; n], "{text:?}");
+        }
+        let img = discover("image: alpine:3.20\n").unwrap();
+        assert!(!img[0].shared_line());
     }
 
     // ── M3 Task 2: classic include: discovery ───────────────────────
