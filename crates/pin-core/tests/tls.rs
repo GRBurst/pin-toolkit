@@ -6,7 +6,9 @@
 mod tls_support;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
+use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::oci::{ImageRef, RegError};
 use pin_core::run::{Ctx, ResolverEnv};
@@ -48,16 +50,46 @@ async fn digest(env: ResolverEnv, host: &str) -> Result<String, RegError> {
     Ctx::new(Default::default(), 0, env).oci_digest(&r).await
 }
 
+/// A network error naming the TLS cause in fixed words (F3): reqwest's
+/// own text only says `error sending request`.
 fn is_cert_error(r: &Result<String, RegError>) -> bool {
-    matches!(r, Err(RegError::Network(_)))
+    matches!(r, Err(RegError::Network(m)) if m.ends_with(": TLS: unknown certificate issuer"))
 }
 
+/// Without the CA: refused, and the error and the `http` debug line say
+/// why in fixed words.
 #[tokio::test]
 async fn private_ca_untrusted_by_default() {
     let ca = TestCa::new("corp");
     let (_s, proxy) = tls_registry(&ca).await;
-    let got = digest(env(&[]), &format!("127.0.0.1:{}", proxy.port)).await;
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&lines);
+    let mut e = env(&[]);
+    e.net.trace = Trace::to(move |l| sink.lock().unwrap().push(l.to_string()));
+    let got = digest(e, &format!("127.0.0.1:{}", proxy.port)).await;
     assert!(is_cert_error(&got), "{got:?}");
+    let want = format!(
+        "http HEAD https://127.0.0.1:{}{MANIFEST} -> error: error sending request: TLS: unknown certificate issuer",
+        proxy.port
+    );
+    let lines = lines.lock().unwrap();
+    assert!(lines.contains(&want), "{lines:?}");
+    assert!(lines[0].starts_with("tls roots: "), "{lines:?}");
+}
+
+/// A trusted CA does not make a certificate for another name valid.
+#[tokio::test]
+async fn certificate_for_another_name_is_refused() {
+    let ca = TestCa::new("corp");
+    let file = ca.write(&scratch("other-name"), "corp.pem");
+    let server = registry().await;
+    let proxy = tls_proxy(*server.address(), &ca, &["registry.example.com"]).await;
+    let vars = [("SSL_CERT_FILE", file.to_str().unwrap())];
+    let got = digest(env(&vars), &format!("127.0.0.1:{}", proxy.port)).await;
+    assert!(
+        matches!(&got, Err(RegError::Network(m)) if m.ends_with(": TLS: certificate not valid for this host")),
+        "{got:?}"
+    );
 }
 
 #[tokio::test]
@@ -157,7 +189,11 @@ async fn gitlab_client_trusts_ssl_cert_file() {
                 .await
         }
     };
-    assert!(resolve(&[]).await.is_err());
+    let got = resolve(&[]).await;
+    assert!(
+        matches!(&got, Err(m) if m.starts_with("gitlab api: network error: ") && m.ends_with(": TLS: unknown certificate issuer")),
+        "{got:?}"
+    );
     let vars = [("SSL_CERT_FILE", file.to_str().unwrap())];
     assert_eq!(resolve(&vars).await, Ok(SHA.into()));
 }

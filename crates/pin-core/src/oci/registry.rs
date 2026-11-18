@@ -444,7 +444,7 @@ impl RegistryClient {
                     .header(reqwest::header::ACCEPT, MANIFEST_ACCEPT),
             )
             .await
-            .map_err(|e| RegError::Network(e.to_string()))?;
+            .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?;
 
         match first.status() {
             s if s.is_success() => self.digest_from_head(r, first, &base, &path).await,
@@ -533,7 +533,7 @@ impl RegistryClient {
         let body = resp
             .bytes()
             .await
-            .map_err(|e| RegError::Network(e.to_string()))?;
+            .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?;
         let mut hasher = Sha256::new();
         hasher.update(&body);
         let sum = hasher.finalize();
@@ -559,7 +559,7 @@ impl RegistryClient {
             .net
             .send(req)
             .await
-            .map_err(|e| RegError::Network(e.to_string()))?;
+            .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?;
         if first.status() != StatusCode::UNAUTHORIZED {
             return Ok(first);
         }
@@ -626,7 +626,7 @@ impl RegistryClient {
                     self.net
                         .send(req)
                         .await
-                        .map_err(|e| RegError::Network(e.to_string()))
+                        .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))
                 }
                 _ => Err(RegError::Unresolved(format!(
                     "{host}: registry requires basic login — docker login {host}"
@@ -657,7 +657,7 @@ impl RegistryClient {
         self.net
             .send(req)
             .await
-            .map_err(|e| RegError::Network(e.to_string()))
+            .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))
     }
 
     /// Push timestamps (unix seconds) for every tag of a Docker Hub ref,
@@ -684,7 +684,7 @@ impl RegistryClient {
                 .net
                 .send(self.http.get(&url))
                 .await
-                .map_err(|e| RegError::Network(e.to_string()))?;
+                .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?;
             let status = resp.status();
             if status == reqwest::StatusCode::NOT_FOUND {
                 return Ok(BTreeMap::new());
@@ -701,7 +701,7 @@ impl RegistryClient {
             let text = resp
                 .text()
                 .await
-                .map_err(|e| RegError::Network(e.to_string()))?;
+                .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?;
             let page: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|_| RegError::Unresolved(format!("hub api: malformed page at {url}")))?;
             let results = page
@@ -774,7 +774,7 @@ impl RegistryClient {
             let text = resp
                 .text()
                 .await
-                .map_err(|e| RegError::Network(e.to_string()))?;
+                .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?;
             let body: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|e| RegError::Network(format!("invalid tag list JSON at {url}: {e}")))?;
             if let Some(arr) = body.get("tags").and_then(serde_json::Value::as_array) {
@@ -880,7 +880,7 @@ impl RegistryClient {
             .net
             .send(req)
             .await
-            .map_err(|e| RegError::Network(e.to_string()))?;
+            .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?;
         let status = resp.status();
         // A refused refresh grant is RFC 6749 §5.2 `400 invalid_grant`
         // (review M4ab L2); the body is never read for the text.

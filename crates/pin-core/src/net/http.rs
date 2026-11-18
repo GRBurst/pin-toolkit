@@ -110,6 +110,55 @@ pub(crate) fn refusal(
     ))
 }
 
+/// A transport error's text: reqwest's (`error sending request for url
+/// (…)`), plus `: TLS: {why}` when a rustls error is in its source chain
+/// (F3): reqwest's own text never says why a handshake failed. `why` is
+/// a fixed text ([`tls_why`]), never the server's certificate names.
+pub(crate) fn transport_error(e: &reqwest::Error) -> String {
+    match tls_cause(e) {
+        Some(why) => format!("{e}: TLS: {why}"),
+        None => e.to_string(),
+    }
+}
+
+/// The first rustls error in `e`'s source chain, as [`tls_why`]. hyper
+/// hands it over inside (nested) `io::Error`s, whose `source()` skips the
+/// wrapped error: an `io::Error` is descended by `get_ref`.
+fn tls_cause(e: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
+    let mut cur = Some(e);
+    while let Some(err) = cur {
+        if let Some(t) = err.downcast_ref::<rustls::Error>() {
+            return Some(tls_why(t));
+        }
+        cur = match err
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            Some(inner) => Some(inner as &(dyn std::error::Error + 'static)),
+            None => err.source(),
+        };
+    }
+    None
+}
+
+/// A rustls error in fixed words (F3).
+fn tls_why(e: &rustls::Error) -> &'static str {
+    use rustls::CertificateError as C;
+    match e {
+        rustls::Error::InvalidCertificate(c) => match c {
+            C::UnknownIssuer => "unknown certificate issuer",
+            C::NotValidForName | C::NotValidForNameContext { .. } => {
+                "certificate not valid for this host"
+            }
+            C::Expired | C::ExpiredContext { .. } => "certificate expired",
+            C::NotValidYet | C::NotValidYetContext { .. } => "certificate not valid yet",
+            C::Revoked => "certificate revoked",
+            _ => "invalid certificate",
+        },
+        _ => "handshake failed",
+    }
+}
+
 /// The error-text suffix for a redirect response a client of `kind`
 /// returned instead of following: `": {refusal}"`, else empty (L3).
 pub(crate) fn refused_redirect(kind: Redirects, resp: &reqwest::Response) -> String {
@@ -274,7 +323,7 @@ async fn execute(
         Err(e) => {
             let url = e.url().cloned();
             let e = e.without_url();
-            trace.emit(|| format!("{} -> error: {e}", http()));
+            trace.emit(|| format!("{} -> error: {}", http(), transport_error(&e)));
             return Err(match url {
                 Some(url) => e.with_url(url),
                 None => e,
@@ -825,6 +874,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 307);
+    }
+
+    #[test]
+    fn tls_why_table() {
+        use rustls::CertificateError as C;
+        let rows = [
+            (C::UnknownIssuer, "unknown certificate issuer"),
+            (C::NotValidForName, "certificate not valid for this host"),
+            (C::Expired, "certificate expired"),
+            (C::NotValidYet, "certificate not valid yet"),
+            (C::Revoked, "certificate revoked"),
+            (C::BadSignature, "invalid certificate"),
+        ];
+        for (c, want) in rows {
+            let e = rustls::Error::InvalidCertificate(c);
+            assert_eq!(tls_why(&e), want, "{e:?}");
+            // As hyper hands it over: inside nested io::Errors.
+            let io = std::io::Error::other(std::io::Error::new(std::io::ErrorKind::InvalidData, e));
+            assert_eq!(tls_cause(&io), Some(want));
+        }
+        assert_eq!(
+            tls_why(&rustls::Error::HandshakeNotComplete),
+            "handshake failed"
+        );
+        assert_eq!(tls_cause(&std::io::Error::other("refused")), None);
     }
 
     #[test]

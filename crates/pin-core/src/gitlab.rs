@@ -320,7 +320,8 @@ impl GitLabClient {
             Ok(r) => r,
             Err(e) => {
                 return Err(Lookup::Error(GitLabError::Unresolved(format!(
-                    "gitlab api: network error: {e}"
+                    "gitlab api: network error: {}",
+                    crate::net::http::transport_error(&e)
                 ))));
             }
         };
@@ -349,7 +350,8 @@ impl GitLabClient {
         }
         let text = resp.text().await.map_err(|e| {
             Lookup::Error(GitLabError::Unresolved(format!(
-                "gitlab api: network error: {e}"
+                "gitlab api: network error: {}",
+                crate::net::http::transport_error(&e)
             )))
         })?;
         Ok(Some(text))
