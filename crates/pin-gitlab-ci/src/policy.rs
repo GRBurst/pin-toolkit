@@ -8,7 +8,9 @@ use pin_core::edit::{Splice, comment_insert, requote, version_comment};
 use pin_core::git::is_commit_sha;
 use pin_core::plugin::{Finding, Source};
 use pin_core::report::Status;
-use pin_core::run::Ctx;
+use pin_core::run::{Ctx, UpdatePolicy};
+use pin_core::ver::age::{Pick, pick_dated};
+use pin_core::ver::docker;
 
 use crate::discover::{ComponentParts, PinTarget};
 use crate::{COMPONENT, INCLUDE};
@@ -102,16 +104,49 @@ enum RefDecision {
     Current,
     /// (Re-)pin to `sha`.
     Pin { sha: String },
+    /// `--update`: bump to tag `version` at `sha` (from the tag list).
+    Update { version: String, sha: String },
+    /// `--update` blocked (release age): `skipped (<reason>)`.
+    Skip(String),
 }
 
-/// Resolve `cur.version` on GitLab `host` (`None` = primary).
+/// Resolve `cur.version` on GitLab `host` (`None` = primary); under
+/// `update.enabled` a version-like `cur.version` is bumped over the tag list
+/// with the image rules and the release-age guard (spec D76, D77). The
+/// policy is a parameter (not `ctx.update`) so a per-target policy can be
+/// passed later.
 async fn decide_ref(
     ctx: &Ctx,
+    update: &UpdatePolicy,
     host: Option<&str>,
     project: &str,
     cur: &Current<'_>,
 ) -> Result<RefDecision, String> {
     let sha = ctx.gitlab_resolve(host, project, cur.version).await?;
+    if update.enabled && docker::parse(cur.version).is_some() {
+        let tags = ctx
+            .gitlab_tags(host, project)
+            .await
+            .map_err(|e| format!("tag list: {e}"))?;
+        let dated: Vec<(String, Option<i64>)> = tags
+            .iter()
+            .map(|t| (t.name.clone(), t.created_unix))
+            .collect();
+        let label = host.unwrap_or(ctx.gitlab_primary());
+        match pick_dated(cur.version, &dated, update, ctx.now_unix, label) {
+            Pick::To(version) => {
+                // `version` comes from `tags`: the lookup always succeeds.
+                let sha = tags
+                    .iter()
+                    .find(|t| t.name == version)
+                    .map(|t| t.commit.clone())
+                    .unwrap_or_default();
+                return Ok(RefDecision::Update { version, sha });
+            }
+            Pick::Blocked(r) => return Ok(RefDecision::Skip(r)),
+            Pick::Keep => {}
+        }
+    }
     Ok(if cur.pinned == Some(sha.as_str()) {
         RefDecision::Current
     } else {
@@ -201,12 +236,16 @@ pub(crate) async fn resolve_component(
     if cur.pinned.is_none() && is_catalog_managed(cur.version) {
         return with(f, Status::Skipped, Some("catalog-managed version".into()));
     }
-    match decide_ref(ctx, Some(&parts.host), &parts.project, &cur).await {
+    let at = |sha: &str| format!("{}/{}/{}@{sha}", parts.host, parts.project, parts.name);
+    match decide_ref(ctx, &ctx.update, Some(&parts.host), &parts.project, &cur).await {
         Err(e) => with(f, Status::Unresolved, Some(e)),
         Ok(RefDecision::Current) => with(f, Status::Ok, None),
+        Ok(RefDecision::Skip(r)) => with(f, Status::Skipped, Some(r)),
         Ok(RefDecision::Pin { sha }) => {
-            let new_value = format!("{}/{}/{}@{sha}", parts.host, parts.project, parts.name);
-            written(f, src, t, &cur, &new_value, Status::Pinned, cur.version)
+            written(f, src, t, &cur, &at(&sha), Status::Pinned, cur.version)
+        }
+        Ok(RefDecision::Update { version, sha }) => {
+            written(f, src, t, &cur, &at(&sha), Status::Updated, &version)
         }
     }
 }
@@ -227,10 +266,14 @@ pub(crate) async fn resolve_include(
     if cur.pinned.is_none() && cur.version.contains('$') {
         return with(f, Status::Skipped, Some("templated reference".into()));
     }
-    match decide_ref(ctx, None, project, &cur).await {
+    match decide_ref(ctx, &ctx.update, None, project, &cur).await {
         Err(e) => with(f, Status::Unresolved, Some(e)),
         Ok(RefDecision::Current) => with(f, Status::Ok, None),
+        Ok(RefDecision::Skip(r)) => with(f, Status::Skipped, Some(r)),
         Ok(RefDecision::Pin { sha }) => written(f, src, t, &cur, &sha, Status::Pinned, cur.version),
+        Ok(RefDecision::Update { version, sha }) => {
+            written(f, src, t, &cur, &sha, Status::Updated, &version)
+        }
     }
 }
 

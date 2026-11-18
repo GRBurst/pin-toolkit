@@ -12,7 +12,8 @@ use pin_core::plugin::{
     DynPlugin, ImagePaths, KindSet, Plugin, PluginMeta, RefPatterns, ScanError, Selection, Source,
 };
 use pin_core::report::Status;
-use pin_core::run::{Ctx, FileError, GitlabEnv, ResolverEnv, RunOptions, pin_file};
+use pin_core::run::{Ctx, FileError, GitlabEnv, ResolverEnv, RunOptions, UpdatePolicy, pin_file};
+use pin_core::ver::docker::pick_latest_stable;
 use pin_gitlab_ci::discover::PinTarget;
 use pin_gitlab_ci::{DEFAULT_FILES, GitlabCi, KINDS};
 
@@ -959,4 +960,229 @@ async fn fake_tag_list_pages_and_ids() {
         let sha = ctx.gitlab_resolve(None, "g/p", &t.name).await.unwrap();
         assert_eq!(t.commit, sha, "{}", t.name);
     }
+}
+
+/// A Ctx with `--update` (and `--update-major` iff `allow_major`) on the
+/// fake GitLab as `gitlab.com`.
+fn update_ctx(fakes: &common::Fakes, allow_major: bool) -> Ctx {
+    let update = UpdatePolicy {
+        enabled: true,
+        allow_major,
+        ..Default::default()
+    };
+    Ctx::new(update, pin_core::run::now_unix(), env())
+        .with_gitlab("gitlab.com", Ok(gitlab_client(fakes)))
+}
+
+/// The paths the fake GitLab received, in order.
+async fn request_paths(fakes: &common::Fakes) -> Vec<String> {
+    let reqs = fakes.gitlab.received_requests().await.unwrap();
+    reqs.iter().map(|r| r.url.path().to_string()).collect()
+}
+
+/// The version `--update` should pick for `cur` over the fake list of `p`
+/// (URL-encoded), computed with pin-core's image rule (P-update-consistent).
+fn picked(p: &str, cur: &str, allow_major: bool) -> Option<String> {
+    let names: Vec<String> = common::fake_tag_list(p)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    pick_latest_stable(cur, &names, allow_major).filter(|v| v != cur)
+}
+
+/// M4b-2 T10: an unpinned component is bumped to the picked tag's SHA (from
+/// the list, no second resolve) with the picked version as its comment.
+#[tokio::test]
+async fn update_component_unpinned() {
+    let fakes = start_fakes().await;
+    let text = "component: gitlab.com/g/p/c@1.0.0\n";
+    let f = resolve_one(&update_ctx(&fakes, false), text).await;
+    let v = picked("g%2Fp", "1.0.0", false).unwrap();
+    assert_eq!(v, "1.2.0", "§G.4");
+    let new = format!("gitlab.com/g/p/c@{}", s("g%2Fp", &v));
+    let end = text.len() - 1;
+    assert_eq!(f.status, Status::Updated, "{:?}", f.reason);
+    assert_eq!(f.new.as_deref(), Some(new.as_str()));
+    assert_eq!(
+        f.edits,
+        [
+            Splice::replace(11, end, new),
+            Splice::insert(end, format!("  # {v}"))
+        ]
+    );
+    assert_eq!(
+        request_paths(&fakes).await,
+        [
+            "/projects/g%2Fp/repository/tags/1.0.0",
+            "/projects/g%2Fp/repository/tags"
+        ]
+    );
+}
+
+/// A pinned component with a version comment is bumped: the token and the
+/// comment item are replaced, nothing is appended.
+#[tokio::test]
+async fn update_component_pinned_rewrites_comment_item() {
+    let fakes = start_fakes().await;
+    let text = format!(
+        "component: gitlab.com/g/p/c@{}  # 1.0.0\n",
+        s("g%2Fp", "1.0.0")
+    );
+    let f = resolve_one(&update_ctx(&fakes, false), &text).await;
+    let v = picked("g%2Fp", "1.0.0", false).unwrap();
+    let new = format!("gitlab.com/g/p/c@{}", s("g%2Fp", &v));
+    let token_end = text.find("  #").unwrap();
+    let c = text.rfind("1.0.0").unwrap();
+    assert_eq!(f.status, Status::Updated, "{:?}", f.reason);
+    assert_eq!(f.new.as_deref(), Some(new.as_str()));
+    assert_eq!(
+        f.edits,
+        [
+            Splice::replace(11, token_end, new),
+            Splice::replace(c, c + 5, v)
+        ]
+    );
+}
+
+/// Includes (primary host) are bumped like components, unpinned and pinned.
+#[tokio::test]
+async fn update_include_unpinned_and_pinned() {
+    let fakes = start_fakes().await;
+    let ctx = update_ctx(&fakes, false);
+    let v = picked("g%2Fv", "v1.2.3", false).unwrap();
+    assert_eq!(v, "v1.4.0", "§G.4");
+    let sha = s("g%2Fv", &v);
+
+    let text = "include:\n  - project: g/v\n    ref: v1.2.3\n";
+    let f = resolve_one(&ctx, text).await;
+    let start = text.find("v1.2.3").unwrap();
+    assert_eq!(f.status, Status::Updated, "{:?}", f.reason);
+    assert_eq!(f.new.as_deref(), Some(sha.as_str()));
+    assert_eq!(
+        f.edits,
+        [
+            Splice::replace(start, start + 6, sha.clone()),
+            Splice::insert(start + 6, format!("  # {v}"))
+        ]
+    );
+
+    let old = s("g%2Fv", "v1.2.3");
+    let text = format!("include:\n  - project: g/v\n    ref: {old}  # v1.2.3\n");
+    let f = resolve_one(&ctx, &text).await;
+    let start = text.find(&old).unwrap();
+    let c = text.rfind("v1.2.3").unwrap();
+    assert_eq!(f.status, Status::Updated, "{:?}", f.reason);
+    assert_eq!(f.new.as_deref(), Some(sha.as_str()));
+    assert_eq!(
+        f.edits,
+        [
+            Splice::replace(start, start + 40, sha),
+            Splice::replace(c, c + 6, v)
+        ]
+    );
+}
+
+/// P-update-consistent: the written version equals pin-core's
+/// `pick_latest_stable` over the fake list (or the current version, pinned,
+/// when there is none), with and without `--update-major`.
+#[tokio::test]
+async fn update_respects_allow_major() {
+    let fakes = start_fakes().await;
+    for allow_major in [false, true] {
+        let ctx = update_ctx(&fakes, allow_major);
+        for cur in ["1.0.0", "1.1.0", "2.0.0", "v1.2.3"] {
+            let (proj, enc) = if cur.starts_with('v') {
+                ("g/v", "g%2Fv")
+            } else {
+                ("g/p", "g%2Fp")
+            };
+            let text = format!("component: gitlab.com/{proj}/c@{cur}\n");
+            let f = resolve_one(&ctx, &text).await;
+            let (status, want) = match picked(enc, cur, allow_major) {
+                Some(v) => (Status::Updated, v),
+                None => (Status::Pinned, cur.to_string()),
+            };
+            let new = format!("gitlab.com/{proj}/c@{}", s(enc, &want));
+            let end = text.len() - 1;
+            let case = format!("{cur} allow_major={allow_major}");
+            assert_eq!(f.status, status, "{case}: {:?}", f.reason);
+            assert_eq!(f.new.as_deref(), Some(new.as_str()), "{case}");
+            assert_eq!(
+                f.edits.last(),
+                Some(&Splice::insert(end, format!("  # {want}"))),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// Branches are pinned (no list request); catalog-managed versions and a
+/// branch comment stay untouched by `--update`.
+#[tokio::test]
+async fn update_branch_and_catalog_untouched() {
+    let fakes = start_fakes().await;
+    let ctx = update_ctx(&fakes, true);
+    let f = resolve_one(&ctx, "component: gitlab.com/g/p/c@main\n").await;
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    let text = format!(
+        "component: gitlab.com/g/p/c@{}  # main\n",
+        s("g%2Fp", "main")
+    );
+    let f = resolve_one(&ctx, &text).await;
+    assert_eq!(f.status, Status::Ok, "{:?}", f.reason);
+    let f = resolve_one(&ctx, "include:\n  project: g/p\n  ref: main\n").await;
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    let before = requests(&fakes).await;
+    for v in ["~latest", "1.0"] {
+        let f = resolve_one(&ctx, &format!("component: gitlab.com/g/p/c@{v}\n")).await;
+        assert_eq!(f.status, Status::Skipped, "{v}");
+        assert_eq!(f.reason.as_deref(), Some("catalog-managed version"), "{v}");
+    }
+    assert_eq!(requests(&fakes).await, before);
+    let paths = request_paths(&fakes).await;
+    assert!(
+        !paths.iter().any(|p| p.ends_with("/repository/tags")),
+        "{paths:?}"
+    );
+}
+
+/// A tag-list failure is `unresolved (tag list: <client text>)`.
+#[tokio::test]
+async fn update_tag_list_error() {
+    let fakes = start_fakes().await;
+    let f = resolve_one(
+        &update_ctx(&fakes, false),
+        "component: gitlab.com/g/broken/c@1.0.0\n",
+    )
+    .await;
+    let e = gitlab_client(&fakes).tags("g/broken").await.unwrap_err();
+    assert_eq!(f.status, Status::Unresolved);
+    assert_eq!(f.reason, Some(format!("tag list: {e}")));
+    assert!(
+        f.reason
+            .as_deref()
+            .unwrap()
+            .starts_with("tag list: gitlab api: 500"),
+        "{:?}",
+        f.reason
+    );
+    assert!(f.edits.is_empty());
+}
+
+/// A pinned ref without a version comment stays `ok` under `--update`, no
+/// request.
+#[tokio::test]
+async fn update_pinned_without_comment_stays_ok() {
+    let fakes = start_fakes().await;
+    let ctx = update_ctx(&fakes, true);
+    for text in [
+        format!("component: gitlab.com/g/p/c@{SHA0}\n"),
+        format!("include:\n  project: g/p\n  ref: {SHA0}\n"),
+        format!("component: gitlab.com/g/p/c@{SHA0}  # keep this note\n"),
+    ] {
+        let f = resolve_one(&ctx, &text).await;
+        assert_eq!(f.status, Status::Ok, "{text:?}: {:?}", f.reason);
+        assert!(f.edits.is_empty(), "{text:?}");
+    }
+    assert_eq!(requests(&fakes).await, 0);
 }
