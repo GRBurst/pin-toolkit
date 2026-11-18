@@ -1,6 +1,6 @@
 //! Network policy shared by the registry and GitLab clients: the retry
 //! policy for 429/503 (D64, design §3), the origin-keeping HTTP client
-//! builder (`http`, D71, design §3a) and the TLS trust (`tls`, F3, D73).
+//! builder (`http`, D71, design §3a) and the TLS trust (`tls`, F3, D74).
 //! This file is always compiled and holds no reqwest types.
 
 use std::fmt;

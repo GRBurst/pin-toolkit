@@ -15,7 +15,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tokio = "1"
-# TLS (F3, D73): reqwest gets its rustls config from pin-core (bundled
+# TLS (F3, D74): reqwest gets its rustls config from pin-core (bundled
 # webpki roots, SSL_CERT_FILE/SSL_CERT_DIR or the platform store, per-host
 # CA files), so reqwest itself adds no roots ("manual roots").
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"] }

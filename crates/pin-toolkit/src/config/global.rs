@@ -31,7 +31,7 @@ pub enum HostBinding {
         password_env: String,
     },
     /// An OCI registry: a PEM file of extra CA certificates, trusted for
-    /// that host name only (F3, D73). An absolute path; read at the start
+    /// that host name only (F3, D74). An absolute path; read at the start
     /// of a run, never by `config show` (D50).
     Oci { ca_file: PathBuf },
 }

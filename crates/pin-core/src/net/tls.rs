@@ -1,4 +1,4 @@
-//! TLS trust of the registry and GitLab clients (F3, D73, design §8.4):
+//! TLS trust of the registry and GitLab clients (F3, D74, design §8.4):
 //! the bundled webpki roots, plus `SSL_CERT_FILE`/`SSL_CERT_DIR` of the env
 //! map when either is set (they replace the platform store, as in
 //! rustls-native-certs), else the platform store; plus the CA files of the

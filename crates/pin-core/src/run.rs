@@ -515,7 +515,7 @@ pub struct ResolverEnv {
     /// Debug lines, retry policy and clock of every resolver client
     /// (D64, D66); the default is quiet with the real clock.
     pub net: crate::net::NetConfig,
-    /// TLS trust inputs (F3, D73): `SSL_CERT_FILE`/`SSL_CERT_DIR` of the
+    /// TLS trust inputs (F3, D74): `SSL_CERT_FILE`/`SSL_CERT_DIR` of the
     /// env map; the front-end adds the `[hosts]` CA files.
     pub tls: crate::net::tls::TlsEnv,
     #[cfg(feature = "test-support")]
@@ -688,7 +688,7 @@ impl Ctx {
         v
     }
 
-    /// The TLS trust of the run's clients from `env.tls` (F3, D73), built
+    /// The TLS trust of the run's clients from `env.tls` (F3, D74), built
     /// once on first use (the env-map CA paths or the platform store are
     /// read then, never for `config show`); its debug lines go to
     /// `env.net.trace`. An error is cached.
