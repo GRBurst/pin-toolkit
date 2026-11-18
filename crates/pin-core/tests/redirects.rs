@@ -91,6 +91,32 @@ async fn gitlab_redirect_cross_origin_not_followed() {
     );
 }
 
+/// M4b-3 T11 (D71): the release list follows no cross-origin redirect
+/// either; the token stays on its origin.
+#[tokio::test]
+async fn gitlab_releases_redirect_cross_origin_not_followed() {
+    let a = MockServer::start().await;
+    let b = MockServer::start().await;
+    untouched(&b).await;
+    let releases = "/projects/g%2Fp/releases";
+    Mock::given(method("GET"))
+        .and(path(releases))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", format!("{}{releases}", b.uri())),
+        )
+        .mount(&a)
+        .await;
+    let c = GitLabClient::new(a.uri(), Some("glpat-SECRET-VALUE-R".to_string()), false);
+    let err = c.releases("g/p").await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "gitlab api: 302 Found: redirect to {} refused (credentials stay on their origin)",
+            b.uri()
+        )
+    );
+}
+
 /// Guard: a cross-origin 302 (bodiless GET/HEAD, `Authorization` stripped
 /// by reqwest) is still followed by the registry client.
 #[tokio::test]

@@ -112,6 +112,31 @@ fn parse_tags(body: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
         .collect()
 }
 
+/// One release-list page: a JSON array of objects with a string
+/// `tag_name` (else the page is malformed) → (tag, the later of the
+/// parseable `created_at` and `released_at`); neither parseable → no entry.
+/// Only these three fields are read (D82).
+fn parse_releases(body: &str) -> Result<Vec<(String, i64)>, GitLabError> {
+    let value: serde_json::Value = serde_json::from_str(body).map_err(|_| malformed_err())?;
+    let items = value.as_array().ok_or_else(malformed_err)?;
+    let mut out = Vec::new();
+    for r in items {
+        let tag = r
+            .get("tag_name")
+            .and_then(|n| n.as_str())
+            .ok_or_else(malformed_err)?;
+        let date = |key: &str| {
+            r.get(key)
+                .and_then(|d| d.as_str())
+                .and_then(crate::ver::age::parse_rfc3339_unix)
+        };
+        if let Some(d) = date("created_at").max(date("released_at")) {
+            out.push((tag.to_string(), d));
+        }
+    }
+    Ok(out)
+}
+
 /// Parse a 200 JSON body with a valid `commit.id` ([`commit_sha`]).
 fn parse_commit_id(body: &str) -> Lookup {
     let value = match serde_json::from_str::<serde_json::Value>(body) {
@@ -289,6 +314,43 @@ impl GitLabClient {
         let mut out = Vec::new();
         for body in &pages {
             out.extend(parse_tags(body)?);
+        }
+        Ok(out)
+    }
+
+    /// Release dates of `project` (M4b-3, D82):
+    /// `GET {base}/projects/{id}/releases?order_by=created_at&sort=desc&per_page=100&page={n}`
+    /// over [`GitLabClient::get_all_pages`] (`release list`; the client's
+    /// [`Limits`], as the tag list);
+    /// 404 on page 1 (no release list visible) → empty, so a server can
+    /// only make dates unknown, which `release_age.unknown` governs. Per
+    /// item ([`parse_releases`]): `tag_name` → the later of `created_at` and
+    /// `released_at` (a backdated historical release keeps its creation
+    /// date). Every other field is ignored and nothing in a body or a
+    /// header is ever requested (D71). `.`/`..` → empty, no request.
+    pub async fn releases(&self, project: &str) -> Result<BTreeMap<String, i64>, GitLabError> {
+        let mut out = BTreeMap::new();
+        if dot_segment(project) {
+            return Ok(out);
+        }
+        let url = |page: u32| {
+            format!(
+                "{}/projects/{}/releases?order_by=created_at&sort=desc&per_page=100&page={page}",
+                self.base(),
+                url_encode(project)
+            )
+        };
+        let pages = self
+            .get_all_pages(url, "release list")
+            .await?
+            .unwrap_or_default();
+        for body in &pages {
+            for (tag, date) in parse_releases(body)? {
+                // One release per tag on GitLab; were a tag listed twice,
+                // the later date (the younger, the stricter) wins.
+                let d = out.entry(tag).or_insert(date);
+                *d = (*d).max(date);
+            }
         }
         Ok(out)
     }
@@ -1128,5 +1190,318 @@ mod tests {
         assert_eq!(Limits::default().tag_list_pages, 1000);
         assert_eq!(Limits::default().tag_list_mib, 64);
         assert_eq!(Limits::default().response_mib, 32);
+    }
+
+    // ── M4b-3 T11: the release list (D82, §G.4) ──────────────────────
+
+    const RELEASES: &str = "/projects/g%2Fp/releases";
+
+    fn unix(s: &str) -> i64 {
+        crate::ver::age::parse_rfc3339_unix(s).unwrap()
+    }
+
+    /// A 200 release-list page with body `items` and `x-next-page` `next`
+    /// (omitted when `None`).
+    fn rel_resp(items: serde_json::Value, next: Option<&str>) -> ResponseTemplate {
+        let resp = ResponseTemplate::new(200).set_body_json(items);
+        match next {
+            Some(n) => resp.insert_header("x-next-page", n),
+            None => resp,
+        }
+    }
+
+    /// Page `n` of the release list on its exact query, expected once.
+    async fn rel_mount(server: &MockServer, n: u32, resp: ResponseTemplate) {
+        Mock::given(method("GET"))
+            .and(path(RELEASES))
+            .and(query_param("order_by", "created_at"))
+            .and(query_param("sort", "desc"))
+            .and(query_param("per_page", "100"))
+            .and(query_param("page", n.to_string()))
+            .respond_with(resp)
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    /// §G.4 pages 1–3 (page 2 extended: created only, neither, unparseable
+    /// created with a released date); every item carries URLs on `b`.
+    fn g4_pages(b: &str) -> [serde_json::Value; 3] {
+        let urls = |mut v: serde_json::Value| {
+            let o = v.as_object_mut().unwrap();
+            o.insert(
+                "_links".into(),
+                serde_json::json!({"self": format!("{b}/r")}),
+            );
+            o.insert(
+                "assets".into(),
+                serde_json::json!({"links": [{"url": format!("{b}/a")}],
+                                   "sources": [{"url": format!("{b}/s")}]}),
+            );
+            o.insert(
+                "evidences".into(),
+                serde_json::json!([{"filepath": format!("{b}/e")}]),
+            );
+            v
+        };
+        [
+            serde_json::json!([
+                urls(serde_json::json!({"tag_name": "1.0.0",
+                    "created_at": "2020-01-01T00:00:00Z", "released_at": "2019-01-01T00:00:00Z"})),
+                urls(serde_json::json!({"tag_name": "1.1.0",
+                    "created_at": "2026-11-19T00:00:00Z", "released_at": "2010-01-01T00:00:00Z",
+                    "historical_release": true})),
+                urls(serde_json::json!({"tag_name": "1.2.0",
+                    "created_at": "2026-01-01T00:00:00Z", "released_at": "2999-01-01T00:00:00Z",
+                    "upcoming_release": true})),
+            ]),
+            serde_json::json!([
+                urls(
+                    serde_json::json!({"tag_name": "1.3.0", "released_at": "2020-01-01T00:00:00Z"})
+                ),
+                urls(serde_json::json!({"tag_name": "1.4.0", "created_at": "x"})),
+                urls(
+                    serde_json::json!({"tag_name": "1.5.0", "created_at": "2021-01-01T00:00:00Z",
+                    "released_at": null})
+                ),
+                urls(serde_json::json!({"tag_name": "1.6.0"})),
+                urls(serde_json::json!({"tag_name": "1.7.0", "created_at": "x",
+                    "released_at": "2022-01-01T00:00:00Z"})),
+            ]),
+            serde_json::json!([]),
+        ]
+    }
+
+    /// The dates §G.4 yields: the later of the parseable `created_at` and
+    /// `released_at`; neither → no entry.
+    fn g4_dates() -> BTreeMap<String, i64> {
+        [
+            ("1.0.0", "2020-01-01T00:00:00Z"),
+            ("1.1.0", "2026-11-19T00:00:00Z"),
+            ("1.2.0", "2999-01-01T00:00:00Z"),
+            ("1.3.0", "2020-01-01T00:00:00Z"),
+            ("1.5.0", "2021-01-01T00:00:00Z"),
+            ("1.7.0", "2022-01-01T00:00:00Z"),
+        ]
+        .into_iter()
+        .map(|(t, d)| (t.to_string(), unix(d)))
+        .collect()
+    }
+
+    /// Mount §G.4 on `a`; page 1 also names `{b}/p2` in a `Link` header.
+    async fn mount_g4(a: &MockServer, b: &str) {
+        let [p1, p2, p3] = g4_pages(b);
+        let link = format!("<{b}/p2>; rel=\"next\"");
+        rel_mount(
+            a,
+            1,
+            rel_resp(p1, Some("2")).insert_header("link", link.as_str()),
+        )
+        .await;
+        rel_mount(a, 2, rel_resp(p2, Some("3"))).await;
+        rel_mount(a, 3, rel_resp(p3, Some(""))).await;
+    }
+
+    /// A closed port: a request there would fail the call.
+    const NOWHERE: &str = "http://127.0.0.1:9";
+
+    #[tokio::test]
+    async fn releases_query_and_paging() {
+        let server = MockServer::start().await;
+        mount_g4(&server, NOWHERE).await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        let got = c.releases("g/p").await.unwrap();
+        assert_eq!(
+            got.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.5.0", "1.7.0"]
+        );
+        let pages: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r.url
+                    .query_pairs()
+                    .find(|(k, _)| k == "page")
+                    .unwrap()
+                    .1
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(pages, ["1", "2", "3"]);
+    }
+
+    /// Backdated historical release → `created_at`; upcoming → `released_at`;
+    /// one parseable → it; neither → no entry.
+    #[tokio::test]
+    async fn releases_date_is_the_later_of_created_and_released() {
+        let server = MockServer::start().await;
+        mount_g4(&server, NOWHERE).await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        assert_eq!(c.releases("g/p").await.unwrap(), g4_dates());
+    }
+
+    /// No release list (404 on page 1, e.g. releases disabled or not
+    /// visible): empty, not an error.
+    #[tokio::test]
+    async fn releases_404_first_page_is_empty() {
+        let server = MockServer::start().await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        assert_eq!(c.releases("g/p").await.unwrap(), BTreeMap::new());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn releases_404_later_page_is_an_error() {
+        let server = MockServer::start().await;
+        let [p1, _, _] = g4_pages(NOWHERE);
+        rel_mount(&server, 1, rel_resp(p1, Some("2"))).await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        assert_eq!(
+            c.releases("g/p").await.unwrap_err().to_string(),
+            "gitlab api: release list page 2 not found"
+        );
+    }
+
+    #[tokio::test]
+    async fn releases_malformed_bodies() {
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!([{"name": "a"}]),
+            serde_json::json!([{"tag_name": 1}]),
+            serde_json::json!([1]),
+        ] {
+            let server = MockServer::start().await;
+            rel_mount(&server, 1, rel_resp(body.clone(), None)).await;
+            let c = GitLabClient::new(server.uri(), None, false);
+            assert_eq!(
+                c.releases("g/p").await.unwrap_err().to_string(),
+                "gitlab api: malformed response",
+                "{body}"
+            );
+        }
+        let server = MockServer::start().await;
+        rel_mount(
+            &server,
+            1,
+            ResponseTemplate::new(200).set_body_string("not json"),
+        )
+        .await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        assert_eq!(
+            c.releases("g/p").await.unwrap_err().to_string(),
+            "gitlab api: malformed response"
+        );
+    }
+
+    /// D78/[limits]: a list that names a page beyond `tag_list_pages`
+    /// (default 1000) fails loudly after page 1.
+    #[tokio::test]
+    async fn releases_page_cap() {
+        let server = MockServer::start().await;
+        let [p1, _, _] = g4_pages(NOWHERE);
+        rel_mount(&server, 1, rel_resp(p1, Some("1001"))).await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        assert_eq!(
+            c.releases("g/p").await.unwrap_err().to_string(),
+            "more than 1000 pages (limits.tag-list-pages)"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    /// D71: no URL from a body or a header is ever requested: `_links`,
+    /// `assets`, `evidences` and page 1's `Link` all point at B.
+    #[tokio::test]
+    async fn releases_never_follow_server_urls() {
+        let a = MockServer::start().await;
+        let b = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .expect(0)
+            .mount(&b)
+            .await;
+        mount_g4(&a, &b.uri()).await;
+        let c = GitLabClient::new(a.uri(), Some("tok".into()), false);
+        assert_eq!(c.releases("g/p").await.unwrap(), g4_dates());
+        assert_eq!(b.received_requests().await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn releases_send_the_token_header() {
+        for (job, sent, absent) in [
+            (false, "PRIVATE-TOKEN", "JOB-TOKEN"),
+            (true, "JOB-TOKEN", "PRIVATE-TOKEN"),
+        ] {
+            let server = MockServer::start().await;
+            for (n, next) in [(1u32, Some("2")), (2, None)] {
+                let item = serde_json::json!([{"tag_name": format!("1.{n}.0"),
+                    "created_at": "2020-01-01T00:00:00Z"}]);
+                Mock::given(method("GET"))
+                    .and(path(RELEASES))
+                    .and(query_param("page", n.to_string()))
+                    .and(header(sent, "tok"))
+                    .respond_with(rel_resp(item, next))
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+            }
+            let c = GitLabClient::new(server.uri(), Some("tok".into()), job);
+            let got = c.releases("g/p").await.unwrap();
+            assert_eq!(
+                got.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["1.1.0", "1.2.0"],
+                "{sent}"
+            );
+            for r in server.received_requests().await.unwrap() {
+                assert!(!r.headers.contains_key(absent), "{absent} sent with {sent}");
+            }
+        }
+    }
+
+    /// D78/[limits]: a release page over `response_mib` (1 here) is an
+    /// error; exactly 1 MiB is read.
+    #[tokio::test]
+    async fn releases_body_cap() {
+        const MAX: usize = 1024 * 1024;
+        let head = r#"[{"tag_name": "1.0.0", "created_at": "2020-01-01T00:00:00Z"}"#;
+        let body = |len: usize| format!("{head}{}]", " ".repeat(len - head.len() - 1));
+        for (len, ok) in [(MAX, true), (MAX + 1, false)] {
+            let server = MockServer::start().await;
+            rel_mount(
+                &server,
+                1,
+                ResponseTemplate::new(200).set_body_string(body(len)),
+            )
+            .await;
+            let c = GitLabClient::new(server.uri(), None, false).with_limits(Limits {
+                response_mib: 1,
+                ..Limits::default()
+            });
+            let got = c.releases("g/p").await;
+            if ok {
+                assert_eq!(got.unwrap().len(), 1);
+            } else {
+                assert_eq!(
+                    got.unwrap_err().to_string(),
+                    "gitlab api: response larger than 1 MiB (limits.response-mib)"
+                );
+            }
+        }
+    }
+
+    /// `.`/`..` as a project: empty, no request (review N5).
+    #[tokio::test]
+    async fn releases_dot_project_no_request() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        for p in [".", ".."] {
+            assert_eq!(c.releases(p).await.unwrap(), BTreeMap::new(), "{p}");
+        }
     }
 }
