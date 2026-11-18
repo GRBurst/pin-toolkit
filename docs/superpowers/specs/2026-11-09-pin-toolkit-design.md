@@ -737,6 +737,10 @@ aliases = { stable = "https://charts.helm.sh/stable" }   # name → URL only, ne
 (global < env < CLI, per key). Bounds are checked where each source is read; an out-of-range or non-numeric value
 is exit 2 and names the key as given. `config show` prints the three keys with their origin.
 
+**RTFACT-18971 workaround (reg-tags-cap):** `RegistryClient::list_tags` rebuilds a `Link` whose path differs from the requested
+tags/list path (Artifactory virtual repos drop the repo-key prefix) on our own path, with the link's `last` and `n`. Only after the
+same-origin check (D71), only with `last`; same-path and cross-origin links are unchanged.
+
 **As built (M5d):** `concurrency` in a repo file is exit 2 with the global-only message, like `[hosts]`
 (``{path}: `{key}` is a global-only key; it is not allowed in a repository config``). The output format,
 `--dry-run`/`--check` and `only`/`skip` have no repo key.

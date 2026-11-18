@@ -1,6 +1,6 @@
 use pin_core::oci::image_ref::ImageRef;
 use pin_core::oci::registry::{Creds, HostCreds, RegError, RegistryClient};
-use wiremock::matchers::{header, method, path, query_param};
+use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
 use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
 // wiremock 0.6.5 API adaptation (brief was written against a hypothetical API):
@@ -511,4 +511,117 @@ async fn not_found_is_unresolved() {
         RegError::Unresolved(msg) => assert!(msg.contains("library/mystery")),
         other => panic!("expected Unresolved, got {other:?}"),
     }
+}
+
+/// RTFACT-18971 (Artifactory virtual repositories): we ask
+/// `/v2/docker-virtual/team/app/tags/list`, and the first page's `Link`
+/// drops the repo-key prefix (`/v2/team/app/tags/list?last=x`). The next
+/// page is rebuilt on our own list path with the link's `last`; the
+/// prefix-less path itself is never requested.
+#[tokio::test]
+async fn list_tags_prefixless_link_is_rebuilt_on_our_path() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/docker-virtual/team/app/tags/list"))
+        .and(query_param("n", "1000"))
+        .and(query_param_is_missing("last"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"tags": ["1.0"]}))
+                .insert_header(
+                    "link",
+                    r#"</v2/team/app/tags/list?last=1.0&n=1000>; rel="next""#,
+                ),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/docker-virtual/team/app/tags/list"))
+        .and(query_param("last", "1.0"))
+        .and(query_param("n", "1000"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"tags": ["2.0"]})),
+        )
+        .mount(&server)
+        .await;
+    let c = client(&server, Creds::none());
+    let r = ImageRef::parse("docker-virtual/team/app:2.0").unwrap();
+    assert_eq!(c.list_tags(&r).await.unwrap(), vec!["1.0", "2.0"]);
+    let asked: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|q| q.url.path().to_string())
+        .collect();
+    assert!(
+        asked
+            .iter()
+            .all(|p| p == "/v2/docker-virtual/team/app/tags/list"),
+        "{asked:?}"
+    );
+}
+
+/// A same-path `Link` is followed exactly as it is written: an absolute
+/// URL with its own query order and `n` (the request carries the link's
+/// `n=2`, not our `n=1000`).
+#[tokio::test]
+async fn list_tags_same_path_link_is_followed_unchanged() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/library/alpine/tags/list"))
+        .and(query_param("n", "1000"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"tags": ["a"]}))
+                .insert_header(
+                    "link",
+                    format!(
+                        r#"<{}/v2/library/alpine/tags/list?n=2&last=a>; rel="next""#,
+                        server.uri()
+                    ),
+                ),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/library/alpine/tags/list"))
+        .and(query_param("last", "a"))
+        .and(query_param("n", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"tags": ["b"]})))
+        .mount(&server)
+        .await;
+    let c = client(&server, Creds::none());
+    assert_eq!(c.list_tags(&alpine()).await.unwrap(), vec!["a", "b"]);
+}
+
+/// A prefix-less `Link` without `last` has nothing to rebuild from: it is
+/// followed as it is written (today's behaviour).
+#[tokio::test]
+async fn list_tags_prefixless_link_without_last_is_followed_as_is() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/docker-virtual/team/app/tags/list"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"tags": ["1.0"]}))
+                .insert_header("link", r#"</v2/team/app/tags/list?n=1000>; rel="next""#),
+        )
+        .mount(&server)
+        .await;
+    let c = client(&server, Creds::none());
+    let r = ImageRef::parse("docker-virtual/team/app:2.0").unwrap();
+    assert!(c.list_tags(&r).await.is_err());
+    let asked: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|q| q.url.path().to_string())
+        .collect();
+    assert_eq!(
+        asked.last().map(String::as_str),
+        Some("/v2/team/app/tags/list"),
+        "{asked:?}"
+    );
 }

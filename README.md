@@ -863,7 +863,10 @@ and Renovate reads up to 1000 pages for such hosts. The three caps are
 `limits.tag-list-pages` (default 1000), `limits.tag-list-mib` (64) and
 `limits.response-mib` (32), set with `--tag-list-pages`, `--tag-list-mib`,
 `--response-mib` or the matching `PIN_TOOLKIT_*` variables; the message names
-the cap that was hit. The response default is 32 MiB because some registries
+the cap that was hit. Artifactory virtual repositories (RTFACT-18971) can send a
+`Link` that drops the repo-key path; the next page is then requested on the path
+we asked, with that link's `last` (and `n`), and every other link is followed as
+written. The response default is 32 MiB because some registries
 (gcr.io, `*.pkg.dev`, registry.k8s.io, mcr.microsoft.com) ignore `n` and send the
 whole tag list in one response: gcr.io/distroless/static alone is about 10 MB. A repository file cannot raise them.
 

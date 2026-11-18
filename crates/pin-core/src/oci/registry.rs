@@ -756,7 +756,8 @@ impl RegistryClient {
         let limits = self.limits;
         let base = self.base_for(r);
         let mut tags: Vec<String> = Vec::new();
-        let mut url = format!("{base}/v2/{repo}/tags/list?n=1000");
+        let list_url = format!("{base}/v2/{repo}/tags/list");
+        let mut url = format!("{list_url}?n=1000");
         // Loud limits (§14.1): at most `tag_list_pages` pages and
         // `tag_list_mib` MiB of body over all pages, and a `Link` that
         // names an already requested URL is a loop.
@@ -827,6 +828,9 @@ impl RegistryClient {
                             "{repo}: tag list next page is on another origin"
                         )));
                     }
+                    // RTFACT-18971: after the origin check, a link that lost
+                    // the repo-key path is rebuilt on our list path.
+                    let next = rebase_link(&next, &list_url).unwrap_or(next);
                     if requested.contains(&next) {
                         return Err(RegError::Unresolved(format!(
                             "tag list: paging loop at {next}"
@@ -1065,6 +1069,34 @@ fn resolve_link_url(link: &str, base: &str) -> String {
     } else {
         format!("{base}/{}", link.trim_start_matches('/'))
     }
+}
+
+/// RTFACT-18971 (Artifactory virtual repositories): a `Link` may drop the
+/// repo-key prefix of the path we asked (`/v2/team/app/tags/list?last=x`).
+/// When the link's path differs from `list_url`'s and it carries `last`,
+/// the next page is `list_url` with the link's `n` (if any) and `last`,
+/// percent-encoded. `None` (follow the link as written) otherwise. Called
+/// after the same-origin check, so no credentials go to another origin.
+fn rebase_link(next: &str, list_url: &str) -> Option<String> {
+    let link = reqwest::Url::parse(next).ok()?;
+    let mut url = reqwest::Url::parse(list_url).ok()?;
+    if link.path() == url.path() {
+        return None;
+    }
+    let value = |key: &str| {
+        link.query_pairs()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.into_owned())
+    };
+    let last = value("last")?;
+    {
+        let mut query = url.query_pairs_mut();
+        if let Some(n) = value("n") {
+            query.append_pair("n", &n);
+        }
+        query.append_pair("last", &last);
+    }
+    Some(url.to_string())
 }
 
 fn parse_link_next(header: Option<&reqwest::header::HeaderValue>) -> Option<String> {
