@@ -99,9 +99,186 @@ pub fn is_old_enough(ts_unix: i64, now_unix: i64, min_days: u64) -> bool {
     ts_unix <= now_unix - min_days as i64 * 86_400
 }
 
+/// The `--update` outcome over a dated tag list (M4b-2): the double-pick of
+/// `decide_image` (M4b-1) for resolvers whose list carries dates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    /// No newer compatible version: keep the current one.
+    Keep,
+    /// Update to this tag.
+    To(String),
+    /// A newer version exists but the release-age guard blocks it (reason).
+    Blocked(String),
+}
+
+/// `tags` = (name, creation unix time; `None` = unknown). Guard iff
+/// `u.min_age_days > 0`; an unknown date is old enough iff
+/// `u.unknown_age == AgePolicy::Allow`. `host` names the reason.
+pub fn pick_dated(
+    cur: &str,
+    tags: &[(String, Option<i64>)],
+    u: &crate::run::UpdatePolicy,
+    now_unix: i64,
+    host: &str,
+) -> Pick {
+    use crate::ver::docker::pick_latest_stable;
+    let names: Vec<String> = tags.iter().map(|t| t.0.clone()).collect();
+    let Some(c) = pick_latest_stable(cur, &names, u.allow_major).filter(|c| c != cur) else {
+        return Pick::Keep;
+    };
+    if u.min_age_days == 0 {
+        return Pick::To(c);
+    }
+    let days = u64::from(u.min_age_days);
+    let old = |ts: Option<i64>| {
+        ts.map_or(u.unknown_age == crate::run::AgePolicy::Allow, |t| {
+            is_old_enough(t, now_unix, days)
+        })
+    };
+    let aged: Vec<String> = tags
+        .iter()
+        .filter(|t| old(t.1))
+        .map(|t| t.0.clone())
+        .collect();
+    match pick_latest_stable(cur, &aged, u.allow_major) {
+        Some(a) if a != cur => Pick::To(a),
+        _ if tags.iter().any(|t| t.0 == c && t.1.is_none()) => Pick::Blocked(format!(
+            "release age unknown ({host}; release_age.unknown = block)"
+        )),
+        _ => Pick::Blocked(format!("release age: no candidate ≥ {days}d")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::run::{AgePolicy, UpdatePolicy};
+    use crate::ver::docker;
+
+    const NOW: i64 = 1_800_000_000;
+    const DAY: i64 = 86_400;
+
+    /// G.2's dated tag set T: old = NOW − 400 d, young = NOW − 3 d.
+    fn dated_set() -> Vec<(String, Option<i64>)> {
+        let (old, young) = (Some(NOW - 400 * DAY), Some(NOW - 3 * DAY));
+        [
+            ("1.0.0", old),
+            ("1.1.0", old),
+            ("1.2.0", None),
+            ("1.2.1", young),
+            ("2.0.0", old),
+            ("2.1.0", None),
+            ("1.3.0rc1", old),
+            ("1.2.0-alpine", old),
+        ]
+        .into_iter()
+        .map(|(n, t)| (n.to_string(), t))
+        .collect()
+    }
+
+    fn policy(min_age_days: u32, unknown_age: AgePolicy, allow_major: bool) -> UpdatePolicy {
+        UpdatePolicy {
+            enabled: true,
+            allow_major,
+            min_age_days,
+            unknown_age,
+        }
+    }
+
+    #[test]
+    fn pick_dated_table() {
+        use AgePolicy::{Allow, Block};
+        let to = |v: &str| Pick::To(v.to_string());
+        let no_cand = Pick::Blocked("release age: no candidate ≥ 14d".into());
+        let unknown =
+            Pick::Blocked("release age unknown (gitlab.com; release_age.unknown = block)".into());
+        let rows: Vec<(&str, u32, AgePolicy, bool, Pick)> = vec![
+            ("1.0.0", 0, Allow, false, to("1.2.1")),
+            ("1.0.0", 14, Allow, false, to("1.2.0")),
+            ("1.0.0", 14, Block, false, to("1.1.0")),
+            ("1.1.0", 14, Block, false, no_cand),
+            ("2.0.0", 14, Block, false, unknown),
+            ("2.0.0", 14, Allow, false, to("2.1.0")),
+            ("1.0.0", 0, Allow, true, to("2.1.0")),
+            ("1.0.0", 14, Block, true, to("2.0.0")),
+            ("1.2.1", 0, Allow, false, Pick::Keep),
+            ("main", 0, Allow, false, Pick::Keep),
+            ("9.9.9", 0, Allow, true, Pick::Keep),
+        ];
+        let tags = dated_set();
+        for (cur, d, a, m, want) in rows {
+            assert_eq!(
+                pick_dated(cur, &tags, &policy(d, a, m), NOW, "gitlab.com"),
+                want,
+                "cur {cur}, d {d}, {a:?}, allow_major {m}"
+            );
+        }
+    }
+
+    /// The brute-force oracle of G.2: only `docker::{parse, compare}` and
+    /// `is_old_enough`, no `pick_latest_stable`.
+    fn oracle(cur: &str, tags: &[(String, Option<i64>)], u: &UpdatePolicy) -> Pick {
+        use std::cmp::Ordering;
+        let Some(c) = docker::parse(cur) else {
+            return Pick::Keep;
+        };
+        let eligible = |n: &str| {
+            docker::parse(n).is_some_and(|v| {
+                v.prerelease.is_empty()
+                    && v.suffix == c.suffix
+                    && v.release.len() == c.release.len()
+                    && (u.allow_major || v.release.first() == c.release.first())
+                    && docker::compare(n, cur) == Some(Ordering::Greater)
+            })
+        };
+        let max = |it: Vec<&(String, Option<i64>)>| {
+            it.into_iter()
+                .max_by(|a, b| docker::compare(&a.0, &b.0).unwrap())
+                .cloned()
+        };
+        let all: Vec<_> = tags.iter().filter(|t| eligible(&t.0)).collect();
+        let Some(cand) = max(all.clone()) else {
+            return Pick::Keep;
+        };
+        if u.min_age_days == 0 {
+            return Pick::To(cand.0);
+        }
+        let days = u64::from(u.min_age_days);
+        let aged: Vec<_> = all
+            .into_iter()
+            .filter(|t| match t.1 {
+                Some(ts) => is_old_enough(ts, NOW, days),
+                None => u.unknown_age == AgePolicy::Allow,
+            })
+            .collect();
+        match (max(aged), cand.1) {
+            (Some(a), _) => Pick::To(a.0),
+            (None, None) => Pick::Blocked(
+                "release age unknown (gitlab.com; release_age.unknown = block)".into(),
+            ),
+            (None, Some(_)) => Pick::Blocked(format!("release age: no candidate ≥ {days}d")),
+        }
+    }
+
+    #[test]
+    fn pick_dated_matches_brute_force() {
+        let tags = dated_set();
+        for cur in ["1.0.0", "1.1.0", "1.2.1", "2.0.0", "main", "9.9.9"] {
+            for d in [0, 7, 14, 400] {
+                for a in [AgePolicy::Allow, AgePolicy::Block] {
+                    for m in [false, true] {
+                        let u = policy(d, a, m);
+                        assert_eq!(
+                            pick_dated(cur, &tags, &u, NOW, "gitlab.com"),
+                            oracle(cur, &tags, &u),
+                            "cur {cur}, d {d}, {a:?}, allow_major {m}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn rfc3339_parse_table() {
