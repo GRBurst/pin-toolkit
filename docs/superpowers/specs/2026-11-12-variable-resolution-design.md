@@ -991,7 +991,7 @@ expansion, predefined). Both are pure.
     project at the same ref (research §3), fetched the same way.
   - **Sources**, first match wins (VD39, rev. 3): (1) a `[plugins.gitlab-ci.sources]` entry
     for P (§9): a URL from any file layer (rev. 5, r4 M1: a repository-layer URL only for an
-    include or trigger written in this repository's own files, run or context files; for an
+    include or trigger written in this repository's own files (run files, or context files with `external == None`); for an
     address written in a followed file only a global or trusted-group entry applies); a
     local path only from the global or a trusted group config (VD48); (2) a repository of this run whose origin is P on the include's host,
     this repository included; (3) (rev. 3, M1) a git checkout directly below one of the
@@ -1807,7 +1807,7 @@ Q6). V1's zero-drift **baseline** is the commit V1a starts from (rev. 5, r4 M2; 
 the G1 merge commit, rev. 3 the commit V1a starts from, `fda6286` before that). That commit
 contains G1 and the intended snapshot changes of M-P, M-C and M-O (JSON `projects`,
 `warnings`, `reason_class`, the stderr summary, the old keys removed), and M-G's when it
-stays before V1a; VG4 and S14 compare against its output, which already reports a `$`-host
+stays before V1a ("M-P/M-O/M-C" elsewhere in this design means: whichever of M-P…M-G precede V1a); VG4 and S14 compare against its output, which already reports a `$`-host
 component as `skipped (templated host)`. Rev. 4 splits V1e into
 V1e-1 (following over the API, with every output bound) and V1e-2 (local sources), and plans
 V2a after V1g.
