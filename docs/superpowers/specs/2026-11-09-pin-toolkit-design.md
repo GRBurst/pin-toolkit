@@ -768,8 +768,9 @@ no credential (env token or non-empty binding) → `unresolved (<host>: not trus
 <path>)` (as built, every error kind — see the D45 row); `gitlab: no client for <host>` and
 construction errors keep their texts. `GITLAB_URI` (D48) joins the primary chain below
 `PIN_TOOLKIT_GITLAB_HOST`; the value is reduced to `host[:port]`, `@` is rejected, an invalid value
-is fatal even with `--gitlab-host`, and it never carries `CI_JOB_TOKEN` (D37). `helm-repo`/`oci`
-bindings are validated and shown by `config show` but not consumed yet (M8b / F3). Tests:
+is fatal even with `--gitlab-host`, and it never carries `CI_JOB_TOKEN` (D37). `helm-repo`
+bindings are validated and shown by `config show` but not consumed yet (M8b); the `oci` `ca-file` is consumed
+since F3 (§8.4 as built, D74). Tests:
 pin-toolkit `credentials.rs` (extended), pin-core `gitlab_hosts.rs`.
 
 **As built (DF1 fix batch 1, D66–D72; design `.superpowers/sdd/2026-11-12-df1-fixes/design.md` §3a, §5,
@@ -979,9 +980,10 @@ pin-check:
   artifacts: { when: always, paths: [pin-report.json] }
   rules: [ { if: $CI_PIPELINE_SOURCE == "merge_request_event" } ]
 ```
-Registry credentials come from `$HOME/.docker/config.json` (as built, M6 review: pin-toolkit reads no `DOCKER_CONFIG` or `DOCKER_AUTH_CONFIG`), and GitLab credentials via `CI_JOB_TOKEN`/`GITLAB_TOKEN`. Private CAs need F3:
-reqwest with both `rustls-tls-webpki-roots` **and** `rustls-tls-native-roots`. Today's `rustls-tls`
-uses bundled roots only and ignores `SSL_CERT_FILE`.
+Registry credentials come from `$HOME/.docker/config.json` (as built, M6 review: pin-toolkit reads no `DOCKER_CONFIG` or `DOCKER_AUTH_CONFIG`), and GitLab credentials via `CI_JOB_TOKEN`/`GITLAB_TOKEN`. Private CAs needed F3
+(design: reqwest with both `rustls-tls-webpki-roots` **and** `rustls-tls-native-roots`; until F3 the
+`rustls-tls` feature used bundled roots only and ignored `SSL_CERT_FILE`). As built differently, see the F3
+bullet below and D74.
 
 - As built (M6, D53): `nix/container.nix` = `buildLayeredImage` of the static binary, a static busybox
   (`sh`, `grep`), `dockerTools.caCertificates`, `/tmp` mode 1777, `Env` `PATH=/bin` and
@@ -990,6 +992,22 @@ uses bundled roots only and ignores `SSL_CERT_FILE`.
   `/bin/pin-toolkit` and the CA bundle resolve in the image, that `sh -c` runs, and an image size below 10 MB.
   Published to GHCR only: `ghcr.io/grburst/pin-toolkit` (per-arch tags `<ver>-<arch>`, then the index tags; D59).
   The image is pulled by digest (see the README's CI image section); only the index digest is attested (N3, optional follow-up).
+- As built (F3, branch `f3`, commits F3.T1–T3, D74): reqwest uses `rustls-tls-manual-roots` with one
+  `rustls::ClientConfig` per run (pin-core `net::tls::Tls`, built lazily by `Ctx::tls()` for the registry and the
+  GitLab client, never for `config show`). Trust = the bundled `webpki-roots` (always) + the system roots: the
+  certificates of `SSL_CERT_FILE` / `SSL_CERT_DIR` (`:`-list) **of the env map** (`ResolverEnv.tls: TlsEnv`, filled by
+  `TlsEnv::from_vars`; empty = unset) via `rustls_native_certs::load_certs_from_paths`, which replace the platform
+  store when either is set, else `rustls_native_certs::load_native_certs()` (the platform store). A missing or
+  unreadable variable target is not fatal (`tls roots: …` debug lines). `[hosts."<h>"] kind = "oci"` `ca-file`
+  (absolute path, else a load error; PEM `CERTIFICATE` blocks) is read by pin-toolkit at the start of every
+  run (after `config show` returned) into `TlsEnv.host_cas`; an unreadable/invalid file is fatal, exit 2,
+  `hosts."<h>".ca-file: {path}: {reason}` (I/O error, `invalid PEM`, `no PEM certificate`, `invalid
+  certificate`; never content). A custom `ServerCertVerifier` picks the root store per TLS server name: the
+  host's name (key without port, ASCII-lowercased) gets the default roots + its CA files, every other name the
+  default roots, so a redirect or token realm on another host never inherits the CA. A TLS failure ends the
+  network error with a fixed reason (`: TLS: unknown certificate issuer`, … `handshake failed`). The static
+  container needs no change: its `SSL_CERT_FILE` is now honoured. Tests: pin-core `net::tls` unit tests and
+  `tests/tls.rs` (rcgen test CA, a TLS endpoint in front of wiremock, redirects), pin-toolkit `tests/tls.rs`.
 - As built (DF1 part 1, branch `df1-gitlab-smoke`): root `.gitlab-ci.yml` (a `spec:` header with the `release-tag` input, then the jobs document; workflow rules: push pipelines of the default branch and of `v*` tags only). `dogfood` and `smoke` run on default-branch pushes with `ghcr.io/grburst/pin-toolkit:0.1.0@sha256:…`, the digest written by pin-toolkit itself; `dogfood` runs `--check --json` repo-wide (scope by `.pin-toolkit.toml`, D60), `smoke` runs `ci/smoke/smoke.sh`. `release-image` runs on `v*` tags, delayed 45 minutes, and is the one job image not digest-pinned (its image does not exist when the tag pipeline starts; pin-toolkit reports it `skipped (unparseable reference)`; D61). `ci/smoke/pins.yml` is the unpinned fixture (ECR Public alpine, the foreign component `gitlab.com/components/secret-detection@2.4.0`, own-project includes at `main` and `v0.1.0`); `smoke.sh` pins a copy, asserts five pins (since G1 both component forms: the root `component:` line and the include item `- component:` with `inputs:`) and a clean second `--check` with five ok (POSIX sh, busybox). `checks.gitlab-ci` is the offline half (YAML structure, shellcheck). What the smoke proves: the released image runs as a GitLab job image; the pins are written end to end over the job token (sent to gitlab.com, accepted on the tags and branches endpoints). What it does not prove: that the token is *needed* (all targets are public, so anonymous resolution would pass too); the new code on `main` (`dogfood` runs the last release); merge-request pipelines (none, by design); private-project access; arm64; image provenance (`gh attestation verify` stays the owner's check).
 
 ## 9. Migration of this repo
@@ -1043,7 +1061,7 @@ S ≈ 1–2 tasks, M ≈ 3–4, L ≈ 5+. Each milestone gets its own plan in `d
 | M6 | **Done** (branch `m6-nix-release`, one branch for M1–M7; commits `M1.T1`…`M7.T2`, review fixes `M6-fix:` c7f91e1…c9d9c31; plan `docs/plans/m6-nix-release.md`; D49–D59): flake + crane + checks + HM module (M), GitHub Actions + Cachix (S), releases + container (M). Human prerequisites (O3): GitHub repo, Cachix cache + `CACHIX_AUTH_TOKEN`, GHCR push rights | L | none |
 | DF1 | dogfood: the owner runs pin-toolkit on his real repos (locally via HM, in CI via the container). Each fix from real use is its own commit with reviewed snapshots | part 1 (GitLab smoke pipelines) implemented in `df1-gitlab-smoke` (D60, D61, §8.4 as built), unverified on gitlab.com until the first push (O9); owner-driven dogfooding continues (open) | yes, from real use |
 | G1 | done: gitlab-ci C3b `include: - component:`, literal hosts (alias → V1, D73) | M | yes (new targets) |
-| F3 | native TLS roots (§8.4); its `CI_JOB_TOKEN` half moved to M5d (D37) | S | yes, documented |
+| F3 | **done** (branch `f3`, F3.T1–T3 + docs; D74): native TLS roots + `SSL_CERT_FILE`/`SSL_CERT_DIR` + per-host `ca-file` (§8.4 as built); its `CI_JOB_TOKEN` half moved to M5d (D37) | S (built as M) | yes, documented |
 | M4b-2 | component/include `--update` (GitLab tags list, `order_by=version`), comment-aware re-pin (`existing_comment`), verify in `--check`, GitLab tag dates for release age | M | yes |
 | M7 | gitlab-ci `helm-oci` (C5): script-line shell tokenizer, OCI chart resolver (`+`→`_`, Accept, helm config mediaType check) | M | new kind |
 | M8a | helm plugin skeleton + values images (H2, H3 digest-key form, O2) on `core::yaml` with template masking (§6.9) | M–L | new plugin |
@@ -1052,7 +1070,7 @@ S ≈ 1–2 tasks, M ≈ 3–4, L ≈ 5+. Each milestone gets its own plan in `d
 | M9 | github-actions plugin (A1–A3), `GitHubClient` (pin-core feature `github`) | M | new plugin |
 | later | C6 classic `helm … repo/chart`, `sha:` value keys, template scan for `tag-digest`, `--refresh-lock` (shells out to `helm dependency update`), `include:integrity` | — | — |
 
-Order (D34): M4b-1 ✓ → S2 ✓ → M5a ✓ → M5b ✓ → M5c ✓ → M5c-y ✓ → M5d ✓ → M5f ✓ → M5e' ✓ → M6 ✓ → **DF1** → G1 ✓ → F3 →
+Order (D34): M4b-1 ✓ → S2 ✓ → M5a ✓ → M5b ✓ → M5c ✓ → M5c-y ✓ → M5d ✓ → M5f ✓ → M5e' ✓ → M6 ✓ → **DF1** → G1 ✓ → F3 ✓ →
 M4b-2 → M7 → M8a → M8b → M8c → M9. Real use comes before Helm (owner, 2026-11-10): what dogfooding finds
 shapes the core before the helm plugin builds on it. GitLab first (owner); distribution right after
 the minimal binary, so dogfooding uses the real install path. M5f precedes M5e' because M6 needs the
@@ -1148,6 +1166,7 @@ GitHub repo, and M5e' precedes M6 because the HM module writes the global config
 | D71 | Credentials stay on their origin: one shared client builder; no request with a body and no token-endpoint request follows a cross-origin 307/308; bodiless registry requests (manifests, tags, Hub API) follow same-origin redirects and cross-origin 301–303/307/308 (Authorization stripped), the token endpoint same-origin and cross-origin 301–303 only, the GitLab client same-origin only plus the same-host http → https upgrade; none follows https → http or more than 10 redirects, none sends Referer; a 401 from another origin than the request is refused; tag-list paging never leaves the base origin; an https registry never uses an http token realm; a refused redirect says `redirect to {origin} refused ({why})`. (Revised after the M3r security review, H1: registry.k8s.io 307s cross-origin.) | main (plan review H2), planner | reqwest strips only Authorization/Cookie cross-host; custom headers (PRIVATE-TOKEN) and 307/308 bodies (refresh token) would follow. |
 | D72 | A helper that times out or overflows its output cap is killed and reaped; its own children are not (no process-group kill without libc and `unsafe`); the run is bounded regardless, because the reader thread is never joined. | main (plan review H4), planner | No new dependency or unsafe code; the timeout guarantee holds. |
 | D73 | G1 pins C3b for literal hosts only. A component whose host is a CI variable (`$CI_SERVER_FQDN`, `$CI_SERVER_HOST`, `${…}`), in either form (C3, C3b), is `skipped (templated host)`: no client, no request, no host mapping. The `$CI_SERVER_FQDN`/`$CI_SERVER_HOST` alias moves to variable resolution V1 (its design §6.6/VD23 computes the host with different rules) | owner (2026-11-12, `.superpowers/sdd/2026-11-12-variables/open-questions.md` Q6); reason text planner's call | one rule set for the alias; no silent skips; no credential sent to an assumed host. Review M1 (2026-11-13): a `$` after a literal host (`…@$CI_COMMIT_SHA`, `@$[[ inputs.version ]]`) is `skipped (templated reference)` without a request, as `include: ref: $X` (before: a credentialed request that 404s, turning a green `--check` red) |
+| D74 | TLS trust (F3): bundled `webpki-roots` always + system roots (`SSL_CERT_FILE`/`SSL_CERT_DIR` of the env map, else the platform store) + a per-host `ca-file`, in **one** client per kind with a per-server-name verifier instead of per-host clients. The `ca-file` covers its host name on every port, case-insensitively, for every client of the run (registry, token endpoint, GitLab API), and no other name. Unusable `ca-file` = exit 2, naming the file, never content; relative `ca-file` = config error; missing `SSL_CERT_FILE` = debug line only. pin-core reads `SSL_CERT_*` from the env map; only `rustls_native_certs::load_native_certs()` (called when the env map has neither) consults the process env itself — in the binary the env map is the process env, so the result is the same. Not reqwest's `rustls-tls-native-roots`: it reads the process env below the binary edge and cannot scope a CA to a host. | main (F3 brief), impl-f3 | Private CAs (corporate machines, the static container's `SSL_CERT_FILE`) without weakening D62–D72: token cache, redirect, cooldown and credential rules stay per host; a redirect to another host is verified against that host's roots only. |
 
 ## 13. Owner answers
 
@@ -1224,3 +1243,13 @@ Open for the owner: retiring the oracle, decided after DF1 (D29).
   - *Helpers (m4c N1, N2, N5, N6; m5a report):* the PATH probe (`is_exec_file`) runs on the runtime thread outside the helper timeout, so a hung network mount in PATH stalls the run (Docker's LookPath too). A helper that answers but leaves a background process holding stdout loses its answer and times out after 30 s (Docker would hang); the README could say so. Absolute PATH dirs, `HOME` or `DOCKER_CONFIG` inside the scanned repo (e.g. `CI_PROJECT_DIR/bin`, direnv `PATH_add`) make the repo trusted; no filtering. A dropped lookup future leaves its `OnceCell` empty, so a later lookup may run the helper again; unreachable (futures are joined, never cancelled). The helper debug line prints `{server}` unbounded, also in the over-1 KiB refusal (neutralised by `Trace::emit`, still unbounded).
   - *Toolkit (m5 N3, N5, L5, P1):* `PIN_TOOLKIT_DEBUG` is parsed twice (`env::layer` and `run_mode`); carry the bool in `Loaded`. `show.rs` hard-codes `id == "gitlab-ci"` for `image-paths`. `image-paths` are validated at load and parsed again in `enable.rs` (`expect` since review M5 L5); parse once and carry `ImagePaths` in `PluginLayer`/`Effective`. `config show` quotes values as TOML, which escapes controls but lets bidi characters through; a fatal error text is escaped per line, so a raw newline inside a value still splits it.
   - *Tests (M5b note):* the toolkit tests write their scratch repositories under `crates/pin-toolkit/.tmp` (`tests/support`, from `CARGO_MANIFEST_DIR`; git-ignored), not under `target/` as the plan invariant says; move them to `CARGO_TARGET_TMPDIR`.
+- **F3 (TLS trust, D74), not done by design or left open:**
+  - reqwest still reads the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, …) from the process env itself
+    (pre-existing; the only remaining process-env read below the binary edge besides the platform-store fallback of D74).
+  - `NIX_SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` are not honoured (only passed to credential
+    helpers); DER `ca-file`s are unsupported (PEM only).
+  - A `ca-file` is per host **name**, not per port: `[hosts."r.example:5000"]` also covers `r.example:443`. IPv6
+    literals cannot be `[hosts]` keys (`valid_gitlab_host`), so no `ca-file` for them.
+  - Client certificates (mTLS) and certificate pinning are not supported.
+  - The host-normalisation carry-over (M5e') still applies to the other `[hosts]` uses; the `ca-file` lookup is
+    already case-insensitive.

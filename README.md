@@ -189,7 +189,8 @@ depend on where you run it either.
 
 The image `ghcr.io/grburst/pin-toolkit` runs on GitLab CI. It contains the
 static `pin-toolkit` binary (all plugins), a static busybox with `sh` and
-`grep`, and the CA bundle. It has **no entrypoint**, so GitLab can pipe the
+`grep`, and the CA bundle (`SSL_CERT_FILE`; for a private CA see
+[TLS trust](#tls-trust)). It has **no entrypoint**, so GitLab can pipe the
 job script into `sh`. Tags are `<version>` and `:latest` (not for pre-release
 versions, which carry a `-`), and each index is attested. Pin the digest:
 
@@ -427,7 +428,7 @@ Exit `2` comes in two forms:
 
 - **Fatal, before the run:** a usage error, a config error (global or
   repo config file, `GITLAB_URI` or `CI_SERVER_HOST`, env value,
-  `--kind`, `--gitlab-host`), an explicit
+  `--kind`, `--gitlab-host`), an unusable `[hosts]` `ca-file`, an explicit
   path claimed by no or two plugins, a plugin that is requested
   (subcommand, alias, `--only`, `PIN_TOOLKIT_ONLY`) but not in this build
   (`plugins` only notes the latter two). stderr says
@@ -569,8 +570,9 @@ Each `[hosts.<host>]` table carries exactly the keys of its kind:
   `password-env = "ENV"` — variable names for a helm repository
   (validated and shown by [`config show`](#config-show); consumed by
   the helm plugin, not yet built).
-- `kind = "oci"`: `ca-file = "PATH"` — a CA bundle for an OCI registry
-  (validated and shown; consumed by a later milestone).
+- `kind = "oci"`: `ca-file = "PATH"` — an absolute path to a PEM file
+  with the CA certificates of an OCI registry, trusted for that host
+  only (see [TLS trust](#tls-trust)). A relative path exits `2`.
 
 Only environment-variable **names** may appear in the file, never
 secret values: the HM module generates this file into the
@@ -667,7 +669,51 @@ Paths are shown relative to the current directory — in this example
 Credentials are read from the environment too, see
 [GitLab hosts and auth](#gitlab-hosts-and-auth) and
 [Per-host logins](#per-host-logins). Nothing secret is written to files or
-logs.
+logs. `SSL_CERT_FILE` and `SSL_CERT_DIR` are read too, see
+[TLS trust](#tls-trust).
+
+### TLS trust
+
+Every HTTPS connection (registries, token endpoints, the Docker Hub
+API, the GitLab API) trusts:
+
+1. the bundled Mozilla roots ([webpki-roots](https://crates.io/crates/webpki-roots)), always;
+2. the system roots: when `SSL_CERT_FILE` (a file) or `SSL_CERT_DIR`
+   (directories, `:`-separated) is set and non-empty, the certificates
+   found there **instead of** the platform store (as with OpenSSL);
+   otherwise the platform store (the macOS keychain; on Linux the bundle
+   OpenSSL uses, e.g. `/etc/ssl/certs/ca-certificates.crt`);
+3. for one host only, the `ca-file` of its
+   [`[hosts."<host>"] kind = "oci"`](#global-config-file) binding.
+
+So a private CA installed in the system store (`update-ca-certificates`,
+the macOS keychain) or named by `SSL_CERT_FILE` works without any
+configuration. As the bundled roots always stay, `SSL_CERT_FILE` may hold
+only the private CA — in the [CI image](#ci-image), which sets
+`SSL_CERT_FILE` to its own bundle, point it at a file with your CA (a
+GitLab CI/CD *file* variable).
+
+- A missing or unreadable `SSL_CERT_FILE` or `SSL_CERT_DIR` is not an
+  error: the bundled roots remain, and `--debug` says what was loaded
+  (`tls roots: …`). `NIX_SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and
+  `CURL_CA_BUNDLE` are not read (only passed to credential helpers).
+- A `ca-file` holds one or more PEM `CERTIFICATE` blocks (other blocks
+  are skipped; DER is not supported). It is trusted in addition to the
+  roots above for connections to that host **name** — any port, any
+  case — whichever client connects (registry, token endpoint, GitLab
+  API). A redirect or token realm on another host does not trust it,
+  unless that host has its own `ca-file`.
+- Every `ca-file` is read at the start of a run (`config show` never
+  reads it). An unreadable file, invalid PEM, a file without a
+  certificate or an unusable certificate exits `2`, naming the file but
+  never its content:
+  `pin-toolkit: hosts."registry.example.com".ca-file: /etc/ssl/corp.pem: no PEM certificate`.
+- A certificate that is not trusted makes the reference `unresolved`
+  (exit `1`) with a fixed reason at the end of the message, e.g.
+  `error sending request: TLS: unknown certificate issuer`; the others
+  are `certificate not valid for this host`, `certificate expired`,
+  `certificate not valid yet`, `certificate revoked`,
+  `invalid certificate` and `handshake failed`.
 
 ## Debugging (--debug)
 
@@ -683,6 +729,10 @@ one line.
 |---|---|
 | response | `http HEAD https://registry-1.docker.io/v2/library/alpine/manifests/3.20 -> 401 www-authenticate: Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:library/alpine:pull"` |
 | network error | `http HEAD https://registry.example.com/v2/app/manifests/1 -> error: error sending request` |
+| TLS error | `http HEAD https://registry.example.com/v2/app/manifests/1 -> error: error sending request: TLS: unknown certificate issuer` |
+| TLS roots | `tls roots: 118 bundled + 1 from SSL_CERT_FILE /etc/ssl/corp.pem` (or `from the platform store`; `(2 unusable)` appended for skipped certificates) |
+| unusable roots | `tls roots: /etc/ssl/corp.pem: missing` (or `unreadable`), `tls roots: SSL_CERT_FILE /etc/ssl/corp.pem: invalid PEM` |
+| host CA file | `tls registry.example.com: ca-file /etc/ssl/corp.pem (1 certificates)` |
 | retry | `retry registry-1.docker.io: 429, attempt 2/4 in 1.0s (retry-after)` |
 | give up | `retry registry-1.docker.io: 429, giving up (Retry-After 3600s over the 30s cap)` |
 | cooldown | `cooldown registry-1.docker.io: waiting 0.5s` |
@@ -1218,7 +1268,10 @@ accepted and validated; planned kinds: `action`, `docker-action`,
   `cli.rs`, `config_layers.rs`, `run.rs`, `exit_codes.rs` (the exit-code
   table), `credentials.rs` (tokens on the wire, wiremock), `aliases.rs`
   (argv[0] aliases through the real binary, unix), `fixture_snapshots.rs`
-  (human + JSON snapshots over the gitlab-ci fixtures).
+  (human + JSON snapshots over the gitlab-ci fixtures), `tls.rs`
+  (`ca-file` and `SSL_CERT_FILE` against a TLS registry with a test CA
+  made by rcgen). pin-core's `tests/tls.rs` covers the TLS trust rules
+  (roots, per-host CA, redirects) offline the same way.
 - `sh ci/smoke/smoke.sh [OUT_DIR]` — the GitLab smoke (needs network: gitlab.com,
   ECR Public): pins a copy of `ci/smoke/pins.yml` with `pin-toolkit` on `PATH`
   (`PATH=$PWD/target/debug:$PATH sh ci/smoke/smoke.sh .tmp/smoke`), asserts five
