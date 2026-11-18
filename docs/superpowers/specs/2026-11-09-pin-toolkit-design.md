@@ -2,7 +2,7 @@
 
 Status: approved by owner 2026-11-10; revised 2026-11-10 with four owner changes (O5–O8 in [§13](#13-owner-answers)):
 no compatibility layer, parser-based YAML discovery (spike S2 done: adopt with caveats, §6.9), real use
-(DF1) before Helm with a smaller config first, lazy feature-gated resolvers. M4b-1 merged (0e2047b); next: M5a–c plan.
+(DF1) before Helm with a smaller config first, lazy feature-gated resolvers. M4b-1 merged (0e2047b); M4b-2 built (branch `m4b2`, D75–D77); next: M7.
 Date: 2026-11-09. Supersedes the "Helm chart pinning — separate tool" note in
 `2026-11-01-pin-ci-design.md`. That spec describes the `pin-ci` behaviour the restructure starts
 from; pin-toolkit promises no compatibility with it (D33).
@@ -110,9 +110,9 @@ GitLab API ref → commit. **IDX** = classic Helm repo `index.yaml`. **GH** = Gi
 |---|---|---|---|---|---|---|
 | C1 | `image` | top-level, `default:` and job `image:` (string or `name:`) | OCI | `alpine:3.20@sha256:<d>` (inline tag). Tagless `alpine` → `alpine@sha256:<d>` | value that does not parse as an image ref (e.g. `$VAR`) → `skipped (unparseable reference)` | exists (M1–M4b-1) |
 | C2 | `service` | `services:` items (string or `name:`) | OCI | same as C1 | same | exists. Reported as kind `service` since M5d (before: `image`) |
-| C3 | `component` | top-level `component:` line | GL | `gitlab.com/g/p/name@<sha40>  # 1.0.0` | catalog-managed (`~latest`, `1.0.x`, partial `1`/`1.0`) → skipped. Host ≠ configured host → skipped (as built, M5d: host ∉ {primary} ∪ `gitlab-hosts`). `$`-host → `skipped (templated host)` (G1, D73); literal host with `$` in path/name/version → `skipped (templated reference)`, no request (G1 review M1) | exists |
+| C3 | `component` | top-level `component:` line | GL | `gitlab.com/g/p/name@<sha40>  # 1.0.0`; re-pinned from its version comment; `--update` bumps (M4b-2, D75) | catalog-managed (`~latest`, `1.0.x`, partial `1`/`1.0`) → skipped. Host ≠ configured host → skipped (as built, M5d: host ∉ {primary} ∪ `gitlab-hosts`). `$`-host → `skipped (templated host)` (G1, D73); literal host with `$` in path/name/version → `skipped (templated reference)`, no request (G1 review M1) | exists |
 | C3b | `component` | `include:` items `- component: <host>/<path>@<ver>` (**GitLab's documented form**; discovered since G1) | GL | same as C3, literal hosts only; a `$CI_SERVER_FQDN`/`$CI_SERVER_HOST` host → `skipped (templated host)`; the alias moves to variable resolution V1 (D73) | as C3 | done (G1) |
-| C4 | `include` | `include:` `{project, ref[, file]}`, block or flow, any key order | GL | `ref: <sha40>  # v1.2.3`. Flow: `{ …, ref: <sha40> }  # main` | bare `{project}` (default branch): no target. `$` ref → skipped. `local:`/`template:` have no external id | exists |
+| C4 | `include` | `include:` `{project, ref[, file]}`, block or flow, any key order | GL | `ref: <sha40>  # v1.2.3`. Flow: `{ …, ref: <sha40> }  # main`; re-pinned from its version comment; `--update` bumps (M4b-2, D75) | bare `{project}` (default branch): no target. `$` ref → skipped. `local:`/`template:` have no external id | exists |
 | C5 | `helm-oci` | `script`/`before_script`/`after_script` items: `helm install\|upgrade\|template\|pull\|show … oci://h/p/c` | OCI (chart manifest) | `oci://h/p/c@sha256:<d> --version 1.2.3` or `oci://h/p/c:1.2.3@sha256:<d>`. A range `--version ~1.2` is resolved to an exact version and rewritten. No comment needed: the version stays in `--version`/`:tag` | needs Helm ≥ 3.17 to read the digest. `$VAR` → skipped (dynamic). `oci://c` with no version → `oci://c:<highest stable>@sha256:<d>`, the same way tagless images are handled (my call). `helm push`, `docker run … helm` → no target | M7 |
 | C6 | `helm-repo` | `helm … repo/chart --version X`, `chart --repo URL --version X` | IDX | exact `--version 1.2.7` | no digest form exists for classic repos | later (M7+) |
 | — | — | `include: remote:` | — | — | candidate: GitLab `include:integrity` (SRI sha256). **Verify** before adding a kind | not planned |
@@ -220,7 +220,11 @@ pub fn apply(text: &str, s: &[Splice]) -> String;  // end-first; equal-start ins
 pub fn coalesce_comments(s: Vec<Splice>) -> Vec<Splice>; // same-offset "  # a" + "  # b" → "  # a, b" (fixes R1)
 pub fn requote(old_token: &str, new_value: &str) -> String;                 // today's splice_replace
 pub fn trailing_comment(text: &str, line: usize, token_end: usize, orig: &str) -> Option<Splice>; // None if '#' already after token
-// later: existing_comment(..) (M4b-2/M9), insert_line_after(..) (only if a digest-key insertion mode is ever added)
+// as built (M4b-2, D75):
+pub fn existing_comment(text: &str, lines: &LineIndex, line: usize, token_end: usize) -> Option<Range<usize>>; // body of the last ` #`/`\t#` comment after the token
+pub fn version_comment(text: &str, lines: &LineIndex, line: usize, token_end: usize) -> Option<Range<usize>>;  // existing_comment if one item (no whitespace, `,#"'{}[]`)
+pub fn comment_insert(lines: &LineIndex, line: usize, token_end: usize, orig: &str) -> Option<Splice>;        // "  # orig" at the line end, also after a comment (G1 M2)
+// later: insert_line_after(..) (only if a digest-key insertion mode is ever added)
 
 // pin-core::plugin
 pub struct KindSpec { pub id: &'static str, pub default_on: bool, pub help: &'static str }
@@ -273,9 +277,12 @@ pub async fn run(routes: &[Route], ctx: &Ctx, o: &RunOptions) -> Report;
 pub enum ImageDecision { Current, Pin { digest: String }, Update { tag: String, digest: String }, Skip(String) }
 pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, String>; // Err = today's exact unresolved text
 pub async fn pin_inline_image(ctx: &Ctx, text: &str, line: usize, start: usize, end: usize, value: &str, kind: &'static str) -> Finding;
-// pin-core::gitlab: GitLabClient::resolve(project, ref) -> Result<Sha, GitLabError>; tags() (M4b-2)
-// pin-core::git (no feature): is_commit_sha() — shared by gitlab (C3/C4) and github (M9)
-// pin-core::ver: docker::{parse, compare, pick_latest_stable}; age::{parse_rfc3339_unix, is_old_enough}; semver::{Version, Constraint} (M8b)
+// pin-core::gitlab: GitLabClient::resolve(project, ref) -> Result<Sha, GitLabError>;
+//   as built (M4b-2, D76): GitLabClient::tags(project) -> Result<Vec<git::Tag>, GitLabError> (all pages via x-next-page)
+// pin-core::git (no feature): is_commit_sha() — shared by gitlab (C3/C4) and github (M9);
+//   Tag { name, commit, created_unix: Option<i64> } (M4b-2; public because `gitlab` is crate-private, D38)
+// pin-core::run [feature gitlab]: Ctx::gitlab_tags(host: Option<&str>, project) -> Result<Vec<Tag>, String> (memo, D45); Ctx::gitlab_primary()
+// pin-core::ver: docker::{parse, compare, pick_latest_stable}; age::{parse_rfc3339_unix, is_old_enough, Pick, pick_dated (M4b-2, D77)}; semver::{Version, Constraint} (M8b)
 // pin-core::report
 #[derive(Serialize)] #[serde(rename_all = "lowercase")] pub enum Status { Pinned, Ok, Updated, Skipped, Unresolved }
 pub struct Row { plugin, kind, file, line /*1-based*/, reference, old, new, status, reason }
@@ -410,6 +417,13 @@ disabling it was an explicit choice, and `config show` (M5e') reports it.
 `--check` = `--dry-run` plus the exit-1 rule above. Its intended use is a CI gate. From M4b-2 it
 also verifies that a `# <ref>` comment still resolves to the pinned SHA, like pinact's verify.
 
+**As built (M4b-2, D14, D75):** no separate verify path. A pinned component/include SHA whose line
+carries one version comment (`version_comment`, the target's comment place safe, no other
+component/include target on the line) is re-resolved in every run; a different SHA is a `pinned` row
+(token re-pinned, comment kept), so `--check` exits 1 and writes nothing, and a plain run repairs it.
+A SHA without such a comment stays `ok` without a request. `crates/pin-toolkit/tests/component_updates.rs`
+(`check_verifies_comment_against_sha`) pins it.
+
 **As built (M5d):** exit 2 is either fatal before the run (usage, config, an explicit path claimed by
 0 or 2+ plugins, a requested plugin that is not in the build; stdout empty) or per-file (read, parse
 or write error, walk error, walked file claimed by 2+ plugins; the report is printed). `Report::exit_code`
@@ -457,7 +471,7 @@ implements the table; `crates/pin-toolkit/tests/exit_codes.rs` pins it and recom
 ### 6.7 Resolver cache
 
 `Ctx.memo` is in-memory and lasts for one run. It is keyed by `(host, repo, tag)` for digests,
-`(host, repo)` for tag lists and timestamps, `(host, project, ref)` for GitLab, the URL for helm
+`(host, repo)` for tag lists and timestamps, `(host, project, ref)` for GitLab (`(host, project)` for its tag lists, M4b-2), the URL for helm
 indexes, and `(owner/repo, ref)` for GitHub. Results **including errors** are cached, so one ref
 cannot get two outcomes in a run. Concurrent identical lookups are coalesced. There is **no disk
 cache**: freshness is the product. Revisit only if the Hub API limit (180 req/h per IP, used by the
@@ -489,6 +503,11 @@ all in memory, none on disk:
   `registry-1.docker.io` are separate. A give-up sets no cooldown. Not a result cache: the final
   error after the last attempt is cached by the memo above like any other error.
 
+**As built (M4b-2, D76):** `Memos::gitlab_tags` memoises `Ctx::gitlab_tags` per `(host, project)`
+(`None` keyed as the primary host), the whole paginated list (names, commit ids, `created_at`) in one
+entry, errors included; D45 applies as for `gitlab_resolve`. A version comment is resolved through the
+existing `(host, project, ref)` memo; the picked tag's SHA comes from the list (no second request).
+
 ### 6.8 Release age
 
 `--min-age-days` (M4b-1, docker.io only via the Hub API) generalises to every resolver that has
@@ -502,6 +521,14 @@ is active iff `min_age_days > 0 ∧ (docker.io ∨ Block)`. Outside docker.io no
 `Block` skips a reference that has an update candidate with `skipped (release age unknown ({host};
 release_age.unknown = block))`; without a candidate it is pinned as usual. Set by `[release_age] unknown`
 or `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN` (`allow`/`block`, case-insensitive).
+
+**As built (M4b-2, D77):** components and includes use the GitLab tag's `created_at` from the tag list;
+null (lightweight tag) or unparseable → unknown → `release_age.unknown` (`allow`: eligible; `block`: not).
+The guard is active iff `min_age_days > 0` (dates always come with the list). `ver::age::pick_dated`
+is the double-pick of `decide_image` over a dated list: newest compatible candidate, else the newest
+old-enough one, else `skipped (release age unknown ({host}; release_age.unknown = block))` when the
+newest candidate's date is unknown, otherwise `skipped (release age: no candidate ≥ {d}d)`. `{host}` is
+the component host or, for includes, the primary GitLab host. Images (`decide_image`) are unchanged.
 
 ### 6.9 YAML discovery (D32)
 
@@ -1070,7 +1097,7 @@ S ≈ 1–2 tasks, M ≈ 3–4, L ≈ 5+. Each milestone gets its own plan in `d
 | DF1 | dogfood: the owner runs pin-toolkit on his real repos (locally via HM, in CI via the container). Each fix from real use is its own commit with reviewed snapshots | part 1 (GitLab smoke pipelines) implemented in `df1-gitlab-smoke` (D60, D61, §8.4 as built), unverified on gitlab.com until the first push (O9); owner-driven dogfooding continues (open) | yes, from real use |
 | G1 | done: gitlab-ci C3b `include: - component:`, literal hosts (alias → V1, D73) | M | yes (new targets) |
 | F3 | **done** (branch `f3`, F3.T1–T5 + review fixes; D74): native TLS roots + `SSL_CERT_FILE`/`SSL_CERT_DIR` + per-host `ca-file` (§8.4 as built); its `CI_JOB_TOKEN` half moved to M5d (D37) | S (built as M) | yes, documented |
-| M4b-2 | component/include `--update` (GitLab tags list, `order_by=version`), comment-aware re-pin (`existing_comment`), verify in `--check`, GitLab tag dates for release age | M | yes |
+| M4b-2 | done (branch `m4b2`, commits `M4b2.T1`…`M4b2.T17`; D75–D77): component/include `--update` (GitLab tag list, all pages, `order_by=version` requested but not relied on), comment-aware re-pin from the version comment (`existing_comment`/`version_comment`), verify in `--check` (D14), GitLab tag `created_at` for release age, version comment appended after an existing comment (G1 review M2) | M | yes |
 | M7 | gitlab-ci `helm-oci` (C5): script-line shell tokenizer, OCI chart resolver (`+`→`_`, Accept, helm config mediaType check) | M | new kind |
 | M8a | helm plugin skeleton + values images (H2, H3 digest-key form, O2) on `core::yaml` with template masking (§6.9) | M–L | new plugin |
 | M8b | Chart.yaml/requirements deps (H1): `HelmRepoClient` (pin-core feature `helm-repo`; index.yaml, gzip, per-run cache, relative `urls`), OCI chart tags, `ver::semver` constraints, follow-ups | L | new kind |
@@ -1079,7 +1106,7 @@ S ≈ 1–2 tasks, M ≈ 3–4, L ≈ 5+. Each milestone gets its own plan in `d
 | later | C6 classic `helm … repo/chart`, `sha:` value keys, template scan for `tag-digest`, `--refresh-lock` (shells out to `helm dependency update`), `include:integrity` | — | — |
 
 Order (D34): M4b-1 ✓ → S2 ✓ → M5a ✓ → M5b ✓ → M5c ✓ → M5c-y ✓ → M5d ✓ → M5f ✓ → M5e' ✓ → M6 ✓ → **DF1** → G1 ✓ → F3 ✓ →
-M4b-2 → M7 → M8a → M8b → M8c → M9. Real use comes before Helm (owner, 2026-11-10): what dogfooding finds
+M4b-2 ✓ → M7 → M8a → M8b → M8c → M9. Real use comes before Helm (owner, 2026-11-10): what dogfooding finds
 shapes the core before the helm plugin builds on it. GitLab first (owner); distribution right after
 the minimal binary, so dogfooding uses the real install path. M5f precedes M5e' because M6 needs the
 GitHub repo, and M5e' precedes M6 because the HM module writes the global config.
@@ -1114,7 +1141,7 @@ GitHub repo, and M5e' precedes M6 because the HM module writes the global config
 | D11 | One file = one plugin. Overlapping splices → unresolved | my call | no conflict resolution needed |
 | D12 | Crates `pin-core`, `pin-gitlab-ci`, `pin-helm`, `pin-github-actions`, `pin-toolkit`. Aliases `pin-<plugin>`. **Changed:** no `pin-ci` legacy mode; `pin-ci` at most a plain alias of `pin-toolkit gitlab-ci` if cheap, else dropped; the README says which | my call; `pin-ci` part owner (2026-11-10) | short names; no users to stay compatible with |
 | D13 | Exit codes 0/1/2 (§6.5). **Changed:** no legacy 0/1 | my call; owner (2026-11-10) | no compatibility layer |
-| D14 | `--check` (dry-run + exit 1 on any change). Verify comment↔SHA from M4b-2 | my call | CI gate (pinact precedent) |
+| D14 | `--check` (dry-run + exit 1 on any change). Verify comment↔SHA from M4b-2. As built (M4b-2, D75): a pinned SHA with one version comment is re-resolved every run; a mismatch is a `pinned` row, so `--check` exits 1 | my call | CI gate (pinact precedent) |
 | D15 | JSON keeps pin-ci's shape and adds `schema_version`, `plugin`, `kind`, `plugins`, `follow_ups`. **Changed:** no byte-identity with pin-ci's JSON | my call; owner (2026-11-10) | continuity of design; stable from the first release |
 | D16 | Disabled kind → no row | my call | explicit user choice, not a silent skip |
 | D17 | TOML config, layering and merge rules as in §7.1. `version = 1`. Unknown keys are errors | my call | pinact/Renovate precedent |
@@ -1175,6 +1202,9 @@ GitHub repo, and M5e' precedes M6 because the HM module writes the global config
 | D72 | A helper that times out or overflows its output cap is killed and reaped; its own children are not (no process-group kill without libc and `unsafe`); the run is bounded regardless, because the reader thread is never joined. | main (plan review H4), planner | No new dependency or unsafe code; the timeout guarantee holds. |
 | D73 | G1 pins C3b for literal hosts only. A component whose host is a CI variable (`$CI_SERVER_FQDN`, `$CI_SERVER_HOST`, `${…}`), in either form (C3, C3b), is `skipped (templated host)`: no client, no request, no host mapping. The `$CI_SERVER_FQDN`/`$CI_SERVER_HOST` alias moves to variable resolution V1 (its design §6.6/VD23 computes the host with different rules) | owner (2026-11-12, `.superpowers/sdd/2026-11-12-variables/open-questions.md` Q6); reason text planner's call | one rule set for the alias; no silent skips; no credential sent to an assumed host. Review M1 (2026-11-13): a `$` after a literal host (`…@$CI_COMMIT_SHA`, `@$[[ inputs.version ]]`) is `skipped (templated reference)` without a request, as `include: ref: $X` (before: a credentialed request that 404s, turning a green `--check` red) |
 | D74 | TLS trust (F3): bundled `webpki-roots` always + system roots (`SSL_CERT_FILE`/`SSL_CERT_DIR` of the env map, else the platform store) + a per-host `ca-file`, in **one** client per kind with a per-server-name verifier instead of per-host clients. The `ca-file` sits on a `kind = "oci"` binding (required) or a `kind = "gitlab"` binding (optional, next to the required `token-env`; F3 review M: one key per host, so a self-hosted GitLab with a private CA and a token binding needs no alias key); it covers its host name on every port, case-insensitively, for every client of the run (registry, token endpoint, GitLab API), and no other name. Unusable `ca-file` = exit 2, naming the file, never content; relative `ca-file` = config error; missing `SSL_CERT_FILE` = debug line only. pin-core reads `SSL_CERT_*` from the env map; only `rustls_native_certs::load_native_certs()` (called when the env map has neither) consults the process env itself — in the binary the env map is the process env, so the result is the same (except an empty or non-UTF-8 value, §14.1; in tests it is not: the Nix sandbox sets `SSL_CERT_FILE=/no-cert-file.crt`, so tests that count `tls roots` lines set the env-map path). Not reqwest's `rustls-tls-native-roots`: it reads the process env below the binary edge and cannot scope a CA to a host. | main (F3 brief), impl-f3 | Private CAs (corporate machines, the static container's `SSL_CERT_FILE`) without weakening D62–D72: token cache, redirect, cooldown and credential rules stay per host; a redirect to another host is verified against that host's roots only. |
+| D75 | M4b-2 comment model: pin appends `  # <ver>` at the line end, also after an existing comment (G1 review M2). A pinned SHA's version is its line's last comment segment when that is one item (no whitespace, `,`, `#`, quotes, brackets), the target's comment place is safe and no other component/include target shares the line; otherwise the SHA is `ok` without a request. Such a ref is re-resolved every run: a different SHA is a `pinned` row (re-pin, comment kept), so `--check` exits 1 (D14 verify). `--update` bumps pinned and unpinned components and includes; for a pinned ref the comment item is replaced | planner (M4b-2 plan), main | mirrors image re-pin; no new status; Renovate does not read these forms (§2) |
+| D76 | GitLab tag list: `GET /projects/:id/repository/tags?order_by=version&sort=desc&per_page=100&page=n`, all pages via `x-next-page` (must increase), page URLs from the base URL only (D71); memo `(host, project)` with errors; candidate = `ver::docker::pick_latest_stable` over the names (GitLab's order not relied on); the picked tag's SHA is the list's `commit.id`; errors `tag list: {e}` | planner (M4b-2 plan) | same versioning as images; no response URL is followed; one request fewer per update |
+| D77 | Release age for GitLab tags: the tag's `created_at`; null (lightweight tag) or unparseable → unknown → `release_age.unknown` (`allow`: eligible; `block`: not; `skipped (release age unknown ({host}; release_age.unknown = block))` when the newest candidate is unknown and nothing older qualifies). Guard iff `min_age_days > 0`. `pick_dated` (pin-core `ver::age`) is the shared double-pick | planner (M4b-2 plan); owner may revise (commit date / Releases API) | spec §6.8; the commit date can make a fresh release look old |
 
 ## 13. Owner answers
 
@@ -1209,7 +1239,7 @@ Open for the owner: retiring the oracle, decided after DF1 (D29).
 
 ### 14.1 Carry-overs from the code reviews (M5a–c: `.superpowers/sdd/2026-11-10-m5abc/code-review.md`; M5c-y below)
 
-- **G1 review (`.superpowers/sdd/2026-11-13-g1/code-review.md`), for M4b-2:** M2 — a component line that already has a trailing comment (`…@1.0.0  # keep this note`) loses the human-readable version on pin (C3/C4 rule; README documents it); comment-aware re-pin (`existing_comment`) should append the version. L1 — the idempotence property counts `#`, so a duplicate ref inside one coalesced comment is not caught (snapshots catch it); if closed, count refs in `check_comments_present` (`crates/pin-gitlab-ci/tests/common/mod.rs`), no uniqueness rule (`# 1.0.0, 1.0.0` is legitimate). L3 — `pin_ci`/`failing_ci` in `crates/pin-toolkit/tests/credentials.rs` duplicate existing helpers. Nit — the inputs-untouched discovery test lacks the single-map `include:` form. Fixed in G1: M1 (`templated reference`), L2, L4, README nit.
+- **G1 review (`.superpowers/sdd/2026-11-13-g1/code-review.md`), for M4b-2:** ~~M2 — a component line that already has a trailing comment (`…@1.0.0  # keep this note`) loses the human-readable version on pin (C3/C4 rule; README documents it); comment-aware re-pin (`existing_comment`) should append the version.~~ Done in M4b-2 (D75: `…@<sha>  # keep this note  # 1.0.0`). L1 — the idempotence property counts `#`, so a duplicate ref inside one coalesced comment is not caught (snapshots catch it); if closed, count refs in `check_comments_present` (`crates/pin-gitlab-ci/tests/common/mod.rs`), no uniqueness rule (`# 1.0.0, 1.0.0` is legitimate). L3 — `pin_ci`/`failing_ci` in `crates/pin-toolkit/tests/credentials.rs` duplicate existing helpers. Nit — the inputs-untouched discovery test lacks the single-map `include:` form. Fixed in G1: M1 (`templated reference`), L2, L4, README nit.
 - **Before M8 (M1):** `run::pin_file` checks overlap only between findings. Validate each finding's own splices (start ≤ end, no self-overlap) and mark the finding `unresolved` instead of panicking in `edit::apply` or corrupting the file.
 - **Done in M5d (M3):** D38 enforced: the raw clients and their constructors are `#[doc(hidden)] pub` only under pin-core `test-support` (fadf5c3), checked by `scripts/gate.sh` (761c591, review-2 L8); `RegError: Clone` for the memo (L4, 4ffff5f).
 - **Done in M5c-y:** R1 combined comment in byte order, not scan order (L1, 3a329b1; `run::ordered_splices` orders the splices by `(line, first edit offset)`, rows keep finding order); the missing overlap and lazy-resolver regression tests and the span-based byte-exact check in `tests/common/mod.rs` (L7, d5f4d58 and 3a329b1; `check_spans` ties every replacement to exactly one discovered span and checks the comment in byte order).
