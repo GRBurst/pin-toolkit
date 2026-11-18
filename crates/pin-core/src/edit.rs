@@ -96,7 +96,8 @@ pub fn requote(old_token: &str, new_value: &str) -> String {
 /// [`LineIndex`] of `text` built once per file (review L3; before `\n` or
 /// `\r\n` — R2, fixed in C12; `text.len()` for a final line without a
 /// newline). `None` when a `#` occurs after the token on the same line — a
-/// comment is already there — or the line does not exist.
+/// comment is already there — or the line does not exist. See
+/// [`comment_insert`] for the M4b-2 rule.
 pub fn trailing_comment(
     text: &str,
     lines: &LineIndex,
@@ -109,6 +110,63 @@ pub fn trailing_comment(
         return None;
     }
     Some(Splice::insert(line_end, format!("  # {orig}")))
+}
+
+/// The body of the last comment on `line` after the token ending at
+/// `token_end` (spec §6.2 `existing_comment`, M4b-2): the bytes after the
+/// last `#` that follows a space or tab, leading spaces/tabs and trailing
+/// whitespace trimmed (may be empty). `None` when no such `#` lies in
+/// `token_end..line_end`, `token_end` is past the line end, or the line does
+/// not exist.
+pub fn existing_comment(
+    text: &str,
+    lines: &LineIndex,
+    line: usize,
+    token_end: usize,
+) -> Option<std::ops::Range<usize>> {
+    let line_end = lines.line_end(line)?;
+    if token_end > line_end {
+        return None;
+    }
+    let seg = &text.as_bytes()[token_end..line_end];
+    let hash = (1..seg.len())
+        .rev()
+        .find(|&i| seg[i] == b'#' && matches!(seg[i - 1], b' ' | b'\t'))?;
+    let body_start = token_end + hash + 1;
+    let body = &text[body_start..line_end];
+    let start = body_start + (body.len() - body.trim_start_matches([' ', '\t']).len());
+    let end = (body_start + body.trim_end().len()).max(start);
+    Some(start..end)
+}
+
+/// [`existing_comment`] when its body is one version item: non-empty and
+/// free of whitespace and of `,#"'{}[]` (a coalesced `a, b` or prose is not).
+pub fn version_comment(
+    text: &str,
+    lines: &LineIndex,
+    line: usize,
+    token_end: usize,
+) -> Option<std::ops::Range<usize>> {
+    let r = existing_comment(text, lines, line, token_end)?;
+    let b = &text[r.clone()];
+    (!b.is_empty()
+        && !b
+            .chars()
+            .any(|c| c.is_whitespace() || ",#\"'{}[]".contains(c)))
+    .then_some(r)
+}
+
+/// `"  # {orig}"` at the end of `line` (M4b-2, G1 review M2): unlike
+/// [`trailing_comment`], also after an existing comment. `None` when the
+/// line does not exist or `token_end` is past its end.
+pub fn comment_insert(
+    lines: &LineIndex,
+    line: usize,
+    token_end: usize,
+    orig: &str,
+) -> Option<Splice> {
+    let line_end = lines.line_end(line)?;
+    (token_end <= line_end).then(|| Splice::insert(line_end, format!("{COMMENT}{orig}")))
 }
 
 #[cfg(test)]
@@ -251,6 +309,76 @@ mod tests {
             trailing_comment(text, &LineIndex::new(text), 0, 34, "main"),
             Some(Splice::insert(36, "  # main"))
         );
+    }
+
+    /// `existing_comment` on line 0 of `text`, token = its first `tok` bytes.
+    fn existing(text: &str, tok: usize) -> Option<&str> {
+        existing_comment(text, &LineIndex::new(text), 0, tok).map(|r| &text[r])
+    }
+
+    #[test]
+    fn existing_comment_table() {
+        let rows: &[(&str, usize, Option<&str>)] = &[
+            ("x\n", 1, None),
+            ("x  # 1.0.0\n", 1, Some("1.0.0")),
+            ("x  # keep this note\n", 1, Some("keep this note")),
+            ("x  # note  # 1.0.0\n", 1, Some("1.0.0")),
+            ("x\t# v1\r\n", 1, Some("v1")),
+            ("x  #\n", 1, Some("")),
+            ("xa#b\n", 2, None),
+            ("x a#b\n", 1, None),
+            ("x  # a#b\n", 1, Some("a#b")),
+            ("\"x#\" #c", 4, Some("c")),
+            ("x  # 1.0.0   \n", 1, Some("1.0.0")),
+            ("x\n", 3, None),
+        ];
+        for &(text, tok, want) in rows {
+            assert_eq!(existing(text, tok), want, "{text:?} token_end {tok}");
+        }
+        let empty = "x  #\n";
+        assert_eq!(
+            existing_comment(empty, &LineIndex::new(empty), 0, 1),
+            Some(4..4)
+        );
+        assert_eq!(existing_comment("x\n", &LineIndex::new("x\n"), 5, 1), None);
+    }
+
+    #[test]
+    fn version_comment_table() {
+        let rows: &[(&str, bool)] = &[
+            ("1.0.0", true),
+            ("v1.2.3", true),
+            ("main", true),
+            ("feature/x", true),
+            ("keep this note", false),
+            ("main, dev", false),
+            ("main,dev", false),
+            ("a#b", false),
+            ("b\"}", false),
+            ("", false),
+        ];
+        for &(c, ok) in rows {
+            let text = format!("x  # {c}\n");
+            let got = version_comment(&text, &LineIndex::new(&text), 0, 1).map(|r| &text[r]);
+            assert_eq!(got, ok.then_some(c), "{c:?}");
+        }
+        assert_eq!(version_comment("x\n", &LineIndex::new("x\n"), 0, 1), None);
+    }
+
+    #[test]
+    fn comment_insert_after_existing_comment() {
+        let t = "x  # keep\n";
+        assert_eq!(
+            comment_insert(&LineIndex::new(t), 0, 1, "1.0.0"),
+            Some(Splice::insert(t.len() - 1, "  # 1.0.0"))
+        );
+        let crlf = "x\r\n";
+        assert_eq!(
+            comment_insert(&LineIndex::new(crlf), 0, 1, "v"),
+            Some(Splice::insert(1, "  # v"))
+        );
+        assert_eq!(comment_insert(&LineIndex::new(t), 3, 1, "v"), None);
+        assert_eq!(comment_insert(&LineIndex::new(t), 0, 99, "v"), None);
     }
 
     #[test]
