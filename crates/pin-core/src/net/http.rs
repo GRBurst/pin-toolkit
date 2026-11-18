@@ -1,12 +1,21 @@
 //! The one HTTP client builder for the registry and GitLab clients, and the
 //! origin rules that keep credentials on their origin (D71, design §3a).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use crate::net::tls::Tls;
 use crate::net::{NetConfig, Trace, backoff, retry_after};
+
+tokio::task_local! {
+    /// The last redirect target the policy followed during the current
+    /// [`execute`] (F3 review L2): a transport error after a followed
+    /// redirect belongs to that hop, while reqwest's error keeps the
+    /// request URL.
+    static HOP: RefCell<Option<reqwest::Url>>;
+}
 
 /// Which redirects a client follows. No client follows https -> http or
 /// more than 10 redirects.
@@ -182,6 +191,8 @@ pub(crate) fn client(kind: Redirects, tls: &Tls) -> Result<reqwest::Client, Stri
             let prev = a.previous().last().cloned();
             match prev {
                 Some(p) if follow(kind, &p, a.url(), a.status().as_u16(), a.previous().len()) => {
+                    // Outside `execute` (no scope) there is no line to name it in.
+                    let _ = HOP.try_with(|hop| hop.replace(Some(a.url().clone())));
                     a.follow()
                 }
                 _ => a.stop(),
@@ -311,19 +322,34 @@ impl Net {
 }
 
 /// One attempt with its `http …` debug line (design §5). A transport
-/// error's line has no URL; the returned error keeps it.
+/// error's text has no URL (the returned error keeps it); when a followed
+/// redirect failed, the line ends with ` (at {hop})`, the failing hop's
+/// URL in the [`redact_url`] form (F3 review L2: its certificate, not the
+/// request host's, was refused).
 async fn execute(
     client: &reqwest::Client,
     request: reqwest::Request,
     trace: &Trace,
     http: &dyn Fn() -> String,
 ) -> reqwest::Result<reqwest::Response> {
-    let resp = match client.execute(request).await {
+    let (result, hop) = HOP
+        .scope(RefCell::new(None), async {
+            let result = client.execute(request).await;
+            (result, HOP.with(RefCell::take))
+        })
+        .await;
+    let resp = match result {
         Ok(resp) => resp,
         Err(e) => {
             let url = e.url().cloned();
             let e = e.without_url();
-            trace.emit(|| format!("{} -> error: {}", http(), transport_error(&e)));
+            trace.emit(|| {
+                let at = hop
+                    .as_ref()
+                    .map(|hop| format!(" (at {})", redact_url(hop)))
+                    .unwrap_or_default();
+                format!("{} -> error: {}{at}", http(), transport_error(&e))
+            });
             return Err(match url {
                 Some(url) => e.with_url(url),
                 None => e,

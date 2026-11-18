@@ -151,10 +151,22 @@ async fn redirect_to_another_host_does_not_inherit_the_ca() {
     let host_a = format!("127.0.0.1:{}", a.port);
     let cas = CaCerts::read(&file).unwrap();
 
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&lines);
     let mut only_a = env(&[]);
+    only_a.net.trace = Trace::to(move |l| sink.lock().unwrap().push(l.to_string()));
     only_a.tls.host_cas.insert(host_a.clone(), cas.clone());
     let got = digest(only_a, &host_a).await;
     assert!(is_cert_error(&got), "{got:?}");
+    // Review L2: the debug line names the hop whose certificate failed,
+    // not only the request URL (else the origin's ca-file gets "fixed").
+    let want = format!(
+        "http HEAD https://{host_a}{MANIFEST} -> error: error sending request: \
+         TLS: unknown certificate issuer (at https://localhost:{}{MANIFEST})",
+        b.port
+    );
+    let lines = lines.lock().unwrap().clone();
+    assert!(lines.contains(&want), "{got:?} {lines:?}");
 
     let mut both = env(&[]);
     both.tls.host_cas.insert(host_a.clone(), cas.clone());

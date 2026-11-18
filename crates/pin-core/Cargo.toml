@@ -17,7 +17,8 @@ test-support = []
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["sync", "time"] }
+# `rt`: `task_local!` (the redirect hop of a request's debug line, net::http).
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 reqwest = { workspace = true, optional = true }
 # PEM parsing of `[hosts]` ca-file (front-end check, every feature set).
 rustls-pki-types = { workspace = true }

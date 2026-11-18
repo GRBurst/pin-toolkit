@@ -752,7 +752,10 @@ one line.
   as `REDACTED`. A `www-authenticate` value has control, bidi and
   invisible format characters replaced by `?`, the query values of its
   `realm` URL redacted by the same rule (`realm="…/token?account=REDACTED"`),
-  and is cut at 512 bytes.
+  and is cut at 512 bytes. A network error after a followed redirect
+  ends with ` (at <URL>)`, the hop that failed, redacted the same way:
+  a TLS reason there is about that host's certificate (and `ca-file`),
+  not the request host's.
 - The host of `retry` and `cooldown` lines is the request URL's host,
   with the port when the URL names one.
 - A `creds` line is printed once per (host, repository), after the
