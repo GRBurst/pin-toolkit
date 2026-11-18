@@ -474,3 +474,44 @@ async fn live_gitlab_component_tags() {
         tags.iter().filter(|t| t.created_unix.is_none()).count()
     );
 }
+
+/// M4b-3 (spec D83): the real gitlab.com release list of a CI/CD Catalog
+/// component project, anonymous. Catalog components are published as
+/// releases, so the list is non-empty; every release names a tag of the
+/// project's tag list, and no release date (max of `created_at` and
+/// `released_at`) lies in the future.
+#[tokio::test]
+async fn live_gitlab_component_releases() {
+    if std::env::var("PIN_CI_LIVE").is_err() {
+        eprintln!("SKIP live (set PIN_CI_LIVE=1)");
+        return;
+    }
+    const PROJECT: &str = "components/secret-detection";
+    let ctx = pin_core::run::Ctx::new(
+        Default::default(),
+        pin_core::run::now_unix(),
+        pin_core::run::ResolverEnv::default(),
+    );
+    let releases = ctx
+        .gitlab_releases(None, PROJECT)
+        .await
+        .expect("anonymous release list of a public project");
+    assert!(!releases.is_empty(), "catalog components have releases");
+    let tags = ctx
+        .gitlab_tags(None, PROJECT)
+        .await
+        .expect("anonymous tag list of a public project");
+    let now = pin_core::run::now_unix();
+    for (name, date) in &releases {
+        assert!(
+            tags.iter().any(|t| &t.name == name),
+            "release {name} names no tag"
+        );
+        assert!(*date <= now, "release {name} dated {date} > now {now}");
+    }
+    eprintln!(
+        "live gitlab: {} releases, {} tags",
+        releases.len(),
+        tags.len()
+    );
+}
