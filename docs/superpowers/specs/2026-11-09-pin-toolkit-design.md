@@ -654,7 +654,7 @@ aliases = { stable = "https://charts.helm.sh/stable" }   # name → URL only, ne
   = no layer; a missing file = no layer; unreadable/invalid → exit 2 naming the path cwd-relative (M1).
 - `Effective::fold` takes five layers, `defaults < global < repo < env < CLI`; the global schema is
   `version = 1` (required) + `json` + `concurrency` + `[hosts]` with `deny_unknown_fields`; a binding
-  is `gitlab {token-env}` | `helm-repo {username-env, password-env}` | `oci {ca-file}`; host keys
+  is `gitlab {token-env, ca-file?}` | `helm-repo {username-env, password-env}` | `oci {ca-file}`; host keys
   validated by `valid_gitlab_host` (M1). `--no-config` skips global **and** repo; `--config`/
   `PIN_TOOLKIT_CONFIG` replace only the repo path (M1, M2).
 - pin-core `GitlabEnv` gains `bound` (host → token value, filled from `[hosts]` `gitlab` bindings
