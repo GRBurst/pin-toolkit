@@ -349,3 +349,42 @@ async fn non_sha_commit_id_never_written() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Review N6: `--update` under CRLF is byte-exact: a pinned ref's comment
+/// item is replaced (trailing spaces and `\r\n` kept), an unpinned ref's
+/// version is appended after its tab-separated note.
+#[tokio::test]
+async fn crlf_update_is_byte_exact() {
+    let item = |n: &str, id: &str| serde_json::json!({"name": n, "commit": {"id": id}});
+    let gs = gitlab_server().await;
+    Mock::given(method("GET"))
+        .and(path("/projects/g%2Fp/repository/tags"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            item("1.1.0", SHA2),
+            item("1.0.0", SHA1)
+        ])))
+        .mount(&gs)
+        .await;
+    let reg = RegistryClient::new(Default::default(), std::collections::HashMap::new());
+    let gitlab = gitlab_client(&gs);
+    let dir = tmp_dir("crlf-update");
+    let text = format!(
+        "include:\r\n  - component: gitlab.com/g/p/a@{SHA1}  # 1.0.0  \r\n  - component: gitlab.com/g/p/b@1.0.0\t# keep\r\n"
+    );
+    let p = write_ci(&dir, &text);
+    let o = PinOptions {
+        update: true,
+        ..opts(false)
+    };
+    let report = pin_files(std::slice::from_ref(&p), &o, &reg, &gitlab)
+        .await
+        .unwrap();
+    assert_eq!(report.summary.updated, 2, "{}", report.render_human());
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        format!(
+            "include:\r\n  - component: gitlab.com/g/p/a@{SHA2}  # 1.1.0  \r\n  - component: gitlab.com/g/p/b@{SHA2}\t# keep  # 1.1.0\r\n"
+        )
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
