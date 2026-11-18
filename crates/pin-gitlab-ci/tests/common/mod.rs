@@ -128,7 +128,8 @@ pub const TAG_OLD: &str = "2020-01-01T00:00:00Z";
 pub const TAG_YOUNG: &str = "2999-01-01T00:00:00.000+02:00";
 
 /// The fake tag list of project `p` (URL-encoded) as (name, `created_at`;
-/// `None` = lightweight tag), in list order (spec plan M4b-2 §G.4). Every
+/// `None` = lightweight tag), in list order (spec plan M4b-2 §G.4, plus
+/// `g%2Flight`). Every
 /// tag's commit id is `fake_hex("{p}@{name}", 40)`, as the single-tag endpoint.
 pub fn fake_tag_list(p: &str) -> Vec<(String, Option<&'static str>)> {
     let fixed: &[(&str, Option<&'static str>)] = match p {
@@ -146,6 +147,10 @@ pub fn fake_tag_list(p: &str) -> Vec<(String, Option<&'static str>)> {
             ("v1.4.0", Some(TAG_YOUNG)),
             ("v2.0.0", Some(TAG_OLD)),
         ],
+        // M4b-2 T11: the newest candidate of 1.0.0 is a lightweight tag
+        // (the "release age unknown" reason needs that; in g%2Fv the newest
+        // candidate v1.4.0 is dated).
+        "g%2Flight" => &[("1.0.0", Some(TAG_OLD)), ("1.1.0", None)],
         "g%2Fmany" => {
             return (0..250)
                 .map(|i| (format!("3.0.{i}"), Some(TAG_OLD)))

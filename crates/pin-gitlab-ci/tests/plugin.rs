@@ -12,7 +12,9 @@ use pin_core::plugin::{
     DynPlugin, ImagePaths, KindSet, Plugin, PluginMeta, RefPatterns, ScanError, Selection, Source,
 };
 use pin_core::report::Status;
-use pin_core::run::{Ctx, FileError, GitlabEnv, ResolverEnv, RunOptions, UpdatePolicy, pin_file};
+use pin_core::run::{
+    AgePolicy, Ctx, FileError, GitlabEnv, ResolverEnv, RunOptions, UpdatePolicy, pin_file,
+};
 use pin_core::ver::docker::pick_latest_stable;
 use pin_gitlab_ci::discover::PinTarget;
 use pin_gitlab_ci::{DEFAULT_FILES, GitlabCi, KINDS};
@@ -1185,4 +1187,109 @@ async fn update_pinned_without_comment_stays_ok() {
         assert!(f.edits.is_empty(), "{text:?}");
     }
     assert_eq!(requests(&fakes).await, 0);
+}
+
+/// M4b-2 T11: a fixed "now" so §G.4's OLD tags are old and YOUNG ones young.
+fn age_now() -> i64 {
+    pin_core::ver::age::parse_rfc3339_unix("2026-11-20T00:00:00Z").unwrap()
+}
+
+/// A Ctx with `--update --min-age-days d`, `release_age.unknown = unknown`
+/// and the fake GitLab as primary `primary`.
+fn age_ctx(fakes: &common::Fakes, d: u32, unknown: AgePolicy, primary: &str) -> Ctx {
+    let update = UpdatePolicy {
+        enabled: true,
+        min_age_days: d,
+        unknown_age: unknown,
+        ..Default::default()
+    };
+    Ctx::new(update, age_now(), env()).with_gitlab(primary, Ok(gitlab_client(fakes)))
+}
+
+/// Assert `f` is `updated` to `{prefix}{S(enc, v)}` with comment `v`.
+fn assert_updated_to(f: &pin_core::plugin::Finding, prefix: &str, enc: &str, v: &str) {
+    let new = format!("{prefix}{}", s(enc, v));
+    assert_eq!(f.status, Status::Updated, "{:?}", f.reason);
+    assert_eq!(f.new.as_deref(), Some(new.as_str()));
+    assert!(
+        matches!(f.edits.last(), Some(e) if *e == Splice::insert(e.start, format!("  # {v}"))),
+        "{:?}",
+        f.edits
+    );
+}
+
+/// The guard skips a too-young newest tag and takes the newest old one.
+#[tokio::test]
+async fn age_guard_picks_old_enough() {
+    let fakes = start_fakes().await;
+    let ctx = age_ctx(&fakes, 14, AgePolicy::Allow, "gitlab.com");
+    let f = resolve_one(&ctx, "component: gitlab.com/g/p/c@1.0.0\n").await;
+    assert_updated_to(&f, "gitlab.com/g/p/c@", "g%2Fp", "1.1.0");
+}
+
+/// No old-enough candidate: `skipped (release age: no candidate ≥ Nd)`.
+#[tokio::test]
+async fn age_guard_no_candidate_skips() {
+    let fakes = start_fakes().await;
+    let ctx = age_ctx(&fakes, 400, AgePolicy::Allow, "gitlab.com");
+    let f = resolve_one(&ctx, "component: gitlab.com/g/p/c@1.1.0\n").await;
+    assert_eq!(f.status, Status::Skipped);
+    assert_eq!(
+        f.reason.as_deref(),
+        Some("release age: no candidate ≥ 400d")
+    );
+    assert!(f.edits.is_empty());
+}
+
+/// A lightweight tag (no `created_at`) counts as old enough under `allow`.
+#[tokio::test]
+async fn age_unknown_allow_updates() {
+    let fakes = start_fakes().await;
+    let ctx = age_ctx(&fakes, 14, AgePolicy::Allow, "gitlab.com");
+    let f = resolve_one(&ctx, "component: gitlab.com/g/v/c@v1.2.3\n").await;
+    assert_updated_to(&f, "gitlab.com/g/v/c@", "g%2Fv", "v1.3.0");
+}
+
+/// Under `block` an unknown newest candidate names the host and the key;
+/// when the newest candidate is dated (g/v: v1.4.0 young, v1.3.0 unknown)
+/// the reason is the dated one (as `pick_dated_table` row 1.1.0/14/block).
+#[tokio::test]
+async fn age_unknown_block_skips() {
+    let fakes = start_fakes().await;
+    let ctx = age_ctx(&fakes, 14, AgePolicy::Block, "gitlab.com");
+    let f = resolve_one(&ctx, "component: gitlab.com/g/light/c@1.0.0\n").await;
+    assert_eq!(f.status, Status::Skipped);
+    assert_eq!(
+        f.reason.as_deref(),
+        Some("release age unknown (gitlab.com; release_age.unknown = block)")
+    );
+    assert!(f.edits.is_empty());
+    let f = resolve_one(&ctx, "component: gitlab.com/g/v/c@v1.2.3\n").await;
+    assert_eq!(f.status, Status::Skipped);
+    assert_eq!(f.reason.as_deref(), Some("release age: no candidate ≥ 14d"));
+}
+
+/// An include's unknown-age reason names the primary host.
+#[tokio::test]
+async fn age_unknown_block_include_names_primary() {
+    let fakes = start_fakes().await;
+    let ctx = age_ctx(&fakes, 14, AgePolicy::Block, "gitlab.example");
+    let f = resolve_one(&ctx, "include:\n  project: g/light\n  ref: 1.0.0\n").await;
+    assert_eq!(f.status, Status::Skipped);
+    assert_eq!(
+        f.reason.as_deref(),
+        Some("release age unknown (gitlab.example; release_age.unknown = block)")
+    );
+}
+
+/// `min_age_days = 0`: no guard, the newest compatible tag (young or
+/// unknown) is taken even under `block`.
+#[tokio::test]
+async fn age_guard_off_by_default() {
+    let fakes = start_fakes().await;
+    let ctx = age_ctx(&fakes, 0, AgePolicy::Block, "gitlab.com");
+    let f = resolve_one(&ctx, "component: gitlab.com/g/p/c@1.0.0\n").await;
+    assert_updated_to(&f, "gitlab.com/g/p/c@", "g%2Fp", "1.2.0");
+    let f = resolve_one(&ctx, "component: gitlab.com/g/light/c@1.0.0\n").await;
+    assert_updated_to(&f, "gitlab.com/g/light/c@", "g%2Flight", "1.1.0");
 }
