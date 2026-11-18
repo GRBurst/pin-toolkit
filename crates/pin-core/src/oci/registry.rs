@@ -9,7 +9,7 @@
 //! `Authorization: Bearer`. The digest comes from the
 //! `Docker-Content-Digest` header, falling back to `GET` + sha256 of the body.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
@@ -746,7 +746,18 @@ impl RegistryClient {
         let base = self.base_for(r);
         let mut tags: Vec<String> = Vec::new();
         let mut url = format!("{base}/v2/{repo}/tags/list?n=1000");
+        // Loud limits (M4b-2 parity, §14.1): at most `TAG_LIST_MAX_PAGES`
+        // pages, and a `Link` that names an already requested URL is a loop.
+        let mut pages: u32 = 0;
+        let mut requested: HashSet<String> = HashSet::new();
         loop {
+            pages += 1;
+            if pages > TAG_LIST_MAX_PAGES {
+                return Err(RegError::Unresolved(format!(
+                    "tag list: more than {TAG_LIST_MAX_PAGES} pages"
+                )));
+            }
+            requested.insert(url.clone());
             let resp = self.get_authed(&url, None, r).await?;
             match resp.status() {
                 StatusCode::NOT_FOUND => {
@@ -766,15 +777,13 @@ impl RegistryClient {
                     )));
                 }
             }
-            // `text()` consumes the response; take the `Link` header first.
+            // The body consumes the response; take the `Link` header first.
             let next_link = resp.headers().get(reqwest::header::LINK).cloned();
             // reqwest's `json()` method needs its `json` feature (not
             // enabled); parse the body text with serde_json instead. A
             // missing/`null` `tags` array is an empty list.
-            let text = resp
-                .text()
-                .await
-                .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?;
+            let bytes = read_capped_body(resp, TAG_LIST_MAX_BODY).await?;
+            let text = String::from_utf8_lossy(&bytes);
             let body: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|e| RegError::Network(format!("invalid tag list JSON at {url}: {e}")))?;
             if let Some(arr) = body.get("tags").and_then(serde_json::Value::as_array) {
@@ -795,6 +804,11 @@ impl RegistryClient {
                     {
                         return Err(RegError::Unresolved(format!(
                             "{repo}: tag list next page is on another origin"
+                        )));
+                    }
+                    if requested.contains(&next) {
+                        return Err(RegError::Unresolved(format!(
+                            "tag list: paging loop at {next}"
                         )));
                     }
                     url = next;
@@ -990,6 +1004,32 @@ fn parse_www_authenticate<'a>(header: &'a str) -> Option<(String, String, String
         kv.remove("service")?.to_string(),
         kv.remove("scope")?.to_string(),
     ))
+}
+
+/// Tag-list pages read at most (M4b-2 parity): 100 × 1000 tags. A list that
+/// names a later page fails loudly instead of being truncated.
+const TAG_LIST_MAX_PAGES: u32 = 100;
+
+/// Largest tag-list response body read; a larger one is an error.
+const TAG_LIST_MAX_BODY: usize = 8 * 1024 * 1024;
+
+/// Reads a response body in chunks, failing as soon as it exceeds `max`
+/// bytes (`tag list: response larger than 8 MiB`, the tag-list cap).
+async fn read_capped_body(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, RegError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?
+    {
+        if body.len() + chunk.len() > max {
+            return Err(RegError::Unresolved(
+                "tag list: response larger than 8 MiB".to_string(),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// Parse a `Link` header, returning the URL whose `rel` is `"next"`.

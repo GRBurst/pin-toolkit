@@ -311,6 +311,124 @@ async fn list_tags_follows_relative_link_next() {
     assert_eq!(c.list_tags(&alpine()).await.unwrap(), vec!["a", "b", "c"]);
 }
 
+/// Mounts `pages` tag-list pages: page 1 is `?n=1000`, page k>1 is
+/// `?last=p{k-1}`; each page names the next one in `Link` except the last.
+async fn mount_paged_tags(server: &MockServer, pages: u32) {
+    for k in 1..=pages {
+        let mut resp = ResponseTemplate::new(200)
+            .set_body_json(serde_json::json!({"tags": [format!("t{k}")]}));
+        if k < pages {
+            resp = resp.insert_header(
+                "link",
+                format!(
+                    r#"<{}/v2/library/alpine/tags/list?last=p{k}>; rel="next""#,
+                    server.uri()
+                ),
+            );
+        }
+        let mut m = Mock::given(method("GET")).and(path("/v2/library/alpine/tags/list"));
+        m = if k == 1 {
+            m.and(query_param("n", "1000"))
+        } else {
+            m.and(query_param("last", format!("p{}", k - 1).as_str()))
+        };
+        m.respond_with(resp).mount(server).await;
+    }
+}
+
+#[tokio::test]
+async fn list_tags_100_pages_ok() {
+    let server = MockServer::start().await;
+    mount_paged_tags(&server, 100).await;
+    let c = client(&server, Creds::none());
+    assert_eq!(c.list_tags(&alpine()).await.unwrap().len(), 100);
+}
+
+#[tokio::test]
+async fn list_tags_101_pages_is_an_error() {
+    let server = MockServer::start().await;
+    mount_paged_tags(&server, 101).await;
+    let c = client(&server, Creds::none());
+    match c.list_tags(&alpine()).await.unwrap_err() {
+        RegError::Unresolved(msg) => assert_eq!(msg, "tag list: more than 100 pages"),
+        other => panic!("expected Unresolved, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn list_tags_paging_loop_is_an_error() {
+    let server = MockServer::start().await;
+    // Page 1 names page 2 (`last=b`); page 2 names `last=b` again.
+    let loop_url = format!("{}/v2/library/alpine/tags/list?last=b", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/v2/library/alpine/tags/list"))
+        .and(query_param("n", "1000"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"tags": ["a"]}))
+                .insert_header("link", format!(r#"<{loop_url}>; rel="next""#)),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/library/alpine/tags/list"))
+        .and(query_param("last", "b"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"tags": ["b"]}))
+                .insert_header("link", format!(r#"<{loop_url}>; rel="next""#)),
+        )
+        .mount(&server)
+        .await;
+    let c = client(&server, Creds::none());
+    match c.list_tags(&alpine()).await.unwrap_err() {
+        RegError::Unresolved(msg) => {
+            assert_eq!(msg, format!("tag list: paging loop at {loop_url}"));
+        }
+        other => panic!("expected Unresolved, got {other:?}"),
+    }
+}
+
+/// A tag-list body of exactly `len` bytes: a JSON object with one tag and
+/// a padding string.
+fn padded_tag_body(len: usize) -> Vec<u8> {
+    let head = br#"{"tags":["a"],"pad":""#;
+    let tail = br#""}"#;
+    let mut body = head.to_vec();
+    body.resize(len - tail.len(), b'x');
+    body.extend_from_slice(tail);
+    body
+}
+
+#[tokio::test]
+async fn list_tags_body_at_8_mib_is_ok() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/library/alpine/tags/list"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(padded_tag_body(8 * 1024 * 1024)))
+        .mount(&server)
+        .await;
+    let c = client(&server, Creds::none());
+    assert_eq!(c.list_tags(&alpine()).await.unwrap(), vec!["a"]);
+}
+
+#[tokio::test]
+async fn list_tags_body_over_8_mib_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/library/alpine/tags/list"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_bytes(padded_tag_body(8 * 1024 * 1024 + 1)),
+        )
+        .mount(&server)
+        .await;
+    let c = client(&server, Creds::none());
+    match c.list_tags(&alpine()).await.unwrap_err() {
+        RegError::Unresolved(msg) => assert_eq!(msg, "tag list: response larger than 8 MiB"),
+        other => panic!("expected Unresolved, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn list_tags_404() {
     let server = MockServer::start().await;
