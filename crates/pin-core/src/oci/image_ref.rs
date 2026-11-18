@@ -39,10 +39,7 @@ impl ImageRef {
         let (ref_part, digest) = match input.rfind('@') {
             Some(at) => {
                 let digest = &input[at + 1..];
-                let valid = digest.strip_prefix("sha256:").is_some_and(|hex| {
-                    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                });
-                if !valid {
+                if !is_sha256_digest(digest) {
                     return Err("invalid digest".to_string());
                 }
                 (&input[..at], Some(digest.to_string()))
@@ -165,6 +162,14 @@ impl ImageRef {
     pub fn base_url_key(&self) -> &str {
         self.host_str()
     }
+}
+
+/// `sha256:` followed by exactly 64 lowercase hex characters: the only
+/// digest form read from a file or accepted from a registry (T13 review M2).
+pub(crate) fn is_sha256_digest(s: &str) -> bool {
+    s.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 #[cfg(test)]

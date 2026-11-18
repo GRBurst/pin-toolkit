@@ -502,8 +502,10 @@ impl RegistryClient {
         }
     }
 
-    /// Digest from a successful HEAD: `Docker-Content-Digest` header when
-    /// present and starting with `sha256:`, else `GET` + sha256 of the body.
+    /// Digest from a successful HEAD: the `Docker-Content-Digest` header when
+    /// it starts with `sha256:` (then it must be exactly 64 lowercase hex, else
+    /// `malformed Docker-Content-Digest at {path}`: server data reaches the
+    /// file, D78 / T13 review M2), else `GET` + sha256 of the body.
     async fn digest_from_head(
         &self,
         r: &ImageRef,
@@ -517,7 +519,13 @@ impl RegistryClient {
             .and_then(|v| v.to_str().ok())
             .filter(|d| d.starts_with("sha256:"))
         {
-            return Ok(digest.to_string());
+            return if crate::oci::image_ref::is_sha256_digest(digest) {
+                Ok(digest.to_string())
+            } else {
+                Err(RegError::Unresolved(format!(
+                    "malformed Docker-Content-Digest at {path}"
+                )))
+            };
         }
         let resp = self
             .get_authed(&format!("{base}{path}"), Some(MANIFEST_ACCEPT), r)

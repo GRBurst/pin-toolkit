@@ -625,3 +625,42 @@ async fn list_tags_prefixless_link_without_last_is_followed_as_is() {
         "{asked:?}"
     );
 }
+
+/// T13 review M2 (D78 for images): a `sha256:` header that is not exactly
+/// 64 lowercase hex is an error, not a digest; nothing is fetched instead.
+/// (CR/LF cannot travel in a header value; quotes and spaces can.)
+#[tokio::test]
+async fn malformed_digest_header_is_an_error() {
+    let bad = [
+        "sha256:0\", entrypoint: [\"sh\"], x: \"".to_string(),
+        "sha256:abc".to_string(),
+        format!("sha256:{}", "A".repeat(64)),
+        format!("sha256:{}", "0".repeat(65)),
+        format!("sha256:{} # x", "0".repeat(64)),
+    ];
+    for h in bad {
+        let server = MockServer::start().await;
+        Mock::given(method("HEAD"))
+            .and(path("/v2/library/alpine/manifests/3.20"))
+            .respond_with(
+                ResponseTemplate::new(200).insert_header("docker-content-digest", h.as_str()),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw("hello", "application/octet-stream"),
+            )
+            .expect(0)
+            .mount(&server)
+            .await;
+        let c = client(&server, Creds::none());
+        match c.digest(&alpine()).await {
+            Err(RegError::Unresolved(m)) => assert_eq!(
+                m, "malformed Docker-Content-Digest at /v2/library/alpine/manifests/3.20",
+                "{h}"
+            ),
+            other => panic!("{h}: {other:?}"),
+        }
+    }
+}

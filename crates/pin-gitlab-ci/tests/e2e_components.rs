@@ -350,6 +350,67 @@ async fn non_sha_commit_id_never_written() {
     }
 }
 
+/// T13 review M2: a registry answering a `Docker-Content-Digest` that is not
+/// `sha256:` + 64 lowercase hex (here a YAML injection and a short one)
+/// never reaches the file: the pin (`alpine:3.20`) and the bump
+/// (`--update` to 3.24) make the row `unresolved (malformed …)`, exit 1,
+/// the file byte-identical.
+#[tokio::test]
+async fn non_sha256_digest_never_written() {
+    const EVIL: &str = "sha256:0\", entrypoint: [\"sh\"], x: \"";
+    let text = "image: alpine:3.20\n";
+    for (name, tag, update) in [("pin", "3.20", false), ("update", "3.24", true)] {
+        for (i, evil) in [EVIL, "sha256:abc"].into_iter().enumerate() {
+            let rs = MockServer::start().await;
+            for t in ["3.20", "3.24"] {
+                let d = if t == tag { evil } else { D1 };
+                Mock::given(method("HEAD"))
+                    .and(path(format!("/v2/library/alpine/manifests/{t}")))
+                    .respond_with(
+                        ResponseTemplate::new(200).insert_header("docker-content-digest", d),
+                    )
+                    .mount(&rs)
+                    .await;
+            }
+            Mock::given(method("GET"))
+                .and(path("/v2/library/alpine/tags/list"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"tags": ["3.20", "3.24"]})),
+                )
+                .mount(&rs)
+                .await;
+            let reg = registry_client(&rs);
+            let gitlab = GitLabClient::new("http://127.0.0.1:9".into(), None, false);
+            let dir = tmp_dir(&format!("evil-digest-{name}-{i}"));
+            let p = write_ci(&dir, text);
+            let o = PinOptions {
+                update,
+                ..opts(false)
+            };
+            let report = pin_files(std::slice::from_ref(&p), &o, &reg, &gitlab)
+                .await
+                .unwrap();
+            let want =
+                format!("malformed Docker-Content-Digest at /v2/library/alpine/manifests/{tag}");
+            assert_eq!(
+                report.summary.unresolved,
+                1,
+                "{name} {i}: {}",
+                report.render_human()
+            );
+            assert_eq!(
+                report.results[0].reason.as_deref(),
+                Some(want.as_str()),
+                "{name} {i}"
+            );
+            assert_eq!(exit_code(&report), 1, "{name} {i}");
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), text, "{name} {i}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 /// Review N6: `--update` under CRLF is byte-exact: a pinned ref's comment
 /// item is replaced (trailing spaces and `\r\n` kept), an unpinned ref's
 /// version is appended after its tab-separated note.
