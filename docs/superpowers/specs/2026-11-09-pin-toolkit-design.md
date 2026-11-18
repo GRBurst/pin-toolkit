@@ -916,7 +916,8 @@ programs.pin-toolkit = {
 - As built (M6, D50, D58): `plugins.<name>.settings` is dropped (a `[plugins.*]` table in the global file is a
   `deny_unknown_fields` error). `settings` is a submodule: `freeformType = toml.type` for `json`, `concurrency` and
   the rest (validated by the binary), and a strict `hosts` (`kind` ∈ `gitlab`, `helm-repo`, `oci`; `token-env`,
-  `username-env`, `password-env` must be environment-variable names `[A-Za-z_][A-Za-z0-9_]*`; `ca-file` is a path).
+  `username-env`, `password-env` must be environment-variable names `[A-Za-z_][A-Za-z0-9_]*`; `ca-file` is a path, which
+  the binary requires to be absolute (F3)).
   A value that is not a valid environment-variable name fails evaluation (a well-formed `ghp_…` name is accepted: the rule is names only). Module type errors can echo the offending value to the
   user's terminal (never to the store). The repo-only assertion (`version`, `plugins`, `update`, `release_age`)
   and the enabled-⊆-`passthru.plugins` assertion are kept; a custom package without `.override` fails clearly
@@ -993,7 +994,7 @@ bullet below and D74.
   `/bin/pin-toolkit` and the CA bundle resolve in the image, that `sh -c` runs, and an image size below 10 MB.
   Published to GHCR only: `ghcr.io/grburst/pin-toolkit` (per-arch tags `<ver>-<arch>`, then the index tags; D59).
   The image is pulled by digest (see the README's CI image section); only the index digest is attested (N3, optional follow-up).
-- As built (F3, branch `f3`, commits F3.T1–T3, D74): reqwest uses `rustls-tls-manual-roots` with one
+- As built (F3, branch `f3`, commits F3.T1–T5 and the review fixes, D74): reqwest uses `rustls-tls-manual-roots` with one
   `rustls::ClientConfig` per run (pin-core `net::tls::Tls`, built lazily by `Ctx::tls()` for the registry and the
   GitLab client, never for `config show`). Trust = the bundled `webpki-roots` (always) + the system roots: the
   certificates of `SSL_CERT_FILE` / `SSL_CERT_DIR` (`:`-list) **of the env map** (`ResolverEnv.tls: TlsEnv`, filled by
@@ -1068,7 +1069,7 @@ S ≈ 1–2 tasks, M ≈ 3–4, L ≈ 5+. Each milestone gets its own plan in `d
 | M6 | **Done** (branch `m6-nix-release`, one branch for M1–M7; commits `M1.T1`…`M7.T2`, review fixes `M6-fix:` c7f91e1…c9d9c31; plan `docs/plans/m6-nix-release.md`; D49–D59): flake + crane + checks + HM module (M), GitHub Actions + Cachix (S), releases + container (M). Human prerequisites (O3): GitHub repo, Cachix cache + `CACHIX_AUTH_TOKEN`, GHCR push rights | L | none |
 | DF1 | dogfood: the owner runs pin-toolkit on his real repos (locally via HM, in CI via the container). Each fix from real use is its own commit with reviewed snapshots | part 1 (GitLab smoke pipelines) implemented in `df1-gitlab-smoke` (D60, D61, §8.4 as built), unverified on gitlab.com until the first push (O9); owner-driven dogfooding continues (open) | yes, from real use |
 | G1 | done: gitlab-ci C3b `include: - component:`, literal hosts (alias → V1, D73) | M | yes (new targets) |
-| F3 | **done** (branch `f3`, F3.T1–T3 + docs; D74): native TLS roots + `SSL_CERT_FILE`/`SSL_CERT_DIR` + per-host `ca-file` (§8.4 as built); its `CI_JOB_TOKEN` half moved to M5d (D37) | S (built as M) | yes, documented |
+| F3 | **done** (branch `f3`, F3.T1–T5 + review fixes; D74): native TLS roots + `SSL_CERT_FILE`/`SSL_CERT_DIR` + per-host `ca-file` (§8.4 as built); its `CI_JOB_TOKEN` half moved to M5d (D37) | S (built as M) | yes, documented |
 | M4b-2 | component/include `--update` (GitLab tags list, `order_by=version`), comment-aware re-pin (`existing_comment`), verify in `--check`, GitLab tag dates for release age | M | yes |
 | M7 | gitlab-ci `helm-oci` (C5): script-line shell tokenizer, OCI chart resolver (`+`→`_`, Accept, helm config mediaType check) | M | new kind |
 | M8a | helm plugin skeleton + values images (H2, H3 digest-key form, O2) on `core::yaml` with template masking (§6.9) | M–L | new plugin |
@@ -1263,5 +1264,20 @@ Open for the owner: retiring the oracle, decided after DF1 (D29).
   - A `ca-file` is per host **name**, not per port: `[hosts."r.example:5000"]` also covers `r.example:443`. IPv6
     literals cannot be `[hosts]` keys (`valid_gitlab_host`), so no `ca-file` for them.
   - Client certificates (mTLS) and certificate pinning are not supported.
+  - Docker Hub: a `ca-file` applies to the host name connected to (`registry-1.docker.io`, `auth.docker.io`,
+    `hub.docker.com`), never to the canonical `docker.io` key, which is not mapped (review L1: documented in the
+    README instead; mapping one key to three names would widen a CA's scope silently). A self-signed `CA:TRUE`
+    server certificate as its own `ca-file` is refused by webpki (`CaUsedAsEndEntity` → `TLS: invalid
+    certificate`); README note only, no dedicated phrase (review L3).
+  - aarch64-darwin (review L6): the new native dependency `security-framework` (keychain loader of
+    `rustls-native-certs`) is only evaluated locally (`nix flake check --no-build --all-systems`); this machine has
+    no darwin builder (`nix build .#packages.aarch64-darwin.default` cannot run here). The first `macos-15` CI run
+    builds and tests it, including `private_ca_untrusted_by_default` against the real keychain loader. Watch it.
+  - Test fixtures (review nit, not done): `TestCa` exists twice (the `net::tls` unit tests and
+    `tests/tls_support/mod.rs`), and pin-toolkit's `tests/tls.rs` includes pin-core's `tests/tls_support` by a
+    cross-crate `#[path]`. The fix is a pin-core `test-support` module (`pin_core::testing`: `TestCa`,
+    `tls_proxy`) with rcgen/tokio-rustls as optional deps of that feature; `scratch()` uses
+    `CARGO_TARGET_TMPDIR`, which a lib build does not have, so it stays per test crate. Deferred: it changes
+    pin-core's feature set (feature-matrix and D38 checks) for a test-only nicety.
   - The host-normalisation carry-over (M5e') still applies to the other `[hosts]` uses; the `ca-file` lookup is
     already case-insensitive.

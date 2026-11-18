@@ -90,6 +90,15 @@ impl CaCerts {
         })
     }
 
+    /// Certificates as given, unchecked (tests of the build-error path).
+    #[cfg(all(test, feature = "oci", feature = "gitlab"))]
+    pub(crate) fn unchecked(path: &str, certs: Vec<CertificateDer<'static>>) -> Self {
+        Self {
+            path: path.into(),
+            certs,
+        }
+    }
+
     /// The file the certificates came from.
     pub fn path(&self) -> &Path {
         &self.path
@@ -304,11 +313,11 @@ mod client {
                         .map_err(|_| format!("tls: {}: invalid certificate", ca.path.display()))?;
                 }
                 trace.emit(|| {
-                    format!(
-                        "tls {key}: ca-file {} ({} certificates)",
-                        ca.path.display(),
-                        ca.count()
-                    )
+                    let count = match ca.count() {
+                        1 => "1 certificate".to_string(),
+                        n => format!("{n} certificates"),
+                    };
+                    format!("tls {key}: ca-file {} ({count})", ca.path.display())
                 });
             }
             Self::new(roots, hosts)
@@ -699,7 +708,7 @@ mod tests {
             ));
             assert_eq!(
                 lines.lock().unwrap()[1],
-                "tls Registry.Example.com:5000: ca-file /corp.pem (1 certificates)"
+                "tls Registry.Example.com:5000: ca-file /corp.pem (1 certificate)"
             );
         }
 

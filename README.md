@@ -707,6 +707,21 @@ GitLab CI/CD *file* variable).
   case — whichever client connects (registry, token endpoint, GitLab
   API). A redirect or token realm on another host does not trust it,
   unless that host has its own `ca-file`.
+- The `[hosts]` key of a `ca-file` is the host name the client
+  **connects to**. Docker Hub references (`alpine`, `docker.io/…`)
+  connect to `registry-1.docker.io`, `auth.docker.io` (tokens) and
+  `hub.docker.com` (the Hub API), so a `[hosts."docker.io"]` `ca-file` is
+  never used and the lookup fails with `TLS: unknown certificate issuer`.
+  Key the CA under those host names, or — e.g. behind a TLS-inspecting
+  proxy, which re-signs every host — name it in `SSL_CERT_FILE`.
+- A `ca-file` holds the **issuing CA**, not a self-signed server
+  certificate marked `CA:TRUE` (the default of `openssl req -x509`):
+  such a certificate is refused as the server's own certificate
+  (`TLS: invalid certificate`), unlike Docker, Go or curl. Sign the
+  server certificate with a CA and put the CA in the `ca-file`, or make
+  the self-signed certificate without `CA:TRUE` (e.g. `openssl req -x509
+  … -addext basicConstraints=critical,CA:FALSE`); then it can be its
+  own `ca-file`.
 - Every `ca-file` is read at the start of a run (`config show` never
   reads it). An unreadable file, invalid PEM, a file without a
   certificate or an unusable certificate exits `2`, naming the file but
@@ -716,7 +731,7 @@ GitLab CI/CD *file* variable).
   (exit `1`) with a fixed reason at the end of the message, e.g.
   `error sending request: TLS: unknown certificate issuer`; the others
   are `certificate not valid for this host`, `certificate expired`,
-  `certificate not valid yet`, `certificate revoked`,
+  `certificate not valid yet`,
   `invalid certificate` and `handshake failed`.
 
 ## Debugging (--debug)
@@ -736,7 +751,7 @@ one line.
 | TLS error | `http HEAD https://registry.example.com/v2/app/manifests/1 -> error: error sending request: TLS: unknown certificate issuer` |
 | TLS roots | `tls roots: 118 bundled + 1 from SSL_CERT_FILE /etc/ssl/corp.pem` (or `from the platform store (or the process SSL_CERT_FILE/SSL_CERT_DIR)` when neither variable is set: an empty or non-UTF-8 one is still read by the platform loader; `(2 unusable)` appended for skipped certificates) |
 | unusable roots | `tls roots: /etc/ssl/corp.pem: missing` (or `unreadable`), `tls roots: SSL_CERT_FILE /etc/ssl/corp.pem: invalid PEM` |
-| host CA file | `tls registry.example.com: ca-file /etc/ssl/corp.pem (1 certificates)` |
+| host CA file | `tls registry.example.com: ca-file /etc/ssl/corp.pem (1 certificate)` |
 | retry | `retry registry-1.docker.io: 429, attempt 2/4 in 1.0s (retry-after)` |
 | give up | `retry registry-1.docker.io: 429, giving up (Retry-After 3600s over the 30s cap)` |
 | cooldown | `cooldown registry-1.docker.io: waiting 0.5s` |

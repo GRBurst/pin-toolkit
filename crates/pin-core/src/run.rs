@@ -61,7 +61,7 @@ pub enum GitlabAuth {
 }
 
 impl GitlabAuth {
-    /// `(token, is_job_token)`, the `GitLabClient::try_new` arguments.
+    /// `(token, is_job_token)`, the `GitLabClient::try_with_tls` arguments.
     pub fn into_parts(self) -> (Option<String>, bool) {
         match self {
             GitlabAuth::Anonymous => (None, false),
@@ -738,14 +738,15 @@ impl Ctx {
     /// The GitLab clients, one per `env.gitlab.resolve_set()` host, each
     /// with the credential [`GitlabEnv::auth_for`] binds to it (D31, D37,
     /// spec §7.3 `[hosts]`) and `env.net`; built on first use, a
-    /// construction error (`gitlab: {host}: {e}`) is cached. Each build
-    /// emits `creds gitlab {host}: {source}` (D66; never the value).
+    /// construction error (`gitlab: {host}: {e}`, or the run's `tls: …`)
+    /// is cached. Each build emits `creds gitlab {host}: {source}` (D66;
+    /// never the value).
     #[cfg(feature = "gitlab")]
     pub(crate) fn gitlab(&self) -> Result<&GitLabHosts, &str> {
         self.gitlab
             .get_or_init(|| {
                 let g = &self.env.gitlab;
-                let tls = self.tls().map_err(|e| format!("gitlab: {e}"))?;
+                let tls = self.tls()?;
                 let mut clients = BTreeMap::new();
                 for host in g.resolve_set() {
                     let (auth, source) = g.auth_source(&host);
@@ -1332,6 +1333,22 @@ mod resolver_tests {
             .collect::<Vec<_>>(),
             "{lines:?}"
         );
+    }
+
+    /// F3 review nit: a TLS build error reads the same for the registry
+    /// and the GitLab clients (`tls: …`, not `gitlab: tls: …`).
+    #[test]
+    fn tls_build_error_same_text_for_every_client() {
+        let mut env = env();
+        env.tls.cert_file = Some("/nonexistent/pin-f3/ssl.crt".into());
+        env.tls.host_cas.insert(
+            "h.example".into(),
+            crate::net::tls::CaCerts::unchecked("/bad.pem", vec![vec![1, 2, 3].into()]),
+        );
+        let ctx = Ctx::new(Default::default(), 0, env);
+        let want = "tls: /bad.pem: invalid certificate";
+        assert_eq!(ctx.oci().err(), Some(want));
+        assert_eq!(ctx.gitlab().err(), Some(want));
     }
 
     async fn run_fake(test: &str, fake: &Fake, ctx: &Ctx) {

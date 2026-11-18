@@ -161,7 +161,6 @@ fn tls_why(e: &rustls::Error) -> &'static str {
             }
             C::Expired | C::ExpiredContext { .. } => "certificate expired",
             C::NotValidYet | C::NotValidYetContext { .. } => "certificate not valid yet",
-            C::Revoked => "certificate revoked",
             _ => "invalid certificate",
         },
         _ => "handshake failed",
@@ -910,7 +909,8 @@ mod tests {
             (C::NotValidForName, "certificate not valid for this host"),
             (C::Expired, "certificate expired"),
             (C::NotValidYet, "certificate not valid yet"),
-            (C::Revoked, "certificate revoked"),
+            // No CRLs are configured: never produced, so no own words.
+            (C::Revoked, "invalid certificate"),
             (C::BadSignature, "invalid certificate"),
         ];
         for (c, want) in rows {
