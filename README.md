@@ -448,6 +448,18 @@ an error too (`bare CR line endings are not supported`).
 `--check` is meant as a CI gate: exit `1` when a run would change a file,
 nothing is written, and `0` again after a pin run.
 
+**Behaviour changes (M4b-2).** `--check` now verifies a pinned
+component/include SHA against its version comment, so two cases that
+passed before can turn it red (exit `1`):
+
+- a one-word comment after a pinned SHA is read as its version: a stray
+  `…@<sha>  # TODO` or `# pinned` becomes
+  `unresolved (… not found (no tag or branch))`;
+- a branch include (`ref: <sha>  # main`, as pin-toolkit writes it) is
+  re-resolved on every run and is `pinned` whenever the branch has moved.
+
+Details: [Components & includes](#components--includes).
+
 ## Configuration
 
 Settings come from five layers, each overriding the one before:
@@ -848,7 +860,10 @@ Renovate does not read these forms, so pin-toolkit is their only updater.
 Not bumped: branches (`@main`, `ref: main` — re-pinned to the branch
 head), catalog-managed versions (`~latest`, `1.0`), and SHAs without a
 version comment (left as they are). A failing tag list is
-`unresolved (tag list: <reason>)`, as for images.
+`unresolved (tag list: <reason>)`, as for images; so is a list of more
+than 10000 tags (100 pages; `tag list: more than 10000 tags`). A GitLab
+answer whose commit id is not a 40-hex SHA is never written:
+`unresolved (gitlab api: malformed response)`.
 
 #### Differences from the old pipeline
 
