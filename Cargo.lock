@@ -1072,6 +1072,7 @@ name = "pin-core"
 version = "0.1.1"
 dependencies = [
  "rcgen",
+ "regex",
  "reqwest",
  "rustls",
  "rustls-native-certs",
