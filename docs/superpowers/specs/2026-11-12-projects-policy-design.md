@@ -490,7 +490,7 @@ global and repo. Fold rules per key (rev. 3, PD34):
   (§8.4). With closest layer first, a repository's `[pin]` already overrides every group rule
   for the settings it sets (designer's call: replacing would also drop group rules for
   settings the repository never mentions).
-- `plugins.<id>.sources` (variable design): merges per key; the nearest layer's entry is tried first and the shadowed entries of farther layers are kept (V §6.5 passes over a repository-layer entry for a followed-file want). (rev. 5, review r4 M1; spot-check L2)
+- `plugins.<id>.sources` (variable design): merges per key; the nearest layer's entry is tried first and the shadowed entries of farther layers are kept (V §5.3 `Source` lookup passes over a repository-layer entry for a followed-file want). (rev. 5, review r4 M1; spot-check L2)
   Each entry keeps its layer: a URL from the repository layer applies only to includes written
   in the repository's own files, never to an address in a followed file (V VD59).
 
