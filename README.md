@@ -695,7 +695,8 @@ GitLab CI/CD *file* variable).
 
 - A missing or unreadable `SSL_CERT_FILE` or `SSL_CERT_DIR` is not an
   error: the bundled roots remain, and `--debug` says what was loaded
-  (`tls roots: …`). `NIX_SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and
+  (`tls roots: …`). (An empty `SSL_CERT_FILE` also leaves only the
+  bundled roots: the platform store is skipped.) `NIX_SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and
   `CURL_CA_BUNDLE` are not read (only passed to credential helpers).
 - A `ca-file` holds one or more PEM `CERTIFICATE` blocks (other blocks
   are skipped; DER is not supported). It is trusted in addition to the

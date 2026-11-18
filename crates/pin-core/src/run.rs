@@ -1307,19 +1307,31 @@ mod resolver_tests {
     }
 
     /// F3: one TLS build per run, shared by the registry and GitLab
-    /// clients (one `tls roots` line).
+    /// clients (one set of `tls roots` lines). `SSL_CERT_FILE` is set in
+    /// the env map, so the platform store (whose loader also consults the
+    /// process env, e.g. the Nix sandbox's `/no-cert-file.crt`) is not read.
     #[test]
     fn tls_built_once_per_run() {
         let (trace, lines) = collecting();
         let mut env = env();
         env.net.trace = trace;
+        env.tls.cert_file = Some("/nonexistent/pin-f3/ssl.crt".into());
         let ctx = Ctx::new(Default::default(), 0, env);
         assert!(ctx.oci().is_ok());
         assert!(ctx.gitlab().is_ok());
         let lines = lines.lock().unwrap();
         let tls: Vec<_> = lines.iter().filter(|l| l.starts_with("tls ")).collect();
-        assert_eq!(tls.len(), 1, "{lines:?}");
-        assert!(tls[0].starts_with("tls roots: "), "{lines:?}");
+        let bundled = webpki_roots::TLS_SERVER_ROOTS.len();
+        assert_eq!(
+            tls,
+            [
+                "tls roots: /nonexistent/pin-f3/ssl.crt: missing".to_string(),
+                format!("tls roots: {bundled} bundled + 0 from SSL_CERT_FILE /nonexistent/pin-f3/ssl.crt"),
+            ]
+            .iter()
+            .collect::<Vec<_>>(),
+            "{lines:?}"
+        );
     }
 
     async fn run_fake(test: &str, fake: &Fake, ctx: &Ctx) {
