@@ -1,16 +1,19 @@
 # Projects, group config, pinning policy, trust and verbosity: design
 
-Status: rev. 6, approved by the owner with additions (round 6) · 2026-11-13 · branch `vars`
+Status: rev. 7 (rev. 6 was approved by the owner with additions, round 6; rev. 7 applies the
+review `design-review-r6.md` and awaits approval) · 2026-11-13 · branch `vars`
 (rev. 3 read the code at `fda6286`, DF1 latest; rev. 4: G1 lands first; rev. 5: V1's baseline
 is the commit V1a starts from, which contains G1 and the M-P/M-O/M-C snapshot changes, V §15.1;
 rev. 6: resolve-anyway settings, remote reads off by default, verbose notices for variables
-not resolved)
+not resolved; rev. 7: the M4b-3 moved-tag guard's settings, reason class and Releases API,
+wording fixes)
 Main spec: `docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` ("spec", D1–D72; G1 adds D73).
 Sibling: `docs/superpowers/specs/2026-11-12-variable-resolution-design.md` ("variable design",
-cited *V §n*, decisions VD1–VD68). The variable design uses this document's project boundary
+cited *V §n*, decisions VD1–VD70). The variable design uses this document's project boundary
 (§5, §9.1), pinning policy and decision interface (§8, §9.3), defaults (§7, §9.5), `follow`
 (§9.6), diagnostics and end-of-run summary (§10) and trust settings (§11); (rev. 6) the
-resolve-anyway settings (§8.10) and the remote-read switches (§9.9).
+resolve-anyway settings (§8.10) and the remote-read switches (§9.9); (rev. 7) the moved-tag
+guard's settings and defaults (§7.1, §8.6, §11.6) and its reason class (§10.6).
 Owner input: `.superpowers/sdd/2026-11-12-variables/notes.md`, rounds 2, 2b, 3, 4, 5 and 6
 (later rounds override earlier text). Reviews: `design-review.md`, `design-review-r3.md` (same
 directory). Policy answers: `open-questions-policy.md`, `open-questions-r3.md` (rev. 4: every
@@ -26,6 +29,26 @@ variable design has its own G/S IDs).
 
 ---
 
+## Revision 7 (2026-11-13): change log
+
+Input: the Opus review `design-review-r6.md` (M4, L2, L3, L7, L8, L9; H1, M1, M2, L1, L4–L6
+are V's) and main's decisions on it. V's rows are R7-n (V's change log). New decisions
+PD52–PD55; revised ones say "(rev. 7)". Nothing is applied for O-2, O-3 (the review's M3) and
+L10: they are listed in §16 for the owner.
+
+| # | Finding | Change | By | Where |
+|---|---|---|---|---|
+| P7-1 | M4 (a): `unresolved (tag moved: …)` of the M4b-3 moved-tag guard had no reason class | new reason class `moved` (10 classes now) and warning class `moved`; `unresolved (releases: …)` is `error`; the summary gets a `moved` line (first in the order, with the hint to verify the move and re-run with `--accept-moved`); a warn-level move is a warning of class `moved`, a quiet one a `verbose` note; PT-V11 lists the class, new PT-V14 | main | §10.2, §10.3, §10.6, §13.2, §13.4, PD43, PD53 |
+| P7-2 | M4 (b): the guard's settings had no place in the migration, defaults or layers | `[release_age] releases`/`undated` become `[pin] release-age-releases`/`release-age-undated` (env names unchanged, no CLI flag); `[moved_tags]` stays its own table (`git_exact`, `image_exact`, `floating`, `rules`) with `PIN_TOOLKIT_MOVED_*` and `--accept-moved` unchanged, in the group, repository, env and CLI layers (not global, PN4); the three actions, `releases = true` and `undated = unknown` move into `defaults.rs` (one defaults module); M-C migrates them | main; designer (names, group layer, keeping `[moved_tags]`) | §7.1, §8.1, §8.6, §8.8, §8.9, §11.6, §17, §18, PD52 |
+| P7-3 | M4 (b): `-v` | M4b-3 builds `-v`/`--verbose` and `PIN_TOOLKIT_VERBOSITY` (`default`, `verbose`) first; M-O extends them (`quiet`, `-q`, the global key, `debug` rules) instead of adding them | main | §10.1, §17 |
+| P7-4 | M4 (c): the Releases API list is a core lookup | stated under "Not affected" in §9.9, in the §11.1 table and in the no-request property of §13.3 (same host, client and credentials as the tag list; only under `--update` with `min-age-days > 0`) | main | §9.9, §11.1, §13.3, PD54 |
+| P7-5 | L2: "no local copy" is also printed when a copy exists but cannot serve the file | the "not read" texts use `<local>` (V §6.1): `no local copy` or the first local failure | review | §9.9, §10.2, §10.6 |
+| P7-6 | L3: `trust-gitlab-registry` silently does nothing in a local self-managed run with `own-path-api` off | said in §11.4; one warning (class `config`) when the key is set and has no effect | review; designer (a warning, not a note) | §11.4, §10.2, PD55 |
+| P7-7 | L7 | the A3 note is one per (site, name, reason) | review | §10.2 |
+| P7-8 | L8 | `-match` is anchored, the guard's `rules` are an unanchored search; both stated side by side in §8.10 and the README | review | §8.10, §12.3, PD48 |
+| P7-9 | L9 | "no default depends on CI any more" corrected: `ByCi` is gone, but PD33 and PD44 still depend on CI | review | §7.1 comment, P6-3 |
+| P7-10 | M3 (= O-3), O-2, L10 | **not applied**; owner's answers pending. Each is listed with the review's recommendation and what changes if yes or no | main | §16 |
+
 ## Revision 6 (2026-11-13): change log
 
 Input: owner round 6 (notes.md): both designs approved with three additions, A1 (resolve
@@ -37,7 +60,7 @@ live in V (§5.9, VD64–VD68).
 |---|---|---|---|---|
 | P6-1 | A1 | `[pin.resolve-anyway]`: per case an on/off key and a `-match` regex (Rust `regex`, whole name); defaults off and empty in `defaults::RESOLVE_ANYWAY`; group and repository layers (not global, PN4; no env, no CLI, as `pin.own`); not leak-capable (V's leak guard runs after it) | owner; designer (layers, regex form) | §0, §7.1, §8.8, §8.9, §8.10, §11.1, §11.6, PT-C21, PD48 |
 | P6-2 | A2 | Every remote read for resolution has a switch, default off: `api-includes`, `api-sources`, `api-downstream`, `check-upstream`, `own-path-api`; env and presence-only CLI each; settable in every layer. Registry lookups and the ref resolution of a pinned reference are not affected | owner; designer (names, layers) | §0, §3, §7.1, §9.2, §9.6, §9.9, §11.1, §11.2, §11.6, §12, PT-C22, PD49, PD50 |
-| P6-3 | A2, O-1 | `check-upstream` defaults off everywhere (supersedes rev. 4's "on outside CI"); the global config may set it (O-1 = yes); `ByCi` removed (no default depends on CI any more) | owner | §7.1, §9.8, §11.6, §16, PD24 |
+| P6-3 | A2, O-1 | `check-upstream` defaults off everywhere (supersedes rev. 4's "on outside CI"); the global config may set it (O-1 = yes); `ByCi` removed (no plugin default depends on CI any more; rev. 7, L9: PD33 and PD44 still do) | owner | §7.1, §9.8, §11.6, §16, PD24 |
 | P6-4 | A2 | `own-path-api` off: the derived own path is unknown on a self-managed host in a local run (gitlab.com and GitLab CI unchanged); a `verbose` note replaces the `trust` warning when the switch is the reason | owner; designer (note) | §10.2, §11.2, PT-C12 |
 | P6-5 | A3 | `-v` (or `verbosity = "verbose"`): one note per variable found but not resolved, with the reason; no new key; default output and JSON unchanged | owner; designer (no new key) | §10.2, PT-V13, PD51 |
 | P6-6 | A2 | Summary class `follow` also covers "a remote read is off" | designer | §10.6 |
@@ -160,6 +183,9 @@ rules, `off` rows, `where_off`. Revision 1: first draft.
    variables (Files API, `sources` URLs, downstream files, check-upstream, the projects API
    for the own path) is off by default; local only is the default. **`-v`** prints a note
    for every variable found but not resolved.
+9. (rev. 7) **Moved-tag guard** (the M4b-3 milestone, built before this design): its settings
+   take the places of §7.1 (defaults), §8.6 (migration) and §11.6 (layers); its blocked rows
+   have the reason class `moved` (§10.6); its Releases API list is a core lookup (§9.9).
 
 ---
 
@@ -614,6 +640,7 @@ New module `crates/pin-toolkit/src/defaults.rs` (the composition root; it alread
 //! plus the README block (checked by tests/readme_defaults.rs).
 use pin_core::policy::{BaseSettings, Settings, Style, Where, Whose};
 use pin_core::run::AgePolicy;
+use pin_core::moved::MoveAction;                        // rev. 7 (PD52): M4b-3 moved-tag guard
 
 pub enum Verbosity { Quiet, Default, Verbose, Debug }   // Debug only via --debug/PIN_TOOLKIT_DEBUG
 
@@ -639,6 +666,8 @@ pub const PIN: BaseSettings = BaseSettings {
     update_major: false,
     min_age_days: 0,
     release_age_unknown: AgePolicy::Allow,
+    release_age_releases: true,                // rev. 7 (PD52): ask the Releases API when a tag has no date
+    release_age_undated: Undated::Unknown,     // rev. 7 (PD52): `Unknown` | `CommitDate` (M4b-3's names)
 };
 /// Default rules, lowest precedence among rules (layer `default`).
 /// Empty: `variable-part` is on (owner, round 2b). Turning it off is this one line:
@@ -674,6 +703,16 @@ pub const PUBLIC_REGISTRIES: &[&str] = &["docker.io", "registry.hub.docker.com",
     "nvcr.io", "cgr.dev", "registry.access.redhat.com", "registry.redhat.io",
     "docker.elastic.co", "lscr.io"];
 
+// ---- Moved tags (rev. 7, PD52; M4b-3 moved-tag guard) ----
+/// The action per (family, class) when a pinned tag now resolves elsewhere. M4b-3 keeps them
+/// as `pin_core::moved::DEFAULT_GIT_EXACT` etc. until M-C moves them here (PD16: the type
+/// system then rejects a default defined anywhere else, so `MovedSpec` has no `Default`).
+pub const MOVED_GIT_EXACT: MoveAction = MoveAction::Block;
+pub const MOVED_IMAGE_EXACT: MoveAction = MoveAction::Warn;
+pub const MOVED_FLOATING: MoveAction = MoveAction::Quiet;
+/// `[moved_tags] rules`: ordered `{ match = '<regex>', action }` entries; none by default.
+pub const MOVED_RULES: &[(&str, MoveAction)] = &[];
+
 // ---- Output (§10; rev. 3) ----
 /// End-of-run summary on stderr (§10.6).
 pub const SUMMARY: bool = true;
@@ -705,7 +744,8 @@ pub struct PluginDefaults {
     pub api_sources: Option<bool>,    // rev. 6: `sources` URL entries
     pub api_downstream: Option<bool>, // rev. 6: downstream root files over the API
 }
-// rev. 6: `ByCi` (rev. 4) is removed: no default depends on PD33's CI test any more.
+// rev. 6: `ByCi` (rev. 4) is removed: no plugin default depends on CI any more. (rev. 7, L9)
+// Two behaviours still do: PD33 (group config ignored in CI) and PD44 (global config read in CI only when named).
 pub const PLUGINS: [PluginDefaults; 3] = [
     PluginDefaults { id: "gitlab-ci", run: true,
         files: &[".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"],
@@ -718,6 +758,8 @@ pub const PLUGINS: [PluginDefaults; 3] = [
 ];
 pub fn plugin(id: &str) -> &'static PluginDefaults;   // panics on an id not in KNOWN (test-covered)
 ```
+
+(Rev. 7: `Undated` is M4b-3's `pin_core::run` enum for `release_age.undated`.)
 
 Removed in rev. 3: `OWN` and `NEVER_IMPLICITLY_OWN` (replaced by the trust constants, §11),
 the `VERSION_PROBES` cap (§8.7, floating-tag conversion deferred). `Verbosity` lives in
@@ -761,6 +803,8 @@ update = false                     # = --update
 update-major = false               # = --update-major
 min-age-days = 0                   # = --min-age-days
 release-age-unknown = "allow"      # "allow" | "block"
+release-age-releases = true        # rev. 7 (PD52): ask the Releases API for an undated tag
+release-age-undated = "unknown"    # rev. 7: "unknown" | "commit-date" (what an undated tag counts as)
 own = ["registry.example.com/teamc"] # rev. 4 (PD45): also `own` for `whose`; never a safe destination
 
 [[pin.rules]]                      # a category: ≥ 1 selector, ≥ 1 setting
@@ -897,7 +941,10 @@ matches(r, s)   = (r.what  ∈ {∅, s.plugin, s.plugin:s.kind})
 ```
 
 `Decision = { style: Style, update: UpdatePolicy, rule }` (UpdatePolicy unchanged:
-`enabled, allow_major, min_age_days, unknown_age`).
+`enabled, allow_major, min_age_days, unknown_age`; rev. 7, PD52: plus M4b-3's `releases` and
+`undated`, which `[pin]` now sets). The moved-tag guard's `MovedPolicy` is not part of `Decision`:
+it is one value per run (its rules are regexes over the full reference), passed to `decide_ref`
+as M4b-3 built it.
 
 Kind pre-filter: `kind_off(p, k) = ∀ w ∈ {literal, variable, variable-part}, ∀ o ∈ {own,
 third-party}: decide(p, k, w, o).style = off`. `Selection.kinds` is built from it, so a plugin
@@ -926,6 +973,11 @@ still counts in the variable design's sharing rules (VD35).
 | `[update] major = X` | `[pin] update-major = X` |
 | `[release_age] min_days = N` | `[pin] min-age-days = N` |
 | `[release_age] unknown = A` | `[pin] release-age-unknown = A` |
+| (rev. 7, PD52) `[release_age] releases = X` (M4b-3) | `[pin] release-age-releases = X` |
+| (rev. 7) `[release_age] undated = U` (`unknown` or `commit-date`) | `[pin] release-age-undated = U` |
+| (rev. 7) `PIN_TOOLKIT_RELEASE_AGE_RELEASES`, `PIN_TOOLKIT_RELEASE_AGE_UNDATED` | unchanged names; they set the `[pin]` field of the env layer; no CLI flag (as in M4b-3) |
+| (rev. 7) `[moved_tags] git_exact`, `image_exact`, `floating`, `rules` (M4b-3) | unchanged: `[moved_tags]` stays its own table (the entries are regexes over the full reference, not `what`/`where`/`whose` selectors); layers in §11.6 |
+| (rev. 7) `PIN_TOOLKIT_MOVED_GIT_EXACT`, `…_MOVED_IMAGE_EXACT`, `…_MOVED_FLOATING`, `--accept-moved` | unchanged (no env twin for the flag) |
 | `[plugins.P] kinds = { K = false }` | `[[pin.rules]] what = "P:K"`, `style = "off"` |
 | `kinds = { K = true }` | nothing (default) |
 | `--kind P:K=off` / `=on` | `--pin P:K=off` / `--pin P:K=digest` |
@@ -933,8 +985,9 @@ still counts in the variable design's sharing rules (VD35).
 | global config: no `[update]` | no `[pin]` |
 
 Old keys are unknown keys now, but with a pointer (cheap, not a compat layer; PD21):
-``{path}: `update` moved to [pin] (see README "Pinning policy")``; same for `release_age` and
-`plugins.<id>.kinds`.
+``{path}: `update` moved to [pin] (see README "Pinning policy")``; same for `release_age` (rev. 7:
+including `releases` and `undated`, which name `release-age-releases`/`release-age-undated`) and
+`plugins.<id>.kinds`. `[moved_tags]` is not an old key and keeps its name (PD52).
 
 ### 8.7 `style` per kind
 
@@ -983,6 +1036,8 @@ pin.update = false  # default
 pin.update-major = false  # default
 pin.min-age-days = 0  # default
 pin.release-age-unknown = allow  # default
+pin.release-age-releases = true  # default
+pin.release-age-undated = unknown  # default
 pin.own = []  # default
 pin.rules[0] = {what = "gitlab-ci:include", style = "off"}  # group
 pin.rules[1] = {whose = "third-party", min-age-days = 7}  # repo
@@ -992,7 +1047,10 @@ pin.resolve-anyway.different-artifacts-match = "^SVC_VERSION$"  # repo
 ```
 
   (rev. 6) The ten `pin.resolve-anyway.*` lines (§8.10) follow the rules, in the order of
-  V §5.9's table.
+  V §5.9's table. (rev. 7, PD52) M4b-3's lines `moved-tags.git-exact = block  # default`,
+  `moved-tags.image-exact = warn`, `moved-tags.floating = quiet` and `moved-tags.rules = []`
+  keep their names and follow them; `release-age.releases`/`release-age.undated` become the
+  two `pin.release-age-*` lines above.
   `pin.rules` lines are in ascending precedence (§8.4); `pin.rules = []` when there are none.
   Values are inline TOML (round-trippable, a step on the §14.1 carry-over). Trust lines: §11.6.
 
@@ -1005,9 +1063,11 @@ pub enum Style { Digest, Version, Off }
 pub struct What { pub plugin: String, pub kind: Option<String> }
 pub struct Settings { pub style: Option<Style>, pub update: Option<bool>,
     pub update_major: Option<bool>, pub min_age_days: Option<u64>,
-    pub release_age_unknown: Option<AgePolicy> }            // Settings::NONE
+    pub release_age_unknown: Option<AgePolicy>,
+    pub release_age_releases: Option<bool>, pub release_age_undated: Option<Undated> } // rev. 7 (PD52); Settings::NONE
 pub struct BaseSettings { pub style: Style, pub update: bool, pub update_major: bool,
-    pub min_age_days: u64, pub release_age_unknown: AgePolicy }
+    pub min_age_days: u64, pub release_age_unknown: AgePolicy,
+    pub release_age_releases: bool, pub release_age_undated: Undated }   // rev. 7 (PD52)
 pub struct Rule { pub what: Option<What>, pub where_: Option<Where>, pub whose: Option<Whose>,
     pub set: Settings, pub key: (u16, u8, u8, u16), pub label: String /* §8.4, e.g. "pin.rules[1] in repo" */ }
 pub struct Location { pub host: String, pub port: Option<u16>, pub path: String,
@@ -1067,6 +1127,14 @@ unseen-include-match = ""
   `pin-core`). An invalid regex is a config error of the file's projects (§5.8):
   ``{path}: pin.resolve-anyway.other-readers-match: invalid regex ({msg})``. Unknown keys are
   refused (`deny_unknown_fields`).
+- (rev. 7, review L8) Two regex conventions exist, and the README shows them side by side.
+  M4b-3 made `regex` a direct dependency of `pin-core` already (so this bullet adds no
+  dependency). Its `[moved_tags] rules` `match` is an **unanchored search** over the full
+  reference (`^docker\.io/library/` anchors it by hand); a `-match` here is **anchored**: it
+  must match the whole variable name (`^(?:<regex>)$`). One is a pattern over a reference
+  text, the other a name filter; the difference is stated rather than unified because M4b-3's
+  `match` is already built and a name filter that matches inside a name (`TAG` in `IMAGE_TAG`)
+  would pin variables the owner did not list.
 - Layers (PD48): group and repository files, like `[pin]`; not the global config (PN4: the
   same repository gives the same writes for everyone who runs it); no env and no CLI
   (designer's call, as `pin.own`, PD45: one surface; `--dry-run` shows the effect).
@@ -1179,19 +1247,30 @@ copy, and `api-includes` only for files that have none (V VD66).
 Owner: everything remote that serves only to resolve variables is off by default; local
 only is the default. Each such read has its own switch (V §6.1 and VD66 give the outcome of
 each when it is off). Not affected: the tool's core lookups, which existed before variables:
-registry digest and tag lookups, and the GitLab ref resolution of an include, component or
-project reference being pinned (spec §6; M4b-2's tag list).
+registry digest and tag lookups, the GitLab ref resolution of an include, component or
+project reference being pinned (spec §6; M4b-2's tag list) and (rev. 7, review M4 c, PD54) the
+M4b-3 moved-tag guard's Releases API list
+(`GET /projects/:id/releases?order_by=created_at&sort=desc&per_page=100&page=n`): it asks the
+same host with the same client and credentials as the tag list, and only under `--update`
+with `min-age-days > 0` (and `release-age-releases` on) for a candidate the tag list gives no
+date. A fixture that runs `--update` with an age guard therefore sees these requests in every
+variant; the no-request property (§13.3) lists them.
 
 | Remote read (V) | Key | Env (boolean) | CLI (presence-only, forces on) | Default | When off |
 |---|---|---|---|---|---|
-| Files API for a followed `project:`/`component:` include, and the includes inside a file read that way, when no local source serves it (V §6.1 source 4; S22) | `[plugins.gitlab-ci] api-includes` | `PIN_TOOLKIT_API_INCLUDES` | `--api-includes` | `false` | the include is not read: `include <label> is not read (no local copy; api-includes = false)`; V VD5 skips the pipeline's variable uses; a `verbose` note, no warning |
+| Files API for a followed `project:`/`component:` include, and the includes inside a file read that way, when no local source serves it (V §6.1 source 4; S22) | `[plugins.gitlab-ci] api-includes` | `PIN_TOOLKIT_API_INCLUDES` | `--api-includes` | `false` | the include is not read: `include <label> is not read (<local>; api-includes = false)`; V VD5 skips the pipeline's variable uses; a `verbose` note, no warning |
 | `[plugins.gitlab-ci.sources]` URL entries (V §6.1 source 1) | `[plugins.gitlab-ci] api-sources` | `PIN_TOOLKIT_API_SOURCES` | `--api-sources` | `false` | the URL entry is passed over with a `verbose` note `sources entry <P>: <url> is not used (api-sources = false)`; the next source is tried (local copies, then `api-includes`) |
-| Downstream `trigger: project` root files over the API (V §6.3) | `[plugins.gitlab-ci] api-downstream` | `PIN_TOOLKIT_API_DOWNSTREAM` | `--api-downstream` | `false` | X is not read: the trigger job is an occurrence `forwarded to downstream X, which is not read (no local copy; api-downstream = false)`; a `verbose` note |
+| Downstream `trigger: project` root files over the API (V §6.3) | `[plugins.gitlab-ci] api-downstream` | `PIN_TOOLKIT_API_DOWNSTREAM` | `--api-downstream` | `false` | X is not read: the trigger job is an occurrence `forwarded to downstream X, which is not read (<local>; api-downstream = false)`; a `verbose` note |
 | `check-upstream` (§9.8, V VD58) | `[plugins.gitlab-ci] check-upstream` | `PIN_TOOLKIT_CHECK_UPSTREAM` | `--check-upstream` | `false` | the local copy is read first, as for tags |
 | Projects API for the derived own registry path (§11.2 step 3; V `$CI_REGISTRY_IMAGE`, leak guard, `whose`) | `own-path-api` (top level) | `PIN_TOOLKIT_OWN_PATH_API` | `--own-path-api` | `false` | step 3 is not taken: on a self-managed host in a local run the own path is unknown (`own registry path unknown (own-path-api = false)`); a `verbose` note instead of the `trust` warning |
 | Templates API (`template:` includes, planned, V VD51) | lands with its milestone as `api-templates`, default `false` | | | | — |
 | A refs API | none: the designs make no ref request to resolve a variable. A branch-like ref is detected in the local copy (V VD58); `check-upstream` and `api-includes` pass the include's ref to the Files API | | | | — |
 
+- (rev. 7, review L2) `<local>` is V §6.1's text: `no local copy`, or, when a copy exists but
+  cannot serve the file, its first failure: `local copy <dir> has no <ref>`, `local copy <dir>
+  uses reftable`, `local copy <dir> is a SHA-256 repository`, `local copy <dir> lacks an object
+  (partial clone)`, `local copy <dir> is owned by another user`. The switch is named after it
+  because it is the reason the API is the only source left.
 - Layers (PD49, designer's call; see O-3, §16): every file layer (global, trusted group,
   repository), env and CLI, folded as any scalar (the CLI flag forces `true`; `false` comes
   from a file or env, T-D8). The hosts these reads may reach and the tokens they may carry
@@ -1219,6 +1298,11 @@ project reference being pinned (spec §6; M4b-2's tag list).
 - `verbosity` folds like `json`: `default < global < env < cli`; global config only (PD25:
   output is a personal preference, as `json`). Values `quiet|default|verbose`; `debug` is not
   accepted (D66) → `PIN_TOOLKIT_VERBOSITY: expected quiet, default or verbose, got "x"`, exit 2.
+- (rev. 7, review M4 b) M4b-3 builds `-v`/`--verbose` and `PIN_TOOLKIT_VERBOSITY` with the
+  two values `default` and `verbose` before this design's milestones (its moved-tag notes
+  need them). M-O extends that code: it adds `quiet`, `-q`, the global `verbosity` key and the
+  `{VAR}: expected quiet, default or verbose` text, and keeps M4b-3's flag, variable and
+  `Effective.verbose` rather than adding a second set.
 - `-q` with `-v` → clap usage error, exit 2.
 - Debug overrides: with `--debug`/`PIN_TOOLKIT_DEBUG` the level is `debug` whatever
   `verbosity` says (PD26: one rule, no conflicts to report).
@@ -1266,8 +1350,11 @@ Message inventory (stderr; every interpolated value `term::escape`d):
 | `pin-toolkit: note: {path}: group config ignored in CI (it needs group-config-in-ci and a global config named with --global-config whose trusted-groups lists its folder)` (rev. 5, review r4 L1) | note |
 | `pin-toolkit: note: project {display}: own registry path {prefix} ({from})`, `{from}` ∈ `gitlab.com`, `GitLab API`, `CI_REGISTRY_IMAGE` | note |
 | variable design: include read from a local source | note |
-| (rev. 6, §9.9) variable design: `include <label> is not read (no local copy; api-includes = false)`, `sources entry <P>: <url> is not used (api-sources = false)`, `downstream X is not read (no local copy; api-downstream = false)` | note |
-| (rev. 6, *owner* round 6 A3; V VD68) `pin-toolkit: note: {file}:{line}: ${NAME} not resolved ({reason})`: one per (variable, reason) for every variable found but not resolved | note |
+| (rev. 6, §9.9; rev. 7, L2) variable design: `include <label> is not read (<local>; api-includes = false)`, `sources entry <P>: <url> is not used (api-sources = false)`, `downstream X is not read (<local>; api-downstream = false)` (`<local>` as in §9.9) | note |
+| (rev. 6, *owner* round 6 A3; V VD68) `pin-toolkit: note: {file}:{line}: ${NAME} not resolved ({reason})`: one per (site, name, reason) (rev. 7, L7: V VD68; the site is the name's definition in a run file, else the first use that reads it) for every variable found but not resolved | note |
+| (rev. 7, PD53; M4b-3 moved-tag guard) `pin-toolkit: warning: {file}:{line}: tag moved: {V} was {O}, now {N} …` for a warn-level move | warning (`moved`) |
+| (rev. 7; M4b-3) `pin-toolkit: note: {file}:{line}: tag moved: …` for a quiet move, only at `verbose` | note |
+| (rev. 7, PD55, review L3) `pin-toolkit: warning: project {display}: trust-gitlab-registry has no effect: the own registry path is unknown (own-path-api = false)` (§11.4) | warning (`config`) |
 | `pin-toolkit: debug: …` existing D66 lines | debug |
 | `pin-toolkit: debug: policy {file}:{line} {plugin}:{kind} where={w} whose={o} -> style={s} update={on/off} major={…} min-age-days={n} ({rule})` | debug |
 
@@ -1282,7 +1369,7 @@ escaped and follows the D66 rules.
 
 ```rust
 pub enum Severity { Warning, Note }
-pub enum WarnClass { Follow, Trust, Config, Other }      // as_str: "follow", "trust", "config", "other" (PD43)
+pub enum WarnClass { Follow, Trust, Config, Moved, Other }   // as_str: "follow", "trust", "config", "moved" (rev. 7, PD53), "other" (PD43)
 pub struct Diagnostic { pub severity: Severity, pub class: WarnClass, pub file: Option<String>,
     pub line: Option<usize>, pub message: String }       // notes use WarnClass::Other
 pub struct Diagnostics { /* Mutex<Vec<Diagnostic>> */ }
@@ -1325,7 +1412,8 @@ when the summary is on (§10.1), the level is `default` or higher, and there is 
 report (≥ 1 `skipped` or `unresolved` row, or ≥ 1 warning); otherwise nothing.
 
 ```
-pin-toolkit: summary: 9 skipped, 1 unresolved, 2 warnings
+pin-toolkit: summary: 9 skipped, 2 unresolved, 2 warnings
+pin-toolkit: summary: moved: 1 unresolved (a pinned tag now points to another digest or commit: possible supply-chain attack; verify the move, then re-run with --accept-moved): .gitlab-ci.yml:7
 pin-toolkit: summary: trust: 3 skipped (leak guard: text from followed files, untrusted registry; see trusted-registries): .gitlab-ci.yml:12, .gitlab/ci/b.yml:4, b/.gitlab-ci.yml:9
 pin-toolkit: summary: follow: 2 skipped (an include could not be read, is not followed, or needs a remote read that is off): .gitlab-ci.yml:30, .gitlab-ci.yml:31
 pin-toolkit: summary: error: 1 unresolved (lookup failed): .gitlab-ci.yml:40
@@ -1336,8 +1424,8 @@ pin-toolkit: warning: send-followed-text is on: text from followed files was sen
 pin-toolkit: summary: note: 1 variable pinned in files no pipeline here includes; other projects that include them are not checked: templates/go.yml:2
 ```
 
-- Line 1: counts. Then one line per reason class present, in the fixed order `trust`,
-  `follow`, `error`, `shared`, `outside`, `unknown-value`, `frozen`, `policy`, `off` (most
+- Line 1: counts. Then one line per reason class present, in the fixed order (rev. 7: `moved` first) `moved`,
+  `trust`, `follow`, `error`, `shared`, `outside`, `unknown-value`, `frozen`, `policy`, `off` (most
   actionable first; designer's call), with the count, a fixed explanation per class, and the
   sites (`file:line`, sorted, deduped): at most 3 then `, … +{n} more` at `default`, all at
   `verbose`/`debug`. Class `off` lists no sites (the configuration chose it).
@@ -1356,6 +1444,9 @@ pin-toolkit: summary: note: 1 variable pinned in files no pipeline here includes
 - Prefix `pin-toolkit: summary: ` on every summary line, so a log grep finds it; every value
   escaped.
 
+(Rev. 7, PD53) A moved tag that is only warned about or accepted is not a skip: its row is
+`pinned` or `updated`, with no `reason_class`; the warning carries the class `moved` (§10.3).
+
 **Reason classes** (closed set, PD43; `Row.reason_class`, JSON `reason_class`). (rev. 4,
 review L7) Each skip carries its class from the place that creates it: `Skip { class, text }`
 (V §5.2, VD56), so `Failed.reason`, `Definition.frozen` and `Plan.reason` hold a `Skip`, and
@@ -1364,9 +1455,10 @@ No text-to-class mapping table exists (rev. 3 left one to the builder; removed):
 
 | Class | Meaning | Examples |
 |---|---|---|
+| `moved` | (rev. 7, PD53) the M4b-3 moved-tag guard blocked a re-pin: a pinned version now resolves to another digest or commit (the default for a git exact tag; an image exact tag only with `image_exact = "block"` or a rule) | `unresolved (tag moved: V was O, now N — possible supply-chain attack; verify it, then re-run with --accept-moved)`; the summary hint says to verify the move and re-run with `--accept-moved` |
 | `trust` | a trust guard blocked it | V leak guard `skipped (text from <label> would be sent to <host>, which is not a trusted registry (leak guard; …))` (rev. 4, V-Q11); D45 `unresolved (<host>: not trusted for credentials …)` |
-| `follow` | an include or downstream pipeline could not be read, or is not followed; (rev. 6) or needs a remote read that is off (§9.9) | `skipped (include … could not be read (…))`, `… is not followed (follow = false)`, `… template:… is not followed in this version`, (rev. 6) `… is not read (no local copy; api-includes = false)` |
-| `error` | a lookup or internal step failed | today's `unresolved (…)` network and not-found reasons; `unresolved (internal: …)` |
+| `follow` | an include or downstream pipeline could not be read, or is not followed; (rev. 6) or needs a remote read that is off (§9.9) | `skipped (include … could not be read (…))`, `… is not followed (follow = false)`, `… template:… is not followed in this version`, (rev. 6; rev. 7, L2) `… is not read (<local>; api-includes = false)` |
+| `error` | a lookup or internal step failed | today's `unresolved (…)` network and not-found reasons; `unresolved (internal: …)`; (rev. 7, M4b-3) `unresolved (releases: …)` (the Releases API list failed) |
 | `shared` | the value is also used elsewhere in a way that blocks the pin, or for different artifacts (V §5.6, VD53) | `skipped ($TAG is also used at f:l (script))`; `unresolved ($TAG is used for different artifacts: …)` |
 | `outside` | the definition is not in this run's files | `skipped ($X is defined in f, which is not in this run's files)` |
 | `unknown-value` | the value is not known before run time | `skipped ($CI_COMMIT_TAG is set at run time)`; `… is not defined in the CI files …`; (rev. 6) `$CI_REGISTRY_IMAGE cannot be computed here (own registry path unknown (own-path-api = false))` |
@@ -1402,6 +1494,7 @@ useful one (PG7, PD39). New options must add a row here.
 | Checkouts owned by another user (V VD49) | a foreign file read with reduced trust | inside a `trusted-groups` folder only (like git's `safe.directory`) | global only |
 | GitLab credentials (D31, D37, D45) | a token sent to a host | primary host + global `[hosts]` bindings (unchanged) | global, env, CLI (unchanged) |
 | GitLab API reads while following (V §6.1) | include addresses (written in the repository or in followed files: `project:`, `component:`, `trigger: project`, `sources` URLs) and the token to a GitLab host | the resolve set `{primary} ∪ gitlab-hosts` (D40) and the credential bindings above. Rev. 4 (review H1, L9): the resolve set is **repository-widenable** (`gitlab-hosts` and `sources` URLs are repository keys), so it bounds where requests go but is never a trust signal. What reaches output or a registry from these reads is bounded by the leak guard (V VD47), the file host (V VD59: a followed file's addresses go only to its own host; rev. 5, review r4 M1: a repository-layer `sources` URL never redirects an address written in a followed file, and a file read from a local copy has the copy's origin host as its file host), §11.2 step 3 (PD36) and the report rule (V VD62). With `check-upstream` on (V VD58; rev. 6: default off) a branch-like followed file is asked of the API even when a local copy exists, under the same bounds. (rev. 6, *owner* round 6 A2) Every one of these reads is off by default: `api-includes`, `api-sources`, `api-downstream`, `check-upstream` (§9.9) | repository (`gitlab-hosts`, `sources` URLs), as before; the switches: every layer (§9.9, PD49) |
+| Releases API list (rev. 7, PD54; M4b-3 moved-tag guard) | the project path and a token to the GitLab host of the component or include being pinned | the same host, client and credentials as the tag list (a core lookup, §9.9), only under `--update` with `min-age-days > 0`; when the project path comes from a followed file's variable, the request is part of V's `resolve_use`, so the leak guard and the same-host rule cover it (V VD63, VD70) | — |
 | Registry credentials | registry auth sent to a host | the per-host entries of the user's registry auth file (unchanged) | the user |
 | Debug output (D66) | secrets in logs | the D66 field allow-list (unchanged) | — |
 
@@ -1539,6 +1632,16 @@ round 4: opt-in, for a self-managed GitLab whose registry only the organisation 
 the server is `gitlab.com` the setting is ignored with a note (`trust-gitlab-registry has no
 effect on gitlab.com`): `registry.gitlab.com` is a public registry.
 
+(Rev. 7, review L3, PD55) The host comes from the derived path, so in a **local run on a
+self-managed host with `own-path-api` off** (§9.9; step 3 of §11.2 is not taken and step 2
+needs CI) there is no host to add and the setting does nothing. That is stated in the README
+and `--help`, and when the key is set and has no effect one `config` warning is printed per
+run: `project {display}: trust-gitlab-registry has no effect: the own registry path is unknown
+(own-path-api = false)`. A warning rather than the `verbose` note of PD50: notes print only at
+`verbose`, and a user who set this key expects an effect. In GitLab CI (`CI_REGISTRY`) and
+with `own-path-api` on the setting works as before. Open question O-2 (§16) would give this
+host without the API.
+
 ### 11.5 `send-followed-text`
 
 V VD47's opt-in: look up uses whose text comes from followed files even when the destination
@@ -1567,6 +1670,9 @@ leak risk is a personal choice, like credentials; a shared folder file should no
 | `[plugins.gitlab-ci] check-upstream` (rev. 4, §9.8) | (rev. 6) `false` | ✓ (rev. 6, *owner* O-1) | ✓ | ✓ | `PIN_TOOLKIT_CHECK_UPSTREAM` | `--check-upstream` |
 | `[plugins.gitlab-ci] api-includes`, `api-sources`, `api-downstream` (rev. 6, §9.9) | `false` | ✓ | ✓ | ✓ | `PIN_TOOLKIT_API_INCLUDES`, `…_API_SOURCES`, `…_API_DOWNSTREAM` | `--api-includes`, `--api-sources`, `--api-downstream` |
 | `own-path-api` (rev. 6, §9.9) | `false` | ✓ | ✓ | ✓ | `PIN_TOOLKIT_OWN_PATH_API` | `--own-path-api` |
+| `[moved_tags] git_exact`, `image_exact`, `floating`, `rules` (rev. 7, PD52; M4b-3; not leak-capable) | `block`, `warn`, `quiet`, `[]` | ✗ (PN4) | ✓ | ✓ | `PIN_TOOLKIT_MOVED_GIT_EXACT`, `…_MOVED_IMAGE_EXACT`, `…_MOVED_FLOATING` (no env for `rules`) | — |
+| `--accept-moved` (rev. 7; M4b-3: `block` acts as `warn` for this run) | off | — | — | — | — (no env twin, M4b-3) | `--accept-moved` |
+| `[pin] release-age-releases`, `release-age-undated` (rev. 7, PD52; M4b-3's `[release_age] releases`/`undated`) | `true`, `unknown` | ✗ (PN4, as all of `[pin]`) | ✓ | ✓ | `PIN_TOOLKIT_RELEASE_AGE_RELEASES`, `…_RELEASE_AGE_UNDATED` | — |
 | `[pin.resolve-anyway]` (rev. 6, §8.10; not leak-capable) | off, `""` | ✗ (PN4) | ✓ | ✓ | — | — |
 | global config file (rev. 4, PD44) | the default path outside CI; none in CI | — | — | — | `PIN_TOOLKIT_GLOBAL_CONFIG` | `--global-config PATH` |
 
@@ -1602,7 +1708,9 @@ Rev. 4 adds `pin.own = []  # default` (with the `[pin]` lines), `plugins.gitlab-
 `PIN_TOOLKIT_SEND_FOLLOWED_TEXT`, `PIN_TOOLKIT_GROUP_CONFIG_IN_CI` and (rev. 4)
 `PIN_TOOLKIT_CHECK_UPSTREAM`, `PIN_TOOLKIT_GLOBAL_CONFIG` and (rev. 6)
 `PIN_TOOLKIT_API_INCLUDES`, `PIN_TOOLKIT_API_SOURCES`, `PIN_TOOLKIT_API_DOWNSTREAM`,
-`PIN_TOOLKIT_OWN_PATH_API`. The tool also reads `CI`,
+`PIN_TOOLKIT_OWN_PATH_API`. (Rev. 7: M4b-3 adds `PIN_TOOLKIT_MOVED_GIT_EXACT`,
+`PIN_TOOLKIT_MOVED_IMAGE_EXACT`, `PIN_TOOLKIT_MOVED_FLOATING`, `PIN_TOOLKIT_RELEASE_AGE_RELEASES`,
+`PIN_TOOLKIT_RELEASE_AGE_UNDATED` before this design; they stay in the list.) The tool also reads `CI`,
 `GITLAB_CI`, `CI_PROJECT_PATH`, `CI_REGISTRY_IMAGE`, `CI_REGISTRY` (trust inputs only) and, as
 today, `CI_SERVER_HOST`.
 
@@ -1673,6 +1781,15 @@ The help of `--send-followed-text`, `--trusted-registry`, `--group-config-in-ci`
   default; what each switch reads and from which host; what is skipped without it) and a CI
   recipe (`PIN_TOOLKIT_API_INCLUDES: "true"` in the job when followed projects have no
   checkout there).
+- (rev. 7, review L8) In "Resolve anyway" and "Moved tags", the two regex conventions side by side:
+  a `-match` (`[pin.resolve-anyway]`) is **anchored**, it must match the whole variable name
+  (`TAG` does not match `IMAGE_TAG`); a `[moved_tags] rules` `match` is an **unanchored
+  search** over the full reference (`docker.io/library/` matches anywhere; anchor it with
+  `^`). One example of each.
+- (rev. 7, PD52, PD55) Section **"Moved tags"** (M4b-3's, kept): the two classes, the three
+  defaults (git exact: block; image exact: warn; floating: quiet), `rules`, `--accept-moved`,
+  the layers (not the global file) and that `trust-gitlab-registry` does nothing in a local
+  run on a self-managed host unless `own-path-api` is on.
 - (rev. 6) Section **"Resolve anyway"** (V §5.9): the cases, the written form
   `…/app:$TAG@sha256:<d>`, what can still break (a run-time override of the
   variable keeps the old digest; an image built by the same pipeline is frozen at today's
@@ -1781,9 +1898,11 @@ runner itself may run in CI).
 | PT-V8 | `PIN_TOOLKIT_VERBOSITY=debug` | exit 2 message | `verbosity_env_rejects_debug` |
 | PT-V9 | rows of classes `trust`, `follow`, `shared`, `off` (≥ 4 sites in one class) and two warnings | summary block last on stderr, lines in class order, ≤ 3 sites + `… +n more`, `off` without sites, each warning printed once (inside the block) | unit `summary_groups_by_class` (renderer over constructed rows and diagnostics; V's classes arrive later) + E2E snapshot with `off`, `policy`, `error` rows |
 | PT-V10 | `--no-summary`, `PIN_TOOLKIT_SUMMARY=false`, global `summary = false` | no block; warnings in their own place, once | `summary_switch` |
-| PT-V11 | `--json` | every `skipped`/`unresolved` row has a `reason_class` from the closed set; no other key changes | `json_reason_class` (property over fixtures) |
+| PT-V11 | `--json` | every `skipped`/`unresolved` row has a `reason_class` from the closed set (rev. 7: ten classes, including `moved` for an `unresolved (tag moved: …)` row); no other key changes | `json_reason_class` (property over fixtures) |
 | PT-V12 | `-v` → all sites; a run with only `pinned`/`ok` rows and no warning → no block | | `summary_verbose_and_empty` |
 | PT-V13 | (rev. 6, *owner* A3, V VD68) diagnostics with three "not resolved" notes and one warning, rendered at each level and with `verbosity = "verbose"` in the global config | the notes print at `verbose`/`debug` only, sorted and deduped like any note, form `note: {file}:{line}: ${NAME} not resolved ({reason})`; `verbosity = "verbose"` equals `-v`; default and `quiet` stderr equal to the run without the notes; JSON equal at every level | verbosity.rs `variable_notes_at_verbose` (V S66 holds the end-to-end case) |
+| PT-V14 | (rev. 7, PD53, review M4 a) a moved git exact tag at the default (block), the same with `--accept-moved`, a moved image exact tag at the default (warn) and with `image_exact = "block"` in the repository file, a failing Releases API list under `--update` with `min-age-days = 7` | block: `unresolved (tag moved: …)` with `reason_class` `moved`, a summary line `moved:` first with the hint to verify and re-run with `--accept-moved`, exit 1; accepted: `pinned`, no `reason_class`, one `warnings[]` entry with `class` `moved`, exit 0; image default: `pinned`, a `moved` warning; `block` in the repository file: as the git row; the failing list: `unresolved (releases: …)` with class `error`; JSON and exit code equal at every verbosity level | verbosity.rs `moved_tag_classes` (V S62 and M4b-3's `moved_tags.rs` hold the end-to-end cases) |
+| PT-C23 | (rev. 7, PD52) repository file with `[release_age] releases = false` and `undated = "commit-date"`; the same keys under `[pin]` in the repository and group files and in the global file; `[moved_tags] git_exact = "warn"` in the group file, `image_exact = "quiet"` in the repository file, `PIN_TOOLKIT_MOVED_FLOATING=block`; `[moved_tags]` in the global file; no config | the first: error with the pointer ``{path}: `release_age` moved to [pin] …`` naming `release-age-releases` and `release-age-undated`; `[pin]` keys accepted in repository and group files, effective with origins, in the global file an error (`[pin]` is not global); the `[moved_tags]` keys fold per key, nearest layer wins (`git_exact = warn` origin `group`, `image_exact = quiet` origin `repo`, `floating = block` origin `env`); global → error; no config: `config show` prints `release-age-releases = true`, `release-age-undated = unknown`, `moved-tags.git-exact = block`, `moved-tags.image-exact = warn`, `moved-tags.floating = quiet`, `moved-tags.rules = []`, all `# default`; the README defaults block equals it (`defaults::MOVED_*`) | unit `moved_and_release_age_layers` + `old_release_age_keys_point_to_pin` |
 | PT-H1 | `pin-toolkit --help` | ends with `cli::TRUST_NOTICE` | help.rs `help_has_trust_notice` |
 | PT-H2 | `pin-toolkit man` with an invalid repo config and no network | exit 0; roff with `.TH`, the OPTIONS section and the notice's first line | `man_page_renders_offline` |
 | PT-H3 | Nix package and dist tarball | contain `share/man/man1/pin-toolkit.1` holding the notice's first line | `nix/checks.nix` `man-page` |
@@ -1809,8 +1928,11 @@ runner itself may run in CI).
 - ∀ run: every warning appears exactly once on stderr (summary on or off).
 - (rev. 6) ∀ run with no config file, no remote-read env and no flag: no request to a GitLab
   API endpoint other than the core lookups (registry digests and tags, ref resolution of a
-  pinned include or component); checked over every V fixture's wiremock log in its default
-  variant (V §10).
+  pinned include or component and, rev. 7, PD54, the Releases API list of the M4b-3
+  moved-tag guard, made only under `--update` with `min-age-days > 0` to the host and with the
+  credentials of the tag list); checked over every V fixture's wiremock log in its default
+  variant (V §10). A second check: no request to the releases endpoint in a run without
+  `--update` or with `min-age-days = 0`.
 - (rev. 6) ∀ name `n` and regex `r`: `Policy::anyway(case, n)` with `-match = r` ⇔
   `^(?:r)$` matches `n` (generated names and patterns).
 - PG1 property: rows of project `a` from `G` = rows from `G/a` with `--repo-root`, after
@@ -1855,6 +1977,10 @@ runner itself may run in CI).
 | PT-C22 (rev. 6) | default `own-path-api = true` | `own_path_api_off_by_default` (stub receives a request) and the no-request property | [ ] |
 | PT-C22 (rev. 6) | keep `ByCi` for `check-upstream` (on outside CI) | `remote_switch_layers` (`config show` prints `true` outside CI) | [ ] |
 | PT-V13 (rev. 6) | print the "not resolved" notes at `default` | `variable_notes_at_verbose` (default stderr differs) | [ ] |
+| PT-V14 (rev. 7) | give an `unresolved (tag moved: …)` row no `reason_class` | `moved_tag_classes`, `json_reason_class` | [ ] |
+| PT-V14 (rev. 7) | class a warn-level move `other` | `moved_tag_classes` | [ ] |
+| PT-C23 (rev. 7) | accept `[moved_tags]` in the global config | `moved_and_release_age_layers` | [ ] |
+| PT-C23 (rev. 7) | keep `[release_age] releases`/`undated` readable (no pointer to `[pin]`) | `old_release_age_keys_point_to_pin` | [ ] |
 
 ### 13.5 Coverage gap
 
@@ -1944,15 +2070,19 @@ rev. 3.
 | PD40 | [*new*, designer's call] Layer table §11.6 | no folder trusts itself; risk acceptance is personal; repositories trust nothing |
 | PD41 | [*new*, owner; designer's calls on form] End-of-run summary on stderr: grouped by reason class in a fixed order, ≤ 3 sites at default, warnings printed inside it, hidden at `quiet`, `--no-summary`/env/global switch; JSON only `reason_class` and `warnings[].class`. (rev. 4, V VD61, *owner* round 5) Last line: the orphan-root note; the block also prints when it is the only content; not in JSON (designer's call). Policy Q10: warnings inside the block, kept (rev. 4, accepted) | owner round 4; one place at the end of a long log; JSON stays level-independent |
 | PD42 | [*new*, owner; designer's call on mechanism] `--help` notice constant, man page via `clap_mangen` from a hidden `pin-toolkit man`, installed by Nix and shipped in dist; README "Leak guard" holds the notice verbatim (test) | owner round 3; the page always matches the binary |
-| PD43 | [*new*, designer's call] Closed sets: reason classes (9) and warning classes (`follow`, `trust`, `config`, `other`). [*revised* rev. 4, review L7] A reason's class is set where the skip is created (`Skip { class, text }`, V VD56); no text-to-class table | grouping and JSON consumers need stable keys; rev. 4: a mapping table drifts from the texts and needs its own tests |
+| PD43 | [*new*, designer's call] Closed sets: reason classes (9; rev. 7: 10, with `moved`, PD53) and warning classes (`follow`, `trust`, `config`, `other`; rev. 7: and `moved`). [*revised* rev. 4, review L7] A reason's class is set where the skip is created (`Skip { class, text }`, V VD56); no text-to-class table | grouping and JSON consumers need stable keys; rev. 4: a mapping table drifts from the texts and needs its own tests |
 | PD44 | [*new* rev. 4, *owner* round 5 on review M4; designer's calls on surface] In CI the global config at its default path is not read; `--global-config PATH` / `PIN_TOOLKIT_GLOBAL_CONFIG` name one (CLI wins; must exist, else fatal; no owner check; outside CI it replaces the default path); `-v` note when the default file exists; `defaults::GLOBAL_CONFIG_IN_CI = false` (§6.5) | a shared runner's home can hold another tenant's global config, the one layer that trusts; argv and env are the job's own input. Designer's calls: a missing named file is fatal (a typo must not silently drop bindings); the flag also works outside CI (one meaning) |
 | PD45 | [*new* rev. 4, *owner* round 5 on review M3; designer's calls on layers] `pin.own`: a list (entry rules of `trusted-registries`, PD47) in the group and repository layers; it makes matching locations `own` for `whose` and is never a safe destination; no global key (`[pin]` is not global), no env, no CLI (§8.1) | owner: `own` is policy, which the repository decides; trust stays with `trusted-registries`. Designer's call: personal runs use `--trusted-registry`; one fewer surface |
 | PD46 | [*new* rev. 4, review L6, designer's call] A loose project's root file in a trusted group folder is its innermost group layer (group schema, owner check, CI rule), not a repository layer (§6.1) | one file, one schema and one trust whether it serves repositories below or loose files beside it |
 | PD47 | [*new* rev. 4, *owner* round 5 on policy Q9] `trusted-registries`/`pin.own` entry hosts go through the one `canonical_host` registry credentials use (moved to `pin_core::registry_host`, ungated, behaviour unchanged); `PUBLIC_REGISTRIES` extended, with `*.<domain>` suffix patterns; a typo guard, not a security boundary; override deferred (§19). Designer's calls: the move, suffix patterns, the list contents | one definition of a registry host for credentials and trust; `index.docker.io` must not slip past the public check |
-| PD48 | [*new* rev. 6, *owner* round 6 A1; designer's calls on layers and regex form] `[pin.resolve-anyway]` (§8.10): five cases (V §5.9), each an on/off key and a `-match` regex over the whole variable name (Rust `regex`, anchored, case-sensitive); defaults off and `""` in `defaults::RESOLVE_ANYWAY`; group and repository layers only (not global, PN4; no env, no CLI, as PD45); invalid regex = config error of the file's projects; not leak-capable (§11.1) | owner's general pattern; a repository's writes must not depend on who runs it; a linear-time regex engine because the pattern comes from a repository file; anchoring so `TAG` does not match `IMAGE_TAG` |
+| PD48 | [*new* rev. 6, *owner* round 6 A1; designer's calls on layers and regex form] `[pin.resolve-anyway]` (§8.10): five cases (V §5.9), each an on/off key and a `-match` regex over the whole variable name (Rust `regex`, anchored, case-sensitive); defaults off and `""` in `defaults::RESOLVE_ANYWAY`; group and repository layers only (not global, PN4; no env, no CLI, as PD45); invalid regex = config error of the file's projects; not leak-capable (§11.1) | owner's general pattern; a repository's writes must not depend on who runs it; a linear-time regex engine because the pattern comes from a repository file; anchoring so `TAG` does not match `IMAGE_TAG`. (rev. 7, review L8) M4b-3's `[moved_tags] rules` `match` is unanchored; both conventions are stated side by side (§8.10, README) |
 | PD49 | [*new* rev. 6, *owner* round 6 A2; designer's calls on names and layers] Remote reads for resolution are off by default, one switch each (§9.9): `api-includes`, `api-sources`, `api-downstream`, `check-upstream`, `own-path-api`; env and a presence-only flag each; every file layer may set them (see O-3); core lookups are unaffected; no refs API exists to switch | owner: local only is the default; separate switches because each read has a different cost and reach (a user may allow includes but not downstream fan-out); repository layer allowed because the reachable hosts are bounded as in rev. 5 and in CI the repository writes env and argv anyway |
 | PD50 | [*new* rev. 6; designer's call] With `own-path-api` off the "own registry path unknown" line is a `verbose` note, not a `trust` warning; in CI step 2 still applies (env, no network) | the off state is the configured default; a warning on every local self-managed run would be noise |
 | PD51 | [*new* rev. 6, *owner* round 6 A3; designer's call: no new key] At `verbose` and above, one note per variable found but not resolved (V VD68); "configurable" = the existing `verbosity` key, `PIN_TOOLKIT_VERBOSITY`, `-v` | one verbosity surface (PD25); notes are not in JSON (PD29), so JSON and the default output stay as designed |
+| PD52 | [*new* rev. 7, review M4 b; designer's calls on names and layers] The M4b-3 moved-tag guard's settings take their places in this design. `[release_age] releases`/`undated` become `[pin] release-age-releases`/`release-age-undated` (the mechanical rename of `unknown` → `release-age-unknown`; env names unchanged, no flag); `[moved_tags]` (`git_exact`, `image_exact`, `floating`, `rules`) stays a table of its own with its env variables and `--accept-moved`; both in the group, repository, env and CLI layers, not global (PN4: the M4b-3 plan's "the global config accepts no policy"); the three actions, `releases = true` and `undated = unknown` move into `defaults.rs` with M-C and `MovedSpec` loses its `Default` (PD16); `config show` keeps M4b-3's `moved-tags.*` names | owner rule: one defaults module; M4b-3 is built first with the old names, so M-C migrates `[release_age]` like the other old keys and no M4b-3 rework is needed; `[moved_tags]` entries are regexes over a full reference with an action, not `what`/`where`/`whose` selectors with a style, so folding them into `[[pin.rules]]` would add a second selector kind for one feature; the group layer lets an organisation set a house rule for all its projects, as `[pin]` does |
+| PD53 | [*new* rev. 7, review M4 a; designer's call on order and warning class] Reason class `moved` (the M4b-3 guard's `unresolved (tag moved: …)` rows; summary line first, hint: verify the move, re-run with `--accept-moved`) and warning class `moved` (a warn-level move); `unresolved (releases: …)` is `error`; accepted, warned and quiet moves are `pinned`/`updated` rows without a class | the closed sets of PD43 and V VD56 would otherwise have no class for a row that can mean an attack; `moved` first because it is the one line a user must not skim past; a class of its own, not `trust`, because the action is different (verify the tag, not a registry) |
+| PD54 | [*new* rev. 7, review M4 c] The Releases API list is a core lookup, not a remote-read switch (§9.9): same host, client and credentials as the tag list, only under `--update` with `min-age-days > 0`; the no-request property (§13.3) and V §10's list name it | the request exists to protect the pin it serves (a release date for the age guard) and carries nothing a tag-list request does not; a switch would make the age guard silently weaker on update runs |
+| PD55 | [*new* rev. 7, review L3; designer's call: a warning] `trust-gitlab-registry` with no host to add (local run, self-managed host, `own-path-api` off) is said in the README and `--help` and gets one `config` warning per run when the key is set | a standing opt-in that silently does nothing is a surprise; notes print only at `verbose`, and the user set the key to get an effect |
 
 ## 16. Open questions
 
@@ -1973,19 +2103,40 @@ Closed in rev. 4 (*owner* round 5 accepted every recommendation of open-question
 Closed in rev. 6 (*owner* round 6): V's O-1, `check-upstream` in the global config:
 **yes** (§9.8, §11.6); its default is now off everywhere (A2, PD24).
 
-Open for the owner after rev. 6 (nothing here blocks the build; V §14 has the full text):
+Open for the owner after rev. 7 (rev. 6's two questions are still unanswered and the review r6
+adds the recommendations below; **nothing here is applied**, nothing blocks the build; V §18
+has the full text):
 
 - **O-2.** Should the global `[hosts."<gitlab host>"]` table get a `registry = "<host[:port]>"`
   entry, so that the own registry path (and `$CI_REGISTRY_IMAGE`) of a self-managed project
   is `<registry>/<origin path, lowercased>` offline, without `own-path-api`? It conflicts
   with V-Q3 (closed: "a registry-host mapping … if a request comes"), so it is not designed
-  in. *Recommendation*: yes, global only (it makes a registry trusted, like `[hosts]`).
+  in. *Review r6 recommends: yes, global only* (it makes a registry trusted, like `[hosts]`;
+  never from a group or repository file); the value goes through `canonical_host`, hosts in
+  `PUBLIC_REGISTRIES` are refused, and §11.2 tries it after step 2 and before step 3 (the API).
+  It also gives `trust-gitlab-registry` its host (§11.4) and closes the local-versus-CI gap in
+  `whose` of literal references with `own-path-api` off. **If yes:** §11.2 (the new step),
+  §11.6 (a global-only row), the `[hosts]` schema, `config show`, §11.4 (the L3 warning no
+  longer applies when the key is set) and V §6.5, VD60, VD67, S65. **If no:** nothing changes
+  (`own-path-api` or a CI run are the remedies).
 - **O-3.** May a repository file turn a remote read on (§9.9)? Designed: yes (PD49), as
-  `follow`. Alternative: personal layers only (global, trusted group, env, CLI), so a cloned
-  repository can never make a local run use the network; CI jobs would then set env.
+  `follow`. *Review r6 (M3) recommends: no.* A cloned repository's `.pin-toolkit.toml` could
+  turn on token-bearing reads (Files API, projects API) at addresses it chooses and requests to
+  hosts it names, against V §3 and PA7/PD40; CI loses nothing because it uses env (§12.3
+  recipe). **If no:** a repository `true` for the five switches is a config error worded like
+  the trust-key error (§6.3; or only `false` is accepted); allowed in the global file, a
+  trusted group file, env and CLI. Changes: PD49, §9.9 Layers, §11.1, the §11.6 rows (the repo
+  column of the five switches becomes ✗ for `true`), a threat row in §6.4, a test (repository
+  `api-includes = true` gives the error and no request); V §9 Layers, §14 O-3, VD66 ("key in
+  every file layer"). **If yes:** nothing changes.
+- **L10** (V §18, main's call, two points). (a) V VD65's use-site form changes the round-1 rule
+  "pin where the value is defined"; (b) mapping the owner's "components" to V's case D rests on
+  the fact that include entries never read YAML variables. No P change either way except PD48's
+  reference to the cases if the owner changes VD65.
 
 Rev. 4's own designer's calls are marked in §15 (PD44–PD47) for the owner to check; rev. 6's
-are PD48–PD51.
+are PD48–PD51; rev. 7's are PD52 (names and layers of the moved-tag settings), PD53 (class
+`moved` and its order) and PD55 (a warning for `trust-gitlab-registry`).
 
 ## 17. Left to the builder; milestones
 
@@ -2004,6 +2155,13 @@ are PD48–PD51.
   unread constant. (rev. 6) `OWN_PATH_API` with M-C; `RESOLVE_ANYWAY` with V1d (its parsing,
   `Policy::anyway` and the `regex` dependency; cases D and E act from V1e-1); `api_includes`
   and `api_sources` with V1e-1; `api_downstream` with V1f.
+- (rev. 7, PD52) With M-C: M4b-3's `release_age.releases`/`undated` move to `[pin]` (§8.6) and
+  its three `DEFAULT_*` actions, `releases = true` and `undated = unknown` move into
+  `defaults.rs` (`MOVED_*`, `PIN`); `pin_core::moved` keeps the types and loses `Default for
+  MovedSpec`. M4b-3 itself keeps the constants where its plan puts them.
+- (rev. 7, review M4 b) M-O extends M4b-3's `-v`, `--verbose` and `PIN_TOOLKIT_VERBOSITY`
+  (§10.1) and absorbs its `moved_lines` into `Diagnostics`, with the class `moved` (PD53); it
+  does not add a second verbosity flag.
 - `pin_core::git::origin` (§5.1; V VD24, no `gix`) lands with M-C, which needs the origin for
   the derived path (§11.2); V1e-1 reuses it. `gix` stays a V1e-2 dependency (rev. 4).
 
@@ -2016,8 +2174,8 @@ milestone:
 |---|---|---|
 | M-D | §7 (the §7.1 constants of rev. 3; each later constant lands with the milestone that reads it, see the bullet above; rev. 5, review r4 L6; pure refactor) | PT-D1; snapshots unchanged |
 | M-P | §5 (per-project config errors; no re-walk) | PT-P1–PT-P13 |
-| M-C | §8 without §8.7, §11.2–§11.4 for the global/env/CLI layers, `Trust`, `--pin`, old keys removed, `git::origin` (VD24); rev. 4: §11.2 step 3 restricted to the primary host and global `[hosts]` (H1), `pin.own` (PD45, repo layer), `registry_host::canonical_host` and the extended `PUBLIC_REGISTRIES` (PD47); rev. 6: `own-path-api` (§9.9, PD50; key, env, flag, the note) | PT-C1–PT-C7, PT-C10–PT-C20, PT-C22 (`own-path-api` part) |
-| M-O | §10 incl. §10.6 summary, `reason_class`, `warnings[].class` | PT-V1–PT-V12 |
+| M-C | §8 without §8.7, §11.2–§11.4 for the global/env/CLI layers, `Trust`, `--pin`, old keys removed, `git::origin` (VD24); rev. 4: §11.2 step 3 restricted to the primary host and global `[hosts]` (H1), `pin.own` (PD45, repo layer), `registry_host::canonical_host` and the extended `PUBLIC_REGISTRIES` (PD47); rev. 6: `own-path-api` (§9.9, PD50; key, env, flag, the note); rev. 7: the migration of M4b-3's settings and their defaults, layers and `config show` lines (PD52) | PT-C1–PT-C7, PT-C10–PT-C20, PT-C22 (`own-path-api` part), PT-C23 |
+| M-O | §10 incl. §10.6 summary, `reason_class`, `warnings[].class` (rev. 7: both with `moved`; extends M4b-3's `-v`, §10.1) | PT-V1–PT-V12, PT-V14 |
 | M-G | §6 incl. `trusted-groups`, CI rule, list replacement, owner check; trust keys from the group layer (§11.6); rev. 4: global config in CI (PD44, `--global-config`), loose project's root file as group layer (PD46), `pin.own` from the group layer | PT-G1–PT-G16 |
 | M-H | §12 help, man page, Nix, README | PT-H1–PT-H4 |
 | M-V | §8.7 (optional, last) | PT-C8, PT-C9 |
@@ -2028,11 +2186,11 @@ milestone:
 | Where | Change |
 |---|---|
 | spec §6.3 | project definition, discovery, per-project globs (§5) |
-| spec §6.4 | per-project lines; JSON `projects`, `warnings` (with `class`), `reason_class` |
+| spec §6.4 | per-project lines; JSON `projects`, `warnings` (with `class`, rev. 7: including `moved`), `reason_class` (rev. 7: including `moved`) |
 | spec §6.5 | project config errors are per-project (exit 2 at the end) |
-| spec §6.6 | `-q`, `-v`, `--pin` (replaces `--kind`), `--no-follow`, `--no-variables` (variable design), `--no-summary`, `--trusted-registry`, `--send-followed-text`, `--group-config-in-ci`, (rev. 4) `--global-config`, `--check-upstream`, (rev. 6) `--api-includes`, `--api-sources`, `--api-downstream`, `--own-path-api`, hidden `man` |
+| spec §6.6 | `-q`, `-v`, `--pin` (replaces `--kind`), `--no-follow`, `--no-variables` (variable design), `--no-summary`, `--trusted-registry`, `--send-followed-text`, `--group-config-in-ci`, (rev. 4) `--global-config`, `--check-upstream`, (rev. 6) `--api-includes`, `--api-sources`, `--api-downstream`, `--own-path-api`, hidden `man`; (rev. 7) `--accept-moved` and `-v` as M4b-3 builds them |
 | spec §6.7 / D66 | verbosity levels; `policy` debug line; end-of-run summary |
-| spec §7.1 | group layer; list replacement between file layers; `[pin]` replaces `[update]`, `[release_age]`, `kinds`; global keys `verbosity`, `summary`, `trusted-groups`, `group-config-in-ci`, `send-followed-text`; `trusted-registries`, `trust-gitlab-registry`; (rev. 4) `pin.own`, `[plugins.gitlab-ci] check-upstream`; (rev. 6) `[pin.resolve-anyway]`, `[plugins.gitlab-ci] api-includes`/`api-sources`/`api-downstream`, `own-path-api`, `check-upstream` also global and off by default; env vars of §11.6 in `KNOWN_VARS` (rev. 4: `PIN_TOOLKIT_GLOBAL_CONFIG`, `PIN_TOOLKIT_CHECK_UPSTREAM`; rev. 6: `PIN_TOOLKIT_API_*`, `PIN_TOOLKIT_OWN_PATH_API`) |
+| spec §7.1 | group layer; list replacement between file layers; `[pin]` replaces `[update]`, `[release_age]` (rev. 7: including M4b-3's `releases`/`undated`, as `release-age-releases`/`release-age-undated`), `kinds`; (rev. 7) `[moved_tags]` in the group and repository layers (PD52); global keys `verbosity`, `summary`, `trusted-groups`, `group-config-in-ci`, `send-followed-text`; `trusted-registries`, `trust-gitlab-registry`; (rev. 4) `pin.own`, `[plugins.gitlab-ci] check-upstream`; (rev. 6) `[pin.resolve-anyway]`, `[plugins.gitlab-ci] api-includes`/`api-sources`/`api-downstream`, `own-path-api`, `check-upstream` also global and off by default; env vars of §11.6 in `KNOWN_VARS` (rev. 4: `PIN_TOOLKIT_GLOBAL_CONFIG`, `PIN_TOOLKIT_CHECK_UPSTREAM`; rev. 6: `PIN_TOOLKIT_API_*`, `PIN_TOOLKIT_OWN_PATH_API`) |
 | spec §7.3 | group lookup (`trusted-groups`, CI rule), owner and symlink check; trust model §11; (rev. 4) global config not read in CI unless named (PD44); public-registry list is a typo guard (PD47) |
 | spec §8 (packaging) | man page in the package and the dist tarball |
 | spec §14.1 | carry-overs resolved: debug parsed once; `show.rs` plugin defaults; explicit path config; `config show` round-trip (rules) |
