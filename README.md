@@ -1276,9 +1276,10 @@ accepted and validated; planned kinds: `action`, `docker-action`,
   table), `credentials.rs` (tokens on the wire, wiremock), `aliases.rs`
   (argv[0] aliases through the real binary, unix), `fixture_snapshots.rs`
   (human + JSON snapshots over the gitlab-ci fixtures), `tls.rs`
-  (`ca-file` and `SSL_CERT_FILE` against a TLS registry with a test CA
-  made by rcgen). pin-core's `tests/tls.rs` covers the TLS trust rules
-  (roots, per-host CA, redirects) offline the same way.
+  (`ca-file` and `SSL_CERT_FILE` against a TLS registry and a TLS GitLab
+  API with a test CA made by rcgen). pin-core's `tests/tls.rs` covers the
+  TLS trust rules (roots, per-host CA, redirects, a token realm on another
+  host) offline the same way.
 - `sh ci/smoke/smoke.sh [OUT_DIR]` — the GitLab smoke (needs network: gitlab.com,
   ECR Public): pins a copy of `ci/smoke/pins.yml` with `pin-toolkit` on `PATH`
   (`PATH=$PWD/target/debug:$PATH sh ci/smoke/smoke.sh .tmp/smoke`), asserts five

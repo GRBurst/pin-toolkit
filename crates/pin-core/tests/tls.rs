@@ -13,7 +13,7 @@ use pin_core::net::tls::CaCerts;
 use pin_core::oci::{ImageRef, RegError};
 use pin_core::run::{Ctx, ResolverEnv};
 use tls_support::{TestCa, TlsProxy, scratch, tls_proxy};
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const DIGEST: &str = "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
@@ -167,6 +167,55 @@ async fn redirect_to_another_host_does_not_inherit_the_ca() {
     );
     let lines = lines.lock().unwrap().clone();
     assert!(lines.contains(&want), "{got:?} {lines:?}");
+
+    let mut both = env(&[]);
+    both.tls.host_cas.insert(host_a.clone(), cas.clone());
+    both.tls
+        .host_cas
+        .insert(format!("localhost:{}", b.port), cas);
+    assert_eq!(digest(both, &host_a).await, Ok(DIGEST.into()));
+}
+
+/// F3 (2), D69/D71 intact: a token realm on another host (`localhost`)
+/// is verified with that host's own trust; the CA of the registry host
+/// (`127.0.0.1`) does not carry over to the token endpoint (review L4).
+#[tokio::test]
+async fn token_realm_on_another_host_does_not_inherit_the_ca() {
+    let ca = TestCa::new("corp");
+    let file = ca.write(&scratch("realm"), "corp.pem");
+    let auth = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"token": "tok"})))
+        .mount(&auth)
+        .await;
+    let b = tls_proxy(*auth.address(), &ca, &["localhost"]).await;
+    let origin = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .and(header("authorization", "Bearer tok"))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+        .mount(&origin)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "www-authenticate",
+            format!(
+                "Bearer realm=\"https://localhost:{}/token\",service=\"r\",scope=\"repository:app:pull\"",
+                b.port
+            ),
+        ))
+        .mount(&origin)
+        .await;
+    let a = tls_proxy(*origin.address(), &ca, &["127.0.0.1"]).await;
+    let host_a = format!("127.0.0.1:{}", a.port);
+    let cas = CaCerts::read(&file).unwrap();
+
+    let mut only_a = env(&[]);
+    only_a.tls.host_cas.insert(host_a.clone(), cas.clone());
+    let got = digest(only_a, &host_a).await;
+    assert!(is_cert_error(&got), "{got:?}");
 
     let mut both = env(&[]);
     both.tls.host_cas.insert(host_a.clone(), cas.clone());

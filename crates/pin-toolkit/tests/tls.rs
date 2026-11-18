@@ -72,6 +72,12 @@ async fn oci_ca_file_trusts_its_registry() {
     .await;
     assert_eq!(out.code, 1, "{}\n{}", out.stdout, out.stderr);
     assert!(out.stdout.contains("unresolved: 1"), "{}", out.stdout);
+    // Review L4: unresolved for the TLS reason, not any failure.
+    assert!(
+        out.stdout.contains(": TLS: unknown certificate issuer)"),
+        "{}",
+        out.stdout
+    );
 
     let (bound, xdg) = setup("tls-ca-file", &host, &oci_binding(&host, &file));
     let out = run_in(
