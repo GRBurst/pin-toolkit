@@ -626,6 +626,9 @@ struct Memos {
     /// caller passes `None`).
     #[cfg(feature = "gitlab")]
     gitlab: Memo<(String, String, String), Result<String, String>>,
+    /// `(host, project)` → GitLab tag list (M4b-2; `host` as above).
+    #[cfg(feature = "gitlab")]
+    gitlab_tags: Memo<(String, String), Result<Vec<crate::git::Tag>, String>>,
 }
 
 /// Per-run context: policy, clock, the per-run memo and lazily built,
@@ -869,6 +872,36 @@ impl Ctx {
                     .map_err(|e| self.not_trusted(host).unwrap_or_else(|| e.to_string()))
             })
             .await
+    }
+
+    /// The tags of `project` on GitLab `host` (`None` = primary), memoised
+    /// per `(host, project)` with errors (§6.7); failures map like
+    /// [`Ctx::gitlab_resolve`] (D45) — same per-host client and credential.
+    #[cfg(feature = "gitlab")]
+    pub async fn gitlab_tags(
+        &self,
+        host: Option<&str>,
+        project: &str,
+    ) -> Result<Vec<crate::git::Tag>, String> {
+        let hosts = self.gitlab().map_err(str::to_string)?;
+        let host = host.unwrap_or(hosts.primary_host());
+        self.memo
+            .gitlab_tags
+            .get((host.to_string(), project.to_string()), || async {
+                let client = hosts
+                    .get(host)
+                    .ok_or_else(|| format!("gitlab: no client for {host}"))?;
+                client
+                    .tags(project)
+                    .await
+                    .map_err(|e| self.not_trusted(host).unwrap_or_else(|| e.to_string()))
+            })
+            .await
+    }
+
+    /// The primary GitLab host (reason texts of includes, M4b-2).
+    pub fn gitlab_primary(&self) -> &str {
+        &self.env.gitlab.primary
     }
 
     /// D45 (spec §7.3): the reason of a failed lookup on `host` when it is
@@ -1438,6 +1471,144 @@ mod resolver_tests {
         assert_eq!(
             ctx.gitlab_resolve(None, "g/p", "main").await,
             Err("ca: x".to_string())
+        );
+    }
+
+    /// M4b-2 test env: GitLab hosts `gitlab.example` (primary) and
+    /// `other.example`, each on its own mock server.
+    #[cfg(feature = "test-support")]
+    fn two_gitlabs(a: &wiremock::MockServer, b: &wiremock::MockServer) -> ResolverEnv {
+        let mut env = env();
+        env.gitlab.primary = "gitlab.example".to_string();
+        env.gitlab.hosts = BTreeSet::from(["other.example".to_string()]);
+        env.base_urls.gitlab = BTreeMap::from([
+            ("gitlab.example".to_string(), a.uri()),
+            ("other.example".to_string(), b.uri()),
+        ]);
+        env
+    }
+
+    /// One tag-list page `[{name, commit.id}]` for `project` on `server`,
+    /// expected `n` times.
+    #[cfg(feature = "test-support")]
+    async fn tag_list(server: &wiremock::MockServer, project: &str, names: &[&str], n: u64) {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        let body: Vec<_> = names
+            .iter()
+            .map(|t| serde_json::json!({"name": t, "commit": {"id": format!("{:0>40}", t.len())}}))
+            .collect();
+        Mock::given(method("GET"))
+            .and(path(format!("/projects/{project}/repository/tags")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(n)
+            .mount(server)
+            .await;
+    }
+
+    #[cfg(feature = "test-support")]
+    fn tag_names(r: Result<Vec<crate::git::Tag>, String>) -> Vec<String> {
+        r.unwrap().into_iter().map(|t| t.name).collect()
+    }
+
+    /// §6.7: one request per `(host, project)`; `None` is the primary.
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn gitlab_tags_memoised_per_host_and_project() {
+        let (a, b) = (
+            wiremock::MockServer::start().await,
+            wiremock::MockServer::start().await,
+        );
+        tag_list(&a, "g%2Fp", &["1.0.0"], 1).await;
+        tag_list(&a, "g%2Fq", &["3.0.0"], 1).await;
+        tag_list(&b, "g%2Fp", &["2.0.0"], 1).await;
+        let ctx = Ctx::new(Default::default(), 0, two_gitlabs(&a, &b));
+        assert_eq!(tag_names(ctx.gitlab_tags(None, "g/p").await), ["1.0.0"]);
+        assert_eq!(
+            tag_names(ctx.gitlab_tags(Some("gitlab.example"), "g/p").await),
+            ["1.0.0"]
+        );
+        assert_eq!(
+            tag_names(ctx.gitlab_tags(Some("gitlab.example"), "g/q").await),
+            ["3.0.0"]
+        );
+        // Host B: its own request, its own list.
+        assert_eq!(
+            tag_names(ctx.gitlab_tags(Some("other.example"), "g/p").await),
+            ["2.0.0"]
+        );
+        assert_eq!(
+            tag_names(ctx.gitlab_tags(Some("other.example"), "g/p").await),
+            ["2.0.0"]
+        );
+    }
+
+    /// §6.7: an error is cached like a result (one request).
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn gitlab_tags_error_cached() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, ResponseTemplate};
+        let (a, b) = (
+            wiremock::MockServer::start().await,
+            wiremock::MockServer::start().await,
+        );
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&a)
+            .await;
+        let ctx = Ctx::new(Default::default(), 0, two_gitlabs(&a, &b));
+        let first = ctx.gitlab_tags(None, "g/p").await;
+        assert_eq!(
+            first,
+            Err("gitlab api: 500 Internal Server Error".to_string())
+        );
+        assert_eq!(ctx.gitlab_tags(None, "g/p").await, first);
+    }
+
+    /// D45: a failed list on a non-primary anonymous host names the global
+    /// config; the primary keeps the client's text.
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn gitlab_tags_untrusted_host_names_the_global_config() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, ResponseTemplate};
+        let (a, b) = (
+            wiremock::MockServer::start().await,
+            wiremock::MockServer::start().await,
+        );
+        for s in [&a, &b] {
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(401))
+                .mount(s)
+                .await;
+        }
+        let mut env = two_gitlabs(&a, &b);
+        env.gitlab.gitlab_token = Some("pt".into());
+        env.gitlab.global_config = Some("/xdg/pin-toolkit/config.toml".into());
+        let ctx = Ctx::new(Default::default(), 0, env);
+        assert_eq!(
+            ctx.gitlab_tags(Some("other.example"), "g/p").await,
+            Err("other.example: not trusted for credentials — bind it in /xdg/pin-toolkit/config.toml".to_string())
+        );
+        assert_eq!(
+            ctx.gitlab_tags(None, "g/p").await,
+            Err("gitlab api: 401 unauthorized (check GITLAB_TOKEN/CI_JOB_TOKEN)".to_string())
+        );
+    }
+
+    #[test]
+    fn gitlab_primary_is_the_primary() {
+        assert_eq!(
+            Ctx::new(Default::default(), 0, env()).gitlab_primary(),
+            "gitlab.com"
+        );
+        let mut e = env();
+        e.gitlab.primary = "gitlab.example".to_string();
+        assert_eq!(
+            Ctx::new(Default::default(), 0, e).gitlab_primary(),
+            "gitlab.example"
         );
     }
 
