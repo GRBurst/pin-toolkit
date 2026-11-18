@@ -29,7 +29,8 @@ pub enum MoveFamily {
 }
 
 /// `Exact` = a full version (≥ 3 numeric release parts after an optional
-/// `v`, any prerelease/suffix); `Floating` = everything else.
+/// `v`/`V` or an alphabetic prefix ending in `-`/`_`, any prerelease/suffix:
+/// `1.2.3`, `V1.2.3`, `release-1.2.3`); `Floating` = everything else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoveClass {
     Exact,
@@ -39,9 +40,21 @@ pub enum MoveClass {
 impl MoveClass {
     /// `None` = no tag (an image without one): floating.
     pub fn of(version: Option<&str>) -> Self {
-        match version.and_then(crate::ver::docker::parse) {
-            Some(v) if v.release.len() >= 3 => Self::Exact,
-            _ => Self::Floating,
+        let full = |s: &str| crate::ver::docker::parse(s).is_some_and(|v| v.release.len() >= 3);
+        let Some(v) = version else {
+            return Self::Floating;
+        };
+        // T13 review L3: `V1.2.3` and `release-1.2.3`/`release_1.2.3` name
+        // one version too; reading them as floating would re-pin quietly.
+        let lower_v = v.strip_prefix('V').map(|rest| format!("v{rest}"));
+        let v = lower_v.as_deref().unwrap_or(v);
+        let prefixed = v
+            .split_once(['-', '_'])
+            .filter(|(p, _)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphabetic()));
+        if full(v) || prefixed.is_some_and(|(_, rest)| full(rest)) {
+            Self::Exact
+        } else {
+            Self::Floating
         }
     }
 }
@@ -246,6 +259,42 @@ mod tests {
             assert_eq!(MoveClass::of(Some(v)), MoveClass::Floating, "{v:?}");
         }
         assert_eq!(MoveClass::of(None), MoveClass::Floating, "None");
+    }
+
+    /// T13 review L3: an upper-case `V` and an alphabetic prefix ending in
+    /// `-`/`_` before a full version are exact too; short and named tags
+    /// stay floating.
+    #[test]
+    fn class_of_prefixed_versions() {
+        let exact = [
+            "V1.2.3",
+            "V10.0.0-x",
+            "release-1.2.3",
+            "release_1.2.3",
+            "Release-1.2.3",
+            "rel-v1.2.3",
+            "stable_20.04.1",
+        ];
+        for v in exact {
+            assert_eq!(MoveClass::of(Some(v)), MoveClass::Exact, "{v:?}");
+        }
+        let floating = [
+            "latest",
+            "3.20",
+            "v1",
+            "V1",
+            "V1.2",
+            "release-1.2",
+            "release_v1",
+            "release-",
+            "-1.2.3",
+            "rc1-1.2",
+            "feature/1.2.3",
+            "release.1.2.3",
+        ];
+        for v in floating {
+            assert_eq!(MoveClass::of(Some(v)), MoveClass::Floating, "{v:?}");
+        }
     }
 
     #[test]
