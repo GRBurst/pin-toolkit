@@ -1592,6 +1592,10 @@ mod resolver_tests {
             ctx.gitlab_tags(Some("other.example"), "g/p").await,
             Err("other.example: not trusted for credentials — bind it in /xdg/pin-toolkit/config.toml".to_string())
         );
+        // Review L2: `GITLAB_TOKEN` never reaches the untrusted host.
+        let got = b.received_requests().await.unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(!got[0].headers.contains_key("PRIVATE-TOKEN"));
         assert_eq!(
             ctx.gitlab_tags(None, "g/p").await,
             Err("gitlab api: 401 unauthorized (check GITLAB_TOKEN/CI_JOB_TOKEN)".to_string())

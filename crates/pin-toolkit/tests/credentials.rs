@@ -654,6 +654,8 @@ async fn update_tag_list_job_token_only_to_ci_server_host() {
 #[tokio::test]
 async fn update_tag_list_untrusted_host_names_the_global_config() {
     let (a, b) = (MockServer::start().await, MockServer::start().await);
+    // Review L2: `GITLAB_TOKEN` is set (primary A) and never reaches B.
+    forbid(&b, "PRIVATE-TOKEN").await;
     Mock::given(method("GET"))
         .and(path_regex(r"^/projects/g%2Fq/repository/tags/1\.0\.0$"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"commit": {"id": SHA}})))
@@ -683,10 +685,13 @@ async fn update_tag_list_untrusted_host_names_the_global_config() {
     let out = run_tuned(
         &root,
         &["pin-toolkit", "--gitlab-host", A, "--update"],
-        &[("XDG_CONFIG_HOME", &xdg)],
+        &[("XDG_CONFIG_HOME", &xdg), ("GITLAB_TOKEN", "pt")],
         |env| env.base_urls.gitlab = bases,
     )
     .await;
+    let got = b.received_requests().await.unwrap();
+    assert_eq!(got.len(), 2, "single tag and list on B");
+    assert!(got.iter().all(|r| !r.headers.contains_key("PRIVATE-TOKEN")));
     let want = format!(
         "unresolved (tag list: {B}: not trusted for credentials — bind it in {xdg}/pin-toolkit/config.toml)"
     );
@@ -697,6 +702,42 @@ async fn update_tag_list_untrusted_host_names_the_global_config() {
     );
     assert_eq!(out.code, 1, "{}", out.stderr);
     assert!(a.received_requests().await.unwrap().is_empty());
+}
+
+/// D45 for the tag list (review L2): a `[hosts]`-bound token goes as
+/// `PRIVATE-TOKEN` to its own host's single tag and tag list (A, where the
+/// component lives) and never to B (the anonymous primary, the include).
+#[tokio::test]
+async fn update_tag_list_bound_token_only_to_bound_host() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    forbid(&b, "PRIVATE-TOKEN").await;
+    tag_and_list(&a, "g%2Fq", "1.0.0", Some(("PRIVATE-TOKEN", "bt"))).await;
+    tag_and_list(&b, "g%2Fp", "v1.0.0", None).await;
+    let xdg = global_binding("cred-upd-bound");
+    let vars = [
+        ("XDG_CONFIG_HOME", xdg.as_str()),
+        ("A_TOK", "bt"),
+        ("B_TOK", ""),
+    ];
+    let ci = format!("component: {A}/g/q/c@1.0.0\ninclude:\n  - project: g/p\n    ref: v1.0.0\n");
+    let args = ["--gitlab-host", B, "--update"];
+    pin_ci("cred-upd-bound", &ci, A, &args, &vars, &a, &b).await;
+    let got = a.received_requests().await.unwrap();
+    assert!(
+        got.iter()
+            .any(|r| r.url.path() == "/projects/g%2Fq/repository/tags"),
+        "tag list requested on A"
+    );
+    for r in &got {
+        let pt = r.headers.get("PRIVATE-TOKEN").map(|v| v.to_str().unwrap());
+        assert_eq!(pt, Some("bt"), "{}", r.url);
+    }
+    let got = b.received_requests().await.unwrap();
+    assert!(
+        got.iter()
+            .any(|r| r.url.path() == "/projects/g%2Fp/repository/tags")
+    );
+    assert!(got.iter().all(|r| !r.headers.contains_key("PRIVATE-TOKEN")));
 }
 
 /// Host gate first: a component on a host that is not enabled is skipped
