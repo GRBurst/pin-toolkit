@@ -317,6 +317,42 @@ async fn non_sha_commit_id_is_malformed() {
     }
 }
 
+/// Review N5: `.` and `..` are no git ref or project name, and as a URL
+/// path segment the URL parser would normalise them away
+/// (`…/repository/tags/..` → `…/repository/`): not found, no request.
+#[tokio::test]
+async fn dot_segments_are_not_found_without_request() {
+    let server = MockServer::start().await;
+    for job in [false, true] {
+        let c = client(&server, Some("t"), job);
+        for (p, r) in [
+            ("g/p", ".."),
+            ("g/p", "."),
+            ("g/p", "refs/tags/.."),
+            ("g/p", "refs/heads/.."),
+            ("..", "v1"),
+            (".", "main"),
+        ] {
+            let GitLabError::Unresolved(msg) = c.resolve(p, r).await.unwrap_err();
+            assert_eq!(
+                msg,
+                format!("{p}:{r} not found (no tag or branch)"),
+                "job={job}"
+            );
+        }
+        for p in ["..", "."] {
+            let GitLabError::Unresolved(msg) = c.tags(p).await.unwrap_err();
+            assert_eq!(msg, format!("{p} not found"));
+        }
+    }
+    let got = server.received_requests().await.unwrap();
+    assert!(
+        got.is_empty(),
+        "{:?}",
+        got.iter().map(|r| r.url.to_string()).collect::<Vec<_>>()
+    );
+}
+
 /// The per-`(project, ref)` cache: resolving the same (project, ref) twice
 /// hits the tag endpoint exactly once.
 #[tokio::test]

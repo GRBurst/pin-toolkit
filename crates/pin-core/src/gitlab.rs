@@ -3,6 +3,7 @@
 //!
 //! Resolution flow:
 //! - 40-hex lowercase SHA → returned as-is, no API call.
+//! - A project or ref name `.`/`..` → not found, no API call (review N5).
 //! - `refs/tags/<t>` → `GET /projects/{id}/repository/tags/{t}`.
 //! - `refs/heads/<b>` → the branch path.
 //! - Bare name → tag first (GitLab tag-precedence semantics), 404 → branch,
@@ -255,6 +256,9 @@ impl GitLabClient {
     /// integer > n → `gitlab api: malformed response`; other failures as
     /// [`GitLabClient::resolve`]. `created_at` null/unparseable → `None`.
     pub async fn tags(&self, project: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
+        if dot_segment(project) {
+            return Err(GitLabError::Unresolved(format!("{project} not found")));
+        }
         let mut out = Vec::new();
         let mut page: u32 = 1;
         loop {
@@ -298,7 +302,12 @@ impl GitLabClient {
         let not_found = || {
             GitLabError::Unresolved(format!("{project}:{ref_name} not found (no tag or branch)"))
         };
-        let lookup = match classify_ref(ref_name) {
+        let kind = classify_ref(ref_name);
+        let (RefKind::Tag(name) | RefKind::Branch(name) | RefKind::Bare(name)) = kind;
+        if dot_segment(project) || dot_segment(name) {
+            return Err(not_found());
+        }
+        let lookup = match kind {
             RefKind::Tag(name) => self.fetch_tag(project, name).await,
             RefKind::Branch(name) => self.fetch_branch(project, name).await,
             RefKind::Bare(name) => {
@@ -509,6 +518,13 @@ impl GitLabHosts {
     pub(crate) fn get(&self, host: &str) -> Option<&GitLabClient> {
         self.clients.get(host)
     }
+}
+
+/// `.` or `..`: no git ref or GitLab project name, and a URL path segment
+/// the URL parser normalises away even percent-encoded (review N5), so it
+/// is not found without a request.
+fn dot_segment(s: &str) -> bool {
+    s == "." || s == ".."
 }
 
 /// RFC 3986 percent-encoding: unreserved characters (`A-Z a-z 0-9 - _ . ~`)
