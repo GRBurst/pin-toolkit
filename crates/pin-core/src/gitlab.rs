@@ -249,7 +249,8 @@ impl GitLabClient {
     /// n = 1, then each `x-next-page` until it is absent or empty. Page URLs
     /// come from `base_url` only (D71). A next page beyond 100 →
     /// `Unresolved("more than 10000 tags")` (review L1). 404 →
-    /// `Unresolved("{project} not found")`; a body that is not an array, an
+    /// `Unresolved("{project} not found")` (page 1) or `gitlab api: tag list
+    /// page {n} not found` (review N3); a body that is not an array, an
     /// item without `name` or a 40-hex `commit.id`, or an `x-next-page` that is not an
     /// integer > n → `gitlab api: malformed response`; other failures as
     /// [`GitLabClient::resolve`]. `created_at` null/unparseable → `None`.
@@ -264,7 +265,14 @@ impl GitLabClient {
             );
             let (body, next) = match self.get_page(&url).await {
                 Ok(Some(p)) => p,
-                Ok(None) => return Err(GitLabError::Unresolved(format!("{project} not found"))),
+                Ok(None) if page == 1 => {
+                    return Err(GitLabError::Unresolved(format!("{project} not found")));
+                }
+                Ok(None) => {
+                    return Err(GitLabError::Unresolved(format!(
+                        "gitlab api: tag list page {page} not found"
+                    )));
+                }
                 Err(Lookup::Error(e)) => return Err(e),
                 Err(_) => return Err(malformed_err()),
             };
@@ -682,6 +690,24 @@ mod tests {
         assert_eq!(
             c.tags("g/p").await.unwrap_err().to_string(),
             "g/p not found"
+        );
+    }
+
+    /// Review N3: a 404 on a later page is not "project not found".
+    #[tokio::test]
+    async fn tags_404_on_a_later_page_names_the_page() {
+        let server = MockServer::start().await;
+        page(
+            &server,
+            1,
+            serde_json::json!([item("2.0.0", &sha(2))]),
+            Some("2"),
+        )
+        .await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        assert_eq!(
+            c.tags("g/p").await.unwrap_err().to_string(),
+            "gitlab api: tag list page 2 not found"
         );
     }
 
