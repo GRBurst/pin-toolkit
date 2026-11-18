@@ -1,7 +1,8 @@
 # Projects, group config, pinning policy, trust and verbosity: design
 
-Status: draft rev. 4 for owner review · 2026-11-13 · branch `vars` (rev. 3 read the code at
-`fda6286`, DF1 latest; rev. 4: G1 lands first and V1's baseline is the G1 merge commit, V §15.1)
+Status: draft rev. 5 for owner review · 2026-11-13 · branch `vars` (rev. 3 read the code at
+`fda6286`, DF1 latest; rev. 4: G1 lands first; rev. 5: V1's baseline is the commit V1a starts
+from, which contains G1 and the M-P/M-O/M-C snapshot changes, V §15.1)
 Main spec: `docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` ("spec", D1–D72; G1 adds D73).
 Sibling: `docs/superpowers/specs/2026-11-12-variable-resolution-design.md` ("variable design",
 cited *V §n*, decisions VD1–VD63). The variable design uses this document's project boundary
@@ -13,13 +14,33 @@ directory). Policy answers: `open-questions-policy.md`, `open-questions-r3.md` (
 recommendation accepted, owner round 5). Research: `owner-questions-research.md`,
 `git-lib-eval.md`.
 
-Decisions in this document are numbered **PD1…**. On acceptance they get D-numbers after the
-variable design's block. "Designer's call" marks a decision the owner did not make, with a
+Decisions in this document are numbered **PD1…**. They get D-numbers when merged into the
+spec, in merge order: this document's PDs first (M-D…M-G land before V1), then V's VDs (rev. 5,
+review r4 L7; rev. 4 said after the variable design's block). "Designer's call" marks a decision the owner did not make, with a
 one-line reason. Everything else traces to the owner notes, the review or the spec. Scenario
 IDs carry the prefix `PT-`, goals `PG`, non-goals `PN`, anti-goals `PA` (review nit: the
 variable design has its own G/S IDs).
 
 ---
+
+## Revision 5 (2026-11-13): change log
+
+Inputs in authority order: main's decisions on `design-review-r4.md` (M1–M3), owner round 5
+(notes.md), the review's Lows L1–L9 where the fix is a sentence. V's rows are R5-n; the
+review's optional owner question is V's open question O-1.
+
+| # | Input | Change | By | Where |
+|---|---|---|---|---|
+| P5-1 | r4 M1 (V R5-1, R5-2) | A repository-layer `[plugins.gitlab-ci.sources]` URL applies only to includes and triggers written in the repository's own files, never to an address in a followed file; a file read from a local copy has the copy's origin host as its file host (V VD59) | main (reviewer's fix) | §6.2, §11.1, §11.6 |
+| P5-2 | r4 M2 (V R5-3) | V1's baseline is the commit V1a starts from (contains G1 and the M-P/M-O/M-C snapshot changes) | main | header |
+| P5-3 | r4 M3 (V R5-4) | `$CI_REGISTRY_IMAGE` from the derived path is this project's value only; a downstream project's is unknown unless computable offline (gitlab.com) | main | §11.2 |
+| P5-4 | r4 L1 | In CI a group file needs `group-config-in-ci` **and** a named global config whose `trusted-groups` lists its folder (PD44); condition 6, the CI note, §11.1, PD33, `TRUST_NOTICE`, README and PT-G11 say so | review | §0, §6.1, §10.3, §11.1, §12.1, §12.3, PT-G11, PD33 |
+| P5-5 | r4 L2 | `Trust.gitlab_server` ("ours" for components and project includes) is set only when the §6.5 server is the primary GitLab host or bound in the global `[hosts]`, as §11.2 step 3; a repository's `gitlab-hosts` cannot make its server "ours". PT-C19 variant, planted violation | review | §8.3, §11.3, PT-C19, §13.4, PD38 |
+| P5-6 | r4 L3 (V R5-5) | VD58's warning becomes a `verbose` note when the file host has no bound credential and answers 401/403/404 | designer | §10.3 |
+| P5-7 | r4 L5 (V R5-7) | Orphan note: count-dependent noun (`1 variable`), cross-reference V §6.1 and §7, suppressed with the block (`--no-summary`, `quiet`) | review; designer | §10.6 |
+| P5-8 | r4 L6 | M-D row: the §7.1 constants of rev. 3 only; later constants land with their readers (§17) | review | §17 |
+| P5-9 | r4 L7 | D-numbers in merge order, PDs first | review | header |
+| P5-10 | r4 L4 (optional owner question) | Not decided: V O-1 (`check-upstream` in the global config); §9.8 and §11.6 keep "not global" until answered | main | §9.8, §16 |
 
 ## Revision 4 (2026-11-13): change log
 
@@ -88,7 +109,8 @@ rules, `off` rows, `where_off`. Revision 1: first draft.
    stay relative to the current directory. JSON gains `projects` and `warnings`.
 2. **Group config**: a `.pin-toolkit.toml` in a non-repository directory above a project,
    inside a folder the user listed in the global `trusted-groups`, below `$HOME`, owned by the
-   current user. Ignored in CI unless `group-config-in-ci`. Layers:
+   current user. Ignored in CI unless `group-config-in-ci` is on and a named global config
+   lists the folder in `trusted-groups` (rev. 5, PD44). Layers:
    `default < global < group (outer…inner) < repo < env < cli`; a nearer list replaces.
    (rev. 4) In CI the global config itself is read only when named (`--global-config`,
    `PIN_TOOLKIT_GLOBAL_CONFIG`, PD44).
@@ -415,7 +437,9 @@ For a project with root `P` (loose projects too), the group chain is every direc
 4. `D` is a folder listed in the global `trusted-groups`, or lies below one (rev. 3, PD32);
 5. `D/.pin-toolkit.toml` exists and passes the owner check (§6.4);
 6. no CI (rev. 3, PD33): the environment variable `CI` is unset, empty, `false` or `0`, or
-   `group-config-in-ci` is on.
+   `group-config-in-ci` is on. (rev. 5, review r4 L1) In CI, condition 4 can hold only when
+   the global config is named (`--global-config`, `PIN_TOOLKIT_GLOBAL_CONFIG`; PD44, §6.5),
+   because `trusted-groups` is a global key: `group-config-in-ci` alone enables nothing.
 
 Order: outermost first (lowest precedence), innermost last. `$HOME/.pin-toolkit.toml` is never
 read (the global config is the user-wide place; PD8).
@@ -431,8 +455,10 @@ the loose files in `G` (PT-P12, PT-G16).
 
 A `.pin-toolkit.toml` that meets 1–3 but fails 4 is ignored with one `trust` warning per file
 and run: ``{path}: group config ignored: {dir} is not in trusted-groups ({global config
-path})``. One that fails 6 is ignored with one note: ``{path}: group config ignored in CI (set
-group-config-in-ci to use it)``.
+path})``. One that fails 6, or (rev. 5, review r4 L1) fails 4 in CI while no global config is
+named, is ignored with one note instead: ``{path}: group config ignored in CI (it needs
+group-config-in-ci and a global config named with --global-config whose trusted-groups lists
+its folder)``.
 
 `trusted-groups` (global config only, §11.6): a list of absolute paths or `~/…` paths, each
 strictly below `$HOME` after canonicalisation; otherwise the global config is invalid (fatal):
@@ -464,7 +490,9 @@ global and repo. Fold rules per key (rev. 3, PD34):
   (§8.4). With closest layer first, a repository's `[pin]` already overrides every group rule
   for the settings it sets (designer's call: replacing would also drop group rules for
   settings the repository never mentions).
-- `plugins.<id>.sources` (variable design): merges per key, last wins.
+- `plugins.<id>.sources` (variable design): merges per key, last wins. (rev. 5, review r4 M1)
+  Each entry keeps its layer: a URL from the repository layer applies only to includes written
+  in the repository's own files, never to an address in a followed file (V VD59).
 
 ### 6.3 Schema
 
@@ -765,7 +793,11 @@ same):
 `trust-gitlab-registry` — the registry host of the project's self-managed GitLab (§11.4); or
 the location is a component or project include on the project's GitLab server (V §6.5) and
 that server is not `gitlab.com` (owner round 3 Q6: "own = GitLab host + trusted registries";
-on the public host the host says nothing about ownership).
+on the public host the host says nothing about ownership). (rev. 5, review r4 L2) That server
+counts only when it is the primary GitLab host (D40) or a host bound in the global `[hosts]`,
+as in §11.2 step 3: the §6.5 server can be a host the repository added (`gitlab-hosts`), and
+a repository cannot make its own host "ours" (V VD47). A repository that wants such
+components `own` for its rules lists the host in `pin.own` (PD45).
 
 Matching (PD19): entry host = location host (an entry without port matches any port; with
 port, only that port); entry path, when present, = the location path or a `/`-separated prefix
@@ -1028,7 +1060,7 @@ rule verbatim (§12.3).
 
 | | |
 |---|---|
-| Key | `[plugins.gitlab-ci] check-upstream = true \| false` (group/repo; not global, like `follow`) |
+| Key | `[plugins.gitlab-ci] check-upstream = true \| false` (group/repo; not global, like `follow`; rev. 5: V O-1 asks the owner whether the global config may set it) |
 | Default | depends on CI (`defaults::PLUGINS`: `ByCi { local: true, ci: false }`; CI detection as PD33, §6.1): on outside CI, off in CI |
 | Env | `PIN_TOOLKIT_CHECK_UPSTREAM` (boolean) |
 | CLI | `--check-upstream` (presence-only; forces on). No `--no-check-upstream` (T-D8: no `--no-*` twins); off through the key or env (designer's call) |
@@ -1095,11 +1127,11 @@ Message inventory (stderr; every interpolated value `term::escape`d):
 | `pin-toolkit: warning: {path}: group config ignored: {dir} is not in trusted-groups (…)` (§6.1) | warning (`trust`) |
 | `pin-toolkit: warning: own registry path of {display} unknown ({reason}); only trusted-registries count` (§11.2) | warning (`trust`) |
 | variable design: unreadable external include or downstream pipeline, unfollowable include, bad `sources` entry | warning (`follow`) |
-| (rev. 4, V VD58) variable design: `{project}@{ref}: read from the local copy at {commit}; GitLab could not be asked ({msg})` | warning (`follow`) |
+| (rev. 4, V VD58) variable design: `{project}@{ref}: read from the local copy at {commit}; GitLab could not be asked ({msg})` | warning (`follow`); (rev. 5, review r4 L3) a `verbose` note when the file host has no bound credential and answers 401/403/404 |
 | variable design: `send-followed-text` notice (rev. 4, L5: whenever it is on, V §5.4 step 10), foreign-owned checkout | warning (`trust`) |
 | (rev. 4, PD44) `pin-toolkit: note: {path}: global config ignored in CI (name it with --global-config or PIN_TOOLKIT_GLOBAL_CONFIG)` | note |
 | `pin-toolkit: note: project {display}: group {files or none}; repo {file or none}` (one per project) | note |
-| `pin-toolkit: note: {path}: group config ignored in CI (set group-config-in-ci to use it)` | note |
+| `pin-toolkit: note: {path}: group config ignored in CI (it needs group-config-in-ci and a global config named with --global-config whose trusted-groups lists its folder)` (rev. 5, review r4 L1) | note |
 | `pin-toolkit: note: project {display}: own registry path {prefix} ({from})`, `{from}` ∈ `gitlab.com`, `GitLab API`, `CI_REGISTRY_IMAGE` | note |
 | variable design: include read from a local source | note |
 | `pin-toolkit: debug: …` existing D66 lines | debug |
@@ -1167,7 +1199,7 @@ pin-toolkit: summary: shared: 1 skipped (a variable is also read elsewhere): .gi
 pin-toolkit: summary: off: 3 skipped (pinning off by configuration)
 pin-toolkit: warning: teama/ci-lib:build.yml: include could not be read (403 Forbidden; …)
 pin-toolkit: warning: send-followed-text is on: text from followed files was sent to evil.example.com
-pin-toolkit: summary: note: 1 variables pinned in files no pipeline here includes; other projects that include them are not checked: templates/go.yml:2
+pin-toolkit: summary: note: 1 variable pinned in files no pipeline here includes; other projects that include them are not checked: templates/go.yml:2
 ```
 
 - Line 1: counts. Then one line per reason class present, in the fixed order `trust`,
@@ -1178,11 +1210,15 @@ pin-toolkit: summary: note: 1 variables pinned in files no pipeline here include
 - Then the run's warnings (all classes, the §10.3 order and text), which are not printed
   elsewhere.
 - (rev. 4, V VD61, *owner* round 5 on V-Q7) Last, when definitions in files reached only
-  from orphan roots (V §6.2) were pinned or updated: one line `pin-toolkit: summary: note: {n}
-  variables pinned in files no pipeline here includes; other projects that include them are
+  from orphan roots (V §6.1, §7) were pinned or updated: one line `pin-toolkit: summary: note: {n}
+  variable(s) pinned in files no pipeline here includes; other projects that include them are
   not checked: {sites}` (sites as above). The block is printed also when this note is its only
   content ("anything to report" includes it). Not in JSON (designer's call: it is advice on
   reach, derivable from the rows' files; JSON stays independent of the switch, PA4).
+  (rev. 5, review r4 L5) `variable(s)` stands for the count-dependent noun (`1 variable`,
+  `2 variables`). Like the rest of the block, the note is not printed with the summary off
+  (`--no-summary`, `PIN_TOOLKIT_SUMMARY=false`, `summary = false`) or at `quiet` (designer's
+  call: the owner's switch suppresses the whole report; V VD61).
 - Prefix `pin-toolkit: summary: ` on every summary line, so a log grep finds it; every value
   escaped.
 
@@ -1226,12 +1262,12 @@ useful one (PG7, PD39). New options must add a row here.
 | Whole registry of a self-managed GitLab | as above | `trust-gitlab-registry` (§11.4); default off; never on `gitlab.com` | global, trusted group, env |
 | Public registries | as above, to a host anyone can publish on | a `trusted-registries` (or `pin.own`) entry for a host in `PUBLIC_REGISTRIES` must name a path (designer's call, §11.2); rev. 4 (PD47): the entry host is canonicalised first and the list is extended. A typo guard, not a security boundary | — |
 | Global config in CI (rev. 4, PD44; review M4) | a global config on a shared runner (another tenant's file) binds credentials, trusts groups, adds local `sources` paths or turns on `send-followed-text` | in CI the global config is read only when named (`--global-config`, `PIN_TOOLKIT_GLOBAL_CONFIG`); default: not read | env, CLI |
-| Group configs (§6.1) | a foreign or stray file changes policy, `--check` results or trust | `trusted-groups` (folders); default: none. In CI: none unless `group-config-in-ci` | global only (list); global, env, CLI (CI opt-in) |
+| Group configs (§6.1) | a foreign or stray file changes policy, `--check` results or trust | `trusted-groups` (folders); default: none. In CI: none unless `group-config-in-ci` and (rev. 5, review r4 L1) a named global config (PD44) lists the folder | global only (list); global, env, CLI (CI opt-in) |
 | Local follow sources (V §6.1, VD48) | the tool reads local files a repository chose (review H1) | local `sources` paths only from the global config or a trusted group config; a checkout must have the project as its origin | global, trusted group |
 | Sibling checkouts in group folders (V §6.1) | as above | `group_dirs` = trusted group folders (§6.1); none in CI by default | as group configs |
 | Checkouts owned by another user (V VD49) | a foreign file read with reduced trust | inside a `trusted-groups` folder only (like git's `safe.directory`) | global only |
 | GitLab credentials (D31, D37, D45) | a token sent to a host | primary host + global `[hosts]` bindings (unchanged) | global, env, CLI (unchanged) |
-| GitLab API reads while following (V §6.1) | include addresses (written in the repository or in followed files: `project:`, `component:`, `trigger: project`, `sources` URLs) and the token to a GitLab host | the resolve set `{primary} ∪ gitlab-hosts` (D40) and the credential bindings above. Rev. 4 (review H1, L9): the resolve set is **repository-widenable** (`gitlab-hosts` and `sources` URLs are repository keys), so it bounds where requests go but is never a trust signal. What reaches output or a registry from these reads is bounded by the leak guard (V VD47), the file host (V VD59: a followed file's addresses go only to its own host), §11.2 step 3 (PD36) and the report rule (V VD62). With `check-upstream` on (V VD58; default outside CI) a branch-like followed file is asked of the API even when a local copy exists, under the same bounds | repository (`gitlab-hosts`, `sources` URLs), as before; `check-upstream`: group, repo, env, CLI (§9.8) |
+| GitLab API reads while following (V §6.1) | include addresses (written in the repository or in followed files: `project:`, `component:`, `trigger: project`, `sources` URLs) and the token to a GitLab host | the resolve set `{primary} ∪ gitlab-hosts` (D40) and the credential bindings above. Rev. 4 (review H1, L9): the resolve set is **repository-widenable** (`gitlab-hosts` and `sources` URLs are repository keys), so it bounds where requests go but is never a trust signal. What reaches output or a registry from these reads is bounded by the leak guard (V VD47), the file host (V VD59: a followed file's addresses go only to its own host; rev. 5, review r4 M1: a repository-layer `sources` URL never redirects an address written in a followed file, and a file read from a local copy has the copy's origin host as its file host), §11.2 step 3 (PD36) and the report rule (V VD62). With `check-upstream` on (V VD58; default outside CI) a branch-like followed file is asked of the API even when a local copy exists, under the same bounds | repository (`gitlab-hosts`, `sources` URLs), as before; `check-upstream`: group, repo, env, CLI (§9.8) |
 | Registry credentials | registry auth sent to a host | the per-host entries of the user's registry auth file (unchanged) | the user |
 | Debug output (D66) | secrets in logs | the D66 field allow-list (unchanged) | — |
 
@@ -1295,7 +1331,10 @@ sources** (V §6.5). Step 2 reads `CI_REGISTRY_IMAGE` as a trust input, because 
 cannot call `GET /projects/:id`, so in CI the API step would always fail. Rev. 4 (*owner*
 round 5, V VD60): the derived path is also the value of `$CI_REGISTRY_IMAGE` in V's pass
 (`Ctx::own_registry_path`, computed by these steps), so `image: $CI_REGISTRY_IMAGE/x:1` is
-resolved the same way locally (steps 1, 3) and in CI (step 2). Environment input is trusted
+resolved the same way locally (steps 1, 3) and in CI (step 2). (rev. 5, review r4 M3) This is
+the value for this project's own files only: a downstream project X (V §6.3) gets X's own
+path where it is computable offline (gitlab.com, step 1); otherwise X's `$CI_REGISTRY_IMAGE`
+is unknown and no projects API request is made for X. Environment input is trusted
 (spec §7.3), and the path check ties it to the project being processed: in a group-folder run
 inside CI only the CI project itself matches.
 
@@ -1309,6 +1348,7 @@ pub struct Trust {
     pub derived: OnceLock<Option<RegistryPrefix>>, // §11.2, filled lazily by the toolkit
     pub gitlab_registry: Option<RegistryPrefix>,   // §11.4: host-only entry when opted in
     pub gitlab_server: Option<(String, Option<u16>)>, // project's self-managed GitLab server; None on gitlab.com
+                                                  // rev. 5 (L2): None unless primary or bound in the global [hosts]
     pub own_extra: Vec<RegistryPrefix>,        // rev. 4 (PD45): folded `pin.own`; `whose` only
 }
 impl Trust {
@@ -1364,7 +1404,7 @@ leak risk is a personal choice, like credentials; a shared folder file should no
 | `trusted-groups` | `[]` | ✓ | ✗ | ✗ | — | — |
 | `group-config-in-ci` | `false` | ✓ | ✗ | ✗ | `PIN_TOOLKIT_GROUP_CONFIG_IN_CI` | `--group-config-in-ci` |
 | `[plugins.gitlab-ci.sources]` local paths (V VD48) | none | ✓ | ✓ | ✗ (error) | — | — |
-| `[plugins.gitlab-ci.sources]` URLs | none | ✓ | ✓ | ✓ | — | — |
+| `[plugins.gitlab-ci.sources]` URLs (rev. 5, review r4 M1: a repository-layer URL applies only to includes written in the repository's own files, V VD59) | none | ✓ | ✓ | ✓ | — | — |
 | `summary` | `true` | ✓ | ✗ | ✗ | `PIN_TOOLKIT_SUMMARY` | `--no-summary` |
 | `pin.own` (rev. 4, PD45; not leak-capable: never a safe destination) | `[]` | ✗ (PN4) | ✓ | ✓ | — | — |
 | `[plugins.gitlab-ci] check-upstream` (rev. 4, §9.8) | on outside CI, off in CI | ✗ (as `follow`) | ✓ | ✓ | `PIN_TOOLKIT_CHECK_UPSTREAM` | `--check-upstream` |
@@ -1417,13 +1457,16 @@ Trust: pin-toolkit reads included files of other projects to resolve variables.
 Text from those files is sent only to trusted registries (trusted-registries;
 default: this project's own registry path); other lookups are skipped, see the
 summary. --send-followed-text sends it anyway. Group configs apply only in
-folders listed in trusted-groups. In CI neither group configs nor the global
-config are read unless enabled (--group-config-in-ci, --global-config). See
-README "Leak guard" and pin-toolkit(1).
+folders listed in trusted-groups. In CI the global config is read only when
+named (--global-config), and group configs only with --group-config-in-ci
+and a named global config that lists their folder. See README "Leak guard"
+and pin-toolkit(1).
 ```
 
 (rev. 4, review nit, PD44) The last sentences name the CI rule for both config sources
-(rev. 3: "and not in CI", group configs only).
+(rev. 3: "and not in CI", group configs only). (rev. 5, review r4 L1) They say that a group
+config in CI also needs the named global config (rev. 4 read as if `--group-config-in-ci`
+alone were enough).
 
 The help of `--send-followed-text`, `--trusted-registry`, `--group-config-in-ci`,
 `--global-config`, `--check-upstream` and `--no-follow` names the same README section.
@@ -1463,7 +1506,9 @@ The help of `--send-followed-text`, `--trusted-registry`, `--group-config-in-ci`
   when GitLab cannot be asked.
 - Group configs: `trusted-groups` setup; **warning** next to `group-config-in-ci`: in CI a
   group folder can be shared with other jobs of the same runner; enable it only on runners
-  whose build directories no other project uses.
+  whose build directories no other project uses. (rev. 5, review r4 L1) In CI it takes effect
+  only with a global config named by `--global-config`/`PIN_TOOLKIT_GLOBAL_CONFIG` whose
+  `trusted-groups` lists the folder.
 - The reader rule of V §5.6 verbatim, with the pull/push example of downstream pipelines.
 - End-of-run summary: the classes table of §10.6 and `--no-summary`.
 - Submodules (R2): they are projects; the `.ignore` hatch; a new file in a submodule makes it
@@ -1525,7 +1570,7 @@ runner itself may run in CI).
 | PT-G8 | `Q/.git`, `Q/.pin-toolkit.toml`, submodule `Q/m/.git`; and (M7) `Q/sub/.pin-toolkit.toml` with nested `Q/sub/n/.git` | neither file is a group file for `m` or `n`; `G/.pin-toolkit.toml` above `Q` applies to both | `repo_dirs_are_not_groups` |
 | PT-G9 | `G/.pin-toolkit.toml`, `G` not in `trusted-groups` | not applied; one `trust` warning naming the file and the global config | `untrusted_group_ignored` |
 | PT-G10 | PT-G1 with `CI=true` | group file not applied; `group_dirs` empty; note at `-v`; `CI=false`, `CI=0` behave as unset | `ci_ignores_group_config` |
-| PT-G11 | PT-G10 with `group-config-in-ci = true` (global), `PIN_TOOLKIT_GROUP_CONFIG_IN_CI=true`, `--group-config-in-ci` | group file applied in each variant; the key in a group file → error | `group_config_in_ci_opt_in` |
+| PT-G11 | (rev. 5, review r4 L1) PT-G10 with a global config `F` named by `--global-config F` (it lists `G` in `trusted-groups`), and the opt-in as `group-config-in-ci = true` in `F`, `PIN_TOOLKIT_GROUP_CONFIG_IN_CI=true`, `--group-config-in-ci` | group file applied in each variant; the opt-in without a named global config → not applied, one note naming `--global-config`; the key in a group file → error | `group_config_in_ci_opt_in` |
 | PT-G12 | (M8) group `ignore = ["alpine*"]`; repo `ignore = []` → alpine pinned; repo `ignore = ["node*"]` → alpine pinned, node not; `--image-path` still adds | list replacement | `nearer_list_replaces` |
 | PT-G13 | `trusted-groups = ["relative/x"]`, `["/etc"]` | global config error, exit 2, stdout empty | `trusted_groups_entry_rules` |
 | PT-G14 | trusted group sets `trusted-registries = ["registry.example.com/team"]` and `trust-gitlab-registry = true`; sets `send-followed-text` / `trusted-groups` | first two applied (`config show` origin `group`); last two → error naming key and layer | `group_trust_keys` |
@@ -1549,7 +1594,7 @@ runner itself may run in CI).
 | PT-C16 | repo config `trusted-registries = ["evil.example.com"]` | that project: config error naming the key, no rows; other projects run; exit 2 | `repo_cannot_trust` |
 | PT-C17 | `trust-gitlab-registry = true`, self-managed server with registry `registry.gitlab.example.com` → `registry.gitlab.example.com/other/x` ours; on `gitlab.com` → no effect + note | | unit `trust_gitlab_registry` |
 | PT-C18 | `trusted-registries = ["docker.io"]` → error; `["docker.io/myorg"]` → ok. (rev. 4, PD47) `["index.docker.io"]`, `["registry-1.docker.io"]`, `["eu.gcr.io"]`, `["europe-docker.pkg.dev"]`, `["cgr.dev"]`, `["lscr.io"]` → error; `["index.docker.io/myorg"]` matches `docker.io/myorg/app`; `["myorg.azurecr.io"]` → ok; the same for `pin.own`; registry-credential lookups for `index.docker.io` unchanged (existing `creds` tests) | | unit `public_registry_needs_path` |
-| PT-C19 | component on the self-managed primary server = `own`; on `gitlab.com` = `third-party`; `PIN_TOOLKIT_TRUSTED_REGISTRIES=a.example,b.example` and `--trusted-registry c.example` add to the file list | | unit `ours_gitlab_server_and_additions` |
+| PT-C19 | component on the self-managed primary server = `own`; on `gitlab.com` = `third-party`; `PIN_TOOLKIT_TRUSTED_REGISTRIES=a.example,b.example` and `--trusted-registry c.example` add to the file list. (rev. 5, review r4 L2) Origin `git.other.example/a/p` with repository `gitlab-hosts = ["git.other.example"]`: a component on that server is not ours (`third-party`, `trusted_destination` false); the host bound in the global `[hosts]` → ours | | unit `ours_gitlab_server_and_additions` |
 | PT-C20 | (rev. 4, PD45, review M3) repo `pin.own = ["registry.example.com/team"]`, rule `whose = "own", update = true`; `registry.example.com/team/app:1.0` | updated (`whose = own`); `Ctx::trusted_destination` false for it, so V's leak guard still skips a lookup there carrying followed text (V S52); `config show` `pin.own` with origin `repo`; `pin.own` in the global config → error (`[pin]` is not a global key); `pin.own = ["docker.io"]` → error (PD47) | policy.rs `pin_own_is_own_not_trusted` |
 | PT-V1 | default level | stderr texts per §10.2 inventory | verbosity.rs `default_prints_warnings` |
 | PT-V2 | `-q` | stdout rows only pinned/updated/unresolved + totals; stderr errors only, no summary | `quiet_filters` |
@@ -1610,6 +1655,7 @@ runner itself may run in CI).
 | PT-C16 | accept `trusted-registries` in a repository config | `repo_cannot_trust` (and V's planted violation) | [ ] |
 | PT-C18 | accept host-only public entries | `public_registry_needs_path` | [ ] |
 | PT-C18 (rev. 4) | skip `canonical_host` on entries (accept `index.docker.io`) | `public_registry_needs_path` | [ ] |
+| PT-C19 (rev. 5) | set `Trust.gitlab_server` from the §6.5 server without the primary/global-`[hosts]` test | `ours_gitlab_server_and_additions` | [ ] |
 | PT-C12 (rev. 4) | let a host added only by repository `gitlab-hosts` reach step 3 | `derived_own_path` (stub receives a request) | [ ] |
 | PT-C20 | count `pin.own` as a trusted destination | `pin_own_is_own_not_trusted`, V S52 | [ ] |
 | PT-G15 | read the default global file in CI | `ci_ignores_global_config` | [ ] |
@@ -1699,12 +1745,12 @@ rev. 3.
 | PD30 | Warnings never change exit codes | consequences already show as rows |
 | PD31 | A scanned reference or group turned off by a rule gets `skipped (pinning off by {rule})`; a kind off everywhere is not scanned | the variable design needs the row (its S17); one rule for all scanned references |
 | PD32 | [*new*, owner] Group configs only in `trusted-groups` folders (global key; entries below `$HOME`); an untrusted group file is a `trust` warning | owner rounds 3–4; the warning tells the user why a file has no effect (designer's call: warning, not note) |
-| PD33 | [*new*, owner] With `CI` set no group layer and no group folders unless `group-config-in-ci` (global, env, CLI). *Designer's call*: "CI set" = non-empty and not `false`/`0` | owner round 4; some CI systems set `CI=1`; erring toward CI is the safe side |
+| PD33 | [*new*, owner] With `CI` set no group layer and no group folders unless `group-config-in-ci` (global, env, CLI); (rev. 5, review r4 L1) in CI `trusted-groups` and the global key come only from a named global config (PD44), so the opt-in needs one. *Designer's call*: "CI set" = non-empty and not `false`/`0` | owner round 4; some CI systems set `CI=1`; erring toward CI is the safe side |
 | PD34 | [*new*, owner M8] Between file layers a nearer list replaces, `[]` clears; env/CLI lists add; *designer's call*: `pin.rules` exempt | owner round 3; rules already yield to the closest layer per setting |
 | PD35 | [*new*, owner] `trusted-registries` = "ours" (safe destination and `own`); replaces rev. 2's `pin.own` and implicit own entries (rev. 4: `pin.own` returns as an `own`-only list, PD45); layers global, group, env, CLI; never repo. *Designer's call*: host-only entries for public registries are errors; env/CLI add | owner round 4; a repository must not widen what is trusted (PA7); "never whole public registries" holds also against typos |
 | PD36 | [*new*, owner; designer's call on sources] Derived own registry path, always included: gitlab.com offline; `CI_REGISTRY_IMAGE` in GitLab CI when `CI_PROJECT_PATH`/`CI_SERVER_HOST` match the origin; else projects API `container_registry_image_prefix`; else none + warning. [*revised* rev. 4, review H1] The projects API is asked only on the primary GitLab host or a host bound in the global `[hosts]`, never on a host only a repository's `gitlab-hosts` adds (reason `{host} is not the primary GitLab host or bound in the global [hosts]`); the path is also the value of `$CI_REGISTRY_IMAGE` in V (VD60, *owner* round 5); policy Q8: kept always trusted (rev. 4, accepted) | owner round 4; `CI_JOB_TOKEN` cannot call the projects API; env is trusted input; rev. 4: the resolve set is repository-widenable, so a repository could otherwise name its own registry path through a host it controls and make its own host "ours" (H1 exfiltration) |
 | PD37 | [*new*, owner] `trust-gitlab-registry` opt-in adds the self-managed GitLab registry host; no effect on gitlab.com | owner round 4 |
-| PD38 | [*revised* rev. 4, review M3] `own` ⇔ "ours" (`Trust::ours`: trusted registries, derived path, opted-in GitLab registry, components on the project's self-managed GitLab server, V §6.5) **or** a `pin.own` entry (PD45). "ours" ⇒ `own`; the converse fails for `pin.own` locations. Rev. 3: `own` ⇔ "ours" | owner round 3 Q6 ("own = GitLab host + trusted registries"); V's leak guard uses "ours" only (V VD47); rev. 4: M3 showed that rev. 3 made `whose` differ between machines, §4.6 |
+| PD38 | [*revised* rev. 4, review M3] `own` ⇔ "ours" (`Trust::ours`: trusted registries, derived path, opted-in GitLab registry, components on the project's self-managed GitLab server, V §6.5; rev. 5, review r4 L2: that server only when it is the primary GitLab host or bound in the global `[hosts]`, §8.3) **or** a `pin.own` entry (PD45). "ours" ⇒ `own`; the converse fails for `pin.own` locations. Rev. 3: `own` ⇔ "ours" | owner round 3 Q6 ("own = GitLab host + trusted registries"); V's leak guard uses "ours" only (V VD47); rev. 4: M3 showed that rev. 3 made `whose` differ between machines, §4.6 |
 | PD39 | [*new*, owner] Every leaking option has an allow-list (§11.1 table) | owner round 3 general principle |
 | PD40 | [*new*, designer's call] Layer table §11.6 | no folder trusts itself; risk acceptance is personal; repositories trust nothing |
 | PD41 | [*new*, owner; designer's calls on form] End-of-run summary on stderr: grouped by reason class in a fixed order, ≤ 3 sites at default, warnings printed inside it, hidden at `quiet`, `--no-summary`/env/global switch; JSON only `reason_class` and `warnings[].class`. (rev. 4, V VD61, *owner* round 5) Last line: the orphan-root note; the block also prints when it is the only content; not in JSON (designer's call). Policy Q10: warnings inside the block, kept (rev. 4, accepted) | owner round 4; one place at the end of a long log; JSON stays level-independent |
@@ -1731,7 +1777,9 @@ Closed in rev. 4 (*owner* round 5 accepted every recommendation of open-question
 - Q11. `send-followed-text` not settable in a trusted group config: **kept** (PD40).
 - Q12. Untrusted group config file is a warning on every run: **kept** (PD32).
 
-Open: none. Rev. 4's own designer's calls are marked in §15 (PD44–PD47) for the owner to
+Open here: none. (rev. 5) V's open question O-1 (may the personal global config set
+`check-upstream`?) would change §9.8 and §11.6 if the owner answers yes; until then the key
+stays group/repo only. Rev. 4's own designer's calls are marked in §15 (PD44–PD47) for the owner to
 check.
 
 ## 17. Left to the builder; milestones
@@ -1759,7 +1807,7 @@ milestone:
 
 | Milestone | Scope here | Accepted by |
 |---|---|---|
-| M-D | §7 (all constants of §7.1; pure refactor) | PT-D1; snapshots unchanged |
+| M-D | §7 (the §7.1 constants of rev. 3; each later constant lands with the milestone that reads it, see the bullet above; rev. 5, review r4 L6; pure refactor) | PT-D1; snapshots unchanged |
 | M-P | §5 (per-project config errors; no re-walk) | PT-P1–PT-P13 |
 | M-C | §8 without §8.7, §11.2–§11.4 for the global/env/CLI layers, `Trust`, `--pin`, old keys removed, `git::origin` (VD24); rev. 4: §11.2 step 3 restricted to the primary host and global `[hosts]` (H1), `pin.own` (PD45, repo layer), `registry_host::canonical_host` and the extended `PUBLIC_REGISTRIES` (PD47) | PT-C1–PT-C7, PT-C10–PT-C20 |
 | M-O | §10 incl. §10.6 summary, `reason_class`, `warnings[].class` | PT-V1–PT-V12 |
