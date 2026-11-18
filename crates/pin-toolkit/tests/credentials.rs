@@ -585,3 +585,144 @@ async fn include_component_untrusted_host_names_the_global_config() {
     );
     assert!(stdout.contains(&want), "want `{want}` in: {stdout}");
 }
+
+// ---- M4b-2 (spec D76): the tag list of `--update` follows the same
+// credential rules as the single-ref lookups (D37, D45; host gate first).
+
+/// `GET /projects/{p}/repository/tags/{tag}` → `SHA`, and the tag list of
+/// `p` → `[tag]` (the current version only: nothing to bump, so the row
+/// stays `pinned`), each answered only with `header` when given.
+async fn tag_and_list(server: &MockServer, p: &str, tag: &str, header_kv: Option<(&str, &str)>) {
+    let single = Mock::given(method("GET"))
+        .and(path_regex(format!("^/projects/{p}/repository/tags/{tag}$")));
+    let list =
+        Mock::given(method("GET")).and(path_regex(format!("^/projects/{p}/repository/tags$")));
+    let (single, list) = match header_kv {
+        Some((k, v)) => (single.and(header(k, v)), list.and(header(k, v))),
+        None => (single, list),
+    };
+    single
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"commit": {"id": SHA}})))
+        .expect(1..)
+        .mount(server)
+        .await;
+    list.respond_with(
+        ResponseTemplate::new(200)
+            .insert_header("x-next-page", "")
+            .set_body_json(json!([{"name": tag, "commit": {"id": SHA}, "created_at": null}])),
+    )
+    .expect(1..)
+    .mount(server)
+    .await;
+}
+
+/// D37 for the tag list: with `--update`, every request to A (the
+/// `CI_SERVER_HOST`, where the component lives) carries `JOB-TOKEN: jt`,
+/// the tag list included; B (primary, the include) never gets it.
+#[tokio::test]
+async fn update_tag_list_job_token_only_to_ci_server_host() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    forbid(&b, "JOB-TOKEN").await;
+    tag_and_list(&a, "g%2Fq", "1.0.0", Some(("JOB-TOKEN", "jt"))).await;
+    tag_and_list(&b, "g%2Fp", "v1.0.0", None).await;
+    let vars = [("CI_JOB_TOKEN", "jt"), ("CI_SERVER_HOST", A)];
+    let ci = format!("component: {A}/g/q/c@1.0.0\ninclude:\n  - project: g/p\n    ref: v1.0.0\n");
+    let args = ["--gitlab-host", B, "--update"];
+    pin_ci("cred-upd-job", &ci, A, &args, &vars, &a, &b).await;
+    let got = a.received_requests().await.unwrap();
+    assert!(
+        got.iter()
+            .any(|r| r.url.path() == "/projects/g%2Fq/repository/tags"),
+        "tag list requested on A: {:?}",
+        got.iter().map(|r| r.url.to_string()).collect::<Vec<_>>()
+    );
+    for r in &got {
+        let jt = r.headers.get("JOB-TOKEN").map(|v| v.to_str().unwrap());
+        assert_eq!(jt, Some("jt"), "{}", r.url);
+    }
+    let got = b.received_requests().await.unwrap();
+    assert!(
+        got.iter()
+            .any(|r| r.url.path() == "/projects/g%2Fp/repository/tags")
+    );
+    assert!(got.iter().all(|r| !r.headers.contains_key("JOB-TOKEN")));
+}
+
+/// D45 for the tag list: on an unbound non-primary host the single tag
+/// resolves, the list answers 401 → the row names the global config,
+/// prefixed `tag list: `.
+#[tokio::test]
+async fn update_tag_list_untrusted_host_names_the_global_config() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/projects/g%2Fq/repository/tags/1\.0\.0$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"commit": {"id": SHA}})))
+        .expect(1)
+        .mount(&b)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/projects/g%2Fq/repository/tags$"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&b)
+        .await;
+    let xdg = repo("cred-upd-untrusted-xdg");
+    let xdg = xdg.to_str().unwrap().to_string();
+    let root = repo("cred-upd-untrusted");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        &format!("version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{B}\"]\n"),
+    );
+    write(
+        &root,
+        ".gitlab-ci.yml",
+        &format!("component: {B}/g/q/c@1.0.0\n"),
+    );
+    let bases = BTreeMap::from([(A.to_string(), a.uri()), (B.to_string(), b.uri())]);
+    let out = run_tuned(
+        &root,
+        &["pin-toolkit", "--gitlab-host", A, "--update"],
+        &[("XDG_CONFIG_HOME", &xdg)],
+        |env| env.base_urls.gitlab = bases,
+    )
+    .await;
+    let want = format!(
+        "unresolved (tag list: {B}: not trusted for credentials — bind it in {xdg}/pin-toolkit/config.toml)"
+    );
+    assert!(
+        out.stdout.contains(&want),
+        "want `{want}` in: {}",
+        out.stdout
+    );
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(a.received_requests().await.unwrap().is_empty());
+}
+
+/// Host gate first: a component on a host that is not enabled is skipped
+/// under `--update` without any request (no single tag, no list).
+#[tokio::test]
+async fn update_skips_disabled_host_without_request() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    let root = repo("cred-upd-disabled");
+    write(
+        &root,
+        ".gitlab-ci.yml",
+        "component: other.example/g/p/c@1.0.0\n",
+    );
+    let bases = BTreeMap::from([(A.to_string(), a.uri()), (B.to_string(), b.uri())]);
+    let out = run_tuned(&root, &["pin-toolkit", "--update"], &[], |env| {
+        env.base_urls.gitlab = bases
+    })
+    .await;
+    assert!(
+        out.stdout
+            .contains("gitlab-ci:component  skipped (host not enabled: other.example)"),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    for server in [&a, &b] {
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+}
