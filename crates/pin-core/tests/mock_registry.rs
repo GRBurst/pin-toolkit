@@ -337,20 +337,20 @@ async fn mount_paged_tags(server: &MockServer, pages: u32) {
 }
 
 #[tokio::test]
-async fn list_tags_100_pages_ok() {
+async fn list_tags_1000_pages_ok() {
     let server = MockServer::start().await;
-    mount_paged_tags(&server, 100).await;
+    mount_paged_tags(&server, 1000).await;
     let c = client(&server, Creds::none());
-    assert_eq!(c.list_tags(&alpine()).await.unwrap().len(), 100);
+    assert_eq!(c.list_tags(&alpine()).await.unwrap().len(), 1000);
 }
 
 #[tokio::test]
-async fn list_tags_101_pages_is_an_error() {
+async fn list_tags_1001_pages_is_an_error() {
     let server = MockServer::start().await;
-    mount_paged_tags(&server, 101).await;
+    mount_paged_tags(&server, 1001).await;
     let c = client(&server, Creds::none());
     match c.list_tags(&alpine()).await.unwrap_err() {
-        RegError::Unresolved(msg) => assert_eq!(msg, "tag list: more than 100 pages"),
+        RegError::Unresolved(msg) => assert_eq!(msg, "tag list: more than 1000 pages"),
         other => panic!("expected Unresolved, got {other:?}"),
     }
 }

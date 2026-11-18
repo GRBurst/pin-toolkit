@@ -63,9 +63,12 @@ fn malformed() -> Lookup {
     ))
 }
 
-/// Tag-list pages read at most (review L1): 100 × 100 = 10000 tags; a list
+/// Tag-list pages read at most (review L1): 1000 × 100 = 100000 tags; a list
 /// that names a later page fails loudly instead of being truncated.
-const MAX_TAG_PAGES: u32 = 100;
+const MAX_TAG_PAGES: u32 = 1000;
+
+/// Largest tag list in total (all pages' bodies); a larger one is an error.
+const MAX_TAG_TOTAL: usize = 64 * 1024 * 1024;
 
 /// Largest response body read (review L1); a larger one is an error.
 const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -248,19 +251,32 @@ impl GitLabClient {
 
     /// All tags of `project` (M4b-2): `GET {base}/projects/{id}/repository/tags?order_by=version&sort=desc&per_page=100&page={n}`,
     /// n = 1, then each `x-next-page` until it is absent or empty. Page URLs
-    /// come from `base_url` only (D71). A next page beyond 100 →
-    /// `Unresolved("more than 10000 tags")` (review L1). 404 →
+    /// come from `base_url` only (D71). A next page beyond 1000 →
+    /// `Unresolved("more than 100000 tags")`, all pages' bodies over 64 MiB →
+    /// `Unresolved("tag list: larger than 64 MiB in total")` (review L1). 404 →
     /// `Unresolved("{project} not found")` (page 1) or `gitlab api: tag list
     /// page {n} not found` (review N3); a body that is not an array, an
     /// item without `name` or a 40-hex `commit.id`, or an `x-next-page` that is not an
     /// integer > n → `gitlab api: malformed response`; other failures as
     /// [`GitLabClient::resolve`]. `created_at` null/unparseable → `None`.
     pub async fn tags(&self, project: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
+        self.tags_with(project, MAX_TAG_PAGES, MAX_TAG_TOTAL).await
+    }
+
+    /// [`GitLabClient::tags`] with explicit limits (pages, and body bytes
+    /// over all pages), so tests can hit them with small values.
+    async fn tags_with(
+        &self,
+        project: &str,
+        max_pages: u32,
+        max_total: usize,
+    ) -> Result<Vec<crate::git::Tag>, GitLabError> {
         if dot_segment(project) {
             return Err(GitLabError::Unresolved(format!("{project} not found")));
         }
         let mut out = Vec::new();
         let mut page: u32 = 1;
+        let mut total: usize = 0;
         loop {
             let url = format!(
                 "{}/projects/{}/repository/tags?order_by=version&sort=desc&per_page=100&page={page}",
@@ -280,14 +296,20 @@ impl GitLabClient {
                 Err(Lookup::Error(e)) => return Err(e),
                 Err(_) => return Err(malformed_err()),
             };
+            total += body.len();
+            if total > max_total {
+                return Err(GitLabError::Unresolved(
+                    "tag list: larger than 64 MiB in total".to_string(),
+                ));
+            }
             out.extend(parse_tags(&body)?);
             match next.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 None => return Ok(out),
                 Some(n) => match n.parse::<u32>() {
-                    Ok(n) if n > MAX_TAG_PAGES => {
+                    Ok(n) if n > max_pages => {
                         return Err(GitLabError::Unresolved(format!(
                             "more than {} tags",
-                            MAX_TAG_PAGES * 100
+                            max_pages * 100
                         )));
                     }
                     Ok(n) if n > page => page = n,
@@ -819,12 +841,12 @@ mod tests {
         }
     }
 
-    /// Review L1: at most 100 pages (10000 tags at 100 per page); a list
-    /// that names page 101 fails loudly after 100 requests, never a silently
-    /// truncated list (and never u32::MAX requests).
+    /// Review L1: at most 1000 pages (100000 tags at 100 per page); a list
+    /// that names page 1001 fails loudly after 1000 requests, never a
+    /// silently truncated list (and never u32::MAX requests).
     #[tokio::test]
     async fn tags_page_cap_fails_loudly() {
-        for (last, want) in [(100, Ok(100)), (150, Err("more than 10000 tags"))] {
+        for (last, want) in [(1000, Ok(1000)), (1500, Err("more than 100000 tags"))] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .and(path(TAGS))
@@ -834,7 +856,7 @@ mod tests {
             let c = GitLabClient::new(server.uri(), None, false);
             let got = c.tags("g/p").await.map(|t| t.len());
             assert_eq!(got.map_err(|e| e.to_string()), want.map_err(String::from));
-            assert_eq!(server.received_requests().await.unwrap().len(), 100);
+            assert_eq!(server.received_requests().await.unwrap().len(), 1000);
         }
     }
 
@@ -950,5 +972,26 @@ mod tests {
                 .is_empty(),
             "SHA resolution must not hit the network"
         );
+    }
+
+    /// Total cap over all pages of one tag list (small cap via
+    /// `tags_with`) and the public limits.
+    #[tokio::test]
+    async fn tags_total_cap_is_loud() {
+        assert_eq!(MAX_TAG_PAGES, 1000);
+        assert_eq!(MAX_TAG_TOTAL, 64 * 1024 * 1024);
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(TAGS))
+            .respond_with(Pages { last: 2 })
+            .mount(&server)
+            .await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        let page_len = serde_json::json!([item("1.1.0", &sha(1))])
+            .to_string()
+            .len();
+        assert_eq!(c.tags_with("g/p", 10, 2 * page_len).await.unwrap().len(), 2);
+        let err = c.tags_with("g/p", 10, 2 * page_len - 1).await.unwrap_err();
+        assert_eq!(err.to_string(), "tag list: larger than 64 MiB in total");
     }
 }

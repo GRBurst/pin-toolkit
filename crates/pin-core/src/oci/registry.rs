@@ -742,19 +742,33 @@ impl RegistryClient {
     /// the per-run memo (`Ctx::oci_tags`, keyed `(host, api_repo)`) is the
     /// one cache (D19, review M1).
     pub async fn list_tags(&self, r: &ImageRef) -> Result<Vec<String>, RegError> {
+        self.list_tags_with(r, TAG_LIST_MAX_PAGES, TAG_LIST_MAX_TOTAL)
+            .await
+    }
+
+    /// [`RegistryClient::list_tags`] with explicit limits (pages, and bytes
+    /// over all pages), so tests can hit them with small values.
+    async fn list_tags_with(
+        &self,
+        r: &ImageRef,
+        max_pages: u32,
+        max_total: usize,
+    ) -> Result<Vec<String>, RegError> {
         let repo = r.api_repo();
         let base = self.base_for(r);
         let mut tags: Vec<String> = Vec::new();
         let mut url = format!("{base}/v2/{repo}/tags/list?n=1000");
-        // Loud limits (M4b-2 parity, §14.1): at most `TAG_LIST_MAX_PAGES`
-        // pages, and a `Link` that names an already requested URL is a loop.
+        // Loud limits (§14.1): at most `max_pages` pages and `max_total`
+        // body bytes over all pages, and a `Link` that names an already
+        // requested URL is a loop.
         let mut pages: u32 = 0;
+        let mut total: usize = 0;
         let mut requested: HashSet<String> = HashSet::new();
         loop {
             pages += 1;
-            if pages > TAG_LIST_MAX_PAGES {
+            if pages > max_pages {
                 return Err(RegError::Unresolved(format!(
-                    "tag list: more than {TAG_LIST_MAX_PAGES} pages"
+                    "tag list: more than {max_pages} pages"
                 )));
             }
             requested.insert(url.clone());
@@ -783,6 +797,12 @@ impl RegistryClient {
             // enabled); parse the body text with serde_json instead. A
             // missing/`null` `tags` array is an empty list.
             let bytes = read_capped_body(resp, TAG_LIST_MAX_BODY).await?;
+            total += bytes.len();
+            if total > max_total {
+                return Err(RegError::Unresolved(
+                    "tag list: larger than 64 MiB in total".to_string(),
+                ));
+            }
             let text = String::from_utf8_lossy(&bytes);
             let body: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|e| RegError::Network(format!("invalid tag list JSON at {url}: {e}")))?;
@@ -1006,9 +1026,14 @@ fn parse_www_authenticate<'a>(header: &'a str) -> Option<(String, String, String
     ))
 }
 
-/// Tag-list pages read at most (M4b-2 parity): 100 × 1000 tags. A list that
-/// names a later page fails loudly instead of being truncated.
-const TAG_LIST_MAX_PAGES: u32 = 100;
+/// Tag-list pages read at most: 1000 (Renovate reads up to 1000 pages for
+/// registries that ignore `n`). A list that names a later page fails loudly
+/// instead of being truncated: oldest-first registries would hide the newest
+/// tags.
+const TAG_LIST_MAX_PAGES: u32 = 1000;
+
+/// Largest tag list in total (all pages' bodies); a larger one is an error.
+const TAG_LIST_MAX_TOTAL: usize = 64 * 1024 * 1024;
 
 /// Largest tag-list response body read; a larger one is an error.
 const TAG_LIST_MAX_BODY: usize = 8 * 1024 * 1024;
@@ -1550,5 +1575,60 @@ mod tests {
             hub_tags_url(DEFAULT_HUB_API_BASE, "library/ubuntu"),
             "https://hub.docker.com/v2/repositories/library/ubuntu/tags?page_size=100"
         );
+    }
+
+    /// Total cap over all pages of one tag list (small cap via
+    /// `list_tags_with`; the public constants are asserted below).
+    #[tokio::test]
+    async fn list_tags_total_cap_is_loud() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        // Two pages of exactly 40 bytes each.
+        let body = |tag: &str| format!(r#"{{"tags":["{tag}"],"pad":"{}"}}"#, "x".repeat(40 - 23));
+        assert_eq!(body("a").len(), 40);
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v2/library/alpine/tags/list"))
+            .and(query_param("n", "1000"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(body("a"))
+                    .insert_header(
+                        "link",
+                        format!(
+                            r#"<{}/v2/library/alpine/tags/list?last=a>; rel="next""#,
+                            server.uri()
+                        ),
+                    ),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v2/library/alpine/tags/list"))
+            .and(query_param("last", "a"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body("b")))
+            .mount(&server)
+            .await;
+        let c = RegistryClient::new(
+            Creds::none(),
+            HashMap::from([("docker.io".to_string(), server.uri())]),
+        );
+        let r = ImageRef::parse("alpine:3.20").unwrap();
+        let ok = c.list_tags_with(&r, 10, 80).await.unwrap();
+        assert_eq!(ok, vec!["a", "b"]);
+        match c.list_tags_with(&r, 10, 79).await.unwrap_err() {
+            RegError::Unresolved(msg) => {
+                assert_eq!(msg, "tag list: larger than 64 MiB in total");
+            }
+            other => panic!("expected Unresolved, got {other:?}"),
+        }
+    }
+
+    /// The public limits: 1000 pages, 64 MiB in total, 8 MiB per page.
+    #[test]
+    fn tag_list_limits() {
+        assert_eq!(TAG_LIST_MAX_PAGES, 1000);
+        assert_eq!(TAG_LIST_MAX_TOTAL, 64 * 1024 * 1024);
+        assert_eq!(TAG_LIST_MAX_BODY, 8 * 1024 * 1024);
     }
 }

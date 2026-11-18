@@ -840,10 +840,12 @@ A reference is never bumped (digest/SHA re-pin only) when:
 If the tag list cannot be fetched, the reference is reported as
 `unresolved (tag list: <reason>)`, the tool exits `1`, and all other
 references in the file are still written. The registry tag list is capped
-like the GitLab one: more than 100 pages (`tag list: more than 100 pages`), a
+like the GitLab one: more than 1000 pages (`tag list: more than 1000 pages`), a
 `Link` that repeats an already requested URL (`tag list: paging loop at <url>`),
-or a body over 8 MiB (`tag list: response larger than 8 MiB`) is an error, never
-a truncated list.
+a body over 8 MiB (`tag list: response larger than 8 MiB`), or a list over
+64 MiB in total (`tag list: larger than 64 MiB in total`) is an error, never a
+truncated list: registries that list oldest first would hide the newest tags,
+and Renovate reads up to 1000 pages for such hosts.
 
 **Components and includes (since M4b-2).** `--update` also bumps
 [components and classic includes](#components--includes). The tag list is
@@ -865,7 +867,9 @@ Not bumped: branches (`@main`, `ref: main` — re-pinned to the branch
 head), catalog-managed versions (`~latest`, `1.0`), and SHAs without a
 version comment (left as they are). A failing tag list is
 `unresolved (tag list: <reason>)`, as for images; so is a list of more
-than 10000 tags (100 pages; `tag list: more than 10000 tags`). A GitLab
+than 100000 tags (1000 pages; `tag list: more than 100000 tags`) or over
+64 MiB in total (`tag list: larger than 64 MiB in total`), for the same reason
+as for images. A GitLab
 answer whose commit id is not a 40-hex SHA is never written:
 `unresolved (gitlab api: malformed response)`.
 
