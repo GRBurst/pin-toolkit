@@ -839,7 +839,11 @@ A reference is never bumped (digest/SHA re-pin only) when:
 
 If the tag list cannot be fetched, the reference is reported as
 `unresolved (tag list: <reason>)`, the tool exits `1`, and all other
-references in the file are still written.
+references in the file are still written. The registry tag list is capped
+like the GitLab one: more than 100 pages (`tag list: more than 100 pages`), a
+`Link` that repeats an already requested URL (`tag list: paging loop at <url>`),
+or a body over 8 MiB (`tag list: response larger than 8 MiB`) is an error, never
+a truncated list.
 
 **Components and includes (since M4b-2).** `--update` also bumps
 [components and classic includes](#components--includes). The tag list is
