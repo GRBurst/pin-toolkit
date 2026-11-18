@@ -15,7 +15,7 @@ O-2 = yes, global only, with a per-host allow-list for remote reads, both L10 re
 confirmed) and main's calls on the gate (four prompt answers; remembered answers are state, not
 config; a declarative list in the global config; a hint after a remembered answer). New calls
 VD71–VD73; revised calls say "(rev. 8)". New scenarios S67–S69; new case rows 89–92; new
-milestone M-R (row 5a of §15.1). P's rows are P8-n (P8-1 to P8-8); the gate, the prompt, the
+milestone M-R (row 5a of §15.1). P's rows are P8-n (P8-1 to P8-10); the gate, the prompt, the
 state file and the host allow-list are designed there (P §9.10, §9.11, PD56–PD59). §18 lists
 this revision's designer's calls for the owner's veto; no owner question is open.
 
@@ -28,6 +28,8 @@ this revision's designer's calls for the owner's veto; no owner question is open
 | R8-5 | L10 | both readings confirmed: VD65's use-site form stays inside round 1; the owner's "components" is case D. §5.9 now says plainly that use-site pins are configurable (each resolve-anyway case: key + regex, default off; use-site literals: `where = "literal"` rules). No new switch | owner (confirmed); designer (no real gap found; one corner deferred, §17) | §5.9, VD73, §17 |
 | R8-6 | milestones | M-C builds the `[hosts]` keys `registry` and `remote-reads`; new **M-R** (after M-O) builds the gate, prompt, hint and state file; V1c `$CI_REGISTRY` (VD72); V1e-1, V1e-2 and V1f put their switches through M-R's gate and their reads through the host test; V1g the README text | designer | §15.1; P §17 |
 | R8-7 | open lists | O-2, O-3 and L10 leave §14 and §18; §18 lists rev. 8's designer's calls; §17's registry row is struck | designer | §14, §17, §18 |
+| R8-8 | owner round 7 addition (state → Home Manager) | P only (P §9.10, PD60): `pin-toolkit state export [--format toml\|nix] [--all]` prints remembered answers not yet in the configuration (TOML blocks, or a Home-Manager module); `state prune` removes those the configuration holds; `config show` counts the rest; the hint names `state export`. Built in M-R | owner; designer (P8-9) | §9, §15.1 (5a), §18 |
+| R8-9 | main: the M6 module's `[hosts]` is strict | P only (P §17, PD61): M-C adds `registry` and `remote-reads` to the module's typed host submodule; `[repo-remote-reads]` stays in the free-form `settings` (M-R check cases) | main; designer (P8-10) | §15.1 (4, 5a), §18 |
 
 ## Revision 7 (2026-11-13): change log
 
@@ -1977,7 +1979,10 @@ values only.
     answer leaves the switch not applied, with a `trust` warning naming the env and the flag.
     `ask-once` remembers `always`/`never` in the state file
     `$XDG_STATE_HOME/pin-toolkit/remote-reads.toml` (never in `config.toml`; not read in CI),
-    and a remembered answer decides without a prompt.
+    and a remembered answer decides without a prompt. (rev. 8, owner round 7 addition)
+    `pin-toolkit state export` prints the remembered answers not yet in the configuration as
+    TOML blocks or a Home-Manager module, `pin-toolkit state prune` removes those the
+    configuration holds, and `config show` counts the rest (P §9.10, PD60).
   - **The host allow-list** (P §9.11, PD58): global `[hosts."<h>"] remote-reads = true |
     false`; a read is made only to the primary GitLab host (unless `false`) or a host marked
     `true`. No env or CLI (P §19); in CI without a named global config, the primary only.
@@ -2450,9 +2455,9 @@ and the default `allow` is the behaviour before the gate, so no milestone opens 
 | 1 | G1 | C3b discovery of `component:` (root key and `include: - component:` item) with a literal host; a `$`-host component (`$CI_SERVER_FQDN`, `$CI_SERVER_HOST`, `${CI_SERVER_FQDN}`) is `skipped (templated host)`, no client, no request (G1's D73; `docs/plans/g1-include-components.md`, branch `g1`; `ci/smoke/pins.yml`, `smoke.sh` per the spec's §14.1 DF1 note) | — | the G1 plan's checks |
 | 2 | M-D | P §7 defaults module, the constants of P §7.1 for the settings that exist (pure refactor); rev. 4: each later setting's constant lands with the milestone that reads it (P §17) | G1 | PT-D1; snapshots unchanged |
 | 3 | M-P | P §5 projects; per-project config errors (PD5); no re-walk (PD4) | M-D | PT-P1–PT-P13 |
-| 4 | M-C | P §8 without §8.7: `[pin]`, rules, closest layer first, `whose`, `trusted-registries` (global/env/cli layers), derived own registry path (needs `pin_core::git::origin`, VD24, which moves here from V1e), `trust-gitlab-registry`, `--pin`, old keys removed, styles `digest`/`off`. Rev. 7 (M4): the migration rows and layers for M4b-3's `[moved_tags]`, `[release_age] releases`/`undated` and `--accept-moved` (P §8.6, §11.6), M4b-3's defaults in P §7.1. Rev. 4: projects API only on the primary or a global `[hosts]` host (H1, PD36), `pin.own` (PD45), `pin_core::registry_host::canonical_host` and the extended `PUBLIC_REGISTRIES` (PD47), `Ctx::own_registry_path`. Rev. 6: `own-path-api` (P §9.9, PD50; key, env, flag, the note), default off. Rev. 8: the global `[hosts]` keys `registry` (P §11.2 step 2b, PD59) and `remote-reads` (P §9.11, PD58; the host test for `own-path-api`), `token-env` optional | M-P | PT-C1–PT-C7, PT-C10–PT-C20, PT-C22 (`own-path-api` part), PT-C23, PT-C24, PT-C25 (`own-path-api` part) |
+| 4 | M-C | P §8 without §8.7: `[pin]`, rules, closest layer first, `whose`, `trusted-registries` (global/env/cli layers), derived own registry path (needs `pin_core::git::origin`, VD24, which moves here from V1e), `trust-gitlab-registry`, `--pin`, old keys removed, styles `digest`/`off`. Rev. 7 (M4): the migration rows and layers for M4b-3's `[moved_tags]`, `[release_age] releases`/`undated` and `--accept-moved` (P §8.6, §11.6), M4b-3's defaults in P §7.1. Rev. 4: projects API only on the primary or a global `[hosts]` host (H1, PD36), `pin.own` (PD45), `pin_core::registry_host::canonical_host` and the extended `PUBLIC_REGISTRIES` (PD47), `Ctx::own_registry_path`. Rev. 6: `own-path-api` (P §9.9, PD50; key, env, flag, the note), default off. Rev. 8: the global `[hosts]` keys `registry` (P §11.2 step 2b, PD59) and `remote-reads` (P §9.11, PD58; the host test for `own-path-api`), `token-env` optional; the Home-Manager module's strict host submodule gains `registry` and `remote-reads` (P PD61) | M-P | PT-C1–PT-C7, PT-C10–PT-C20, PT-C22 (`own-path-api` part), PT-C23, PT-C24, PT-C25 (`own-path-api` part), PT-C32 (M-C part) |
 | 5 | M-O | P §10: verbosity (rev. 7: extends M4b-3's `-v`/`PIN_TOOLKIT_VERBOSITY`, adds `quiet` and the global key), diagnostics, JSON `warnings` (with `class`, rev. 7: `moved`), `reason_class` (from `Skip`, VD56; rev. 7: `moved` for M4b-3's block rows), end-of-run summary including its note line (VD61; fed from V1d) | M-C | PT-V1–PT-V12 |
-| 5a | M-R (rev. 8) | P §9.10: `[repo-remote-reads]` (`mode`, `allow`, `deny`; env `PIN_TOOLKIT_REPO_REMOTE_READS`, `--repo-remote-reads`; the error in repository files), the widening fold over the remote-read switches (only `own-path-api` exists yet), the `Terminal` seam, prompt, hint, state file `$XDG_STATE_HOME/pin-toolkit/remote-reads.toml`, the gate's notes and warnings, `config show` lines; the Home-Manager module's check case and README example (P §17); README "Remote reads" residual-risk text (P §12.3, R20) | M-O, M-C | PT-C26–PT-C28 (group-file variants with M-G) |
+| 5a | M-R (rev. 8) | P §9.10: `[repo-remote-reads]` (`mode`, `allow`, `deny`; env `PIN_TOOLKIT_REPO_REMOTE_READS`, `--repo-remote-reads`; the error in repository files), the widening fold over the remote-read switches (only `own-path-api` exists yet), the `Terminal` seam, prompt, hint, state file `$XDG_STATE_HOME/pin-toolkit/remote-reads.toml`, the gate's notes and warnings, `config show` lines; the Home-Manager module's check cases for the free-form `"repo-remote-reads"` and README example (P §17, PD61); README "Remote reads" residual-risk text (P §12.3, R20); (owner round 7 addition, PD60) `state export`, `state prune`, the `config show` notice, the hint's `state export` line | M-O, M-C | PT-C26–PT-C28 (group-file variants with M-G), PT-C29–PT-C31, PT-C32 (M-R part) |
 | 6 | M-G | P §6 group config: `trusted-groups`, CI rule, `group-config-in-ci`, list replacement, owner check; trust keys from the group layer (P §11.6). Rev. 4: global config in CI only when named (PD44, `--global-config`), a loose project's root file in a trusted folder as group layer (PD46), `pin.own` from the group layer. V1a–V1e-1 do not need it; it may move to just before V1e-2. Rev. 8: refuses `[repo-remote-reads]` in group files; PT-C26's trusted-group variants | M-O | PT-G1–PT-G16 |
 | 7 | V1a | `yaml::tree`, `origin` types (with `Skip`, VD56), `run_project` per project then plugin, zero drift against the commit V1a starts from (rev. 5, r4 M2) | M-O (rev. 4, review nit: M-G may move later) | S14, S15, VG4 property |
 | 8 | V1b | pipeline files, roots, local includes, merge, structure (§6.1 local part, §6.2) | V1a | §6.8 rows 1–12, 20, 26–29, 40–42, 46, 47 (pipeline unit) |
@@ -2546,15 +2551,24 @@ rejected; details in the cited decision; P §16 points here):
    path is; X's path also from step 2b; the pre-scan token `CI_REGISTRY`. Rejected: keeping
    it unknown on self-managed (it would leave `$CI_REGISTRY/…` skipped where the user stated
    the host).
-9. **Home-Manager** (P §17): no typed module option; the freeform
-   `programs.pin-toolkit.settings` carries `"repo-remote-reads"` and `hosts`, validated at
-   build time by `config show` as today; M-R adds a check case and a README example. Main
-   wrote that the module "needs the new option": if the owner wants a typed option (e.g.
-   `programs.pin-toolkit.remoteReads.{mode,allow,deny}`), M-R adds it; the hint's text
-   changes with it.
+9. **Home-Manager** (P §17, PD61; main accepted the free-form part and pointed out that the
+   module's `hosts` is strict): M-C adds `registry` (a `host[:port]` pattern, so a scheme,
+   path or `user:pw@` fails evaluation; public registries and `gitlab.com` stay the binary's
+   build-time check) and `remote-reads` (`nullOr bool`) to the typed host submodule;
+   `"repo-remote-reads"` stays in the free-form `settings`, with check cases in M-R.
+   Rejected: a typed `remoteReads` option (no secret in it; a second schema to keep in step).
 10. **Use-site pins** (VD73): no new switch; the corner is deferred (§17).
 11. **The `--help` trust notice** stays as it is (P §12.1); README "Remote reads" carries the
     residual-risk text (P §12.3, R20).
+12. **`state export` / `state prune`** (P PD60, owner round 7 addition): export prints, by
+    default, only the entries not yet in the configuration (`--all` for every one); "in the
+    configuration" = covered by a declarative entry of the same answer (a `never` only by an
+    unrestricted `deny`), so prune never deletes what the configuration does not decide the
+    same way; TOML as appendable `[[repo-remote-reads.allow]]` blocks (also in the hint and
+    the §9.10 example), Nix as a module file to import (lists from several modules
+    concatenate); both commands exit 2 in CI and on a state file a run would ignore; an
+    emptied state file is deleted. Rejected: printing everything by default (the user would
+    paste duplicates), editing the configuration (it may be a store link).
 
 Also for the owner to confirm, not a decision: VD68's reading of "found" (a name a target use of
 this run reads, so a definition whose only use is in an unread include gets no note; S44) is the
