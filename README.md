@@ -265,6 +265,8 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--update` | bump versioned references to the latest compatible stable tag before pinning |
 | `--update-major` | with `--update`, also allow a higher major version |
 | `--min-age-days <N>` | with `--update`, skip candidates younger than N days (`0` = off, the default; recommended `14`) |
+| `--accept-moved` | re-pin [moved tags](#moved-tags) this run even where the guard blocks them (`block` → `warn`; no env variable) |
+| `-v`, `--verbose` | also print quiet moved-tag notices on stderr (`pin-toolkit: note: …`); stdout is unchanged |
 | `--concurrency <N>` | max resolutions in flight per file (default `4`) |
 | `--tag-list-pages <N>` | max pages per tag list, `1`–`100000` (default `1000`; `limits.tag-list-pages`, global file, env and CLI only) |
 | `--tag-list-mib <N>` | max MiB of all pages of one tag list, `1`–`4096` (default `64`; `limits.tag-list-mib`) |
@@ -411,6 +413,11 @@ JSON (`--json`, stdout), schema version 1:
 - A row has `reason` only when it has one; `new` is `null` when nothing
   would be written (`--dry-run`/`--check` rows carry `new`). An error has
   `line` only when known.
+- `reason` is set on `skipped` and `unresolved` rows and, since M4b-3, on
+  the `pinned`/`updated` rows of a [moved tag](#moved-tags). Every
+  moved-tag reason starts with `tag moved: ` — the machine-readable
+  marker (no extra JSON key). The human row hides the reason of a
+  `quiet` move; JSON always keeps it.
 - `plugins` has one entry per **enabled** plugin, even if it found no file
   (zero summary, no errors). The per-plugin summaries add up to `summary`.
 - `errors` are sorted by file, then line, whatever their origin (read,
@@ -418,13 +425,16 @@ JSON (`--json`, stdout), schema version 1:
   error is listed under the first enabled plugin.
 - Per-file errors also go to **stderr**, in both modes:
   `pin-toolkit: {file}:{line}: {message}` or `pin-toolkit: {file}: {message}`.
+- Moved-tag warnings and (with `-v`) notes go to stderr too, in both
+  modes: `pin-toolkit: note: {file}:{line}: {reason}` first, then the
+  per-file errors, then `pin-toolkit: warning: {file}:{line}: {reason}`.
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
 | `0` | nothing `unresolved` and no error; with `--check` also nothing would change |
-| `1` | at least one reference `unresolved`; with `--check` also any row that would be `pinned` or `updated` |
+| `1` | at least one reference `unresolved` (a [moved tag](#moved-tags) the guard blocks included); with `--check` also any row that would be `pinned` or `updated` |
 | `2` | an error (below) |
 
 Exit `2` comes in two forms:
@@ -463,6 +473,24 @@ passed before can turn it red (exit `1`):
 
 Details: [Components & includes](#components--includes).
 
+**Behaviour changes (M4b-3).** See [Moved tags](#moved-tags) and
+[Release age guard](#release-age-guard):
+
+- a pinned component/include SHA whose exact version comment
+  (`# 1.2.3`, `# v1.2.3`) now names another commit is `unresolved (tag
+  moved: …)`, nothing is written, exit `1` (before: silently re-pinned);
+  verify it, then re-run with `--accept-moved`;
+- a moved image is still re-pinned, but an exact tag
+  (`alpine:3.20.1@sha256:…`) now has a reason in its row and a stderr
+  warning; floating ones (`3.20`, no tag, branches) carry the reason in
+  JSON (and as a `-v` note);
+- `pinned` and `updated` rows can carry a `reason`;
+- with `--update --min-age-days N`, GitLab components and includes also
+  ask the Releases API (one list per project per run); a release created
+  recently keeps its tag young even when the tag looks old;
+- a stray one-word comment after a pinned SHA (`# TODO`) still fails,
+  and the reason now says why.
+
 ## Configuration
 
 Settings come from five layers, each overriding the one before:
@@ -495,6 +523,13 @@ major = false                                 # = --update-major
 [release_age]
 min_days = 0                                  # = --min-age-days
 unknown = "allow"                             # "allow" | "block", see Release age guard
+releases = true                               # ask the GitLab Releases API for dates
+undated = "unknown"                           # "unknown" | "commit-date": still-undated GitLab tags
+[moved_tags]                                  # see Moved tags
+git_exact = "block"                           # "block" | "warn" | "quiet"
+image_exact = "warn"
+floating = "quiet"
+rules = [{ match = '^docker\.io/library/', action = "quiet" }]   # first match wins
 [plugins.gitlab-ci]
 run = true                                    # false: not run in all-plugins mode
 files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]   # replaces the defaults
@@ -518,7 +553,8 @@ kinds = { action = true, docker-action = true, container = true }
 Exit `2` (the message names the file) for: a missing `version` or one
 other than `1`; any unknown key, plugin id or kind; a wrong type; an
 invalid glob in any plugin's `files`
-(``invalid glob `[` in plugins.gitlab-ci.files: …``); a `gitlab-hosts`
+(``invalid glob `[` in plugins.gitlab-ci.files: …``); an invalid regex in
+`moved_tags.rules` (``moved_tags.rules[0].match: invalid regex `(` ``); a `gitlab-hosts`
 entry that is not a plain host (see [GitLab hosts and auth](#gitlab-hosts-and-auth));
 a helm `aliases` URL with credentials
 (`plugins.helm.aliases.<name>: a repository URL must not contain credentials`);
@@ -559,7 +595,7 @@ relative to the current directory, like the repo file).
 
 The file may set only the scalar keys `version`, `json` and
 `concurrency` and the `[walk]`, `[limits]` and `[hosts]` tables — not `update`,
-`release_age` or `[plugins]` (those are repository-level; an unknown key
+`release_age`, `moved_tags` or `[plugins]` (those are repository-level; an unknown key
 exits `2`):
 
 ```toml
@@ -606,8 +642,8 @@ at all. Environment tokens win over bindings — `GITLAB_TOKEN` still goes
 to the primary host, `CI_JOB_TOKEN` still to `CI_SERVER_HOST` only.
 
 Exit `2` (the message names the file) for: a missing `version` or one
-other than `1`; an unknown key (including `update`, `release_age` and
-`plugins`) or host kind; a key that does not belong to the table's kind;
+other than `1`; an unknown key (including `update`, `release_age`,
+`moved_tags` and `plugins`) or host kind; a key that does not belong to the table's kind;
 and a host key that is not a plain host
 (``invalid GitLab host `x` in hosts``).
 
@@ -637,9 +673,17 @@ update.enabled = true  # repo
 update.major = false  # default
 release-age.min-days = 0  # default
 release-age.unknown = allow  # default
+release-age.releases = true  # default
+release-age.undated = unknown  # default
+moved-tags.git-exact = block  # default
+moved-tags.image-exact = warn  # default
+moved-tags.floating = quiet  # default
+moved-tags.rules = [{ action = "quiet", match = '^docker\.io/library/' }]  # repo
+moved-tags.accept = false  # default
 concurrency = 2  # global
 walk.gitignore = true  # default
 json = false  # default
+verbosity = default  # default
 limits.tag-list-pages = 1000  # default
 limits.tag-list-mib = 64  # default
 limits.response-mib = 32  # default
@@ -673,6 +717,10 @@ Paths are shown relative to the current directory — in this example
 | `PIN_TOOLKIT_UPDATE`, `PIN_TOOLKIT_UPDATE_MAJOR`, `PIN_TOOLKIT_JSON` | `--update`, `--update-major`, `--json` | boolean: `1/0`, `true/false`, `yes/no`, `on/off` (any case) |
 | `PIN_TOOLKIT_MIN_AGE_DAYS` | `--min-age-days` | number |
 | `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN` | `release_age.unknown` | `allow`, `block` (any case) |
+| `PIN_TOOLKIT_RELEASE_AGE_RELEASES` | `release_age.releases` | boolean |
+| `PIN_TOOLKIT_RELEASE_AGE_UNDATED` | `release_age.undated` | `unknown`, `commit-date` (any case) |
+| `PIN_TOOLKIT_MOVED_GIT_EXACT`, `PIN_TOOLKIT_MOVED_IMAGE_EXACT`, `PIN_TOOLKIT_MOVED_FLOATING` | `moved_tags.git_exact`, `moved_tags.image_exact`, `moved_tags.floating` | `block`, `warn`, `quiet` (any case) |
+| `PIN_TOOLKIT_VERBOSITY` | `-v`/`--verbose` (not a config key) | `default`, `verbose` (any case) |
 | `PIN_TOOLKIT_CONCURRENCY` | `--concurrency` | number |
 | `PIN_TOOLKIT_TAG_LIST_PAGES` | `--tag-list-pages` (`limits.tag-list-pages`) | number, `1`–`100000` |
 | `PIN_TOOLKIT_TAG_LIST_MIB` | `--tag-list-mib` (`limits.tag-list-mib`) | number, `1`–`4096` |
@@ -686,7 +734,12 @@ Paths are shown relative to the current directory — in this example
 - An empty value counts as unset.
 - A bad value exits `2`: `PIN_TOOLKIT_UPDATE: expected a boolean (1/0, true/false, yes/no, on/off), got "maybe"`,
   `…: expected a number, got "x"`, `…: expected allow or block, got "x"`,
+  `…: expected unknown or commit-date, got "x"`,
+  `…: expected block, warn or quiet, got "x"`,
+  `…: expected default or verbose, got "x"`,
   ``PIN_TOOLKIT_GITLAB_HOST: invalid GitLab host `x` ``.
+- `--accept-moved` has no variable on purpose: set in CI, it would turn
+  the moved-tag guard off for every pipeline (see [Moved tags](#moved-tags)).
 - Any other `PIN_TOOLKIT_*` variable only warns, exit unaffected
   (GitLab exports every CI/CD variable to the job):
   `pin-toolkit: ignoring unknown environment variable PIN_TOOLKIT_VERSION`.
@@ -849,7 +902,8 @@ A reference is never bumped (digest/SHA re-pin only) when:
 - its tag is not semver-parseable (`latest`, `main`, `stable`, `rolling`),
 - it has no tag (treated as `latest`),
 - it is already pinned — an existing `@sha256:<old>` is only re-pinned to
-  the digest of the tag it carries.
+  the digest of the tag it carries; when that digest has changed, the
+  [moved-tag guard](#moved-tags) decides how.
 
 If the tag list cannot be fetched, the reference is reported as
 `unresolved (tag list: <reason>)`, the tool exits `1`, and all other
@@ -925,12 +979,36 @@ components and includes.
   the newest stable tag is picked even if it was pushed minutes ago.
 - **Images: Docker Hub refs only.** Image timestamps exist only for
   `docker.io` references (including the no-slash default).
-- **Components and includes: the GitLab tag's creation date**
-  (`created_at`, since M4b-2). Lightweight tags have none: their age is
-  unknown and follows `release_age.unknown` below (`allow`, the default:
-  eligible; `block`: not eligible, and when the newest candidate is such a
-  tag and nothing older qualifies, the reference is
-  `skipped (release age unknown (<host>; release_age.unknown = block))`).
+- **Components and includes: GitLab dates.** A candidate tag's date is,
+  in this order:
+  1. **with a release** of that tag (GitLab Releases API, since M4b-3,
+     `release_age.releases`, default on): the later of the tag's
+     `created_at` and the release date; the release date is the later of
+     the release's `created_at` (set by the server) and its `released_at`
+     (set by the user: backdated for a "historical" release, in the future
+     for an "upcoming" one). The later date wins so that neither a
+     backdated tag nor a backdated release passes the guard;
+  2. **else** the tag's `created_at` (since M4b-2; annotated tags only —
+     it is the tagger date, which the tag's author sets);
+  3. **else**, with `release_age.undated = "commit-date"` (opt-in), the
+     date of the tag's commit (`committed_date` from the tag list, no
+     extra request; set by the commit's author, hence opt-in);
+  4. **else** the age is unknown and follows `release_age.unknown` below
+     (`allow`, the default: eligible; `block`: not eligible, and when the
+     newest candidate is such a tag and nothing older qualifies, the
+     reference is
+     `skipped (release age unknown (<host>; release_age.unknown = block))`).
+- **The release list** (`GET /projects/:id/releases`, all pages, the same
+  `[limits]` caps as the tag list) is requested only with `--update`,
+  `--min-age-days` > 0 and `release_age.releases = true`, once per project
+  and run, on the same host, with the same client and token as the tag
+  list. No URL found in a release is ever requested. A 404 means no
+  release dates; a 403 is
+  `unresolved (releases: not readable (403) — the token needs read access to releases, or set release_age.releases = false)`;
+  any other failure is `unresolved (releases: …)`, exit `1`. Turn it off
+  with `[release_age] releases = false` or
+  `PIN_TOOLKIT_RELEASE_AGE_RELEASES=false`. An annotated tag without a
+  release is still dated by its tagger date alone.
 - **Other image hosts: `release_age.unknown`.** Their age is unknown. With
   `allow` (the default) they update as without the guard. With `block`
   (`[release_age] unknown = "block"` or `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN=block`)
@@ -951,6 +1029,95 @@ components and includes.
 - **Hub API failures are loud.** A 404 repo yields an empty timestamp map
   (→ the skip above); other Hub errors (network, 429, malformed page) make
   the reference `unresolved (hub api: …)`, exit `1`.
+
+### Moved tags
+
+A pinned reference has **moved** when the version it carries now
+resolves to another id: an image `alpine:3.20.1@sha256:<old>` whose tag
+now has another digest, or a component/include SHA whose version comment
+(`…@<sha>  # 1.2.3`, `ref: <sha>  # main`) now names another commit.
+Since M4b-3 such a reference is never re-pinned silently. A move is
+classed, and the class gives the action:
+
+- **`exact`**: a full version, at least three numeric parts after an
+  optional `v`/`V` or a letters-only prefix ending in `-`/`_`: `1.2.3`,
+  `v1.2.3`, `V1.2.3`, `1.2.3-alpine`, `20.04.1`, `release-1.2.3`. Such a
+  tag should never move.
+- **`floating`**: everything else, tags that move by design: partial
+  versions (`3.20`, `v1`, `v1.2`), other tags (`latest`, `stable`), an
+  image without a tag, branches (`main`). `1.2.3+build` is floating too.
+
+| Action | Row | Written | stderr |
+|---|---|---|---|
+| `block` | `unresolved (tag moved: V was O, now N — possible supply-chain attack; verify it, then re-run with --accept-moved)` | nothing (exit `1`) | — |
+| `warn` | `pinned (tag moved: V was O, now N; re-pinned (SOURCE))` | the new id, as any re-pin | `pin-toolkit: warning: {file}:{line}: {reason}` |
+| `quiet` | `pinned` (the reason only in JSON) | the new id | with `-v`: `pin-toolkit: note: {file}:{line}: {reason}` |
+
+`V` is the version (`latest` for an image without a tag); `O` and `N`
+are the old and new ids, shortened to 12 hex digits (`sha256:` kept).
+`SOURCE` names what decided: `moved_tags.image_exact = warn`,
+`moved_tags.floating = quiet`, `moved_tags.rules[0]` or `--accept-moved`.
+
+**Defaults** (one constant each in `pin_core::moved`):
+
+| Class | Components, includes | Images |
+|---|---|---|
+| `exact` | `block` | `warn` |
+| `floating` | `quiet` | `quiet` |
+
+Why: a moved git version tag is how the tj-actions/changed-files attack
+(March 2025) reached its users, so it stops the run until a human has
+looked. Docker images are rebuilt under the same exact tag (base-image
+fixes; Renovate treats it as a plain digest update), so an image warns.
+
+**Settings** (repository file, env, CLI; not the global file):
+
+```toml
+[moved_tags]
+git_exact = "block"     # = PIN_TOOLKIT_MOVED_GIT_EXACT
+image_exact = "warn"    # = PIN_TOOLKIT_MOVED_IMAGE_EXACT
+floating = "quiet"      # = PIN_TOOLKIT_MOVED_FLOATING
+rules = [
+  { match = '^docker\.io/library/', action = "quiet" },   # Docker official images rebuild
+  { match = '^gitlab\.com/my-group/', action = "warn" },
+]
+```
+
+- **Rules** are checked in order; the first whose regex matches anywhere
+  in the full reference (anchor it with `^`/`$`) beats the class setting.
+  The full reference is, for images, `{host}/{repository}:{tag}` with
+  Docker Hub written `docker.io` and official images `library/…`
+  (`alpine` → `docker.io/library/alpine:latest`); for components
+  `{host}/{project}/{name}@{version}`; for includes
+  `{primary host}/{project}@{ref}`. An invalid regex exits `2`:
+  ``pin-toolkit: .pin-toolkit.toml: moved_tags.rules[0].match: invalid regex `(` ``.
+- **`--accept-moved`** turns `block` into `warn` for this run: after
+  verifying a move, `pin-toolkit --accept-moved` re-pins it (row source
+  `--accept-moved`, one warning each). It has no environment variable:
+  set in CI, it would switch the guard off for every pipeline.
+- **`-v`/`--verbose`** (or `PIN_TOOLKIT_VERBOSITY=verbose`) prints the
+  notes of quiet moves. stderr order: notes, per-file errors, warnings.
+  stdout never depends on `-v`.
+- **JSON**: every moved reason starts with `tag moved: `, whatever the
+  action, so a consumer finds every move in `reason`.
+- **Exit codes**: `block` is `unresolved`, exit `1` (also with
+  `--check`); `warn`/`quiet` are `pinned`, exit `0` (`--check`: `1`, as
+  for any re-pin).
+- **`--update`**: pinned images are never bumped, so the action applies.
+  A component or include bumped away from a moved tag gets the new tag's
+  SHA, with a warning (a note when the action is `quiet`) and never a
+  block, since the moved tag is left behind:
+  `updated (tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43; updated to 1.2.0)`.
+  When the [release age guard](#release-age-guard) keeps no candidate,
+  the action applies instead of `skipped (release age …)`.
+
+```console
+$ pin-toolkit
+.gitlab-ci.yml:2  gitlab-ci:image  pinned (tag moved: 3.20.1 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved_tags.image_exact = warn))  alpine:3.20.1@sha256:0000… -> alpine:3.20.1@sha256:988c…  # alpine:3.20.1@sha256:0000…
+.gitlab-ci.yml:7  gitlab-ci:component  unresolved (tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43 — possible supply-chain attack; verify it, then re-run with --accept-moved)  gitlab.com/g/p/c@e3262fdd… -> -  # gitlab.com/g/p/c@e3262fdd…
+pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 1
+pin-toolkit: warning: .gitlab-ci.yml:2: tag moved: 3.20.1 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved_tags.image_exact = warn)
+```
 
 ### Components & includes
 
@@ -1034,13 +1201,17 @@ The same run resolves and pins:
 
   **Re-pin and `--check`** (since M4b-2). A pinned SHA whose line ends in
   one version comment (`…@<sha>  # 1.0.0`, `ref: <sha>  # main`) is
-  re-resolved on every run: when the tag or branch has moved, the SHA is
-  re-pinned (`pinned`, the comment kept), so `--check` exits `1` — it
-  verifies that comment and SHA agree. Not verified (left `ok`, no
+  re-resolved on every run. When the tag or branch has moved, the
+  [moved-tag guard](#moved-tags) decides (since M4b-3): an exact version
+  tag (`# 1.0.0`, `# v1.2.3`) blocks by default —
+  `unresolved (tag moved: …)`, nothing written; a branch or floating tag
+  (`# main`, `# v1`) is re-pinned quietly (`pinned`, the comment kept).
+  Either way `--check` exits `1` — it verifies that comment and SHA agree. Not verified (left `ok`, no
   request): a SHA without a comment, a prose comment (`# keep this note`),
   a list (`# main, dev`), a SHA, `$…` or catalog-managed comment, and lines
   with several targets (components, includes or images). A stray one-word comment (`# TODO`) is
-  read as a version and fails loud: `unresolved (… not found …)`.
+  read as a version and fails loud, saying why:
+  `unresolved (g/p:TODO not found (no tag or branch) — the comment "# TODO" after a pinned SHA is read as its version (--update would overwrite it); correct it, or move the note to its own line)`.
 
 #### What gets skipped
 
