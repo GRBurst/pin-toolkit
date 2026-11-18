@@ -53,6 +53,14 @@ pub fn id_list<'a>(items: impl IntoIterator<Item = &'a str>) -> Option<Vec<Strin
     (!ids.is_empty()).then_some(ids)
 }
 
+/// `-v`/`--verbose`, `PIN_TOOLKIT_VERBOSITY` (M4b-3, D81): two of the
+/// projects-policy design's levels; no file key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verbosity {
+    Default,
+    Verbose,
+}
+
 /// One configuration source. `None` (or an empty list/map) = not set here.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Layer {
@@ -80,6 +88,7 @@ pub struct Layer {
     /// `[walk] gitignore` / `PIN_TOOLKIT_GITIGNORE` / `--no-gitignore`.
     pub gitignore: Option<bool>,
     pub json: Option<bool>,
+    pub verbosity: Option<Verbosity>,
     pub dry_run: Option<bool>,
     pub check: Option<bool>,
     pub only: Option<Vec<String>>,
@@ -124,6 +133,8 @@ pub struct Effective {
     /// Honour `.gitignore` and git's excludes (default true).
     pub gitignore: bool,
     pub json: bool,
+    /// `-v`: quiet moved-tag notices as stderr notes (stdout unchanged).
+    pub verbose: bool,
     /// `dry_run ∨ check`.
     pub dry_run: bool,
     pub check: bool,
@@ -176,6 +187,7 @@ impl Effective {
             },
             gitignore: acc.gitignore.unwrap_or(true),
             json: acc.json.unwrap_or(false),
+            verbose: acc.verbosity == Some(Verbosity::Verbose),
             dry_run: acc.dry_run.unwrap_or(false) || check,
             check,
             only: acc.only,
@@ -214,6 +226,7 @@ impl Layer {
         over(&mut self.response_mib, &h.response_mib);
         over(&mut self.gitignore, &h.gitignore);
         over(&mut self.json, &h.json);
+        over(&mut self.verbosity, &h.verbosity);
         over(&mut self.dry_run, &h.dry_run);
         over(&mut self.check, &h.check);
         over(&mut self.only, &h.only);
@@ -609,6 +622,18 @@ mod tests {
                 want: |k| k.is_some_and(b).to_string(),
             },
             Field {
+                name: "verbosity",
+                set: |l, k| {
+                    l.verbosity = Some(if b(k) {
+                        Verbosity::Verbose
+                    } else {
+                        Verbosity::Default
+                    })
+                },
+                get: |e| e.verbose.to_string(),
+                want: |k| k.is_some_and(b).to_string(),
+            },
+            Field {
                 name: "dry_run",
                 set: |l, k| l.dry_run = Some(b(k)),
                 get: |e| e.dry_run.to_string(),
@@ -746,7 +771,10 @@ mod tests {
             accept: false,
         };
         assert_eq!(Effective::fold(&[]).moved, want);
-        assert_eq!(Effective::fold(&[Layer::default(), Layer::default()]).moved, want);
+        assert_eq!(
+            Effective::fold(&[Layer::default(), Layer::default()]).moved,
+            want
+        );
     }
 
     fn strings(v: &[&str]) -> Vec<String> {

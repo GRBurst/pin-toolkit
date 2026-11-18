@@ -10,7 +10,7 @@ use std::str::FromStr;
 use pin_core::moved::MoveAction;
 use pin_core::run::{AgePolicy, Undated, valid_gitlab_host};
 
-use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, id_list, limit_opt};
+use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, Verbosity, id_list, limit_opt};
 
 /// Prefix of the toolkit's variables.
 pub const PREFIX: &str = "PIN_TOOLKIT_";
@@ -26,6 +26,8 @@ pub const TAG_LIST_PAGES: &str = "PIN_TOOLKIT_TAG_LIST_PAGES";
 pub const TAG_LIST_MIB: &str = "PIN_TOOLKIT_TAG_LIST_MIB";
 pub const RESPONSE_MIB: &str = "PIN_TOOLKIT_RESPONSE_MIB";
 pub const JSON: &str = "PIN_TOOLKIT_JSON";
+/// `default` | `verbose` (`-v`; D81).
+pub const VERBOSITY: &str = "PIN_TOOLKIT_VERBOSITY";
 pub const ONLY: &str = "PIN_TOOLKIT_ONLY";
 pub const SKIP: &str = "PIN_TOOLKIT_SKIP";
 pub const GITLAB_HOST: &str = "PIN_TOOLKIT_GITLAB_HOST";
@@ -40,7 +42,7 @@ pub const CONFIG: &str = "PIN_TOOLKIT_CONFIG";
 pub const DEBUG: &str = "PIN_TOOLKIT_DEBUG";
 
 /// Every variable the toolkit reads.
-pub const KNOWN_VARS: [&str; 20] = [
+pub const KNOWN_VARS: [&str; 21] = [
     UPDATE,
     UPDATE_MAJOR,
     MIN_AGE_DAYS,
@@ -52,6 +54,7 @@ pub const KNOWN_VARS: [&str; 20] = [
     TAG_LIST_MIB,
     RESPONSE_MIB,
     JSON,
+    VERBOSITY,
     ONLY,
     SKIP,
     GITLAB_HOST,
@@ -105,6 +108,20 @@ fn age(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<AgePolicy>,
         "block" => Ok(Some(AgePolicy::Block)),
         _ => Err(Fatal(format!(
             "{name}: expected allow or block, got \"{v}\""
+        ))),
+    }
+}
+
+/// `PIN_TOOLKIT_VERBOSITY` (D81), case-insensitive.
+fn verbosity(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<Verbosity>, Fatal> {
+    let Some(v) = get(vars, name) else {
+        return Ok(None);
+    };
+    match v.to_ascii_lowercase().as_str() {
+        "default" => Ok(Some(Verbosity::Default)),
+        "verbose" => Ok(Some(Verbosity::Verbose)),
+        _ => Err(Fatal(format!(
+            "{name}: expected default or verbose, got \"{v}\""
         ))),
     }
 }
@@ -171,6 +188,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         response_mib: limit(vars, RESPONSE_MIB, MAX_LIMIT_MIB)?,
         gitignore: boolean(vars, GITIGNORE)?,
         json: boolean(vars, JSON)?,
+        verbosity: verbosity(vars, VERBOSITY)?,
         only: list(vars, ONLY),
         skip: list(vars, SKIP),
         gitlab_host,
@@ -352,6 +370,22 @@ mod tests {
                 },
             ),
             (
+                VERBOSITY,
+                "verbose",
+                Layer {
+                    verbosity: Some(Verbosity::Verbose),
+                    ..Layer::default()
+                },
+            ),
+            (
+                VERBOSITY,
+                "Default",
+                Layer {
+                    verbosity: Some(Verbosity::Default),
+                    ..Layer::default()
+                },
+            ),
+            (
                 RELEASE_AGE_RELEASES,
                 "off",
                 Layer {
@@ -519,6 +553,11 @@ mod tests {
                 GITLAB_HOST,
                 "h?x",
                 format!("{GITLAB_HOST}: invalid GitLab host `h?x`"),
+            ),
+            (
+                VERBOSITY,
+                "debug",
+                format!("{VERBOSITY}: expected default or verbose, got \"debug\""),
             ),
             (
                 RELEASE_AGE_RELEASES,

@@ -479,16 +479,25 @@ rules = [
     #[test]
     fn repo_release_age_dates_parse() {
         use pin_core::run::Undated;
-        let l = parse_text(
-            "version = 1\n[release_age]\nreleases = false\nundated = \"commit-date\"\n",
-        )
-        .unwrap();
-        assert_eq!((l.releases, l.undated), (Some(false), Some(Undated::CommitDate)));
+        let l =
+            parse_text("version = 1\n[release_age]\nreleases = false\nundated = \"commit-date\"\n")
+                .unwrap();
+        assert_eq!(
+            (l.releases, l.undated),
+            (Some(false), Some(Undated::CommitDate))
+        );
         let l = parse_text("version = 1\n[release_age]\nreleases = true\nundated = \"unknown\"\n")
             .unwrap();
-        assert_eq!((l.releases, l.undated), (Some(true), Some(Undated::Unknown)));
+        assert_eq!(
+            (l.releases, l.undated),
+            (Some(true), Some(Undated::Unknown))
+        );
         let l = parse_text("version = 1\n[release_age]\nmin_days = 3\n").unwrap();
-        assert_eq!((l.releases, l.undated), (None, None), "unset keys stay unset");
+        assert_eq!(
+            (l.releases, l.undated),
+            (None, None),
+            "unset keys stay unset"
+        );
     }
 
     /// `Exact` = the whole message; `Contains` = a toml/serde message.

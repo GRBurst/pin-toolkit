@@ -10,7 +10,9 @@ use pin_core::plugin::ImagePaths;
 use pin_core::run::valid_gitlab_host;
 
 use crate::config::repo::{unknown_kind, unknown_plugin};
-use crate::config::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, id_list, limit_opt};
+use crate::config::{
+    Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, Verbosity, id_list, limit_opt,
+};
 use crate::known::{ALIASES, KNOWN, known};
 
 // No `args_conflicts_with_subcommands` (PR-H1): with it, clap stops
@@ -82,6 +84,9 @@ pub struct Opts {
     /// With --update, skip candidates younger than N days (0 = off)
     #[arg(long, global = true, value_name = "N")]
     pub min_age_days: Option<u32>,
+    /// Also show quiet moved-tag notices (stderr notes)
+    #[arg(short = 'v', long, global = true)]
+    pub verbose: bool,
     /// Re-pin moved tags this run even where the guard blocks them
     /// (`block` → `warn`; see "Moved tags")
     #[arg(long, global = true)]
@@ -229,6 +234,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         response_mib: limit_opt("--response-mib", o.response_mib, MAX_LIMIT_MIB).map_err(Fatal)?,
         gitignore: o.no_gitignore.then_some(false),
         json: flag(o.json),
+        verbosity: o.verbose.then_some(Verbosity::Verbose),
         dry_run: flag(o.dry_run),
         check: flag(o.check),
         only: o
@@ -304,6 +310,19 @@ mod tests {
             .iter()
             .map(|p| p.display().to_string())
             .collect()
+    }
+
+    /// M4b-3: `-v`/`--verbose` are presence-only and global; `-V` is still
+    /// the version.
+    #[test]
+    fn verbose_flag_parses_short_and_long() {
+        for argv in [&["-v"][..], &["--verbose"], &["gitlab-ci", "-v", "a.yml"]] {
+            assert!(parsed(argv).0.opts.verbose, "{argv:?}");
+        }
+        assert!(!parsed(&[]).0.opts.verbose);
+        let e = parse(&os(&["pin-toolkit", "-V"])).expect_err("-V prints the version");
+        assert_eq!(e.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert!(e.to_string().starts_with("pin-toolkit "), "{e}");
     }
 
     /// The `[limits]` flags: the same bounds as the config keys.
@@ -447,6 +466,20 @@ mod tests {
                 &["--gitlab-host", "gitlab.example.com"],
                 Layer {
                     gitlab_host: Some("gitlab.example.com".into()),
+                    ..Layer::default()
+                },
+            ),
+            (
+                &["-v"],
+                Layer {
+                    verbosity: Some(Verbosity::Verbose),
+                    ..Layer::default()
+                },
+            ),
+            (
+                &["--verbose"],
+                Layer {
+                    verbosity: Some(Verbosity::Verbose),
                     ..Layer::default()
                 },
             ),
