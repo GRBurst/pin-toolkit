@@ -135,12 +135,14 @@ async fn decide_ref(
         let label = host.unwrap_or(ctx.gitlab_primary());
         match pick_dated(cur.version, &dated, update, ctx.now_unix, label) {
             Pick::To(version) => {
-                // `version` comes from `tags`: the lookup always succeeds.
+                // `version` comes from `tags`, so the lookup succeeds; were
+                // the invariant ever broken, an error, never an empty SHA
+                // (review H1/N1).
                 let sha = tags
                     .iter()
                     .find(|t| t.name == version)
                     .map(|t| t.commit.clone())
-                    .unwrap_or_default();
+                    .ok_or_else(|| format!("tag list: no commit for {version}"))?;
                 return Ok(RefDecision::Update { version, sha });
             }
             Pick::Blocked(r) => return Ok(RefDecision::Skip(r)),

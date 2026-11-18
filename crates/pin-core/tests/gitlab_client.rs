@@ -13,7 +13,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const SHA: &str = "e3262fdd0914fa823210cdb79a8c421e2cef79d8";
 /// A different SHA, so "the right one came back" is meaningful.
-const OTHER: &str = "ffffffffffffffffffffffffffffffffffff01";
+const OTHER: &str = "ffffffffffffffffffffffffffffffffffffff01";
 
 fn client(server: &MockServer, token: Option<&str>, job_token: bool) -> GitLabClient {
     GitLabClient::new(server.uri(), token.map(str::to_string), job_token)
@@ -266,6 +266,55 @@ async fn pat_branch_single_endpoint() {
         .await;
     let c = client(&server, Some("pat123"), false);
     assert_eq!(c.resolve("g/p", "refs/heads/main").await.unwrap(), SHA);
+}
+
+/// Review H1: `commit.id` becomes the pinned token verbatim, so the tag,
+/// single-branch and job-token branch-list paths accept only a 40-hex
+/// lowercase SHA; anything else (a YAML injection, a branch name,
+/// uppercase, short, non-hex) is `gitlab api: malformed response`.
+#[tokio::test]
+async fn non_sha_commit_id_is_malformed() {
+    let bad = [
+        "x\nevil: 1\n#",
+        "main",
+        "E3262FDD0914FA823210CDB79A8C421E2CEF79D8",
+        &SHA[1..],
+        "g3262fdd0914fa823210cdb79a8c421e2cef79d8",
+    ];
+    for id in bad {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/projects/g%2Fp/repository/tags/v1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(commit_body(id)))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/projects/g%2Fp/repository/branches/b"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(commit_body(id)))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/projects/g%2Fp/repository/branches"))
+            .and(wiremock::matchers::query_param("search", "b"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!([{"name": "b", "commit": {"id": id}}])),
+            )
+            .mount(&server)
+            .await;
+        for (job, r) in [
+            (false, "v1"),
+            (false, "refs/heads/b"),
+            (true, "refs/heads/b"),
+        ] {
+            let c = client(&server, Some("t"), job);
+            let GitLabError::Unresolved(msg) = c.resolve("g/p", r).await.unwrap_err();
+            assert_eq!(
+                msg, "gitlab api: malformed response",
+                "{id:?} {r} job={job}"
+            );
+        }
+    }
 }
 
 /// The per-`(project, ref)` cache: resolving the same (project, ref) twice

@@ -47,7 +47,7 @@ impl fmt::Display for GitLabError {
 /// proceed; only the final fallback surfaces `GitLabError`.
 #[derive(Debug)]
 enum Lookup {
-    /// 200 with a valid `commit.id`.
+    /// 200 with a valid `commit.id` (40-hex lowercase, [`commit_sha`]).
     Commit(String),
     /// 404, or a job-token branch list without an exact-name match.
     NotFound,
@@ -66,8 +66,20 @@ fn malformed_err() -> GitLabError {
     GitLabError::Unresolved("gitlab api: malformed response".to_string())
 }
 
+/// The `commit.id` of a JSON object, only when it is a 40-hex lowercase
+/// SHA (review H1): the value becomes the pinned token verbatim, so a
+/// server's newline, YAML or branch name never reaches the file. Every
+/// commit id from a GitLab response passes here.
+fn commit_sha(v: &serde_json::Value) -> Option<&str> {
+    v.get("commit")
+        .and_then(|c| c.get("id"))
+        .and_then(|i| i.as_str())
+        .filter(|id| crate::git::is_commit_sha(id))
+}
+
 /// One tag-list page: a JSON array of `{name, commit: {id}, created_at}`
-/// (M4b-2). `created_at` null or unparseable → `None` (unknown age).
+/// (M4b-2); an item without `name` or a valid `commit.id` ([`commit_sha`])
+/// fails the page. `created_at` null or unparseable → `None` (unknown age).
 fn parse_tags(body: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
     let value: serde_json::Value = serde_json::from_str(body).map_err(|_| malformed_err())?;
     let items = value.as_array().ok_or_else(malformed_err)?;
@@ -75,11 +87,7 @@ fn parse_tags(body: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
         .iter()
         .map(|t| {
             let name = t.get("name").and_then(|n| n.as_str());
-            let commit = t
-                .get("commit")
-                .and_then(|c| c.get("id"))
-                .and_then(|i| i.as_str());
-            let (Some(name), Some(commit)) = (name, commit) else {
+            let (Some(name), Some(commit)) = (name, commit_sha(t)) else {
                 return Err(malformed_err());
             };
             Ok(crate::git::Tag {
@@ -94,17 +102,13 @@ fn parse_tags(body: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
         .collect()
 }
 
-/// Parse a 200 JSON body with a `commit.id` string.
+/// Parse a 200 JSON body with a valid `commit.id` ([`commit_sha`]).
 fn parse_commit_id(body: &str) -> Lookup {
     let value = match serde_json::from_str::<serde_json::Value>(body) {
         Ok(v) => v,
         Err(_) => return malformed(),
     };
-    match value
-        .get("commit")
-        .and_then(|c| c.get("id"))
-        .and_then(|id| id.as_str())
-    {
+    match commit_sha(&value) {
         Some(id) => Lookup::Commit(id.to_string()),
         None => malformed(),
     }
@@ -238,7 +242,7 @@ impl GitLabClient {
     /// n = 1, then each `x-next-page` until it is absent or empty. Page URLs
     /// come from `base_url` only (D71); there is no page cap. 404 →
     /// `Unresolved("{project} not found")`; a body that is not an array, an
-    /// item without `name` or `commit.id`, or an `x-next-page` that is not an
+    /// item without `name` or a 40-hex `commit.id`, or an `x-next-page` that is not an
     /// integer > n → `gitlab api: malformed response`; other failures as
     /// [`GitLabClient::resolve`]. `created_at` null/unparseable → `None`.
     pub async fn tags(&self, project: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
@@ -347,11 +351,7 @@ impl GitLabClient {
             if entry.get("name").and_then(|n| n.as_str()) != Some(branch) {
                 continue; // exact name match only
             }
-            let id = entry
-                .get("commit")
-                .and_then(|c| c.get("id"))
-                .and_then(|i| i.as_str());
-            return match id {
+            return match commit_sha(entry) {
                 Some(id) => Lookup::Commit(id.to_string()),
                 None => malformed(),
             };
@@ -666,6 +666,13 @@ mod tests {
             serde_json::json!([{"name": "a"}]),
             serde_json::json!([{"commit": {"id": "x"}}]),
             serde_json::json!([{"name": "a", "commit": {}}]),
+            // Review H1: `commit.id` becomes the pinned token verbatim, so
+            // anything but a 40-hex lowercase SHA fails the whole list.
+            serde_json::json!([item("a", &sha(1)), item("b", "x\nevil: 1\n#")]),
+            serde_json::json!([item("a", "E3262FDD0914FA823210CDB79A8C421E2CEF79D8")]),
+            serde_json::json!([item("a", &format!("g{}", &sha(1)[1..]))]),
+            serde_json::json!([item("a", &sha(1)[1..])]),
+            serde_json::json!([item("a", "main")]),
         ];
         for body in bodies {
             let server = MockServer::start().await;
