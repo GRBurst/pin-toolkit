@@ -909,7 +909,7 @@ Image `version` (rev. 3, review M10 b: exactness only; `pin_core::oci::decide`, 
 The release-age guard does not apply (nothing is updated). With `update = true`: an exact tag
 is updated as today (compatible = same suffix and release length; age guard as today),
 written as `repo:new` without digest, status `updated`; a floating tag stays skipped.
-Components and includes have no update yet (M4b-2).
+Components and includes get `--update` in M4b-2 (plan `docs/plans/m4b2-component-updates.md` on branch m4b2, §I): pinned refs are bumped from their `# <ver>` comment via the GitLab tag list. M-V must decide what `style = version` means for them; M-C passes the per-target `Decision.update` to M4b-2's `decide_ref` (two call sites); M-O classifies its new reasons (`release age …` → policy, `tag list: …` → error, D45 via the list → trust).
 
 PD22 (revised): `version` means "keep exact versions, without digests". Converting floating
 tags (`node:20` → `node:20.11.1`) by digest match is deferred (§19). Branches and floating

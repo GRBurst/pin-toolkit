@@ -1801,6 +1801,8 @@ PD44–PD47) are listed in the change log for the owner to check; revision 5's a
 
 ### 15.1 Milestone order (rev. 3, review M6; rev. 4; authoritative for both designs)
 
+M4b-2 (component/include `--update`, version-comment verify; plan `docs/plans/m4b2-component-updates.md`, §I there) lands before V1a, so V1's baseline already contains its behaviour (re-pin of pinned refs from comments, version appended after an existing comment). V1c's computed host goes through the same host gate → `decide_ref` path.
+
 One order for this design and the policy design; each milestone is green on its own and
 names the scenarios that accept it (S = this design §2, PT- = P §13.2). G1 first (*owner*,
 Q6). V1's zero-drift **baseline** is the commit V1a starts from (rev. 5, r4 M2; rev. 4 said
