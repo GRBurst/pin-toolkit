@@ -81,9 +81,10 @@ fn commit_sha(v: &serde_json::Value) -> Option<&str> {
         .filter(|id| crate::git::is_commit_sha(id))
 }
 
-/// One tag-list page: a JSON array of `{name, commit: {id}, created_at}`
-/// (M4b-2); an item without `name` or a valid `commit.id` ([`commit_sha`])
-/// fails the page. `created_at` null or unparseable → `None` (unknown age).
+/// One tag-list page: a JSON array of `{name, commit: {id, committed_date},
+/// created_at}` (M4b-2, M4b-3); an item without `name` or a valid
+/// `commit.id` ([`commit_sha`]) fails the page. `created_at` or
+/// `commit.committed_date` null, missing or unparseable → `None`.
 fn parse_tags(body: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
     let value: serde_json::Value = serde_json::from_str(body).map_err(|_| malformed_err())?;
     let items = value.as_array().ok_or_else(malformed_err)?;
@@ -99,6 +100,11 @@ fn parse_tags(body: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
                 commit: commit.to_string(),
                 created_unix: t
                     .get("created_at")
+                    .and_then(|c| c.as_str())
+                    .and_then(crate::ver::age::parse_rfc3339_unix),
+                committed_unix: t
+                    .get("commit")
+                    .and_then(|c| c.get("committed_date"))
                     .and_then(|c| c.as_str())
                     .and_then(crate::ver::age::parse_rfc3339_unix),
             })
@@ -696,6 +702,35 @@ mod tests {
         assert_eq!(names(&c.tags("g/p").await.unwrap()), ["1.0.0"]);
     }
 
+    /// M4b-3 T10: `commit.committed_date` → `committed_unix`; missing, null
+    /// or unparseable → `None`, never an error. The tag's and the commit's
+    /// `created_at` differ from it (plant target).
+    #[tokio::test]
+    async fn tags_committed_date_parsed() {
+        let server = MockServer::start().await;
+        let body = serde_json::json!([
+            {"name": "1.0.0", "created_at": "2021-01-01T00:00:00Z",
+             "commit": {"id": sha(1), "committed_date": "2020-01-01T00:00:00Z",
+                        "created_at": "2019-06-01T00:00:00Z"}},
+            {"name": "1.1.0", "created_at": null,
+             "commit": {"id": sha(2), "created_at": "2019-06-01T00:00:00Z"}},
+            {"name": "1.2.0", "created_at": null,
+             "commit": {"id": sha(3), "committed_date": "x"}},
+            {"name": "1.3.0", "created_at": null,
+             "commit": {"id": sha(4), "committed_date": null}}
+        ]);
+        page(&server, 1, body, None).await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        let tags = c.tags("g/p").await.unwrap();
+        assert_eq!(names(&tags), ["1.0.0", "1.1.0", "1.2.0", "1.3.0"]);
+        let committed: Vec<Option<i64>> = tags.iter().map(|t| t.committed_unix).collect();
+        assert_eq!(committed, [Some(1_577_836_800), None, None, None]);
+        assert_eq!(
+            tags[0].created_unix,
+            crate::ver::age::parse_rfc3339_unix("2021-01-01T00:00:00Z")
+        );
+    }
+
     #[tokio::test]
     async fn tags_created_at_annotated_and_lightweight() {
         let server = MockServer::start().await;
@@ -718,22 +753,26 @@ mod tests {
                 Tag {
                     name: "1.0.0".into(),
                     commit: sha(1),
-                    created_unix: created
+                    created_unix: created,
+                    committed_unix: None
                 },
                 Tag {
                     name: "1.1.0".into(),
                     commit: sha(2),
-                    created_unix: None
+                    created_unix: None,
+                    committed_unix: None
                 },
                 Tag {
                     name: "1.2.0".into(),
                     commit: sha(3),
-                    created_unix: None
+                    created_unix: None,
+                    committed_unix: None
                 },
                 Tag {
                     name: "1.3.0".into(),
                     commit: sha(4),
-                    created_unix: None
+                    created_unix: None,
+                    committed_unix: None
                 },
             ]
         );
