@@ -1,20 +1,25 @@
 # Projects, group config, pinning policy, trust and verbosity: design
 
-Status: rev. 7 (rev. 6 was approved by the owner with additions, round 6; rev. 7 applies the
-review `design-review-r6.md` and awaits approval) · 2026-11-13 · branch `vars`
+Status: rev. 8 (rev. 6 was approved by the owner with additions, round 6; rev. 7 applied the
+review `design-review-r6.md`; rev. 8 applies the owner's round-7 answers on O-2, O-3 and L10 and
+awaits approval) · 2026-11-14 · branch `vars`
 (rev. 3 read the code at `fda6286`, DF1 latest; rev. 4: G1 lands first; rev. 5: V1's baseline
 is the commit V1a starts from, which contains G1 and the M-P/M-O/M-C snapshot changes, V §15.1;
 rev. 6: resolve-anyway settings, remote reads off by default, verbose notices for variables
 not resolved; rev. 7: the M4b-3 moved-tag guard's settings, reason class and Releases API,
-wording fixes)
+wording fixes; rev. 8: a repository may turn remote reads on, gated by the personal
+`repo-remote-reads`; hosts allowed for remote reads and a registry host per GitLab host in the
+global `[hosts]`)
 Main spec: `docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` ("spec", D1–D72; G1 adds D73).
 Sibling: `docs/superpowers/specs/2026-11-12-variable-resolution-design.md` ("variable design",
-cited *V §n*, decisions VD1–VD70). The variable design uses this document's project boundary
+cited *V §n*, decisions VD1–VD73). The variable design uses this document's project boundary
 (§5, §9.1), pinning policy and decision interface (§8, §9.3), defaults (§7, §9.5), `follow`
 (§9.6), diagnostics and end-of-run summary (§10) and trust settings (§11); (rev. 6) the
 resolve-anyway settings (§8.10) and the remote-read switches (§9.9); (rev. 7) the moved-tag
-guard's settings and defaults (§7.1, §8.6, §11.6) and its reason class (§10.6).
-Owner input: `.superpowers/sdd/2026-11-12-variables/notes.md`, rounds 2, 2b, 3, 4, 5 and 6
+guard's settings and defaults (§7.1, §8.6, §11.6) and its reason class (§10.6); (rev. 8) the
+remote-read gate and host allow-list (§9.10, §9.11) and the offline own registry path (§11.2
+step 2b).
+Owner input: `.superpowers/sdd/2026-11-12-variables/notes.md`, rounds 2, 2b, 3, 4, 5, 6 and 7
 (later rounds override earlier text). Reviews: `design-review.md`, `design-review-r3.md` (same
 directory). Policy answers: `open-questions-policy.md`, `open-questions-r3.md` (rev. 4: every
 recommendation accepted, owner round 5). Research: `owner-questions-research.md`,
@@ -28,6 +33,25 @@ IDs carry the prefix `PT-`, goals `PG`, non-goals `PN`, anti-goals `PA` (review 
 variable design has its own G/S IDs).
 
 ---
+
+## Revision 8 (2026-11-14): change log
+
+Input: owner round 7 (`notes.md`, "Owner decisions round 7"): O-3 = yes with a personal gate,
+O-2 = yes (global only) with a per-host allow-list for remote reads, L10 confirmed; main's
+calls on the gate's prompt. V's rows are R8-n. New decisions PD56–PD59; revised ones say
+"(rev. 8)". New scenarios PT-C24–PT-C28; new milestone M-R. §16 has no open owner question of
+this document left; V §18 lists the designer's calls the owner may veto.
+
+| # | Input | Change | By | Where |
+|---|---|---|---|---|
+| P8-1 | O-3 (review M3) | a repository's `.pin-toolkit.toml` may turn the five remote reads on (as rev. 7 designed); new **personal** setting `[repo-remote-reads] mode = "allow" \| "ask" \| "ask-once" \| "deny"` (default `allow`; global file, env `PIN_TOOLKIT_REPO_REMOTE_READS`, CLI `--repo-remote-reads MODE`; a config error in a group or repository file: a repository must not loosen its own gate). The gate acts only on switches the repository file **widens** (on with it, off without it); `deny`, a declined prompt or `ask`/`ask-once` without a terminal leave them off | owner (O-3 yes, the four modes, default `allow`, env/CLI for CI); main (setting form, non-interactive = deny with a warning naming env and flag); designer (name and table form, the "widens" rule, which layers are gated, `--config` file not gated) | §0, §6.3, §7.1, §9.9, §9.10, §10.2, §11.1, §11.6, PD49, PD56 |
+| P8-2 | O-3, "ask first time" | the prompt (stderr only; stdin and stderr terminals and not CI; once per project before its pass; hosts, switches, repository and which hosts get a token named); `ask`: yes / no for this run; `ask-once`: yes / always / no / never. `always` and `never` are **state**, not config: they are remembered in the tool-written `$XDG_STATE_HOME/pin-toolkit/remote-reads.toml` (default `~/.local/state/pin-toolkit/`; like mise's trust and direnv's allow list); nothing ever writes `config.toml` (it may be a read-only Home-Manager link). Key = canonical project root + origin; an `always` entry holds the switches and hosts and decides while the request is a subset of it (a larger request asks again); a `never` entry holds the repository only. Atomic write (temp file + rename, 0600); an unwritable directory keeps the answer for this run with a `config` warning; an unreadable file is ignored and not overwritten; revoke = delete the entry or the file; never read or written in CI. A **declarative list** in the global config, `[repo-remote-reads] allow = […]`, `deny = […]` (same keys as the state entries), pins decisions in Nix; its entries win over the mode and the state file. After `always`/`never` one stderr hint shows the config snippet that makes it permanent (the Home-Manager form when `config.toml` is a `/nix/store` link or not writable). `config show` prints the state path | owner (ask, ask-once, remembered; state not config, declarative list for Home-Manager, hint, `config show`); main (separate file, key, re-ask on growth, four answers, deny entries with a `-v` note); designer (table and key names, format, identity, `never` = the repository, config entries win over the mode too, failure handling, no lock, no subcommand) | §9.10, §10.2, §13, PD57 |
+| P8-3 | review M3 | not a config error; a stated residual risk: README "Remote reads" says what a cloned repository can turn on under the default `allow` and how to be asked instead; threat rows in §6.4; risk R18 | owner (O-3 yes); designer (text) | §6.4, §12.3, §14 |
+| P8-4 | O-2 | `[hosts."<gitlab host>"] registry = "<host[:port]>"` in the global config only: §11.2 step 2b derives the own registry path offline (`<registry>/<origin path, lowercased>`); through `canonical_host`; a host in `PUBLIC_REGISTRIES`, a path, or the key on `gitlab.com` is a global config error. It gives `trust-gitlab-registry` its host (§11.4) and V's `$CI_REGISTRY_IMAGE`/`$CI_REGISTRY` offline | owner (yes, global only); designer (validation, order after step 2) | §0, §11.1, §11.2, §11.4, §11.6, §19, PD59 |
+| P8-5 | O-2, owner addition | per-host allow-list for remote reads: `[hosts."<h>"] remote-reads = true \| false` (a bool; global only). A remote read of kind K to host h is made iff switch K is on (after the gate) **and** h is allowed; allowed = the primary GitLab host (D40; unless its entry says `false`) and every global `[hosts]` host with `remote-reads = true`. `token-env` becomes optional for `kind = "gitlab"`, so a host can be allowed for anonymous reads | owner (allow-list per host); designer (bool, not kinds; primary allowed by default; no env/CLI, deferred; `token-env` optional) | §9.11, §11.1, §11.3, §11.6, §19, PD58 |
+| P8-6 | L10 | no change here: V §5.9 says plainly that use-site pins are configurable (per case on/off plus regex, default off; use-site literals through `where = "literal"` rules); no new switch (designer's call: no gap found) | owner (confirmed); designer | §16 |
+| P8-7 | milestones | M-C builds the `[hosts]` keys `registry` and `remote-reads` (step 2b, the host test for `own-path-api`); new **M-R** (after M-O) builds `repo-remote-reads`, the prompt and the remembered-answers file; V1e-1, V1e-2 and V1f apply the host test to their reads | designer | §17; V §15.1 |
+| P8-8 | open lists | O-2, O-3 and L10 leave §16; the deferred `registry` row of §19 is now designed; §19 gains env/CLI for the host allow-list and a `config forget` subcommand | designer | §16, §19 |
 
 ## Revision 7 (2026-11-13): change log
 
@@ -186,6 +210,14 @@ rules, `off` rows, `where_off`. Revision 1: first draft.
 9. (rev. 7) **Moved-tag guard** (the M4b-3 milestone, built before this design): its settings
    take the places of §7.1 (defaults), §8.6 (migration) and §11.6 (layers); its blocked rows
    have the reason class `moved` (§10.6); its Releases API list is a core lookup (§9.9).
+10. (rev. 8, owner round 7) **Remote reads a repository turns on** (§9.10): a repository's file
+   may turn the remote reads on; the personal `[repo-remote-reads] mode` (`allow` by default,
+   `ask`, `ask-once`, `deny`; global, env, CLI) decides whether that applies, with a prompt on
+   stderr, answers remembered as state for `ask-once` and a declarative `allow`/`deny` list
+   in the global config. **Hosts for remote reads** (§9.11): a read goes only
+   to an allowed host (the primary GitLab host, plus global `[hosts]` entries with
+   `remote-reads = true`). **Offline own registry path** (§11.2 step 2b): the global
+   `[hosts."<gitlab host>"] registry` key.
 
 ---
 
@@ -256,7 +288,11 @@ Anti-goals (must not happen)
 - PA6. `style = version` removes an existing digest as a side effect.
 - PA7. A repository config marks a destination as trusted, or chooses which local files the
   tool reads (review H1). (rev. 4, review M3: in CI the repository also writes the job's env
-  and argv, so this holds for local runs; §11.6.)
+  and argv, so this holds for local runs; §11.6.) (rev. 8, *owner* round 7 O-3) Turning a
+  remote read on is not trust: a repository may do it, and the personal `repo-remote-reads`
+  (§9.10) decides whether it applies; the hosts such a read may reach come only from the
+  user's own configuration (§9.11). A repository file setting `[repo-remote-reads]` is a
+  config error (§6.3).
 - PA8. A CI job reads a configuration file outside its checkout by default (shared runner
   build directories, `owner-questions-research.md`). (rev. 4, review M4: now also true of
   the global config, which CI reads only when named, PD44.)
@@ -274,7 +310,7 @@ Anti-goals (must not happen)
 | Fatal → stdout empty, exit 2, also with `--json` | D43 | global/env/CLI config errors stay fatal; a project's config error is not (§5.8) |
 | Exit 0/1/2 = `Report::exit_code(check)` | spec §6.5 | computed once over the merged report |
 | `--debug` is not a config key and changes no stdout | D66 | `verbosity` config key excludes `debug` |
-| Presence-only flags, no `--no-*` twins | T-D8 | `-q`, `-v`, `--no-follow`, `--pin`, `--no-summary`, `--send-followed-text`, `--group-config-in-ci`, (rev. 4) `--check-upstream`, (rev. 6) `--api-includes`, `--api-sources`, `--api-downstream`, `--own-path-api` (`--global-config PATH` takes a value) |
+| Presence-only flags, no `--no-*` twins | T-D8 | `-q`, `-v`, `--no-follow`, `--pin`, `--no-summary`, `--send-followed-text`, `--group-config-in-ci`, (rev. 4) `--check-upstream`, (rev. 6) `--api-includes`, `--api-sources`, `--api-downstream`, `--own-path-api` (`--global-config PATH` and, rev. 8, `--repo-remote-reads MODE` take a value) |
 | Unknown `PIN_TOOLKIT_*` only warns | spec §7.1 | new vars added to `KNOWN_VARS` |
 | No real users yet | D33 | old keys are removed, not aliased |
 | One file = one plugin; scan pure; resolve via `Ctx` | D10, D11, D38 | policy and trust lookups go through `Ctx` |
@@ -556,7 +592,11 @@ layer named:
 ``{path}: `hosts` is a global-only key; it is not allowed in a group config``
 (repo files keep "…in a repository config"). A repository file setting a trust key:
 ``{path}: `trusted-registries` is not allowed in a repository config (a repository cannot mark
-destinations as trusted; see README "Leak guard")``.
+destinations as trusted; see README "Leak guard")``. (rev. 8, PD56) A group or repository
+file setting the personal gate: ``{path}: `repo-remote-reads` is a personal setting; it is not
+allowed in a repository config (a repository cannot loosen its own gate; see README "Remote
+reads")`` ("…in a group config" for a group file). The global-only `[hosts]` keys of rev. 8
+(`registry`, `remote-reads`) are refused with the `hosts` message above.
 
 Paths inside any config file (`plugins.gitlab-ci.sources` values from the variable design) are
 relative to the directory of the file that contains them. Globs (`files`) are relative to the
@@ -586,6 +626,9 @@ Threats and answers:
 | A repository config sets `trusted-registries` or a local `sources` path | refused (§6.3, VD48; PA7) |
 | Same-uid attacker outside CI | out of scope: it can edit the trusted global config too (spec §7.3) |
 | Group config makes local and CI runs differ | inherent: CI clones one repository and ignores group files by default. Documented (R3) |
+| (rev. 8, review M3, *owner* O-3) A cloned repository's `.pin-toolkit.toml` turns remote reads on (Files API, projects API, `sources` URLs, downstream files, check-upstream), so a local run uses the network with the user's token for an allowed host | accepted residual risk under the default `repo-remote-reads` mode `allow` (owner): the reads go only to hosts the user allowed (§9.11: the primary GitLab host, global `[hosts]` entries with `remote-reads = true`), the token only to a host it is bound to (D31), followed text only to trusted registries (V VD47); the user can be asked (`ask`, `ask-once`) or refuse (`deny`, §9.10); README "Remote reads" says so (§12.3, R18) |
+| (rev. 8) A repository loosens its own gate (`[repo-remote-reads]` in its file) or names a host for remote reads (`[hosts] remote-reads`) | config error (§6.3); both are personal, global-only settings (§11.6) |
+| (rev. 8) Another user plants or edits the remembered answers (`$XDG_STATE_HOME/pin-toolkit/remote-reads.toml`) | read only when it is a regular file owned by the current user (the §6.4 owner and symlink rules); never read in CI (PD44's reason); a forged entry needs write access to the user's state directory, which is the same-uid case below |
 | (rev. 4, review M4) A global config at the runner user's default path (`$HOME/.config/pin-toolkit/config.toml` on a shared runner, possibly another tenant's) binds credentials to a host, lists `trusted-groups`, adds local `sources` paths or turns on `send-followed-text` | not read in CI unless named with `--global-config` or `PIN_TOOLKIT_GLOBAL_CONFIG` (PD44, §6.5); a note says it was ignored |
 
 ### 6.5 `--no-config`, `--config`, `PIN_TOOLKIT_CONFIG`
@@ -608,7 +651,10 @@ Threats and answers:
   `trusted-groups` and so no group config and no group folder even with
   `group-config-in-ci`, no global `send-followed-text` or local `sources` paths, and the
   global `verbosity`, `json`, `summary`, `concurrency` fall back to their defaults (env and
-  CLI still apply). `--no-config` keeps the global layer, named or default. The note and
+  CLI still apply). (rev. 8) Also no `[repo-remote-reads]` (mode `allow` unless env or CLI
+  set it, no declarative entries; §9.10), no `[hosts]` `registry` (§11.2 step 2b) and no
+  `remote-reads` hosts beyond the primary (§9.11); the remembered-answers state file is never
+  read or written in CI, named global config or not. `--no-config` keeps the global layer, named or default. The note and
   the README say how to name a file in a job (`PIN_TOOLKIT_GLOBAL_CONFIG: $CI_PROJECT_DIR/ci/pin-global.toml`).
 ### 6.6 `config show`
 
@@ -620,6 +666,10 @@ Threats and answers:
 - New lines after `config.global-file`: `config.group-files = ["../.pin-toolkit.toml"]`
   (outermost first; `[]` when none, also when ignored in CI or untrusted) and the trust keys
   of §11.6.
+- (rev. 8, §9.10) `state.remote-reads-file = "/home/u/.local/state/pin-toolkit/remote-reads.toml"
+  # default` (the path whether or not the file exists; `# env` when `XDG_STATE_HOME` set it;
+  `none  # not read in CI`), then the `repo-remote-reads.*` lines and the gate's state per
+  widened switch (§9.10). `config show` never prompts and never writes the file.
 - `--origin` labels: `default`, `global`, `group`, `repo`, `env`, `cli`. All group files share
   the label `group`; `config.group-files` names them (PD15: keeps the label set closed). Keys
   with contributions from several layers (env/CLI additions to a list) join them in order,
@@ -733,6 +783,19 @@ pub const RESOLVE_ANYWAY: ResolveAnyway = ResolveAnyway {
 // ---- Remote reads (§9.9; rev. 6, owner round 6 A2: local only is the default) ----
 /// `own-path-api`: ask the projects API for the derived own registry path (§11.2 step 3).
 pub const OWN_PATH_API: bool = false;
+/// rev. 8 (§9.10, PD56; owner round 7 O-3): what happens when a repository file turns a
+/// remote read on. `Allow` = apply it (the owner's default).
+pub enum RepoRemoteReads { Allow, Ask, AskOnce, Deny }   // as_str: "allow", "ask", "ask-once", "deny"
+pub const REPO_REMOTE_READS: RepoRemoteReads = RepoRemoteReads::Allow;
+/// rev. 8 (PD57): `[repo-remote-reads] allow`/`deny`, declarative per-repository decisions.
+pub const REPO_REMOTE_READS_ALLOW: &[&str] = &[];
+pub const REPO_REMOTE_READS_DENY: &[&str] = &[];
+/// rev. 8 (PD57): remembered `ask-once` answers, below `$XDG_STATE_HOME` (absolute values
+/// only), else `$HOME/.local/state`. State, not config: never written into `config.toml`.
+pub const REMOTE_READS_STATE_FILE: &str = "pin-toolkit/remote-reads.toml";
+/// rev. 8 (§9.11, PD58): hosts allowed for remote reads besides the configured ones. The
+/// primary GitLab host (D40) is allowed unless its `[hosts]` entry says `remote-reads = false`.
+pub const REMOTE_READS_PRIMARY_ALLOWED: bool = true;
 
 pub struct PluginDefaults {
     pub id: &'static str,
@@ -1168,7 +1231,11 @@ pub struct ProjectEnv {
     pub api_includes: bool,         // rev. 6 (§9.9): effective plugins.gitlab-ci.api-includes
     pub api_sources: bool,          // rev. 6: effective plugins.gitlab-ci.api-sources
     pub api_downstream: bool,       // rev. 6: effective plugins.gitlab-ci.api-downstream
+                                    // rev. 8: the three above and check_upstream are the values after
+                                    // the gate (§9.10): a repository `true` not applied arrives as false
+    pub remote_read_hosts: BTreeSet<String>, // rev. 8 (§9.11): hosts allowed for remote reads, host[:port]
     // rev. 4: V's `registry_image` (V VD60) is filled from `Ctx::own_registry_path` (§11.2)
+    // rev. 8: V's `$CI_REGISTRY` (V VD72) = the host[:port] part of `registry_image`; no field of its own
 }
 ```
 
@@ -1271,16 +1338,262 @@ variant; the no-request property (§13.3) lists them.
   uses reftable`, `local copy <dir> is a SHA-256 repository`, `local copy <dir> lacks an object
   (partial clone)`, `local copy <dir> is owned by another user`. The switch is named after it
   because it is the reason the API is the only source left.
-- Layers (PD49, designer's call; see O-3, §16): every file layer (global, trusted group,
-  repository), env and CLI, folded as any scalar (the CLI flag forces `true`; `false` comes
-  from a file or env, T-D8). The hosts these reads may reach and the tokens they may carry
-  are bounded exactly as before (resolve set, file host V VD59, credential bindings, PD36);
-  a switch decides only whether the network is used. In CI the global config is read only
-  when named (PD44), so a job turns a read on through env, CLI or the repository file.
+- Layers (PD49, designer's call; rev. 8, *owner* round 7 O-3 = yes): every file layer
+  (global, trusted group, repository), env and CLI, folded as any scalar (the CLI flag forces
+  `true`; `false` comes from a file or env, T-D8). (rev. 8) A `true` that only the repository
+  file sets is applied only as the personal gate `[repo-remote-reads]` decides (§9.10), and
+  every read goes only to a host allowed for remote reads (§9.11). The hosts these reads may
+  reach and the tokens they may carry are otherwise bounded as before (resolve set, file host
+  V VD59, credential bindings, PD36); a switch decides only whether the network is used. In
+  CI the global config is read only when named (PD44), so a job turns a read on through env,
+  CLI or the repository file (the gate's mode is then `allow` unless env or CLI set it).
 - `follow = false` (§9.6) reads nothing, local or remote; the switches then change nothing.
 - `config show`: `plugins.gitlab-ci.api-includes = false  # default`, likewise
   `api-sources`, `api-downstream`, `check-upstream`, and `own-path-api = false  # default`.
 - Help (§12.1): each flag's help names README "Remote reads".
+
+### 9.10 Remote reads a repository turns on: `[repo-remote-reads]` (rev. 8, *owner* round 7 O-3)
+
+Owner: a repository's own `.pin-toolkit.toml` may turn the five remote reads of §9.9 on
+(O-3 = yes), and a **personal** setting decides whether that applies, default `allow`. Review
+r6 M3's concern (a cloned repository makes a local run use the network with the user's token)
+is a stated residual risk (§6.4, §12.3, R18), not a config error.
+
+```toml
+# global config only
+[repo-remote-reads]
+mode = "ask-once"                       # allow (default) | ask | ask-once | deny
+allow = [ { root = "/home/u/projects/app", origin = "gitlab.example.com/group/app",
+            reads = ["api-includes"], hosts = ["gitlab.example.com"] } ]
+deny = [ { root = "/home/u/projects/stranger", origin = "gitlab.com/someone/stranger" } ]
+```
+
+| | |
+|---|---|
+| `mode` | `allow` \| `ask` \| `ask-once` \| `deny`; default `allow` (`defaults::REPO_REMOTE_READS`) |
+| Env | `PIN_TOOLKIT_REPO_REMOTE_READS` (the four values; other text: ``PIN_TOOLKIT_REPO_REMOTE_READS: expected allow, ask, ask-once or deny, got "x"``, exit 2) |
+| CLI | `--repo-remote-reads MODE` (takes a value; CLI > env > global > default) |
+| `allow`, `deny` | declarative per-repository decisions (below); global file only, no env or CLI; between layers nothing to fold (one file) |
+| Group or repository file | config error of the file's projects (§6.3): a repository must not loosen its own gate, and a group file must not loosen the gate of the repositories below it |
+| `config show` | `repo-remote-reads.mode = allow  # default`, `repo-remote-reads.allow = []  # default`, `repo-remote-reads.deny = []  # default`, `state.remote-reads-file = …` (§6.6); each widened switch with its gate state, e.g. `plugins.gitlab-ci.api-includes = true  # repo (repo-remote-reads: ask-once, no answer yet)`, `… (allowed in <state file>)`, `… (not applied: deny)` |
+
+**What is gated.** For each switch K ∈ {`api-includes`, `api-sources`, `api-downstream`,
+`check-upstream`, `own-path-api`}, let v(K) be its folded value over every layer and v₋(K)
+the value folded without the repository file. The repository file **widens** K iff
+v(K) = `true` ∧ v₋(K) = `false`. W = {K | the repository widens K}. Only W is gated; W = ∅ →
+no gate, no prompt, no line. Never gated (designer's call: each is the user's own choice):
+a repository `false` (narrowing); a `true` from the global file, a trusted group file
+(PD32: the user listed the folder; a loose project's root file there is a group layer, PD46),
+env or CLI; a `true` the repository repeats while v₋(K) is already `true`; a file named by
+`--config`/`PIN_TOOLKIT_CONFIG` (PD12: argv and env are trusted). The "repository file" is a
+project's discovered `.pin-toolkit.toml` (also a loose project's root file outside a trusted
+folder, PT-P12).
+
+**Request.** The gate decides one request (W, H) per project: H = the hosts the widened reads
+may contact: the resolve set {primary} ∪ `gitlab-hosts` (D40) intersected with the hosts
+allowed for remote reads (§9.11), sorted and deduplicated; for `own-path-api` the origin host
+when it passes §11.2 step 3's host test and §9.11. H = ∅ → the widened reads cannot reach any
+host: no prompt, the switches stay on and each read skips with §9.11's reason. The gate never
+adds a host.
+
+**Decision**, in this order (the first that applies decides; designer's call: a declarative
+entry is the user's standing exception and wins over the mode, as main asked it to win over
+the state file):
+
+1. A `deny` entry of the global `[repo-remote-reads]` covers the request → not applied; a
+   `verbose` note.
+2. An `allow` entry covers it → applied; a `verbose` note.
+3. The mode:
+   - `allow` → applied; a `verbose` note (`applied (repo-remote-reads = allow)`, table below).
+   - `deny` → not applied; one `trust` warning (below).
+   - `ask` → the prompt (if interactive), answers `y`/`n`; nothing is remembered and the state
+     file is not read. Not interactive → not applied, the warning.
+   - `ask-once` → the state file: a covering entry decides (`always` → applied, `never` →
+     not applied; a `verbose` note naming the file). Else the prompt (if interactive), answers
+     `y`/`a`/`n`/`v`; `a` and `v` are written to the state file. Not interactive → not
+     applied, the warning.
+
+"Not applied" = every K ∈ W takes v₋(K) (`false`) for this project; the reads then behave as
+off (§9.9 "When off"; the skip reasons keep their texts and name `<switch> = false`; the line
+below says why; V VD71, S68: V's pass receives the switches after the gate). Lines (warnings class `trust`, every value escaped; `{W}` in §9.9's order and
+`{H}` sorted, each comma-separated):
+
+| Outcome | Line | Level |
+|---|---|---|
+| applied (mode, entry, state, answer) | `note: project {display}: {file} turns on {W} for {H}; applied ({why})`, `{why}` ∈ `repo-remote-reads = allow`, `allowed in {path}`, `answered yes` | `verbose` |
+| not applied by an entry, a remembered `never` or the answer `n`/`v` | `note: project {display}: {file} turns on {W} for {H}; not applied ({why})`, `{why}` ∈ `denied in {path}`, `declined at the prompt` | `verbose` (owner, main: a deny entry gives a `-v` note naming the file) |
+| not applied by `mode = deny` | `warning: project {display}: {file} turns on {W} for {H}; not applied (repo-remote-reads = deny; add the repository to [repo-remote-reads] allow in {global path} to allow it)` | warning (`trust`) |
+| not applied: no terminal | `warning: project {display}: {file} turns on {W} for {H}; not applied: no terminal to ask (repo-remote-reads = {mode}); set PIN_TOOLKIT_REPO_REMOTE_READS=allow or pass --repo-remote-reads allow to allow it` | warning (`trust`) |
+
+Designer's call on the split: a decision the user just made or wrote down is a note; a
+standing `deny` and a question nobody could answer are warnings, because the run silently reads
+less than the repository asks and the user may not know why.
+
+**Entries** (declarative and state). Keys: `root` (absolute path, compared with the project
+root after canonicalisation), `origin` (the origin's `host/path` as §5.1 and V VD24 read it,
+lowercased host; `""` for a repository without `origin`), `reads` (switch names), `hosts`
+(`host[:port]`). Identity = (`root`, `origin`): both must equal (designer's call: the path
+alone would carry an answer over to another project cloned into the same directory, the
+origin alone would accept any directory that claims it; moving a checkout asks again, the safe
+side). An `allow` entry **covers** (W, H) iff W ⊆ `reads` ∧ H ⊆ `hosts`, so a request that grows
+(a new switch or host) is asked again (main). A `deny` entry covers (W, H) iff
+`reads` ∩ W ≠ ∅ ∧ `hosts` ∩ H ≠ ∅. In the global file `reads` and `hosts` may be omitted,
+meaning every switch or every host (useful for `deny`; an `allow` without them still reaches
+only §9.11's hosts). Both lists may cover a request: `deny` wins. Invalid entries (relative
+`root`, unknown read name, bad host) are global config errors (fatal, D43).
+
+**Interactive** ⇔ stdin and stderr are terminals (`std::io::IsTerminal`) and `CI` is not set
+(PD33's test). In CI `ask` and `ask-once` never prompt (designer's call: a job must not hang,
+and a CI terminal is not a person).
+
+**Prompt.** Once per project per run, after the project's configuration is folded and before
+its pass sends any request (projects run one after another, PD6, so no other pass is running).
+Written live to **stderr only** (like debug lines), never to stdout; `--json`, `-q` and the
+summary switch do not change it, and a run's stdout is the one the equivalent decision gives
+without a prompt (property §13.3). Text (fixed lines per switch; `{display}`, `{identity}`,
+`{file}` and hosts escaped, `term::escape`):
+
+```
+pin-toolkit: repository {display} ({origin} at {root}) turns on remote reads in {file}:
+pin-toolkit:   api-includes   read included files of other projects through the GitLab Files API
+pin-toolkit:   own-path-api   ask the GitLab projects API for this project's registry path
+pin-toolkit: they may contact: gitlab.example.com (with your token), gitlab.com (anonymous)
+pin-toolkit: allow? [y]es this run, [a]lways, [n]o this run, ne[v]er (default: no):
+```
+
+The other switch lines: `api-sources` `read "sources" URL entries`, `api-downstream` `read the
+pipeline files of downstream projects`, `check-upstream` `ask GitLab first for branch
+includes that have a local copy`. "(with your token)" marks a host to which a credential is
+bound (D31, D37, D45), so the user sees when a token is involved. Under `ask` the last line is
+`pin-toolkit: allow for this run? [y/N]:`. The answer is one line from stdin, case-insensitive:
+`y`/`yes`, `a`/`always`, `n`/`no`, `v`/`never` (the last two pairs only under `ask-once`);
+empty or end of input = no; anything else repeats the last line, at most three times, then no.
+Ctrl-C ends the run as today, before any write.
+
+**Hint.** After `a` or `v` one stderr line shows how to make the answer permanent in the
+global config (owner):
+`pin-toolkit: hint: to keep this answer in your configuration, add to {global path}: [repo-remote-reads] allow = [{ root = "…", origin = "…", reads = […], hosts = […] }]` (`deny = [{ root = "…", origin = "…" }]` for `v`).
+When the global config is a symbolic link into `/nix/store` or cannot be written (Home
+Manager writes it, M6): `pin-toolkit: hint: to keep this answer, add to your Home Manager
+configuration: programs.pin-toolkit.settings."repo-remote-reads".allow = [ { root = "…"; origin
+= "…"; reads = [ … ]; hosts = [ … ]; } ];`. The hint is part of the prompt exchange: printed only
+after a prompt, not a diagnostic, not in the summary or JSON. The tool never writes the
+global config.
+
+**State file** (`ask-once`; owner, main: state, not config). Path: `$XDG_STATE_HOME/pin-toolkit/remote-reads.toml`
+when `XDG_STATE_HOME` is absolute, else `$HOME/.local/state/pin-toolkit/remote-reads.toml`
+(also on macOS, as the global config uses `~/.config`; a relative `XDG_STATE_HOME` is ignored
+like the other XDG variables, spec §7.1). Like mise's trust decisions (`$XDG_STATE_HOME/mise`)
+and direnv's allow list; `config.toml` may be a read-only Home-Manager link and is never
+written. Format:
+
+```toml
+# Written by pin-toolkit (repo-remote-reads mode = "ask-once").
+# Delete an entry, or this file, to be asked again.
+version = 1
+
+[[repository]]
+root = "/home/u/projects/app"
+origin = "gitlab.example.com/group/app"
+answer = "always"
+reads = ["api-includes", "own-path-api"]
+hosts = ["gitlab.example.com"]
+date = "2026-11-14"
+
+[[repository]]
+root = "/home/u/projects/stranger"
+origin = "gitlab.com/someone/stranger"
+answer = "never"                         # no reads/hosts: the repository, whatever it asks
+date = "2026-11-14"
+```
+
+- One entry per identity. `always` records (W, H) of the request it answered and covers like
+  an `allow` entry; a later, larger request asks again and the new answer replaces the entry.
+  `never` records the repository only and covers every later request (designer's call:
+  "never" means the repository; a request-sized deny would let a grown request through to
+  the mode).
+- Read: only under `ask-once`, outside CI, and only a regular file owned by the current user
+  (§6.4 rules), at most 1 MiB. Missing → no entries. Unparsable, another `version`, a symbolic
+  link, a foreign owner or too large → no entries, one `config` warning `{path}: remembered
+  remote-read answers ignored ({reason})`, and the file is not overwritten in this run (an
+  answer then holds for this run only), so a hand edit is never lost.
+- Write (after `a` or `v`): read, replace or add the entry, write `remote-reads.toml.tmp-<pid>`
+  in the same directory with mode 0600, `fsync`, `rename` over the file (atomic on one file
+  system); the directory is created with mode 0700 when missing. Not writable (read-only
+  file system, a `/nix/store` link, permissions) → the answer holds for this run only and one
+  `config` warning `could not remember the answer in {path} ({error}); it holds for this run
+  only` (the hint above still shows the permanent form). Two runs writing at once: the last
+  rename wins and a lost entry only means one more prompt (designer's call: no lock).
+- Revoke: delete the entry or the file. `mode = "ask"` or `"deny"` ignores the file without
+  deleting it; a declarative entry overrides it. No subcommand (designer's call; §19).
+- Never read or written in CI (PD44's reason: a shared runner's home may hold another
+  tenant's file), and never by `config show` beyond printing its path.
+
+**Groups and CI.** `[repo-remote-reads]` is not settable in a group file (a folder must not
+loosen the gate of the repositories below it, as PD40). A trusted group file's `true` is not
+gated; a repository below it inherits it, and the repository's own `true` is gated only when
+the group, global, env and CLI layers leave the switch off. In CI the global config is read
+only when named (PD44): without one the mode is `allow` (unless env or CLI say otherwise) and
+there are no declarative entries; ask and ask-once give the no-terminal warning. In CI the
+repository writes the job's env and argv anyway (PA7 note), so the gate protects local runs.
+
+### 9.11 Hosts allowed for remote reads (rev. 8, *owner* round 7, O-2 addition)
+
+Owner: an allow-list per host for the remote reads, consistent with "every leak-capable
+option has an allow-list" (§11.1, PD39).
+
+```toml
+# global config only (spec §7.3: [hosts] is global-only)
+[hosts."gitlab.example.com"]
+kind = "gitlab"
+token-env = "GITLAB_EXAMPLE_TOKEN"
+remote-reads = true                     # rev. 8: this host may receive the reads of §9.9
+registry = "registry.example.com"       # rev. 8: §11.2 step 2b
+
+[hosts."gitlab.com"]
+kind = "gitlab"                         # rev. 8: token-env optional; anonymous reads
+remote-reads = true
+```
+
+- **Rule.** A remote read of kind K to host h is made iff switch K is on for the project
+  (after the gate, §9.10) **and** h is allowed. Allowed = {the primary GitLab host (D40)}
+  unless its `[hosts]` entry says `remote-reads = false`, ∪ {h | a global `[hosts."h"]` of
+  `kind = "gitlab"` with `remote-reads = true`}. The host of each read: `api-includes` and
+  `check-upstream` the file host (V VD59); `api-downstream` the downstream project's file
+  host; `api-sources` the URL's host; `own-path-api` the origin host (which must also pass
+  §11.2 step 3's test).
+- **Shape** (designer's call): a boolean per host, not a list of read kinds. The five switches
+  already choose the kinds; a kind list per host would be a second place naming them, to keep
+  consistent with the first. The AND of a per-kind switch and a per-host boolean covers the
+  owner's case ("allow this host"). The key can later also accept a list without breaking a
+  boolean.
+- **Default** (designer's call): the primary host only. The primary comes from CLI, env,
+  `GITLAB_URI` or `CI_SERVER_HOST`, never from a file a repository controls (D40), and it
+  already receives `GITLAB_TOKEN` (D31); without it a switch alone would do nothing and the
+  owner's default `allow` (O-3) would have no effect. Every other host, including those a
+  repository names through `gitlab-hosts` or a `sources` URL, needs the user's line.
+- **`token-env` optional** for `kind = "gitlab"` (designer's call): an entry without it binds
+  no credential (reads stay anonymous) but lets the user allow a host (e.g. `gitlab.com` for
+  public components when the primary is self-managed) or give it a `registry`. Such an entry
+  counts as "a host in the global `[hosts]`" for §11.2 step 3 (PD36) and `Trust.gitlab_server`
+  (§11.3): both rest on the user naming the host, not on a token.
+- **Not allowed** → the read is not made, as if its switch were off, with the host named and a
+  `verbose` note (class `follow`, no warning): `include <label> is not read (<local>; remote
+  reads to <host> are not allowed)`, `sources entry <P>: <url> is not used (remote reads to
+  <host> are not allowed)`, `forwarded to downstream X, which is not read (<local>; remote reads
+  to <host> are not allowed)`, `check-upstream`: the local copy is read first (a note), the
+  own path: `own registry path unknown (remote reads to <host> are not allowed)`. VD62 holds
+  (a host is never followed text here: it is the naming file's host, a host written in a run
+  file, or a `sources` URL host). README "Remote reads" gives the remedy line. V's side:
+  VD71, S69, case row 91.
+- **Layers** (designer's call): the global file only, as all of `[hosts]`; no group or
+  repository key (refused, §6.3), and no env or CLI (deferred, §19: in CI a job names a global
+  config, PD44). In CI without a named global config, allowed = {primary} (`CI_SERVER_HOST`
+  when it is the primary, D40).
+- Not affected: the core lookups of §9.9 (registry, ref resolution, Releases API) go to the
+  reference's host as before.
+- `config show`: `hosts.<h>.remote-reads = true  # global` and one derived line
+  `remote-read-hosts = ["gitlab.example.com", "gitlab.com"]  # primary+global`.
 
 ---
 
@@ -1355,6 +1668,11 @@ Message inventory (stderr; every interpolated value `term::escape`d):
 | (rev. 7, PD53; M4b-3 moved-tag guard) `pin-toolkit: warning: {file}:{line}: tag moved: {V} was {O}, now {N} …` for a warn-level move | warning (`moved`) |
 | (rev. 7; M4b-3) `pin-toolkit: note: {file}:{line}: tag moved: …` for a quiet move, only at `verbose` | note |
 | (rev. 7, PD55, review L3) `pin-toolkit: warning: project {display}: trust-gitlab-registry has no effect: the own registry path is unknown (own-path-api = false)` (§11.4) | warning (`config`) |
+| (rev. 8, §9.10) `pin-toolkit: note: project {display}: {file} turns on {W} for {H}; applied (…)` / `…; not applied (denied in {path} \| declined at the prompt)` | note |
+| (rev. 8, §9.10) `pin-toolkit: warning: project {display}: {file} turns on {W} for {H}; not applied (repo-remote-reads = deny; …)` and `…; not applied: no terminal to ask (…)` | warning (`trust`) |
+| (rev. 8, §9.10) `pin-toolkit: warning: {path}: remembered remote-read answers ignored ({reason})`, `…: could not remember the answer in {path} ({error}); it holds for this run only` | warning (`config`) |
+| (rev. 8, §9.11) variable design and §11.2: `… (<local>; remote reads to <host> are not allowed)`, `own registry path unknown (remote reads to <host> are not allowed)` | note |
+| (rev. 8, §9.10) the prompt and the `pin-toolkit: hint: …` line after `always`/`never` | not a diagnostic: printed live on stderr at every level, only when a prompt is shown; not deduped, not in the summary or JSON |
 | `pin-toolkit: debug: …` existing D66 lines | debug |
 | `pin-toolkit: debug: policy {file}:{line} {plugin}:{kind} where={w} whose={o} -> style={s} update={on/off} major={…} min-age-days={n} ({rule})` | debug |
 
@@ -1457,7 +1775,7 @@ No text-to-class mapping table exists (rev. 3 left one to the builder; removed):
 |---|---|---|
 | `moved` | (rev. 7, PD53) the M4b-3 moved-tag guard blocked a re-pin: a pinned version now resolves to another digest or commit (the default for a git exact tag; an image exact tag only with `image_exact = "block"` or a rule) | `unresolved (tag moved: V was O, now N — possible supply-chain attack; verify it, then re-run with --accept-moved)`; the summary hint says to verify the move and re-run with `--accept-moved` |
 | `trust` | a trust guard blocked it | V leak guard `skipped (text from <label> would be sent to <host>, which is not a trusted registry (leak guard; …))` (rev. 4, V-Q11); D45 `unresolved (<host>: not trusted for credentials …)` |
-| `follow` | an include or downstream pipeline could not be read, or is not followed; (rev. 6) or needs a remote read that is off (§9.9) | `skipped (include … could not be read (…))`, `… is not followed (follow = false)`, `… template:… is not followed in this version`, (rev. 6; rev. 7, L2) `… is not read (<local>; api-includes = false)` |
+| `follow` | an include or downstream pipeline could not be read, or is not followed; (rev. 6) or needs a remote read that is off (§9.9); (rev. 8) or not allowed for its host (§9.11) or not applied by the gate (§9.10) | `skipped (include … could not be read (…))`, `… is not followed (follow = false)`, `… template:… is not followed in this version`, (rev. 6; rev. 7, L2) `… is not read (<local>; api-includes = false)`, (rev. 8) `… is not read (<local>; remote reads to <host> are not allowed)` |
 | `error` | a lookup or internal step failed | today's `unresolved (…)` network and not-found reasons; `unresolved (internal: …)`; (rev. 7, M4b-3) `unresolved (releases: …)` (the Releases API list failed) |
 | `shared` | the value is also used elsewhere in a way that blocks the pin, or for different artifacts (V §5.6, VD53) | `skipped ($TAG is also used at f:l (script))`; `unresolved ($TAG is used for different artifacts: …)` |
 | `outside` | the definition is not in this run's files | `skipped ($X is defined in f, which is not in this run's files)` |
@@ -1483,7 +1801,7 @@ useful one (PG7, PD39). New options must add a row here.
 | Option or behaviour | What may leak | Allow-list (and default) | Who may widen it |
 |---|---|---|---|
 | Registry lookups whose text comes from followed files (V VD47, leak guard) | text of another project's files (possibly secrets via `!reference`) in a registry request (path, tag, DNS name) | `trusted-registries` (§11.2); default: the project's own registry path (rev. 4: derived only from a configured GitLab host, §11.2 step 3). Opt-out: `send-followed-text` (§11.5), with a warning whenever it is on. `pin.own` (PD45) is not an allow-list: it never makes a destination safe | global, trusted group, env, CLI (§11.6) |
-| Derived own registry path (rev. 4, §11.2 step 3; review H1) | the origin path and a token to a GitLab host; the answer makes a registry path trusted | the primary GitLab host (D40) or a host bound in the global `[hosts]`; never a host that only a repository's `gitlab-hosts` adds. (rev. 6) The request is made only with `own-path-api` on (default off, §9.9) | global only (the host); every layer (the switch, §9.9) |
+| Derived own registry path (rev. 4, §11.2 step 3; review H1) | the origin path and a token to a GitLab host; the answer makes a registry path trusted | the primary GitLab host (D40) or a host bound in the global `[hosts]`; never a host that only a repository's `gitlab-hosts` adds. (rev. 6) The request is made only with `own-path-api` on (default off, §9.9); (rev. 8) and only to a host allowed for remote reads (§9.11). (rev. 8, *owner* O-2) Offline: the global `[hosts."<gitlab host>"] registry` key (§11.2 step 2b) makes `<registry>/<origin path>` trusted without a request; no public registry, no group or repository key | global only (the host, `registry`); every layer (the switch, §9.9; a repository's `true` gated, §9.10) |
 | Report output (rev. 4, V VD62; review L3) | followed text (possibly secrets) in rows, reasons, JSON, warnings, debug lines and CI logs | followed text is printed only for groups that were looked up (trusted destination or `send-followed-text`); else the reference as written at the use site | as the leak guard |
 | Whole registry of a self-managed GitLab | as above | `trust-gitlab-registry` (§11.4); default off; never on `gitlab.com` | global, trusted group, env |
 | Public registries | as above, to a host anyone can publish on | a `trusted-registries` (or `pin.own`) entry for a host in `PUBLIC_REGISTRIES` must name a path (designer's call, §11.2); rev. 4 (PD47): the entry host is canonicalised first and the list is extended. A typo guard, not a security boundary | — |
@@ -1494,6 +1812,8 @@ useful one (PG7, PD39). New options must add a row here.
 | Checkouts owned by another user (V VD49) | a foreign file read with reduced trust | inside a `trusted-groups` folder only (like git's `safe.directory`) | global only |
 | GitLab credentials (D31, D37, D45) | a token sent to a host | primary host + global `[hosts]` bindings (unchanged) | global, env, CLI (unchanged) |
 | GitLab API reads while following (V §6.1) | include addresses (written in the repository or in followed files: `project:`, `component:`, `trigger: project`, `sources` URLs) and the token to a GitLab host | the resolve set `{primary} ∪ gitlab-hosts` (D40) and the credential bindings above. Rev. 4 (review H1, L9): the resolve set is **repository-widenable** (`gitlab-hosts` and `sources` URLs are repository keys), so it bounds where requests go but is never a trust signal. What reaches output or a registry from these reads is bounded by the leak guard (V VD47), the file host (V VD59: a followed file's addresses go only to its own host; rev. 5, review r4 M1: a repository-layer `sources` URL never redirects an address written in a followed file, and a file read from a local copy has the copy's origin host as its file host), §11.2 step 3 (PD36) and the report rule (V VD62). With `check-upstream` on (V VD58; rev. 6: default off) a branch-like followed file is asked of the API even when a local copy exists, under the same bounds. (rev. 6, *owner* round 6 A2) Every one of these reads is off by default: `api-includes`, `api-sources`, `api-downstream`, `check-upstream` (§9.9) | repository (`gitlab-hosts`, `sources` URLs), as before; the switches: every layer (§9.9, PD49) |
+| (rev. 8, *owner* round 7) Remote reads for resolution, per host (§9.11) | the user's IP, the time, include addresses and the origin path to a GitLab host, with the token bound to it | hosts allowed for remote reads: the primary GitLab host (D40) and global `[hosts]` entries with `remote-reads = true`; a repository's `gitlab-hosts` or `sources` URL never adds one. Default: the primary only | global only |
+| (rev. 8, *owner* round 7 O-3) Remote reads a repository file turns on (§9.10) | as the row above, started by a cloned repository in a local run | `[repo-remote-reads] allow` entries and remembered `always` answers (state file); `mode` decides the rest. Default `allow` (owner; residual risk R18, README) | global, env, CLI (`mode`); global (entries); the user at the prompt (state) |
 | Releases API list (rev. 7, PD54; M4b-3 moved-tag guard) | the project path and a token to the GitLab host of the component or include being pinned | the same host, client and credentials as the tag list (a core lookup, §9.9), only under `--update` with `min-age-days > 0`; when the project path comes from a followed file's variable, the request is part of V's `resolve_use`, so the leak guard and the same-host rule cover it (V VD63, VD70) | — |
 | Registry credentials | registry auth sent to a host | the per-host entries of the user's registry auth file (unchanged) | the user |
 | Debug output (D66) | secrets in logs | the D66 field allow-list (unchanged) | — |
@@ -1503,7 +1823,9 @@ where a pin is written (V VD65); every lookup it adds still passes V's leak guar
 after it (V VD64), and it reads nothing new. Its `-match` regex is the allow-list the owner's
 pattern asks for, against a different risk (a write that may break something elsewhere).
 The remote-read switches of §9.9 make no host reachable that was not reachable in rev. 5;
-they only make the default "no network for variables".
+they only make the default "no network for variables". (rev. 8) §9.11 narrows the hosts: a
+remote read reaches only a host the user allowed, so a repository that turns a read on
+(§9.10) chooses whether the network is used, never where it goes.
 
 ### 11.2 `trusted-registries`
 
@@ -1547,7 +1869,22 @@ project:
    lowercased>`, offline.
 2. In GitLab CI (`GITLAB_CI=true`) and `CI_PROJECT_PATH` equals the origin path and
    `CI_SERVER_HOST` the origin host (case-insensitive): `CI_REGISTRY_IMAGE`.
-3. Else, if `own-path-api` is on (rev. 6, §9.9; default off) and the origin host is the
+2b. (rev. 8, *owner* round 7 O-2, PD59) Else, if the **global** `[hosts."<origin host>"]`
+   entry (`kind = "gitlab"`) has `registry = "<host[:port]>"`: `<registry>/<origin path,
+   lowercased>`, offline (no request, no switch). The value is `host[:port]` (host rules as
+   `gitlab-hosts`; no scheme, no path), put through `registry_host::canonical_host` (PD47);
+   global config errors (fatal, D43): a host in `PUBLIC_REGISTRIES`
+   (``{path}: hosts."{h}".registry `{r}` is a public registry; the own registry path must be
+   on your own registry``), a path or scheme (``… must be host[:port]``), and the key on
+   `[hosts."gitlab.com"]` (``… has no effect on gitlab.com (its registry is
+   registry.gitlab.com, step 1)``). Global only, like all of `[hosts]` (spec §7.3): it makes a
+   registry path trusted, so no group or repository file may set it (§6.3). Not in CI unless
+   the global config is named (PD44); in GitLab CI step 2 decides first anyway. A GitLab with
+   a relative URL root is not modelled (the origin path then holds the root's segments, V
+   §6.5): the path is wrong, its lookups fail visibly (`unresolved`), and `own-path-api` is the
+   remedy (README).
+3. Else, if `own-path-api` is on (rev. 6, §9.9; default off), (rev. 8) the origin host is
+   allowed for remote reads (§9.11), and the origin host is the
    primary GitLab host (D40 chain) or a host bound in the
    **global** `[hosts]` table (rev. 4, review H1): `GET /projects/:id` on it (with the
    credentials D31/D37/D45 allow), field `container_registry_image_prefix`. A host that only
@@ -1562,7 +1899,9 @@ project:
    primary GitLab host or bound in the global [hosts]`. (rev. 6) `{reason}` when step 3 is
    skipped because the switch is off: `own-path-api = false`; then the line is a `verbose`
    note, not a warning (the configured state; every local run on a self-managed host would
-   warn otherwise).
+   warn otherwise). (rev. 8) `{reason}` when the origin host is not allowed for remote reads:
+   `remote reads to {host} are not allowed` (a `verbose` note, §9.11). The `-v` note of a known
+   path names step 2b as `{from}` = `[hosts] registry`.
 
 (rev. 6, *owner* round 6 A2) **Local only.** With the default `own-path-api = false` the
 derived path is known on `gitlab.com` (step 1, offline) and in GitLab CI for the CI project
@@ -1572,9 +1911,11 @@ and `pin.own`, and V's `$CI_REGISTRY_IMAGE` is unknown: its uses are skipped wit
 `$CI_REGISTRY_IMAGE cannot be computed here (own registry path unknown (own-path-api =
 false))` (V VD67). The git origin gives the project path but not the registry host of a
 self-managed GitLab (often another host or port), so it cannot be derived from the origin
-alone without guessing (V anti-goal). A per-host registry entry in the global `[hosts]`
-would make it offline; that is open question O-2 (§16), because the owner closed V-Q3 as
-"wait for a request".
+alone without guessing (V anti-goal). (rev. 8, *owner* round 7 O-2 = yes, reopening V-Q3) The
+user names that host once in the global `[hosts."<gitlab host>"] registry` (step 2b), and the
+path is known offline: the leak guard has its default trusted destination, `whose` of a
+literal reference agrees with CI, `trust-gitlab-registry` has its host (§11.4) and V's
+`$CI_REGISTRY_IMAGE` and `$CI_REGISTRY` are known (V VD72).
 
 Reconciliation with V (designer's call): V removed CI environment variables as **variable
 sources** (V §6.5). Step 2 reads `CI_REGISTRY_IMAGE` as a trust input, because `CI_JOB_TOKEN`
@@ -1583,7 +1924,8 @@ round 5, V VD60): the derived path is also the value of `$CI_REGISTRY_IMAGE` in 
 (`Ctx::own_registry_path`, computed by these steps), so `image: $CI_REGISTRY_IMAGE/x:1` is
 resolved the same way locally (steps 1, 3) and in CI (step 2). (rev. 5, review r4 M3) This is
 the value for this project's own files only: a downstream project X (V §6.3) gets X's own
-path where it is computable offline (gitlab.com, step 1); otherwise X's `$CI_REGISTRY_IMAGE`
+path where it is computable offline (gitlab.com, step 1; rev. 8: or step 2b with the `registry`
+key of X's host, V VD72); otherwise X's `$CI_REGISTRY_IMAGE`
 is unknown and no projects API request is made for X. Environment input is trusted
 (spec §7.3), and the path check ties it to the project being processed: in a group-folder run
 inside CI only the CI project itself matches.
@@ -1599,6 +1941,7 @@ pub struct Trust {
     pub gitlab_registry: Option<RegistryPrefix>,   // §11.4: host-only entry when opted in
     pub gitlab_server: Option<(String, Option<u16>)>, // project's self-managed GitLab server; None on gitlab.com
                                                   // rev. 5 (L2): None unless primary or bound in the global [hosts]
+                                                  // rev. 8 (PD58): "bound" = a kind = "gitlab" entry, token-env optional
     pub own_extra: Vec<RegistryPrefix>,        // rev. 4 (PD45): folded `pin.own`; `whose` only
 }
 impl Trust {
@@ -1634,13 +1977,16 @@ effect on gitlab.com`): `registry.gitlab.com` is a public registry.
 
 (Rev. 7, review L3, PD55) The host comes from the derived path, so in a **local run on a
 self-managed host with `own-path-api` off** (§9.9; step 3 of §11.2 is not taken and step 2
-needs CI) there is no host to add and the setting does nothing. That is stated in the README
+needs CI) there is no host to add and the setting does nothing, (rev. 8) unless the global
+`[hosts."<gitlab host>"] registry` gives the path offline (§11.2 step 2b; then the setting
+works and no warning is printed). That is stated in the README
 and `--help`, and when the key is set and has no effect one `config` warning is printed per
 run: `project {display}: trust-gitlab-registry has no effect: the own registry path is unknown
 (own-path-api = false)`. A warning rather than the `verbose` note of PD50: notes print only at
 `verbose`, and a user who set this key expects an effect. In GitLab CI (`CI_REGISTRY`) and
-with `own-path-api` on the setting works as before. Open question O-2 (§16) would give this
-host without the API.
+with `own-path-api` on the setting works as before. (rev. 8) The warning's text names the
+remedy: `… unknown (own-path-api = false; set registry in [hosts."{host}"] of the global
+config)`.
 
 ### 11.5 `send-followed-text`
 
@@ -1667,9 +2013,14 @@ leak risk is a personal choice, like credentials; a shared folder file should no
 | `[plugins.gitlab-ci.sources]` URLs (rev. 5, review r4 M1: a repository-layer URL applies only to includes written in the repository's own files, V VD59) | none | ✓ | ✓ | ✓ | — | — |
 | `summary` | `true` | ✓ | ✗ | ✗ | `PIN_TOOLKIT_SUMMARY` | `--no-summary` |
 | `pin.own` (rev. 4, PD45; not leak-capable: never a safe destination) | `[]` | ✗ (PN4) | ✓ | ✓ | — | — |
-| `[plugins.gitlab-ci] check-upstream` (rev. 4, §9.8) | (rev. 6) `false` | ✓ (rev. 6, *owner* O-1) | ✓ | ✓ | `PIN_TOOLKIT_CHECK_UPSTREAM` | `--check-upstream` |
-| `[plugins.gitlab-ci] api-includes`, `api-sources`, `api-downstream` (rev. 6, §9.9) | `false` | ✓ | ✓ | ✓ | `PIN_TOOLKIT_API_INCLUDES`, `…_API_SOURCES`, `…_API_DOWNSTREAM` | `--api-includes`, `--api-sources`, `--api-downstream` |
-| `own-path-api` (rev. 6, §9.9) | `false` | ✓ | ✓ | ✓ | `PIN_TOOLKIT_OWN_PATH_API` | `--own-path-api` |
+| `[plugins.gitlab-ci] check-upstream` (rev. 4, §9.8) | (rev. 6) `false` | ✓ (rev. 6, *owner* O-1) | ✓ | ✓ (rev. 8: `true` gated, §9.10) | `PIN_TOOLKIT_CHECK_UPSTREAM` | `--check-upstream` |
+| `[plugins.gitlab-ci] api-includes`, `api-sources`, `api-downstream` (rev. 6, §9.9) | `false` | ✓ | ✓ | ✓ (rev. 8: `true` gated, §9.10) | `PIN_TOOLKIT_API_INCLUDES`, `…_API_SOURCES`, `…_API_DOWNSTREAM` | `--api-includes`, `--api-sources`, `--api-downstream` |
+| `own-path-api` (rev. 6, §9.9) | `false` | ✓ | ✓ | ✓ (rev. 8: `true` gated, §9.10) | `PIN_TOOLKIT_OWN_PATH_API` | `--own-path-api` |
+| `[repo-remote-reads] mode` (rev. 8, §9.10, PD56) | `allow` | ✓ | ✗ (error) | ✗ (error) | `PIN_TOOLKIT_REPO_REMOTE_READS` | `--repo-remote-reads MODE` |
+| `[repo-remote-reads] allow`, `deny` (rev. 8, §9.10, PD57) | `[]` | ✓ | ✗ (error) | ✗ (error) | — | — |
+| remembered `ask-once` answers (rev. 8, PD57; state, not a setting) | none | the state file `$XDG_STATE_HOME/pin-toolkit/remote-reads.toml` (written only by the prompt; not read in CI) | — | — | — | — |
+| `[hosts."<h>"] remote-reads` (rev. 8, §9.11, PD58) | primary: `true`; others: `false` | ✓ | ✗ (error) | ✗ (error) | — (deferred, §19) | — |
+| `[hosts."<gitlab host>"] registry` (rev. 8, §11.2 step 2b, PD59) | none | ✓ | ✗ (error) | ✗ (error) | — | — |
 | `[moved_tags] git_exact`, `image_exact`, `floating`, `rules` (rev. 7, PD52; M4b-3; not leak-capable) | `block`, `warn`, `quiet`, `[]` | ✗ (PN4) | ✓ | ✓ | `PIN_TOOLKIT_MOVED_GIT_EXACT`, `…_MOVED_IMAGE_EXACT`, `…_MOVED_FLOATING` (no env for `rules`) | — |
 | `--accept-moved` (rev. 7; M4b-3: `block` acts as `warn` for this run) | off | — | — | — | — (no env twin, M4b-3) | `--accept-moved` |
 | `[pin] release-age-releases`, `release-age-undated` (rev. 7, PD52; M4b-3's `[release_age] releases`/`undated`) | `true`, `unknown` | ✗ (PN4, as all of `[pin]`) | ✓ | ✓ | `PIN_TOOLKIT_RELEASE_AGE_RELEASES`, `…_RELEASE_AGE_UNDATED` | — |
@@ -1679,7 +2030,10 @@ leak risk is a personal choice, like credentials; a shared folder file should no
 PD40 (designer's call per key): `trusted-groups` and `group-config-in-ci` cannot come from a
 group file (a folder must not trust itself); `send-followed-text` is personal (§11.5); a
 repository sets none of them (PA7); `trust-gitlab-registry` has no CLI flag (a standing
-choice per installation, not per run). Rev. 4 (review M3): PA7 holds for local runs; in CI
+choice per installation, not per run). (rev. 8, PD56–PD59) `[repo-remote-reads]` and the
+`[hosts]` keys `remote-reads` and `registry` are personal: a repository must not loosen its
+own gate or choose where remote reads go or which registry is its own; a group file must not
+do either for the repositories below it. Rev. 4 (review M3): PA7 holds for local runs; in CI
 the repository writes the job's env and argv (`.gitlab-ci.yml`), so there env and CLI
 settings are the repository's choice too. That is accepted: a CI job that a repository
 controls can already read whatever its job token reads; the leak guard protects a user's
@@ -1701,14 +2055,17 @@ send-followed-text = false  # default
 Rev. 4 adds `pin.own = []  # default` (with the `[pin]` lines), `plugins.gitlab-ci.check-upstream
 = false  # default` (§9.8; rev. 6: off everywhere) and, in CI without a named global config,
 `config.global-file = none  # not read in CI (PD44)`. Rev. 6 adds the lines of §8.10 and
-§9.9.
+§9.9. Rev. 8 adds the lines of §9.10 (`repo-remote-reads.*`, `state.remote-reads-file`, the
+gate state of each widened switch) and §9.11 (`hosts.<h>.remote-reads`, `remote-read-hosts`),
+and `hosts.<h>.registry = …  # global`.
 
 `KNOWN_VARS` gains `PIN_TOOLKIT_VERBOSITY`, `PIN_TOOLKIT_FOLLOW`, `PIN_TOOLKIT_VARIABLES`,
 `PIN_TOOLKIT_SUMMARY`, `PIN_TOOLKIT_TRUSTED_REGISTRIES`, `PIN_TOOLKIT_TRUST_GITLAB_REGISTRY`,
 `PIN_TOOLKIT_SEND_FOLLOWED_TEXT`, `PIN_TOOLKIT_GROUP_CONFIG_IN_CI` and (rev. 4)
 `PIN_TOOLKIT_CHECK_UPSTREAM`, `PIN_TOOLKIT_GLOBAL_CONFIG` and (rev. 6)
 `PIN_TOOLKIT_API_INCLUDES`, `PIN_TOOLKIT_API_SOURCES`, `PIN_TOOLKIT_API_DOWNSTREAM`,
-`PIN_TOOLKIT_OWN_PATH_API`. (Rev. 7: M4b-3 adds `PIN_TOOLKIT_MOVED_GIT_EXACT`,
+`PIN_TOOLKIT_OWN_PATH_API` and (rev. 8) `PIN_TOOLKIT_REPO_REMOTE_READS`. The tool also reads
+`XDG_STATE_HOME` (rev. 8, the state file, §9.10; not a `PIN_TOOLKIT_*` name). (Rev. 7: M4b-3 adds `PIN_TOOLKIT_MOVED_GIT_EXACT`,
 `PIN_TOOLKIT_MOVED_IMAGE_EXACT`, `PIN_TOOLKIT_MOVED_FLOATING`, `PIN_TOOLKIT_RELEASE_AGE_RELEASES`,
 `PIN_TOOLKIT_RELEASE_AGE_UNDATED` before this design; they stay in the list.) The tool also reads `CI`,
 `GITLAB_CI`, `CI_PROJECT_PATH`, `CI_REGISTRY_IMAGE`, `CI_REGISTRY` (trust inputs only) and, as
@@ -1742,7 +2099,11 @@ alone were enough).
 The help of `--send-followed-text`, `--trusted-registry`, `--group-config-in-ci`,
 `--global-config`, `--check-upstream` and `--no-follow` names the same README section.
 (rev. 6) The help of `--api-includes`, `--api-sources`, `--api-downstream`,
-`--check-upstream` and `--own-path-api` also names README "Remote reads" (§9.9).
+`--check-upstream` and `--own-path-api` also names README "Remote reads" (§9.9). (rev. 8) So
+does the help of `--repo-remote-reads MODE`, which lists the four modes and says that a
+repository's config may turn remote reads on and that `allow` is the default. `TRUST_NOTICE`
+is unchanged (designer's call: it is about the leak guard; the gate has its own README
+section and help text).
 
 ### 12.2 Man page
 
@@ -1781,6 +2142,30 @@ The help of `--send-followed-text`, `--trusted-registry`, `--group-config-in-ci`
   default; what each switch reads and from which host; what is skipped without it) and a CI
   recipe (`PIN_TOOLKIT_API_INCLUDES: "true"` in the job when followed projects have no
   checkout there).
+  (rev. 8) It also holds:
+  - **Hosts** (§9.11): reads go only to the primary GitLab host and to hosts with
+    `remote-reads = true` in the global `[hosts]`; the remedy line for "remote reads to <host>
+    are not allowed"; in CI, name a global config (PD44) to allow another host.
+  - **When a repository turns reads on** (§9.10), the residual risk in plain words (review M3,
+    owner O-3), verbatim in substance: "A repository you clone can turn these reads on in its
+    own `.pin-toolkit.toml`. With the default `[repo-remote-reads] mode = "allow"`, running
+    pin-toolkit in it then contacts your GitLab hosts that allow remote reads, with the token
+    you bound to them. The token never goes to a host it is not bound to, the reads go only to
+    hosts you allowed, and text from followed files reaches only trusted registries; but those
+    hosts learn that you ran the tool, when, from where, and which projects and files the
+    repository names. To decide per repository, set `mode = "ask-once"` (asked once, the
+    answer remembered) or `"ask"`; to refuse, `"deny"`. In CI the repository writes the job
+    anyway, so this protects local runs."
+  - The four modes, the prompt (stderr only; stdout and JSON never change because of it), the
+    four answers, the non-interactive rule (no terminal or CI: not applied, with a warning
+    naming `PIN_TOOLKIT_REPO_REMOTE_READS` and `--repo-remote-reads`), the state file (where,
+    what it holds, that it is state and never config, how to revoke: delete the entry or the
+    file), the declarative `[repo-remote-reads] allow`/`deny` lists with a Home-Manager example
+    (`programs.pin-toolkit.settings."repo-remote-reads"`) and that they win over the mode and
+    the state file.
+- (rev. 8, §11.2 step 2b) **"Trust settings"** gains `[hosts."<gitlab host>"] registry`: the
+  offline own registry path on self-managed GitLab, global only, no public registry, not for a
+  GitLab with a relative URL root (use `own-path-api`); one example with `remote-reads`.
 - (rev. 7, review L8) In "Resolve anyway" and "Moved tags", the two regex conventions side by side:
   a `-match` (`[pin.resolve-anyway]`) is **anchored**, it must match the whole variable name
   (`TAG` does not match `IMAGE_TAG`); a `[moved_tags] rules` `match` is an **unanchored
@@ -1824,6 +2209,8 @@ The help of `--send-followed-text`, `--trusted-registry`, `--group-config-in-ci`
 | Integration `tests/policy.rs` (new) | §8, §11 end-to-end | `Fakes` |
 | Integration `tests/verbosity.rs` (new) | §10 incl. summary | `Fakes` |
 | Integration `tests/help.rs` (new) | §12.1, §12.2 | the binary |
+| (rev. 8) Unit, `pin-toolkit` gate | §9.10 widening fold, entry cover rules, decision order, prompt parser (answers, repeats, end of input) | nothing (pure) |
+| (rev. 8) Integration `tests/remote_gate.rs` (new) | §9.10, §9.11 end-to-end: modes, prompt, hint, state file, CI | an injected `Terminal` (two `is_terminal` flags, a scripted stdin, a captured stderr) through `run_tuned`; `HOME`, `XDG_STATE_HOME` and `CI` in the env map; wiremock GitLab stubs per host; read-only directories made with permissions in `crates/pin-toolkit/.tmp` |
 | `tests/readme_defaults.rs` (new) | §7.3 and the trust notice block (§12.3) | README path from `CARGO_MANIFEST_DIR` |
 | Nix check | §12.2 page in the package and the dist tarball | `nix flake check` |
 | Snapshots (`fixture_snapshots.rs`, insta) | PG6: human stdout unchanged for one project | reviewed diffs: JSON gains `projects`, `warnings`, `reason_class`; stderr gains the summary |
@@ -1903,6 +2290,11 @@ runner itself may run in CI).
 | PT-V13 | (rev. 6, *owner* A3, V VD68) diagnostics with three "not resolved" notes and one warning, rendered at each level and with `verbosity = "verbose"` in the global config | the notes print at `verbose`/`debug` only, sorted and deduped like any note, form `note: {file}:{line}: ${NAME} not resolved ({reason})`; `verbosity = "verbose"` equals `-v`; default and `quiet` stderr equal to the run without the notes; JSON equal at every level | verbosity.rs `variable_notes_at_verbose` (V S66 holds the end-to-end case) |
 | PT-V14 | (rev. 7, PD53, review M4 a) a moved git exact tag at the default (block), the same with `--accept-moved`, a moved image exact tag at the default (warn) and with `image_exact = "block"` in the repository file, a failing Releases API list under `--update` with `min-age-days = 7` | block: `unresolved (tag moved: …)` with `reason_class` `moved`, a summary line `moved:` first with the hint to verify and re-run with `--accept-moved`, exit 1; accepted: `pinned`, no `reason_class`, one `warnings[]` entry with `class` `moved`, exit 0; image default: `pinned`, a `moved` warning; `block` in the repository file: as the git row; the failing list: `unresolved (releases: …)` with class `error`; JSON and exit code equal at every verbosity level | verbosity.rs `moved_tag_classes` (V S62 and M4b-3's `moved_tags.rs` hold the end-to-end cases) |
 | PT-C23 | (rev. 7, PD52) repository file with `[release_age] releases = false` and `undated = "commit-date"`; the same keys under `[pin]` in the repository and group files and in the global file; `[moved_tags] git_exact = "warn"` in the group file, `image_exact = "quiet"` in the repository file, `PIN_TOOLKIT_MOVED_FLOATING=block`; `[moved_tags]` in the global file; no config | the first: error with the pointer ``{path}: `release_age` moved to [pin] …`` naming `release-age-releases` and `release-age-undated`; `[pin]` keys accepted in repository and group files, effective with origins, in the global file an error (`[pin]` is not global); the `[moved_tags]` keys fold per key, nearest layer wins (`git_exact = warn` origin `group`, `image_exact = quiet` origin `repo`, `floating = block` origin `env`); global → error; no config: `config show` prints `release-age-releases = true`, `release-age-undated = unknown`, `moved-tags.git-exact = block`, `moved-tags.image-exact = warn`, `moved-tags.floating = quiet`, `moved-tags.rules = []`, all `# default`; the README defaults block equals it (`defaults::MOVED_*`) | unit `moved_and_release_age_layers` + `old_release_age_keys_point_to_pin` |
+| PT-C24 | (rev. 8, PD59, *owner* O-2) global `[hosts."gitlab.example.com"] kind = "gitlab"`, `registry = "registry.example.com"`; origin `gitlab.example.com/Group/App`; `own-path-api` off; local run. Variants: `trust-gitlab-registry = true`; `registry = "docker.io"`, `"index.docker.io"`, `"r.example.com/x"`, `"https://r.example.com"`; the key on `[hosts."gitlab.com"]`; `[hosts]` with `registry` in a repository and in a group file; `CI=true` + `GITLAB_CI=true` with matching `CI_PROJECT_PATH`/`CI_SERVER_HOST`; `CI=true` without a named global config | derived path `registry.example.com/group/app`, no request (wiremock log empty), `-v` note `{from}` = `[hosts] registry`; `trust-gitlab-registry`: host `registry.example.com` added, no PD55 warning; the four values and the `gitlab.com` key: global config error, exit 2, stdout empty; repository/group: the `hosts` global-only error; CI with the job's values: step 2 (`CI_REGISTRY_IMAGE`) decides; CI without a named global config: key not read, path unknown | unit `derived_own_path_registry_key` + `registry_key_rules` |
+| PT-C25 | (rev. 8, PD58) primary `gitlab.example.com` (bound token), global `api-includes = true`; a project include on the primary and a component on `gitlab.com`, neither with a local copy. Variants: no `[hosts."gitlab.com"]`; `[hosts."gitlab.com"] kind = "gitlab"`, `remote-reads = true` (no `token-env`); `[hosts."gitlab.example.com"] remote-reads = false`; `own-path-api = true` with the origin host not allowed; repository `gitlab-hosts = ["evil.example.com"]` and an include on it; `remote-reads` in a repository file | Files API requests only to allowed hosts: first variant only the primary, the `gitlab.com` include `skipped (… (no local copy; remote reads to gitlab.com are not allowed))`, class `follow`, one `-v` note; second: an anonymous request to `gitlab.com` (no `PRIVATE-TOKEN`); third: no request to the primary; own path: no projects API request, note `remote reads to … are not allowed`; `evil.example.com`: never asked; repository key: the `hosts` global-only error | policy.rs `remote_read_hosts` (wiremock logs per host) |
+| PT-C26 | (rev. 8, PD56) repository file `[plugins.gitlab-ci] api-includes = true`, `own-path-api = true`; no other layer sets them. Variants: mode `allow` (default), `deny` (global), env `PIN_TOOLKIT_REPO_REMOTE_READS=deny` over global `allow`, `--repo-remote-reads allow` over env `deny`, env `maybe`; global `api-includes = true` as well; repository `false` under global `true`; `--api-includes`; `--config F` holding the repository's keys; a trusted group file holding them; `[repo-remote-reads]` in the repository file and in a group file; under `deny` a declarative `allow` entry for the project; under `allow` a `deny` entry; both entries; an entry with a relative `root` | `allow`: both applied, one `-v` note naming `{W}` and `{H}`; `deny`: no API request, rows `skipped (… api-includes = false)` class `follow`, one `trust` warning naming both switches and the global path; precedence CLI > env > global; `maybe`: exit 2; global `true`, `--api-includes`, `--config F`, trusted group: not gated (no gate line under `deny`, reads made); repository `false`: off, no gate line; the key in a repository/group file: project config error naming the key and layer; `allow` entry under `deny`: applied, note `allowed in {path}`; `deny` entry under `allow`: not applied, note `denied in {path}`; both: not applied; relative `root`: global config error, exit 2 | unit `repo_gate_widening` (pure fold) + `tests/remote_gate.rs` `gate_modes` |
+| PT-C27 | (rev. 8, PD56, PD57) PT-C26's repository, mode `ask-once`, an injected terminal (`is_terminal` for stdin and stderr, scripted stdin), state directory in the temp `HOME`. Answers `y`, `a`, `n`, `v`, `x x x`, end of input; mode `ask` with `y`, with `a` and with a state entry `always` present; the global config a symbolic link into a fake `/nix/store`; stdin not a terminal; stderr not a terminal; `CI=true`; each with and without `--json` and with `-q` | prompt on stderr: repository, origin and root, both switch lines, `gitlab.example.com (with your token)`, the four-answer line; `y`: applied, no file written; `a`: applied, state entry `always` written (mode 0600, no temp file left), hint naming the global path; symlink variant: the Home-Manager hint; `n`: not applied, note `declined at the prompt`; `v`: entry `never`, deny hint; `x x x`: the last line three times more, then no; end of input: no; `ask`: `[y/N]`, `a` repeats the line, the state file is not read; not interactive (each variant): no prompt, one `trust` warning naming `PIN_TOOLKIT_REPO_REMOTE_READS` and `--repo-remote-reads`; stdout (human and JSON) of each answer equals the run with mode `allow` (`y`, `a`) or `deny` (`n`, `v`) except the `deny` warning in `warnings[]` | remote_gate.rs `prompt_answers`, `prompt_never_on_stdout` |
+| PT-C28 | (rev. 8, PD57) mode `ask-once`, interactive; state entries: `always` with `reads = ["api-includes"]`, `hosts = ["gitlab.example.com"]`; then the repository adds `own-path-api`; then drops it; `never`; an entry for another `root` (moved checkout) and for another `origin`; `XDG_STATE_HOME` relative; the file unparsable; its directory read-only; the file a symbolic link; another owner (pure predicate); `CI=true`; a declarative `deny` entry in the global config next to a state `always` | `always`: no prompt, applied, note naming the file; grown request: prompt, `a` replaces the entry with both switches; shrunk request: no prompt; `never`: no prompt, not applied, note naming the file, also after the repository adds a switch; other `root`/`origin`: prompt; relative `XDG_STATE_HOME`: `~/.local/state/pin-toolkit/remote-reads.toml` used; unparsable: one `config` warning, prompt, `a` applies this run and the file's bytes are unchanged; read-only: `could not remember` warning, applied, the next run asks again; symlink or foreign owner: ignored with a warning; CI: no prompt, the file neither read nor written (bytes and mtime unchanged); declarative `deny` beats the state entry; `config show` prints `state.remote-reads-file` with `# default`, `# env` (`XDG_STATE_HOME`) and `none  # not read in CI` | remote_gate.rs `state_file_*` + unit `entry_covers` (pure) |
 | PT-H1 | `pin-toolkit --help` | ends with `cli::TRUST_NOTICE` | help.rs `help_has_trust_notice` |
 | PT-H2 | `pin-toolkit man` with an invalid repo config and no network | exit 0; roff with `.TH`, the OPTIONS section and the notice's first line | `man_page_renders_offline` |
 | PT-H3 | Nix package and dist tarball | contain `share/man/man1/pin-toolkit.1` holding the notice's first line | `nix/checks.nix` `man-page` |
@@ -1937,6 +2329,19 @@ runner itself may run in CI).
   `^(?:r)$` matches `n` (generated names and patterns).
 - PG1 property: rows of project `a` from `G` = rows from `G/a` with `--repo-root`, after
   removing the `a/` display prefix (no group file, no nested `walk.gitignore` difference).
+- (rev. 8, PD56) ∀ assignment of each switch over the layers (default, global, group, repo,
+  env, cli; `None`/`false`/`true`): the switch is gated ⇔ v(K) ∧ ¬v₋(K) (brute force over the
+  finite domain).
+- (rev. 8, PD57) ∀ generated (W, H) and entries: an `allow`/`always` entry covers ⇔
+  W ⊆ `reads` ∧ H ⊆ `hosts`; so ∀ request r covered by e and ∀ switch or host x ∉ e: r + x is
+  not covered (a grown request is asked again).
+- (rev. 8, PD56) ∀ answer ∈ {y, a, n, v} × mode ∈ {ask, ask-once} × `--json` on/off: stdout and
+  exit code equal those of mode `allow` (y, a) or `deny` (n, v), except the `deny` warning in
+  JSON `warnings`; no byte of the prompt or hint is on stdout.
+- (rev. 8, PD58) ∀ V fixture run with every remote-read switch on: every request of a remote
+  read in the wiremock logs goes to an allowed host (§9.11); core lookups are exempt (§9.9).
+- (rev. 8, PD57) ∀ run with `CI` set: the state file is neither opened nor written (a fixture
+  file's bytes and mtime are unchanged).
 
 ### 13.4 Planted violations
 
@@ -1981,6 +2386,21 @@ runner itself may run in CI).
 | PT-V14 (rev. 7) | class a warn-level move `other` | `moved_tag_classes` | [ ] |
 | PT-C23 (rev. 7) | accept `[moved_tags]` in the global config | `moved_and_release_age_layers` | [ ] |
 | PT-C23 (rev. 7) | keep `[release_age] releases`/`undated` readable (no pointer to `[pin]`) | `old_release_age_keys_point_to_pin` | [ ] |
+| PT-C24 (rev. 8) | skip `canonical_host` on `registry` (accept `index.docker.io`) | `registry_key_rules` | [ ] |
+| PT-C24 (rev. 8) | try step 2b before step 2 | `derived_own_path_registry_key` (CI variant takes the key) | [ ] |
+| PT-C25 (rev. 8) | allow every resolve-set host for remote reads | `remote_read_hosts` (the `gitlab.com` stub receives a request) and the allowed-host property | [ ] |
+| PT-C25 (rev. 8) | send the primary's token with an allowed host's anonymous read | `remote_read_hosts` (`PRIVATE-TOKEN` seen on `gitlab.com`) | [ ] |
+| PT-C26 (rev. 8) | apply the repository's `true` under `deny` (no gate) | `gate_modes` (stub receives a request) | [ ] |
+| PT-C26 (rev. 8) | gate on v(K) alone (also a global `true`) | `repo_gate_widening` and the gating property | [ ] |
+| PT-C26 (rev. 8) | accept `[repo-remote-reads]` in a repository file | `gate_modes` | [ ] |
+| PT-C26 (rev. 8) | let the mode win over a declarative entry | `gate_modes` (`allow` entry under `deny`) | [ ] |
+| PT-C27 (rev. 8) | write the prompt to stdout | `prompt_never_on_stdout` and the stdout property | [ ] |
+| PT-C27 (rev. 8) | treat "stdin is a terminal" alone as interactive | `prompt_answers` (stderr-not-a-terminal variant prompts) | [ ] |
+| PT-C27 (rev. 8) | read the state file under `ask` | `prompt_answers` (no prompt with an `always` entry) | [ ] |
+| PT-C28 (rev. 8) | match an `always` entry on identity alone | `state_file_growth` and the cover property | [ ] |
+| PT-C28 (rev. 8) | read the state file in CI | `state_file_ci` and the CI property | [ ] |
+| PT-C28 (rev. 8) | overwrite an unparsable state file | `state_file_unparsable` (bytes changed) | [ ] |
+| PT-C28 (rev. 8) | write the state file in place (no temp file and rename) | `state_file_atomic` (a fault injected between write and close leaves a truncated file) | [ ] |
 
 ### 13.5 Coverage gap
 
@@ -1996,6 +2416,11 @@ runner itself may run in CI).
 - (rev. 4) `--global-config` and the CI rule of PD44 on a real shared runner; the extended
   `PUBLIC_REGISTRIES` against the registries users actually name (the list is a typo guard,
   R15): by hand once per release.
+- (rev. 8) The prompt in a real terminal (tests inject the terminal test and stdin): one run
+  by hand in a terminal, one over `ssh -T` (no terminal: the warning), one with stdin piped;
+  the Home-Manager hint against a real HM-generated `config.toml` (a `/nix/store` link); the
+  state file on a read-only home and on a network file system (atomic rename is per file
+  system): by hand once.
 
 ---
 
@@ -2020,6 +2445,9 @@ runner itself may run in CI).
 | R15 | (rev. 4, PD47) `PUBLIC_REGISTRIES` misses a public registry, so a host-only entry trusts it whole | the list is a typo guard, not a boundary (man page, README); extended list with suffix patterns; a `public-registries` override is deferred (§19) |
 | R16 | (rev. 6, §9.9) Remote reads off by default skip much more: in CI and in a clone without sibling checkouts, every pipeline with a `project:`/`component:` include has its variable uses skipped; on self-managed GitLab the own path is unknown locally | owner's choice (local only); each skip names the switch; the summary groups them under `follow`; README "Remote reads" with a CI recipe; `-v` notes per variable (PD51); V's `unseen-include` case (§8.10) for chosen variables |
 | R17 | (rev. 6, §8.10) A resolve-anyway pin breaks something the skip protected: a run-time override of the variable keeps the old digest; an image built by the same pipeline is frozen at today's digest | opt-in per case and per variable; the definition and every reader's text stay unchanged (V VD65); after the variable changes in the files, the next run re-pins (today's re-pin rule on the composed reference) and `--check` fails until then (V VD65, S62); README "Resolve anyway" names both residual cases |
+| R18 | (rev. 8, review M3, *owner* O-3) Under the default `repo-remote-reads` mode `allow`, a cloned repository turns remote reads on in a local run: the user's allowed GitLab hosts learn the run, its time and source address and the projects and files the repository names, with the user's token for a bound host | owner's choice (default `allow`); bounded: allowed hosts only (§9.11, the primary by default), tokens only to bound hosts (D31), followed text only to trusted registries (V VD47); `ask`, `ask-once`, `deny` and the declarative lists (§9.10); README "Remote reads" states it in plain words; a `-v` note per project names what was turned on |
+| R19 | (rev. 8, §9.10) A prompt blocks an unattended run, or a script loses reads it had | a prompt needs stdin and stderr terminals and no `CI`; otherwise the reads are not applied with a warning naming env and flag; scripts set `PIN_TOOLKIT_REPO_REMOTE_READS` or a declarative entry |
+| R20 | (rev. 8, §9.11) Users who turned `api-includes` on for components on another GitLab (e.g. `gitlab.com` from a self-managed primary) find those includes no longer read | the skip reason and the `-v` note name the host and README gives the one-line remedy (`remote-reads = true` in the global `[hosts]`); no release has shipped the reads yet (D33) |
 
 ## 15. Designer's calls
 
@@ -2076,13 +2504,17 @@ rev. 3.
 | PD46 | [*new* rev. 4, review L6, designer's call] A loose project's root file in a trusted group folder is its innermost group layer (group schema, owner check, CI rule), not a repository layer (§6.1) | one file, one schema and one trust whether it serves repositories below or loose files beside it |
 | PD47 | [*new* rev. 4, *owner* round 5 on policy Q9] `trusted-registries`/`pin.own` entry hosts go through the one `canonical_host` registry credentials use (moved to `pin_core::registry_host`, ungated, behaviour unchanged); `PUBLIC_REGISTRIES` extended, with `*.<domain>` suffix patterns; a typo guard, not a security boundary; override deferred (§19). Designer's calls: the move, suffix patterns, the list contents | one definition of a registry host for credentials and trust; `index.docker.io` must not slip past the public check |
 | PD48 | [*new* rev. 6, *owner* round 6 A1; designer's calls on layers and regex form] `[pin.resolve-anyway]` (§8.10): five cases (V §5.9), each an on/off key and a `-match` regex over the whole variable name (Rust `regex`, anchored, case-sensitive); defaults off and `""` in `defaults::RESOLVE_ANYWAY`; group and repository layers only (not global, PN4; no env, no CLI, as PD45); invalid regex = config error of the file's projects; not leak-capable (§11.1) | owner's general pattern; a repository's writes must not depend on who runs it; a linear-time regex engine because the pattern comes from a repository file; anchoring so `TAG` does not match `IMAGE_TAG`. (rev. 7, review L8) M4b-3's `[moved_tags] rules` `match` is unanchored; both conventions are stated side by side (§8.10, README) |
-| PD49 | [*new* rev. 6, *owner* round 6 A2; designer's calls on names and layers] Remote reads for resolution are off by default, one switch each (§9.9): `api-includes`, `api-sources`, `api-downstream`, `check-upstream`, `own-path-api`; env and a presence-only flag each; every file layer may set them (see O-3); core lookups are unaffected; no refs API exists to switch | owner: local only is the default; separate switches because each read has a different cost and reach (a user may allow includes but not downstream fan-out); repository layer allowed because the reachable hosts are bounded as in rev. 5 and in CI the repository writes env and argv anyway |
+| PD49 | [*new* rev. 6, *owner* round 6 A2; designer's calls on names and layers] Remote reads for resolution are off by default, one switch each (§9.9): `api-includes`, `api-sources`, `api-downstream`, `check-upstream`, `own-path-api`; env and a presence-only flag each; every file layer may set them (rev. 8, *owner* round 7 O-3 = yes: the repository layer stays, its `true` gated by PD56, every read limited to allowed hosts by PD58); core lookups are unaffected; no refs API exists to switch | owner: local only is the default; separate switches because each read has a different cost and reach (a user may allow includes but not downstream fan-out); repository layer allowed because the reachable hosts are bounded as in rev. 5 and in CI the repository writes env and argv anyway; rev. 8: the owner confirmed it and added the personal gate |
 | PD50 | [*new* rev. 6; designer's call] With `own-path-api` off the "own registry path unknown" line is a `verbose` note, not a `trust` warning; in CI step 2 still applies (env, no network) | the off state is the configured default; a warning on every local self-managed run would be noise |
 | PD51 | [*new* rev. 6, *owner* round 6 A3; designer's call: no new key] At `verbose` and above, one note per variable found but not resolved (V VD68); "configurable" = the existing `verbosity` key, `PIN_TOOLKIT_VERBOSITY`, `-v` | one verbosity surface (PD25); notes are not in JSON (PD29), so JSON and the default output stay as designed |
 | PD52 | [*new* rev. 7, review M4 b; designer's calls on names and layers] The M4b-3 moved-tag guard's settings take their places in this design. `[release_age] releases`/`undated` become `[pin] release-age-releases`/`release-age-undated` (the mechanical rename of `unknown` → `release-age-unknown`; env names unchanged, no flag); `[moved_tags]` (`git_exact`, `image_exact`, `floating`, `rules`) stays a table of its own with its env variables and `--accept-moved`; both in the group, repository, env and CLI layers, not global (PN4: the M4b-3 plan's "the global config accepts no policy"); the three actions, `releases = true` and `undated = unknown` move into `defaults.rs` with M-C and `MovedSpec` loses its `Default` (PD16); `config show` keeps M4b-3's `moved-tags.*` names | owner rule: one defaults module; M4b-3 is built first with the old names, so M-C migrates `[release_age]` like the other old keys and no M4b-3 rework is needed; `[moved_tags]` entries are regexes over a full reference with an action, not `what`/`where`/`whose` selectors with a style, so folding them into `[[pin.rules]]` would add a second selector kind for one feature; the group layer lets an organisation set a house rule for all its projects, as `[pin]` does |
 | PD53 | [*new* rev. 7, review M4 a; designer's call on order and warning class] Reason class `moved` (the M4b-3 guard's `unresolved (tag moved: …)` rows; summary line first, hint: verify the move, re-run with `--accept-moved`) and warning class `moved` (a warn-level move); `unresolved (releases: …)` is `error`; accepted, warned and quiet moves are `pinned`/`updated` rows without a class | the closed sets of PD43 and V VD56 would otherwise have no class for a row that can mean an attack; `moved` first because it is the one line a user must not skim past; a class of its own, not `trust`, because the action is different (verify the tag, not a registry) |
 | PD54 | [*new* rev. 7, review M4 c] The Releases API list is a core lookup, not a remote-read switch (§9.9): same host, client and credentials as the tag list, only under `--update` with `min-age-days > 0`; the no-request property (§13.3) and V §10's list name it | the request exists to protect the pin it serves (a release date for the age guard) and carries nothing a tag-list request does not; a switch would make the age guard silently weaker on update runs |
 | PD55 | [*new* rev. 7, review L3; designer's call: a warning] `trust-gitlab-registry` with no host to add (local run, self-managed host, `own-path-api` off) is said in the README and `--help` and gets one `config` warning per run when the key is set | a standing opt-in that silently does nothing is a surprise; notes print only at `verbose`, and the user set the key to get an effect |
+| PD56 | [*new* rev. 8, *owner* round 7 O-3; main's calls on the non-interactive rule; designer's calls on names, "widens", gated layers and the note/warning split] **Repository-enabled remote reads** (§9.10): a repository file may turn the five switches on; `[repo-remote-reads] mode = allow \| ask \| ask-once \| deny` (default `allow`; global, env `PIN_TOOLKIT_REPO_REMOTE_READS`, CLI `--repo-remote-reads`; an error in group and repository files) decides for the switches the repository **widens** (v(K) ∧ ¬v₋(K)); the global, trusted-group, `--config`, env and CLI layers are never gated; prompt on stderr only when stdin and stderr are terminals and `CI` is unset, once per project before its pass; not interactive → not applied with a `trust` warning naming env and flag; `deny` → a `trust` warning; decisions the user made (answer, entry, remembered) → `verbose` notes | owner: O-3 yes with a personal, CI-settable gate, default allow; gating only the widening keeps every choice the user made (global, group, env, CLI) as it was and asks exactly about what the cloned repository adds; a terminal on both ends because the question is written to stderr and the answer read from stdin; a CI job must not hang |
+| PD57 | [*new* rev. 8, *owner* round 7 and main (state, not config; declarative list; hint); designer's calls on format, identity, cover rules, failure handling] **Answers and entries** (§9.10): `ask-once` answers `always`/`never` are remembered in the state file `$XDG_STATE_HOME/pin-toolkit/remote-reads.toml` (absolute values only; else `~/.local/state/…`), never in `config.toml`; identity (canonical root, origin); `always` covers a request it contains (a grown request asks again), `never` covers the repository; atomic write (temp + rename, 0600), unwritable → this run only + `config` warning, unreadable → ignored and not overwritten, not in CI, revoke by deleting; the global `[repo-remote-reads] allow`/`deny` lists (same keys; `reads`/`hosts` optional) win over the mode and the state file, `deny` over `allow`; after `always`/`never` one stderr hint with the config (or Home-Manager) snippet | state that a tool writes must not live in a file Home Manager owns (mise and direnv keep theirs under state or data); the declarative list lets Nix users pin decisions; the hint turns a remembered answer into a reviewed one; both parts of the identity because each alone can be claimed by another checkout; a remembered `never` must not dissolve when the repository asks for more |
+| PD58 | [*new* rev. 8, *owner* round 7 O-2 addition; designer's calls: a boolean, the primary allowed by default, global only, `token-env` optional] **Hosts for remote reads** (§9.11): a remote read of kind K to host h ⇔ switch K on (after PD56) ∧ h allowed; allowed = the primary GitLab host (unless `remote-reads = false`) ∪ global `[hosts."h"]` (`kind = "gitlab"`) with `remote-reads = true`; no env or CLI (§19); `token-env` optional, an entry without it binds no credential but counts as "in the global `[hosts]`" for PD36 and `Trust.gitlab_server` | owner: every leak-capable option has an allow-list; kinds are already the switches, so a per-host list of kinds would be a second, drifting copy; the primary is never repository-chosen (D40) and already gets the token, and without it the default `allow` of PD56 would do nothing |
+| PD59 | [*new* rev. 8, *owner* round 7 O-2 = yes (reopens V-Q3); designer's calls on validation and order] **Offline own registry path**: global `[hosts."<gitlab host>"] registry = "<host[:port]>"`, §11.2 step 2b (after the CI step, before the projects API): `<registry>/<origin path, lowercased>`; through `canonical_host`; `PUBLIC_REGISTRIES`, a path or scheme, and the key on `gitlab.com` are global config errors; never from group or repository files | the value makes a registry path trusted, so it lives with the other host bindings; after step 2 so CI keeps the job's own value; it removes the local-versus-CI gap of `whose`, gives `trust-gitlab-registry` its host and V `$CI_REGISTRY_IMAGE`/`$CI_REGISTRY` offline |
 
 ## 16. Open questions
 
@@ -2103,40 +2535,29 @@ Closed in rev. 4 (*owner* round 5 accepted every recommendation of open-question
 Closed in rev. 6 (*owner* round 6): V's O-1, `check-upstream` in the global config:
 **yes** (§9.8, §11.6); its default is now off everywhere (A2, PD24).
 
-Open for the owner after rev. 7 (rev. 6's two questions are still unanswered and the review r6
-adds the recommendations below; **nothing here is applied**, nothing blocks the build; V §18
-has the full text):
+Closed in rev. 8 (*owner* round 7; the rev. 7 text of the three questions is in git history,
+`88057c6`):
 
-- **O-2.** Should the global `[hosts."<gitlab host>"]` table get a `registry = "<host[:port]>"`
-  entry, so that the own registry path (and `$CI_REGISTRY_IMAGE`) of a self-managed project
-  is `<registry>/<origin path, lowercased>` offline, without `own-path-api`? It conflicts
-  with V-Q3 (closed: "a registry-host mapping … if a request comes"), so it is not designed
-  in. *Review r6 recommends: yes, global only* (it makes a registry trusted, like `[hosts]`;
-  never from a group or repository file); the value goes through `canonical_host`, hosts in
-  `PUBLIC_REGISTRIES` are refused, and §11.2 tries it after step 2 and before step 3 (the API).
-  It also gives `trust-gitlab-registry` its host (§11.4) and closes the local-versus-CI gap in
-  `whose` of literal references with `own-path-api` off. **If yes:** §11.2 (the new step),
-  §11.6 (a global-only row), the `[hosts]` schema, `config show`, §11.4 (the L3 warning no
-  longer applies when the key is set) and V §6.5, VD60, VD67, S65. **If no:** nothing changes
-  (`own-path-api` or a CI run are the remedies).
-- **O-3.** May a repository file turn a remote read on (§9.9)? Designed: yes (PD49), as
-  `follow`. *Review r6 (M3) recommends: no.* A cloned repository's `.pin-toolkit.toml` could
-  turn on token-bearing reads (Files API, projects API) at addresses it chooses and requests to
-  hosts it names, against V §3 and PA7/PD40; CI loses nothing because it uses env (§12.3
-  recipe). **If no:** a repository `true` for the five switches is a config error worded like
-  the trust-key error (§6.3; or only `false` is accepted); allowed in the global file, a
-  trusted group file, env and CLI. Changes: PD49, §9.9 Layers, §11.1, the §11.6 rows (the repo
-  column of the five switches becomes ✗ for `true`), a threat row in §6.4, a test (repository
-  `api-includes = true` gives the error and no request); V §9 Layers, §14 O-3, VD66 ("key in
-  every file layer"). **If yes:** nothing changes.
-- **L10** (V §18, main's call, two points). (a) V VD65's use-site form changes the round-1 rule
-  "pin where the value is defined"; (b) mapping the owner's "components" to V's case D rests on
-  the fact that include entries never read YAML variables. No P change either way except PD48's
-  reference to the cases if the owner changes VD65.
+- **O-3** (review r6 M3). May a repository file turn a remote read on? **Yes** (owner), as
+  rev. 6 designed (PD49), with a personal gate: `[repo-remote-reads] mode = allow | ask |
+  ask-once | deny`, default `allow`, global, env and CLI only (§9.10, PD56, PD57). The review's
+  M3 concern is a stated residual risk (§6.4, §12.3, R18), not a config error.
+- **O-2.** A registry host per GitLab host: **yes, global only** (owner):
+  `[hosts."<gitlab host>"] registry` (§11.2 step 2b, PD59). Owner addition: a per-host
+  allow-list for remote reads, `[hosts."<h>"] remote-reads` (§9.11, PD58).
+- **L10** (V §18 rev. 7). Both readings confirmed: the use-site form of V VD65 stays (it is
+  configurable per case and per variable, default off, V §5.9), and the owner's "components"
+  is V's case D. No change here.
+
+Open for the owner after rev. 8: none of this document's own. The designer's calls of rev. 8
+the owner may want to veto are listed in V §18 and in `design-r8-changes.md` (among them
+PD58's boolean shape, the primary allowed by default, no env or CLI for hosts, and PD56's
+note/warning split).
 
 Rev. 4's own designer's calls are marked in §15 (PD44–PD47) for the owner to check; rev. 6's
 are PD48–PD51; rev. 7's are PD52 (names and layers of the moved-tag settings), PD53 (class
-`moved` and its order) and PD55 (a warning for `trust-gitlab-registry`).
+`moved` and its order) and PD55 (a warning for `trust-gitlab-registry`); rev. 8's are the
+marked parts of PD56–PD59.
 
 ## 17. Left to the builder; milestones
 
@@ -2164,9 +2585,25 @@ are PD48–PD51; rev. 7's are PD52 (names and layers of the moved-tag settings),
   does not add a second verbosity flag.
 - `pin_core::git::origin` (§5.1; V VD24, no `gix`) lands with M-C, which needs the origin for
   the derived path (§11.2); V1e-1 reuses it. `gix` stays a V1e-2 dependency (rev. 4).
+- (rev. 8) The `Terminal` seam of §9.10 (two `is_terminal` answers, a line reader, a stderr
+  writer) and its injection through `run_tuned`; the state file's TOML serialiser (the
+  `toml` crate already in the tree); the exact wording of the switch lines and the hint,
+  within the texts fixed in §9.10.
+- (rev. 8) Extending the global `[hosts]` schema (`HostBinding::Gitlab`): `token_env` becomes
+  `Option<String>`, new `registry: Option<String>` and `remote_reads: Option<bool>`; the spec's
+  rule "the builder may extend it, not loosen it" holds (an entry without `token-env` binds no
+  credential). Lands with M-C; `config show` prints the new keys.
+- (rev. 8) Home Manager (M6's `nix/hm-module.nix`): `programs.pin-toolkit.settings` is a
+  free-form TOML attribute set, so `repo-remote-reads` (mode, `allow`, `deny`) and the
+  `[hosts]` keys `registry` and `remote-reads` pass through without a typed option, and the
+  module's build-time `config show` validation accepts them once the binary knows them. M-R
+  adds an `hm-module` check case (settings with `"repo-remote-reads".allow` and a `[hosts]`
+  entry with `registry` and `remote-reads` validate; a typo in a read name fails the build)
+  and the README's Home-Manager example; the module's repo-only assertion list is unchanged
+  (designer's call: no typed option, one schema in the binary).
 
 **Milestones**: one order for both designs, in V §15.1 (review M6): G1 → M-D → M-P → M-C →
-M-O → M-G → V1a … V1g (rev. 4: V1e is split into V1e-1 and V1e-2) → M-H, M-V optional last;
+M-O → (rev. 8) M-R → M-G → V1a … V1g (rev. 4: V1e is split into V1e-1 and V1e-2) → M-H, M-V optional last;
 V2a (child pipelines) is planned after V1g. This document's acceptance scenarios per
 milestone:
 
@@ -2174,12 +2611,13 @@ milestone:
 |---|---|---|
 | M-D | §7 (the §7.1 constants of rev. 3; each later constant lands with the milestone that reads it, see the bullet above; rev. 5, review r4 L6; pure refactor) | PT-D1; snapshots unchanged |
 | M-P | §5 (per-project config errors; no re-walk) | PT-P1–PT-P13 |
-| M-C | §8 without §8.7, §11.2–§11.4 for the global/env/CLI layers, `Trust`, `--pin`, old keys removed, `git::origin` (VD24); rev. 4: §11.2 step 3 restricted to the primary host and global `[hosts]` (H1), `pin.own` (PD45, repo layer), `registry_host::canonical_host` and the extended `PUBLIC_REGISTRIES` (PD47); rev. 6: `own-path-api` (§9.9, PD50; key, env, flag, the note); rev. 7: the migration of M4b-3's settings and their defaults, layers and `config show` lines (PD52) | PT-C1–PT-C7, PT-C10–PT-C20, PT-C22 (`own-path-api` part), PT-C23 |
+| M-C | §8 without §8.7, §11.2–§11.4 for the global/env/CLI layers, `Trust`, `--pin`, old keys removed, `git::origin` (VD24); rev. 4: §11.2 step 3 restricted to the primary host and global `[hosts]` (H1), `pin.own` (PD45, repo layer), `registry_host::canonical_host` and the extended `PUBLIC_REGISTRIES` (PD47); rev. 6: `own-path-api` (§9.9, PD50; key, env, flag, the note); rev. 7: the migration of M4b-3's settings and their defaults, layers and `config show` lines (PD52); rev. 8: the global `[hosts]` keys `registry` (§11.2 step 2b, PD59) and `remote-reads` (§9.11, PD58; the host test for `own-path-api`), `token-env` optional | PT-C1–PT-C7, PT-C10–PT-C20, PT-C22 (`own-path-api` part), PT-C23, PT-C24, PT-C25 (`own-path-api` part) |
 | M-O | §10 incl. §10.6 summary, `reason_class`, `warnings[].class` (rev. 7: both with `moved`; extends M4b-3's `-v`, §10.1) | PT-V1–PT-V12, PT-V14 |
+| M-R (rev. 8) | §9.10: `[repo-remote-reads]` (mode, `allow`, `deny`; env, CLI; errors in group and repository files), the widening fold over every remote-read switch (only `own-path-api` exists yet; the others go through the same fold when V1e-1, V1e-2 and V1f add them), the `Terminal` seam, prompt, hint, state file, the notes and warnings; the HM module check case and README example (§17 bullet); README "Remote reads" residual-risk text (§12.3). Needs M-O (warning classes) and M-C (`git::origin`, the first switch). It defines the PD33 `CI` test if M-G has not; the group-file error and PT-C26's trusted-group variants land with M-G, which refuses the key in group files | PT-C26–PT-C28 (group variants with M-G) |
 | M-G | §6 incl. `trusted-groups`, CI rule, list replacement, owner check; trust keys from the group layer (§11.6); rev. 4: global config in CI (PD44, `--global-config`), loose project's root file as group layer (PD46), `pin.own` from the group layer | PT-G1–PT-G16 |
 | M-H | §12 help, man page, Nix, README | PT-H1–PT-H4 |
 | M-V | §8.7 (optional, last) | PT-C8, PT-C9 |
-| V1d, V1e-1, V1e-2, V1f (V §15.1; rev. 6) | §8.10 `[pin.resolve-anyway]` (V1d); the A3 note line (V1d, rendered by M-O's notes); `api-includes`, `api-sources` (V1e-1); `check-upstream` off and global (V1e-2); `api-downstream` (V1f) | PT-C21 (V1d), PT-V13 (V1d), PT-C22 (the switch of each milestone) |
+| V1d, V1e-1, V1e-2, V1f (V §15.1; rev. 6) | §8.10 `[pin.resolve-anyway]` (V1d); the A3 note line (V1d, rendered by M-O's notes); `api-includes`, `api-sources` (V1e-1); `check-upstream` off and global (V1e-2); `api-downstream` (V1f); (rev. 8) each read's §9.11 host test and its switch through M-R's gate, in the milestone that adds the read | PT-C21 (V1d), PT-V13 (V1d), PT-C22 (the switch of each milestone), PT-C25 (the read of each milestone) |
 
 ## 18. Amendments on acceptance
 
@@ -2188,13 +2626,13 @@ milestone:
 | spec §6.3 | project definition, discovery, per-project globs (§5) |
 | spec §6.4 | per-project lines; JSON `projects`, `warnings` (with `class`, rev. 7: including `moved`), `reason_class` (rev. 7: including `moved`) |
 | spec §6.5 | project config errors are per-project (exit 2 at the end) |
-| spec §6.6 | `-q`, `-v`, `--pin` (replaces `--kind`), `--no-follow`, `--no-variables` (variable design), `--no-summary`, `--trusted-registry`, `--send-followed-text`, `--group-config-in-ci`, (rev. 4) `--global-config`, `--check-upstream`, (rev. 6) `--api-includes`, `--api-sources`, `--api-downstream`, `--own-path-api`, hidden `man`; (rev. 7) `--accept-moved` and `-v` as M4b-3 builds them |
+| spec §6.6 | `-q`, `-v`, `--pin` (replaces `--kind`), `--no-follow`, `--no-variables` (variable design), `--no-summary`, `--trusted-registry`, `--send-followed-text`, `--group-config-in-ci`, (rev. 4) `--global-config`, `--check-upstream`, (rev. 6) `--api-includes`, `--api-sources`, `--api-downstream`, `--own-path-api`, hidden `man`; (rev. 7) `--accept-moved` and `-v` as M4b-3 builds them; (rev. 8) `--repo-remote-reads MODE` |
 | spec §6.7 / D66 | verbosity levels; `policy` debug line; end-of-run summary |
-| spec §7.1 | group layer; list replacement between file layers; `[pin]` replaces `[update]`, `[release_age]` (rev. 7: including M4b-3's `releases`/`undated`, as `release-age-releases`/`release-age-undated`), `kinds`; (rev. 7) `[moved_tags]` in the group and repository layers (PD52); global keys `verbosity`, `summary`, `trusted-groups`, `group-config-in-ci`, `send-followed-text`; `trusted-registries`, `trust-gitlab-registry`; (rev. 4) `pin.own`, `[plugins.gitlab-ci] check-upstream`; (rev. 6) `[pin.resolve-anyway]`, `[plugins.gitlab-ci] api-includes`/`api-sources`/`api-downstream`, `own-path-api`, `check-upstream` also global and off by default; env vars of §11.6 in `KNOWN_VARS` (rev. 4: `PIN_TOOLKIT_GLOBAL_CONFIG`, `PIN_TOOLKIT_CHECK_UPSTREAM`; rev. 6: `PIN_TOOLKIT_API_*`, `PIN_TOOLKIT_OWN_PATH_API`) |
-| spec §7.3 | group lookup (`trusted-groups`, CI rule), owner and symlink check; trust model §11; (rev. 4) global config not read in CI unless named (PD44); public-registry list is a typo guard (PD47) |
+| spec §7.1 | group layer; list replacement between file layers; `[pin]` replaces `[update]`, `[release_age]` (rev. 7: including M4b-3's `releases`/`undated`, as `release-age-releases`/`release-age-undated`), `kinds`; (rev. 7) `[moved_tags]` in the group and repository layers (PD52); global keys `verbosity`, `summary`, `trusted-groups`, `group-config-in-ci`, `send-followed-text`; `trusted-registries`, `trust-gitlab-registry`; (rev. 4) `pin.own`, `[plugins.gitlab-ci] check-upstream`; (rev. 6) `[pin.resolve-anyway]`, `[plugins.gitlab-ci] api-includes`/`api-sources`/`api-downstream`, `own-path-api`, `check-upstream` also global and off by default; env vars of §11.6 in `KNOWN_VARS` (rev. 4: `PIN_TOOLKIT_GLOBAL_CONFIG`, `PIN_TOOLKIT_CHECK_UPSTREAM`; rev. 6: `PIN_TOOLKIT_API_*`, `PIN_TOOLKIT_OWN_PATH_API`; rev. 8: `PIN_TOOLKIT_REPO_REMOTE_READS`); (rev. 8) global `[repo-remote-reads]` (`mode`, `allow`, `deny`), the remembered-answers state file `$XDG_STATE_HOME/pin-toolkit/remote-reads.toml`, global `[hosts]` keys `registry` and `remote-reads`, `token-env` optional for `kind = "gitlab"` |
+| spec §7.3 | group lookup (`trusted-groups`, CI rule), owner and symlink check; trust model §11; (rev. 4) global config not read in CI unless named (PD44); public-registry list is a typo guard (PD47); (rev. 8) a repository may turn remote reads on, gated by the personal `[repo-remote-reads]` (PD56, PD57), remote reads only to allowed hosts (PD58), the residual risk R18 |
 | spec §8 (packaging) | man page in the package and the dist tarball |
 | spec §14.1 | carry-overs resolved: debug parsed once; `show.rs` plugin defaults; explicit path config; `config show` round-trip (rules) |
-| README | Usage in a repo (group folders, `trusted-groups`); Configuration (group config, `[pin]`, defaults block); `config show`; Environment table; Debugging → Verbosity and summary; caveat for `variable-part`; "Leak guard"; "Trust settings"; submodules |
+| README | Usage in a repo (group folders, `trusted-groups`); Configuration (group config, `[pin]`, defaults block); `config show`; Environment table; Debugging → Verbosity and summary; caveat for `variable-part`; "Leak guard"; "Trust settings"; submodules; (rev. 8) "Remote reads" with the gate, the hosts and the residual risk (§12.3), `[hosts] registry` |
 
 ## 19. Deferred (rev. 3)
 
@@ -2211,4 +2649,7 @@ milestone:
 | (rev. 4) `pin.own` from the global config, env or CLI | PD45: personal runs use `--trusted-registry` | a user needs `own` without trust on a personal run |
 | (rev. 6) A CLI flag or env for `[pin.resolve-anyway]` (e.g. `--resolve-anyway CASE`) | PD48: one surface; `--dry-run` with a file edit shows the effect | a user needs a one-off run |
 | (rev. 6) One shorthand that turns every remote read on (e.g. `--remote`, `PIN_TOOLKIT_REMOTE`) | not asked for; five explicit switches say what is read | CI recipes need more than one switch routinely |
-| (rev. 6) `registry` in the global `[hosts."<gitlab host>"]` for an offline own path | O-2 (§16); V-Q3 closed as "wait for a request" | the owner answers O-2 |
+| ~~(rev. 6) `registry` in the global `[hosts."<gitlab host>"]` for an offline own path~~ | (rev. 8) designed: §11.2 step 2b, PD59 (owner O-2 = yes) | — |
+| (rev. 8) Env and CLI for the remote-read host allow-list (e.g. `PIN_TOOLKIT_REMOTE_READ_HOSTS`, `--remote-read-host H`, adding to it) | PD58, designer's call: global only, like all of `[hosts]`; a CI job names a global config (PD44) | CI recipes need another host routinely without a global config file |
+| (rev. 8) A list of read kinds per host (`remote-reads = ["api-includes"]`) | PD58: the switches choose kinds; a boolean per host | a user needs a kind on one host but not on another |
+| (rev. 8) A `config forget` subcommand (or `config show` listing state entries) for remembered answers | PD57: deleting the entry or the file is enough; `config show` prints the path | users ask for it |
