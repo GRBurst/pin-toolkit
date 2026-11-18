@@ -109,8 +109,13 @@ enum RefDecision {
         sha: String,
         note: Option<(String, Notice)>,
     },
-    /// `--update`: bump to tag `version` at `sha` (from the tag list).
-    Update { version: String, sha: String },
+    /// `--update`: bump to tag `version` at `sha` (from the tag list);
+    /// `note` = the moved-tag notice when the current tag had moved (D81).
+    Update {
+        version: String,
+        sha: String,
+        note: Option<(String, Notice)>,
+    },
     /// `--update` blocked (release age): `skipped (<reason>)`.
     Skip(String),
 }
@@ -120,7 +125,9 @@ enum RefDecision {
 /// with the image rules and the release-age guard (spec D76, D77). A pinned
 /// SHA whose version now resolves elsewhere has moved (M4b-3, D79): `moved`
 /// decides on `{full}@{version}` (block → `Err`, else a re-pin with a
-/// note). The policies are parameters (not `ctx.update`/`ctx.moved`) so a
+/// note); a bump away from a moved tag never blocks, it carries
+/// [`MovedPolicy::bumped`], and a bump blocked by the release age falls back
+/// to the move's verdict (D81). The policies are parameters (not `ctx.update`/`ctx.moved`) so a
 /// per-target policy can be passed later.
 async fn decide_ref(
     ctx: &Ctx,
@@ -161,10 +168,12 @@ async fn decide_ref(
                     .find(|t| t.name == version)
                     .map(|t| t.commit.clone())
                     .ok_or_else(|| format!("tag list: no commit for {version}"))?;
-                return Ok(RefDecision::Update { version, sha });
+                let note = mv.as_ref().map(|m| moved.bumped(m, &version));
+                return Ok(RefDecision::Update { version, sha, note });
             }
-            Pick::Blocked(r) => return Ok(RefDecision::Skip(r)),
-            Pick::Keep => {}
+            // A moved current blocked by the release age: the move decides.
+            Pick::Blocked(r) if mv.is_none() => return Ok(RefDecision::Skip(r)),
+            Pick::Blocked(_) | Pick::Keep => {}
         }
     }
     Ok(match mv {
@@ -293,8 +302,8 @@ pub(crate) async fn resolve_component(
             cur.version,
             note,
         ),
-        Ok(RefDecision::Update { version, sha }) => {
-            written(f, src, t, &cur, &at(&sha), Status::Updated, &version, None)
+        Ok(RefDecision::Update { version, sha, note }) => {
+            written(f, src, t, &cur, &at(&sha), Status::Updated, &version, note)
         }
     }
 }
@@ -323,8 +332,8 @@ pub(crate) async fn resolve_include(
         Ok(RefDecision::Pin { sha, note }) => {
             written(f, src, t, &cur, &sha, Status::Pinned, cur.version, note)
         }
-        Ok(RefDecision::Update { version, sha }) => {
-            written(f, src, t, &cur, &sha, Status::Updated, &version, None)
+        Ok(RefDecision::Update { version, sha, note }) => {
+            written(f, src, t, &cur, &sha, Status::Updated, &version, note)
         }
     }
 }

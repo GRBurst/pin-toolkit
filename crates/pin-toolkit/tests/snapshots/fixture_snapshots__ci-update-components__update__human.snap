@@ -5,7 +5,7 @@ expression: redact(&stdout)
 ci-update-components.yml:2  gitlab-ci:component  updated  gitlab.com/g/p/root@1.0.0 -> gitlab.com/g/p/root@4f1e4e998ea6388959a92baa27ee19d8fa2892f5  # gitlab.com/g/p/root@1.0.0
 ci-update-components.yml:4  gitlab-ci:component  updated  gitlab.com/g/v/vee@v1.2.3 -> gitlab.com/g/v/vee@b887c11d7fd87636b2050b7126d497fbd9792319  # gitlab.com/g/v/vee@v1.2.3
 ci-update-components.yml:5  gitlab-ci:component  updated  gitlab.com/g/p/same@6daf17a74fa888c76d61a72274f7013ca6f4cdd0 -> gitlab.com/g/p/same@4f1e4e998ea6388959a92baa27ee19d8fa2892f5  # gitlab.com/g/p/same@6daf17a74fa888c76d61a72274f7013ca6f4cdd0
-ci-update-components.yml:6  gitlab-ci:component  updated  gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8 -> gitlab.com/g/p/moved@4f1e4e998ea6388959a92baa27ee19d8fa2892f5  # gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8
+ci-update-components.yml:6  gitlab-ci:component  updated (tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43; updated to 1.2.0)  gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8 -> gitlab.com/g/p/moved@4f1e4e998ea6388959a92baa27ee19d8fa2892f5  # gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8
 ci-update-components.yml:7  gitlab-ci:component  updated  gitlab.com/g/p/noted@1.0.0 -> gitlab.com/g/p/noted@4f1e4e998ea6388959a92baa27ee19d8fa2892f5  # gitlab.com/g/p/noted@1.0.0
 ci-update-components.yml:8  gitlab-ci:component  ok  gitlab.com/g/p/bare@e3262fdd0914fa823210cdb79a8c421e2cef79d8 -> -  # gitlab.com/g/p/bare@e3262fdd0914fa823210cdb79a8c421e2cef79d8
 ci-update-components.yml:9  gitlab-ci:component  ok  gitlab.com/g/p/prose@e3262fdd0914fa823210cdb79a8c421e2cef79d8 -> -  # gitlab.com/g/p/prose@e3262fdd0914fa823210cdb79a8c421e2cef79d8

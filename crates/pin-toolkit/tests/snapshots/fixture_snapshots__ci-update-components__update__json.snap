@@ -43,7 +43,8 @@ expression: redact(&stdout)
       "reference": "gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8",
       "old": "gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8",
       "new": "gitlab.com/g/p/moved@4f1e4e998ea6388959a92baa27ee19d8fa2892f5",
-      "status": "updated"
+      "status": "updated",
+      "reason": "tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43; updated to 1.2.0"
     },
     {
       "plugin": "gitlab-ci",

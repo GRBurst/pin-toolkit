@@ -1467,3 +1467,138 @@ async fn age_guard_off_by_default() {
     let f = resolve_one(&ctx, "component: gitlab.com/g/light/c@1.0.0\n").await;
     assert_updated_to(&f, "gitlab.com/g/light/c@", "g%2Flight", "1.1.0");
 }
+
+// ── M4b-3 T7: moved-tag guard on the update path (D81) ──────────────
+
+/// `component: gitlab.com/g/p/moved@{SHA0}  # 1.1.0` (1.1.0 resolves to
+/// S(g%2Fp, 1.1.0) ≠ SHA0: the current tag has moved).
+fn moved_component() -> String {
+    format!("component: gitlab.com/g/p/moved@{SHA0}  # 1.1.0\n")
+}
+
+/// Assert `f` is `updated` from [`moved_component`] to 1.2.0: the token and
+/// the comment item replaced.
+fn assert_moved_updated(f: &pin_core::plugin::Finding, text: &str) {
+    let new = format!("gitlab.com/g/p/moved@{}", s("g%2Fp", "1.2.0"));
+    let c = text.rfind("1.1.0").unwrap();
+    assert_eq!(f.status, Status::Updated, "{:?}", f.reason);
+    assert_eq!(f.new.as_deref(), Some(new.as_str()));
+    assert_eq!(
+        f.edits,
+        [
+            Splice::replace(11, text.find("  #").unwrap(), new),
+            Splice::replace(c, c + 5, "1.2.0")
+        ]
+    );
+}
+
+/// Updating away from a moved exact tag never blocks: `updated` with a
+/// warning naming the move.
+#[tokio::test]
+async fn update_away_from_moved_exact_warns() {
+    let fakes = start_fakes().await;
+    let text = moved_component();
+    let f = resolve_one(&update_ctx(&fakes, false), &text).await;
+    assert_moved_updated(&f, &text);
+    assert_eq!(f.notice, Notice::Warn);
+    assert_eq!(
+        f.reason.as_deref(),
+        Some("tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43; updated to 1.2.0")
+    );
+    assert_eq!(
+        f.reason,
+        Some(format!(
+            "{}; updated to 1.2.0",
+            moved_head("g%2Fp", "1.1.0")
+        ))
+    );
+}
+
+/// A rule making the move quiet: `updated`, the note quiet.
+#[tokio::test]
+async fn update_away_from_moved_floating_is_quiet() {
+    let fakes = start_fakes().await;
+    let text = moved_component();
+    let ctx = update_ctx(&fakes, false).with_moved(moved(MovedSpec {
+        rules: vec![rule(r"^gitlab\.com/g/p/", MoveAction::Quiet)],
+        ..MovedSpec::default()
+    }));
+    let f = resolve_one(&ctx, &text).await;
+    assert_moved_updated(&f, &text);
+    assert_eq!(f.notice, Notice::Quiet);
+    assert_eq!(
+        f.reason,
+        Some(format!(
+            "{}; updated to 1.2.0",
+            moved_head("g%2Fp", "1.1.0")
+        ))
+    );
+}
+
+/// The release-age guard blocks the bump of a moved exact tag: the move
+/// decides (`unresolved`), not `skipped (release age …)`.
+#[tokio::test]
+async fn update_age_blocked_moved_exact_is_unresolved() {
+    let fakes = start_fakes().await;
+    let text = moved_component();
+    let ctx = age_ctx(&fakes, 400, AgePolicy::Allow, "gitlab.com");
+    let f = resolve_one(&ctx, &text).await;
+    assert_eq!(f.status, Status::Unresolved, "{:?}", f.reason);
+    assert_eq!(
+        f.reason,
+        Some(format!(
+            "{} — possible supply-chain attack; verify it, then re-run with --accept-moved",
+            moved_head("g%2Fp", "1.1.0")
+        ))
+    );
+    assert!(f.edits.is_empty());
+    assert_eq!(f.new, None);
+}
+
+/// Same under `git_exact = warn`: the current tag is re-pinned with a
+/// warning (token only, the comment stays).
+#[tokio::test]
+async fn update_age_blocked_moved_warn_repins_current() {
+    let fakes = start_fakes().await;
+    let text = moved_component();
+    let ctx = age_ctx(&fakes, 400, AgePolicy::Allow, "gitlab.com").with_moved(moved(MovedSpec {
+        git_exact: MoveAction::Warn,
+        ..MovedSpec::default()
+    }));
+    let f = resolve_one(&ctx, &text).await;
+    let new = format!("gitlab.com/g/p/moved@{}", s("g%2Fp", "1.1.0"));
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    assert_eq!(f.new.as_deref(), Some(new.as_str()));
+    assert_eq!(
+        f.edits,
+        [Splice::replace(11, text.find("  #").unwrap(), new)]
+    );
+    assert_eq!(f.notice, Notice::Warn);
+    assert_eq!(
+        f.reason,
+        Some(format!(
+            "{}; re-pinned (moved_tags.git_exact = warn)",
+            moved_head("g%2Fp", "1.1.0")
+        ))
+    );
+}
+
+/// Guard: an unmoved current blocked by the release age still skips as
+/// in M4b-2.
+#[tokio::test]
+async fn update_age_blocked_unmoved_still_skips() {
+    let fakes = start_fakes().await;
+    let text = format!(
+        "component: gitlab.com/g/p/same@{}  # 1.1.0\n",
+        s("g%2Fp", "1.1.0")
+    );
+    let ctx = age_ctx(&fakes, 400, AgePolicy::Allow, "gitlab.com");
+    let f = resolve_one(&ctx, &text).await;
+    assert_eq!(f.status, Status::Skipped, "{:?}", f.reason);
+    assert_eq!(
+        f.reason.as_deref(),
+        Some("release age: no candidate ≥ 400d")
+    );
+    assert!(f.edits.is_empty());
+    assert_eq!(f.notice, Notice::Plain);
+}
