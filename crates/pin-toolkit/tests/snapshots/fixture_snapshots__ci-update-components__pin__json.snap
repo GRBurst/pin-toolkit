@@ -42,8 +42,9 @@ expression: redact(&stdout)
       "line": 6,
       "reference": "gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8",
       "old": "gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8",
-      "new": "gitlab.com/g/p/moved@a49a65de7a437b6bf1207149647dde9db03b9fb9",
-      "status": "pinned"
+      "new": null,
+      "status": "unresolved",
+      "reason": "tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43 — possible supply-chain attack; verify it, then re-run with --accept-moved"
     },
     {
       "plugin": "gitlab-ci",
@@ -138,20 +139,20 @@ expression: redact(&stdout)
     }
   ],
   "summary": {
-    "pinned": 5,
+    "pinned": 4,
     "ok": 7,
     "updated": 0,
     "skipped": 1,
-    "unresolved": 0
+    "unresolved": 1
   },
   "plugins": {
     "gitlab-ci": {
       "summary": {
-        "pinned": 5,
+        "pinned": 4,
         "ok": 7,
         "updated": 0,
         "skipped": 1,
-        "unresolved": 0
+        "unresolved": 1
       },
       "errors": []
     }

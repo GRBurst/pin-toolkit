@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use pin_core::edit::{Splice, comment_insert, requote, version_comment};
 use pin_core::git::is_commit_sha;
+use pin_core::moved::{Move, MoveClass, MoveFamily, MovedPolicy, Verdict};
 use pin_core::plugin::{Finding, Source};
 use pin_core::report::{Notice, Status};
 use pin_core::run::{Ctx, UpdatePolicy};
@@ -103,8 +104,11 @@ fn current<'a>(src: &'a Source<'_>, t: &PinTarget, token: &'a str) -> Option<Cur
 enum RefDecision {
     /// Already pinned to the resolved SHA.
     Current,
-    /// (Re-)pin to `sha`.
-    Pin { sha: String },
+    /// (Re-)pin to `sha`; `note` = a moved-tag reason and its notice.
+    Pin {
+        sha: String,
+        note: Option<(String, Notice)>,
+    },
     /// `--update`: bump to tag `version` at `sha` (from the tag list).
     Update { version: String, sha: String },
     /// `--update` blocked (release age): `skipped (<reason>)`.
@@ -113,17 +117,30 @@ enum RefDecision {
 
 /// Resolve `cur.version` on GitLab `host` (`None` = primary); under
 /// `update.enabled` a version-like `cur.version` is bumped over the tag list
-/// with the image rules and the release-age guard (spec D76, D77). The
-/// policy is a parameter (not `ctx.update`) so a per-target policy can be
-/// passed later.
+/// with the image rules and the release-age guard (spec D76, D77). A pinned
+/// SHA whose version now resolves elsewhere has moved (M4b-3, D79): `moved`
+/// decides on `{full}@{version}` (block → `Err`, else a re-pin with a
+/// note). The policies are parameters (not `ctx.update`/`ctx.moved`) so a
+/// per-target policy can be passed later.
 async fn decide_ref(
     ctx: &Ctx,
     update: &UpdatePolicy,
+    moved: &MovedPolicy,
     host: Option<&str>,
     project: &str,
+    full: &str,
     cur: &Current<'_>,
 ) -> Result<RefDecision, String> {
     let sha = ctx.gitlab_resolve(host, project, cur.version).await?;
+    let full_ref = format!("{full}@{}", cur.version);
+    let mv = cur.pinned.filter(|p| *p != sha).map(|old| Move {
+        family: MoveFamily::Git,
+        class: MoveClass::of(Some(cur.version)),
+        full_ref: &full_ref,
+        version: cur.version,
+        old,
+        new: &sha,
+    });
     if update.enabled && docker::parse(cur.version).is_some() {
         let tags = ctx
             .gitlab_tags(host, project)
@@ -150,10 +167,16 @@ async fn decide_ref(
             Pick::Keep => {}
         }
     }
-    Ok(if cur.pinned == Some(sha.as_str()) {
-        RefDecision::Current
-    } else {
-        RefDecision::Pin { sha }
+    Ok(match mv {
+        None if cur.pinned == Some(sha.as_str()) => RefDecision::Current,
+        None => RefDecision::Pin { sha, note: None },
+        Some(m) => match moved.verdict(&m) {
+            Verdict::Block(reason) => return Err(reason),
+            Verdict::Repin { reason, notice } => RefDecision::Pin {
+                sha: m.new.to_string(),
+                note: Some((reason, notice)),
+            },
+        },
     })
 }
 
@@ -163,7 +186,8 @@ async fn decide_ref(
 /// the comment item replaced for an updated pinned one, nothing for a
 /// re-pin. A needed comment edit without a safe place (the line break is
 /// inside another scalar, review M2) makes the finding `skipped`: nothing
-/// is written.
+/// is written. `note` (a moved-tag reason, M4b-3) sets reason and notice.
+#[allow(clippy::too_many_arguments)]
 fn written(
     mut f: Finding,
     src: &Source<'_>,
@@ -172,6 +196,7 @@ fn written(
     new_value: &str,
     status: Status,
     version: &str,
+    note: Option<(String, Notice)>,
 ) -> Finding {
     let comment = match &cur.comment {
         Some(r) if status == Status::Updated => Some(Splice::replace(r.start, r.end, version)),
@@ -187,6 +212,10 @@ fn written(
         .chain(comment)
         .collect();
     f.new = Some(new_token);
+    if let Some((reason, notice)) = note {
+        f.reason = Some(reason);
+        f.notice = notice;
+    }
     f
 }
 
@@ -239,16 +268,33 @@ pub(crate) async fn resolve_component(
     if cur.pinned.is_none() && is_catalog_managed(cur.version) {
         return with(f, Status::Skipped, Some("catalog-managed version".into()));
     }
-    let at = |sha: &str| format!("{}/{}/{}@{sha}", parts.host, parts.project, parts.name);
-    match decide_ref(ctx, &ctx.update, Some(&parts.host), &parts.project, &cur).await {
+    let full = format!("{}/{}/{}", parts.host, parts.project, parts.name);
+    let at = |sha: &str| format!("{full}@{sha}");
+    let d = decide_ref(
+        ctx,
+        &ctx.update,
+        &ctx.moved,
+        Some(&parts.host),
+        &parts.project,
+        &full,
+        &cur,
+    );
+    match d.await {
         Err(e) => with(f, Status::Unresolved, Some(e)),
         Ok(RefDecision::Current) => with(f, Status::Ok, None),
         Ok(RefDecision::Skip(r)) => with(f, Status::Skipped, Some(r)),
-        Ok(RefDecision::Pin { sha }) => {
-            written(f, src, t, &cur, &at(&sha), Status::Pinned, cur.version)
-        }
+        Ok(RefDecision::Pin { sha, note }) => written(
+            f,
+            src,
+            t,
+            &cur,
+            &at(&sha),
+            Status::Pinned,
+            cur.version,
+            note,
+        ),
         Ok(RefDecision::Update { version, sha }) => {
-            written(f, src, t, &cur, &at(&sha), Status::Updated, &version)
+            written(f, src, t, &cur, &at(&sha), Status::Updated, &version, None)
         }
     }
 }
@@ -269,13 +315,16 @@ pub(crate) async fn resolve_include(
     if cur.pinned.is_none() && cur.version.contains('$') {
         return with(f, Status::Skipped, Some("templated reference".into()));
     }
-    match decide_ref(ctx, &ctx.update, None, project, &cur).await {
+    let full = format!("{}/{project}", ctx.gitlab_primary());
+    match decide_ref(ctx, &ctx.update, &ctx.moved, None, project, &full, &cur).await {
         Err(e) => with(f, Status::Unresolved, Some(e)),
         Ok(RefDecision::Current) => with(f, Status::Ok, None),
         Ok(RefDecision::Skip(r)) => with(f, Status::Skipped, Some(r)),
-        Ok(RefDecision::Pin { sha }) => written(f, src, t, &cur, &sha, Status::Pinned, cur.version),
+        Ok(RefDecision::Pin { sha, note }) => {
+            written(f, src, t, &cur, &sha, Status::Pinned, cur.version, note)
+        }
         Ok(RefDecision::Update { version, sha }) => {
-            written(f, src, t, &cur, &sha, Status::Updated, &version)
+            written(f, src, t, &cur, &sha, Status::Updated, &version, None)
         }
     }
 }

@@ -7,11 +7,12 @@ use std::path::Path;
 
 use common::*;
 use pin_core::edit::Splice;
+use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec, short_id};
 use pin_core::oci::RegistryClient;
 use pin_core::plugin::{
     DynPlugin, ImagePaths, KindSet, Plugin, PluginMeta, RefPatterns, ScanError, Selection, Source,
 };
-use pin_core::report::Status;
+use pin_core::report::{Notice, Status};
 use pin_core::run::{
     AgePolicy, Ctx, FileError, GitlabEnv, ResolverEnv, RunOptions, UpdatePolicy, pin_file,
 };
@@ -830,19 +831,16 @@ async fn repin_component_matching_comment_is_ok() {
     );
 }
 
-/// D14: the tag named by the comment moved → `pinned`, the token is
-/// replaced, the comment is kept (no comment edit).
+/// D14, M4b-3 (owner Q1/round 3, D79): the exact tag named by the comment
+/// moved → blocked by default: `unresolved`, nothing is edited.
 #[tokio::test]
-async fn repin_component_moved_tag_is_pinned() {
+async fn repin_component_moved_exact_tag_is_blocked() {
     let fakes = start_fakes().await;
     let text = format!("component: gitlab.com/g/p/c@{SHA0}  # 1.0.0\n");
     let f = resolve_one(&component_ctx(&fakes), &text).await;
-    let start = text.find("gitlab.com").unwrap();
-    let end = text.find("  #").unwrap();
-    let new = format!("gitlab.com/g/p/c@{}", s("g%2Fp", "1.0.0"));
-    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
-    assert_eq!(f.new.as_deref(), Some(new.as_str()));
-    assert_eq!(f.edits, [Splice::replace(start, end, new)]);
+    assert_eq!(f.status, Status::Unresolved, "{:?}", f.reason);
+    assert!(f.edits.is_empty());
+    assert_eq!(f.new, None);
 }
 
 /// An include pinned to a branch head re-pins to the branch's commit.
@@ -858,16 +856,192 @@ async fn repin_include_branch_comment() {
     assert_eq!(f.edits, [Splice::replace(start, start + 40, sha)]);
 }
 
-/// A flow single include: the version comment after `}` is read.
+/// A flow single include: the version comment after `}` is read. `v1.2.3`
+/// is exact (blocked by default, M4b-3), so the re-pin is accepted.
 #[tokio::test]
 async fn repin_include_flow_comment() {
     let fakes = start_fakes().await;
     let text = format!("include: {{ project: g/p, ref: {SHA0} }}  # v1.2.3\n");
-    let f = resolve_one(&component_ctx(&fakes), &text).await;
+    let ctx = component_ctx(&fakes).with_moved(moved(MovedSpec {
+        accept: true,
+        ..MovedSpec::default()
+    }));
+    let f = resolve_one(&ctx, &text).await;
     let start = text.find(SHA0).unwrap();
     let sha = s("g%2Fp", "v1.2.3");
     assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
     assert_eq!(f.edits, [Splice::replace(start, start + 40, sha)]);
+    assert!(
+        f.reason
+            .as_deref()
+            .unwrap()
+            .ends_with("; re-pinned (--accept-moved)"),
+        "{:?}",
+        f.reason
+    );
+}
+
+// ── M4b-3 T6: moved-tag guard on the pin path (D79, D80) ────────────
+
+fn moved(spec: MovedSpec) -> MovedPolicy {
+    MovedPolicy::compile(spec).unwrap()
+}
+
+fn rule(pattern: &str, action: MoveAction) -> RuleSpec {
+    RuleSpec {
+        pattern: pattern.to_string(),
+        action,
+    }
+}
+
+/// `tag moved: {v} was e3262fdd0914, now {S(p, v)}`.
+fn moved_head(p: &str, v: &str) -> String {
+    format!(
+        "tag moved: {v} was {}, now {}",
+        short_id(SHA0),
+        short_id(&s(p, v))
+    )
+}
+
+/// Owner round 3: a moved exact git tag blocks by default (component and
+/// include): `unresolved` with the block text, nothing written.
+#[tokio::test]
+async fn default_git_exact_blocks() {
+    let fakes = start_fakes().await;
+    for (text, v) in [
+        (
+            format!("component: gitlab.com/g/p/c@{SHA0}  # 1.0.0\n"),
+            "1.0.0",
+        ),
+        (
+            format!("include:\n  project: g/p\n  ref: {SHA0}  # v1.2.3\n"),
+            "v1.2.3",
+        ),
+    ] {
+        let f = resolve_one(&component_ctx(&fakes), &text).await;
+        assert_eq!(f.status, Status::Unresolved, "{text:?}");
+        assert_eq!(
+            f.reason,
+            Some(format!(
+                "{} — possible supply-chain attack; verify it, then re-run with --accept-moved",
+                moved_head("g%2Fp", v)
+            )),
+            "{text:?}"
+        );
+        assert!(f.edits.is_empty(), "{text:?}");
+        assert_eq!(f.new, None, "{text:?}");
+    }
+}
+
+/// A moved branch (floating) re-pins quietly: today's token edit, the
+/// reason for JSON, notice quiet.
+#[tokio::test]
+async fn default_git_floating_is_quiet() {
+    let fakes = start_fakes().await;
+    let include = format!("include:\n  project: g/p\n  ref: {SHA0}  # main\n");
+    let component = format!("component: gitlab.com/g/p/c@{SHA0}  # main\n");
+    let sha = s("g%2Fp", "main");
+    for (text, new) in [
+        (&include, sha.clone()),
+        (&component, format!("gitlab.com/g/p/c@{sha}")),
+    ] {
+        let f = resolve_one(&component_ctx(&fakes), text).await;
+        let start = if text.starts_with("component") {
+            text.find("gitlab.com").unwrap()
+        } else {
+            text.find(SHA0).unwrap()
+        };
+        let end = text.find("  #").unwrap();
+        assert_eq!(f.status, Status::Pinned, "{text:?}: {:?}", f.reason);
+        assert_eq!(
+            f.edits,
+            [Splice::replace(start, end, new.clone())],
+            "{text:?}"
+        );
+        assert_eq!(f.new.as_deref(), Some(new.as_str()), "{text:?}");
+        assert_eq!(f.notice, Notice::Quiet, "{text:?}");
+        assert_eq!(
+            f.reason,
+            Some(format!(
+                "{}; re-pinned (moved_tags.floating = quiet)",
+                moved_head("g%2Fp", "main")
+            )),
+            "{text:?}"
+        );
+    }
+}
+
+/// A git major tag (`v1`, < 3 numeric parts) is floating: quiet re-pin.
+#[tokio::test]
+async fn git_floating_version_tag_is_quiet() {
+    let fakes = start_fakes().await;
+    let text = format!("include:\n  project: g/p\n  ref: {SHA0}  # v1\n");
+    let f = resolve_one(&component_ctx(&fakes), &text).await;
+    let start = text.find(SHA0).unwrap();
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    assert_eq!(
+        f.edits,
+        [Splice::replace(start, start + 40, s("g%2Fp", "v1"))]
+    );
+    assert_eq!(f.notice, Notice::Quiet);
+    assert_eq!(
+        f.reason,
+        Some(format!(
+            "{}; re-pinned (moved_tags.floating = quiet)",
+            moved_head("g%2Fp", "v1")
+        ))
+    );
+}
+
+/// Rules match the full reference (`{primary}/{project}@{version}` for an
+/// include, `{host}/{project}/{name}@{version}` for a component);
+/// `--accept-moved` turns the component's block into a warning.
+#[tokio::test]
+async fn git_rule_and_accept() {
+    let fakes = start_fakes().await;
+    let include = format!("include:\n  project: g/p\n  ref: {SHA0}  # v1.2.3\n");
+    let component = format!("component: gitlab.com/g/p/c@{SHA0}  # 1.0.0\n");
+    let rules = component_ctx(&fakes).with_moved(moved(MovedSpec {
+        rules: vec![
+            rule(r"^gitlab\.com/g/p@", MoveAction::Warn),
+            rule(r"^gitlab\.com/g/p/c@1\.0\.0$", MoveAction::Quiet),
+        ],
+        ..MovedSpec::default()
+    }));
+    let f = resolve_one(&rules, &include).await;
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    assert_eq!(f.notice, Notice::Warn);
+    assert_eq!(
+        f.reason,
+        Some(format!(
+            "{}; re-pinned (moved_tags.rules[0])",
+            moved_head("g%2Fp", "v1.2.3")
+        ))
+    );
+    let f = resolve_one(&rules, &component).await;
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    assert_eq!(f.notice, Notice::Quiet);
+    assert_eq!(
+        f.reason,
+        Some(format!(
+            "{}; re-pinned (moved_tags.rules[1])",
+            moved_head("g%2Fp", "1.0.0")
+        ))
+    );
+    let accept = component_ctx(&fakes).with_moved(moved(MovedSpec {
+        accept: true,
+        ..MovedSpec::default()
+    }));
+    let f = resolve_one(&accept, &component).await;
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    assert_eq!(f.notice, Notice::Warn);
+    assert_eq!(
+        f.reason,
+        Some(format!(
+            "{}; re-pinned (--accept-moved)",
+            moved_head("g%2Fp", "1.0.0")
+        ))
+    );
 }
 
 /// P-no-request: a SHA whose line has no usable version comment is `ok`

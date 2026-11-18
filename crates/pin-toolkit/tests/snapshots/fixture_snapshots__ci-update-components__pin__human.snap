@@ -5,7 +5,7 @@ expression: redact(&stdout)
 ci-update-components.yml:2  gitlab-ci:component  pinned  gitlab.com/g/p/root@1.0.0 -> gitlab.com/g/p/root@6daf17a74fa888c76d61a72274f7013ca6f4cdd0  # gitlab.com/g/p/root@1.0.0
 ci-update-components.yml:4  gitlab-ci:component  pinned  gitlab.com/g/v/vee@v1.2.3 -> gitlab.com/g/v/vee@9794695049744d716e4245fb605285c23131fa29  # gitlab.com/g/v/vee@v1.2.3
 ci-update-components.yml:5  gitlab-ci:component  ok  gitlab.com/g/p/same@6daf17a74fa888c76d61a72274f7013ca6f4cdd0 -> -  # gitlab.com/g/p/same@6daf17a74fa888c76d61a72274f7013ca6f4cdd0
-ci-update-components.yml:6  gitlab-ci:component  pinned  gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8 -> gitlab.com/g/p/moved@a49a65de7a437b6bf1207149647dde9db03b9fb9  # gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8
+ci-update-components.yml:6  gitlab-ci:component  unresolved (tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43 — possible supply-chain attack; verify it, then re-run with --accept-moved)  gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8 -> -  # gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8
 ci-update-components.yml:7  gitlab-ci:component  pinned  gitlab.com/g/p/noted@1.0.0 -> gitlab.com/g/p/noted@6daf17a74fa888c76d61a72274f7013ca6f4cdd0  # gitlab.com/g/p/noted@1.0.0
 ci-update-components.yml:8  gitlab-ci:component  ok  gitlab.com/g/p/bare@e3262fdd0914fa823210cdb79a8c421e2cef79d8 -> -  # gitlab.com/g/p/bare@e3262fdd0914fa823210cdb79a8c421e2cef79d8
 ci-update-components.yml:9  gitlab-ci:component  ok  gitlab.com/g/p/prose@e3262fdd0914fa823210cdb79a8c421e2cef79d8 -> -  # gitlab.com/g/p/prose@e3262fdd0914fa823210cdb79a8c421e2cef79d8
@@ -15,4 +15,4 @@ ci-update-components.yml:13  gitlab-ci:include  pinned  v1.2.3 -> 9794695049744d
 ci-update-components.yml:15  gitlab-ci:include  ok  9794695049744d716e4245fb605285c23131fa29 -> -  # 9794695049744d716e4245fb605285c23131fa29
 ci-update-components.yml:17  gitlab-ci:include  ok  e3262fdd0914fa823210cdb79a8c421e2cef79d8 -> -  # e3262fdd0914fa823210cdb79a8c421e2cef79d8
 ci-update-components.yml:17  gitlab-ci:include  ok  e3262fdd0914fa823210cdb79a8c421e2cef79d8 -> -  # e3262fdd0914fa823210cdb79a8c421e2cef79d8
-pinned: 5, ok: 7, updated: 0, skipped: 1, unresolved: 0
+pinned: 4, ok: 7, updated: 0, skipped: 1, unresolved: 1

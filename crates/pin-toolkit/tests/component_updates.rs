@@ -69,9 +69,10 @@ fn row_at(v: &serde_json::Value, line: u64) -> &serde_json::Value {
 }
 
 /// Guard (green at RED): `--check` re-resolves a pinned component's version
-/// comment; a moved tag is `pinned` (exit 1, nothing written); a plain run
-/// re-pins it; the next `--check` is clean. The include whose comment
-/// matches its SHA stays `ok` throughout.
+/// comment. M4b-3 (owner Q1/round 3, D79): a moved exact tag is blocked —
+/// `unresolved (tag moved: …)` under `--check` and in a plain run (exit 1,
+/// nothing written); the repair (`--accept-moved`) is in moved_tags.rs.
+/// The include whose comment matches its SHA stays `ok` throughout.
 #[tokio::test]
 async fn check_verifies_comment_against_sha() {
     let f = start_fakes().await;
@@ -82,28 +83,31 @@ async fn check_verifies_comment_against_sha() {
     );
     write(&root, ".gitlab-ci.yml", &text);
     let read = || std::fs::read_to_string(root.join(".gitlab-ci.yml")).unwrap();
-    let want = format!("gitlab.com/g/p/c@{}", s("g%2Fp", "1.0.0"));
+    let check = || async {
+        let out = run_tuned(&root, &["pin-toolkit", "--check", "--json"], &[], tune(&f)).await;
+        assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+        let v = json(&out);
+        assert_eq!(row_at(&v, 1)["status"], "unresolved", "{}", out.stdout);
+        assert!(
+            row_at(&v, 1)["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("tag moved: "),
+            "{}",
+            out.stdout
+        );
+        assert_eq!(row_at(&v, 4)["status"], "ok", "{}", out.stdout);
+    };
 
-    let out = run_tuned(&root, &["pin-toolkit", "--check", "--json"], &[], tune(&f)).await;
-    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
-    let v = json(&out);
-    assert_eq!(row_at(&v, 1)["status"], "pinned", "{}", out.stdout);
-    assert_eq!(row_at(&v, 1)["new"], want.as_str());
-    assert_eq!(row_at(&v, 4)["status"], "ok", "{}", out.stdout);
+    check().await;
     assert_eq!(read(), text);
 
     let out = run_tuned(&root, &["pin-toolkit"], &[], tune(&f)).await;
-    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
-    assert_eq!(
-        read(),
-        text.replacen(&format!("gitlab.com/g/p/c@{SHA0}"), &want, 1)
-    );
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert_eq!(read(), text);
 
-    let out = run_tuned(&root, &["pin-toolkit", "--check", "--json"], &[], tune(&f)).await;
-    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
-    let v = json(&out);
-    assert_eq!(row_at(&v, 1)["status"], "ok", "{}", out.stdout);
-    assert_eq!(row_at(&v, 4)["status"], "ok", "{}", out.stdout);
+    check().await;
+    assert_eq!(read(), text);
 }
 
 /// The file of the update-mode tests: unpinned/pinned components and
