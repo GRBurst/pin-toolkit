@@ -7,7 +7,7 @@ pub mod driver;
 
 use std::path::{Path, PathBuf};
 
-use pin_core::edit::{Splice, apply, coalesce_comments};
+use pin_core::edit::{Splice, apply, coalesce_comments, version_comment};
 use pin_core::gitlab::GitLabClient;
 use pin_core::oci::{ImageRef, RegistryClient};
 use pin_core::plugin::{DynPlugin, Finding, KindSet};
@@ -383,7 +383,10 @@ pub struct Insertion {
 /// Compare one edited line against its original modulo the rows on it:
 /// revert every row (`new` → `old`, once, in report order), then the rest
 /// must equal the original or the original plus ONE inserted trailing
-/// comment (`"  # …"`, no newline) — which needs a row on the line.
+/// comment (`"  # …"`, no newline) — which needs a row on the line —
+/// or, with an `updated` row on the line, the original with its version
+/// comment item replaced (M4b-2: an updated pinned ref rewrites its
+/// comment item; both sides single items).
 /// `Err` describes the mismatch.
 pub fn line_diff(o_line: &str, e_line: &str, rows: &[&Row]) -> Result<Option<Insertion>, String> {
     let mut l = e_line.to_string();
@@ -394,7 +397,7 @@ pub fn line_diff(o_line: &str, e_line: &str, rows: &[&Row]) -> Result<Option<Ins
         }
         l = l.replacen(new, &r.old, 1);
     }
-    if l == o_line {
+    if l == o_line || comment_item_replaced(o_line, &l, rows) {
         return Ok(None);
     }
     let mut p = l
@@ -416,6 +419,26 @@ pub fn line_diff(o_line: &str, e_line: &str, rows: &[&Row]) -> Result<Option<Ins
     } else {
         Err(describe())
     }
+}
+
+/// `l` (an edited line with its rows reverted) differs from `o_line` only in
+/// the version comment item after an `updated` row's token (both single
+/// items, [`version_comment`]).
+fn comment_item_replaced(o_line: &str, l: &str, rows: &[&Row]) -> bool {
+    rows.iter()
+        .filter(|r| r.status == Status::Updated)
+        .any(|r| {
+            let Some(end) = o_line.find(&r.old).map(|s| s + r.old.len()) else {
+                return false;
+            };
+            let item = |s: &str| version_comment(s, &LineIndex::new(s), 0, end);
+            match (item(o_line), item(l)) {
+                (Some(a), Some(b)) => {
+                    o_line[..a.start] == l[..b.start] && o_line[a.end..] == l[b.end..]
+                }
+                _ => false,
+            }
+        })
 }
 
 /// Edits touch only reference bytes: same line count, and every line passes
@@ -555,6 +578,8 @@ pub async fn plan_once(f: &Fakes, name: &str, text: &str, mode: Mode) -> Vec<Fin
 ///
 /// - an edited finding has exactly one replacement; it is exactly the span
 ///   of a discovered target on the finding's line, and `o[span] == old`;
+///   plus at most one more (M4b-2, an updated pinned ref): exactly the
+///   [`version_comment`] range after that span;
 /// - finding ↦ target is injective (no target is replaced twice);
 /// - every insertion sits at the end of the finding's line, starts with
 ///   `"  # "` and has no `\n`;
@@ -574,12 +599,24 @@ pub fn check_spans(o: &str, e1: &str, findings: &[Finding]) -> Result<(), String
         }
         let at = format!("line {}", f.line + 1);
         let reps: Vec<&Splice> = f.edits.iter().filter(|s| s.start != s.end).collect();
-        let [r] = reps[..] else {
-            return Err(format!(
-                "{at}: {} replacements, expected exactly one",
-                reps.len()
-            ));
+        let (r, item) = match reps[..] {
+            [r] => (r, None),
+            [r, c] => (r, Some(c)),
+            _ => {
+                return Err(format!(
+                    "{at}: {} replacements, expected exactly one",
+                    reps.len()
+                ));
+            }
         };
+        if let Some(c) = item
+            && version_comment(o, &lines, f.line, r.end) != Some(c.start..c.end)
+        {
+            return Err(format!(
+                "{at}: second replacement {}..{} is not the version comment item",
+                c.start, c.end
+            ));
+        }
         let Some(ti) = targets
             .iter()
             .position(|t| t.line() == f.line && t.start() == r.start && t.end() == r.end)

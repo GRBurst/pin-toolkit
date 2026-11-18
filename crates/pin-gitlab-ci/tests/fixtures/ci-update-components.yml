@@ -1,0 +1,17 @@
+# M4b-2: component/include updates and comment-aware re-pin
+component: gitlab.com/g/p/root@1.0.0
+include:
+  - component: gitlab.com/g/v/vee@v1.2.3
+  - component: gitlab.com/g/p/same@6daf17a74fa888c76d61a72274f7013ca6f4cdd0  # 1.0.0
+  - component: gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8  # 1.1.0
+  - component: gitlab.com/g/p/noted@1.0.0  # keep this note
+  - component: gitlab.com/g/p/bare@e3262fdd0914fa823210cdb79a8c421e2cef79d8
+  - component: gitlab.com/g/p/prose@e3262fdd0914fa823210cdb79a8c421e2cef79d8  # keep this note
+  - component: gitlab.com/g/p/branch@5b0d6dd77c40c7fdb58e102ab44cb15acd1af5b5  # main
+  - component: gitlab.com/g/p/cat@~latest
+  - project: g/v
+    ref: v1.2.3
+  - project: g/v
+    ref: 9794695049744d716e4245fb605285c23131fa29  # v1.2.3
+---
+include: [{ project: g/a, ref: e3262fdd0914fa823210cdb79a8c421e2cef79d8 }, { project: g/b, ref: e3262fdd0914fa823210cdb79a8c421e2cef79d8 }]  # main, dev

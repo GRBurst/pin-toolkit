@@ -1,0 +1,21 @@
+---
+source: crates/pin-gitlab-ci/tests/fixture_snapshots.rs
+expression: visible(&edited)
+---
+# M4b-2: component/include updates and comment-aware re-pin
+component: gitlab.com/g/p/root@4f1e4e998ea6388959a92baa27ee19d8fa2892f5  # 1.2.0
+include:
+  - component: gitlab.com/g/v/vee@b887c11d7fd87636b2050b7126d497fbd9792319  # v1.4.0
+  - component: gitlab.com/g/p/same@4f1e4e998ea6388959a92baa27ee19d8fa2892f5  # 1.2.0
+  - component: gitlab.com/g/p/moved@4f1e4e998ea6388959a92baa27ee19d8fa2892f5  # 1.2.0
+  - component: gitlab.com/g/p/noted@4f1e4e998ea6388959a92baa27ee19d8fa2892f5  # keep this note  # 1.2.0
+  - component: gitlab.com/g/p/bare@e3262fdd0914fa823210cdb79a8c421e2cef79d8
+  - component: gitlab.com/g/p/prose@e3262fdd0914fa823210cdb79a8c421e2cef79d8  # keep this note
+  - component: gitlab.com/g/p/branch@5b0d6dd77c40c7fdb58e102ab44cb15acd1af5b5  # main
+  - component: gitlab.com/g/p/cat@~latest
+  - project: g/v
+    ref: b887c11d7fd87636b2050b7126d497fbd9792319  # v1.4.0
+  - project: g/v
+    ref: b887c11d7fd87636b2050b7126d497fbd9792319  # v1.4.0
+---
+include: [{ project: g/a, ref: e3262fdd0914fa823210cdb79a8c421e2cef79d8 }, { project: g/b, ref: e3262fdd0914fa823210cdb79a8c421e2cef79d8 }]  # main, dev
