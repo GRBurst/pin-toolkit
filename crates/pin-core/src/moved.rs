@@ -1,6 +1,8 @@
 //! Moved references (M4b-3, spec §6.10, D79–D81): a pinned reference whose
 //! version now resolves to another id. Pure: no I/O.
 
+use crate::report::Notice;
+
 /// What a run does with a moved reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoveAction {
@@ -50,6 +52,9 @@ pub const DEFAULT_GIT_EXACT: MoveAction = MoveAction::Block;
 pub const DEFAULT_IMAGE_EXACT: MoveAction = MoveAction::Warn;
 pub const DEFAULT_FLOATING: MoveAction = MoveAction::Quiet;
 
+/// The machine-readable start of every moved reason (D79).
+pub const MOVED_PREFIX: &str = "tag moved: ";
+
 /// One `[moved_tags] rules` entry as configured.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleSpec {
@@ -78,6 +83,26 @@ impl Default for MovedSpec {
             accept: false,
         }
     }
+}
+
+/// One moved reference.
+pub struct Move<'a> {
+    pub family: MoveFamily,
+    pub class: MoveClass,
+    /// What rules match (§C.7).
+    pub full_ref: &'a str,
+    /// Shown: the tag/version (`latest` for an untagged image).
+    pub version: &'a str,
+    pub old: &'a str,
+    pub new: &'a str,
+}
+
+/// What a moved reference becomes: unresolved (`Block`) or re-pinned with
+/// a reason and how it reaches a human.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Block(String),
+    Repin { reason: String, notice: Notice },
 }
 
 /// [`MovedSpec`] with its rules compiled.
@@ -133,6 +158,46 @@ impl MovedPolicy {
             (a, src)
         }
     }
+
+    /// `Block` → the unresolved reason; `Warn`/`Quiet` → re-pin with
+    /// `; re-pinned ({source})` and the matching notice.
+    pub fn verdict(&self, m: &Move<'_>) -> Verdict {
+        let head = head(m);
+        match self.action(m.family, m.class, m.full_ref) {
+            (MoveAction::Block, _) => Verdict::Block(format!(
+                "{head} — possible supply-chain attack; verify it, then re-run with --accept-moved"
+            )),
+            (a, src) => Verdict::Repin {
+                reason: format!("{head}; re-pinned ({src})"),
+                notice: notice_of(a),
+            },
+        }
+    }
+
+    /// `--update` leaves the moved `m` for tag `to` (D81): never blocks.
+    pub fn bumped(&self, m: &Move<'_>, to: &str) -> (String, Notice) {
+        let (a, _) = self.action(m.family, m.class, m.full_ref);
+        (format!("{}; updated to {to}", head(m)), notice_of(a))
+    }
+}
+
+/// `Quiet` stays quiet; everything else is a warning.
+fn notice_of(a: MoveAction) -> Notice {
+    if a == MoveAction::Quiet {
+        Notice::Quiet
+    } else {
+        Notice::Warn
+    }
+}
+
+/// `tag moved: {version} was {old}, now {new}` (short ids).
+fn head(m: &Move<'_>) -> String {
+    format!(
+        "{MOVED_PREFIX}{} was {}, now {}",
+        m.version,
+        short_id(m.old),
+        short_id(m.new)
+    )
 }
 
 /// `sha256:` + 12 hex of a digest, 12 chars of a commit SHA; shorter ids whole.
@@ -387,6 +452,197 @@ mod tests {
             }
         }
         assert_eq!(n, 2 * 2 * 27 * 2 * 4);
+    }
+
+    const SHA0: &str = "e3262fdd0914fa823210cdb79a8c421e2cef79d8";
+    const SHA1: &str = "a49a65de7a437b6bf1207149647dde9db03b9fb9";
+    const D1: &str = "sha256:988c95f2377935efcf4f4e2a8b2a5ed2ae7c40dcbc0a2b1ea0f3dbe76d1c8e1e";
+
+    fn git(class: MoveClass, full_ref: &str) -> Move<'_> {
+        Move {
+            family: MoveFamily::Git,
+            class,
+            full_ref,
+            version: "1.1.0",
+            old: SHA0,
+            new: SHA1,
+        }
+    }
+
+    #[test]
+    fn verdict_texts() {
+        let z = format!("sha256:{}", "0".repeat(64));
+        let head = "tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43";
+        let m = git(MoveClass::Exact, "gitlab.com/g/p/c@1.1.0");
+        let def = MovedPolicy::default();
+        assert_eq!(
+            def.verdict(&m),
+            Verdict::Block(format!(
+                "{head} — possible supply-chain attack; verify it, then re-run with --accept-moved"
+            ))
+        );
+        let warn = policy(MovedSpec {
+            git_exact: MoveAction::Warn,
+            ..MovedSpec::default()
+        });
+        assert_eq!(
+            warn.verdict(&m),
+            Verdict::Repin {
+                reason: format!("{head}; re-pinned (moved_tags.git_exact = warn)"),
+                notice: Notice::Warn
+            }
+        );
+        let accept = policy(MovedSpec {
+            accept: true,
+            ..MovedSpec::default()
+        });
+        assert_eq!(
+            accept.verdict(&m),
+            Verdict::Repin {
+                reason: format!("{head}; re-pinned (--accept-moved)"),
+                notice: Notice::Warn
+            }
+        );
+        let rule = policy(spec(&[("^gitlab\\.com/g/p/", MoveAction::Quiet)]));
+        assert_eq!(
+            rule.verdict(&m),
+            Verdict::Repin {
+                reason: format!("{head}; re-pinned (moved_tags.rules[0])"),
+                notice: Notice::Quiet
+            }
+        );
+        let image = |class, version| Move {
+            family: MoveFamily::Image,
+            class,
+            full_ref: "docker.io/library/alpine:x",
+            version,
+            old: &z,
+            new: D1,
+        };
+        assert_eq!(
+            def.verdict(&image(MoveClass::Exact, "3.20.1")),
+            Verdict::Repin {
+                reason: "tag moved: 3.20.1 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved_tags.image_exact = warn)".into(),
+                notice: Notice::Warn
+            }
+        );
+        assert_eq!(
+            def.verdict(&image(MoveClass::Floating, "3.20")),
+            Verdict::Repin {
+                reason: "tag moved: 3.20 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved_tags.floating = quiet)".into(),
+                notice: Notice::Quiet
+            }
+        );
+        assert_eq!(
+            def.bumped(&m, "1.2.0"),
+            (
+                "tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43; updated to 1.2.0".into(),
+                Notice::Warn
+            )
+        );
+    }
+
+    /// Every policy of the T2 space with a rule that matches `MATCHED`.
+    const MATCHED: &str = "reg.example/team/app:1.2.3";
+    fn policy_space() -> Vec<MovedPolicy> {
+        let mut out = Vec::new();
+        for git_exact in ACTIONS {
+            for image_exact in ACTIONS {
+                for floating in ACTIONS {
+                    for accept in [false, true] {
+                        for rule in [
+                            None,
+                            Some(MoveAction::Block),
+                            Some(MoveAction::Warn),
+                            Some(MoveAction::Quiet),
+                        ] {
+                            let rs: Vec<(&str, MoveAction)> =
+                                rule.map(|a| ("team/app:", a)).into_iter().collect();
+                            out.push(policy(MovedSpec {
+                                git_exact,
+                                image_exact,
+                                floating,
+                                accept,
+                                ..spec(&rs)
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn verdict_kind_follows_action() {
+        for p in policy_space() {
+            for family in FAMILIES {
+                for class in CLASSES {
+                    let m = Move {
+                        family,
+                        class,
+                        full_ref: MATCHED,
+                        version: "1.2.3",
+                        old: SHA0,
+                        new: SHA1,
+                    };
+                    let (a, _) = p.action(family, class, MATCHED);
+                    let v = p.verdict(&m);
+                    let ctx = format!("{:?} {family:?} {class:?} -> {a:?}: {v:?}", p.spec());
+                    let reason = match (&v, a) {
+                        (Verdict::Block(r), MoveAction::Block) => r,
+                        (
+                            Verdict::Repin {
+                                reason,
+                                notice: Notice::Warn,
+                            },
+                            MoveAction::Warn,
+                        ) => reason,
+                        (
+                            Verdict::Repin {
+                                reason,
+                                notice: Notice::Quiet,
+                            },
+                            MoveAction::Quiet,
+                        ) => reason,
+                        _ => panic!("verdict kind does not follow the action: {ctx}"),
+                    };
+                    assert!(reason.starts_with(MOVED_PREFIX), "{ctx}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bumped_never_blocks() {
+        for p in policy_space() {
+            for family in FAMILIES {
+                for class in CLASSES {
+                    let m = Move {
+                        family,
+                        class,
+                        full_ref: MATCHED,
+                        version: "1.1.0",
+                        old: SHA0,
+                        new: SHA1,
+                    };
+                    let (a, _) = p.action(family, class, MATCHED);
+                    let (text, notice) = p.bumped(&m, "1.2.0");
+                    let ctx = format!("{:?} {family:?} {class:?} -> {a:?}", p.spec());
+                    let want = if a == MoveAction::Quiet {
+                        Notice::Quiet
+                    } else {
+                        Notice::Warn
+                    };
+                    assert_eq!(notice, want, "{ctx}");
+                    assert_eq!(
+                        text,
+                        "tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43; updated to 1.2.0",
+                        "{ctx}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

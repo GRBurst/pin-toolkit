@@ -35,6 +35,16 @@ impl std::fmt::Display for Status {
     }
 }
 
+/// How a row's reason reaches a human (M4b-3): `Plain` in the row; `Warn`
+/// in the row and as a stderr warning; `Quiet` JSON only, and a `-v` note.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Notice {
+    #[default]
+    Plain,
+    Warn,
+    Quiet,
+}
+
 /// One report row: one discovered reference and what happened to it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Row {
