@@ -118,6 +118,74 @@ async fn job_token_only_reaches_ci_server_host() {
     resolve_both(&ctx).await;
 }
 
+// ── M4b-3 T12: the release list obeys the same bindings (D37) ───────
+
+const RELEASES: &str = "/projects/g%2Fp/releases";
+
+fn releases_ok() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(
+        serde_json::json!([{"tag_name": "v1", "created_at": "2020-01-01T00:00:00Z"}]),
+    )
+}
+
+/// Any other release-list request succeeds.
+async fn allow_releases(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path(RELEASES))
+        .respond_with(releases_ok())
+        .mount(server)
+        .await;
+}
+
+async fn releases_both(ctx: &Ctx) {
+    for host in [A, B] {
+        let got = ctx.gitlab_releases(Some(host), "g/p").await;
+        assert_eq!(
+            got.map(|m| m.into_keys().collect::<Vec<_>>()),
+            Ok(vec!["v1".to_string()]),
+            "{host}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn releases_job_token_only_reaches_ci_server_host() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    Mock::given(method("GET"))
+        .and(path(RELEASES))
+        .and(header("JOB-TOKEN", "jt"))
+        .respond_with(releases_ok())
+        .expect(1)
+        .mount(&a)
+        .await;
+    forbid(&b, "JOB-TOKEN").await;
+    allow_releases(&b).await;
+    let ctx = ctx(
+        &[("CI_JOB_TOKEN", "jt"), ("CI_SERVER_HOST", A)],
+        B,
+        &[A],
+        &a,
+        &b,
+    );
+    releases_both(&ctx).await;
+}
+
+#[tokio::test]
+async fn releases_private_token_only_reaches_primary() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    Mock::given(method("GET"))
+        .and(path(RELEASES))
+        .and(header("PRIVATE-TOKEN", "pt"))
+        .respond_with(releases_ok())
+        .expect(1)
+        .mount(&a)
+        .await;
+    forbid(&b, "PRIVATE-TOKEN").await;
+    allow_releases(&b).await;
+    let ctx = ctx(&[("GITLAB_TOKEN", "pt")], A, &[B], &a, &b);
+    releases_both(&ctx).await;
+}
+
 #[tokio::test]
 async fn job_token_without_ci_server_host_is_never_sent() {
     let (a, b) = (MockServer::start().await, MockServer::start().await);
