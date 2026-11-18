@@ -66,6 +66,17 @@ fn malformed() -> Lookup {
     ))
 }
 
+/// A 401/403 answer (every endpoint).
+fn unauthorized(status: u16) -> String {
+    format!("gitlab api: {status} unauthorized (check GITLAB_TOKEN/CI_JOB_TOKEN)")
+}
+
+/// A 403 on the release list (T13 review L1): GitLab's `read_release`
+/// permission is missing (members-only releases, or a job token without
+/// `read_releases`); both fixes are named.
+const RELEASES_FORBIDDEN: &str = "not readable (403) — the token needs read access to releases, \
+                                  or set release_age.releases = false";
+
 fn malformed_err() -> GitLabError {
     GitLabError::Unresolved("gitlab api: malformed response".to_string())
 }
@@ -323,7 +334,8 @@ impl GitLabClient {
     /// over [`GitLabClient::get_all_pages`] (`release list`; the client's
     /// [`Limits`], as the tag list);
     /// 404 on page 1 (no release list visible) → empty, so a server can
-    /// only make dates unknown, which `release_age.unknown` governs. Per
+    /// only make dates unknown, which `release_age.unknown` governs; a 403
+    /// → `not readable (403) — …` naming both fixes (T13 review L1). Per
     /// item ([`parse_releases`]): `tag_name` → the later of `created_at` and
     /// `released_at` (a backdated historical release keeps its creation
     /// date). Every other field is ignored and nothing in a body or a
@@ -342,7 +354,13 @@ impl GitLabClient {
         };
         let pages = self
             .get_all_pages(url, "release list")
-            .await?
+            .await
+            .map_err(|e| match e {
+                GitLabError::Unresolved(m) if m == unauthorized(403) => {
+                    GitLabError::Unresolved(RELEASES_FORBIDDEN.to_string())
+                }
+                e => e,
+            })?
             .unwrap_or_default();
         for body in &pages {
             for (tag, date) in parse_releases(body)? {
@@ -545,10 +563,7 @@ impl GitLabClient {
         }
         if !status.is_success() {
             let msg = match status {
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => format!(
-                    "gitlab api: {} unauthorized (check GITLAB_TOKEN/CI_JOB_TOKEN)",
-                    status.as_u16()
-                ),
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => unauthorized(status.as_u16()),
                 StatusCode::TOO_MANY_REQUESTS => {
                     "gitlab api: rate limited (429), retry later".to_string()
                 }
@@ -1350,6 +1365,32 @@ mod tests {
         let c = GitLabClient::new(server.uri(), None, false);
         assert_eq!(c.releases("g/p").await.unwrap(), BTreeMap::new());
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    /// T13 review L1: GitLab answers a release list the token may not read
+    /// with 403 (`authorize! :read_release`), on any page; the text names
+    /// both fixes. 401 keeps the client's generic text.
+    #[tokio::test]
+    async fn releases_403_names_both_fixes() {
+        let want = "not readable (403) — the token needs read access to releases, \
+                    or set release_age.releases = false";
+        let server = MockServer::start().await;
+        rel_mount(&server, 1, ResponseTemplate::new(403)).await;
+        let c = GitLabClient::new(server.uri(), Some("t".into()), false);
+        assert_eq!(c.releases("g/p").await.unwrap_err().to_string(), want);
+        let server = MockServer::start().await;
+        let [p1, _, _] = g4_pages(NOWHERE);
+        rel_mount(&server, 1, rel_resp(p1, Some("2"))).await;
+        rel_mount(&server, 2, ResponseTemplate::new(403)).await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        assert_eq!(c.releases("g/p").await.unwrap_err().to_string(), want);
+        let server = MockServer::start().await;
+        rel_mount(&server, 1, ResponseTemplate::new(401)).await;
+        let c = GitLabClient::new(server.uri(), Some("t".into()), false);
+        assert_eq!(
+            c.releases("g/p").await.unwrap_err().to_string(),
+            "gitlab api: 401 unauthorized (check GITLAB_TOKEN/CI_JOB_TOKEN)"
+        );
     }
 
     #[tokio::test]
