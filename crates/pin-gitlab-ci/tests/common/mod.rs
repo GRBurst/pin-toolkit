@@ -182,11 +182,12 @@ pub fn fake_tag_list(p: &str) -> Vec<(String, Option<&'static str>)> {
 pub const REL_OLDER: &str = "2019-06-01T00:00:00Z";
 
 /// The fake `commit.committed_date` of tag `name` in project `p` (M4b-3
-/// §G.5): `g%2Frel` 1.3.0/1.4.0 → [`TAG_YOUNG`], everything else
-/// [`TAG_OLD`].
+/// §G.5): `g%2Frel` 1.1.0/1.3.0/1.4.0 → [`TAG_YOUNG`] (1.1.0 differs from
+/// §G.5, which has OLD: its release dates it OLD, so a commit date ranked
+/// before the release would show), everything else [`TAG_OLD`].
 pub fn fake_commit_date(p: &str, name: &str) -> &'static str {
     match (p, name) {
-        ("g%2Frel", "1.3.0" | "1.4.0") => TAG_YOUNG,
+        ("g%2Frel", "1.1.0" | "1.3.0" | "1.4.0") => TAG_YOUNG,
         _ => TAG_OLD,
     }
 }

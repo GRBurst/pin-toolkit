@@ -9,8 +9,8 @@ use pin_core::git::is_commit_sha;
 use pin_core::moved::{Move, MoveClass, MoveFamily, MovedPolicy, Verdict};
 use pin_core::plugin::{Finding, Source};
 use pin_core::report::{Notice, Status};
-use pin_core::run::{Ctx, UpdatePolicy};
-use pin_core::ver::age::{Pick, pick_dated};
+use pin_core::run::{Ctx, Undated, UpdatePolicy};
+use pin_core::ver::age::{Pick, fill_dates, merge_release_dates, pick_dated, wants_release_dates};
 use pin_core::ver::docker;
 
 use crate::discover::{ComponentParts, PinTarget};
@@ -140,7 +140,11 @@ fn comment_hint(e: String, cur: &Current<'_>) -> String {
 /// decides on `{full}@{version}` (block → `Err`, else a re-pin with a
 /// note); a bump away from a moved tag never blocks, it carries
 /// [`MovedPolicy::bumped`], and a bump blocked by the release age falls back
-/// to the move's verdict (D82). The policies are parameters (not `ctx.update`/`ctx.moved`) so a
+/// to the move's verdict (D82). Tag dates (D83, D84): with the guard on and
+/// `release_age.releases`, the project's release list (memoised) dates each
+/// tag with a release as the later of the two dates (T13 review M1); with
+/// `release_age.undated = commit-date` a still-undated tag takes its commit
+/// date; a failing release list is `Err("releases: …")`. The policies are parameters (not `ctx.update`/`ctx.moved`) so a
 /// per-target policy can be passed later.
 async fn decide_ref(
     ctx: &Ctx,
@@ -169,10 +173,26 @@ async fn decide_ref(
             .gitlab_tags(host, project)
             .await
             .map_err(|e| format!("tag list: {e}"))?;
-        let dated: Vec<(String, Option<i64>)> = tags
+        let mut dated: Vec<(String, Option<i64>)> = tags
             .iter()
             .map(|t| (t.name.clone(), t.created_unix))
             .collect();
+        // D83 (T13 review M1): a release dates its tag as the later of the
+        // two; D84: a still-undated tag by its commit date (opt-in).
+        if wants_release_dates(update) {
+            let rel = ctx
+                .gitlab_releases(host, project)
+                .await
+                .map_err(|e| format!("releases: {e}"))?;
+            merge_release_dates(&mut dated, |n| rel.get(n).copied());
+        }
+        if update.min_age_days > 0 && update.undated == Undated::CommitDate {
+            fill_dates(&mut dated, |n| {
+                tags.iter()
+                    .find(|t| t.name == n)
+                    .and_then(|t| t.committed_unix)
+            });
+        }
         let label = host.unwrap_or(ctx.gitlab_primary());
         match pick_dated(cur.version, &dated, update, ctx.now_unix, label) {
             Pick::To(version) => {

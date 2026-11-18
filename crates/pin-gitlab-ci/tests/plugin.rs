@@ -14,7 +14,7 @@ use pin_core::plugin::{
 };
 use pin_core::report::{Notice, Status};
 use pin_core::run::{
-    AgePolicy, Ctx, FileError, GitlabEnv, ResolverEnv, RunOptions, UpdatePolicy, pin_file,
+    AgePolicy, Ctx, FileError, GitlabEnv, ResolverEnv, RunOptions, Undated, UpdatePolicy, pin_file,
 };
 use pin_core::ver::docker::pick_latest_stable;
 use pin_gitlab_ci::discover::PinTarget;
@@ -1705,4 +1705,239 @@ async fn comment_other_errors_have_no_hint() {
         "{reason}"
     );
     assert!(!reason.contains("the comment"), "{reason}");
+}
+
+// ── M4b-3 T16: release dates and the commit-date fallback (D83, D84) ──
+
+/// A Ctx with `--update --min-age-days d`, `release_age.unknown`,
+/// `release_age.releases` and `release_age.undated` on the fake GitLab as
+/// `gitlab.com` (NOW = `age_now()`).
+fn dates_ctx(
+    fakes: &common::Fakes,
+    d: u32,
+    unknown: AgePolicy,
+    releases: bool,
+    undated: Undated,
+) -> Ctx {
+    let update = UpdatePolicy {
+        enabled: true,
+        min_age_days: d,
+        unknown_age: unknown,
+        releases,
+        undated,
+        ..Default::default()
+    };
+    Ctx::new(update, age_now(), env()).with_gitlab("gitlab.com", Ok(gitlab_client(fakes)))
+}
+
+/// The `/releases` requests the fake GitLab received.
+async fn release_requests(fakes: &common::Fakes) -> usize {
+    request_paths(fakes)
+        .await
+        .iter()
+        .filter(|p| p.ends_with("/releases"))
+        .count()
+}
+
+/// §G.5 literal rows (cur 1.0.0 on g/rel, d = 14 unless noted) and the
+/// T13 review M1 row (g/backdated: an OLD annotated tag with a YOUNG
+/// release is too young; without releases its tagger date passes).
+#[tokio::test]
+async fn release_dates_fill_undated_tags() {
+    use AgePolicy::{Allow, Block};
+    use Undated::{CommitDate, Unknown};
+    let rows: [(&str, u32, bool, Undated, AgePolicy, Result<&str, &str>); 8] = [
+        ("g/rel", 14, true, Unknown, Block, Ok("1.1.0")),
+        ("g/rel", 14, false, CommitDate, Block, Ok("1.2.0")),
+        ("g/rel", 14, true, CommitDate, Block, Ok("1.1.0")),
+        ("g/rel", 14, true, Unknown, Allow, Ok("1.4.0")),
+        (
+            "g/rel",
+            14,
+            false,
+            Unknown,
+            Block,
+            Err("release age unknown (gitlab.com; release_age.unknown = block)"),
+        ),
+        ("g/rel", 0, true, Unknown, Block, Ok("1.4.0")),
+        (
+            "g/backdated",
+            14,
+            true,
+            Unknown,
+            Allow,
+            Err("release age: no candidate ≥ 14d"),
+        ),
+        ("g/backdated", 14, false, Unknown, Allow, Ok("1.1.0")),
+    ];
+    for (p, d, releases, undated, unknown, want) in rows {
+        let fakes = start_fakes().await;
+        let ctx = dates_ctx(&fakes, d, unknown, releases, undated);
+        let text = format!("component: gitlab.com/{p}/c@1.0.0\n");
+        let f = resolve_one(&ctx, &text).await;
+        let row = format!("{p} d={d} releases={releases} {undated:?} {unknown:?}");
+        match want {
+            Ok(v) => {
+                let enc = p.replace('/', "%2F");
+                assert_eq!(f.status, Status::Updated, "{row}: {:?}", f.reason);
+                let new = format!("gitlab.com/{p}/c@{}", s(&enc, v));
+                assert_eq!(f.new.as_deref(), Some(new.as_str()), "{row}");
+            }
+            Err(r) => {
+                assert_eq!(f.status, Status::Skipped, "{row}");
+                assert_eq!(f.reason.as_deref(), Some(r), "{row}");
+                assert!(f.edits.is_empty(), "{row}");
+            }
+        }
+        let asked = release_requests(&fakes).await;
+        assert_eq!(
+            asked,
+            usize::from(d > 0 && releases),
+            "{row}: /releases requests"
+        );
+    }
+}
+
+/// The oracle's dates of project `p` (URL-encoded) under the settings, from
+/// the fake tables: a release present (guard on, releases on) → the later
+/// of the tag date and the release's max(created_at, released_at); else the
+/// tag's `created_at`; else (commit-date, guard on) the commit date.
+fn oracle_fill(p: &str, d: u32, releases: bool, undated: Undated) -> Vec<(String, Option<i64>)> {
+    let date = |s: &str| pin_core::ver::age::parse_rfc3339_unix(s).unwrap();
+    let rel = |n: &str| {
+        common::fake_releases(p)
+            .into_iter()
+            .filter(|(t, _, _)| *t == n)
+            .map(|(_, c, r)| date(c.unwrap()).max(date(r.unwrap())))
+            .max()
+    };
+    common::fake_tag_list(p)
+        .into_iter()
+        .map(|(n, created)| {
+            let tag = created.map(date);
+            let by_release = (d > 0 && releases).then(|| rel(&n)).flatten();
+            let v = match (tag, by_release) {
+                (t, Some(r)) => Some(t.map_or(r, |t| t.max(r))),
+                (Some(t), None) => Some(t),
+                (None, None) if d > 0 && undated == Undated::CommitDate => {
+                    Some(date(common::fake_commit_date(p, &n)))
+                }
+                (None, None) => None,
+            };
+            (n, v)
+        })
+        .collect()
+}
+
+/// P-dates: ∀ releases × undated × unknown × d over g/rel, g/backdated,
+/// g/p and g/light (cur 1.0.0): the row is `pick_dated` over the oracle's
+/// dates (To → updated to that tag, Blocked → skipped with its reason,
+/// Keep → pinned to the current tag).
+#[tokio::test]
+async fn release_dates_match_oracle() {
+    use pin_core::ver::age::{Pick, pick_dated};
+    let fakes = start_fakes().await;
+    for releases in [false, true] {
+        for undated in [Undated::Unknown, Undated::CommitDate] {
+            for unknown in [AgePolicy::Allow, AgePolicy::Block] {
+                for d in [0, 14] {
+                    let ctx = dates_ctx(&fakes, d, unknown, releases, undated);
+                    for p in ["g/rel", "g/backdated", "g/p", "g/light"] {
+                        let enc = p.replace('/', "%2F");
+                        let tags = oracle_fill(&enc, d, releases, undated);
+                        let u = ctx.update.clone();
+                        let want = pick_dated("1.0.0", &tags, &u, age_now(), "gitlab.com");
+                        let text = format!("component: gitlab.com/{p}/c@1.0.0\n");
+                        let f = resolve_one(&ctx, &text).await;
+                        let row = format!("{p} d={d} {releases} {undated:?} {unknown:?}");
+                        match want {
+                            Pick::To(v) => {
+                                assert_eq!(f.status, Status::Updated, "{row}: {:?}", f.reason);
+                                let new = format!("gitlab.com/{p}/c@{}", s(&enc, &v));
+                                assert_eq!(f.new.as_deref(), Some(new.as_str()), "{row}");
+                            }
+                            Pick::Blocked(r) => {
+                                assert_eq!(f.status, Status::Skipped, "{row}");
+                                assert_eq!(f.reason, Some(r), "{row}");
+                            }
+                            Pick::Keep => {
+                                assert_eq!(f.status, Status::Pinned, "{row}: {:?}", f.reason);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// D83 as amended by T13 review M1: the release list is asked once per
+/// project per run whenever `--update`, a version, the guard and
+/// `release_age.releases` are on (also for a fully dated list, g/p), and
+/// never otherwise.
+#[tokio::test]
+async fn releases_requested_only_when_needed() {
+    let two_rel = "component: gitlab.com/g/rel/c@1.0.0\ninclude:\n  project: g/rel\n  ref: 1.0.0\n";
+    let rows: [(&str, u32, bool, bool, usize); 6] = [
+        // (text, d, releases, update, /releases requests)
+        ("component: gitlab.com/g/rel/c@1.0.0\n", 0, true, true, 0),
+        ("component: gitlab.com/g/rel/c@1.0.0\n", 14, false, true, 0),
+        ("component: gitlab.com/g/rel/c@1.0.0\n", 14, true, false, 0),
+        (
+            "include:\n  project: g/rel\n  ref: main\n",
+            14,
+            true,
+            true,
+            0,
+        ),
+        ("component: gitlab.com/g/p/c@1.0.0\n", 14, true, true, 1),
+        (two_rel, 14, true, true, 1),
+    ];
+    for (text, d, releases, update, want) in rows {
+        let fakes = start_fakes().await;
+        let mut ctx = dates_ctx(&fakes, d, AgePolicy::Allow, releases, Undated::Unknown);
+        ctx.update.enabled = update;
+        for f in resolve_all(&ctx, text).await {
+            assert!(
+                matches!(f.status, Status::Pinned | Status::Updated),
+                "{text:?}: {:?} {:?}",
+                f.status,
+                f.reason
+            );
+        }
+        assert_eq!(
+            release_requests(&fakes).await,
+            want,
+            "{text:?} d={d} releases={releases} update={update}"
+        );
+    }
+}
+
+/// A failing release list is `unresolved (releases: …)`: a 500, and a 403
+/// with the text naming both fixes (T13 review L1).
+#[tokio::test]
+async fn release_list_error_is_unresolved() {
+    let fakes = start_fakes().await;
+    let ctx = dates_ctx(&fakes, 14, AgePolicy::Allow, true, Undated::Unknown);
+    let f = resolve_one(&ctx, "component: gitlab.com/g/brokenrel/c@1.0.0\n").await;
+    assert_eq!(f.status, Status::Unresolved);
+    assert_eq!(
+        f.reason.as_deref(),
+        Some("releases: gitlab api: 500 Internal Server Error")
+    );
+    assert!(f.edits.is_empty());
+    wiremock::Mock::given(wiremock::matchers::path("/projects/g%2Fp/releases"))
+        .respond_with(wiremock::ResponseTemplate::new(403))
+        .with_priority(1)
+        .mount(&fakes.gitlab)
+        .await;
+    let f = resolve_one(&ctx, "component: gitlab.com/g/p/c@1.0.0\n").await;
+    assert_eq!(f.status, Status::Unresolved);
+    assert_eq!(
+        f.reason.as_deref(),
+        Some(
+            "releases: not readable (403) — the token needs read access to releases, \
+             or set release_age.releases = false"
+        )
+    );
 }
