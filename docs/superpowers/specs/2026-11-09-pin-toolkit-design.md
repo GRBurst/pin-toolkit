@@ -2,7 +2,7 @@
 
 Status: approved by owner 2026-11-10; revised 2026-11-10 with four owner changes (O5–O8 in [§13](#13-owner-answers)):
 no compatibility layer, parser-based YAML discovery (spike S2 done: adopt with caveats, §6.9), real use
-(DF1) before Helm with a smaller config first, lazy feature-gated resolvers. M4b-1 merged (0e2047b); M4b-2 built (branch `m4b2`, D75–D77); next: M7.
+(DF1) before Helm with a smaller config first, lazy feature-gated resolvers. M4b-1 merged (0e2047b); M4b-2 built (branch `m4b2`, D75–D77); M4b-3 built (branch `m4b3`, D80–D85: moved-tag guard, release dates, §6.10); next: M7.
 Date: 2026-11-09. Supersedes the "Helm chart pinning — separate tool" note in
 `2026-11-01-pin-ci-design.md`. That spec describes the `pin-ci` behaviour the restructure starts
 from; pin-toolkit promises no compatibility with it (D33).
@@ -424,6 +424,13 @@ target of any kind on the line) is re-resolved in every run; a different SHA is 
 A SHA without such a comment stays `ok` without a request. `crates/pin-toolkit/tests/component_updates.rs`
 (`check_verifies_comment_against_sha`) pins it.
 
+**As built (M4b-3, D80–D82):** a mismatch is now a *moved* reference (§6.10), judged per class and source.
+`block` (default for an exact git tag) → an `unresolved (tag moved: …)` row, nothing written, exit 1 in a
+plain run and under `--check`; `warn`/`quiet` → the M4b-2 `pinned` row (token re-pinned) with the reason
+and a `Notice` (a stderr warning, or a `-v` note), so `--check` still exits 1. The exit-code table is
+unchanged. `check_verifies_comment_against_sha` now expects the `unresolved` row (the repair is
+`--accept-moved`, `tests/moved_tags.rs` `accept_moved_repairs_then_check_is_clean`).
+
 **As built (M5d):** exit 2 is either fatal before the run (usage, config, an explicit path claimed by
 0 or 2+ plugins, a requested plugin that is not in the build; stdout empty) or per-file (read, parse
 or write error, walk error, walked file claimed by 2+ plugins; the report is printed). `Report::exit_code`
@@ -530,6 +537,18 @@ old-enough one, else `skipped (release age unknown ({host}; release_age.unknown 
 newest candidate's date is unknown, otherwise `skipped (release age: no candidate ≥ {d}d)`. `{host}` is
 the component host or, for includes, the primary GitLab host. Images (`decide_image`) are unchanged.
 
+**As built (M4b-3, D83, D84; T13 review M1):** a GitLab candidate's date is, in order: a release of that
+tag present → max(tag `created_at`, release date) (`ver::age::merge_release_dates`); else the tag's
+`created_at`; else, with `release_age.undated = "commit-date"`, the tag list's `commit.committed_date`
+(`git::Tag.committed_unix`, `ver::age::fill_dates`); else unknown → `release_age.unknown`. The release date
+is max(`created_at`, `released_at`). The release list (`GitLabClient::releases`, `Ctx::gitlab_releases`,
+memo `(host, project)`) is requested iff `--update` ∧ the current version parses ∧ `min_age_days > 0` ∧
+`release_age.releases` (default true; `ver::age::wants_release_dates`), also when every candidate is dated
+(an annotated tag's `created_at` is the client-set tagger date). 404 on page 1 → no release dates; 403 →
+`unresolved (releases: not readable (403) — the token needs read access to releases, or set
+release_age.releases = false)`; any other failure → `unresolved (releases: …)`. `pick_dated` is unchanged.
+Remaining risk: an annotated tag without a release dates by its tagger date alone (§14.1).
+
 ### 6.9 YAML discovery (D32)
 
 Discovery (finding targets and their byte spans) uses the span-preserving event parser
@@ -610,6 +629,48 @@ R8, R9 in §9): `image: &img "ubuntu:24.04"` no longer yields a value containing
 and `!reference [...]` are no longer targets, `!!str node:20` is pinned in place (the tag stays), block children
 under CRLF and under an anchored key are found, and the first key after a BOM is no longer lost. Also fixed (found by the review's differential against the old code; no fixture, no snapshot changed; R10 in §9): flow `image: {name: x}` is pinned (the old code made the whole flow text an "unparseable" target), `services: [a:1, {name: b:1, alias: x}]` is found, a value followed by `\t# comment` no longer includes the comment, and a multi-line flow include is found.
 
+### 6.10 Moved references (M4b-3)
+
+Owner Q1 (rounds 2–3), D80–D82. A reference is **moved** when it is pinned (an image `…@sha256:`, or a
+component/include SHA with a usable version comment, D75) and its version now resolves to another id.
+Today's gates (unparseable, templated host/reference, host gate, catalog-managed) run first, unchanged.
+
+- **Class** (`pin_core::moved::MoveClass::of`): `exact` = `ver::docker::parse` gives ≥ 3 numeric release
+  parts after an optional `v` (`1.2.3`, `v1.2.3`, `1.2.3-alpine`, `20.04.1`); also `V1.2.3` and a
+  letters-only prefix ending in `-`/`_` before such a version (`release-1.2.3`, `release_1.2.3`; T13
+  review L3). Everything else is `floating`: `3.20`, `v1`, `v1.2`, `latest`, no tag (an image), branches,
+  `1.2.3+build`.
+- **Action** = the first `[moved_tags] rules` entry whose regex matches the full reference (unanchored
+  search), else the (family, class) setting; `--accept-moved` then turns `block` into `warn`. Full
+  reference: images `ImageRef::canonical()` = `{host or docker.io}/{api repo}:{effective tag}`;
+  components `{host}/{project}/{name}@{version}`; includes `{primary}/{project}@{ref}`.
+- **Defaults**, one constant each in `pin_core::moved`: `DEFAULT_GIT_EXACT = Block`,
+  `DEFAULT_IMAGE_EXACT = Warn`, `DEFAULT_FLOATING = Quiet`.
+- **Transport** (`report::Notice` on `Finding` and `Row`, `#[serde(skip)]`): `block` → `Err(reason)` →
+  `unresolved`; `warn` → `pinned` + reason + `Notice::Warn` (stderr `pin-toolkit: warning: {file}:{line}:
+  {reason}`); `quiet` → `pinned` + reason + `Notice::Quiet` (the human row hides the reason, JSON keeps it,
+  `-v` prints `pin-toolkit: note: {file}:{line}: {reason}`). stderr order: notes, per-file errors, warnings
+  (`moved_lines` in `crates/pin-toolkit/src/lib.rs`). No new status, JSON key or exit code.
+
+| Ref | Mode | Requests | Row | Written |
+|---|---|---|---|---|
+| pinned, resolve = pinned | any | resolve | `ok` | — |
+| moved, action `block` | pin, `--check`, `--update` without a bump | resolve | `unresolved (tag moved: V was O, now N — possible supply-chain attack; verify it, then re-run with --accept-moved)` | nothing |
+| moved, action `warn` | same | resolve | `pinned (tag moved: V was O, now N; re-pinned (SRC))` + a warning | token → new id |
+| moved, action `quiet` | same | resolve | `pinned` (reason in JSON, `-v` note) | token → new id |
+| git moved, `--update` picks t ≠ V | update | resolve, list (+ releases, §6.8) | `updated (tag moved: V was O, now N; updated to t)`, notice Warn (Quiet iff the action is `quiet`) | SHA(t), comment → t |
+| git moved, release-age `Blocked` | update | resolve, list | the moved row of the action | as that row |
+| git unmoved, release-age `Blocked` | update | resolve, list | `skipped (release age …)` | — |
+| image pinned and moved, `--update` | update | resolve only (pinned images are never bumped) | the moved row of the action | as that row |
+| comment-derived version not found | any | resolve | `unresolved ({client text} — the comment "# v" after a pinned SHA is read as its version (--update would overwrite it); correct it, or move the note to its own line)` (D85) | — |
+
+`SRC` ∈ {`moved_tags.git_exact = …`, `moved_tags.image_exact = …`, `moved_tags.floating = …`,
+`moved_tags.rules[i]`, `--accept-moved`}; `O`, `N` = `moved::short_id` (12 hex, `sha256:` kept); `V` =
+the version (`latest` for an untagged image). The prefix `tag moved: ` (`moved::MOVED_PREFIX`) is the
+machine-readable marker. Code: `crates/pin-core/src/moved.rs`, `oci/decide.rs` (`ImageDecision::Repin`),
+`crates/pin-gitlab-ci/src/policy.rs` (`decide_ref` takes `&MovedPolicy` and the full-ref prefix);
+tests `crates/pin-toolkit/tests/moved_tags.rs` end to end.
+
 ## 7. Configuration
 
 ### 7.1 Layers and precedence
@@ -633,6 +694,13 @@ major = false
 [release_age]
 min_days = 0
 unknown = "allow"
+releases = true     # M4b-3, D83: GitLab Releases API dates under the guard
+undated = "unknown" # M4b-3, D84: "unknown" | "commit-date"
+[moved_tags]        # M4b-3, D80/D81 (§6.10); repo, env, CLI only
+git_exact = "block"
+image_exact = "warn"
+floating = "quiet"
+rules = [{ match = '^docker\.io/library/', action = "quiet" }]   # ordered, first match wins
 [walk]              # DF1, D63; also allowed in the global file
 gitignore = true    # false: also walk git-ignored files (= --no-gitignore, PIN_TOOLKIT_GITIGNORE=false)
 [plugins.gitlab-ci]
@@ -723,11 +791,34 @@ aliases = { stable = "https://charts.helm.sh/stable" }   # name → URL only, ne
   root**; report and error paths are relative to the **cwd** (D62); `ignore` patterns match
   references, not paths.
 
+**As built (M4b-3, D80–D84):**
+- Repo file: `[moved_tags] git_exact | image_exact | floating = "block"|"warn"|"quiet"`, `rules = [{ match =
+  '<regex>', action = "…" }]` (`deny_unknown_fields`, both rule keys required; an invalid regex → exit 2
+  ``{path}: moved_tags.rules[i].match: invalid regex `p` ``, checked with `MovedPolicy::compile`);
+  `[release_age] releases = true|false`, `undated = "unknown"|"commit-date"`. The global file rejects
+  `moved_tags` (an unknown key, like `update`/`release_age`). `Layer` gains `moved_git_exact`,
+  `moved_image_exact`, `moved_floating`, `moved_rules` (replaced by a higher layer), `accept_moved`,
+  `releases`, `undated`, `verbosity`; `Effective` gains `moved: MovedSpec` (folded over
+  `MovedSpec::default()`, i.e. the `pin_core::moved` constants) and `verbose`; `update` folds `releases`/
+  `undated` over `UpdatePolicy::default()`. `lib.rs` compiles the spec once (`Ctx::with_moved`).
+- Env (added to the complete list): `PIN_TOOLKIT_MOVED_{GIT_EXACT, IMAGE_EXACT, FLOATING}` (`block`/`warn`/
+  `quiet`, case-insensitive; `{VAR}: expected block, warn or quiet, got "{v}"`),
+  `PIN_TOOLKIT_RELEASE_AGE_RELEASES` (boolean), `PIN_TOOLKIT_RELEASE_AGE_UNDATED` (`{VAR}: expected unknown or
+  commit-date, got "{v}"`), `PIN_TOOLKIT_VERBOSITY` (`default`/`verbose`; `{VAR}: expected default or verbose,
+  got "{v}"`). No `PIN_TOOLKIT_ACCEPT_MOVED` (D81): it stays an unknown variable (a warning).
+- CLI: `--accept-moved` and `-v`/`--verbose` (presence-only, global; `-V` stays the version). Verbosity is
+  a subset of the projects-policy design's levels (`default`, `verbose`); no repo or global key.
+- `config show`: after `release-age.unknown` the lines `release-age.releases`, `release-age.undated`,
+  `moved-tags.git-exact`, `moved-tags.image-exact`, `moved-tags.floating`, `moved-tags.rules` (a TOML inline
+  array as `toml::Value` renders it, e.g. `[{ action = "warn", match = '^docker\.io/library/' }]`),
+  `moved-tags.accept`; after `json` the line `verbosity`. Defaults `true`, `unknown`, `block`, `warn`,
+  `quiet`, `[]`, `false`, `default`.
+
 ### 7.2 Where settings may live
 
 | Setting | Global (HM) | Repo | Env / CLI |
 |---|---|---|---|
-| `plugins.<p>.run`, `kinds`, `files`, `ignore`, `update`, `release_age`, plugin options | default | ✓ overrides, so CI and local runs agree | ✓ |
+| `plugins.<p>.run`, `kinds`, `files`, `ignore`, `update`, `release_age`, `moved_tags` (M4b-3), plugin options | default | ✓ overrides, so CI and local runs agree | ✓ |
 | `concurrency`, output format | ✓ | — | ✓ |
 | **`[limits]`**: `tag-list-pages` (1–100000, default 1000), `tag-list-mib` (1–4096, default 64), `response-mib` (1–4096, default 32): the caps of a tag list and of a response (D79) | **✓ only** | ✗ (exit 2) | ✓ (`PIN_TOOLKIT_TAG_LIST_PAGES`, `PIN_TOOLKIT_TAG_LIST_MIB`, `PIN_TOOLKIT_RESPONSE_MIB`; `--tag-list-pages`, `--tag-list-mib`, `--response-mib`) |
 | **`[hosts]`**: GitLab hosts that may receive tokens, which env var holds each token, helm repo URL → credential env names, CA file, registry aliases/mirrors | **✓ only** | ✗ (exit 2) | ✓ (`--gitlab-host`, `CI_SERVER_HOST`) |
@@ -1107,6 +1198,7 @@ S ≈ 1–2 tasks, M ≈ 3–4, L ≈ 5+. Each milestone gets its own plan in `d
 | G1 | done: gitlab-ci C3b `include: - component:`, literal hosts (alias → V1, D73) | M | yes (new targets) |
 | F3 | **done** (branch `f3`, F3.T1–T5 + review fixes; D74): native TLS roots + `SSL_CERT_FILE`/`SSL_CERT_DIR` + per-host `ca-file` (§8.4 as built); its `CI_JOB_TOKEN` half moved to M5d (D37) | S (built as M) | yes, documented |
 | M4b-2 | done (branch `m4b2`, commits `M4b2.T1`…`M4b2.T17`; D75–D77): component/include `--update` (GitLab tag list, all pages, `order_by=version` requested but not relied on), comment-aware re-pin from the version comment (`existing_comment`/`version_comment`), verify in `--check` (D14), GitLab tag `created_at` for release age, version comment appended after an existing comment (G1 review M2) | M | yes |
+| M4b-3 | done (branch `m4b3`, commits `M4b3.T1`…`M4b3.T26` and `M4b3.T13-fix`; D80–D85; plan `docs/plans/m4b3-moved-tag-guard.md`): moved-tag guard (exact/floating, block/warn/quiet, rules, `--accept-moved`, `-v`), GitLab Releases API dates and `release_age.undated`, Q3 text; T13 security-review fixes (registry digest header validated, release date max with the tag date, 403 text, class of prefixed versions) | M | yes |
 | M7 | gitlab-ci `helm-oci` (C5): script-line shell tokenizer, OCI chart resolver (`+`→`_`, Accept, helm config mediaType check) | M | new kind |
 | M8a | helm plugin skeleton + values images (H2, H3 digest-key form, O2) on `core::yaml` with template masking (§6.9) | M–L | new plugin |
 | M8b | Chart.yaml/requirements deps (H1): `HelmRepoClient` (pin-core feature `helm-repo`; index.yaml, gzip, per-run cache, relative `urls`), OCI chart tags, `ver::semver` constraints, follow-ups | L | new kind |
@@ -1115,7 +1207,7 @@ S ≈ 1–2 tasks, M ≈ 3–4, L ≈ 5+. Each milestone gets its own plan in `d
 | later | C6 classic `helm … repo/chart`, `sha:` value keys, template scan for `tag-digest`, `--refresh-lock` (shells out to `helm dependency update`), `include:integrity` | — | — |
 
 Order (D34): M4b-1 ✓ → S2 ✓ → M5a ✓ → M5b ✓ → M5c ✓ → M5c-y ✓ → M5d ✓ → M5f ✓ → M5e' ✓ → M6 ✓ → **DF1** → G1 ✓ → F3 ✓ →
-M4b-2 ✓ → M7 → M8a → M8b → M8c → M9. Real use comes before Helm (owner, 2026-11-10): what dogfooding finds
+M4b-2 ✓ → M4b-3 ✓ → M7 → M8a → M8b → M8c → M9. Real use comes before Helm (owner, 2026-11-10): what dogfooding finds
 shapes the core before the helm plugin builds on it. GitLab first (owner); distribution right after
 the minimal binary, so dogfooding uses the real install path. M5f precedes M5e' because M6 needs the
 GitHub repo, and M5e' precedes M6 because the HM module writes the global config.
@@ -1150,7 +1242,7 @@ GitHub repo, and M5e' precedes M6 because the HM module writes the global config
 | D11 | One file = one plugin. Overlapping splices → unresolved | my call | no conflict resolution needed |
 | D12 | Crates `pin-core`, `pin-gitlab-ci`, `pin-helm`, `pin-github-actions`, `pin-toolkit`. Aliases `pin-<plugin>`. **Changed:** no `pin-ci` legacy mode; `pin-ci` at most a plain alias of `pin-toolkit gitlab-ci` if cheap, else dropped; the README says which | my call; `pin-ci` part owner (2026-11-10) | short names; no users to stay compatible with |
 | D13 | Exit codes 0/1/2 (§6.5). **Changed:** no legacy 0/1 | my call; owner (2026-11-10) | no compatibility layer |
-| D14 | `--check` (dry-run + exit 1 on any change). Verify comment↔SHA from M4b-2. As built (M4b-2, D75): a pinned SHA with one version comment is re-resolved every run; a mismatch is a `pinned` row, so `--check` exits 1 | my call | CI gate (pinact precedent) |
+| D14 | `--check` (dry-run + exit 1 on any change). Verify comment↔SHA from M4b-2. As built (M4b-2, D75): a pinned SHA with one version comment is re-resolved every run; a mismatch is a `pinned` row, so `--check` exits 1. M4b-3: a moved exact git tag blocks (D80): `unresolved`, exit 1 in every mode | my call | CI gate (pinact precedent) |
 | D15 | JSON keeps pin-ci's shape and adds `schema_version`, `plugin`, `kind`, `plugins`, `follow_ups`. **Changed:** no byte-identity with pin-ci's JSON | my call; owner (2026-11-10) | continuity of design; stable from the first release |
 | D16 | Disabled kind → no row | my call | explicit user choice, not a silent skip |
 | D17 | TOML config, layering and merge rules as in §7.1. `version = 1`. Unknown keys are errors | my call | pinact/Renovate precedent |
@@ -1170,7 +1262,7 @@ GitHub repo, and M5e' precedes M6 because the HM module writes the global config
 | D31 | `GITLAB_TOKEN` only to the primary host (`--gitlab-host` > `CI_SERVER_HOST` > gitlab.com); other `gitlab-hosts` anonymous unless bound in global `[hosts]` (§7.3) | my call (builder check) | least privilege; repo config cannot widen it |
 | D32 | YAML discovery via the span-preserving `saphyr-parser` (S2: adopt with caveats); char→byte table, quoted-span re-scan, property skip, `{{ }}` masking (§6.9). Edits stay byte splices. Aliases/merge keys/`!reference` are not targets. Parse error → file error (as built: `ScanError` → `FileError::Parse`; exit 1 until M5d, then exit 2), no `discover.rs` fallback | owner (2026-11-10); parse-error rule my call | robust structure handling (flow, anchors, multi-doc) without giving up byte-exact edits; fixes R7–R9 |
 | D33 | No compatibility layer: no `pin-ci` legacy mode, legacy exit codes or JSON, legacy goldens, A/B script or compat tag. Snapshot tests replace goldens. Byte-exact, idempotent edits stay hard invariants with property tests | owner (2026-11-10) | never used in the real world; no users |
-| D34 | Order: M5a–c → M5c-y → M5d → M5f → M5e' → M6 → DF1 → G1 → F3 → M4b-2 → M7 → M8a–c → M9 (§10) | owner (2026-11-10); M5c-y, M5f/M5e' placement my call | real use before Helm; M6's HM module needs the global layer |
+| D34 | Order: M5a–c → M5c-y → M5d → M5f → M5e' → M6 → DF1 → G1 → F3 → M4b-2 → M4b-3 → M7 → M8a–c → M9 (§10) | owner (2026-11-10); M5c-y, M5f/M5e' placement my call | real use before Helm; M6's HM module needs the global layer |
 | D35 | Smaller config first: M5d reads repo `.pin-toolkit.toml` + env + CLI; the global layer, `[hosts]` and `config show --origin` come in M5e'. D18 holds from M5d: a repo file never binds credentials (global-only keys → exit 2) | owner (2026-11-10) | dogfood sooner; no window in which a repo can bind a token |
 | D36 | Resolvers (`oci`, `gitlab`, `helm-repo`, `github`) are pin-core cargo features, each built lazily on first use; plugin crates enable what they need; no extra crates (§6.2) | owner (2026-11-10) | `Ctx` is no god object; trimmed builds compile only the clients they use |
 | D37 | `CI_JOB_TOKEN` bound to `CI_SERVER_HOST` only, in M5d (pulled from F3, which keeps only native TLS roots) | my call | security fix: today it can reach gitlab.com; must hold before DF1 runs in CI |
@@ -1216,6 +1308,12 @@ GitHub repo, and M5e' precedes M6 because the HM module writes the global config
 | D77 | Release age for GitLab tags: the tag's `created_at`; null (lightweight tag) or unparseable → unknown → `release_age.unknown` (`allow`: eligible; `block`: not; `skipped (release age unknown ({host}; release_age.unknown = block))` when the newest candidate is unknown and nothing older qualifies). Guard iff `min_age_days > 0`. `pick_dated` (pin-core `ver::age`) is the shared double-pick | planner (M4b-2 plan); owner may revise (commit date / Releases API) | spec §6.8; the commit date can make a fresh release look old |
 | D78 | M4b-2 review fixes. Every commit id from a GitLab response (single tag/branch, job-token branch list, tag list) must be a 40-hex lowercase SHA (`git::is_commit_sha`), else `gitlab api: malformed response`: the row is `unresolved`, nothing is written (H1; an anonymous `gitlab-hosts` host is untrusted, D45, and the id becomes the pinned token verbatim). Tag list ≤ 1000 pages (100000 tags; raised from 100 pages by the `reg-tags-cap` follow-up, §14.1): a later page → `tag list: more than 100000 tags`; all pages' bodies together ≤ 64 MiB → `tag list: larger than 64 MiB in total`; a GitLab response body > 8 MiB → `gitlab api: response larger than 8 MiB` (L1: fail loud, never truncate). A 404 on tag-list page n > 1 → `gitlab api: tag list page {n} not found` (N3). A project or ref `.`/`..` → not found without a request (N5: the URL parser normalises dot segments, also `%2E`). Behaviour changes for existing users accepted (owner Q3/Q4; README "Behaviour changes (M4b-2)"): a one-word comment after a pinned SHA is read as its version (`# TODO` → `unresolved`), and a branch include (`ref: <sha>  # main`) is re-pinned whenever the branch moves, so `--check` can turn red where it passed before | main (M4b-2 review decisions) | server data is untrusted; loud errors over silent truncation |
 | D79 | Tag-list caps are configurable resource limits of the user's machine: `[limits]` in the global config (`tag-list-pages`, `tag-list-mib`, `response-mib`), `PIN_TOOLKIT_TAG_LIST_PAGES`/`_MIB`, `PIN_TOOLKIT_RESPONSE_MIB`, and `--tag-list-pages`/`--tag-list-mib`/`--response-mib`; precedence and invalid-value handling as `concurrency`; a repository file that sets `[limits]` is exit 2 (global-only, like `concurrency`). Defaults are the D76/D78 caps (1000 pages, 64 MiB per list, 32 MiB per response), single-sourced in `pin_core::run::Limits::default`. Error texts name the value and the key: `tag list: more than {N} pages (limits.tag-list-pages)`, `tag list: larger than {N} MiB in total (limits.tag-list-mib)`, `tag list: response larger than {N} MiB (limits.response-mib)` (registry); GitLab: `more than {N} pages (limits.tag-list-pages)`, `tag list: larger than {N} MiB in total (limits.tag-list-mib)`, `gitlab api: response larger than {N} MiB (limits.response-mib)`. The resolvers get the caps through `ResolverEnv.limits`; no process-env reads below the binary edge. | owner (reg-tags-cap brief), main, impl-limits-cfg | Resource limits belong to the machine, not to a repository (a repo could otherwise raise its own caps); the same layering as `concurrency` keeps one rule for operators |
+| D80 | M4b-3 moved-tag guard (owner Q1, rounds 2–3; §6.10). A pinned reference (image `…@sha256:`, or a component/include SHA with a version comment, D75) whose version now resolves to another id has moved. Class: `exact` = `ver::docker::parse` gives ≥ 3 numeric release parts (`1.2.3`, `v1.2.3`, `1.2.3-alpine`; also `V1.2.3` and a letters-only prefix ending in `-`/`_`, `release-1.2.3`, T13 review L3), else `floating` (`3.20`, `v1`, `latest`, no tag, branches). Action: `block` → `unresolved (tag moved: …)`, nothing written, exit 1; `warn` → re-pinned, `pinned` row with the reason and a stderr warning; `quiet` → re-pinned, `pinned` row whose reason is in JSON only and a `-v` note. Defaults, one constant each in `pin_core::moved`: git exact `block`, image exact `warn`, floating `quiet`. Reason `tag moved: {version} was {old}, now {new}` (ids: 12 hex, `sha256:` kept) + ` — possible supply-chain attack; verify it, then re-run with --accept-moved` / `; re-pinned ({source})` / `; updated to {tag}`; the prefix `tag moved: ` is the machine-readable marker (no new JSON key; `reason` may appear on `pinned`/`updated` rows) | owner, main, planner (M4b-3 plan) | moved git version tags are the tj-actions/changed-files attack (2025); Docker rebuilds even exact tags (Renovate: a digest update), so images warn |
+| D81 | Moved-tag settings: `[moved_tags] git_exact, image_exact, floating` = `block`/`warn`/`quiet`; `rules = [{ match = '<regex>', action = "…" }]`, ordered, unanchored regex search over the full reference (images `{host or docker.io}/{api repo}:{tag}`, components `{host}/{project}/{name}@{version}`, includes `{primary}/{project}@{ref}`), the first match beats the class setting; `--accept-moved` turns `block` into `warn` for one run (no env twin). Env `PIN_TOOLKIT_MOVED_{GIT_EXACT,IMAGE_EXACT,FLOATING}`. Repo, env and CLI layers (not global); `rules` replace across layers; an invalid regex is exit 2 (``{file}: moved_tags.rules[i].match: invalid regex `p` ``). `-v`/`--verbose` and `PIN_TOOLKIT_VERBOSITY=default/verbose` (the projects-policy design's names) show quiet moves as `pin-toolkit: note: {file}:{line}: {reason}`; warnings `pin-toolkit: warning: {file}:{line}: {reason}`; stderr order notes, file errors, warnings; stdout never depends on verbosity. pin-core depends on `regex` | owner (round 2), planner | the owner's setting + allow-list pattern; a per-run force must be deliberate |
+| D82 | Moved tags and `--update`: bumping a moved component/include to another tag writes that tag's SHA (no re-pin of the moved tag) and reports `tag moved: …; updated to {tag}` with a warning (a note when the action is `quiet`), never blocks; a release-age `Blocked` pick with a moved current applies the moved verdict instead of `skipped (release age …)`. Pinned images are never bumped (unchanged), so the verdict applies | owner C4, planner | the bump leaves the moved tag; a skip would hide the move with exit 0 |
+| D83 | Release dates for GitLab tags (owner Q2, C5; T13 review M1, orchestrator): requested iff `--update` ∧ the current version parses ∧ `min_age_days > 0` ∧ `release_age.releases` (default true), also when every candidate is dated: `GET /projects/:id/releases?order_by=created_at&sort=desc&per_page=100&page=n`, all pages via `x-next-page` under the tag list's `[limits]` caps (D79; page URLs from the base only, no URL from a release followed), memo `(host, project)` with errors, the same host gate, client and credential as the tag list (D37, D45). Release date = max(`created_at`, `released_at`): `released_at` is user-set (backdated historical releases), `created_at` is server-set. A candidate with a release dates as max(tag `created_at`, release date): an annotated tag's `created_at` is the client-set tagger date, so a backdated tag must not outrank a fresh release (M1); a name listed twice gets the max per entry, no rows added (N3). 404 on page 1 = no releases; 403 → `unresolved (releases: not readable (403) — the token needs read access to releases, or set release_age.releases = false)` (L1); other failures `unresolved (releases: …)` | owner, planner (M4b-3 plan; the list rather than one request per tag); main (T13 review M1, L1) | bounded requests per project; the reviewed paging of D76/D78; neither a backdated tag nor a backdated release passes the guard |
+| D84 | Still-undated tags: `release_age.undated = "unknown"` (default: `release_age.unknown` decides) or `"commit-date"` (the tag list's `commit.committed_date`, no extra request; author-controlled, hence opt-in). Precedence (T13 review M1, orchestrator): a release present → max(tag `created_at`, release date); else tag `created_at` → commit date (opt-in) → `release_age.unknown`. Env `PIN_TOOLKIT_RELEASE_AGE_RELEASES`, `PIN_TOOLKIT_RELEASE_AGE_UNDATED` | owner Q2, C5; main (M1) | the commit date can make a fresh tag look old |
+| D85 | Q3: a pinned SHA's one-word comment that names no tag or branch fails as before, with the reason extended: `{client text} — the comment "# {v}" after a pinned SHA is read as its version (--update would overwrite it); correct it, or move the note to its own line` (only for not-found; `git::REF_NOT_FOUND` is the one source of the client's text) | owner Q3 | loud and self-explaining |
 
 ## 13. Owner answers
 
@@ -1252,6 +1350,24 @@ Open for the owner: retiring the oracle, decided after DF1 (D29).
 
 - **G1 review (`.superpowers/sdd/2026-11-13-g1/code-review.md`), for M4b-2:** ~~M2 — a component line that already has a trailing comment (`…@1.0.0  # keep this note`) loses the human-readable version on pin (C3/C4 rule; README documents it); comment-aware re-pin (`existing_comment`) should append the version.~~ Done in M4b-2 (D75: `…@<sha>  # keep this note  # 1.0.0`). L1 — the idempotence property counts `#`, so a duplicate ref inside one coalesced comment is not caught (snapshots catch it); if closed, count refs in `check_comments_present` (`crates/pin-gitlab-ci/tests/common/mod.rs`), no uniqueness rule (`# 1.0.0, 1.0.0` is legitimate). L3 — `pin_ci`/`failing_ci` in `crates/pin-toolkit/tests/credentials.rs` duplicate existing helpers. Nit — the inputs-untouched discovery test lacks the single-map `include:` form. Fixed in G1: M1 (`templated reference`), L2, L4, README nit.
 - **M4b-2 review (`.superpowers/sdd/2026-11-13-m4b2/code-review.md`, D78):** done on branch `m4b2`: H1 + N1 (40-hex commit ids, no empty SHA), L1 (tag list ≤ 1000 pages and ≤ 64 MiB in total, bodies ≤ 8 MiB; first 100 pages, raised by `reg-tags-cap`), L2 (tag-list credential tests: `GITLAB_TOKEN` never on the untrusted host, a `[hosts]`-bound token only on its host), L3 (README "Behaviour changes (M4b-2)", D78), N2 (`order_by`/`sort` readable in debug lines), N3, N4 (any target on the line makes a version comment unattributable), N5 (deviation: not `%2E`-encoded as the review suggested — the URL parser treats `%2e` as a dot segment too — but not found without a request), N6 (`crlf_update_is_byte_exact`, a dedicated test instead of a fixture line, so no snapshot changes). **Open:** **Done (follow-up, branch `reg-tags-cap`):** the registry's `list_tags` (`crates/pin-core/src/oci/registry.rs`) has the same loud caps: ≤ 1000 pages (`tag list: more than 1000 pages`; first 100, raised to match Renovate), a `Link` next URL equal to an already requested URL → `tag list: paging loop at <url>` (registries page by `last=`, so a repeat is the loop signal; no increasing-number check), each body ≤ 8 MiB read in chunks (`tag list: response larger than 8 MiB`), all pages together ≤ 64 MiB (`tag list: larger than 64 MiB in total`; GitLab tag list likewise: ≤ 1000 pages, `more than 100000 tags`). Why: no silent truncation — oldest-first registries (GHCR, Quay, Chainguard) would hide the newest tags; Renovate reads up to 1000 pages for such hosts. Manifests unchanged. Tests: `crates/pin-core/tests/mock_registry.rs` (`list_tags_1000_pages_ok`, `list_tags_1001_pages_is_an_error`, `list_tags_paging_loop_is_an_error`, `list_tags_body_at_8_mib_is_ok`, `list_tags_body_over_8_mib_is_an_error`; unit: `list_tags_total_cap_is_loud`, `tag_list_limits` in `registry.rs`, `tags_total_cap_is_loud` in `gitlab.rs`).
+- **M4b-3 security review (T13, `.superpowers/sdd/2026-11-13-m4b3/code-review-t13.md`, table in `security-review.md`):**
+  done on branch `m4b3`: M1 (a candidate with a release dates as max(tag date, release date); releases fetched
+  under the guard also for dated candidates; D83/D84), M2 (the registry's `Docker-Content-Digest` is accepted only as
+  `sha256:` + 64 lowercase hex, `oci::image_ref::is_sha256_digest`, else `unresolved (malformed Docker-Content-Digest at
+  {path})`; it was spliced into CI files verbatim — the D78 rule for images), L1 (403 on the release list names both
+  fixes), L3 (`V1.2.3`, `release-1.2.3` are exact), N2 (`parse_rfc3339_unix` rejects signed fields), N3 (per-name max).
+  **Carried:**
+  - L2: GitLab pages (tags, releases, single refs) are parsed into a `serde_json::Value` tree; a page at the
+    `response-mib` cap (32 MiB) can take about 0.5 GiB. Fix: typed `Deserialize` structs that skip unknown keys.
+  - N1: `get_all_pages` reads every page before parsing (memory bounded by `limits.tag-list-mib`); after a
+    malformed page k the later pages are still requested (same origin, same credential). Optional: a per-page
+    parser closure to fail fast.
+  - Residual (M1): an annotated tag **without** a release dates by its tagger date alone, which its author sets;
+    `release_age.unknown` cannot see it. Only a server-set source would close it (none in the tag API).
+  - Residual (L3): tags outside docker versioning (`1.2.3+build`, `release.1.2.3`) are `floating`, so a move is
+    re-pinned quietly by default; a rule (`action = "block"`) covers known names.
+  - Release pages with very long notes can hit `limits.response-mib` → `unresolved (releases: gitlab api: response
+    larger than {N} MiB (limits.response-mib))`; escape hatch `release_age.releases = false` (plan Risk 3).
 - **Before M8 (M1):** `run::pin_file` checks overlap only between findings. Validate each finding's own splices (start ≤ end, no self-overlap) and mark the finding `unresolved` instead of panicking in `edit::apply` or corrupting the file.
 - **Done in M5d (M3):** D38 enforced: the raw clients and their constructors are `#[doc(hidden)] pub` only under pin-core `test-support` (fadf5c3), checked by `scripts/gate.sh` (761c591, review-2 L8); `RegError: Clone` for the memo (L4, 4ffff5f).
 - **Done in M5c-y:** R1 combined comment in byte order, not scan order (L1, 3a329b1; `run::ordered_splices` orders the splices by `(line, first edit offset)`, rows keep finding order); the missing overlap and lazy-resolver regression tests and the span-based byte-exact check in `tests/common/mod.rs` (L7, d5f4d58 and 3a329b1; `check_spans` ties every replacement to exactly one discovered span and checks the comment in byte order).
