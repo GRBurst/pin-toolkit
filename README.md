@@ -1221,7 +1221,7 @@ accepted and validated; planned kinds: `action`, `docker-action`,
   (human + JSON snapshots over the gitlab-ci fixtures).
 - `sh ci/smoke/smoke.sh [OUT_DIR]` — the GitLab smoke (needs network: gitlab.com,
   ECR Public): pins a copy of `ci/smoke/pins.yml` with `pin-toolkit` on `PATH`
-  (`PATH=$PWD/target/debug:$PATH sh ci/smoke/smoke.sh .tmp/smoke`), asserts four
+  (`PATH=$PWD/target/debug:$PATH sh ci/smoke/smoke.sh .tmp/smoke`), asserts five
   pins and a clean second `--check`. Set `CI_COMMIT_BRANCH` and `CI_COMMIT_SHA` to
   also assert the `main` pin against that commit.
 - `PIN_CI_LIVE=1 cargo test -p pin-toolkit --test live` — opt-in live smoke
