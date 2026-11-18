@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::run::{AgePolicy, Limits, UpdatePolicy};
 
 use crate::Process;
@@ -59,6 +60,14 @@ pub struct Layer {
     pub update_major: Option<bool>,
     pub min_age_days: Option<u32>,
     pub unknown_age: Option<AgePolicy>,
+    /// `[moved_tags]` (repo, env, CLI; D81): the class settings, the
+    /// rules (a higher layer's list replaces the lower ones) and
+    /// `--accept-moved`.
+    pub moved_git_exact: Option<MoveAction>,
+    pub moved_image_exact: Option<MoveAction>,
+    pub moved_floating: Option<MoveAction>,
+    pub moved_rules: Option<Vec<RuleSpec>>,
+    pub accept_moved: Option<bool>,
     pub concurrency: Option<usize>,
     /// `[limits]` (global file, env, CLI only; spec §7.2): the caps of
     /// [`Limits`], each set on its own.
@@ -104,6 +113,8 @@ pub struct PluginLayer {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Effective {
     pub update: UpdatePolicy,
+    /// The moved-tag guard as configured (D81); lib.rs compiles it.
+    pub moved: MovedSpec,
     pub concurrency: usize,
     /// The resource caps of the resolvers (`[limits]`).
     pub limits: Limits,
@@ -141,6 +152,16 @@ impl Effective {
                 // M4b-3: the [release_age] layers arrive in T19.
                 ..UpdatePolicy::default()
             },
+            moved: {
+                let d = MovedSpec::default();
+                MovedSpec {
+                    git_exact: acc.moved_git_exact.unwrap_or(d.git_exact),
+                    image_exact: acc.moved_image_exact.unwrap_or(d.image_exact),
+                    floating: acc.moved_floating.unwrap_or(d.floating),
+                    rules: acc.moved_rules.unwrap_or(d.rules),
+                    accept: acc.accept_moved.unwrap_or(d.accept),
+                }
+            },
             concurrency: acc.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
             limits: {
                 let d = Limits::default();
@@ -177,6 +198,11 @@ impl Layer {
         over(&mut self.update_major, &h.update_major);
         over(&mut self.min_age_days, &h.min_age_days);
         over(&mut self.unknown_age, &h.unknown_age);
+        over(&mut self.moved_git_exact, &h.moved_git_exact);
+        over(&mut self.moved_image_exact, &h.moved_image_exact);
+        over(&mut self.moved_floating, &h.moved_floating);
+        over(&mut self.moved_rules, &h.moved_rules);
+        over(&mut self.accept_moved, &h.accept_moved);
         over(&mut self.concurrency, &h.concurrency);
         over(&mut self.tag_list_pages, &h.tag_list_pages);
         over(&mut self.tag_list_mib, &h.tag_list_mib);
@@ -421,6 +447,18 @@ mod tests {
         l.plugins.entry("x".into()).or_default()
     }
 
+    /// A different action per layer (cycles through all three).
+    fn act(k: usize) -> MoveAction {
+        [MoveAction::Block, MoveAction::Warn, MoveAction::Quiet][k % 3]
+    }
+
+    fn rules(k: usize) -> Vec<RuleSpec> {
+        vec![RuleSpec {
+            pattern: format!("^r{k}"),
+            action: act(k),
+        }]
+    }
+
     fn fields() -> Vec<Field> {
         vec![
             Field {
@@ -461,6 +499,37 @@ mod tests {
                         }
                     )
                 },
+            },
+            Field {
+                name: "moved_git_exact",
+                set: |l, k| l.moved_git_exact = Some(act(k)),
+                get: |e| format!("{:?}", e.moved.git_exact),
+                want: |k| format!("{:?}", k.map_or(pin_core::moved::DEFAULT_GIT_EXACT, act)),
+            },
+            Field {
+                name: "moved_image_exact",
+                set: |l, k| l.moved_image_exact = Some(act(k)),
+                get: |e| format!("{:?}", e.moved.image_exact),
+                want: |k| format!("{:?}", k.map_or(pin_core::moved::DEFAULT_IMAGE_EXACT, act)),
+            },
+            Field {
+                name: "moved_floating",
+                set: |l, k| l.moved_floating = Some(act(k)),
+                get: |e| format!("{:?}", e.moved.floating),
+                want: |k| format!("{:?}", k.map_or(pin_core::moved::DEFAULT_FLOATING, act)),
+            },
+            Field {
+                name: "moved_rules",
+                set: |l, k| l.moved_rules = Some(rules(k)),
+                get: |e| format!("{:?}", e.moved.rules),
+                // Replace-merge: only the highest layer's list survives.
+                want: |k| format!("{:?}", k.map_or(vec![], rules)),
+            },
+            Field {
+                name: "accept_moved",
+                set: |l, k| l.accept_moved = Some(b(k)),
+                get: |e| e.moved.accept.to_string(),
+                want: |k| k.is_some_and(b).to_string(),
             },
             Field {
                 name: "concurrency",
@@ -631,6 +700,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The built-in moved-tag settings are pin-core's constants (D80).
+    #[test]
+    fn fold_moved_defaults_are_the_constants() {
+        use pin_core::moved::{DEFAULT_FLOATING, DEFAULT_GIT_EXACT, DEFAULT_IMAGE_EXACT};
+        let want = MovedSpec {
+            git_exact: DEFAULT_GIT_EXACT,
+            image_exact: DEFAULT_IMAGE_EXACT,
+            floating: DEFAULT_FLOATING,
+            rules: vec![],
+            accept: false,
+        };
+        assert_eq!(Effective::fold(&[]).moved, want);
+        assert_eq!(Effective::fold(&[Layer::default(), Layer::default()]).moved, want);
     }
 
     fn strings(v: &[&str]) -> Vec<String> {

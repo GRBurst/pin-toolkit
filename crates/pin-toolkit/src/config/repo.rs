@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
 use pin_core::run::{AgePolicy, valid_gitlab_host};
 use serde::Deserialize;
@@ -26,7 +27,44 @@ struct RepoFile {
     walk: Option<super::global::WalkTable>,
     update: Option<UpdateTable>,
     release_age: Option<ReleaseAgeTable>,
+    moved_tags: Option<MovedTagsTable>,
     plugins: Option<PluginsTable>,
+}
+
+/// `[moved_tags]` (M4b-3, D81).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MovedTagsTable {
+    git_exact: Option<ActionValue>,
+    image_exact: Option<ActionValue>,
+    floating: Option<ActionValue>,
+    rules: Option<Vec<RuleTable>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleTable {
+    #[serde(rename = "match")]
+    pattern: String,
+    action: ActionValue,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ActionValue {
+    Block,
+    Warn,
+    Quiet,
+}
+
+impl From<ActionValue> for MoveAction {
+    fn from(v: ActionValue) -> Self {
+        match v {
+            ActionValue::Block => MoveAction::Block,
+            ActionValue::Warn => MoveAction::Warn,
+            ActionValue::Quiet => MoveAction::Quiet,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -162,6 +200,27 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             AgeValue::Allow => AgePolicy::Allow,
             AgeValue::Block => AgePolicy::Block,
         });
+    }
+    if let Some(m) = file.moved_tags {
+        layer.moved_git_exact = m.git_exact.map(Into::into);
+        layer.moved_image_exact = m.image_exact.map(Into::into);
+        layer.moved_floating = m.floating.map(Into::into);
+        layer.moved_rules = m.rules.map(|rules| {
+            rules
+                .into_iter()
+                .map(|r| RuleSpec {
+                    pattern: r.pattern,
+                    action: r.action.into(),
+                })
+                .collect()
+        });
+        if let Some(rules) = &layer.moved_rules {
+            MovedPolicy::compile(MovedSpec {
+                rules: rules.clone(),
+                ..MovedSpec::default()
+            })
+            .map_err(|e| fatal(format!("moved_tags.{e}")))?;
+        }
     }
     let Some(plugins) = file.plugins else {
         return Ok(layer);
@@ -362,6 +421,47 @@ aliases = { stable = "https://charts.helm.sh/stable" }"#,
         assert_eq!(block.min_age_days, Some(7));
     }
 
+    #[test]
+    fn repo_moved_tags_parse() {
+        use pin_core::moved::{MoveAction, RuleSpec};
+        let text = r#"version = 1
+[moved_tags]
+git_exact = "warn"
+image_exact = "block"
+floating = "quiet"
+rules = [
+  { match = '^docker\.io/library/', action = "quiet" },
+  { match = '^gitlab\.com/', action = "block" },
+]
+"#;
+        let want = Layer {
+            moved_git_exact: Some(MoveAction::Warn),
+            moved_image_exact: Some(MoveAction::Block),
+            moved_floating: Some(MoveAction::Quiet),
+            moved_rules: Some(vec![
+                RuleSpec {
+                    pattern: r"^docker\.io/library/".into(),
+                    action: MoveAction::Quiet,
+                },
+                RuleSpec {
+                    pattern: r"^gitlab\.com/".into(),
+                    action: MoveAction::Block,
+                },
+            ]),
+            ..Layer::default()
+        };
+        assert_eq!(parse_text(text), Ok(want));
+        // An empty table sets nothing; `rules = []` sets an empty list.
+        assert_eq!(
+            parse_text("version = 1\n[moved_tags]\n"),
+            Ok(Layer::default())
+        );
+        let empty = parse_text("version = 1\n[moved_tags]\nrules = []\n").unwrap();
+        assert_eq!(empty.moved_rules, Some(vec![]));
+        // `--accept-moved` is a per-run flag, never a file key.
+        assert!(parse_text("version = 1\n[moved_tags]\naccept = true\n").is_err());
+    }
+
     /// `Exact` = the whole message; `Contains` = a toml/serde message.
     enum Want {
         Exact(&'static str),
@@ -444,6 +544,31 @@ aliases = { stable = "https://charts.helm.sh/stable" }"#,
             (
                 "version = 1\n[plugins.github-actions]\nfiles = [\"a{b\"]\n",
                 Contains("invalid glob `a{b` in plugins.github-actions.files: "),
+            ),
+            // M4b-3 `[moved_tags]` (D81).
+            (
+                "version = 1\n[moved_tags]\ngit_exact = \"allow\"\n",
+                Contains("unknown variant `allow`"),
+            ),
+            (
+                "version = 1\n[moved_tags]\nexact = \"block\"\n",
+                Contains("unknown field `exact`"),
+            ),
+            (
+                "version = 1\n[moved_tags]\nrules = [{ match = 'x' }]\n",
+                Contains("missing field `action`"),
+            ),
+            (
+                "version = 1\n[moved_tags]\nrules = [{ action = \"warn\" }]\n",
+                Contains("missing field `match`"),
+            ),
+            (
+                "version = 1\n[moved_tags]\nrules = [{ match = '(', action = \"warn\" }]\n",
+                Exact("moved_tags.rules[0].match: invalid regex `(`"),
+            ),
+            (
+                "version = 1\n[moved_tags]\nrules = [{ match = 'a', action = \"warn\" }, { match = 'b[', action = \"quiet\" }]\n",
+                Exact("moved_tags.rules[1].match: invalid regex `b[`"),
             ),
         ];
         for (text, want) in rows {
