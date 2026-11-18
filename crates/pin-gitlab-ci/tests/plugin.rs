@@ -642,6 +642,34 @@ async fn include_component_resolves_like_root_component() {
     }
 }
 
+/// G1 review M1: a literal host with a `$` in the project, name or version
+/// is `skipped (templated reference)` in both forms, like `include: ref: $X`:
+/// no request is sent (it would 404 and turn a green `--check` red).
+#[tokio::test]
+async fn component_templated_reference_skipped() {
+    let fakes = start_fakes().await;
+    for value in [
+        "gitlab.com/g/p/c@$CI_COMMIT_SHA",
+        "gitlab.com/g/p/c@${VERSION}",
+        "gitlab.com/g/p/c@$[[ inputs.version ]]",
+        "gitlab.com/$GROUP/p/c@1.0.0",
+        "gitlab.com/g/p/$NAME@1.0.0",
+    ] {
+        for text in [
+            format!("component: {value}\n"),
+            format!("include:\n  - component: {value}\n"),
+        ] {
+            let before = fakes.gitlab.received_requests().await.unwrap().len();
+            let f = resolve_one(&component_ctx(&fakes), &text).await;
+            assert_eq!(f.status, Status::Skipped, "{text:?}");
+            assert_eq!(f.reason.as_deref(), Some("templated reference"), "{text:?}");
+            assert!(f.edits.is_empty(), "{text:?}");
+            let after = fakes.gitlab.received_requests().await.unwrap().len();
+            assert_eq!(before, after, "{text:?}: request sent");
+        }
+    }
+}
+
 /// G1 (C3b): a block include item pins like the root form: the token span
 /// is replaced and `  # 1.0.0` is inserted at the line end.
 #[tokio::test]

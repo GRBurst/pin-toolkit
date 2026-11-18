@@ -103,6 +103,14 @@ async fn include_component_semantics_match_root_component() {
         let includes = rows_of(&v, |file| file == "i.gitlab-ci.yml");
         assert_eq!(roots.len(), V.len(), "{mode:?}");
         assert_eq!(includes, roots, "{mode:?}");
+        // review L4: keyed maps would hide duplicate rows
+        let include_rows = v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["file"] == "i.gitlab-ci.yml")
+            .count();
+        assert_eq!(include_rows, V.len(), "{mode:?}");
         for r in v["results"].as_array().unwrap() {
             if r["file"] == "i.gitlab-ci.yml" {
                 assert_eq!(r["kind"], "component", "{mode:?}");

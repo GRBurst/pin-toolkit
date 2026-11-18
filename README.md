@@ -879,7 +879,9 @@ The same run resolves and pins:
   `\t# comment` no longer includes the comment.
 
   A line that already has a trailing comment is left as-is (no second
-  comment is added).
+  comment is added). The original version is then not recorded: a
+  `component: …@1.0.0  # keep this note` becomes `…@<sha>  # keep this
+  note`. Put the note on its own line if you want the version comment.
 
 #### What gets skipped
 
@@ -900,12 +902,14 @@ Skipped targets are left untouched and keep the exit code `0`:
   `2024` (one numeric component) is catalog-managed; `1.2.3.4` is treated
   as a tag name.
 - **templated host** — a component whose host is a CI variable, in either
-  form: `component: $CI_SERVER_FQDN/…`, or the include item
-  `- component: $CI_SERVER_HOST/…` (GitLab's form for the instance's own
-  components): `skipped (templated host)`. Not resolved yet: no client is
-  built and no request is sent for it.
+  form: `component: $CI_SERVER_FQDN/…` (GitLab's documented form for the
+  instance's own components), or the include item
+  `- component: $CI_SERVER_HOST/…`: `skipped (templated host)`. Not
+  resolved yet: no client is built and no request is sent for it.
 - **templated references** — a ref value containing `$` (e.g.
-  `ref: ${CI_REF}`): `skipped (templated reference)`.
+  `ref: ${CI_REF}`), or a component with a literal host and a `$` in its
+  path or version (e.g. `gitlab.com/g/p/c@$[[ inputs.version ]]`):
+  `skipped (templated reference)`. No request is sent.
 - **unparseable references** — an image value that does not parse as an
   image reference (e.g. `$CI_REGISTRY_IMAGE:1`), or a component with no
   `@`, too few path segments, or an empty version:

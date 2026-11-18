@@ -31,8 +31,9 @@ fn is_catalog_managed(version: &str) -> bool {
 /// A component whose host segment is a CI variable (`$CI_SERVER_FQDN/…`,
 /// `${CI_SERVER_HOST}/…`): reported, never resolved or mapped (G1, D73;
 /// variable resolution V1 owns the alias).
+/// A value without `/` (`$X`) has no host segment (review L2).
 fn templated_host(value: &str) -> bool {
-    value.split('/').next().is_some_and(|h| h.contains('$'))
+    value.split_once('/').is_some_and(|(h, _)| h.contains('$'))
 }
 
 /// The finding skeleton for `t`: `reference` is the discovered value, `old`
@@ -111,6 +112,14 @@ pub(crate) async fn resolve_component(
         let reason = format!("host not enabled: {}", parts.host);
         return with(f, Status::Skipped, Some(reason));
     }
+    // A `$` after a literal host (`…@$CI_COMMIT_SHA`, `$[[ inputs.v ]]`):
+    // no request, like `include: ref: $X` (G1 review M1).
+    if [&parts.project, &parts.name, &parts.version]
+        .iter()
+        .any(|p| p.contains('$'))
+    {
+        return with(f, Status::Skipped, Some("templated reference".into()));
+    }
     if is_commit_sha(&parts.version) {
         return with(f, Status::Ok, None);
     }
@@ -178,7 +187,6 @@ mod tests {
             "$CI_SERVER_FQDN/g/p/c@1.0.0",
             "$CI_SERVER_HOST/g/p/c@1",
             "${CI_SERVER_FQDN}/g/p/c@1.0.0",
-            "$X",
         ] {
             assert!(templated_host(v), "{v}");
         }
@@ -186,6 +194,7 @@ mod tests {
             "gitlab.com/$G/c",
             "gitlab.com/g/p/c@$V",
             "gitlab.com/g/p/c",
+            "$X",
             "",
         ] {
             assert!(!templated_host(v), "{v}");
