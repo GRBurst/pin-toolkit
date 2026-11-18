@@ -62,6 +62,38 @@ fn malformed() -> Lookup {
     ))
 }
 
+fn malformed_err() -> GitLabError {
+    GitLabError::Unresolved("gitlab api: malformed response".to_string())
+}
+
+/// One tag-list page: a JSON array of `{name, commit: {id}, created_at}`
+/// (M4b-2). `created_at` null or unparseable → `None` (unknown age).
+fn parse_tags(body: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
+    let value: serde_json::Value = serde_json::from_str(body).map_err(|_| malformed_err())?;
+    let items = value.as_array().ok_or_else(malformed_err)?;
+    items
+        .iter()
+        .map(|t| {
+            let name = t.get("name").and_then(|n| n.as_str());
+            let commit = t
+                .get("commit")
+                .and_then(|c| c.get("id"))
+                .and_then(|i| i.as_str());
+            let (Some(name), Some(commit)) = (name, commit) else {
+                return Err(malformed_err());
+            };
+            Ok(crate::git::Tag {
+                name: name.to_string(),
+                commit: commit.to_string(),
+                created_unix: t
+                    .get("created_at")
+                    .and_then(|c| c.as_str())
+                    .and_then(crate::ver::age::parse_rfc3339_unix),
+            })
+        })
+        .collect()
+}
+
 /// Parse a 200 JSON body with a `commit.id` string.
 fn parse_commit_id(body: &str) -> Lookup {
     let value = match serde_json::from_str::<serde_json::Value>(body) {
@@ -200,6 +232,39 @@ impl GitLabClient {
         let sha = self.resolve_uncached(project, ref_name).await?;
         self.cache.lock().await.insert(key, sha.clone());
         Ok(sha)
+    }
+
+    /// All tags of `project` (M4b-2): `GET {base}/projects/{id}/repository/tags?order_by=version&sort=desc&per_page=100&page={n}`,
+    /// n = 1, then each `x-next-page` until it is absent or empty. Page URLs
+    /// come from `base_url` only (D71); there is no page cap. 404 →
+    /// `Unresolved("{project} not found")`; a body that is not an array, an
+    /// item without `name` or `commit.id`, or an `x-next-page` that is not an
+    /// integer > n → `gitlab api: malformed response`; other failures as
+    /// [`GitLabClient::resolve`]. `created_at` null/unparseable → `None`.
+    pub async fn tags(&self, project: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
+        let mut out = Vec::new();
+        let mut page: u32 = 1;
+        loop {
+            let url = format!(
+                "{}/projects/{}/repository/tags?order_by=version&sort=desc&per_page=100&page={page}",
+                self.base(),
+                url_encode(project)
+            );
+            let (body, next) = match self.get_page(&url).await {
+                Ok(Some(p)) => p,
+                Ok(None) => return Err(GitLabError::Unresolved(format!("{project} not found"))),
+                Err(Lookup::Error(e)) => return Err(e),
+                Err(_) => return Err(malformed_err()),
+            };
+            out.extend(parse_tags(&body)?);
+            match next.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                None => return Ok(out),
+                Some(n) => match n.parse::<u32>() {
+                    Ok(n) if n > page => page = n,
+                    _ => return Err(malformed_err()),
+                },
+            }
+        }
     }
 
     /// The resolution flow without the cache (plan constraint 7).
@@ -436,6 +501,275 @@ mod tests {
         assert_eq!(url_encode("a/b c"), "a%2Fb%20c");
         assert_eq!(url_encode("a-b_c.d~e"), "a-b_c.d~e");
         assert_eq!(url_encode("v1.0.0"), "v1.0.0");
+    }
+
+    use crate::git::Tag;
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const TAGS: &str = "/projects/g%2Fp/repository/tags";
+
+    fn item(name: &str, id: &str) -> serde_json::Value {
+        serde_json::json!({"name": name, "commit": {"id": id}, "created_at": null})
+    }
+
+    fn sha(n: u8) -> String {
+        format!("{n:040x}")
+    }
+
+    /// One page of the tag list: `page=n`, body `items`, `x-next-page`
+    /// header `next` (omitted when `None`).
+    async fn page(server: &MockServer, n: u32, items: serde_json::Value, next: Option<&str>) {
+        let mut resp = ResponseTemplate::new(200).set_body_json(items);
+        if let Some(next) = next {
+            resp = resp.insert_header("x-next-page", next);
+        }
+        if n == 1 {
+            // D71 plant target: a `Link` URL on another origin, never mounted.
+            resp = resp.insert_header(
+                "link",
+                "<http://127.0.0.1:9/api/v4/projects/g%2Fp/repository/tags?page=2>; rel=\"next\"",
+            );
+        }
+        Mock::given(method("GET"))
+            .and(path(TAGS))
+            .and(query_param("page", n.to_string()))
+            .respond_with(resp)
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    fn names(tags: &[Tag]) -> Vec<&str> {
+        tags.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn tags_follow_x_next_page() {
+        // The last page ends with an empty header, or without one.
+        for last in [Some(""), None] {
+            let server = MockServer::start().await;
+            page(
+                &server,
+                1,
+                serde_json::json!([item("3.0.0", &sha(1)), item("2.0.0", &sha(2))]),
+                Some("2"),
+            )
+            .await;
+            page(
+                &server,
+                2,
+                serde_json::json!([item("1.1.0", &sha(3))]),
+                Some("3"),
+            )
+            .await;
+            page(
+                &server,
+                3,
+                serde_json::json!([item("1.0.0", &sha(4))]),
+                last,
+            )
+            .await;
+            let c = GitLabClient::new(server.uri(), None, false);
+            let tags = c.tags("g/p").await.unwrap();
+            assert_eq!(
+                names(&tags),
+                ["3.0.0", "2.0.0", "1.1.0", "1.0.0"],
+                "{last:?}"
+            );
+            assert_eq!(tags[2].commit, sha(3));
+        }
+    }
+
+    #[tokio::test]
+    async fn tags_query_is_version_desc_per_page_100() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(TAGS))
+            .and(query_param("order_by", "version"))
+            .and(query_param("sort", "desc"))
+            .and(query_param("per_page", "100"))
+            .and(query_param("page", "1"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!([item("1.0.0", &sha(1))])),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let c = GitLabClient::new(format!("{}/", server.uri()), None, false);
+        assert_eq!(names(&c.tags("g/p").await.unwrap()), ["1.0.0"]);
+    }
+
+    #[tokio::test]
+    async fn tags_created_at_annotated_and_lightweight() {
+        let server = MockServer::start().await;
+        let body = serde_json::json!([
+            {"name": "1.0.0", "created_at": "2020-01-01T00:00:00.000+02:00",
+             "commit": {"id": sha(1), "created_at": "2019-06-01T00:00:00Z"}},
+            {"name": "1.1.0", "created_at": null,
+             "commit": {"id": sha(2), "created_at": "2019-06-01T00:00:00Z"}},
+            {"name": "1.2.0", "created_at": "yesterday",
+             "commit": {"id": sha(3), "created_at": "2019-06-01T00:00:00Z"}},
+            {"name": "1.3.0", "commit": {"id": sha(4)}}
+        ]);
+        page(&server, 1, body, None).await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        let created = crate::ver::age::parse_rfc3339_unix("2020-01-01T00:00:00.000+02:00");
+        assert!(created.is_some());
+        assert_eq!(
+            c.tags("g/p").await.unwrap(),
+            vec![
+                Tag {
+                    name: "1.0.0".into(),
+                    commit: sha(1),
+                    created_unix: created
+                },
+                Tag {
+                    name: "1.1.0".into(),
+                    commit: sha(2),
+                    created_unix: None
+                },
+                Tag {
+                    name: "1.2.0".into(),
+                    commit: sha(3),
+                    created_unix: None
+                },
+                Tag {
+                    name: "1.3.0".into(),
+                    commit: sha(4),
+                    created_unix: None
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn tags_404_names_the_project() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(TAGS))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        assert_eq!(
+            c.tags("g/p").await.unwrap_err().to_string(),
+            "g/p not found"
+        );
+    }
+
+    #[tokio::test]
+    async fn tags_malformed_bodies() {
+        let bodies = [
+            serde_json::json!({}),
+            serde_json::json!([{"name": "a"}]),
+            serde_json::json!([{"commit": {"id": "x"}}]),
+            serde_json::json!([{"name": "a", "commit": {}}]),
+        ];
+        for body in bodies {
+            let server = MockServer::start().await;
+            page(&server, 1, body.clone(), None).await;
+            let c = GitLabClient::new(server.uri(), None, false);
+            assert_eq!(
+                c.tags("g/p").await.unwrap_err().to_string(),
+                "gitlab api: malformed response",
+                "{body}"
+            );
+        }
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(TAGS))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        assert_eq!(
+            c.tags("g/p").await.unwrap_err().to_string(),
+            "gitlab api: malformed response"
+        );
+    }
+
+    #[tokio::test]
+    async fn tags_next_page_must_increase() {
+        // `1` on page 1 (a loop), a non-number, and a step back on page 2.
+        for (pages, next) in [(1, "1"), (1, "abc"), (1, "-2"), (2, "1")] {
+            let server = MockServer::start().await;
+            if pages == 2 {
+                page(
+                    &server,
+                    1,
+                    serde_json::json!([item("2.0.0", &sha(2))]),
+                    Some("2"),
+                )
+                .await;
+            }
+            page(
+                &server,
+                pages,
+                serde_json::json!([item("1.0.0", &sha(1))]),
+                Some(next),
+            )
+            .await;
+            let c = GitLabClient::new(server.uri(), None, false);
+            assert_eq!(
+                c.tags("g/p").await.unwrap_err().to_string(),
+                "gitlab api: malformed response",
+                "page {pages} next {next:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn tags_send_the_token_header() {
+        for (job, sent, absent) in [
+            (false, "PRIVATE-TOKEN", "JOB-TOKEN"),
+            (true, "JOB-TOKEN", "PRIVATE-TOKEN"),
+        ] {
+            let server = MockServer::start().await;
+            for (n, next) in [(1u32, Some("2")), (2, None)] {
+                let mut resp = ResponseTemplate::new(200).set_body_json(serde_json::json!([item(
+                    &format!("1.{n}.0"),
+                    &sha(n as u8)
+                )]));
+                if let Some(next) = next {
+                    resp = resp.insert_header("x-next-page", next);
+                }
+                Mock::given(method("GET"))
+                    .and(path(TAGS))
+                    .and(query_param("page", n.to_string()))
+                    .and(header(sent, "tok"))
+                    .respond_with(resp)
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+            }
+            let c = GitLabClient::new(server.uri(), Some("tok".into()), job);
+            assert_eq!(
+                names(&c.tags("g/p").await.unwrap()),
+                ["1.1.0", "1.2.0"],
+                "{sent}"
+            );
+            for r in server.received_requests().await.unwrap() {
+                assert!(!r.headers.contains_key(absent), "{absent} sent with {sent}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tags_401_maps_like_resolve() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let c = GitLabClient::new(server.uri(), Some("bad".into()), false);
+        let want = "gitlab api: 401 unauthorized (check GITLAB_TOKEN/CI_JOB_TOKEN)";
+        assert_eq!(
+            c.resolve("g/p", "v1.0.0").await.unwrap_err().to_string(),
+            want
+        );
+        assert_eq!(c.tags("g/p").await.unwrap_err().to_string(), want);
     }
 
     /// A 40-hex lowercase SHA is returned as-is with ZERO HTTP requests:
