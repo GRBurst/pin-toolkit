@@ -373,7 +373,7 @@ async fn execute(
 /// fragment, and every query value whose name is outside the allow-list
 /// printed as `REDACTED` (names compared decoded).
 pub(crate) fn redact_url(url: &reqwest::Url) -> String {
-    const KEEP: [&str; 8] = [
+    const KEEP: [&str; 10] = [
         "service",
         "scope",
         "page_size",
@@ -382,6 +382,8 @@ pub(crate) fn redact_url(url: &reqwest::Url) -> String {
         "n",
         "last",
         "search",
+        "order_by",
+        "sort",
     ];
     let mut out = url.clone();
     // Both fail only for URLs without a host, which have no userinfo.
@@ -676,6 +678,11 @@ mod tests {
             (
                 "https://h/t?n=1000&last=z&per_page=5&page_size=9&search=m",
                 "https://h/t?n=1000&last=z&per_page=5&page_size=9&search=m",
+            ),
+            // Review N2: the GitLab tag list's query reads as sent.
+            (
+                "https://h/t?order_by=version&sort=desc&per_page=100&page=2",
+                "https://h/t?order_by=version&sort=desc&per_page=100&page=2",
             ),
             (
                 "https://h/t?access_token=a&refresh_token=b&account=c",

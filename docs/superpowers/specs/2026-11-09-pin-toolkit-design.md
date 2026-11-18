@@ -872,7 +872,7 @@ with the prefix `pin-toolkit: debug: `: `http {METHOD} {url} -> {code}` (+ `www-
 `retry …`, `cooldown …`, `creds {host}/{repo}: {source}` or `none (searched: …)`,
 `helper docker-credential-{name} for {server}: {reason}`, `creds gitlab {host}: …`.
 - `{url}` = `redact_url` over `reqwest::Url`: userinfo and fragment dropped, every query value outside
-  `{service, scope, page_size, page, per_page, n, last, search}` printed as `REDACTED` (also in a
+  `{service, scope, page_size, page, per_page, n, last, search, order_by, sort}` printed as `REDACTED` (also in a
   `www-authenticate` realm).
 - `{www}`: control and invisible-format (bidi) characters → `?`, cut to 512 bytes on a char boundary.
 - Never printed: request headers (`Authorization`, `PRIVATE-TOKEN`, `JOB-TOKEN`), request or response

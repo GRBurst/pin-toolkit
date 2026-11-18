@@ -763,8 +763,8 @@ one line.
 
 - An `http` line names the **request** URL, before any redirect, without
   user info or fragment; every query value except `service`, `scope`,
-  `page_size`, `page`, `per_page`, `n`, `last` and `search` is printed
-  as `REDACTED`. A `www-authenticate` value has control, bidi and
+  `page_size`, `page`, `per_page`, `n`, `last`, `search`, `order_by` and
+  `sort` is printed as `REDACTED`. A `www-authenticate` value has control, bidi and
   invisible format characters replaced by `?`, the query values of its
   `realm` URL redacted by the same rule (`realm="…/token?account=REDACTED"`),
   and is cut at 512 bytes. A network error after a followed redirect
