@@ -10,7 +10,7 @@ use pin_core::plugin::{
     Finding, ImagePaths, KindSet, KindSpec, Plugin, PluginMeta, RefPatterns, ScanError, Selection,
     Source,
 };
-use pin_core::report::Status;
+use pin_core::report::{Notice, Status};
 use pin_core::run::{Ctx, FileError, ResolverEnv, RunOptions, pin_file};
 
 static KINDS: [KindSpec; 1] = [KindSpec {
@@ -132,6 +132,7 @@ fn finding(line: usize, status: Status, edits: Vec<Splice>) -> Finding {
         reason: None,
         edits,
         follow_up: None,
+        notice: Notice::Plain,
     }
 }
 
@@ -288,6 +289,35 @@ async fn overlap_drops_follow_up() {
         assert_eq!(r.status, Status::Unresolved);
         assert_eq!(r.follow_up, None);
     }
+    cleanup(&p);
+}
+
+/// M4b-3: the finding's notice reaches the row; an overlap row's internal
+/// reason is plain again (never hidden as quiet).
+#[tokio::test]
+async fn pin_file_keeps_notice() {
+    let p = scratch("notice", TEXT);
+    let mut warn = finding(0, Status::Pinned, vec![Splice::replace(7, 15, "pinned00")]);
+    warn.reason = Some("tag moved: x".into());
+    warn.notice = Notice::Warn;
+    let mut quiet = finding(1, Status::Ok, vec![]);
+    quiet.reason = Some("tag moved: y".into());
+    quiet.notice = Notice::Quiet;
+    let rows = pin_file(&Fake::new(vec![warn, quiet]), &ctx(), &p, &on(), &opts(4))
+        .await
+        .unwrap();
+    assert_eq!(rows[0].notice, Notice::Warn);
+    assert_eq!(rows[1].notice, Notice::Quiet);
+    cleanup(&p);
+
+    let p = scratch("notice-overlap", TEXT);
+    let mut a = finding(0, Status::Pinned, vec![Splice::replace(5, 10, "aaaaa")]);
+    a.notice = Notice::Quiet;
+    let b = finding(0, Status::Pinned, vec![Splice::replace(8, 12, "bbbb")]);
+    let rows = pin_file(&Fake::new(vec![a, b]), &ctx(), &p, &on(), &opts(4))
+        .await
+        .unwrap();
+    assert!(rows.iter().all(|r| r.notice == Notice::Plain), "{rows:?}");
     cleanup(&p);
 }
 

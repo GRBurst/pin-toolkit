@@ -2,7 +2,7 @@ mod common;
 
 use common::driver::{PinFilesError, PinOptions, exit_code, outcome, pin_files};
 use pin_core::oci::RegistryClient;
-use pin_core::report::{Report, Row, Status};
+use pin_core::report::{Notice, Report, Row, Status};
 use std::path::PathBuf;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -331,6 +331,7 @@ fn row() -> Row {
         status: Status::Skipped,
         reason: Some("r".into()),
         follow_up: None,
+        notice: Notice::Plain,
     }
 }
 

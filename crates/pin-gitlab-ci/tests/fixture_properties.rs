@@ -11,7 +11,7 @@ mod common;
 use common::*;
 use pin_core::edit::Splice;
 use pin_core::plugin::Finding;
-use pin_core::report::{Report, Row, Status};
+use pin_core::report::{Notice, Report, Row, Status};
 
 /// A pinned row on `line` (1-based) turning `old` into `new`.
 fn row(line: usize, old: &str, new: &str) -> Row {
@@ -26,6 +26,7 @@ fn row(line: usize, old: &str, new: &str) -> Row {
         status: Status::Pinned,
         reason: None,
         follow_up: None,
+        notice: Notice::Plain,
     }
 }
 
@@ -203,6 +204,7 @@ fn finding(line: usize, old: &str, edits: Vec<Splice>) -> Finding {
         reason: None,
         edits,
         follow_up: None,
+        notice: Notice::Plain,
     }
 }
 

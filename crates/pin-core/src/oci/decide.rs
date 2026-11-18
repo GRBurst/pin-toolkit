@@ -6,7 +6,7 @@ use crate::edit::Splice;
 use crate::oci::registry::RegError;
 use crate::oci::{ImageRef, splice_update, splice_value};
 use crate::plugin::Finding;
-use crate::report::Status;
+use crate::report::{Notice, Status};
 use crate::run::{AgePolicy, Ctx};
 use crate::ver::age::is_old_enough;
 use crate::ver::docker as versioning;
@@ -153,6 +153,7 @@ pub async fn pin_inline_image(
         reason: None,
         edits: Vec::new(),
         follow_up: None,
+        notice: Notice::Plain,
     };
     let r = match ImageRef::parse(value) {
         Ok(r) => r,

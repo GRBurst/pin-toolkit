@@ -61,9 +61,14 @@ pub struct Row {
     pub old: String,
     pub new: Option<String>,
     pub status: Status,
-    /// Present for skipped/unresolved.
+    /// Present for skipped/unresolved; also moved-tag notices on
+    /// pinned/updated rows (M4b-3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// How `reason` reaches a human (not in JSON): `Quiet` hides it in
+    /// [`Report::render_human`].
+    #[serde(skip)]
+    pub notice: Notice,
     /// The finding's follow-up note; collected into [`Report::follow_ups`].
     #[serde(skip)]
     pub follow_up: Option<String>,
@@ -199,6 +204,7 @@ impl Report {
     /// summary line, then one `{plugin}: …` summary line per plugin when
     /// more than one plugin ran ([`Report::ran`]), then the follow-ups:
     /// `{file}:{line}  {plugin}:{kind}  {status}{ (reason)}  {old} -> {new or "-"}  # {reference}`
+    /// (a [`Notice::Quiet`] reason is left out: JSON only)
     /// `pinned: {n}, ok: {n}, updated: {n}, skipped: {n}, unresolved: {n}`
     /// `{plugin}: pinned: {n}, …`
     /// `follow-up: {text}`
@@ -209,9 +215,11 @@ impl Report {
     pub fn render_human(&self) -> String {
         let mut out = String::new();
         for r in &self.results {
-            let status = match &r.reason {
-                Some(reason) => format!("{} ({})", r.status, escape(reason)),
-                None => r.status.to_string(),
+            let status = match (&r.reason, r.notice) {
+                (Some(reason), n) if n != Notice::Quiet => {
+                    format!("{} ({})", r.status, escape(reason))
+                }
+                _ => r.status.to_string(),
             };
             let new = r.new.as_deref().unwrap_or("-");
             out.push_str(&format!(
@@ -274,6 +282,7 @@ mod tests {
                 status: Status::Pinned,
                 reason: None,
                 follow_up: None,
+                notice: Notice::Plain,
             },
             Row {
                 plugin: "gitlab-ci",
@@ -286,6 +295,7 @@ mod tests {
                 status: Status::Updated,
                 reason: None,
                 follow_up: None,
+                notice: Notice::Plain,
             },
             Row {
                 plugin: "gitlab-ci",
@@ -298,6 +308,7 @@ mod tests {
                 status: Status::Skipped,
                 reason: Some("registry not enabled: ghcr.io".into()),
                 follow_up: None,
+                notice: Notice::Plain,
             },
         ]);
         let expected = "ci/.gitlab-ci.yml:2  gitlab-ci:image  pinned  alpine:3.20 -> alpine:3.20@sha256:abc  # alpine:3.20\n\
@@ -324,6 +335,7 @@ mod tests {
             status: Status::Unresolved,
             reason: Some("bad \u{202e}ref".into()),
             follow_up: None,
+            notice: Notice::Plain,
         }]);
         r.follow_ups.push("see\x1b[2J".into());
         let esc = "evil\\u{1b}]0;PWNED\\u{7}.example/x:1";
@@ -372,6 +384,7 @@ mod tests {
             status: Status::Unresolved,
             reason: Some("boom".into()),
             follow_up: None,
+            notice: Notice::Plain,
         }]);
         let v: serde_json::Value = serde_json::from_str(&r.to_json()).unwrap();
         assert_eq!(v["summary"]["unresolved"], 1);
@@ -380,6 +393,37 @@ mod tests {
         assert_eq!(v["results"][0]["plugin"], "gitlab-ci");
         assert_eq!(v["results"][0]["kind"], "image");
         assert_eq!(v["plugins"]["gitlab-ci"]["summary"]["unresolved"], 1);
+    }
+
+    /// M4b-3: a quiet moved-tag reason is JSON only; warn and plain
+    /// reasons stay in the human row.
+    #[test]
+    fn human_hides_quiet_reason_json_keeps_it() {
+        let pinned = |notice| Row {
+            reason: Some("tag moved: why".into()),
+            new: Some("new".into()),
+            old: "old".into(),
+            reference: "ref".into(),
+            notice,
+            ..row_of("p", Status::Pinned, None)
+        };
+        let quiet = Report::new(vec![pinned(Notice::Quiet)]);
+        assert_eq!(
+            quiet.render_human().lines().next(),
+            Some("f:1  p:k  pinned  old -> new  # ref")
+        );
+        let v: serde_json::Value = serde_json::from_str(&quiet.to_json()).unwrap();
+        assert_eq!(v["results"][0]["reason"], "tag moved: why");
+        for notice in [Notice::Warn, Notice::Plain] {
+            let r = Report::new(vec![pinned(notice)]);
+            assert_eq!(
+                r.render_human().lines().next(),
+                Some("f:1  p:k  pinned (tag moved: why)  old -> new  # ref"),
+                "{notice:?}"
+            );
+            let v: serde_json::Value = serde_json::from_str(&r.to_json()).unwrap();
+            assert_eq!(v["results"][0]["reason"], "tag moved: why", "{notice:?}");
+        }
     }
 
     /// The keys of a pretty-printed JSON object, in order (lines indented
@@ -496,6 +540,7 @@ mod tests {
             status,
             reason: None,
             follow_up: follow_up.map(String::from),
+            notice: Notice::Plain,
         }
     }
 

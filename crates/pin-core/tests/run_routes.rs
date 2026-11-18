@@ -8,7 +8,7 @@ use pin_core::edit::{Splice, apply};
 use pin_core::plugin::{
     Finding, KindSet, KindSpec, Plugin, PluginMeta, ScanError, Selection, Source,
 };
-use pin_core::report::{ErrorEntry, Status};
+use pin_core::report::{ErrorEntry, Notice, Status};
 use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, run};
 
 static KINDS: [KindSpec; 1] = [KindSpec {
@@ -63,6 +63,7 @@ fn pinned(follow_up: Option<&str>) -> Finding {
         reason: None,
         edits: vec![Splice::replace(7, 15, "pinned")],
         follow_up: follow_up.map(String::from),
+        notice: Notice::Plain,
     }
 }
 

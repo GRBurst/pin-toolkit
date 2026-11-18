@@ -12,7 +12,7 @@ use std::task::Poll;
 use tokio::sync::Semaphore;
 
 use crate::edit::Splice;
-use crate::report::Status;
+use crate::report::{Notice, Status};
 use crate::run::Ctx;
 use crate::text::LineIndex;
 
@@ -223,6 +223,8 @@ pub struct Finding {
     pub edits: Vec<Splice>,
     /// E.g. `helm dependency update charts/app` (M8b; dropped by `pin_file`).
     pub follow_up: Option<String>,
+    /// How `reason` reaches a human (M4b-3 moved-tag notices).
+    pub notice: Notice,
 }
 
 /// The file does not parse (§6.9): no partial targets.

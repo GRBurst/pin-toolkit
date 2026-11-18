@@ -7,7 +7,7 @@ use std::ops::Range;
 use pin_core::edit::{Splice, comment_insert, requote, version_comment};
 use pin_core::git::is_commit_sha;
 use pin_core::plugin::{Finding, Source};
-use pin_core::report::Status;
+use pin_core::report::{Notice, Status};
 use pin_core::run::{Ctx, UpdatePolicy};
 use pin_core::ver::age::{Pick, pick_dated};
 use pin_core::ver::docker;
@@ -54,6 +54,7 @@ fn base(src: &Source<'_>, t: &PinTarget, kind: &'static str) -> Finding {
         reason: None,
         edits: Vec::new(),
         follow_up: None,
+        notice: Notice::Plain,
     }
 }
 

@@ -24,7 +24,7 @@ use crate::oci::ImageRef;
 #[cfg(feature = "oci")]
 use crate::oci::registry::{Creds, RegError, RegistryClient};
 use crate::plugin::{DynPlugin, Finding, Selection};
-use crate::report::{ErrorEntry, Report, Row, Status};
+use crate::report::{ErrorEntry, Notice, Report, Row, Status};
 use crate::secret::{Redacted, redact};
 
 /// `release_age.unknown` (spec §6.8): what the release-age guard does when
@@ -1125,6 +1125,7 @@ pub async fn pin_file(
             new: f.new,
             status: f.status,
             reason: f.reason,
+            notice: f.notice,
             follow_up: f.follow_up,
         })
         .collect())
@@ -1183,6 +1184,7 @@ fn mark_overlaps(findings: &mut [Finding]) {
             f.new = None;
             f.edits.clear();
             f.follow_up = None;
+            f.notice = Notice::Plain;
         }
     }
 }
@@ -1244,6 +1246,7 @@ mod resolver_tests {
                 reason: None,
                 edits: vec![],
                 follow_up: None,
+                notice: Notice::Plain,
             }
         }
     }
