@@ -432,3 +432,45 @@ async fn live_ghcr() {
         "tool digest != crane digest for {REF} (a :latest move between the two calls? re-run)"
     );
 }
+
+/// M4b-2 (spec D76, D77): the real gitlab.com tag list of a CI/CD Catalog
+/// component project, anonymous. It contains `2.4.0`, whose list
+/// `commit.id` equals the single-tag lookup, and no tag date lies in the
+/// future.
+#[tokio::test]
+async fn live_gitlab_component_tags() {
+    if std::env::var("PIN_CI_LIVE").is_err() {
+        eprintln!("SKIP live (set PIN_CI_LIVE=1)");
+        return;
+    }
+    const PROJECT: &str = "components/secret-detection";
+    let ctx = pin_core::run::Ctx::new(
+        Default::default(),
+        pin_core::run::now_unix(),
+        pin_core::run::ResolverEnv::default(),
+    );
+    let tags = ctx
+        .gitlab_tags(None, PROJECT)
+        .await
+        .expect("anonymous tag list of a public project");
+    let t = tags
+        .iter()
+        .find(|t| t.name == "2.4.0")
+        .unwrap_or_else(|| panic!("2.4.0 in {} tags", tags.len()));
+    let sha = ctx
+        .gitlab_resolve(None, PROJECT, "2.4.0")
+        .await
+        .expect("single-tag lookup");
+    assert_eq!(t.commit, sha);
+    let now = pin_core::run::now_unix();
+    for t in &tags {
+        if let Some(c) = t.created_unix {
+            assert!(c <= now, "{} created {c} > now {now}", t.name);
+        }
+    }
+    eprintln!(
+        "live gitlab: {} tags, {} without created_at",
+        tags.len(),
+        tags.iter().filter(|t| t.created_unix.is_none()).count()
+    );
+}
