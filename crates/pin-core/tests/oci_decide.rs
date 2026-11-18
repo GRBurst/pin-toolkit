@@ -244,7 +244,7 @@ async fn unknown_age_block_without_candidate_pins() {
     hub.verify().await;
 }
 
-// ---- M4b-3 moved-tag guard (D79/D80) ----
+// ---- M4b-3 moved-tag guard (D80/D81) ----
 
 /// A pinned digest that no tag resolves to.
 fn z() -> String {
@@ -364,7 +364,7 @@ async fn moved_image_accept_turns_block_into_warn() {
     assert_eq!(d, repin(reason, Notice::Warn));
 }
 
-/// Pinned images are never bumped (D81): under `--update` a moved exact
+/// Pinned images are never bumped (D82): under `--update` a moved exact
 /// image gets the default verdict and the tag list is never asked.
 #[tokio::test]
 async fn moved_image_pinned_never_bumped_under_update() {

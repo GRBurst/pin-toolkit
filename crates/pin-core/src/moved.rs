@@ -1,4 +1,4 @@
-//! Moved references (M4b-3, spec §6.10, D79–D81): a pinned reference whose
+//! Moved references (M4b-3, spec §6.10, D80–D82): a pinned reference whose
 //! version now resolves to another id. Pure: no I/O.
 
 use crate::report::Notice;
@@ -46,13 +46,13 @@ impl MoveClass {
     }
 }
 
-/// Owner round 3 (D79). One constant per default; the toolkit fold,
+/// Owner round 3 (D80). One constant per default; the toolkit fold,
 /// `config show` and the README take them from here.
 pub const DEFAULT_GIT_EXACT: MoveAction = MoveAction::Block;
 pub const DEFAULT_IMAGE_EXACT: MoveAction = MoveAction::Warn;
 pub const DEFAULT_FLOATING: MoveAction = MoveAction::Quiet;
 
-/// The machine-readable start of every moved reason (D79).
+/// The machine-readable start of every moved reason (D80).
 pub const MOVED_PREFIX: &str = "tag moved: ";
 
 /// One `[moved_tags] rules` entry as configured.
@@ -174,7 +174,7 @@ impl MovedPolicy {
         }
     }
 
-    /// `--update` leaves the moved `m` for tag `to` (D81): never blocks.
+    /// `--update` leaves the moved `m` for tag `to` (D82): never blocks.
     pub fn bumped(&self, m: &Move<'_>, to: &str) -> (String, Notice) {
         let (a, _) = self.action(m.family, m.class, m.full_ref);
         (format!("{}; updated to {to}", head(m)), notice_of(a))

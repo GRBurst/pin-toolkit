@@ -831,7 +831,7 @@ async fn repin_component_matching_comment_is_ok() {
     );
 }
 
-/// D14, M4b-3 (owner Q1/round 3, D79): the exact tag named by the comment
+/// D14, M4b-3 (owner Q1/round 3, D80): the exact tag named by the comment
 /// moved → blocked by default: `unresolved`, nothing is edited.
 #[tokio::test]
 async fn repin_component_moved_exact_tag_is_blocked() {
@@ -881,7 +881,7 @@ async fn repin_include_flow_comment() {
     );
 }
 
-// ── M4b-3 T6: moved-tag guard on the pin path (D79, D80) ────────────
+// ── M4b-3 T6: moved-tag guard on the pin path (D80, D81) ────────────
 
 fn moved(spec: MovedSpec) -> MovedPolicy {
     MovedPolicy::compile(spec).unwrap()
@@ -1470,7 +1470,7 @@ async fn age_guard_off_by_default() {
     assert_updated_to(&f, "gitlab.com/g/light/c@", "g%2Flight", "1.1.0");
 }
 
-// ── M4b-3 T7: moved-tag guard on the update path (D81) ──────────────
+// ── M4b-3 T7: moved-tag guard on the update path (D82) ──────────────
 
 /// `component: gitlab.com/g/p/moved@{SHA0}  # 1.1.0` (1.1.0 resolves to
 /// S(g%2Fp, 1.1.0) ≠ SHA0: the current tag has moved).
@@ -1605,7 +1605,7 @@ async fn update_age_blocked_unmoved_still_skips() {
     assert_eq!(f.notice, Notice::Plain);
 }
 
-// ── M4b-3 T8: Q3 — a comment-derived not-found names the comment (D84) ──
+// ── M4b-3 T8: Q3 — a comment-derived not-found names the comment (D85) ──
 
 /// A Ctx whose GitLab `gitlab.com` (primary) is the server at `uri`.
 fn ctx_at(uri: String) -> Ctx {

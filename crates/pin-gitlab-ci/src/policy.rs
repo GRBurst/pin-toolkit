@@ -110,7 +110,7 @@ enum RefDecision {
         note: Option<(String, Notice)>,
     },
     /// `--update`: bump to tag `version` at `sha` (from the tag list);
-    /// `note` = the moved-tag notice when the current tag had moved (D81).
+    /// `note` = the moved-tag notice when the current tag had moved (D82).
     Update {
         version: String,
         sha: String,
@@ -120,7 +120,7 @@ enum RefDecision {
     Skip(String),
 }
 
-/// Q3 (D84): a comment-derived version that does not exist names the
+/// Q3 (D85): a comment-derived version that does not exist names the
 /// comment; every other error is passed through unchanged.
 fn comment_hint(e: String, cur: &Current<'_>) -> String {
     if cur.pinned.is_some() && e.ends_with(pin_core::git::REF_NOT_FOUND) {
@@ -136,11 +136,11 @@ fn comment_hint(e: String, cur: &Current<'_>) -> String {
 /// Resolve `cur.version` on GitLab `host` (`None` = primary); under
 /// `update.enabled` a version-like `cur.version` is bumped over the tag list
 /// with the image rules and the release-age guard (spec D76, D77). A pinned
-/// SHA whose version now resolves elsewhere has moved (M4b-3, D79): `moved`
+/// SHA whose version now resolves elsewhere has moved (M4b-3, D80): `moved`
 /// decides on `{full}@{version}` (block → `Err`, else a re-pin with a
 /// note); a bump away from a moved tag never blocks, it carries
 /// [`MovedPolicy::bumped`], and a bump blocked by the release age falls back
-/// to the move's verdict (D81). The policies are parameters (not `ctx.update`/`ctx.moved`) so a
+/// to the move's verdict (D82). The policies are parameters (not `ctx.update`/`ctx.moved`) so a
 /// per-target policy can be passed later.
 async fn decide_ref(
     ctx: &Ctx,

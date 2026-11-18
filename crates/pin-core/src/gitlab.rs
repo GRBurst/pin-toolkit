@@ -115,7 +115,7 @@ fn parse_tags(body: &str) -> Result<Vec<crate::git::Tag>, GitLabError> {
 /// One release-list page: a JSON array of objects with a string
 /// `tag_name` (else the page is malformed) → (tag, the later of the
 /// parseable `created_at` and `released_at`); neither parseable → no entry.
-/// Only these three fields are read (D82).
+/// Only these three fields are read (D83).
 fn parse_releases(body: &str) -> Result<Vec<(String, i64)>, GitLabError> {
     let value: serde_json::Value = serde_json::from_str(body).map_err(|_| malformed_err())?;
     let items = value.as_array().ok_or_else(malformed_err)?;
@@ -318,7 +318,7 @@ impl GitLabClient {
         Ok(out)
     }
 
-    /// Release dates of `project` (M4b-3, D82):
+    /// Release dates of `project` (M4b-3, D83):
     /// `GET {base}/projects/{id}/releases?order_by=created_at&sort=desc&per_page=100&page={n}`
     /// over [`GitLabClient::get_all_pages`] (`release list`; the client's
     /// [`Limits`], as the tag list);
@@ -1192,7 +1192,7 @@ mod tests {
         assert_eq!(Limits::default().response_mib, 32);
     }
 
-    // ── M4b-3 T11: the release list (D82, §G.4) ──────────────────────
+    // ── M4b-3 T11: the release list (D83, §G.4) ──────────────────────
 
     const RELEASES: &str = "/projects/g%2Fp/releases";
 
@@ -1487,6 +1487,72 @@ mod tests {
                     "gitlab api: response larger than 1 MiB (limits.response-mib)"
                 );
             }
+        }
+    }
+
+    /// [limits] (reg-tags-cap): the release list obeys the tag list's total
+    /// cap (`tag_list_mib`): two pages of 600 KiB fit 2 MiB, not 1 MiB; the
+    /// text names the list and the key.
+    #[tokio::test]
+    async fn releases_total_cap_is_loud() {
+        const PAGE: usize = 600 * 1024;
+        let head = r#"[{"tag_name": "1.0.0", "created_at": "2020-01-01T00:00:00Z"}"#;
+        let body = format!("{head}{}]", " ".repeat(PAGE - head.len() - 1));
+        let server = MockServer::start().await;
+        for (n, next) in [(1, Some("2")), (2, None)] {
+            Mock::given(method("GET"))
+                .and(path(RELEASES))
+                .and(query_param("page", n.to_string()))
+                .respond_with(rel_resp_raw(&body, next))
+                .mount(&server)
+                .await;
+        }
+        let client = |tag_list_mib| {
+            GitLabClient::new(server.uri(), None, false).with_limits(Limits {
+                tag_list_mib,
+                ..Limits::default()
+            })
+        };
+        assert_eq!(client(2).releases("g/p").await.unwrap().len(), 1);
+        assert_eq!(
+            client(1).releases("g/p").await.unwrap_err().to_string(),
+            "release list: larger than 1 MiB in total (limits.tag-list-mib)"
+        );
+    }
+
+    /// [limits]: the release list obeys `tag_list_pages`: a list that names
+    /// page 3 fails at 2 pages and is read at 3.
+    #[tokio::test]
+    async fn releases_pages_are_configurable() {
+        let server = MockServer::start().await;
+        let item = r#"[{"tag_name": "1.0.0", "created_at": "2020-01-01T00:00:00Z"}]"#;
+        for (n, next) in [(1, Some("2")), (2, Some("3")), (3, None)] {
+            Mock::given(method("GET"))
+                .and(path(RELEASES))
+                .and(query_param("page", n.to_string()))
+                .respond_with(rel_resp_raw(item, next))
+                .mount(&server)
+                .await;
+        }
+        let client = |tag_list_pages| {
+            GitLabClient::new(server.uri(), None, false).with_limits(Limits {
+                tag_list_pages,
+                ..Limits::default()
+            })
+        };
+        assert_eq!(
+            client(2).releases("g/p").await.unwrap_err().to_string(),
+            "more than 2 pages (limits.tag-list-pages)"
+        );
+        assert_eq!(client(3).releases("g/p").await.unwrap().len(), 1);
+    }
+
+    /// A 200 release-list page with the raw `body` and `x-next-page` `next`.
+    fn rel_resp_raw(body: &str, next: Option<&str>) -> ResponseTemplate {
+        let resp = ResponseTemplate::new(200).set_body_string(body);
+        match next {
+            Some(n) => resp.insert_header("x-next-page", n),
+            None => resp,
         }
     }
 

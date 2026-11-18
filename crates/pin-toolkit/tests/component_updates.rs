@@ -69,7 +69,7 @@ fn row_at(v: &serde_json::Value, line: u64) -> &serde_json::Value {
 }
 
 /// Guard (green at RED): `--check` re-resolves a pinned component's version
-/// comment. M4b-3 (owner Q1/round 3, D79): a moved exact tag is blocked —
+/// comment. M4b-3 (owner Q1/round 3, D80): a moved exact tag is blocked —
 /// `unresolved (tag moved: …)` under `--check` and in a plain run (exit 1,
 /// nothing written); the repair (`--accept-moved`) is in moved_tags.rs.
 /// The include whose comment matches its SHA stays `ok` throughout.

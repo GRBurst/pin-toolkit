@@ -151,7 +151,7 @@ impl ImageRef {
     }
 
     /// `{host}/{api_repo}:{effective_tag}`, Docker Hub hosts as `docker.io`
-    /// (moved-tag rules match it, D80): `alpine` → `docker.io/library/alpine:latest`.
+    /// (moved-tag rules match it, D81): `alpine` → `docker.io/library/alpine:latest`.
     pub fn canonical(&self) -> String {
         let host = if self.is_docker_hub() {
             "docker.io"
@@ -173,7 +173,7 @@ mod tests {
 
     const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-    /// G.3: the full reference moved-tag rules match (D80).
+    /// G.3: the full reference moved-tag rules match (D81).
     #[test]
     fn canonical_table() {
         let rows = [

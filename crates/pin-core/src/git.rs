@@ -7,14 +7,14 @@ pub fn is_commit_sha(s: &str) -> bool {
 
 /// The tail of a ref-not-found error (`{project}:{ref} not found (no tag or
 /// branch)`, the GitLab client); the plugin recognises it to explain a
-/// comment-derived version (M4b-3, D84).
+/// comment-derived version (M4b-3, D85).
 pub const REF_NOT_FOUND: &str = "not found (no tag or branch)";
 
 /// One tag of a GitLab project's tag list (M4b-2, `GitLabClient::tags`):
 /// its name, the commit SHA it points at (`commit.id`) and its creation
 /// time (`created_at`, unix seconds; `None` for a lightweight tag or an
 /// unparseable date) and its commit's date (`commit.committed_date`, the
-/// `release_age.undated = commit-date` fallback, M4b-3 D83; `None` when
+/// `release_age.undated = commit-date` fallback, M4b-3 D84; `None` when
 /// null, missing or unparseable). Here, not in the crate-private `gitlab`
 /// module (D38).
 #[derive(Debug, Clone, PartialEq, Eq)]

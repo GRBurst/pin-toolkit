@@ -672,7 +672,7 @@ struct Memos {
     /// `(host, project)` → GitLab tag list (M4b-2; `host` as above).
     #[cfg(feature = "gitlab")]
     gitlab_tags: Memo<(String, String), Result<Vec<crate::git::Tag>, String>>,
-    /// `(host, project)` → GitLab release dates by tag (M4b-3, D82; `host`
+    /// `(host, project)` → GitLab release dates by tag (M4b-3, D83; `host`
     /// as above).
     #[cfg(feature = "gitlab")]
     gitlab_releases: Memo<(String, String), Result<BTreeMap<String, i64>, String>>,
@@ -684,7 +684,7 @@ struct Memos {
 pub struct Ctx {
     pub update: UpdatePolicy,
     pub now_unix: i64,
-    /// The moved-tag guard (M4b-3, D79/D80).
+    /// The moved-tag guard (M4b-3, D80/D81).
     pub moved: MovedPolicy,
     // Read only by the resolver builders; never exposed to plugins (D37/D38).
     #[cfg_attr(not(any(feature = "oci", feature = "gitlab")), allow(dead_code))]
@@ -957,7 +957,7 @@ impl Ctx {
     }
 
     /// The release dates of `project` on GitLab `host` (`None` = primary),
-    /// tag → unix seconds (M4b-3, D82; [`GitLabClient::releases`]),
+    /// tag → unix seconds (M4b-3, D83; [`GitLabClient::releases`]),
     /// memoised per `(host, project)` with errors (§6.7); failures map like
     /// [`Ctx::gitlab_resolve`] (D45) — same per-host client and credential
     /// (D37).

@@ -47,7 +47,7 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, Stri
     if r.digest.as_deref() == Some(digest.as_str()) {
         return Ok(ImageDecision::Current);
     }
-    // M4b-3 (D79): a pinned digest that differs has moved; pinned refs are
+    // M4b-3 (D80): a pinned digest that differs has moved; pinned refs are
     // never bumped, so the verdict decides (block → unresolved).
     if let Some(old) = r.digest.as_deref() {
         let full = r.canonical();

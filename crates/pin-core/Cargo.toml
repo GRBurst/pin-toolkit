@@ -17,7 +17,7 @@ test-support = []
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-# `[moved_tags] rules` (M4b-3, D80): ordered regex rules on the full reference.
+# `[moved_tags] rules` (M4b-3, D81): ordered regex rules on the full reference.
 regex = { workspace = true }
 # `rt`: `task_local!` (the redirect hop of a request's debug line, net::http).
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
