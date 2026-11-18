@@ -307,6 +307,12 @@ impl GitLabClient {
     /// sentinel); other non-2xx → `Err` with the plan's error mapping;
     /// 2xx → the body text.
     async fn get_text(&self, url: &str) -> Result<Option<String>, Lookup> {
+        self.get_page(url).await.map(|o| o.map(|(b, _)| b))
+    }
+
+    /// [`GitLabClient::get_text`] plus the raw `x-next-page` header of a 2xx
+    /// response (read before the body consumes it; M4b-2 tag-list paging).
+    async fn get_page(&self, url: &str) -> Result<Option<(String, Option<String>)>, Lookup> {
         let mut req = self.http.get(url);
         if let Some(token) = &self.token {
             let header_name = if self.job_token {
@@ -348,13 +354,18 @@ impl GitLabClient {
             };
             return Err(Lookup::Error(GitLabError::Unresolved(msg)));
         }
+        let next = resp
+            .headers()
+            .get("x-next-page")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         let text = resp.text().await.map_err(|e| {
             Lookup::Error(GitLabError::Unresolved(format!(
                 "gitlab api: network error: {}",
                 crate::net::http::transport_error(&e)
             )))
         })?;
-        Ok(Some(text))
+        Ok(Some((text, next)))
     }
 
     /// The base URL without a trailing slash (callers append paths).
