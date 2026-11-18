@@ -17,10 +17,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use globset::GlobSet;
+use pin_core::moved::MovedPolicy;
 use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::plugin::{DynPlugin, Selection};
-use pin_core::report::{ErrorEntry, Report};
+use pin_core::report::{ErrorEntry, Notice, Report};
 use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, now_unix, run};
 use pin_core::term::escape;
 
@@ -215,7 +216,10 @@ async fn run_mode(
     }
     let routed = walk::route(found.files, &claims, forced)?;
     tune(&mut renv);
-    let ctx = Ctx::new(eff.update.clone(), now_unix(), renv);
+    // The repo layer already checked the rules (with its file name).
+    let moved =
+        MovedPolicy::compile(eff.moved.clone()).map_err(|e| Fatal(format!("moved_tags.{e}")))?;
+    let ctx = Ctx::new(eff.update.clone(), now_unix(), renv).with_moved(moved);
     let routes: Vec<Route<'_>> = routed
         .routes
         .into_iter()
@@ -250,7 +254,10 @@ async fn run_mode(
     } else {
         report.render_human()
     };
+    let (notes, warnings) = moved_lines(&report, eff.verbose);
+    out.stderr.push_str(&notes);
     out.stderr.push_str(&error_lines(&report));
+    out.stderr.push_str(&warnings);
     out.code = report.exit_code(eff.check);
     Ok(())
 }
@@ -351,6 +358,29 @@ fn error_lines(report: &Report) -> String {
         }
     }
     out
+}
+
+/// Moved-tag notices (D81), in report order: `-v` notes for quiet
+/// re-pins, warnings for warn re-pins (and bumps away from a moved tag),
+/// `pin-toolkit: {note|warning}: {file}:{line}: {reason}`, [`escape`]d.
+/// Stdout never depends on them.
+fn moved_lines(report: &Report, verbose: bool) -> (String, String) {
+    let (mut notes, mut warnings) = (String::new(), String::new());
+    for r in &report.results {
+        let Some(reason) = &r.reason else { continue };
+        let (to, level) = match r.notice {
+            Notice::Warn => (&mut warnings, "warning"),
+            Notice::Quiet if verbose => (&mut notes, "note"),
+            Notice::Quiet | Notice::Plain => continue,
+        };
+        to.push_str(&format!(
+            "pin-toolkit: {level}: {}:{}: {}\n",
+            escape(&r.file),
+            r.line,
+            escape(reason)
+        ));
+    }
+    (notes, warnings)
 }
 
 /// A fatal error for stderr: each line [`escape`]d (review M5 P1). A

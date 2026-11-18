@@ -31,7 +31,14 @@ async fn toolkit(f: &Fakes, file: &Path, mode: Mode, json: bool) -> String {
     }
     argv.push(name);
     let out = run_tuned(dir, &argv, &[], fakes(f.registry.uri(), f.gitlab.uri())).await;
-    assert_eq!(out.stderr, "", "{name} ({json}): no errors expected");
+    // No errors; M4b-3 (D81): moved-tag warnings only (ci-update-components
+    // in update mode bumps away from a moved tag).
+    for line in out.stderr.lines() {
+        assert!(
+            line.starts_with("pin-toolkit: warning: ") && line.contains(": tag moved: "),
+            "{name} ({json}): unexpected stderr line {line:?}"
+        );
+    }
     out.stdout
 }
 
