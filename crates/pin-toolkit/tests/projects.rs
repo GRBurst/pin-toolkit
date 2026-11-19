@@ -1019,6 +1019,236 @@ mod gitlab {
         );
     }
 
+    /// PT-P4 (P §5.1, PD1): a `.git` FILE (`gitdir: …`, a worktree or
+    /// submodule) makes its folder a project: its own `.gitlab/ci` glob
+    /// matches relative to b.
+    #[tokio::test]
+    async fn git_file_is_a_project() {
+        let f = start_fakes().await;
+        let g = group("proj-p4");
+        git(&g, &["a"]);
+        write(&g, "a/.gitlab/ci/x.yml", ALPINE);
+        write(&g, "b/.git", "gitdir: ../x\n");
+        write(&g, "b/.gitlab/ci/x.yml", ALPINE);
+        let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(
+            rows(&out.stdout),
+            ["a/.gitlab/ci/x.yml:1", "b/.gitlab/ci/x.yml:1"]
+        );
+    }
+
+    /// `cwd.join(display)` without `.` and `..` components.
+    fn lexical(cwd: &Path, display: &str) -> std::path::PathBuf {
+        use std::path::Component::{CurDir, ParentDir};
+        let mut out = std::path::PathBuf::new();
+        for c in cwd.join(display).components() {
+            match c {
+                CurDir => {}
+                ParentDir => {
+                    out.pop();
+                }
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// `(path relative to a, line, status, new)` of the rows of `out` whose
+    /// path lies under `a`, sorted.
+    fn rows_under(out: &pin_toolkit::Output, cwd: &Path, a: &Path) -> Vec<String> {
+        let v = json(out);
+        let mut rows: Vec<String> = v["results"]
+            .as_array()
+            .expect("results array")
+            .iter()
+            .filter_map(|r| {
+                let path = lexical(cwd, r["file"].as_str()?);
+                let rel = path.strip_prefix(a).ok()?;
+                let key = [&r["line"], &r["status"], &r["new"]];
+                Some(format!("{} {key:?}", rel.display()))
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// PT-P5 (P §5.1, PG1; §G.4): the rows of repo a are the same whether
+    /// the run starts in the group folder or in a's `sub` with
+    /// `--repo-root`, over four tree variants (P1; + `a/sub` file; + nested
+    /// `vendor/c`; + a's own `files` glob).
+    #[tokio::test]
+    async fn same_rows_from_group_and_repo() {
+        let f = start_fakes().await;
+        for variant in 0..4 {
+            let g = p1(&format!("proj-p5-{variant}"));
+            std::fs::create_dir_all(g.join("a/sub")).unwrap();
+            if variant >= 1 {
+                write(&g, "a/sub/.gitlab-ci.yml", ALPINE);
+            }
+            if variant >= 2 {
+                git(&g, &["a/vendor/c"]);
+                write(&g, "a/vendor/c/.gitlab-ci.yml", ALPINE);
+            }
+            if variant >= 3 {
+                let files = "version = 1\n[plugins.gitlab-ci]\nfiles = [\"**/*.yml\"]\n";
+                write(&g, "a/.pin-toolkit.toml", files);
+            }
+            let (a, sub) = (g.join("a"), g.join("a/sub"));
+            let from_group = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+            let argv = ["pin-toolkit", "--json", "--dry-run", "--repo-root"];
+            let from_repo = run_group(&sub, &argv, &[], tune(&f)).await;
+            let (group_rows, repo_rows) = (
+                rows_under(&from_group, &g, &a),
+                rows_under(&from_repo, &sub, &a),
+            );
+            assert_eq!(group_rows.len(), [1, 2, 3, 3][variant], "{group_rows:?}");
+            assert_eq!(group_rows, repo_rows, "variant {variant}");
+        }
+    }
+
+    /// PT-P8 (P §5.6, PD8): one merged exit code. a's unresolved image
+    /// makes it 1 although b (the last project) is clean; an unreadable
+    /// directory in b makes it 2 and a's rows stay.
+    #[tokio::test]
+    async fn exit_code_merges_projects() {
+        let f = start_fakes().await;
+        let g = group("proj-p8");
+        git(&g, &["a", "b"]);
+        write(&g, "a/.gitlab-ci.yml", "image: missing:1\n");
+        write(&g, "b/.gitlab-ci.yml", ALPINE);
+        let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 1, "{}", out.stderr);
+        assert_eq!(
+            rows(&out.stdout),
+            ["a/.gitlab-ci.yml:1", "b/.gitlab-ci.yml:1"]
+        );
+        #[cfg(unix)]
+        {
+            write(&g, "b/locked/x.gitlab-ci.yml", ALPINE);
+            let Some(_restore) = crate::support::lock(&g.join("b/locked")) else {
+                return;
+            };
+            let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+            assert_eq!(out.code, 2, "{}", out.stderr);
+            assert_eq!(
+                rows(&out.stdout),
+                ["a/.gitlab-ci.yml:1", "b/.gitlab-ci.yml:1"]
+            );
+        }
+    }
+
+    /// PT-P12 (P §5.1, PD46): a loose folder is one project whose root
+    /// config applies to every file below the cwd, also in a subfolder.
+    #[tokio::test]
+    async fn loose_project_uses_its_root_config() {
+        let f = start_fakes().await;
+        let g = group("proj-p12");
+        write(&g, "x.gitlab-ci.yml", ALPINE);
+        write(&g, "ci/y.gitlab-ci.yml", ALPINE);
+        write(&g, ".pin-toolkit.toml", &min_age(0));
+        let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(
+            rows(&out.stdout),
+            ["ci/y.gitlab-ci.yml:1", "x.gitlab-ci.yml:1"]
+        );
+        let v = json(&out);
+        let projects = v["projects"].as_array().expect("projects array");
+        assert_eq!(projects.len(), 1, "{v}");
+        assert_eq!(projects[0]["root"], ".", "{v}");
+        assert_eq!(projects[0]["repo_file"], ".pin-toolkit.toml", "{v}");
+        assert_eq!(projects[0]["group_files"], serde_json::json!([]), "{v}");
+        assert_eq!(projects[0]["summary"], v["summary"], "{v}");
+    }
+
+    /// PT-P13 (P §5.2): an `.ignore` line hides a nested repo (a
+    /// submodule): no row, no project.
+    #[tokio::test]
+    async fn ignore_line_hides_submodule() {
+        let f = start_fakes().await;
+        let a = repo("proj-p13");
+        git(&a, &["vendor/c"]);
+        write(&a, ".gitlab-ci.yml", ALPINE);
+        write(&a, "vendor/c/.gitlab-ci.yml", ALPINE);
+        let shown = run_group(&a, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(
+            rows(&shown.stdout),
+            [".gitlab-ci.yml:1", "vendor/c/.gitlab-ci.yml:1"]
+        );
+        write(&a, ".ignore", "vendor/c\n");
+        let out = run_group(&a, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(rows(&out.stdout), [".gitlab-ci.yml:1"]);
+        assert_eq!(roots(&json(&out)), ["."]);
+    }
+
+    /// P §5.2.3: a `.gitignore`d nested repo is not discovered (no config
+    /// error, no row); `--no-gitignore` discovers it.
+    #[tokio::test]
+    async fn gitignored_nested_repo_not_discovered() {
+        let f = start_fakes().await;
+        let a = repo("proj-gitignored");
+        git(&a, &["vendor/c"]);
+        write(&a, ".gitignore", "vendor/\n");
+        write(&a, ".gitlab-ci.yml", ALPINE);
+        write(&a, "vendor/c/.gitlab-ci.yml", ALPINE);
+        write(&a, "vendor/c/.pin-toolkit.toml", "version = 2\n");
+        let out = run_group(&a, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(rows(&out.stdout), [".gitlab-ci.yml:1"]);
+        assert_eq!(roots(&json(&out)), ["."]);
+        let argv = ["pin-toolkit", "--json", "--dry-run", "--no-gitignore"];
+        let out = run_group(&a, &argv, &[], tune(&f)).await;
+        assert_eq!(out.code, 2, "{}", out.stderr);
+        let want = "pin-toolkit: vendor/c/.pin-toolkit.toml: unsupported version (expected 1)\n";
+        assert_eq!(out.stderr, want);
+    }
+
+    /// P §5.1: a `.git` symlink to a directory is a project: b's own
+    /// `files` glob applies.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_git_is_a_project() {
+        let f = start_fakes().await;
+        let g = group("proj-symlink");
+        std::fs::create_dir_all(g.join("x-git")).unwrap();
+        std::fs::create_dir_all(g.join("b")).unwrap();
+        std::os::unix::fs::symlink("../x-git", g.join("b/.git")).unwrap();
+        write(&g, "b/ci.yml", ALPINE);
+        write(
+            &g,
+            "b/.pin-toolkit.toml",
+            "version = 1\n[plugins.gitlab-ci]\nfiles = [\"ci.yml\"]\n",
+        );
+        let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(rows(&out.stdout), ["b/ci.yml:1"]);
+    }
+
+    /// P §5.4: an explicit file inside a nested repo is pinned with that
+    /// repo's config, as a run inside it.
+    #[tokio::test]
+    async fn explicit_file_in_nested_repo_uses_its_config() {
+        let f = start_fakes().await;
+        let a = repo("proj-explicit-nested");
+        git(&a, &["vendor/c"]);
+        write(&a, "vendor/c/.gitlab-ci.yml", ALPINE);
+        write(&a, "vendor/c/.pin-toolkit.toml", IGNORE_ALPINE);
+        let argv = [
+            "pin-toolkit",
+            "--json",
+            "--dry-run",
+            "vendor/c/.gitlab-ci.yml",
+        ];
+        let out = run_group(&a, &argv, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(rows(&out.stdout), Vec::<String>::new());
+        let argv = ["pin-toolkit", "--json", "--dry-run", ".gitlab-ci.yml"];
+        let inside = run_group(&a.join("vendor/c"), &argv, &[], tune(&f)).await;
+        assert_eq!(json(&inside)["results"], json(&out)["results"]);
+    }
+
     /// Review M2 (T11): a start project whose config fails does not drop
     /// the weakening warning while another project runs under the env
     /// value.
