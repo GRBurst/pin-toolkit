@@ -1,5 +1,7 @@
 pub mod chart;
 #[cfg(feature = "oci")]
+mod chart_decide;
+#[cfg(feature = "oci")]
 pub(crate) mod creds;
 #[cfg(feature = "oci")]
 mod decide;
@@ -15,6 +17,8 @@ pub(crate) mod registry;
 pub mod splice;
 
 pub use chart::ChartRef;
+#[cfg(feature = "oci")]
+pub use chart_decide::{ChartDecision, decide_chart};
 #[cfg(feature = "oci")]
 pub use decide::{ImageDecision, decide_image, pin_inline_image};
 pub use image_ref::ImageRef;

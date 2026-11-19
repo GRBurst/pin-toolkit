@@ -61,6 +61,10 @@ name = "oci_decide"
 required-features = ["oci", "test-support"]
 
 [[test]]
+name = "oci_chart"
+required-features = ["oci", "test-support"]
+
+[[test]]
 name = "memo"
 required-features = ["oci", "gitlab", "test-support"]
 
