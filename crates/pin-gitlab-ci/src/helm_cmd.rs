@@ -151,6 +151,8 @@ enum Item<'a> {
     Pos(&'a Word, Option<String>),
     Version(Arg),
     Devel(bool),
+    /// An option the policy cannot read safely (becomes the command's problem).
+    Bad(&'static str),
 }
 
 /// The value of `--version=` whose raw value is `s[start..end]`.
@@ -202,17 +204,29 @@ fn items<'a>(s: &str, rest: &'a [Word]) -> Vec<Item<'a>> {
                 None => (long, None),
             };
             match (name, value) {
-                ("version", Some(_)) => {
-                    out.push(Item::Version(value_arg(
-                        s,
-                        w.start + "--version=".len(),
-                        w.end,
-                    )));
+                // The value span needs the literal `--version=` raw prefix; any
+                // other spelling (`"--version=1"`, `\--version=1`, `--'version'=1`)
+                // or an empty value is not read.
+                ("version", Some(b)) => {
+                    let literal = s[w.start..w.end].starts_with("--version=");
+                    if !literal {
+                        out.push(Item::Bad("unsupported --version spelling"));
+                    } else if b.is_empty() {
+                        out.push(Item::Bad("--version without a value"));
+                    } else {
+                        out.push(Item::Version(value_arg(
+                            s,
+                            w.start + "--version=".len(),
+                            w.end,
+                        )));
+                    }
                 }
                 ("version", None) => {
                     if let Some(next) = rest.get(k) {
                         k += 1;
                         out.push(Item::Version(word_arg(next)));
+                    } else {
+                        out.push(Item::Bad("--version without a value"));
                     }
                 }
                 ("devel", Some(b)) => {
@@ -220,6 +234,8 @@ fn items<'a>(s: &str, rest: &'a [Word]) -> Vec<Item<'a>> {
                         out.push(Item::Devel(true));
                     } else if BOOL_FALSE.contains(&b) {
                         out.push(Item::Devel(false));
+                    } else {
+                        out.push(Item::Bad("invalid --devel value"));
                     }
                 }
                 ("devel", None) => out.push(Item::Devel(true)),
@@ -301,7 +317,13 @@ fn command_uses(s: &str, cmd: &[Word]) -> Vec<ChartUse> {
         })
         .next_back()
         .unwrap_or(false);
-    let problem = if versions.len() >= 2 {
+    let bad = items.iter().find_map(|it| match it {
+        Item::Bad(why) => Some((*why).to_string()),
+        _ => None,
+    });
+    let problem = if bad.is_some() {
+        bad
+    } else if versions.len() >= 2 {
         Some("--version given twice".to_string())
     } else if versions.len() == 1 && charts.len() >= 2 {
         Some("several charts share one --version".to_string())
@@ -623,5 +645,235 @@ mod tests {
             !uses("helm install r --devel=false oci://h.io/c")[0].devel,
             "R24"
         );
+    }
+
+    fn problem_of(text: &str) -> Option<String> {
+        let got = uses(text);
+        assert_eq!(got.len(), 1, "{text}");
+        got[0].problem.clone()
+    }
+
+    #[test]
+    fn version_spellings() {
+        // M2: the value span is only taken from a literal `--version=` prefix.
+        let text = "helm install r oci://h.io/c --version=1.0.0";
+        let v = uses(text)[0].version.clone().expect("version");
+        assert_eq!(
+            (v.value.as_str(), &text[v.start..v.end]),
+            ("1.0.0", "1.0.0")
+        );
+        let text = "helm install r oci://h.io/c --version='1.0.0'";
+        let v = uses(text)[0].version.clone().expect("quoted value");
+        assert_eq!(&text[v.start..v.end], "'1.0.0'");
+        assert_eq!(v.value, "1.0.0");
+        assert_eq!(v.shape, Shape::Quoted);
+        for text in [
+            "helm install r oci://h.io/c \"--version=1.0.0\"",
+            "helm install r oci://h.io/c \\--version=1.0.0",
+            "helm install r oci://h.io/c --'version'=1.0.0",
+            "helm install r oci://h.io/c --ver\\sion=1.0.0",
+        ] {
+            let got = uses(text);
+            assert_eq!(got.len(), 1, "{text}");
+            assert_eq!(got[0].version, None, "{text}");
+            assert_eq!(
+                got[0].problem.as_deref(),
+                Some("unsupported --version spelling"),
+                "{text}"
+            );
+        }
+        // An empty value and a missing value are problems, not empty args.
+        for text in [
+            "helm install r oci://h.io/c --version=",
+            "helm install r oci://h.io/c --version=''",
+            "helm install r oci://h.io/c --version",
+        ] {
+            let got = uses(text);
+            assert_eq!(got.len(), 1, "{text}");
+            assert_eq!(got[0].version, None, "{text}");
+            assert_eq!(
+                got[0].problem.as_deref(),
+                Some("--version without a value"),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            problem_of("helm install r --devel=maybe oci://h.io/c").as_deref(),
+            Some("invalid --devel value")
+        );
+    }
+
+    #[test]
+    fn redirected_word_is_no_chart() {
+        for text in [
+            "helm pull > \\\n oci://h.io/c",
+            "helm pull >\\\r\noci://h.io/c",
+            "helm pull > oci://h.io/c",
+            "helm pull >> oci://h.io/c",
+            "helm pull 2> oci://h.io/c",
+            "helm pull &> oci://h.io/c",
+            "helm pull &>> oci://h.io/c",
+            "helm pull >| oci://h.io/c",
+            "helm pull <& oci://h.io/c",
+            "helm pull < oci://h.io/c",
+            "helm pull <<< oci://h.io/c",
+            "helm pull <<EOF oci://h.io/c",
+        ] {
+            assert!(uses(text).is_empty(), "{text}");
+        }
+        assert_eq!(uses("helm pull 2>/dev/null oci://h.io/c").len(), 1);
+    }
+
+    #[test]
+    fn keywords_before_helm() {
+        let keywords = [
+            "!", "{", "if", "then", "elif", "else", "do", "while", "until", "time", "exec",
+            "command", "nohup",
+        ];
+        assert_eq!(keywords.len(), KEYWORDS.len());
+        for k in keywords {
+            let text = format!("{k} helm pull oci://h.io/c");
+            assert_eq!(uses(&text).len(), 1, "{text}");
+        }
+        for k in ["nohup", "time", "command", "exec"] {
+            let text = format!("{k} X=1 helm pull oci://h.io/c");
+            assert_eq!(uses(&text).len(), 1, "{text}");
+        }
+        assert!(uses("sudo helm pull oci://h.io/c").is_empty());
+        assert!(uses("foo if helm pull oci://h.io/c").is_empty());
+    }
+
+    #[test]
+    fn devel_last_wins() {
+        assert!(uses("helm pull oci://h.io/c --devel=false --devel")[0].devel);
+        assert!(!uses("helm pull oci://h.io/c --devel --devel=false")[0].devel);
+        assert!(!uses("helm pull oci://h.io/c --devel=0 --devel=F")[0].devel);
+        for b in BOOL_TRUE {
+            let text = format!("helm pull oci://h.io/c --devel={b}");
+            assert!(uses(&text)[0].devel, "{text}");
+        }
+        for b in BOOL_FALSE {
+            let text = format!("helm pull oci://h.io/c --devel={b}");
+            assert!(!uses(&text)[0].devel, "{text}");
+            assert_eq!(uses(&text)[0].problem, None, "{text}");
+        }
+        assert!(!uses("helm pull oci://h.io/c")[0].devel);
+    }
+
+    #[test]
+    fn show_subcommands() {
+        for sub in SHOW_SUB {
+            for show in SHOW {
+                let text = format!("helm {show} {sub} oci://h.io/c");
+                assert_eq!(uses(&text).len(), 1, "{text}");
+            }
+        }
+        assert!(uses("helm show other oci://h.io/c").is_empty());
+        assert!(uses("helm show all").is_empty());
+    }
+
+    #[test]
+    fn short_cluster_last_value_consumes() {
+        // The value is the rest of the cluster; only a trailing value flag
+        // takes the next word.
+        let got = uses("helm install -nprod oci://h.io/c");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].chart.value, "oci://h.io/c");
+        assert_eq!(uses("helm install r -n oci://h.io/c oci://h.io/d").len(), 1);
+        assert_eq!(
+            uses("helm install r -gn oci://h.io/c oci://h.io/d").len(),
+            1
+        );
+        assert!(uses("helm install r -in oci://h.io/c").is_empty());
+        assert_eq!(uses("helm install r -ginprod oci://h.io/c").len(), 1);
+    }
+
+    #[test]
+    fn flag_tables_are_disjoint_and_complete() {
+        for f in VALUE_LONG {
+            assert!(!BOOL_LONG.contains(f), "{f}");
+        }
+        for c in VALUE_SHORT {
+            assert!(!BOOL_SHORT.contains(c), "{c}");
+        }
+        // The production tables hold exactly the tested ones (+ `version`).
+        let mut prod: Vec<&str> = VALUE_LONG
+            .iter()
+            .copied()
+            .filter(|f| *f != "version")
+            .collect();
+        prod.sort_unstable();
+        let mut test: Vec<&str> = VALUE_LONG_FLAGS.to_vec();
+        test.sort_unstable();
+        assert_eq!(prod, test);
+        assert_eq!(BOOL_LONG, BOOL_LONG_FLAGS);
+        assert_eq!(VALUE_SHORT, VALUE_SHORT_FLAGS);
+        assert_eq!(BOOL_SHORT, BOOL_SHORT_FLAGS);
+    }
+
+    #[test]
+    fn not_a_chart_table() {
+        let rows = [
+            "echo 'helm pull oci://h.io/c'",
+            "'helm pull oci://h.io/c'",
+            "\"helm pull oci://h.io/c\"",
+            "# helm pull oci://h.io/c",
+            "echo x # helm pull oci://h.io/c",
+            "x=$(helm pull oci://h.io/c)",
+            "echo $(helm pull oci://h.io/c)",
+            "echo \"$(helm pull oci://h.io/c)\"",
+            "echo `helm pull oci://h.io/c`",
+            "cat <<EOF\nhelm pull oci://h.io/c\nEOF",
+            "cat <<-EOF\n\thelm pull oci://h.io/c\nEOF",
+            "helm pull ${R}oci://h.io/c",
+            "helm pull `echo oci://h.io/c`",
+            "helm pull \"$(echo oci://h.io/c)\"",
+            "helm pull xoci://h.io/c",
+            "helm pull https://h.io/c",
+            "helm pull; oci://h.io/c",
+            "helm pull & oci://h.io/c",
+            "helm pull | oci://h.io/c",
+            "helm pull && oci://h.io/c",
+            "helm repo add n oci://h.io/c",
+            "helm registry login oci://h.io",
+            "helm dependency update oci://h.io/c",
+            "helm lint oci://h.io/c",
+            "helm push c.tgz oci://h.io/c",
+            "helm pull",
+            "helm",
+            "helm show values",
+            "helm install r --set a=oci://h.io/c",
+            "helm install r --set oci://h.io/c",
+            "helm install r -f oci://h.io/c",
+            "helm install r --repo oci://h.io/c",
+            "helm install r --version oci://h.io/c",
+            "helm install r --kube-context oci://h.io/c",
+            "helm install r --post-renderer-args oci://h.io/c",
+            "helm install r -n oci://h.io/c",
+            "helm install r -in oci://h.io/c",
+            "if true; then oci://h.io/c; fi",
+            "docker run alpine/helm pull oci://h.io/c",
+            "echo helm pull oci://h.io/c",
+            "oci://h.io/c helm pull",
+            "kubectl helm pull oci://h.io/c",
+        ];
+        for text in rows {
+            assert!(uses(text).is_empty(), "{text:?}");
+        }
+        // The same command written plainly is a chart use.
+        assert_eq!(uses("helm install r oci://h.io/c").len(), 1);
+    }
+
+    #[test]
+    fn adversarial_nesting_yields_no_plain_chart() {
+        const N: usize = 100_000;
+        for tail in ["${".repeat(N), "\"$(".repeat(N), "$(".repeat(N)] {
+            let text = format!("helm pull oci://h.io/c{tail}");
+            for u in uses(&text) {
+                assert_eq!(u.chart.shape, Shape::Complex);
+            }
+            let text = format!("helm pull {tail} oci://h.io/c");
+            assert!(uses(&text).is_empty());
+        }
     }
 }
