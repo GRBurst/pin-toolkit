@@ -629,3 +629,13 @@ H1 reorder (helm built T16 before key T17; `cfg!(feature = "helm")` filter in `d
 - Gate verified by the orchestrator at 4ee2672: rc 0, 1098/0, nodefault 178.
 - Deviations 1–6 accepted (.tmp/m8a-b-report.md): empty tag `nginx:` = `no tag`; templated rows show the template text cut at the first line break; alias/tagged H3 fields shown as their token, a map whose used fields are all tagged has no position → no row (contrived; T15 closure generator must not produce it); tag-digest off + unparseable reference → `no digest key` (§F.7 order); merge keys detected by path (fail-safe); values.rs larger than estimated.
 - T13: expose the §G.5 corpus `map_corpus()` as `#[cfg(test)] pub(crate)` in values.rs and reuse it (no duplicate).
+
+### Orchestrator notes after T20 (security review fixes, fix-m8a-sec)
+
+Review: `.superpowers/sdd/2026-11-09-pin-toolkit/m8a-security-review.md` (fixes-first). One commit per finding (`M8a.T20-fix:`), each RED→GREEN; details in `.tmp/m8a-sec-fix-report.md`.
+- M1: `Anchors::of` walks each parent path once with a rolling path hash (`PathSeg: Hash`); RED `merge_scan_is_linear` (review shape 40 KB at 250 `<<` levels, and 200 KB at 50; < 2 s each, debug).
+- M2: `skipped (duplicate key)` for a field twice in an image map or an image key with two values in one mapping (Helm keeps the last, helm/helm#4107); H3 right after `merge key`, H2 right after `templated` (§F.7, D145, M23d). T9's first-wins row and planted (a) are superseded.
+- M3: pin-core `pin_inline_image` skips a double-quoted token with a `\` escape (`skipped (escaped characters)`, helm H2 and gitlab-ci images, no request); `splice_value`/`splice_update` return `Err` (`internal: …` → `unresolved`) instead of panicking or writing a corrupt token (S22). No gitlab-ci test or snapshot changed. The `oci/` diff vs BASE is no longer empty (splice.rs, decide.rs; no creds/net change).
+- L1: yaml.rs `crossing_mask`: a mask that spans YAML structure is a ScanError `template spans YAML structure` (file error, exit 2), incl. the review's four shapes (X4). Unchecked: single-line masks in flow collections (README).
+- L2: `skipped (global.imageRegistry set)` for a map without its own non-empty `registry` when the file sets a non-empty top-level `global.imageRegistry` (D138 changed, M27); the maps.yaml fixture's `global:` lines became comments (one snapshot changed, two lines).
+- N4 (duplicated path in the walked-conflict stderr) left for T23 §14.1: the message text is asserted in pin-toolkit lib.rs/walk.rs/tests and README, so the fix is not a one-liner without test changes.
