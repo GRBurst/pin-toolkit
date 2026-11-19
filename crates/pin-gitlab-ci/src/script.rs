@@ -404,6 +404,15 @@ mod tests {
         assert_eq!(ScalarMap::build(text, &s), Err("multi-line script item"));
     }
 
+    /// N6 (s38): decoded text after the last line of the scalar is refused.
+    #[test]
+    fn trailing_value_text_is_refused() {
+        let text = "j:\n  script:\n    - helm pull H\n";
+        let mut s = first_scalar(text);
+        s.value = "helm pull H\nextra".to_string();
+        assert_eq!(ScalarMap::build(text, &s), Err("multi-line script item"));
+    }
+
     /// The two map properties over every Ok map of `text`; returns the
     /// number of Ok maps.
     fn check_properties(text: &str, ctx: &str) -> usize {
