@@ -2321,3 +2321,446 @@ async fn helm_reference_is_canonical() {
         );
     }
 }
+
+// ---- M7 helm-oci policy (T21) -------------------------------------------
+
+type Found = pin_core::plugin::Finding;
+
+fn helm_update_ctx(fakes: &Fakes, major: bool, age_days: u32, unknown: AgePolicy) -> Ctx {
+    let update = UpdatePolicy {
+        enabled: true,
+        allow_major: major,
+        min_age_days: age_days,
+        unknown_age: unknown,
+        ..Default::default()
+    };
+    Ctx::new(update, pin_core::run::now_unix(), env()).with_oci(Ok(registry_client(fakes)))
+}
+
+/// The splice of the first `old` in `text`.
+fn splice_of(text: &str, old: &str, new: String) -> Splice {
+    let s = text
+        .find(old)
+        .unwrap_or_else(|| panic!("{old:?} not in {text:?}"));
+    Splice::replace(s, s + old.len(), new)
+}
+
+fn d(r: &str) -> String {
+    chart_digest_of("app", r)
+}
+
+/// One expectation: `(row, item, status, [(old, new)], reason)`.
+type HRow = (
+    String,
+    String,
+    Status,
+    Vec<(String, String)>,
+    Option<String>,
+);
+
+fn hrow(name: &str, item: String, status: Status, edits: &[(String, String)]) -> HRow {
+    (name.to_string(), item, status, edits.to_vec(), None)
+}
+
+/// Resolve the one target of each row and compare status, edits (exact
+/// splices, in order), `new` (= the chart splice) and `reason` when given.
+async fn check_helm_rows(ctx: &Ctx, rows: Vec<HRow>) {
+    for (name, item, status, edits, reason) in rows {
+        let text = script_item(&item);
+        let got = resolve_helm(ctx, &text).await;
+        assert_eq!(got.len(), 1, "row {name}: {text:?}");
+        let f: &Found = &got[0];
+        assert_eq!(f.status, status, "row {name}: {:?}", f.reason);
+        let mut want: Vec<Splice> = edits
+            .iter()
+            .map(|(old, new)| splice_of(&text, old, new.clone()))
+            .collect();
+        // the first listed edit is the chart word; the finding sorts by start
+        let chart_new = want.first().map(|s| s.text.clone());
+        want.sort_by_key(|s| s.start);
+        assert_eq!(f.edits, want, "row {name}");
+        if let Some(r) = reason {
+            assert_eq!(f.reason.as_deref(), Some(r.as_str()), "row {name}");
+        }
+        assert_eq!(f.new, chart_new, "row {name}");
+    }
+}
+
+/// §D rows 1, 2, 3, 5, 6, 13, 15, 17.
+#[tokio::test]
+async fn helm_pin_forms() {
+    let fakes = start_fakes().await;
+    let ctx = helm_ctx(&fakes);
+    let a = format!("{HC}/app");
+    let zero = format!("sha256:{}", "0".repeat(64));
+    let ones = format!("sha256:{}", "1".repeat(64));
+    let e = |old: &str, new: String| [(old.to_string(), new)];
+    let mut r15 = hrow(
+        "15",
+        format!("helm pull {a} --version 1.2"),
+        Status::Unresolved,
+        &[],
+    );
+    r15.4 = Some("org/charts/app:1.2 not found".to_string());
+    let rows = vec![
+        hrow(
+            "1",
+            format!("helm install r {a} --version 1.0.0"),
+            Status::Pinned,
+            &e(&a, format!("{a}@{}", d("1.0.0"))),
+        ),
+        hrow(
+            "2",
+            format!("helm template d {a}:1.1.0"),
+            Status::Pinned,
+            &e(&format!("{a}:1.1.0"), format!("{a}:1.1.0@{}", d("1.1.0"))),
+        ),
+        hrow(
+            "3",
+            format!("helm show values {a}"),
+            Status::Pinned,
+            &e(&a, format!("{a}:2.0.0@{}", d("2.0.0"))),
+        ),
+        hrow(
+            "5",
+            format!("helm install r {a}:1.0.0@{zero}"),
+            Status::Pinned,
+            &e(
+                &format!("{a}:1.0.0@{zero}"),
+                format!("{a}:1.0.0@{}", d("1.0.0")),
+            ),
+        ),
+        hrow("6", format!("helm pull {HC}/lib@{ones}"), Status::Ok, &[]),
+        hrow(
+            "13",
+            format!("helm pull {a} --version 1.1.1+build.5"),
+            Status::Pinned,
+            &e(&a, format!("{a}@{}", d("1.1.1_build.5"))),
+        ),
+        r15,
+        hrow(
+            "17",
+            format!("helm install r {a}:1.0.0 --version 1.0.0"),
+            Status::Pinned,
+            &e(&format!("{a}:1.0.0"), format!("{a}:1.0.0@{}", d("1.0.0"))),
+        ),
+        hrow(
+            "order",
+            format!("helm pull --version 1.0.0 {a}"),
+            Status::Pinned,
+            &e(&a, format!("{a}@{}", d("1.0.0"))),
+        ),
+    ];
+    check_helm_rows(&ctx, rows).await;
+}
+
+/// §D rows 7–12 and 40.
+#[tokio::test]
+async fn helm_update_forms() {
+    let fakes = start_fakes().await;
+    let a = format!("{HC}/app");
+    let pinned = format!("{a}@{}", d("1.0.0"));
+    let upd = |old_chart: &str, to: &str, tag_form: bool| {
+        let new_chart = if tag_form {
+            format!("{a}:{to}@{}", d(to))
+        } else {
+            format!("{a}@{}", d(to))
+        };
+        [(old_chart.to_string(), new_chart)]
+    };
+    let both = |old_chart: &str, from: &str, to: &str| {
+        let mut v = upd(old_chart, to, false).to_vec();
+        v.push((from.to_string(), to.to_string()));
+        v
+    };
+    let with_reason = |mut r: HRow, why: &str| {
+        r.4 = Some(why.to_string());
+        r
+    };
+    let item1 = format!("helm install r {a} --version 1.0.0");
+    let ctx = helm_update_ctx(&fakes, false, 0, AgePolicy::Allow);
+    check_helm_rows(
+        &ctx,
+        vec![
+            with_reason(
+                hrow(
+                    "7",
+                    item1.clone(),
+                    Status::Updated,
+                    &both(&a, "1.0.0", "1.2.0"),
+                ),
+                "--version 1.0.0 -> 1.2.0",
+            ),
+            hrow(
+                "8",
+                format!("helm template d {a}:1.1.0"),
+                Status::Updated,
+                &upd(&format!("{a}:1.1.0"), "1.2.0", true),
+            ),
+            with_reason(
+                hrow(
+                    "10",
+                    format!("helm install r {pinned} --version 1.0.0"),
+                    Status::Updated,
+                    &both(&pinned, "1.0.0", "1.2.0"),
+                ),
+                "--version 1.0.0 -> 1.2.0",
+            ),
+            hrow(
+                "lib no newer",
+                format!("helm pull {HC}/lib --version 0.1.0"),
+                Status::Pinned,
+                &[(
+                    format!("{HC}/lib"),
+                    format!("{HC}/lib@{}", chart_digest_of("lib", "0.1.0")),
+                )],
+            ),
+            hrow(
+                "version first",
+                format!("helm pull --version 1.0.0 {a}"),
+                Status::Updated,
+                &both(&a, "1.0.0", "1.2.0"),
+            ),
+            hrow(
+                "40",
+                "helm install r oci://ghcr.io/org/charts/app --version 1.0.'0'".to_string(),
+                Status::Skipped,
+                &[],
+            ),
+        ],
+    )
+    .await;
+    let major = helm_update_ctx(&fakes, true, 0, AgePolicy::Allow);
+    check_helm_rows(
+        &major,
+        vec![with_reason(
+            hrow(
+                "9",
+                item1.clone(),
+                Status::Updated,
+                &both(&a, "1.0.0", "2.0.0"),
+            ),
+            "--version 1.0.0 -> 2.0.0",
+        )],
+    )
+    .await;
+    let block = helm_update_ctx(&fakes, false, 14, AgePolicy::Block);
+    check_helm_rows(
+        &block,
+        vec![with_reason(
+            hrow("11", item1.clone(), Status::Skipped, &[]),
+            "release age unknown (ghcr.io; release_age.unknown = block)",
+        )],
+    )
+    .await;
+    let allow = helm_update_ctx(&fakes, false, 14, AgePolicy::Allow);
+    check_helm_rows(
+        &allow,
+        vec![hrow(
+            "12",
+            item1,
+            Status::Updated,
+            &both(&a, "1.0.0", "1.2.0"),
+        )],
+    )
+    .await;
+    let f = resolve_helm(
+        &ctx,
+        &script_item("helm install r oci://ghcr.io/org/charts/app --version 1.0.'0'"),
+    )
+    .await;
+    assert_eq!(f[0].reason.as_deref(), Some("--version not editable"));
+}
+
+/// §D rows 26–29, 42, 43: the registry's own text.
+#[tokio::test]
+async fn helm_unresolved_texts() {
+    let fakes = start_fakes().await;
+    let ctx = helm_ctx(&fakes);
+    let rows = [
+        (
+            "26",
+            "helm pull {H}/notachart --version 1.0.0",
+            "not a helm chart: config media type application/vnd.oci.image.config.v1+json",
+        ),
+        (
+            "27",
+            "helm pull {H}/indexed --version 1.0.0",
+            "not a helm chart: application/vnd.oci.image.index.v1+json",
+        ),
+        (
+            "28",
+            "helm pull {H}/missing --version 1.0.0",
+            "org/charts/missing:1.0.0 not found",
+        ),
+        (
+            "29",
+            "helm pull {H}/nostable",
+            "no stable version of org/charts/nostable in the tag list",
+        ),
+        (
+            "43",
+            "helm pull {H}/badheader --version 1.0.0",
+            "manifest digest mismatch at /v2/org/charts/badheader/manifests/1.0.0",
+        ),
+    ];
+    for (name, item, want) in rows {
+        let text = script_item(&item.replace("{H}", HC));
+        let got = resolve_helm(&ctx, &text).await;
+        assert_eq!(got.len(), 1, "row {name}");
+        assert_eq!(got[0].status, Status::Unresolved, "row {name}");
+        assert_eq!(got[0].reason.as_deref(), Some(want), "row {name}");
+        assert!(
+            got[0].edits.is_empty() && got[0].new.is_none(),
+            "row {name}"
+        );
+    }
+    // 42: a manifest over limits.response-mib
+    let big = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_bytes(vec![b' '; 1024 * 1024 + 1]),
+        )
+        .mount(&big)
+        .await;
+    let client = RegistryClient::new(
+        Default::default(),
+        [("ghcr.io".to_string(), big.uri())].into_iter().collect(),
+    )
+    .with_limits(pin_core::run::Limits {
+        response_mib: 1,
+        ..Default::default()
+    });
+    let ctx = Ctx::new(Default::default(), 0, env()).with_oci(Ok(client));
+    let got = resolve_helm(
+        &ctx,
+        &script_item(&format!("helm pull {HC}/app --version 1.0.0")),
+    )
+    .await;
+    assert_eq!(got[0].status, Status::Unresolved);
+    assert_eq!(
+        got[0].reason.as_deref(),
+        Some("manifest: response larger than 1 MiB (limits.response-mib)")
+    );
+}
+
+/// n4: a digest-only ref is ok even with `--devel`; a tagless ref without a
+/// digest is not.
+#[tokio::test]
+async fn helm_digest_only_with_devel_is_ok() {
+    let fakes = start_fakes().await;
+    let ctx = helm_ctx(&fakes);
+    let ones = format!("sha256:{}", "1".repeat(64));
+    let f = resolve_helm(
+        &ctx,
+        &script_item(&format!("helm pull --devel {HC}/lib@{ones}")),
+    )
+    .await;
+    assert_eq!(f[0].status, Status::Ok);
+    assert!(fakes.registry.received_requests().await.unwrap().is_empty());
+}
+
+/// Quotes of the old tokens are kept in both splices.
+#[tokio::test]
+async fn helm_quotes_kept() {
+    let fakes = start_fakes().await;
+    let a = format!("{HC}/app");
+    let pin = helm_ctx(&fakes);
+    let item = format!("helm install r \"{a}\" --version '1.0.0'");
+    check_helm_rows(
+        &pin,
+        vec![hrow(
+            "pin",
+            item.clone(),
+            Status::Pinned,
+            &[(format!("\"{a}\""), format!("\"{a}@{}\"", d("1.0.0")))],
+        )],
+    )
+    .await;
+    let upd = helm_update_ctx(&fakes, false, 0, AgePolicy::Allow);
+    check_helm_rows(
+        &upd,
+        vec![hrow(
+            "update",
+            item,
+            Status::Updated,
+            &[
+                (format!("\"{a}\""), format!("\"{a}@{}\"", d("1.2.0"))),
+                ("'1.0.0'".to_string(), "'1.2.0'".to_string()),
+            ],
+        )],
+    )
+    .await;
+}
+
+/// P7: every edit lies inside the chart or `--version` token of its target,
+/// the edits are sorted, and the result resolves to `ok` without edits.
+#[tokio::test]
+async fn helm_edits_apply_byte_exact() {
+    let fakes = start_fakes().await;
+    let a = format!("{HC}/app");
+    let zero = format!("sha256:{}", "0".repeat(64));
+    let pin = helm_ctx(&fakes);
+    let upd = helm_update_ctx(&fakes, false, 0, AgePolicy::Allow);
+    let major = helm_update_ctx(&fakes, true, 0, AgePolicy::Allow);
+    let items = [
+        format!("helm install r {a} --version 1.0.0"),
+        format!("helm template d {a}:1.1.0"),
+        format!("helm show values {a}"),
+        format!("helm install r {a}:1.0.0@{zero}"),
+        format!("helm pull {a} --version 1.1.1+build.5"),
+        format!("helm pull --version 1.0.0 {a}"),
+        format!("helm install r \"{a}\" --version '1.0.0'"),
+        format!("helm install r {a} --version=\"1.0.0\" -n x"),
+        format!("helm pull {HC}/lib --version 0.1.0 && helm pull {a}:1.0.0"),
+    ];
+    let mut with_edits = 0;
+    for (ctx, tag) in [(&pin, "pin"), (&upd, "update"), (&major, "major")] {
+        for item in &items {
+            let text = script_item(item);
+            let found = resolve_helm(ctx, &text).await;
+            let targets = pin_gitlab_ci::discover::discover(&text).unwrap();
+            let mut all = Vec::new();
+            for (f, t) in found.iter().zip(&targets) {
+                let PinTarget::HelmOci {
+                    start,
+                    end,
+                    version,
+                    ..
+                } = t
+                else {
+                    panic!("{t:?}");
+                };
+                let mut ranges = vec![(*start, *end)];
+                ranges.extend(version.iter().filter_map(|v| v.span));
+                for e in &f.edits {
+                    assert!(
+                        ranges.iter().any(|(s, en)| *s <= e.start && e.end <= *en),
+                        "{tag} {item}: edit {e:?} outside the tokens {ranges:?}"
+                    );
+                }
+                assert!(
+                    f.edits.windows(2).all(|w| w[0].end <= w[1].start),
+                    "{tag} {item}: unsorted"
+                );
+                all.extend(f.edits.clone());
+            }
+            if all.is_empty() {
+                continue;
+            }
+            with_edits += 1;
+            let after = pin_core::edit::apply(&text, &all);
+            assert_ne!(after, text);
+            for f in resolve_helm(ctx, &after).await {
+                assert_eq!(
+                    f.status,
+                    Status::Ok,
+                    "{tag} {item}: second run {:?}",
+                    f.reason
+                );
+                assert!(f.edits.is_empty(), "{tag} {item}");
+            }
+        }
+    }
+    assert!(with_edits >= 20, "only {with_edits} rows with edits");
+}
