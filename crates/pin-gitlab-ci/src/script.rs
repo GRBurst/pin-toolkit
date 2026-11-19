@@ -323,6 +323,68 @@ mod tests {
         }
     }
 
+    /// L4: the script paths of §F.8, including the ones the first key
+    /// filter (`variables`, `spec`, `include`, `workflow`, `stages`) drops.
+    #[test]
+    fn script_path_table() {
+        let k = |s: &str| PathSeg::Key(s.to_string());
+        let i = PathSeg::Index;
+        let yes: Vec<Vec<PathSeg>> = vec![
+            vec![k("script"), i(0)],
+            vec![k("before_script"), i(0), i(2)],
+            vec![k("after_script"), i(1)],
+            vec![k("j"), k("script"), i(0)],
+            vec![k("default"), k("before_script"), i(0)],
+            vec![k("j"), k("script")],
+        ];
+        for p in &yes {
+            assert!(is_script_path(p), "{p:?}");
+        }
+        let no: Vec<Vec<PathSeg>> = vec![
+            vec![k("variables"), k("script"), i(0)],
+            vec![k("spec"), k("script"), i(0)],
+            vec![k("include"), k("script"), i(0)],
+            vec![k("workflow"), k("script"), i(0)],
+            vec![k("stages"), k("script"), i(0)],
+            vec![k("j"), k("script"), k("x")],
+            vec![k("script"), k("x")],
+            vec![k("variables"), k("NOTE")],
+            vec![k("j"), k("image"), i(0)],
+        ];
+        for p in &no {
+            assert!(!is_script_path(p), "{p:?}");
+        }
+    }
+
+    /// L4: a `variables:` value that reads like a push is no push source, so
+    /// it cannot hide a pull (a script push is one).
+    #[test]
+    fn variables_are_no_push_source() {
+        let note = "variables:\n  NOTE: helm push x.tgz oci://h.io/c\nj:\n  script:\n    - helm push x.tgz oci://h.io/d\n";
+        let nodes = yaml::scan(
+            note,
+            ScanOpts {
+                mask_templates: false,
+            },
+        )
+        .unwrap();
+        let scalars: Vec<ScalarRef> = nodes
+            .into_iter()
+            .filter_map(|n| match n {
+                Node::Scalar(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        let var = scalars
+            .iter()
+            .find(|s| s.value.starts_with("helm"))
+            .unwrap();
+        assert!(var.value.contains("helm push"));
+        assert!(push_dests(var).is_empty());
+        let item = scalars.iter().find(|s| s.path.len() == 3).unwrap();
+        assert_eq!(push_dests(item), [("h.io".to_string(), "d".to_string())]);
+    }
+
     #[test]
     fn raw_offset_is_checked_against_the_file() {
         let text = "a é\nb";
