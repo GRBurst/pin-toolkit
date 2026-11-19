@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use globset::GlobSet;
 use pin_core::keys;
 use pin_core::moved::MovedPolicy;
-use pin_core::report::ErrorEntry;
+use pin_core::report::{ErrorEntry, ProjectReport, Summary};
 
 use crate::Process;
 use crate::cli::{Cli, Mode};
@@ -77,11 +77,11 @@ pub struct Prepared<'a> {
     pub moved: MovedPolicy,
 }
 
-/// The projects ready to run, and the config errors of the others (P
+/// The projects ready to run, and the others with their config errors (P
 /// §5.8, PD5: a project whose config fails is skipped, the run goes on).
 pub struct Preparation<'a> {
     pub prepared: Vec<Prepared<'a>>,
-    pub config_errors: Vec<ErrorEntry>,
+    pub config_errors: Vec<(&'a Project, ErrorEntry)>,
 }
 
 /// Each project's plan (from its own configuration), its inputs routed by
@@ -102,7 +102,7 @@ pub fn prepare<'a>(
     for project in projects {
         match prepare_one(project, mode, forced)? {
             Ok(prepared) => out.prepared.push(prepared),
-            Err(e) => out.config_errors.push(e),
+            Err(e) => out.config_errors.push((project, e)),
         }
     }
     Ok(out)
@@ -147,6 +147,24 @@ fn prepare_one<'a>(
         routed,
         moved,
     }))
+}
+
+/// The JSON `projects` (P §5.6, D166, D167): the projects in `reported`
+/// (by root: those with a routed file or a config error) with their
+/// summaries, in display order; `repo_file` = the file read or failed.
+pub fn reports(projects: &[Project], mut reported: BTreeMap<&Path, Summary>) -> Vec<ProjectReport> {
+    let report = |project: &Project| {
+        Some(ProjectReport {
+            root: project.display.clone(),
+            group_files: vec![],
+            repo_file: match &project.loaded {
+                Ok(loaded) => loaded.repo_file.clone(),
+                Err(e) => Some(e.file.clone()),
+            },
+            summary: reported.remove(project.root.as_path())?,
+        })
+    };
+    projects.iter().filter_map(report).collect()
 }
 
 /// The plugin ids of the report (D176, review M3): those of the start

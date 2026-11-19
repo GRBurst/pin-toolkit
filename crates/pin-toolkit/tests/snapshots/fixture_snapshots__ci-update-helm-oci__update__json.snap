@@ -153,5 +153,19 @@ expression: redact(&stdout)
       "errors": []
     }
   },
-  "follow_ups": []
+  "follow_ups": [],
+  "projects": [
+    {
+      "root": ".",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 2,
+        "ok": 1,
+        "updated": 6,
+        "skipped": 3,
+        "unresolved": 0
+      }
+    }
+  ]
 }

@@ -96,6 +96,17 @@ async fn cli_enable_error_is_fatal_once() {
     );
 }
 
+/// P §5.6, D167: the toolkit's JSON always carries `projects`, empty
+/// when no project has a routed file or a config error.
+#[tokio::test]
+async fn json_projects_always_present() {
+    let r = repo("proj-empty");
+    let out = run_in(&r, &["pin-toolkit", "--json", "--dry-run"], &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(v["projects"], serde_json::json!([]), "{v}");
+}
+
 /// The `file:line` of every JSON result row.
 #[cfg(feature = "gitlab-ci")]
 fn rows(json: &str) -> Vec<String> {
@@ -640,5 +651,153 @@ mod gitlab {
         let out = run_group_seamed(&g, &argv, &[], tune(&f), |_| Owner::Other).await;
         assert_eq!((out.code, out.stderr.as_str()), (0, ""));
         assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
+    }
+
+    /// The `root` of each JSON `projects` entry.
+    fn roots(v: &serde_json::Value) -> Vec<String> {
+        let all = v["projects"]
+            .as_array()
+            .unwrap_or_else(|| panic!("projects: {v}"));
+        all.iter()
+            .map(|p| p["root"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// A JSON summary with `pinned` = `n`, every other count 0.
+    fn pinned(n: u64) -> serde_json::Value {
+        serde_json::json!({"pinned": n, "ok": 0, "updated": 0, "skipped": 0, "unresolved": 0})
+    }
+
+    /// PT-P10 (P §5.6, PD7, D166): a nested repo without claimed files is
+    /// not reported: one project, no project lines, JSON `projects` = [`.`].
+    #[tokio::test]
+    async fn single_project_has_no_project_lines() {
+        let f = start_fakes().await;
+        let a = repo("proj-p10");
+        write(&a, ".gitlab-ci.yml", ALPINE);
+        git(&a, &["vendor/c"]);
+        write(&a, "vendor/c/README.md", "# c\n");
+        let out = run_group(&a, &["pin-toolkit", "--dry-run"], &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let lines = out.stdout.lines();
+        assert!(
+            !lines.clone().any(|l| l.starts_with("project ")),
+            "{}",
+            out.stdout
+        );
+        let v = json(&run_group(&a, &DRY_JSON, &[], tune(&f)).await);
+        assert_eq!(roots(&v), ["."]);
+    }
+
+    /// P §5.6, PD7: with two reported projects the human report ends with
+    /// one line per project, in display order, after the total line.
+    #[tokio::test]
+    async fn project_lines_for_two_projects() {
+        let f = start_fakes().await;
+        let argv = ["pin-toolkit", "--dry-run"];
+        let out = run_group(&p1("proj-lines"), &argv, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let tail = "pinned: 2, ok: 0, updated: 0, skipped: 0, unresolved: 0\n\
+                    project a: pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0\n\
+                    project b: pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0\n";
+        assert!(out.stdout.ends_with(tail), "{}", out.stdout);
+    }
+
+    /// §G.2 tree P3 (cwd `a`): a nested `vendor/c` with `run = false`.
+    fn p3(name: &str) -> std::path::PathBuf {
+        let g = group(name);
+        git(&g, &["a", "a/vendor/c"]);
+        write(&g, "a/.gitlab-ci.yml", ALPINE);
+        write(&g, "a/vendor/c/.gitlab-ci.yml", ALPINE);
+        let off = "version = 1\n[plugins.gitlab-ci]\nrun = false\n";
+        write(&g, "a/vendor/c/.pin-toolkit.toml", off);
+        g.join("a")
+    }
+
+    /// P §5.6, D167: one entry per reported project, its repo file and its
+    /// own summary. Property P3: over the PT-P1, PT-P2 and PT-P3 trees the
+    /// projects' summaries add up to the top-level summary.
+    #[tokio::test]
+    async fn json_projects_entries() {
+        let f = start_fakes().await;
+        let p2 = p1("proj-entries-p2");
+        write(&p2, "a/.pin-toolkit.toml", IGNORE_ALPINE);
+        let v = json(&run_group(&p2, &DRY_JSON, &[], tune(&f)).await);
+        let want = serde_json::json!([
+            {"root": "a", "group_files": [], "repo_file": "a/.pin-toolkit.toml", "summary": pinned(0)},
+            {"root": "b", "group_files": [], "repo_file": null, "summary": pinned(1)},
+        ]);
+        assert_eq!(v["projects"], want, "{v}");
+        for cwd in [p1("proj-entries-p1"), p2, p3("proj-entries-p3")] {
+            let v = json(&run_group(&cwd, &DRY_JSON, &[], tune(&f)).await);
+            let mut sum = std::collections::BTreeMap::<String, u64>::new();
+            for p in v["projects"].as_array().unwrap() {
+                for (k, n) in p["summary"].as_object().unwrap() {
+                    *sum.entry(k.clone()).or_default() += n.as_u64().unwrap();
+                }
+            }
+            assert!(!sum.is_empty(), "{v}");
+            assert_eq!(serde_json::json!(sum), v["summary"], "{v}");
+        }
+    }
+
+    /// P §5.8, D166: a project whose config fails is reported with its
+    /// failed file and a zero summary.
+    #[tokio::test]
+    async fn config_error_project_is_reported() {
+        let f = start_fakes().await;
+        let out = run_group(&p9("proj-p9-reported"), &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 2, "{}", out.stderr);
+        let want = serde_json::json!([
+            {"root": "a", "group_files": [], "repo_file": null, "summary": pinned(1)},
+            {"root": "b", "group_files": [], "repo_file": "b/.pin-toolkit.toml", "summary": pinned(0)},
+        ]);
+        assert_eq!(json(&out)["projects"], want);
+    }
+
+    /// Escaping (§H 7): a project display reaches the terminal escaped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn project_display_is_escaped() {
+        let f = start_fakes().await;
+        let g = group("proj-escaped");
+        let odd = "a\u{1b}x";
+        git(&g, &[odd, "b"]);
+        write(&g, &format!("{odd}/.gitlab-ci.yml"), ALPINE);
+        write(&g, "b/.gitlab-ci.yml", ALPINE);
+        let out = run_group(&g, &["pin-toolkit", "--dry-run"], &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let line = format!(
+            "\nproject {}: pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0\n",
+            pin_core::term::escape(odd)
+        );
+        assert!(out.stdout.contains(&line), "{}", out.stdout);
+        assert!(!out.stdout.contains('\u{1b}'), "{}", out.stdout);
+    }
+
+    /// Guard (D176, review M3): an unreported nested project never widens
+    /// the JSON `plugins` (its default plan enables helm, a's does not).
+    #[cfg(feature = "helm")]
+    #[tokio::test]
+    async fn plugins_keys_ignore_unreported_projects() {
+        let f = start_fakes().await;
+        let a = repo("proj-keys");
+        write(
+            &a,
+            ".pin-toolkit.toml",
+            "version = 1\n[plugins.helm]\nrun = false\n",
+        );
+        write(&a, ".gitlab-ci.yml", ALPINE);
+        git(&a, &["vendor/c"]);
+        write(&a, "vendor/c/README.md", "# c\n");
+        let keys = |v: &serde_json::Value| -> Vec<String> {
+            v["plugins"].as_object().unwrap().keys().cloned().collect()
+        };
+        let nested = json(&run_group(&a, &DRY_JSON, &[], tune(&f)).await);
+        assert_eq!(roots(&nested), ["."]);
+        std::fs::remove_dir_all(a.join("vendor/c")).unwrap();
+        let alone = json(&run_group(&a, &DRY_JSON, &[], tune(&f)).await);
+        assert_eq!(keys(&nested), keys(&alone));
+        assert!(!keys(&nested).contains(&"helm".to_string()), "{nested}");
     }
 }

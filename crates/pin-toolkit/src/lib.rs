@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::plugin::{DynPlugin, Selection};
-use pin_core::report::{ErrorEntry, Notice, Report};
+use pin_core::report::{ErrorEntry, Notice, Report, Summary};
 use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, now_unix, run};
 use pin_core::term::escape;
 
@@ -286,7 +286,7 @@ async fn run_mode(
     } = projects::prepare(&projects, &mode, forced)?;
     let ids = projects::union_ids(&prepared, &root, &run_plan);
     // No plugin to report a config error under: fatal, today's text.
-    if let (None, Some(e)) = (ids.first(), config_errors.first()) {
+    if let (None, Some((_, e))) = (ids.first(), config_errors.first()) {
         return Err(Fatal(format!("{}: {}", e.file, e.message)));
     }
     // P §5.9, D164: clients for the union of the projects' GitLab hosts;
@@ -308,6 +308,9 @@ async fn run_mode(
         concurrency: run_eff.concurrency,
     };
     let mut report = Report::assemble(vec![], &[], vec![]);
+    // D166: the reported projects, a config error's with a zero summary.
+    let failed = config_errors.iter().map(|(pr, _)| pr.root.as_path());
+    let mut reported: BTreeMap<&Path, Summary> = failed.map(|r| (r, Summary::default())).collect();
     for pr in prepared {
         let eff = &pr
             .project
@@ -317,17 +320,25 @@ async fn run_mode(
             .eff;
         ctx.set_project(eff.update.clone(), pr.moved, &gitlab_hosts(eff));
         let routes = routes_of(&pr.plan, pr.routed.routes);
-        report.absorb(run(&routes, &ctx, options).await);
+        let r = run(&routes, &ctx, options).await;
+        if !routes.is_empty() {
+            reported.insert(&pr.project.root, r.summary.clone());
+        }
+        report.absorb(r);
         record_file_errors(&mut report, pr.routed.conflicts);
     }
     // Walk and config errors have no claimant: the first reported plugin
     // takes them (review-2 L3); without one, nothing could have been
     // routed (a config error was fatal above).
     if let Some(first) = ids.first() {
-        let errors = found.errors.into_iter().chain(config_errors);
+        let errors = found
+            .errors
+            .into_iter()
+            .chain(config_errors.into_iter().map(|(_, e)| e));
         record_file_errors(&mut report, errors.map(|e| (*first, e)).collect());
     }
     finish_report(&mut report, &ids);
+    report.projects = Some(projects::reports(&projects, reported));
     out.stdout = if run_eff.json {
         report.to_json() + "\n"
     } else {
