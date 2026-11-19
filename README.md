@@ -789,7 +789,7 @@ later layer is the higher one.
 - `--accept-moved` with `moved-tags`: it turns a `block` into `warn` for
   one run; the other values of `moved-tags` still apply.
 - An env value wins over the repository file (env is a higher layer). Only a
-  `PIN_TOOLKIT_MOVED_TAGS_*` value weaker than its default is named on stderr.
+  `PIN_TOOLKIT_MOVED_TAGS_*` value weaker than its default (and `--accept-moved`) is named on stderr.
   An env value weaker than the repository file but not weaker than the default
   (repo `image-exact = "block"`, env `warn`) is silent, and so are the
   release-age settings from env or CLI (`PIN_TOOLKIT_MIN_AGE_DAYS=0`,
@@ -949,7 +949,7 @@ with a short version of this section.
 | `pin.release-age-releases` | a request to the GitLab Releases API for each project, with that host's token | the host of the tag list (same token) | `false` turns it off; only requested with `--update`, `--min-age-days` > 0 and a candidate tag | R E |
 | `plugins.gitlab-ci.gitlab-hosts` | requests to each listed host, with the credential [Credentials](#credentials) gives that host (`CI_JOB_TOKEN` if it is `CI_SERVER_HOST`, else a `[hosts]` binding, else anonymous) | the listed hosts | a list carries no credential; a repository file can name a host but cannot bind one | R |
 | `plugins.helm.aliases.<name>` | nothing yet: the helm plugin is not in this build | — | no credentials, query or fragment in the URL; `https`, `http` or `oci` only | R |
-| `debug` | stderr: request URLs (hosts, repository and project paths; user info and fragment removed, query values outside a fixed list redacted), retries, local file paths, and which source each credential came from — never a header, body or credential value | whoever reads the terminal or CI log | off by default; see [Debugging](#debugging---debug) | E C |
+| `debug` | stderr: request URLs (hosts, repository and project paths; user info and fragment removed, query values outside a fixed list redacted), retries, local file paths, and which source each credential came from — never a request header, a body or a credential value | whoever reads the terminal or CI log | off by default; see [Debugging](#debugging---debug) | E C |
 | `config.repo-file` | nothing sent; the file decides which hosts, plugins and guards apply | — | the file is reviewed with the code; it cannot bind a credential or set the primary host | E C |
 | `config.global-file` | nothing sent; its `[hosts]` bindings and `ca-file` are trusted | — | read only from `$XDG_CONFIG_HOME/pin-toolkit/config.toml` or `$HOME/.config/pin-toolkit/config.toml` (absolute paths) | — |
 <!-- security:end -->
@@ -964,7 +964,7 @@ with a short version of this section.
   it. In a CI job (`CI_SERVER_HOST` set) the global file's `gitlab-host` is
   ignored, but `--gitlab-host` and `PIN_TOOLKIT_GITLAB_HOST` still win, so
   whoever can set a CI/CD variable can move `GITLAB_TOKEN` to another host.
-  Without a global file (or with `--no-config`) the token goes to `GITLAB_URI`,
+  Without a global file (or with `--no-config`) the token falls back to `GITLAB_URI`,
   `CI_SERVER_HOST` or `gitlab.com`.
 - `CI_JOB_TOKEN` is sent as `JOB-TOKEN` to `CI_SERVER_HOST` only.
 - A `[hosts]` `token-env` in the global file sends its variable's value as
