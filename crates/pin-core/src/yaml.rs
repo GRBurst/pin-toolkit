@@ -237,14 +237,78 @@ fn opaque_tag(tag: &Option<Cow<'_, Tag>>) -> Option<String> {
         .map(|t| t.to_string())
 }
 
+/// Byte index of the `#` that starts a YAML comment on `line`, if any: a `#`
+/// at the line start or after a blank, outside `'…'` and `"…"` (a quote
+/// opens only at the line start or after one of ` \t:[{,-`; `''` and `\x`
+/// escapes). Approximate by design (D141): a quoted scalar spanning lines is
+/// not tracked, and a `#` after a blank inside an unquoted template counts.
+fn comment_start(line: &str) -> Option<usize> {
+    let b = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let after_blank = i == 0 || matches!(b[i - 1], b' ' | b'\t');
+        match quote {
+            Some(b'\'') if c == b'\'' && b.get(i + 1) == Some(&b'\'') => i += 1,
+            Some(b'"') if c == b'\\' => i += 1,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == b'#' && after_blank => return Some(i),
+            None if matches!(c, b'\'' | b'"')
+                && (after_blank || matches!(b[i - 1], b':' | b'[' | b'{' | b',' | b'-')) =>
+            {
+                quote = Some(c);
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The line holding a `{{` candidate: its byte range (the end at the `\n` or
+/// the text end) and where its comment starts, computed once per line.
+struct CommentLine {
+    start: usize,
+    end: usize,
+    comment: Option<usize>,
+}
+
+impl CommentLine {
+    fn of(text: &str, at: usize) -> Self {
+        let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+        let comment = comment_start(&text[start..end]).map(|c| start + c);
+        Self {
+            start,
+            end,
+            comment,
+        }
+    }
+}
+
 /// Blank every `{{…}}` (non-greedy, may span lines; an unclosed `{{` is
 /// left alone) so Go-templated files parse: byte offsets and line numbers
 /// stay exact because every byte becomes a space except `\n` and `\r`. Also
-/// returns the masked ranges.
+/// returns the masked ranges. A `{{` inside a comment opens no mask (the
+/// rest of its line is comment: the search resumes at the line end, so the
+/// scan stays linear).
 fn mask_templates(text: &str) -> (String, Vec<Range<usize>>) {
     let mut ranges = Vec::new();
     let mut from = 0;
+    let mut line: Option<CommentLine> = None;
     while let Some(open) = text[from..].find("{{").map(|i| from + i) {
+        let l = match line.take().filter(|l| (l.start..l.end).contains(&open)) {
+            Some(l) => l,
+            None => CommentLine::of(text, open),
+        };
+        let (end, in_comment) = (l.end, l.comment.is_some_and(|c| c < open));
+        line = Some(l);
+        if in_comment {
+            from = end;
+            continue;
+        }
         let Some(close) = text[open + 2..].find("}}").map(|i| open + 2 + i) else {
             break;
         };
@@ -1066,6 +1130,176 @@ mod tests {
         check_mask(t, &masked, &ranges);
         assert!(masked.ends_with("c: {{ open\n"), "{masked:?}");
         assert_eq!(masked.lines().count(), t.lines().count());
+    }
+
+    /// §14.1 L3, D141 (F.2): the `#` that starts a comment: at the line
+    /// start or after a blank, outside quotes (a quote opens at the line
+    /// start or after ` \t:[{,-`; `''` and `\x` escapes).
+    #[test]
+    fn comment_start_table() {
+        let rows: [(&str, Option<usize>); 9] = [
+            ("# a {{ b", Some(0)),
+            ("a: b # c {{", Some(5)),
+            ("a: b#{{ c }}", None),
+            ("a: \"x #{{ y }}\"", None),
+            ("a: 'it''s # x' # y", Some(15)),
+            ("a: \"q\\\" # x\" # y", Some(13)),
+            ("  # {{", Some(2)),
+            ("- \"#\" # {{", Some(6)),
+            ("", None),
+        ];
+        for (line, want) in rows {
+            assert_eq!(comment_start(line), want, "{line:?}");
+        }
+        // multi-byte text before the `#` (byte index, not char index)
+        assert_eq!(comment_start("ä: ü # c"), Some(7));
+        // a quote after a word does not open one; the `#` after it is a comment
+        assert_eq!(comment_start("a: it's # c"), Some(8));
+    }
+
+    /// The byte range of the first `needle` in `t`.
+    fn span_of(t: &str, needle: &str) -> Range<usize> {
+        let at = t.find(needle).unwrap();
+        at..at + needle.len()
+    }
+
+    fn mask_on() -> ScanOpts {
+        ScanOpts {
+            mask_templates: true,
+        }
+    }
+
+    /// X2: a `{{` in a comment opens no mask, so it cannot swallow the
+    /// lines up to the next `}}`.
+    #[test]
+    fn comment_braces_do_not_mask() {
+        let t = "# a {{ comment\nimage: {{ .x }}\nb: c\n";
+        let (_, ranges) = mask_templates(t);
+        assert_eq!(ranges, [span_of(t, "{{ .x }}")]);
+        let nodes = scan(t, mask_on()).unwrap();
+        let value = |path: &str| {
+            nodes.iter().find_map(|n| match n {
+                Node::Scalar(s) if path_str(&s.path) == path => Some(s.value.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(value("b"), Some("c".to_string()));
+        assert_eq!(value("image"), Some(String::new()), "the image node exists");
+        // an unclosed `{{` in a comment, a closed one in a trailing comment
+        let t = "a: x # {{ y }}\nb: {{ z }}\n";
+        let (_, ranges) = mask_templates(t);
+        assert_eq!(ranges, [span_of(t, "{{ z }}")]);
+    }
+
+    /// A generated line and where its comment starts (the generator's own
+    /// record, not `comment_start`'s answer).
+    struct Gen {
+        text: String,
+        comment: Option<usize>,
+    }
+
+    /// Fixed-seed LCG: the next value in `0..n`.
+    fn lcg(state: &mut u64, n: usize) -> usize {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((*state >> 33) as usize) % n
+    }
+
+    /// One line: a prefix (plain, quoted with `#`, template, blank) and
+    /// maybe a ` # …{{…` comment.
+    fn gen_line(seed: &mut u64) -> Gen {
+        let prefixes = [
+            "a: b",
+            "a: \"x # {{ y }}\"",
+            "- 'it''s # {{ z'",
+            "k: v{{ .x }}",
+            "{{- if .x }}",
+            "{{- end }}",
+            "",
+            "  ",
+            "q: \"a \\\" # {{ b }}\"",
+        ];
+        let comments = ["# c {{ x", "# c {{ x }}", "# {{", "# plain", "#{{ x }}"];
+        let prefix = prefixes[lcg(seed, prefixes.len())];
+        if lcg(seed, 3) == 0 {
+            return Gen {
+                text: prefix.to_string(),
+                comment: None,
+            };
+        }
+        let sep = if prefix.is_empty() || prefix.ends_with(' ') {
+            ""
+        } else {
+            " "
+        };
+        Gen {
+            text: format!("{prefix}{sep}{}", comments[lcg(seed, comments.len())]),
+            comment: Some(prefix.len() + sep.len()),
+        }
+    }
+
+    /// P-mask: no masked range starts inside a comment, `comment_start`
+    /// agrees with the generator on every line, and `check_mask` holds.
+    #[test]
+    fn masked_ranges_skip_comments() {
+        let mut seed = 0xc0ffee_u64;
+        for case in 0..200 {
+            let lines: Vec<Gen> = (0..1 + lcg(&mut seed, 8))
+                .map(|_| gen_line(&mut seed))
+                .collect();
+            let mut t = String::new();
+            let mut comments = Vec::new(); // absolute comment ranges
+            for l in &lines {
+                assert_eq!(
+                    comment_start(&l.text),
+                    l.comment,
+                    "case {case}: {:?}",
+                    l.text
+                );
+                if let Some(c) = l.comment {
+                    comments.push(t.len() + c..t.len() + l.text.len());
+                }
+                t.push_str(&l.text);
+                t.push('\n');
+            }
+            let (masked, ranges) = mask_templates(&t);
+            check_mask(&t, &masked, &ranges);
+            for r in &ranges {
+                assert!(
+                    !comments.iter().any(|c| c.contains(&r.start)),
+                    "case {case}: range {r:?} starts in a comment of {t:?}"
+                );
+            }
+        }
+    }
+
+    /// Linear (M5): a single 1 MiB line of `{{` candidates inside a comment
+    /// is skipped in one step per line, not one comment scan per candidate
+    /// (that is ≈ 10¹¹ byte steps). The work runs on a thread so that a
+    /// quadratic one fails after the bound instead of after minutes.
+    #[test]
+    fn mask_long_comment_line_is_linear() {
+        const MIB: usize = 1 << 20;
+        let texts = [
+            format!("# {}\nb: c\n", "{{ a ".repeat(MIB / 5)),
+            format!("a: x # {}\nb: c\n", "{{ ".repeat(MIB / 3)),
+        ];
+        for t in texts {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let (_, ranges) = mask_templates(&t);
+                let nodes = scan(&t, mask_on()).unwrap();
+                let b = nodes
+                    .iter()
+                    .any(|n| matches!(n, Node::Scalar(s) if path_str(&s.path) == "b"));
+                let _ = tx.send((ranges.is_empty(), b));
+            });
+            let done = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("mask + scan did not finish within 5 s");
+            assert_eq!(done, (true, true), "no mask in a comment; `b: c` found");
+        }
     }
 
     #[test]
