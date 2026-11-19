@@ -561,6 +561,12 @@ Expected pin: rows on lines 9 (`@sha256:D(app,1.0.0)`), 10 (`:1.1.0@…`), 11 (l
 9. Wrappers (`sudo`, `env`, `timeout`, `xargs`, `bash -c`) not recognized; `nohup` is — orchestrator: ACCEPTED as a README limitation (T27).
 10. Decision numbers D86–D98 after M4b-3's D80–D85 — orchestrator: ACCEPTED.
 
+### K. Review nits — decided (orchestrator, 2026-11-14)
+
+- n1 APPLY (in T20): ref tags get the same exactness test as `--version`: `is_helm_exact(version_of(tag))` false (e.g. `:latest`) → `skipped (version range {t})`, no request. Reason: pinning would turn a command Helm rejects into one that works, silently changing what the pipeline does.
+- n3 DECLINE: the chart manifest stays under the configurable `limits.response-mib` (one knob for all bodies, D79); no separate 4 MiB cap.
+- n4 APPLY (in T20/T21, reorder §F.10 steps 6/8): a digest-only ref with `--devel` and no `--version` is `ok` (Helm pulls by digest; `--devel` is irrelevant); `--devel without --version` stays only for refs without a digest.
+
 ### J. Plan review 2026-11-14 — as applied (review: /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-14-m7/plan-review.md)
 
 Task numbers: reviewed → current. T1–T8 → T1–T8; T9 → T9 + T10; T10 → T11 + T12; T11 → T13 + T14; T12 → T15; T13 → T16; T14 → T17; T15 → T18; T16 → T19; T17 → T20; T18 → T21; (new) T22 splice guards; T22 → T23; T19 → T24; T20 → T25; T21 → T26; T23 → T27; T24 → T28. 24 → 28 tasks.
