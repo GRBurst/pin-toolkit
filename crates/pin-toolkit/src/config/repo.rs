@@ -1,24 +1,36 @@
 //! The repo layer: `.pin-toolkit.toml` (spec §7.1, §7.2; T-D6). A
-//! `toml::Table` pre-pass gives the specific messages (global-only keys,
-//! `version`, unknown plugin ids), then a typed parse with
+//! `toml::Table` pre-pass gives the specific messages (`version` first,
+//! global-only keys, unknown plugin ids), then a typed parse with
 //! `deny_unknown_fields` rejects every other unknown key (D17).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use pin_core::keys::name;
+use pin_core::keys::{self, Key, Layers, name};
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
 use pin_core::run::{AgePolicy, Undated, valid_gitlab_host};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::{Fatal, Layer, PluginLayer};
+use super::{Fatal, Layer, PluginLayer, value};
 use crate::enable::file_glob;
 use crate::known::{KNOWN, known};
 
-/// Keys only the global config may set (§7.2): exit 2 in a repo file.
-pub const GLOBAL_ONLY: [&str; 3] = ["hosts", "concurrency", "limits"];
+/// The top-level keys only the global config may set (§7.2, M5): exit 2
+/// in a repo file. Every first segment of a registry key that is global
+/// and never repo (`global_only_is_derived` keeps segments unmixed).
+pub fn global_only() -> Vec<&'static str> {
+    let first = |k: &Key| k.name.split('.').next().unwrap_or(k.name);
+    let mut out: Vec<&'static str> = keys::KEYS
+        .iter()
+        .filter(|k| k.layers.has(Layers::GLOBAL) && !k.layers.has(Layers::REPO))
+        .map(first)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,26 +140,9 @@ struct HelmTable {
     ignore: Vec<String>,
     #[serde(default)]
     kinds: BTreeMap<String, bool>,
-    #[serde(rename = "values")]
-    _values: Option<HelmValues>,
-    #[serde(rename = "helmfile")]
-    _helmfile: Option<HelmHelmfile>,
+    /// Kept in [`PluginLayer::options`] as `{aliases = …}` (O8: the only
+    /// helm option).
     aliases: Option<BTreeMap<String, String>>,
-}
-
-/// Validated only: helm options are unused until M8.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct HelmValues {
-    #[serde(rename = "tag-digest")]
-    _tag_digest: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct HelmHelmfile {
-    #[serde(rename = "oci-digest")]
-    _oci_digest: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -161,26 +156,24 @@ struct GithubActionsTable {
     kinds: BTreeMap<String, bool>,
 }
 
-/// The helm keys kept in [`PluginLayer::options`].
-const HELM_OPTIONS: [&str; 3] = ["values", "helmfile", "aliases"];
-
 /// Parse the repo config `text` read from `path` (shown in messages).
 pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
     let p = path.display();
     let fatal = |msg: String| Fatal(format!("{p}: {msg}"));
     let table: toml::Table =
         toml::from_str(text).map_err(|e| fatal(e.to_string().trim_end().to_string()))?;
-    for key in GLOBAL_ONLY {
+    // The version first (L1, D121), then the global-only keys.
+    match table.get("version") {
+        None => return Err(fatal("missing `version = 1`".into())),
+        Some(toml::Value::Integer(1)) => {}
+        Some(v) => return Err(fatal(format!("unsupported version {v} (expected 1)"))),
+    }
+    for key in global_only() {
         if table.contains_key(key) {
             return Err(fatal(format!(
                 "`{key}` is a global-only key; it is not allowed in a repository config"
             )));
         }
-    }
-    match table.get("version") {
-        None => return Err(fatal("missing `version = 1`".into())),
-        Some(toml::Value::Integer(1)) => {}
-        Some(v) => return Err(fatal(format!("unsupported version {v} (expected 1)"))),
     }
     if let Some(plugins) = table.get("plugins").and_then(toml::Value::as_table) {
         for id in plugins.keys() {
@@ -259,21 +252,16 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         layer.plugins.insert("gitlab-ci".into(), pl);
     }
     if let Some(t) = plugins.helm {
-        for (name, url) in t.aliases.iter().flatten() {
-            if has_userinfo(url) {
-                return Err(fatal(format!(
-                    "plugins.helm.aliases.{name}: a repository URL must not contain credentials"
-                )));
-            }
+        for (alias, url) in t.aliases.iter().flatten() {
+            value::repo_url(&format!("plugins.helm.aliases.{alias}"), url).map_err(fatal)?;
         }
-        let raw = table["plugins"]["helm"]
-            .as_table()
-            .cloned()
-            .unwrap_or_default();
-        let options: toml::Table = raw
-            .into_iter()
-            .filter(|(k, _)| HELM_OPTIONS.contains(&k.as_str()))
-            .collect();
+        let options = t.aliases.map(|aliases| {
+            let urls = aliases
+                .into_iter()
+                .map(|(alias, url)| (alias, toml::Value::String(url)))
+                .collect();
+            toml::Table::from_iter([("aliases".to_string(), toml::Value::Table(urls))])
+        });
         let pl = PluginLayer {
             run: t.run,
             files: t.files,
@@ -281,7 +269,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             kinds: t.kinds,
             gitlab_hosts: None,
             image_paths: Vec::new(),
-            options: (!options.is_empty()).then_some(options),
+            options,
         };
         layer.plugins.insert("helm".into(), pl);
     }
@@ -324,14 +312,6 @@ pub fn unknown_kind(id: &str, kind: &str) -> String {
     format!("unknown kind `{kind}` for plugin `{id}`")
 }
 
-/// The URL's authority (after `://`, else from the start, up to the first
-/// `/`, `?` or `#`) holds userinfo (`user[:pass]@host`).
-fn has_userinfo(url: &str) -> bool {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    authority.contains('@')
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,8 +334,6 @@ kinds = { image = true, service = true, component = true, include = true, helm-o
 [plugins.helm]                                # accepted (O1), unused until M7
 run = true
 kinds = { chart-dependency = true, values-image = true, helmfile-release = true }
-values = { tag-digest = true }
-helmfile = { oci-digest = false }
 aliases = { stable = "https://charts.helm.sh/stable" }
 [plugins.github-actions]
 run = true
@@ -399,12 +377,8 @@ kinds = { action = true, docker-action = true, container = true }
                 options: None,
             },
         );
-        let options: toml::Table = toml::from_str(
-            r#"values = { tag-digest = true }
-helmfile = { oci-digest = false }
-aliases = { stable = "https://charts.helm.sh/stable" }"#,
-        )
-        .unwrap();
+        let options: toml::Table =
+            toml::from_str(r#"aliases = { stable = "https://charts.helm.sh/stable" }"#).unwrap();
         want.plugins.insert(
             "helm".into(),
             PluginLayer {
@@ -548,10 +522,6 @@ rules = [
                 Exact("invalid GitLab host `h:x` in plugins.gitlab-ci.gitlab-hosts"),
             ),
             (
-                "version = 1\ngitlab-host = \"evil.example\"\n",
-                Contains("unknown field `gitlab-host`"),
-            ),
-            (
                 "version = 1\n[plugins.gitlab-ci]\ngitlab-host = \"evil.example\"\n",
                 Contains("unknown field `gitlab-host`"),
             ),
@@ -566,6 +536,26 @@ rules = [
             (
                 "version = 1\n[plugins.helm]\naliases = { s = 1 }\n",
                 Contains("invalid type"),
+            ),
+            // O8 (D120): the helm `values`/`helmfile` tables are gone.
+            (
+                "version = 1\n[plugins.helm]\nvalues = { tag-digest = true }\n",
+                Contains("unknown field `values`"),
+            ),
+            (
+                "version = 1\n[plugins.helm]\nhelmfile = { oci-digest = false }\n",
+                Contains("unknown field `helmfile`"),
+            ),
+            // M7 (D108): alias URLs through `value::repo_url`.
+            (
+                "version = 1\n[plugins.helm]\naliases = { x = \"https://h/?a=1\" }\n",
+                Exact(
+                    "plugins.helm.aliases.x: a repository URL must not contain a query or fragment",
+                ),
+            ),
+            (
+                "version = 1\n[plugins.helm]\naliases = { x = \"ftp://h\" }\n",
+                Exact("plugins.helm.aliases.x: a repository URL must use https, http or oci"),
             ),
             // Review-2 L2: globs of every plugin table, enabled or not.
             (
@@ -672,6 +662,14 @@ rules = [
             ),
             ("version = 1\nconcurrency = 4\n", "concurrency"),
             ("version = 1\n[limits]\ntag-list-pages = 5\n", "limits"),
+            // O4 (D109) and L4: registry-derived; a repo `json` or
+            // `gitlab-host` was an unknown field before K.
+            ("version = 1\njson = true\n", "json"),
+            ("version = 1\ngitlab-host = \"g.example\"\n", "gitlab-host"),
+            (
+                "version = 1\ngitlab-host = \"evil.example\"\n",
+                "gitlab-host",
+            ),
         ] {
             assert_eq!(
                 parse_text(text),
@@ -680,6 +678,42 @@ rules = [
                 ))),
                 "{text}"
             );
+        }
+    }
+
+    /// L1 (D121): an unsupported version is reported before anything else.
+    #[test]
+    fn repo_version_is_checked_first() {
+        assert_eq!(
+            parse_text("version = 2\nconcurrency = 1\n"),
+            Err(Fatal(format!("{PATH}: unsupported version 2 (expected 1)")))
+        );
+    }
+
+    /// M5, L4: the global-only keys are derived from the registry; no
+    /// first segment mixes global-only keys and repository keys.
+    #[test]
+    fn global_only_is_derived() {
+        use pin_core::keys::{KEYS, Layers};
+        use std::collections::BTreeSet;
+        let first = |n: &'static str| n.split('.').next().unwrap_or(n);
+        let g_only =
+            |k: &pin_core::keys::Key| k.layers.has(Layers::GLOBAL) && !k.layers.has(Layers::REPO);
+        let got: BTreeSet<&str> = global_only().into_iter().collect();
+        assert_eq!(
+            got,
+            BTreeSet::from(["concurrency", "gitlab-host", "hosts", "json", "limits"])
+        );
+        let segments: BTreeSet<&str> = KEYS.iter().map(|k| first(k.name)).collect();
+        assert!(segments.len() > 5, "{segments:?}");
+        for s in segments {
+            let under: Vec<_> = KEYS.iter().filter(|k| first(k.name) == s).collect();
+            let n = under.iter().filter(|k| g_only(k)).count();
+            assert!(
+                n == 0 || n == under.len(),
+                "`{s}` mixes global-only and other keys"
+            );
+            assert_eq!(got.contains(s), n > 0, "{s}");
         }
     }
 }
