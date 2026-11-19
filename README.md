@@ -1333,7 +1333,10 @@ includes (`job: include:`, `job: trigger: include:`); indented (job-level)
   unless the [global config file](#global-config-file) binds it:
   `[hosts.<host>]` with `kind = "gitlab"` and `token-env = "ENV"` sends
   the value of the named variable as `PRIVATE-TOKEN` to that host (a
-  binding whose variable is unset or empty grants nothing). A
+  binding whose variable is unset or empty grants nothing; the job-scoped
+  CI secrets `CI_JOB_TOKEN`, `CI_REGISTRY_PASSWORD`,
+  `CI_DEPENDENCY_PROXY_PASSWORD` and `CI_DEPLOY_PASSWORD` cannot be
+  bound, exit `2`). A
   binding grants a credential, not a lookup — the host still must be the
   primary or in `gitlab-hosts` to be resolved. Environment tokens win
   over bindings (`GITLAB_TOKEN` to the primary, `CI_JOB_TOKEN` to
