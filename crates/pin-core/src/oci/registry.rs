@@ -39,6 +39,22 @@ fn hub_tags_url(base: &str, repo: &str) -> String {
 }
 const MANIFEST_ACCEPT: &str = "application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json";
 
+/// `config.mediaType` of a Helm chart manifest (C5).
+pub const HELM_CONFIG_MEDIA_TYPE: &str = "application/vnd.cncf.helm.config.v1+json";
+
+/// `sha256:` + lowercase hex of `body`: the digest a registry names a
+/// manifest by (the bytes it served).
+pub fn manifest_digest(body: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(body);
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("sha256:{hex}")
+}
+
 /// Errors from registry lookups. Plain enum + manual `Display`; no thiserror.
 /// `Clone` so the per-run memo can cache failed lookups (§6.7, review L4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -554,11 +570,55 @@ impl RegistryClient {
             .bytes()
             .await
             .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?;
-        let mut hasher = Sha256::new();
-        hasher.update(&body);
-        let sum = hasher.finalize();
-        let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
-        Ok(format!("sha256:{hex}"))
+        Ok(manifest_digest(&body))
+    }
+
+    /// Resolve the Helm chart manifest `r` (an OCI artifact, C5) to the
+    /// `sha256:` of the body served for the OCI Accept list (what Helm
+    /// pulls by digest). Not a Helm chart (config media type) -> `Unresolved`.
+    pub async fn chart_digest(&self, r: &ImageRef) -> Result<String, RegError> {
+        let base = self.base_for(r);
+        let path = format!("/v2/{}/manifests/{}", r.api_repo(), r.effective_tag());
+        let resp = self
+            .get_authed(&format!("{base}{path}"), Some(MANIFEST_ACCEPT), r)
+            .await?;
+        match resp.status() {
+            StatusCode::NOT_FOUND => {
+                return Err(RegError::Unresolved(format!(
+                    "{}:{} not found",
+                    r.api_repo(),
+                    r.effective_tag()
+                )));
+            }
+            StatusCode::UNAUTHORIZED => {
+                return Err(RegError::Unresolved("authentication failed".to_string()));
+            }
+            s if s.is_success() => {}
+            s => {
+                return Err(RegError::Network(format!(
+                    "{s} at {path}{}",
+                    crate::net::http::refused_redirect(
+                        crate::net::http::Redirects::Registry,
+                        &resp
+                    )
+                )));
+            }
+        }
+        let header = resp
+            .headers()
+            .get("docker-content-digest")
+            .and_then(|v| v.to_str().ok())
+            .filter(|d| d.starts_with("sha256:"))
+            .map(str::to_string);
+        let body = read_capped_body(resp, self.limits, "manifest").await?;
+        check_helm_manifest(&body)?;
+        let digest = manifest_digest(&body);
+        if header.is_some_and(|h| h != digest) {
+            return Err(RegError::Unresolved(format!(
+                "manifest digest mismatch at {path}"
+            )));
+        }
+        Ok(digest)
     }
 
     /// Anonymous `GET url` (with `Accept: {accept}` when `accept` is
@@ -1039,6 +1099,44 @@ fn parse_www_authenticate<'a>(header: &'a str) -> Option<(String, String, String
         kv.remove("service")?.to_string(),
         kv.remove("scope")?.to_string(),
     ))
+}
+
+/// Registry text in a reason (D78 spirit): at most 80 chars, every char that
+/// is not ASCII-graphic (a space stays) becomes `?`, `…` when cut.
+fn clip(s: &str) -> String {
+    let t: String = s
+        .chars()
+        .take(80)
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect();
+    if s.chars().nth(80).is_some() {
+        t + "…"
+    } else {
+        t
+    }
+}
+
+/// A chart manifest is a JSON object whose `config.mediaType` is
+/// [`HELM_CONFIG_MEDIA_TYPE`]; anything else is no Helm chart (an image, an
+/// index, an HTML page) and `Unresolved` with the clipped media type.
+fn check_helm_manifest(body: &[u8]) -> Result<(), RegError> {
+    let not_a_chart = |what: String| RegError::Unresolved(format!("not a helm chart: {what}"));
+    let json: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| not_a_chart("manifest is not JSON".to_string()))?;
+    let str_at = |ptr: &str| json.pointer(ptr).and_then(serde_json::Value::as_str);
+    match str_at("/config/mediaType") {
+        Some(HELM_CONFIG_MEDIA_TYPE) => Ok(()),
+        Some(other) => Err(not_a_chart(format!("config media type {}", clip(other)))),
+        None => Err(not_a_chart(clip(
+            str_at("/mediaType").unwrap_or("manifest has no config"),
+        ))),
+    }
 }
 
 /// Reads a response body in chunks, failing as soon as it exceeds

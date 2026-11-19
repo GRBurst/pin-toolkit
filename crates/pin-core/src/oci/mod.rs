@@ -18,9 +18,9 @@ pub use chart::ChartRef;
 #[cfg(feature = "oci")]
 pub use decide::{ImageDecision, decide_image, pin_inline_image};
 pub use image_ref::ImageRef;
-#[cfg(feature = "oci")]
-pub use registry::RegError;
 #[cfg(all(feature = "oci", feature = "test-support"))]
 #[doc(hidden)]
 pub use registry::RegistryClient;
+#[cfg(feature = "oci")]
+pub use registry::{RegError, manifest_digest};
 pub use splice::{splice_update, splice_value};

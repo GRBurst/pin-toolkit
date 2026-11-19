@@ -664,3 +664,260 @@ async fn malformed_digest_header_is_an_error() {
         }
     }
 }
+
+// ---- chart_digest (M7, C5): the Helm chart manifest of an OCI registry ----
+
+mod chart {
+    use super::*;
+    use pin_core::oci::{ChartRef, manifest_digest};
+    use pin_core::run::Limits;
+    use sha2::{Digest as _, Sha256};
+
+    const HELM_CONFIG: &str = "application/vnd.cncf.helm.config.v1+json";
+    const IMAGE_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
+    const CHART_PATH: &str = "/v2/org/charts/app/manifests/1.0.0";
+
+    fn chart_client(server: &MockServer) -> RegistryClient {
+        RegistryClient::new(
+            Creds::none(),
+            std::collections::HashMap::from([("ghcr.io".to_string(), server.uri())]),
+        )
+    }
+
+    fn chart(tag: &str) -> ImageRef {
+        ChartRef::parse("oci://ghcr.io/org/charts/app")
+            .unwrap()
+            .image_ref(Some(tag))
+    }
+
+    /// A chart manifest (G.3 shape) with the given config media type.
+    fn manifest(config_media_type: &str) -> Vec<u8> {
+        format!(
+            r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"{config_media_type}","digest":"sha256:{}","size":123}},"layers":[]}}"#,
+            "1".repeat(64)
+        )
+        .into_bytes()
+    }
+
+    /// The independent digest of `bytes` (not `manifest_digest`).
+    fn sha256_of(bytes: &[u8]) -> String {
+        let sum = Sha256::digest(bytes);
+        format!(
+            "sha256:{}",
+            sum.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        )
+    }
+
+    async fn serve(server: &MockServer, body: Vec<u8>) {
+        Mock::given(method("GET"))
+            .and(path(CHART_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+            .mount(server)
+            .await;
+    }
+
+    /// The `Unresolved` text of resolving a chart whose manifest is `body`.
+    async fn reason_of(body: Vec<u8>) -> String {
+        let server = MockServer::start().await;
+        serve(&server, body).await;
+        match chart_client(&server).chart_digest(&chart("1.0.0")).await {
+            Err(RegError::Unresolved(m)) => m,
+            other => panic!("expected Unresolved, got {other:?}"),
+        }
+    }
+
+    struct OciAccept;
+
+    impl Match for OciAccept {
+        fn matches(&self, request: &Request) -> bool {
+            request
+                .headers
+                .get("accept")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|a| a.contains("application/vnd.oci.image.manifest.v1+json"))
+        }
+    }
+
+    #[tokio::test]
+    async fn chart_digest_is_sha256_of_the_body() {
+        let server = MockServer::start().await;
+        let body = manifest(HELM_CONFIG);
+        serve(&server, body.clone()).await;
+        let got = chart_client(&server).chart_digest(&chart("1.0.0")).await;
+        assert_eq!(got.unwrap(), sha256_of(&body));
+        assert_eq!(manifest_digest(&body), sha256_of(&body));
+    }
+
+    #[tokio::test]
+    async fn chart_digest_sends_the_oci_accept() {
+        let server = MockServer::start().await;
+        let body = manifest(HELM_CONFIG);
+        Mock::given(method("GET"))
+            .and(path(CHART_PATH))
+            .and(OciAccept)
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body.clone()))
+            .mount(&server)
+            .await;
+        let got = chart_client(&server).chart_digest(&chart("1.0.0")).await;
+        assert_eq!(got.unwrap(), sha256_of(&body));
+    }
+
+    #[tokio::test]
+    async fn chart_digest_rejects_an_image_config() {
+        assert_eq!(
+            reason_of(manifest(IMAGE_CONFIG)).await,
+            "not a helm chart: config media type application/vnd.oci.image.config.v1+json"
+        );
+    }
+
+    #[tokio::test]
+    async fn chart_digest_rejects_an_index() {
+        let index = br#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}"#;
+        assert_eq!(
+            reason_of(index.to_vec()).await,
+            "not a helm chart: application/vnd.oci.image.index.v1+json"
+        );
+    }
+
+    #[tokio::test]
+    async fn chart_digest_rejects_non_json() {
+        assert_eq!(
+            reason_of(b"<html>not json</html>".to_vec()).await,
+            "not a helm chart: manifest is not JSON"
+        );
+    }
+
+    #[tokio::test]
+    async fn chart_digest_header_must_agree() {
+        let zero = format!("sha256:{}", "0".repeat(64));
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(CHART_PATH))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("docker-content-digest", zero.as_str())
+                    .set_body_bytes(manifest(HELM_CONFIG)),
+            )
+            .mount(&server)
+            .await;
+        match chart_client(&server).chart_digest(&chart("1.0.0")).await {
+            Err(RegError::Unresolved(m)) => assert_eq!(
+                m,
+                "manifest digest mismatch at /v2/org/charts/app/manifests/1.0.0"
+            ),
+            other => panic!("{other:?}"),
+        }
+        // A header that names the served bytes is accepted.
+        let server = MockServer::start().await;
+        let body = manifest(HELM_CONFIG);
+        Mock::given(method("GET"))
+            .and(path(CHART_PATH))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("docker-content-digest", sha256_of(&body).as_str())
+                    .set_body_bytes(body.clone()),
+            )
+            .mount(&server)
+            .await;
+        let got = chart_client(&server).chart_digest(&chart("1.0.0")).await;
+        assert_eq!(got.unwrap(), sha256_of(&body));
+    }
+
+    #[tokio::test]
+    async fn chart_digest_not_found() {
+        let server = MockServer::start().await; // every path answers 404
+        match chart_client(&server).chart_digest(&chart("1.0.0")).await {
+            Err(RegError::Unresolved(m)) => assert_eq!(m, "org/charts/app:1.0.0 not found"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// `bearer_flow_on_401` for the GET of a chart manifest.
+    #[tokio::test]
+    async fn chart_digest_bearer_flow_on_401() {
+        let server = MockServer::start().await;
+        let body = manifest(HELM_CONFIG);
+        Mock::given(method("GET"))
+            .and(path(CHART_PATH))
+            .and(header("authorization", "Bearer tok123"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body.clone()))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(CHART_PATH))
+            .and(NoAuthorization)
+            .respond_with(ResponseTemplate::new(401).insert_header(
+                "www-authenticate",
+                format!("Bearer realm=\"{}/token\",service=\"registry.mock\",scope=\"repository:org/charts/app:pull\"", server.uri()),
+            ))
+            .mount(&server)
+            .await;
+        let _token_calls = Mock::given(method("GET"))
+            .and(path("/token"))
+            .and(query_param("service", "registry.mock"))
+            .and(query_param("scope", "repository:org/charts/app:pull"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"token": "tok123"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let got = chart_client(&server).chart_digest(&chart("1.0.0")).await;
+        assert_eq!(got.unwrap(), sha256_of(&body));
+    }
+
+    #[tokio::test]
+    async fn chart_digest_body_cap() {
+        let limits = Limits {
+            response_mib: 1,
+            ..Limits::default()
+        };
+        let mib = 1024 * 1024;
+        // Valid JSON padded to exactly the cap is read; one byte more is not.
+        let mut at_cap = manifest(HELM_CONFIG);
+        at_cap.resize(mib, b' ');
+        let server = MockServer::start().await;
+        serve(&server, at_cap.clone()).await;
+        let c = chart_client(&server).with_limits(limits);
+        assert_eq!(
+            c.chart_digest(&chart("1.0.0")).await.unwrap(),
+            sha256_of(&at_cap)
+        );
+        let mut over = manifest(HELM_CONFIG);
+        over.resize(mib + 1, b' ');
+        let server = MockServer::start().await;
+        serve(&server, over).await;
+        let c = chart_client(&server).with_limits(limits);
+        match c.chart_digest(&chart("1.0.0")).await {
+            Err(RegError::Unresolved(m)) => assert_eq!(
+                m,
+                "manifest: response larger than 1 MiB (limits.response-mib)"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// L7: registry text in a reason is clipped to 80 ASCII-graphic chars.
+    #[tokio::test]
+    async fn chart_digest_clips_registry_text() {
+        let long = reason_of(manifest(&"a".repeat(200))).await;
+        assert_eq!(
+            long,
+            format!("not a helm chart: config media type {}…", "a".repeat(80))
+        );
+        let escape = br#"{"schemaVersion":2,"mediaType":"x\u001b[31my"}"#;
+        let esc = reason_of(escape.to_vec()).await;
+        assert_eq!(esc, "not a helm chart: x?[31my");
+        let wide = serde_json::json!({"mediaType": "é".repeat(200)}).to_string();
+        let mut reasons = vec![long, esc, reason_of(wide.into_bytes()).await];
+        reasons.push(reason_of(manifest("with space\u{7f}\u{200b}tab\\t")).await);
+        for r in &reasons {
+            assert!(r.chars().count() <= 120, "{r}");
+            assert!(
+                r.chars()
+                    .all(|c| c.is_ascii_graphic() || c == ' ' || c == '…'),
+                "{r:?}"
+            );
+        }
+    }
+}
