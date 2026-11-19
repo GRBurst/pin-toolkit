@@ -642,6 +642,10 @@ to the primary host, `CI_JOB_TOKEN` still to `CI_SERVER_HOST` only.
 Exit `2` (the message names the file) for: a missing `version` or one
 other than `1`; an unknown key (including `pin`, `moved-tags` and `plugins`)
 or host kind; a key that does not belong to the table's kind;
+a `*-env` value that is not a variable name of at most 64 characters,
+looks like a token, or names a job-scoped CI secret (`CI_JOB_TOKEN`,
+`CI_REGISTRY_PASSWORD`, `CI_DEPENDENCY_PROXY_PASSWORD`,
+`CI_DEPLOY_PASSWORD`; for every kind);
 and a host key that is not a plain host
 (``{file}: invalid host in hosts at line L, column C (expected name[:port])``).
 
@@ -943,8 +947,8 @@ with a short version of this section.
 | `gitlab-host` | GitLab API requests (tag lists, branches, releases) and the GitLab token for the primary host | the primary GitLab host only | Not settable in a repository file; in CI (`CI_SERVER_HOST` set) the global value is ignored (a warning names both hosts when they differ); `--gitlab-host` and `PIN_TOOLKIT_GITLAB_HOST` still win in CI | G E C |
 | `hosts.<host>.kind` | nothing by itself: it selects how the host is used | — | only the global file has `[hosts]`; a repository file that sets it exits `2` | G |
 | `hosts.<host>.token-env` | the value of the named variable, as `PRIVATE-TOKEN` (`gitlab` kind) | that host only | a variable name only: a value that looks like a token exits `2` and is not printed; a binding grants a credential, not a lookup; the job-scoped CI secrets `CI_JOB_TOKEN`, `CI_REGISTRY_PASSWORD`, `CI_DEPENDENCY_PROXY_PASSWORD` and `CI_DEPLOY_PASSWORD` cannot be bound (exit `2`) | G |
-| `hosts.<host>.username-env` | the values of the named variables, for a helm repository (nothing is sent until the helm plugin is built) | that host only | variable names only; a token-shaped value exits `2`, as for `token-env` (job-scoped CI secrets are allowed here) | G |
-| `hosts.<host>.password-env` | the value of the named variable, for a helm repository (nothing is sent until the helm plugin is built) | that host only | variable names only; a token-shaped value exits `2`, as for `token-env` (job-scoped CI secrets are allowed here) | G |
+| `hosts.<host>.username-env` | the values of the named variables, for a helm repository (nothing is sent until the helm plugin is built) | that host only | variable names only; a token-shaped value or a job-scoped CI secret exits `2`, as for `token-env` | G |
+| `hosts.<host>.password-env` | the value of the named variable, for a helm repository (nothing is sent until the helm plugin is built) | that host only | variable names only; a token-shaped value or a job-scoped CI secret exits `2`, as for `token-env` | G |
 | `hosts.<host>.ca-file` | nothing secret; the certificates in the file are trusted for that host | that host only | an absolute path; a relative path exits `2`; see [TLS trust](#tls-trust) | G |
 | `pin.release-age-releases` | a request to the GitLab Releases API for each project, with that host's token | the host of the tag list (same token) | `false` turns it off; only requested with `--update`, `--min-age-days` > 0 and a candidate tag | R E |
 | `plugins.gitlab-ci.gitlab-hosts` | requests to each listed host, with the credential [Credentials](#credentials) gives that host (`CI_JOB_TOKEN` if it is `CI_SERVER_HOST`, else a `[hosts]` binding, else anonymous) | the listed hosts | a list carries no credential; a repository file can name a host but cannot bind one | R |

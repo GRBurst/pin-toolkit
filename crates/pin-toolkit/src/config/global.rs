@@ -72,9 +72,10 @@ impl HostBinding {
     }
 }
 
-/// GitLab's job-scoped CI secrets: a `[hosts]` GitLab binding cannot name
-/// them, so they never go to a host other than the CI instance (D37;
-/// decision 20, security review L3).
+/// GitLab's job-scoped CI secrets: no `[hosts]` binding (`token-env`,
+/// `username-env`, `password-env`) can name them, so they never go to a
+/// host other than the CI instance (D37; decision 20, security review L3;
+/// decision 21 b).
 const JOB_SECRETS: &[&str] = &[
     "CI_JOB_TOKEN",
     "CI_REGISTRY_PASSWORD",
@@ -180,7 +181,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
             let key = format!("hosts.\"{host}\".{field}");
             value::env_name(&key, v).map_err(fatal)?;
             // `v` is one of the constant names here, not a value.
-            if field == "token-env" && JOB_SECRETS.contains(&v) {
+            if JOB_SECRETS.contains(&v) {
                 return Err(fatal(format!(
                     "{key}: {v} is a job-scoped CI secret, reserved for the CI instance"
                 )));
@@ -445,32 +446,47 @@ pub(crate) mod tests {
         assert_eq!(n, 12);
     }
 
-    /// Decision 20 (security review L3, D37): a `[hosts]` GitLab binding
-    /// cannot name a job-scoped CI secret; those go only to the CI
-    /// instance. A helm-repo login may (GitLab's package registry takes
-    /// `CI_JOB_TOKEN` as the password).
+    /// Decision 20 (security review L3, D37) and decision 21 (b): no
+    /// `[hosts]` binding (`token-env`, `username-env`, `password-env`)
+    /// can name a job-scoped CI secret; those go only to the CI instance.
+    /// A non-secret CI variable such as `CI_REGISTRY_USER` stays allowed.
     #[test]
-    fn token_env_rejects_job_scoped_ci_secrets() {
+    fn env_bindings_reject_job_scoped_ci_secrets() {
         for v in [
             "CI_JOB_TOKEN",
             "CI_REGISTRY_PASSWORD",
             "CI_DEPENDENCY_PROXY_PASSWORD",
             "CI_DEPLOY_PASSWORD",
         ] {
-            let text = binding("gitlab", &format!("token-env = \"{v}\"\n"));
-            let m = parse_text(&text).expect_err(&text).0;
-            assert_eq!(
-                m,
-                format!(
-                    "{PATH}: hosts.\"h.example\".token-env: {v} is a job-scoped \
-                     CI secret, reserved for the CI instance"
+            let rows = [
+                ("gitlab", "token-env", format!("token-env = \"{v}\"\n")),
+                (
+                    "helm-repo",
+                    "username-env",
+                    format!("username-env = \"{v}\"\npassword-env = \"CHARTS_PASSWORD\"\n"),
                 ),
-                "{text}"
-            );
+                (
+                    "helm-repo",
+                    "password-env",
+                    format!("username-env = \"CI_REGISTRY_USER\"\npassword-env = \"{v}\"\n"),
+                ),
+            ];
+            for (kind, field, fields) in rows {
+                let text = binding(kind, &fields);
+                let m = parse_text(&text).expect_err(&text).0;
+                assert_eq!(
+                    m,
+                    format!(
+                        "{PATH}: hosts.\"h.example\".{field}: {v} is a job-scoped \
+                         CI secret, reserved for the CI instance"
+                    ),
+                    "{text}"
+                );
+            }
         }
         let helm = binding(
             "helm-repo",
-            "username-env = \"CI_REGISTRY_USER\"\npassword-env = \"CI_JOB_TOKEN\"\n",
+            "username-env = \"CI_REGISTRY_USER\"\npassword-env = \"CHARTS_PASSWORD\"\n",
         );
         assert!(parse_text(&helm).is_ok(), "{helm}");
     }
