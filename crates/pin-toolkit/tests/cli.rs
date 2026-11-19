@@ -934,6 +934,22 @@ async fn config_check_rejects_only_skip_warns_once() {
     );
 }
 
+/// Decision 20 (security review, K.T19b): the unknown-variable warning
+/// escapes control characters in the NAME, so an environment cannot forge
+/// a stderr line.
+#[tokio::test]
+async fn unknown_env_warning_escapes_control_characters() {
+    let root = repo("cli-unknown-env-escape");
+    write(&root, "ok.toml", "version = 1\n");
+    let vars = [("PIN_TOOLKIT_X\npin-toolkit: forged\u{1b}[2J", "1")];
+    let out = run_in(&root, &["pin-toolkit", "config", "check", "ok.toml"], &vars).await;
+    assert_eq!(
+        out.stderr,
+        "pin-toolkit: ignoring unknown environment variable \
+         PIN_TOOLKIT_X\\u{a}pin-toolkit: forged\\u{1b}[2J\n"
+    );
+}
+
 /// Decision 19 (security review N6): `config schema` rejects `--only`/
 /// `--skip` like `config check`.
 #[tokio::test]

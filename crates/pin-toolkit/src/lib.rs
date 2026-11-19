@@ -89,7 +89,8 @@ pub async fn execute_with(
     let mut out = Output::default();
     for var in env::unknown_vars(&p.env) {
         out.stderr.push_str(&format!(
-            "pin-toolkit: ignoring unknown environment variable {var}\n"
+            "pin-toolkit: ignoring unknown environment variable {}\n",
+            escape(&var)
         ));
     }
     let collected = Arc::new(Mutex::new(String::new()));
