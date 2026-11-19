@@ -60,6 +60,17 @@ pub enum ConfigCmd {
         #[arg(long)]
         origin: bool,
     },
+    /// Validate one config file offline (no env or CLI layers); prints
+    /// `FILE: ok`
+    Check {
+        /// FILE is a global config file
+        #[arg(long, conflicts_with = "repo")]
+        global: bool,
+        /// FILE is a repository config file (the default)
+        #[arg(long)]
+        repo: bool,
+        file: PathBuf,
+    },
 }
 
 /// The §6.6 options; each is one config field (or a CLI-only switch).
@@ -129,7 +140,13 @@ pub enum Mode {
     All,
     Plugin(&'static str),
     Plugins,
-    Config { origin: bool },
+    Config {
+        origin: bool,
+    },
+    /// `config check`; the file is [`Cli::check_file`].
+    ConfigCheck {
+        global: bool,
+    },
 }
 
 impl Cli {
@@ -153,6 +170,19 @@ impl Cli {
             Some(Cmd::Config {
                 cmd: ConfigCmd::Show { origin },
             }) => Mode::Config { origin },
+            Some(Cmd::Config {
+                cmd: ConfigCmd::Check { global, .. },
+            }) => Mode::ConfigCheck { global },
+        }
+    }
+
+    /// The FILE of `config check`.
+    pub fn check_file(&self) -> Option<&Path> {
+        match &self.cmd {
+            Some(Cmd::Config {
+                cmd: ConfigCmd::Check { file, .. },
+            }) => Some(file),
+            _ => None,
         }
     }
 }

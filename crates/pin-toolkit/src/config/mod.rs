@@ -125,7 +125,7 @@ pub struct PluginLayer {
 }
 
 /// The network knobs of one run (`limits.http-timeout-secs` …
-/// `limits.retry-after-max-secs`, O5); [`apply`] hands them to the
+/// `limits.retry-after-max-secs`, O5); `apply` hands them to the
 /// resolvers' `NetConfig`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetSettings {
@@ -532,15 +532,33 @@ fn repo_layer(p: &Process, root: &Path, cli: &Cli) -> Result<Option<(Layer, Stri
             (path, display)
         }
     };
-    let text = std::fs::read_to_string(&path).map_err(|e| {
+    let text = read_named(&path, &display)?;
+    let layer = repo::parse(&display, &text)?;
+    Ok(Some((layer, display.display().to_string())))
+}
+
+/// A config file that must exist, named `display` in messages.
+fn read_named(path: &Path, display: &Path) -> Result<String, Fatal> {
+    std::fs::read_to_string(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Fatal(format!("config file not found: {}", display.display()))
         } else {
             Fatal(format!("{}: {e}", display.display()))
         }
-    })?;
-    let layer = repo::parse(&display, &text)?;
-    Ok(Some((layer, display.display().to_string())))
+    })
+}
+
+/// `config check [--global|--repo] FILE` (D114): read `file` (relative to
+/// the cwd, named as given) and parse it as the run does, with the same
+/// messages; offline, no env or CLI layer. Returns the stdout line.
+pub fn check(p: &Process, file: &Path, global: bool) -> Result<String, Fatal> {
+    let text = read_named(&p.cwd.join(file), file)?;
+    if global {
+        global::parse(file, &text)?;
+    } else {
+        repo::parse(file, &text)?;
+    }
+    Ok(format!("{}: ok\n", file.display()))
 }
 
 /// A fatal error (exit 2 before the run, T-D22).

@@ -745,3 +745,151 @@ async fn config_show_origin_bad_config_exits_2() {
     assert_eq!((out.code, out.stdout.as_str()), (2, ""));
     assert!(out.stderr.starts_with("error:"), "stderr: {}", out.stderr);
 }
+
+// ---- `config check` (K.T14, D114, §D.4 #17) ---------------------------------
+
+const GLOBAL_FILE: &str = "xdg/pin-toolkit/config.toml";
+
+/// Valid files: stdout `{file}: ok`, exit 0, stderr empty (`--repo` is the
+/// default; `--global`/`--repo` conflict).
+#[tokio::test]
+async fn config_check_accepts_valid_files() {
+    let root = repo("cli-config-check-ok");
+    write(&root, "ok.toml", "version = 1\n[pin]\nupdate = true\n");
+    write(
+        &root,
+        GLOBAL_FILE,
+        "version = 1\njson = true\nconcurrency = 3\n",
+    );
+    let rows: [&[&str]; 3] = [
+        &["config", "check", "ok.toml"],
+        &["config", "check", "--repo", "ok.toml"],
+        &["config", "check", "--global", GLOBAL_FILE],
+    ];
+    for argv in rows {
+        let file = argv.last().unwrap();
+        let out = run_in(&root, &[&["pin-toolkit"][..], argv].concat(), &[]).await;
+        assert_eq!(
+            (out.code, out.stdout.as_str(), out.stderr.as_str()),
+            (0, format!("{file}: ok\n").as_str(), ""),
+            "{argv:?}"
+        );
+    }
+    let argv = [
+        "pin-toolkit",
+        "config",
+        "check",
+        "--global",
+        "--repo",
+        "ok.toml",
+    ];
+    let out = run_in(&root, &argv, &[]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+}
+
+/// Property: for every bad file, `config check` exits 2 with the stderr of
+/// a dry run that loads the same file (one error path, D114), and never
+/// echoes the pasted token.
+#[tokio::test]
+async fn config_check_matches_run_errors() {
+    const TOKEN: &str = "glpat-abc";
+    let bad: [(bool, &str); 8] = [
+        (false, "version = 1\n[update]\nenabled = true\n"),
+        (false, "version = 1\njson = true\n"),
+        (true, "version = 1\nconcurrency = 0\n"),
+        (
+            true,
+            "version = 1\n[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\ntoken-env = \"glpat-abc\"\n",
+        ),
+        (
+            false,
+            "version = 1\n[plugins.helm]\naliases = { s = \"https://u:glpat-abc@charts.example\" }\n",
+        ),
+        (false, "version = 2\n"),
+        (true, "version = 2\n"),
+        (false, "version = 1\n[plugins.nope]\nrun = true\n"),
+    ];
+    for (i, (global, text)) in bad.into_iter().enumerate() {
+        let root = repo(&format!("cli-config-check-bad-{i}"));
+        let xdg = root.join("xdg").display().to_string();
+        let (file, run_argv, run_vars): (&str, Vec<&str>, Vec<(&str, &str)>) = if global {
+            (
+                GLOBAL_FILE,
+                vec!["pin-toolkit", "--dry-run"],
+                vec![("XDG_CONFIG_HOME", xdg.as_str())],
+            )
+        } else {
+            (
+                "bad.toml",
+                vec!["pin-toolkit", "--dry-run", "--config", "bad.toml"],
+                vec![],
+            )
+        };
+        write(&root, file, text);
+        let run = run_in(&root, &run_argv, &run_vars).await;
+        let scope = if global { "--global" } else { "--repo" };
+        let check = run_in(&root, &["pin-toolkit", "config", "check", scope, file], &[]).await;
+        assert_eq!(
+            (run.code, run.stdout.as_str()),
+            (2, ""),
+            "{text}: {}",
+            run.stderr
+        );
+        assert_eq!(
+            (check.code, check.stdout.as_str(), check.stderr.as_str()),
+            (2, "", run.stderr.as_str()),
+            "{text}"
+        );
+        assert!(
+            check.stderr.starts_with(&format!("pin-toolkit: {file}: ")),
+            "{text}: {}",
+            check.stderr
+        );
+        assert!(!check.stderr.contains(TOKEN), "{text}: {}", check.stderr);
+    }
+}
+
+/// Offline and layer-free: an invalid env value does not matter.
+#[tokio::test]
+async fn config_check_ignores_env() {
+    let root = repo("cli-config-check-env");
+    write(&root, "ok.toml", "version = 1\n");
+    let vars = [
+        ("PIN_TOOLKIT_CONCURRENCY", "0"),
+        ("PIN_TOOLKIT_JSON", "maybe"),
+    ];
+    let out = run_in(&root, &["pin-toolkit", "config", "check", "ok.toml"], &vars).await;
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "ok.toml: ok\n", "")
+    );
+}
+
+/// L5: a missing file is the run's `--config` message, in both scopes.
+#[tokio::test]
+async fn config_check_missing_file() {
+    let root = repo("cli-config-check-missing");
+    let run = run_in(
+        &root,
+        &["pin-toolkit", "--dry-run", "--config", "nope.toml"],
+        &[],
+    )
+    .await;
+    assert_eq!(
+        run.stderr,
+        "pin-toolkit: config file not found: nope.toml\n"
+    );
+    for scope in ["--repo", "--global"] {
+        let out = run_in(
+            &root,
+            &["pin-toolkit", "config", "check", scope, "nope.toml"],
+            &[],
+        )
+        .await;
+        assert_eq!(
+            (out.code, out.stdout.as_str(), out.stderr.as_str()),
+            (2, "", run.stderr.as_str()),
+            "{scope}"
+        );
+    }
+}
