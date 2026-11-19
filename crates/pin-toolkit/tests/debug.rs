@@ -92,9 +92,7 @@ async fn debug_bad_env_exit_2() {
         out,
         Output {
             stdout: String::new(),
-            stderr: format!(
-                "pin-toolkit: {DEBUG}: expected a boolean (1/0, true/false, yes/no, on/off), got \"maybe\"\n"
-            ),
+            stderr: format!("pin-toolkit: {DEBUG}: expected true, false, 1 or 0\n"),
             code: 2,
         }
     );

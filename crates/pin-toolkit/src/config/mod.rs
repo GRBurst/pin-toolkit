@@ -333,7 +333,7 @@ pub fn origins_of(layers: &[(Origin, Layer)], set: impl Fn(&Layer) -> bool) -> V
 }
 
 /// The stderr warnings for env and CLI values that weaken the moved-tag
-/// guard (final review L1), in that order: each `PIN_TOOLKIT_MOVED_*`
+/// guard (final review L1), in that order: each `PIN_TOOLKIT_MOVED_TAGS_*`
 /// set weaker than its `pin_core::moved` default, then `--accept-moved`.
 /// A CI/CD variable applies to every pipeline unseen, so it is named; the
 /// repository file is reviewed with the code and stays silent (D81).
@@ -344,13 +344,17 @@ pub fn guard_weakened(layers: &[(Origin, Layer)]) -> Vec<String> {
         match origin {
             Origin::Env => {
                 let settings = [
-                    (env::MOVED_GIT_EXACT, l.moved_git_exact, DEFAULT_GIT_EXACT),
                     (
-                        env::MOVED_IMAGE_EXACT,
+                        env::MOVED_TAGS_GIT_EXACT,
+                        l.moved_git_exact,
+                        DEFAULT_GIT_EXACT,
+                    ),
+                    (
+                        env::MOVED_TAGS_IMAGE_EXACT,
                         l.moved_image_exact,
                         DEFAULT_IMAGE_EXACT,
                     ),
-                    (env::MOVED_FLOATING, l.moved_floating, DEFAULT_FLOATING),
+                    (env::MOVED_TAGS_FLOATING, l.moved_floating, DEFAULT_FLOATING),
                 ];
                 for (var, value, default) in settings {
                     if let Some(v) = value.filter(|v| v.weaker_than(default)) {

@@ -135,7 +135,7 @@ async fn bad_limit_values_exit_2() {
         (
             "PIN_TOOLKIT_RESPONSE_MIB",
             "many",
-            "PIN_TOOLKIT_RESPONSE_MIB: expected a number, got \"many\"",
+            "PIN_TOOLKIT_RESPONSE_MIB: expected an integer from 1 to 4096",
         ),
     ] {
         let out = run_in(&root, &["pin-toolkit", "config", "show"], &[(var, value)]).await;

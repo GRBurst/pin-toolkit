@@ -1,159 +1,152 @@
 //! The env layer: `PIN_TOOLKIT_*` (spec §7.1, T-D7). Empty values count
 //! as unset; a bad value of a known variable is fatal; any other
 //! `PIN_TOOLKIT_*` variable is only reported ([`unknown_vars`]), because
-//! GitLab exports every CI/CD variable to the job (PR-M3).
+//! GitLab exports every CI/CD variable to the job (PR-M3). The names,
+//! kinds and bounds come from the registry (`pin_core::keys`, K).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::str::FromStr;
 
+use pin_core::keys::{self, Kind, name};
 use pin_core::moved::MoveAction;
-use pin_core::run::{AgePolicy, Undated, valid_gitlab_host};
+use pin_core::run::{AgePolicy, Undated};
 
-use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, Verbosity, id_list, limit_opt};
+use super::{Fatal, Layer, Verbosity, id_list, value};
 
 /// Prefix of the toolkit's variables.
 pub const PREFIX: &str = "PIN_TOOLKIT_";
 
-pub const UPDATE: &str = "PIN_TOOLKIT_UPDATE";
-pub const UPDATE_MAJOR: &str = "PIN_TOOLKIT_UPDATE_MAJOR";
-pub const MIN_AGE_DAYS: &str = "PIN_TOOLKIT_MIN_AGE_DAYS";
-pub const RELEASE_AGE_UNKNOWN: &str = "PIN_TOOLKIT_RELEASE_AGE_UNKNOWN";
-pub const RELEASE_AGE_RELEASES: &str = "PIN_TOOLKIT_RELEASE_AGE_RELEASES";
-pub const RELEASE_AGE_UNDATED: &str = "PIN_TOOLKIT_RELEASE_AGE_UNDATED";
-pub const CONCURRENCY: &str = "PIN_TOOLKIT_CONCURRENCY";
-pub const TAG_LIST_PAGES: &str = "PIN_TOOLKIT_TAG_LIST_PAGES";
-pub const TAG_LIST_MIB: &str = "PIN_TOOLKIT_TAG_LIST_MIB";
-pub const RESPONSE_MIB: &str = "PIN_TOOLKIT_RESPONSE_MIB";
-pub const JSON: &str = "PIN_TOOLKIT_JSON";
-/// `default` | `verbose` (`-v`; D81).
-pub const VERBOSITY: &str = "PIN_TOOLKIT_VERBOSITY";
-pub const ONLY: &str = "PIN_TOOLKIT_ONLY";
-pub const SKIP: &str = "PIN_TOOLKIT_SKIP";
-pub const GITLAB_HOST: &str = "PIN_TOOLKIT_GITLAB_HOST";
-pub const GITIGNORE: &str = "PIN_TOOLKIT_GITIGNORE";
-/// `[moved_tags]` class settings (D81); `--accept-moved` has no env twin.
-pub const MOVED_GIT_EXACT: &str = "PIN_TOOLKIT_MOVED_GIT_EXACT";
-pub const MOVED_IMAGE_EXACT: &str = "PIN_TOOLKIT_MOVED_IMAGE_EXACT";
-pub const MOVED_FLOATING: &str = "PIN_TOOLKIT_MOVED_FLOATING";
-/// The repo config path (below `--config`); not a [`Layer`] field.
-pub const CONFIG: &str = "PIN_TOOLKIT_CONFIG";
-/// Debug lines on stderr (design §5); not a [`Layer`] field.
-pub const DEBUG: &str = "PIN_TOOLKIT_DEBUG";
+/// The env variable of registry key `key`, at compile time: a key that is
+/// not registered or has no variable fails the build.
+const fn env_of(key: &str) -> &'static str {
+    const fn same(a: &str, b: &str) -> bool {
+        let (a, b) = (a.as_bytes(), b.as_bytes());
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i < a.len() {
+            if a[i] != b[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+    let mut i = 0;
+    while i < keys::KEYS.len() {
+        let k = &keys::KEYS[i];
+        if same(k.name, key) {
+            match k.env {
+                Some(e) => return e,
+                None => panic!("registry key without an env variable"),
+            }
+        }
+        i += 1;
+    }
+    panic!("unregistered key")
+}
 
-/// Every variable the toolkit reads.
-pub const KNOWN_VARS: [&str; 21] = [
-    UPDATE,
-    UPDATE_MAJOR,
-    MIN_AGE_DAYS,
-    RELEASE_AGE_UNKNOWN,
-    RELEASE_AGE_RELEASES,
-    RELEASE_AGE_UNDATED,
-    CONCURRENCY,
-    TAG_LIST_PAGES,
-    TAG_LIST_MIB,
-    RESPONSE_MIB,
-    JSON,
-    VERBOSITY,
-    ONLY,
-    SKIP,
-    GITLAB_HOST,
-    GITIGNORE,
-    MOVED_GIT_EXACT,
-    MOVED_IMAGE_EXACT,
-    MOVED_FLOATING,
-    CONFIG,
-    DEBUG,
-];
+pub const UPDATE: &str = env_of(name::PIN_UPDATE);
+pub const UPDATE_MAJOR: &str = env_of(name::PIN_UPDATE_MAJOR);
+pub const MIN_AGE_DAYS: &str = env_of(name::PIN_MIN_AGE_DAYS);
+pub const RELEASE_AGE_UNKNOWN: &str = env_of(name::PIN_RELEASE_AGE_UNKNOWN);
+pub const RELEASE_AGE_RELEASES: &str = env_of(name::PIN_RELEASE_AGE_RELEASES);
+pub const RELEASE_AGE_UNDATED: &str = env_of(name::PIN_RELEASE_AGE_UNDATED);
+pub const CONCURRENCY: &str = env_of(name::CONCURRENCY);
+pub const TAG_LIST_PAGES: &str = env_of(name::LIMITS_TAG_LIST_PAGES);
+pub const TAG_LIST_MIB: &str = env_of(name::LIMITS_TAG_LIST_MIB);
+pub const RESPONSE_MIB: &str = env_of(name::LIMITS_RESPONSE_MIB);
+pub const JSON: &str = env_of(name::JSON);
+/// `default` | `verbose` (`-v`; D81).
+pub const VERBOSITY: &str = env_of(name::VERBOSITY);
+pub const ONLY: &str = env_of(name::ONLY);
+pub const SKIP: &str = env_of(name::SKIP);
+pub const GITLAB_HOST: &str = env_of(name::GITLAB_HOST);
+pub const GITIGNORE: &str = env_of(name::WALK_GITIGNORE);
+/// `[moved-tags]` class settings (D81); `--accept-moved` has no env twin.
+pub const MOVED_TAGS_GIT_EXACT: &str = env_of(name::MOVED_TAGS_GIT_EXACT);
+pub const MOVED_TAGS_IMAGE_EXACT: &str = env_of(name::MOVED_TAGS_IMAGE_EXACT);
+pub const MOVED_TAGS_FLOATING: &str = env_of(name::MOVED_TAGS_FLOATING);
+/// The repo config path (below `--config`); not a [`Layer`] field.
+pub const CONFIG: &str = env_of(name::CONFIG_REPO_FILE);
+/// Debug lines on stderr (design §5); not a [`Layer`] field.
+pub const DEBUG: &str = env_of(name::DEBUG);
 
 /// `vars[name]` unless missing or empty.
 fn get<'a>(vars: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
     vars.get(name).map(String::as_str).filter(|v| !v.is_empty())
 }
 
+/// The registry kind of variable `var` (every const above has one).
+fn kind(var: &str) -> Option<Kind> {
+    keys::KEYS
+        .iter()
+        .find(|k| k.env == Some(var))
+        .map(|k| k.kind)
+}
+
 fn boolean(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<bool>, Fatal> {
-    let Some(v) = get(vars, name) else {
-        return Ok(None);
-    };
-    match v.to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Ok(Some(true)),
-        "0" | "false" | "no" | "off" => Ok(Some(false)),
-        _ => Err(Fatal(format!(
-            "{name}: expected a boolean (1/0, true/false, yes/no, on/off), got \"{v}\""
-        ))),
-    }
+    get(vars, name)
+        .map(|v| value::parse_bool(name, v).map_err(Fatal))
+        .transpose()
 }
 
-fn number<T: FromStr>(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<T>, Fatal> {
+/// An integer within the registry bounds of `name`, as `T` (the bounds
+/// fit `T`, so the conversion cannot fail).
+fn int<T: TryFrom<u64>>(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<T>, Fatal> {
     let Some(v) = get(vars, name) else {
         return Ok(None);
     };
-    v.parse()
+    let (min, max) = match kind(name) {
+        Some(Kind::Int { min, max }) => (min, max),
+        _ => (0, u64::MAX),
+    };
+    let n = value::parse_int(name, v, min, max).map_err(Fatal)?;
+    T::try_from(n)
         .map(Some)
-        .map_err(|_| Fatal(format!("{name}: expected a number, got \"{v}\"")))
+        .map_err(|_| Fatal(format!("{name}: expected an integer from {min} to {max}")))
 }
 
-/// A `[limits]` variable: a number, then [`limit_opt`]'s bounds.
-fn limit(vars: &BTreeMap<String, String>, name: &str, max: u32) -> Result<Option<u32>, Fatal> {
-    let v = number::<u64>(vars, name)?;
-    limit_opt(name, v, max).map_err(Fatal)
-}
-
-fn age(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<AgePolicy>, Fatal> {
+/// One of the registry values of `name`, exact lowercase (O6), mapped
+/// through `table`.
+fn choice<T: Copy>(
+    vars: &BTreeMap<String, String>,
+    name: &str,
+    table: &[(&str, T)],
+) -> Result<Option<T>, Fatal> {
     let Some(v) = get(vars, name) else {
         return Ok(None);
     };
-    match v.to_ascii_lowercase().as_str() {
-        "allow" => Ok(Some(AgePolicy::Allow)),
-        "block" => Ok(Some(AgePolicy::Block)),
-        _ => Err(Fatal(format!(
-            "{name}: expected allow or block, got \"{v}\""
-        ))),
+    let allowed = match kind(name) {
+        Some(Kind::Enum(values)) => values,
+        _ => &[],
+    };
+    let s = value::parse_enum(name, v, allowed).map_err(Fatal)?;
+    // `env_tables_are_the_registry_values` keeps `table` = the registry's.
+    match table.iter().find(|(n, _)| *n == s) {
+        Some((_, t)) => Ok(Some(*t)),
+        None => Err(Fatal(format!("{name}: not supported by this build"))),
     }
 }
 
-/// `PIN_TOOLKIT_VERBOSITY` (D81), case-insensitive.
-fn verbosity(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<Verbosity>, Fatal> {
-    let Some(v) = get(vars, name) else {
-        return Ok(None);
-    };
-    match v.to_ascii_lowercase().as_str() {
-        "default" => Ok(Some(Verbosity::Default)),
-        "verbose" => Ok(Some(Verbosity::Verbose)),
-        _ => Err(Fatal(format!(
-            "{name}: expected default or verbose, got \"{v}\""
-        ))),
-    }
-}
-
-/// `release_age.undated` (D84), case-insensitive.
-fn undated(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<Undated>, Fatal> {
-    let Some(v) = get(vars, name) else {
-        return Ok(None);
-    };
-    match v.to_ascii_lowercase().as_str() {
-        "unknown" => Ok(Some(Undated::Unknown)),
-        "commit-date" => Ok(Some(Undated::CommitDate)),
-        _ => Err(Fatal(format!(
-            "{name}: expected unknown or commit-date, got \"{v}\""
-        ))),
-    }
-}
-
-/// A moved-tag action (D81), case-insensitive.
-fn action(vars: &BTreeMap<String, String>, name: &str) -> Result<Option<MoveAction>, Fatal> {
-    let Some(v) = get(vars, name) else {
-        return Ok(None);
-    };
-    match v.to_ascii_lowercase().as_str() {
-        "block" => Ok(Some(MoveAction::Block)),
-        "warn" => Ok(Some(MoveAction::Warn)),
-        "quiet" => Ok(Some(MoveAction::Quiet)),
-        _ => Err(Fatal(format!(
-            "{name}: expected block, warn or quiet, got \"{v}\""
-        ))),
-    }
-}
+const AGE: &[(&str, AgePolicy)] = &[("allow", AgePolicy::Allow), ("block", AgePolicy::Block)];
+/// `PIN_TOOLKIT_VERBOSITY` (D81).
+const VERBOSITY_VALUES: &[(&str, Verbosity)] = &[
+    ("default", Verbosity::Default),
+    ("verbose", Verbosity::Verbose),
+];
+/// `pin.release-age-undated` (D84).
+const UNDATED: &[(&str, Undated)] = &[
+    ("unknown", Undated::Unknown),
+    ("commit-date", Undated::CommitDate),
+];
+/// A moved-tag action (D81).
+const ACTION: &[(&str, MoveAction)] = &[
+    ("block", MoveAction::Block),
+    ("warn", MoveAction::Warn),
+    ("quiet", MoveAction::Quiet),
+];
 
 /// A comma list per [`id_list`]. Ids are checked where they are used
 /// (enablement), so a value that does not apply to a run cannot fail it.
@@ -165,30 +158,28 @@ fn list(vars: &BTreeMap<String, String>, name: &str) -> Option<Vec<String>> {
 /// ignored here.
 pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
     let gitlab_host = get(vars, GITLAB_HOST).map(String::from);
-    if let Some(h) = &gitlab_host
-        && !valid_gitlab_host(h)
-    {
-        return Err(Fatal(format!("{GITLAB_HOST}: invalid GitLab host `{h}`")));
+    if let Some(h) = &gitlab_host {
+        value::host(GITLAB_HOST, h).map_err(Fatal)?;
     }
     // Not a field; checked here so a bad value fails like the others.
     debug(vars)?;
     Ok(Layer {
         update: boolean(vars, UPDATE)?,
         update_major: boolean(vars, UPDATE_MAJOR)?,
-        min_age_days: number(vars, MIN_AGE_DAYS)?,
-        unknown_age: age(vars, RELEASE_AGE_UNKNOWN)?,
+        min_age_days: int(vars, MIN_AGE_DAYS)?,
+        unknown_age: choice(vars, RELEASE_AGE_UNKNOWN, AGE)?,
         releases: boolean(vars, RELEASE_AGE_RELEASES)?,
-        undated: undated(vars, RELEASE_AGE_UNDATED)?,
-        moved_git_exact: action(vars, MOVED_GIT_EXACT)?,
-        moved_image_exact: action(vars, MOVED_IMAGE_EXACT)?,
-        moved_floating: action(vars, MOVED_FLOATING)?,
-        concurrency: number(vars, CONCURRENCY)?,
-        tag_list_pages: limit(vars, TAG_LIST_PAGES, MAX_TAG_LIST_PAGES)?,
-        tag_list_mib: limit(vars, TAG_LIST_MIB, MAX_LIMIT_MIB)?,
-        response_mib: limit(vars, RESPONSE_MIB, MAX_LIMIT_MIB)?,
+        undated: choice(vars, RELEASE_AGE_UNDATED, UNDATED)?,
+        moved_git_exact: choice(vars, MOVED_TAGS_GIT_EXACT, ACTION)?,
+        moved_image_exact: choice(vars, MOVED_TAGS_IMAGE_EXACT, ACTION)?,
+        moved_floating: choice(vars, MOVED_TAGS_FLOATING, ACTION)?,
+        concurrency: int(vars, CONCURRENCY)?,
+        tag_list_pages: int(vars, TAG_LIST_PAGES)?,
+        tag_list_mib: int(vars, TAG_LIST_MIB)?,
+        response_mib: int(vars, RESPONSE_MIB)?,
         gitignore: boolean(vars, GITIGNORE)?,
         json: boolean(vars, JSON)?,
-        verbosity: verbosity(vars, VERBOSITY)?,
+        verbosity: choice(vars, VERBOSITY, VERBOSITY_VALUES)?,
         only: list(vars, ONLY),
         skip: list(vars, SKIP),
         gitlab_host,
@@ -200,7 +191,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
 /// warning each, exit code unaffected (PR-M3).
 pub fn unknown_vars(vars: &BTreeMap<String, String>) -> Vec<String> {
     vars.keys()
-        .filter(|k| k.starts_with(PREFIX) && !KNOWN_VARS.contains(&k.as_str()))
+        .filter(|k| k.starts_with(PREFIX) && !keys::env_names().any(|e| e == k.as_str()))
         .cloned()
         .collect()
 }
@@ -311,7 +302,7 @@ mod tests {
             ),
             (
                 JSON,
-                "yes",
+                "1",
                 Layer {
                     json: Some(true),
                     ..Layer::default()
@@ -363,7 +354,7 @@ mod tests {
             ),
             (
                 GITIGNORE,
-                "yes",
+                "1",
                 Layer {
                     gitignore: Some(true),
                     ..Layer::default()
@@ -379,7 +370,7 @@ mod tests {
             ),
             (
                 VERBOSITY,
-                "Default",
+                "default",
                 Layer {
                     verbosity: Some(Verbosity::Default),
                     ..Layer::default()
@@ -387,7 +378,7 @@ mod tests {
             ),
             (
                 RELEASE_AGE_RELEASES,
-                "off",
+                "false",
                 Layer {
                     releases: Some(false),
                     ..Layer::default()
@@ -411,14 +402,14 @@ mod tests {
             ),
             (
                 RELEASE_AGE_UNDATED,
-                "Unknown",
+                "unknown",
                 Layer {
                     undated: Some(Undated::Unknown),
                     ..Layer::default()
                 },
             ),
             (
-                MOVED_GIT_EXACT,
+                MOVED_TAGS_GIT_EXACT,
                 "warn",
                 Layer {
                     moved_git_exact: Some(MoveAction::Warn),
@@ -426,16 +417,16 @@ mod tests {
                 },
             ),
             (
-                MOVED_IMAGE_EXACT,
-                "BLOCK",
+                MOVED_TAGS_IMAGE_EXACT,
+                "block",
                 Layer {
                     moved_image_exact: Some(MoveAction::Block),
                     ..Layer::default()
                 },
             ),
             (
-                MOVED_FLOATING,
-                "Quiet",
+                MOVED_TAGS_FLOATING,
+                "quiet",
                 Layer {
                     moved_floating: Some(MoveAction::Quiet),
                     ..Layer::default()
@@ -453,12 +444,12 @@ mod tests {
             for (v, b) in [
                 ("1", true),
                 ("TRUE", true),
-                ("Yes", true),
-                ("on", true),
+                ("True", true),
+                ("true", true),
                 ("0", false),
                 ("False", false),
-                ("NO", false),
-                ("Off", false),
+                ("FALSE", false),
+                ("false", false),
             ] {
                 let l = one(name, v).unwrap();
                 let got = [l.update, l.update_major, l.json];
@@ -469,50 +460,52 @@ mod tests {
 
     #[test]
     fn env_rejects_bad_values() {
-        let boolean = "expected a boolean (1/0, true/false, yes/no, on/off)";
+        // §D.4 (O6) and orchestrator decision 16: the message names the
+        // variable and what it expects, never the value.
+        let boolean = "expected true, false, 1 or 0";
+        let host = "invalid GitLab host (expected name[:port])";
+        let action = "expected block, warn or quiet";
         let rows = [
+            (UPDATE, "maybe", format!("{UPDATE}: {boolean}")),
+            (UPDATE_MAJOR, "2", format!("{UPDATE_MAJOR}: {boolean}")),
+            (JSON, "y", format!("{JSON}: {boolean}")),
+            (GITIGNORE, "maybe", format!("{GITIGNORE}: {boolean}")),
+            (DEBUG, "maybe", format!("{DEBUG}: {boolean}")),
+            // O6: yes/no/on/off are gone; enums are exact lowercase; O9.
+            (UPDATE, "yes", format!("{UPDATE}: {boolean}")),
+            (JSON, "on", format!("{JSON}: {boolean}")),
             (
-                UPDATE,
-                "maybe",
-                format!("{UPDATE}: {boolean}, got \"maybe\""),
+                RELEASE_AGE_UNKNOWN,
+                "BLOCK",
+                format!("{RELEASE_AGE_UNKNOWN}: expected allow or block"),
             ),
             (
-                UPDATE_MAJOR,
-                "2",
-                format!("{UPDATE_MAJOR}: {boolean}, got \"2\""),
+                CONCURRENCY,
+                "0",
+                format!("{CONCURRENCY}: expected an integer from 1 to 256"),
             ),
-            (JSON, "y", format!("{JSON}: {boolean}, got \"y\"")),
             (
-                GITIGNORE,
-                "maybe",
-                format!("{GITIGNORE}: {boolean}, got \"maybe\""),
+                CONCURRENCY,
+                "257",
+                format!("{CONCURRENCY}: expected an integer from 1 to 256"),
             ),
-            (DEBUG, "maybe", format!("{DEBUG}: {boolean}, got \"maybe\"")),
             (
                 MIN_AGE_DAYS,
                 "-1",
-                format!("{MIN_AGE_DAYS}: expected a number, got \"-1\""),
+                format!("{MIN_AGE_DAYS}: expected an integer from 0 to 4294967295"),
             ),
             (
                 CONCURRENCY,
                 "many",
-                format!("{CONCURRENCY}: expected a number, got \"many\""),
+                format!("{CONCURRENCY}: expected an integer from 1 to 256"),
             ),
             (
                 RELEASE_AGE_UNKNOWN,
                 "maybe",
-                format!("{RELEASE_AGE_UNKNOWN}: expected allow or block, got \"maybe\""),
+                format!("{RELEASE_AGE_UNKNOWN}: expected allow or block"),
             ),
-            (
-                GITLAB_HOST,
-                "https://x",
-                format!("{GITLAB_HOST}: invalid GitLab host `https://x`"),
-            ),
-            (
-                GITLAB_HOST,
-                "a b",
-                format!("{GITLAB_HOST}: invalid GitLab host `a b`"),
-            ),
+            (GITLAB_HOST, "https://x", format!("{GITLAB_HOST}: {host}")),
+            (GITLAB_HOST, "a b", format!("{GITLAB_HOST}: {host}")),
             // Review-2 L6 (`pin_core::run::valid_gitlab_host`).
             (
                 TAG_LIST_PAGES,
@@ -537,52 +530,44 @@ mod tests {
             (
                 RESPONSE_MIB,
                 "x",
-                format!("{RESPONSE_MIB}: expected a number, got \"x\""),
+                format!("{RESPONSE_MIB}: expected an integer from 1 to 4096"),
             ),
             (
                 GITLAB_HOST,
                 "gitlab.com@evil.example",
-                format!("{GITLAB_HOST}: invalid GitLab host `gitlab.com@evil.example`"),
+                format!("{GITLAB_HOST}: {host}"),
             ),
-            (
-                GITLAB_HOST,
-                "h:x",
-                format!("{GITLAB_HOST}: invalid GitLab host `h:x`"),
-            ),
-            (
-                GITLAB_HOST,
-                "h?x",
-                format!("{GITLAB_HOST}: invalid GitLab host `h?x`"),
-            ),
+            (GITLAB_HOST, "h:x", format!("{GITLAB_HOST}: {host}")),
+            (GITLAB_HOST, "h?x", format!("{GITLAB_HOST}: {host}")),
             (
                 VERBOSITY,
                 "debug",
-                format!("{VERBOSITY}: expected default or verbose, got \"debug\""),
+                format!("{VERBOSITY}: expected default or verbose"),
             ),
             (
                 RELEASE_AGE_RELEASES,
                 "maybe",
-                format!("{RELEASE_AGE_RELEASES}: {boolean}, got \"maybe\""),
+                format!("{RELEASE_AGE_RELEASES}: {boolean}"),
             ),
             (
                 RELEASE_AGE_UNDATED,
                 "commit",
-                format!("{RELEASE_AGE_UNDATED}: expected unknown or commit-date, got \"commit\""),
+                format!("{RELEASE_AGE_UNDATED}: expected unknown or commit-date"),
             ),
             (
-                MOVED_GIT_EXACT,
+                MOVED_TAGS_GIT_EXACT,
                 "allow",
-                format!("{MOVED_GIT_EXACT}: expected block, warn or quiet, got \"allow\""),
+                format!("{MOVED_TAGS_GIT_EXACT}: {action}"),
             ),
             (
-                MOVED_IMAGE_EXACT,
+                MOVED_TAGS_IMAGE_EXACT,
                 "warning",
-                format!("{MOVED_IMAGE_EXACT}: expected block, warn or quiet, got \"warning\""),
+                format!("{MOVED_TAGS_IMAGE_EXACT}: {action}"),
             ),
             (
-                MOVED_FLOATING,
+                MOVED_TAGS_FLOATING,
                 "1",
-                format!("{MOVED_FLOATING}: expected block, warn or quiet, got \"1\""),
+                format!("{MOVED_TAGS_FLOATING}: {action}"),
             ),
         ];
         for (name, v, want) in rows {
@@ -603,6 +588,8 @@ mod tests {
             (UPDATE, "1"),
             (CONFIG, "x.toml"),
             ("CI_JOB_TOKEN", "x"),
+            // O2/O7: the pre-K name is unknown now (no hint).
+            ("PIN_TOOLKIT_MOVED_GIT_EXACT", "warn"),
         ]);
         assert_eq!(
             layer(&v),
@@ -611,17 +598,97 @@ mod tests {
                 ..Layer::default()
             })
         );
-        assert_eq!(unknown_vars(&v), ["PIN_TOOLKIT_FOO", "PIN_TOOLKIT_VERSION"]);
+        assert_eq!(
+            unknown_vars(&v),
+            [
+                "PIN_TOOLKIT_FOO",
+                "PIN_TOOLKIT_MOVED_GIT_EXACT",
+                "PIN_TOOLKIT_VERSION"
+            ]
+        );
+    }
+
+    /// The enum tables name exactly the registry's values, in order.
+    #[test]
+    fn env_tables_are_the_registry_values() {
+        fn names<T>(t: &[(&'static str, T)]) -> Vec<&'static str> {
+            t.iter().map(|(n, _)| *n).collect()
+        }
+        let rows = [
+            (RELEASE_AGE_UNKNOWN, names(AGE)),
+            (VERBOSITY, names(VERBOSITY_VALUES)),
+            (RELEASE_AGE_UNDATED, names(UNDATED)),
+            (MOVED_TAGS_GIT_EXACT, names(ACTION)),
+            (MOVED_TAGS_IMAGE_EXACT, names(ACTION)),
+            (MOVED_TAGS_FLOATING, names(ACTION)),
+        ];
+        for (var, table) in rows {
+            match kind(var) {
+                Some(Kind::Enum(values)) => assert_eq!(values, table.as_slice(), "{var}"),
+                other => panic!("{var}: {other:?}"),
+            }
+        }
+    }
+
+    /// M5/O2: the known variables are exactly the registry's env names.
+    #[test]
+    fn known_vars_are_the_registry_envs() {
+        let known: std::collections::BTreeSet<&str> = pin_core::keys::env_names().collect();
+        assert!(known.len() >= 28, "{known:?}");
+        let mut v: BTreeMap<String, String> = known
+            .iter()
+            .map(|k| (k.to_string(), String::new()))
+            .collect();
+        v.insert("PIN_TOOLKIT_NOT_A_SETTING".into(), "1".into());
+        assert_eq!(unknown_vars(&v), ["PIN_TOOLKIT_NOT_A_SETTING"]);
+        let read = [
+            UPDATE,
+            UPDATE_MAJOR,
+            MIN_AGE_DAYS,
+            RELEASE_AGE_UNKNOWN,
+            RELEASE_AGE_RELEASES,
+            RELEASE_AGE_UNDATED,
+            CONCURRENCY,
+            TAG_LIST_PAGES,
+            TAG_LIST_MIB,
+            RESPONSE_MIB,
+            JSON,
+            VERBOSITY,
+            ONLY,
+            SKIP,
+            GITLAB_HOST,
+            GITIGNORE,
+            MOVED_TAGS_GIT_EXACT,
+            MOVED_TAGS_IMAGE_EXACT,
+            MOVED_TAGS_FLOATING,
+            CONFIG,
+            DEBUG,
+        ];
+        for var in read {
+            assert!(known.contains(var), "{var} is not a registry env");
+        }
     }
 
     /// M4b-3 (D81): the moved-tag variables are known (no warning); there
     /// is no `PIN_TOOLKIT_ACCEPT_MOVED` (a per-run flag only).
     #[test]
     fn env_moved_vars_are_known() {
+        assert_eq!(
+            [
+                MOVED_TAGS_GIT_EXACT,
+                MOVED_TAGS_IMAGE_EXACT,
+                MOVED_TAGS_FLOATING
+            ],
+            [
+                "PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT",
+                "PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT",
+                "PIN_TOOLKIT_MOVED_TAGS_FLOATING"
+            ]
+        );
         let v = vars(&[
-            (MOVED_GIT_EXACT, "warn"),
-            (MOVED_IMAGE_EXACT, "warn"),
-            (MOVED_FLOATING, "warn"),
+            (MOVED_TAGS_GIT_EXACT, "warn"),
+            (MOVED_TAGS_IMAGE_EXACT, "warn"),
+            (MOVED_TAGS_FLOATING, "warn"),
         ]);
         assert!(unknown_vars(&v).is_empty(), "{:?}", unknown_vars(&v));
         let accept = vars(&[("PIN_TOOLKIT_ACCEPT_MOVED", "1")]);

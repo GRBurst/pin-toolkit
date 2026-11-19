@@ -218,11 +218,15 @@ async fn json_reason_marks_every_move() {
     let settings: [Setting; 4] = [
         ("default", &[], &[]),
         ("accept", &["--accept-moved"], &[]),
-        ("float-warn", &[], &[("PIN_TOOLKIT_MOVED_FLOATING", "warn")]),
+        (
+            "float-warn",
+            &[],
+            &[("PIN_TOOLKIT_MOVED_TAGS_FLOATING", "warn")],
+        ),
         (
             "image-block",
             &[],
-            &[("PIN_TOOLKIT_MOVED_IMAGE_EXACT", "block")],
+            &[("PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT", "block")],
         ),
     ];
     for (name, flags, vars) in settings {
@@ -388,7 +392,7 @@ async fn env_overrides_class_defaults() {
     let r = default_reasons();
 
     let root = scratch("moved-env-image-block", None);
-    let vars = [("PIN_TOOLKIT_MOVED_IMAGE_EXACT", "block")];
+    let vars = [("PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT", "block")];
     let out = run(&f, &root, &[], &vars).await;
     assert_eq!(out.code, 1);
     assert_eq!(out.stderr, "", "blocked rows are no warnings");
@@ -401,7 +405,7 @@ async fn env_overrides_class_defaults() {
     assert!(read(&root).starts_with(&format!("exact:\n  image: alpine:3.20.1@{}\n", z())));
 
     let root = scratch("moved-env-float-warn", None);
-    let vars = [("PIN_TOOLKIT_MOVED_FLOATING", "warn")];
+    let vars = [("PIN_TOOLKIT_MOVED_TAGS_FLOATING", "warn")];
     let out = run(&f, &root, &[], &vars).await;
     let w = reasons(
         "moved-tags.image-exact = warn",
@@ -601,9 +605,9 @@ fn env_weakens(var: &str, value: &str, default: &str) -> String {
 #[tokio::test]
 async fn weakening_env_or_cli_warns() {
     let f = start_fakes().await;
-    let git_warn = env_weakens("PIN_TOOLKIT_MOVED_GIT_EXACT", "warn", "block");
-    let git_quiet = env_weakens("PIN_TOOLKIT_MOVED_GIT_EXACT", "quiet", "block");
-    let image_quiet = env_weakens("PIN_TOOLKIT_MOVED_IMAGE_EXACT", "quiet", "warn");
+    let git_warn = env_weakens("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "warn", "block");
+    let git_quiet = env_weakens("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "quiet", "block");
+    let image_quiet = env_weakens("PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT", "quiet", "warn");
     type Row = (
         &'static str,
         &'static [&'static str],
@@ -616,7 +620,7 @@ async fn weakening_env_or_cli_warns() {
         (
             "git-warn",
             &[],
-            &[("PIN_TOOLKIT_MOVED_GIT_EXACT", "warn")],
+            &[("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "warn")],
             None,
             vec![git_warn.clone()],
         ),
@@ -624,8 +628,8 @@ async fn weakening_env_or_cli_warns() {
             "git-quiet-image-quiet",
             &[],
             &[
-                ("PIN_TOOLKIT_MOVED_GIT_EXACT", "QUIET"),
-                ("PIN_TOOLKIT_MOVED_IMAGE_EXACT", "quiet"),
+                ("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "quiet"),
+                ("PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT", "quiet"),
             ],
             None,
             vec![git_quiet, image_quiet.clone()],
@@ -634,9 +638,9 @@ async fn weakening_env_or_cli_warns() {
             "equal-or-stronger",
             &[],
             &[
-                ("PIN_TOOLKIT_MOVED_GIT_EXACT", "block"),
-                ("PIN_TOOLKIT_MOVED_IMAGE_EXACT", "block"),
-                ("PIN_TOOLKIT_MOVED_FLOATING", "quiet"),
+                ("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "block"),
+                ("PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT", "block"),
+                ("PIN_TOOLKIT_MOVED_TAGS_FLOATING", "quiet"),
             ],
             None,
             vec![],
@@ -651,7 +655,7 @@ async fn weakening_env_or_cli_warns() {
         (
             "accept-and-env",
             &["--accept-moved"],
-            &[("PIN_TOOLKIT_MOVED_GIT_EXACT", "warn")],
+            &[("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "warn")],
             None,
             vec![git_warn, ACCEPT_WEAKENS.to_string()],
         ),
