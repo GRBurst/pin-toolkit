@@ -16,6 +16,17 @@ use pin_toolkit::config::{Effective, Fatal, load};
 use pin_toolkit::enable::enable;
 use support::{args, env, repo, run_in, write};
 
+/// The ids `helm` adds to a run without a subcommand (M8a.T16: none
+/// unless it is built).
+#[cfg(feature = "gitlab-ci")]
+fn helm_ids() -> Vec<&'static str> {
+    if cfg!(feature = "helm") {
+        vec!["helm"]
+    } else {
+        vec![]
+    }
+}
+
 /// `load` for `argv` in `cwd` (git root `root`) with the env map `vars`.
 fn load_in(
     root: &Path,
@@ -195,7 +206,7 @@ async fn run_false_disables_but_subcommand_runs() {
     assert_eq!(out.stdout.lines().next(), Some("gitlab-ci: disabled"));
 
     let eff = load_in(&root, &root, &["pin-toolkit"], &[]).unwrap();
-    assert_eq!(enable(&eff, &Mode::All).unwrap().ids(), Vec::<&str>::new());
+    assert_eq!(enable(&eff, &Mode::All).unwrap().ids(), helm_ids());
     assert_eq!(
         enable(&eff, &Mode::Plugin("gitlab-ci")).unwrap().ids(),
         ["gitlab-ci"]
@@ -219,7 +230,9 @@ async fn run_false_disables_but_subcommand_runs() {
     );
 
     let eff = load_in(&root, &root, &["pin-toolkit", "--no-config"], &[]).unwrap();
-    assert_eq!(enable(&eff, &Mode::All).unwrap().ids(), ["gitlab-ci"]);
+    let mut all = vec!["gitlab-ci"];
+    all.extend(helm_ids());
+    assert_eq!(enable(&eff, &Mode::All).unwrap().ids(), all);
     write(
         &root,
         ".pin-toolkit.toml",
@@ -416,7 +429,7 @@ async fn only_and_subcommand_rules() {
         enable(&eff, &Mode::Plugin("gitlab-ci")).unwrap().ids(),
         ["gitlab-ci"]
     );
-    assert_eq!(enable(&eff, &Mode::All).unwrap().ids(), Vec::<&str>::new());
+    assert_eq!(enable(&eff, &Mode::All).unwrap().ids(), helm_ids());
 }
 
 #[tokio::test]

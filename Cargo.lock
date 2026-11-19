@@ -1132,6 +1132,7 @@ dependencies = [
  "insta",
  "pin-core",
  "pin-gitlab-ci",
+ "pin-helm",
  "rcgen",
  "regex",
  "schemars",

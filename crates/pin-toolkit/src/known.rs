@@ -4,6 +4,8 @@
 use pin_core::plugin::DynPlugin;
 #[cfg(feature = "gitlab-ci")]
 use pin_gitlab_ci::GitlabCi;
+#[cfg(feature = "helm")]
+use pin_helm::Helm;
 
 /// A known plugin: its id and every kind id it has or will have.
 pub struct Known {
@@ -40,6 +42,8 @@ pub fn known(id: &str) -> Option<&'static Known> {
 
 #[cfg(feature = "gitlab-ci")]
 static GITLAB_CI: GitlabCi = GitlabCi;
+#[cfg(feature = "helm")]
+static HELM: Helm = Helm;
 
 /// The plugins compiled into this build, in `KNOWN` order.
 // One cfg'd push per plugin feature (none without features).
@@ -48,6 +52,8 @@ pub fn compiled() -> Vec<&'static dyn DynPlugin> {
     let mut v: Vec<&'static dyn DynPlugin> = Vec::new();
     #[cfg(feature = "gitlab-ci")]
     v.push(&GITLAB_CI);
+    #[cfg(feature = "helm")]
+    v.push(&HELM);
     v
 }
 
@@ -74,5 +80,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// M8a.T16: `compiled()` keeps `KNOWN` order (gitlab-ci before helm),
+    /// so D39's first claimant and the per-plugin output are stable.
+    #[test]
+    fn compiled_in_known_order() {
+        let ids: Vec<&str> = compiled().iter().map(|p| p.id()).collect();
+        let order: Vec<&str> = KNOWN
+            .iter()
+            .map(|k| k.id)
+            .filter(|id| ids.contains(id))
+            .collect();
+        assert_eq!(ids, order);
+    }
+
+    /// D132: the default build has every plugin (`default` = the other
+    /// features, each a known id, as nix/plugins.nix reads them).
+    #[test]
+    fn default_features_are_every_plugin() {
+        let manifest: toml::Table = toml::from_str(include_str!("../Cargo.toml")).unwrap();
+        let features = manifest["features"].as_table().unwrap();
+        let mut default: Vec<&str> = features["default"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        default.sort_unstable();
+        let plugins: Vec<&str> = features
+            .keys()
+            .map(String::as_str)
+            .filter(|f| *f != "default")
+            .collect();
+        assert!(plugins.iter().all(|f| known(f).is_some()), "{plugins:?}");
+        assert_eq!(default, plugins);
     }
 }

@@ -6,6 +6,20 @@ use std::path::Path;
 
 use support::{repo, run_in, write};
 
+/// The `helm` lines of `pin-toolkit plugins` (M8a.T16): its `state` and
+/// its kinds when it is built, else `not in this build`.
+#[cfg(feature = "gitlab-ci")]
+fn helm_listing(state: &str) -> String {
+    if !cfg!(feature = "helm") {
+        return "helm: not in this build\n".into();
+    }
+    let mut out = format!("helm: {state}\n");
+    for k in pin_helm::KINDS {
+        out.push_str(&format!("  {}: on — {}\n", k.id, k.help));
+    }
+    out
+}
+
 #[cfg(feature = "gitlab-ci")]
 #[tokio::test]
 async fn plugins_lists_compiled_and_known() {
@@ -15,7 +29,8 @@ async fn plugins_lists_compiled_and_known() {
     for k in pin_gitlab_ci::KINDS {
         expected.push_str(&format!("  {}: on — {}\n", k.id, k.help));
     }
-    expected.push_str("helm: not in this build\ngithub-actions: not in this build\n");
+    expected.push_str(&helm_listing("enabled"));
+    expected.push_str("github-actions: not in this build\n");
     assert_eq!(out.code, 0, "stderr: {}", out.stderr);
     assert_eq!(out.stdout, expected);
     assert_eq!(out.stderr, "");
@@ -33,7 +48,8 @@ async fn plugins_notes_an_unbuilt_only_plugin() {
     for k in pin_gitlab_ci::KINDS {
         expected.push_str(&format!("  {}: on — {}\n", k.id, k.help));
     }
-    expected.push_str("helm: not in this build\ngithub-actions: not in this build\n");
+    expected.push_str(&helm_listing("disabled"));
+    expected.push_str("github-actions: not in this build\n");
     let note = "pin-toolkit: note: plugin github-actions not in this build (named by --only/PIN_TOOLKIT_ONLY; a run exits 2)\n";
     type Row<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
     let rows: [Row; 3] = [
@@ -168,6 +184,21 @@ fn gitlab_ci_defaults() -> &'static str {
     }
 }
 
+/// The `plugins.helm.*` lines of a default config (what a build with the
+/// plugin prints; empty without it).
+fn helm_defaults() -> &'static str {
+    if cfg!(feature = "helm") {
+        concat!(
+            "plugins.helm.run = true\n",
+            "plugins.helm.files = [\"**/values.yaml\", \"**/values.yml\", \"**/values[-.]*.yaml\", \"**/values[-.]*.yml\"]\n",
+            "plugins.helm.ignore = []\n",
+            "plugins.helm.kinds.values-image = true\n",
+        )
+    } else {
+        ""
+    }
+}
+
 /// No config file at all: the defaults, `none` for both files, the host
 /// `gitlab.com`; nothing on stderr.
 #[tokio::test]
@@ -203,8 +234,9 @@ async fn config_show_prints_defaults() {
          limits.retry-budget-secs = 60\n\
          limits.retry-after-max-secs = 30\n\
          gitlab-host = \"gitlab.com\"\n\
-         {}",
-        gitlab_ci_defaults()
+         {}{}",
+        gitlab_ci_defaults(),
+        helm_defaults()
     );
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
@@ -270,6 +302,7 @@ async fn config_show_prints_global_and_repo_values() {
          gitlab-host = \"gitlab.com\"\n",
     );
     want.push_str(gitlab_ci_defaults());
+    want.push_str(helm_defaults());
     want.push_str(
         "plugins.github-actions.run = false\n\
          hosts.\"charts.example.com\".kind = \"helm-repo\"\n\

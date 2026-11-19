@@ -191,18 +191,30 @@ async fn json_plugins_are_the_enabled_plugins() {
         "errors": []
     });
     let root = repo("run-json-empty");
-    for argv in [
-        vec!["pin-toolkit", "--json"],
-        vec!["pin-toolkit", "gitlab-ci", "--json"],
+    // M8a.T16: a run without a subcommand has every enabled plugin (helm
+    // too when it is built); the subcommand only its own.
+    let (all, helm_only) = if cfg!(feature = "helm") {
+        (
+            serde_json::json!({"gitlab-ci": zero, "helm": zero}),
+            serde_json::json!({"helm": zero}),
+        )
+    } else {
+        (
+            serde_json::json!({"gitlab-ci": zero}),
+            serde_json::json!({}),
+        )
+    };
+    for (argv, want) in [
+        (vec!["pin-toolkit", "--json"], all),
+        (
+            vec!["pin-toolkit", "gitlab-ci", "--json"],
+            serde_json::json!({"gitlab-ci": zero}),
+        ),
     ] {
         let out = run_tuned(&root, &argv, &[], tune(&f)).await;
         assert_eq!(out.code, 0, "{argv:?}: {}", out.stderr);
         let v: serde_json::Value = serde_json::from_str(&out.stdout).expect("one JSON report");
-        assert_eq!(
-            v["plugins"],
-            serde_json::json!({"gitlab-ci": zero}),
-            "{argv:?}"
-        );
+        assert_eq!(v["plugins"], want, "{argv:?}");
         assert_eq!(v["results"], serde_json::json!([]), "{argv:?}");
     }
     // Disabled → no entry.
@@ -214,5 +226,5 @@ async fn json_plugins_are_the_enabled_plugins() {
     let out = run_tuned(&root, &["pin-toolkit", "--json"], &[], tune(&f)).await;
     assert_eq!(out.code, 0, "{}", out.stderr);
     let v: serde_json::Value = serde_json::from_str(&out.stdout).expect("one JSON report");
-    assert_eq!(v["plugins"], serde_json::json!({}));
+    assert_eq!(v["plugins"], helm_only);
 }
