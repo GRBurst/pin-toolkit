@@ -235,9 +235,10 @@ pub fn dispatch_argv0(mut args: Vec<OsString>) -> Vec<OsString> {
 pub const SECURITY_NOTICE: &str = "\
 Security: GitLab tokens go only to their own host: GITLAB_TOKEN to the primary GitLab host,
 CI_JOB_TOKEN only to CI_SERVER_HOST, a [hosts] token-env only to the host it is bound to.
-Registry logins go only to the host they are stored for: Docker/Podman credential files
-(REGISTRY_AUTH_FILE, config.json, containers auth.json) and their helpers (credHelpers,
-credsStore), DOCKERHUB_USER/DOCKERHUB_TOKEN to Docker Hub, GITHUB_TOKEN to ghcr.io.
+Registry logins go only to the host they are stored for (and to the https token service
+that host names): Docker/Podman credential files (REGISTRY_AUTH_FILE, config.json,
+containers auth.json) and their helpers (credHelpers, credsStore),
+DOCKERHUB_USER/DOCKERHUB_TOKEN to Docker Hub, GITHUB_TOKEN to ghcr.io.
 Every other host is queried anonymously; a repository config can name hosts to query
 but never binds a credential to them.
 See https://github.com/GRBurst/pin-toolkit#security";
@@ -538,6 +539,11 @@ mod tests {
         let help = command().render_long_help().to_string();
         assert!(SECURITY_NOTICE.contains("#security"), "{SECURITY_NOTICE}");
         assert!(help.trim_end().ends_with(SECURITY_NOTICE), "{help}");
+        // Decision 20 (security review N1): the Bearer token flow.
+        let words = SECURITY_NOTICE.split_whitespace().collect::<Vec<_>>().join(" ");
+        let bearer = "Registry logins go only to the host they are stored for \
+                      (and to the https token service that host names):";
+        assert!(words.contains(bearer), "{SECURITY_NOTICE}");
     }
 
     fn os(v: &[&str]) -> Vec<OsString> {
