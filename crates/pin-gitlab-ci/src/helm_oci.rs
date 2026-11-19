@@ -154,6 +154,17 @@ fn edge_quote(s: &str, first: bool) -> Option<char> {
     c.filter(|c| matches!(c, '"' | '\''))
 }
 
+/// `s` without its quote `q` at the start (`first`) or the end; `None` when
+/// `s` does not have it there.
+fn strip_quote(s: &str, q: Option<char>, first: bool) -> Option<&str> {
+    let Some(q) = q else { return Some(s) };
+    if first {
+        s.strip_prefix(q)
+    } else {
+        s.strip_suffix(q)
+    }
+}
+
 /// (b) Every replacement is `^["']?[A-Za-z0-9._:/@_-]+["']?$`, with a
 /// quote at an end only where the replaced token has the same one.
 fn guard_charset(text: &str, edits: &[Splice]) -> Result<(), &'static str> {
@@ -163,8 +174,10 @@ fn guard_charset(text: &str, edits: &[Splice]) -> Result<(), &'static str> {
         if lead != edge_quote(old, true) || trail != edge_quote(old, false) {
             return Err("quote not copied from the old token");
         }
-        let core = &new[lead.map_or(0, char::len_utf8)..];
-        let core = &core[..core.len() - trail.map_or(0, char::len_utf8)];
+        let Some(core) = strip_quote(new, lead, true).and_then(|c| strip_quote(c, trail, false))
+        else {
+            return Err("replacement outside the charset");
+        };
         let ok = |c: char| c.is_ascii_alphanumeric() || "._:/@-".contains(c) || c == '_';
         if core.is_empty() || !core.chars().all(ok) {
             return Err("replacement outside the charset");
@@ -329,6 +342,44 @@ mod tests {
         assert_eq!(f.reason.as_deref(), Some("internal: unsafe chart edit"));
         assert!(f.edits.is_empty());
         assert!(f.new.is_none());
+    }
+
+    /// N1: a one-character quote replacement of a quoted token is refused,
+    /// not a subtraction underflow.
+    #[test]
+    fn guard_charset_one_quote_is_refused() {
+        let got = guard_charset("\"x\"\n", &[Splice::replace(0, 3, "\"")]);
+        assert_eq!(got, Err("replacement outside the charset"));
+    }
+
+    /// N6 (o11): `scalar_at` matches the path and the document too.
+    #[test]
+    fn scalar_at_matches_path_and_doc() {
+        let text = "j:\n  script:\n    - helm pull H\nk:\n  script:\n    - helm pull H\n";
+        let nodes = yaml::scan(
+            text,
+            ScanOpts {
+                mask_templates: false,
+            },
+        )
+        .unwrap();
+        let scalars: Vec<ScalarRef> = nodes
+            .into_iter()
+            .filter_map(|n| match n {
+                Node::Scalar(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        let (a, b) = (&scalars[0], &scalars[1]);
+        assert_eq!(scalar_at(text, a).as_ref(), Some(a));
+        // the same start with another path, or in another document: no match
+        let mut moved = a.clone();
+        moved.path = b.path.clone();
+        moved.span = a.span.clone();
+        assert_eq!(scalar_at(text, &moved), None);
+        let mut other_doc = a.clone();
+        other_doc.doc = 1;
+        assert_eq!(scalar_at(text, &other_doc), None);
     }
 
     /// (b) the charset check alone refuses `+`: the re-scan passes.
