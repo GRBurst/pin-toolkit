@@ -23,7 +23,7 @@ use pin_core::plugin::DynPlugin;
 use pin_core::run::{AgePolicy, Undated};
 
 use crate::config::global::HostBinding;
-use crate::config::{Layer, Loaded, Origin, PluginLayer, origin_of, origins_of};
+use crate::config::{Layer, Loaded, Origin, PluginLayer, Verbosity, origin_of, origins_of};
 use crate::enable::{files, selection};
 use crate::known::{KNOWN, compiled_plugin};
 
@@ -220,7 +220,12 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     let gitignore = at(|x| x.gitignore.is_some());
     out.push(name::WALK_GITIGNORE, e.gitignore, gitignore);
     out.push(name::JSON, e.json, at(|x| x.json.is_some()));
-    let verbosity = if e.verbose { "verbose" } else { "default" };
+    let verbosity = if e.verbose {
+        Verbosity::Verbose
+    } else {
+        Verbosity::Default
+    }
+    .as_str();
     out.meta(name::VERBOSITY, verbosity, at(|x| x.verbosity.is_some()));
     let (lim, n) = (&e.limits, &e.net);
     // `[limits]`: the caps and the network knobs (the same field names in

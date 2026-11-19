@@ -5,6 +5,7 @@
 
 pub mod cli;
 pub mod config;
+pub mod defaults;
 pub mod enable;
 pub mod known;
 pub mod show;

@@ -57,6 +57,16 @@ pub enum Verbosity {
     Verbose,
 }
 
+impl Verbosity {
+    /// The value as `config show` prints it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Verbose => "verbose",
+        }
+    }
+}
+
 /// One configuration source. `None` (or an empty list/map) = not set here.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Layer {
