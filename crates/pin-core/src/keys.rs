@@ -690,7 +690,8 @@ pub static KEYS: &[Key] = &[
         Kind::Bool,
         Dflt::Bool(false),
         C,
-        "Do not read the global or repo config file",
+        "Do not read the global or repo config file (GITLAB_TOKEN then goes to the primary host \
+         from flag/env, GITLAB_URI or CI_SERVER_HOST, else gitlab.com)",
     )
     .flags(&["--no-config"])
     .merge(Merge::Never)

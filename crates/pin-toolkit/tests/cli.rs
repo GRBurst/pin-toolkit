@@ -97,9 +97,13 @@ async fn usage_error_exits_2() {
         "stdout: {}",
         out.stdout
     );
+    // Decision 20 (security review L4): where GITLAB_TOKEN goes without
+    // the global file's `gitlab-host`.
     assert!(
-        out.stdout
-            .contains("Do not read the global or repo config file"),
+        out.stdout.contains(
+            "Do not read the global or repo config file (GITLAB_TOKEN then goes to the \
+             primary host from flag/env, GITLAB_URI or CI_SERVER_HOST, else gitlab.com)"
+        ),
         "stdout: {}",
         out.stdout
     );

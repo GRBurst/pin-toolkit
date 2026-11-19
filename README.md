@@ -1323,6 +1323,11 @@ includes (`job: include:`, `job: trigger: include:`); indented (job-level)
   `skipped (host not enabled: …)`.
   `CI_SERVER_HOST` is not added implicitly when it is not the primary.
 - **`GITLAB_TOKEN`** is sent as `PRIVATE-TOKEN` to the primary host only.
+  Without the global file's `gitlab-host` (`--no-config`, or no global
+  file: another `HOME`, `sudo`, a container) the primary host, and with
+  it `GITLAB_TOKEN`, falls back to `GITLAB_URI`, `CI_SERVER_HOST` or
+  `gitlab.com`; when the token is not for gitlab.com, set
+  `PIN_TOOLKIT_GITLAB_HOST` where you set the token.
 - **`CI_JOB_TOKEN`** is sent as `JOB-TOKEN` to `CI_SERVER_HOST` only —
   never to gitlab.com or another host. When both tokens apply to the same
   host, `GITLAB_TOKEN` wins. With the job token, branch resolution uses
