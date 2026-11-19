@@ -1,0 +1,264 @@
+//! `oci://` Helm chart references (C5, M7). Pure and ungated like
+//! `image_ref`: no registry, no I/O.
+
+use std::fmt;
+
+use crate::oci::ImageRef;
+use crate::oci::image_ref::is_sha256_digest;
+
+/// An `oci://` Helm chart reference (C5). `repo` excludes the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartRef {
+    pub host: String,
+    pub repo: String,
+    pub tag: Option<String>,
+    pub digest: Option<String>,
+}
+
+/// `ChartRef::parse` rejected the text (the policy reports `unparseable reference`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartRefError;
+
+impl ChartRef {
+    /// `oci://HOST/REPO[:TAG][@sha256:<64 hex>]`. HOST: `[a-z0-9.-]+(:port)?`
+    /// with a `.`, a `:` or `localhost` (the `ImageRef` host grammar: a
+    /// mixed-case host would key credentials and memos differently); REPO:
+    /// `/`-separated components `[a-z0-9]+([._-][a-z0-9]+)*` (>= 1); TAG:
+    /// `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}` (no `+`: Helm maps it to `_`).
+    pub fn parse(s: &str) -> Result<ChartRef, ChartRefError> {
+        let rest = s.strip_prefix("oci://").ok_or(ChartRefError)?;
+        let (rest, digest) = match rest.rfind('@') {
+            Some(at) => {
+                let d = &rest[at + 1..];
+                if !is_sha256_digest(d) {
+                    return Err(ChartRefError);
+                }
+                (&rest[..at], Some(d.to_string()))
+            }
+            None => (rest, None),
+        };
+        let (host, path) = rest.split_once('/').ok_or(ChartRefError)?;
+        let (repo, tag) = match path.rfind(':') {
+            Some(c) if path.rfind('/').is_none_or(|slash| c > slash) => {
+                (&path[..c], Some(&path[c + 1..]))
+            }
+            _ => (path, None),
+        };
+        if !host_ok(host) || !repo.split('/').all(component_ok) || tag.is_some_and(|t| !tag_ok(t)) {
+            return Err(ChartRefError);
+        }
+        let c = ChartRef {
+            host: host.to_string(),
+            repo: repo.to_string(),
+            tag: tag.map(str::to_string),
+            digest,
+        };
+        // L6: single-component Docker Hub repos get `library/` from `api_repo`; Helm does not.
+        if c.image_ref(None).api_repo() != c.repo {
+            return Err(ChartRefError);
+        }
+        Ok(c)
+    }
+
+    /// The registry view for requests: `ImageRef { host: Some(host), repo, tag, digest: None }`.
+    pub fn image_ref(&self, tag: Option<&str>) -> ImageRef {
+        ImageRef {
+            host: Some(self.host.clone()),
+            repo: self.repo.clone(),
+            tag: tag.map(str::to_string),
+            digest: None,
+        }
+    }
+
+    /// D81/D95 full reference and ignore key: `oci://{host}/{repo}[:{version}]`
+    /// (own tag and digest ignored). Callers pass `version_of(tag)` or the
+    /// `--version` value.
+    pub fn canonical(&self, version: Option<&str>) -> String {
+        match version {
+            Some(v) => format!("oci://{}/{}:{v}", self.host, self.repo),
+            None => format!("oci://{}/{}", self.host, self.repo),
+        }
+    }
+}
+
+impl fmt::Display for ChartRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "oci://{}/{}", self.host, self.repo)?;
+        if let Some(t) = &self.tag {
+            write!(f, ":{t}")?;
+        }
+        if let Some(d) = &self.digest {
+            write!(f, "@{d}")?;
+        }
+        Ok(())
+    }
+}
+
+fn host_ok(host: &str) -> bool {
+    let (h, port) = match host.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (host, None),
+    };
+    !h.is_empty()
+        && h.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-'))
+        && port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        && (host.contains('.') || host.contains(':') || host == "localhost")
+}
+
+/// `[a-z0-9]+([._-][a-z0-9]+)*`.
+fn component_ok(c: &str) -> bool {
+    !c.is_empty()
+        && c.split(['.', '_', '-']).all(|run| {
+            !run.is_empty() && run.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9'))
+        })
+}
+
+/// `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`.
+fn tag_ok(t: &str) -> bool {
+    let mut b = t.bytes();
+    t.len() <= 128
+        && b.next()
+            .is_some_and(|f| f.is_ascii_alphanumeric() || f == b'_')
+        && b.all(|x| x.is_ascii_alphanumeric() || matches!(x, b'_' | b'.' | b'-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A64: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    /// §G.1 accepted references.
+    fn accepted() -> Vec<String> {
+        vec![
+            "oci://ghcr.io/org/charts/app".to_string(),
+            "oci://ghcr.io/org/charts/app:1.0.0".to_string(),
+            "oci://ghcr.io/org/charts/app:1.1.1_build.5".to_string(),
+            format!("oci://ghcr.io/org/charts/app@sha256:{A64}"),
+            format!("oci://ghcr.io/org/charts/app:1.0.0@sha256:{A64}"),
+            "oci://localhost:5000/c".to_string(),
+            "oci://registry-1.docker.io/bitnamicharts/nginx".to_string(),
+        ]
+    }
+
+    /// §G.1 parse rows: accept (host, repo, tag, digest present) / reject.
+    #[test]
+    fn parse_table() {
+        let want = [
+            (
+                "oci://ghcr.io/org/charts/app",
+                "ghcr.io",
+                "org/charts/app",
+                None,
+                false,
+            ),
+            (
+                "oci://ghcr.io/org/charts/app:1.0.0",
+                "ghcr.io",
+                "org/charts/app",
+                Some("1.0.0"),
+                false,
+            ),
+            (
+                "oci://ghcr.io/org/charts/app:1.1.1_build.5",
+                "ghcr.io",
+                "org/charts/app",
+                Some("1.1.1_build.5"),
+                false,
+            ),
+            ("oci://localhost:5000/c", "localhost:5000", "c", None, false),
+            (
+                "oci://registry-1.docker.io/bitnamicharts/nginx",
+                "registry-1.docker.io",
+                "bitnamicharts/nginx",
+                None,
+                false,
+            ),
+        ];
+        for (s, host, repo, tag, has_digest) in want {
+            let c = ChartRef::parse(s).unwrap_or_else(|_| panic!("accept {s}"));
+            assert_eq!(c.host, host, "{s}");
+            assert_eq!(c.repo, repo, "{s}");
+            assert_eq!(c.tag.as_deref(), tag, "{s}");
+            assert_eq!(c.digest.is_some(), has_digest, "{s}");
+        }
+        let d =
+            ChartRef::parse(&format!("oci://ghcr.io/org/charts/app:1.0.0@sha256:{A64}")).unwrap();
+        assert_eq!(d.tag.as_deref(), Some("1.0.0"));
+        assert_eq!(d.digest, Some(format!("sha256:{A64}")));
+        let d = ChartRef::parse(&format!("oci://ghcr.io/org/charts/app@sha256:{A64}")).unwrap();
+        assert_eq!(d.tag, None);
+        assert_eq!(d.digest, Some(format!("sha256:{A64}")));
+
+        let a128 = "a".repeat(128);
+        let rejected = [
+            "oci://ghcr.io".to_string(),
+            "oci://ghcr.io/".to_string(),
+            "oci://ghcr.io/Org/App".to_string(),
+            "oci://h.io/c:1.0.0+b".to_string(),
+            "oci://h.io/c@sha256:abc".to_string(),
+            "oci://h.io/c:".to_string(),
+            "oci://app".to_string(),
+            "https://h.io/c".to_string(),
+            format!("oci://h.io/c:1.0.0@sha512:{a128}"),
+            "oci://h.io//c".to_string(),
+            // L6: `api_repo` would add `library/`, Helm does not.
+            "oci://docker.io/nginx".to_string(),
+            "oci://index.docker.io/nginx".to_string(),
+        ];
+        for s in &rejected {
+            assert_eq!(ChartRef::parse(s), Err(ChartRefError), "reject {s}");
+        }
+    }
+
+    /// §G.1 canonical rows.
+    #[test]
+    fn canonical_table() {
+        let with_digest = format!("oci://h.io/c:1.0.0@sha256:{A64}");
+        let digest_only = format!("oci://h.io/c@sha256:{A64}");
+        let rows: [(&str, Option<&str>, &str); 4] = [
+            (&with_digest, Some("1.0.0"), "oci://h.io/c:1.0.0"),
+            (&with_digest, None, "oci://h.io/c"),
+            (
+                &digest_only,
+                Some("1.1.1+build.5"),
+                "oci://h.io/c:1.1.1+build.5",
+            ),
+            (
+                "oci://localhost:5000/c",
+                Some("2.0.0"),
+                "oci://localhost:5000/c:2.0.0",
+            ),
+        ];
+        for (s, v, want) in rows {
+            assert_eq!(ChartRef::parse(s).unwrap().canonical(v), want, "{s} {v:?}");
+        }
+    }
+
+    /// P9: `parse∘to_string = id` over every accepted row.
+    #[test]
+    fn display_roundtrips() {
+        for s in accepted() {
+            assert_eq!(ChartRef::parse(&s).unwrap().to_string(), s);
+        }
+    }
+
+    #[test]
+    fn image_ref_targets_the_chart_repo() {
+        let c = ChartRef::parse("oci://ghcr.io/org/charts/app").unwrap();
+        assert_eq!(
+            c.image_ref(Some("1.0.0")),
+            ImageRef {
+                host: Some("ghcr.io".to_string()),
+                repo: "org/charts/app".to_string(),
+                tag: Some("1.0.0".to_string()),
+                digest: None,
+            }
+        );
+        for s in accepted() {
+            let c = ChartRef::parse(&s).unwrap();
+            assert_eq!(c.image_ref(None).api_repo(), c.repo, "{s}");
+        }
+    }
+}
