@@ -1,0 +1,620 @@
+# Plan: K — config consolidation (keys registry, kebab-case rename, config check/schema)
+<!-- task-router plan v1. Edit only checkboxes; change the plan with amend_plan. -->
+
+Request: consolidate pin-toolkit's configuration surface before M7's user-visible parts (owner O3): one kebab-case rename of every built key, one keys registry `pin_core::keys` that is the single list of key names, env names, flags, defaults, allowed layers, security class and merge rule, and from which `--help`, `config show`, `KNOWN_VARS`, the global-only list, the README tables and the JSON Schema are derived (each with a drift test); strict uniform value parsing on every layer; `config check` and `config schema`; README Security section plus a `--help` notice; `config show` output that is valid TOML; Home-Manager typed options checked against the schema. Inputs (main checkout): `.superpowers/sdd/2026-11-14-config-review/{review,inventory,brief,research,owner-decisions}.md`; `owner-decisions.md` overrides the review's recommendations. READ "Design notes" (below the tasks) first. Base: `main` 2b01231, branch `k-config`, worktree `/home/pallon/projects/pin-ci-images.worktrees/k-config`.
+
+Invariants:
+  - Cargo env for every check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH`. Full gate `bash scripts/gate.sh` only in the checkpoint tasks K.T14, K.T19, K.T26. Commit with `git -c commit.gpgsign=false commit`.
+  - RED first: new functions are first added as stubs that return a wrong but well-typed value (empty slice, `Ok(())`, `0`, `""`), so RED is an assertion failure, not a compile error. The commit body says `red seen: <test>: <failure>` and, for each planted violation, `planted: <what> -> red seen`.
+  - A property over a registry set is vacuous while the set is empty: every property test is paired with a non-vacuity assertion (a literal criterion list or `assert!(n > 0)`) that is red on the stub.
+  - Existing tests stay unchanged except the ones a task names, with the reason. Renaming key names inside an expected string counts as a named change (reason: K rename) and is the only allowed edit to such a line.
+  - Exactly one Insta snapshot changes, by exactly one line (K.T4): `crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-images-edge__pin__json.snap` line 27 `re-pinned (moved_tags.floating = quiet)` → `re-pinned (moved-tags.floating = quiet)`. SNAPCHECK: `test -z "$(git diff --name-only --diff-filter=MD 2b01231 -- '*.snap' | grep -vE 'fixture_snapshots__ci-images-edge__pin__json\.snap$')" && test -z "$(git diff --name-only --diff-filter=A 2b01231 -- '*.snap')" && test -z "$(find crates -name '*.snap.new' -not -path '*/target/*')" && test "$(git diff -U0 2b01231 -- crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-images-edge__pin__json.snap | grep -cE '^[-+][^-+]')" = 2`.
+  - New dependency: only `schemars = "1"` in `crates/pin-toolkit/Cargo.toml` (K.T17). `git diff 2b01231 -- Cargo.lock` adds only schemars and its dependencies (schemars_derive, dyn-clone, ref-cast, ref-cast-impl, serde_derive_internals). Fetching it needs network once; offline → stop and report, do not hand-write a replacement.
+  - No compat layer (owner O2/O7): a renamed file key fails as an unknown field (exit 2, today's serde message), a renamed env var gets today's `ignoring unknown environment variable` warning. No "renamed to …" hint code.
+  - Off-limits for every task (M7 runs in parallel): `crates/pin-core/src/oci/**` except the two lines K.T4 names in `oci/decide.rs`; `crates/pin-gitlab-ci/src/{shell,helm_cmd,script}.rs`; any file M7 creates. Overlaps that remain are listed in Design notes §I.
+  - pin-core never reads the process environment; `pin_core::keys` is data.
+  - No secret in output: an error about a `*-env` value never prints the value.
+  - Tests write only under `target/` or `/home/pallon/projects/pin-ci-images/.tmp`; never `/tmp`.
+  - README edits only in K.T22/K.T23 (anchors kept: `bash scripts/check-readme-anchors.sh`); spec edits only in K.T24; design-doc edits (branch `vars`) only in K.T25.
+  - Production diff ≈ 780 lines, tests ≈ 1100 lines; any task over ≈ 60 production lines is split before starting.
+
+## K: config consolidation (≈ 780 production lines, ≈ 1100 test lines). (branch: k-config; depends: —)
+
+Acceptance: (1) every built key has its kebab-case name from §D.1 and old names fail as unknown (files) or warn as unknown (env); (2) `pin_core::keys::KEYS` is the only list of key names, env names, flags, defaults, layers, class and merge rule, and `KNOWN_VARS`, `GLOBAL_ONLY`, `--help`, `config show`, the README tables and the schema `x-pin-*` fields derive from it, each with a drift test; (3) `--response-mib` help says `default 32`; (4) parsing follows §D.3 on every layer; (5) `config check` and `config schema` work offline, and the committed schemas match the generated output; (6) `config show` output parses as TOML; (7) README `## Security` plus the `--help` notice; (8) HM typed options match the global schema (nix checks); (9) gate.sh, nix-check and SNAPCHECK are green; (10) the security review has no open H/M.
+
+Lanes (dependency order; `∥` = disjoint files, can run in separate worktrees):
+A pin-core registry T1 → T2 → T3 → T4 · B pin-core runtime T5 (after T1) · C config T6 (after T1) → {T7 (T3), T8 (T2) → T9, T10 (T2)} → T11 (T5, T7, T10) · D CLI T12 (T3, T6) → T13 · checkpoint T14 · {T15 ∥ T16 ∥ T17 → T18} · T19 security checkpoint · T20 · {T21a → T21b ∥ T22} → T23 → T24 · T25 (designer, branch vars) · T26.
+Parallel-safe file sets: {T2, T3} ∥ T5 ∥ T6; {T12, T13: cli.rs} ∥ {T8, T9: repo.rs} ∥ {T10: global.rs} only if each runs in its own worktree and rebases. T7, T8, T12, T13, T14 and T16 all edit `crates/pin-toolkit/tests/cli.rs` → serialize them on one branch.
+
+- [ ] K.T1: `pin_core::keys` skeleton with default and bound constants; the runtime defaults use them (refactor, behaviour preserved). Stubs: `crates/pin-core/src/keys.rs` with the types of §F.1 and the constants of §F.1 `defaults`, all numeric constants `0` and `DEFAULT_GITLAB_HOST = ""`; `pub mod keys;` in `lib.rs`. RED: `keys::tests::runtime_defaults_are_the_consts` asserts `Limits::default()` = (DEFAULT_TAG_LIST_PAGES, DEFAULT_TAG_LIST_MIB, DEFAULT_RESPONSE_MIB), `RetryPolicy::default()` = (DEFAULT_RETRY_ATTEMPTS, DEFAULT_RETRY_AFTER_MAX_SECS, DEFAULT_RETRY_BUDGET_SECS, DEFAULT_RETRY_BASE_MS, DEFAULT_RETRY_CAP_MS) and `GitlabEnv::default().primary` = the `from_vars` result with no primary, no `GITLAB_URI`, no `CI_SERVER_HOST` = DEFAULT_GITLAB_HOST, plus the literal criterion `DEFAULT_RESPONSE_MIB == 32 && DEFAULT_CONCURRENCY == 4 && DEFAULT_GITLAB_HOST == "gitlab.com"` → red on the stub. GREEN: real values (§F.1); `Limits::default` (run.rs l.549-556), `RetryPolicy::default` (net.rs l.31-41), `GitlabEnv` default (run.rs:144) and the `from_vars` fallback (run.rs:255) and the reqwest client builder timeout (net/http.rs:187) read the constants; pin-toolkit `config/mod.rs` `DEFAULT_CONCURRENCY`, `MAX_TAG_LIST_PAGES`, `MAX_LIMIT_MIB` become `pub use pin_core::keys::{…}` re-exports (call sites unchanged). Evidence: `cargo test --workspace` before and after shows the same pass count. Planted: (a) `Limits::default().response_mib` back to a literal `8` -> runtime_defaults_are_the_consts red; (b) run.rs:255 back to `"gitlab.com".into()` with the constant set to `"gitlab.example"` -> red.
+  files: crates/pin-core/src/{keys.rs (new), lib.rs, run.rs, net.rs, net/http.rs}, crates/pin-toolkit/src/config/mod.rs · forbidden: crates/pin-core/src/oci/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-core --lib keys:: && cargo test -p pin-toolkit --lib config::` · depends: —
+
+- [ ] K.T2: `KEYS` entries for every file-settable key (new names, §D.1 rows 1–31) plus the name constants `keys::name::*`. Stubs: `pub static KEYS: &[Key] = &[];`, `pub mod name {}` empty, `pub fn get(name) -> Option<&'static Key> { None }`. RED: `keys::tests::file_keys_are_the_renamed_set` compares `{k.name : k.layers ∩ (GLOBAL|REPO) ≠ ∅}` with the literal criterion list of §D.1 rows 1–31 → red (empty). Then the properties (green with GREEN, each with the non-vacuity guard `KEYS.len() >= 31`): `names_are_kebab_and_unique` (∀k: every segment of `k.name` matches `^[a-z0-9]+(-[a-z0-9]+)*$` or is a template `<host>`/`<id>`/`<kind>`/`<name>`; names distinct), `env_follows_leaf_rule` (∀k with env: `env = "PIN_TOOLKIT_" + SCREAMING(env_leaf(k))`, `env_leaf` = last segment, prefixed by the table name for tables in `PREFIXED_TABLES = ["moved-tags"]`), `envs_are_unique`, `flags_follow_leaf_rule` (∀k with flags: `flags[0] = "--" + leaf(k)` unless `k.name ∈ FLAG_EXCEPTIONS` (§D.2); ∀ Bool k with two flags: `flags[1] = "--no-" + leaf(k)`), `defaults_fit_their_kind` (Int default in [min,max]; Enum default ∈ values). GREEN: entries via the `const fn key(..)` constructor of §F.1, one line per field group. Planted: (a) set the env of `moved-tags.git-exact` to `PIN_TOOLKIT_MOVED_GIT_EXACT` -> env_follows_leaf_rule red; (b) set `limits.response-mib` default to `Int(8)` with max 4 -> defaults_fit_their_kind red.
+  files: crates/pin-core/src/keys.rs · forbidden: crates/pin-core/src/oci/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-core --lib keys::` · depends: K.T1
+
+- [ ] K.T3: `KEYS` entries for env/CLI-only settings (§D.1 rows 32–40) and `keys::env_names()`. RED: `keys::tests::env_names_are_the_known_set` compares `env_names()` with the literal criterion set of §D.1's env column (28 names: today's 21 with `MOVED_*` → `MOVED_TAGS_*`, plus `PIN_TOOLKIT_CONFIG`, `PIN_TOOLKIT_DEBUG`, `PIN_TOOLKIT_ONLY`, `PIN_TOOLKIT_SKIP`, `PIN_TOOLKIT_VERBOSITY`, the 7 new `limits.*` ones) → red (T2 has only file keys). GREEN: the rows; `pub fn env_names() -> impl Iterator<Item = &'static str>`. The T2 properties now also run over these rows. Planted: (a) drop the `debug` row -> env_names_are_the_known_set red.
+  files: crates/pin-core/src/keys.rs · forbidden: crates/pin-core/src/oci/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-core --lib keys::` · depends: K.T2
+
+- [ ] K.T4: pin-core reason texts name keys through `keys::name` constants (review H3). RED: `moved::tests::reasons_name_registry_keys` — ∀ (class, family) ∈ {Floating, Exact}×{Git, Image} and a rule hit: the reason's key part (`text.split(" = ").next()`, for rules the part before `[`) satisfies `keys::get(..).is_some()`; plus `ver::age` test asserting the blocked text contains `keys::name::PIN_RELEASE_AGE_UNKNOWN` and `gitlab::tests::releases_forbidden_names_the_key` asserting `RELEASES_FORBIDDEN.contains(keys::name::PIN_RELEASE_AGE_RELEASES)` → red. GREEN: moved.rs:187 `format!("{}[{i}]", name::MOVED_TAGS_RULES)`, moved.rs:189-194 class → `name::MOVED_TAGS_{FLOATING,GIT_EXACT,IMAGE_EXACT}` and `format!("{key} = {}", a.as_str())`; ver/age.rs:149 `format!("release age unknown ({host}; {} = block)", name::PIN_RELEASE_AGE_UNKNOWN)`; gitlab.rs:82 literal `… or set pin.release-age-releases = false`; **overlap** oci/decide.rs:100 same format as age.rs and the comment at l.86 (2 lines; M7 does not edit decide.rs); doc comments run.rs l.31-66, git.rs:17, gitlab.rs:341, moved.rs:82, crates/pin-gitlab-ci/src/policy.rs:145,147, crates/pin-core/Cargo.toml:20. Existing tests changed (reason: K rename of the key inside the expected text, nothing else): moved.rs unit tests l.409-497, 595-636; ver/age.rs tests l.238, 301; crates/pin-core/tests/oci_decide.rs (8 lines); crates/pin-gitlab-ci/tests/plugin.rs (the 13 `moved_tags.`/`release_age.` expectations); crates/pin-toolkit/tests/moved_tags.rs reason expectations only (file inputs change in K.T8, env names in K.T7); the one snapshot line (Invariants). Planted: (a) revert moved.rs:194 to `moved_tags.{key}` with snake keys -> reasons_name_registry_keys red.
+  files: crates/pin-core/src/{moved.rs, ver/age.rs, gitlab.rs, git.rs, run.rs, oci/decide.rs (l.86, l.100 only)}, crates/pin-core/Cargo.toml, crates/pin-gitlab-ci/src/policy.rs (docs l.145,147), tests named above, the snapshot · forbidden: other oci/** files, crates/pin-gitlab-ci/src/{shell,helm_cmd,script}.rs · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-core && cargo test -p pin-gitlab-ci && cargo test -p pin-toolkit --test moved_tags --test fixture_snapshots` · depends: K.T3
+
+- [ ] K.T5: pin-core takes the HTTP timeout and the credential-helper timeout from `NetConfig` (O5 plumbing). Stubs: `NetConfig { timeout: Duration, helper_timeout: Duration, .. }` defaulting to `DEFAULT_HTTP_TIMEOUT_SECS`/`DEFAULT_HELPER_TIMEOUT_SECS`; `fn with_timeout(cfg: &NetConfig, r: reqwest::Request) -> reqwest::Request { r }` in net/http.rs. RED: `net::http::tests::send_applies_the_configured_timeout` — `with_timeout(&NetConfig{timeout: 7s, ..}, req).timeout() == Some(&7s)` → red (stub returns `None`); `run::tests::creds_use_the_configured_helper_timeout` — helper script `sleep 5` (written under `target/`), `env.net.helper_timeout = 1ms`, the lookup yields no credential and the trace contains `timed out after` (real wait ≈1 ms; precedent oci/creds.rs `with_helper_timeout_applies`) → red (default 30 s would hang; the test wraps the lookup in `tokio::time::timeout(2s)` and fails on elapse); crates/pin-core/tests/retry.rs `send_times_out_after_configured_timeout` — wiremock `ResponseTemplate::set_delay(5s)`, `NetConfig { timeout: 20ms, retry: RetryPolicy { max_attempts: 1, .. }, .. }`, wrapped in `tokio::time::timeout(2s)`, expects an `Err` whose source `is_timeout()` → red (client default 30 s). GREEN: `with_timeout` sets `*r.timeout_mut() = Some(cfg.timeout)`; `Net::send` calls it right after `build_split()` (`let mut request`), so every retry clone inherits it (no oci/* edit: every registry and GitLab request goes through `Net::send`); `ResolverEnv::creds()` (run.rs l.627-642) appends `.with_helper_timeout(self.net.helper_timeout)`. Existing literals use `..Default`/`..net(&clock)`, so none change. Planted: (a) remove the `with_timeout` call in `send` -> send_times_out_after_configured_timeout red; (b) drop `.with_helper_timeout` -> creds_use_the_configured_helper_timeout red.
+  files: crates/pin-core/src/{net.rs, net/http.rs, run.rs} · forbidden: crates/pin-core/src/oci/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-core --all-features --lib -- net:: run::tests::creds_use && cargo test -p pin-core --all-features --test retry` · depends: K.T1
+
+- [ ] K.T6: `config/value.rs` — one validator per value kind (review M1, O6, O9, M7). Stubs per §F.3 returning `Ok` defaults. RED: table tests in `value::tests`: `bool_accepts_true_false_1_0_any_case` (rows `true TRUE True 1 false FALSE 0` ok; `yes no on off 2 ""` → `{name}: expected true, false, 1 or 0, got "{v}"`), `enum_is_exact_lowercase` (`block` ok; `BLOCK`, ` block` → `{name}: expected block, warn or quiet, got "BLOCK"`), `bounded_inclusive` (property ∀ (min,max) ∈ registry Int kinds: min ok, max ok, min−1 (if ≥0) and max+1 rejected with `{name}: expected an integer from {min} to {max}, got {v}`), `env_name_grammar_and_secrets` (`GITLAB_TOKEN` ok; `glpat-abc`, `ghp_0123456789abcdef`, `github_pat_x`, 65×`A` → secret message; `1ABC`, `A B` → grammar message; ∀ rejected v: `!msg.contains(v)`), `repo_url_rules` (`https://charts.example/x`, `oci://r.example/c`, `http://h.example` ok; `https://u:p@h`, `https://h/?a=1`, `https://h/#f`, `ftp://h`, `h.example` rejected with the §D.4 texts), `host_rules` (wraps `pin_core::run::valid_gitlab_host`). GREEN: §F.3. Planted: (a) let `env_name` accept `ghp_` names -> env_name_grammar_and_secrets red; (b) make `bounded` exclusive at max -> bounded_inclusive red.
+  files: crates/pin-toolkit/src/config/{value.rs (new), mod.rs (`mod value;`)} · forbidden: crates/pin-core/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --lib config::value::` · depends: K.T1
+
+- [ ] K.T7: env layer parses through `value.rs` + registry; `MOVED_*` → `MOVED_TAGS_*`; `KNOWN_VARS` = `keys::env_names()` (O2, O6, O7, O9). RED: `env::tests::known_vars_are_the_registry_envs` (set equality, non-vacuity `>= 28`), `env_rejects_bad_values` gains rows `PIN_TOOLKIT_UPDATE=yes`, `PIN_TOOLKIT_JSON=on`, `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN=BLOCK`, `PIN_TOOLKIT_CONCURRENCY=0`, `PIN_TOOLKIT_CONCURRENCY=257`, `PIN_TOOLKIT_GITLAB_HOST=a b` → red; `env_unknown_vars_warn` gains `PIN_TOOLKIT_MOVED_GIT_EXACT` (now unknown) → red. GREEN: env.rs parsers call `value::{parse_bool, parse_enum, bounded, host}` with the registry kind; consts `MOVED_TAGS_{GIT_EXACT,IMAGE_EXACT,FLOATING}`; `KNOWN_VARS` removed in favour of `keys::env_names()` (the `[&str; 21]` array goes); `guard_weakened` uses the new consts. Existing tests changed: `env_vars_map_to_fields` rows l.314 and l.366 (`"yes"` → `"1"`), l.430 (`"BLOCK"` → `"block"`), l.457 (`("on", true)` → `("TRUE", true)`) — reason O6; `env_moved_vars_are_known` (new names); crates/pin-toolkit/tests/moved_tags.rs 14 `PIN_TOOLKIT_MOVED_*` → `PIN_TOOLKIT_MOVED_TAGS_*` and the expected warning `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=warn weakens the moved-tag guard (default block)` — reason O2. Planted: (a) keep `"yes"` accepted -> env_rejects_bad_values red; (b) add `PIN_TOOLKIT_MOVED_GIT_EXACT` back to the known list -> env_unknown_vars_warn red.
+  files: crates/pin-toolkit/src/config/{env.rs, mod.rs}, crates/pin-toolkit/tests/moved_tags.rs · forbidden: crates/pin-core/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --lib config:: && cargo test -p pin-toolkit --test moved_tags` · depends: K.T3, K.T6
+
+- [ ] K.T8: repository file uses `[pin]` and `[moved-tags]` (§D.1 rows 16–24). RED: `repo::tests::repo_old_keys_are_unknown_fields` — property ∀ old ∈ {`[update]\nenabled = true`, `[release_age]\nmin_days = 1`, `[moved_tags]\nfloating = "warn"`}: `parse(v)` is `Err` containing ``unknown field `update` `` / `` `release_age` `` / `` `moved_tags` `` → red; `repo_pin_table_parses` (`[pin]` with all six keys → the Layer fields) → red. GREEN: `PinTable { update, update-major, min-age-days, release-age-unknown, release-age-releases, release-age-undated }` (`#[serde(rename_all = "kebab-case", deny_unknown_fields)]`), `MovedTagsTable` renamed fields `git-exact`/`image-exact`/`floating`/`rules`, Rust field names `pin`/`moved` (no `release_age`/`moved_tags` identifiers left, K.T20 greps them); rule error prefix `format!("{}{e}", name::MOVED_TAGS)` (repo.rs + lib.rs:226). Existing tests changed (reason K rename): repo.rs `FULL`, `repo_full_schema_parses`, `repo_moved_tags_parse`, `repo_release_age_dates_parse`; file inputs in crates/pin-toolkit/tests/{moved_tags.rs, config_layers.rs (l.86, 583), cli.rs (l.217, 500, 589), component_updates.rs (l.74 comment), credentials.rs (l.789, 1005 comments)}. Planted: (a) add `#[serde(alias = "update")]` -> repo_old_keys_are_unknown_fields red.
+  files: crates/pin-toolkit/src/config/repo.rs, crates/pin-toolkit/src/lib.rs (l.226), tests named · forbidden: crates/pin-core/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit` · depends: K.T2
+
+- [ ] K.T9: repository file: helm `values`/`helmfile` removed (O8), alias URLs validated (M7), version checked first (L1), global-only list from the registry (M5). RED: `repo_rejects` gains rows `[plugins.helm]\nvalues = { tag-digest = true }` → ``unknown field `values` ``, `helmfile = { oci-digest = false }` → ``unknown field `helmfile` ``, alias `https://h/?a=1` → `plugins.helm.aliases.x: a repository URL must not contain a query or fragment`, alias `ftp://h` → `… must use https, http or oci`; `repo_version_is_checked_first` (`version = 2\nconcurrency = 1` → `unsupported version 2 (expected 1)`); `repo_global_only_keys` gains `json = true` and `gitlab-host = "g.example"` → ``global-only key`` message; `global_only_is_derived` (`GLOBAL_ONLY == {first segment of k.name : k.layers ∋ GLOBAL ∧ ∌ REPO}` = {concurrency, gitlab-host, hosts, json, limits}) → red. GREEN: `HelmTable { run, files, ignore, kinds, aliases: Option<BTreeMap<String, String>> }` (typed, deny_unknown_fields; `HELM_OPTIONS` const removed; the Layer still stores `options: Option<toml::Table>` = `{aliases = …}` so show/merge are unchanged); `value::repo_url` replaces `has_userinfo`; version prepass moved before the global-only prepass; `GLOBAL_ONLY` computed from `KEYS`. Existing tests changed: repo.rs `FULL` (helm values/helmfile lines removed, reason O8), `repo_rejects` (rows added). Planted: (a) keep `values` as an allowed field -> repo_rejects red; (b) swap prepass order back -> repo_version_is_checked_first red.
+  files: crates/pin-toolkit/src/config/repo.rs · forbidden: crates/pin-core/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --lib config::repo::` · depends: K.T8, K.T6
+
+- [ ] K.T10: global file: bounded concurrency, `gitlab-host` key (O4), kind-neutral host message, `*-env` names validated (M1, O9). RED: `global_rejects` gains `concurrency = 0` and `= 257` → `concurrency: expected an integer from 1 to 256, got 0`; `global_gitlab_host` (`gitlab-host = "gitlab.example.com"` → `Layer.gitlab_host`; `gitlab-host = "a b"` → `gitlab-host: invalid GitLab host \`a b\``); `hosts_env_names_are_validated` (∀ field ∈ {token-env (gitlab), username-env, password-env (helm-repo)} × v ∈ {`glpat-abc`, `ghp_0123456789abcdef`, 65×`A`, `1X`}: `Err(m)` with `m` starting `hosts."h.example".{field}:` and `!m.contains(v)`); `hosts_bad_key` expects `invalid host \`bad host\` in hosts (expected name[:port])` → red. GREEN: `GlobalFile.concurrency: Option<u64>` through `value::bounded(name::CONCURRENCY, v, 1, MAX_CONCURRENCY)`; `gitlab_host: Option<String>` (`#[serde(rename = "gitlab-host")]`) through `value::host`; env names through `value::env_name`; host message changed. Precedence: the folded `gitlab_host` (cli > env > global) is passed as `primary` to `ResolverEnv::from_vars`, whose existing fallback is `GITLAB_URI` → `CI_SERVER_HOST` → `DEFAULT_GITLAB_HOST` (D108); test `config_layers` `gitlab_host_file_beats_gitlab_uri` (global file + `GITLAB_URI=https://other.example` → `config show` says `gitlab-host = "…"  # global`). Existing tests changed: `hosts_bad_key` (message, reason M1). Planted: (a) let token-env errors format `{v}` -> hosts_env_names_are_validated red; (b) bounds 0..=256 -> global_rejects red.
+  files: crates/pin-toolkit/src/config/{global.rs, mod.rs}, crates/pin-toolkit/tests/config_layers.rs · forbidden: crates/pin-core/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --lib config:: && cargo test -p pin-toolkit --test config_layers` · depends: K.T2, K.T6
+
+- [ ] K.T11: the seven new `[limits]` knobs (O5, §D.2) reach `NetConfig`. RED: `config::tests::fields()` gains one row per knob (`limits.http-timeout-secs`, `limits.helper-timeout-secs`, `limits.retry-attempts`, `limits.retry-base-ms`, `limits.retry-cap-ms`, `limits.retry-budget-secs`, `limits.retry-after-max-secs`) so `fold_scalars_last_wins` covers them; `global_limits_table` and `global_limits_bounds_and_keys` gain the seven keys (min−1/max+1 rejected via the registry bounds); `env_vars_map_to_fields` gains the seven env rows; `config::tests::net_settings_reach_resolver_env` — `apply(&eff, &mut renv)` sets `renv.net.{timeout, helper_timeout, retry.{max_attempts, base, cap, budget, max_retry_after}}` from the effective values (property over all seven: set each to a distinct non-default value, read it back) → red. GREEN: `Layer` fields `Option<u32>` ×7, `LimitsTable` fields, env parse (`value::bounded` with registry bounds), `Effective.net: NetSettings`, a pure `pub(crate) fn apply(eff: &Effective, renv: &mut ResolverEnv)` in config/mod.rs that also takes over lib.rs:165 (`renv.limits = eff.limits`); lib.rs calls it. No CLI flags for the seven (D109). Planted: (a) skip `retry.cap` in `apply` -> net_settings_reach_resolver_env red.
+  files: crates/pin-toolkit/src/config/{mod.rs, global.rs, env.rs}, crates/pin-toolkit/src/lib.rs · forbidden: crates/pin-core/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --lib config::` · depends: K.T5, K.T7, K.T10
+
+- [ ] K.T12: CLI bool pairs and bounded `--concurrency` (M4, O9). RED: `cli::tests::bool_flag_pairs_last_wins` — property ∀ k ∈ KEYS with `kind = Bool` and two flags `[x, no_x]`: `parse([x, no_x]) → Some(false)`, `parse([no_x, x]) → Some(true)`, `parse([]) → None` (non-vacuity: the pair set = {json, pin.update, pin.update-major, walk.gitignore}); `cli_limits_bounds` gains `--concurrency 0` and `257` → `--concurrency: expected an integer from 1 to 256, got 0` → red. GREEN: `json/no_json`, `update/no_update`, `update_major/no_update_major`, `gitignore/no_gitignore` with `overrides_with`; `layer()` maps each pair to `Option<bool>`; `--concurrency` through `value::bounded`. Existing tests changed: none (`cli_flags_map_to_layer` keeps its rows). Planted: (a) drop `overrides_with` on `no_json` -> bool_flag_pairs_last_wins red (clap conflict error).
+  files: crates/pin-toolkit/src/cli.rs · forbidden: crates/pin-core/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --lib cli::` · depends: K.T3, K.T6
+
+- [ ] K.T13: `--help` text from the registry plus the security notice (H2, H4, M5). Stubs: `pub fn command() -> clap::Command { Cli::command().bin_name("pin-toolkit") }`, `pub const SECURITY_NOTICE: &str = "";`. RED: `cli::tests::help_states_registry_defaults` — ∀ k with flags and a displayable default: the long help of arg `arg_id(k.flags[0])` contains `default {k.default}` and `` `{k.name}` `` (non-vacuity ≥ 10 args); `response_mib_help_says_default_32` (literal criterion: help line contains `default 32`, not `default 8`); `every_global_arg_is_registered` — ∀ arg ∈ `command().get_arguments()` \ {help, version}: ∃ k: `arg.get_long() ∈ k.flags` (both directions; `mut_arg` panics on an unregistered id); `help_ends_with_security_notice` (`render_long_help()` ends with `SECURITY_NOTICE`, which contains `#security`) → red. GREEN: §F.4 — `command()` loops `KEYS` and `mut_arg(arg_id(f), |a| a.help(help_line(k, i)).long_help(None))`, `after_help(SECURITY_NOTICE)`; `parse()` uses `command()`; the `///` help comments on `Opts` fields are deleted (registry `doc` is the only text). Existing tests changed: none. Planted: (a) restore the field doc `(default 8; …)` and skip `mut_arg` for it -> response_mib_help_says_default_32 red; (b) add `#[arg(long, global = true)] pub foo: bool` -> every_global_arg_is_registered red.
+  files: crates/pin-toolkit/src/cli.rs · forbidden: crates/pin-core/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --lib cli::` · depends: K.T12
+
+- [ ] K.T14: `config check [--global|--repo] FILE` (offline; default `--repo`) — checkpoint 1 (gate). Stubs: `ConfigCmd::Check { global: bool, repo: bool, file: PathBuf }` (`--global`/`--repo` conflict), `Mode::ConfigCheck { scope, file }`, run returns exit 0 printing nothing. RED (crates/pin-toolkit/tests/cli.rs): `config_check_accepts_valid_files` (repo fixture → stdout `{file}: ok`, exit 0; global fixture with `--global` → same); `config_check_matches_run_errors` — property ∀ bad ∈ {old `[update]`, global-only `json` in repo, `concurrency = 0` (global), `token-env = "glpat-abc"`, alias with userinfo, `version = 2`}: `config check` exit 2 and its stderr equals the stderr of a dry run that loads the same file (`--config FILE` resp. `XDG_CONFIG_HOME`), and stderr never contains `glpat-abc`; `config_check_ignores_env` (`PIN_TOOLKIT_CONCURRENCY=0` set → still exit 0); `config_check_missing_file` → exit 2 `pin-toolkit: {file}: No such file or directory …` → red. GREEN: lib.rs reads the file and calls the same `global::parse`/`repo::parse` that `load_sources` uses (one error path); no network, no env layer. Then run `bash scripts/gate.sh`. Planted: (a) let check skip `repo::parse`'s plugin validation -> config_check_matches_run_errors red.
+  files: crates/pin-toolkit/src/{cli.rs, lib.rs, config/mod.rs}, crates/pin-toolkit/tests/cli.rs · forbidden: crates/pin-core/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && bash scripts/gate.sh` · depends: K.T9, K.T10, K.T11, K.T13
+
+- [ ] K.T15: merge rule per type, tested once per rule against the registry (M3; test-only). RED: `config::tests::merge_rule_matches_registry` — literal criterion map (§D.5: name → Merge) equals `{k.name: k.merge}` over file keys, and one test per rule over `fields()`-style rows: `merge_last_wins_scalars` (∀ Merge::Last keys), `merge_replace_whole` (hosts, `plugins.<id>.files`, `plugins.gitlab-ci.gitlab-hosts`, `plugins.helm.aliases`, `moved-tags.rules`), `merge_concat` (`plugins.<id>.ignore`), `merge_concat_dedup` (`plugins.gitlab-ci.image-paths`), `merge_per_key` (`plugins.<id>.kinds`). Test-only task: the tests are expected green against today's behaviour, so the RED evidence is planted (a), done first and recorded. Production: none expected; a mismatch found here is a registry fix (registry follows behaviour, D101). Planted: (a) set `plugins.<id>.ignore` merge to `Replace` in KEYS -> merge_rule_matches_registry red.
+  files: crates/pin-toolkit/src/config/mod.rs (tests), crates/pin-core/src/keys.rs (only on mismatch) · forbidden: production behaviour changes · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --lib config::tests::merge` · depends: K.T11
+
+- [ ] K.T16: `config show` prints registry names as valid TOML (M2, carry-over §14.1). RED: `show::tests::show_is_toml` — property ∀ fixture ∈ {defaults, all-set incl. `hosts."gitlab.example.com"` with every kind, helm aliases, two moved rules, plugin kinds} × origin ∈ {false, true}: `toml::from_str::<toml::Table>(&out)` is `Ok`, and ∀ non-comment line: its dotted key (parsed with `toml`) matches some `k.name` template with `k.show == Show::Value`; ∀ `#`-line that is a meta line: `k.show == Show::Comment` (non-vacuity: ≥ 30 value lines) → red. GREEN: §F.5 — names from `keys::name`; values via `toml::Value::to_string` (strings quoted, enums quoted); key segments quoted unless bare (`hosts."gitlab.example.com".kind = "gitlab"`); meta keys (`config.global-file`, `config.repo-file`, `verbosity`, `moved-tags.accept`) printed as `# key = value`; `image-paths` shown for the plugin the registry names (removes the gitlab-ci hard-code). Existing tests changed (reason M2 + rename; value/quote edits only): show.rs unit tests (all 16), crates/pin-toolkit/tests/cli.rs `config_show_*` (≈65 lines), config_layers.rs (3), credentials.rs (2), tls.rs (2), crates/pin-gitlab-ci/tests/plugin.rs (1), crates/pin-core/tests/gitlab_hosts.rs (1, only if it embeds show text). New expected default block in §G.2. Planted: (a) print a host key unquoted -> show_is_toml red.
+  files: crates/pin-toolkit/src/show.rs, tests named · forbidden: crates/pin-core/src/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit` · depends: K.T14
+
+- [ ] K.T17: `config schema [--global|--repo]` from schemars derives (structure). Stubs: `ConfigCmd::Schema { global, repo }`, `config::schema::render(scope) -> String { "{}".into() }`. RED: `config::schema::tests::schema_has_structure` — global: `properties` ⊇ {json, concurrency, gitlab-host, walk, limits, hosts}, `additionalProperties == false`, `version` has `const: 1`; repo: ⊇ {pin, moved-tags, plugins, walk}; `hosts.additionalProperties` is a `oneOf` with three `kind` consts → red. GREEN: `schemars = "1"` (pin-toolkit); `#[derive(JsonSchema)]` on GlobalFile, RepoFile, HostBinding, WalkTable, LimitsTable, PinTable, MovedTagsTable, RuleTable, the plugin tables, ActionValue/AgeValue/UndatedValue; `_version: IgnoredAny` gets `#[schemars(schema_with = "version_schema")]` (`{"const": 1, "type": "integer"}`); `render` = `serde_json::to_string_pretty(schema_for!(T))`. Planted: (a) remove `deny_unknown_fields` from PinTable -> schema_has_structure red (`additionalProperties` absent).
+  files: crates/pin-toolkit/{Cargo.toml, src/config/{schema.rs (new), global.rs, repo.rs, mod.rs}, src/cli.rs, src/lib.rs}, Cargo.lock · forbidden: crates/pin-core/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --lib config::schema:: && git diff --stat 2b01231 -- Cargo.lock` · depends: K.T9, K.T10, K.T11
+
+- [ ] K.T18: schema metadata from the registry, committed schemas, drift tests (O10, M5). RED: `schema_leaves_are_registry_keys` — ∀ schema leaf path (templates for `additionalProperties`/`oneOf`): ∃ k with that name and the scope's layer; ∀ k with the scope's file layer: the path resolves (both directions, non-vacuity ≥ 25); `schema_carries_registry_metadata` — ∀ resolved k: `description == k.doc`, `default` = k.default (if any), Int → `minimum/maximum`, Enum → `enum`, `x-pin-env`, `x-pin-flags`, `x-pin-layers`, `x-pin-class`, `x-pin-merge`; `schema_bounds_match_the_parser` — ∀ Int k with file layer: a file setting `max+1` is rejected by `config check` and one setting `max` is accepted; crates/pin-toolkit/tests/cli.rs `committed_schemas_match` — `config schema --global`/`--repo` stdout == `crates/pin-toolkit/schemas/{global,repo}.schema.json`; the failure message prints `cargo run -q -p pin-toolkit -- config schema --global > crates/pin-toolkit/schemas/global.schema.json` → red. GREEN: `annotate(&mut Value, &Key)` (§F.6); generate and commit both files. Planted: (a) change `limits.response-mib` max in KEYS only -> committed_schemas_match red; (b) add a field to LimitsTable without a registry row -> schema_leaves_are_registry_keys red.
+  files: crates/pin-toolkit/src/config/schema.rs, crates/pin-toolkit/schemas/{global,repo}.schema.json (new), crates/pin-toolkit/tests/cli.rs · forbidden: crates/pin-core/src/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --lib config::schema:: && cargo test -p pin-toolkit --test cli committed_schemas` · depends: K.T17
+
+- [ ] K.T19: security review checkpoint (review card, Opus `anthropic/claude-opus-5-5`) on `git diff 2b01231 -- crates/pin-toolkit/src/config crates/pin-toolkit/src/cli.rs crates/pin-toolkit/src/lib.rs crates/pin-core/src/keys.rs crates/pin-core/src/net crates/pin-core/src/net.rs crates/pin-core/src/run.rs` against checklist §K; findings table `| id | severity | finding | status |` in `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-14-config-review/security-review.md`; every H/M fixed (RED-first, one commit each) or set to `accepted` by main. Then `bash scripts/gate.sh`.
+  files: the review file; fixes as found · forbidden: scope growth · check: `F=/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-14-config-review/security-review.md; test -s $F && ! grep -qE '^\| *[HM][0-9]+ *\|.*\| *open *\|' $F && export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && bash scripts/gate.sh` · depends: K.T14, K.T16, K.T18
+
+- [ ] K.T20: old-name guard (test-only; also catches M7 texts at merge). RED: crates/pin-toolkit/tests/key_names.rs `no_old_key_names` — scans `crates/*/src/**/*.rs`, `nix/*.nix` for the literal criterion list §D.6 and reports `file:line: pattern`; plant first (a), then remove. GREEN: nothing should be left after T4/T7–T9/T16; fix stragglers (doc comments only). Planted: (a) add `// release_age.unknown` to crates/pin-core/src/run.rs -> no_old_key_names red.
+  files: crates/pin-toolkit/tests/key_names.rs (new), stragglers · forbidden: crates/pin-core/src/oci/** (a hit there other than decide.rs is M7's, report it) · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --test key_names` · depends: K.T4, K.T9, K.T16
+
+- [ ] K.T21a: HM module typed options for the closed global set (M6, L3). RED (nix/checks.nix hm-module): `settingsFail { settings.pin.update = true; }`, `settingsFail { settings.update.enabled = true; }` (replaces the assertion-message check at l.96, reason: the module system now rejects unknown options), `settingsFail { settings.concurrency = 0; }`, `settingsFail { settings.limits.response-mib = 4097; }`, `settingsFail { settings.hosts."h.example" = { kind = "oci"; ca-file = "rel/ca.pem"; }; }` → red on the freeform module. GREEN: `settings` = submodule with typed `nullOr` options: `json` bool, `concurrency` ints.between 1 256, `gitlab-host` strMatching host grammar, `walk.gitignore` bool, `limits.<10 keys>` ints.between (registry bounds), `hosts` attrsOf hostType (ca-file `strMatching "^/.*"`); no freeformType; nulls filtered before `toml.generate`; `repoOnly` assertion removed; `checkedConfig` runs `${lib.getExe cfg.finalPackage} config check --global ${configFile}` when `buildPlatform.canExecute hostPlatform` (else unchecked, as today); `enable` description says it installs the binary and config, not that it runs anything (L3); show greps updated to `grep -qx 'concurrency = 4' show` and `grep -qxF 'hosts."gitlab.example.com".token-env = "GITLAB_EXAMPLE_TOKEN"' show`. Planted: (a) `concurrency` as `ints.unsigned` -> settingsFail concurrency=0 red.
+  files: nix/hm-module.nix, nix/checks.nix · forbidden: crates/** · check: `cd /home/pallon/projects/pin-ci-images.worktrees/k-config && test -z "$(git status --porcelain)" && XDG_CACHE_HOME=/home/pallon/projects/pin-ci-images/.tmp/nixcache bash scripts/nix-check.sh` · depends: K.T14, K.T16, K.T18
+
+- [ ] K.T21b: nix check that HM options match the committed global schema (names, bounds, enums). RED (nix/checks.nix): `hmMatchesSchema` — `schema = lib.importJSON ../crates/pin-toolkit/schemas/global.schema.json`; names: `attrNames settingsOptions` (recursing into `walk`, `limits`) == schema property paths minus `version`; ∀ integer property with `minimum/maximum`: `opt.type.check min && opt.type.check max && !opt.type.check (min - 1) && !opt.type.check (max + 1)`; ∀ host `kind` enum value v: hostType accepts v → red after planting (a). GREEN: fix any mismatch in hm-module.nix. Planted: (a) drop `limits.retry-cap-ms` from the module -> hmMatchesSchema red; (b) `ints.between 1 255` for concurrency -> red.
+  files: nix/checks.nix, nix/hm-module.nix · forbidden: crates/** · check: `cd /home/pallon/projects/pin-ci-images.worktrees/k-config && test -z "$(git status --porcelain)" && XDG_CACHE_HOME=/home/pallon/projects/pin-ci-images/.tmp/nixcache bash scripts/nix-check.sh` · depends: K.T21a
+
+- [ ] K.T22: README generated tables + drift test (H2, M10, M11). RED: crates/pin-toolkit/tests/readme_keys.rs — `readme_key_table_matches_registry` renders `| Key | Values | Default | Layers | Env | Flags | Merge | Class |` rows from `pin_core::keys::KEYS` (test-only renderer, §F.7) and compares with the README block between `<!-- keys:begin -->` and `<!-- keys:end -->` (failure prints the expected block); `readme_security_rows_are_the_sensitive_keys` — first-column keys of the table between `<!-- security:begin -->`/`<!-- security:end -->` == {k: class ∈ {C, T, L}} and each row's Layers cell == the rendered layers → red (no markers yet). GREEN: README `### Settings reference` (generated block) under `## Configuration`, replacing the `### Environment` value table (its bullets stay); `## Security` skeleton with the marker table (prose cells written in K.T23); nix/common.nix crane fileset gains `../README.md` so the test runs in nix checks (D117). Planted: (a) edit one default in the README block -> readme_key_table_matches_registry red.
+  files: README.md, crates/pin-toolkit/tests/readme_keys.rs (new), nix/common.nix · forbidden: crates/*/src/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --test readme_keys && bash scripts/check-readme-anchors.sh` · depends: K.T13, K.T18
+
+- [ ] K.T23: README prose (H4, M3, L7, O8, O10). Content §H: `## Security` (what leaves the machine, to whom; `[hosts]` decides which host gets a credential, every other host is anonymous; repo-chosen destinations `plugins.gitlab-ci.gitlab-hosts`, `plugins.helm.aliases`; primary host receives `GITLAB_TOKEN`; `ca-file` widens trust; `--debug` traces redacted URLs; supply-chain guards and how env/CLI can weaken them), merge-rule paragraph per type, interaction matrix (review list), env-only/CLI-only settings (L7), `config check`, `config schema` + editor `#:schema` paragraph (D115), the rename sweep (36 hits; examples use `[pin]`, `[moved-tags]`, no helm `values`/`helmfile`), the one-line note "renamed keys are rejected as unknown; renamed env vars are ignored with a warning". The guard test of K.T20 is extended to `README.md`. RED: `no_old_key_names` with README added → red (36 hits). GREEN: the prose. Planted: (a) put `[moved_tags]` back into one README example -> red.
+  files: README.md, crates/pin-toolkit/tests/key_names.rs · forbidden: crates/*/src/** · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && cargo test -p pin-toolkit --test key_names --test readme_keys && bash scripts/check-readme-anchors.sh` · depends: K.T22, K.T20
+
+- [ ] K.T24: spec `docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` (content §H.2): §7.1 merge sentence → per-type pointer, TOML example with new names, As-built K block; §7.2 table → pointer to README `#settings-reference` (M10); §10 order line `… M4b-3 ✓ → K ✓ → M7 …`; §12 decisions D99–D122 (§C); §13 owner answers K-O1…K-O10 with the principle "once pin-toolkit has other users, every rename ships a 'renamed to …' hint"; O8: meaning of `values.tag-digest` / `helmfile.oci-digest` recorded under M8 notes; §14 JSON Schema line done; §14.1 carry-overs "config show keys are not round-trippable" and "show.rs hard-codes gitlab-ci image-paths" resolved. Header status line updated.
+  files: docs/superpowers/specs/2026-11-09-pin-toolkit-design.md · forbidden: other files · check: `f=docs/superpowers/specs/2026-11-09-pin-toolkit-design.md; grep -q 'D122' $f && grep -q 'K-O10' $f && grep -q 'renamed to' $f && grep -q 'settings-reference' $f && grep -q 'moved-tags' $f` (historical as-built notes and decisions D81 etc. keep the old names) · depends: K.T23
+
+- [ ] K.T25 (for the designer, branch `vars`, worktree /home/pallon/projects/pin-ci-images.worktrees/vars; not an implementer task): edit `docs/superpowers/specs/2026-11-12-projects-policy-design.md` per §I.2 (P §6.5 l.671/692 + PT-G6 `--no-config` skips global and repo (O1); §7.1 `defaults.rs` gains LIMITS/GITLAB_HOST/retry knobs pointing at `pin_core::keys`; §8.6 l.1082-1093 + PD52 `[moved-tags]`, `PIN_TOOLKIT_MOVED_TAGS_*`, old-key pointer text removed (O2/O7: no hints); §8.8 l.1139 + PT-C23 l.2546 show values quoted, meta lines as comments; §11.6 table gains a class column and the class rule (L5); §12.1 TRUST_NOTICE widened to the README Security scope (H4); `[pin]` scalars now exist (K), P adds `own` and `[[pin.rules]]` only; state naming (L6); CI visibility (M8)) and `2026-11-12-variable-resolution-design.md` (L8 own-path-api, if still open). check: `cd /home/pallon/projects/pin-ci-images.worktrees/vars && f=docs/superpowers/specs/2026-11-12-projects-policy-design.md; grep -q 'MOVED_TAGS_' $f && grep -q '\[moved-tags\]' $f` · depends: K.T24
+
+- [ ] K.T26: close-out: `bash scripts/gate.sh`, SNAPCHECK, `XDG_CACHE_HOME=/home/pallon/projects/pin-ci-images/.tmp/nixcache bash scripts/nix-check.sh`, `bash scripts/check-readme-anchors.sh`, Cargo.lock diff = schemars set only; tick the plan.
+  files: — · check: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && bash scripts/gate.sh && test -z "$(git diff --name-only --diff-filter=MD 2b01231 -- '*.snap' | grep -vE 'fixture_snapshots__ci-images-edge__pin__json\.snap$')" && test -z "$(git diff --name-only --diff-filter=A 2b01231 -- '*.snap')" && test -z "$(find crates -name '*.snap.new' -not -path '*/target/*')" && bash scripts/check-readme-anchors.sh && XDG_CACHE_HOME=/home/pallon/projects/pin-ci-images/.tmp/nixcache bash scripts/nix-check.sh` · depends: K.T19, K.T21b, K.T24
+
+## Design notes (not router tasks; read first)
+
+### A. Motivation
+
+The config review (2026-11-14) found the configuration surface grown per milestone: snake_case and kebab-case keys side by side, defaults restated in help texts (`--response-mib` says 8, the code uses 32), env and file layers that validate the same value differently, `*-env` names that may hold a pasted token, a `config show` that is not TOML, and no single statement of what leaves the machine. M7 and V/P add more keys and user-visible texts, so the owner wants one consolidation first (O3): one rename to kebab-case, one registry every surface derives from, strict uniform parsing, `config check`/`config schema`, and a Security section.
+
+### B. Approach
+
+1. `pin_core::keys` (new) holds `KEYS: &[Key]` — name, env, flags, kind (with bounds or values), default (typed, referencing the same constants the runtime uses), layers, security class, merge rule, show mode, one-line doc — plus `keys::name::*` constants and the default/bound constants. pin-core's own texts (moved, age, gitlab, decide) format key names from `keys::name`.
+2. pin-toolkit consumes it: `config/value.rs` validates by kind for every layer; env.rs's known list, repo.rs's global-only list, cli.rs's help lines, show.rs's names, `config/schema.rs`'s metadata, the README tables and the HM nix check all come from the registry or from the schema generated from it.
+3. Files: `[update]`/`[release_age]` fold into `[pin]` (P's names), `[moved_tags]` → `[moved-tags]`, helm `values`/`helmfile` removed, `gitlab-host` and seven `[limits]` knobs added (global-only).
+4. `config show` becomes valid TOML; `config check` runs the file parsers offline; `config schema` prints schemars output annotated from the registry, committed under `crates/pin-toolkit/schemas/`.
+5. Docs last: README generated table + Security section, spec, and a list of design-doc edits for the designer.
+
+### C. Decisions
+
+| D | choice | rationale | alternative rejected |
+|---|---|---|---|
+| D99 | Registry in `pin_core::keys` | pin-core texts (moved.rs, ver/age.rs, gitlab.rs, oci/decide.rs, M7 chart_decide.rs) need key names, and defaults live in pin-core (Limits, RetryPolicy, GitlabEnv, MovedSpec); pin-toolkit depends on pin-core, not the reverse | pin-toolkit registry: pin-core would keep its own name literals → two sources |
+| D100 | Registry is data; renderers (help, show, schema, env parse) live in pin-toolkit; the README renderer is test-only | pin-core stays free of CLI/doc concerns; README rendering is a drift check, not a feature | a `config keys --markdown` subcommand: a user-visible surface only docs need |
+| D101 | Names per §D.1 (P's `[pin]` scalars now; `own`, `[[pin.rules]]` stay P) | owner: kebab-case all keys in one go; O3 | rename only snake→kebab inside old tables: a second rename when P lands |
+| D102 | Leaf rule: env = `PIN_TOOLKIT_` + SCREAMING(leaf), prefixed by the table for `moved-tags`; flag = `--leaf`, bools `--x`/`--no-x`; exceptions listed in §D.2 | review M5; tested as a property | per-key free naming: drift |
+| D103 | Strict parsing (O6): env bools `true/false/1/0` any ASCII case; enums exact lowercase; files keep TOML types; ints via one `bounded` | owner O6; one validator per kind | keep `yes/no/on/off`: not in any other layer |
+| D104 | `concurrency` 1..=256 on every layer, 0 rejected (O9) | owner | silently clamp 0→1 (pin-core plugin.rs:322 clamp stays as defence) |
+| D105 | `*-env` values: grammar `[A-Za-z_][A-Za-z0-9_]*` and a looks-like-secret check (prefixes `glpat-`, `gldt-`, `glptt-`, `glrt-`, `gloas-`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`; length > 64); the message never repeats the value | a pasted token would otherwise be echoed in an error and stay in a world-readable file | grammar only: `ghp_…` passes |
+| D106 | Host-key message `invalid host \`{h}\` in hosts (expected name[:port])` for every kind | review M1: "GitLab" is wrong for helm-repo/oci | per-kind texts: more strings, same rule |
+| D107 | Helm alias URL: scheme https, http or oci; no userinfo, query or fragment | review M7; http kept because helm repos may be http (security review decides, §K) | https/oci only: may break existing configs |
+| D108 | `gitlab-host` global-only (O4); precedence `--gitlab-host` > `PIN_TOOLKIT_GITLAB_HOST` > global file > `GITLAB_URI` > `CI_SERVER_HOST` > `gitlab.com` | own settings beat other tools' ambient variables; falls out of the existing `primary.or(GITLAB_URI)…` chain without new code | file below `GITLAB_URI`: a stray `GITLAB_URI` would silently redirect `GITLAB_TOKEN` against the user's explicit file |
+| D109 | O5 knobs as `[limits]` keys with self-describing leaves (§D.2), env yes, no CLI flags | one global-only resource table; leaf rule needs no prefix exception; seven more global flags would bloat `--help` for tuning that belongs in a file | `[http]`/`[retry]` tables: same env names, two more tables |
+| D110 | HTTP timeout applied per request in `Net::send` (`Request::timeout_mut`), helper timeout via `ResolverEnv::creds()` → `Creds::with_helper_timeout` | covers every request without touching `oci/*` (M7) | client-builder timeout: needs the clients in oci/registry.rs rebuilt |
+| D111 | Help lines set with `Command::mut_arg` from `KEYS`; `Opts` doc comments removed | `mut_arg` panics on an unknown id → free drift detector; one text source | `help = expr` attributes per field: each field must remember to call it |
+| D112 | Bool flag pairs with clap `overrides_with`, last wins | review M4; matches `--x --no-x` conventions | conflicts_with: an alias wrapper could not override |
+| D113 | `config check [--global|--repo] FILE`, default `--repo`, offline, no env/CLI layering, prints `{file}: ok` | the repo file is what users edit most; the same parse fns as a run → same messages | a separate validator: two error paths |
+| D114 | Schema structure from schemars derives, metadata (doc, default, bounds, enum, `x-pin-*`) patched from the registry | serde types are the truth for structure (deny_unknown_fields, tagged hosts); registry is the truth for bounds → no second copy of either | schemars `range(..)` attributes: bounds duplicated; hand-built schema from the registry: re-implements serde's structure (≈150 lines) |
+| D115 | Schemas committed at `crates/pin-toolkit/schemas/{global,repo}.schema.json` (inside the crane fileset); README documents `#:schema https://raw.githubusercontent.com/GRBurst/pin-toolkit/v<version>/crates/pin-toolkit/schemas/repo.schema.json` and `pin-toolkit config schema --repo` for offline use; no `$id` with a version (a version bump would break the drift test) | O10 | root `schemas/`: not in the crane fileset; versioned `$id`: churn on every release |
+| D116 | `config show` is TOML: values via `toml::Value`, key segments quoted when not bare, meta values as `# key = value` comments, origin stays a `  # origin` suffix | review M2; copy-paste into a file works | a separate `--toml` mode: two formats |
+| D117 | README drift tests are cargo tests reading `../../README.md`; `nix/common.nix` fileset gains README.md | runs in `nix flake check` too | gate.sh-only script: nix checks would not catch drift; cost: README edits rebuild crane derivations |
+| D118 | HM: typed options for the closed global set, no freeformType; names/bounds/enums checked against the committed global schema in nix | review M6; typos fail at eval; one source checked, not generated (keeps the module readable) | generate options from the schema at eval: opaque module, review rejected |
+| D119 | O8: helm `values` and `helmfile` tables removed entirely (each had one key); `aliases` typed | owner O8; using them is now an unknown-field error | keep empty tables: no meaning |
+| D120 | Version prepass first (L1) | an unsupported version should not be reported as a global-only key | — |
+| D121 | Old-name guard test with a literal pattern list (§D.6) over src, nix, README | catches stragglers and M7 texts at merge time | rely on review |
+| D122 | `--help` ends with a three-line security notice linking `README#security` | review H4 | README only: users read `--help` first |
+
+Fixed constants (O5, kept fixed with reason): redirect hop limit 10 and the https→non-https redirect refusal (net/http.rs l.55-64: hostile-server safety; legitimate registries need ≤ 3 hops; raising only helps loops); helper stdout cap 64 KiB and server-name cap 1 KiB (oci/creds.rs l.542/547: bounds parsing of untrusted helper output; a credential JSON is < 1 KiB; also oci/* is off-limits for K); YAML tab-retry budget 64 MiB (yaml.rs:637: CPU/memory guard against hostile YAML, not a network knob); bound maxima `MAX_TAG_LIST_PAGES` 100 000, `MAX_LIMIT_MIB` 4096, `MAX_CONCURRENCY` 256 (bounds of knobs); Docker Hub API bases (oci/registry.rs:30/34: endpoint identity, a trust decision, not tuning). The README lists these with the reasons (K.T23).
+
+### Gate
+
+| Principle | Result |
+|---|---|
+| RED first | PASS — every task names its RED; test-only tasks (T15, T20) plant first |
+| Planted violation per new check | PASS — each task lists them; table below |
+| Existing tests unchanged except named | PASS — named per task with reason (rename, O6, M1, M2, O8) |
+| Insta snapshots unchanged except named | PASS — one file, one line (Invariants) |
+| stdout/JSON v1/exit codes unchanged | PASS with named change — JSON reason strings carry new key names (free text, schema v1 unchanged); new exit-0/2 paths only for new subcommands |
+| pin-core never reads the process env | PASS — keys.rs is data |
+| No new crates/deps | VIOLATION — schemars (Complexity tracking #1) |
+| Credentials stay on their origin | PASS — no binding logic changes; `gitlab-host` file key adds a source for the primary host (C-class, reviewed in T19) |
+| No secret in output | PASS — D105, tested (`!msg.contains(v)`) |
+| No real sleeps | VIOLATION (bounded) — K.T5 waits ≈ 1 ms (helper) and ≈ 20 ms (HTTP) of real time (Complexity tracking #2) |
+| No std Mutex across await | N/A — no async state added |
+| Tests write under target/ | PASS — helper scripts under target/ |
+| Spec at the end / README in its task / anchors kept | PASS — T22–T24, anchors script in checks |
+| > 50 production lines split | PASS — T16 ≈ 60 and T2 ≈ 60 data lines are at the limit; split T16 into names+values / keys+comments if it grows |
+
+Complexity tracking:
+
+| # | Need | Simpler alternative rejected |
+|---|---|---|
+| 1 | schemars for JSON Schema structure | hand-built schema from the registry: ≈150 lines re-implementing serde's tagged-enum/deny_unknown_fields structure, a second structure source |
+| 2 | ≈1 ms real wait (helper `sleep 5` killed after 1 ms) and ≈20 ms (wiremock delay vs 20 ms timeout) | asserting a private `Creds` field: needs a new test hook in oci/* (off-limits); a pure check of the request's timeout field alone would not prove `send` applies it |
+
+### Files to read first
+
+crates/pin-toolkit/src/config/{mod,global,repo,env}.rs, crates/pin-toolkit/src/{cli,show,lib}.rs, crates/pin-core/src/{run.rs (l.130-260, 540-650), net.rs (l.1-60, 200-240), net/http.rs (l.40-70, 180-300), moved.rs (l.70-200), ver/age.rs (l.130-160), gitlab.rs (l.70-90)}, crates/pin-core/src/oci/registry.rs (l.90-100, 225-240, read only), nix/{hm-module.nix, checks.nix (l.40-110), common.nix}, scripts/gate.sh, scripts/nix-check.sh, README.md `## Configuration` … `### TLS trust` (l.495-765), the review files listed in Request, docs/plans/m4b3-moved-tag-guard.md (format).
+
+### Type checking
+
+`cargo check`/`clippy -D warnings` (gate.sh: workspace, pin-core feature matrix, pin-toolkit `--no-default-features`). Expected to reject: any leftover use of removed `KNOWN_VARS`, `HELM_OPTIONS`, `has_userinfo`, old field names `release_age`/`moved_tags`/`update` on RepoFile; `NetConfig` literals without `..` (none today); `Key` construction with a wrong `Kind`/`Dflt` pairing is caught by `defaults_fit_their_kind` (runtime, not types). Nix: `nix flake check` evaluates the HM checks (type errors in options surface as eval failures).
+
+### Testing strategy per layer
+
+- pin-core unit (keys.rs, moved.rs, ver/age.rs, gitlab.rs, net/http.rs, run.rs): registry properties, texts name registry keys, timeout plumbing. Needs nothing external.
+- pin-core integration (tests/oci_decide.rs, tests/retry.rs): expectations renamed; retry tests prove `NetConfig` defaults unchanged.
+- pin-toolkit unit (config/*, cli.rs, show.rs): parsing per layer, fold, help, show TOML, schema structure/metadata.
+- pin-toolkit integration (tests/cli.rs, config_layers.rs, moved_tags.rs, readme_keys.rs, key_names.rs): binary behaviour (`config check`, `config schema`, show), README drift, old-name guard. Needs README.md in the crane fileset.
+- pin-gitlab-ci (tests/plugin.rs): renamed reason texts only.
+- Snapshot (fixture_snapshots): one line.
+- Nix (checks.nix hm-module): option types, schema comparison, `config check --global` build step.
+- Live tests: N/A — no network behaviour changes beyond timeouts, which are plumbing-tested (coverage gap J).
+
+### D. Behaviour table
+
+#### D.1 Registry rows (name · env · flags · kind/default · layers G/R/E/C · class · merge)
+
+| # | key | env (`PIN_TOOLKIT_…`) | flags | kind · default | layers | class | merge |
+|---|---|---|---|---|---|---|---|
+| 1 | `json` | JSON | --json/--no-json | bool · false | G E C | - | last |
+| 2 | `concurrency` | CONCURRENCY | --concurrency | 1..=256 · 4 | G E C | R | last |
+| 3 | `gitlab-host` | GITLAB_HOST | --gitlab-host | host · gitlab.com (after GITLAB_URI, CI_SERVER_HOST) | G E C | C | last |
+| 4 | `walk.gitignore` | GITIGNORE | --gitignore/--no-gitignore | bool · true | G R E C | - | last |
+| 5 | `limits.tag-list-pages` | TAG_LIST_PAGES | --tag-list-pages | 1..=100000 · 1000 | G E C | R | last |
+| 6 | `limits.tag-list-mib` | TAG_LIST_MIB | --tag-list-mib | 1..=4096 · 64 | G E C | R | last |
+| 7 | `limits.response-mib` | RESPONSE_MIB | --response-mib | 1..=4096 · 32 | G E C | R | last |
+| 8 | `limits.http-timeout-secs` | HTTP_TIMEOUT_SECS | — | 1..=3600 · 30 | G E | R | last |
+| 9 | `limits.helper-timeout-secs` | HELPER_TIMEOUT_SECS | — | 1..=600 · 30 | G E | R | last |
+| 10 | `limits.retry-attempts` | RETRY_ATTEMPTS | — | 1..=10 · 4 (incl. the first) | G E | R | last |
+| 11 | `limits.retry-base-ms` | RETRY_BASE_MS | — | 1..=60000 · 1000 | G E | R | last |
+| 12 | `limits.retry-cap-ms` | RETRY_CAP_MS | — | 1..=600000 · 8000 | G E | R | last |
+| 13 | `limits.retry-budget-secs` | RETRY_BUDGET_SECS | — | 0..=3600 · 60 | G E | R | last |
+| 14 | `limits.retry-after-max-secs` | RETRY_AFTER_MAX_SECS | — | 0..=3600 · 30 | G E | R | last |
+| 15 | `hosts.<host>.kind` / `.token-env` / `.username-env` / `.password-env` / `.ca-file` | — | — | enum gitlab\|helm-repo\|oci / env-name ×3 / abs path | G | C C C C T | replace (whole `hosts`) |
+| 16 | `pin.update` | UPDATE | --update/--no-update | bool · false | R E C | - | last |
+| 17 | `pin.update-major` | UPDATE_MAJOR | --update-major/--no-update-major | bool · false | R E C | - | last |
+| 18 | `pin.min-age-days` | MIN_AGE_DAYS | --min-age-days | 0..=u32::MAX · 0 | R E C | P | last |
+| 19 | `pin.release-age-unknown` | RELEASE_AGE_UNKNOWN | — | allow\|block · allow | R E | P | last |
+| 20 | `pin.release-age-releases` | RELEASE_AGE_RELEASES | — | bool · true | R E | L | last |
+| 21 | `pin.release-age-undated` | RELEASE_AGE_UNDATED | — | unknown\|commit-date · unknown | R E | P | last |
+| 22 | `moved-tags.git-exact` / `.image-exact` / `.floating` | MOVED_TAGS_GIT_EXACT / _IMAGE_EXACT / _FLOATING | — | block\|warn\|quiet · block / warn / quiet | R E | P | last |
+| 23 | `moved-tags.rules` | — | — | [{match, action}] · [] | R | P | replace |
+| 24 | `plugins.<id>.run` | — | — | bool · per plugin | R | - | last |
+| 25 | `plugins.<id>.files` | — | — | globs · per plugin | R | - | replace |
+| 26 | `plugins.<id>.ignore` | — | — | globs · [] | R | - | concat |
+| 27 | `plugins.<id>.kinds.<kind>` | — | --kind P:K=on\|off | bool · per kind | R C | - | per key |
+| 28 | `plugins.gitlab-ci.gitlab-hosts` | — | — | hosts · [] | R | L | replace |
+| 29 | `plugins.gitlab-ci.image-paths` | — | --image-path | strings · [] | R C | - | concat+dedup |
+| 30 | `plugins.helm.aliases.<name>` | — | — | url | R | L | replace (whole table) |
+| 31 | `version` | — | — | const 1 | G R | - | — |
+| 32 | `moved-tags.accept` | — | --accept-moved | bool · false | C | P | last |
+| 33 | `verbosity` | VERBOSITY | --verbose (-v) | default\|verbose · default | E C | - | last |
+| 34 | `debug` | DEBUG | --debug | bool · false | E C | L | last |
+| 35 | `config.repo-file` | CONFIG | --config | path · `.pin-toolkit.toml` at the repo root | E C | T | last |
+| 36 | `config.global-file` | — | — | path · `$XDG_CONFIG_HOME/pin-toolkit/config.toml` | — (show only) | T | — |
+| 37 | `no-config` | — | --no-config | bool · false (skips global and repo, O1) | C | - | — |
+| 38 | `only` / `skip` | ONLY / SKIP | --only / --skip | plugin ids | E C | - | last |
+| 39 | `dry-run` / `check` | — | --dry-run / --check | bool · false | C | - | — |
+| 40 | `repo-root` | — | --repo-root | bool · false | C | - | — |
+
+Rows 32–40 are K.T3; the implementer completes the set from `Cli::command()` (`every_global_arg_is_registered` decides). Show modes: rows 1–30 Value (31 hidden), rows 32–33, 35–36 Comment, others Hidden.
+
+#### D.2 Leaf-rule exceptions and new knobs
+
+Flag exceptions (`FLAG_EXCEPTIONS`): `moved-tags.accept` → `--accept-moved`; `verbosity` → `--verbose`; `config.repo-file` → `--config`; `plugins.<id>.kinds.<kind>` → `--kind`; `plugins.gitlab-ci.image-paths` → `--image-path`. Env-only (no flag, L7): `pin.release-age-*`, `moved-tags.*` (except `accept`), `limits.http-*`, `limits.helper-*`, `limits.retry-*`. CLI-only: `moved-tags.accept`, `no-config`, `dry-run`, `check`, `repo-root`, `--kind`, `--image-path`.
+
+#### D.3 Parsing per layer (O6)
+
+| kind | file | env | CLI |
+|---|---|---|---|
+| bool | TOML bool | `true`/`false`/`1`/`0`, ASCII any case | flag pair |
+| enum | TOML string, exact lowercase | exact lowercase | — |
+| int | TOML integer, `bounded` | decimal, `bounded` | `bounded` |
+| host | `value::host` | same | same |
+| env-name | `value::env_name` | — | — |
+| url | `value::repo_url` | — | — |
+| empty env value | — | unset (unchanged) | — |
+
+#### D.4 Behaviour (input → result)
+
+| # | input | result |
+|---|---|---|
+| 1 | repo `[pin]\nupdate = true` | updates on |
+| 2 | repo `[update]\nenabled = true` | exit 2, ``unknown field `update` `` (serde text, no hint) |
+| 3 | repo `[moved_tags]` | exit 2, ``unknown field `moved_tags` `` |
+| 4 | `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=warn` | `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=warn weakens the moved-tag guard (default block)` |
+| 5 | `PIN_TOOLKIT_MOVED_GIT_EXACT=warn` | `pin-toolkit: ignoring unknown environment variable PIN_TOOLKIT_MOVED_GIT_EXACT`; default applies |
+| 6 | `PIN_TOOLKIT_UPDATE=yes` | exit 2 `pin-toolkit: PIN_TOOLKIT_UPDATE: expected true, false, 1 or 0, got "yes"` |
+| 7 | `PIN_TOOLKIT_UPDATE=TRUE` | true |
+| 8 | `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN=BLOCK` | exit 2 `… expected allow or block, got "BLOCK"` |
+| 9 | concurrency 0 in global / env / CLI | exit 2 `concurrency:` / `PIN_TOOLKIT_CONCURRENCY:` / `--concurrency:` `expected an integer from 1 to 256, got 0` |
+| 10 | `hosts."g.example" = { kind = "gitlab", token-env = "glpat-abc" }` | exit 2 `hosts."g.example".token-env: this looks like a secret, not an environment variable name; put the token in a variable and name the variable here`; stderr has no `glpat-abc` |
+| 11 | `hosts."bad host"` | exit 2 ``invalid host `bad host` in hosts (expected name[:port])`` |
+| 12 | alias `https://u:p@h` / `https://h/?a=1` / `ftp://h` | exit 2 `plugins.helm.aliases.x: a repository URL must not contain credentials` / `… must not contain a query or fragment` / `… must use https, http or oci` |
+| 13 | repo `gitlab-host = "x"` | exit 2 global-only message |
+| 14 | global `gitlab-host = "g.example"` + `GITLAB_URI=https://o.example` | primary `g.example` (show origin `global`) |
+| 15 | `pin-toolkit --help` | `--response-mib` line contains `default 32`; ends with the notice |
+| 16 | `--json --no-json` / `--no-json --json` | json false / true |
+| 17 | `config check FILE` valid / invalid | stdout `FILE: ok`, exit 0 / exit 2, same stderr as a run |
+| 18 | `config schema --global` | equals `crates/pin-toolkit/schemas/global.schema.json` |
+| 19 | `config show` | valid TOML; `hosts."gitlab.example.com".token-env = "GITLAB_EXAMPLE_TOKEN"` |
+| 20 | repo `[plugins.helm]\nvalues = { tag-digest = true }` | exit 2 ``unknown field `values` `` |
+| 21 | repo `version = 2\nconcurrency = 1` | exit 2 `unsupported version 2 (expected 1)` |
+| 22 | `PIN_TOOLKIT_RETRY_ATTEMPTS=1` | one attempt, no retry |
+
+#### D.5 Merge criterion map (K.T15)
+
+last: every scalar (rows 1–14, 16–22, 24, 32–35, 38) · replace: `hosts`, `plugins.<id>.files`, `plugins.gitlab-ci.gitlab-hosts`, `plugins.helm.aliases` (whole options table), `moved-tags.rules` · concat: `plugins.<id>.ignore` · concat+dedup: `plugins.gitlab-ci.image-paths` · per key: `plugins.<id>.kinds`. (Spec §7.1 "tables deep-merge" is wrong for `hosts` and aliases; K.T24 fixes the sentence.)
+
+#### D.6 Old-name guard patterns (literal criterion, K.T20/T23)
+
+`release_age.`, `[release_age]`, `moved_tags.`, `[moved_tags]`, `[update]`, `update.enabled`, `update.major`, `min_days`, `PIN_TOOLKIT_MOVED_GIT_EXACT`, `PIN_TOOLKIT_MOVED_IMAGE_EXACT`, `PIN_TOOLKIT_MOVED_FLOATING`, `tag-digest`, `oci-digest`, `release-age.min-days`, `moved-tags.git_exact`. Scope: `crates/*/src/**/*.rs`, `nix/*.nix`, then `README.md`. Tests are not scanned (they assert old names are rejected).
+
+### E. Scenario coverage (review/owner item → check)
+
+| item | check |
+|---|---|
+| H1 / O1 `--no-config` skips both | existing `load_sources_no_config_and_explicit_repo_file` (unchanged) + README text (T23) + designer edit (T25) |
+| H2 defaults single-sourced, help bug | `runtime_defaults_are_the_consts` (T1), `help_states_registry_defaults`, `response_mib_help_says_default_32` (T13), `readme_key_table_matches_registry` (T22) |
+| H3 reason texts use registry names | `reasons_name_registry_keys` (T4), `no_old_key_names` (T20) |
+| H4 security docs + notice | `readme_security_rows_are_the_sensitive_keys` (T22), `help_ends_with_security_notice` (T13), review T19 |
+| M1 per-layer validation, env names, host msg | T6 value tests, `env_rejects_bad_values` (T7), `hosts_env_names_are_validated`, `hosts_bad_key` (T10) |
+| M2 show round-trip | `show_is_toml` (T16) |
+| M3 merge per type | T15 tests |
+| M4 `--no-x` flags | `bool_flag_pairs_last_wins` (T12) |
+| M5 leaf rule, registry drives surfaces | `env_follows_leaf_rule`, `flags_follow_leaf_rule` (T2), `known_vars_are_the_registry_envs` (T7), `global_only_is_derived` (T9), `every_global_arg_is_registered` (T13), `schema_leaves_are_registry_keys` (T18) |
+| M6 HM typed + checked | nix `settingsFail` rows (T21a), `hmMatchesSchema` (T21b) |
+| M7 URL validator | `repo_url_rules` (T6), `repo_rejects` rows (T9) |
+| M8 CI visibility | N/A in K (P) — T25 |
+| M9 / O4 `gitlab-host` | `global_gitlab_host` (T10), `repo_global_only_keys` (T9), `gitlab_host_file_beats_gitlab_uri` (T10) |
+| M10 spec §7.2 | T24 check |
+| M11 docs drift | T22 tests |
+| L1 version first | `repo_version_is_checked_first` (T9) |
+| L2 / O8 helm keys removed | `repo_rejects` rows (T9) |
+| L3 HM enable text | T21a (review by reading) |
+| L4 / O7 old env names | `env_unknown_vars_warn` row (T7) |
+| L5, L6, L8 | designer (T25) |
+| L7 env-only stated | T23 README (D.2 list) |
+| L9 | done in M7 |
+| O2 env rename | T7 tests |
+| O5 knobs | `net_settings_reach_resolver_env` (T11), `send_applies_the_configured_timeout`, `creds_use_the_configured_helper_timeout` (T5) |
+| O6 / O9 strict parsing | T6, T7, T10, T12 |
+| O10 schema | T17, T18 |
+| `config check` | T14 |
+
+### Properties
+
+- ∀k ∈ KEYS: name kebab per segment, unique; env = leaf rule; flags = leaf rule ∖ exceptions; default ∈ kind.
+- ∀k with env: `k.env ∈ KNOWN` ⇔ registered (set equality).
+- ∀ global arg of `command()`: registered; ∀ registered flag: arg exists.
+- ∀k with flag and default: help contains `default {d}`.
+- ∀ bool pair: last flag wins.
+- ∀ Int k, ∀ layer that sets it: min, max accepted; min−1, max+1 rejected with the same message shape.
+- ∀ rejected `*-env` value v: `!stderr.contains(v)`.
+- ∀ bad file f: `stderr(config check f) = stderr(run with f)`.
+- ∀ show output: parses as TOML; ∀ value line: key ∈ registry (Show::Value).
+- ∀ schema leaf ↔ registry key (both directions); schema bounds ⇔ parser bounds; committed = generated.
+- ∀ HM option ↔ global schema property; ∀ int option: accepts [min, max] exactly.
+- Literal criteria (user-facing): the renamed key list (§D.1), the env set, `default 32`, the messages in §D.4, the old-name patterns (§D.6).
+
+### F. Snippets
+
+F.1 `crates/pin-core/src/keys.rs`
+
+```rust
+//! The settings registry (K, D99): every key's name, env var, flags, kind,
+//! default, layers, security class and merge rule. Data only.
+
+pub const DEFAULT_CONCURRENCY: u64 = 4;
+pub const MAX_CONCURRENCY: u64 = 256;
+pub const DEFAULT_TAG_LIST_PAGES: u32 = 1000;
+pub const MAX_TAG_LIST_PAGES: u32 = 100_000;
+pub const DEFAULT_TAG_LIST_MIB: u32 = 64;
+pub const DEFAULT_RESPONSE_MIB: u32 = 32;
+pub const MAX_LIMIT_MIB: u32 = 4096;
+pub const DEFAULT_GITLAB_HOST: &str = "gitlab.com";
+pub const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_HELPER_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_RETRY_ATTEMPTS: u32 = 4;
+pub const DEFAULT_RETRY_BASE_MS: u64 = 1_000;
+pub const DEFAULT_RETRY_CAP_MS: u64 = 8_000;
+pub const DEFAULT_RETRY_BUDGET_SECS: u64 = 60;
+pub const DEFAULT_RETRY_AFTER_MAX_SECS: u64 = 30;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind { Bool, Int { min: u64, max: u64 }, Enum(&'static [&'static str]),
+                Host, Hosts, EnvName, AbsPath, Path, Url, Globs, Strings, Rules, Ids, Const(u64) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layers(u8);
+impl Layers {
+    pub const NONE: Self = Self(0); pub const GLOBAL: Self = Self(1); pub const REPO: Self = Self(2);
+    pub const ENV: Self = Self(4); pub const CLI: Self = Self(8);
+    pub const fn or(self, o: Self) -> Self { Self(self.0 | o.0) }
+    pub const fn has(self, o: Self) -> bool { self.0 & o.0 == o.0 }
+}
+
+/// `-` none · R resource cap · C credential binding · T trust · L leak-capable · P supply-chain guard
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class { None, Resource, Credential, Trust, Leak, Guard }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Merge { Last, Replace, Concat, ConcatDedup, PerKey, Never }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dflt { Bool(bool), Int(u64), Str(&'static str), Empty, Unset, Doc(&'static str) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show { Value, Comment, Hidden }
+
+#[derive(Debug)]
+pub struct Key {
+    pub name: &'static str, pub env: Option<&'static str>, pub flags: &'static [&'static str],
+    pub kind: Kind, pub default: Dflt, pub layers: Layers, pub class: Class,
+    pub merge: Merge, pub show: Show, pub doc: &'static str,
+}
+
+pub mod name {
+    pub const JSON: &str = "json";
+    pub const CONCURRENCY: &str = "concurrency";
+    pub const PIN_RELEASE_AGE_UNKNOWN: &str = "pin.release-age-unknown";
+    pub const PIN_RELEASE_AGE_RELEASES: &str = "pin.release-age-releases";
+    pub const MOVED_TAGS: &str = "moved-tags.";
+    pub const MOVED_TAGS_RULES: &str = "moved-tags.rules";
+    pub const MOVED_TAGS_FLOATING: &str = "moved-tags.floating";
+    // … one per §D.1 row
+}
+
+const G: Layers = Layers::GLOBAL; const R: Layers = Layers::REPO;
+const E: Layers = Layers::ENV;    const C: Layers = Layers::CLI;
+
+pub static KEYS: &[Key] = &[
+    Key { name: name::CONCURRENCY, env: Some("PIN_TOOLKIT_CONCURRENCY"), flags: &["--concurrency"],
+          kind: Kind::Int { min: 1, max: MAX_CONCURRENCY }, default: Dflt::Int(DEFAULT_CONCURRENCY),
+          layers: G.or(E).or(C), class: Class::Resource, merge: Merge::Last, show: Show::Value,
+          doc: "Plugins and lookups run in parallel" },
+    // …
+];
+
+pub fn get(name: &str) -> Option<&'static Key> { KEYS.iter().find(|k| k.name == name) }
+pub fn env_names() -> impl Iterator<Item = &'static str> { KEYS.iter().filter_map(|k| k.env) }
+pub fn leaf(name: &str) -> &str { name.rsplit('.').next().unwrap_or(name) }
+```
+
+F.2 Rust identifiers: RepoFile fields `pin: Option<PinTable>`, `moved: Option<MovedTagsTable>` with `#[serde(rename = "moved-tags")]`; env consts `MOVED_TAGS_GIT_EXACT` etc. may stay as named consts in env.rs only if they read their value from `keys::get(..).env` (prefer `keys::get(name::MOVED_TAGS_GIT_EXACT).and_then(|k| k.env)`).
+
+F.3 `crates/pin-toolkit/src/config/value.rs`
+
+```rust
+pub fn parse_bool(name: &str, v: &str) -> Result<bool, String>;             // true/false/1/0, eq_ignore_ascii_case
+pub fn parse_enum<'a>(name: &str, v: &str, allowed: &[&'a str]) -> Result<&'a str, String>; // exact; "expected a, b or c"
+pub fn bounded(name: &str, v: u64, min: u64, max: u64) -> Result<u64, String>;
+pub fn host(name: &str, v: &str) -> Result<(), String>;                     // pin_core::run::valid_gitlab_host
+pub fn env_name(name: &str, v: &str) -> Result<(), String>;                 // secret check first, then grammar; never echoes v
+pub fn looks_like_secret(v: &str) -> bool;                                  // SECRET_PREFIXES or len > 64
+pub fn repo_url(name: &str, v: &str) -> Result<(), String>;                 // scheme ∈ {https,http,oci}; no '@' in authority; no '?' '#'
+pub const SECRET_PREFIXES: &[&str] = &["glpat-", "gldt-", "glptt-", "glrt-", "gloas-",
+                                       "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"];
+```
+
+`limit_opt` in config/mod.rs becomes a thin call to `bounded` (same message, existing tests unchanged).
+
+F.4 `crates/pin-toolkit/src/cli.rs`
+
+```rust
+pub const SECURITY_NOTICE: &str = "\
+Security: credentials go only to hosts bound in the global config's [hosts] table (GITLAB_TOKEN to
+the primary GitLab host); other hosts are queried anonymously. A repository config can add hosts to
+query. See https://github.com/GRBurst/pin-toolkit#security";
+
+pub fn command() -> clap::Command {
+    let mut c = Cli::command().bin_name("pin-toolkit").after_help(SECURITY_NOTICE);
+    for k in keys::KEYS {
+        for (i, f) in k.flags.iter().enumerate() {
+            c = c.mut_arg(arg_id(f), |a| a.help(help_line(k, i)).long_help(None));
+        }
+    }
+    c
+}
+fn arg_id(flag: &str) -> String { flag.trim_start_matches('-').replace('-', "_") }
+/// i = 0: "{doc} (default {d}; `{name}`, {env})"; i = 1: "Turn off --{leaf} (`{name}` = false)".
+fn help_line(k: &keys::Key, i: usize) -> String;
+```
+
+F.5 `show.rs` key/value formatting
+
+```rust
+fn seg(s: &str) -> Cow<'_, str> {
+    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { s.into() }
+    else { toml::Value::String(s.into()).to_string().into() }
+}
+fn key(segs: &[&str]) -> String { segs.iter().map(|s| seg(s)).collect::<Vec<_>>().join(".") }
+// Lines::push(key, value: toml::Value, origin) → "{key} = {value}[  # {origin}]"
+// Lines::meta(key, value, origin)               → "# {key} = {value}[  # {origin}]"
+```
+
+F.6 `config/schema.rs`
+
+```rust
+pub enum Scope { Global, Repo }
+pub fn render(scope: Scope) -> String;                       // pretty JSON + '\n'
+fn generate(scope: Scope) -> serde_json::Value {             // schema_for!(GlobalFile|RepoFile) → to_value
+    let mut v = …; for k in KEYS.iter().filter(|k| k.layers.has(scope.layer())) { annotate(&mut v, k) } v }
+fn annotate(root: &mut Value, k: &Key);                      // description, default, minimum/maximum, enum, x-pin-env/flags/layers/class/merge
+fn resolve<'a>(root: &'a mut Value, name: &str) -> Vec<&'a mut Value>; // follows properties, $ref→$defs, additionalProperties for <templates>, every oneOf branch
+fn version_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema; // {"type":"integer","const":1}
+```
+
+F.7 README renderer (test-only, `tests/readme_keys.rs`): `fn row(k: &Key) -> String` → `| \`{name}\` | {kind} | {default} | {layers: global, repo, env, cli} | {env or —} | {flags or —} | {merge} | {class letter} |`; block = header + rows in `KEYS` order.
+
+### G. Test data
+
+G.1 Fixtures inline in tests (TOML strings): repo FULL (new names, helm aliases only), global FULL (json, concurrency, gitlab-host, walk, limits with all ten keys, hosts of every kind with ca-file).
+
+G.2 New `config show` defaults block (tests/cli.rs `config_show_prints_defaults`, shape; exact paths come from the fixture):
+
+```
+# config.global-file = "none"
+# config.repo-file = "none"
+pin.update = false
+pin.update-major = false
+pin.min-age-days = 0
+pin.release-age-unknown = "allow"
+pin.release-age-releases = true
+pin.release-age-undated = "unknown"
+moved-tags.git-exact = "block"
+moved-tags.image-exact = "warn"
+moved-tags.floating = "quiet"
+moved-tags.rules = []
+# moved-tags.accept = false
+concurrency = 4
+walk.gitignore = true
+json = false
+# verbosity = "default"
+limits.tag-list-pages = 1000
+limits.tag-list-mib = 64
+limits.response-mib = 32
+limits.http-timeout-secs = 30
+limits.helper-timeout-secs = 30
+limits.retry-attempts = 4
+limits.retry-base-ms = 1000
+limits.retry-cap-ms = 8000
+limits.retry-budget-secs = 60
+limits.retry-after-max-secs = 30
+gitlab-host = "gitlab.com"
+plugins.gitlab-ci.run = …
+```
+
+### H. Docs
+
+H.1 README (K.T22/T23): `### Settings reference` (generated, markers), `## Security` (marker table: setting · what leaves · to whom · mitigation · layers; then prose on `[hosts]`, primary host, repo-chosen hosts, ca-file, debug, guards and weakening), merge paragraph (§D.5), interaction matrix (review: `--accept-moved` × `moved-tags`; env weaker × repo with the warning; `release-age-undated` × `release-age-unknown`; `release-age-releases = false` × `release-age-unknown = block` → undated GitLab versions blocked; `min-age-days = 0` → no age check, no Releases API calls; `--only/--skip` × `run`; `--kind` × `kinds`; `--check` implies `--dry-run`; `--config` × `--no-config` × `PIN_TOOLKIT_CONFIG`), fixed constants with reasons (§C), `config check`, `config schema` + `#:schema`, renamed-key note. Every `.pin-toolkit.toml` example uses the new names.
+
+H.2 Spec (K.T24) as listed in the task; decisions D99–D122 copied from §C; owner answers from owner-decisions.md as K-O1…K-O10 (the spec already has O1–O9).
+
+### I. Interactions
+
+I.1 M7 (parallel). K stays out of `oci/**` except `oci/decide.rs` l.86 (comment) and l.100 (text) — M7's invariant keeps decide.rs untouched, so no textual conflict. Other shared files, different hunks: `crates/pin-core/src/run.rs` (K: docs l.31-66, defaults, `creds()`; M7 T6: `Memos.chart_digest`), `crates/pin-gitlab-ci/src/policy.rs` (K: docs l.145,147; M7 T18-22: visibility), `crates/pin-gitlab-ci/tests/plugin.rs` (K: 13 expectations; M7 T18-22 new tests), `crates/pin-toolkit/src/show.rs` and `tests/cli.rs` (K: T16; M7 T24 KINDS rows), `crates/pin-toolkit/src/known.rs` (M7 only). M7 texts that must use `pin_core::keys::name` once K is on main: T8 chart_decide.rs `release age unknown ({host}; release_age.unknown = block)` → `name::PIN_RELEASE_AGE_UNKNOWN`; T23 `moved_tags.image_exact = warn`, `moved_tags.floating = quiet`, `moved_tags.rules[0]` (come from moved.rs → automatically renamed); T4 `(limits.response-mib)` unchanged. K.T20's guard fails on merge until they do.
+
+I.2 V/P (designer, K.T25): P §6.5 l.671/692 + PT-G6; §7.1 defaults.rs; §8.1 `[pin]` scalars now built (P adds `own`, `[[pin.rules]]`); §8.6 l.1082-1093 + PD52 + P7-2 l.95; §8.8 l.1139 + PT-C23 l.2546/2660; §11.6 l.2231 class column (L5), rows l.2252/2254 renamed; §12.1 TRUST_NOTICE; L6 state naming; M8 CI visibility; change list l.2952. V: L8 own-path-api.
+
+### Planted violations
+
+| task | plant | must make red | seen |
+|---|---|---|---|
+| T1 | literal 8 in Limits::default / literal "gitlab.com" | runtime_defaults_are_the_consts | [ ] |
+| T2 | MOVED_GIT_EXACT env / default outside bounds | env_follows_leaf_rule / defaults_fit_their_kind | [ ] |
+| T3 | drop `debug` row | env_names_are_the_known_set | [ ] |
+| T4 | snake moved reason | reasons_name_registry_keys | [ ] |
+| T5 | no `with_timeout` call in `send` / no `with_helper_timeout` | send_times_out_after_configured_timeout / creds_use_the_configured_helper_timeout | [ ] |
+| T6 | accept `ghp_` / exclusive max | env_name_grammar_and_secrets / bounded_inclusive | [ ] |
+| T7 | accept `yes` / old env known | env_rejects_bad_values / env_unknown_vars_warn | [ ] |
+| T8 | serde alias `update` | repo_old_keys_are_unknown_fields | [ ] |
+| T9 | keep `values` / prepass order | repo_rejects / repo_version_is_checked_first | [ ] |
+| T10 | echo token-env value / bounds 0.. | hosts_env_names_are_validated / global_rejects | [ ] |
+| T11 | skip retry.cap | net_settings_reach_resolver_env | [ ] |
+| T12 | no overrides_with | bool_flag_pairs_last_wins | [ ] |
+| T13 | "(default 8)" / unregistered arg | response_mib_help_says_default_32 / every_global_arg_is_registered | [ ] |
+| T14 | check skips plugin validation | config_check_matches_run_errors | [ ] |
+| T15 | ignore merge = Replace | merge_rule_matches_registry | [ ] |
+| T16 | unquoted host key | show_is_toml | [ ] |
+| T17 | no deny_unknown_fields on PinTable | schema_has_structure | [ ] |
+| T18 | registry max only / unregistered LimitsTable field | committed_schemas_match / schema_leaves_are_registry_keys | [ ] |
+| T20 | `// release_age.unknown` in run.rs | no_old_key_names | [ ] |
+| T21a | ints.unsigned concurrency | settingsFail concurrency=0 | [ ] |
+| T21b | drop retry-cap-ms / between 1 255 | hmMatchesSchema | [ ] |
+| T22 | wrong default in README block | readme_key_table_matches_registry | [ ] |
+| T23 | `[moved_tags]` in README | no_old_key_names | [ ] |
+
+### J. Coverage gap (run by hand)
+
+- reqwest honouring the per-request timeout against a slow server (unit test proves only that the request carries it): `PIN_TOOLKIT_HTTP_TIMEOUT_SECS=1` against a `nc -l` that never answers → `timed out` within ≈1 s.
+- Taplo/VS Code with `#:schema` pointing at the raw URL — works only after the first release tag that contains `crates/pin-toolkit/schemas/`.
+- HM module in a real Home-Manager activation, and cross builds (`canExecute` false → unchecked).
+- Secret heuristics have false negatives (tokens without a known prefix ≤ 64 chars) — documented, not tested beyond the list.
+- `--help` rendering width/wrapping is eyeballed once.
+
+### K. Security review checklist (T19)
+
+1. `value::env_name` never echoes the value on any path (incl. serde errors that quote the field value: serde's `invalid type` messages for a non-string token-env).
+2. `gitlab-host` from the global file: can a repository file or env from the repo influence it? (repo → global-only error; precedence D108.)
+3. Primary host vs `[hosts]`: `GITLAB_TOKEN` still goes only to the primary host; `token-env` only to its bound host.
+4. `ca-file` still absolute-only; HM `strMatching "^/.*"`.
+5. Alias URL validator: http allowed (D107) — acceptable?; IDN/percent-encoded userinfo (`%40`), `@` in path vs authority.
+6. Host-key grammar unchanged (`valid_gitlab_host`).
+7. Timeout/retry knobs: lower/upper bounds prevent `0` timeouts that disable protection and huge budgets that hang CI; `retry-budget-secs = 0` semantics.
+8. `config check` reads only the named file; no network, no env.
+9. `config show` quoting cannot be broken by host names or paths containing quotes/newlines (`toml::Value` escaping).
+10. `--help` notice accurate.
+
+### Risks
+
+1. schemars needs a network fetch; the nix vendoring must see the new Cargo.lock entries (crane `vendorCargoDeps`) — first `nix-check` after T17 confirms.
+2. Test churn in tests/cli.rs across T7/T8/T12/T13/T14/T16 → serialize; conflicts with M7 T24 rows.
+3. schemars output order/format changes on a minor upgrade → committed-schema drift; the drift test catches it, regenerate.
+4. `mut_arg` on `global = true` args: must run before the command is built (it does: `command()` is called before `get_matches`).
+5. Show format change breaks users' scripts that grep it (only the owner; nix checks updated).
+6. Removing HM freeformType breaks any HM config with keys outside the closed set (only the owner).
+
+### Open questions
+
+None blocking; Open for main below.
+
+### Open for main
+
+1. D99 registry in `pin_core::keys` (not pin-toolkit).
+2. D109 O5 knob names/bounds (§D.1 rows 8–14), all in `[limits]`, env but no CLI flags; fixed constants list with reasons (§C).
+3. D108 `gitlab-host` precedence: global file above `GITLAB_URI`/`CI_SERVER_HOST`.
+4. D114 schemars for structure + registry metadata patch (new dep; needs network once).
+5. D115 schema location in `crates/pin-toolkit/schemas/`, no versioned `$id`, README `#:schema` URL template at the release tag.
+6. D107 alias schemes `https|http|oci` (keep http?).
+7. D113 `config check` defaults to `--repo` and prints `{file}: ok`.
+8. D117 README.md added to the crane fileset (README edits rebuild nix checks).
+9. D118 HM drops freeformType.
+10. M7 coordination (§I.1): 2-line overlap in `oci/decide.rs`; M7 T8 text must use `pin_core::keys::name::PIN_RELEASE_AGE_UNKNOWN` after K lands; K.T20 fails the merge otherwise.
+11. K.T25 is designer work on branch `vars` — who runs it.
