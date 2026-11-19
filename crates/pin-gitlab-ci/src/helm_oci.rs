@@ -236,6 +236,8 @@ fn guard_edits(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::discover::discover;
 
@@ -272,12 +274,84 @@ mod tests {
             let got = guard_charset(&format!("{old}\n"), std::slice::from_ref(&e));
             assert_eq!(got.is_ok(), *ok, "{old:?} -> {new:?}: {got:?}");
             if !ok {
-                // the combined guard refuses it too, whatever the re-scan says
-                let doc = "j:\n  script:\n    - helm pull oci://h.io/c\n";
-                let (t, _, words) = pin_of(doc, c, None);
-                assert!(guard_edits(&format!("{old}\n"), &t, &[e], &words).is_err());
+                // the combined guard refuses the edit of the real document too
+                let doc = format!("j:\n  script:\n    - helm pull {old}\n");
+                let t = discover(&doc).unwrap().remove(0);
+                let PinTarget::HelmOci {
+                    start, end, dec, ..
+                } = &t
+                else {
+                    panic!("{t:?}");
+                };
+                let real = [Splice::replace(*start, *end, new.clone())];
+                let words = [(*dec, new.trim_matches(['"', '\'']).to_string())];
+                assert!(
+                    guard_edits(&doc, &t, &real, &words).is_err(),
+                    "{old:?} -> {new:?}"
+                );
             }
         }
+    }
+
+    /// (a) the guard is wired into `written`: a target whose `dec` range is
+    /// shifted by one byte makes the row `unresolved (internal: unsafe chart
+    /// edit)` with no edits and no new chart.
+    #[test]
+    fn written_refuses_a_corrupted_target() {
+        let text = "j:\n  script:\n    - helm pull oci://h.io/c\n";
+        let src = Source::new(Path::new("a.yml"), text);
+        let t = discover(text).unwrap().remove(0);
+        let new = ChartRef::parse(&format!("oci://h.io/c@{SHA}")).unwrap();
+        let good = written(
+            base(&src, &t, HELM_OCI),
+            &src,
+            &t,
+            &new,
+            Status::Pinned,
+            None,
+        );
+        assert_eq!(good.status, Status::Pinned);
+        assert_eq!(good.edits.len(), 1);
+        let mut bad = t.clone();
+        if let PinTarget::HelmOci { dec, .. } = &mut bad {
+            dec.0 += 1;
+            dec.1 += 1;
+        }
+        let f = written(
+            base(&src, &bad, HELM_OCI),
+            &src,
+            &bad,
+            &new,
+            Status::Pinned,
+            None,
+        );
+        assert_eq!(f.status, Status::Unresolved);
+        assert_eq!(f.reason.as_deref(), Some("internal: unsafe chart edit"));
+        assert!(f.edits.is_empty());
+        assert!(f.new.is_none());
+    }
+
+    /// (b) the charset check alone refuses `+`: the re-scan passes.
+    #[test]
+    fn guard_charset_alone_refuses_a_row() {
+        let doc = "j:\n  script:\n    - helm pull oci://h.io/c\n";
+        let (t, edits, words) = pin_of(doc, "oci://h.io/c+x", None);
+        assert!(guard_charset(doc, &edits).is_err());
+        assert_eq!(guard_rescan(doc, &t, &edits, &words), Ok(()));
+        assert!(guard_edits(doc, &t, &edits, &words).is_err());
+    }
+
+    /// (c) the re-scan alone refuses a stray `pull` -> `push`: the charset
+    /// passes.
+    #[test]
+    fn guard_rescan_alone_refuses_a_row() {
+        let doc = "j:\n  script:\n    - helm pull oci://h.io/c\n";
+        let (t, _, _) = pin_of(doc, "oci://h.io/c", None);
+        let at = doc.find("pull").unwrap();
+        let stray = [Splice::replace(at, at + 4, "push")];
+        assert_eq!(guard_charset(doc, &stray), Ok(()));
+        assert!(guard_rescan(doc, &t, &stray, &[]).is_err());
+        assert!(guard_edits(doc, &t, &stray, &[]).is_err());
     }
 
     /// The target of the first helm chart in `text`, with the edits and
