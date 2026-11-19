@@ -526,3 +526,9 @@ Key::new(
 13. `plugins.helm.values.tag-digest`: repo layer only, no env/CLI flag — **recommend D142**.
 14. `Selection.tag_digest` field in core (touches 6 existing test literals) — **recommend D143**.
 15. Flow-mapping null `digest:` → skipped rather than inserted — **recommend D140**.
+
+### Orchestrator decisions on Open for main (2026-11-15)
+
+1–5, 7–15: accepted as recommended. On 4 (tagless/digest-only H2 → `skipped (no tag)`, departs from C1's `latest`): accepted — chart templates commonly fall back to `.Chart.AppVersion` for an empty tag, so `latest` would pin the wrong image; the reason text says so (`skipped (no tag; the chart may use its appVersion)` or similar). Spec H2 "same as C1" gets this exception in T22.
+6. CHANGED: a map whose `sha`/`imageDigest` key is EMPTY (`""`/null) is treated as if that key were absent → the O2 default form `tag: "X@sha256:<d>"` (or skipped when `tag-digest = false`). Reason: an empty default only works with a template that appends the digest conditionally (`{{ if .sha }}@sha256:{{ .sha }}{{ end }}`), so the tag@digest form is safe and pins e.g. every kube-prometheus-stack image. A NON-empty `sha`/`imageDigest` stays `skipped` (unknown digest format, spec). Fixture rows for both; README note.
+3. `global.imageRegistry` ignored: README says the digest is taken from the registry written in the image value (a pure mirror serves the same digest; a rebuilding mirror does not).
