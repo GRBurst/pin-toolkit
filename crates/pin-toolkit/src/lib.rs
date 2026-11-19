@@ -179,6 +179,17 @@ async fn run_mode(
     // (M5d final M1).
     let mut renv = ResolverEnv::from_vars(&p.env, eff.gitlab_host.clone(), gitlab_hosts(eff))
         .map_err(Fatal)?;
+    // Decision 20: a host names only a host (decision 19), never a value.
+    if let Some(h) = &loaded.ignored_gitlab_host
+        && pin_core::run::normalise_host(h) != renv.gitlab.primary
+    {
+        out.stderr.push_str(&format!(
+            "pin-toolkit: warning: CI_SERVER_HOST is set: ignoring gitlab-host {} from the \
+             global config; the primary GitLab host is {}\n",
+            escape(h),
+            escape(&renv.gitlab.primary)
+        ));
+    }
     config::apply(eff, &mut renv);
     // Before `tune`, so tests may replace it.
     if cli.opts.debug || env::debug(&p.env)? {

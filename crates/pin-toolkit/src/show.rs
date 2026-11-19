@@ -362,6 +362,7 @@ mod tests {
             repo_file: repo.map(String::from),
             layers,
             env_primary: false,
+            ignored_gitlab_host: None,
         }
     }
 

@@ -383,6 +383,9 @@ pub struct Loaded {
     /// host comes from when no layer sets `gitlab_host` (pin-core's
     /// `GitlabEnv::from_vars`, which reads them from the env map).
     pub env_primary: bool,
+    /// The global file's `gitlab-host`, dropped from its layer because
+    /// `CI_SERVER_HOST` is set (decision 20, security review M1).
+    pub ignored_gitlab_host: Option<String>,
 }
 
 /// The highest layer in `layers` (lowest first) where `set` holds, or
@@ -462,13 +465,20 @@ pub fn load(p: &Process, root: &Path, cli: &Cli) -> Result<Effective, Fatal> {
 /// Repo file = `--config` (must exist) : `PIN_TOOLKIT_CONFIG` (must exist)
 /// : `<root>/.pin-toolkit.toml` if it exists; these override only the repo
 /// file, the global file still applies. Relative paths are relative to
-/// the cwd.
+/// the cwd. In a CI job (`CI_SERVER_HOST` set) the global file's
+/// `gitlab-host` is ignored: no file moves the primary host, and with it
+/// the job's `GITLAB_TOKEN`, away from the CI instance (decision 20).
 pub fn load_sources(p: &Process, root: &Path, cli: &Cli) -> Result<Loaded, Fatal> {
     let mut origins = Vec::with_capacity(4);
     let mut layers = Vec::with_capacity(4);
     let global = global_layer(p, cli)?;
     let global_file = global.as_ref().map(|(_, shown)| shown.clone());
-    if let Some((layer, _)) = global {
+    let non_empty = |var: &str| p.env.get(var).is_some_and(|v| !v.is_empty());
+    let mut ignored_gitlab_host = None;
+    if let Some((mut layer, _)) = global {
+        if non_empty("CI_SERVER_HOST") {
+            ignored_gitlab_host = layer.gitlab_host.take();
+        }
         origins.push(Origin::Global);
         layers.push(layer);
     }
@@ -489,8 +499,9 @@ pub fn load_sources(p: &Process, root: &Path, cli: &Cli) -> Result<Loaded, Fatal
         repo_file,
         layers: origins.into_iter().zip(layers).collect(),
         env_primary: ["GITLAB_URI", "CI_SERVER_HOST"]
-            .iter()
-            .any(|var| p.env.get(*var).is_some_and(|v| !v.is_empty())),
+            .into_iter()
+            .any(non_empty),
+        ignored_gitlab_host,
     })
 }
 

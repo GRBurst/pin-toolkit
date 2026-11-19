@@ -1303,8 +1303,12 @@ includes (`job: include:`, `job: trigger: include:`); indented (job-level)
 #### GitLab hosts and auth
 
 - **Primary host:** `--gitlab-host` > `PIN_TOOLKIT_GITLAB_HOST` >
+  `gitlab-host` in the [global config file](#global-config-file) >
   `GITLAB_URI` > `CI_SERVER_HOST` > `gitlab.com`. Includes resolve there.
-  A repository config cannot set it.
+  A repository config cannot set it. In a CI job (`CI_SERVER_HOST` set)
+  the global file's `gitlab-host` is ignored, so no file moves the job's
+  `GITLAB_TOKEN` away from the CI instance; when it differs from the
+  host that wins, a warning names both hosts.
 - **`GITLAB_URI`:** a URL for the primary host; the scheme (any case) is
   optional and the value is reduced to `host[:port]`
   (`https://gitlab.example.com` → `gitlab.example.com`). A value with

@@ -735,6 +735,69 @@ async fn gitlab_host_file_beats_gitlab_uri() {
     );
 }
 
+/// Decision 20 (security review M1): in a CI job (`CI_SERVER_HOST` set)
+/// the global file's `gitlab-host` is ignored, so the job's `GITLAB_TOKEN`
+/// stays on the CI instance; a host that differs from the winner is named
+/// in one warning. `PIN_TOOLKIT_GITLAB_HOST`/`--gitlab-host` still win.
+#[tokio::test]
+async fn gitlab_host_global_ignored_in_ci() {
+    let root = repo("global-gitlab-host-ci");
+    let xdg = global_file(&root, "version = 1\ngitlab-host = \"gitlab.com\"\n");
+    let host_line = |out: &pin_toolkit::Output| {
+        out.stdout
+            .lines()
+            .find(|l| l.starts_with("gitlab-host = "))
+            .map(String::from)
+    };
+    let show = ["pin-toolkit", "config", "show", "--origin"];
+    let warning = |winner: &str| {
+        format!(
+            "pin-toolkit: warning: CI_SERVER_HOST is set: ignoring gitlab-host gitlab.com \
+             from the global config; the primary GitLab host is {winner}\n"
+        )
+    };
+    let ci = [
+        ("XDG_CONFIG_HOME", xdg.as_str()),
+        ("CI_SERVER_HOST", "gitlab.company.example"),
+    ];
+    let out = run_in(&root, &show, &ci).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        host_line(&out).as_deref(),
+        Some("gitlab-host = \"gitlab.company.example\"  # env")
+    );
+    assert_eq!(out.stderr, warning("gitlab.company.example"));
+    let out = run_in(&root, &["pin-toolkit", "--dry-run"], &ci).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains(&warning("gitlab.company.example")),
+        "{}",
+        out.stderr
+    );
+    // The env (or a flag) is explicit for this run and still wins.
+    let mut env_over = ci.to_vec();
+    env_over.push(("PIN_TOOLKIT_GITLAB_HOST", "e.example"));
+    let out = run_in(&root, &show, &env_over).await;
+    assert_eq!(
+        host_line(&out).as_deref(),
+        Some("gitlab-host = \"e.example\"  # env")
+    );
+    assert_eq!(out.stderr, warning("e.example"));
+    // The same host as the winner: nothing to warn about.
+    let same = [
+        ("XDG_CONFIG_HOME", xdg.as_str()),
+        ("CI_SERVER_HOST", "GitLab.com"),
+    ];
+    let out = run_in(&root, &show, &same).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    // Outside CI the file still beats the default.
+    let out = run_in(&root, &show, &ci[..1]).await;
+    assert_eq!(
+        host_line(&out).as_deref(),
+        Some("gitlab-host = \"gitlab.com\"  # global")
+    );
+}
+
 /// Plan-review M5, D124 (orchestrator decisions 12/14): a token pasted
 /// under a typo'd `*-env` key or as the value of a typed key never reaches
 /// stderr (CI logs); the error names the key and the position.
