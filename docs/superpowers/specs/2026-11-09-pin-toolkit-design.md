@@ -1213,7 +1213,7 @@ S ≈ 1–2 tasks, M ≈ 3–4, L ≈ 5+. Each milestone gets its own plan in `d
 | M8b | Chart.yaml/requirements deps (H1): `HelmRepoClient` (pin-core feature `helm-repo`; index.yaml, gzip, per-run cache, relative `urls`), OCI chart tags, `ver::semver` constraints, follow-ups | L | new kind |
 | M8c | helmfile (H4), incl. `.gotmpl` via masking | M | new kind |
 | M9 | github-actions plugin (A1–A3), `GitHubClient` (pin-core feature `github`) | M | new plugin |
-| later | C6 classic `helm … repo/chart`, `sha:` value keys, template scan for `tag-digest`, `--refresh-lock` (shells out to `helm dependency update`), `include:integrity` | — | — |
+| later | C6 classic `helm … repo/chart`, `sha:` value keys, template scan for `tag-digest`, `--refresh-lock` (shells out to `helm dependency update`), `include:integrity`, `doctor` subcommand (§14.1 follow-ups) | — | — |
 
 Order (D34): M4b-1 ✓ → S2 ✓ → M5a ✓ → M5b ✓ → M5c ✓ → M5c-y ✓ → M5d ✓ → M5f ✓ → M5e' ✓ → M6 ✓ → **DF1** → G1 ✓ → F3 ✓ →
 M4b-2 ✓ → M4b-3 ✓ → M7 → M8a → M8b → M8c → M9. Real use comes before Helm (owner, 2026-11-10): what dogfooding finds
@@ -1448,3 +1448,15 @@ Open for the owner: retiring the oracle, decided after DF1 (D29).
     pin-core's feature set (feature-matrix and D38 checks) for a test-only nicety.
   - The host-normalisation carry-over (M5e') still applies to the other `[hosts]` uses; the `ca-file` lookup is
     already case-insensitive.
+- **Follow-up: `doctor` subcommand (owner, 2026-11-14; not scheduled).** A read-only self-check that explains
+  why a run would fail before it does: which config layers were found and loaded (global, group, repo, env, CLI)
+  and whether they parse; which `[hosts]` bindings exist and whether their named env vars are set (names only,
+  never values); which credential source would answer per host (env, named auth file, default auth file,
+  credential helper) without printing secrets; TLS roots in use (`SSL_CERT_FILE`/`SSL_CERT_DIR`, per-host
+  `ca-file` readable); the GitLab primary host and its source (`--gitlab-host`, `PIN_TOOLKIT_GITLAB_HOST`,
+  `GITLAB_URI`, `CI_SERVER_HOST`); remembered remote-read answers (state file, V/P designs). Network probes only
+  behind an explicit flag (e.g. `--online`: one anonymous/credentialed ping per configured host). A local
+  Helm-version probe is out of scope: Helm runs in the CI job image, not where pin-toolkit runs; a lint that
+  warns when a job's `image:` is a Helm image with a tag below 3.18 is a separate idea (M7 owner decisions,
+  `.superpowers/sdd/2026-11-14-m7/owner-decisions.md`). Scope input: the config review
+  (`.superpowers/sdd/2026-11-14-config-review/review.md`).
