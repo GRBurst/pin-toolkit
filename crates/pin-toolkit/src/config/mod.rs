@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
+use pin_core::report::ErrorEntry;
 use pin_core::run::{AgePolicy, Limits, ResolverEnv, Undated, UpdatePolicy};
 use pin_core::term::escape;
 
@@ -610,6 +611,97 @@ pub fn repo_bypassed(
     Some(msg)
 }
 
+/// The run-level sources of one run (P §5.8, D163): the global file, the
+/// `--config`/`PIN_TOOLKIT_CONFIG` file (parsed once; it replaces every
+/// project's repository file, PD12), the env and the CLI layer. Every error
+/// loading them is fatal.
+#[derive(Debug, Clone, Default)]
+pub struct RunConfig {
+    global: Option<Layer>,
+    /// The global file that was read, as shown in messages.
+    pub global_file: Option<String>,
+    /// The named file as given, and its layer.
+    named: Option<(String, Layer)>,
+    env: Layer,
+    cli: Layer,
+    /// See [`Loaded::env_primary`].
+    pub env_primary: bool,
+    /// See [`Loaded::ignored_gitlab_host`].
+    pub ignored_gitlab_host: Option<String>,
+}
+
+impl RunConfig {
+    /// The fold of the run-level layers without any repository layer:
+    /// the run-level settings (repo-forbidden keys) every project agrees on.
+    pub fn eff(&self) -> Effective {
+        let layers: Vec<Layer> = self
+            .global
+            .iter()
+            .chain([&self.env, &self.cli])
+            .cloned()
+            .collect();
+        Effective::fold(&layers)
+    }
+}
+
+/// The run-level sources (see [`load_sources`] for the file rules); every
+/// error is fatal, texts as [`load_sources`] reports them.
+pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
+    let global = global_layer(p, cli)?;
+    let global_file = global.as_ref().map(|(_, shown)| shown.clone());
+    let non_empty = |var: &str| p.env.get(var).is_some_and(|v| !v.is_empty());
+    let mut ignored_gitlab_host = None;
+    let global = global.map(|(mut layer, _)| {
+        if non_empty("CI_SERVER_HOST") {
+            ignored_gitlab_host = layer.gitlab_host.take();
+        }
+        layer
+    });
+    let named = named_layer(p, cli)?;
+    Ok(RunConfig {
+        global,
+        global_file,
+        named,
+        env: env::layer(&p.env)?,
+        cli: cli::layer(cli)?,
+        env_primary: ["GITLAB_URI", "CI_SERVER_HOST"].into_iter().any(non_empty),
+        ignored_gitlab_host,
+    })
+}
+
+/// One project's configuration: the run-level layers of `run` with the
+/// repository layer of the project at `root` — the named file if any,
+/// else `<root>/.pin-toolkit.toml` if it exists, none with `--no-config`.
+/// A read or parse error of the project's own file is an [`ErrorEntry`]
+/// (P §5.8, PD5): `file` as shown relative to the cwd, `message` the
+/// fatal text after its `"{file}: "` prefix.
+pub fn load_project(
+    p: &Process,
+    run: &RunConfig,
+    root: &Path,
+    cli: &Cli,
+) -> Result<Loaded, ErrorEntry> {
+    let repo = match &run.named {
+        Some(named) => Some(named.clone()),
+        None => root_layer(p, root, cli)?,
+    };
+    let repo_file = repo.as_ref().map(|(shown, _)| shown.clone());
+    let mut layers = Vec::with_capacity(4);
+    layers.extend(run.global.clone().map(|l| (Origin::Global, l)));
+    layers.extend(repo.map(|(_, l)| (Origin::Repo, l)));
+    layers.push((Origin::Env, run.env.clone()));
+    layers.push((Origin::Cli, run.cli.clone()));
+    let folded: Vec<Layer> = layers.iter().map(|(_, l)| l.clone()).collect();
+    Ok(Loaded {
+        eff: Effective::fold(&folded),
+        global_file: run.global_file.clone(),
+        repo_file,
+        layers,
+        env_primary: run.env_primary,
+        ignored_gitlab_host: run.ignored_gitlab_host.clone(),
+    })
+}
+
 /// The effective configuration of one run: defaults < global file < repo
 /// file < env < CLI. See [`load_sources`] for the file rules.
 pub fn load(p: &Process, root: &Path, cli: &Cli) -> Result<Effective, Fatal> {
@@ -625,39 +717,11 @@ pub fn load(p: &Process, root: &Path, cli: &Cli) -> Result<Effective, Fatal> {
 /// the cwd. In a CI job (`CI_SERVER_HOST` set) the global file's
 /// `gitlab-host` is ignored: no file moves the primary host, and with it
 /// the job's `GITLAB_TOKEN`, away from the CI instance (decision 20).
+/// = [`load_run`] then [`load_project`] of `root`, whose error is fatal
+/// here with today's text (`config show`, `plugins`, D163).
 pub fn load_sources(p: &Process, root: &Path, cli: &Cli) -> Result<Loaded, Fatal> {
-    let mut origins = Vec::with_capacity(4);
-    let mut layers = Vec::with_capacity(4);
-    let global = global_layer(p, cli)?;
-    let global_file = global.as_ref().map(|(_, shown)| shown.clone());
-    let non_empty = |var: &str| p.env.get(var).is_some_and(|v| !v.is_empty());
-    let mut ignored_gitlab_host = None;
-    if let Some((mut layer, _)) = global {
-        if non_empty("CI_SERVER_HOST") {
-            ignored_gitlab_host = layer.gitlab_host.take();
-        }
-        origins.push(Origin::Global);
-        layers.push(layer);
-    }
-    let repo = repo_layer(p, root, cli)?;
-    let repo_file = repo.as_ref().map(|(_, shown)| shown.clone());
-    if let Some((layer, _)) = repo {
-        origins.push(Origin::Repo);
-        layers.push(layer);
-    }
-    origins.push(Origin::Env);
-    layers.push(env::layer(&p.env)?);
-    origins.push(Origin::Cli);
-    layers.push(cli::layer(cli)?);
-    let eff = Effective::fold(&layers);
-    Ok(Loaded {
-        eff,
-        global_file,
-        repo_file,
-        layers: origins.into_iter().zip(layers).collect(),
-        env_primary: ["GITLAB_URI", "CI_SERVER_HOST"].into_iter().any(non_empty),
-        ignored_gitlab_host,
-    })
+    let run = load_run(p, cli)?;
+    load_project(p, &run, root, cli).map_err(|e| Fatal(format!("{}: {}", e.file, e.message)))
 }
 
 /// The global layer and its file as shown in messages, if a global file
@@ -681,27 +745,45 @@ fn global_layer(p: &Process, cli: &Cli) -> Result<Option<(Layer, String)>, Fatal
     Ok(Some((layer, display.display().to_string())))
 }
 
-/// The repo layer and its file as shown in messages, if a repo file
-/// applies.
-fn repo_layer(p: &Process, root: &Path, cli: &Cli) -> Result<Option<(Layer, String)>, Fatal> {
+/// The `--config`/`PIN_TOOLKIT_CONFIG` file (must exist; relative to the
+/// cwd, shown as given) and its layer; none with `--no-config`.
+fn named_layer(p: &Process, cli: &Cli) -> Result<Option<(String, Layer)>, Fatal> {
     if cli.opts.no_config {
         return Ok(None);
     }
-    let explicit = cli.opts.config.clone().or_else(|| env::config_path(&p.env));
-    let (path, display) = match explicit {
-        Some(given) => (p.cwd.join(&given), given),
-        None => {
-            let path = root.join(REPO_FILE);
-            if !path.exists() {
-                return Ok(None);
-            }
-            let display = PathBuf::from(crate::walk::shown(&p.cwd, &path));
-            (path, display)
+    let Some(given) = cli.opts.config.clone().or_else(|| env::config_path(&p.env)) else {
+        return Ok(None);
+    };
+    let text = read_named(&p.cwd.join(&given), &given)?;
+    let layer = repo::parse(&given, &text)?;
+    Ok(Some((given.display().to_string(), layer)))
+}
+
+/// `<root>/.pin-toolkit.toml` as shown in messages and its layer, if it
+/// exists; none with `--no-config`. A read or parse error is the
+/// project's [`ErrorEntry`].
+fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<Option<(String, Layer)>, ErrorEntry> {
+    if cli.opts.no_config {
+        return Ok(None);
+    }
+    let path = root.join(REPO_FILE);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let file = crate::walk::shown(&p.cwd, &path);
+    let display = PathBuf::from(&file);
+    let entry = |Fatal(text): Fatal| {
+        let prefix = format!("{file}: ");
+        let message = text.strip_prefix(&prefix).unwrap_or(&text).to_string();
+        ErrorEntry {
+            file: file.clone(),
+            line: None,
+            message,
         }
     };
-    let text = read_named(&path, &display)?;
-    let layer = repo::parse(&display, &text)?;
-    Ok(Some((layer, display.display().to_string())))
+    let text = read_named(&path, &display).map_err(entry)?;
+    let layer = repo::parse(&display, &text).map_err(entry)?;
+    Ok(Some((file, layer)))
 }
 
 /// A config file that must exist, named `display` in messages.
@@ -1696,6 +1778,85 @@ mod tests {
             git_ceiling: None,
         };
         load_sources(&p, root, &cli)
+    }
+
+    /// The `Process` and `Cli` of `argv` in `cwd` with `vars`; the global
+    /// file is read from `<cwd>/xdg`.
+    fn process_in(cwd: &Path, argv: &[&str], vars: &[(&str, &str)]) -> (Process, Cli) {
+        let mut env = env_of(vars);
+        env.insert(
+            "XDG_CONFIG_HOME".into(),
+            cwd.join("xdg").display().to_string(),
+        );
+        let mut args = vec![OsString::from("pin-toolkit")];
+        args.extend(argv.iter().map(OsString::from));
+        let (cli, _) = cli::parse(&args).unwrap();
+        let p = Process {
+            args,
+            env,
+            cwd: cwd.to_path_buf(),
+            git_ceiling: None,
+        };
+        (p, cli)
+    }
+
+    /// `load_project` of `root` from `cwd` (M-P.T5).
+    fn project_in(cwd: &Path, root: &Path, argv: &[&str]) -> Result<Loaded, ErrorEntry> {
+        let (p, cli) = process_in(cwd, argv, &[]);
+        let run = load_run(&p, &cli).unwrap();
+        load_project(&p, &run, root, &cli)
+    }
+
+    /// P §5.8, PD5: a project's own file error is an entry, named relative
+    /// to the cwd, the message without the file prefix.
+    #[test]
+    fn project_error_is_an_entry() {
+        let root = scratch("cfg-project-entry");
+        write(&root, REPO_FILE, "version = 1\njson = true\n");
+        assert_eq!(
+            project_in(&root, &root, &[]),
+            Err(ErrorEntry {
+                file: ".pin-toolkit.toml".into(),
+                line: None,
+                message: "`json` is a global-only key; it is not allowed in a repository config"
+                    .into(),
+            })
+        );
+    }
+
+    #[test]
+    fn project_error_from_another_root() {
+        let g = scratch("cfg-project-other");
+        std::fs::create_dir_all(g.join("a/.git")).unwrap();
+        write(&g, "b/.pin-toolkit.toml", "version = 2\n");
+        let err = project_in(&g.join("a"), &g.join("b"), &[]).unwrap_err();
+        assert_eq!(err.file, "../b/.pin-toolkit.toml");
+        assert_eq!(err.message, "unsupported version (expected 1)");
+        assert_eq!(err.line, None);
+    }
+
+    /// D163: the `--config` file is a run-level source: its error is fatal.
+    #[test]
+    fn named_file_error_stays_fatal() {
+        let root = scratch("cfg-named-fatal");
+        write(&root, "bad.toml", "version = 2\n");
+        let (p, cli) = process_in(&root, &["--config", "bad.toml"], &[]);
+        assert_eq!(
+            load_run(&p, &cli).err(),
+            Some(Fatal("bad.toml: unsupported version (expected 1)".into()))
+        );
+    }
+
+    #[test]
+    fn run_eff_has_no_repo_layer() {
+        let root = scratch("cfg-run-eff");
+        write(&root, REPO_FILE, "version = 1\n[walk]\ngitignore = false\n");
+        let (p, cli) = process_in(&root, &[], &[]);
+        let run = load_run(&p, &cli).unwrap();
+        assert!(run.eff().gitignore);
+        let loaded = load_project(&p, &run, &root, &cli).unwrap();
+        assert!(!loaded.eff.gitignore);
+        assert_eq!(loaded.repo_file.as_deref(), Some(".pin-toolkit.toml"));
     }
 
     /// `repo_bypassed` for `argv` in `root` (also the cwd) with `vars`.
