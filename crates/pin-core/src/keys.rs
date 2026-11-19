@@ -206,6 +206,17 @@ pub mod name {
     pub const GITLAB_CI_IMAGE_PATHS: &str = "plugins.gitlab-ci.image-paths";
     pub const HELM_ALIASES: &str = "plugins.helm.aliases.<name>";
     pub const VERSION: &str = "version";
+    pub const MOVED_TAGS_ACCEPT: &str = "moved-tags.accept";
+    pub const VERBOSITY: &str = "verbosity";
+    pub const DEBUG: &str = "debug";
+    pub const CONFIG_REPO_FILE: &str = "config.repo-file";
+    pub const CONFIG_GLOBAL_FILE: &str = "config.global-file";
+    pub const NO_CONFIG: &str = "no-config";
+    pub const ONLY: &str = "only";
+    pub const SKIP: &str = "skip";
+    pub const DRY_RUN: &str = "dry-run";
+    pub const CHECK: &str = "check";
+    pub const REPO_ROOT: &str = "repo-root";
 }
 
 /// Tables whose env names keep the table name before the leaf (D103):
@@ -214,15 +225,15 @@ pub const PREFIXED_TABLES: &[&str] = &["moved-tags"];
 
 /// Keys whose first flag is not `--{leaf}` (§D.2).
 pub const FLAG_EXCEPTIONS: &[&str] = &[
-    "moved-tags.accept",
-    "verbosity",
-    "config.repo-file",
+    name::MOVED_TAGS_ACCEPT,
+    name::VERBOSITY,
+    name::CONFIG_REPO_FILE,
     name::PLUGINS_KINDS,
     name::GITLAB_CI_IMAGE_PATHS,
 ];
 
 /// Keys whose env name is not built from the leaf (§D.2).
-pub const ENV_EXCEPTIONS: &[(&str, &str)] = &[];
+pub const ENV_EXCEPTIONS: &[(&str, &str)] = &[(name::CONFIG_REPO_FILE, "PIN_TOOLKIT_CONFIG")];
 
 impl Key {
     /// A row with class none, merge `Last`, shown as a value, no env, no
@@ -621,11 +632,129 @@ pub static KEYS: &[Key] = &[
     )
     .merge(Merge::Never)
     .show(Show::Hidden),
+    // Env/CLI-only settings (§D.1 rows 32–40).
+    Key::new(
+        name::MOVED_TAGS_ACCEPT,
+        Kind::Bool,
+        Dflt::Bool(false),
+        C,
+        "Re-pin moved tags this run even where the guard blocks them (block -> warn)",
+    )
+    .flags(&["--accept-moved"])
+    .class(Class::Guard)
+    .show(Show::Comment),
+    Key::new(
+        name::VERBOSITY,
+        Kind::Enum(&["default", "verbose"]),
+        Dflt::Str("default"),
+        E.or(C),
+        "Also show quiet moved-tag notices (verbose)",
+    )
+    .env("PIN_TOOLKIT_VERBOSITY")
+    .flags(&["--verbose"])
+    .show(Show::Comment),
+    Key::new(
+        name::DEBUG,
+        Kind::Bool,
+        Dflt::Bool(false),
+        E.or(C),
+        "Print debug lines on stderr (requests, retries, credential sources; never a secret)",
+    )
+    .env("PIN_TOOLKIT_DEBUG")
+    .flags(&["--debug"])
+    .class(Class::Leak)
+    .show(Show::Hidden),
+    Key::new(
+        name::CONFIG_REPO_FILE,
+        Kind::Path,
+        Dflt::Doc(".pin-toolkit.toml at the git root"),
+        E.or(C),
+        "Repository config file",
+    )
+    .env("PIN_TOOLKIT_CONFIG")
+    .flags(&["--config"])
+    .class(Class::Trust)
+    .show(Show::Comment),
+    Key::new(
+        name::CONFIG_GLOBAL_FILE,
+        Kind::Path,
+        Dflt::Doc("$XDG_CONFIG_HOME/pin-toolkit/config.toml"),
+        Layers::NONE,
+        "Global config file (shown only)",
+    )
+    .class(Class::Trust)
+    .merge(Merge::Never)
+    .show(Show::Comment),
+    Key::new(
+        name::NO_CONFIG,
+        Kind::Bool,
+        Dflt::Bool(false),
+        C,
+        "Do not read the global or repo config file",
+    )
+    .flags(&["--no-config"])
+    .merge(Merge::Never)
+    .show(Show::Hidden),
+    Key::new(
+        name::ONLY,
+        Kind::Ids,
+        Dflt::Unset,
+        E.or(C),
+        "Run only these plugins",
+    )
+    .env("PIN_TOOLKIT_ONLY")
+    .flags(&["--only"])
+    .show(Show::Hidden),
+    Key::new(
+        name::SKIP,
+        Kind::Ids,
+        Dflt::Unset,
+        E.or(C),
+        "Do not run these plugins",
+    )
+    .env("PIN_TOOLKIT_SKIP")
+    .flags(&["--skip"])
+    .show(Show::Hidden),
+    Key::new(
+        name::DRY_RUN,
+        Kind::Bool,
+        Dflt::Bool(false),
+        C,
+        "Resolve and report without writing files",
+    )
+    .flags(&["--dry-run"])
+    .merge(Merge::Never)
+    .show(Show::Hidden),
+    Key::new(
+        name::CHECK,
+        Kind::Bool,
+        Dflt::Bool(false),
+        C,
+        "--dry-run, and exit 1 if anything would change (CI gate)",
+    )
+    .flags(&["--check"])
+    .merge(Merge::Never)
+    .show(Show::Hidden),
+    Key::new(
+        name::REPO_ROOT,
+        Kind::Bool,
+        Dflt::Bool(false),
+        C,
+        "Walk from the git root instead of the current directory (no PATHS)",
+    )
+    .flags(&["--repo-root"])
+    .merge(Merge::Never)
+    .show(Show::Hidden),
 ];
 
 /// The registry row named `name`.
 pub fn get(name: &str) -> Option<&'static Key> {
     KEYS.iter().find(|k| k.name == name)
+}
+
+/// Every env variable a key reads (`PIN_TOOLKIT_*`), in `KEYS` order.
+pub fn env_names() -> impl Iterator<Item = &'static str> {
+    KEYS.iter().filter_map(|k| k.env)
 }
 
 /// The last dotted segment of a key name.
@@ -740,6 +869,46 @@ mod tests {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         };
         template || seg.split('-').all(word)
+    }
+
+    #[test]
+    fn env_names_are_the_known_set() {
+        // §D.1 env column (literal criterion): today's 21 with MOVED_* →
+        // MOVED_TAGS_*, plus the seven new `limits.*` (O5).
+        let want: BTreeSet<&str> = [
+            "PIN_TOOLKIT_UPDATE",
+            "PIN_TOOLKIT_UPDATE_MAJOR",
+            "PIN_TOOLKIT_MIN_AGE_DAYS",
+            "PIN_TOOLKIT_RELEASE_AGE_UNKNOWN",
+            "PIN_TOOLKIT_RELEASE_AGE_RELEASES",
+            "PIN_TOOLKIT_RELEASE_AGE_UNDATED",
+            "PIN_TOOLKIT_CONCURRENCY",
+            "PIN_TOOLKIT_TAG_LIST_PAGES",
+            "PIN_TOOLKIT_TAG_LIST_MIB",
+            "PIN_TOOLKIT_RESPONSE_MIB",
+            "PIN_TOOLKIT_JSON",
+            "PIN_TOOLKIT_VERBOSITY",
+            "PIN_TOOLKIT_ONLY",
+            "PIN_TOOLKIT_SKIP",
+            "PIN_TOOLKIT_GITLAB_HOST",
+            "PIN_TOOLKIT_GITIGNORE",
+            "PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT",
+            "PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT",
+            "PIN_TOOLKIT_MOVED_TAGS_FLOATING",
+            "PIN_TOOLKIT_CONFIG",
+            "PIN_TOOLKIT_DEBUG",
+            "PIN_TOOLKIT_HTTP_TIMEOUT_SECS",
+            "PIN_TOOLKIT_HELPER_TIMEOUT_SECS",
+            "PIN_TOOLKIT_RETRY_ATTEMPTS",
+            "PIN_TOOLKIT_RETRY_BASE_MS",
+            "PIN_TOOLKIT_RETRY_CAP_MS",
+            "PIN_TOOLKIT_RETRY_BUDGET_SECS",
+            "PIN_TOOLKIT_RETRY_AFTER_MAX_SECS",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(want.len(), 28);
+        assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 
     #[test]
