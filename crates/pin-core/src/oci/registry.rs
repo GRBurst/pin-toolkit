@@ -566,10 +566,7 @@ impl RegistryClient {
                 )))
             };
         }
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?;
+        let body = read_capped_body(resp, self.limits, "manifest").await?;
         Ok(manifest_digest(&body))
     }
 
@@ -778,11 +775,8 @@ impl RegistryClient {
                     )
                 )));
             }
-            let text = resp
-                .text()
-                .await
-                .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?;
-            let page: serde_json::Value = serde_json::from_str(&text)
+            let bytes = read_capped_body(resp, self.limits, "hub api").await?;
+            let page: serde_json::Value = serde_json::from_slice(&bytes)
                 .map_err(|_| RegError::Unresolved(format!("hub api: malformed page at {url}")))?;
             let results = page
                 .get("results")
@@ -1014,11 +1008,15 @@ impl RegistryClient {
         }
         // reqwest's `json()` method needs its `json` feature (not enabled);
         // parse the body text with serde_json instead.
-        let text = resp
-            .text()
+        let bytes = read_capped_body(resp, self.limits, "token response")
             .await
-            .map_err(|e| RegError::Unresolved(format!("token response unreadable: {e}")))?;
-        let body: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| match e {
+                RegError::Network(m) => {
+                    RegError::Unresolved(format!("token response unreadable: {m}"))
+                }
+                other => other,
+            })?;
+        let body: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|e| RegError::Unresolved(format!("token response is not JSON: {e}")))?;
         // The first non-empty string of `access_token` (the OAuth2 field,
         // preferred as in docker/distribution) and `token`: a null or

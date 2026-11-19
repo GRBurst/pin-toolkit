@@ -921,3 +921,112 @@ mod chart {
         }
     }
 }
+
+/// L2 (review M7): each registry body read is capped by `limits.response_mib`
+/// (the message names the path and the limit, as the tag list and the chart
+/// manifest do). A body of 1 MiB + 1 byte fails at 1 MiB and is read at 2 MiB.
+mod body_caps {
+    use super::*;
+    use pin_core::run::Limits;
+
+    const MIB: usize = 1024 * 1024;
+
+    fn capped(response_mib: u32) -> Limits {
+        Limits {
+            response_mib,
+            ..Limits::default()
+        }
+    }
+
+    /// A JSON object `{head}…"}` of exactly `MIB + 1` bytes.
+    fn oversize_json(head: &str) -> String {
+        format!("{head}{}\"}}", "x".repeat(MIB + 1 - head.len() - 2))
+    }
+
+    /// The image GET fallback: the HEAD has no `Docker-Content-Digest`, so the
+    /// digest is the sha256 of the GET body, read under the cap.
+    #[tokio::test]
+    async fn image_get_fallback_body_is_capped() {
+        let server = MockServer::start().await;
+        Mock::given(method("HEAD"))
+            .and(path("/v2/library/alpine/manifests/3.20"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v2/library/alpine/manifests/3.20"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'x'; MIB + 1]))
+            .mount(&server)
+            .await;
+        let c = |mib| client(&server, Creds::none()).with_limits(capped(mib));
+        match c(1).digest(&alpine()).await {
+            Err(RegError::Unresolved(m)) => assert_eq!(
+                m,
+                "manifest: response larger than 1 MiB (limits.response-mib)"
+            ),
+            other => panic!("expected Unresolved, got {other:?}"),
+        }
+        assert!(c(2).digest(&alpine()).await.is_ok());
+    }
+
+    /// The Docker Hub tag-times API page (`hub api`).
+    #[tokio::test]
+    async fn hub_api_body_is_capped() {
+        let server = MockServer::start().await;
+        let body = oversize_json(r#"{"count":0,"next":null,"results":[],"pad":""#);
+        Mock::given(method("GET"))
+            .and(path("/v2/repositories/library/alpine/tags"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let c = |mib| {
+            RegistryClient::new(Creds::none(), std::collections::HashMap::new())
+                .with_hub_base(&server.uri())
+                .with_limits(capped(mib))
+        };
+        let r = alpine();
+        match c(1).tag_timestamps(&r).await {
+            Err(RegError::Unresolved(m)) => {
+                assert_eq!(
+                    m,
+                    "hub api: response larger than 1 MiB (limits.response-mib)"
+                )
+            }
+            other => panic!("expected Unresolved, got {other:?}"),
+        }
+        assert!(c(2).tag_timestamps(&r).await.is_ok());
+    }
+
+    /// The token endpoint body (after a Bearer challenge).
+    #[tokio::test]
+    async fn token_body_is_capped() {
+        let server = MockServer::start().await;
+        Mock::given(method("HEAD"))
+            .and(path("/v2/library/alpine/manifests/3.20"))
+            .and(NoAuthorization)
+            .respond_with(ResponseTemplate::new(401).insert_header(
+                "www-authenticate",
+                format!("Bearer realm=\"{}/token\",service=\"registry.mock\",scope=\"repository:library/alpine:pull\"", server.uri()),
+            ))
+            .mount(&server)
+            .await;
+        let body = oversize_json(r#"{"token":""#);
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let c = |mib| client(&server, Creds::none()).with_limits(capped(mib));
+        match c(1).digest(&alpine()).await {
+            Err(RegError::Unresolved(m)) => assert_eq!(
+                m,
+                "token response: response larger than 1 MiB (limits.response-mib)"
+            ),
+            other => panic!("expected Unresolved, got {other:?}"),
+        }
+        // At 2 MiB the body is read; the token is then rejected by the
+        // (unmounted) manifest GET, which is not a cap error.
+        let got = format!("{:?}", c(2).digest(&alpine()).await);
+        assert!(!got.contains("larger"), "{got}");
+    }
+}
