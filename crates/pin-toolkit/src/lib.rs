@@ -222,8 +222,8 @@ async fn run_mode(
     let routed = walk::route(found.files, &claims, forced)?;
     tune(&mut renv);
     // The repo layer already checked the rules (with its file name).
-    let moved =
-        MovedPolicy::compile(eff.moved.clone()).map_err(|e| Fatal(format!("moved_tags.{e}")))?;
+    let moved = MovedPolicy::compile(eff.moved.clone())
+        .map_err(|e| Fatal(format!("{}.{e}", pin_core::keys::name::MOVED_TAGS)))?;
     let ctx = Ctx::new(eff.update.clone(), now_unix(), renv).with_moved(moved);
     let routes: Vec<Route<'_>> = routed
         .routes

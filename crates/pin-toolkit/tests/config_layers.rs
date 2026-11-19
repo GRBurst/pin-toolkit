@@ -38,7 +38,7 @@ fn precedence_repo_env_cli() {
     write(
         &root,
         ".pin-toolkit.toml",
-        "version = 1\n[update]\nenabled = true\n",
+        "version = 1\n[pin]\nupdate = true\n",
     );
     let env_off = [("PIN_TOOLKIT_UPDATE", "0")];
     let enabled = |argv: &[&str], vars: &[(&str, &str)]| {
@@ -83,7 +83,7 @@ async fn repo_hosts_exits_2() {
 #[tokio::test]
 async fn config_flag_and_env_path() {
     let root = repo("layers-config-path");
-    let days = |n: u32| format!("version = 1\n[release_age]\nmin_days = {n}\n");
+    let days = |n: u32| format!("version = 1\n[pin]\nmin-age-days = {n}\n");
     write(&root, ".pin-toolkit.toml", &days(1));
     write(&root, "env.toml", &days(2));
     write(&root, "other.toml", &days(3));
@@ -412,7 +412,7 @@ fn global_precedence_global_repo_env_cli() {
     write(
         &root,
         ".pin-toolkit.toml",
-        "version = 1\n[update]\nenabled = true\n",
+        "version = 1\n[pin]\nupdate = true\n",
     );
     let load = |argv: &[&str], extra: &[(&str, &str)]| {
         let mut vars = vec![("XDG_CONFIG_HOME", xdg.as_str())];
@@ -580,7 +580,7 @@ fn global_no_config_skips_global_and_repo() {
 fn global_config_flag_keeps_global() {
     let root = repo("global-config-flag");
     let xdg = global_file(&root, "version = 1\nconcurrency = 2\n");
-    let days = |n: u32| format!("version = 1\n[release_age]\nmin_days = {n}\n");
+    let days = |n: u32| format!("version = 1\n[pin]\nmin-age-days = {n}\n");
     write(&root, ".pin-toolkit.toml", &days(1));
     write(&root, "env.toml", &days(2));
     write(&root, "other.toml", &days(3));

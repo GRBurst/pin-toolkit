@@ -213,8 +213,8 @@ async fn config_show_prints_global_and_repo_values() {
     write(
         &root,
         ".pin-toolkit.toml",
-        "version = 1\n[update]\nenabled = true\nmajor = true\n\
-         [release_age]\nmin_days = 7\nunknown = \"block\"\n\
+        "version = 1\n[pin]\nupdate = true\nupdate-major = true\n\
+         min-age-days = 7\nrelease-age-unknown = \"block\"\n\
          [plugins.helm]\nrun = false\n",
     );
     let xdg = root.join("xdg").display().to_string();
@@ -497,7 +497,7 @@ async fn config_show_origin_global_repo_env_cli() {
     write(
         &root,
         ".pin-toolkit.toml",
-        "version = 1\n[update]\nenabled = true\n[release_age]\nmin_days = 7\n\
+        "version = 1\n[pin]\nupdate = true\nmin-age-days = 7\n\
          [plugins.gitlab-ci]\nignore = [\"registry.example.com/legacy/*\"]\n",
     );
     let xdg = root.join("xdg").display().to_string();
@@ -586,7 +586,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     write(
         &root,
         ".pin-toolkit.toml",
-        "version = 1\n[update]\nenabled = false\n[release_age]\nmin_days = 7\n",
+        "version = 1\n[pin]\nupdate = false\nmin-age-days = 7\n",
     );
     let xdg = root.join("xdg").display().to_string();
     let vars = [

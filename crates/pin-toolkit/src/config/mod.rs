@@ -1021,7 +1021,7 @@ mod tests {
             "xdg/pin-toolkit/config.toml",
             "version = 1\njson = true\n",
         );
-        write(&root, REPO_FILE, "version = 1\n[update]\nenabled = true\n");
+        write(&root, REPO_FILE, "version = 1\n[pin]\nupdate = true\n");
         let vars = [("PIN_TOOLKIT_CONCURRENCY", "3")];
         let l = sources(&root, &["--min-age-days", "7"], &vars).unwrap();
         assert_eq!(
@@ -1059,11 +1059,7 @@ mod tests {
             "xdg/pin-toolkit/config.toml",
             "version = 1\nconcurrency = 2\n",
         );
-        write(
-            &root,
-            REPO_FILE,
-            "version = 1\n[release_age]\nmin_days = 4\n",
-        );
+        write(&root, REPO_FILE, "version = 1\n[pin]\nmin-age-days = 4\n");
         let xdg = root.join("xdg").display().to_string();
         let args = vec![OsString::from("pin-toolkit"), OsString::from("--json")];
         let (cli, _) = cli::parse(&args).unwrap();

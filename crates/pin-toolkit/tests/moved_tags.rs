@@ -352,7 +352,7 @@ async fn accept_moved_repairs_then_check_is_clean() {
 #[tokio::test]
 async fn rules_first_match_wins_end_to_end() {
     let f = start_fakes().await;
-    let config = "version = 1\n[moved_tags]\nrules = [\n  \
+    let config = "version = 1\n[moved-tags]\nrules = [\n  \
                   { match = '^gitlab\\.com/g/p/c@', action = \"quiet\" },\n  \
                   { match = '^gitlab\\.com/', action = \"block\" },\n]\n";
     let root = scratch("moved-rules", Some(config));
@@ -429,7 +429,7 @@ async fn env_overrides_class_defaults() {
 #[tokio::test]
 async fn bad_rule_regex_is_fatal() {
     let f = start_fakes().await;
-    let config = "version = 1\n[moved_tags]\nrules = [{ match = '(', action = \"warn\" }]\n";
+    let config = "version = 1\n[moved-tags]\nrules = [{ match = '(', action = \"warn\" }]\n";
     let root = scratch("moved-bad-regex", Some(config));
     let out = run(&f, &root, &[], &[]).await;
     assert_eq!(
@@ -437,7 +437,7 @@ async fn bad_rule_regex_is_fatal() {
         (
             2,
             "",
-            "pin-toolkit: .pin-toolkit.toml: moved_tags.rules[0].match: invalid regex `(`: \
+            "pin-toolkit: .pin-toolkit.toml: moved-tags.rules[0].match: invalid regex `(`: \
              unclosed group\n"
         )
     );
@@ -663,7 +663,7 @@ async fn weakening_env_or_cli_warns() {
             "repo-file",
             &[],
             &[],
-            Some("version = 1\n[moved_tags]\ngit_exact = \"quiet\"\nimage_exact = \"quiet\"\n"),
+            Some("version = 1\n[moved-tags]\ngit-exact = \"quiet\"\nimage-exact = \"quiet\"\n"),
             vec![],
         ),
     ];

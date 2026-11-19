@@ -787,7 +787,7 @@ async fn update_skips_disabled_host_without_request() {
 // ---- M4b-3 (spec D83): the release list of `--update --min-age-days N`
 // follows the same credential rules as the tag list (D37, D45; host gate
 // first), and is requested only when the guard asks for release dates
-// (T13 review M1: update ∧ min_age_days > 0 ∧ release_age.releases).
+// (T13 review M1: update ∧ min_age_days > 0 ∧ pin.release-age-releases).
 
 /// `GET /projects/{p}/repository/tags/{tag}` → `SHA`, the tag list of `p`
 /// → `[tag, newer(tag)]` dated 2020 (a newer candidate, so the guard asks
@@ -1003,7 +1003,7 @@ type Setting = (
 );
 
 /// No release request unless the guard needs dates (D83, T13 review M1):
-/// no `--update`, no `--min-age-days`, or `release_age.releases = false`
+/// no `--update`, no `--min-age-days`, or `pin.release-age-releases = false`
 /// → zero `/releases` requests on A and B, although a newer candidate
 /// exists (the rows pin, or bump under `--update`).
 #[tokio::test]

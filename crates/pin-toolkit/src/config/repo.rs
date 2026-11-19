@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use pin_core::keys::name;
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
 use pin_core::run::{AgePolicy, Undated, valid_gitlab_host};
@@ -25,15 +26,15 @@ struct RepoFile {
     #[serde(rename = "version")]
     _version: IgnoredAny,
     walk: Option<super::global::WalkTable>,
-    update: Option<UpdateTable>,
-    release_age: Option<ReleaseAgeTable>,
-    moved_tags: Option<MovedTagsTable>,
+    pin: Option<PinTable>,
+    #[serde(rename = "moved-tags")]
+    moved: Option<MovedTagsTable>,
     plugins: Option<PluginsTable>,
 }
 
-/// `[moved_tags]` (M4b-3, D81).
+/// `[moved-tags]` (M4b-3, D81; K rename).
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct MovedTagsTable {
     git_exact: Option<ActionValue>,
     image_exact: Option<ActionValue>,
@@ -67,20 +68,16 @@ impl From<ActionValue> for MoveAction {
     }
 }
 
+/// `[pin]`: the update and release-age scalars (§D.1 rows 16-21; K).
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateTable {
-    enabled: Option<bool>,
-    major: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReleaseAgeTable {
-    min_days: Option<u32>,
-    unknown: Option<AgeValue>,
-    releases: Option<bool>,
-    undated: Option<UndatedValue>,
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct PinTable {
+    update: Option<bool>,
+    update_major: Option<bool>,
+    min_age_days: Option<u32>,
+    release_age_unknown: Option<AgeValue>,
+    release_age_releases: Option<bool>,
+    release_age_undated: Option<UndatedValue>,
 }
 
 #[derive(Deserialize)]
@@ -199,23 +196,21 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         gitignore: file.walk.and_then(|w| w.gitignore),
         ..Layer::default()
     };
-    if let Some(u) = file.update {
-        layer.update = u.enabled;
-        layer.update_major = u.major;
-    }
-    if let Some(r) = file.release_age {
-        layer.min_age_days = r.min_days;
-        layer.unknown_age = r.unknown.map(|u| match u {
+    if let Some(p) = file.pin {
+        layer.update = p.update;
+        layer.update_major = p.update_major;
+        layer.min_age_days = p.min_age_days;
+        layer.unknown_age = p.release_age_unknown.map(|u| match u {
             AgeValue::Allow => AgePolicy::Allow,
             AgeValue::Block => AgePolicy::Block,
         });
-        layer.releases = r.releases;
-        layer.undated = r.undated.map(|u| match u {
+        layer.releases = p.release_age_releases;
+        layer.undated = p.release_age_undated.map(|u| match u {
             UndatedValue::Unknown => Undated::Unknown,
             UndatedValue::CommitDate => Undated::CommitDate,
         });
     }
-    if let Some(m) = file.moved_tags {
+    if let Some(m) = file.moved {
         layer.moved_git_exact = m.git_exact.map(Into::into);
         layer.moved_image_exact = m.image_exact.map(Into::into);
         layer.moved_floating = m.floating.map(Into::into);
@@ -233,7 +228,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
                 rules: rules.clone(),
                 ..MovedSpec::default()
             })
-            .map_err(|e| fatal(format!("moved_tags.{e}")))?;
+            .map_err(|e| fatal(format!("{}.{e}", name::MOVED_TAGS)))?;
         }
     }
     let Some(plugins) = file.plugins else {
@@ -345,12 +340,11 @@ mod tests {
 
     /// The schema from the plan's Snippets, verbatim.
     const FULL: &str = r#"version = 1                                   # required, must be 1
-[update]
-enabled = false                               # bool
-major = false                                 # bool (meaningful only with enabled)
-[release_age]
-min_days = 0                                  # u32
-unknown = "allow"                             # "allow" | "block"
+[pin]
+update = false                                # bool
+update-major = false                          # bool (meaningful only with update)
+min-age-days = 0                              # u32
+release-age-unknown = "allow"                 # "allow" | "block"
 [plugins.gitlab-ci]                           # ids ∈ KNOWN; tables for unbuilt known plugins are validated too
 run = true                                    # bool
 files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]   # replaces defaults
@@ -429,7 +423,8 @@ aliases = { stable = "https://charts.helm.sh/stable" }"#,
             },
         );
         assert_eq!(parse_text(FULL), Ok(want));
-        let block = parse_text("version = 1\n[release_age]\nunknown = \"block\"\nmin_days = 7\n");
+        let block =
+            parse_text("version = 1\n[pin]\nrelease-age-unknown = \"block\"\nmin-age-days = 7\n");
         let block = block.unwrap();
         assert_eq!(block.unknown_age, Some(AgePolicy::Block));
         assert_eq!(block.min_age_days, Some(7));
@@ -439,9 +434,9 @@ aliases = { stable = "https://charts.helm.sh/stable" }"#,
     fn repo_moved_tags_parse() {
         use pin_core::moved::{MoveAction, RuleSpec};
         let text = r#"version = 1
-[moved_tags]
-git_exact = "warn"
-image_exact = "block"
+[moved-tags]
+git-exact = "warn"
+image-exact = "block"
 floating = "quiet"
 rules = [
   { match = '^docker\.io/library/', action = "quiet" },
@@ -467,32 +462,34 @@ rules = [
         assert_eq!(parse_text(text), Ok(want));
         // An empty table sets nothing; `rules = []` sets an empty list.
         assert_eq!(
-            parse_text("version = 1\n[moved_tags]\n"),
+            parse_text("version = 1\n[moved-tags]\n"),
             Ok(Layer::default())
         );
-        let empty = parse_text("version = 1\n[moved_tags]\nrules = []\n").unwrap();
+        let empty = parse_text("version = 1\n[moved-tags]\nrules = []\n").unwrap();
         assert_eq!(empty.moved_rules, Some(vec![]));
         // `--accept-moved` is a per-run flag, never a file key.
-        assert!(parse_text("version = 1\n[moved_tags]\naccept = true\n").is_err());
+        assert!(parse_text("version = 1\n[moved-tags]\naccept = true\n").is_err());
     }
 
     #[test]
     fn repo_release_age_dates_parse() {
         use pin_core::run::Undated;
         let l =
-            parse_text("version = 1\n[release_age]\nreleases = false\nundated = \"commit-date\"\n")
+            parse_text("version = 1\n[pin]\nrelease-age-releases = false\nrelease-age-undated = \"commit-date\"\n")
                 .unwrap();
         assert_eq!(
             (l.releases, l.undated),
             (Some(false), Some(Undated::CommitDate))
         );
-        let l = parse_text("version = 1\n[release_age]\nreleases = true\nundated = \"unknown\"\n")
-            .unwrap();
+        let l = parse_text(
+            "version = 1\n[pin]\nrelease-age-releases = true\nrelease-age-undated = \"unknown\"\n",
+        )
+        .unwrap();
         assert_eq!(
             (l.releases, l.undated),
             (Some(true), Some(Undated::Unknown))
         );
-        let l = parse_text("version = 1\n[release_age]\nmin_days = 3\n").unwrap();
+        let l = parse_text("version = 1\n[pin]\nmin-age-days = 3\n").unwrap();
         assert_eq!(
             (l.releases, l.undated),
             (None, None),
@@ -511,10 +508,10 @@ rules = [
     fn repo_rejects() {
         let cred = "plugins.helm.aliases.s: a repository URL must not contain credentials";
         let rows: Vec<(&str, Want)> = vec![
-            ("[update]\nenabled = true\n", Exact("missing `version = 1`")),
+            ("[pin]\nupdate = true\n", Exact("missing `version = 1`")),
             ("version = 2\n", Exact("unsupported version 2 (expected 1)")),
             (
-                "version = 1\n[update]\nenable = true\n",
+                "version = 1\n[pin]\nenable = true\n",
                 Contains("unknown field `enable`"),
             ),
             (
@@ -526,7 +523,7 @@ rules = [
                 Exact("unknown kind `images` for plugin `gitlab-ci`"),
             ),
             (
-                "version = 1\n[release_age]\nunknown = \"maybe\"\n",
+                "version = 1\n[pin]\nrelease-age-unknown = \"maybe\"\n",
                 Contains("unknown variant `maybe`"),
             ),
             (
@@ -583,35 +580,35 @@ rules = [
                 "version = 1\n[plugins.github-actions]\nfiles = [\"a{b\"]\n",
                 Contains("invalid glob `a{b` in plugins.github-actions.files: "),
             ),
-            // M4b-3 `[release_age] undated` (D84).
+            // M4b-3 `pin.release-age-undated` (D84).
             (
-                "version = 1\n[release_age]\nundated = \"commit\"\n",
+                "version = 1\n[pin]\nrelease-age-undated = \"commit\"\n",
                 Contains("unknown variant `commit`"),
             ),
-            // M4b-3 `[moved_tags]` (D81).
+            // M4b-3 `[moved-tags]` (D81).
             (
-                "version = 1\n[moved_tags]\ngit_exact = \"allow\"\n",
+                "version = 1\n[moved-tags]\ngit-exact = \"allow\"\n",
                 Contains("unknown variant `allow`"),
             ),
             (
-                "version = 1\n[moved_tags]\nexact = \"block\"\n",
+                "version = 1\n[moved-tags]\nexact = \"block\"\n",
                 Contains("unknown field `exact`"),
             ),
             (
-                "version = 1\n[moved_tags]\nrules = [{ match = 'x' }]\n",
+                "version = 1\n[moved-tags]\nrules = [{ match = 'x' }]\n",
                 Contains("missing field `action`"),
             ),
             (
-                "version = 1\n[moved_tags]\nrules = [{ action = \"warn\" }]\n",
+                "version = 1\n[moved-tags]\nrules = [{ action = \"warn\" }]\n",
                 Contains("missing field `match`"),
             ),
             (
-                "version = 1\n[moved_tags]\nrules = [{ match = '(', action = \"warn\" }]\n",
-                Exact("moved_tags.rules[0].match: invalid regex `(`: unclosed group"),
+                "version = 1\n[moved-tags]\nrules = [{ match = '(', action = \"warn\" }]\n",
+                Exact("moved-tags.rules[0].match: invalid regex `(`: unclosed group"),
             ),
             (
-                "version = 1\n[moved_tags]\nrules = [{ match = 'a', action = \"warn\" }, { match = 'b[', action = \"quiet\" }]\n",
-                Exact("moved_tags.rules[1].match: invalid regex `b[`: unclosed character class"),
+                "version = 1\n[moved-tags]\nrules = [{ match = 'a', action = \"warn\" }, { match = 'b[', action = \"quiet\" }]\n",
+                Exact("moved-tags.rules[1].match: invalid regex `b[`: unclosed character class"),
             ),
         ];
         for (text, want) in rows {
@@ -626,6 +623,44 @@ rules = [
         }
         let ok = "version = 1\n[plugins.helm]\naliases = { s = \"https://charts.example/a@b\" }\n";
         assert!(parse_text(ok).is_ok(), "`@` after the host is no userinfo");
+    }
+
+    /// K rename (O2/O7, §D.4 rows 2-3): the pre-K tables are unknown
+    /// fields with serde's own text, no "renamed to" hint.
+    #[test]
+    fn repo_old_keys_are_unknown_fields() {
+        for (old, field) in [
+            ("[update]\nenabled = true\n", "update"),
+            ("[release_age]\nmin_days = 1\n", "release_age"),
+            ("[moved_tags]\nfloating = \"warn\"\n", "moved_tags"),
+        ] {
+            let text = format!("version = 1\n{old}");
+            let got = parse_text(&text).expect_err(&text).0;
+            assert!(
+                got.contains(&format!("unknown field `{field}`")),
+                "{text}: {got}"
+            );
+            assert!(!got.contains("renamed"), "{text}: {got}");
+        }
+    }
+
+    /// §D.1 rows 16-21: `[pin]` holds the update and release-age scalars.
+    #[test]
+    fn repo_pin_table_parses() {
+        let text = "version = 1\n[pin]\nupdate = true\nupdate-major = true\n\
+                    min-age-days = 7\nrelease-age-unknown = \"block\"\n\
+                    release-age-releases = false\nrelease-age-undated = \"commit-date\"\n";
+        let want = Layer {
+            update: Some(true),
+            update_major: Some(true),
+            min_age_days: Some(7),
+            unknown_age: Some(AgePolicy::Block),
+            releases: Some(false),
+            undated: Some(Undated::CommitDate),
+            ..Layer::default()
+        };
+        assert_eq!(parse_text(text), Ok(want));
+        assert_eq!(parse_text("version = 1\n[pin]\n"), Ok(Layer::default()));
     }
 
     #[test]
