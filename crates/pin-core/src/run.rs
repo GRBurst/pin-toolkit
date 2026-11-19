@@ -928,6 +928,11 @@ impl Ctx {
     /// `(host, api_repo, tag)`; a construction error is `RegError::Unresolved`.
     #[cfg(feature = "oci")]
     pub async fn oci_chart_digest(&self, c: &ChartRef, tag: &str) -> Result<String, RegError> {
+        // L1: the tag reaches the request path and the memo key; a non-tag
+        // is refused before either (no request, no memo entry).
+        if !crate::oci::chart::tag_ok(tag) {
+            return Err(RegError::Unresolved(format!("invalid chart tag {tag:?}")));
+        }
         let r = c.image_ref(Some(tag));
         let key = (r.host_str().to_string(), r.api_repo(), tag.to_string());
         self.memo

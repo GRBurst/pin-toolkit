@@ -429,3 +429,26 @@ async fn hostile_tags_never_written() {
     assert_eq!(got, Ok(bump("hostile", "2.0.0")));
     assert_written("hostile", Some("1.0.0"), got.as_ref().unwrap());
 }
+
+/// L1 (review M7): a tag that is not a tag (`/`, `?`, `..`, space, empty)
+/// is refused before any request, memo or pin: it never reaches the path.
+#[tokio::test]
+async fn invalid_tag_is_refused_without_a_request() {
+    let s = server().await;
+    let c = chart("app", None, None);
+    for t in [
+        "1.0.0/../../hostile/manifests/1.0.0",
+        "1.0.0?x=1",
+        "..",
+        "1 0",
+        "",
+    ] {
+        let got = decide_chart(&ctx(&s, Default::default()), &c, Some(t)).await;
+        assert_eq!(
+            got,
+            Err(format!("invalid chart tag {t:?}")),
+            "{t:?} must be refused"
+        );
+    }
+    assert!(requested_paths(&s).await.is_empty());
+}

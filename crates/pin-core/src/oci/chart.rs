@@ -210,7 +210,7 @@ fn component_ok(c: &str) -> bool {
 }
 
 /// `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`.
-fn tag_ok(t: &str) -> bool {
+pub(crate) fn tag_ok(t: &str) -> bool {
     let mut b = t.bytes();
     t.len() <= 128
         && b.next()
