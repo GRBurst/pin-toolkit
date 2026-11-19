@@ -1,6 +1,8 @@
 //! Which plugins run, with which kinds, ignore patterns and file globs
 //! (spec §6.5, §6.6, §8.2/O1; T-D11, T-D28).
 
+use std::collections::BTreeSet;
+
 use globset::{ErrorKind, Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use pin_core::plugin::{DynPlugin, ImagePaths, KindSet, RefPatterns, Selection};
 
@@ -71,8 +73,11 @@ pub fn enable(eff: &Effective, mode: &Mode) -> Result<Plan, Fatal> {
                 ));
             }
             if *mode == Mode::All {
-                // Decision 21 (c): `only` cannot override `run = false`.
-                for id in only.into_iter().flatten() {
+                // Decision 21 (c): `only` cannot override `run = false`;
+                // one note per plugin, however often it is named (final
+                // review L4).
+                let named: BTreeSet<&String> = only.into_iter().flatten().collect();
+                for id in named {
                     if eff.plugins.get(id).and_then(|p| p.run) == Some(false) {
                         notices.push(format!(
                             "note: plugin {id} is named by --only/PIN_TOOLKIT_ONLY but plugins.{id}.run = false: nothing ran for it"

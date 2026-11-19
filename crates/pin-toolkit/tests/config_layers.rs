@@ -263,8 +263,15 @@ async fn only_a_run_false_plugin_notes_it() {
     let note = "pin-toolkit: note: plugin gitlab-ci is named by --only/PIN_TOOLKIT_ONLY \
                 but plugins.gitlab-ci.run = false: nothing ran for it\n";
     type Row<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a str);
-    let rows: [Row; 4] = [
+    let rows: [Row; 6] = [
         (&["pin-toolkit", "--only", "gitlab-ci"], &[], note),
+        // Final review L4: once per plugin, not per occurrence.
+        (&["pin-toolkit", "--only", "gitlab-ci,gitlab-ci"], &[], note),
+        (
+            &["pin-toolkit", "--only", "gitlab-ci", "--only", "gitlab-ci"],
+            &[],
+            note,
+        ),
         (&["pin-toolkit"], &[("PIN_TOOLKIT_ONLY", "gitlab-ci")], note),
         (&["pin-toolkit", "--only", "gitlab-ci", "--json"], &[], note),
         (&["pin-toolkit"], &[], ""),
