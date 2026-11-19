@@ -201,6 +201,12 @@ pub(crate) fn client(kind: Redirects, tls: &Tls) -> Result<reqwest::Client, Stri
         .map_err(|e| format!("http client: {e}"))
 }
 
+/// `r` with the run's per-request timeout (`NetConfig::timeout`, D111).
+fn with_timeout(cfg: &NetConfig, mut r: reqwest::Request) -> reqwest::Request {
+    *r.timeout_mut() = Some(cfg.timeout);
+    r
+}
+
 /// One client's sending path: the retry policy for 429/503, the per-host
 /// cooldown and the debug lines. Clones share the cooldown.
 #[derive(Clone, Default)]
@@ -237,7 +243,8 @@ impl Net {
         req: reqwest::RequestBuilder,
     ) -> reqwest::Result<reqwest::Response> {
         let (client, request) = req.build_split();
-        let request = request?;
+        // Every retry clone below inherits the timeout (D111).
+        let request = with_timeout(&self.cfg, request?);
         let url = request.url().clone();
         let method = request.method().clone();
         let key = origin_key(&url);
@@ -533,6 +540,20 @@ mod tests {
 
     fn u(s: &str) -> reqwest::Url {
         reqwest::Url::parse(s).unwrap()
+    }
+
+    /// O5/D111: the request carries the configured timeout.
+    #[test]
+    fn send_applies_the_configured_timeout() {
+        let cfg = NetConfig {
+            timeout: Duration::from_secs(7),
+            ..NetConfig::default()
+        };
+        let req = reqwest::Request::new(reqwest::Method::GET, u("https://h.example/"));
+        assert_eq!(
+            with_timeout(&cfg, req).timeout(),
+            Some(&Duration::from_secs(7))
+        );
     }
 
     #[test]

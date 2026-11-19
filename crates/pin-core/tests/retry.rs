@@ -193,6 +193,35 @@ async fn gives_up_after_4_attempts_with_existing_text() {
     fast(start);
 }
 
+/// O5/D111: `Net::send` applies `NetConfig::timeout` to every request: a
+/// server that answers after 5 s fails the lookup after ≈ 20 ms (the 2 s
+/// bound is the criterion; the client default is 30 s).
+#[tokio::test]
+async fn send_times_out_after_configured_timeout() {
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path(MANIFEST))
+        .respond_with(ResponseTemplate::new(200).set_delay(s(5)))
+        .mount(&server)
+        .await;
+    let cfg = NetConfig {
+        timeout: ms(20),
+        retry: RetryPolicy {
+            max_attempts: 1,
+            ..RetryPolicy::default()
+        },
+        ..NetConfig::default()
+    };
+    let client = client(&server, cfg);
+    let image = alpine();
+    let err = tokio::time::timeout(s(2), client.digest(&image))
+        .await
+        .expect("the configured timeout was not applied")
+        .unwrap_err();
+    let text = err.to_string();
+    assert!(text.starts_with("network error: "), "{text}");
+}
+
 #[tokio::test]
 async fn retry_after_over_cap_gives_up_at_once() {
     let start = Instant::now();

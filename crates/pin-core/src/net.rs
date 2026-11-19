@@ -208,12 +208,17 @@ impl fmt::Debug for Trace {
     }
 }
 
-/// Network configuration of one run: debug lines, retry policy, clock.
+/// Network configuration of one run: debug lines, retry policy, clock,
+/// the per-request HTTP timeout and the credential-helper timeout (O5).
 #[derive(Clone)]
 pub struct NetConfig {
     pub trace: Trace,
     pub retry: RetryPolicy,
     pub clock: Arc<dyn Clock>,
+    /// Total time of one HTTP request (`limits.http-timeout-secs`).
+    pub timeout: Duration,
+    /// One credential-helper run (`limits.helper-timeout-secs`).
+    pub helper_timeout: Duration,
 }
 
 impl Default for NetConfig {
@@ -222,6 +227,8 @@ impl Default for NetConfig {
             trace: Trace::default(),
             retry: RetryPolicy::default(),
             clock: Arc::new(SystemClock),
+            timeout: Duration::from_secs(keys::DEFAULT_HTTP_TIMEOUT_SECS),
+            helper_timeout: Duration::from_secs(keys::DEFAULT_HELPER_TIMEOUT_SECS),
         }
     }
 }

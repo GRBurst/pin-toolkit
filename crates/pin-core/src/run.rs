@@ -655,6 +655,7 @@ impl ResolverEnv {
         let mut loc = self.cred_locations.clone();
         loc.helper_env = loc.helper_env.without_values(tokens);
         Creds::load(self.home.as_deref(), &loc, |v| self.registry.get(v))
+            .with_helper_timeout(self.net.helper_timeout)
     }
 
     /// [`ResolverEnv::from_vars`] over the process environment (UTF-8
@@ -2192,6 +2193,52 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(user, "unset|unset|p");
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// O5/D111: `creds()` passes `net.helper_timeout` to the helper runner
+    /// (a `sleep 5` helper is killed after 1 ms; real wait ≈ 1 ms).
+    #[cfg(all(unix, feature = "oci"))]
+    #[tokio::test]
+    async fn creds_use_the_configured_helper_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+        let exe = std::env::current_exe().unwrap();
+        let home = exe
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("tmp")
+            .join(format!("pin-core-helper-timeout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(home.join(".docker")).unwrap();
+        std::fs::write(home.join(".docker/config.json"), r#"{"credsStore":"x"}"#).unwrap();
+        let helper = bin.join("docker-credential-x");
+        std::fs::write(&helper, "#!/bin/sh\nsleep 5\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = std::env::var("PATH").unwrap_or_default();
+        let dirs = std::iter::once(bin.clone())
+            .chain(std::env::split_paths(&tools).filter(|d| d.is_absolute()));
+        let search = std::env::join_paths(dirs).unwrap().into_string().unwrap();
+        let vars = vars(&[("HOME", home.to_str().unwrap()), ("PATH", &search)]);
+        let mut env = ResolverEnv::from_vars(&vars, None, BTreeSet::new()).unwrap();
+        env.net.helper_timeout = std::time::Duration::from_millis(1);
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = std::sync::Arc::clone(&lines);
+        let trace = crate::net::Trace::to(move |l| sink.lock().unwrap().push(l.to_string()));
+        let creds = env.creds();
+        let lookup = creds.lookup("h.test", "r", &trace);
+        let found = tokio::time::timeout(std::time::Duration::from_secs(2), lookup)
+            .await
+            .expect("the helper timeout was not applied");
+        assert!(found.is_none());
+        let lines = lines.lock().unwrap();
+        assert!(
+            lines.iter().any(|l| l.contains("timed out after")),
+            "{lines:?}"
+        );
         std::fs::remove_dir_all(&home).ok();
     }
 
