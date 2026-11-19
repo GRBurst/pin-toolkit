@@ -4,11 +4,14 @@ pub mod values;
 
 use std::path::Path;
 
-use pin_core::plugin::{Finding, KindSet, KindSpec, Plugin, PluginMeta, ScanError, Source};
+use pin_core::oci::pin_inline_image;
+use pin_core::plugin::{
+    Finding, KindSet, KindSpec, Plugin, PluginMeta, ScanError, Selection, Source,
+};
 use pin_core::report::{Notice, Status};
 use pin_core::run::Ctx;
 
-use crate::values::{ValuesTarget, discover};
+use crate::values::{ImageMap, ValuesTarget, discover};
 
 /// Kind id of the images in values files.
 pub const VALUES_IMAGE: &str = "values-image";
@@ -46,33 +49,92 @@ impl PluginMeta for Helm {
     }
 }
 
+impl Helm {
+    /// `discover` when `values-image` is on, else nothing.
+    fn found(text: &str, on: &KindSet, tag_digest: bool) -> Result<Vec<ValuesTarget>, ScanError> {
+        if on.contains(VALUES_IMAGE) {
+            discover(text, tag_digest)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
 impl Plugin for Helm {
     type Target = ValuesTarget;
 
     /// `discover` with the O2 default (`tag_digest` on), when `values-image`
     /// is on. `Err` = the file is not valid YAML (§6.9).
     fn scan(&self, _path: &Path, text: &str, on: &KindSet) -> Result<Vec<ValuesTarget>, ScanError> {
-        if on.contains(VALUES_IMAGE) {
-            discover(text, true)
-        } else {
-            Ok(Vec::new())
-        }
+        Self::found(text, on, true)
     }
 
-    async fn resolve(&self, _ctx: &Ctx, _src: &Source<'_>, _t: &ValuesTarget) -> Finding {
-        Finding {
-            line: 0,
-            kind: VALUES_IMAGE,
-            reference: String::new(),
-            old: String::new(),
-            new: None,
-            status: Status::Skipped,
-            reason: Some("todo".to_string()),
-            edits: Vec::new(),
-            follow_up: None,
-            notice: Notice::Plain,
+    /// `discover` with the selection's `tag_digest` (D143).
+    fn scan_selected(
+        &self,
+        _path: &Path,
+        text: &str,
+        sel: &Selection,
+    ) -> Result<Vec<ValuesTarget>, ScanError> {
+        Self::found(text, &sel.kinds, sel.tag_digest)
+    }
+
+    /// What `ignore` patterns match (§F.9): the string, the composed
+    /// reference of a map, the decoded or composed reference of a skip
+    /// (D154).
+    fn ignore_key(&self, t: &ValuesTarget) -> Option<String> {
+        Some(match t {
+            ValuesTarget::Inline { value, .. } => value.clone(),
+            ValuesTarget::Map(m) => m.reference.clone(),
+            ValuesTarget::Skip { reference, .. } => reference.clone(),
+        })
+    }
+
+    async fn resolve(&self, ctx: &Ctx, src: &Source<'_>, t: &ValuesTarget) -> Finding {
+        match t {
+            ValuesTarget::Inline {
+                line,
+                start,
+                end,
+                value,
+            } => pin_inline_image(ctx, src.text, *line, *start, *end, value, VALUES_IMAGE).await,
+            ValuesTarget::Map(m) => resolve_map(ctx, m).await,
+            ValuesTarget::Skip {
+                line,
+                reference,
+                old,
+                reason,
+                ..
+            } => skipped(finding(*line, reference, old), reason),
         }
     }
+}
+
+/// An unresolved finding of this plugin's kind, no edits.
+fn finding(line: usize, reference: &str, old: &str) -> Finding {
+    Finding {
+        line,
+        kind: VALUES_IMAGE,
+        reference: reference.to_string(),
+        old: old.to_string(),
+        new: None,
+        status: Status::Unresolved,
+        reason: None,
+        edits: Vec::new(),
+        follow_up: None,
+        notice: Notice::Plain,
+    }
+}
+
+fn skipped(mut f: Finding, reason: &str) -> Finding {
+    f.status = Status::Skipped;
+    f.reason = Some(reason.to_string());
+    f
+}
+
+/// The finding of an image map (T14).
+async fn resolve_map(_ctx: &Ctx, m: &ImageMap) -> Finding {
+    skipped(finding(m.line, &m.reference, &m.reference), "todo")
 }
 
 #[cfg(test)]
