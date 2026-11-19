@@ -588,26 +588,29 @@ async fn update_blocks_bump_to_a_new_tag() {
     );
 }
 
-// ── Final review L1: env/CLI values that weaken the guard warn ──
+// ── Final review L1, decision 21 (a): env/CLI values that weaken the guard warn ──
 
 /// The stderr line of `--accept-moved`.
-const ACCEPT_WEAKENS: &str = "pin-toolkit: warning: --accept-moved weakens the moved-tag guard for this run (block → warn)\n";
+const ACCEPT_WEAKENS: &str = "pin-toolkit: warning: --accept-moved weakens moved-tags.accept below the defaults and config files\n";
 
-/// The stderr line of an env variable set below its default.
-fn env_weakens(var: &str, value: &str, default: &str) -> String {
-    format!("pin-toolkit: warning: {var}={value} weakens the moved-tag guard (default {default})\n")
+/// The stderr line of a source (env variable or flag) that sets `key`
+/// weaker than the defaults and config files produce (no value named).
+fn env_weakens(var: &str, key: &str) -> String {
+    format!("pin-toolkit: warning: {var} weakens {key} below the defaults and config files\n")
 }
 
-/// One warning per env variable or CLI flag that sets an action weaker
-/// than its default, before the run's own lines; none for an equal or
-/// stronger value, none for the (reviewed) repository file; stdout and
-/// JSON never carry it.
+/// One warning per key whose env variable or CLI flag sets an action
+/// weaker than the defaults + repository file, before the run's own
+/// lines; none for an equal or stronger value, none for the (reviewed)
+/// repository file; stdout and JSON never carry it.
 #[tokio::test]
 async fn weakening_env_or_cli_warns() {
     let f = start_fakes().await;
-    let git_warn = env_weakens("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "warn", "block");
-    let git_quiet = env_weakens("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "quiet", "block");
-    let image_quiet = env_weakens("PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT", "quiet", "warn");
+    let git = env_weakens("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "moved-tags.git-exact");
+    let image = env_weakens(
+        "PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT",
+        "moved-tags.image-exact",
+    );
     type Row = (
         &'static str,
         &'static [&'static str],
@@ -622,7 +625,7 @@ async fn weakening_env_or_cli_warns() {
             &[],
             &[("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "warn")],
             None,
-            vec![git_warn.clone()],
+            vec![git.clone()],
         ),
         (
             "git-quiet-image-quiet",
@@ -632,7 +635,7 @@ async fn weakening_env_or_cli_warns() {
                 ("PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT", "quiet"),
             ],
             None,
-            vec![git_quiet, image_quiet.clone()],
+            vec![git.clone(), image.clone()],
         ),
         (
             "equal-or-stronger",
@@ -657,13 +660,27 @@ async fn weakening_env_or_cli_warns() {
             &["--accept-moved"],
             &[("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "warn")],
             None,
-            vec![git_warn, ACCEPT_WEAKENS.to_string()],
+            vec![git, ACCEPT_WEAKENS.to_string()],
         ),
         (
             "repo-file",
             &[],
             &[],
             Some("version = 1\n[moved-tags]\ngit-exact = \"quiet\"\nimage-exact = \"quiet\"\n"),
+            vec![],
+        ),
+        (
+            "env-below-repo",
+            &[],
+            &[("PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT", "warn")],
+            Some("version = 1\n[moved-tags]\nimage-exact = \"block\"\n"),
+            vec![image],
+        ),
+        (
+            "env-above-repo",
+            &[],
+            &[("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "warn")],
+            Some("version = 1\n[moved-tags]\ngit-exact = \"quiet\"\n"),
             vec![],
         ),
     ];
@@ -678,7 +695,7 @@ async fn weakening_env_or_cli_warns() {
             let got: Vec<&str> = out
                 .stderr
                 .split_inclusive('\n')
-                .filter(|l| l.contains("weakens the moved-tag guard"))
+                .filter(|l| l.contains(" weakens "))
                 .collect();
             assert_eq!(got, want, "{name} json={json}: {}", out.stderr);
             assert!(

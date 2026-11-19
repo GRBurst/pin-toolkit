@@ -220,8 +220,9 @@ async fn run_mode(
         }
         return Ok(());
     }
-    // Final review L1: a run names every env/CLI value that weakens the
-    // moved-tag guard (stderr only; never stdout or JSON).
+    // Final review L1, decision 21 (a): a run names every env/CLI value
+    // that weakens a guard below the files and defaults (stderr only;
+    // never stdout or JSON).
     for w in config::guard_weakened(&loaded.layers) {
         out.stderr.push_str(&format!("pin-toolkit: warning: {w}\n"));
     }

@@ -792,12 +792,21 @@ later layer is the higher one.
 
 - `--accept-moved` with `moved-tags`: it turns a `block` into `warn` for
   one run; the other values of `moved-tags` still apply.
-- An env value wins over the repository file (env is a higher layer). Only a
-  `PIN_TOOLKIT_MOVED_TAGS_*` value weaker than its default (and `--accept-moved`) is named on stderr.
-  An env value weaker than the repository file but not weaker than the default
-  (repo `image-exact = "block"`, env `warn`) is silent, and so are the
-  release-age settings from env or CLI (`PIN_TOOLKIT_MIN_AGE_DAYS=0`,
-  `--min-age-days 0`, `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN=allow`). <!-- K.T19c: update when weakening warnings cover all security keys -->
+- An env value wins over the repository file (env is a higher layer). An
+  env or CLI value of a supply-chain guard key (class P: `pin.min-age-days`,
+  `pin.release-age-unknown`, `pin.release-age-undated`, `moved-tags.git-exact`,
+  `moved-tags.image-exact`, `moved-tags.floating`, `--accept-moved`) that is
+  weaker than the value the defaults and the config files give is named once
+  on stderr, with the key and the variable or flag that set it, never the
+  value: repo `image-exact = "block"` with `PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT=warn`
+  prints
+  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT weakens moved-tags.image-exact below the defaults and config files`.
+  Weaker is a lower `min-age-days`, `allow` instead of `block`, an action
+  lower in `block` > `warn` > `quiet`, `--accept-moved`, and for
+  `release-age-undated` the value that lets an undated tag pass
+  (`commit-date` when `release-age-unknown` is `block`, `unknown` when it
+  is `allow`). When the flag and the variable both set a key, the flag
+  wins and is the one named.
 - `pin.release-age-undated = "commit-date"` dates a GitLab tag that has
   no other date; `unknown` leaves it to `pin.release-age-unknown`.
 - `pin.release-age-releases = false` with `pin.release-age-unknown = "block"`:
@@ -840,9 +849,9 @@ Every supported `PIN_TOOLKIT_*` variable is listed in the Env column of the
   `PIN_TOOLKIT_MOVED_TAGS_FLOATING` **can weaken the guard** for every pipeline
   that sees them (a CI/CD variable reaches every job):
   `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=quiet` re-pins moved git version tags with
-  no visible output. Each value weaker than its default is named on
-  stderr on every run, e.g.
-  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=warn weakens the moved-tag guard (default block)`;
+  no visible output. Each value weaker than what the defaults and the
+  config files give is named on stderr on every run, e.g.
+  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT weakens moved-tags.git-exact below the defaults and config files`;
   `pin-toolkit config show --origin` shows where each value came from.
 - Any other `PIN_TOOLKIT_*` variable only warns, exit unaffected
   (GitLab exports every CI/CD variable to the job):
@@ -1017,12 +1026,13 @@ with a short version of this section.
   release-age guard is off until `pin.min-age-days` is above `0`
   ([Release age guard](#release-age-guard)).
 - Environment variables reach every job of a CI pipeline. A run names on
-  stderr each `PIN_TOOLKIT_MOVED_TAGS_*` value that is weaker than its default,
-  e.g.
-  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=warn weakens the moved-tag guard (default block)`;
-  `--accept-moved` is named the same way, for that run. Other weakenings are
-  silent (see [Interactions](#interactions)); `config show --origin` shows where
-  each value came from. <!-- K.T19c: update when weakening warnings cover all security keys -->
+  stderr each environment variable or flag that sets a guard key (class P)
+  weaker than the defaults and the config files do — the key and the
+  variable or flag, never the value — e.g.
+  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT weakens moved-tags.git-exact below the defaults and config files`;
+  `--accept-moved` is named the same way, for that run (see
+  [Interactions](#interactions)). A value from a config file is not named;
+  `config show --origin` shows where each value came from.
 - A repository file is committed and reviewed with the code, so it cannot
   bind a credential or set the primary host.
 
@@ -1340,11 +1350,12 @@ rules = [
   set in CI, it would switch the guard off for every pipeline.
 - **Weakening is named.** The env variables (below) and `--accept-moved`
   can weaken the guard; the env variables do it for every pipeline that
-  sees them. Each env value weaker than its default (`block` > `warn` >
-  `quiet`) and `--accept-moved` print one warning first on stderr (never
-  on stdout or in JSON):
-  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=warn weakens the moved-tag guard (default block)`,
-  `pin-toolkit: warning: --accept-moved weakens the moved-tag guard for this run (block → warn)`.
+  sees them. Each env value weaker than what the defaults and the
+  repository file give (`block` > `warn` > `quiet`) and `--accept-moved`
+  print one warning first on stderr (never on stdout or in JSON), naming
+  the variable or flag and the key, not the value:
+  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT weakens moved-tags.git-exact below the defaults and config files`,
+  `pin-toolkit: warning: --accept-moved weakens moved-tags.accept below the defaults and config files`.
   The repository file is reviewed with the code and prints nothing;
   `pin-toolkit config show --origin` shows where each value came from.
 - **`-v`/`--verbose`** (or `PIN_TOOLKIT_VERBOSITY=verbose`) prints the

@@ -411,44 +411,105 @@ pub fn origins_of(layers: &[(Origin, Layer)], set: impl Fn(&Layer) -> bool) -> V
         .collect()
 }
 
-/// The stderr warnings for env and CLI values that weaken the moved-tag
-/// guard (final review L1), in that order: each `PIN_TOOLKIT_MOVED_TAGS_*`
-/// set weaker than its `pin_core::moved` default, then `--accept-moved`.
-/// A CI/CD variable applies to every pipeline unseen, so it is named; the
-/// repository file is reviewed with the code and stays silent (D81).
+/// One security-relevant key (class `Guard` in `pin_core::keys::KEYS`
+/// with an env or CLI layer): whether a layer sets it, and whether one
+/// folded configuration is weaker than another for it.
+struct GuardCheck {
+    name: &'static str,
+    set: fn(&Layer) -> bool,
+    /// `eff` lets more through than `lower` for this key.
+    weaker: fn(eff: &Effective, lower: &Effective) -> bool,
+}
+
+/// How strict `pin.release-age-undated` is under `unknown`: with
+/// `release-age-unknown = block`, `unknown` blocks an undated tag and
+/// `commit-date` (author-controlled) can let it pass; with `allow`,
+/// `unknown` lets it pass and `commit-date` can still block it.
+fn undated_rank(u: Undated, unknown: AgePolicy) -> u8 {
+    match (u, unknown) {
+        (Undated::Unknown, AgePolicy::Block) | (Undated::CommitDate, AgePolicy::Allow) => 1,
+        _ => 0,
+    }
+}
+
+/// The [`GuardCheck`]s, in registry order (`guard_checks_cover_the_guard_keys`).
+const GUARD_CHECKS: &[GuardCheck] = &[
+    GuardCheck {
+        name: keys::name::PIN_MIN_AGE_DAYS,
+        set: |l| l.min_age_days.is_some(),
+        weaker: |e, l| e.update.min_age_days < l.update.min_age_days,
+    },
+    GuardCheck {
+        name: keys::name::PIN_RELEASE_AGE_UNKNOWN,
+        set: |l| l.unknown_age.is_some(),
+        weaker: |e, l| {
+            e.update.unknown_age == AgePolicy::Allow && l.update.unknown_age == AgePolicy::Block
+        },
+    },
+    GuardCheck {
+        name: keys::name::PIN_RELEASE_AGE_UNDATED,
+        set: |l| l.undated.is_some(),
+        // Both under the effective `release-age-unknown`: only this key's
+        // change is judged here.
+        weaker: |e, l| {
+            let unknown = e.update.unknown_age;
+            undated_rank(e.update.undated, unknown) < undated_rank(l.update.undated, unknown)
+        },
+    },
+    GuardCheck {
+        name: keys::name::MOVED_TAGS_GIT_EXACT,
+        set: |l| l.moved_git_exact.is_some(),
+        weaker: |e, l| e.moved.git_exact.weaker_than(l.moved.git_exact),
+    },
+    GuardCheck {
+        name: keys::name::MOVED_TAGS_IMAGE_EXACT,
+        set: |l| l.moved_image_exact.is_some(),
+        weaker: |e, l| e.moved.image_exact.weaker_than(l.moved.image_exact),
+    },
+    GuardCheck {
+        name: keys::name::MOVED_TAGS_FLOATING,
+        set: |l| l.moved_floating.is_some(),
+        weaker: |e, l| e.moved.floating.weaker_than(l.moved.floating),
+    },
+    GuardCheck {
+        name: keys::name::MOVED_TAGS_ACCEPT,
+        set: |l| l.accept_moved.is_some(),
+        weaker: |e, l| e.moved.accept && !l.moved.accept,
+    },
+];
+
+/// The stderr warnings for env and CLI values that weaken a supply-chain
+/// guard (final review L1, decision 21 a): one per security-relevant key
+/// (`GUARD_CHECKS`, registry order) whose effective value is weaker than
+/// the value the defaults, the global file and the repository file
+/// produce. It names the key and the source that won (the env variable or
+/// the flag), never a value. A CI/CD variable applies to every pipeline
+/// unseen, so it is named; the files are reviewed and stay silent (D81).
 pub fn guard_weakened(layers: &[(Origin, Layer)]) -> Vec<String> {
-    use pin_core::moved::{DEFAULT_FLOATING, DEFAULT_GIT_EXACT, DEFAULT_IMAGE_EXACT};
+    let high = |o: &Origin| matches!(o, Origin::Env | Origin::Cli);
+    let files: Vec<Layer> = layers
+        .iter()
+        .filter(|(o, _)| !high(o))
+        .map(|(_, l)| l.clone())
+        .collect();
+    let all: Vec<Layer> = layers.iter().map(|(_, l)| l.clone()).collect();
+    let (lower, eff) = (Effective::fold(&files), Effective::fold(&all));
     let mut out = Vec::new();
-    for (origin, l) in layers {
-        match origin {
-            Origin::Env => {
-                let settings = [
-                    (
-                        env::MOVED_TAGS_GIT_EXACT,
-                        l.moved_git_exact,
-                        DEFAULT_GIT_EXACT,
-                    ),
-                    (
-                        env::MOVED_TAGS_IMAGE_EXACT,
-                        l.moved_image_exact,
-                        DEFAULT_IMAGE_EXACT,
-                    ),
-                    (env::MOVED_TAGS_FLOATING, l.moved_floating, DEFAULT_FLOATING),
-                ];
-                for (var, value, default) in settings {
-                    if let Some(v) = value.filter(|v| v.weaker_than(default)) {
-                        out.push(format!(
-                            "{var}={} weakens the moved-tag guard (default {})",
-                            v.as_str(),
-                            default.as_str()
-                        ));
-                    }
-                }
-            }
-            Origin::Cli if l.accept_moved == Some(true) => out.push(
-                "--accept-moved weakens the moved-tag guard for this run (block → warn)".into(),
-            ),
-            _ => {}
+    for c in GUARD_CHECKS {
+        if !(c.weaker)(&eff, &lower) {
+            continue;
+        }
+        let key = keys::get(c.name).expect("guard checks name registry keys");
+        let source = match layers.iter().rev().find(|(_, l)| (c.set)(l)) {
+            Some((Origin::Env, _)) => key.env,
+            Some((Origin::Cli, _)) => key.flags.first().copied(),
+            _ => None,
+        };
+        if let Some(source) = source {
+            out.push(format!(
+                "{source} weakens {} below the defaults and config files",
+                c.name
+            ));
         }
     }
     out
@@ -1783,6 +1844,316 @@ mod tests {
         for (text, path) in rows {
             let want = format!("{path}: control characters are not allowed");
             assert_eq!(check(text), Err(want), "{text}");
+        }
+    }
+
+    /// Decision 21 (a): the security-relevant keys (class `Guard` with an
+    /// env or CLI layer) are exactly the keys `guard_weakened` compares,
+    /// in registry order.
+    #[test]
+    fn guard_checks_cover_the_guard_keys() {
+        use keys::{Class, KEYS, Layers};
+        let want: Vec<&str> = KEYS
+            .iter()
+            .filter(|k| k.class == Class::Guard)
+            .filter(|k| k.layers.has(Layers::ENV) || k.layers.has(Layers::CLI))
+            .map(|k| k.name)
+            .collect();
+        assert!(want.len() >= 7, "{want:?}");
+        let got: Vec<&str> = GUARD_CHECKS.iter().map(|c| c.name).collect();
+        assert_eq!(got, want);
+    }
+
+    /// Decision 21 (a): one warning per guard key whose env or CLI value
+    /// is weaker than what defaults + global + repo produced, naming the
+    /// key and the source that won (env var or flag), never a value; none
+    /// when the winning value is equal or stronger, or comes from a file.
+    #[test]
+    fn guard_weakened_compares_with_the_lower_layers() {
+        use MoveAction::{Block, Quiet, Warn};
+        use keys::name;
+        let w = |src: &str, key: &str| {
+            format!("{src} weakens {key} below the defaults and config files")
+        };
+        let l = Layer::default;
+        type Row = (&'static str, Vec<(Origin, Layer)>, Vec<String>);
+        let rows: Vec<Row> = vec![
+            ("nothing set", vec![], vec![]),
+            (
+                "env below the default",
+                vec![(
+                    Origin::Env,
+                    Layer {
+                        moved_git_exact: Some(Warn),
+                        ..l()
+                    },
+                )],
+                vec![w(
+                    "PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT",
+                    name::MOVED_TAGS_GIT_EXACT,
+                )],
+            ),
+            (
+                "env below the repo, not below the default",
+                vec![
+                    (
+                        Origin::Repo,
+                        Layer {
+                            moved_image_exact: Some(Block),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Env,
+                        Layer {
+                            moved_image_exact: Some(Warn),
+                            ..l()
+                        },
+                    ),
+                ],
+                vec![w(
+                    "PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT",
+                    name::MOVED_TAGS_IMAGE_EXACT,
+                )],
+            ),
+            (
+                "env above the repo, below the default",
+                vec![
+                    (
+                        Origin::Repo,
+                        Layer {
+                            moved_git_exact: Some(Quiet),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Env,
+                        Layer {
+                            moved_git_exact: Some(Warn),
+                            ..l()
+                        },
+                    ),
+                ],
+                vec![],
+            ),
+            (
+                "repo below the default is not named",
+                vec![(
+                    Origin::Repo,
+                    Layer {
+                        moved_git_exact: Some(Quiet),
+                        ..l()
+                    },
+                )],
+                vec![],
+            ),
+            (
+                "env equal to the default",
+                vec![(
+                    Origin::Env,
+                    Layer {
+                        moved_floating: Some(Quiet),
+                        ..l()
+                    },
+                )],
+                vec![],
+            ),
+            (
+                "env min-age below the repo",
+                vec![
+                    (
+                        Origin::Repo,
+                        Layer {
+                            min_age_days: Some(7),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Env,
+                        Layer {
+                            min_age_days: Some(0),
+                            ..l()
+                        },
+                    ),
+                ],
+                vec![w("PIN_TOOLKIT_MIN_AGE_DAYS", name::PIN_MIN_AGE_DAYS)],
+            ),
+            (
+                "cli wins: the flag is named once",
+                vec![
+                    (
+                        Origin::Repo,
+                        Layer {
+                            min_age_days: Some(7),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Env,
+                        Layer {
+                            min_age_days: Some(0),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Cli,
+                        Layer {
+                            min_age_days: Some(3),
+                            ..l()
+                        },
+                    ),
+                ],
+                vec![w("--min-age-days", name::PIN_MIN_AGE_DAYS)],
+            ),
+            (
+                "cli restores the repo value",
+                vec![
+                    (
+                        Origin::Repo,
+                        Layer {
+                            min_age_days: Some(7),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Env,
+                        Layer {
+                            min_age_days: Some(0),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Cli,
+                        Layer {
+                            min_age_days: Some(7),
+                            ..l()
+                        },
+                    ),
+                ],
+                vec![],
+            ),
+            (
+                "env allow below repo block",
+                vec![
+                    (
+                        Origin::Repo,
+                        Layer {
+                            unknown_age: Some(AgePolicy::Block),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Env,
+                        Layer {
+                            unknown_age: Some(AgePolicy::Allow),
+                            ..l()
+                        },
+                    ),
+                ],
+                vec![w(
+                    "PIN_TOOLKIT_RELEASE_AGE_UNKNOWN",
+                    name::PIN_RELEASE_AGE_UNKNOWN,
+                )],
+            ),
+            (
+                "env commit-date while unknown ages block",
+                vec![
+                    (
+                        Origin::Repo,
+                        Layer {
+                            unknown_age: Some(AgePolicy::Block),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Env,
+                        Layer {
+                            undated: Some(Undated::CommitDate),
+                            ..l()
+                        },
+                    ),
+                ],
+                vec![w(
+                    "PIN_TOOLKIT_RELEASE_AGE_UNDATED",
+                    name::PIN_RELEASE_AGE_UNDATED,
+                )],
+            ),
+            (
+                "env commit-date while unknown ages pass",
+                vec![(
+                    Origin::Env,
+                    Layer {
+                        undated: Some(Undated::CommitDate),
+                        ..l()
+                    },
+                )],
+                vec![],
+            ),
+            (
+                "env unknown while unknown ages pass",
+                vec![
+                    (
+                        Origin::Repo,
+                        Layer {
+                            undated: Some(Undated::CommitDate),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Env,
+                        Layer {
+                            undated: Some(Undated::Unknown),
+                            ..l()
+                        },
+                    ),
+                ],
+                vec![w(
+                    "PIN_TOOLKIT_RELEASE_AGE_UNDATED",
+                    name::PIN_RELEASE_AGE_UNDATED,
+                )],
+            ),
+            (
+                "accept-moved",
+                vec![(
+                    Origin::Cli,
+                    Layer {
+                        accept_moved: Some(true),
+                        ..l()
+                    },
+                )],
+                vec![w("--accept-moved", name::MOVED_TAGS_ACCEPT)],
+            ),
+            (
+                "registry order, one per key",
+                vec![
+                    (
+                        Origin::Env,
+                        Layer {
+                            moved_git_exact: Some(Quiet),
+                            min_age_days: Some(0),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Cli,
+                        Layer {
+                            accept_moved: Some(true),
+                            min_age_days: Some(0),
+                            ..l()
+                        },
+                    ),
+                ],
+                vec![
+                    w(
+                        "PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT",
+                        name::MOVED_TAGS_GIT_EXACT,
+                    ),
+                    w("--accept-moved", name::MOVED_TAGS_ACCEPT),
+                ],
+            ),
+        ];
+        for (what, layers, want) in rows {
+            assert_eq!(guard_weakened(&layers), want, "{what}");
         }
     }
 }
