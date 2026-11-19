@@ -18,6 +18,7 @@ use self::global::HostBinding;
 pub mod env;
 pub mod global;
 pub mod repo;
+pub mod schema;
 pub mod value;
 
 /// The default `--concurrency` (the registry's, as `usize`).

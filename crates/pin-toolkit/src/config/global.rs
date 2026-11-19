@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use pin_core::keys::{self, Kind, MAX_CONCURRENCY, name};
 use pin_core::run::{normalise_host, valid_gitlab_host};
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -16,7 +17,7 @@ use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, limit_opt, toml_err
 /// One `[hosts."<host>"]` binding (spec §7.3), exactly one shape per
 /// `kind`. Env-var NAMES (and a CA file path) only: secret values are
 /// never read or stored here, the generated file may be world-readable.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "kebab-case",
@@ -69,10 +70,11 @@ impl HostBinding {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct GlobalFile {
     #[serde(rename = "version")]
+    #[schemars(schema_with = "super::schema::version_schema")]
     _version: IgnoredAny,
     json: Option<bool>,
     concurrency: Option<u64>,
@@ -83,9 +85,14 @@ struct GlobalFile {
     limits: Option<LimitsTable>,
 }
 
+/// The structure of the global file (`config schema --global`, D115).
+pub(super) fn schema(g: schemars::SchemaGenerator) -> schemars::Schema {
+    g.into_root_schema_for::<GlobalFile>()
+}
+
 /// `[limits]` (spec §7.2): global file only. Read as wide integers, then
 /// checked by [`limit_opt`] (1 to the key's maximum).
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct LimitsTable {
     tag_list_pages: Option<u64>,
@@ -101,7 +108,7 @@ struct LimitsTable {
 }
 
 /// `[walk]` in the global and the repo file (M1): `gitignore` only.
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WalkTable {
     pub gitignore: Option<bool>,

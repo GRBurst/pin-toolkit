@@ -71,6 +71,15 @@ pub enum ConfigCmd {
         repo: bool,
         file: PathBuf,
     },
+    /// Print the JSON Schema of a config file (offline)
+    Schema {
+        /// The global config file's schema
+        #[arg(long, conflicts_with = "repo")]
+        global: bool,
+        /// The repository config file's schema (the default)
+        #[arg(long)]
+        repo: bool,
+    },
 }
 
 /// The §6.6 options; each is one config field (or a CLI-only switch).
@@ -147,6 +156,10 @@ pub enum Mode {
     ConfigCheck {
         global: bool,
     },
+    /// `config schema` (`global`: `--global`, else the repo file's).
+    ConfigSchema {
+        global: bool,
+    },
 }
 
 impl Cli {
@@ -173,6 +186,9 @@ impl Cli {
             Some(Cmd::Config {
                 cmd: ConfigCmd::Check { global, .. },
             }) => Mode::ConfigCheck { global },
+            Some(Cmd::Config {
+                cmd: ConfigCmd::Schema { global, .. },
+            }) => Mode::ConfigSchema { global },
         }
     }
 
@@ -973,6 +989,28 @@ mod tests {
         let (cli, mode) = parsed(&["config", "show", "--only", "gitlab-ci"]);
         assert_eq!(mode, Mode::Config { origin: false });
         assert_eq!(cli.opts.only, Some(vec!["gitlab-ci".to_string()]));
+    }
+
+    /// K.T17: `config schema` defaults to the repo file; `--global` and
+    /// `--repo` conflict.
+    #[test]
+    fn config_schema_mode_parses() {
+        let global = |argv: &[&str]| match parsed(argv).1 {
+            Mode::ConfigSchema { global } => global,
+            m => panic!("{argv:?}: {m:?}"),
+        };
+        assert!(!global(&["config", "schema"]));
+        assert!(!global(&["config", "schema", "--repo"]));
+        assert!(global(&["config", "schema", "--global"]));
+        for argv in [
+            &["config", "schema", "--global", "--repo"][..],
+            &["config", "schema", "x"],
+        ] {
+            assert!(
+                parse(&os(&[&["pin-toolkit"][..], argv].concat())).is_err(),
+                "{argv:?}"
+            );
+        }
     }
 
     #[test]

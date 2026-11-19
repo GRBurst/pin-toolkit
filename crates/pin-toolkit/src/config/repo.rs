@@ -10,6 +10,7 @@ use pin_core::keys::{self, Key, Layers, name};
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
 use pin_core::run::{AgePolicy, Undated};
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -32,10 +33,11 @@ pub fn global_only() -> Vec<&'static str> {
     out
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RepoFile {
     #[serde(rename = "version")]
+    #[schemars(schema_with = "super::schema::version_schema")]
     _version: IgnoredAny,
     walk: Option<super::global::WalkTable>,
     pin: Option<PinTable>,
@@ -44,8 +46,13 @@ struct RepoFile {
     plugins: Option<PluginsTable>,
 }
 
+/// The structure of the repository file (`config schema --repo`, D115).
+pub(super) fn schema(g: schemars::SchemaGenerator) -> schemars::Schema {
+    g.into_root_schema_for::<RepoFile>()
+}
+
 /// `[moved-tags]` (M4b-3, D81; K rename).
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct MovedTagsTable {
     git_exact: Option<ActionValue>,
@@ -54,7 +61,7 @@ struct MovedTagsTable {
     rules: Option<Vec<RuleTable>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RuleTable {
     #[serde(rename = "match")]
@@ -62,7 +69,7 @@ struct RuleTable {
     action: ActionValue,
 }
 
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize, Clone, Copy, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum ActionValue {
     Block,
@@ -81,7 +88,7 @@ impl From<ActionValue> for MoveAction {
 }
 
 /// `[pin]`: the update and release-age scalars (§D.1 rows 16-21; K).
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct PinTable {
     update: Option<bool>,
@@ -92,14 +99,14 @@ struct PinTable {
     release_age_undated: Option<UndatedValue>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 enum UndatedValue {
     Unknown,
     CommitDate,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum AgeValue {
     Allow,
@@ -107,7 +114,7 @@ enum AgeValue {
 }
 
 /// One field per [`KNOWN`] id (unknown ids are rejected by the pre-pass).
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PluginsTable {
     #[serde(rename = "gitlab-ci")]
@@ -117,7 +124,7 @@ struct PluginsTable {
     github_actions: Option<GithubActionsTable>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct GitlabCiTable {
     run: Option<bool>,
@@ -131,7 +138,7 @@ struct GitlabCiTable {
     image_paths: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct HelmTable {
     run: Option<bool>,
@@ -145,7 +152,7 @@ struct HelmTable {
     aliases: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct GithubActionsTable {
     run: Option<bool>,

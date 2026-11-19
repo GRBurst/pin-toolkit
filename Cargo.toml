@@ -32,3 +32,5 @@ toml = "0.9"
 ignore = "0.4"
 globset = "0.4"
 regex = "1"
+# `config schema` (K, D115): JSON Schema structure from the serde types.
+schemars = "1"
