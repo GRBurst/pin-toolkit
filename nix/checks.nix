@@ -26,8 +26,8 @@ let
   plugins =
     {
       plugins-none = pkg.override { plugins = [ ]; };
-      # the all-plugins package (Cachix path) gets its own layout check, not only
-      # through the per-plugin ones that coincide with it while there is one plugin
+      # the all-plugins package (Cachix path) gets its own layout check: with more
+      # than one plugin no per-plugin build coincides with it
       plugins-all = pkg;
     }
     // lib.genAttrs' allPlugins (p: lib.nameValuePair "plugins-${p}" (pkg.override { plugins = [ p ]; }));
@@ -44,6 +44,7 @@ let
   }).config;
   full = hmConfig { programs.pin-toolkit.settings = { concurrency = 4; hosts."gitlab.example.com" = { kind = "gitlab"; token-env = "GITLAB_EXAMPLE_TOKEN"; }; }; };
   trimmed = hmConfig { programs.pin-toolkit.plugins.gitlab-ci.enable = false; };
+  noPlugins = hmConfig { programs.pin-toolkit.plugins = { gitlab-ci.enable = false; helm.enable = false; }; };
   # The bare module on stub options (HM's own evaluation only throws failed
   # assertions; this can read their messages and the generated file's recipe).
   stubEval = pkgs': extra:
@@ -157,14 +158,16 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
   pin-toolkit =
     assert lib.assertMsg ((pkgs.extend self.overlays.default).pin-toolkit.drvPath == pkg.drvPath) "overlays.default: different derivation";
     assert lib.assertMsg (!(builtins.tryEval (pkg.override { plugins = [ "no-such-plugin" ]; }).drvPath).success) "unknown plugin accepted";
-    assert lib.assertMsg ((pkg.override { plugins = [ "gitlab-ci" "gitlab-ci" ]; }).drvPath == pkg.drvPath) "duplicate plugins: must be the same derivation";
+    assert lib.assertMsg ((pkg.override { plugins = [ "gitlab-ci" "helm" "gitlab-ci" ]; }).drvPath == pkg.drvPath) "duplicate plugins: must be the same derivation";
+    assert lib.assertMsg ((pkg.override { plugins = [ "helm" "gitlab-ci" ]; }).drvPath == pkg.drvPath) "plugin order: same derivation";
     pkg;
   hm-module =
     # derivation == compares outPath: the all-plugins finalPackage is the Cachix-cached store path
     assert lib.assertMsg (full.programs.pin-toolkit.finalPackage.outPath == pkg.outPath) "all plugins enabled: finalPackage must be the flake default";
     assert lib.assertMsg ((hmConfig { imports = [ self.homeModules.default ]; }).programs.pin-toolkit.finalPackage.outPath == pkg.outPath) "both module aliases imported: must deduplicate (key)";
     assert lib.assertMsg ((hmConfig { programs.pin-toolkit.enable = lib.mkForce false; }).programs.pin-toolkit.finalPackage.outPath == pkg.outPath) "disabled: finalPackage still readable";
-    assert lib.assertMsg (trimmed.programs.pin-toolkit.finalPackage.passthru.plugins == [ ]) "gitlab-ci disabled: trimmed build";
+    assert lib.assertMsg (trimmed.programs.pin-toolkit.finalPackage.passthru.plugins == [ "helm" ]) "gitlab-ci disabled: trimmed build";
+    assert lib.assertMsg (noPlugins.programs.pin-toolkit.finalPackage.passthru.plugins == [ ]) "every plugin disabled: no-plugin build";
     assert lib.assertMsg (failedAssertions { } == [ ]) "default module config: no failed assertion";
     assert lib.assertMsg (lib.any (lib.hasInfix "enabled but not in programs.pin-toolkit.package") (failedAssertions { programs.pin-toolkit.package = pkg.override { plugins = [ ]; }; })) "enabled plugin not in package: assertion message";
     assert lib.assertMsg (!settingsFail (host { kind = "gitlab"; token-env = "GITLAB_EXAMPLE_TOKEN"; })) "control: a host with a variable name evaluates";
@@ -277,7 +280,9 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
       for f in "" oci gitlab yaml oci,gitlab,test-support; do
         cargo clippy --profile release --locked -p pin-core --no-default-features ''${f:+--features "$f"} --all-targets -- -D warnings
       done
-      cargo clippy --profile release --locked -p pin-toolkit --no-default-features --all-targets -- -D warnings
+      for f in "" helm gitlab-ci; do
+        cargo clippy --profile release --locked -p pin-toolkit --no-default-features ''${f:+--features "$f"} --all-targets -- -D warnings
+      done
     '';
     installPhaseCommand = "mkdir -p $out";
   });
@@ -285,8 +290,8 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
     pnameSuffix = "-d38";
     doInstallCargoArtifacts = false;
     buildPhaseCargoCommand = ''
-      cargo check --profile release --locked -p pin-gitlab-ci -p pin-toolkit
-      for p in pin-gitlab-ci pin-toolkit; do
+      cargo check --profile release --locked -p pin-gitlab-ci -p pin-helm -p pin-toolkit
+      for p in pin-gitlab-ci pin-helm pin-toolkit; do
         t=$(cargo tree --locked -p "$p" -e normal,build -f '{p} {f}')
         if grep -q 'pin-core.*test-support' <<< "$t"; then
           echo "D38: a normal dependency of $p enables pin-core/test-support"; exit 1

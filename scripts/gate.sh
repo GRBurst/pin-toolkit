@@ -53,11 +53,19 @@ for f in "" "oci" "gitlab" "yaml" "oci,gitlab,test-support"; do
     cargo clippy --locked -p pin-core --no-default-features ${f:+--features "$f"} --all-targets -- -D warnings
 done
 
-# pin-toolkit without plugins.
-step "clippy pin-toolkit --no-default-features" nd-clippy \
-  cargo clippy --locked -p pin-toolkit --no-default-features --all-targets -- -D warnings
-cargo test --locked -p pin-toolkit --no-default-features > .tmp/gate-nd-test.log 2>&1 || fail=1
-grep -E '^test result' .tmp/gate-nd-test.log | awk '{p+=$4; f+=$6} END {print "tests pin-toolkit --no-default-features passed", p, "failed", f}'
+# pin-toolkit without plugins, and with each plugin alone.
+for f in "" helm gitlab-ci; do
+  step "clippy pin-toolkit --no-default-features${f:+ --features $f}" "nd${f:+-$f}-clippy" \
+    cargo clippy --locked -p pin-toolkit --no-default-features ${f:+--features "$f"} --all-targets -- -D warnings
+  INSTA_UPDATE=no cargo test --locked -p pin-toolkit --no-default-features ${f:+--features "$f"} \
+    > ".tmp/gate-nd${f:+-$f}-test.log" 2>&1 || fail=1
+  grep -E '^test result' ".tmp/gate-nd${f:+-$f}-test.log" \
+    | awk -v leg="--no-default-features${f:+ --features $f}" '{p+=$4; f+=$6} END {print "tests pin-toolkit", leg, "passed", p, "failed", f}'
+done
+
+# pin-helm alone (its own dev-dependency features, not the workspace union).
+INSTA_UPDATE=no cargo test --locked -p pin-helm > .tmp/gate-helm-test.log 2>&1 || fail=1
+grep -E '^test result' .tmp/gate-helm-test.log | awk '{p+=$4; f+=$6} END {print "tests pin-helm passed", p, "failed", f}'
 
 # D38: raw registry/GitLab clients unreachable from plugin and binary code
 # (dev-dependency features are not unified by `cargo check -p`), and no
