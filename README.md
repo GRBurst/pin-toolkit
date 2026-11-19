@@ -234,7 +234,7 @@ are not built yet (`pin-toolkit plugins` shows the state of each).
 
 | Plugin | State | Pins |
 |---|---|---|
-| [gitlab-ci](#plugin-gitlab-ci) | built | images and services to digests, components and includes to commit SHAs |
+| [gitlab-ci](#plugin-gitlab-ci) | built | images, services and OCI Helm charts in script lines to digests, components and includes to commit SHAs |
 | [helm](#plugin-helm) | known, not built | Chart.yaml dependencies, values images, helmfile releases (planned) |
 | [github-actions](#plugin-github-actions) | known, not built | actions, docker-action, container (planned) |
 
@@ -393,8 +393,8 @@ text or forge report lines. The stderr lines (per-file errors, warnings,
 fatal errors) do the same; a multi-line fatal error keeps its line breaks.
 The JSON report keeps the values unchanged (JSON escapes them itself).
 
-Kinds of the gitlab-ci plugin: `image`, `service`, `component`, `include`
-(`helm-oci` is accepted in config and `--kind` but has no targets until M7).
+Kinds of the gitlab-ci plugin: `image`, `service`, `component`, `include`,
+`helm-oci` (see [Helm charts in scripts](#helm-charts-in-scripts-helm-oci)).
 `services:` items are reported as `service` (before M5d: `image`). A
 disabled kind produces no row. Since G1 an `include: - component:` item
 gets `component` rows too; `--kind gitlab-ci:component=off` turns both forms
@@ -697,6 +697,7 @@ limits.tag-list-pages = 1000  # global
 limits.tag-list-mib = 64  # default
 gitlab-host = "gitlab.com"  # default
 plugins.gitlab-ci.ignore = ["registry.example.com/legacy/*"]  # repo
+plugins.gitlab-ci.kinds.helm-oci = true  # repo
 plugins.gitlab-ci.gitlab-hosts = ["gitlab.example.com"]  # repo
 hosts."gitlab.example.com".kind = "gitlab"  # global
 hosts."gitlab.example.com".token-env = "GITLAB_EXAMPLE_TOKEN"  # global
@@ -1659,6 +1660,105 @@ other targets in the file are still written:
   `$XDG_CONFIG_HOME/pin-toolkit/config.toml` when set, else
   `$HOME/.config/pin-toolkit/config.toml` (or `~/.config/…` when neither
   variable is set to an absolute path)
+
+### Helm charts in scripts (helm-oci)
+
+> [!WARNING]
+> **Needs Helm ≥ 3.18.** Helm ≤ 3.17 silently pulls
+> `oci://h/c:V@sha256:D` by tag (the digest is ignored) and pins only the
+> `oci://h/c@sha256:D --version V` form, whose `--version` it does not
+> check; Helm 3.17 is out of upstream support — upgrade to ≥ 3.18. On
+> older Helm, switch the kind off: `kinds = { helm-oci = false }` under
+> `[plugins.gitlab-ci]` (or `--kind gitlab-ci:helm-oci=off`).
+
+The `helm-oci` kind (default on) pins OCI charts that `helm install`,
+`upgrade`, `template`, `pull`/`fetch` and `show`/`inspect <what>` read in
+script lines (`script`, `before_script`, `after_script`; plain, quoted,
+literal `|` and folded `>` items). Only the chart word is rewritten — the
+digest of the chart manifest is appended, the version stays where it was:
+
+```yaml
+script:
+  - helm install r oci://ghcr.io/org/charts/app --version 1.0.0
+  - helm template d oci://ghcr.io/org/charts/app:1.1.0
+  - helm show values oci://ghcr.io/org/charts/app
+# →
+script:
+  - helm install r oci://ghcr.io/org/charts/app@sha256:<digest> --version 1.0.0
+  - helm template d oci://ghcr.io/org/charts/app:1.1.0@sha256:<digest>
+  - helm show values oci://ghcr.io/org/charts/app:2.0.0@sha256:<digest>
+```
+
+The version is the `--version` value or the `:tag` of the chart word (a
+`+` in a version is looked up as `_` in the tag, as Helm does); without
+either, the highest stable semver tag is pinned and written as
+`:{version}`.
+
+Not a target (no row): `helm push`, a chart in a variable
+(`helm install r $CHART`), wrapped helm (`sudo`, `env`, `timeout`,
+`xargs`, `bash -c`, `docker run … helm`), `echo "helm …"`, the value of
+`-f`/`--values`, and anything after a heredoc (`<<EOF`) in the same item.
+
+Skipped without a registry request (the row says why), for example:
+
+- `templated reference` — `$…` in the chart word or `--version`
+- `version range ~1.2` — a range `--version` (until a later release
+  resolves ranges)
+- `chart tag 1.1.0 and --version 1.0.0 differ`
+- `--version given twice`
+- `several charts share one --version`
+- `--devel without --version`
+- `unknown helm flag --frobnicate before the chart`
+- `escaped script item` — a single-quoted YAML item with `''` or a
+  double-quoted one with `\`
+- `unsupported shell quoting`
+- `unparseable reference`
+
+A reference that answers but is not a chart is
+`unresolved (not a helm chart: …)`.
+
+`--update` bumps exact chart versions, pinned or not, within the same
+major (`--update-major` crosses it): the `--version` token and the digest
+are rewritten (`--version 1.0.0` → `--version 1.2.0`, reported as
+`updated (--version 1.0.0 -> 1.2.0)`); a `:tag` is bumped in the chart
+word. Ranges stay skipped. Chart tags carry no dates, so with
+`--min-age-days` and `pin.release-age-unknown = block` an update is
+`skipped (release age unknown (ghcr.io; pin.release-age-unknown = block))`.
+
+Moved tags fail closed: on Helm ≥ 3.18 a pinned chart whose tag moved
+breaks `helm` until it is re-pinned. The [moved-tag guard](#moved-tags)
+treats a chart like an exact image tag and warns by default:
+`tag moved: 1.0.0 was sha256:000000000000, now sha256:…; re-pinned (moved-tags.image-exact = warn)`.
+Chart versions are meant to be immutable, so a stricter rule is one line:
+
+```toml
+[moved-tags]
+rules = [{ match = '^oci://', action = "block" }]
+```
+
+To change a chart version by hand, also delete `@sha256:…` — or let
+`pin-toolkit --update` bump it; a `--version` edit that keeps the old
+digest is reported as `tag moved: …` and is blocked under
+`image-exact = block`.
+
+The `ignore` key of a chart is `oci://host/repo:version` (`+` kept, e.g.
+`oci://ghcr.io/org/charts/app:1.1.1+build.5`); `oci://ghcr.io/org/charts/app*`
+matches every version of `app`.
+
+Charts built by the pipeline: a pull directly under a literal
+`helm push … oci://host/path` destination of the **same file** (any job)
+is `skipped (pushed in this pipeline)` without a registry request — every
+`oci://host/path/<name>`, also one the pipeline did not push there. Not
+detected: pushes in another file of the pipeline (`include: local:` —
+detection is per file), templated (`$…`) or wrapped push destinations
+(`sudo helm push`, `bash -c "helm push …"`), `helm cm-push`,
+`oras push`, and charts built in other pipelines — use
+`ignore = ["oci://host/path/name*"]` for those.
+
+Limitations: Helm's own `registry.json` / `$HELM_REGISTRY_CONFIG` logins
+are not read — use the registry logins of [Per-host
+logins](#per-host-logins) (docker `config.json`, `GITHUB_TOKEN`, …); wrapped
+helm (`sudo`, `env`, `timeout`, `xargs`, `bash -c`) is not recognized.
 
 ### Pinning image inputs (image-paths)
 
