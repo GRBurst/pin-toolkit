@@ -607,3 +607,9 @@ Key::new(
 ### Main's decisions on the plan review (2026-11-19)
 
 H1 reorder (helm built T16 before key T17; `cfg!(feature = "helm")` filter in `defaults_match_registry`; every feature leg green per task) · H2 name every changed existing test with its reason (invariants + tasks; nix/checks.nix l.160) · H3 `skipped (anchored value)` / `skipped (merge key)` (D152, T11) · H4 option (b) (D146) · M1 fold decisions, one no-tag text, numbering · M2–M6 reviewer fixes (F.3 original text; ingress-nginx → `skipped (image map without repository key)`, D153; `Skip.reference` decoded/composed = ignore key, E11 with YAML escapes, D154; linear comment scan; T2 check runs gitlab-ci + toolkit) · M7 README **Behaviour changes (M8a).** + spec note (D155) · Lows/nits applied (see the review-fix commit body for declined items).
+
+### Orchestrator notes after T1–T6 (impl-m8a-a)
+
+- Branch rebased onto main 4992f2e (contains M7 final fixes a0a1912 and insights docs); gate 1062/0, nodefault 178 verified by the orchestrator before the rebase.
+- Deviations 1–5 of T1–T6 accepted (report .tmp/m8a-a-report.md): T1 unbuilt-keys check renders a layer without tables; T3 linear test via thread + recv_timeout(5s); T4 flipped the characterisation test yaml.rs `unmasked_template_is_not_an_error` to `templated` (plan omission, intended T4 behaviour); T4 extra row `image:\n{{ x }}\n`; T6 doc avoids the literal key name.
+- T17 addition (plan gap): crates/pin-toolkit/tests/key_names.rs `SRC` bans `"tag-digest"` (K removed the no-effect key, owner O8). T17 re-adds the key on purpose: remove `"tag-digest"` from `SRC` in T17 (existing test changed, named here) and keep `"oci-digest"`. key_names.rs joins T17's file list. Guard: the README/keys registry row and `keys::name::HELM_VALUES_TAG_DIGEST` are the only spellings in production sources (use the constant in messages/docs where code builds them).
