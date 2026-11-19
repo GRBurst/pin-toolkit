@@ -1339,6 +1339,11 @@ includes (`job: include:`, `job: trigger: include:`); indented (job-level)
   ``invalid GitLab host `x` in plugins.gitlab-ci.gitlab-hosts``,
   ``CI_SERVER_HOST: invalid GitLab host `x` `` (no fallback to
   `gitlab.com`).
+- Host names are matched **ASCII-case-insensitively** wherever they pick
+  a credential or decide trust (`[hosts]` keys, the primary-host sources,
+  `CI_SERVER_HOST`, `gitlab-hosts`, component hosts, `auths`/`credHelpers`
+  keys; two `[hosts]` keys that differ only in case exit `2`), while
+  files keep their spelling (D99).
 
 Resolution failures are reported per reference and never abort the run —
 other targets in the file are still written:
