@@ -11,16 +11,45 @@ let
   enabled = lib.filter (p: cfg.plugins.${p}.enable) allPlugins;
   available = cfg.package.passthru.plugins or [ ];
   missing = lib.subtractLists available enabled;
-  repoOnly = lib.intersectLists (lib.attrNames cfg.settings) [ "version" "plugins" "pin" "moved-tags" ];
-  # An environment variable NAME (spec §7.3), never a value: a pasted value with
-  # characters a name cannot contain (e.g. `glpat-…`) is refused at evaluation,
-  # before anything reaches the world-readable store. Values that happen to be
-  # valid names (e.g. `ghp_…`) cannot be told apart from names and pass.
-  envName = lib.types.strMatching "[A-Za-z_][A-Za-z0-9_]*";
-  envOption = description: lib.mkOption {
-    type = lib.types.nullOr envName;
-    default = null;
-    inherit description;
+  # Looks like a pasted secret (value::SECRET_PREFIXES, same order; D106): the
+  # file is written to the world-readable store before any build-time check
+  # (cross builds skip it).
+  secretPrefixes = [
+    "glpat-" "gldt-" "glptt-" "glrt-" "gloas-"
+    "ghp_" "gho_" "ghu_" "ghs_" "ghr_" "github_pat_"
+    "dckr_pat_" "dckr_oat_"
+  ];
+  looksSecret = prefixOf: v: lib.any (p: lib.hasPrefix p (prefixOf v)) secretPrefixes;
+  # An environment variable NAME (spec §7.3), never a value: the grammar
+  # `[A-Za-z_][A-Za-z0-9_]*`, at most 64 characters and no secret prefix, so a
+  # pasted token is refused at evaluation (`ghp_…` is a valid name by grammar
+  # alone; the binary's `config check` applies the same rule).
+  envName = lib.types.addCheck (lib.types.strMatching "[A-Za-z_][A-Za-z0-9_]*")
+    (v: lib.stringLength v <= 64 && !looksSecret lib.id v);
+  envOption = nullOpt envName;
+  # `name[:port]` (pin_core::run::valid_gitlab_host, upper case allowed: the host
+  # is lowercased later); the port range is left to `config check`.
+  labelRe = "[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?";
+  gitlabHost = lib.types.addCheck (lib.types.strMatching "${labelRe}(\\.${labelRe})*(:[0-9]+)?")
+    (v: !looksSecret lib.toLower v);
+  nullOpt = type: description: lib.mkOption { type = lib.types.nullOr type; default = null; inherit description; };
+  # unset (null) keys and empty tables are not written
+  prune = a:
+    lib.filterAttrs (_: v: v != null && v != { })
+      (lib.mapAttrs (_: v: if lib.isAttrs v then prune v else v) a);
+  # [limits] names and registry bounds (pin_core::keys; K.T21b compares them
+  # with the committed global schema)
+  limitBounds = {
+    helper-timeout-secs = [ 1 600 ];
+    http-timeout-secs = [ 1 3600 ];
+    response-mib = [ 1 4096 ];
+    retry-after-max-secs = [ 0 3600 ];
+    retry-attempts = [ 1 10 ];
+    retry-base-ms = [ 1 60000 ];
+    retry-budget-secs = [ 0 3600 ];
+    retry-cap-ms = [ 1 600000 ];
+    tag-list-mib = [ 1 4096 ];
+    tag-list-pages = [ 1 100000 ];
   };
   hostType = lib.types.submodule {
     options = {
@@ -31,29 +60,17 @@ let
       token-env = envOption "gitlab: the NAME of the environment variable holding the PRIVATE-TOKEN.";
       username-env = envOption "helm-repo: the NAME of the environment variable holding the basic-auth user.";
       password-env = envOption "helm-repo: the NAME of the environment variable holding the basic-auth password.";
-      ca-file = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        description = "oci (required) or gitlab (optional): absolute path of a PEM file of extra CA certificates, trusted for that host name only (a runtime path, not copied into the store).";
-      };
+      ca-file = nullOpt (lib.types.strMatching "/.*") "oci (required) or gitlab (optional): absolute path of a PEM file of extra CA certificates, trusted for that host name only (a runtime path, not copied into the store).";
     };
   };
-  # unset (null) host keys and an empty `hosts` are not written
-  settingsOut =
-    lib.filterAttrs (n: _: n != "hosts") cfg.settings
-    // lib.optionalAttrs (cfg.settings.hosts != { }) {
-      hosts = lib.mapAttrs (_: lib.filterAttrs (_: v: v != null)) cfg.settings.hosts;
-    };
-  configFile = toml.generate "pin-toolkit-config.toml" ({ version = 1; } // settingsOut);
+  configFile = toml.generate "pin-toolkit-config.toml" ({ version = 1; } // prune cfg.settings);
   # The binary that reads the file validates it: a bad key fails the build
   # (home-manager switch), not every later run (exit 2). A cross-built
   # generation cannot run the host binary: the file is copied unvalidated.
   checkedConfig =
     if pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform then
       pkgs.runCommand "pin-toolkit-config.toml" { } ''
-        mkdir -p xdg/pin-toolkit
-        cp ${configFile} xdg/pin-toolkit/config.toml
-        XDG_CONFIG_HOME=$PWD/xdg ${lib.getExe cfg.finalPackage} config show > /dev/null
+        ${lib.getExe cfg.finalPackage} config check --global ${configFile}
         cp ${configFile} $out
       ''
     else
@@ -61,7 +78,7 @@ let
 in
 {
   options.programs.pin-toolkit = {
-    enable = lib.mkEnableOption "pin-toolkit, the pinning toolkit for CI files";
+    enable = lib.mkEnableOption "installing pin-toolkit, the pinning toolkit for CI files, and its global config file (nothing runs by itself)";
     package = lib.mkOption {
       type = lib.types.package;
       default =
@@ -85,13 +102,22 @@ in
     });
     settings = lib.mkOption {
       type = lib.types.submodule {
-        # json, concurrency, ...: any TOML value, validated by the binary at build
-        # time; `hosts` is strict (unknown keys and non-name values fail evaluation)
-        freeformType = toml.type;
-        options.hosts = lib.mkOption {
-          type = lib.types.attrsOf hostType;
-          default = { };
-          description = "Per-host bindings `[hosts.\"<host>\"]` (spec §7.3): environment-variable names only.";
+        # the closed global set (spec §7.1); the binary's `config check` runs at
+        # build time on top of these types
+        options = {
+          json = nullOpt lib.types.bool "Print the report as JSON (default false).";
+          concurrency = nullOpt (lib.types.ints.between 1 256) "Maximum parallel requests, 1..256 (default 4).";
+          gitlab-host = nullOpt gitlabHost "The primary GitLab host `name[:port]` (default gitlab.com; ignored in a CI job, where CI_SERVER_HOST names it).";
+          walk.gitignore = nullOpt lib.types.bool "Honour .gitignore while walking the repository (default true).";
+          limits = lib.mapAttrs
+            (n: b: nullOpt (lib.types.ints.between (lib.elemAt b 0) (lib.elemAt b 1))
+              "Resource cap `limits.${n}`, ${toString (lib.elemAt b 0)}..${toString (lib.elemAt b 1)}.")
+            limitBounds;
+          hosts = lib.mkOption {
+            type = lib.types.attrsOf hostType;
+            default = { };
+            description = "Per-host bindings `[hosts.\"<host>\"]` (spec §7.3): environment-variable names only.";
+          };
         };
       };
       default = { };
@@ -103,9 +129,10 @@ in
       '';
       description = ''
         The global configuration file `pin-toolkit/config.toml` (`version = 1`
-        is added): `json`, `concurrency`, `walk`, `limits` (`tag-list-pages`,
-        `tag-list-mib`, `response-mib`: resource caps) and `[hosts]`. Environment-variable
-        names only, never secret values (the Nix store is world-readable).
+        is added): `json`, `concurrency`, `gitlab-host`, `walk`, `limits` (resource
+        caps) and `[hosts]`; the options are typed, unknown keys fail evaluation.
+        Environment-variable names only, never secret values (the Nix store is
+        world-readable). Repository settings belong in `.pin-toolkit.toml`.
       '';
     };
     finalPackage = lib.mkOption {
@@ -132,10 +159,6 @@ in
         {
           assertion = missing == [ ];
           message = "programs.pin-toolkit: plugin(s) ${lib.concatStringsSep ", " missing} enabled but not in programs.pin-toolkit.package (its passthru.plugins: ${lib.concatStringsSep ", " available})";
-        }
-        {
-          assertion = repoOnly == [ ];
-          message = "programs.pin-toolkit.settings: ${lib.concatStringsSep ", " repoOnly} not allowed (version is set by the module; plugins, update and release_age belong in a repository's .pin-toolkit.toml)";
         }
       ];
       home.packages = [ cfg.finalPackage ];

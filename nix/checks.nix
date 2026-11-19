@@ -66,7 +66,7 @@ let
   host = h: { programs.pin-toolkit.settings.hosts."gitlab.example.com" = h; };
   # a build platform that cannot run the host's binaries (cross-built generation)
   noExec = pkgs // { stdenv = pkgs.stdenv // { buildPlatform = pkgs.stdenv.buildPlatform // { canExecute = _: false; }; }; };
-  validated = pkgs': lib.hasInfix "config show" (stubConfig pkgs' { }).xdg.configFile."pin-toolkit/config.toml".source.buildCommand;
+  validated = pkgs': lib.hasInfix "config check" (stubConfig pkgs' { }).xdg.configFile."pin-toolkit/config.toml".source.buildCommand;
   layout = pkgs.callPackage ./layout.nix { };
 in
 lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
@@ -93,14 +93,27 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
     assert lib.assertMsg (validated pkgs && !validated noExec) "config validated by the binary only when the build platform can run it";
     assert lib.assertMsg (lib.any (lib.hasInfix "has no `.override`") (failedAssertions { programs.pin-toolkit.package = pkgs.runCommand "w" { passthru.plugins = pkg.passthru.plugins; } "mkdir $out"; programs.pin-toolkit.plugins.gitlab-ci.enable = false; })) "package without .override and a disabled plugin: assertion message";
     assert lib.assertMsg (failedAssertions { programs.pin-toolkit.package = pkgs.runCommand "w" { passthru.plugins = pkg.passthru.plugins; } "mkdir $out"; } == [ ]) "package without .override with every plugin enabled: fine";
-    assert lib.assertMsg (lib.any (lib.hasInfix "programs.pin-toolkit.settings: pin not allowed") (failedAssertions { programs.pin-toolkit.settings.pin.update = true; })) "repo-only key in settings: assertion message";
+    # the module system rejects what is not in the closed global set (K.T21a)
+    assert lib.assertMsg (settingsFail { programs.pin-toolkit.settings.pin.update = true; }) "settings.pin (repo-only table): unknown option";
+    assert lib.assertMsg (settingsFail { programs.pin-toolkit.settings.update = { enabled = true; }; }) "the old `update` table (repo-only): unknown option";
+    assert lib.assertMsg (!settingsFail { programs.pin-toolkit.settings.concurrency = 1; }) "control: concurrency = 1 evaluates";
+    assert lib.assertMsg (settingsFail { programs.pin-toolkit.settings.concurrency = 0; }) "concurrency = 0 must fail evaluation (1..=256)";
+    assert lib.assertMsg (!settingsFail { programs.pin-toolkit.settings.limits.response-mib = 4096; }) "control: limits.response-mib = 4096 evaluates";
+    assert lib.assertMsg (settingsFail { programs.pin-toolkit.settings.limits.response-mib = 4097; }) "limits.response-mib = 4097 must fail evaluation";
+    assert lib.assertMsg (!settingsFail { programs.pin-toolkit.settings.hosts."h.example" = { kind = "oci"; ca-file = "/abs/ca.pem"; }; }) "control: oci host with an absolute ca-file evaluates";
+    assert lib.assertMsg (settingsFail { programs.pin-toolkit.settings.hosts."h.example" = { kind = "oci"; ca-file = "rel/ca.pem"; }; }) "relative ca-file must fail evaluation";
+    assert lib.assertMsg (settingsFail (host { kind = "gitlab"; token-env = "ghp_0123456789abcdef"; })) "token-env with a secret prefix (a valid name) must fail evaluation";
+    assert lib.assertMsg (settingsFail (host { kind = "gitlab"; token-env = lib.concatStrings (lib.genList (_: "a") 65); })) "token-env longer than 64 must fail evaluation";
+    assert lib.assertMsg (!settingsFail { programs.pin-toolkit.settings.gitlab-host = "GitLab.Example.com:8443"; }) "control: gitlab-host with upper case and a port evaluates";
+    assert lib.assertMsg (settingsFail { programs.pin-toolkit.settings.gitlab-host = "https://gitlab.example.com"; }) "gitlab-host with a scheme must fail evaluation";
+    assert lib.assertMsg (settingsFail { programs.pin-toolkit.settings.gitlab-host = "glpat-abc.example.com"; }) "gitlab-host that looks like a secret must fail evaluation";
     pkgs.runCommand "pin-toolkit-hm-module-check" { } ''
       f=${full.xdg.configFile."pin-toolkit/config.toml".source}
       grep -qx 'version = 1' $f
       mkdir -p xdg/pin-toolkit && cp $f xdg/pin-toolkit/config.toml
       XDG_CONFIG_HOME=$PWD/xdg ${pkg}/bin/pin-toolkit config show > show
       grep -qx 'concurrency = 4' show
-      grep -qx 'hosts."gitlab.example.com".token-env = "GITLAB_EXAMPLE_TOKEN"' show
+      grep -qxF 'hosts."gitlab.example.com".token-env = "GITLAB_EXAMPLE_TOKEN"' show
       touch $out
     '';
   workflows = pkgs.runCommand "pin-toolkit-workflows-check" {
