@@ -180,7 +180,7 @@ fn read_word(s: &str, start: usize) -> Word {
     let mut pos = start;
     while let Some(c) = at(s, pos) {
         match c {
-            ' ' | '\t' | '\r' | '\n' => break,
+            ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '(' | ')' => break,
             '\'' => {
                 pos += 1;
                 match s[pos..].find('\'') {
@@ -229,6 +229,7 @@ fn read_word(s: &str, start: usize) -> Word {
                     }
                 }
             }
+            '\\' if at(s, pos + 1) == Some('\n') => pos += 2,
             '\\' => {
                 pos += 1;
                 if let Some(n) = at(s, pos) {
@@ -271,8 +272,9 @@ fn read_word(s: &str, start: usize) -> Word {
     }
 }
 
-/// Tokenizes a script line into commands of words (T9: words and quoting;
-/// blanks and newlines only).
+/// Tokenizes a script line into commands of words: blanks, newlines,
+/// operators (`;` `&` `|` `(` `)`, so `&&`, `||`, `|&`, `;;` too) and `#`
+/// comments; `\`+newline between words is a blank.
 pub(crate) fn tokenize(s: &str) -> Script {
     let mut out = Script::default();
     let mut cmd: Vec<Word> = Vec::new();
@@ -280,10 +282,12 @@ pub(crate) fn tokenize(s: &str) -> Script {
     while let Some(c) = at(s, pos) {
         match c {
             ' ' | '\t' | '\r' => pos += 1,
-            '\n' => {
+            '\\' if at(s, pos + 1) == Some('\n') => pos += 2,
+            '\n' | ';' | '&' | '|' | '(' | ')' => {
                 end_command(&mut out, &mut cmd);
                 pos += 1;
             }
+            '#' => pos = s[pos..].find('\n').map_or(s.len(), |i| pos + i),
             _ => {
                 let w = read_word(s, pos);
                 pos = w.end;
@@ -384,6 +388,55 @@ mod tests {
             vec![row("${X:-\"}\"}/c", "${X:-\"}\"}/c", Complex)],
             "W16"
         );
+    }
+
+    /// The words of each command, as values.
+    fn commands_of(s: &str) -> Vec<Vec<String>> {
+        tokenize(s)
+            .commands
+            .into_iter()
+            .map(|c| c.into_iter().map(|w| w.value).collect())
+            .collect()
+    }
+
+    fn cmds(rows: &[&[&str]]) -> Vec<Vec<String>> {
+        rows.iter()
+            .map(|r| r.iter().map(|w| w.to_string()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn commands_table() {
+        assert_eq!(commands_of("a; b"), cmds(&[&["a"], &["b"]]), "C1");
+        assert_eq!(commands_of("a && b || c"), cmds(&[&["a"], &["b"], &["c"]]), "C2");
+        assert_eq!(commands_of("a | b |& c"), cmds(&[&["a"], &["b"], &["c"]]), "C3");
+        assert_eq!(commands_of("a & b"), cmds(&[&["a"], &["b"]]), "C4");
+        assert_eq!(
+            commands_of("(a) && { b; }"),
+            cmds(&[&["a"], &["{", "b"], &["}"]]),
+            "C5"
+        );
+        assert_eq!(commands_of("a#b c # d"), cmds(&[&["a#b", "c"]]), "C6");
+        assert_eq!(commands_of("a \\\n  b"), cmds(&[&["a", "b"]]), "C7");
+        assert_eq!(commands_of("a\nb"), cmds(&[&["a"], &["b"]]), "C8");
+    }
+
+    #[test]
+    fn commands_roundtrip_generated() {
+        let seps = [" ", "  ", "\t", " \\\n  "];
+        let joins = ["; ", " && ", " || ", " | ", "\n"];
+        for (text, expected) in generated(7, 600, WORD_POOL, &seps, &joins) {
+            let got: Vec<Vec<(String, String)>> = tokenize(&text)
+                .commands
+                .into_iter()
+                .map(|c| {
+                    c.into_iter()
+                        .map(|w| (text[w.start..w.end].to_string(), w.value))
+                        .collect()
+                })
+                .collect();
+            assert_eq!(got, expected, "script {text:?}");
+        }
     }
 
     #[test]
