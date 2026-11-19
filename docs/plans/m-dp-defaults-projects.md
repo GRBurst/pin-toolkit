@@ -439,3 +439,10 @@ The automated run fakes `.git` (empty dirs/files) and the network. By hand, befo
 2. **walk.gitignore with explicit directories** (P §5.3 says "the project containing the walk base"). Recommendation: one start project per run = the cwd's project; its value walks every base, and a differing project (also an explicit dir's) gets the PD4 warning (D165) — same single value as today, no per-base bookkeeping; alternative: per-base value (an explicit `../other` walks with other's own setting, no warning).
 3. **`--config F`/`PIN_TOOLKIT_CONFIG` errors** (PD12 makes F every project's repo layer; P §5.8 makes repo-file errors per-project). Recommendation: stay fatal, as today (D163) — the file is a CLI/env argument and would fail every project identically; alternative: per-project error once, run continues with no rows at all (exit 2, empty report).
 4. **Which plugin's `errors` hold a project config error in JSON** (P §5.8: "JSON as today's per-file errors"). Recommendation: the first enabled plugin of the run, like walk errors (D168); alternative: a new top-level `config_errors` array (schema addition beyond P).
+
+### Orchestrator decisions on §L (2026-11-19)
+
+1. Accepted: JSON `projects` and the per-project human lines list the projects with at least one routed file or a config error (a group of 30 repos with 2 pipelines prints 2 lines; `explicit_dir_outside_the_git_root` keeps its shape).
+2. Accepted: one `walk.gitignore` for the whole discovery = the start project's (cwd's) value for every walk base, with P §5.3's per-project warning where a project's own value differs (matches the design; per-walk-base values deferred with the re-walk, P §19).
+3. Accepted: errors in a `--config`/`PIN_TOOLKIT_CONFIG` file stay fatal (exit 2, empty stdout) as today.
+4. Accepted: a project's config error is reported in JSON under the first enabled plugin's `errors`, like walk errors (D-numbered in §C).
