@@ -605,3 +605,5 @@ Applied in fix-up commits on m7: L1 (`oci_chart_digest` refuses a non-`tag_ok` t
 - T16 duplicates a small generator in script.rs tests (shell.rs not in T16 files) + multi-line non-vacuity count; T18 extra row P6b; T19 `1.1.1+build.5` asserted via `RegistryClient::chart_digest` (Ctx rejects `+` tags before any request); T21 row 42 uses local wiremock.
 - For T23: in `helm_oci::resolve` the Pin/Update arms ignore `note` today. Apply the note AFTER `written(..)` returns (it replaces the `--version {old} -> {new}` reason); never when `written` returns early (`--version not editable`, `internal: unsafe chart edit`). T21 rows 5 and 8 deliberately do not assert `reason`.
 - After K lands: rebase m7 onto it and build the T8 text from `pin_core::keys::name::PIN_RELEASE_AGE_UNKNOWN` (K plan, open-for-main 10).
+- L3 (review t16–t22): parent-prefix skip kept by design; README limitation in T27.
+- N4 (review t16–t22), for T27 README limitations: `helm cm-push`, `oras push`, `sudo helm push` and `bash -c "helm push …"` are not detected as pushes.
