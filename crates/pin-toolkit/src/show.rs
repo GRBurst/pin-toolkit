@@ -35,7 +35,8 @@ struct Lines {
 
 impl Lines {
     fn line(&mut self, prefix: &str, key: &str, value: toml::Value, origin: impl Display) {
-        self.text.push_str(&format!("{prefix}{key} = {value}"));
+        self.text
+            .push_str(&format!("{prefix}{key} = {}", one_line(&value)));
         if self.with_origin {
             self.text.push_str(&format!("  # {origin}"));
         }
@@ -59,7 +60,52 @@ fn seg(s: &str) -> Cow<'_, str> {
     if !s.is_empty() && s.bytes().all(bare) {
         s.into()
     } else {
-        toml::Value::String(s.into()).to_string().into()
+        one_line(&toml::Value::String(s.into())).into()
+    }
+}
+
+/// `v` as TOML on one line (D117, security review L2): `toml`'s rendering,
+/// except that a string with a control character, which `toml` renders
+/// as a multi-line string, is a basic string with `\uXXXX` escapes.
+fn one_line(v: &toml::Value) -> String {
+    fn has_control(v: &toml::Value) -> bool {
+        match v {
+            toml::Value::String(s) => s.chars().any(char::is_control),
+            toml::Value::Array(a) => a.iter().any(has_control),
+            toml::Value::Table(t) => t
+                .iter()
+                .any(|(k, v)| k.chars().any(char::is_control) || has_control(v)),
+            _ => false,
+        }
+    }
+    if !has_control(v) {
+        return v.to_string();
+    }
+    match v {
+        toml::Value::String(s) => {
+            let mut q = String::from('"');
+            for c in s.chars() {
+                match c {
+                    '"' | '\\' => q.extend(['\\', c]),
+                    c if c.is_control() => q.push_str(&format!("\\u{:04X}", u32::from(c))),
+                    c => q.push(c),
+                }
+            }
+            q.push('"');
+            q
+        }
+        toml::Value::Array(a) => {
+            let items: Vec<String> = a.iter().map(one_line).collect();
+            format!("[{}]", items.join(", "))
+        }
+        toml::Value::Table(t) => {
+            let items: Vec<String> = t
+                .iter()
+                .map(|(k, v)| format!("{} = {}", seg(k), one_line(v)))
+                .collect();
+            format!("{{ {} }}", items.join(", "))
+        }
+        v => v.to_string(),
     }
 }
 
@@ -1211,14 +1257,62 @@ mod tests {
         )
     }
 
+    /// LF, CR, ESC, quotes and a backslash: a forged `hosts` line if a
+    /// string were rendered over several lines (security review L2).
+    const FORGED: &str = "x\nhosts.\"evil\".token-env = \"GITLAB_TOKEN\"\r\u{1b}[2J'\"\\";
+
+    /// [`FORGED`] in every free-text position: a helm alias name and URL,
+    /// `files`, `ignore`, a moved-tags rule and both file paths.
+    fn with_controls() -> Loaded {
+        let url = toml::Value::String(format!("https://h/{FORGED}"));
+        let aliases = toml::Table::from_iter([(FORGED.to_string(), url)]);
+        let options = toml::Table::from_iter([("aliases".to_string(), aliases.into())]);
+        let repo = layer_of(|l| {
+            l.moved_rules = Some(vec![RuleSpec {
+                pattern: FORGED.into(),
+                action: MoveAction::Warn,
+            }]);
+            l.plugins.insert(
+                "helm".into(),
+                PluginLayer {
+                    files: Some(strings(&[FORGED])),
+                    ignore: strings(&[FORGED]),
+                    options: Some(options),
+                    ..PluginLayer::default()
+                },
+            );
+        });
+        loaded(Some(FORGED), Some(FORGED), vec![(Origin::Repo, repo)])
+    }
+
     /// M2 (K.T16): ∀ fixture × origin, the output is a TOML document;
     /// every value line's key is a registry key shown as a value, every
     /// `#` line is a meta key shown as a comment (`# key = value`).
+    /// Review L2: one key per line even for strings with control
+    /// characters, which read back unchanged.
     #[test]
     fn show_is_toml() {
         use pin_core::keys::Show;
         let defaults = loaded(None, None, vec![(Origin::Env, Layer::default())]);
-        for (fixture, l) in [("defaults", defaults), ("all-set", all_set())] {
+        let controls = with_controls();
+        let out = render(&controls, "gitlab.com", true);
+        let doc: toml::Table = toml::from_str(&out).unwrap_or_else(|e| panic!("{e}\n{out}"));
+        let helm = &doc["plugins"]["helm"];
+        assert_eq!(helm["files"][0].as_str(), Some(FORGED), "{out}");
+        assert_eq!(helm["ignore"][0].as_str(), Some(FORGED), "{out}");
+        let url = helm["aliases"][FORGED].as_str();
+        assert_eq!(url, Some(format!("https://h/{FORGED}").as_str()), "{out}");
+        let rule = &doc["moved-tags"]["rules"][0]["match"];
+        assert_eq!(rule.as_str(), Some(FORGED), "{out}");
+        assert!(!doc.contains_key("hosts"), "{out}");
+        assert!(!out.lines().any(|l| l.starts_with("hosts.")), "{out}");
+        let raw = out.chars().any(|c| c.is_control() && c != '\n');
+        assert!(!raw, "{out}");
+        for (fixture, l) in [
+            ("defaults", defaults),
+            ("all-set", all_set()),
+            ("controls", controls),
+        ] {
             for origin in [false, true] {
                 let out = render(&l, "gitlab.com", origin);
                 let doc = toml::from_str::<toml::Table>(&out);

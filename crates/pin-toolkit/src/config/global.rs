@@ -12,7 +12,9 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, limit_opt, toml_error, value};
+use super::{
+    Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, control_free, limit_opt, toml_error, value,
+};
 
 /// One `[hosts."<host>"]` binding (spec §7.3), exactly one shape per
 /// `kind`. Env-var NAMES (and a CA file path) only: secret values are
@@ -149,6 +151,8 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         Some(toml::Value::Integer(1)) => {}
         Some(_) => return Err(fatal("unsupported version (expected 1)".into())),
     }
+    // Before any message that names a key (decision 20, review L2).
+    control_free(&table).map_err(fatal)?;
     let file: GlobalFile = toml::from_str(text).map_err(|e| fatal(toml_error(&e, text)))?;
     if let Some(h) = file
         .hosts

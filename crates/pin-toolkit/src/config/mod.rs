@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::run::{AgePolicy, Limits, ResolverEnv, Undated, UpdatePolicy};
+use pin_core::term::escape;
 
 use crate::Process;
 use crate::cli::{self, Cli};
@@ -586,11 +587,54 @@ impl fmt::Display for Fatal {
 /// value from the file, since a token pasted under a typo'd key would reach
 /// stderr and CI logs. L and C are 1-based, C in characters.
 pub(crate) fn toml_error(e: &toml::de::Error, text: &str) -> String {
-    let msg = redact(e.message().trim_end());
+    // Review L2: a key in serde's message (`unknown field`) may hold a
+    // line break; escaped, it cannot forge a line.
+    let msg = redact(&escape(e.message().trim_end()));
     let Some(span) = e.span() else {
         return msg;
     };
     format!("{msg} at {}", line_column(text, span.start))
+}
+
+/// The first key or string value in `table` with a control character, as
+/// `{key path}: control characters are not allowed` (decision 20, security
+/// review L2): no config string needs one, and a line break would forge
+/// lines in `config show`, stderr and CI logs. The path names the key
+/// (non-bare segments quoted and [`escape`]d), never the value.
+pub(crate) fn control_free(table: &toml::Table) -> Result<(), String> {
+    fn bad(path: &str) -> Result<(), String> {
+        Err(format!("{path}: control characters are not allowed"))
+    }
+    fn in_value(path: &str, v: &toml::Value) -> Result<(), String> {
+        match v {
+            toml::Value::String(s) if s.chars().any(char::is_control) => bad(path),
+            toml::Value::Array(a) => a
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, v)| in_value(&format!("{path}[{i}]"), v)),
+            toml::Value::Table(t) => in_table(path, t),
+            _ => Ok(()),
+        }
+    }
+    fn in_table(prefix: &str, t: &toml::Table) -> Result<(), String> {
+        for (k, v) in t {
+            let bare = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+            let seg = match !k.is_empty() && k.bytes().all(bare) {
+                true => k.clone(),
+                false => format!("\"{}\"", escape(k)),
+            };
+            let path = match prefix {
+                "" => seg,
+                _ => format!("{prefix}.{seg}"),
+            };
+            if k.chars().any(char::is_control) {
+                return bad(&path);
+            }
+            in_value(&path, v)?;
+        }
+        Ok(())
+    }
+    in_table("", table)
 }
 
 /// `line L, column C` of byte `offset` in `text` (1-based, C in
@@ -1705,5 +1749,40 @@ mod tests {
         ]));
         assert!(primary(&[("GITLAB_URI", "https://h.example/")]));
         assert!(primary(&[("CI_SERVER_HOST", "h.example")]));
+    }
+
+    /// Decision 20 (security review L2): serde's message names an unknown
+    /// key; a line break in it would forge a stderr line, so control
+    /// characters are escaped.
+    #[test]
+    fn toml_error_escapes_control_characters() {
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Empty {}
+        let text = "\"a\\nb\\u001b\" = 1\n";
+        let e = toml::from_str::<Empty>(text).unwrap_err();
+        assert_eq!(
+            toml_error(&e, text),
+            "unknown field `a\\u{a}b\\u{1b}`, there are no fields at line 1, column 1"
+        );
+    }
+
+    /// Decision 20 (security review L2): the first key or string with a
+    /// control character, named by its (escaped) key path, never by value.
+    #[test]
+    fn control_free_names_the_key() {
+        let check = |text: &str| control_free(&toml::from_str(text).unwrap());
+        assert_eq!(check("a = \"x\"\nb = [\"y\"]\n[t]\nk = 1\n"), Ok(()));
+        let rows = [
+            ("a = \"x\\ny\"\n", "a"),
+            ("[t]\nb = [\"ok\", \"x\\u001b\"]\n", "t.b[1]"),
+            ("r = [{ m = \"\\r\" }]\n", "r[0].m"),
+            ("[h.\"a.b\"]\nc = \"\\n\"\n", "h.\"a.b\".c"),
+            ("[t]\n\"x\\ny\" = 1\n", "t.\"x\\u{a}y\""),
+        ];
+        for (text, path) in rows {
+            let want = format!("{path}: control characters are not allowed");
+            assert_eq!(check(text), Err(want), "{text}");
+        }
     }
 }

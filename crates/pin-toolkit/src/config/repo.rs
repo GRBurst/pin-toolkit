@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::{Fatal, Layer, PluginLayer, toml_error, value};
+use super::{Fatal, Layer, PluginLayer, control_free, toml_error, value};
 use crate::enable::file_glob;
 use crate::known::{KNOWN, known};
 
@@ -174,6 +174,8 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         Some(toml::Value::Integer(1)) => {}
         Some(_) => return Err(fatal("unsupported version (expected 1)".into())),
     }
+    // Before any message that names a key (decision 20, review L2).
+    control_free(&table).map_err(fatal)?;
     for key in global_only() {
         if table.contains_key(key) {
             return Err(fatal(format!(

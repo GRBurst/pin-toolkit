@@ -115,6 +115,9 @@ pub fn repo_url(name: &str, v: &str) -> Result<(), String> {
     let (scheme, rest) = v.split_once("://").unwrap_or(("", v));
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let fail = |what: &str| Err(format!("{name}: a repository URL {what}"));
+    if v.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return fail("must not contain whitespace or control characters");
+    }
     if authority.contains('@') {
         return fail("must not contain credentials");
     }
@@ -256,7 +259,12 @@ mod tests {
         let creds = format!("{n}: a repository URL must not contain credentials");
         let query = format!("{n}: a repository URL must not contain a query or fragment");
         let scheme = format!("{n}: a repository URL must use https, http or oci");
+        let space =
+            format!("{n}: a repository URL must not contain whitespace or control characters");
         for (v, want) in [
+            ("https://h/a\nx", &space),
+            ("https://h/a b", &space),
+            ("https://h/a\u{1b}[2J", &space),
             ("https://u:p@h", &creds),
             ("https://u@h/x", &creds),
             ("https://h/?a=1", &query),

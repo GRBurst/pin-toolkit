@@ -925,6 +925,64 @@ async fn value_errors_hide_a_pasted_token() {
     }
 }
 
+/// Decision 20 (security review L2): a control character in a key or a
+/// string value of either file is fatal, in one stderr line that names
+/// the key path (escaped), so it cannot forge a report line in a CI log.
+#[tokio::test]
+async fn file_control_characters_rejected() {
+    // A TOML `\n` escape: the parsed string holds a line feed.
+    const F: &str = "x\\n.gitlab-ci.yml:1 pinned";
+    const P: &str = "x\\u{a}.gitlab-ci.yml:1 pinned";
+    let repo_rows = [
+        (
+            format!("version = 1\n[plugins.helm.aliases]\n\"{F}\" = \"https://h.example\"\n"),
+            format!("plugins.helm.aliases.\"{P}\""),
+        ),
+        (
+            format!("version = 1\n[plugins.helm.aliases]\ns = \"https://h.example/{F}\"\n"),
+            "plugins.helm.aliases.s".into(),
+        ),
+        (
+            format!("version = 1\n[plugins.helm]\nfiles = [\"{F}\"]\n"),
+            "plugins.helm.files[0]".into(),
+        ),
+        (
+            format!(
+                "version = 1\n[moved-tags]\nrules = [{{ match = \"{F}\", action = \"warn\" }}]\n"
+            ),
+            "moved-tags.rules[0].match".into(),
+        ),
+        (
+            format!("version = 1\n[pin]\n\"{F}\" = 1\n"),
+            format!("pin.\"{P}\""),
+        ),
+    ];
+    for (i, (text, path)) in repo_rows.iter().enumerate() {
+        let root = repo(&format!("file-control-{i}"));
+        write(&root, ".pin-toolkit.toml", text);
+        let out = run_in(&root, &["pin-toolkit", "--dry-run"], &[]).await;
+        assert_eq!(out.code, 2, "{text}");
+        let want =
+            format!("pin-toolkit: .pin-toolkit.toml: {path}: control characters are not allowed\n");
+        assert_eq!(out.stderr, want, "{text}");
+    }
+    let root = repo("file-control-global");
+    let xdg = global_file(
+        &root,
+        &format!(
+            "version = 1\n[hosts.\"h.example\"]\nkind = \"gitlab\"\ntoken-env = \"T\"\nca-file = \"/{F}\"\n"
+        ),
+    );
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let out = run_in(&root, &["pin-toolkit", "--dry-run"], &vars).await;
+    assert_eq!(out.code, 2);
+    assert_eq!(
+        out.stderr,
+        "pin-toolkit: xdg/pin-toolkit/config.toml: hosts.\"h.example\".ca-file: \
+         control characters are not allowed\n"
+    );
+}
+
 /// Decision 20 (security review L1): a numeric flag's value is never
 /// echoed (clap would quote it); the message is the env family's, with the
 /// registry bounds.
