@@ -3,6 +3,9 @@
 //! `pin_core::keys::KEYS` by the test-only renderer below, and the rows of the
 //! security table between `<!-- security:begin -->` and `<!-- security:end -->`
 //! are exactly the keys whose class is C, T or L, with the same layers cell.
+//! `defaults_match_registry` (decision 21 f) checks the defaults printed by
+//! `config show`, the README `# default` lines and the Home Manager option
+//! texts against the registry.
 
 use std::collections::BTreeSet;
 
@@ -195,4 +198,107 @@ fn readme_security_rows_are_the_sensitive_keys() {
         got_set, want,
         "security table keys must be exactly the C/T/L keys of KEYS"
     );
+}
+
+// ── Decision 21 (f): printed defaults equal the registry ──
+
+mod support;
+
+/// A registry default as the TOML value `config show` prints (`None`: a
+/// list, a table, unset or described in words).
+fn toml_default(d: Dflt) -> Option<toml::Value> {
+    match d {
+        Dflt::Bool(b) => Some(toml::Value::Boolean(b)),
+        Dflt::Int(n) => Some(toml::Value::Integer(i64::try_from(n).unwrap())),
+        Dflt::Str(s) => Some(toml::Value::String(s.into())),
+        Dflt::Empty | Dflt::Unset | Dflt::Doc(_) => None,
+    }
+}
+
+/// `key = value` (or the meta form `# key = value`) as a key and a TOML
+/// value; `None` for any other line.
+fn setting(line: &str) -> Option<(&str, toml::Value)> {
+    let line = line.strip_prefix("# ").unwrap_or(line);
+    let (key, value) = line.split_once(" = ")?;
+    let table: toml::Table = toml::from_str(&format!("v = {value}")).ok()?;
+    Some((key, table["v"].clone()))
+}
+
+/// The registry key `name` and its scalar default, or a failure naming
+/// where the stray default was printed.
+fn registry_default(name: &str, at: &str) -> toml::Value {
+    let k =
+        pin_core::keys::get(name).unwrap_or_else(|| panic!("{at}: `{name}` is not a registry key"));
+    toml_default(k.default).unwrap_or_else(|| panic!("{at}: `{name}` has no scalar default"))
+}
+
+/// Every default printed where it is not derived from `pin_core::keys` at
+/// run time equals the registry row (decision 21 f; the runtime literals
+/// of `Effective::fold`, P §7.1 `defaults.rs`):
+/// - `config show` without any config prints, for every key with a scalar
+///   default that it shows, exactly that default (the runtime fold);
+/// - README lines `key = value  # default` (the `config show --origin`
+///   example);
+/// - the `(default …)` texts of the Home Manager options in
+///   nix/hm-module.nix.
+///
+/// `--help`, the schema and the README settings table render the registry
+/// itself (`help_states_registry_defaults`, `schema_carries_registry_metadata`,
+/// `readme_key_table_matches_registry`).
+#[tokio::test]
+async fn defaults_match_registry() {
+    // config show: every shown scalar-default key, its default.
+    let root = support::repo("readme-defaults-show");
+    let out = support::run_in(&root, &["pin-toolkit", "config", "show"], &[]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "config show");
+    let shown: Vec<(&str, toml::Value)> = out.stdout.lines().filter_map(setting).collect();
+    let want: Vec<&str> = KEYS
+        .iter()
+        .filter(|k| k.show != pin_core::keys::Show::Hidden && !k.name.contains('<'))
+        .filter(|k| toml_default(k.default).is_some())
+        .map(|k| k.name)
+        .collect();
+    assert!(want.len() >= 25, "{want:?}");
+    for name in &want {
+        let got = shown.iter().find(|(k, _)| k == name);
+        let got = got.unwrap_or_else(|| panic!("config show lacks `{name}`:\n{}", out.stdout));
+        assert_eq!(
+            got.1,
+            registry_default(name, "config show"),
+            "config show: {name}"
+        );
+    }
+    // README: `key = value  # default`.
+    let text = readme();
+    let mut n = 0;
+    for (i, line) in text.lines().enumerate() {
+        let Some(l) = line.strip_suffix("  # default") else {
+            continue;
+        };
+        let at = format!("README.md:{}", i + 1);
+        let (key, value) = setting(l).unwrap_or_else(|| panic!("{at}: not `key = value`"));
+        assert_eq!(value, registry_default(key, &at), "{at}");
+        n += 1;
+    }
+    assert!(n >= 5, "README: {n} `# default` lines");
+    // Home Manager: `<option> = nullOpt … "…(default X…"`.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../nix/hm-module.nix");
+    let nix = std::fs::read_to_string(&path).unwrap();
+    let mut n = 0;
+    for (i, line) in nix.lines().enumerate() {
+        let (Some((opt, _)), Some((_, rest))) =
+            (line.split_once(" = nullOpt "), line.split_once("(default "))
+        else {
+            continue;
+        };
+        let at = format!("nix/hm-module.nix:{}", i + 1);
+        let shown = rest.split([';', ')']).next().unwrap();
+        let want = match registry_default(opt.trim(), &at) {
+            toml::Value::String(s) => s,
+            v => v.to_string(),
+        };
+        assert_eq!(shown, want, "{at}");
+        n += 1;
+    }
+    assert!(n >= 4, "nix/hm-module.nix: {n} `(default …)` options");
 }
