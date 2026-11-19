@@ -131,6 +131,21 @@ async fn inline_unparseable_builds_no_client() {
     assert_eq!(ctx.resolvers_built(), Vec::<&str>::new());
 }
 
+/// T20 review M3: the splice works on the token as written, the decision
+/// on the decoded value: a double-quoted token with a `\` escape is never
+/// edited and asks no resolver.
+#[tokio::test]
+async fn inline_escaped_token_is_skipped() {
+    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default());
+    let text = "image: \"alpine\\x3a3.20\"\n";
+    let f = pin_inline_image(&ctx, text, 0, 7, 23, "alpine:3.20", "image").await;
+    assert_eq!(f.status, Status::Skipped);
+    assert_eq!(f.reason.as_deref(), Some("escaped characters"));
+    assert_eq!(f.old, "\"alpine\\x3a3.20\"");
+    assert!(f.edits.is_empty() && f.new.is_none());
+    assert_eq!(ctx.resolvers_built(), Vec::<&str>::new());
+}
+
 #[tokio::test]
 async fn inline_pin_single_splice_keeps_quotes() {
     let s = mock_server().await;

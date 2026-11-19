@@ -5,6 +5,7 @@
 use crate::edit::Splice;
 use crate::moved::{Move, MoveClass, MoveFamily, Verdict};
 use crate::oci::registry::RegError;
+use crate::oci::splice::has_escape;
 use crate::oci::{ImageRef, splice_update, splice_value};
 use crate::plugin::Finding;
 use crate::report::{Notice, Status};
@@ -162,8 +163,11 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, Stri
 
 /// The finding for an inline image reference `value` whose token (as
 /// written, quotes included) is `text[start..end]` on 0-based `line`:
-/// unparseable → skipped without touching a resolver; otherwise
-/// [`decide_image`] mapped to one quote-preserving replacement.
+/// unparseable, or a double-quoted token with a `\` escape (`escaped
+/// characters`: the splice edits the bytes, the decision is about the
+/// decoded value; T20 review M3) → skipped without touching a resolver;
+/// otherwise [`decide_image`] mapped to one quote-preserving replacement
+/// (a splice error → `unresolved (internal: …)`).
 pub async fn pin_inline_image(
     ctx: &Ctx,
     text: &str,
@@ -194,6 +198,11 @@ pub async fn pin_inline_image(
             return f;
         }
     };
+    if has_escape(token) {
+        f.status = Status::Skipped;
+        f.reason = Some("escaped characters".to_string());
+        return f;
+    }
     let (status, new_token) = match decide_image(ctx, &r).await {
         Ok(ImageDecision::Current) => (Status::Ok, None),
         Ok(ImageDecision::Pin { digest }) => {
@@ -221,9 +230,17 @@ pub async fn pin_inline_image(
         }
     };
     f.status = status;
-    if let Some(t) = new_token {
-        f.edits = vec![Splice::replace(start, end, t.clone())];
-        f.new = Some(t);
+    match new_token {
+        Some(Ok(t)) => {
+            f.edits = vec![Splice::replace(start, end, t.clone())];
+            f.new = Some(t);
+        }
+        Some(Err(internal)) => {
+            f.status = Status::Unresolved;
+            f.reason = Some(internal.to_string());
+            f.notice = Notice::Plain;
+        }
+        None => {}
     }
     f
 }

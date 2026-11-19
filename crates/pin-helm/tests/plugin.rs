@@ -124,6 +124,28 @@ async fn skips_send_no_request() {
     assert_eq!(reg.requests().await, 0);
 }
 
+/// T20 review M3: a double-quoted image string with a `\` escape is not
+/// edited: a moved digest behind `\u0040` made the re-pin panic, an update
+/// behind `\x3a` wrote a corrupt reference. No request is sent.
+#[tokio::test]
+async fn escaped_strings_are_skipped() {
+    let reg = Registry::start().await;
+    let stale = format!("sha256:{}", "0".repeat(64));
+    let repin = format!("image: \"nginx:1.25.3\\u0040{stale}\"\n");
+    let update = "image: \"nginx\\x3a1.25.3\"\n";
+    let found = [
+        reg.plan(&repin, &selection()).await,
+        reg.plan_update(update, &selection()).await,
+    ];
+    for f in found.iter().flatten() {
+        assert_eq!(f.status, Status::Skipped, "{f:?}");
+        assert_eq!(f.reason.as_deref(), Some("escaped characters"));
+        assert!(f.edits.is_empty() && f.new.is_none(), "{f:?}");
+    }
+    assert_eq!(found.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
+    assert_eq!(reg.requests().await, 0);
+}
+
 /// `values-image` off: nothing is scanned, so nothing is planned.
 #[tokio::test]
 async fn kind_off_scans_nothing() {

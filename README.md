@@ -1590,6 +1590,10 @@ Skipped targets are left untouched and keep the exit code `0`:
   image reference (e.g. `$CI_REGISTRY_IMAGE:1`), or a component with no
   `@`, too few path segments, or an empty version:
   `skipped (unparseable reference)`.
+- **escaped characters** — a double-quoted image value with a `\` escape
+  (`image: "nginx\x3a1.25"`) is never rewritten, since the edit works on the
+  bytes as written and the decision on the decoded value:
+  `skipped (escaped characters)`. No request is sent.
 - **block scalars** — a `|` / `>` value at an image, component or include
   path is never rewritten: `skipped (block scalar)`.
 - **multi-line scalars** — a quoted or plain value continued on the next
@@ -2071,6 +2075,7 @@ and the reference is the value as written (a map: the parts it has), so
 | `duplicate key` | an image key twice in one mapping, or an image map field twice (see above) |
 | `no tag; the chart may supply it` | no tag (or an empty one): the chart may take `.Chart.AppVersion`, so the row is not pinned to `latest` |
 | `unparseable reference` | the composed reference does not parse |
+| `escaped characters` | an image string in double quotes with a `\` escape (`"nginx\x3a1.25"`): the edit works on the bytes as written, so it is not rewritten. Map fields are written whole and are not affected |
 | `image map without repository key` | the ingress-nginx shape: `controller.image: {image: ingress-nginx/controller, tag, digest}`; the repository is under `image`, not `repository` |
 | `unsupported digest key: imageDigest` | an `imageDigest` key, with any value |
 | `several digest keys` | both `digest` and `sha` |

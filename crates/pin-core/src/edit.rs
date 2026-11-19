@@ -190,7 +190,7 @@ mod tests {
                 let end = start + text[start..].find([',', ']', '\n']).unwrap();
                 let token = &text[start..end];
                 let r = ImageRef::parse(token).unwrap();
-                Splice::replace(start, end, splice_value(token, &r, DIGEST))
+                Splice::replace(start, end, splice_value(token, &r, DIGEST).unwrap())
             })
             .collect();
         assert_eq!(
