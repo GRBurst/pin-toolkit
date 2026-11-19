@@ -335,6 +335,16 @@ fn plugin(
     {
         out.push(&k, list(&hosts), set_in(&|x| x.gitlab_hosts.is_some()));
     }
+    // [`name::HELM_VALUES_TAG_DIGEST`] (D142): the effective value for a
+    // built helm, else only when a layer sets it.
+    let helm = id == "helm";
+    let effective = built
+        .filter(|_| helm)
+        .map(|p| selection(&l.eff, p).tag_digest);
+    if let Some(on) = effective.or(pl.tag_digest.filter(|_| helm)) {
+        let origin = set_in(&|x| x.tag_digest.is_some());
+        out.push(name::HELM_VALUES_TAG_DIGEST, on, origin);
+    }
     // The options table is replaced as a whole by the highest layer that has one.
     let options = set_in(&|x| x.options.is_some());
     for (name, value) in pl.options.iter().flatten() {
@@ -1231,6 +1241,7 @@ mod tests {
                     kinds: [("image".to_string(), false)].into(),
                     gitlab_hosts: Some(strings(&["gitlab.example.com"])),
                     image_paths: strings(&["spec.inputs.image.default"]),
+                    tag_digest: None,
                     options: None,
                 },
             );

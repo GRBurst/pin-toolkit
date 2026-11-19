@@ -22,7 +22,7 @@ const SRC: &[&str] = &[
     "PIN_TOOLKIT_MOVED_IMAGE",
     "PIN_TOOLKIT_MOVED_FLOATING",
     "PIN_TOOLKIT_MOVED_*",
-    "tag-digest",
+    // `tag-digest` is a key again (M8a, D142); `oci-digest` stays gone (M8c).
     "oci-digest",
 ];
 

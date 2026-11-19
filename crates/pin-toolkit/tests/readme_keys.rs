@@ -256,6 +256,8 @@ async fn defaults_match_registry() {
         .iter()
         .filter(|k| k.show != pin_core::keys::Show::Hidden && !k.name.contains('<'))
         .filter(|k| toml_default(k.default).is_some())
+        // M8a (review H1): an unbuilt plugin prints no default line.
+        .filter(|k| !k.name.starts_with("plugins.helm.") || cfg!(feature = "helm"))
         .map(|k| k.name)
         .collect();
     assert!(want.len() >= 25, "{want:?}");

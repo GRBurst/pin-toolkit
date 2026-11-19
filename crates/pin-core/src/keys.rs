@@ -210,6 +210,7 @@ pub mod name {
     pub const GITLAB_CI_GITLAB_HOSTS: &str = "plugins.gitlab-ci.gitlab-hosts";
     pub const GITLAB_CI_IMAGE_PATHS: &str = "plugins.gitlab-ci.image-paths";
     pub const HELM_ALIASES: &str = "plugins.helm.aliases.<name>";
+    pub const HELM_VALUES_TAG_DIGEST: &str = "plugins.helm.values.tag-digest";
     pub const VERSION: &str = "version";
     pub const MOVED_TAGS_ACCEPT: &str = "moved-tags.accept";
     pub const VERBOSITY: &str = "verbosity";
@@ -638,6 +639,14 @@ pub static KEYS: &[Key] = &[
     .class(Class::Leak)
     .merge(Merge::Replace),
     Key::new(
+        name::HELM_VALUES_TAG_DIGEST,
+        Kind::Bool,
+        Dflt::Bool(true),
+        R,
+        "Append the digest to an image map's tag when it has no digest key (false: skip it)",
+    )
+    .merge(Merge::Last),
+    Key::new(
         name::VERSION,
         Kind::Const(1),
         Dflt::Int(1),
@@ -857,6 +866,7 @@ mod tests {
         "plugins.gitlab-ci.gitlab-hosts",
         "plugins.gitlab-ci.image-paths",
         "plugins.helm.aliases.<name>",
+        "plugins.helm.values.tag-digest",
         "version",
     ];
 

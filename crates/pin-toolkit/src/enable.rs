@@ -109,7 +109,8 @@ pub fn enable(eff: &Effective, mode: &Mode) -> Result<Plan, Fatal> {
 
 /// `p`'s kinds (its defaults, then `plugins.<id>.kinds` for its compiled
 /// kinds; unknown kinds are ignored),
-/// its `ignore` patterns and its `image-paths` (M5b).
+/// its `ignore` patterns, its `image-paths` (M5b) and helm's
+/// [`pin_core::keys::name::HELM_VALUES_TAG_DIGEST`] (D142).
 pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
     let mut kinds = KindSet::defaults(p.kinds());
     let pl = eff.plugins.get(p.id());
@@ -129,8 +130,8 @@ pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
                 .flat_map(|pl| pl.image_paths.iter().map(String::as_str)),
         )
         .expect("image-paths are validated when the config loads"),
-        // the key comes with the helm plugin's table (T17)
-        tag_digest: true,
+        // O2: on unless the config turns it off (D142).
+        tag_digest: pl.and_then(|pl| pl.tag_digest).unwrap_or(true),
     }
 }
 
@@ -194,5 +195,29 @@ mod tests {
         );
         let p = compiled_plugin("gitlab-ci").expect("gitlab-ci compiled");
         let _ = selection(&eff, p);
+    }
+}
+
+#[cfg(all(test, feature = "helm"))]
+mod helm_tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::config::repo;
+    use crate::known::compiled_plugin;
+
+    /// D142: `plugins.helm.values.tag-digest` reaches the helm selection;
+    /// without it the O2 default (on).
+    #[test]
+    fn selection_reads_tag_digest() {
+        let helm = compiled_plugin("helm").expect("helm compiled");
+        let eff = |text: &str| {
+            let layer = repo::parse(Path::new(".pin-toolkit.toml"), text).unwrap();
+            Effective::fold(&[layer])
+        };
+        let off = eff("version = 1\n[plugins.helm]\nvalues = { tag-digest = false }\n");
+        assert!(!selection(&off, helm).tag_digest);
+        assert!(selection(&eff("version = 1\n"), helm).tag_digest);
+        assert!(selection(&eff("version = 1\n[plugins.helm]\nrun = true\n"), helm).tag_digest);
     }
 }

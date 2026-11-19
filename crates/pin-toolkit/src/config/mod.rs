@@ -121,8 +121,10 @@ pub struct PluginLayer {
     pub gitlab_hosts: Option<Vec<String>>,
     /// gitlab-ci: `image-paths` (design §4), concatenated, de-duplicated.
     pub image_paths: Vec<String>,
-    /// Plugin options without a toolkit field yet (helm `values`,
-    /// `helmfile`, `aliases`): validated, unused until the plugin exists.
+    /// helm: [`keys::name::HELM_VALUES_TAG_DIGEST`] (D142); a higher layer wins.
+    pub tag_digest: Option<bool>,
+    /// Plugin options without a toolkit field (helm `aliases`): validated,
+    /// unused until a kind reads them.
     pub options: Option<toml::Table>,
 }
 
@@ -323,6 +325,7 @@ impl PluginLayer {
         self.kinds
             .extend(h.kinds.iter().map(|(k, on)| (k.clone(), *on)));
         over(&mut self.gitlab_hosts, &h.gitlab_hosts);
+        over(&mut self.tag_digest, &h.tag_digest);
         over(&mut self.options, &h.options);
     }
 }
@@ -1107,6 +1110,12 @@ mod tests {
                 want: |k| format!("{:?}", k.map(b)),
             },
             Field {
+                name: keys::name::HELM_VALUES_TAG_DIGEST,
+                set: |l, k| plugin(l).tag_digest = Some(b(k)),
+                get: |e| format!("{:?}", e.plugins.get("x").and_then(|p| p.tag_digest)),
+                want: |k| format!("{:?}", k.map(b)),
+            },
+            Field {
                 name: keys::name::PLUGINS_KINDS,
                 set: |l, k| {
                     plugin(l).kinds.insert("image".into(), b(k));
@@ -1334,6 +1343,7 @@ mod tests {
             ("plugins.gitlab-ci.gitlab-hosts", Replace),
             ("plugins.gitlab-ci.image-paths", ConcatDedup),
             ("plugins.helm.aliases.<name>", Replace),
+            ("plugins.helm.values.tag-digest", Last),
             // §D.1 row 31: merge "—" (one value, checked first).
             ("version", Never),
         ]

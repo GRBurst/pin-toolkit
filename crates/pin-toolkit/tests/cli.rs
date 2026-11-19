@@ -193,6 +193,7 @@ fn helm_defaults() -> &'static str {
             "plugins.helm.files = [\"**/values.yaml\", \"**/values.yml\", \"**/values[-.]*.yaml\", \"**/values[-.]*.yml\"]\n",
             "plugins.helm.ignore = []\n",
             "plugins.helm.kinds.values-image = true\n",
+            "plugins.helm.values.tag-digest = true\n",
         )
     } else {
         ""

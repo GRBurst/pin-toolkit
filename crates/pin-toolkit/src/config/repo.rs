@@ -147,9 +147,16 @@ struct HelmTable {
     ignore: Vec<String>,
     #[serde(default)]
     kinds: BTreeMap<String, bool>,
-    /// Kept in [`PluginLayer::options`] as `{aliases = …}` (O8: the only
-    /// helm option).
+    /// Kept in [`PluginLayer::options`] as `{aliases = …}` (O8).
     aliases: Option<BTreeMap<String, String>>,
+    values: Option<HelmValues>,
+}
+
+/// `[plugins.helm] values`: the `values-image` options (D142).
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct HelmValues {
+    tag_digest: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -248,6 +255,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             kinds: t.kinds,
             gitlab_hosts: t.gitlab_hosts,
             image_paths: t.image_paths,
+            tag_digest: None,
             options: None,
         };
         layer.plugins.insert("gitlab-ci".into(), pl);
@@ -270,6 +278,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             kinds: t.kinds,
             gitlab_hosts: None,
             image_paths: Vec::new(),
+            tag_digest: t.values.and_then(|v| v.tag_digest),
             options,
         };
         layer.plugins.insert("helm".into(), pl);
@@ -282,6 +291,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             kinds: t.kinds,
             gitlab_hosts: None,
             image_paths: Vec::new(),
+            tag_digest: None,
             options: None,
         };
         layer.plugins.insert("github-actions".into(), pl);
@@ -397,6 +407,7 @@ kinds = { action = true, docker-action = true, container = true }
                 image_paths: Vec::new(),
                 kinds: kinds(&["image", "service", "component", "include", "helm-oci"]),
                 gitlab_hosts: Some(strings(&["gitlab.com", "gitlab.example.com"])),
+                tag_digest: None,
                 options: None,
             },
         );
@@ -501,6 +512,31 @@ rules = [
     }
     use Want::*;
 
+    /// D142: `[plugins.helm] values = { tag-digest = <bool> }`; any other
+    /// `values` key is unknown; a type error never echoes the value (D125).
+    #[test]
+    fn helm_values_table() {
+        let helm = |v: &str| parse_text(&format!("version = 1\n[plugins.helm]\nvalues = {v}\n"));
+        for (v, want) in [
+            ("{ tag-digest = false }", Some(false)),
+            ("{ tag-digest = true }", Some(true)),
+            ("{}", None),
+        ] {
+            let l = helm(v).unwrap_or_else(|e| panic!("{v}: {}", e.0));
+            assert_eq!(l.plugins["helm"].tag_digest, want, "{v}");
+        }
+        let m = helm("{ nope = true }").expect_err("unknown key").0;
+        assert!(m.contains("unknown field `nope`"), "{m}");
+        let m = helm("{ tag-digest = \"s3cr3t\" }")
+            .expect_err("not a bool")
+            .0;
+        assert!(
+            m.contains("invalid type: string, expected a boolean"),
+            "{m}"
+        );
+        assert!(!m.contains("s3cr3t"), "echoes the value: {m}");
+    }
+
     #[test]
     fn repo_rejects() {
         let cred = "plugins.helm.aliases.s: a repository URL must not contain credentials";
@@ -570,11 +606,8 @@ rules = [
                 "version = 1\n[plugins.helm]\naliases = { s = 1 }\n",
                 Contains("invalid type"),
             ),
-            // O8 (D120): the helm `values`/`helmfile` tables are gone.
-            (
-                "version = 1\n[plugins.helm]\nvalues = { tag-digest = true }\n",
-                Contains("unknown field `values`"),
-            ),
+            // O8 (D120): the helm `helmfile` table is gone (until M8c);
+            // `values` is back with M8a (`helm_values_table`).
             (
                 "version = 1\n[plugins.helm]\nhelmfile = { oci-digest = false }\n",
                 Contains("unknown field `helmfile`"),

@@ -232,6 +232,26 @@
             "repo"
           ],
           "x-pin-merge": "last"
+        },
+        "values": {
+          "$ref": "#/$defs/HelmValues"
+        }
+      },
+      "type": "object"
+    },
+    "HelmValues": {
+      "additionalProperties": false,
+      "properties": {
+        "tag-digest": {
+          "default": true,
+          "description": "Append the digest to an image map's tag when it has no digest key (false: skip it)",
+          "type": "boolean",
+          "x-pin-class": "none",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "repo"
+          ],
+          "x-pin-merge": "last"
         }
       },
       "type": "object"

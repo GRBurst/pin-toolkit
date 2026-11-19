@@ -766,6 +766,7 @@ R repo file, E environment, C command line.
 | `plugins.gitlab-ci.gitlab-hosts` | hosts | [] | R | — | — | replace | L |
 | `plugins.gitlab-ci.image-paths` | strings | [] | R C | — | `--image-path` | concat+dedup | - |
 | `plugins.helm.aliases.<name>` | URL | — | R | — | — | replace | L |
+| `plugins.helm.values.tag-digest` | bool | true | R | — | — | last | - |
 | `version` | const 1 | 1 | G R | — | — | — | - |
 | `moved-tags.accept` | bool | false | C | — | `--accept-moved` | last | P |
 | `verbosity` | default\|verbose | `default` | E C | `PIN_TOOLKIT_VERBOSITY` | `--verbose` | last | - |

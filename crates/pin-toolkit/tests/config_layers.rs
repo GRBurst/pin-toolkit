@@ -1091,3 +1091,55 @@ async fn numeric_flags_hide_a_pasted_token() {
         assert!(!out.stdout.contains(S), "{}", out.stdout);
     }
 }
+
+/// D142: `plugins.helm.values.tag-digest` is a repo key: `true` by
+/// default (shown for a built helm), the repo file's `false` wins (shown
+/// with its origin also without helm); the global file still has no
+/// `[plugins]` table.
+#[tokio::test]
+async fn tag_digest_repo_overrides_default() {
+    use pin_toolkit::enable::selection;
+    use pin_toolkit::known::compiled_plugin;
+    let root = repo("tag-digest-layers");
+    let show = ["pin-toolkit", "config", "show", "--origin"];
+    let line = |out: &pin_toolkit::Output| {
+        out.stdout
+            .lines()
+            .find(|l| l.starts_with("plugins.helm.values.tag-digest "))
+            .map(String::from)
+    };
+    if let Some(helm) = compiled_plugin("helm") {
+        let out = run_in(&root, &show, &[]).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(
+            line(&out).as_deref(),
+            Some("plugins.helm.values.tag-digest = true  # default")
+        );
+        let eff = load_in(&root, &root, &["pin-toolkit"], &[]).unwrap();
+        assert!(selection(&eff, helm).tag_digest);
+    }
+    let table = "version = 1\n[plugins.helm]\nvalues = { tag-digest = false }\n";
+    write(&root, ".pin-toolkit.toml", table);
+    let out = run_in(&root, &show, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        line(&out).as_deref(),
+        Some("plugins.helm.values.tag-digest = false  # repo")
+    );
+    let eff = load_in(&root, &root, &["pin-toolkit"], &[]).unwrap();
+    assert_eq!(
+        eff.plugins.get("helm").and_then(|p| p.tag_digest),
+        Some(false)
+    );
+    if let Some(helm) = compiled_plugin("helm") {
+        assert!(!selection(&eff, helm).tag_digest);
+    }
+    let xdg = global_file(&root, table);
+    let out = run_in(&root, &show, &[("XDG_CONFIG_HOME", xdg.as_str())]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("unknown field `plugins`"),
+        "{}",
+        out.stderr
+    );
+}
