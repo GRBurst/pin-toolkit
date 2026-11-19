@@ -8,7 +8,7 @@ use pin_core::yaml::{PathSeg, ScalarRef, Style};
 
 use crate::HELM_OCI;
 use crate::discover::{HelmVersion, PinTarget};
-use crate::helm_cmd::chart_uses;
+use crate::helm_cmd::{chart_uses, push_destinations};
 use crate::shell::{Shape, tokenize};
 
 /// One verified run: `value[dec..dec + len] == text[raw..raw + len]`.
@@ -102,6 +102,24 @@ pub(crate) fn is_script_path(p: &[PathSeg]) -> bool {
         _ => return false,
     };
     rest.iter().all(|s| matches!(s, PathSeg::Index(_)))
+}
+
+/// The `(host, path)` of every literal `helm push` destination in a script
+/// scalar (D97): `oci://` stripped, a trailing `/` trimmed, split at the
+/// first `/` (`path` is `""` for a registry root). Value level: no map is
+/// needed, so a push inside an unmappable scalar counts too.
+pub(crate) fn push_dests(s: &ScalarRef) -> Vec<(String, String)> {
+    if !is_script_path(&s.path) || !s.value.contains("helm") || !s.value.contains("oci://") {
+        return Vec::new();
+    }
+    push_destinations(&s.value, &tokenize(&s.value))
+        .iter()
+        .map(|d| {
+            let rest = d.strip_prefix("oci://").unwrap_or(d).trim_end_matches('/');
+            let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+            (host.to_string(), path.to_string())
+        })
+        .collect()
 }
 
 /// The helm chart targets of one script scalar: one `HelmOci` per chart

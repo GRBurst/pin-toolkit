@@ -265,25 +265,35 @@ fn items<'a>(s: &str, rest: &'a [Word]) -> Vec<Item<'a>> {
     out
 }
 
-/// The chart uses of one command (§F.7 steps 1–5).
-fn command_uses(s: &str, cmd: &[Word]) -> Vec<ChartUse> {
+/// The argument items of `cmd` when its command word (after assignments
+/// and keywords) is `helm`.
+fn helm_items<'a>(s: &str, cmd: &'a [Word]) -> Option<Vec<Item<'a>>> {
     let mut i = 0;
     while i < cmd.len()
         && (is_assignment(&cmd[i].value) || KEYWORDS.contains(&cmd[i].value.as_str()))
     {
         i += 1;
     }
-    if i >= cmd.len() || !is_helm(&cmd[i].value) {
-        return vec![];
-    }
-    let items = items(s, &cmd[i + 1..]);
-    let pos: Vec<(&Word, Option<String>)> = items
+    (i < cmd.len() && is_helm(&cmd[i].value)).then(|| items(s, &cmd[i + 1..]))
+}
+
+/// The positional words of `items`, each with the unknown flag before it.
+fn positionals<'a>(items: &[Item<'a>]) -> Vec<(&'a Word, Option<String>)> {
+    items
         .iter()
         .filter_map(|it| match it {
             Item::Pos(w, before) => Some((*w, before.clone())),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// The chart uses of one command (§F.7 steps 1–5).
+fn command_uses(s: &str, cmd: &[Word]) -> Vec<ChartUse> {
+    let Some(items) = helm_items(s, cmd) else {
+        return vec![];
+    };
+    let pos = positionals(&items);
     let Some((sub, _)) = pos.first() else {
         return vec![];
     };
@@ -354,6 +364,27 @@ pub(crate) fn chart_uses(s: &str, script: &Script) -> Vec<ChartUse> {
         .collect()
 }
 
+/// The literal `oci://` destinations of the recognized `helm push`
+/// commands of the script line `s` (no `$`, no backquote; D97).
+pub(crate) fn push_destinations(s: &str, script: &Script) -> Vec<String> {
+    script
+        .commands
+        .iter()
+        .filter_map(|cmd| helm_items(s, cmd))
+        .flat_map(|items| {
+            let pos = positionals(&items);
+            match pos.split_first() {
+                Some(((sub, _), rest)) if sub.value == "push" => rest
+                    .iter()
+                    .map(|(w, _)| w.value.clone())
+                    .filter(|v| v.starts_with("oci://") && !v.contains(['$', '`']))
+                    .collect(),
+                _ => Vec::new(),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +394,29 @@ mod tests {
 
     fn uses(text: &str) -> Vec<ChartUse> {
         chart_uses(text, &tokenize(text))
+    }
+
+    #[test]
+    fn push_destinations_table() {
+        let dests = |t: &str| push_destinations(t, &tokenize(t));
+        assert_eq!(
+            dests("helm push app.tgz oci://h.io/org/built"),
+            ["oci://h.io/org/built"]
+        );
+        assert_eq!(
+            dests("X=1 helm push --force app.tgz oci://h.io/a && helm push b.tgz oci://h.io/b"),
+            ["oci://h.io/a", "oci://h.io/b"]
+        );
+        for none in [
+            "helm push app.tgz oci://h.io/$ORG/built",
+            "helm push app.tgz `x`oci://h.io/a",
+            "docker run alpine/helm push app.tgz oci://h.io/a",
+            "helm pull oci://h.io/a",
+            "helm push app.tgz https://h.io/a",
+            "helm push",
+        ] {
+            assert!(dests(none).is_empty(), "{none}");
+        }
     }
 
     #[test]

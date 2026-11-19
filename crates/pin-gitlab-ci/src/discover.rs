@@ -23,6 +23,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use pin_core::oci::ChartRef;
 use pin_core::plugin::{ImagePaths, ScanError};
 use pin_core::text::LineIndex;
 use pin_core::yaml::{self, Node, PathSeg, ScalarRef, ScanOpts, Style};
@@ -275,6 +276,8 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
             .is_none_or(|end| !yaml::inside_token(&nodes, end))
     };
     let mut out = Vec::new();
+    // literal `helm push` destinations of the whole file (D97)
+    let mut dests: Vec<(String, String)> = Vec::new();
     // include mappings by their collection id: (first `project`, first `ref`)
     let mut includes: BTreeMap<usize, (Option<&ScalarRef>, Option<&ScalarRef>)> = BTreeMap::new();
     for node in &nodes {
@@ -282,6 +285,7 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
         if s.span.is_empty() {
             continue;
         }
+        dests.extend(script::push_dests(s));
         if let Some(kind) = image_kind(&s.path) {
             out.push(yaml_target(text, s, kind, true));
         } else if is_component_path(&s.path) {
@@ -321,6 +325,18 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
         );
     }
     out.sort_by_key(|t| (t.line(), t.start()));
+    // D97: a chart directly under a literal `helm push` destination of the
+    // same file is built by this pipeline: never pinned.
+    for t in &mut out {
+        if let PinTarget::HelmOci { value, skip, .. } = t
+            && let Ok(c) = ChartRef::parse(value)
+            && dests
+                .iter()
+                .any(|(host, path)| *host == c.host && *path == parent(&c.repo))
+        {
+            *skip = Some("pushed in this pipeline".into());
+        }
+    }
     // M4b-2: a version comment is attributable only when its line holds one
     // target of any kind (coalesced `# a, b`, partial pins and an image on
     // the same line are not; review N4).
@@ -340,6 +356,11 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
         }
     }
     Ok(out)
+}
+
+/// The repository path up to its last `/` (`""` without one).
+fn parent(repo: &str) -> &str {
+    repo.rsplit_once('/').map_or("", |(p, _)| p)
 }
 
 /// `Unsupported` when `s` cannot be spliced (a block scalar, or text that
@@ -1816,5 +1837,96 @@ mod tests {
     fn image_paths_script_item_without_helm_stays_image() {
         let t = with_paths("j:\n  script:\n    - alpine:3.20\n", &["j.script.*"]);
         assert_eq!(image_values(&t), [("image", "alpine:3.20")]);
+    }
+
+    #[test]
+    fn pushed_in_this_pipeline_table() {
+        let b = "oci://h.io/org/built";
+        let sha = "a".repeat(64);
+        let pushed = Some("pushed in this pipeline");
+        let file = |push: &str, pull: &str| {
+            format!("a:\n  script:\n    - {push}\nb:\n  script:\n    - {pull}\n")
+        };
+        let p = |dest: &str| format!("helm push x.tgz {dest}");
+        let pull = |r: &str| format!("helm pull {r} --version 1.0.0");
+        let rows: Vec<(&str, String, Option<&str>)> = vec![
+            ("P1", file(&p(b), &pull(&format!("{b}/app"))), pushed),
+            (
+                "P2",
+                format!(
+                    "b:\n  script:\n    - {}\na:\n  script:\n    - {}\n",
+                    pull(&format!("{b}/app")),
+                    p(b)
+                ),
+                pushed,
+            ),
+            (
+                "P3",
+                file(&p(&format!("{b}/")), &pull(&format!("{b}/app"))),
+                pushed,
+            ),
+            ("P4", file(&p(b), &pull(&format!("{b}/sub/app"))), None),
+            ("P5", file(&p(b), &pull("oci://h.io/org/other/app")), None),
+            (
+                "P6",
+                file(&p("oci://h.io/$ORG/built"), &pull(&format!("{b}/app"))),
+                None,
+            ),
+            (
+                "P6b",
+                file(&p("oci://h.io/org/built/$NAME"), &pull(&format!("{b}/app"))),
+                None,
+            ),
+            (
+                "P7",
+                file(&p("oci://h.io"), &pull("oci://h.io/app")),
+                pushed,
+            ),
+            (
+                "P8",
+                file(
+                    &format!("docker run alpine/helm push x.tgz {b}"),
+                    &pull(&format!("{b}/app")),
+                ),
+                None,
+            ),
+            (
+                "P9",
+                file(&p("oci://other.io/org/built"), &pull(&format!("{b}/app"))),
+                None,
+            ),
+            (
+                "P10",
+                file(
+                    &p(b),
+                    &format!("helm pull {b}/app:1.0.0@sha256:{sha} --version 1.0.0"),
+                ),
+                pushed,
+            ),
+            (
+                "P11",
+                file(&p(b), &format!("helm pull {b}/app --version 1 --version 2")),
+                pushed,
+            ),
+            (
+                "P12 push in an unmappable scalar",
+                file(
+                    &format!("\"helm push x.tgz {b} && echo \\\"y\\\"\""),
+                    &pull(&format!("{b}/app")),
+                ),
+                pushed,
+            ),
+        ];
+        for (name, text, want) in rows {
+            let skips: Vec<Option<String>> = discover(&text)
+                .unwrap()
+                .into_iter()
+                .filter_map(|t| match t {
+                    PinTarget::HelmOci { skip, .. } => Some(skip),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(skips, [want.map(str::to_string)], "{name}: {text:?}");
+        }
     }
 }
