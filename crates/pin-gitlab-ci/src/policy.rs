@@ -43,7 +43,7 @@ fn templated_host(value: &str) -> bool {
 
 /// The finding skeleton for `t`: `reference` is the discovered value, `old`
 /// the token as written.
-fn base(src: &Source<'_>, t: &PinTarget, kind: &'static str) -> Finding {
+pub(crate) fn base(src: &Source<'_>, t: &PinTarget, kind: &'static str) -> Finding {
     Finding {
         line: t.line(),
         kind,
@@ -59,7 +59,7 @@ fn base(src: &Source<'_>, t: &PinTarget, kind: &'static str) -> Finding {
     }
 }
 
-fn with(mut f: Finding, status: Status, reason: Option<String>) -> Finding {
+pub(crate) fn with(mut f: Finding, status: Status, reason: Option<String>) -> Finding {
     f.status = status;
     f.reason = reason;
     f

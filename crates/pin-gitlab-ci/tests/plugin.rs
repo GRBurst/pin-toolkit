@@ -2110,3 +2110,214 @@ async fn pin_once_panics_on_an_unmapped_chart_host() {
     .unwrap();
     pin_once(&fakes, &p, Mode::Pin).await;
 }
+
+// ---- M7 helm-oci policy (T20) -------------------------------------------
+
+const HC: &str = "oci://ghcr.io/org/charts";
+
+/// `j:\n  script:\n    - {item}\n`.
+fn script_item(item: &str) -> String {
+    format!("j:\n  script:\n    - {item}\n")
+}
+
+/// Every helm-oci target of `text` (the kind switch does not apply: the
+/// kind is enabled in M7.T24), resolved by the plugin.
+async fn resolve_helm(ctx: &Ctx, text: &str) -> Vec<pin_core::plugin::Finding> {
+    let p = GitlabCi;
+    let src = Source::new(Path::new("x.yml"), text);
+    let mut out = Vec::new();
+    for t in pin_gitlab_ci::discover::discover(text).unwrap() {
+        let is_helm = match &t {
+            PinTarget::HelmOci { .. } => true,
+            PinTarget::Unsupported { kind, .. } => *kind == pin_gitlab_ci::HELM_OCI,
+            _ => false,
+        };
+        if is_helm {
+            out.push(p.resolve(ctx, &src, &t).await);
+        }
+    }
+    out
+}
+
+fn helm_ctx(fakes: &Fakes) -> Ctx {
+    Ctx::new(Default::default(), 0, env()).with_oci(Ok(registry_client(fakes)))
+}
+
+/// §D rows 14, 16, 18, 21–24, 34, 44, 49, 52 (+ review nit n1): skips that
+/// send no request.
+#[tokio::test]
+async fn helm_skips_without_request() {
+    let fakes = start_fakes().await;
+    let ctx = helm_ctx(&fakes);
+    let sha = "a".repeat(64);
+    let push_pull = "a:\n  script:\n    - helm push app.tgz oci://ghcr.io/org/built\nb:\n  script:\n    - helm pull oci://ghcr.io/org/built/app --version 1.0.0\n".to_string();
+    let one = |item: String| script_item(&item);
+    let rows: Vec<(&str, String, Vec<&str>)> = vec![
+        (
+            "14 ~",
+            one(format!("helm install r {HC}/app --version ~1.2")),
+            vec!["version range ~1.2"],
+        ),
+        (
+            "14 ^",
+            one(format!("helm install r {HC}/app --version ^1")),
+            vec!["version range ^1"],
+        ),
+        (
+            "14 >=",
+            one(format!("helm install r {HC}/app --version \">=1.0.0\"")),
+            vec!["version range >=1.0.0"],
+        ),
+        (
+            "14 x",
+            one(format!("helm install r {HC}/app --version 1.x")),
+            vec!["version range 1.x"],
+        ),
+        (
+            "14 *",
+            one(format!("helm install r {HC}/app --version '*'")),
+            vec!["version range *"],
+        ),
+        (
+            "14 :range tag",
+            one(format!("helm install r {HC}/app:1.1.0 --version ~1.2")),
+            vec!["chart tag 1.1.0 and --version ~1.2 differ"],
+        ),
+        (
+            "n1 latest",
+            one(format!("helm install r {HC}/app:latest")),
+            vec!["version range latest"],
+        ),
+        (
+            "16",
+            one(format!("helm install r {HC}/app:1.1.0 --version 1.0.0")),
+            vec!["chart tag 1.1.0 and --version 1.0.0 differ"],
+        ),
+        (
+            "18 chart",
+            one("helm install r oci://ghcr.io/$ORG/charts/app".to_string()),
+            vec!["templated reference"],
+        ),
+        (
+            "18 version",
+            one(format!("helm install r {HC}/app --version \"$V\"")),
+            vec!["templated reference"],
+        ),
+        (
+            "21",
+            one(format!("helm install r --devel {HC}/app")),
+            vec!["--devel without --version"],
+        ),
+        (
+            "22",
+            one(format!(
+                "helm install r {HC}/app --version 1.0.0 --version 1.1.0"
+            )),
+            vec!["--version given twice"],
+        ),
+        (
+            "23",
+            one(format!("helm pull {HC}/app {HC}/lib --version 1.0.0")),
+            vec!["several charts share one --version"; 2],
+        ),
+        (
+            "24",
+            one(format!("helm install r --frobnicate {HC}/app")),
+            vec!["unknown helm flag --frobnicate before the chart"],
+        ),
+        (
+            "34 root",
+            one("helm pull oci://ghcr.io".to_string()),
+            vec!["unparseable reference"],
+        ),
+        (
+            "34 case",
+            one("helm pull oci://ghcr.io/Org/App".to_string()),
+            vec!["unparseable reference"],
+        ),
+        ("44", push_pull, vec!["pushed in this pipeline"]),
+        (
+            "49",
+            one(format!(
+                "helm pull {HC}/app:1.1.1_build.5 --version 1.1.1+build.5"
+            )),
+            vec!["chart tag 1.1.1_build.5 and --version 1.1.1+build.5 differ"],
+        ),
+        (
+            "52 docker.io",
+            one("helm pull oci://docker.io/nginx".to_string()),
+            vec!["unparseable reference"],
+        ),
+        (
+            "52 index",
+            one("helm pull oci://index.docker.io/nginx".to_string()),
+            vec!["unparseable reference"],
+        ),
+        (
+            "digest tag",
+            one(format!("helm pull {HC}/app@sha256:{sha} --version ~1")),
+            vec!["version range ~1"],
+        ),
+    ];
+    for (name, text, want) in rows {
+        let got = resolve_helm(&ctx, &text).await;
+        let reasons: Vec<_> = got
+            .iter()
+            .map(|f| f.reason.as_deref().unwrap_or("-"))
+            .collect();
+        assert_eq!(reasons, want, "row {name}: {text:?}");
+        for f in &got {
+            assert_eq!(f.status, Status::Skipped, "row {name}");
+            assert_eq!(f.kind, "helm-oci");
+            assert!(f.edits.is_empty() && f.new.is_none(), "row {name}");
+        }
+    }
+    assert!(
+        fakes.registry.received_requests().await.unwrap().is_empty(),
+        "a skip sent a request"
+    );
+}
+
+/// D95: `reference` and the `ignore` key are `oci://host/repo[:version]`,
+/// the same for every form of one chart version.
+#[tokio::test]
+async fn helm_reference_is_canonical() {
+    let fakes = start_fakes().await;
+    let ctx = helm_ctx(&fakes);
+    let sha = "a".repeat(64);
+    let rows: Vec<(String, String)> = vec![
+        (
+            format!("helm pull {HC}/app:1.0.0@sha256:{sha}"),
+            format!("{HC}/app:1.0.0"),
+        ),
+        (
+            format!("helm pull {HC}/app@sha256:{sha} --version 1.0.0"),
+            format!("{HC}/app:1.0.0"),
+        ),
+        (format!("helm pull {HC}/app"), format!("{HC}/app")),
+        (
+            format!("helm pull {HC}/app:1.1.1_build.5"),
+            format!("{HC}/app:1.1.1+build.5"),
+        ),
+        (
+            format!("helm pull {HC}/app --version 1.1.1+build.5"),
+            format!("{HC}/app:1.1.1+build.5"),
+        ),
+        (
+            "helm pull oci://ghcr.io/$ORG/c".to_string(),
+            "oci://ghcr.io/$ORG/c".to_string(),
+        ),
+    ];
+    for (item, want) in rows {
+        let text = script_item(&item);
+        let got = resolve_helm(&ctx, &text).await;
+        assert_eq!(got.len(), 1, "{item}");
+        assert_eq!(got[0].reference, want, "{item}");
+        let targets = pin_gitlab_ci::discover::discover(&text).unwrap();
+        assert_eq!(
+            GitlabCi.ignore_key(&targets[0]).as_deref(),
+            Some(want.as_str()),
+            "{item}"
+        );
+    }
+}
