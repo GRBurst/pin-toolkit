@@ -214,13 +214,23 @@ async fn update_modes_rows_and_exit() {
     }
 }
 
-/// `--update` then `--check --update`: exit 0, every row `ok`.
+/// `--update` then `--check --update`: exit 0, every row `ok`. The moved
+/// exact component blocks a plain `--update` (final review M1, exit 1,
+/// its line untouched); `--accept-moved` releases it.
 #[tokio::test]
 async fn update_then_check_is_clean() {
     let f = start_fakes().await;
     let root = repo("cu-update-check");
     write(&root, ".gitlab-ci.yml", &update_text());
     let out = run_tuned(&root, &["pin-toolkit", "--update"], &[], tune(&f)).await;
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    let written = std::fs::read_to_string(root.join(".gitlab-ci.yml")).unwrap();
+    assert!(
+        written.contains(&format!("gitlab.com/g/p/moved@{SHA0}  # 1.1.0\n")),
+        "{written}"
+    );
+    let argv = ["pin-toolkit", "--update", "--accept-moved"];
+    let out = run_tuned(&root, &argv, &[], tune(&f)).await;
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     let out = run_tuned(
         &root,

@@ -96,6 +96,11 @@ Review: `.superpowers/sdd/2026-11-13-m4b3/code-review-t13.md` (main checkout); t
 - L3: `MoveClass::of` reads `V1.2.3` and an alphabetic prefix ending in `-`/`_` before a full version (`release-1.2.3`, `release_1.2.3`) as exact.
 - N2: `parse_rfc3339_unix` rejects signed fields. N3: the merge gives every entry of a name the max with its release; no rows added. L2 carried (§14.1), N1 accepted.
 
+### Amendments after the final review (orchestrator)
+
+Review: `.superpowers/sdd/2026-11-13-m4b3/code-review-final.md` (main checkout).
+- M1 → C.8/D82: under `--update`, a moved current whose action is Block blocks the bump too (`MovedPolicy::bumped` → `Err(the verdict's block text)`): row `unresolved (tag moved: …)`, nothing written, exit 1; `--accept-moved` (Block → Warn) releases it and the bump proceeds as before with a warning. Warn/Quiet unchanged. Snapshots `ci-update-components__update__{human,json}` (toolkit) and `ci-update-components__update__file` (pin-gitlab-ci) change on the moved line.
+
 ### C. Decisions
 
 | # | Choice | Rationale | Rejected alternative, why |
@@ -107,7 +112,7 @@ Review: `.superpowers/sdd/2026-11-13-m4b3/code-review-t13.md` (main checkout); t
 | 5 | Machine-readable marker = the reason prefix `tag moved: ` with a fixed grammar (§F.1) | no schema change; the prefix is one pin-core constant | structured key (see 4) — deferred to the policy design (Open for main 9) |
 | 6 | Rules: ordered, unanchored regex search over the full reference, first match wins over the class setting; `accept` applied after (Block → Warn) | Round 2; users anchor with `^`…`$` (the owner's example is `^docker\.io/library/`) | implicit anchoring: surprises users of the example; `ignore`-style wildcards: the owner asked for regex |
 | 7 | Full reference: images `ImageRef::canonical()` = `{host or docker.io}/{api_repo}:{effective tag}`; components `{host}/{project}/{name}@{version}`; includes `{primary}/{project}@{version}` | the owner's example matches `docker.io/library/…` for `alpine`; git refs read as written | the token as written (`alpine:3.20`): the example rule would never match short names |
-| 8 | `--update` (D82): a bump away from a moved current writes the new tag (not a re-pin of the moved one); the move is reported with notice Warn (Quiet iff the action is Quiet), never blocks. A release-age `Blocked` with a moved current → the moved verdict (block → unresolved) | C4; a skip would hide the move with exit 0 | block the bump: a user could never leave a moved tag without forcing; M4b-2's skip: silent |
+| 8 | `--update` (D82, amended by final review M1, orchestrator): a = Block blocks the bump too (the block row, nothing written; `--accept-moved` releases it); otherwise a bump away from a moved current writes the new tag (not a re-pin of the moved one) and the move is reported with notice Warn (Quiet iff the action is Quiet). A release-age `Blocked` with a moved current → the moved verdict (block → unresolved) | a moved tag is never silently re-pinned (owner Q1): in the tj-actions case every tag (the candidate too) points at the attacker's commit, and a new tag can carry a forged tagger date; a skip would hide the move with exit 0 | a bump that never blocks (this row before M1: the tj-actions case passed with exit 0 and one warning); M4b-2's skip: silent |
 | 9 | Releases: the LIST endpoint `GET /projects/:id/releases?order_by=created_at&sort=desc&per_page=100&page=n`, all pages via `x-next-page`, ≤ 100 pages, ≤ 8 MiB/page, memo `(host, project)` | ≤ 100 requests per project whatever the number of undated candidates (typically 1); the reviewed D76/D78 paging code; a 404 is unambiguous | `GET /projects/:id/releases/:tag_name`: one request per undated candidate (unbounded under `release_age.unknown = block` with many lightweight tags: a 404 each), a per-tag memo, a server-supplied tag name in a URL path |
 | 10 | Release date = max(`created_at`, `released_at`) | `released_at` is user-set: a "historical release" backdates it (a fresh release looks old — the attack the guard exists for); `created_at` is server-set; an upcoming release (`released_at` in the future) stays young | `released_at` alone (owner's wording): bypassable — Open for main 3 |
 | 11 | 404 on release page 1 → no release dates (they stay unknown); any other failure → `unresolved (releases: …)` | the project exists (its tag list answered), so 404 = releases not visible; fail loud otherwise (§11); `release_age.releases = false` is the escape hatch | 404 as an error: projects with releases off could never update under the guard |
@@ -170,10 +175,10 @@ Moved := the ref is pinned (image digest / component-include SHA with a usable v
 | Ref | Mode | Requests | Row | Written | stderr |
 |---|---|---|---|---|---|
 | pinned, resolve = pinned | any | resolve | `ok` | — | — |
-| moved, a = Block | pin, `--check`, `--update` without a bump | resolve | `unresolved (tag moved: V was O, now N — possible supply-chain attack; verify it, then re-run with --accept-moved)` | nothing | — |
+| moved, a = Block | pin, `--check`, `--update` (with or without a bump; final review M1) | resolve | `unresolved (tag moved: V was O, now N — possible supply-chain attack; verify it, then re-run with --accept-moved)` | nothing | — |
 | moved, a = Warn | same | resolve | `pinned (tag moved: V was O, now N; re-pinned (SRC))` | token → new id (today's re-pin) | `pin-toolkit: warning: F:L: <reason>` |
 | moved, a = Quiet | same | resolve | `pinned` (human, no reason); JSON `reason` as for Warn | token → new id | `-v`: `pin-toolkit: note: F:L: <reason>` |
-| git moved, `--update` picks t ≠ V | update | resolve, list (+ releases per D83) | `updated (tag moved: V was O, now N; updated to t)`, notice Warn (Quiet iff a = Quiet) | token → SHA(t), comment item → t | a warning (Warn) / a `-v` note (Quiet) |
+| git moved, a ≠ Block, `--update` picks t ≠ V | update | resolve, list (+ releases per D83) | `updated (tag moved: V was O, now N; updated to t)`, notice Warn (Quiet iff a = Quiet) | token → SHA(t), comment item → t | a warning (Warn) / a `-v` note (Quiet) |
 | git moved, `--update` age-`Blocked` | update | resolve, list | the moved row of a (block/warn/quiet) | as that row | as that row |
 | git unmoved, age-`Blocked` | update | resolve, list | `skipped (release age …)` (as today) | — | — |
 | image pinned and moved, `--update` | update | resolve only (pinned images are never bumped) | the moved row of a | as that row | as that row |
@@ -204,7 +209,7 @@ SRC ∈ {`moved_tags.git_exact = warn|quiet`, `moved_tags.image_exact = warn|qui
 | `-v` notes, env equivalence, stdout stable | `verbose_prints_quiet_notes` |
 | `--check` exit 1, nothing written | `check_exits_1_and_writes_nothing`, `check_verifies_comment_against_sha` |
 | pinned images never bumped | `moved_image_pinned_never_bumped_under_update` |
-| update away from a moved tag (C4/D82) | `update_away_from_moved_exact_warns`, `update_away_from_moved_floating_is_quiet` |
+| update away from a moved tag (C4/D82, final review M1) | `update_away_from_moved_exact_is_unresolved`, `update_away_from_moved_exact_accepted_warns`, `update_away_from_moved_floating_is_quiet`, `bumped_blocks_iff_action_blocks`, `update_blocks_when_every_tag_moved`, `update_blocks_bump_to_a_new_tag` |
 | age-blocked + moved | `update_age_blocked_moved_exact_is_unresolved`, `update_age_blocked_moved_warn_repins_current`, `update_age_blocked_unmoved_still_skips` |
 | Q3 text; no hint otherwise | `comment_typo_explains_why`, `unpinned_not_found_has_no_hint`, `comment_other_errors_have_no_hint` |
 | config: repo keys, errors, layers, env, CLI | `repo_moved_tags_parse`, `repo_rejects`, `fields()`/`fold_scalars_last_wins`, `env_vars_map_to_fields`, `env_rejects_bad_values`, `env_moved_vars_are_known`, `cli_flags_map_to_layer`, `repo_release_age_dates_parse`, `verbose_flag_parses_short_and_long` |
@@ -225,7 +230,7 @@ SRC ∈ {`moved_tags.git_exact = warn|quiet`, `moved_tags.image_exact = warn|qui
 
 ### Properties
 
-- P-action: ∀ (family, class, three settings, accept, rule): `action` = the table oracle (T2); P-verdict: verdict kind ⇔ action, every reason starts with `MOVED_PREFIX` (T3); P-bump: `bumped` never blocks.
+- P-action: ∀ (family, class, three settings, accept, rule): `action` = the table oracle (T2); P-verdict: verdict kind ⇔ action, every reason starts with `MOVED_PREFIX` (T3); P-bump: `bumped` blocks iff the action is Block, with the verdict's text (final review M1; was: never blocks).
 - P-needs: `needs_dates` ⇔ d > 0 ∧ ∃ undated eligible candidate (brute force, T14); P-fill: known dates never change.
 - P-dates: ∀ settings: written version = `pick_dated` over the oracle fill (T16); expectations computed from the fake tables, not literals.
 - P-json-marker: ∀ toolkit rows: `reason` starts with `tag moved: ` ⇔ moved (T22).
@@ -669,7 +674,7 @@ D37 (job token only to `CI_SERVER_HOST`), D45 (unbound host → the not-trusted 
 2. Class rule for git: `exact` needs ≥ 3 numeric parts for git as for images, so `v1`/`v1.2` git tags are floating (quiet). Round 2 says "git version tags" are exact; read literally, `v1` would block. Recommendation: as planned (GitHub-Action-style major tags move by design).
 3. Release date = max(`created_at`, `released_at`), not `released_at` (owner's word): `released_at` is user-settable and backdatable ("historical release"), which defeats the guard. Recommendation: as planned; tell the owner.
 4. Releases endpoint: the list (≤ 100 requests per project, one memo, the reviewed paging) instead of `/releases/:tag_name` (one request per undated candidate, unbounded under `block`).
-5. C4 refinement (D82): a bump away from a moved tag never blocks (warning, or a note if quiet); release-age `Blocked` + moved → the moved verdict (behaviour change vs M4b-2, where it was `skipped`).
+5. C4 refinement (D82; the "never blocks" half superseded by final review M1, see Amendments after the final review): a bump away from a moved tag never blocks (warning, or a note if quiet); release-age `Blocked` + moved → the moved verdict (behaviour change vs M4b-2, where it was `skipped`).
 6. No env twin for `--accept-moved` (a footgun as a CI variable). If wanted: `PIN_TOOLKIT_ACCEPT_MOVED` boolean, 5 lines in T18.
 7. Quiet transport: human row without reason, JSON reason, `-v` stderr note (P's note channel). The alternative "show the reason in the row with `-v`" makes stdout depend on verbosity (P forbids it).
 8. Warn = one stderr warning per site at the end of the run; no summary block (P §10.6 builds it later).

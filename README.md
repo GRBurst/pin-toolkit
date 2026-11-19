@@ -478,8 +478,9 @@ Details: [Components & includes](#components--includes).
 
 - a pinned component/include SHA whose exact version comment
   (`# 1.2.3`, `# v1.2.3`) now names another commit is `unresolved (tag
-  moved: …)`, nothing is written, exit `1` (before: silently re-pinned);
-  verify it, then re-run with `--accept-moved`;
+  moved: …)`, nothing is written, exit `1` (before: silently re-pinned),
+  with `--update` too (before: bumped to the newest tag); verify it, then
+  re-run with `--accept-moved`;
 - a moved image is still re-pinned, but an exact tag
   (`alpine:3.20.1@sha256:…`) now has a reason in its row and a stderr
   warning; floating ones (`3.20`, no tag, branches) carry the reason in
@@ -1104,10 +1105,19 @@ rules = [
   `--check`); `warn`/`quiet` are `pinned`, exit `0` (`--check`: `1`, as
   for any re-pin).
 - **`--update`**: pinned images are never bumped, so the action applies.
-  A component or include bumped away from a moved tag gets the new tag's
-  SHA, with a warning (a note when the action is `quiet`) and never a
-  block, since the moved tag is left behind:
-  `updated (tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43; updated to 1.2.0)`.
+  A component or include whose tag has moved is bumped only as far as
+  the action allows:
+
+  | Action | `--update` row | Written |
+  |---|---|---|
+  | `block` | the `block` row above, `unresolved (tag moved: … — possible supply-chain attack; …)`, exit `1` | nothing |
+  | `block` with `--accept-moved`, or `warn` | `updated (tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43; updated to 1.2.0)` + a warning | the new tag's SHA and version |
+  | `quiet` | `updated` (the reason in JSON, a `-v` note) | the new tag's SHA and version |
+
+  A blocked move blocks the bump too: in the tj-actions attack every tag,
+  the newer ones included, pointed at the attacker's commit, and a new
+  tag can carry a forged date that `--min-age-days` trusts. Verify the
+  move, then re-run with `--update --accept-moved`.
   When the [release age guard](#release-age-guard) keeps no candidate,
   the action applies instead of `skipped (release age …)`.
 

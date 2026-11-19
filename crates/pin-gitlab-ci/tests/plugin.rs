@@ -1526,13 +1526,37 @@ fn assert_moved_updated(f: &pin_core::plugin::Finding, text: &str) {
     );
 }
 
-/// Updating away from a moved exact tag never blocks: `updated` with a
-/// warning naming the move.
+/// Final review M1 (orchestrator, D82): a bump away from a moved exact tag
+/// is blocked like the re-pin (the candidate may be the attacker's too):
+/// `unresolved` with the verdict's text, nothing written.
 #[tokio::test]
-async fn update_away_from_moved_exact_warns() {
+async fn update_away_from_moved_exact_is_unresolved() {
     let fakes = start_fakes().await;
     let text = moved_component();
     let f = resolve_one(&update_ctx(&fakes, false), &text).await;
+    assert_eq!(f.status, Status::Unresolved, "{:?}", f.reason);
+    assert_eq!(
+        f.reason,
+        Some(format!(
+            "{} — possible supply-chain attack; verify it, then re-run with --accept-moved",
+            moved_head("g%2Fp", "1.1.0")
+        ))
+    );
+    assert!(f.edits.is_empty());
+    assert_eq!(f.new, None);
+}
+
+/// `--accept-moved` releases the blocked bump: `updated` with a warning
+/// naming the move.
+#[tokio::test]
+async fn update_away_from_moved_exact_accepted_warns() {
+    let fakes = start_fakes().await;
+    let text = moved_component();
+    let ctx = update_ctx(&fakes, false).with_moved(moved(MovedSpec {
+        accept: true,
+        ..MovedSpec::default()
+    }));
+    let f = resolve_one(&ctx, &text).await;
     assert_moved_updated(&f, &text);
     assert_eq!(f.notice, Notice::Warn);
     assert_eq!(

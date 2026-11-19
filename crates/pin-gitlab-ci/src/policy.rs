@@ -138,9 +138,10 @@ fn comment_hint(e: String, cur: &Current<'_>) -> String {
 /// with the image rules and the release-age guard (spec D76, D77). A pinned
 /// SHA whose version now resolves elsewhere has moved (M4b-3, D80): `moved`
 /// decides on `{full}@{version}` (block → `Err`, else a re-pin with a
-/// note); a bump away from a moved tag never blocks, it carries
-/// [`MovedPolicy::bumped`], and a bump blocked by the release age falls back
-/// to the move's verdict (D82). Tag dates (D83, D84): with the guard on and
+/// note); a bump away from a moved tag is [`MovedPolicy::bumped`]: blocked
+/// (`Err`, the verdict's text) when the move's action is block (final
+/// review M1), else it carries the move; a bump blocked by the release age
+/// falls back to the move's verdict (D82). Tag dates (D83, D84): with the guard on and
 /// `release_age.releases`, the project's release list (memoised) dates each
 /// tag with a release as the later of the two dates (T13 review M1); with
 /// `release_age.undated = commit-date` a still-undated tag takes its commit
@@ -204,7 +205,7 @@ async fn decide_ref(
                     .find(|t| t.name == version)
                     .map(|t| t.commit.clone())
                     .ok_or_else(|| format!("tag list: no commit for {version}"))?;
-                let note = mv.as_ref().map(|m| moved.bumped(m, &version));
+                let note = mv.as_ref().map(|m| moved.bumped(m, &version)).transpose()?;
                 return Ok(RefDecision::Update { version, sha, note });
             }
             // A moved current blocked by the release age: the move decides.

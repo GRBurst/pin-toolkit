@@ -418,3 +418,147 @@ async fn bad_rule_regex_is_fatal() {
     );
     assert_eq!(read(&root), text());
 }
+
+// ── Final review M1 (orchestrator, D82): the tj-actions case under --update ──
+
+/// The attacker's commit: every tag of `g/tj` points here.
+const X: &str = "bad0bad0bad0bad0bad0bad0bad0bad0bad0bad0";
+
+/// A GitLab whose project `g%2Ftj` has `tags` (name, `created_at`), every
+/// one at [`X`]: single tags, the tag list (one page) and an empty release
+/// list. Everything else 404s.
+struct TjGitLab {
+    tags: Vec<(&'static str, &'static str)>,
+}
+
+impl wiremock::Respond for TjGitLab {
+    fn respond(&self, req: &wiremock::Request) -> wiremock::ResponseTemplate {
+        use wiremock::ResponseTemplate;
+        let parts: Vec<&str> = req.url.path().split('/').collect();
+        let page = |items: serde_json::Value| {
+            ResponseTemplate::new(200)
+                .insert_header("x-next-page", "")
+                .set_body_json(items)
+        };
+        match parts[..] {
+            [_, "projects", "g%2Ftj", "repository", "tags"] => page(
+                self.tags
+                    .iter()
+                    .map(|(name, created)| {
+                        serde_json::json!({
+                            "name": name,
+                            "commit": { "id": X, "committed_date": common::TAG_OLD },
+                            "created_at": created,
+                        })
+                    })
+                    .collect(),
+            ),
+            [_, "projects", "g%2Ftj", "repository", "tags", t]
+                if self.tags.iter().any(|(n, _)| *n == t) =>
+            {
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "commit": { "id": X } }))
+            }
+            [_, "projects", "g%2Ftj", "releases"] => page(serde_json::json!([])),
+            _ => ResponseTemplate::new(404),
+        }
+    }
+}
+
+/// Runs `argv` over `component: gitlab.com/g/tj/c@{SHA0}  # 1.1.0` in a
+/// fresh repo `name` against a [`TjGitLab`] with `tags`; returns the output
+/// and the file afterwards.
+async fn tj_run(
+    name: &str,
+    tags: Vec<(&'static str, &'static str)>,
+    argv: &[&str],
+) -> (pin_toolkit::Output, String) {
+    let f = start_fakes().await;
+    let gitlab = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(TjGitLab { tags })
+        .mount(&gitlab)
+        .await;
+    let root = repo(name);
+    write(
+        &root,
+        ".gitlab-ci.yml",
+        &format!("component: gitlab.com/g/tj/c@{SHA0}  # 1.1.0\n"),
+    );
+    let argv: Vec<&str> = ["pin-toolkit"].iter().chain(argv).copied().collect();
+    let out = run_tuned(&root, &argv, &[], fakes(f.registry.uri(), gitlab.uri())).await;
+    (out, read(&root))
+}
+
+/// tj-actions/changed-files (March 2025): every tag re-pointed to `X`.
+/// `--update` would bump 1.1.0 → 1.2.0, also `X`: blocked like the re-pin
+/// (`unresolved`, exit 1, nothing written); `--accept-moved` lets it
+/// through with one warning.
+#[tokio::test]
+async fn update_blocks_when_every_tag_moved() {
+    let tags = vec![("1.1.0", common::TAG_OLD), ("1.2.0", common::TAG_OLD)];
+    let before = format!("component: gitlab.com/g/tj/c@{SHA0}  # 1.1.0\n");
+    let (out, after) = tj_run("moved-tj-update", tags.clone(), &["--update"]).await;
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert!(
+        human_row(&out.stdout, 1)
+            .contains(&format!("  unresolved ({})  ", blocked("1.1.0", SHA0, X))),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(out.stderr, "");
+    assert_eq!(after, before);
+
+    let (out, after) = tj_run("moved-tj-accept", tags, &["--update", "--accept-moved"]).await;
+    let reason = format!("{}; updated to 1.2.0", head("1.1.0", SHA0, X));
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(
+        human_row(&out.stdout, 1).contains(&format!("  updated ({reason})  ")),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stderr.ends_with(&format!(
+            "pin-toolkit: warning: .gitlab-ci.yml:1: {reason}\n"
+        )),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(
+        after,
+        format!("component: gitlab.com/g/tj/c@{X}  # 1.2.0\n")
+    );
+}
+
+/// The new-tag variant: 1.1.0 re-pointed and a fresh 1.3.0 at `X` with a
+/// forged (old) tagger date and no release, so `--min-age-days 14` lets it
+/// pass: the bump is still blocked; `--accept-moved` updates to 1.3.0.
+#[tokio::test]
+async fn update_blocks_bump_to_a_new_tag() {
+    let tags = vec![("1.1.0", common::TAG_OLD), ("1.3.0", common::TAG_OLD)];
+    let before = format!("component: gitlab.com/g/tj/c@{SHA0}  # 1.1.0\n");
+    let aged = ["--update", "--min-age-days", "14"];
+    let (out, after) = tj_run("moved-tj-new", tags.clone(), &aged).await;
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert!(
+        human_row(&out.stdout, 1)
+            .contains(&format!("  unresolved ({})  ", blocked("1.1.0", SHA0, X))),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(after, before);
+
+    let accepted: Vec<&str> = aged.iter().copied().chain(["--accept-moved"]).collect();
+    let (out, after) = tj_run("moved-tj-new-accept", tags, &accepted).await;
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let reason = format!("{}; updated to 1.3.0", head("1.1.0", SHA0, X));
+    assert!(
+        human_row(&out.stdout, 1).contains(&format!("  updated ({reason})  ")),
+        "{}",
+        out.stdout
+    );
+    assert_eq!(
+        after,
+        format!("component: gitlab.com/g/tj/c@{X}  # 1.3.0\n")
+    );
+}

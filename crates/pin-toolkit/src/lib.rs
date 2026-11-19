@@ -361,7 +361,7 @@ fn error_lines(report: &Report) -> String {
 }
 
 /// Moved-tag notices (D81), in report order: `-v` notes for quiet
-/// re-pins, warnings for warn re-pins (and bumps away from a moved tag),
+/// re-pins, warnings for warn re-pins (and unblocked bumps away from a moved tag),
 /// `pin-toolkit: {note|warning}: {file}:{line}: {reason}`, [`escape`]d.
 /// Stdout never depends on them.
 fn moved_lines(report: &Report, verbose: bool) -> (String, String) {

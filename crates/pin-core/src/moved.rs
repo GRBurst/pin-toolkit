@@ -175,23 +175,35 @@ impl MovedPolicy {
     /// `Block` → the unresolved reason; `Warn`/`Quiet` → re-pin with
     /// `; re-pinned ({source})` and the matching notice.
     pub fn verdict(&self, m: &Move<'_>) -> Verdict {
-        let head = head(m);
         match self.action(m.family, m.class, m.full_ref) {
-            (MoveAction::Block, _) => Verdict::Block(format!(
-                "{head} — possible supply-chain attack; verify it, then re-run with --accept-moved"
-            )),
+            (MoveAction::Block, _) => Verdict::Block(blocked(m)),
             (a, src) => Verdict::Repin {
-                reason: format!("{head}; re-pinned ({src})"),
+                reason: format!("{}; re-pinned ({src})", head(m)),
                 notice: notice_of(a),
             },
         }
     }
 
-    /// `--update` leaves the moved `m` for tag `to` (D82): never blocks.
-    pub fn bumped(&self, m: &Move<'_>, to: &str) -> (String, Notice) {
-        let (a, _) = self.action(m.family, m.class, m.full_ref);
-        (format!("{}; updated to {to}", head(m)), notice_of(a))
+    /// `--update` leaves the moved `m` for tag `to` (D82, final review M1):
+    /// a `Block` action blocks the bump too, `Err` with the
+    /// [`Verdict::Block`] text (the candidate may be the attacker's as
+    /// well: re-pointed, or new with a forged tagger date), so only
+    /// `--accept-moved` (block → warn) lets it through; otherwise
+    /// `{head}; updated to {to}` and the action's notice.
+    pub fn bumped(&self, m: &Move<'_>, to: &str) -> Result<(String, Notice), String> {
+        match self.action(m.family, m.class, m.full_ref) {
+            (MoveAction::Block, _) => Err(blocked(m)),
+            (a, _) => Ok((format!("{}; updated to {to}", head(m)), notice_of(a))),
+        }
     }
+}
+
+/// The unresolved reason of a blocked move.
+fn blocked(m: &Move<'_>) -> String {
+    format!(
+        "{} — possible supply-chain attack; verify it, then re-run with --accept-moved",
+        head(m)
+    )
 }
 
 /// `Quiet` stays quiet; everything else is a warning.
@@ -582,12 +594,20 @@ mod tests {
                 notice: Notice::Quiet
             }
         );
+        // Final review M1: a blocked move blocks the bump too (the same
+        // text); `--accept-moved` lets it through with a warning.
         assert_eq!(
             def.bumped(&m, "1.2.0"),
-            (
+            Err(format!(
+                "{head} — possible supply-chain attack; verify it, then re-run with --accept-moved"
+            ))
+        );
+        assert_eq!(
+            accept.bumped(&m, "1.2.0"),
+            Ok((
                 "tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43; updated to 1.2.0".into(),
                 Notice::Warn
-            )
+            ))
         );
     }
 
@@ -662,8 +682,11 @@ mod tests {
         }
     }
 
+    /// Final review M1 (orchestrator, D82): the bump blocks iff the action
+    /// is `Block`, with the verdict's text; otherwise it carries the move
+    /// with the action's notice.
     #[test]
-    fn bumped_never_blocks() {
+    fn bumped_blocks_iff_action_blocks() {
         for p in policy_space() {
             for family in FAMILIES {
                 for class in CLASSES {
@@ -676,19 +699,21 @@ mod tests {
                         new: SHA1,
                     };
                     let (a, _) = p.action(family, class, MATCHED);
-                    let (text, notice) = p.bumped(&m, "1.2.0");
                     let ctx = format!("{:?} {family:?} {class:?} -> {a:?}", p.spec());
-                    let want = if a == MoveAction::Quiet {
-                        Notice::Quiet
-                    } else {
-                        Notice::Warn
+                    let head = "tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43";
+                    let want = match a {
+                        MoveAction::Block => Err(format!(
+                            "{head} — possible supply-chain attack; verify it, then re-run with --accept-moved"
+                        )),
+                        MoveAction::Warn => Ok((format!("{head}; updated to 1.2.0"), Notice::Warn)),
+                        MoveAction::Quiet => {
+                            Ok((format!("{head}; updated to 1.2.0"), Notice::Quiet))
+                        }
                     };
-                    assert_eq!(notice, want, "{ctx}");
-                    assert_eq!(
-                        text,
-                        "tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43; updated to 1.2.0",
-                        "{ctx}"
-                    );
+                    assert_eq!(p.bumped(&m, "1.2.0"), want, "{ctx}");
+                    if let (Err(b), Verdict::Block(v)) = (&want, p.verdict(&m)) {
+                        assert_eq!(*b, v, "the bump's block is the verdict's: {ctx}");
+                    }
                 }
             }
         }
