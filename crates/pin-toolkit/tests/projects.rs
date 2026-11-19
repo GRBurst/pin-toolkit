@@ -3,7 +3,7 @@
 //! root. Loose folders come from `support::group` and `run_group` (the
 //! `git_ceiling` test seam, D162).
 
-#[cfg(feature = "gitlab-ci")]
+#[cfg(any(feature = "gitlab-ci", feature = "helm"))]
 #[path = "../../pin-gitlab-ci/tests/common/mod.rs"]
 mod common;
 mod support;
@@ -107,17 +107,52 @@ async fn json_projects_always_present() {
     assert_eq!(v["projects"], serde_json::json!([]), "{v}");
 }
 
-/// The `file:line` of every JSON result row.
-#[cfg(feature = "gitlab-ci")]
-fn rows(json: &str) -> Vec<String> {
-    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"));
-    v["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| format!("{}:{}", r["file"].as_str().unwrap(), r["line"]))
-        .collect()
+/// Helpers of the runs against the fakes of `common`.
+#[cfg(any(feature = "gitlab-ci", feature = "helm"))]
+mod runs {
+    use std::path::Path;
+
+    use crate::common::Fakes;
+    use crate::support;
+
+    /// The `file:line` of every JSON result row.
+    pub fn rows(json: &str) -> Vec<String> {
+        let v: serde_json::Value =
+            serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"));
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| format!("{}:{}", r["file"].as_str().unwrap(), r["line"]))
+            .collect()
+    }
+
+    /// An empty `.git/` in each of `dirs` below `g`.
+    pub fn git(g: &Path, dirs: &[&str]) {
+        for d in dirs {
+            std::fs::create_dir_all(g.join(d).join(".git")).unwrap();
+        }
+    }
+
+    pub fn json(out: &pin_toolkit::Output) -> serde_json::Value {
+        serde_json::from_str(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", out.stderr))
+    }
+
+    /// `(line, kind, status, reason, new)` of the rows of `file`.
+    pub fn rows_of(v: &serde_json::Value, file: &str) -> Vec<serde_json::Value> {
+        let all = v["results"].as_array().expect("results array").iter();
+        all.filter(|r| r["file"] == file)
+            .map(|r| serde_json::json!([r["line"], r["kind"], r["status"], r["reason"], r["new"]]))
+            .collect()
+    }
+
+    /// The resolvers of a run, pointed at `f`.
+    pub fn tune(f: &Fakes) -> impl FnOnce(&mut pin_core::run::ResolverEnv) + use<> {
+        support::fakes(f.registry.uri(), f.gitlab.uri())
+    }
 }
+#[cfg(any(feature = "gitlab-ci", feature = "helm"))]
+use runs::*;
 
 #[cfg(feature = "gitlab-ci")]
 mod gitlab {
@@ -137,25 +172,6 @@ mod gitlab {
     const IGNORE_ALPINE: &str = "version = 1\n[plugins.gitlab-ci]\nignore = [\"alpine*\"]\n";
     const DRY_JSON: [&str; 3] = ["pin-toolkit", "--json", "--dry-run"];
 
-    /// An empty `.git/` in each of `dirs` below `g`.
-    fn git(g: &Path, dirs: &[&str]) {
-        for d in dirs {
-            std::fs::create_dir_all(g.join(d).join(".git")).unwrap();
-        }
-    }
-
-    fn json(out: &pin_toolkit::Output) -> serde_json::Value {
-        serde_json::from_str(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", out.stderr))
-    }
-
-    /// `(line, kind, status, reason, new)` of the rows of `file`.
-    fn rows_of(v: &serde_json::Value, file: &str) -> Vec<serde_json::Value> {
-        let all = v["results"].as_array().expect("results array").iter();
-        all.filter(|r| r["file"] == file)
-            .map(|r| serde_json::json!([r["line"], r["kind"], r["status"], r["reason"], r["new"]]))
-            .collect()
-    }
-
     /// The plugin's findings for `text` under `update` (as
     /// tests/component_updates.rs `plugin_rows`), as `rows_of` rows.
     async fn plugin_rows(f: &Fakes, text: &str, update: UpdatePolicy) -> Vec<serde_json::Value> {
@@ -169,11 +185,6 @@ mod gitlab {
             .into_iter()
             .map(|x| serde_json::json!([x.line + 1, x.kind, x.status.as_str(), x.reason, x.new]))
             .collect()
-    }
-
-    /// The resolvers of a run, pointed at `f`.
-    fn tune(f: &Fakes) -> impl FnOnce(&mut pin_core::run::ResolverEnv) {
-        support::fakes(f.registry.uri(), f.gitlab.uri())
     }
 
     /// §G.2 tree P1: loose G with repos a and b.
@@ -839,5 +850,114 @@ mod gitlab {
             .map(|r| &r["status"]);
         assert!(statuses.clone().all(|s| s == "pinned"), "{v}");
         assert!(!out.stderr.contains("does not apply"), "{}", out.stderr);
+    }
+}
+
+/// Helm per project (D173, B14): the helm plugin takes each project's own
+/// plan, globs, selection and `values.tag-digest`; nothing helm-specific.
+#[cfg(feature = "helm")]
+mod helm {
+    use serde_json::json;
+
+    use super::*;
+
+    use crate::common::{fake_hex, start_fakes};
+
+    const NGINX: &str = "image: nginx:1.25\n";
+    const NGINX_MAP: &str = "image:\n  repository: nginx\n  tag: \"1.25\"\n";
+    const DRY_JSON: [&str; 3] = ["pin-toolkit", "--json", "--dry-run"];
+
+    /// B14: helm runs only where the project's own config enables it,
+    /// with globs relative to that project's root.
+    #[tokio::test]
+    async fn helm_follows_each_project_config() {
+        let f = start_fakes().await;
+        let g = group("proj-helm-run");
+        git(&g, &["a", "b"]);
+        let off = "version = 1\n[plugins.helm]\nrun = false\n";
+        write(&g, "a/.pin-toolkit.toml", off);
+        write(&g, "a/values.yaml", NGINX);
+        write(&g, "b/charts/x/values.yaml", NGINX);
+        let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(rows(&out.stdout), ["b/charts/x/values.yaml:1"]);
+        let row = &json(&out)["results"][0];
+        assert_eq!(
+            (&row["plugin"], &row["status"]),
+            (&json!("helm"), &json!("pinned"))
+        );
+    }
+
+    /// D143, D173: `plugins.helm.values.tag-digest` per project: a's map
+    /// without a digest key is skipped and left as it is, b's tag carries
+    /// the digest.
+    #[tokio::test]
+    async fn helm_tag_digest_per_project() {
+        let f = start_fakes().await;
+        let g = group("proj-helm-digest");
+        git(&g, &["a", "b"]);
+        let no_digest = "version = 1\n[plugins.helm.values]\ntag-digest = false\n";
+        write(&g, "a/.pin-toolkit.toml", no_digest);
+        write(&g, "a/values.yaml", NGINX_MAP);
+        write(&g, "b/values.yaml", NGINX_MAP);
+        let out = run_group(&g, &["pin-toolkit", "--json"], &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let a = rows_of(&json(&out), "a/values.yaml");
+        assert_eq!(
+            (&a[0][2], &a[0][3]),
+            (&json!("skipped"), &json!("no digest key"))
+        );
+        let read = |rel: &str| std::fs::read_to_string(g.join(rel)).unwrap();
+        assert_eq!(read("a/values.yaml"), NGINX_MAP);
+        let digest = format!("sha256:{}", fake_hex("library/nginx:1.25", 64));
+        let pinned = format!("image:\n  repository: nginx\n  tag: \"1.25@{digest}\"\n");
+        assert_eq!(read("b/values.yaml"), pinned);
+    }
+
+    /// D173: a project with only helm files and one with only gitlab-ci
+    /// files: one line per plugin (`ran` united), one per project.
+    #[cfg(feature = "gitlab-ci")]
+    #[tokio::test]
+    async fn helm_and_gitlab_ci_union_lines() {
+        let f = start_fakes().await;
+        let g = group("proj-helm-union");
+        git(&g, &["a", "b"]);
+        write(&g, "a/values.yaml", NGINX);
+        write(&g, "b/.gitlab-ci.yml", "image: alpine:3.20\n");
+        let out = run_group(&g, &["pin-toolkit", "--dry-run"], &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let one = "pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0";
+        let tail = [
+            "pinned: 2, ok: 0, updated: 0, skipped: 0, unresolved: 0".to_string(),
+            format!("gitlab-ci: {one}"),
+            format!("helm: {one}"),
+            format!("project a: {one}"),
+            format!("project b: {one}"),
+        ];
+        let lines: Vec<&str> = out.stdout.lines().collect();
+        assert_eq!(lines.len(), 7, "{}", out.stdout);
+        assert_eq!(lines[2..], tail, "{}", out.stdout);
+    }
+
+    /// Review L6 (D173): helm's selection (`plugins.helm.ignore`) per
+    /// project: a's rows are those of a run inside a alone (ignored), b's
+    /// image is pinned.
+    #[tokio::test]
+    async fn helm_selection_per_project() {
+        let f = start_fakes().await;
+        let g = group("proj-helm-select");
+        git(&g, &["a", "b"]);
+        let ignore = "version = 1\n[plugins.helm]\nignore = [\"nginx*\"]\n";
+        write(&g, "a/.pin-toolkit.toml", ignore);
+        write(&g, "a/values.yaml", NGINX);
+        write(&g, "b/values.yaml", NGINX);
+        let v = json(&run_group(&g, &DRY_JSON, &[], tune(&f)).await);
+        let alone = json(&run_group(&g.join("a"), &DRY_JSON, &[], tune(&f)).await);
+        let a_alone = rows_of(&alone, "values.yaml");
+        assert!(a_alone.iter().all(|r| r[2] != "pinned"), "{alone}");
+        assert_eq!(rows_of(&v, "a/values.yaml"), a_alone, "{v}");
+        let b = rows_of(&v, "b/values.yaml");
+        assert_eq!(b.len(), 1, "{v}");
+        assert_eq!(b[0][2], "pinned", "{v}");
     }
 }
