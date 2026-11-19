@@ -15,7 +15,7 @@ pub(crate) fn with_tag(lines: &str) -> String {
     nginx(&format!("  tag: \"1.25\"\n{lines}"))
 }
 
-/// §G.5 rows with whether the `tag-digest` option changes the result
+/// §G.5 rows with whether the tag digest option (D142) changes the result
 /// (D142: only a map without a digest key and without a tag digest).
 pub(crate) fn map_corpus() -> Vec<(String, bool)> {
     let d = format!("sha256:{}", hex('a'));
