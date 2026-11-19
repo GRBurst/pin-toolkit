@@ -196,19 +196,19 @@ mod tests {
         let rows = [
             (
                 "[limits]\ntag-list-pages = 0\n",
-                "limits.tag-list-pages: expected an integer from 1 to 100000, got 0",
+                "limits.tag-list-pages: expected an integer from 1 to 100000",
             ),
             (
                 "[limits]\ntag-list-pages = 100001\n",
-                "limits.tag-list-pages: expected an integer from 1 to 100000, got 100001",
+                "limits.tag-list-pages: expected an integer from 1 to 100000",
             ),
             (
                 "[limits]\ntag-list-mib = 4097\n",
-                "limits.tag-list-mib: expected an integer from 1 to 4096, got 4097",
+                "limits.tag-list-mib: expected an integer from 1 to 4096",
             ),
             (
                 "[limits]\nresponse-mib = 0\n",
-                "limits.response-mib: expected an integer from 1 to 4096, got 0",
+                "limits.response-mib: expected an integer from 1 to 4096",
             ),
             ("[limits]\nresponse-mib = -1\n", "expected"),
             (

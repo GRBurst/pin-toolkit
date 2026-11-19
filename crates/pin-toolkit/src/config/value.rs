@@ -1,0 +1,292 @@
+//! One validator per value kind (K, D104–D108), shared by every layer
+//! (file, env, CLI). A message names the setting (`name`) and what it
+//! expects, never the value (orchestrator decisions 14/16): a token pasted
+//! into the wrong place must not reach stderr or a CI log.
+
+/// Prefixes of well-known token formats (GitLab, GitHub): a `*-env` value
+/// starting with one is a pasted secret, not a variable name (D106).
+pub const SECRET_PREFIXES: &[&str] = &[
+    "glpat-",
+    "gldt-",
+    "glptt-",
+    "glrt-",
+    "gloas-",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+];
+
+/// The longest accepted environment variable name (D106).
+pub const ENV_NAME_MAX: usize = 64;
+
+/// `true`/`false`/`1`/`0`, ASCII any case (D104).
+pub fn parse_bool(name: &str, v: &str) -> Result<bool, String> {
+    match v {
+        "1" => Ok(true),
+        "0" => Ok(false),
+        _ if v.eq_ignore_ascii_case("true") => Ok(true),
+        _ if v.eq_ignore_ascii_case("false") => Ok(false),
+        _ => Err(format!("{name}: expected true, false, 1 or 0")),
+    }
+}
+
+/// One of `allowed`, exact (D104): `{name}: expected a, b or c`.
+pub fn parse_enum<'a>(name: &str, v: &str, allowed: &[&'a str]) -> Result<&'a str, String> {
+    if let Some(a) = allowed.iter().find(|a| **a == v) {
+        return Ok(a);
+    }
+    let list = match allowed {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [init @ .., last] => format!("{} or {last}", init.join(", ")),
+    };
+    Err(format!("{name}: expected {list}"))
+}
+
+/// An integer from `min` to `max`, inclusive.
+pub fn bounded(name: &str, v: u64, min: u64, max: u64) -> Result<u64, String> {
+    if (min..=max).contains(&v) {
+        Ok(v)
+    } else {
+        Err(range(name, min, max))
+    }
+}
+
+fn range(name: &str, min: u64, max: u64) -> String {
+    format!("{name}: expected an integer from {min} to {max}")
+}
+
+/// A decimal integer from `min` to `max` (env and CLI text); anything else
+/// gets [`bounded`]'s message.
+pub fn parse_int(name: &str, v: &str, min: u64, max: u64) -> Result<u64, String> {
+    // Decimal digits only (no sign); an overflow is out of range too.
+    let decimal = !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    match v.parse::<u64>() {
+        Ok(n) if decimal => bounded(name, n, min, max),
+        _ => Err(range(name, min, max)),
+    }
+}
+
+/// A GitLab host (`name[:port]`, `pin_core::run::valid_gitlab_host`).
+pub fn host(name: &str, v: &str) -> Result<(), String> {
+    if pin_core::run::valid_gitlab_host(v) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name}: invalid GitLab host (expected name[:port])"
+        ))
+    }
+}
+
+/// A pasted secret rather than a variable name: a [`SECRET_PREFIXES`]
+/// prefix or longer than [`ENV_NAME_MAX`].
+pub fn looks_like_secret(v: &str) -> bool {
+    v.len() > ENV_NAME_MAX || SECRET_PREFIXES.iter().any(|p| v.starts_with(p))
+}
+
+/// An environment variable name `[A-Za-z_][A-Za-z0-9_]*` that does not
+/// look like a secret (checked first).
+pub fn env_name(name: &str, v: &str) -> Result<(), String> {
+    if looks_like_secret(v) {
+        return Err(format!(
+            "{name}: this looks like a secret, not an environment variable name; \
+             put the token in a variable and name the variable here"
+        ));
+    }
+    let mut bytes = v.bytes();
+    let head = bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+    if head && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name}: expected an environment variable name ([A-Za-z_][A-Za-z0-9_]*)"
+        ))
+    }
+}
+
+/// A Helm repository URL (D108): scheme https, http or oci; no userinfo,
+/// query or fragment.
+pub fn repo_url(name: &str, v: &str) -> Result<(), String> {
+    let (scheme, rest) = v.split_once("://").unwrap_or(("", v));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let fail = |what: &str| Err(format!("{name}: a repository URL {what}"));
+    if authority.contains('@') {
+        return fail("must not contain credentials");
+    }
+    if rest.contains(['?', '#']) {
+        return fail("must not contain a query or fragment");
+    }
+    if !["https", "http", "oci"]
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s))
+    {
+        return fail("must use https, http or oci");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pin_core::keys::{KEYS, Kind};
+
+    const N: &str = "PIN_TOOLKIT_X";
+
+    /// Every rejection names `N` and never the value.
+    fn rejected<T: std::fmt::Debug>(r: Result<T, String>, v: &str, want: &str) {
+        let msg = r.expect_err(v);
+        assert_eq!(msg, want, "{v:?}");
+        if !v.trim().is_empty() && !want.contains(v) {
+            assert!(!msg.contains(v), "{msg} echoes {v:?}");
+        }
+    }
+
+    #[test]
+    fn bool_accepts_true_false_1_0_any_case() {
+        for (v, want) in [
+            ("true", true),
+            ("TRUE", true),
+            ("True", true),
+            ("1", true),
+            ("false", false),
+            ("FALSE", false),
+            ("0", false),
+        ] {
+            assert_eq!(parse_bool(N, v), Ok(want), "{v}");
+        }
+        for v in ["yes", "no", "on", "off", "2", ""] {
+            rejected(
+                parse_bool(N, v),
+                v,
+                &format!("{N}: expected true, false, 1 or 0"),
+            );
+        }
+    }
+
+    #[test]
+    fn enum_is_exact_lowercase() {
+        let allowed = ["block", "warn", "quiet"];
+        assert_eq!(parse_enum(N, "block", &allowed), Ok("block"));
+        assert_eq!(parse_enum(N, "quiet", &allowed), Ok("quiet"));
+        for v in ["BLOCK", " block", "Warn", ""] {
+            rejected(
+                parse_enum(N, v, &allowed),
+                v,
+                &format!("{N}: expected block, warn or quiet"),
+            );
+        }
+        rejected(
+            parse_enum(N, "x", &["allow", "block"]),
+            "x",
+            &format!("{N}: expected allow or block"),
+        );
+    }
+
+    #[test]
+    fn bounded_inclusive() {
+        let ints: Vec<(u64, u64)> = KEYS
+            .iter()
+            .filter_map(|k| match k.kind {
+                Kind::Int { min, max } => Some((min, max)),
+                _ => None,
+            })
+            .collect();
+        assert!(ints.len() >= 10, "{ints:?}");
+        for (min, max) in ints {
+            let want = format!("{N}: expected an integer from {min} to {max}");
+            assert_eq!(bounded(N, min, min, max), Ok(min));
+            assert_eq!(bounded(N, max, min, max), Ok(max));
+            assert_eq!(parse_int(N, &max.to_string(), min, max), Ok(max));
+            if let Some(below) = min.checked_sub(1) {
+                assert_eq!(bounded(N, below, min, max), Err(want.clone()));
+            }
+            assert_eq!(bounded(N, max + 1, min, max), Err(want.clone()));
+            for v in ["many", "-1", "", "1.5", "ghp_0123456789abcdef"] {
+                rejected(parse_int(N, v, min, max), v, &want);
+            }
+        }
+    }
+
+    #[test]
+    fn env_name_grammar_and_secrets() {
+        let field = "hosts.\"h.example\".token-env";
+        for v in ["GITLAB_TOKEN", "_X", "a1", &"A".repeat(ENV_NAME_MAX)] {
+            assert_eq!(env_name(field, v), Ok(()), "{v}");
+        }
+        let secret = format!(
+            "{field}: this looks like a secret, not an environment variable name; \
+             put the token in a variable and name the variable here"
+        );
+        let long = "A".repeat(ENV_NAME_MAX + 1);
+        let mut secrets = vec![
+            "glpat-abc".to_string(),
+            "ghp_0123456789abcdef".to_string(),
+            "github_pat_x".to_string(),
+            long,
+        ];
+        assert_eq!(SECRET_PREFIXES.len(), 11);
+        secrets.extend(SECRET_PREFIXES.iter().map(|p| format!("{p}ABC")));
+        for v in &secrets {
+            assert!(looks_like_secret(v), "{v}");
+            rejected(env_name(field, v), v, &secret);
+        }
+        let grammar =
+            format!("{field}: expected an environment variable name ([A-Za-z_][A-Za-z0-9_]*)");
+        for v in ["1ABC", "A B", "", "A-B", "Ä"] {
+            rejected(env_name(field, v), v, &grammar);
+        }
+    }
+
+    #[test]
+    fn repo_url_rules() {
+        let n = "plugins.helm.aliases.x";
+        for v in [
+            "https://charts.example/x",
+            "oci://r.example/c",
+            "http://h.example",
+            "HTTPS://h.example/a@b",
+        ] {
+            assert_eq!(repo_url(n, v), Ok(()), "{v}");
+        }
+        let creds = format!("{n}: a repository URL must not contain credentials");
+        let query = format!("{n}: a repository URL must not contain a query or fragment");
+        let scheme = format!("{n}: a repository URL must use https, http or oci");
+        for (v, want) in [
+            ("https://u:p@h", &creds),
+            ("https://u@h/x", &creds),
+            ("https://h/?a=1", &query),
+            ("https://h/#f", &query),
+            ("ftp://h", &scheme),
+            ("h.example", &scheme),
+        ] {
+            rejected(repo_url(n, v), v, want);
+        }
+    }
+
+    #[test]
+    fn host_rules() {
+        let n = "gitlab-host";
+        for v in ["gitlab.com", "g.example:8443", "GitLab.Example.com"] {
+            assert_eq!(host(n, v), Ok(()), "{v}");
+        }
+        for v in [
+            "a b",
+            "h:x",
+            "a@b",
+            "",
+            "https://g.example",
+            "gitlab.com@evil.example",
+        ] {
+            rejected(
+                host(n, v),
+                v,
+                &format!("{n}: invalid GitLab host (expected name[:port])"),
+            );
+        }
+    }
+}

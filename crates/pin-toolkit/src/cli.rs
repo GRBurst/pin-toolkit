@@ -332,13 +332,13 @@ mod tests {
         assert_eq!(
             bad(&["--tag-list-pages", "0"]),
             Err(Fatal(
-                "--tag-list-pages: expected an integer from 1 to 100000, got 0".into()
+                "--tag-list-pages: expected an integer from 1 to 100000".into()
             ))
         );
         assert_eq!(
             bad(&["--response-mib", "4097"]),
             Err(Fatal(
-                "--response-mib: expected an integer from 1 to 4096, got 4097".into()
+                "--response-mib: expected an integer from 1 to 4096".into()
             ))
         );
         assert!(bad(&["--tag-list-mib", "4096"]).is_ok());

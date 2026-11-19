@@ -125,12 +125,12 @@ async fn bad_limit_values_exit_2() {
         (
             "PIN_TOOLKIT_TAG_LIST_PAGES",
             "0",
-            "PIN_TOOLKIT_TAG_LIST_PAGES: expected an integer from 1 to 100000, got 0",
+            "PIN_TOOLKIT_TAG_LIST_PAGES: expected an integer from 1 to 100000",
         ),
         (
             "PIN_TOOLKIT_TAG_LIST_MIB",
             "4097",
-            "PIN_TOOLKIT_TAG_LIST_MIB: expected an integer from 1 to 4096, got 4097",
+            "PIN_TOOLKIT_TAG_LIST_MIB: expected an integer from 1 to 4096",
         ),
         (
             "PIN_TOOLKIT_RESPONSE_MIB",
@@ -151,7 +151,7 @@ async fn bad_limit_values_exit_2() {
     assert_eq!(out.code, 2);
     assert!(
         out.stderr
-            .contains("--response-mib: expected an integer from 1 to 4096, got 0")
+            .contains("--response-mib: expected an integer from 1 to 4096")
     );
 }
 

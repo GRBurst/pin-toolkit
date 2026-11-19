@@ -18,6 +18,7 @@ use self::global::HostBinding;
 pub mod env;
 pub mod global;
 pub mod repo;
+pub mod value;
 
 /// The default `--concurrency` (the registry's, as `usize`).
 pub const DEFAULT_CONCURRENCY: usize = keys::DEFAULT_CONCURRENCY as usize;
@@ -29,13 +30,8 @@ pub use pin_core::keys::{MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES};
 /// One `[limits]` value (global key, env variable or CLI flag, all named
 /// as given): an integer from 1 to `max`, or the message to exit 2 with.
 pub fn limit_opt(name: &str, v: Option<u64>, max: u32) -> Result<Option<u32>, String> {
-    v.map(|v| {
-        u32::try_from(v)
-            .ok()
-            .filter(|v| (1..=max).contains(v))
-            .ok_or_else(|| format!("{name}: expected an integer from 1 to {max}, got {v}"))
-    })
-    .transpose()
+    v.map(|v| value::bounded(name, v, 1, u64::from(max)).map(|n| u32::try_from(n).unwrap_or(max)))
+        .transpose()
 }
 
 /// A plugin id list (`--only`/`--skip`, `PIN_TOOLKIT_ONLY`/`_SKIP`): items
@@ -873,16 +869,15 @@ mod tests {
     /// 100000, MiB 4096); the message names the key as given.
     #[test]
     fn limit_bounds() {
-        let range =
-            |max: u32, got: &str| format!("--x: expected an integer from 1 to {max}, got {got}");
+        let range = |max: u32| format!("--x: expected an integer from 1 to {max}");
         assert_eq!(limit_opt("--x", None, 5), Ok(None));
         assert_eq!(limit_opt("--x", Some(1), 5), Ok(Some(1)));
         assert_eq!(limit_opt("--x", Some(5), 5), Ok(Some(5)));
-        assert_eq!(limit_opt("--x", Some(0), 5), Err(range(5, "0")));
-        assert_eq!(limit_opt("--x", Some(6), 5), Err(range(5, "6")));
+        assert_eq!(limit_opt("--x", Some(0), 5), Err(range(5)));
+        assert_eq!(limit_opt("--x", Some(6), 5), Err(range(5)));
         assert_eq!(
             limit_opt("--x", Some(u64::MAX), 100_000),
-            Err(range(100_000, "18446744073709551615"))
+            Err(range(100_000))
         );
         assert_eq!(MAX_TAG_LIST_PAGES, 100_000);
         assert_eq!(MAX_LIMIT_MIB, 4096);

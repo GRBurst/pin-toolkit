@@ -517,22 +517,22 @@ mod tests {
             (
                 TAG_LIST_PAGES,
                 "0",
-                format!("{TAG_LIST_PAGES}: expected an integer from 1 to 100000, got 0"),
+                format!("{TAG_LIST_PAGES}: expected an integer from 1 to 100000"),
             ),
             (
                 TAG_LIST_PAGES,
                 "100001",
-                format!("{TAG_LIST_PAGES}: expected an integer from 1 to 100000, got 100001"),
+                format!("{TAG_LIST_PAGES}: expected an integer from 1 to 100000"),
             ),
             (
                 TAG_LIST_MIB,
                 "4097",
-                format!("{TAG_LIST_MIB}: expected an integer from 1 to 4096, got 4097"),
+                format!("{TAG_LIST_MIB}: expected an integer from 1 to 4096"),
             ),
             (
                 RESPONSE_MIB,
                 "0",
-                format!("{RESPONSE_MIB}: expected an integer from 1 to 4096, got 0"),
+                format!("{RESPONSE_MIB}: expected an integer from 1 to 4096"),
             ),
             (
                 RESPONSE_MIB,
