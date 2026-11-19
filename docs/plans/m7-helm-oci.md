@@ -589,3 +589,12 @@ Task numbers: reviewed → current. T1–T8 → T1–T8; T9 → T9 + T10; T10 �
 | L9 T9–T11 too large | split into T9–T14 | tasks, Gate |
 | Nits | n2 applied (D93); n1, n3, n4 open | D93, Open questions |
 
+
+### K. Review notes T1–T8 (review: /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-14-m7/code-review-t1-t8.md)
+
+Applied in fix-up commits on m7: L1 (`oci_chart_digest` refuses a non-`tag_ok` tag before the request and the memo), L2 (`read_capped_body` on the image GET fallback, Hub tag-times and token bodies), L3 (`is_helm_exact` rejects u64 overflow and leading-zero numeric prerelease ids), N3 (repo-scoped login test for the chart manifest GET). Not changed:
+
+- L4 kept fail-safe: `component_ok` rejects `a__b` and `a--b` (`unparseable reference`, nothing written), per §G.1.
+- `chart_versions` keeps list order; Helm's `Tags()` sorts descending. Sort descending in M8b before the list is reused for constraint matching (Helm takes the first match of the sorted list).
+- `ChartRef` stays lowercase-only (host and repo). Future mixed-case support: store as written, normalise only the lookup and memo keys (`normalise_host`), for `ImageRef` and `ChartRef` together.
+- T23 (moved-tag verdicts) must land before T24 (enables the kind).
