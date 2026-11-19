@@ -51,6 +51,26 @@ pub async fn decide_chart(
     c: &ChartRef,
     tag: Option<&str>,
 ) -> Result<ChartDecision, String> {
+    decide_with(ctx, c, tag, true).await
+}
+
+/// As `decide_chart`, but never a bump: the pin of the current version, with
+/// the same moved-tag verdict. Used when `--update` cannot edit `--version`
+/// (L1), so the row is pinned as without `--update`.
+pub async fn decide_chart_pin(
+    ctx: &Ctx,
+    c: &ChartRef,
+    tag: Option<&str>,
+) -> Result<ChartDecision, String> {
+    decide_with(ctx, c, tag, false).await
+}
+
+async fn decide_with(
+    ctx: &Ctx,
+    c: &ChartRef,
+    tag: Option<&str>,
+    may_bump: bool,
+) -> Result<ChartDecision, String> {
     let Some(tag) = tag else {
         return tagless(ctx, c).await;
     };
@@ -73,7 +93,7 @@ pub async fn decide_chart(
             old,
             new: &digest,
         });
-    if ctx.update.enabled && docker::parse(&version).is_some() {
+    if may_bump && ctx.update.enabled && docker::parse(&version).is_some() {
         let tags = ctx
             .oci_tags(&c.image_ref(None))
             .await

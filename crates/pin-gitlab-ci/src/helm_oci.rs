@@ -3,7 +3,7 @@
 
 use pin_core::edit::{Splice, apply, requote};
 use pin_core::oci::chart::{is_helm_exact, tag_of, version_of};
-use pin_core::oci::{ChartDecision, ChartRef, decide_chart};
+use pin_core::oci::{ChartDecision, ChartRef, decide_chart, decide_chart_pin};
 use pin_core::plugin::{Finding, Source};
 use pin_core::report::{Notice, Status};
 use pin_core::run::Ctx;
@@ -66,7 +66,17 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
         return skipped(f, format!("version range {v}"));
     }
     let tag = c.tag.clone().or(ver.map(tag_of));
-    match decide_chart(ctx, &c, tag.as_deref()).await {
+    // L1: an update needs the `--version` token; without a span the row is
+    // pinned as without `--update`, and the reason says the update was not
+    // applied.
+    let unfixed = version.as_ref().is_some_and(|v| v.span.is_none());
+    let decided = if unfixed {
+        decide_chart_pin(ctx, &c, tag.as_deref()).await
+    } else {
+        decide_chart(ctx, &c, tag.as_deref()).await
+    };
+    let stuck = ctx.update.enabled && unfixed;
+    match decided {
         Err(e) => with(f, Status::Unresolved, Some(e)),
         Ok(ChartDecision::Current) => with(f, Status::Ok, None),
         Ok(ChartDecision::Skip(why)) => skipped(f, why),
@@ -76,7 +86,10 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
                 digest: Some(digest),
                 ..c
             };
-            noted(written(f, src, t, &new, Status::Pinned, None), note)
+            stuck_note(
+                noted(written(f, src, t, &new, Status::Pinned, None), note),
+                stuck,
+            )
         }
         Ok(ChartDecision::Update {
             version: p,
@@ -95,6 +108,20 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
     }
 }
 
+/// The reason of a `--update` row whose `--version` cannot be edited (L1),
+/// added after any moved-tag reason of a pinned row.
+const UPDATE_NOT_APPLIED: &str = "update not applied: --version not editable";
+
+fn stuck_note(mut f: Finding, stuck: bool) -> Finding {
+    if stuck && matches!(f.status, Status::Pinned) {
+        f.reason = Some(match f.reason.take() {
+            Some(r) => format!("{r}; {UPDATE_NOT_APPLIED}"),
+            None => UPDATE_NOT_APPLIED.to_string(),
+        });
+    }
+    f
+}
+
 /// A moved-tag `note` (T23) sets reason and notice of a written finding; it
 /// replaces `--version {old} -> {new}` (it says `updated to {p}` and carries
 /// the `tag moved: ` marker). A finding `written` refused keeps its reason.
@@ -110,8 +137,8 @@ fn noted(mut f: Finding, note: Option<(String, Notice)>) -> Finding {
 
 /// `f` written: the chart word → `new` (quotes kept); on an update the
 /// `--version` token → the new version, with reason `--version {old} ->
-/// {new}`. Edits are sorted by start. An update needing a `--version` token
-/// that has no span is `skipped`.
+/// {new}`. Edits are sorted by start. `resolve` never asks for an update
+/// whose `--version` token has no span (L1), so that case is internal.
 fn written(
     mut f: Finding,
     src: &Source<'_>,
@@ -135,7 +162,11 @@ fn written(
     let mut words = vec![(*dec, new.to_string())];
     if let Some((old, p)) = version {
         let Some((vs, ve)) = tok.as_ref().and_then(|v| v.span) else {
-            return with(f, Status::Skipped, Some("--version not editable".into()));
+            return with(
+                f,
+                Status::Unresolved,
+                Some("internal: --version not editable".into()),
+            );
         };
         edits.push(Splice::replace(vs, ve, requote(&src.text[vs..ve], &p)));
         if let Some(v) = tok {

@@ -2531,11 +2531,15 @@ async fn helm_update_forms() {
                 Status::Updated,
                 &both(&a, "1.0.0", "1.2.0"),
             ),
-            hrow(
-                "40",
-                "helm install r oci://ghcr.io/org/charts/app --version 1.0.'0'".to_string(),
-                Status::Skipped,
-                &[],
+            // L1: the update is not applied; the current version is pinned
+            with_reason(
+                hrow(
+                    "40",
+                    "helm install r oci://ghcr.io/org/charts/app --version 1.0.'0'".to_string(),
+                    Status::Pinned,
+                    &upd(&format!("{HC}/app"), "1.0.0", false),
+                ),
+                "update not applied: --version not editable",
             ),
         ],
     )
@@ -2574,12 +2578,6 @@ async fn helm_update_forms() {
         )],
     )
     .await;
-    let f = resolve_helm(
-        &ctx,
-        &script_item("helm install r oci://ghcr.io/org/charts/app --version 1.0.'0'"),
-    )
-    .await;
-    assert_eq!(f[0].reason.as_deref(), Some("--version not editable"));
 }
 
 /// §D rows 26–29, 42, 43: the registry's own text.

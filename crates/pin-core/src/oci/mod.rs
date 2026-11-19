@@ -18,7 +18,7 @@ pub mod splice;
 
 pub use chart::ChartRef;
 #[cfg(feature = "oci")]
-pub use chart_decide::{ChartDecision, decide_chart};
+pub use chart_decide::{ChartDecision, decide_chart, decide_chart_pin};
 #[cfg(feature = "oci")]
 pub use decide::{ImageDecision, decide_image, pin_inline_image};
 pub use image_ref::ImageRef;
