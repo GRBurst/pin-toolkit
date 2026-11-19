@@ -58,6 +58,122 @@ fn end_command(out: &mut Script, cmd: &mut Vec<Word>) {
     }
 }
 
+/// Byte position after the character at `p` (`p` itself at the end).
+fn skip_char(s: &str, p: usize) -> usize {
+    p + at(s, p).map_or(0, char::len_utf8)
+}
+
+/// After a `'`-quote opened before `p`: the position after its closer.
+fn after_single(s: &str, p: usize) -> usize {
+    s[p..].find('\'').map_or(s.len(), |i| p + i + 1)
+}
+
+/// `p` is after `` ` ``: the position after the next unescaped backquote.
+fn skip_backquote(s: &str, mut p: usize) -> usize {
+    while let Some(c) = at(s, p) {
+        p += c.len_utf8();
+        match c {
+            '`' => return p,
+            '\\' => p = skip_char(s, p),
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+/// `p` is after `"`: the position after the closing quote, skipping
+/// `$(…)`, `${…}` and backquotes inside it.
+fn skip_dq(s: &str, mut p: usize) -> usize {
+    while let Some(c) = at(s, p) {
+        p += c.len_utf8();
+        match c {
+            '"' => return p,
+            '\\' => p = skip_char(s, p),
+            '$' => p = skip_dollar(s, p),
+            '`' => p = skip_backquote(s, p),
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+/// `p` is after a `$`: skips a following `(…)` or `{…}`, else nothing.
+fn skip_dollar(s: &str, p: usize) -> usize {
+    match at(s, p) {
+        Some('(') => skip_cmd_subst(s, p + 1),
+        Some('{') => skip_brace(s, p + 1),
+        _ => p,
+    }
+}
+
+/// `p` is after `$(`: the position after the matching `)`, quote-aware.
+fn skip_cmd_subst(s: &str, mut p: usize) -> usize {
+    let mut depth = 1usize;
+    while let Some(c) = at(s, p) {
+        p += c.len_utf8();
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return p;
+                }
+            }
+            '\'' => p = after_single(s, p),
+            '"' => p = skip_dq(s, p),
+            '`' => p = skip_backquote(s, p),
+            '\\' => p = skip_char(s, p),
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+/// `p` is after `${`: the position after the matching `}`, quote-aware.
+fn skip_brace(s: &str, mut p: usize) -> usize {
+    while let Some(c) = at(s, p) {
+        p += c.len_utf8();
+        match c {
+            '}' => return p,
+            '\'' => p = after_single(s, p),
+            '"' => p = skip_dq(s, p),
+            '`' => p = skip_backquote(s, p),
+            '\\' => p = skip_char(s, p),
+            '$' => p = skip_dollar(s, p),
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+/// `p` is after `$'`: ANSI-C text up to its closing `'` (`\x` escapes, `\'`
+/// does not close). Returns the position after the closer and the decoded text.
+fn ansi_c(s: &str, mut p: usize) -> (usize, String) {
+    let mut out = String::new();
+    while let Some(c) = at(s, p) {
+        p += c.len_utf8();
+        match c {
+            '\'' => return (p, out),
+            '\\' => {
+                if let Some(n) = at(s, p) {
+                    p += n.len_utf8();
+                    match n {
+                        'n' => out.push('\n'),
+                        't' => out.push('\t'),
+                        '\'' | '\\' => out.push(n),
+                        _ => {
+                            out.push('\\');
+                            out.push(n);
+                        }
+                    }
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    (s.len(), out)
+}
+
 /// Reads the word starting at `start` (not a blank or newline).
 fn read_word(s: &str, start: usize) -> Word {
     let mut value = String::new();
@@ -67,24 +183,49 @@ fn read_word(s: &str, start: usize) -> Word {
             ' ' | '\t' | '\r' | '\n' => break,
             '\'' => {
                 pos += 1;
-                let end = s[pos..].find('\'').map_or(s.len(), |i| pos + i);
-                value.push_str(&s[pos..end]);
-                pos = (end + 1).min(s.len());
+                match s[pos..].find('\'') {
+                    Some(i) => {
+                        value.push_str(&s[pos..pos + i]);
+                        pos += i + 1;
+                    }
+                    None => {
+                        value.push_str(&s[pos..]);
+                        pos = s.len();
+                    }
+                }
             }
             '"' => {
                 pos += 1;
                 while let Some(ch) = at(s, pos) {
-                    pos += ch.len_utf8();
                     match ch {
-                        '"' => break,
-                        '\\' => match at(s, pos) {
-                            Some(n @ ('$' | '`' | '"' | '\\' | '\n')) => {
-                                value.push(n);
-                                pos += n.len_utf8();
+                        '"' => {
+                            pos += 1;
+                            break;
+                        }
+                        '\\' => {
+                            pos += 1;
+                            match at(s, pos) {
+                                Some(n @ ('$' | '`' | '"' | '\\' | '\n')) => {
+                                    value.push(n);
+                                    pos += n.len_utf8();
+                                }
+                                _ => value.push('\\'),
                             }
-                            _ => value.push('\\'),
-                        },
-                        _ => value.push(ch),
+                        }
+                        '$' if matches!(at(s, pos + 1), Some('(' | '{')) => {
+                            let end = skip_dollar(s, pos + 1);
+                            value.push_str(&s[pos..end]);
+                            pos = end;
+                        }
+                        '`' => {
+                            let end = skip_backquote(s, pos + 1);
+                            value.push_str(&s[pos..end]);
+                            pos = end;
+                        }
+                        _ => {
+                            value.push(ch);
+                            pos += ch.len_utf8();
+                        }
                     }
                 }
             }
@@ -94,6 +235,27 @@ fn read_word(s: &str, start: usize) -> Word {
                     value.push(n);
                     pos += n.len_utf8();
                 }
+            }
+            '$' => match at(s, pos + 1) {
+                Some('\'') => {
+                    let (end, dec) = ansi_c(s, pos + 2);
+                    value.push_str(&dec);
+                    pos = end;
+                }
+                Some('(' | '{') => {
+                    let end = skip_dollar(s, pos + 1);
+                    value.push_str(&s[pos..end]);
+                    pos = end;
+                }
+                _ => {
+                    value.push('$');
+                    pos += 1;
+                }
+            },
+            '`' => {
+                let end = skip_backquote(s, pos + 1);
+                value.push_str(&s[pos..end]);
+                pos = end;
             }
             _ => {
                 value.push(c);
@@ -193,6 +355,38 @@ mod tests {
     }
 
     #[test]
+    fn expansions_table() {
+        use Shape::{Complex, Plain, Quoted};
+        assert_eq!(words_of("$X"), vec![row("$X", "$X", Plain)], "W9");
+        assert_eq!(words_of("${X}/c"), vec![row("${X}/c", "${X}/c", Plain)], "W9");
+        assert_eq!(
+            words_of("$(echo a b)x"),
+            vec![row("$(echo a b)x", "$(echo a b)x", Plain)],
+            "W10"
+        );
+        assert_eq!(
+            words_of("`echo a b`"),
+            vec![row("`echo a b`", "`echo a b`", Plain)],
+            "W11"
+        );
+        assert_eq!(
+            words_of("\"oci://$R/c\""),
+            vec![row("\"oci://$R/c\"", "oci://$R/c", Quoted)],
+            "W13"
+        );
+        assert_eq!(
+            words_of("$'a\\'b c'"),
+            vec![row("$'a\\'b c'", "a'b c", Complex)],
+            "W15"
+        );
+        assert_eq!(
+            words_of("${X:-\"}\"}/c"),
+            vec![row("${X:-\"}\"}/c", "${X:-\"}\"}/c", Complex)],
+            "W16"
+        );
+    }
+
+    #[test]
     fn newline_and_blank_split_commands() {
         let s = tokenize("a b\n c\n\n");
         assert_eq!(s.commands.len(), 2);
@@ -259,6 +453,13 @@ mod tests {
         ("a\\ b", "a b"),
         ("\"a\"b", "ab"),
         ("--version=1.2.3", "--version=1.2.3"),
+        ("$X", "$X"),
+        ("${X}/c", "${X}/c"),
+        ("$(echo a b)x", "$(echo a b)x"),
+        ("`echo a b`", "`echo a b`"),
+        ("\"oci://$R/c\"", "oci://$R/c"),
+        ("$'a\\'b c'", "a'b c"),
+        ("${X:-\"}\"}/c", "${X:-\"}\"}/c"),
     ];
 
     #[test]
