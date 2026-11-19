@@ -7,12 +7,16 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use globset::GlobSet;
+use pin_core::keys;
+use pin_core::moved::MovedPolicy;
 use pin_core::report::ErrorEntry;
 
 use crate::Process;
-use crate::cli::Cli;
-use crate::config::{self, Loaded, RunConfig};
-use crate::walk::{self, Input};
+use crate::cli::{Cli, Mode};
+use crate::config::{self, Fatal, Loaded, RunConfig};
+use crate::enable::{Plan, enable};
+use crate::walk::{self, Input, Routed};
 
 /// One project: its root, how it is shown, its inputs and its
 /// configuration (a config error is the project's, P §5.8).
@@ -60,6 +64,46 @@ pub fn collect(
     }
     projects.sort_by(|a, b| a.display.cmp(&b.display));
     projects
+}
+
+/// One project ready to run: its plan, its routes and its moved-tag
+/// guard, all built before any network (P §5.8; D180: no `Fatal` can
+/// arise in the run loop after earlier projects made requests).
+pub struct Prepared<'a> {
+    pub project: &'a Project,
+    pub plan: Plan,
+    pub routed: Routed,
+    pub moved: MovedPolicy,
+}
+
+/// Each project's plan (from its own configuration), its inputs routed by
+/// that plan's globs (`forced`: a plugin subcommand claims every explicit
+/// file) and its compiled `MovedPolicy`, in project order. A project's
+/// config error is fatal here, with today's text (M-P.T10 makes it the
+/// project's).
+pub fn prepare<'a>(
+    projects: &'a [Project],
+    mode: &Mode,
+    forced: Option<&'static str>,
+) -> Result<Vec<Prepared<'a>>, Fatal> {
+    let prepare_one = |project: &'a Project| {
+        let error = |e: &ErrorEntry| Fatal(format!("{}: {}", e.file, e.message));
+        let eff = &project.loaded.as_ref().map_err(error)?.eff;
+        let plan = enable(eff, mode)?;
+        let claims: Vec<(&'static str, &GlobSet)> =
+            plan.plugins.iter().map(|(p, _, g)| (p.id(), g)).collect();
+        let routed = walk::route(project.inputs.clone(), &claims, forced)?;
+        // The repo layer already checked the rules (with its file name).
+        let moved = MovedPolicy::compile(eff.moved.clone())
+            .map_err(|e| Fatal(format!("{}.{e}", keys::name::MOVED_TAGS)))?;
+        Ok(Prepared {
+            project,
+            plan,
+            routed,
+            moved,
+        })
+    };
+    projects.iter().map(prepare_one).collect()
 }
 
 #[cfg(test)]
@@ -225,5 +269,98 @@ mod tests {
         let err = projects[2].loaded.as_ref().unwrap_err();
         assert_eq!(err.file, "vendor/c/.pin-toolkit.toml");
         assert_eq!(err.message, "unsupported version (expected 1)");
+    }
+
+    /// `(display, plugin)` per route of `pr`.
+    fn routes(pr: &Prepared) -> Vec<(String, &'static str)> {
+        let routes = pr.routed.routes.iter();
+        routes.map(|(i, id)| (i.display.clone(), *id)).collect()
+    }
+
+    /// P §5.1: each project's inputs are routed by its own plan's globs.
+    #[cfg(feature = "gitlab-ci")]
+    #[test]
+    fn routes_use_each_project_plan() {
+        let g = tmp("projects-routes");
+        git(&g, &["a", "b"]);
+        write(
+            &g,
+            "a/.pin-toolkit.toml",
+            "version = 1\n[plugins.gitlab-ci]\nfiles = [\"ci.yml\"]\n",
+        );
+        for f in ["a/ci.yml", "b/ci.yml", "b/.gitlab-ci.yml"] {
+            write(&g, f, "image: alpine:3.20\n");
+        }
+        let (_, projects) = run(&g, &g, &[]);
+        let prepared = prepare(&projects, &Mode::All, None).unwrap();
+        let got: Vec<_> = prepared
+            .iter()
+            .map(|pr| (pr.project.display.as_str(), routes(pr)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (".", vec![]),
+                ("a", vec![("a/ci.yml".to_string(), "gitlab-ci")]),
+                ("b", vec![("b/.gitlab-ci.yml".to_string(), "gitlab-ci")]),
+            ]
+        );
+    }
+
+    /// An explicit file no plugin claims stays fatal, text unchanged.
+    #[test]
+    fn explicit_unclaimed_is_fatal() {
+        let g = tmp("projects-unclaimed");
+        git(&g, &["a"]);
+        write(&g, "a/x.txt", "");
+        let (_, projects) = run(&g, &g.join("a"), &["x.txt"]);
+        let err = prepare(&projects, &Mode::All, None).err();
+        assert_eq!(
+            err,
+            Some(Fatal(
+                "no plugin claims x.txt (choose one: pin-toolkit <plugin> x.txt)".into()
+            ))
+        );
+    }
+
+    /// A plugin subcommand claims an explicit file of another project.
+    #[cfg(feature = "gitlab-ci")]
+    #[test]
+    fn forced_plugin_routes_explicit() {
+        let g = tmp("projects-forced");
+        git(&g, &["a", "b"]);
+        write(&g, "b/x.txt", "image: alpine:3.20\n");
+        let (_, projects) = run(&g, &g.join("a"), &["gitlab-ci", "../b/x.txt"]);
+        let mode = Mode::Plugin("gitlab-ci");
+        let prepared = prepare(&projects, &mode, Some("gitlab-ci")).unwrap();
+        let got: Vec<_> = prepared.iter().map(routes).collect();
+        assert_eq!(got, [vec![], vec![("../b/x.txt".to_string(), "gitlab-ci")]]);
+    }
+
+    /// D180: each project's `MovedPolicy` is compiled from its own
+    /// configuration in `prepare` (`MovedPolicy` has no `PartialEq`).
+    #[test]
+    fn moved_compiled_per_project() {
+        let g = tmp("projects-moved");
+        git(&g, &["a", "b"]);
+        write(
+            &g,
+            "a/.pin-toolkit.toml",
+            "version = 1\n[moved-tags]\ngit-exact = \"quiet\"\n",
+        );
+        write(&g, "a/x.txt", "");
+        write(&g, "b/x.txt", "");
+        let (_, projects) = run(&g, &g, &[]);
+        let prepared = prepare(&projects, &Mode::All, None).unwrap();
+        let debug = |m: &MovedPolicy| format!("{m:?}");
+        let own = |pr: &Prepared| {
+            let eff = &pr.project.loaded.as_ref().unwrap().eff;
+            debug(&MovedPolicy::compile(eff.moved.clone()).unwrap())
+        };
+        assert_eq!(prepared.len(), 3);
+        for pr in &prepared {
+            assert_eq!(debug(&pr.moved), own(pr), "{}", pr.project.display);
+        }
+        assert_ne!(debug(&prepared[1].moved), debug(&prepared[2].moved));
     }
 }
