@@ -913,3 +913,21 @@ async fn config_check_missing_file() {
         );
     }
 }
+
+/// K.T18 (D116): the committed schemas are `config schema`'s output.
+#[tokio::test]
+async fn committed_schemas_match() {
+    let root = repo("cli-config-schema");
+    for scope in ["global", "repo"] {
+        let flag = format!("--{scope}");
+        let out = run_in(&root, &["pin-toolkit", "config", "schema", &flag], &[]).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{scope}");
+        let rel = format!("schemas/{scope}.schema.json");
+        let committed = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(&rel));
+        assert!(
+            committed.is_ok_and(|c| c == out.stdout),
+            "crates/pin-toolkit/{rel} differs from `config schema {flag}`; regenerate it:\n\
+             cargo run -q -p pin-toolkit -- config schema {flag} > crates/pin-toolkit/{rel}"
+        );
+    }
+}

@@ -1,12 +1,17 @@
 //! `pin-toolkit config schema [--global|--repo]` (O10, D115): the JSON
 //! Schema of a config file. The structure comes from the serde types of
 //! [`super::global`] and [`super::repo`] (schemars derives: field names,
-//! `deny_unknown_fields`, the tagged `[hosts]` bindings).
+//! `deny_unknown_fields`, the tagged `[hosts]` bindings); the metadata of
+//! each key (description, default, bounds, enum, `x-pin-*`) comes from its
+//! registry row in [`pin_core::keys::KEYS`].
 
+use pin_core::keys::{Class, Dflt, KEYS, Key, Kind, Layers, Merge};
 use schemars::generate::SchemaSettings;
 use schemars::transform::transform_subschemas;
 use schemars::{Schema, SchemaGenerator, json_schema};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
+
+use super::value::{ENV_NAME_MAX, SECRET_PREFIXES};
 
 /// Which config file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,22 +20,166 @@ pub enum Scope {
     Repo,
 }
 
+impl Scope {
+    /// The registry layer of this file.
+    fn layer(self) -> Layers {
+        match self {
+            Scope::Global => Layers::GLOBAL,
+            Scope::Repo => Layers::REPO,
+        }
+    }
+}
+
 /// The schema of `scope`'s file as pretty JSON, ending in a newline.
 pub fn render(scope: Scope) -> String {
-    let settings = SchemaSettings::draft2020_12().with_transform(no_null);
-    let g = settings.into_generator();
-    let schema = match scope {
-        Scope::Global => super::global::schema(g),
-        Scope::Repo => super::repo::schema(g),
-    };
-    let mut text = serde_json::to_string_pretty(&schema).expect("a schema is JSON");
+    let mut text = serde_json::to_string_pretty(&generate(scope)).expect("a schema is JSON");
     text.push('\n');
     text
 }
 
-/// TOML has no null: an unset key is absent, so `Option<T>` is `T`'s
-/// schema (no `"null"` type, no `{"type": "null"}` branch).
-fn no_null(schema: &mut Schema) {
+/// The serde structure, annotated with every key the file may set.
+fn generate(scope: Scope) -> Value {
+    let g = SchemaSettings::draft2020_12()
+        .with_transform(structure_only)
+        .into_generator();
+    let mut root = match scope {
+        Scope::Global => super::global::schema(g),
+        Scope::Repo => super::repo::schema(g),
+    }
+    .to_value();
+    for k in KEYS.iter().filter(|k| k.layers.has(scope.layer())) {
+        annotate(&mut root, k);
+    }
+    root
+}
+
+/// Writes `k`'s registry metadata into each of its schemas.
+fn annotate(root: &mut Value, k: &Key) {
+    for ptr in resolve(root, k.name) {
+        if let Some(Value::Object(s)) = root.pointer_mut(&ptr) {
+            s.extend(metadata(k));
+        }
+    }
+}
+
+fn metadata(k: &Key) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("description".into(), k.doc.into());
+    let default = match k.default {
+        Dflt::Bool(b) => Some(json!(b)),
+        Dflt::Int(i) => Some(json!(i)),
+        Dflt::Str(s) => Some(json!(s)),
+        Dflt::Empty => Some(json!([])),
+        Dflt::Unset | Dflt::Doc(_) => None,
+    };
+    if let Some(d) = default {
+        m.insert("default".into(), d);
+    }
+    match k.kind {
+        Kind::Int { min, max } => {
+            m.insert("minimum".into(), min.into());
+            m.insert("maximum".into(), max.into());
+        }
+        Kind::Enum(values) => {
+            m.insert("enum".into(), json!(values));
+        }
+        Kind::EnvName => {
+            m.insert("maxLength".into(), ENV_NAME_MAX.into());
+            m.insert("x-pin-secret-prefixes".into(), json!(SECRET_PREFIXES));
+        }
+        _ => {}
+    }
+    if let Some(env) = k.env {
+        m.insert("x-pin-env".into(), env.into());
+    }
+    m.insert("x-pin-flags".into(), json!(k.flags));
+    let layers = [
+        (Layers::GLOBAL, "global"),
+        (Layers::REPO, "repo"),
+        (Layers::ENV, "env"),
+        (Layers::CLI, "cli"),
+    ];
+    let layers = layers.iter().filter(|(l, _)| k.layers.has(*l));
+    let layers: Vec<_> = layers.map(|(_, n)| *n).collect();
+    m.insert("x-pin-layers".into(), json!(layers));
+    let class = match k.class {
+        Class::None => "none",
+        Class::Resource => "resource",
+        Class::Credential => "credential",
+        Class::Trust => "trust",
+        Class::Leak => "leak",
+        Class::Guard => "guard",
+    };
+    m.insert("x-pin-class".into(), class.into());
+    let merge = match k.merge {
+        Merge::Last => "last",
+        Merge::Replace => "replace",
+        Merge::Concat => "concat",
+        Merge::ConcatDedup => "concat-dedup",
+        Merge::PerKey => "per-key",
+        Merge::Never => "never",
+    };
+    m.insert("x-pin-merge".into(), merge.into());
+    m
+}
+
+/// The JSON pointers of key `name`'s schemas: follows `properties`, a
+/// `$ref` into `$defs`, every `oneOf` branch; a `<template>` segment
+/// takes the `additionalProperties` schema, else every property.
+fn resolve(root: &Value, name: &str) -> Vec<String> {
+    let segs: Vec<&str> = name.split('.').collect();
+    let mut out = Vec::new();
+    walk(root, String::new(), &segs, &mut out);
+    out
+}
+
+fn walk(root: &Value, ptr: String, segs: &[&str], out: &mut Vec<String>) {
+    let Some((seg, rest)) = segs.split_first() else {
+        out.push(ptr);
+        return;
+    };
+    let Some(node) = root.pointer(&ptr) else {
+        return;
+    };
+    let ptr = match node.get("$ref").and_then(Value::as_str) {
+        Some(r) => r.trim_start_matches('#').to_string(),
+        None => ptr,
+    };
+    let Some(node) = root.pointer(&ptr) else {
+        return;
+    };
+    if let Some(branches) = node.get("oneOf").and_then(Value::as_array) {
+        for i in 0..branches.len() {
+            walk(root, format!("{ptr}/oneOf/{i}"), segs, out);
+        }
+        return;
+    }
+    let props = node.get("properties").and_then(Value::as_object);
+    let names: Vec<&String> = props.into_iter().flat_map(|p| p.keys()).collect();
+    let escape = |n: &str| n.replace('~', "~0").replace('/', "~1");
+    if !seg.starts_with('<') {
+        if names.iter().any(|n| n == seg) {
+            walk(root, format!("{ptr}/properties/{}", escape(seg)), rest, out);
+        }
+    } else if node
+        .get("additionalProperties")
+        .is_some_and(Value::is_object)
+    {
+        walk(root, format!("{ptr}/additionalProperties"), rest, out);
+    } else {
+        for n in names {
+            walk(root, format!("{ptr}/properties/{}", escape(n)), rest, out);
+        }
+    }
+}
+
+/// The structure only: the Rust doc comments and serde defaults are not
+/// the user's docs (the registry's are, see [`annotate`]); and TOML has no
+/// null: an unset key is absent, so `Option<T>` is `T`'s schema (no
+/// `"null"` type, no `{"type": "null"}` branch).
+fn structure_only(schema: &mut Schema) {
+    schema.remove("description");
+    schema.remove("default");
     let not_null = |v: &Value| v != "null" && v.get("type").is_none_or(|t| t != "null");
     if let Some(Value::Array(types)) = schema.get_mut("type") {
         types.retain(not_null);
@@ -50,7 +199,7 @@ fn no_null(schema: &mut Schema) {
                 .for_each(|o| o.extend(one.clone()));
         }
     }
-    transform_subschemas(&mut no_null, schema);
+    transform_subschemas(&mut structure_only, schema);
 }
 
 /// `version` (an `IgnoredAny` to serde, checked by the pre-pass): the
@@ -62,6 +211,187 @@ pub(super) fn version_schema(_: &mut SchemaGenerator) -> Schema {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    const SCOPES: [Scope; 2] = [Scope::Global, Scope::Repo];
+
+    /// The registry keys `scope`'s file may set.
+    fn file_keys(scope: Scope) -> impl Iterator<Item = &'static Key> {
+        KEYS.iter().filter(move |k| k.layers.has(scope.layer()))
+    }
+
+    /// Every leaf of the schema below `v` as a dotted path: `*` for an
+    /// `additionalProperties` schema, each `oneOf` branch walked.
+    fn leaves(root: &Value, v: &Value, path: &str, out: &mut Vec<String>) {
+        let v = deref(root, v);
+        let join = |s: &str| match path {
+            "" => s.to_string(),
+            p => format!("{p}.{s}"),
+        };
+        if let Some(branches) = v.get("oneOf").and_then(Value::as_array) {
+            branches.iter().for_each(|b| leaves(root, b, path, out));
+        } else if let Some(ps) = v.get("properties").and_then(Value::as_object) {
+            ps.iter().for_each(|(n, p)| leaves(root, p, &join(n), out));
+        } else if let Some(a @ Value::Object(_)) = v.get("additionalProperties") {
+            leaves(root, a, &join("*"), out);
+        } else {
+            out.push(path.to_string());
+        }
+    }
+
+    /// Registry `name` covers schema leaf `path` (a `<template>` segment
+    /// stands for any name).
+    fn covers(name: &str, path: &str) -> bool {
+        let (n, p): (Vec<_>, Vec<_>) = (name.split('.').collect(), path.split('.').collect());
+        n.len() == p.len() && n.iter().zip(&p).all(|(n, p)| n.starts_with('<') || n == p)
+    }
+
+    /// K.T18 (M5): ∀ schema leaf ∃ a registry key of the scope's file
+    /// layer with that name; ∀ such key its schema resolves.
+    #[test]
+    fn schema_leaves_are_registry_keys() {
+        let mut n = 0;
+        for scope in SCOPES {
+            let root = schema(scope);
+            let mut paths = Vec::new();
+            leaves(&root, &root, "", &mut paths);
+            for p in &paths {
+                let known = file_keys(scope).any(|k| covers(k.name, p));
+                assert!(
+                    known,
+                    "{scope:?}: schema leaf {p} is no registry key of this file"
+                );
+            }
+            for k in file_keys(scope) {
+                let found = paths.iter().any(|p| covers(k.name, p));
+                assert!(found, "{scope:?}: {} is no schema leaf", k.name);
+                let at = resolve(&root, k.name);
+                assert!(!at.is_empty(), "{scope:?}: {} does not resolve", k.name);
+            }
+            n += paths.len();
+        }
+        assert!(n >= 25, "{n} schema leaves");
+    }
+
+    /// The schema `default` of `k`: none when unset or described in words.
+    fn default_of(k: &Key) -> Option<Value> {
+        match k.default {
+            Dflt::Bool(b) => Some(json!(b)),
+            Dflt::Int(i) => Some(json!(i)),
+            Dflt::Str(s) => Some(json!(s)),
+            Dflt::Empty => Some(json!([])),
+            Dflt::Unset | Dflt::Doc(_) => None,
+        }
+    }
+
+    /// K.T18 (D115, M6): ∀ resolved key: description, default, bounds,
+    /// enum and the `x-pin-*` fields come from its registry row; `*-env`
+    /// names carry the secret check of `value.rs`.
+    #[test]
+    fn schema_carries_registry_metadata() {
+        let mut n = 0;
+        for scope in SCOPES {
+            let root = schema(scope);
+            for k in file_keys(scope) {
+                for ptr in resolve(&root, k.name) {
+                    let s = root.pointer(&ptr).unwrap();
+                    let at = format!("{scope:?} {} at {ptr}: {s}", k.name);
+                    assert_eq!(s["description"], k.doc, "{at}");
+                    assert_eq!(s.get("default"), default_of(k).as_ref(), "{at}");
+                    if let Kind::Int { min, max } = k.kind {
+                        assert_eq!(
+                            (&s["minimum"], &s["maximum"]),
+                            (&json!(min), &json!(max)),
+                            "{at}"
+                        );
+                    }
+                    if let Kind::Enum(values) = k.kind {
+                        assert_eq!(s["enum"], json!(values), "{at}");
+                    }
+                    assert_eq!(s.get("x-pin-env"), k.env.map(Value::from).as_ref(), "{at}");
+                    assert_eq!(s["x-pin-flags"], json!(k.flags), "{at}");
+                    let layers = [
+                        (Layers::GLOBAL, "global"),
+                        (Layers::REPO, "repo"),
+                        (Layers::ENV, "env"),
+                        (Layers::CLI, "cli"),
+                    ];
+                    let layers: Vec<_> = layers
+                        .iter()
+                        .filter(|(l, _)| k.layers.has(*l))
+                        .map(|(_, n)| n)
+                        .collect();
+                    assert_eq!(s["x-pin-layers"], json!(layers), "{at}");
+                    let class = match k.class {
+                        Class::None => "none",
+                        Class::Resource => "resource",
+                        Class::Credential => "credential",
+                        Class::Trust => "trust",
+                        Class::Leak => "leak",
+                        Class::Guard => "guard",
+                    };
+                    assert_eq!(s["x-pin-class"], class, "{at}");
+                    let merge = match k.merge {
+                        Merge::Last => "last",
+                        Merge::Replace => "replace",
+                        Merge::Concat => "concat",
+                        Merge::ConcatDedup => "concat-dedup",
+                        Merge::PerKey => "per-key",
+                        Merge::Never => "never",
+                    };
+                    assert_eq!(s["x-pin-merge"], merge, "{at}");
+                    if k.kind == Kind::EnvName {
+                        assert_eq!(s["maxLength"], 64, "{at}");
+                        assert_eq!(s["x-pin-secret-prefixes"], json!(SECRET_PREFIXES), "{at}");
+                    }
+                    n += 1;
+                }
+            }
+        }
+        assert!(n >= 25, "{n} annotated schemas");
+    }
+
+    /// K.T18: ∀ integer key of a file, the file parser (what `config check`
+    /// runs) accepts the schema's `minimum` and `maximum` and rejects one
+    /// beyond either.
+    #[test]
+    fn schema_bounds_match_the_parser() {
+        let parse = |scope: Scope, text: &str| match scope {
+            Scope::Global => super::super::global::parse(Path::new("g.toml"), text).map(drop),
+            Scope::Repo => super::super::repo::parse(Path::new("r.toml"), text).map(drop),
+        };
+        let mut n = 0;
+        for scope in SCOPES {
+            let root = schema(scope);
+            for k in file_keys(scope).filter(|k| matches!(k.kind, Kind::Int { .. })) {
+                for ptr in resolve(&root, k.name) {
+                    let s = root.pointer(&ptr).unwrap();
+                    let (min, max) = (
+                        s["minimum"].as_u64().unwrap(),
+                        s["maximum"].as_u64().unwrap(),
+                    );
+                    let file = |v: u64| format!("version = 1\n{} = {v}\n", k.name);
+                    let at = format!("{scope:?} {}", k.name);
+                    assert!(parse(scope, &file(min)).is_ok(), "{at} = {min} rejected");
+                    assert!(parse(scope, &file(max)).is_ok(), "{at} = {max} rejected");
+                    assert!(
+                        parse(scope, &file(max + 1)).is_err(),
+                        "{at} = {} accepted",
+                        max + 1
+                    );
+                    if min > 0 {
+                        assert!(
+                            parse(scope, &file(min - 1)).is_err(),
+                            "{at} = {} accepted",
+                            min - 1
+                        );
+                    }
+                    n += 1;
+                }
+            }
+        }
+        assert!(n >= 12, "{n} integer keys");
+    }
 
     fn schema(scope: Scope) -> Value {
         serde_json::from_str(&render(scope)).unwrap()

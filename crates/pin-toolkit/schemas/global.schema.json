@@ -1,0 +1,464 @@
+{
+  "$defs": {
+    "HostBinding": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ca-file": {
+              "description": "Absolute path of a PEM CA bundle trusted for this host",
+              "type": "string",
+              "x-pin-class": "trust",
+              "x-pin-flags": [],
+              "x-pin-layers": [
+                "global"
+              ],
+              "x-pin-merge": "replace"
+            },
+            "kind": {
+              "const": "gitlab",
+              "description": "What the host serves",
+              "enum": [
+                "gitlab",
+                "helm-repo",
+                "oci"
+              ],
+              "type": "string",
+              "x-pin-class": "credential",
+              "x-pin-flags": [],
+              "x-pin-layers": [
+                "global"
+              ],
+              "x-pin-merge": "replace"
+            },
+            "token-env": {
+              "description": "Env variable holding the GitLab token for this host (kind gitlab)",
+              "maxLength": 64,
+              "type": "string",
+              "x-pin-class": "credential",
+              "x-pin-flags": [],
+              "x-pin-layers": [
+                "global"
+              ],
+              "x-pin-merge": "replace",
+              "x-pin-secret-prefixes": [
+                "glpat-",
+                "gldt-",
+                "glptt-",
+                "glrt-",
+                "gloas-",
+                "ghp_",
+                "gho_",
+                "ghu_",
+                "ghs_",
+                "ghr_",
+                "github_pat_"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "token-env"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "helm-repo",
+              "description": "What the host serves",
+              "enum": [
+                "gitlab",
+                "helm-repo",
+                "oci"
+              ],
+              "type": "string",
+              "x-pin-class": "credential",
+              "x-pin-flags": [],
+              "x-pin-layers": [
+                "global"
+              ],
+              "x-pin-merge": "replace"
+            },
+            "password-env": {
+              "description": "Env variable holding the password for this host (kind helm-repo)",
+              "maxLength": 64,
+              "type": "string",
+              "x-pin-class": "credential",
+              "x-pin-flags": [],
+              "x-pin-layers": [
+                "global"
+              ],
+              "x-pin-merge": "replace",
+              "x-pin-secret-prefixes": [
+                "glpat-",
+                "gldt-",
+                "glptt-",
+                "glrt-",
+                "gloas-",
+                "ghp_",
+                "gho_",
+                "ghu_",
+                "ghs_",
+                "ghr_",
+                "github_pat_"
+              ]
+            },
+            "username-env": {
+              "description": "Env variable holding the username for this host (kind helm-repo)",
+              "maxLength": 64,
+              "type": "string",
+              "x-pin-class": "credential",
+              "x-pin-flags": [],
+              "x-pin-layers": [
+                "global"
+              ],
+              "x-pin-merge": "replace",
+              "x-pin-secret-prefixes": [
+                "glpat-",
+                "gldt-",
+                "glptt-",
+                "glrt-",
+                "gloas-",
+                "ghp_",
+                "gho_",
+                "ghu_",
+                "ghs_",
+                "ghr_",
+                "github_pat_"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "username-env",
+            "password-env"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ca-file": {
+              "description": "Absolute path of a PEM CA bundle trusted for this host",
+              "type": "string",
+              "x-pin-class": "trust",
+              "x-pin-flags": [],
+              "x-pin-layers": [
+                "global"
+              ],
+              "x-pin-merge": "replace"
+            },
+            "kind": {
+              "const": "oci",
+              "description": "What the host serves",
+              "enum": [
+                "gitlab",
+                "helm-repo",
+                "oci"
+              ],
+              "type": "string",
+              "x-pin-class": "credential",
+              "x-pin-flags": [],
+              "x-pin-layers": [
+                "global"
+              ],
+              "x-pin-merge": "replace"
+            }
+          },
+          "required": [
+            "kind",
+            "ca-file"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LimitsTable": {
+      "additionalProperties": false,
+      "properties": {
+        "helper-timeout-secs": {
+          "default": 30,
+          "description": "Seconds per docker credential-helper call",
+          "format": "uint64",
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer",
+          "x-pin-class": "resource",
+          "x-pin-env": "PIN_TOOLKIT_HELPER_TIMEOUT_SECS",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "global",
+            "env"
+          ],
+          "x-pin-merge": "last"
+        },
+        "http-timeout-secs": {
+          "default": 30,
+          "description": "Seconds per HTTP request",
+          "format": "uint64",
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer",
+          "x-pin-class": "resource",
+          "x-pin-env": "PIN_TOOLKIT_HTTP_TIMEOUT_SECS",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "global",
+            "env"
+          ],
+          "x-pin-merge": "last"
+        },
+        "response-mib": {
+          "default": 32,
+          "description": "Max MiB per response body",
+          "format": "uint64",
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer",
+          "x-pin-class": "resource",
+          "x-pin-env": "PIN_TOOLKIT_RESPONSE_MIB",
+          "x-pin-flags": [
+            "--response-mib"
+          ],
+          "x-pin-layers": [
+            "global",
+            "env",
+            "cli"
+          ],
+          "x-pin-merge": "last"
+        },
+        "retry-after-max-secs": {
+          "default": 30,
+          "description": "Longest Retry-After honoured in seconds (longer gives up)",
+          "format": "uint64",
+          "maximum": 3600,
+          "minimum": 0,
+          "type": "integer",
+          "x-pin-class": "resource",
+          "x-pin-env": "PIN_TOOLKIT_RETRY_AFTER_MAX_SECS",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "global",
+            "env"
+          ],
+          "x-pin-merge": "last"
+        },
+        "retry-attempts": {
+          "default": 4,
+          "description": "Attempts per request on 429/503, the first included",
+          "format": "uint64",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer",
+          "x-pin-class": "resource",
+          "x-pin-env": "PIN_TOOLKIT_RETRY_ATTEMPTS",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "global",
+            "env"
+          ],
+          "x-pin-merge": "last"
+        },
+        "retry-base-ms": {
+          "default": 1000,
+          "description": "Backoff of the first retry in ms (before jitter)",
+          "format": "uint64",
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "integer",
+          "x-pin-class": "resource",
+          "x-pin-env": "PIN_TOOLKIT_RETRY_BASE_MS",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "global",
+            "env"
+          ],
+          "x-pin-merge": "last"
+        },
+        "retry-budget-secs": {
+          "default": 60,
+          "description": "Total retry wait per request in seconds",
+          "format": "uint64",
+          "maximum": 3600,
+          "minimum": 0,
+          "type": "integer",
+          "x-pin-class": "resource",
+          "x-pin-env": "PIN_TOOLKIT_RETRY_BUDGET_SECS",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "global",
+            "env"
+          ],
+          "x-pin-merge": "last"
+        },
+        "retry-cap-ms": {
+          "default": 8000,
+          "description": "Longest backoff in ms",
+          "format": "uint64",
+          "maximum": 600000,
+          "minimum": 1,
+          "type": "integer",
+          "x-pin-class": "resource",
+          "x-pin-env": "PIN_TOOLKIT_RETRY_CAP_MS",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "global",
+            "env"
+          ],
+          "x-pin-merge": "last"
+        },
+        "tag-list-mib": {
+          "default": 64,
+          "description": "Max MiB of all pages of one tag list",
+          "format": "uint64",
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer",
+          "x-pin-class": "resource",
+          "x-pin-env": "PIN_TOOLKIT_TAG_LIST_MIB",
+          "x-pin-flags": [
+            "--tag-list-mib"
+          ],
+          "x-pin-layers": [
+            "global",
+            "env",
+            "cli"
+          ],
+          "x-pin-merge": "last"
+        },
+        "tag-list-pages": {
+          "default": 1000,
+          "description": "Max pages per tag list",
+          "format": "uint64",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "x-pin-class": "resource",
+          "x-pin-env": "PIN_TOOLKIT_TAG_LIST_PAGES",
+          "x-pin-flags": [
+            "--tag-list-pages"
+          ],
+          "x-pin-layers": [
+            "global",
+            "env",
+            "cli"
+          ],
+          "x-pin-merge": "last"
+        }
+      },
+      "type": "object"
+    },
+    "WalkTable": {
+      "additionalProperties": false,
+      "properties": {
+        "gitignore": {
+          "default": true,
+          "description": "Skip git-ignored files when walking directories",
+          "type": "boolean",
+          "x-pin-class": "none",
+          "x-pin-env": "PIN_TOOLKIT_GITIGNORE",
+          "x-pin-flags": [
+            "--gitignore",
+            "--no-gitignore"
+          ],
+          "x-pin-layers": [
+            "global",
+            "repo",
+            "env",
+            "cli"
+          ],
+          "x-pin-merge": "last"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "concurrency": {
+      "default": 4,
+      "description": "Max resolutions in flight per file",
+      "format": "uint64",
+      "maximum": 256,
+      "minimum": 1,
+      "type": "integer",
+      "x-pin-class": "resource",
+      "x-pin-env": "PIN_TOOLKIT_CONCURRENCY",
+      "x-pin-flags": [
+        "--concurrency"
+      ],
+      "x-pin-layers": [
+        "global",
+        "env",
+        "cli"
+      ],
+      "x-pin-merge": "last"
+    },
+    "gitlab-host": {
+      "default": "gitlab.com",
+      "description": "Primary GitLab host (else the GITLAB_URI host, else CI_SERVER_HOST)",
+      "type": "string",
+      "x-pin-class": "credential",
+      "x-pin-env": "PIN_TOOLKIT_GITLAB_HOST",
+      "x-pin-flags": [
+        "--gitlab-host"
+      ],
+      "x-pin-layers": [
+        "global",
+        "env",
+        "cli"
+      ],
+      "x-pin-merge": "last"
+    },
+    "hosts": {
+      "additionalProperties": {
+        "$ref": "#/$defs/HostBinding"
+      },
+      "type": "object"
+    },
+    "json": {
+      "default": false,
+      "description": "Print the report as JSON",
+      "type": "boolean",
+      "x-pin-class": "none",
+      "x-pin-env": "PIN_TOOLKIT_JSON",
+      "x-pin-flags": [
+        "--json",
+        "--no-json"
+      ],
+      "x-pin-layers": [
+        "global",
+        "env",
+        "cli"
+      ],
+      "x-pin-merge": "last"
+    },
+    "limits": {
+      "$ref": "#/$defs/LimitsTable"
+    },
+    "version": {
+      "const": 1,
+      "default": 1,
+      "description": "Config file format version",
+      "type": "integer",
+      "x-pin-class": "none",
+      "x-pin-flags": [],
+      "x-pin-layers": [
+        "global",
+        "repo"
+      ],
+      "x-pin-merge": "never"
+    },
+    "walk": {
+      "$ref": "#/$defs/WalkTable"
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "title": "GlobalFile",
+  "type": "object"
+}
