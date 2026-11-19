@@ -2209,7 +2209,10 @@ mod tests {
             .parent()
             .unwrap()
             .join("tmp")
-            .join(format!("pin-core-helper-timeout-{}", std::process::id()));
+            .join(format!(
+                "pin-core-run-helper-timeout-{}",
+                std::process::id()
+            ));
         let _ = std::fs::remove_dir_all(&home);
         let bin = home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
