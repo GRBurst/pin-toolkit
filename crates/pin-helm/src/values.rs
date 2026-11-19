@@ -2,6 +2,7 @@
 //! Pure: text in, targets out (no network, no files).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use pin_core::oci::ImageRef;
@@ -309,23 +310,49 @@ fn field(s: &ScalarRef) -> Field {
 struct Anchors {
     /// The anchor ids some alias refers to (ids are unique per definition).
     aliased: HashSet<usize>,
-    /// The paths (as `{:?}`: `PathSeg` has no `Hash`) of the mappings that
-    /// have a `<<` key; a `<<: {…}`/`<<: [*a]` value counts through its path.
-    merges: HashSet<String>,
+    /// The paths (as [`path_hash`]es) of the mappings that have a `<<` key;
+    /// a `<<: {…}`/`<<: [*a]` value counts through its path. A collision only
+    /// adds a skip.
+    merges: HashSet<u64>,
+}
+
+/// The hash of the path that `seg` extends from the path hashed `h`: one
+/// step per segment, so every prefix of a path is hashed in one pass
+/// (T20 review M1: formatting each prefix was quadratic in the depth).
+fn path_step(h: u64, seg: &PathSeg) -> u64 {
+    let mut s = std::hash::DefaultHasher::new();
+    (h, seg).hash(&mut s);
+    s.finish()
+}
+
+/// The hash of a whole path ([`path_step`] from 0).
+fn path_hash(path: &[PathSeg]) -> u64 {
+    path.iter().fold(0, path_step)
 }
 
 impl Anchors {
     fn of(nodes: &[Node]) -> Self {
+        let is_merge = |seg: &PathSeg| matches!(seg, PathSeg::Key(k) if k == "<<");
         let mut a = Self::default();
+        // siblings share their parent's path: it is walked once per parent
+        let mut parent_hash: HashMap<usize, u64> = HashMap::new();
         for n in nodes {
             if let Node::Alias { id, .. } = n {
                 a.aliased.insert(*id);
             }
-            let path = path_of(n);
-            for (i, seg) in path.iter().enumerate() {
-                if matches!(seg, PathSeg::Key(k) if k == "<<") {
-                    a.merges.insert(format!("{:?}", &path[..i]));
-                }
+            let Some((last, prefix)) = path_of(n).split_last() else {
+                continue;
+            };
+            let h = *parent_hash.entry(parent_of(n)).or_insert_with(|| {
+                prefix.iter().fold(0, |h, seg| {
+                    if is_merge(seg) {
+                        a.merges.insert(h);
+                    }
+                    path_step(h, seg)
+                })
+            });
+            if is_merge(last) {
+                a.merges.insert(h);
             }
         }
         a
@@ -337,7 +364,7 @@ impl Anchors {
 
     /// The map at `path` has a `<<` key.
     fn merges(&self, path: &[PathSeg]) -> bool {
-        self.merges.contains(&format!("{path:?}"))
+        self.merges.contains(&path_hash(path))
     }
 }
 
@@ -2127,6 +2154,34 @@ mod tests {
         for (t, want) in rows {
             let want: Vec<_> = want.into_iter().map(|(r, f)| (r, f.to_string())).collect();
             assert_eq!(map_skips(&t), want, "{t:?}");
+        }
+    }
+
+    /// Linear (T20 review M1): `x: {<<: {<<: … {k0: 1, …}}}` registers each
+    /// `<<` map in one step per path segment, not one path formatting per
+    /// `<<` segment of every node (the review's 40 KB shape, 250 levels, took
+    /// 7.6 s in release). Also ≈ 200 KB at 50 levels. The work runs on a
+    /// thread so a quadratic one fails after the bound instead of after
+    /// minutes.
+    #[test]
+    fn merge_scan_is_linear() {
+        for (depth, keys, size) in [(250, 4_000, 40_000), (50, 20_000, 200_000)] {
+            let keys: Vec<String> = (0..keys).map(|i| format!("k{i}: 1")).collect();
+            let t = format!(
+                "x: {}{{{}}}{}\n",
+                "{<<: ".repeat(depth),
+                keys.join(", "),
+                "}".repeat(depth)
+            );
+            assert!(t.len() > size, "{}", t.len());
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(discover(&t, true).map(|v| v.len()));
+            });
+            let got = rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap_or_else(|_| panic!("depth {depth}: not done within 2 s"));
+            assert_eq!(got, Ok(0));
         }
     }
 }

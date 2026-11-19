@@ -20,7 +20,7 @@ use crate::plugin::ScanError;
 use crate::text::LineIndex;
 
 /// One step of a path from the document root.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PathSeg {
     /// A mapping key (scalar keys only).
     Key(String),
