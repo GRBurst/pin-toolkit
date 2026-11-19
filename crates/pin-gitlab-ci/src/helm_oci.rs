@@ -173,8 +173,9 @@ fn guard_charset(text: &str, edits: &[Splice]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The scalar of `text` that starts at `start` (`path` as given when known).
-fn scalar_at(text: &str, start: usize, path: Option<&ScalarRef>) -> Option<ScalarRef> {
+/// The scalar of `text` at the place of `old` (same start, path and
+/// document).
+fn scalar_at(text: &str, old: &ScalarRef) -> Option<ScalarRef> {
     let nodes = yaml::scan(
         text,
         ScanOpts {
@@ -184,7 +185,7 @@ fn scalar_at(text: &str, start: usize, path: Option<&ScalarRef>) -> Option<Scala
     .ok()?;
     nodes.into_iter().find_map(|n| match n {
         Node::Scalar(s)
-            if s.span.start == start && path.is_none_or(|p| s.path == p.path && s.doc == p.doc) =>
+            if s.span.start == old.span.start && s.path == old.path && s.doc == old.doc =>
         {
             Some(s)
         }
@@ -200,11 +201,10 @@ fn guard_rescan(
     edits: &[Splice],
     words: &Words,
 ) -> Result<(), &'static str> {
-    let PinTarget::HelmOci { scalar, .. } = t else {
+    let PinTarget::HelmOci { scalar: old, .. } = t else {
         return Err("not a helm target");
     };
-    let old = scalar_at(text, *scalar, None).ok_or("scalar not found")?;
-    let new = scalar_at(&apply(text, edits), *scalar, Some(&old)).ok_or("scalar changed")?;
+    let new = scalar_at(&apply(text, edits), old).ok_or("scalar changed")?;
     let mut want = old.value.clone();
     let mut ordered: Vec<_> = words.iter().collect();
     ordered.sort_by_key(|((a, _), _)| std::cmp::Reverse(*a));

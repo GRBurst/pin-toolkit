@@ -192,7 +192,7 @@ pub(crate) fn helm_targets(text: &str, lines: &LineIndex, s: &ScalarRef) -> Vec<
                 }),
                 devel: u.devel,
                 skip: u.problem.clone(),
-                scalar: s.span.start,
+                scalar: s.clone(),
                 dec: inner(w.start, w.end, w.shape),
             }
         })

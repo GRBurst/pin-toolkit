@@ -111,8 +111,9 @@ pub enum PinTarget {
         devel: bool,
         /// A discovery problem: the row is `skipped (<reason>)`.
         skip: Option<String>,
-        /// `span.start` of the script scalar (the splice-guard re-scan key).
-        scalar: usize,
+        /// The script scalar as scanned (the splice guard compares its edited
+        /// file with it, L1: no second scan of the original text).
+        scalar: ScalarRef,
         /// The chart word's range in the scalar's decoded value (quotes
         /// excluded).
         dec: (usize, usize),
@@ -1806,7 +1807,7 @@ mod tests {
                 let sc = nodes
                     .iter()
                     .find_map(|n| match n {
-                        Node::Scalar(s) if s.span.start == *scalar => Some(s),
+                        Node::Scalar(s) if s.span.start == scalar.span.start => Some(s),
                         _ => None,
                     })
                     .expect("scalar of the target");
