@@ -72,3 +72,49 @@ fn live_pins_public_image() {
         file
     );
 }
+
+/// M7 (C5): a public OCI chart in a script line is pinned
+/// `…/argo-cd@sha256:<64 hex> --version 5.43.0`; `--check` then exits 0.
+#[test]
+fn live_pins_public_chart() {
+    if std::env::var("PIN_CI_LIVE").is_err() {
+        eprintln!("SKIP live (set PIN_CI_LIVE=1)");
+        return;
+    }
+    let root = support::repo("live-chart");
+    let chart = "oci://ghcr.io/argoproj/argo-helm/argo-cd";
+    support::write(
+        &root,
+        ".gitlab-ci.yml",
+        &format!("script:\n  - helm template a {chart} --version 5.43.0\n"),
+    );
+    let out = run(&root, &[]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let file = std::fs::read_to_string(root.join(".gitlab-ci.yml")).unwrap();
+    let pinned = file
+        .strip_prefix(&format!("script:\n  - helm template a {chart}@sha256:"))
+        .and_then(|rest| rest.strip_suffix(" --version 5.43.0\n"))
+        .is_some_and(|hex| {
+            hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+    assert!(pinned, "{file:?}");
+
+    let out = run(&root, &["--check"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "--check after the pin: {}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join(".gitlab-ci.yml")).unwrap(),
+        file
+    );
+}
