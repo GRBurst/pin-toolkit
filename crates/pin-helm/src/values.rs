@@ -1,11 +1,12 @@
 //! Helm values files: the targets of the `values-image` kind (spec §4 H2/H3).
 //! Pure: text in, targets out (no network, no files).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use pin_core::oci::ImageRef;
 use pin_core::plugin::ScanError;
+use pin_core::text::LineIndex;
 use pin_core::yaml::{self, Node, PathSeg, ScalarRef, ScanOpts, Style};
 
 /// The row reason of an image without a tag (D136, D145): the chart may
@@ -103,6 +104,39 @@ pub enum ValuesTarget {
     },
 }
 
+/// `[registry/]repository:tag[@digest]` (§F.8). The tag may already carry
+/// `@sha256:…`; an empty registry is none.
+pub fn compose(
+    registry: Option<&str>,
+    repository: &str,
+    tag: &str,
+    digest: Option<&str>,
+) -> String {
+    compose_partial(registry, Some(repository), Some(tag), digest)
+}
+
+/// The reference of a skipped map (D154): the parts present,
+/// `[registry/]repository[:tag][@digest]`.
+pub fn compose_partial(
+    registry: Option<&str>,
+    repository: Option<&str>,
+    tag: Option<&str>,
+    digest: Option<&str>,
+) -> String {
+    let mut s = match (registry.filter(|r| !r.is_empty()), repository) {
+        (Some(r), Some(repo)) => format!("{r}/{repo}"),
+        (Some(r), None) => r.to_string(),
+        (None, repo) => repo.unwrap_or_default().to_string(),
+    };
+    for (sep, part) in [(':', tag), ('@', digest)] {
+        if let Some(p) = part {
+            s.push(sep);
+            s.push_str(p);
+        }
+    }
+    s
+}
+
 /// Whether `k` names an image: ends in `image`, ASCII case-insensitively,
 /// compared on bytes (a multi-byte key never panics, D136).
 pub fn is_image_key(k: &str) -> bool {
@@ -120,6 +154,9 @@ pub fn discover(text: &str, _tag_digest: bool) -> Result<Vec<ValuesTarget>, Scan
         },
     )?;
     let parents = Parents::of(&nodes);
+    let lines = LineIndex::new(text);
+    // `(start, target)`: the start byte orders the targets (a line is a
+    // monotone function of it)
     let mut found: Vec<(usize, ValuesTarget)> = Vec::new();
     for node in &nodes {
         if let Node::Scalar(s) = node
@@ -127,21 +164,20 @@ pub fn discover(text: &str, _tag_digest: bool) -> Result<Vec<ValuesTarget>, Scan
             && is_image_key(k)
             && let Some(t) = string_target(text, s, &parents)
         {
-            let start = match &t {
-                ValuesTarget::Inline { start, .. } | ValuesTarget::Skip { start, .. } => *start,
-                ValuesTarget::Map(_) => s.span.start,
-            };
-            found.push((start, t));
+            found.push((target_start(&t), t));
         }
     }
-    found.sort_by_key(|(start, t)| (line_of(t), *start));
+    for g in Group::of(&nodes).values() {
+        found.extend(map_target(text, &lines, g));
+    }
+    found.sort_by_key(|(start, _)| *start);
     Ok(found.into_iter().map(|(_, t)| t).collect())
 }
 
-fn line_of(t: &ValuesTarget) -> usize {
+fn target_start(t: &ValuesTarget) -> usize {
     match t {
-        ValuesTarget::Inline { line, .. } | ValuesTarget::Skip { line, .. } => *line,
-        ValuesTarget::Map(m) => m.line,
+        ValuesTarget::Inline { start, .. } | ValuesTarget::Skip { start, .. } => *start,
+        ValuesTarget::Map(_) => unreachable!("a map sorts by its repository, see map_target"),
     }
 }
 
@@ -183,6 +219,167 @@ impl Parents {
     }
 }
 
+fn path_of(n: &Node) -> &[PathSeg] {
+    match n {
+        Node::Scalar(s) => &s.path,
+        Node::Alias { path, .. } | Node::Tagged { path, .. } => path,
+    }
+}
+
+fn parent_of(n: &Node) -> usize {
+    match n {
+        Node::Scalar(s) => s.parent,
+        Node::Alias { parent, .. } | Node::Tagged { parent, .. } => *parent,
+    }
+}
+
+/// The fields of one image map (the first of each, in [`FIELDS`] order),
+/// found under an image key.
+struct Group<'a>([Option<&'a Node>; FIELDS.len()]);
+
+const REGISTRY: usize = 0;
+const REPOSITORY: usize = 1;
+const TAG: usize = 2;
+const VERSION: usize = 3;
+const DIGEST: usize = 4;
+
+impl<'a> Group<'a> {
+    /// Group the nodes `[.., Key(image key), Key(field)]` by their mapping.
+    fn of(nodes: &'a [Node]) -> BTreeMap<usize, Group<'a>> {
+        let mut groups: BTreeMap<usize, Group<'a>> = BTreeMap::new();
+        for n in nodes {
+            let [.., PathSeg::Key(k), PathSeg::Key(f)] = path_of(n) else {
+                continue;
+            };
+            if let (true, Some(i)) = (is_image_key(k), FIELDS.iter().position(|x| x == f)) {
+                groups
+                    .entry(parent_of(n))
+                    .or_insert(Group([None; FIELDS.len()]))
+                    .0[i]
+                    .get_or_insert(n);
+            }
+        }
+        groups
+    }
+}
+
+/// A used field of a map as written: its text for a reference (D154), `None`
+/// for a null.
+fn part_text(text: &str, n: &Node) -> Option<String> {
+    match n {
+        Node::Scalar(s) if s.templated => {
+            Some(unquoted(template_text(text, s).1, s.style).to_string())
+        }
+        Node::Scalar(s) => (!is_null(s)).then(|| s.value.clone()),
+        Node::Alias { span, .. } => Some(text[span.clone()].to_string()),
+        Node::Tagged { tag, .. } => Some(tag.clone()),
+    }
+    .map(|t| first_line(&t).to_string())
+}
+
+/// Where a node is: `(line, start byte)`; a tagged node has no position.
+fn position(lines: &LineIndex, n: &Node) -> Option<(usize, usize)> {
+    match n {
+        Node::Scalar(s) => Some((s.line, s.span.start)),
+        Node::Alias { span, .. } => Some((lines.line_of(span.start), span.start)),
+        Node::Tagged { .. } => None,
+    }
+}
+
+/// The H3 target of a group (§F.7 order) with the start byte of its
+/// repository, `None` when there is no non-empty repository (M25) or no
+/// position to report at.
+fn map_target(text: &str, lines: &LineIndex, g: &Group) -> Option<(usize, ValuesTarget)> {
+    let repository = g.0[REPOSITORY]?;
+    if matches!(repository, Node::Scalar(s) if is_null(s)) {
+        return None;
+    }
+    let tag_field = if g.0[TAG].is_some() { TAG } else { VERSION };
+    let used: Vec<&Node> = [REPOSITORY, REGISTRY, tag_field, DIGEST]
+        .iter()
+        .filter_map(|&i| g.0[i])
+        .collect();
+    let (line, start) = used.iter().find_map(|n| position(lines, n))?;
+    let part = |i: usize| g.0[i].and_then(|n| part_text(text, n));
+    let (registry, repo, tag, digest) = (
+        part(REGISTRY),
+        part(REPOSITORY),
+        part(tag_field),
+        part(DIGEST),
+    );
+    let scalars = || {
+        used.iter().filter_map(|n| {
+            if let Node::Scalar(s) = n {
+                Some(s)
+            } else {
+                None
+            }
+        })
+    };
+    let skip = |reference: String, reason: &'static str| {
+        Some((
+            start,
+            ValuesTarget::Skip {
+                line,
+                start,
+                old: reference.clone(),
+                reference,
+                reason,
+            },
+        ))
+    };
+    let partial = || {
+        compose_partial(
+            registry.as_deref(),
+            repo.as_deref(),
+            tag.as_deref(),
+            digest.as_deref(),
+        )
+    };
+    if scalars().any(|s| s.templated) {
+        return skip(partial(), "templated");
+    }
+    if used.iter().any(|n| !matches!(n, Node::Scalar(_))) {
+        return skip(partial(), "alias or tag");
+    }
+    if scalars().any(|s| s.style == Style::Block) {
+        return skip(partial(), "block scalar");
+    }
+    if scalars().any(|s| text[s.span.clone()].contains('\n')) {
+        return skip(partial(), "multi-line scalar");
+    }
+    let (Some(Node::Scalar(tag_scalar)), Some(tag), Some(repo)) = (g.0[tag_field], &tag, &repo)
+    else {
+        return skip(partial(), NO_TAG);
+    };
+    let reference = compose(registry.as_deref(), repo, tag, digest.as_deref());
+    if ImageRef::parse(&reference).is_err() {
+        return skip(reference, "unparseable reference");
+    }
+    let field = |s: &ScalarRef| Field {
+        line: s.line,
+        span: s.span.clone(),
+        value: s.value.clone(),
+        style: s.style,
+        anchor: s.anchor,
+    };
+    let write = match g.0[DIGEST] {
+        Some(Node::Scalar(d)) => {
+            Write::DigestKey(DigestSlot::Token(field(d)), DigestForm::Prefixed)
+        }
+        _ => Write::Tag,
+    };
+    let map = ImageMap {
+        line,
+        registry,
+        repository: repo.clone(),
+        tag: field(tag_scalar),
+        reference,
+        write,
+    };
+    Some((start, ValuesTarget::Map(map)))
+}
+
 /// A null scalar: an empty value, or `~`/`null` written plain (D145). A
 /// masked-empty value is a template, not a null.
 fn is_null(s: &ScalarRef) -> bool {
@@ -211,11 +408,7 @@ fn string_target(text: &str, s: &ScalarRef, parents: &Parents) -> Option<ValuesT
     let token = &text[s.span.clone()];
     if s.templated {
         let (start, written) = template_text(text, s);
-        let reference = match s.style {
-            Style::Single | Style::Double => &written[1..written.len().saturating_sub(1)],
-            _ => written,
-        };
-        return skip(start, reference, written, "templated");
+        return skip(start, unquoted(written, s.style), written, "templated");
     }
     if is_null(s) {
         return None;
@@ -241,6 +434,16 @@ fn string_target(text: &str, s: &ScalarRef, parents: &Parents) -> Option<ValuesT
         }
     };
     skip(s.span.start, &s.value, token, reason)
+}
+
+/// A quoted token without its quotes.
+fn unquoted(token: &str, style: Style) -> &str {
+    match style {
+        Style::Single | Style::Double => token
+            .get(1..token.len().saturating_sub(1))
+            .unwrap_or_default(),
+        _ => token,
+    }
 }
 
 /// The template text of a templated value as written (D154) and where it
@@ -596,18 +799,30 @@ mod tests {
         assert!(e.line.is_some(), "{e:?}");
     }
 
-    /// G.4: a fixed-seed generator of documents with image strings at random
-    /// depths; the expected targets come from the generator, not from
-    /// `discover`.
-    struct Rng(u64);
+    /// G.4: a fixed-seed generator of documents with image strings and image
+    /// maps at random depths; the expected targets come from the generator,
+    /// not from `discover`.
+    struct Rng {
+        state: u64,
+        /// Also generate image maps.
+        maps: bool,
+    }
 
     impl Rng {
+        fn new(state: u64, maps: bool) -> Self {
+            Self { state, maps }
+        }
+
         fn below(&mut self, n: usize) -> usize {
-            self.0 = self
-                .0
+            self.state = self
+                .state
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            (self.0 >> 33) as usize % n
+            (self.state >> 33) as usize % n
+        }
+
+        fn pick<'a>(&mut self, xs: &[&'a str]) -> &'a str {
+            xs[self.below(xs.len())]
         }
     }
 
@@ -615,6 +830,9 @@ mod tests {
         Leaf(String),
         Map(Vec<(&'static str, Tree)>, bool),
         Seq(Vec<Tree>, bool),
+        /// An image map: `(field, token)` in emission order, flow or block,
+        /// and the reference the plugin must compose from it.
+        Image(Vec<(&'static str, String)>, bool, String),
     }
 
     const IMAGE_KEYS: [&str; 5] = ["image", "Image", "sidecarImage", "initImage", "baseimage"];
@@ -629,24 +847,63 @@ mod tests {
         }
     }
 
+    /// An image map with permuted fields: optional registry, `tag` and/or
+    /// `version`, optional digest key.
+    fn image_map_tree(rng: &mut Rng, flow: bool) -> Tree {
+        let registry = ["docker.io", "\"ghcr.io\"", "''"][rng.below(3)];
+        let repository = rng.pick(&["nginx", "bitnami/nginx", "\"org/app\"", "'quay.io/x/y'"]);
+        let tag = rng.pick(&["1.25", "\"1.25\"", "'v1'", "1.20"]);
+        let mut fields: Vec<(&'static str, String)> = vec![("repository", repository.to_string())];
+        if rng.below(2) == 0 {
+            fields.push(("registry", registry.to_string()));
+        }
+        match rng.below(5) {
+            0 => fields.push(("version", tag.to_string())),
+            1 => {
+                fields.push(("tag", tag.to_string()));
+                fields.push(("version", "\"9\"".to_string()));
+            }
+            _ => fields.push(("tag", tag.to_string())),
+        }
+        let digest = format!("sha256:{}", hex('a'));
+        match rng.below(3) {
+            0 => fields.push(("digest", digest.clone())),
+            1 => fields.push(("digest", "\"\"".to_string())),
+            _ => {}
+        }
+        for i in (1..fields.len()).rev() {
+            fields.swap(i, rng.below(i + 1));
+        }
+        let get = |k: &str| {
+            fields
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, t)| unquote(t).to_string())
+        };
+        let reference = compose(
+            get("registry").as_deref(),
+            &get("repository").unwrap(),
+            &get("tag").or_else(|| get("version")).unwrap(),
+            get("digest").as_deref().filter(|d| !d.is_empty()),
+        );
+        Tree::Image(fields, flow, reference)
+    }
+
     fn generate(rng: &mut Rng, depth: usize, flow: bool) -> Tree {
         let n = 1 + rng.below(3);
         let entries = (0..n)
             .map(|_| {
                 let key = if rng.below(2) == 0 {
-                    IMAGE_KEYS[rng.below(IMAGE_KEYS.len())]
+                    rng.pick(&IMAGE_KEYS)
                 } else {
-                    NOISE_KEYS[rng.below(NOISE_KEYS.len())]
+                    rng.pick(&NOISE_KEYS)
                 };
-                let value = match (depth > 0 && rng.below(2) == 0, rng.below(3)) {
-                    (false, _) => Tree::Leaf(pool(rng)),
-                    (true, 0) => {
-                        Tree::Seq(sequence(rng, depth - 1, flow), flow || rng.below(3) == 0)
-                    }
-                    (true, _) => {
-                        let flow = flow || rng.below(3) == 0;
-                        Tree::Map(entries_of(rng, depth - 1, flow), flow)
-                    }
+                let nested_flow = flow || rng.below(3) == 0;
+                let value = match (depth > 0, rng.below(6)) {
+                    (true, 0) => Tree::Seq(sequence(rng, depth - 1, nested_flow), nested_flow),
+                    (true, 1) => Tree::Map(entries_of(rng, depth - 1, nested_flow), nested_flow),
+                    (_, 2 | 3) if rng.maps => image_map_tree(rng, nested_flow),
+                    _ => Tree::Leaf(pool(rng)),
                 };
                 (key, value)
             })
@@ -674,11 +931,29 @@ mod tests {
             .collect()
     }
 
-    /// The text and the expected `(start, end, value)` of every image string.
+    /// What the generator expects `discover` to find.
+    #[derive(Debug, PartialEq)]
+    enum Expect {
+        /// `(start, end, value)` of an image string.
+        Inline(usize, usize, String),
+        /// `(start of the repository token, reference)` of an image map.
+        Map(usize, String),
+    }
+
+    impl Expect {
+        fn start(&self) -> usize {
+            match self {
+                Expect::Inline(s, ..) | Expect::Map(s, _) => *s,
+            }
+        }
+    }
+
     #[derive(Default)]
     struct Out {
         text: String,
-        expected: Vec<(usize, usize, String)>,
+        expected: Vec<Expect>,
+        /// Where the repository token of the map being written starts.
+        repository_at: usize,
     }
 
     fn unquote(token: &str) -> &str {
@@ -693,8 +968,24 @@ mod tests {
             let start = self.text.len();
             self.text.push_str(token);
             if target {
-                self.expected
-                    .push((start, self.text.len(), unquote(token).to_string()));
+                self.expected.push(Expect::Inline(
+                    start,
+                    self.text.len(),
+                    unquote(token).to_string(),
+                ));
+            }
+        }
+
+        /// `name: token` pairs of an image map, joined by `sep`, each after
+        /// `lead`; records the repository position.
+        fn image_fields(&mut self, fields: &[(&'static str, String)], lead: &str, sep: &str) {
+            for (i, (name, token)) in fields.iter().enumerate() {
+                self.text.push_str(if i == 0 { lead } else { sep });
+                self.text.push_str(&format!("{name}: "));
+                if *name == "repository" {
+                    self.repository_at = self.text.len();
+                }
+                self.text.push_str(token);
             }
         }
 
@@ -722,6 +1013,14 @@ mod tests {
                     }
                     self.text.push(']');
                 }
+                Tree::Image(fields, _, reference) => {
+                    self.image_fields(fields, "{", ", ");
+                    self.text.push('}');
+                    if target {
+                        self.expected
+                            .push(Expect::Map(self.repository_at, reference.clone()));
+                    }
+                }
             }
         }
 
@@ -730,7 +1029,7 @@ mod tests {
         fn block(&mut self, t: &Tree, indent: usize, inline_first: bool) {
             let pad = " ".repeat(indent);
             match t {
-                Tree::Leaf(_) => unreachable!("a document root is a collection"),
+                Tree::Leaf(_) | Tree::Image(..) => unreachable!("a block collection"),
                 Tree::Map(es, _) => {
                     for (i, (k, v)) in es.iter().enumerate() {
                         if !(i == 0 && inline_first) {
@@ -767,10 +1066,19 @@ mod tests {
                     self.leaf(tok, target);
                     self.text.push('\n');
                 }
-                Tree::Map(_, true) | Tree::Seq(_, true) => {
+                Tree::Map(_, true) | Tree::Seq(_, true) | Tree::Image(_, true, _) => {
                     self.text.push(' ');
-                    self.flow(v, false);
+                    self.flow(v, target);
                     self.text.push('\n');
+                }
+                Tree::Image(fields, false, reference) => {
+                    let lead = format!("\n{}", " ".repeat(indent + 2));
+                    self.image_fields(fields, &lead, &lead);
+                    self.text.push('\n');
+                    if target {
+                        self.expected
+                            .push(Expect::Map(self.repository_at, reference.clone()));
+                    }
                 }
                 _ => {
                     self.text.push('\n');
@@ -796,34 +1104,356 @@ mod tests {
                 out.block(&tree, 0, false);
             }
         }
+        out.expected.sort_by_key(Expect::start);
         out
     }
 
-    /// P-discovery (T8): N generated image strings → exactly N targets, in
-    /// order, each token as generated.
+    /// `discover` found exactly what the generator wrote: strings with the
+    /// generated tokens, maps on their repository line with the composed
+    /// reference.
+    fn assert_found_as_generated(case: usize, out: &Out) {
+        let got = found(&out.text);
+        let shown = || format!("case {case}:\n{}\n{got:#?}", out.text);
+        assert_eq!(got.len(), out.expected.len(), "{}", shown());
+        for (g, e) in got.iter().zip(&out.expected) {
+            match (g, e) {
+                (
+                    ValuesTarget::Inline {
+                        line,
+                        start,
+                        end,
+                        value,
+                    },
+                    Expect::Inline(s, en, v),
+                ) => {
+                    assert_eq!((*start, *end, value), (*s, *en, v), "{}", shown());
+                    assert_eq!(*line, line_of(&out.text, *s), "{}", shown());
+                }
+                (ValuesTarget::Map(m), Expect::Map(s, reference)) => {
+                    assert_eq!(m.line, line_of(&out.text, *s), "{}", shown());
+                    assert_eq!(&m.reference, reference, "{}", shown());
+                }
+                _ => panic!("{}", shown()),
+            }
+        }
+    }
+
+    /// P-discovery (T8): N generated image strings at random depths,
+    /// sequence positions and documents → exactly N targets, in order, each
+    /// token as generated.
     #[test]
     fn strings_found_at_any_depth() {
-        let mut rng = Rng(0x5eed);
+        let mut rng = Rng::new(0x5eed, false);
         let mut with_targets = 0;
         for case in 0..300 {
             let out = document_set(&mut rng);
-            let got = found(&out.text);
-            let want: Vec<_> = out
-                .expected
-                .iter()
-                .map(|(start, end, value)| ValuesTarget::Inline {
-                    line: line_of(&out.text, *start),
-                    start: *start,
-                    end: *end,
-                    value: value.clone(),
-                })
-                .collect();
-            assert_eq!(got, want, "case {case}:\n{}", out.text);
-            with_targets += usize::from(!want.is_empty());
+            assert_found_as_generated(case, &out);
+            with_targets += usize::from(!out.expected.is_empty());
         }
         assert!(
             with_targets > 100,
             "the generator reaches targets: {with_targets}"
+        );
+    }
+
+    /// P-discovery (T9): image maps with permuted fields, block or flow, at
+    /// any depth and document: one target each, on the repository line, with
+    /// the composed reference.
+    #[test]
+    fn maps_found_property() {
+        let mut rng = Rng::new(0xbeef, true);
+        let mut maps = 0;
+        for case in 0..400 {
+            let out = document_set(&mut rng);
+            assert_found_as_generated(case, &out);
+            maps += out
+                .expected
+                .iter()
+                .filter(|e| matches!(e, Expect::Map(..)))
+                .count();
+        }
+        assert!(maps > 200, "the generator reaches maps: {maps}");
+    }
+
+    // ---- T9: image maps (H3) ----
+
+    fn field(text: &str, token: &str, value: &str, style: Style) -> Field {
+        let start = at(text, token);
+        Field {
+            line: line_of(text, start),
+            span: start..start + token.len(),
+            value: value.to_string(),
+            style,
+            anchor: None,
+        }
+    }
+
+    /// An image map whose repository line is that of `repository_token`.
+    fn image_map(
+        text: &str,
+        registry: Option<&str>,
+        (repository, repo_token): (&str, &str),
+        tag: Field,
+        reference: &str,
+        write: Write,
+    ) -> ValuesTarget {
+        ValuesTarget::Map(ImageMap {
+            line: line_of(text, at(text, repo_token)),
+            registry: registry.map(str::to_string),
+            repository: repository.to_string(),
+            tag,
+            reference: reference.to_string(),
+            write,
+        })
+    }
+
+    /// A skipped map: the row sits on the repository (`anchor` = its token).
+    fn skipped_map(
+        text: &str,
+        anchor: &str,
+        reference: &str,
+        reason: &'static str,
+    ) -> ValuesTarget {
+        skip(text, anchor, reference, reference, reason)
+    }
+
+    /// `repository: nginx` with the tag lines `tag_lines` below `image:`.
+    fn nginx(tag_lines: &str) -> String {
+        format!("image:\n  repository: nginx\n{tag_lines}")
+    }
+
+    /// §G.5 compose rows.
+    #[test]
+    fn compose_table() {
+        let d = format!("sha256:{}", hex('d'));
+        assert_eq!(
+            compose(Some("docker.io"), "bitnami/nginx", "1.25", None),
+            "docker.io/bitnami/nginx:1.25"
+        );
+        assert_eq!(
+            compose(None, "nginx", &format!("1.25@{d}"), None),
+            format!("nginx:1.25@{d}")
+        );
+        assert_eq!(compose(Some(""), "quay.io/x", "2", None), "quay.io/x:2");
+        assert_eq!(
+            compose(Some("r:5000"), "a/b", "1", Some(&d)),
+            format!("r:5000/a/b:1@{d}")
+        );
+        assert_eq!(compose_partial(None, Some("nginx"), None, None), "nginx");
+        assert_eq!(
+            compose_partial(Some("r"), Some("nginx"), Some("1"), Some("sha256:x")),
+            "r/nginx:1@sha256:x"
+        );
+        assert_eq!(
+            compose_partial(Some(""), Some("a/b"), Some("2"), None),
+            "a/b:2"
+        );
+    }
+
+    /// §D rows M1–M3, M8–M14, M20–M28 (the rows without a digest slot).
+    #[test]
+    fn map_table() {
+        // M1–M3: the tag in its three styles
+        for (token, style) in [
+            ("\"1.25\"", Style::Double),
+            ("1.25", Style::Plain),
+            ("'1.25'", Style::Single),
+        ] {
+            let t = nginx(&format!("  tag: {token}\n"));
+            let want = image_map(
+                &t,
+                None,
+                ("nginx", "nginx"),
+                field(&t, token, "1.25", style),
+                "nginx:1.25",
+                Write::Tag,
+            );
+            assert_eq!(found(&t), vec![want], "{t:?}");
+        }
+        // M8–M10: the registry
+        let t = "image:\n  registry: docker.io\n  repository: bitnami/nginx\n  tag: 1.25.3-debian-12-r0\n";
+        let want = image_map(
+            t,
+            Some("docker.io"),
+            ("bitnami/nginx", "bitnami"),
+            field(
+                t,
+                "1.25.3-debian-12-r0",
+                "1.25.3-debian-12-r0",
+                Style::Plain,
+            ),
+            "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+            Write::Tag,
+        );
+        assert_eq!(found(t), vec![want]);
+        let t = "image:\n  registry: ghcr.io\n  repository: org/app\n  tag: v1\n";
+        let want = image_map(
+            t,
+            Some("ghcr.io"),
+            ("org/app", "org/app"),
+            field(t, "v1", "v1", Style::Plain),
+            "ghcr.io/org/app:v1",
+            Write::Tag,
+        );
+        assert_eq!(found(t), vec![want]);
+        let t = "image:\n  registry: \"\"\n  repository: quay.io/x/y\n  tag: \"2\"\n";
+        let want = image_map(
+            t,
+            None,
+            ("quay.io/x/y", "quay.io"),
+            field(t, "\"2\"", "2", Style::Double),
+            "quay.io/x/y:2",
+            Write::Tag,
+        );
+        assert_eq!(found(t), vec![want]);
+        // M11: `version` when there is no `tag` key; M12: `tag` wins
+        let t = nginx("  version: 1.2.3\n");
+        let want = image_map(
+            &t,
+            None,
+            ("nginx", "nginx"),
+            field(&t, "1.2.3", "1.2.3", Style::Plain),
+            "nginx:1.2.3",
+            Write::Tag,
+        );
+        assert_eq!(found(&t), vec![want]);
+        let t = nginx("  version: \"2\"\n  tag: \"1\"\n");
+        let want = image_map(
+            &t,
+            None,
+            ("nginx", "nginx"),
+            field(&t, "\"1\"", "1", Style::Double),
+            "nginx:1",
+            Write::Tag,
+        );
+        assert_eq!(found(&t), vec![want]);
+        // the first of each field wins (a duplicate key is parsed, not an error)
+        let t = nginx("  tag: \"1\"\n  tag: \"2\"\n");
+        assert!(matches!(&found(&t)[..], [ValuesTarget::Map(m)] if m.reference == "nginx:1"));
+        // M13: no tag at all
+        for t in [
+            nginx(""),
+            nginx("  tag: \"\"\n"),
+            nginx("  tag:\n"),
+            nginx("  tag: ~\n"),
+        ] {
+            assert_eq!(
+                found(&t),
+                vec![skipped_map(&t, "nginx", "nginx", NO_TAG)],
+                "{t:?}"
+            );
+        }
+        let t = "image:\n  registry: r.io\n  repository: nginx\n";
+        assert_eq!(
+            found(t),
+            vec![skipped_map(t, "nginx", "r.io/nginx", NO_TAG)]
+        );
+        // M14: a templated tag, quoted and not
+        for tl in [
+            "  tag: \"{{ .Chart.AppVersion }}\"\n",
+            "  tag: {{ .Chart.AppVersion }}\n",
+        ] {
+            let t = nginx(tl);
+            assert_eq!(
+                found(&t),
+                vec![skipped_map(
+                    &t,
+                    "nginx",
+                    "nginx:{{ .Chart.AppVersion }}",
+                    "templated"
+                )],
+                "{t:?}"
+            );
+        }
+        // M20: flow
+        let t = "image: {repository: nginx, tag: \"1.25\"}\n";
+        let want = image_map(
+            t,
+            None,
+            ("nginx", "nginx"),
+            field(t, "\"1.25\"", "1.25", Style::Double),
+            "nginx:1.25",
+            Write::Tag,
+        );
+        assert_eq!(found(t), vec![want]);
+        // M21: a templated repository
+        let t = "image:\n  repository: \"{{ .Values.g }}/x\"\n  tag: \"1\"\n";
+        assert_eq!(
+            found(t),
+            vec![skipped_map(t, "\"{{", "{{ .Values.g }}/x:1", "templated")]
+        );
+        let t = "image:\n  repository: {{ .Values.repo }}\n  tag: \"1\"\n";
+        // a masked-empty value sits at its `:` (the sort key; the line is the same)
+        let at_colon = at(t, "repository:") + "repository".len();
+        let want = ValuesTarget::Skip {
+            line: 1,
+            start: at_colon,
+            reference: "{{ .Values.repo }}:1".into(),
+            old: "{{ .Values.repo }}:1".into(),
+            reason: "templated",
+        };
+        assert_eq!(found(t), vec![want]);
+        // M22: block / multi-line scalars among the used fields
+        let t = nginx("  tag: |\n    1.25\n");
+        assert_eq!(
+            found(&t),
+            vec![skipped_map(&t, "nginx", "nginx:1.25", "block scalar")]
+        );
+        let t = nginx("  tag: \"1.\n    25\"\n");
+        assert_eq!(
+            found(&t),
+            vec![skipped_map(&t, "nginx", "nginx:1. 25", "multi-line scalar")]
+        );
+        // M23: an alias or a tagged tag
+        let t = "x: &v \"1\"\nimage:\n  repository: nginx\n  tag: *v\n";
+        assert_eq!(
+            found(t),
+            vec![skipped_map(t, "nginx", "nginx:*v", "alias or tag")]
+        );
+        let t = nginx("  tag: !custom 1\n");
+        assert_eq!(
+            found(&t),
+            vec![skipped_map(&t, "nginx", "nginx:!custom", "alias or tag")]
+        );
+        // M24, M25: no image key / no repository
+        for t in [
+            "foo: {repository: x, tag: \"1\"}\n",
+            "images: {repository: x, tag: \"1\"}\n",
+            "image: {repository: \"\", tag: \"1\"}\n",
+            "image: {repository: , tag: \"1\"}\n",
+            "image:\n  repository:\n  tag: \"1\"\n",
+            "image:\n  - repository: x\n    tag: \"1\"\n",
+        ] {
+            assert_eq!(found(t), vec![], "{t:?}");
+        }
+        // M26: the composition does not parse
+        let t = "image:\n  repository: Nginx\n  tag: \"1\"\n";
+        assert_eq!(
+            found(t),
+            vec![skipped_map(t, "Nginx", "Nginx:1", "unparseable reference")]
+        );
+        // M27: global.imageRegistry is ignored (D138)
+        let t =
+            "global:\n  imageRegistry: mirror.example\nimage:\n  repository: nginx\n  tag: \"1\"\n";
+        assert_eq!(found(t).len(), 1);
+        // M28: H2 string and H3 map, two documents
+        let t = "image: a:1\n---\nimage:\n  repository: b\n  tag: \"2\"\nsidecarImage: c:3\n";
+        let got = found(t);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(matches!(got[0], ValuesTarget::Inline { .. }));
+        assert!(matches!(&got[1], ValuesTarget::Map(m) if m.reference == "b:2"));
+        assert!(matches!(got[2], ValuesTarget::Inline { .. }));
+    }
+
+    /// D138: the registry of the value, never `global.imageRegistry`.
+    #[test]
+    fn global_image_registry_ignored() {
+        let t =
+            "global:\n  imageRegistry: mirror.example\nimage:\n  repository: nginx\n  tag: \"1\"\n";
+        let got = found(t);
+        assert!(
+            matches!(&got[..], [ValuesTarget::Map(m)] if m.reference == "nginx:1" && m.registry.is_none()),
+            "{got:?}"
         );
     }
 }
