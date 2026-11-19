@@ -807,7 +807,7 @@ impl RegistryClient {
             // reqwest's `json()` method needs its `json` feature (not
             // enabled); parse the body text with serde_json instead. A
             // missing/`null` `tags` array is an empty list.
-            let bytes = read_capped_body(resp, limits).await?;
+            let bytes = read_capped_body(resp, limits, "tag list").await?;
             total += bytes.len();
             if total > limits.tag_list_bytes() {
                 return Err(RegError::Unresolved(format!(
@@ -1042,10 +1042,11 @@ fn parse_www_authenticate<'a>(header: &'a str) -> Option<(String, String, String
 }
 
 /// Reads a response body in chunks, failing as soon as it exceeds
-/// `limits.response_mib` (`tag list: response larger than N MiB`).
+/// `limits.response_mib` (`{what}: response larger than N MiB`).
 async fn read_capped_body(
     mut resp: reqwest::Response,
     limits: Limits,
+    what: &str,
 ) -> Result<Vec<u8>, RegError> {
     let mut body = Vec::new();
     while let Some(chunk) = resp
@@ -1055,7 +1056,7 @@ async fn read_capped_body(
     {
         if body.len() + chunk.len() > limits.response_bytes() {
             return Err(RegError::Unresolved(format!(
-                "tag list: response larger than {} MiB (limits.response-mib)",
+                "{what}: response larger than {} MiB (limits.response-mib)",
                 limits.response_mib
             )));
         }
