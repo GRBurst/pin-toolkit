@@ -3,6 +3,9 @@
 //! root. Loose folders come from `support::group` and `run_group` (the
 //! `git_ceiling` test seam, D162).
 
+#[cfg(feature = "gitlab-ci")]
+#[path = "../../pin-gitlab-ci/tests/common/mod.rs"]
+mod common;
 mod support;
 
 use support::{group, repo, run_group, run_in, write};
@@ -66,4 +69,54 @@ async fn ceiling_env_var_is_ignored() {
         plain.stdout
     );
     assert_eq!(ceiled.stdout, plain.stdout);
+}
+
+/// The `file:line` of every JSON result row.
+#[cfg(feature = "gitlab-ci")]
+fn rows(json: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}: {json}"));
+    v["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| format!("{}:{}", r["file"].as_str().unwrap(), r["line"]))
+        .collect()
+}
+
+#[cfg(feature = "gitlab-ci")]
+mod gitlab {
+    use super::*;
+
+    use crate::common::{Fakes, start_fakes};
+
+    /// The resolvers of a run, pointed at `f`.
+    fn tune(f: &Fakes) -> impl FnOnce(&mut pin_core::run::ResolverEnv) {
+        support::fakes(f.registry.uri(), f.gitlab.uri())
+    }
+
+    /// §G.2 tree P1: loose G with repos a and b.
+    fn p1(name: &str) -> std::path::PathBuf {
+        let g = group(name);
+        for d in ["a/.git", "b/.git"] {
+            std::fs::create_dir_all(g.join(d)).unwrap();
+        }
+        write(&g, "a/.gitlab/ci/x.yml", "image: alpine:3.20\n");
+        write(&g, "b/.gitlab-ci.yml", "image: alpine:3.20\n");
+        g
+    }
+
+    /// PT-P1 (P §5.1): a run in a group folder matches each repo's globs
+    /// against paths relative to that repo.
+    #[tokio::test]
+    async fn group_folder_matches_globs_per_repo() {
+        let f = start_fakes().await;
+        let g = p1("proj-p1");
+        let argv = ["pin-toolkit", "--json", "--dry-run"];
+        let out = run_group(&g, &argv, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(
+            rows(&out.stdout),
+            ["a/.gitlab/ci/x.yml:1", "b/.gitlab-ci.yml:1"]
+        );
+    }
 }

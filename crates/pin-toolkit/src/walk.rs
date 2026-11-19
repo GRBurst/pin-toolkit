@@ -3,6 +3,7 @@
 //! `--repo-root`), `.gitignore` respected unless opted out, sorted by
 //! display path.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use globset::GlobSet;
@@ -97,6 +98,8 @@ pub struct Input {
     pub rel: Option<String>,
     /// Named on the command line (not found by a walk).
     pub explicit: bool,
+    /// The normalised root of the file's project (P §5.1, D161).
+    pub project: PathBuf,
 }
 
 /// Something a walk could not read (review-2 L3).
@@ -199,15 +202,14 @@ impl Default for WalkOpts {
 
 /// The inputs of a run: `paths` (relative to `cwd`; a directory is walked)
 /// or, without paths, the walked cwd (`opts.from_root`: the git `root`).
-/// `rel` is relative to a base directory: `root` for whatever lies under
-/// it; outside it, the git root
-/// of the walked directory, else the directory itself (review-2 M1), and
-/// for an explicit file the same rule applied to its parent directory (M5d
-/// final L1). Unique by normalised path: the first spelling in argument
-/// order gives the display, a file named explicitly stays explicit
-/// (review-2 M2), and the outermost base gives `rel` (the bases of one
-/// file are all its ancestors), so the claim does not depend on argument
-/// order. Sorted by display.
+/// Each file belongs to a project (P §5.1, D161): the innermost of its
+/// ancestors holding a `.git` entry, else a loose root — the cwd when the
+/// cwd is in no repository and holds the file, else the walked directory
+/// (or an explicit file's parent). `rel` is relative to the project.
+/// Unique by normalised path: the first spelling in argument order gives
+/// the display, a file named explicitly stays explicit (review-2 M2), and
+/// the longer `rel` (the outer loose root) wins with its project, so the
+/// claim does not depend on argument order. Sorted by display.
 pub fn inputs(cwd: &Path, root: &Path, paths: &[PathBuf], opts: WalkOpts) -> Inputs {
     inputs_in(cwd, root, paths, opts, None)
 }
@@ -225,26 +227,63 @@ pub fn inputs_in(
     })
 }
 
+/// The project of each file (P §5.1, D161), the `.git` lookups memoised per
+/// directory.
+struct Projects<E> {
+    exists: E,
+    cwd: PathBuf,
+    /// The cwd is in no repository.
+    cwd_loose: bool,
+    memo: HashMap<PathBuf, Option<PathBuf>>,
+}
+
+impl<E: Fn(&Path) -> bool> Projects<E> {
+    fn new(cwd: &Path, exists: E) -> Self {
+        let cwd_loose = git_root_below(cwd, None, &exists).is_none();
+        Self {
+            exists,
+            cwd: cwd.to_path_buf(),
+            cwd_loose,
+            memo: HashMap::new(),
+        }
+    }
+
+    /// The input `path` with its project; `loose` is its loose root when
+    /// no repository holds it and the cwd does not.
+    fn input(&mut self, path: PathBuf, display: String, explicit: bool, loose: &Path) -> Input {
+        let dir = path.parent().unwrap_or(&path);
+        let exists = &self.exists;
+        let found = self
+            .memo
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| git_root_below(dir, None, exists));
+        let project = match found {
+            Some(root) => root.clone(),
+            None if self.cwd_loose && path.starts_with(&self.cwd) => self.cwd.clone(),
+            None => loose.to_path_buf(),
+        };
+        Input {
+            display,
+            rel: path.strip_prefix(&project).ok().map(slashed),
+            path,
+            explicit,
+            project,
+        }
+    }
+}
+
 /// [`inputs`] with the `.git` existence check injected (tests).
-fn inputs_with(
+fn inputs_with<E: Fn(&Path) -> bool>(
     cwd: &Path,
     root: &Path,
     paths: &[PathBuf],
     opts: WalkOpts,
-    exists: impl Fn(&Path) -> bool,
+    exists: E,
 ) -> Inputs {
     let (cwd, root) = (normalize(cwd), normalize(root));
-    let rel_to = |base: &Path, path: &Path| path.strip_prefix(base).ok().map(slashed);
-    let base_of = |dir: &Path| {
-        if dir.starts_with(&root) {
-            root.clone()
-        } else {
-            git_root_below(dir, None, &exists).unwrap_or_else(|| dir.to_path_buf())
-        }
-    };
+    let mut projects = Projects::new(&cwd, exists);
     let mut found = Inputs::default();
-    let mut walked = |dir: &Path| {
-        let base = base_of(dir);
+    let mut walked = |dir: &Path, projects: &mut Projects<E>| {
         let (files, issues) = walk(dir, opts.gitignore);
         for i in issues {
             let file = shown(&cwd, i.path.as_deref().unwrap_or(dir));
@@ -263,43 +302,38 @@ fn inputs_with(
         }
         files
             .into_iter()
-            .map(|path| Input {
-                display: relative(&cwd, &path),
-                rel: rel_to(&base, &path),
-                path,
-                explicit: false,
-            })
+            .map(|path| projects.input(path.clone(), relative(&cwd, &path), false, dir))
             .collect::<Vec<_>>()
     };
     let mut all: Vec<Input> = Vec::new();
     if paths.is_empty() {
-        all.extend(walked(if opts.from_root { &root } else { &cwd }));
+        all.extend(walked(
+            if opts.from_root { &root } else { &cwd },
+            &mut projects,
+        ));
     }
     for p in paths {
         let path = normalize(&cwd.join(p));
         if path.is_dir() {
-            all.extend(walked(&path));
+            all.extend(walked(&path, &mut projects));
         } else {
-            let base = path.parent().map_or_else(|| root.clone(), base_of);
-            all.push(Input {
-                display: p.to_string_lossy().into_owned(),
-                rel: rel_to(&base, &path),
-                path,
-                explicit: true,
-            });
+            let parent = path.parent().unwrap_or(&path).to_path_buf();
+            let display = p.to_string_lossy().into_owned();
+            all.push(projects.input(path, display, true, &parent));
         }
     }
     let mut unique: Vec<Input> = Vec::with_capacity(all.len());
-    let mut index = std::collections::HashMap::new();
+    let mut index = HashMap::new();
     for input in all {
         match index.get(&input.path) {
             Some(&i) => {
                 let first: &mut Input = &mut unique[i];
                 first.explicit |= input.explicit;
-                // The longer `rel` is relative to the outer base (L1).
+                // The longer `rel` is relative to the outer loose root (L1).
                 let depth = |r: &Option<String>| r.as_ref().map_or(0, |r| r.split('/').count());
                 if depth(&input.rel) > depth(&first.rel) {
                     first.rel = input.rel;
+                    first.project = input.project;
                 }
             }
             None => {
@@ -737,6 +771,163 @@ mod tests {
             .map(|i| (i.display.as_str(), i.rel.as_deref()))
             .collect();
         assert_eq!(shown, [(".gitlab-ci.yml", Some(".gitlab-ci.yml"))]);
+    }
+
+    /// `.git` lookups that stay inside `dir` (the ceiling: this repository
+    /// has a `.git` too).
+    fn inside(dir: &Path) -> impl Fn(&Path) -> bool + '_ {
+        move |p| p.starts_with(dir) && p.exists()
+    }
+
+    /// Every walked file of the run started (and walked) in `cwd`.
+    fn walked_in(cwd: &Path, ceiling: &Path) -> Vec<Input> {
+        inputs_with(cwd, cwd, &[], WalkOpts::default(), inside(ceiling)).files
+    }
+
+    /// The dirs of the G.1 trees and where a `.git` may go.
+    const DIRS: [&str; 6] = ["", "a", "a/s", "a/s/t", "b", "b/u"];
+    const GIT_AT: [&str; 4] = ["a", "a/s", "a/s/t", "b"];
+
+    /// P1 (P §5.1, D161; §G.1): over every placement of `.git` entries
+    /// (a directory, or a file for `a/s`) and both bases (walked with cwd
+    /// = base), a walked file's project is its innermost ancestor holding
+    /// `.git` inside the tree, else the base; `rel` is relative to it.
+    #[test]
+    fn project_is_innermost_git_ancestor() {
+        for mask in 0..16_usize {
+            let gits: Vec<&str> = (0..4)
+                .filter(|i| mask & (1 << i) != 0)
+                .map(|i| GIT_AT[i])
+                .collect();
+            let kinds: &[bool] = if gits.contains(&"a/s") {
+                &[false, true]
+            } else {
+                &[false]
+            };
+            for &git_file in kinds {
+                let t = tmp(&format!("project_property_{mask}_{git_file}"));
+                for d in DIRS {
+                    std::fs::create_dir_all(t.join(d)).unwrap();
+                    std::fs::write(t.join(d).join(".gitlab-ci.yml"), "").unwrap();
+                    std::fs::write(t.join(d).join("x.txt"), "").unwrap();
+                }
+                for g in &gits {
+                    if *g == "a/s" && git_file {
+                        std::fs::write(t.join(g).join(".git"), "gitdir: ../x\n").unwrap();
+                    } else {
+                        std::fs::create_dir_all(t.join(g).join(".git")).unwrap();
+                    }
+                }
+                for base in ["", "a"] {
+                    let cwd = normalize(&t.join(base));
+                    let files = walked_in(&cwd, &t);
+                    let under = DIRS
+                        .iter()
+                        .filter(|d| base.is_empty() || d.starts_with(base));
+                    assert_eq!(files.len(), 2 * under.count(), "{gits:?} {base}");
+                    for f in &files {
+                        let in_tree = slashed(f.path.strip_prefix(&t).unwrap());
+                        let innermost = gits
+                            .iter()
+                            .filter(|g| in_tree.starts_with(&format!("{g}/")))
+                            .max_by_key(|g| g.len());
+                        let want = innermost.map_or_else(|| cwd.clone(), |g| t.join(g));
+                        let case = format!("{gits:?} file={git_file} base={base:?} {in_tree}");
+                        assert_eq!(f.project, want, "{case}");
+                        assert!(f.path.starts_with(&f.project), "{case}");
+                        let rel = slashed(f.path.strip_prefix(&f.project).unwrap());
+                        assert_eq!(f.rel.as_deref(), Some(rel.as_str()), "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// PT-P3 (unit): a nested repository's files are relative to its root.
+    #[test]
+    fn nested_repo_rel_is_relative_to_its_root() {
+        let t = tmp("nested_repo_rel_is_relative_to_its_root");
+        let a = t.join("a");
+        repo(&a, &[".gitlab-ci.yml", "vendor/c/.gitlab-ci.yml"]);
+        std::fs::create_dir_all(a.join("vendor/c/.git")).unwrap();
+        let files = walked_in(&a, &t);
+        let got: Vec<_> = files
+            .iter()
+            .map(|i| (i.display.as_str(), i.rel.as_deref(), i.project.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (".gitlab-ci.yml", Some(".gitlab-ci.yml"), a.clone()),
+                (
+                    "vendor/c/.gitlab-ci.yml",
+                    Some(".gitlab-ci.yml"),
+                    a.join("vendor/c")
+                ),
+            ]
+        );
+    }
+
+    /// PT-P4 (unit): a `.git` FILE (submodule, worktree) makes a project.
+    #[test]
+    fn git_file_is_a_project() {
+        let t = tmp("git_file_is_a_project");
+        let b = t.join("b");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join(".git"), "gitdir: ../x\n").unwrap();
+        std::fs::write(b.join(".gitlab-ci.yml"), "").unwrap();
+        let files = walked_in(&t, &t);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].project, b);
+        assert_eq!(files[0].rel.as_deref(), Some(".gitlab-ci.yml"));
+    }
+
+    /// D161: the loose roots — a walked file in a loose base → the base; an
+    /// explicit file outside every repository and not under the cwd → its
+    /// parent; an explicit file below a loose cwd → the cwd; an explicit
+    /// file in a repository → that repository.
+    #[test]
+    fn loose_roots() {
+        let t = tmp("loose_roots");
+        let r = t.join("r");
+        repo(&r, &["ci/z.yml"]);
+        let w = t.join("w");
+        for f in ["x.gitlab-ci.yml", "sub/y.gitlab-ci.yml"] {
+            std::fs::create_dir_all(w.join(f).parent().unwrap()).unwrap();
+            std::fs::write(w.join(f), "").unwrap();
+        }
+        let one = |cwd: &Path, arg: &str, file: &str| {
+            let ins = inputs_with(cwd, cwd, &paths(&[arg]), WalkOpts::default(), inside(&t));
+            let f = ins.files.iter().find(|i| i.path.ends_with(file)).unwrap();
+            (f.project.clone(), f.rel.clone().unwrap())
+        };
+        let rows: [(&Path, &str, &str, PathBuf, &str); 4] = [
+            (
+                &r,
+                "../w",
+                "sub/y.gitlab-ci.yml",
+                w.clone(),
+                "sub/y.gitlab-ci.yml",
+            ),
+            (
+                &r,
+                "../w/sub/y.gitlab-ci.yml",
+                "sub/y.gitlab-ci.yml",
+                w.join("sub"),
+                "y.gitlab-ci.yml",
+            ),
+            (
+                &w,
+                "sub/y.gitlab-ci.yml",
+                "sub/y.gitlab-ci.yml",
+                w.clone(),
+                "sub/y.gitlab-ci.yml",
+            ),
+            (&w, "../r/ci/z.yml", "ci/z.yml", r.clone(), "ci/z.yml"),
+        ];
+        for (cwd, arg, file, project, rel) in rows {
+            assert_eq!(one(cwd, arg, file), (project, rel.to_string()), "{arg}");
+        }
     }
 
     /// D162, review L2: the ceiling and its ancestors are never tested; an
