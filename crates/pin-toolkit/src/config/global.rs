@@ -6,11 +6,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use pin_core::keys::{MAX_CONCURRENCY, name};
 use pin_core::run::{normalise_host, valid_gitlab_host};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, limit_opt};
+use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, limit_opt, value};
 
 /// One `[hosts."<host>"]` binding (spec §7.3), exactly one shape per
 /// `kind`. Env-var NAMES (and a CA file path) only: secret values are
@@ -51,6 +52,21 @@ impl HostBinding {
             Self::HelmRepo { .. } => None,
         }
     }
+
+    /// The binding's env-var names with their key (`token-env`, …).
+    fn env_names(&self) -> Vec<(&'static str, &str)> {
+        match self {
+            Self::Gitlab { token_env, .. } => vec![("token-env", token_env)],
+            Self::HelmRepo {
+                username_env,
+                password_env,
+            } => vec![
+                ("username-env", username_env),
+                ("password-env", password_env),
+            ],
+            Self::Oci { .. } => vec![],
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -59,7 +75,9 @@ struct GlobalFile {
     #[serde(rename = "version")]
     _version: IgnoredAny,
     json: Option<bool>,
-    concurrency: Option<usize>,
+    concurrency: Option<u64>,
+    #[serde(rename = "gitlab-host")]
+    gitlab_host: Option<String>,
     walk: Option<WalkTable>,
     hosts: Option<BTreeMap<String, HostBinding>>,
     limits: Option<LimitsTable>,
@@ -101,8 +119,23 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         .flat_map(BTreeMap::keys)
         .find(|h| !valid_gitlab_host(h))
     {
-        return Err(fatal(format!("invalid GitLab host `{h}` in hosts")));
+        return Err(fatal(format!(
+            "invalid host `{h}` in hosts (expected name[:port])"
+        )));
     }
+    for (host, binding) in file.hosts.iter().flatten() {
+        for (field, v) in binding.env_names() {
+            value::env_name(&format!("hosts.\"{host}\".{field}"), v).map_err(fatal)?;
+        }
+    }
+    if let Some(h) = &file.gitlab_host {
+        value::host(name::GITLAB_HOST, h).map_err(fatal)?;
+    }
+    let concurrency = file
+        .concurrency
+        .map(|v| value::bounded(name::CONCURRENCY, v, 1, MAX_CONCURRENCY))
+        .transpose()
+        .map_err(fatal)?;
     // F3: a relative path would be read from the cwd (the scanned repo).
     for (host, binding) in file.hosts.iter().flatten() {
         if let Some(ca_file) = binding.ca_file()
@@ -121,7 +154,9 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     };
     Ok(Layer {
         json: file.json,
-        concurrency: file.concurrency,
+        // Bounded by MAX_CONCURRENCY (256), so the cast is lossless.
+        concurrency: concurrency.map(|v| v as usize),
+        gitlab_host: file.gitlab_host,
         gitignore: file.walk.and_then(|w| w.gitignore),
         hosts,
         tag_list_pages: check("tag-list-pages", limits.tag_list_pages, MAX_TAG_LIST_PAGES)?,
@@ -239,7 +274,15 @@ mod tests {
                 "version = 1\n[update]\nenabled = true\n",
                 "unknown field `update`",
             ),
-            ("version = 1\nconcurrency = -1\n", "expected usize"),
+            ("version = 1\nconcurrency = -1\n", "expected u64"),
+            (
+                "version = 1\nconcurrency = 0\n",
+                "concurrency: expected an integer from 1 to 256",
+            ),
+            (
+                "version = 1\nconcurrency = 257\n",
+                "concurrency: expected an integer from 1 to 256",
+            ),
             ("version = 1\njson = \"yes\"\n", "invalid type"),
             ("version = [\n", "expected"),
         ];
@@ -248,6 +291,44 @@ mod tests {
             assert!(got.starts_with(&format!("{PATH}: ")), "{text}: {got}");
             assert!(got.contains(want), "{text}: {got}");
         }
+    }
+
+    /// O4 (D109): the primary GitLab host, global file only.
+    #[test]
+    fn global_gitlab_host() {
+        let layer = parse_text("version = 1\ngitlab-host = \"gitlab.example.com\"\n").unwrap();
+        assert_eq!(layer.gitlab_host.as_deref(), Some("gitlab.example.com"));
+        assert_eq!(
+            parse_text("version = 1\ngitlab-host = \"a b\"\n"),
+            Err(Fatal(format!(
+                "{PATH}: gitlab-host: invalid GitLab host (expected name[:port])"
+            )))
+        );
+    }
+
+    /// M1, D106: every `*-env` name is checked; a pasted secret or a bad
+    /// name is rejected without repeating it.
+    #[test]
+    fn hosts_env_names_are_validated() {
+        let fields = [
+            ("gitlab", "token-env", ""),
+            ("helm-repo", "username-env", "password-env = \"P\"\n"),
+            ("helm-repo", "password-env", "username-env = \"U\"\n"),
+        ];
+        let long = "A".repeat(65);
+        let values = ["glpat-abc", "ghp_0123456789abcdef", long.as_str(), "1X"];
+        let mut n = 0;
+        for (kind, field, other) in fields {
+            for v in values {
+                let text = binding(kind, &format!("{other}{field} = \"{v}\"\n"));
+                let m = parse_text(&text).expect_err(&text).0;
+                let want = format!("{PATH}: hosts.\"h.example\".{field}:");
+                assert!(m.starts_with(&want), "{text}: {m}");
+                assert!(!m.contains(v), "{text}: echoes the value: {m}");
+                n += 1;
+            }
+        }
+        assert_eq!(n, 12);
     }
 
     const HOSTS: &str = r#"version = 1
@@ -428,7 +509,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
             assert_eq!(
                 parse_text(&text),
                 Err(Fatal(format!(
-                    "{PATH}: invalid GitLab host `{key}` in hosts"
+                    "{PATH}: invalid host `{key}` in hosts (expected name[:port])"
                 ))),
                 "{key}"
             );
@@ -460,7 +541,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
         assert_eq!(
             parse_text(kelvin),
             Err(Fatal(format!(
-                "{PATH}: invalid GitLab host `\u{212A}.example` in hosts"
+                "{PATH}: invalid host `\u{212A}.example` in hosts (expected name[:port])"
             )))
         );
     }

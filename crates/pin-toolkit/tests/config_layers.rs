@@ -696,3 +696,41 @@ async fn global_bad_file_exits_2_naming_path() {
         err.0
     );
 }
+
+/// O4, D109: the global `gitlab-host` is the user's own explicit setting and
+/// beats the ambient `GITLAB_URI` (precedence cli > env > global >
+/// `GITLAB_URI` > `CI_SERVER_HOST` > gitlab.com).
+#[tokio::test]
+async fn gitlab_host_file_beats_gitlab_uri() {
+    let root = repo("global-gitlab-host");
+    let xdg = global_file(&root, "version = 1\ngitlab-host = \"g.example\"\n");
+    let host_line = |out: &pin_toolkit::Output| {
+        out.stdout
+            .lines()
+            .find(|l| l.starts_with("gitlab-host = "))
+            .map(String::from)
+    };
+    let vars = [
+        ("XDG_CONFIG_HOME", xdg.as_str()),
+        ("GITLAB_URI", "https://other.example"),
+    ];
+    let out = run_in(&root, &["pin-toolkit", "config", "show", "--origin"], &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    assert_eq!(
+        host_line(&out).as_deref(),
+        Some("gitlab-host = g.example  # global")
+    );
+    let mut env_over = vars.to_vec();
+    env_over.push(("PIN_TOOLKIT_GITLAB_HOST", "e.example"));
+    let out = run_in(
+        &root,
+        &["pin-toolkit", "config", "show", "--origin"],
+        &env_over,
+    )
+    .await;
+    assert_eq!(
+        host_line(&out).as_deref(),
+        Some("gitlab-host = e.example  # env"),
+        "env over global"
+    );
+}
