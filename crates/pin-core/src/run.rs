@@ -742,6 +742,9 @@ pub struct Ctx {
     // Read only by the resolver builders; never exposed to plugins (D37/D38).
     #[cfg_attr(not(any(feature = "oci", feature = "gitlab")), allow(dead_code))]
     env: ResolverEnv,
+    /// The current project's GitLab hosts ([`Ctx::set_project`]); `None`:
+    /// `env.gitlab.hosts` (a run without projects).
+    project_hosts: Option<BTreeSet<String>>,
     #[cfg(any(feature = "oci", feature = "gitlab"))]
     memo: Memos,
     /// The TLS trust of every client of the run (F3), built on first use.
@@ -761,6 +764,7 @@ impl Ctx {
             now_unix,
             moved: MovedPolicy::default(),
             env,
+            project_hosts: None,
             #[cfg(any(feature = "oci", feature = "gitlab"))]
             memo: Memos::default(),
             #[cfg(any(feature = "oci", feature = "gitlab"))]
@@ -777,10 +781,42 @@ impl Ctx {
         Self { moved, ..self }
     }
 
-    /// GitLab `host` resolves (the primary or one of `gitlab-hosts`): the
-    /// one host set plugins gate on (review L9).
+    /// One project's policy and resolvable GitLab hosts (P §5.9). The memo,
+    /// TLS, OCI and GitLab clients stay the run's (PD6; R5: memo keys hold
+    /// no policy).
+    pub fn set_project(
+        &mut self,
+        update: UpdatePolicy,
+        moved: MovedPolicy,
+        hosts: &BTreeSet<String>,
+    ) {
+        self.update = update;
+        self.moved = moved;
+        self.project_hosts = Some(hosts.iter().map(|h| normalise_host(h)).collect());
+    }
+
+    /// GitLab `host` resolves (the primary or one of the current project's
+    /// `gitlab-hosts`, else of `env.gitlab.hosts`): the one host set plugins
+    /// gate on (review L9).
     pub fn gitlab_enabled(&self, host: &str) -> bool {
-        self.env.gitlab.enabled(host)
+        match &self.project_hosts {
+            None => self.env.gitlab.enabled(host),
+            Some(set) => {
+                let host = normalise_host(host);
+                host == self.env.gitlab.primary || set.contains(&host)
+            }
+        }
+    }
+
+    /// D175 (review M1): with a project set, a GitLab host it has not
+    /// enabled is refused at the D38 boundary, before the memo (a refused
+    /// call neither reads nor fills another project's entry).
+    #[cfg(feature = "gitlab")]
+    fn refuse(&self, host: &str) -> Result<(), String> {
+        match self.project_hosts {
+            Some(_) if !self.gitlab_enabled(host) => Err(format!("gitlab: no client for {host}")),
+            _ => Ok(()),
+        }
     }
 
     /// The resolvers built so far (attempted, including construction
@@ -995,6 +1031,7 @@ impl Ctx {
         let hosts = self.gitlab().map_err(str::to_string)?;
         let host = normalise_host(host.unwrap_or(hosts.primary_host()));
         let host = host.as_str();
+        self.refuse(host)?;
         let key = (host.to_string(), project.to_string(), git_ref.to_string());
         self.memo
             .gitlab
@@ -1022,6 +1059,7 @@ impl Ctx {
         let hosts = self.gitlab().map_err(str::to_string)?;
         let host = normalise_host(host.unwrap_or(hosts.primary_host()));
         let host = host.as_str();
+        self.refuse(host)?;
         self.memo
             .gitlab_tags
             .get((host.to_string(), project.to_string()), || async {
@@ -1050,6 +1088,7 @@ impl Ctx {
         let hosts = self.gitlab().map_err(str::to_string)?;
         let host = normalise_host(host.unwrap_or(hosts.primary_host()));
         let host = host.as_str();
+        self.refuse(host)?;
         self.memo
             .gitlab_releases
             .get((host.to_string(), project.to_string()), || async {
@@ -1847,6 +1886,104 @@ mod resolver_tests {
         let got = b.received_requests().await.unwrap();
         assert_eq!(got.len(), 1);
         assert!(!got[0].headers.contains_key("PRIVATE-TOKEN"));
+    }
+
+    // ── M-P.T3: Ctx::set_project (P §5.9, D164, D175) ────
+
+    #[test]
+    fn set_project_gates_hosts() {
+        let mut env = env();
+        env.gitlab.primary = "gitlab.example".to_string();
+        env.gitlab.hosts = BTreeSet::from(["x.example".to_string(), "y.example".to_string()]);
+        let mut ctx = Ctx::new(Default::default(), 0, env);
+        ctx.set_project(
+            Default::default(),
+            MovedPolicy::default(),
+            &BTreeSet::from(["X.Example".to_string()]),
+        );
+        assert!(ctx.gitlab_enabled("x.example"));
+        assert!(ctx.gitlab_enabled("gitlab.example"));
+        assert!(!ctx.gitlab_enabled("y.example"));
+        ctx.set_project(Default::default(), MovedPolicy::default(), &BTreeSet::new());
+        assert!(ctx.gitlab_enabled("gitlab.example"));
+        assert!(!ctx.gitlab_enabled("x.example"));
+        assert!(!ctx.gitlab_enabled("y.example"));
+        assert_eq!(
+            ctx.env.gitlab.resolve_set(),
+            BTreeSet::from(["gitlab.example", "x.example", "y.example"].map(String::from))
+        );
+    }
+
+    #[test]
+    fn set_project_keeps_shared_state() {
+        // Presets no rebuild from `env` could reproduce: a reset is seen.
+        let mut ctx = Ctx::new(Default::default(), 0, env())
+            .with_oci(Err("oci: preset".into()))
+            .with_gitlab("gitlab.com", Err("gitlab: preset".into()));
+        let built = ctx.resolvers_built();
+        assert_eq!(built, ["oci", "gitlab"]);
+        let update = UpdatePolicy {
+            enabled: true,
+            allow_major: true,
+            ..Default::default()
+        };
+        let moved = MovedPolicy::compile(crate::moved::MovedSpec {
+            accept: true,
+            ..Default::default()
+        })
+        .unwrap();
+        ctx.set_project(update.clone(), moved.clone(), &BTreeSet::new());
+        assert_eq!(ctx.resolvers_built(), built);
+        assert_eq!(ctx.oci().err(), Some("oci: preset"));
+        assert_eq!(ctx.gitlab().err(), Some("gitlab: preset"));
+        assert_eq!(ctx.update, update);
+        assert_eq!(format!("{:?}", ctx.moved), format!("{moved:?}"));
+    }
+
+    /// D175 (review M1): with a project set, a host it has not enabled is
+    /// refused before the memo — no request, no memo read or fill.
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn resolve_refuses_a_host_of_another_project() {
+        let (a, b) = (
+            wiremock::MockServer::start().await,
+            wiremock::MockServer::start().await,
+        );
+        tag_list(&b, "g%2Fp", &["2.0.0"], 1).await;
+        tag_list(&a, "g%2Fp", &["1.0.0"], 1).await;
+        let mut ctx = Ctx::new(Default::default(), 0, two_gitlabs(&a, &b));
+        let other = BTreeSet::from(["other.example".to_string()]);
+        ctx.set_project(Default::default(), MovedPolicy::default(), &other);
+        assert_eq!(
+            tag_names(ctx.gitlab_tags(Some("other.example"), "g/p").await),
+            ["2.0.0"]
+        );
+        ctx.set_project(Default::default(), MovedPolicy::default(), &BTreeSet::new());
+        let refused = Err("gitlab: no client for other.example".to_string());
+        assert_eq!(
+            ctx.gitlab_tags(Some("other.example"), "g/p")
+                .await
+                .map(|_| ()),
+            refused
+        );
+        assert_eq!(
+            ctx.gitlab_tags(Some("Other.Example"), "g/p")
+                .await
+                .map(|_| ()),
+            refused
+        );
+        assert_eq!(
+            ctx.gitlab_resolve(Some("other.example"), "g/p", "main")
+                .await,
+            Err("gitlab: no client for other.example".to_string())
+        );
+        assert_eq!(
+            ctx.gitlab_releases(Some("other.example"), "g/p")
+                .await
+                .map(|_| ()),
+            refused
+        );
+        assert_eq!(tag_names(ctx.gitlab_tags(None, "g/p").await), ["1.0.0"]);
     }
 
     // ── M4b-3 T12: the release list through Ctx (D37, D45, §6.7) ────
