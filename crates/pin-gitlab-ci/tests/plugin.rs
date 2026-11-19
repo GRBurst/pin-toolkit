@@ -2703,6 +2703,84 @@ async fn helm_quotes_kept() {
     .await;
 }
 
+/// P7 / T22 for one text: every edit of every helm row lies in its tokens,
+/// the edits are sorted, no row is `unsafe chart edit`, and the edited text
+/// resolves to `ok` without edits. Returns the number of edited rows.
+async fn assert_helm_edits_exact(ctx: &Ctx, tag: &str, text: &str) -> usize {
+    let found = resolve_helm(ctx, text).await;
+    let targets = pin_gitlab_ci::discover::discover(text).unwrap();
+    let mut all = Vec::new();
+    for (f, t) in found.iter().zip(&targets) {
+        let PinTarget::HelmOci {
+            start,
+            end,
+            version,
+            ..
+        } = t
+        else {
+            panic!("{t:?}");
+        };
+        let mut ranges = vec![(*start, *end)];
+        ranges.extend(version.iter().filter_map(|v| v.span));
+        for e in &f.edits {
+            assert!(
+                ranges.iter().any(|(s, en)| *s <= e.start && e.end <= *en),
+                "{tag} {text:?}: edit {e:?} outside the tokens {ranges:?}"
+            );
+        }
+        assert!(
+            f.edits.windows(2).all(|w| w[0].end <= w[1].start),
+            "{tag} {text:?}: unsorted"
+        );
+        // T22: the splice guards pass for every row
+        assert_ne!(
+            f.reason.as_deref(),
+            Some("internal: unsafe chart edit"),
+            "{tag} {text:?}"
+        );
+        all.extend(f.edits.clone());
+    }
+    if all.is_empty() {
+        return 0;
+    }
+    let after = pin_core::edit::apply(text, &all);
+    assert_ne!(after, text);
+    for f in resolve_helm(ctx, &after).await {
+        assert_eq!(
+            f.status,
+            Status::Ok,
+            "{tag} {text:?}: second run {:?}",
+            f.reason
+        );
+        assert!(f.edits.is_empty(), "{tag} {text:?}");
+    }
+    1
+}
+
+/// N5: the byte-exact edit check of `helm_edits_apply_byte_exact` also holds
+/// for block, folded, CRLF, quoted and multi-line plain script items.
+#[tokio::test]
+async fn helm_edits_apply_byte_exact_in_every_style() {
+    let fakes = start_fakes().await;
+    let pin = helm_ctx(&fakes);
+    let a = format!("{HC}/app");
+    let texts = [
+        format!("j:\n  script:\n    - |\n      helm pull {a} --version 1.0.0\n"),
+        format!("j:\n  script:\n    - >\n      helm pull\n      {a} --version 1.0.0\n"),
+        format!("j:\r\n  script:\r\n    - |\r\n      helm pull {a} --version 1.0.0\r\n"),
+        format!("j:\n  script:\n    - 'helm pull {a} --version 1.0.0'\n"),
+        format!("j:\n  script:\n    - \"helm pull {a}\"\n"),
+        format!("j:\n  script:\n    - helm pull {a}   # note\n"),
+        format!("j:\n  script:\n    - \"helm pull\n      {a}\"\n"),
+        format!("j:\n  script:\n    - helm pull\n      {a}\n"),
+    ];
+    let mut edited = 0;
+    for text in &texts {
+        edited += assert_helm_edits_exact(&pin, "style", text).await;
+    }
+    assert!(edited >= 6, "only {edited} texts with edits");
+}
+
 /// P7: every edit lies inside the chart or `--version` token of its target,
 /// the edits are sorted, and the result resolves to `ok` without edits.
 #[tokio::test]
@@ -2727,55 +2805,7 @@ async fn helm_edits_apply_byte_exact() {
     let mut with_edits = 0;
     for (ctx, tag) in [(&pin, "pin"), (&upd, "update"), (&major, "major")] {
         for item in &items {
-            let text = script_item(item);
-            let found = resolve_helm(ctx, &text).await;
-            let targets = pin_gitlab_ci::discover::discover(&text).unwrap();
-            let mut all = Vec::new();
-            for (f, t) in found.iter().zip(&targets) {
-                let PinTarget::HelmOci {
-                    start,
-                    end,
-                    version,
-                    ..
-                } = t
-                else {
-                    panic!("{t:?}");
-                };
-                let mut ranges = vec![(*start, *end)];
-                ranges.extend(version.iter().filter_map(|v| v.span));
-                for e in &f.edits {
-                    assert!(
-                        ranges.iter().any(|(s, en)| *s <= e.start && e.end <= *en),
-                        "{tag} {item}: edit {e:?} outside the tokens {ranges:?}"
-                    );
-                }
-                assert!(
-                    f.edits.windows(2).all(|w| w[0].end <= w[1].start),
-                    "{tag} {item}: unsorted"
-                );
-                // T22: the splice guards pass for every row
-                assert_ne!(
-                    f.reason.as_deref(),
-                    Some("internal: unsafe chart edit"),
-                    "{tag} {item}"
-                );
-                all.extend(f.edits.clone());
-            }
-            if all.is_empty() {
-                continue;
-            }
-            with_edits += 1;
-            let after = pin_core::edit::apply(&text, &all);
-            assert_ne!(after, text);
-            for f in resolve_helm(ctx, &after).await {
-                assert_eq!(
-                    f.status,
-                    Status::Ok,
-                    "{tag} {item}: second run {:?}",
-                    f.reason
-                );
-                assert!(f.edits.is_empty(), "{tag} {item}");
-            }
+            with_edits += assert_helm_edits_exact(ctx, tag, &script_item(item)).await;
         }
     }
     assert!(with_edits >= 20, "only {with_edits} rows with edits");
