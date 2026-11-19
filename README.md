@@ -267,7 +267,7 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--no-update` | do not bump versions (undoes `--update`) |
 | `--update-major` | with `--update`, also allow a higher major version |
 | `--no-update-major` | do not allow a higher major version (undoes `--update-major`) |
-| `--min-age-days <N>` | with `--update`, skip candidates younger than N days (`0` = off, the default; recommended `14`) |
+| `--min-age-days <N>` | with `--update`, skip candidates younger than N days (`0` = off; recommended `14`) |
 | `--accept-moved` | re-pin [moved tags](#moved-tags) this run even where the guard blocks them (`block` → `warn`; no env variable) |
 | `-v`, `--verbose` | also print quiet moved-tag notices on stderr (`pin-toolkit: note: …`); stdout is unchanged |
 | `--concurrency <N>` | max resolutions in flight per file (default and bounds: [Settings reference](#settings-reference)) |
@@ -282,7 +282,7 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--repo-root` | walk the git root instead of the current directory (takes no PATHS; see [Which files are pinned](#which-files-are-pinned)) |
 | `--image-path <PATH>` | also pin the image-valued key at this dot path (gitlab-ci; repeatable; see [Pinning image inputs](#pinning-image-inputs-image-paths)) |
 | `--gitignore`, `--no-gitignore` | `--no-gitignore` also walks git-ignored files (`.gitignore`, `.git/info/exclude`, git's global excludes); `[walk] gitignore = false` and `PIN_TOOLKIT_GITIGNORE=false` do the same; `.ignore` files still hide |
-| `--gitlab-host <H>` | primary GitLab host (default: `PIN_TOOLKIT_GITLAB_HOST`, `GITLAB_URI`, `CI_SERVER_HOST`, else `gitlab.com`; see [GitLab hosts and auth](#gitlab-hosts-and-auth)) |
+| `--gitlab-host <H>` | primary GitLab host (default: `PIN_TOOLKIT_GITLAB_HOST`, the global file's `gitlab-host` (ignored in CI), `GITLAB_URI`, `CI_SERVER_HOST`, `gitlab.com`; see [GitLab hosts and auth](#gitlab-hosts-and-auth)) |
 | `--debug` | print debug lines on stderr: requests, retries, credential sources, never a secret (see [Debugging](#debugging---debug)) |
 
 Bool flags come in pairs `--x`/`--no-x`; the last one wins.
@@ -503,9 +503,8 @@ Settings come from five layers, each overriding the one before:
 `$HOME/.config/pin-toolkit/config.toml`) is the per-user layer, shared by
 all of the user's repositories (the HM module generates it).
 
-- Scalars: the highest layer that sets them wins. `files` and
-  `gitlab-hosts` lists are **replaced** by a higher layer; `ignore` lists
-  **concatenate**; `kinds` merge per kind.
+- Scalars: the highest layer that sets them wins. For lists and tables, see
+  [Merge rules](#merge-rules).
 - The repo file is `--config FILE` if given, else `PIN_TOOLKIT_CONFIG`,
   else `.pin-toolkit.toml` at the git root if it exists. A named file must
   exist (`config file not found: …`); a file that cannot be read exits `2`
@@ -553,15 +552,16 @@ kinds = { action = true, docker-action = true, container = true }
 Exit `2` (the message names the file) for: a missing `version` or one
 other than `1`; any unknown key, plugin id or kind; a wrong type; an
 invalid glob in any plugin's `files`
-(``invalid glob `[` in plugins.gitlab-ci.files: …``); an invalid regex in
+(``invalid glob in plugins.gitlab-ci.files: …``); an invalid regex in
 `moved-tags.rules` (``moved-tags.rules[0].match: invalid regex: unclosed group``); a `gitlab-hosts`
 entry that is not a plain host (see [GitLab hosts and auth](#gitlab-hosts-and-auth));
 a helm `aliases` URL with credentials
 (`plugins.helm.aliases.<name>: a repository URL must not contain credentials`);
 and the **global-only** keys `hosts`, `concurrency`, `json`, `gitlab-host` and `limits`
 (`` `hosts` is a global-only key; it is not allowed in a repository config ``).
-A repository cannot set the primary GitLab host, the output format,
-`--dry-run`/`--check` or `--only`/`--skip`: no such key exists.
+A repository cannot set the primary GitLab host or the output format:
+`gitlab-host` and `json` are global-only (exit `2`); `--dry-run`, `--check`,
+`--only` and `--skip` have no file key.
 
 `run = false` stops a plugin in all-plugins mode; `pin-toolkit <plugin>`
 still runs it. A table for a known plugin that is not in this build (and
@@ -609,8 +609,9 @@ tag-list-pages = 1000    # = --tag-list-pages
 tag-list-mib = 64        # = --tag-list-mib
 response-mib = 32        # = --response-mib
 
-[hosts.<host>]           # one table per host, a plain host with optional :port
+[hosts."gitlab.example.com"]  # one table per host, a plain host with optional :port
 kind = "gitlab"          # "gitlab" | "helm-repo" | "oci"
+token-env = "GITLAB_EXAMPLE_TOKEN"
 ```
 
 Each `[hosts.<host>]` table carries exactly the keys of its kind:
@@ -691,7 +692,7 @@ hosts."registry.example.com".ca-file = "/etc/ssl/certs/corp-ca.pem"  # global
 ```
 
 (An excerpt: the defaults of the other keys are omitted. Without `--origin`
-the `  # …` suffixes are omitted; the `# config.…` meta lines stay comments.
+the `  # …` suffixes are omitted; the `# …` meta lines (`config.*`, `moved-tags.accept`, `verbosity`) stay comments.
 Paths are shown relative to the current directory — in this example
 `$HOME` is the repository root itself.)
 
@@ -760,10 +761,13 @@ R repo file, E environment, C command line.
 Renamed keys are rejected as unknown; renamed env vars are ignored with a
 warning. There is no compatibility alias.
 
-**Env-only** (no flag): `pin.release-age-*`, `moved-tags.*` (except
-`accept`), `limits.http-*`, `limits.helper-*` and `limits.retry-*`.
-**CLI-only**: `moved-tags.accept` (`--accept-moved`), `no-config`,
-`dry-run`, `check`, `repo-root`, `--kind` and `--image-path`.
+**No flag** (file or env only): `pin.release-age-*`, `moved-tags.git-exact`,
+`moved-tags.image-exact`, `moved-tags.floating`, `limits.http-*`,
+`limits.helper-*`, `limits.retry-*`. **Repository file only**:
+`moved-tags.rules`, `plugins.<id>.run`/`files`/`ignore`, `gitlab-hosts`,
+`aliases`. **CLI only**: `moved-tags.accept` (`--accept-moved`), `no-config`,
+`dry-run`, `check`, `repo-root`. `--kind` and `--image-path` have a flag but
+no env variable.
 
 #### Merge rules
 
@@ -784,13 +788,25 @@ later layer is the higher one.
 
 - `--accept-moved` with `moved-tags`: it turns a `block` into `warn` for
   one run; the other values of `moved-tags` still apply.
-- An env value weaker than the repository file wins (env is a higher
-  layer) and is named on stderr.
+- An env value wins over the repository file (env is a higher layer). Only a
+  `PIN_TOOLKIT_MOVED_TAGS_*` value weaker than its default is named on stderr.
+  An env value weaker than the repository file but not weaker than the default
+  (repo `image-exact = "block"`, env `warn`) is silent, and so are the
+  release-age settings from env or CLI (`PIN_TOOLKIT_MIN_AGE_DAYS=0`,
+  `--min-age-days 0`, `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN=allow`). <!-- K.T19c: update when weakening warnings cover all security keys -->
 - `pin.release-age-undated = "commit-date"` dates a GitLab tag that has
   no other date; `unknown` leaves it to `pin.release-age-unknown`.
 - `pin.release-age-releases = false` with `pin.release-age-unknown = "block"`:
   GitLab versions without a date are blocked.
 - `pin.min-age-days = 0`: no age check, and no Releases API call.
+- `--only`/`--skip` with `plugins.<id>.run`: in all-plugins mode a compiled-in
+  plugin runs only if `--only` (when given) names it, `--skip` does not name it,
+  **and** its `run` is not `false`. `--only` does not override `run = false`,
+  and `--skip` wins over `--only`. If no plugin is left, the run does nothing
+  and exits `0` (`pinned: 0, …`). To run a plugin with `run = false`, use its
+  subcommand (`pin-toolkit gitlab-ci`): a subcommand or alias ignores `run` and
+  `PIN_TOOLKIT_ONLY`/`PIN_TOOLKIT_SKIP`; `--only`/`--skip` together with it exit
+  `2`. `pin-toolkit plugins` shows the result (`gitlab-ci: disabled`).
 - `--kind P:K=on|off` overrides the file's `plugins.<id>.kinds` for that kind.
 - `--check` implies `--dry-run` and exits `1` when anything would change.
 - `--config FILE`, `--no-config` and `PIN_TOOLKIT_CONFIG`: `--no-config`
@@ -798,6 +814,8 @@ later layer is the higher one.
 
 ### Environment
 
+Every supported `PIN_TOOLKIT_*` variable is listed in the Env column of the
+[Settings reference](#settings-reference).
 
 - Boolean variables take `true`, `false`, `1` or `0`, in any case; the
   other kinds are exact lowercase (`BLOCK` is rejected). An empty value
@@ -922,16 +940,16 @@ with a short version of this section.
 <!-- security:begin -->
 | Key | What leaves the machine | To whom | Mitigation | Layers |
 |---|---|---|---|---|
-| `gitlab-host` | GitLab API requests (tag lists, branches, releases) and the GitLab token for the primary host | the primary GitLab host only | Not settable in a repository file; in CI (`CI_SERVER_HOST` set) the global value is ignored with a warning | G E C |
+| `gitlab-host` | GitLab API requests (tag lists, branches, releases) and the GitLab token for the primary host | the primary GitLab host only | Not settable in a repository file; in CI (`CI_SERVER_HOST` set) the global value is ignored (a warning names both hosts when they differ); `--gitlab-host` and `PIN_TOOLKIT_GITLAB_HOST` still win in CI | G E C |
 | `hosts.<host>.kind` | nothing by itself: it selects how the host is used | — | only the global file has `[hosts]`; a repository file that sets it exits `2` | G |
-| `hosts.<host>.token-env` | the value of the named variable, as `PRIVATE-TOKEN` (`gitlab` kind) | that host only | a variable name only: a value that looks like a token exits `2` and is not printed; a binding grants a credential, not a lookup | G |
-| `hosts.<host>.username-env` | the values of the named variables, for a helm repository (nothing is sent until the helm plugin is built) | that host only | variable names only, checked the same way as `token-env` | G |
-| `hosts.<host>.password-env` | the value of the named variable, for a helm repository (nothing is sent until the helm plugin is built) | that host only | variable names only, checked the same way as `token-env` | G |
+| `hosts.<host>.token-env` | the value of the named variable, as `PRIVATE-TOKEN` (`gitlab` kind) | that host only | a variable name only: a value that looks like a token exits `2` and is not printed; a binding grants a credential, not a lookup; the job-scoped CI secrets `CI_JOB_TOKEN`, `CI_REGISTRY_PASSWORD`, `CI_DEPENDENCY_PROXY_PASSWORD` and `CI_DEPLOY_PASSWORD` cannot be bound (exit `2`) | G |
+| `hosts.<host>.username-env` | the values of the named variables, for a helm repository (nothing is sent until the helm plugin is built) | that host only | variable names only; a token-shaped value exits `2`, as for `token-env` (job-scoped CI secrets are allowed here) | G |
+| `hosts.<host>.password-env` | the value of the named variable, for a helm repository (nothing is sent until the helm plugin is built) | that host only | variable names only; a token-shaped value exits `2`, as for `token-env` (job-scoped CI secrets are allowed here) | G |
 | `hosts.<host>.ca-file` | nothing secret; the certificates in the file are trusted for that host | that host only | an absolute path; a relative path exits `2`; see [TLS trust](#tls-trust) | G |
 | `pin.release-age-releases` | a request to the GitLab Releases API for each project, with that host's token | the host of the tag list (same token) | `false` turns it off; only requested with `--update`, `--min-age-days` > 0 and a candidate tag | R E |
-| `plugins.gitlab-ci.gitlab-hosts` | requests to each listed host (anonymous unless the global file binds it) | the listed hosts | a list carries no credential; a repository file can name a host but cannot bind one | R |
-| `plugins.helm.aliases.<name>` | requests to the alias URL (anonymous) | the URL's host | no credentials, query or fragment in the URL; `https`, `http` or `oci` only | R |
-| `debug` | stderr: requests, retries, which source each credential came from (never the secret; URLs redacted) | whoever reads the terminal or CI log | off by default; see [Debugging](#debugging---debug) | E C |
+| `plugins.gitlab-ci.gitlab-hosts` | requests to each listed host, with the credential [Credentials](#credentials) gives that host (`CI_JOB_TOKEN` if it is `CI_SERVER_HOST`, else a `[hosts]` binding, else anonymous) | the listed hosts | a list carries no credential; a repository file can name a host but cannot bind one | R |
+| `plugins.helm.aliases.<name>` | nothing yet: the helm plugin is not in this build | — | no credentials, query or fragment in the URL; `https`, `http` or `oci` only | R |
+| `debug` | stderr: request URLs (hosts, repository and project paths; user info and fragment removed, query values outside a fixed list redacted), retries, local file paths, and which source each credential came from — never a header, body or credential value | whoever reads the terminal or CI log | off by default; see [Debugging](#debugging---debug) | E C |
 | `config.repo-file` | nothing sent; the file decides which hosts, plugins and guards apply | — | the file is reviewed with the code; it cannot bind a credential or set the primary host | E C |
 | `config.global-file` | nothing sent; its `[hosts]` bindings and `ca-file` are trusted | — | read only from `$XDG_CONFIG_HOME/pin-toolkit/config.toml` or `$HOME/.config/pin-toolkit/config.toml` (absolute paths) | — |
 <!-- security:end -->
@@ -940,21 +958,37 @@ with a short version of this section.
 
 **GitLab** (one rule per host, first match wins):
 
-- `GITLAB_TOKEN` is sent as `PRIVATE-TOKEN` to the primary host only.
+- `GITLAB_TOKEN` is sent as `PRIVATE-TOKEN` to the primary host only:
+  `--gitlab-host` > `PIN_TOOLKIT_GITLAB_HOST` > the global file's `gitlab-host` >
+  `GITLAB_URI` > `CI_SERVER_HOST` > `gitlab.com`. A repository file cannot set
+  it. In a CI job (`CI_SERVER_HOST` set) the global file's `gitlab-host` is
+  ignored, but `--gitlab-host` and `PIN_TOOLKIT_GITLAB_HOST` still win, so
+  whoever can set a CI/CD variable can move `GITLAB_TOKEN` to another host.
+  Without a global file (or with `--no-config`) the token goes to `GITLAB_URI`,
+  `CI_SERVER_HOST` or `gitlab.com`.
 - `CI_JOB_TOKEN` is sent as `JOB-TOKEN` to `CI_SERVER_HOST` only.
 - A `[hosts]` `token-env` in the global file sends its variable's value as
-  `PRIVATE-TOKEN` to the one host it binds, and to no other host.
-- Every other GitLab host is queried **anonymously**. A repository file
-  can name hosts (`plugins.gitlab-ci.gitlab-hosts`, `plugins.helm.aliases`)
-  but can never bind a credential to them.
+  `PRIVATE-TOKEN` to the one host it binds, and to no other host. It cannot
+  name a job-scoped CI secret (`CI_JOB_TOKEN`, `CI_REGISTRY_PASSWORD`,
+  `CI_DEPENDENCY_PROXY_PASSWORD`, `CI_DEPLOY_PASSWORD`); exit `2`.
+- Every other GitLab host is queried **anonymously**. A repository file can
+  name GitLab hosts (`plugins.gitlab-ci.gitlab-hosts`) and helm repositories
+  (`plugins.helm.aliases`) but can never bind a credential to them; a named
+  host still gets whatever credential the environment or the global file holds
+  for it.
 
 **Registries** (per host, the Docker credential chain):
 
-- Logins are read from `$REGISTRY_AUTH_FILE`, `$DOCKER_CONFIG/config.json`
-  or `~/.docker/config.json` (`auths`, `credHelpers`, `credsStore`), and
-  from `containers/auth.json` under `$XDG_RUNTIME_DIR` or `~/.config`. A
-  login is used only for the host it is stored for, and for the token
-  service that host names.
+- Logins come from the Docker/Podman credential chain, first file wins:
+  `$REGISTRY_AUTH_FILE`, `$DOCKER_CONFIG/config.json`, `containers/auth.json`
+  under `$XDG_RUNTIME_DIR` and `$XDG_CONFIG_HOME` (else `~/.config`), then
+  `~/.docker/config.json`; per file `credHelpers`, repository-path `auths`,
+  `credsStore`, host `auths`. A login is used only for the host (or
+  repository path) it is stored for, and for the token service that host names
+  in its challenge, which may be another host (e.g. `auth.docker.io`).
+  Credential helpers (`docker-credential-<name>`) run from absolute `PATH`
+  directories with a reduced environment, only after a challenge from that
+  host; see [Per-host logins](#per-host-logins).
 - `DOCKERHUB_USER` and `DOCKERHUB_TOKEN` go to Docker Hub only;
   `GITHUB_TOKEN` goes to `ghcr.io` only.
 - Every other registry is queried anonymously.
@@ -976,10 +1010,13 @@ with a short version of this section.
   blocked (a moved image warns; see [Moved tags](#moved-tags)), and the
   release-age guard is off until `pin.min-age-days` is above `0`
   ([Release age guard](#release-age-guard)).
-- Environment variables reach every job of a CI pipeline. A run names every
-  env or CLI value that weakens a guard on stderr, e.g.
+- Environment variables reach every job of a CI pipeline. A run names on
+  stderr each `PIN_TOOLKIT_MOVED_TAGS_*` value that is weaker than its default,
+  e.g.
   `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=warn weakens the moved-tag guard (default block)`;
-  `--accept-moved` is named the same way, for that run.
+  `--accept-moved` is named the same way, for that run. Other weakenings are
+  silent (see [Interactions](#interactions)); `config show --origin` shows where
+  each value came from. <!-- K.T19c: update when weakening warnings cover all security keys -->
 - A repository file is committed and reviewed with the code, so it cannot
   bind a credential or set the primary host.
 
@@ -987,7 +1024,9 @@ with a short version of this section.
 
 `--debug` (see [Debugging](#debugging---debug)) prints requests, retries and
 the source of each credential on stderr. It never prints a secret, and
-URLs are shown with their query values redacted.
+URLs are shown without user info or fragment, with query values outside a
+fixed list of non-secret parameters redacted; hosts, paths and local file names
+are printed.
 
 ### Fixed limits
 
