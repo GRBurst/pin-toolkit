@@ -112,7 +112,16 @@ pub(crate) fn push_dests(s: &ScalarRef) -> Vec<(String, String)> {
     if !is_script_path(&s.path) || !s.value.contains("helm") || !s.value.contains("oci://") {
         return Vec::new();
     }
-    push_destinations(&s.value, &tokenize(&s.value))
+    let script = tokenize(&s.value);
+    let mut words = push_destinations(&s.value, &script);
+    // M2: a heredoc ends the scan (`truncated`), so every line is read on its
+    // own too: a push after the heredoc body still counts (over-approximate).
+    if script.truncated {
+        for line in s.value.lines() {
+            words.extend(push_destinations(line, &tokenize(line)));
+        }
+    }
+    words
         .iter()
         .map(|d| {
             let rest = d.strip_prefix("oci://").unwrap_or(d).trim_end_matches('/');

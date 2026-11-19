@@ -1909,6 +1909,14 @@ mod tests {
                 pushed,
             ),
             (
+                "P13 push after a heredoc in the same item",
+                format!(
+                    "a:\n  script:\n    - |\n      cat <<EOF > values.yaml\n      x: 1\n      EOF\n      helm push x.tgz {b}\nb:\n  script:\n    - {}\n",
+                    pull(&format!("{b}/app"))
+                ),
+                pushed,
+            ),
+            (
                 "P12 push in an unmappable scalar",
                 file(
                     &format!("\"helm push x.tgz {b} && echo \\\"y\\\"\""),
