@@ -59,9 +59,10 @@ impl ScalarMap {
                 if !s.value[cursor..].starts_with(t) {
                     return Err("multi-line script item");
                 }
+                let raw = checked_raw(text, at + lead, t).ok_or("multi-line script item")?;
                 segs.push(Seg {
                     dec: cursor,
-                    raw: at + lead,
+                    raw,
                     len: t.len(),
                 });
                 cursor += t.len();
@@ -84,6 +85,12 @@ impl ScalarMap {
         let at = seg.raw + (dec.start - seg.dec);
         Some(at..at + dec.len())
     }
+}
+
+/// `raw` when the file bytes at `raw` are `t` (a checked offset: a wrong one
+/// is refused, never sliced).
+fn checked_raw(text: &str, raw: usize, t: &str) -> Option<usize> {
+    (text.get(raw..raw + t.len()) == Some(t)).then_some(raw)
 }
 
 /// `script` / `before_script` / `after_script` at the root or one key down
@@ -314,6 +321,17 @@ mod tests {
                 (got, want) => panic!("{name}: got {got:?}, want {want:?}"),
             }
         }
+    }
+
+    #[test]
+    fn raw_offset_is_checked_against_the_file() {
+        let text = "a é\nb";
+        assert_eq!(checked_raw(text, 0, "a é"), Some(0));
+        assert_eq!(checked_raw(text, 2, "é"), Some(2));
+        // inside the two bytes of `é`: refused, not sliced
+        assert_eq!(checked_raw(text, 3, "é"), None);
+        assert_eq!(checked_raw(text, 1, "é"), None);
+        assert_eq!(checked_raw(text, 100, "b"), None);
     }
 
     #[test]
