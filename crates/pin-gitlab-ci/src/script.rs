@@ -113,7 +113,7 @@ pub(crate) fn is_script_path(p: &[PathSeg]) -> bool {
 
 /// The `(host, path)` of every literal `helm push` destination in a script
 /// scalar (D97): `oci://` stripped, a trailing `/` trimmed, split at the
-/// first `/` (`path` is `""` for a registry root). Value level: no map is
+/// first `/` (`path` is `""` for a registry root), `host` lowercased (D99). Value level: no map is
 /// needed, so a push inside an unmappable scalar counts too.
 pub(crate) fn push_dests(s: &ScalarRef) -> Vec<(String, String)> {
     if !is_script_path(&s.path) || !s.value.contains("helm") || !s.value.contains("oci://") {
@@ -133,7 +133,8 @@ pub(crate) fn push_dests(s: &ScalarRef) -> Vec<(String, String)> {
         .map(|d| {
             let rest = d.strip_prefix("oci://").unwrap_or(d).trim_end_matches('/');
             let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-            (host.to_string(), path.to_string())
+            // N1: the host compares lowercased (D99), as the chart's does.
+            (pin_core::run::normalise_host(host), path.to_string())
         })
         .collect()
 }

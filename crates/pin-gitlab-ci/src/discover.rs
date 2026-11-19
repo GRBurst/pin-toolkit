@@ -1925,6 +1925,16 @@ mod tests {
                 ),
                 pushed,
             ),
+            // N1 (M7 final review): the host of the destination is compared
+            // lowercased, as the registry host of a chart is (D99).
+            (
+                "P14 push host in another case",
+                file(
+                    &p("oci://GHCR.io/org/built"),
+                    &pull("oci://ghcr.io/org/built/app"),
+                ),
+                pushed,
+            ),
         ];
         for (name, text, want) in rows {
             let skips: Vec<Option<String>> = discover(&text)
