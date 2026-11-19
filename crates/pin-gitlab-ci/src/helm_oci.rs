@@ -1,12 +1,13 @@
 //! Policy of `helm-oci` targets (C5, D90–D97): reference identity and the
 //! no-request outcomes, then `decide_chart` and the edits.
 
-use pin_core::edit::{Splice, requote};
+use pin_core::edit::{Splice, apply, requote};
 use pin_core::oci::chart::{is_helm_exact, tag_of, version_of};
 use pin_core::oci::{ChartDecision, ChartRef, decide_chart};
 use pin_core::plugin::{Finding, Source};
 use pin_core::report::Status;
 use pin_core::run::Ctx;
+use pin_core::yaml::{self, Node, ScalarRef, ScanOpts};
 
 use crate::HELM_OCI;
 use crate::discover::PinTarget;
@@ -107,6 +108,7 @@ fn written(
         start,
         end,
         version: tok,
+        dec,
         ..
     } = t
     else {
@@ -114,16 +116,269 @@ fn written(
     };
     let chart = requote(&src.text[*start..*end], &new.to_string());
     let mut edits = vec![Splice::replace(*start, *end, chart.clone())];
+    let mut words = vec![(*dec, new.to_string())];
     if let Some((old, p)) = version {
         let Some((vs, ve)) = tok.as_ref().and_then(|v| v.span) else {
             return with(f, Status::Skipped, Some("--version not editable".into()));
         };
         edits.push(Splice::replace(vs, ve, requote(&src.text[vs..ve], &p)));
+        if let Some(v) = tok {
+            words.push((v.dec, p.clone()));
+        }
         f.reason = Some(format!("--version {old} -> {p}"));
     }
     edits.sort_by_key(|e| e.start);
+    if guard_edits(src.text, t, &edits, &words).is_err() {
+        return with(
+            f,
+            Status::Unresolved,
+            Some("internal: unsafe chart edit".into()),
+        );
+    }
     f.status = status;
     f.edits = edits;
     f.new = Some(chart);
     f
+}
+
+/// The decoded words that replace the `dec` ranges of the scalar's value.
+type Words = [((usize, usize), String)];
+
+/// First quote character of `s` (`first`) or last, if it is a quote.
+fn edge_quote(s: &str, first: bool) -> Option<char> {
+    let c = if first {
+        s.chars().next()
+    } else {
+        s.chars().next_back()
+    };
+    c.filter(|c| matches!(c, '"' | '\''))
+}
+
+/// (b) Every replacement is `^["']?[A-Za-z0-9._:/@_-]+["']?$`, with a
+/// quote at an end only where the replaced token has the same one.
+fn guard_charset(text: &str, edits: &[Splice]) -> Result<(), &'static str> {
+    for e in edits {
+        let (old, new) = (&text[e.start..e.end], e.text.as_str());
+        let (lead, trail) = (edge_quote(new, true), edge_quote(new, false));
+        if lead != edge_quote(old, true) || trail != edge_quote(old, false) {
+            return Err("quote not copied from the old token");
+        }
+        let core = &new[lead.map_or(0, char::len_utf8)..];
+        let core = &core[..core.len() - trail.map_or(0, char::len_utf8)];
+        let ok = |c: char| c.is_ascii_alphanumeric() || "._:/@-".contains(c) || c == '_';
+        if core.is_empty() || !core.chars().all(ok) {
+            return Err("replacement outside the charset");
+        }
+    }
+    Ok(())
+}
+
+/// The scalar of `text` that starts at `start` (`path` as given when known).
+fn scalar_at(text: &str, start: usize, path: Option<&ScalarRef>) -> Option<ScalarRef> {
+    let nodes = yaml::scan(
+        text,
+        ScanOpts {
+            mask_templates: false,
+        },
+    )
+    .ok()?;
+    nodes.into_iter().find_map(|n| match n {
+        Node::Scalar(s)
+            if s.span.start == start && path.is_none_or(|p| s.path == p.path && s.doc == p.doc) =>
+        {
+            Some(s)
+        }
+        _ => None,
+    })
+}
+
+/// (a) The edited file's scalar decodes to the old value with exactly the
+/// `dec` ranges replaced by `words`.
+fn guard_rescan(
+    text: &str,
+    t: &PinTarget,
+    edits: &[Splice],
+    words: &Words,
+) -> Result<(), &'static str> {
+    let PinTarget::HelmOci { scalar, .. } = t else {
+        return Err("not a helm target");
+    };
+    let old = scalar_at(text, *scalar, None).ok_or("scalar not found")?;
+    let new = scalar_at(&apply(text, edits), *scalar, Some(&old)).ok_or("scalar changed")?;
+    let mut want = old.value.clone();
+    let mut ordered: Vec<_> = words.iter().collect();
+    ordered.sort_by_key(|((a, _), _)| std::cmp::Reverse(*a));
+    for ((a, b), w) in ordered {
+        if want.get(*a..*b).is_none() {
+            return Err("range outside the scalar");
+        }
+        want.replace_range(*a..*b, w);
+    }
+    if new.value == want {
+        Ok(())
+    } else {
+        Err("scalar decodes differently")
+    }
+}
+
+/// Plan review M2 (a), (b): a charset check, then a YAML re-scan of the
+/// edited text. Any failure makes the row `unresolved (internal: unsafe
+/// chart edit)`.
+fn guard_edits(
+    text: &str,
+    t: &PinTarget,
+    edits: &[Splice],
+    words: &Words,
+) -> Result<(), &'static str> {
+    guard_charset(text, edits)?;
+    guard_rescan(text, t, edits, words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discover::discover;
+
+    type DecWord = ((usize, usize), String);
+
+    const SHA: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn edit_of(old: &str, new: &str) -> Splice {
+        let text = format!("{old}\n");
+        Splice::replace(0, text.trim_end().len(), new)
+    }
+
+    #[test]
+    fn guard_charset_table() {
+        let c = "oci://h.io/c";
+        let rows: &[(&str, String, bool)] = &[
+            (c, format!("{c}@{SHA}"), true),
+            (c, format!("{c}:1.1.1_build.5@{SHA}"), true),
+            (&format!("\"{c}\""), format!("\"{c}@{SHA}\""), true),
+            (&format!("'{c}'"), format!("'{c}@{SHA}'"), true),
+            (c, format!("\"{c}@{SHA}\""), false),
+            (&format!("\"{c}\""), format!("{c}@{SHA}"), false),
+            (&format!("\"{c}\""), format!("'{c}@{SHA}'"), false),
+            (c, "oci://h.io/c #x".to_string(), false),
+            (c, "oci://h.io/c: x".to_string(), false),
+            (c, "a\nb".to_string(), false),
+            (c, "{x}".to_string(), false),
+            (c, "oci://h.io/c'".to_string(), false),
+            (c, String::new(), false),
+            (c, "\"\"".to_string(), false),
+        ];
+        for (old, new, ok) in rows {
+            let e = edit_of(old, new);
+            let got = guard_charset(&format!("{old}\n"), std::slice::from_ref(&e));
+            assert_eq!(got.is_ok(), *ok, "{old:?} -> {new:?}: {got:?}");
+            if !ok {
+                // the combined guard refuses it too, whatever the re-scan says
+                let doc = "j:\n  script:\n    - helm pull oci://h.io/c\n";
+                let (t, _, words) = pin_of(doc, c, None);
+                assert!(guard_edits(&format!("{old}\n"), &t, &[e], &words).is_err());
+            }
+        }
+    }
+
+    /// The target of the first helm chart in `text`, with the edits and
+    /// words of a pin of its chart word to `new` (and its version to `ver`).
+    fn pin_of(text: &str, new: &str, ver: Option<&str>) -> (PinTarget, Vec<Splice>, Vec<DecWord>) {
+        let t = discover(text).unwrap().remove(0);
+        let PinTarget::HelmOci {
+            start,
+            end,
+            version,
+            dec,
+            ..
+        } = &t
+        else {
+            panic!("{t:?}");
+        };
+        let mut edits = vec![Splice::replace(
+            *start,
+            *end,
+            requote(&text[*start..*end], new),
+        )];
+        let mut words = vec![(*dec, new.to_string())];
+        if let (Some(v), Some(p)) = (version, ver) {
+            let (a, b) = v.span.unwrap();
+            edits.push(Splice::replace(a, b, requote(&text[a..b], p)));
+            words.push((v.dec, p.to_string()));
+        }
+        edits.sort_by_key(|e| e.start);
+        (t, edits, words)
+    }
+
+    #[test]
+    fn guard_rescan_table() {
+        let c = "oci://h.io/c";
+        let new = format!("{c}@{SHA}");
+        // the real edits of §D rows 1, 2, 32, 33 pass
+        let ok_rows = [
+            (
+                format!("j:\n  script:\n    - helm install r {c} --version 1.0.0\n"),
+                new.clone(),
+                None,
+            ),
+            (
+                format!("j:\n  script:\n    - helm template d {c}:1.1.0\n"),
+                format!("{c}:1.1.0@{SHA}"),
+                None,
+            ),
+            (
+                format!(
+                    "j:\n  script:\n    - |\n      helm upgrade --install a \\\n        --version 1.0.0 \\\n        {c}\n"
+                ),
+                new.clone(),
+                Some("1.2.0"),
+            ),
+            (
+                format!("j:\n  script:\n    - >\n      helm template f\n      {c}:1.0.0\n"),
+                format!("{c}:1.0.0@{SHA}"),
+                None,
+            ),
+            (
+                format!("j:\r\n  script:\r\n    - |\r\n      helm pull \\\r\n        {c}\r\n"),
+                new.clone(),
+                None,
+            ),
+            (
+                format!("j:\n  script:\n    - 'helm pull {c} --version \"1.0.0\"'\n"),
+                new.clone(),
+                None,
+            ),
+            (
+                format!("j:\n  script:\n    - \"helm pull {c}\"\n"),
+                new.clone(),
+                None,
+            ),
+        ];
+        for (text, new, ver) in &ok_rows {
+            let (t, edits, words) = pin_of(text, new, *ver);
+            assert_eq!(guard_rescan(text, &t, &edits, &words), Ok(()), "{text:?}");
+            assert_eq!(guard_edits(text, &t, &edits, &words), Ok(()), "{text:?}");
+        }
+        // a comment appended to a plain scalar is cut from the decoded value
+        let text = format!("j:\n  script:\n    - helm pull {c}\n");
+        let (t, edits, words) = pin_of(&text, &format!("{c} #x"), None);
+        assert!(guard_rescan(&text, &t, &edits, &words).is_err());
+        // a replacement crossing the line break of a literal block
+        let text =
+            format!("j:\n  script:\n    - |\n      helm pull {c} \\\n        --version 1.0.0\n");
+        let (t, _, words) = pin_of(&text, &new, None);
+        let start = text.find(c).unwrap();
+        let end = text.find("--version").unwrap();
+        let cross = [Splice::replace(start, end, format!("{c}@{SHA} "))];
+        assert!(guard_rescan(&text, &t, &cross, &words).is_err());
+        // `''` in a single-quoted scalar decodes to `'`
+        let text = format!("j:\n  script:\n    - 'helm pull {c}'\n");
+        let (t, edits, words) = pin_of(&text, &format!("{c}''x"), None);
+        assert!(guard_rescan(&text, &t, &edits, &words).is_err());
+        // an edit that changes a byte outside the dec ranges
+        let text = format!("j:\n  script:\n    - helm pull {c}\n");
+        let (t, _, words) = pin_of(&text, &new, None);
+        let at = text.find("pull").unwrap();
+        let stray = [Splice::replace(at, at + 4, "push")];
+        assert!(guard_rescan(&text, &t, &stray, &words).is_err());
+    }
 }

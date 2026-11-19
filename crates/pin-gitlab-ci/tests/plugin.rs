@@ -2743,6 +2743,12 @@ async fn helm_edits_apply_byte_exact() {
                     f.edits.windows(2).all(|w| w[0].end <= w[1].start),
                     "{tag} {item}: unsorted"
                 );
+                // T22: the splice guards pass for every row
+                assert_ne!(
+                    f.reason.as_deref(),
+                    Some("internal: unsafe chart edit"),
+                    "{tag} {item}"
+                );
                 all.extend(f.edits.clone());
             }
             if all.is_empty() {
