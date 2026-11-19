@@ -154,8 +154,8 @@ pub struct MovedPolicy {
 
 impl MovedPolicy {
     /// `Err` names the first bad rule (0-based) and the reason:
-    /// ``rules[{i}].match: invalid regex `{p}`: {reason}`` (the last line of
-    /// the regex error, without `error: `).
+    /// `rules[{i}].match: invalid regex: {reason}` (the last line of the
+    /// regex error, without `error: `; never the pattern, K decision 17).
     pub fn compile(spec: MovedSpec) -> Result<Self, String> {
         let rules = spec
             .rules
@@ -164,7 +164,7 @@ impl MovedPolicy {
             .map(|(i, r)| {
                 regex::Regex::new(&r.pattern).map_err(|e| {
                     let reason = regex_reason(&e);
-                    format!("rules[{i}].match: invalid regex `{}`: {reason}", r.pattern)
+                    format!("rules[{i}].match: invalid regex: {reason}")
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -403,7 +403,7 @@ mod tests {
         ]);
         assert_eq!(
             MovedPolicy::compile(s).err().as_deref(),
-            Some("rules[1].match: invalid regex `(`: unclosed group")
+            Some("rules[1].match: invalid regex: unclosed group")
         );
         assert!(MovedPolicy::compile(spec(&[("^a", MoveAction::Warn)])).is_ok());
     }
@@ -414,12 +414,14 @@ mod tests {
     fn compile_names_the_regex_reason() {
         let big = r"\w{1000}{1000}";
         let got = MovedPolicy::compile(spec(&[(big, MoveAction::Warn)])).unwrap_err();
-        let want =
-            format!("rules[0].match: invalid regex `{big}`: Compiled regex exceeds size limit of ");
-        assert!(got.starts_with(&want), "{got}");
+        let want = "rules[0].match: invalid regex: Compiled regex exceeds size limit of ";
+        assert!(got.starts_with(want), "{got}");
         assert!(!got.contains('\n'), "{got}");
         let got = MovedPolicy::compile(spec(&[("a\nb[", MoveAction::Warn)])).unwrap_err();
-        assert!(got.ends_with("`: unclosed character class"), "{got}");
+        assert_eq!(
+            got,
+            "rules[0].match: invalid regex: unclosed character class"
+        );
     }
 
     /// Review H3: every reason names a registry key (`keys::get`), for each

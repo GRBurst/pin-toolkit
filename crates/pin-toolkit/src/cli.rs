@@ -7,11 +7,10 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use pin_core::plugin::ImagePaths;
-use pin_core::run::valid_gitlab_host;
 
 use crate::config::repo::{unknown_kind, unknown_plugin};
 use crate::config::{
-    Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, Verbosity, id_list, limit_opt,
+    Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, Verbosity, id_list, limit_opt, value,
 };
 use crate::known::{ALIASES, KNOWN, known};
 
@@ -217,10 +216,8 @@ pub fn parse(args: &[OsString]) -> Result<(Cli, Mode), clap::Error> {
 pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
     let o = &cli.opts;
     let flag = |b: bool| b.then_some(true);
-    if let Some(h) = &o.gitlab_host
-        && !valid_gitlab_host(h)
-    {
-        return Err(Fatal(format!("--gitlab-host: invalid GitLab host `{h}`")));
+    if let Some(h) = &o.gitlab_host {
+        value::host("--gitlab-host", h).map_err(Fatal)?;
     }
     let mut layer = Layer {
         update: flag(o.update),
@@ -544,7 +541,9 @@ mod tests {
             let (cli, _) = parsed(&["--gitlab-host", h]);
             assert_eq!(
                 layer(&cli),
-                Err(Fatal(format!("--gitlab-host: invalid GitLab host `{h}`"))),
+                Err(Fatal(
+                    "--gitlab-host: invalid GitLab host (expected name[:port])".into()
+                )),
                 "{h}"
             );
         }

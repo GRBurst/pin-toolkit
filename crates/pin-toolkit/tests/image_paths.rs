@@ -93,7 +93,7 @@ async fn image_path_invalid_exit_2() {
     assert_eq!(out.stdout, "");
     assert_eq!(
         out.stderr,
-        "pin-toolkit: --image-path: invalid path \"im*ge\": \"*\" must be a whole segment\n"
+        "pin-toolkit: --image-path: invalid path at index 0: \"*\" must be a whole segment\n"
     );
     assert_eq!(
         std::fs::read_to_string(root.join(".gitlab-ci.yml")).unwrap(),

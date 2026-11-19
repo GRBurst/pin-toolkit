@@ -166,11 +166,15 @@ pub struct ImagePaths(Vec<ImagePath>);
 
 impl ImagePaths {
     /// Every entry parsed, in order; the first bad entry is the error, as
-    /// `invalid path "{p}": {reason}` (the caller adds nothing).
+    /// `invalid path at index {i}: {reason}` (0-based; never the path
+    /// itself, K decision 17; the caller adds nothing).
     pub fn parse_all<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<Self, String> {
         paths
             .into_iter()
-            .map(|p| ImagePath::parse(p).map_err(|e| format!("invalid path \"{p}\": {e}")))
+            .enumerate()
+            .map(|(i, p)| {
+                ImagePath::parse(p).map_err(|e| format!("invalid path at index {i}: {e}"))
+            })
             .collect::<Result<Vec<_>, _>>()
             .map(Self)
     }
@@ -482,7 +486,8 @@ mod tests {
     }
 
     /// M2: `ImagePaths::parse_all` keeps the order, stops at the first bad entry and
-    /// names it: the `invalid path "{p}": ` prefix is formatted here (review M2).
+    /// names it: the `invalid path at index {i}: ` prefix is formatted here (review M2;
+    /// never the path itself, K decision 17).
     #[test]
     fn image_paths_parse_all() {
         let set = ImagePaths::parse_all(["a.b", "*"]).unwrap();
@@ -490,7 +495,7 @@ mod tests {
         assert!(ImagePaths::default().is_empty());
         assert_eq!(
             ImagePaths::parse_all(["a", "b..c"]),
-            Err("invalid path \"b..c\": empty segment".into())
+            Err("invalid path at index 1: empty segment".into())
         );
     }
 

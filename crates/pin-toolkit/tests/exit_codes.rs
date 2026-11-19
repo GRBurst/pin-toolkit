@@ -271,7 +271,7 @@ async fn exit_code_table() {
     code("15", &out, 2);
     assert!(
         out.stderr.starts_with(
-            "pin-toolkit: .pin-toolkit.toml: invalid glob `[` in plugins.gitlab-ci.files: "
+            "pin-toolkit: .pin-toolkit.toml: invalid glob in plugins.gitlab-ci.files: "
         ),
         "row 15: {}",
         out.stderr

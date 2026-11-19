@@ -9,7 +9,7 @@ use std::path::Path;
 use pin_core::keys::{self, Key, Layers, name};
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
-use pin_core::run::{AgePolicy, Undated, valid_gitlab_host};
+use pin_core::run::{AgePolicy, Undated};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -226,15 +226,9 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         return Ok(layer);
     };
     if let Some(t) = plugins.gitlab_ci {
-        if let Some(h) = t
-            .gitlab_hosts
-            .iter()
-            .flatten()
-            .find(|h| !valid_gitlab_host(h))
-        {
-            return Err(fatal(format!(
-                "invalid GitLab host `{h}` in plugins.gitlab-ci.gitlab-hosts"
-            )));
+        // Decision 17: the entry index locates a bad host, never its value.
+        for (i, h) in t.gitlab_hosts.iter().flatten().enumerate() {
+            value::host(&format!("plugins.gitlab-ci.gitlab-hosts[{i}]"), h).map_err(fatal)?;
         }
         ImagePaths::parse_all(t.image_paths.iter().map(String::as_str))
             .map_err(|e| fatal(format!("plugins.gitlab-ci.image-paths: {e}")))?;
@@ -500,24 +494,34 @@ rules = [
             ),
             (
                 "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"https://x\"]\n",
-                Exact("invalid GitLab host `https://x` in plugins.gitlab-ci.gitlab-hosts"),
+                Exact(
+                    "plugins.gitlab-ci.gitlab-hosts[0]: invalid GitLab host (expected name[:port])",
+                ),
             ),
             (
                 "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"\"]\n",
-                Exact("invalid GitLab host `` in plugins.gitlab-ci.gitlab-hosts"),
+                Exact(
+                    "plugins.gitlab-ci.gitlab-hosts[0]: invalid GitLab host (expected name[:port])",
+                ),
             ),
             (
                 "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"a b\"]\n",
-                Exact("invalid GitLab host `a b` in plugins.gitlab-ci.gitlab-hosts"),
+                Exact(
+                    "plugins.gitlab-ci.gitlab-hosts[0]: invalid GitLab host (expected name[:port])",
+                ),
             ),
             // Review-2 L6 (`pin_core::run::valid_gitlab_host`).
             (
                 "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"ok.example\", \"a@b\"]\n",
-                Exact("invalid GitLab host `a@b` in plugins.gitlab-ci.gitlab-hosts"),
+                Exact(
+                    "plugins.gitlab-ci.gitlab-hosts[1]: invalid GitLab host (expected name[:port])",
+                ),
             ),
             (
                 "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"h:x\"]\n",
-                Exact("invalid GitLab host `h:x` in plugins.gitlab-ci.gitlab-hosts"),
+                Exact(
+                    "plugins.gitlab-ci.gitlab-hosts[0]: invalid GitLab host (expected name[:port])",
+                ),
             ),
             (
                 "version = 1\n[plugins.gitlab-ci]\ngitlab-host = \"evil.example\"\n",
@@ -558,15 +562,15 @@ rules = [
             // Review-2 L2: globs of every plugin table, enabled or not.
             (
                 "version = 1\n[plugins.gitlab-ci]\nrun = false\nfiles = [\"[\"]\n",
-                Contains("invalid glob `[` in plugins.gitlab-ci.files: "),
+                Contains("invalid glob in plugins.gitlab-ci.files: "),
             ),
             (
                 "version = 1\n[plugins.helm]\nfiles = [\"*.yaml\", \"[\"]\n",
-                Contains("invalid glob `[` in plugins.helm.files: "),
+                Contains("invalid glob in plugins.helm.files: "),
             ),
             (
                 "version = 1\n[plugins.github-actions]\nfiles = [\"a{b\"]\n",
-                Contains("invalid glob `a{b` in plugins.github-actions.files: "),
+                Contains("invalid glob in plugins.github-actions.files: "),
             ),
             // M4b-3 `pin.release-age-undated` (D84).
             (
@@ -592,11 +596,11 @@ rules = [
             ),
             (
                 "version = 1\n[moved-tags]\nrules = [{ match = '(', action = \"warn\" }]\n",
-                Exact("moved-tags.rules[0].match: invalid regex `(`: unclosed group"),
+                Exact("moved-tags.rules[0].match: invalid regex: unclosed group"),
             ),
             (
                 "version = 1\n[moved-tags]\nrules = [{ match = 'a', action = \"warn\" }, { match = 'b[', action = \"quiet\" }]\n",
-                Exact("moved-tags.rules[1].match: invalid regex `b[`: unclosed character class"),
+                Exact("moved-tags.rules[1].match: invalid regex: unclosed character class"),
             ),
         ];
         for (text, want) in rows {

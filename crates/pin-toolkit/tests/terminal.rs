@@ -75,15 +75,8 @@ async fn fatal_errors_escape_repository_controls() {
         assert_eq!(out.code, 2, "{tag}: {}", out.stderr);
         assert!(out.stdout.is_empty(), "{tag}: {}", out.stdout);
         assert_no_raw_controls(&out);
-        if tag == "syntax" {
-            // D124: a TOML error carries no source excerpt at all.
-            assert!(!out.stderr.contains("]0;T"), "{tag}: {}", out.stderr);
-            continue;
-        }
-        assert!(
-            out.stderr.contains("\\u{1b}]0;") && out.stderr.contains("\\u{7}"),
-            "{tag}: {}",
-            out.stderr
-        );
+        // D124 / decision 17: neither a TOML error nor a rejected value
+        // echoes the file's text, so the control text is absent.
+        assert!(!out.stderr.contains("]0;"), "{tag}: {}", out.stderr);
     }
 }

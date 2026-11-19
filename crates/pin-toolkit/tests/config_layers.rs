@@ -229,7 +229,7 @@ async fn run_false_disables_but_subcommand_runs() {
     let err = load_in(&root, &root, &["pin-toolkit"], &[]).expect_err("invalid glob is fatal");
     assert!(
         err.0
-            .starts_with(".pin-toolkit.toml: invalid glob `[` in plugins.gitlab-ci.files: "),
+            .starts_with(".pin-toolkit.toml: invalid glob in plugins.gitlab-ci.files: "),
         "{}",
         err.0
     );
@@ -241,7 +241,7 @@ async fn run_false_disables_but_subcommand_runs() {
         .expect("invalid glob is fatal");
     assert!(
         err.0
-            .starts_with("invalid glob `[` in plugins.gitlab-ci.files: "),
+            .starts_with("invalid glob in plugins.gitlab-ci.files: "),
         "{}",
         err.0
     );
@@ -491,7 +491,7 @@ fn image_paths_invalid_is_fatal() {
     let err = load_in(&root, &root, &["pin-toolkit"], &[]).unwrap_err();
     assert!(
         err.0
-            .contains(r#"plugins.gitlab-ci.image-paths: invalid path "a..b": empty segment"#),
+            .contains("plugins.gitlab-ci.image-paths: invalid path at index 0: empty segment"),
         "{err}"
     );
     write(&root, ".pin-toolkit.toml", "version = 1\n");
@@ -795,6 +795,69 @@ async fn repo_toml_error_hides_a_pasted_token() {
         );
         assert!(out.stderr.contains(want), "{}", out.stderr);
         assert!(!out.stderr.contains(S), "{}", out.stderr);
+        assert!(!out.stdout.contains(S), "{}", out.stdout);
+    }
+}
+
+/// Decision 17 (K.T10c): a value rejected after parsing (a gitlab-hosts
+/// entry, a moved-tags rule regex, a files glob, an image path, the CLI
+/// host and image path) never reaches stderr either; the error names the
+/// key (and the entry index) and what was expected.
+#[tokio::test]
+async fn value_errors_hide_a_pasted_token() {
+    const S: &str = "ghp_0123456789abcdef";
+    let repo_rows = [
+        (
+            format!("version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"g.example\", \"{S}\"]\n"),
+            "plugins.gitlab-ci.gitlab-hosts[1]: invalid GitLab host (expected name[:port])",
+        ),
+        (
+            format!(
+                "version = 1\n[moved-tags]\nrules = [{{ match = \"{S}(\", action = \"warn\" }}]\n"
+            ),
+            "moved-tags.rules[0].match: invalid regex: unclosed group",
+        ),
+        (
+            format!("version = 1\n[plugins.helm]\nfiles = [\"{S}[\"]\n"),
+            "invalid glob in plugins.helm.files: ",
+        ),
+        (
+            format!("version = 1\n[plugins.gitlab-ci]\nimage-paths = [\"a\", \"{S}..x\"]\n"),
+            "plugins.gitlab-ci.image-paths: invalid path at index 1: empty segment",
+        ),
+    ];
+    for (i, (text, want)) in repo_rows.iter().enumerate() {
+        let root = repo(&format!("value-pasted-token-{i}"));
+        write(&root, ".pin-toolkit.toml", text);
+        let out = run_in(&root, &["pin-toolkit", "--dry-run"], &[]).await;
+        assert_eq!(out.code, 2, "{text}");
+        assert!(
+            out.stderr
+                .starts_with(&format!("pin-toolkit: .pin-toolkit.toml: {want}")),
+            "{}",
+            out.stderr
+        );
+        assert!(!out.stderr.contains(S), "{}", out.stderr);
+        assert!(!out.stdout.contains(S), "{}", out.stdout);
+    }
+    let bad_path = format!("{S}..x");
+    let cli_rows = [
+        (
+            ["--gitlab-host", S],
+            "pin-toolkit: --gitlab-host: invalid GitLab host (expected name[:port])\n",
+        ),
+        (
+            ["--image-path", bad_path.as_str()],
+            "pin-toolkit: --image-path: invalid path at index 0: empty segment\n",
+        ),
+    ];
+    for (i, (args, want)) in cli_rows.iter().enumerate() {
+        let root = repo(&format!("value-pasted-token-cli-{i}"));
+        let mut argv = vec!["pin-toolkit", "--dry-run"];
+        argv.extend(args);
+        let out = run_in(&root, &argv, &[]).await;
+        assert_eq!(out.code, 2, "{args:?}");
+        assert_eq!(out.stderr, *want, "{args:?}");
         assert!(!out.stdout.contains(S), "{}", out.stdout);
     }
 }

@@ -437,7 +437,7 @@ async fn bad_rule_regex_is_fatal() {
         (
             2,
             "",
-            "pin-toolkit: .pin-toolkit.toml: moved-tags.rules[0].match: invalid regex `(`: \
+            "pin-toolkit: .pin-toolkit.toml: moved-tags.rules[0].match: invalid regex: \
              unclosed group\n"
         )
     );

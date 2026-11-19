@@ -115,13 +115,14 @@ pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
 }
 
 /// One `plugins.<id>.files` glob (`*` does not cross `/`), or the message
-/// `invalid glob `{g}` in plugins.{id}.files: {why}`. The repo parser
-/// validates every plugin table with it (review-2 L2).
+/// `invalid glob in plugins.{id}.files: {why}` (never the glob itself,
+/// decision 17). The repo parser validates every plugin table with it
+/// (review-2 L2).
 pub fn file_glob(id: &str, g: &str) -> Result<Glob, String> {
     GlobBuilder::new(g)
         .literal_separator(true)
         .build()
-        .map_err(|e| format!("invalid glob `{g}` in plugins.{id}.files: {}", e.kind()))
+        .map_err(|e| format!("invalid glob in plugins.{id}.files: {}", e.kind()))
 }
 
 /// `plugins.<id>.files`, else `p`'s default globs.
