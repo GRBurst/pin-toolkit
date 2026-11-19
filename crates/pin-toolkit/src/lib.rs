@@ -34,6 +34,7 @@ use crate::config::global::HostBinding;
 use crate::config::{Effective, Fatal, env};
 use crate::enable::{Plan, enable, selection};
 use crate::known::{KNOWN, compiled_plugin};
+use crate::projects::Project;
 
 /// What one invocation sees of the process: read once, at the edge.
 #[derive(Debug, Clone)]
@@ -195,46 +196,29 @@ async fn run_mode(
     let root = walk::normalize(
         &walk::git_root_below(&p.cwd, ceiling, |x| x.exists()).unwrap_or_else(|| p.cwd.clone()),
     );
-    let loaded = config::load_sources(p, &root, cli)?;
+    if let Mode::Config { .. } | Mode::Plugins = mode {
+        return config_mode(p, cli, mode, &root, out, debug);
+    }
+    // P §5.8, D163: the run-level sources (every error fatal), then the
+    // start project (the cwd's) with its repository file.
+    let run_cfg = config::load_run(p, cli)?;
+    let run_eff = run_cfg.eff();
+    let start = Project::new(
+        &p.cwd,
+        root.clone(),
+        config::load_project(p, &run_cfg, &root, cli),
+    );
+    // Still fatal, today's text (M-P.T10 makes it the project's error).
+    let loaded =
+        (start.loaded.as_ref()).map_err(|e| Fatal(format!("{}: {}", e.file, e.message)))?;
     let eff = &loaded.eff;
-    // Before any work: an invalid `CI_SERVER_HOST`/`GITLAB_URI` is fatal
-    // (M5d final M1).
-    let mut renv = ResolverEnv::from_vars(&p.env, eff.gitlab_host.clone(), gitlab_hosts(eff))
-        .map_err(Fatal)?;
-    // Decision 20: a host names only a host (decision 19), never a value.
-    if let Some(h) = &loaded.ignored_gitlab_host
-        && pin_core::run::normalise_host(h) != renv.gitlab.primary
-    {
-        out.stderr.push_str(&format!(
-            "pin-toolkit: warning: CI_SERVER_HOST is set: ignoring gitlab-host {} from the \
-             global config; the primary GitLab host is {}\n",
-            escape(h),
-            escape(&renv.gitlab.primary)
-        ));
-    }
-    config::apply(eff, &mut renv);
-    // Before `tune`, so tests may replace it.
-    if cli.opts.debug || env::debug(&p.env)? {
-        renv.net.trace = debug;
-    }
-    // `config show` reads no file and builds no resolver: configuration only.
-    if let Mode::Config { origin } = mode {
-        out.stdout = show::render(&loaded, &renv.gitlab.primary, origin);
-        return Ok(());
-    }
-    renv.gitlab.bound = bound_tokens(eff, &p.env);
+    // `gitlab-hosts` is a repository key: the start project's (review M6).
+    let ignored = run_cfg.ignored_gitlab_host.as_deref();
+    let mut renv = resolver_env(p, cli, &run_eff, gitlab_hosts(eff), ignored, out, debug)?;
+    renv.gitlab.bound = bound_tokens(&run_eff, &p.env);
     // The path D45 names in its hint (composed in pin-core): set even with
     // `--no-config`, which only skips reading the file.
     renv.gitlab.global_config = config::global_path(&p.env).map(|g| g.display().to_string());
-    if mode == Mode::Plugins {
-        let (listing, notices) = plugins_listing(eff)?;
-        out.stdout = listing;
-        for n in &notices {
-            out.stderr
-                .push_str(&format!("pin-toolkit: {}\n", escape(n)));
-        }
-        return Ok(());
-    }
     // Final review L1, decision 21 (a): a run names every env/CLI value
     // that weakens a guard below the files and defaults (stderr only;
     // never stdout or JSON). First the committed repository file a
@@ -248,7 +232,10 @@ async fn run_mode(
     }
     // F3: the CA files are read now (never by `config show`, D50); an
     // unreadable or invalid one is fatal before any request.
-    renv.tls.host_cas = host_cas(eff)?;
+    renv.tls.host_cas = host_cas(&run_eff)?;
+    // D181: CLI/env plugin-selection errors, once per run, before any
+    // project's plan.
+    enable(&run_eff, &mode)?;
     let plan = enable(eff, &mode)?;
     for n in &plan.notices {
         out.stderr
@@ -295,9 +282,9 @@ async fn run_mode(
         })
         .collect();
     let options = RunOptions {
-        dry_run: eff.dry_run,
-        check: eff.check,
-        concurrency: eff.concurrency,
+        dry_run: run_eff.dry_run,
+        check: run_eff.check,
+        concurrency: run_eff.concurrency,
     };
     let mut report = run(&routes, &ctx, options).await;
     record_file_errors(&mut report, routed.conflicts);
@@ -310,17 +297,79 @@ async fn run_mode(
         );
     }
     finish_report(&mut report, &plan.ids());
-    out.stdout = if eff.json {
+    out.stdout = if run_eff.json {
         report.to_json() + "\n"
     } else {
         report.render_human()
     };
-    let (notes, warnings) = moved_lines(&report, eff.verbose);
+    let (notes, warnings) = moved_lines(&report, run_eff.verbose);
     out.stderr.push_str(&notes);
     out.stderr.push_str(&error_lines(&report));
     out.stderr.push_str(&warnings);
-    out.code = report.exit_code(eff.check);
+    out.code = report.exit_code(run_eff.check);
     Ok(())
+}
+
+/// `config show` and `plugins`: the cwd project's configuration (any
+/// config error fatal, D163), no walk (§6.6). `config show` reads no
+/// other file and builds no resolver: configuration only.
+fn config_mode(
+    p: &Process,
+    cli: &Cli,
+    mode: Mode,
+    root: &std::path::Path,
+    out: &mut Output,
+    debug: Trace,
+) -> Result<(), Fatal> {
+    let loaded = config::load_sources(p, root, cli)?;
+    let eff = &loaded.eff;
+    let ignored = loaded.ignored_gitlab_host.as_deref();
+    let renv = resolver_env(p, cli, eff, gitlab_hosts(eff), ignored, out, debug)?;
+    if let Mode::Config { origin } = mode {
+        out.stdout = show::render(&loaded, &renv.gitlab.primary, origin);
+        return Ok(());
+    }
+    let (listing, notices) = plugins_listing(eff)?;
+    out.stdout = listing;
+    for n in &notices {
+        out.stderr
+            .push_str(&format!("pin-toolkit: {}\n", escape(n)));
+    }
+    Ok(())
+}
+
+/// The resolver env of every mode, from the run-level settings in `eff`
+/// and the GitLab `hosts` to resolve: an invalid `CI_SERVER_HOST`/
+/// `GITLAB_URI` is fatal before any work (M5d final M1); the warning when
+/// `CI_SERVER_HOST` overrides the global file's `gitlab-host` (`ignored`,
+/// decision 20); the network settings and the debug trace.
+fn resolver_env(
+    p: &Process,
+    cli: &Cli,
+    eff: &Effective,
+    hosts: BTreeSet<String>,
+    ignored: Option<&str>,
+    out: &mut Output,
+    debug: Trace,
+) -> Result<ResolverEnv, Fatal> {
+    let mut renv = ResolverEnv::from_vars(&p.env, eff.gitlab_host.clone(), hosts).map_err(Fatal)?;
+    // Decision 20: a host names only a host (decision 19), never a value.
+    if let Some(h) = ignored
+        && pin_core::run::normalise_host(h) != renv.gitlab.primary
+    {
+        out.stderr.push_str(&format!(
+            "pin-toolkit: warning: CI_SERVER_HOST is set: ignoring gitlab-host {} from the \
+             global config; the primary GitLab host is {}\n",
+            escape(h),
+            escape(&renv.gitlab.primary)
+        ));
+    }
+    config::apply(eff, &mut renv);
+    // Before `tune`, so tests may replace it.
+    if cli.opts.debug || env::debug(&p.env)? {
+        renv.net.trace = debug;
+    }
+    Ok(renv)
 }
 
 /// Per-file errors found before the run: walked files claimed by 2+
