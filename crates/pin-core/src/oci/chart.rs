@@ -97,8 +97,9 @@ impl fmt::Display for ChartRef {
 }
 
 /// Helm's "fixed version, no tag listing": Masterminds `NewVersion` (lenient)
-/// parses it: `^v?N(\.N(\.N)?)?(-PRE)?(\+BUILD)?$`, N = `[0-9]+`, PRE/BUILD =
-/// dot-separated `[0-9A-Za-z-]+`. Everything else (ranges, `latest`, empty) is
+/// parses it: `^v?N(\.N(\.N)?)?(-PRE)?(\+BUILD)?$`, N = `[0-9]+` fitting `u64`,
+/// PRE/BUILD = dot-separated `[0-9A-Za-z-]+`, a numeric PRE identifier with no
+/// leading zero (L3). Everything else (ranges, `latest`, empty) is
 /// a constraint Helm resolves through the tag list.
 pub fn is_helm_exact(v: &str) -> bool {
     let v = v.strip_prefix('v').unwrap_or(v);
@@ -110,8 +111,17 @@ pub fn is_helm_exact(v: &str) -> bool {
         Some((c, p)) => (c, Some(p)),
         None => (v, None),
     };
-    let nums = core.split('.').count() <= 3 && core.split('.').all(is_digits);
-    nums && pre.is_none_or(idents_ok) && build.is_none_or(idents_ok)
+    let nums = core.split('.').count() <= 3
+        && core
+            .split('.')
+            .all(|n| is_digits(n) && n.parse::<u64>().is_ok());
+    nums && pre.is_none_or(|p| idents_ok(p) && p.split('.').all(|i| !is_digits(i) || no_zero(i)))
+        && build.is_none_or(idents_ok)
+}
+
+/// A number with no leading zero (`0` itself is fine).
+fn no_zero(n: &str) -> bool {
+    n.len() == 1 || !n.starts_with('0')
 }
 
 /// Helm's strict semver (`StrictNewVersion`): `N.N.N[-PRE][+BUILD]`, no `v`,
@@ -127,7 +137,6 @@ pub fn is_strict_semver(v: &str) -> bool {
         None => (v, None),
     };
     let nums: Vec<&str> = core.split('.').collect();
-    let no_zero = |n: &str| n.len() == 1 || !n.starts_with('0');
     nums.len() == 3
         && nums
             .iter()
@@ -360,6 +369,9 @@ mod tests {
             "1.2.3+b.5",
             "0.2.1-1a2b3c4d",
             "0.0.0-SNAPSHOT",
+            "1.2.3-0",
+            "1.2.3-01a",
+            "18446744073709551615.0.0",
         ];
         for v in exact {
             assert!(is_helm_exact(v), "exact {v}");
@@ -376,6 +388,12 @@ mod tests {
             "1 || 2",
             "",
             "latest",
+            // L3: Masterminds `NewVersion` rejects these, so Helm reads them as ranges.
+            "1.2.3-01",
+            "1.0.0-rc.01",
+            "1.0.0-rc.1.02",
+            "99999999999999999999",
+            "1.0.0.99999999999999999999",
         ];
         for v in ranges {
             assert!(!is_helm_exact(v), "range {v}");
