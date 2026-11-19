@@ -58,17 +58,21 @@ pub(crate) enum Key {
     Repo(String),
 }
 
-/// The docker.io aliases fold to `docker.io`; every other host is
-/// unchanged.
-pub(crate) fn canonical_host(h: &str) -> &str {
-    match h {
-        "index.docker.io" | "registry-1.docker.io" => "docker.io",
+/// A registry host as keys and lookups compare it: ASCII-lowercased (D99,
+/// [`crate::run::normalise_host`]), then the docker.io aliases fold to
+/// `docker.io`.
+pub(crate) fn canonical_host(h: &str) -> String {
+    let h = crate::run::normalise_host(h);
+    match h.as_str() {
+        "index.docker.io" | "registry-1.docker.io" => "docker.io".to_string(),
         _ => h,
     }
 }
 
 /// One function for `auths` and `credHelpers` keys, after
-/// containers/image `normalizeAuthFileKey` (design §6.1).
+/// containers/image `normalizeAuthFileKey` (design §6.1); the host part
+/// goes through [`canonical_host`] (ASCII-lowercased, D99), a repository
+/// path after it is kept as written.
 pub(crate) fn normalise_key(raw: &str) -> Key {
     // 1. A scheme makes a host key: the part before the first `/`.
     if let Some(rest) = raw
@@ -76,7 +80,7 @@ pub(crate) fn normalise_key(raw: &str) -> Key {
         .or_else(|| raw.strip_prefix("http://"))
     {
         let host = rest.split('/').next().unwrap_or(rest);
-        return Key::Host(canonical_host(host).to_string());
+        return Key::Host(canonical_host(host));
     }
     // 2. The legacy docker.io spelling without a scheme: `<alias>/v1`.
     let key = raw.trim_end_matches('/');
@@ -88,7 +92,7 @@ pub(crate) fn normalise_key(raw: &str) -> Key {
     // 3. A `/` makes a repository-path key; 4. else a host key.
     match key.split_once('/') {
         Some((first, rest)) => Key::Repo(format!("{}/{rest}", canonical_host(first))),
-        None => Key::Host(canonical_host(key).to_string()),
+        None => Key::Host(canonical_host(key)),
     }
 }
 
@@ -221,11 +225,11 @@ impl AuthFile {
     /// fall-through).
     pub(crate) fn host_step(&self, host: &str) -> Option<(&AuthEntry, Option<&HostCreds>)> {
         let host = canonical_host(host);
-        let exact = crate::oci::registry::config_keys_for_host(host);
+        let exact = crate::oci::registry::config_keys_for_host(&host);
         let by_spelling = exact
             .iter()
             .find_map(|spelling| self.entries.iter().find(|e| &e.raw == spelling));
-        let want = Key::Host(host.to_string());
+        let want = Key::Host(host);
         let entry = by_spelling.or_else(|| self.entries.iter().find(|e| e.key == want))?;
         Some((entry, entry.creds.as_ref()))
     }
@@ -239,7 +243,7 @@ impl AuthFile {
         repo: &str,
         skipped: &mut Vec<String>,
     ) -> Option<(&AuthEntry, &HostCreds)> {
-        for candidate in repo_candidates(canonical_host(host), repo) {
+        for candidate in repo_candidates(&canonical_host(host), repo) {
             let want = Key::Repo(candidate);
             for entry in self.entries.iter().filter(|e| e.key == want) {
                 match &entry.creds {
@@ -507,9 +511,10 @@ fn exec_bit(_: &std::fs::Metadata) -> bool {
 /// What a helper gets on stdin for `host`: `https://index.docker.io/v1/`
 /// for docker.io (and its aliases), else `host[:port]`.
 pub(crate) fn server_for_host(host: &str) -> String {
-    match canonical_host(host) {
+    let host = canonical_host(host);
+    match host.as_str() {
         "docker.io" => "https://index.docker.io/v1/".to_string(),
-        h => h.to_string(),
+        _ => host,
     }
 }
 
@@ -1235,6 +1240,60 @@ mod tests {
         for (raw, want) in table {
             assert_eq!(normalise_key(raw), want, "{raw}");
         }
+    }
+
+    /// D99: the host part of an `auths`/`credHelpers` key is
+    /// ASCII-lowercased (the repository path after it is kept); no Unicode
+    /// folding.
+    #[test]
+    fn normalise_key_lowercases_the_host() {
+        let table = [
+            (
+                "https://Registry.Example.COM/v2/",
+                host("registry.example.com"),
+            ),
+            ("http://H:5000", host("h:5000")),
+            ("https://Index.Docker.IO/v1/", host("docker.io")),
+            ("Index.Docker.IO/v1/", host("docker.io")),
+            ("Registry-1.Docker.IO", host("docker.io")),
+            ("GHCR.io", host("ghcr.io")),
+            ("H.Example/Team/App/", repo("h.example/Team/App")),
+            ("\u{212A}.example", host("\u{212A}.example")),
+        ];
+        for (raw, want) in table {
+            assert_eq!(normalise_key(raw), want, "{raw}");
+        }
+    }
+
+    /// D99: a key in another case is the image's host (host step, repository
+    /// step, credHelpers); another name is not.
+    #[test]
+    fn lookup_ignores_the_case_of_key_hosts() {
+        let file = auth_file(
+            &serde_json::json!({
+                "auths": {
+                    "https://Registry.Example.COM": up("mixed"),
+                    "Team.Example/Ns": up("ns"),
+                },
+                "credHelpers": {"GHCR.io": "gh", "ghcr.io.evil": "evil"},
+            })
+            .to_string(),
+        );
+        assert_eq!(
+            host_user(&file, "registry.example.com").as_deref(),
+            Some("mixed")
+        );
+        assert_eq!(host_user(&file, "registry.example.co"), None);
+        assert_eq!(
+            repo_user(&file, "team.example", "Ns/app").0.as_deref(),
+            Some("ns")
+        );
+        assert_eq!(repo_user(&file, "team.example", "ns/app").0, None);
+        assert_eq!(
+            file.cred_helpers.get("ghcr.io").map(String::as_str),
+            Some("gh")
+        );
+        assert_eq!(file.cred_helpers.len(), 2);
     }
 
     #[test]

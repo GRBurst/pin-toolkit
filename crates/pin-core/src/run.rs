@@ -204,6 +204,14 @@ pub fn valid_gitlab_host(h: &str) -> bool {
     name.split('.').all(label) && port.is_none_or(port_ok)
 }
 
+/// A host name as every comparison sees it (D99): ASCII-lowercased, the
+/// `:port` kept; anything else (non-ASCII included) unchanged, so no
+/// Unicode folding. Applied once where a host enters ([`GitlabEnv`]'s
+/// sources, a queried host), never to file text.
+pub fn normalise_host(h: &str) -> String {
+    h.to_ascii_lowercase()
+}
+
 /// The `host[:port]` of a `GITLAB_URI` value (a URL or a bare host): an
 /// `http://`/`https://` scheme (any case) stripped, cut before the first
 /// `/`, `?` or `#` (path, trailing slash, query, fragment).
@@ -226,7 +234,9 @@ impl GitlabEnv {
     /// final M1). `GITLAB_URI` never binds `CI_JOB_TOKEN` (D37). A
     /// `GITLAB_URI` with an `@` (userinfo, review H1) is rejected with an
     /// error that echoes none of the value; any other invalid one echoes only
-    /// the host part, never a path, query or fragment.
+    /// the host part, never a path, query or fragment. Every host (`primary`,
+    /// `hosts`, the env hosts) is stored [`normalise_host`]d (D99); errors
+    /// echo the value as given.
     pub fn from_vars(
         vars: &BTreeMap<String, String>,
         primary: Option<String>,
@@ -254,19 +264,21 @@ impl GitlabEnv {
             .or_else(|| ci_server_host.clone())
             .unwrap_or_else(|| "gitlab.com".to_string());
         Ok(Self {
-            primary,
-            hosts,
+            primary: normalise_host(&primary),
+            hosts: hosts.iter().map(|h| normalise_host(h)).collect(),
             gitlab_token: non_empty(vars, "GITLAB_TOKEN"),
             ci_job_token: non_empty(vars, "CI_JOB_TOKEN"),
-            ci_server_host,
+            ci_server_host: ci_server_host.as_deref().map(normalise_host),
             bound: BTreeMap::new(),
             global_config: None,
         })
     }
 
-    /// `host` resolves: the primary or one of `hosts`.
+    /// `host` ([`normalise_host`]d, D99) resolves: the primary or one of
+    /// `hosts`.
     pub fn enabled(&self, host: &str) -> bool {
-        host == self.primary || self.hosts.contains(host)
+        let host = normalise_host(host);
+        host == self.primary || self.hosts.contains(&host)
     }
 
     /// Every host that gets a client: `{primary} ∪ hosts`.
@@ -279,6 +291,8 @@ impl GitlabEnv {
     /// `GITLAB_TOKEN` for the primary; else `CI_JOB_TOKEN` for
     /// `CI_SERVER_HOST`; else the non-empty `bound` token for `host`; else
     /// anonymous (T-D12, spec §7.3: env bindings win over the global config).
+    /// `host` is [`normalise_host`]d (D99); `bound` keys are expected
+    /// normalised (the toolkit's `[hosts]` keys are).
     pub fn auth_for(&self, host: &str) -> GitlabAuth {
         self.auth_source(host).0
     }
@@ -288,6 +302,8 @@ impl GitlabEnv {
     /// the value). The label sits next to the rule, so the line cannot
     /// drift from the rule order.
     pub fn auth_source(&self, host: &str) -> (GitlabAuth, &'static str) {
+        let host = normalise_host(host);
+        let host = host.as_str();
         if host == self.primary
             && let Some(t) = &self.gitlab_token
         {
@@ -937,6 +953,8 @@ impl Ctx {
     /// credentials — bind it in {global config}`, D45), the cached
     /// construction error, or `gitlab: no client for {host}`. Memoised per
     /// `(host, project, ref)` with `None` keyed as the primary host (§6.7).
+    /// `host` is [`normalise_host`]d first (D99): a case variant is that
+    /// host (client, credential, memo entry); messages name it lowercased.
     #[cfg(feature = "gitlab")]
     pub async fn gitlab_resolve(
         &self,
@@ -945,7 +963,8 @@ impl Ctx {
         git_ref: &str,
     ) -> Result<String, String> {
         let hosts = self.gitlab().map_err(str::to_string)?;
-        let host = host.unwrap_or(hosts.primary_host());
+        let host = normalise_host(host.unwrap_or(hosts.primary_host()));
+        let host = host.as_str();
         let key = (host.to_string(), project.to_string(), git_ref.to_string());
         self.memo
             .gitlab
@@ -971,7 +990,8 @@ impl Ctx {
         project: &str,
     ) -> Result<Vec<crate::git::Tag>, String> {
         let hosts = self.gitlab().map_err(str::to_string)?;
-        let host = host.unwrap_or(hosts.primary_host());
+        let host = normalise_host(host.unwrap_or(hosts.primary_host()));
+        let host = host.as_str();
         self.memo
             .gitlab_tags
             .get((host.to_string(), project.to_string()), || async {
@@ -998,7 +1018,8 @@ impl Ctx {
         project: &str,
     ) -> Result<BTreeMap<String, i64>, String> {
         let hosts = self.gitlab().map_err(str::to_string)?;
-        let host = host.unwrap_or(hosts.primary_host());
+        let host = normalise_host(host.unwrap_or(hosts.primary_host()));
+        let host = host.as_str();
         self.memo
             .gitlab_releases
             .get((host.to_string(), project.to_string()), || async {
@@ -1719,6 +1740,54 @@ mod resolver_tests {
         );
     }
 
+    /// D99: a host from a CI file in another case is that host: enabled,
+    /// the same client, credential and memo entry (one request); the D45
+    /// reason names the host lowercased. Another name is not enabled.
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn gitlab_host_case_variants_share_client_credential_and_memo() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, ResponseTemplate};
+        let (a, b) = (
+            wiremock::MockServer::start().await,
+            wiremock::MockServer::start().await,
+        );
+        let tag = serde_json::json!([{"name": "1.0.0", "commit": {"id": format!("{:0>40}", 1)}}]);
+        Mock::given(method("GET"))
+            .and(path("/projects/g%2Fp/repository/tags"))
+            .and(header("PRIVATE-TOKEN", "pt"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(tag))
+            .expect(1)
+            .mount(&a)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&b)
+            .await;
+        let mut env = two_gitlabs(&a, &b);
+        env.gitlab.gitlab_token = Some("pt".into());
+        env.gitlab.global_config = Some("/xdg/pin-toolkit/config.toml".into());
+        let ctx = Ctx::new(Default::default(), 0, env);
+        for h in ["GitLab.Example", "OTHER.example", "other.example"] {
+            assert!(ctx.gitlab_enabled(h), "{h}");
+        }
+        assert!(!ctx.gitlab_enabled("gitlab.example."));
+        for h in ["GitLab.EXAMPLE", "gitlab.example"] {
+            assert_eq!(
+                tag_names(ctx.gitlab_tags(Some(h), "g/p").await),
+                ["1.0.0"],
+                "{h}"
+            );
+        }
+        assert_eq!(
+            ctx.gitlab_tags(Some("Other.Example"), "g/p").await,
+            Err("other.example: not trusted for credentials — bind it in /xdg/pin-toolkit/config.toml".to_string())
+        );
+        let got = b.received_requests().await.unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(!got[0].headers.contains_key("PRIVATE-TOKEN"));
+    }
+
     // ── M4b-3 T12: the release list through Ctx (D37, D45, §6.7) ────
 
     /// One release-list page `[{tag_name, created_at}]` for `project` on
@@ -2259,6 +2328,109 @@ mod tests {
             assert_eq!(env.auth_source(host), (auth.clone(), label), "{host}");
             assert_eq!(env.auth_for(host), auth, "{host}");
         }
+    }
+
+    /// D99: host names are ASCII-case-insensitive. `from_vars` lowercases
+    /// every host source once (`primary`, `GITLAB_URI`, `CI_SERVER_HOST`,
+    /// `hosts`; port kept); `enabled`/`auth_for` lowercase the queried host,
+    /// so a case variant of a host is that host and nothing else is.
+    #[test]
+    fn host_case_variants_are_the_same_host() {
+        use GitlabAuth::{Anonymous, Job, Private};
+        let kv = vars(&[
+            ("CI_SERVER_HOST", "CI.Example.COM:8443"),
+            ("CI_JOB_TOKEN", "jt"),
+            ("GITLAB_TOKEN", "pt"),
+        ]);
+        let hosts = BTreeSet::from(["Other.Example".to_string(), "Kelvin.Example".to_string()]);
+        let mut env =
+            GitlabEnv::from_vars(&kv, Some("GitLab.Example.com".to_string()), hosts).unwrap();
+        assert_eq!(env.primary, "gitlab.example.com");
+        assert_eq!(env.ci_server_host.as_deref(), Some("ci.example.com:8443"));
+        assert_eq!(
+            env.hosts,
+            BTreeSet::from(["kelvin.example".to_string(), "other.example".to_string()])
+        );
+        env.bound = BTreeMap::from([
+            ("bound.example".to_string(), "bt".to_string()),
+            ("kelvin.example".to_string(), "kt".to_string()),
+        ]);
+        for h in [
+            "gitlab.example.com",
+            "GITLAB.EXAMPLE.COM",
+            "GitLab.Example.com",
+        ] {
+            assert!(env.enabled(h), "{h}");
+            assert_eq!(env.auth_for(h), Private("pt".into()), "{h}");
+        }
+        for h in ["ci.example.com:8443", "CI.EXAMPLE.COM:8443"] {
+            assert_eq!(env.auth_for(h), Job("jt".into()), "{h}");
+        }
+        for h in ["bound.example", "Bound.EXAMPLE"] {
+            assert_eq!(env.auth_for(h), Private("bt".into()), "{h}");
+        }
+        assert!(env.enabled("OTHER.example") && env.enabled("KELVIN.example"));
+        assert_eq!(env.auth_for("Other.Example"), Anonymous);
+        assert_eq!(env.auth_for("KELVIN.example"), Private("kt".into()));
+        // No widening: another name in any case stays anonymous and is not
+        // enabled; no Unicode folding (U+212A KELVIN SIGN lowercases to
+        // `k` under Unicode rules, not under ASCII rules).
+        for h in [
+            "ci.example.com",      // CI_SERVER_HOST has a port
+            "gitlab.example.com.", // trailing dot: another name
+            "gitlab.example.com:443",
+            "GitLab.Example.com.evil.example",
+            "bound.example.evil",
+            "\u{212A}elvin.example",
+        ] {
+            assert_eq!(env.auth_for(h), Anonymous, "{h}");
+            assert!(!env.enabled(h), "{h}");
+        }
+        // The job token never reaches the primary, the primary token never
+        // the CI server, in any case.
+        assert_eq!(env.auth_for("CI.Example.COM:8443"), Job("jt".into()));
+        let env =
+            GitlabEnv::from_vars(&kv, Some("GITLAB.com".to_string()), BTreeSet::new()).unwrap();
+        assert_eq!(env.auth_for("gitlab.COM"), Private("pt".into()));
+        assert_eq!(env.auth_for("ci.example.com:8443"), Job("jt".into()));
+        let job_only = vars(&[("CI_SERVER_HOST", "CI.Example.COM"), ("CI_JOB_TOKEN", "jt")]);
+        let env =
+            GitlabEnv::from_vars(&job_only, Some("gitlab.com".into()), BTreeSet::new()).unwrap();
+        assert_eq!(env.auth_for("GitLab.com"), Anonymous);
+        assert_eq!(env.auth_for("ci.example.com"), Job("jt".into()));
+    }
+
+    /// D99: `GITLAB_URI` and `CI_SERVER_HOST` are lowercased after the
+    /// check; an invalid value is echoed as given.
+    #[test]
+    fn env_hosts_lowercased_errors_echo_the_value() {
+        assert_eq!(
+            primary_of(
+                &[("GITLAB_URI", "https://GitLab.Example.COM:8443/Group/")],
+                None
+            ),
+            "gitlab.example.com:8443"
+        );
+        assert_eq!(
+            primary_of(&[("CI_SERVER_HOST", "GitLab.Example.COM")], None),
+            "gitlab.example.com"
+        );
+        let err = |kv: &[(&str, &str)]| {
+            GitlabEnv::from_vars(&vars(kv), None, BTreeSet::new()).unwrap_err()
+        };
+        assert_eq!(
+            err(&[("CI_SERVER_HOST", "Bad_Host.COM")]),
+            "CI_SERVER_HOST: invalid GitLab host `Bad_Host.COM`"
+        );
+        assert_eq!(
+            err(&[("GITLAB_URI", "https://Bad_Host.COM/")]),
+            "GITLAB_URI: invalid GitLab host `Bad_Host.COM`"
+        );
+        // Non-ASCII is still rejected, never folded.
+        assert_eq!(
+            err(&[("CI_SERVER_HOST", "gitlab.\u{212A}.example")]),
+            "CI_SERVER_HOST: invalid GitLab host `gitlab.\u{212A}.example`"
+        );
     }
 
     fn vars(kv: &[(&str, &str)]) -> BTreeMap<String, String> {

@@ -181,6 +181,7 @@ impl Creds {
     #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub fn for_host(&self, host: &str) -> Option<&HostCreds> {
         let host = canonical_host(host);
+        let host = host.as_str();
         self.hosts.get(host).or_else(|| {
             self.files
                 .iter()
@@ -193,6 +194,7 @@ impl Creds {
     /// concurrency (the line is emitted inside the cell's init).
     pub(crate) async fn lookup(&self, host: &str, repo: &str, trace: &Trace) -> Option<Found> {
         let host = canonical_host(host);
+        let host = host.as_str();
         let cell = {
             let mut memo = self
                 .memo

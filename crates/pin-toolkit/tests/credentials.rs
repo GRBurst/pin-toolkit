@@ -82,7 +82,7 @@ async fn pin(
     vars: &[(&str, &str)],
     a: &MockServer,
     b: &MockServer,
-) {
+) -> std::path::PathBuf {
     let root = repo(name);
     write(
         &root,
@@ -112,6 +112,7 @@ async fn pin(
         "both rows pinned: {}",
         out.stdout
     );
+    root
 }
 
 #[tokio::test]
@@ -1064,4 +1065,131 @@ async fn release_list_skipped_for_disabled_host() {
     for server in [&a, &b] {
         assert!(server.received_requests().await.unwrap().is_empty());
     }
+}
+
+/// D99: host names are ASCII-case-insensitive. `CI_SERVER_HOST`,
+/// `--gitlab-host`, `gitlab-hosts` and the component's host differ from A/B
+/// only in case: the job token goes to A (the CI server) and never to B; the
+/// file keeps its own spelling of the host.
+#[tokio::test]
+async fn host_case_variants_job_token() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    require(&a, "JOB-TOKEN", "jt").await;
+    forbid(&b, "JOB-TOKEN").await;
+    allow(&b).await;
+    let vars = [
+        ("CI_JOB_TOKEN", "jt"),
+        ("CI_SERVER_HOST", "GitLab.Example.COM"),
+    ];
+    let args = ["--gitlab-host", "GitLab.COM"];
+    let root = pin(
+        "cred-case-job",
+        "GITLAB.example.com",
+        "Gitlab.Example.Com",
+        &args,
+        &vars,
+        &a,
+        &b,
+    )
+    .await;
+    let text = std::fs::read_to_string(root.join(".gitlab-ci.yml")).unwrap();
+    assert!(
+        text.contains(&format!("component: GITLAB.example.com/g/q/c@{SHA}")),
+        "{text}"
+    );
+}
+
+/// D99: a `[hosts]` key and `GITLAB_URI` in another case bind their
+/// tokens to that host only: the bound token to A, `GITLAB_TOKEN` to the
+/// primary B.
+#[tokio::test]
+async fn host_case_variants_bound_and_primary_tokens() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    require(&a, "PRIVATE-TOKEN", "bt").await;
+    require(&b, "PRIVATE-TOKEN", "pt").await;
+    let xdg = repo("cred-case-bound-xdg");
+    write(
+        &xdg,
+        "pin-toolkit/config.toml",
+        "version = 1\n[hosts.\"GitLab.EXAMPLE.com\"]\nkind = \"gitlab\"\ntoken-env = \"A_TOK\"\n",
+    );
+    let vars = [
+        ("XDG_CONFIG_HOME", xdg.to_str().unwrap()),
+        ("A_TOK", "bt"),
+        ("GITLAB_URI", "https://GitLab.COM/"),
+        ("GITLAB_TOKEN", "pt"),
+    ];
+    pin(
+        "cred-case-bound",
+        "gitlab.Example.com",
+        A,
+        &[],
+        &vars,
+        &a,
+        &b,
+    )
+    .await;
+}
+
+/// D99: `PIN_TOOLKIT_GITLAB_HOST` in another case is the primary A:
+/// `GITLAB_TOKEN` goes there and never to B.
+#[tokio::test]
+async fn host_case_variants_env_primary() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    require(&a, "PRIVATE-TOKEN", "pt").await;
+    forbid(&b, "PRIVATE-TOKEN").await;
+    allow(&b).await;
+    let vars = [
+        ("PIN_TOOLKIT_GITLAB_HOST", "GITLAB.EXAMPLE.COM"),
+        ("GITLAB_TOKEN", "pt"),
+    ];
+    pin("cred-case-env", B, B, &[], &vars, &a, &b).await;
+}
+
+/// D99: two `[hosts]` keys that differ only in case are one host bound
+/// twice: exit 2 before any request, both keys named.
+#[tokio::test]
+async fn host_case_duplicate_binding_is_fatal() {
+    let a = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&a)
+        .await;
+    let xdg = repo("cred-case-dup-xdg");
+    write(
+        &xdg,
+        "pin-toolkit/config.toml",
+        "version = 1\n[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\ntoken-env = \"A_TOK\"\n\
+         [hosts.\"Gitlab.Example.Com\"]\nkind = \"gitlab\"\ntoken-env = \"B_TOK\"\n",
+    );
+    let root = repo("cred-case-dup");
+    write(
+        &root,
+        ".gitlab-ci.yml",
+        &format!("component: {A}/g/q/c@main\n"),
+    );
+    let vars = [
+        ("XDG_CONFIG_HOME", xdg.to_str().unwrap()),
+        ("A_TOK", "bt"),
+        ("B_TOK", "x"),
+    ];
+    let bases = BTreeMap::from([(A.to_string(), a.uri())]);
+    let argv = ["pin-toolkit", "--gitlab-host", A];
+    let out = run_tuned(&root, &argv, &vars, |env| env.base_urls.gitlab = bases).await;
+    assert_eq!(out.code, 2, "stderr: {}", out.stderr);
+    assert_eq!(out.stdout, "");
+    // The path is shown relative to the cwd.
+    assert!(
+        out.stderr.starts_with("pin-toolkit: ")
+            && out.stderr.lines().count() == 1
+            && out.stderr.ends_with(
+                "cred-case-dup-xdg-{pid}/pin-toolkit/config.toml: duplicate host in hosts: \
+                 `Gitlab.Example.Com` and `gitlab.example.com` (host names are case-insensitive)\n"
+                    .replace("{pid}", &std::process::id().to_string())
+                    .as_str()
+            ),
+        "{}",
+        out.stderr
+    );
 }

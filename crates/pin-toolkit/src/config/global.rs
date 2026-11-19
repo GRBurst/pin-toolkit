@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use pin_core::run::valid_gitlab_host;
+use pin_core::run::{normalise_host, valid_gitlab_host};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -114,6 +114,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
             )));
         }
     }
+    let hosts = file.hosts.map(lowercase_keys).transpose().map_err(fatal)?;
     let limits = file.limits.unwrap_or_default();
     let check = |key: &str, v: Option<u64>, max: u32| {
         limit_opt(&format!("limits.{key}"), v, max).map_err(fatal)
@@ -122,12 +123,30 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         json: file.json,
         concurrency: file.concurrency,
         gitignore: file.walk.and_then(|w| w.gitignore),
-        hosts: file.hosts,
+        hosts,
         tag_list_pages: check("tag-list-pages", limits.tag_list_pages, MAX_TAG_LIST_PAGES)?,
         tag_list_mib: check("tag-list-mib", limits.tag_list_mib, MAX_LIMIT_MIB)?,
         response_mib: check("response-mib", limits.response_mib, MAX_LIMIT_MIB)?,
         ..Layer::default()
     })
+}
+
+/// D99: the `[hosts]` keys as every lookup sees them, ASCII-lowercased
+/// ([`normalise_host`]; the port kept). Two keys that differ only in case
+/// bind one host twice: an error naming both.
+fn lowercase_keys(
+    hosts: BTreeMap<String, HostBinding>,
+) -> Result<BTreeMap<String, HostBinding>, String> {
+    let mut out: BTreeMap<String, (String, HostBinding)> = BTreeMap::new();
+    for (key, binding) in hosts {
+        if let Some((first, _)) = out.get(&normalise_host(&key)) {
+            return Err(format!(
+                "duplicate host in hosts: `{first}` and `{key}` (host names are case-insensitive)"
+            ));
+        }
+        out.insert(normalise_host(&key), (key, binding));
+    }
+    Ok(out.into_iter().map(|(k, (_, b))| (k, b)).collect())
 }
 
 #[cfg(test)]
@@ -414,6 +433,36 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
                 "{key}"
             );
         }
+    }
+
+    /// D99: `[hosts]` keys are ASCII-lowercased at load (port kept); two
+    /// keys that differ only in case are one host: a config error naming
+    /// both. Non-ASCII stays rejected.
+    #[test]
+    fn hosts_keys_lowercased_case_duplicates_rejected() {
+        let text = "version = 1\n[hosts.\"GitLab.Example.COM:8443\"]\nkind = \"gitlab\"\ntoken-env = \"T\"\n";
+        let hosts = parse_text(text).unwrap().hosts.unwrap();
+        assert_eq!(
+            hosts.keys().collect::<Vec<_>>(),
+            ["gitlab.example.com:8443"]
+        );
+        let text = "version = 1\n[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\ntoken-env = \"A\"\n\
+                    [hosts.\"GitLab.Example.com\"]\nkind = \"oci\"\nca-file = \"/ca.pem\"\n";
+        assert_eq!(
+            parse_text(text),
+            Err(Fatal(format!(
+                "{PATH}: duplicate host in hosts: `GitLab.Example.com` and `gitlab.example.com` \
+                 (host names are case-insensitive)"
+            )))
+        );
+        let kelvin =
+            "version = 1\n[hosts.\"\u{212A}.example\"]\nkind = \"gitlab\"\ntoken-env = \"T\"\n";
+        assert_eq!(
+            parse_text(kelvin),
+            Err(Fatal(format!(
+                "{PATH}: invalid GitLab host `\u{212A}.example` in hosts"
+            )))
+        );
     }
 
     #[test]
