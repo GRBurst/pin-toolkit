@@ -181,6 +181,7 @@ Digest `D` = the fake registry digest of the reference's (repo, tag); `D'` of th
 | S20 | CRLF file | as LF | CRLF kept |
 | S21 | ingress-nginx shape `image:` ⏎ `  image: ingress-nginx/controller` ⏎ `  tag: "v1.15.1"` ⏎ `  digest: sha256:…` (also without `digest`) | `skipped (image map without repository key)` on the inner `image` line, no req (D153) | unchanged |
 | S22 | (T20 review M3) `image: "nginx:1.25\u0040sha256:…"` (moved digest), `image: "nginx\x3a1.25"` + `--update`: a double-quoted string with a `\` escape | `skipped (escaped characters)`, no req (pin-core `pin_inline_image`, so gitlab-ci images too); before: the re-pin panicked in `splice_value`, the update wrote `"nginx\x3a1.25:1.27@…"`. `splice_value`/`splice_update` return `Err` (`internal: …` → `unresolved`) instead of panicking | unchanged |
+| S23 | (T22 final review L1) `overwritePluginsFromImage: true`, `alwaysPullImage: false`, `image: 3`, `image: 0x1F`, `image: 1.5`, `image: .inf` (plain; YAML core-schema bool/int/float) | no row (as S13); `image: "true"`, `image: yes`, `image: inf` stay strings (`skipped (no tag; the chart may supply it)`); map fields keep plain numbers (`tag: 1.20`, D139) | unchanged |
 | M1 | `image:` ⏎ `  repository: nginx` ⏎ `  tag: "1.25"` | `pinned` (line = repository) old `nginx:1.25` new `nginx:1.25@D` | `tag: "1.25@D"` |
 | M2 | `tag: 1.20` (plain) | `pinned` | `tag: "1.20@D"` |
 | M3 | `tag: '1.25'` | `pinned` | `tag: '1.25@D'` |
@@ -213,6 +214,7 @@ Digest `D` = the fake registry digest of the reference's (repo, tag); `D'` of th
 | M23b | `app: {image: {repository: org/app, tag: &v "1.4.2"}}` + `worker: {image: {repository: org/worker, tag: *v}}`; also `digest: &d ""` / `sha: &s ""` with an alias | app `skipped (anchored value)`, worker `skipped (alias or tag)`, no req; block `digest: &d` (implicit null, no alias) → `skipped (anchored value)`; `image: &img {repository: org/app, tag: "1"}` + `worker: {image: {<<: *img, repository: org/worker}}` → app `skipped (anchored value)`, worker `skipped (merge key)`; `tag: &v "1.25"` without alias → `pinned` | unchanged; without alias `tag: &v "1.25@D"` (anchor kept) |
 | M23c | `image: {<<: *base, repository: x, tag: "1"}`, `<<: {registry: r}`, `<<: [*a, *b]` | `skipped (merge key)`, no req | unchanged |
 | M23d | (T20 review M2) `image: {repository: nginx, tag: "1.25", tag: latest}`; a field (`registry`/`repository`/`tag`/`version`/`digest`/`sha`/`imageDigest`) twice in an image map; an image key twice in one mapping (`image: nginx:1.25` ⏎ `image: nginx:latest`, a string and a map, two maps; also when the other value is a null, an alias or another map) | `skipped (duplicate key)` on every non-null value (the reference shows the first of each field), no req. Helm keeps the last value (helm/helm#4107), so pinning the first is a false `pinned`/`ok`. Same key in other mappings, sequence items or documents, `tag` + `version` → not a duplicate | unchanged |
+| M23e | (T22 final review L2) `base: &b {repository: nginx, tag: "1"}` + `image: {<<: *b, tag: "2"}` (no own `repository`, a `<<` key) | `skipped (merge key)` at the first own field (reference = old = `compose_partial` of the own parts, `:2`), no req; `image: {<<: *b}` (no own image field) → no row (no position; README); without `<<` → no row (M25) | unchanged |
 | M24 | `foo: {repository: x, tag: "1"}`, `images: {repository: x, …}` | no row | unchanged |
 | M25 | `repository: ""` | no row | unchanged |
 | M26 | composed ref does not parse | `skipped (unparseable reference)` | unchanged |
@@ -222,8 +224,10 @@ Digest `D` = the fake registry digest of the reference's (repo, tag); `D'` of th
 | M30 | release age / unresolved | `skipped (release age: …)` / `unresolved (<inner>)` | unchanged |
 | X1 | own edits out of bounds / self-overlap (any plugin) | `unresolved (internal: invalid edit)` / `(internal: overlapping edits)` | other findings still written |
 | X2 | `# a {{ c` ⏎ `image: nginx:1` ⏎ `b: }}`… | the `image` line is found (comment opens no mask) | pinned |
-| X3 | H3 written value fails the D148 guard | `unresolved (internal: unsafe edit)` | unchanged |
+| X3 | H3 written value fails the D148 guard | `unresolved (internal: unsafe edit)`; no moved-tag notice even after a re-pin decision (`Notice::Plain`, T22 final review L4) | unchanged |
 | X4 | (T20 review L1) a mask that spans YAML structure: `a: "{{"` ⏎ image map ⏎ `b: "}}"`; a block scalar with an unbalanced `{{`, an image map, a later block scalar with `}}`; `a: -'x # {{ y` ⏎ … ⏎ `b: z }}` (comment missed); `- {{ "}}" }}` ⏎ `- image: nginx:1.25` ⏎ `- a"` | file error `template spans YAML structure` (ScanError at the `{{` line, exit 2, nothing written; before: 0 targets, silent). yaml.rs `crossing_mask`: by where the mask starts in the masked parse — quoted scalar: holds its closing quote, or a later line not deeper than the first line's content column; block scalar (at/right of its content column): a later line left of it; plain scalar / elsewhere: a later line not deeper; elsewhere also: the template ends inside a Go string/raw/char literal. Unchecked: single-line masks in flow collections | unchanged |
+| X5 | (T22 final review H1) a block scalar with template-only lines first (loki `config: \|` ⏎ `{{- if .Values.enterprise.enabled}}`, GitLab chart `extraVolumes: \|`, sentry `extraVolumeMounts: \|`), in the middle or last; nested, in a sequence item, `\|-`, `>` | no file error (before: `invalid YAML: wrongly indented line in block scalar`, exit 2); the block scalar is `templated` (never written; an image key holding it → `skipped (templated)`), the images around it are found. yaml.rs: the masked parse first; on a PARSER error (not `template spans YAML structure`) the original text is parsed (Helm reads a values file as plain YAML, unrendered) and used when every masked range lies inside one scalar token (else the masked error stands: a plain value starting with `{{` is a flow mapping; one template across structure); a token overlapping a masked range is `templated` | pinned around it |
+| X6 | (T22 final review M1) `tag: 1.25` ⏎ `    {{ .Values.suffix }}`; `image: nginx:1.25` ⏎ `  {{ .Values.suffix }}`; `tag:` ⏎ `    {{ .x }}` ⏎ `    1.25`; `digest:` ⏎ `    {{ .Values.d }}` | `skipped (templated)`, no req (before: written above the template line, invalid YAML for Helm). Rule (masked parse): a plain or block token, or an empty block value, is `templated` when only blanks and line breaks separate it from a masked range before it (up to its indicator) or after it (on its last line, or starting a later line indented deeper than the indicator's line); a template line at the indicator's indent or less (`{{- if }}` between siblings) is structure; a `#` comment line ends the run | unchanged |
 
 ### E. Scenario coverage
 
@@ -249,6 +253,11 @@ Digest `D` = the fake registry digest of the reference's (repo, tag); `D'` of th
 | X1 | run_pin_file `invalid_edit_bounds_unresolved`, `self_overlap_unresolved`, `valid_neighbours_still_written` (T2) |
 | X2 | yaml.rs `comment_braces_do_not_mask`, `masked_ranges_skip_comments` (T3) |
 | X3 | edit.rs `guard_rejects_hostile` (T13; tag, digest and sha guards) |
+| S23 | values.rs `non_string_image_values_have_no_row` (T22) |
+| M23e | values.rs `merge_key_supplies_the_repository` (T22) |
+| X3 notice | plugin.rs `refused_repin_drops_the_notice` (T22) |
+| X5 | yaml.rs `block_scalar_template_lines_scan`, `unmasked_retry_needs_templates_inside_scalars`; values.rs `block_scalar_template_lines_keep_targets`; fixture blocks.yaml; e2e `block_scalar_template_lines_end_to_end` (E12) (T22) |
+| X6 | yaml.rs `template_continuation_lines_are_templated`; values.rs `template_continuation_is_templated`; fixture continued.yaml + P-helm `unmasked_parse_survives_over_all_fixtures` (T22) |
 | tag-digest key K pipeline | drift tests + `helm_values_table`, `tag_digest_repo_overrides_default`, `selection_reads_tag_digest` (T17) |
 | every feature leg green | each task's check line (pin-toolkit `--no-default-features` from T6; `--no-default-features --features gitlab-ci` / `--features helm` from T16, when the `helm` feature exists); gate.sh/nix legs T19 |
 | behaviour change documented | T21 grep of `**Behaviour changes (M8a).**`; T23 spec note |
@@ -412,7 +421,7 @@ pub enum ValuesTarget {
 
 **F.7 reason precedence** (T8–T11; D145; every text exact, pinned by `string_table`/`map_table`/`digest_slot_table`/`anchored_value_table`/`merge_key_table`/`reason_precedence`)
 ```text
-H2 scalar (image key, non-null, not an H3 field):
+H2 scalar (image key, non-null, not nonstring, not an H3 field):
   templated → duplicate key               (the image key has another value in its mapping; T20 M2)
   → block scalar → multi-line scalar
   → image map without repository key      (parent has a tag/version/digest/sha/imageDigest sibling
@@ -424,7 +433,8 @@ H3 group (used fields = registry, repository, tag field, digest key; written fie
   templated → alias or tag
   → anchored value      (a written field's anchor has an alias in the scan; also an implicit
                          null with an anchor `digest: &d` / `sha: &s`: no insertion point; T11)
-  → merge key           (the map has a `<<` key; T11)
+  → merge key           (the map has a `<<` key; T11; also a map without own repository
+                         whose mapping has a `<<` key, at its first own field; T22 L2)
   → duplicate key       (a field key twice in the map, or the image key twice in its mapping:
                          Helm keeps the last, helm/helm#4107; T20 review M2)
   → block scalar → multi-line scalar
@@ -436,6 +446,14 @@ H3 group (used fields = registry, repository, tag field, digest key; written fie
                                             top-level global.imageRegistry; D138, T20 review L2)
   → unparseable reference (compose, then ImageRef::parse) → Map
 null(s) := s.value.is_empty() || (s.style == Plain && ["~","null","Null","NULL"].contains(&s.value))
+nonstring(s) := s.style == Plain && !s.templated && s.value is a YAML 1.2 core-schema bool
+                (true/True/TRUE/false/False/FALSE), int (dec, 0x, 0o) or float (incl. .inf/.nan) (T22 L1)
+templated(s) := (masked parse) the token overlaps a mask; a plain token also when only blanks
+                separate it from one on its line; a plain/block token or an empty block value also
+                when only blanks/line breaks separate it from a mask before it (up to the indicator)
+                or after it (its last line, or a later line indented deeper than the indicator's
+                line) (T22 H1/M1). Unmasked fallback (masked parse error, every mask inside one
+                scalar token): the token overlaps a mask (T22 H1)
 ```
 Row texts are `skipped (<reason>)`; the no-tag reason is exactly `no tag; the chart may supply it` (orchestrator decision on §L item 7, review M1; also for H2 strings and ingress-nginx-like maps, where "appVersion" would mislead).
 
@@ -640,3 +658,16 @@ Review: `.superpowers/sdd/2026-11-09-pin-toolkit/m8a-security-review.md` (fixes-
 - L2: `skipped (global.imageRegistry set)` for a map without its own non-empty `registry` when the file sets a non-empty top-level `global.imageRegistry` (D138 changed, M27); the maps.yaml fixture's `global:` lines became comments (one snapshot changed, two lines).
 - N4 (duplicated path in the walked-conflict stderr) left for T23 §14.1: the message text is asserted in pin-toolkit lib.rs/walk.rs/tests and README, so the fix is not a one-liner without test changes.
 - T20 fixes verified by the orchestrator at c03a351: gate rc 0, 1155/0 (nodefault 182, helm 183, gitlab-ci 296, pin-helm 50). Deviations 1–6 of .tmp/m8a-sec-fix-report.md accepted (maps.yaml `global:` lines → comments; pin-core oci/splice.rs + decide.rs changed for M3, no credential/network code; flow-collection single-line template gap documented; walked-conflict duplicated path → T23 §14.1).
+
+### Orchestrator notes after T22 (final review fixes, fix-m8a-final)
+
+Review: `.superpowers/sdd/2026-11-09-pin-toolkit/m8a-final-review.md` (fixes-first). One commit per finding (`M8a.T22-fix:`), each RED→GREEN; details in `.tmp/m8a-final-fix-report.md`.
+- H1 (X5): yaml.rs `scan_within`: masked parse first; on a parser error (never on `template spans YAML structure`) the ORIGINAL text is parsed (same tab retries, shared budget) and used when every masked range lies inside one non-empty scalar token; a token overlapping a masked range is `templated`; otherwise the masked error stands. Rationale: Helm reads a values file as plain YAML (it never renders it), so a parse of the original is what Helm sees; the guard refuses parses in which a template is a flow collection (`image: {{ .x }}`) or spans structure. Block scalars in the masked parse also count masked lines before/after their content (X6 rule). New fixture `blocks.yaml` (new snapshots only), e2e E12. Reviewer's chart probe (`.tmp/review-probe/charts`, 51 files): 48/51 → 51/51 scan without error; only gitlab/loki/sentry rows appear, no other row changed.
+- M1 (X6): the continuation rule in §F.7 `templated(s)`; outcome `skipped (templated)` (first in precedence). An empty templated part shows no stray `@` (`nginx:1.25`, not `nginx:1.25@`). New fixture `continued.yaml`; new property P-helm `unmasked_parse_survives_over_all_fixtures` (a fixture that parses unmasked still parses unmasked after the run; the masked re-scan alone could not see the defect). Chart probe: no row changed.
+- M2: README "Behaviour changes (M8a)" gains the walked-unparseable-values-file error (exit 2) and the gitlab-ci escaped-value skip; Values images documents H1/M1/L1.
+- L1 (S23): plain core-schema bool/int/float under an image key → no row (H2 only). Chart probe: jenkins L452/L1084, datadog L970 rows gone. YAML 1.1 bools (`yes`/`on`) stay strings (Helm's go-yaml v2 would read them as bools; still no write: `no tag`).
+- L2 (M23e): a row (`skipped (merge key)`) rather than README-only; a map with no own image field keeps no row (README says so).
+- L4 (X3): `resolve_map` resets `notice` to `Notice::Plain` when `map_edit` refuses the re-pin.
+- No existing test or snapshot changed (only new tests, new fixtures `blocks`/`continued` with new snapshots, and the fixtures list in `tests/common/mod.rs`); no gitlab-ci test/snapshot changed (gitlab-ci scans unmasked: unaffected).
+- For T23, spec §6.9 note (masking, as built): "With masking, a values file whose masked text does not parse is parsed as written (Helm reads values files unrendered) and used when every `{{…}}` lies inside one scalar token; a scalar whose token overlaps a template is templated. In the masked parse a template that continues a value (a later line indented deeper than the value's key line, or between key and value, or on the line after an empty `key:`) makes the value templated; a template line at the key's indent or less is structure."
+- For T23 §14.1 (not fixed, recorded): L3 `global.imageRegistry` guard is per file (a `values.yaml` map with `global.imageRegistry` set only in `values-prod.yaml` is pinned; README sentence + §14.1); L5 values.rs ≈ 790 production lines, `target_start` `unreachable!`, split into values/{facts,map,string}.rs, `path_of`/`parent_of` → pin-core `Node`; L6 nix runs no tests for the `--features helm` / `--features gitlab-ci` legs (checks.nix only nextest all-features + no-default); N1 merge process (main has docs commits after merge-base 4992f2e; review with a three-dot diff); N2 `image: nginx@sha256:<d>` → `no tag; the chart may supply it` is misleading for strings; N3 cilium `useDigest: false` (README Limits); N4 H2 writes have no D148 charset guard (security review N3); N5 `Selection.tag_digest` is a helm option in a core struct (typed per-plugin options); N6 duplicated path in the walked-conflict stderr (T20 N4). Also: a `#` comment line between a value and a deeper template line ends the M1 run (YAML forbids comments inside plain scalars; such a file is invalid for Helm); the H1 fallback is refused when a template sits in a mapping KEY (`a{{ .k }}: v`, keys are not nodes) — the masked error stands.
