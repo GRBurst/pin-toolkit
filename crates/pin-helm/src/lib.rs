@@ -172,7 +172,11 @@ async fn resolve_map(ctx: &Ctx, m: &ImageMap) -> Finding {
             f.new = Some(e.new_ref);
             f.edits = e.edits;
         }
-        Err(why) => f.reason = Some(why.to_string()),
+        // no re-pin happened: no moved-tag notice (final review L4)
+        Err(why) => {
+            f.reason = Some(why.to_string());
+            f.notice = Notice::Plain;
+        }
     }
     f
 }

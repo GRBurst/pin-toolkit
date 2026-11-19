@@ -393,6 +393,35 @@ async fn map_moved_digest_repins_with_notice() {
     );
 }
 
+/// Final review L4: a re-pin whose map edit is refused is `unresolved
+/// (internal: unsafe edit)` without the moved-tag notice (as
+/// `pin_inline_image` and `run::unresolve`): the warning belongs to a
+/// re-pin that happened. The map is made unsafe by hand (a tag outside the
+/// D148 grammar); `discover` never builds one.
+#[tokio::test]
+async fn refused_repin_drops_the_notice() {
+    let reg = Registry::start().await;
+    let stale = format!("sha256:{}", "0".repeat(64));
+    let text = format!("image:\n  repository: nginx\n  tag: \"1.25.3@{stale}\"\n");
+    let mut targets = Helm
+        .scan(Path::new("values.yaml"), &text, &selection().kinds)
+        .unwrap();
+    let Some(ValuesTarget::Map(m)) = targets.first_mut() else {
+        panic!("{targets:?}")
+    };
+    m.tag.value = format!("1.25.3 x@{stale}");
+    let src = pin_core::plugin::Source::new(Path::new("values.yaml"), &text);
+    let f = Helm
+        .resolve(&reg.ctx(UpdatePolicy::default()), &src, &targets[0])
+        .await;
+    assert_eq!(
+        (f.status, f.reason.as_deref(), f.edits.len()),
+        (Status::Unresolved, Some("internal: unsafe edit"), 0),
+        "{f:?}"
+    );
+    assert_eq!(f.notice, pin_core::report::Notice::Plain, "{f:?}");
+}
+
 /// M19: `--update` writes the new tag with its digest, in the digest-key
 /// form (two edits: tag and key) and in the tag form (one edit).
 #[tokio::test]
