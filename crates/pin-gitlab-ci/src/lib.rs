@@ -55,13 +55,6 @@ pub const KINDS: [KindSpec; 5] = [
     },
 ];
 
-/// Files the plugin claims by default (globs).
-pub const DEFAULT_FILES: [&str; 3] = [
-    ".gitlab-ci.yml",
-    "**/*.gitlab-ci.yml",
-    ".gitlab/ci/**/*.yml",
-];
-
 /// The gitlab-ci plugin: `.gitlab-ci.yml` images, components and includes.
 /// Component hosts that resolve come from the run's one GitLab host set
 /// ([`Ctx::gitlab_enabled`], review L9); any other host is skipped before a
@@ -76,10 +69,6 @@ impl PluginMeta for GitlabCi {
 
     fn kinds(&self) -> &'static [KindSpec] {
         &KINDS
-    }
-
-    fn default_files(&self) -> &'static [&'static str] {
-        &DEFAULT_FILES
     }
 }
 

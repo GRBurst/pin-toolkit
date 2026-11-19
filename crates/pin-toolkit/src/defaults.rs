@@ -166,13 +166,4 @@ mod tests {
             assert!(!set.is_match(no), "{no} must not match");
         }
     }
-
-    /// Transitional (M-D.T1 to T3): the plugin crates' constants agree.
-    #[test]
-    fn files_equal_plugin_consts() {
-        #[cfg(feature = "gitlab-ci")]
-        assert_eq!(plugin("gitlab-ci").files, pin_gitlab_ci::DEFAULT_FILES);
-        #[cfg(feature = "helm")]
-        assert_eq!(plugin("helm").files, pin_helm::DEFAULT_FILES);
-    }
 }

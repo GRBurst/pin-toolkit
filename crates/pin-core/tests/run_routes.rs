@@ -30,9 +30,6 @@ impl PluginMeta for Fake {
     fn kinds(&self) -> &'static [KindSpec] {
         &KINDS
     }
-    fn default_files(&self) -> &'static [&'static str] {
-        &[]
-    }
 }
 
 impl Plugin for Fake {

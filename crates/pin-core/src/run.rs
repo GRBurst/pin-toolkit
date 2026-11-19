@@ -1372,9 +1372,6 @@ mod resolver_tests {
         fn kinds(&self) -> &'static [KindSpec] {
             &KINDS
         }
-        fn default_files(&self) -> &'static [&'static str] {
-            &[]
-        }
     }
 
     impl Plugin for Fake {

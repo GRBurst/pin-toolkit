@@ -166,10 +166,11 @@ fn why(kind: &ErrorKind) -> String {
     }
 }
 
-/// `plugins.<id>.files`, else `p`'s default globs.
+/// `plugins.<id>.files`, else the plugin's default globs ([`defaults`]).
 pub fn files(eff: &Effective, p: &dyn DynPlugin) -> Vec<String> {
     let configured = eff.plugins.get(p.id()).and_then(|pl| pl.files.clone());
-    configured.unwrap_or_else(|| p.default_files().iter().map(|g| g.to_string()).collect())
+    let default = || defaults::plugin(p.id()).files.iter().map(|g| g.to_string());
+    configured.unwrap_or_else(|| default().collect())
 }
 
 /// [`files`] as globs, matched against the path relative to the git root

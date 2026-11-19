@@ -18,7 +18,7 @@ use pin_core::run::{
 };
 use pin_core::ver::docker::pick_latest_stable;
 use pin_gitlab_ci::discover::PinTarget;
-use pin_gitlab_ci::{DEFAULT_FILES, GitlabCi, KINDS};
+use pin_gitlab_ci::{GitlabCi, KINDS};
 
 fn env() -> ResolverEnv {
     ResolverEnv::default()
@@ -93,7 +93,6 @@ fn ids_kinds_and_files() {
         ["image", "service", "component", "include", "helm-oci"]
     );
     assert!(p.kinds().iter().all(|k| k.default_on));
-    assert_eq!(p.default_files(), &DEFAULT_FILES[..]);
     let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default());
     assert!(ctx.gitlab_enabled("gitlab.com") && !ctx.gitlab_enabled("gitlab.example.com"));
 }

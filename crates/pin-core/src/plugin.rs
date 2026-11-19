@@ -271,8 +271,6 @@ pub trait PluginMeta {
     /// `"gitlab-ci"`: config key, subcommand, report field.
     fn id(&self) -> &'static str;
     fn kinds(&self) -> &'static [KindSpec];
-    /// Globs.
-    fn default_files(&self) -> &'static [&'static str];
 }
 
 /// A plugin: a pure scan plus per-target policy.

@@ -390,7 +390,7 @@ mod tests {
     }
 
     fn gitlab_ci() -> GlobSet {
-        set(&pin_gitlab_ci::DEFAULT_FILES)
+        set(crate::defaults::plugin("gitlab-ci").files)
     }
 
     fn paths(ps: &[&str]) -> Vec<PathBuf> {
