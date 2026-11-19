@@ -861,3 +861,53 @@ async fn credsstore_helper_end_to_end() {
     );
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// N3 (review M7): a chart manifest GET is authenticated with the login of
+/// its chart repository (`ghcr.io/org/charts`, a repo-path key), not an
+/// unrelated host entry: the challenge is answered with that Basic login,
+/// and the Bearer token it obtains is the one the manifest GET is retried with.
+#[tokio::test]
+async fn chart_manifest_uses_the_repo_scoped_login() {
+    let home = home_with_config(
+        r#"{"auths":{
+            "ghcr.io/org/other":{"username":"o","password":"po"},
+            "ghcr.io/org/charts":{"username":"c","password":"pc"}}}"#,
+    );
+    let server = MockServer::start().await;
+    let challenge = format!(
+        r#"Bearer realm="{}/token",service="ghcr.io",scope="repository:org/charts/app:pull""#,
+        server.uri()
+    );
+    let manifest = format!(
+        r#"{{"schemaVersion":2,"config":{{"mediaType":"application/vnd.cncf.helm.config.v1+json","digest":"sha256:{}","size":1}},"layers":[]}}"#,
+        "1".repeat(64)
+    );
+    Mock::given(method("GET"))
+        .and(path("/v2/org/charts/app/manifests/1.0.0"))
+        .and(header("authorization", "Bearer TC"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(manifest))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/token"))
+        .and(basic_auth("c", "pc"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "token": "TC" })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Anything else (the anonymous probe, a wrong token): 401 + challenge.
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(401).insert_header("www-authenticate", &challenge))
+        .mount(&server)
+        .await;
+    let c = client_for(&server, "ghcr.io", Creds::load_from(Some(&home)));
+    let r = pin_core::oci::ChartRef::parse("oci://ghcr.io/org/charts/app:1.0.0")
+        .unwrap()
+        .image_ref(Some("1.0.0"));
+    let got = c.chart_digest(&r).await;
+    assert!(got.is_ok(), "{got:?}");
+    server.verify().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
