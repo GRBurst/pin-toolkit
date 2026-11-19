@@ -1,0 +1,17 @@
+---
+source: crates/pin-toolkit/tests/fixture_snapshots.rs
+expression: redact(&stdout)
+---
+ci-update-helm-oci.yml:9  gitlab-ci:helm-oci  updated (--version 1.0.0 -> 1.2.0)  oci://ghcr.io/org/charts/app -> oci://ghcr.io/org/charts/app@sha256:d32608f87ac118d7bed32bf19cdc36a358626b8ebada92d61f5743f9b88c8eff  # oci://ghcr.io/org/charts/app:1.0.0
+ci-update-helm-oci.yml:10  gitlab-ci:helm-oci  updated  oci://ghcr.io/org/charts/app:1.1.0 -> oci://ghcr.io/org/charts/app:1.2.0@sha256:d32608f87ac118d7bed32bf19cdc36a358626b8ebada92d61f5743f9b88c8eff  # oci://ghcr.io/org/charts/app:1.1.0
+ci-update-helm-oci.yml:11  gitlab-ci:helm-oci  pinned  oci://ghcr.io/org/charts/lib -> oci://ghcr.io/org/charts/lib@sha256:61b03c43b3d600982ae336add63a33b4f06312984d63a61998f1d168d1e632a6  # oci://ghcr.io/org/charts/lib:0.1.0
+ci-update-helm-oci.yml:12  gitlab-ci:helm-oci  pinned  oci://ghcr.io/org/charts/app -> oci://ghcr.io/org/charts/app:2.0.0@sha256:acc623380eb2ec39aa93d53e0787f1c3a1d4be1cb0f152859b879827cae3fb11  # oci://ghcr.io/org/charts/app
+ci-update-helm-oci.yml:13  gitlab-ci:helm-oci  updated (--version 1.0.0 -> 1.2.0)  "oci://ghcr.io/org/charts/app" -> "oci://ghcr.io/org/charts/app@sha256:d32608f87ac118d7bed32bf19cdc36a358626b8ebada92d61f5743f9b88c8eff"  # oci://ghcr.io/org/charts/app:1.0.0
+ci-update-helm-oci.yml:16  gitlab-ci:helm-oci  updated (--version 1.1.0 -> 1.2.0)  oci://ghcr.io/org/charts/app -> oci://ghcr.io/org/charts/app@sha256:d32608f87ac118d7bed32bf19cdc36a358626b8ebada92d61f5743f9b88c8eff  # oci://ghcr.io/org/charts/app:1.1.0
+ci-update-helm-oci.yml:21  gitlab-ci:helm-oci  updated (tag moved: 1.0.0 was sha256:000000000000, now sha256:57a769dd2da9; updated to 1.2.0)  oci://ghcr.io/org/charts/app:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> oci://ghcr.io/org/charts/app:1.2.0@sha256:d32608f87ac118d7bed32bf19cdc36a358626b8ebada92d61f5743f9b88c8eff  # oci://ghcr.io/org/charts/app:1.0.0
+ci-update-helm-oci.yml:22  gitlab-ci:helm-oci  skipped (version range ~1.2)  oci://ghcr.io/org/charts/app -> -  # oci://ghcr.io/org/charts/app:~1.2
+ci-update-helm-oci.yml:23  gitlab-ci:helm-oci  skipped (templated reference)  oci://ghcr.io/$ORG/charts/app -> -  # oci://ghcr.io/$ORG/charts/app
+ci-update-helm-oci.yml:30  gitlab-ci:helm-oci  ok  oci://ghcr.io/org/charts/lib@sha256:1111111111111111111111111111111111111111111111111111111111111111 -> -  # oci://ghcr.io/org/charts/lib
+ci-update-helm-oci.yml:31  gitlab-ci:helm-oci  skipped (pushed in this pipeline)  oci://ghcr.io/org/built/app -> -  # oci://ghcr.io/org/built/app:1.0.0
+ci-update-helm-oci.yml:32  gitlab-ci:helm-oci  updated (--version 1.0.0 -> 1.2.0)  oci://ghcr.io/org/charts/app -> oci://ghcr.io/org/charts/app@sha256:d32608f87ac118d7bed32bf19cdc36a358626b8ebada92d61f5743f9b88c8eff  # oci://ghcr.io/org/charts/app:1.0.0
+pinned: 2, ok: 1, updated: 6, skipped: 3, unresolved: 0

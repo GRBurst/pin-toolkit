@@ -1,0 +1,153 @@
+---
+source: crates/pin-toolkit/tests/fixture_snapshots.rs
+expression: redact(&stdout)
+---
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "helm-oci",
+      "file": "ci-update-helm-oci.yml",
+      "line": 9,
+      "reference": "oci://ghcr.io/org/charts/app:1.0.0",
+      "old": "oci://ghcr.io/org/charts/app",
+      "new": "oci://ghcr.io/org/charts/app@sha256:57a769dd2da9004dd3092b3c90116c4559345e10364b1b4af57c92fae8f0b5e3",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "helm-oci",
+      "file": "ci-update-helm-oci.yml",
+      "line": 10,
+      "reference": "oci://ghcr.io/org/charts/app:1.1.0",
+      "old": "oci://ghcr.io/org/charts/app:1.1.0",
+      "new": "oci://ghcr.io/org/charts/app:1.1.0@sha256:fec07d415809563b239abe8a02d1a78ca9cd2ee15c4cc360825942a9a44d8555",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "helm-oci",
+      "file": "ci-update-helm-oci.yml",
+      "line": 11,
+      "reference": "oci://ghcr.io/org/charts/lib:0.1.0",
+      "old": "oci://ghcr.io/org/charts/lib",
+      "new": "oci://ghcr.io/org/charts/lib@sha256:61b03c43b3d600982ae336add63a33b4f06312984d63a61998f1d168d1e632a6",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "helm-oci",
+      "file": "ci-update-helm-oci.yml",
+      "line": 12,
+      "reference": "oci://ghcr.io/org/charts/app",
+      "old": "oci://ghcr.io/org/charts/app",
+      "new": "oci://ghcr.io/org/charts/app:2.0.0@sha256:acc623380eb2ec39aa93d53e0787f1c3a1d4be1cb0f152859b879827cae3fb11",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "helm-oci",
+      "file": "ci-update-helm-oci.yml",
+      "line": 13,
+      "reference": "oci://ghcr.io/org/charts/app:1.0.0",
+      "old": "\"oci://ghcr.io/org/charts/app\"",
+      "new": "\"oci://ghcr.io/org/charts/app@sha256:57a769dd2da9004dd3092b3c90116c4559345e10364b1b4af57c92fae8f0b5e3\"",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "helm-oci",
+      "file": "ci-update-helm-oci.yml",
+      "line": 16,
+      "reference": "oci://ghcr.io/org/charts/app:1.1.0",
+      "old": "oci://ghcr.io/org/charts/app",
+      "new": "oci://ghcr.io/org/charts/app@sha256:fec07d415809563b239abe8a02d1a78ca9cd2ee15c4cc360825942a9a44d8555",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "helm-oci",
+      "file": "ci-update-helm-oci.yml",
+      "line": 21,
+      "reference": "oci://ghcr.io/org/charts/app:1.0.0",
+      "old": "oci://ghcr.io/org/charts/app:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "oci://ghcr.io/org/charts/app:1.0.0@sha256:57a769dd2da9004dd3092b3c90116c4559345e10364b1b4af57c92fae8f0b5e3",
+      "status": "pinned",
+      "reason": "tag moved: 1.0.0 was sha256:000000000000, now sha256:57a769dd2da9; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "helm-oci",
+      "file": "ci-update-helm-oci.yml",
+      "line": 22,
+      "reference": "oci://ghcr.io/org/charts/app:~1.2",
+      "old": "oci://ghcr.io/org/charts/app",
+      "new": null,
+      "status": "skipped",
+      "reason": "version range ~1.2"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "helm-oci",
+      "file": "ci-update-helm-oci.yml",
+      "line": 23,
+      "reference": "oci://ghcr.io/$ORG/charts/app",
+      "old": "oci://ghcr.io/$ORG/charts/app",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated reference"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "helm-oci",
+      "file": "ci-update-helm-oci.yml",
+      "line": 30,
+      "reference": "oci://ghcr.io/org/charts/lib",
+      "old": "oci://ghcr.io/org/charts/lib@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "helm-oci",
+      "file": "ci-update-helm-oci.yml",
+      "line": 31,
+      "reference": "oci://ghcr.io/org/built/app:1.0.0",
+      "old": "oci://ghcr.io/org/built/app",
+      "new": null,
+      "status": "skipped",
+      "reason": "pushed in this pipeline"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "helm-oci",
+      "file": "ci-update-helm-oci.yml",
+      "line": 32,
+      "reference": "oci://ghcr.io/org/charts/app:1.0.0",
+      "old": "oci://ghcr.io/org/charts/app",
+      "new": "oci://ghcr.io/org/charts/app@sha256:57a769dd2da9004dd3092b3c90116c4559345e10364b1b4af57c92fae8f0b5e3",
+      "status": "pinned"
+    }
+  ],
+  "summary": {
+    "pinned": 8,
+    "ok": 1,
+    "updated": 0,
+    "skipped": 3,
+    "unresolved": 0
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 8,
+        "ok": 1,
+        "updated": 0,
+        "skipped": 3,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": []
+}

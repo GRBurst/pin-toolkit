@@ -14,7 +14,7 @@ use pin_core::plugin::{DynPlugin, Finding, KindSet};
 use pin_core::report::{Report, Row, Status};
 use pin_core::run::{Ctx, ResolverEnv, UpdatePolicy, now_unix};
 use pin_core::text::LineIndex;
-use pin_gitlab_ci::discover::{PinTarget, discover};
+use pin_gitlab_ci::discover::{HelmVersion, PinTarget, discover};
 use pin_gitlab_ci::{GitlabCi, KINDS};
 use wiremock::matchers::path_regex;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -553,9 +553,33 @@ pub struct Insertion {
 /// comment (`"  # …"`, no newline) — which needs a row on the line —
 /// or, with an `updated` row on the line, the original with its version
 /// comment item replaced (M4b-2: an updated pinned ref rewrites its
-/// comment item; both sides single items).
-/// `Err` describes the mismatch.
-pub fn line_diff(o_line: &str, e_line: &str, rows: &[&Row]) -> Result<Option<Insertion>, String> {
+/// comment item; both sides single items). When that fails, ONE of
+/// `swaps` (`(new, old)`, M7: an updated chart's `--version` token, which
+/// may sit on another line than its row) is reverted first, once.
+/// `Err` describes the mismatch (without a swap).
+pub fn line_diff(
+    o_line: &str,
+    e_line: &str,
+    rows: &[&Row],
+    swaps: &[(String, String)],
+) -> Result<Option<Insertion>, String> {
+    let plain = line_diff_one(o_line, e_line, rows, None);
+    if plain.is_ok() {
+        return plain;
+    }
+    swaps
+        .iter()
+        .find_map(|s| line_diff_one(o_line, e_line, rows, Some(s)).ok())
+        .map_or(plain, Ok)
+}
+
+/// [`line_diff`] with at most one version swap reverted after the rows.
+fn line_diff_one(
+    o_line: &str,
+    e_line: &str,
+    rows: &[&Row],
+    swap: Option<&(String, String)>,
+) -> Result<Option<Insertion>, String> {
     let mut l = e_line.to_string();
     for r in rows {
         let new = r.new.as_deref().ok_or("row without `new`")?;
@@ -563,6 +587,12 @@ pub fn line_diff(o_line: &str, e_line: &str, rows: &[&Row]) -> Result<Option<Ins
             return Err(format!("row `new` {new:?} not in edited line {e_line:?}"));
         }
         l = l.replacen(new, &r.old, 1);
+    }
+    if let Some((new, old)) = swap {
+        if !l.contains(new.as_str()) {
+            return Err(format!("swap {new:?} not in edited line {e_line:?}"));
+        }
+        l = l.replacen(new.as_str(), old, 1);
     }
     if l == o_line || comment_item_replaced(o_line, &l, rows) {
         return Ok(None);
@@ -608,14 +638,39 @@ fn comment_item_replaced(o_line: &str, l: &str, rows: &[&Row]) -> bool {
         })
 }
 
+/// The `(new, old)` version swaps of the `updated` helm-oci rows, from their
+/// reasons: `--version {old} -> {new}`, or the moved form
+/// `tag moved: {old} was …; updated to {new}` (M7.T23: the moved reason
+/// replaces the `--version` one).
+pub fn helm_version_swaps(report: &Report) -> Vec<(String, String)> {
+    report
+        .results
+        .iter()
+        .filter(|r| r.kind == pin_gitlab_ci::HELM_OCI && r.status == Status::Updated)
+        .filter_map(|r| {
+            let reason = r.reason.as_deref()?;
+            let (old, new) = match reason.strip_prefix("--version ") {
+                Some(rest) => rest.split_once(" -> ")?,
+                None => {
+                    let rest = reason.strip_prefix("tag moved: ")?;
+                    let (old, _) = rest.split_once(" was ")?;
+                    (old, rest.rsplit_once("; updated to ")?.1)
+                }
+            };
+            Some((new.to_string(), old.to_string()))
+        })
+        .collect()
+}
+
 /// Edits touch only reference bytes: same line count, and every line passes
-/// [`line_diff`] against the rows (pinned/updated) reported for it. Returns
-/// the insertion found on each line.
+/// [`line_diff`] against the rows (pinned/updated) reported for it and the
+/// file's [`helm_version_swaps`]. Returns the insertion found on each line.
 pub fn check_byte_exact(
     o: &str,
     e: &str,
     report: &Report,
 ) -> Result<Vec<Option<Insertion>>, String> {
+    let swaps = helm_version_swaps(report);
     let ol: Vec<&str> = o.split_inclusive('\n').collect();
     let el: Vec<&str> = e.split_inclusive('\n').collect();
     if ol.len() != el.len() {
@@ -630,7 +685,9 @@ pub fn check_byte_exact(
                 r.line == i + 1 && (r.status == Status::Pinned || r.status == Status::Updated)
             })
             .collect();
-        out.push(line_diff(o_line, e_line, &rows).map_err(|m| format!("line {}: {m}", i + 1))?);
+        out.push(
+            line_diff(o_line, e_line, &rows, &swaps).map_err(|m| format!("line {}: {m}", i + 1))?,
+        );
     }
     Ok(out)
 }
@@ -743,10 +800,12 @@ pub async fn plan_once(f: &Fakes, name: &str, text: &str, mode: Mode) -> Vec<Fin
 /// P-span (review L7): the edits of `findings` are tied to the spans
 /// `discover(o)` reports, then must produce `e1`.
 ///
-/// - an edited finding has exactly one replacement; it is exactly the span
-///   of a discovered target on the finding's line, and `o[span] == old`;
-///   plus at most one more (M4b-2, an updated pinned ref): exactly the
-///   [`version_comment`] range after that span;
+/// - an edited finding has exactly one replacement that is exactly the span
+///   of a discovered target on the finding's line (found BY SPAN, not by
+///   position: M7, `--version 1.0.0 oci://…` edits the version first), and
+///   `o[span] == old`; plus at most one more: exactly the
+///   [`version_comment`] range after that span (M4b-2, an updated pinned
+///   ref), or the target's `--version` span (M7, an updated chart);
 /// - finding ↦ target is injective (no target is replaced twice);
 /// - every insertion sits at the end of the finding's line, starts with
 ///   `"  # "` and has no `\n`;
@@ -766,33 +825,58 @@ pub fn check_spans(o: &str, e1: &str, findings: &[Finding]) -> Result<(), String
         }
         let at = format!("line {}", f.line + 1);
         let reps: Vec<&Splice> = f.edits.iter().filter(|s| s.start != s.end).collect();
-        let (r, item) = match reps[..] {
-            [r] => (r, None),
-            [r, c] => (r, Some(c)),
+        let target_of = |r: &Splice| {
+            targets
+                .iter()
+                .position(|t| t.line() == f.line && t.start() == r.start && t.end() == r.end)
+        };
+        let Some((ri, ti)) = reps
+            .iter()
+            .enumerate()
+            .find_map(|(ri, r)| Some((ri, target_of(r)?)))
+        else {
+            return Err(format!(
+                "{at}: replacement {} is not the span of a discovered target on this line",
+                reps.iter()
+                    .map(|r| format!("{}..{}", r.start, r.end))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        };
+        let r = reps[ri];
+        let others: Vec<&Splice> = reps
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != ri)
+            .map(|(_, s)| *s)
+            .collect();
+        let version_span = match &targets[ti] {
+            PinTarget::HelmOci {
+                version:
+                    Some(HelmVersion {
+                        span: Some((s, e)), ..
+                    }),
+                ..
+            } => Some(*s..*e),
+            _ => None,
+        };
+        match others[..] {
+            [] => {}
+            [c] if version_comment(o, &lines, f.line, r.end) == Some(c.start..c.end) => {}
+            [c] if version_span == Some(c.start..c.end) => {}
+            [c] => {
+                return Err(format!(
+                    "{at}: second replacement {}..{} is neither the version comment item nor the `--version` span",
+                    c.start, c.end
+                ));
+            }
             _ => {
                 return Err(format!(
                     "{at}: {} replacements, expected exactly one",
                     reps.len()
                 ));
             }
-        };
-        if let Some(c) = item
-            && version_comment(o, &lines, f.line, r.end) != Some(c.start..c.end)
-        {
-            return Err(format!(
-                "{at}: second replacement {}..{} is not the version comment item",
-                c.start, c.end
-            ));
         }
-        let Some(ti) = targets
-            .iter()
-            .position(|t| t.line() == f.line && t.start() == r.start && t.end() == r.end)
-        else {
-            return Err(format!(
-                "{at}: replacement {}..{} is not the span of a discovered target on this line",
-                r.start, r.end
-            ));
-        };
         if let Some(prev) = claimed[ti].replace(i) {
             return Err(format!(
                 "{at}: target {}..{} is replaced by two findings (#{prev} and #{i})",

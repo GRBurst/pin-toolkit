@@ -1,0 +1,36 @@
+---
+source: crates/pin-gitlab-ci/tests/fixture_snapshots.rs
+expression: visible(&edited)
+---
+# helm-oci (C5): script lines that pull OCI charts.
+variables:
+  CHART: oci://ghcr.io/org/charts/app
+
+deploy:
+  before_script:
+    - helm registry login ghcr.io -u "$REG_USER" -p "$REG_PASS"
+  script:
+    - helm upgrade --install app oci://ghcr.io/org/charts/app@sha256:57a769dd2da9004dd3092b3c90116c4559345e10364b1b4af57c92fae8f0b5e3 --version 1.0.0 -n prod
+    - helm template demo oci://ghcr.io/org/charts/app:1.1.0@sha256:fec07d415809563b239abe8a02d1a78ca9cd2ee15c4cc360825942a9a44d8555 > out.yaml
+    - 'helm pull oci://ghcr.io/org/charts/lib@sha256:61b03c43b3d600982ae336add63a33b4f06312984d63a61998f1d168d1e632a6 --version "0.1.0" --untar'
+    - helm show values oci://ghcr.io/org/charts/app:2.0.0@sha256:acc623380eb2ec39aa93d53e0787f1c3a1d4be1cb0f152859b879827cae3fb11
+    - X=1 helm install x "oci://ghcr.io/org/charts/app@sha256:57a769dd2da9004dd3092b3c90116c4559345e10364b1b4af57c92fae8f0b5e3" --version=1.0.0 && echo done
+    - |
+      helm upgrade --install app \
+        oci://ghcr.io/org/charts/app@sha256:fec07d415809563b239abe8a02d1a78ca9cd2ee15c4cc360825942a9a44d8555 \
+        --version 1.1.0 \
+        --wait
+    - >
+      helm template folded
+      oci://ghcr.io/org/charts/app:1.0.0@sha256:57a769dd2da9004dd3092b3c90116c4559345e10364b1b4af57c92fae8f0b5e3
+    - helm install y oci://ghcr.io/org/charts/app --version ~1.2
+    - helm install z oci://ghcr.io/$ORG/charts/app --version 1.0.0
+    - helm install w $CHART --version 1.0.0
+    - helm push app-1.0.0.tgz oci://ghcr.io/org/built
+    - helm push lib-0.1.0.tgz oci://ghcr.io/$ORG/charts
+    - docker run --rm alpine/helm pull oci://ghcr.io/org/charts/app --version 1.0.0
+    - echo "helm install q oci://ghcr.io/org/charts/app"  # not a helm command
+  after_script:
+    - helm pull oci://ghcr.io/org/charts/lib@sha256:1111111111111111111111111111111111111111111111111111111111111111
+    - helm template smoke oci://ghcr.io/org/built/app --version 1.0.0
+    - helm pull --version 1.0.0 oci://ghcr.io/org/charts/app@sha256:57a769dd2da9004dd3092b3c90116c4559345e10364b1b4af57c92fae8f0b5e3
