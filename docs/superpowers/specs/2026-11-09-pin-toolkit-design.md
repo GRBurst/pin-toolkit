@@ -2,7 +2,9 @@
 
 Status: approved by owner 2026-11-10; revised 2026-11-10 with four owner changes (O5–O8 in [§13](#13-owner-answers)):
 no compatibility layer, parser-based YAML discovery (spike S2 done: adopt with caveats, §6.9), real use
-(DF1) before Helm with a smaller config first, lazy feature-gated resolvers. M4b-1 merged (0e2047b); M4b-2 built (branch `m4b2`, D75–D77); M4b-3 built (branch `m4b3`, D80–D85: moved-tag guard, release dates, §6.10); next: M7.
+(DF1) before Helm with a smaller config first, lazy feature-gated resolvers. M4b-1 merged (0e2047b); M4b-2 built (branch `m4b2`, D75–D77); M4b-3 built (branch `m4b3`, D80–D85: moved-tag guard, release dates, §6.10); K built (branch `k-config`,
+plan `docs/plans/k-config-consolidation.md`, D100–D130: one keys registry, kebab-case keys, strict uniform parsing,
+`config check`/`config schema`, README Settings reference and Security; §7.1 as built); next: M7 (rebased onto K).
 Date: 2026-11-09. Supersedes the "Helm chart pinning — separate tool" note in
 `2026-11-01-pin-ci-design.md`. That spec describes the `pin-ci` behaviour the restructure starts
 from; pin-toolkit promises no compatibility with it (D33).
@@ -133,6 +135,13 @@ same value `helm pull` prints.
 | H3 | `values-image` | map `image: {registry?, repository, tag\|version, digest?}` | OCI | an existing `digest:` key is filled (`digest: sha256:<d>`) and the tag kept. **No `digest:` key → `tag: "1.2.3@sha256:<d>"` by default** (O2, owner); opt-out `plugins.helm.values.tag-digest = false` → `skipped (no digest key)` | empty `tag` (chart uses `appVersion`) → skipped. `sha:`/`imageDigest` variants → skipped (later). Whether the chart's templates honour `digest` cannot be known from values alone | M8a |
 | H4 | `helmfile-release` | `releases[]`/`templates{}` `{chart: repo/name\|oci://…, version}` + `repositories[]` (`oci: true` ⇒ OCI) | IDX / OCI | `version: 1.2.7  # ~1.2`. OCI opt-in (`helmfile.oci-digest`): `version: 1.2.7@sha256:<d>` | local charts, `{{ }}` values → skipped. Writing `helmfile.lock` → no, report follow-up `helmfile deps`. OCI digest needs a helmfile release that contains PR #2398 (merged 2026-02-12) | M8c |
 | H5 | — | `Chart.lock`, `helmfile.lock`, index `digest` of a `.tgz` | — | never written | Helm reads no chart-content digest from Chart.yaml or helmfile | — |
+
+**M8 note (K, owner O8, D120):** the repository keys `plugins.helm.values.tag-digest` and
+`plugins.helm.helmfile.oci-digest` were removed until the kinds that read them exist (setting them is an
+unknown-field error). Their meaning, for M8a/M8c to re-add (with registry rows): `values.tag-digest` (bool,
+default `true`, O2) — an H3 map image without a `digest:` key gets `tag: "1.2.3@sha256:<d>"`; `false` →
+`skipped (no digest key)`. `helmfile.oci-digest` (bool, default `false`) — an H4 OCI release is written as
+`version: 1.2.7@sha256:<d>` only when `true` (needs helmfile with PR #2398).
 
 Helm facts: dependency `version` is a Masterminds semver constraint (`~ ^ x * >= < - ||`). The
 highest stable version that matches wins, and prereleases are excluded unless the constraint names
@@ -681,8 +690,13 @@ tests `crates/pin-toolkit/tests/moved_tags.rs` end to end.
 `built-in defaults < global ($XDG_CONFIG_HOME or ~/.config)/pin-toolkit/config.toml, also on macOS < repo .pin-toolkit.toml (git root, or --config / PIN_TOOLKIT_CONFIG) < env PIN_TOOLKIT_* < CLI`
 
 Format is TOML. A `version = 1` key is required. Unknown keys are errors, which catches typos.
-Merge rules: tables deep-merge, scalars take the higher layer, `files` lists are **replaced** by the
-higher layer, `ignore` lists **concatenate**. `--no-config` skips the global and repo files.
+Merge rules are per type and stated once, in the registry (`pin_core::keys::KEYS`, column Merge of the
+README [Settings reference](../../../README.md#settings-reference); K, D100): scalars take the higher layer;
+`hosts`, `plugins.<id>.files`, `plugins.gitlab-ci.gitlab-hosts`, `plugins.helm.aliases` and `moved-tags.rules`
+are **replaced** whole by the higher layer; `plugins.<id>.ignore` lists **concatenate**;
+`plugins.gitlab-ci.image-paths` concatenates without duplicates; `plugins.<id>.kinds` merges **per key**. (Before
+K this sentence said "tables deep-merge", which was wrong for `hosts` and the helm aliases.) `--no-config` skips
+the global and repo files.
 
 Smaller config first (D35): M5d implements `defaults < repo < env < CLI` with the full repo schema
 below; M5e' (done) inserted the global layer, `[hosts]` and `config show --origin`. The security rule (§7.3)
@@ -691,17 +705,16 @@ from env only, to the primary host (D31); `CI_JOB_TOKEN` only to `CI_SERVER_HOST
 
 ```toml
 version = 1
-[update]       # pin is the default; these mirror --update/--update-major/--min-age-days
-enabled = false
-major = false
-[release_age]
-min_days = 0
-unknown = "allow"
-releases = true     # M4b-3, D83: GitLab Releases API dates under the guard
-undated = "unknown" # M4b-3, D84: "unknown" | "commit-date"
-[moved_tags]        # M4b-3, D80/D81 (§6.10); repo, env, CLI only
-git_exact = "block"
-image_exact = "warn"
+[pin]               # K (D102): the former [update] and [release_age] keys; pinning is the default
+update = false                  # = --update / --no-update
+update-major = false            # = --update-major / --no-update-major
+min-age-days = 0                # = --min-age-days
+release-age-unknown = "allow"   # "allow" | "block"
+release-age-releases = true     # M4b-3, D83: GitLab Releases API dates under the guard
+release-age-undated = "unknown" # M4b-3, D84: "unknown" | "commit-date"
+[moved-tags]        # M4b-3, D80/D81 (§6.10); repo, env, CLI only
+git-exact = "block"
+image-exact = "warn"
 floating = "quiet"
 rules = [{ match = '^docker\.io/library/', action = "quiet" }]   # ordered, first match wins
 [walk]              # DF1, D63; also allowed in the global file
@@ -716,9 +729,8 @@ kinds = { image = true, service = true, component = true, include = true, helm-o
 [plugins.helm]
 run = true
 kinds = { chart-dependency = true, values-image = true, helmfile-release = true }
-values = { tag-digest = true }           # O2: default on, opt-out per repo
-helmfile = { oci-digest = false }
-aliases = { stable = "https://charts.helm.sh/stable" }   # name → URL only, never credentials
+aliases = { stable = "https://charts.helm.sh/stable" }   # name → URL only (https, http or oci), never credentials
+# The helm `values` and `helmfile` option tables were removed by K until M8 (owner O8, D120); §4 H3/H4 keep their meaning.
 ```
 
 **As built (M5d, T-D4–T-D7):**
@@ -823,15 +835,63 @@ aliases = { stable = "https://charts.helm.sh/stable" }   # name → URL only, ne
   `moved-tags.accept`; after `json` the line `verbosity`. Defaults `true`, `unknown`, `block`, `warn`,
   `quiet`, `[]`, `false`, `default`.
 
+**As built (K, config consolidation; plan `docs/plans/k-config-consolidation.md`, D100–D130):**
+- One registry, `pin_core::keys::KEYS` (D100–D102): per key its kebab-case name, env variable, flags, kind
+  with bounds or values, default, layers (G global, R repo, E env, C CLI), security class (C credential
+  binding, T trust, L leak-capable, P supply-chain guard, R resource cap), merge rule, `config show` mode and
+  a one-line doc. The known env names, the repository file's global-only list, `--help`, `config show`, the
+  schema metadata, the README tables and the HM nix check derive from it, each with a drift test; defaults
+  printed elsewhere (the runtime fold via `config show`, README `# default` lines, HM option texts) are
+  compared by `defaults_match_registry` (D130).
+- Renamed without compatibility layer or hints (owner O2/O7): `[update] enabled|major` and `[release_age]
+  min_days|unknown|releases|undated` → `[pin] update`, `update-major`, `min-age-days`, `release-age-unknown`,
+  `release-age-releases`, `release-age-undated`; `[moved_tags] git_exact|image_exact|floating|rules` →
+  `[moved-tags] git-exact|image-exact|floating|rules`; `PIN_TOOLKIT_MOVED_*` → `PIN_TOOLKIT_MOVED_TAGS_*`. An old
+  file key is an unknown field (exit 2); an old env name gets the unknown-variable warning. The helm `values`
+  and `helmfile` tables are gone (O8, D120). `tests/key_names.rs` guards against old names in production
+  sources, `nix/*.nix` and README.md (D122).
+- New keys: global-only `gitlab-host` (O4, D109) and seven `[limits]` network knobs `http-timeout-secs`,
+  `helper-timeout-secs`, `retry-attempts`, `retry-base-ms`, `retry-cap-ms`, `retry-budget-secs`,
+  `retry-after-max-secs` (O5, D110, D111; env variables, no flags). Global-only keys: `concurrency`,
+  `gitlab-host`, `hosts`, `json`, `limits`. Bool flags come in pairs `--x`/`--no-x`, last wins (D113).
+- Parsing (O6/O9, D104–D106): env bools `true`, `false`, `1`, `0` in any case; enums exact lowercase;
+  integers through one bounded validator on every layer (numeric flags too); `concurrency` 1..=256. `*-env`
+  values are variable names (grammar, at most 64 characters, no secret prefix) and never a job-scoped CI
+  secret (D127). Control characters are rejected in keys and string values of both files (D126).
+- Messages name keys, never values (D125); TOML syntax errors of every config file are
+  `{message} at line L, column C` without the source line (D124).
+- `config check [--global|--repo] FILE` (offline, default `--repo`, prints `{file}: ok`, the run's parse
+  functions and messages; D114) and `config schema [--global|--repo]` (D115, D116; committed at
+  `crates/pin-toolkit/schemas/{global,repo}.schema.json`, drift-tested); both reject `--only`/`--skip`.
+- `config show` is TOML (D117): quoted values and host segments
+  (`hosts."gitlab.example.com".kind = "gitlab"`), meta lines as comments (`# config.repo-file = …`,
+  `# moved-tags.accept = false`, `# verbosity = "default"`).
+- `--help` lines come from the registry (`--response-mib` says `default 32`) and end with the security
+  notice (D112, D123); README `## Security` lists what leaves the machine, to whom, and what limits it.
+- In a CI job (`CI_SERVER_HOST` set) the global file's `gitlab-host` is ignored, with one warning naming both
+  hosts when they differ (D109, security review M1).
+- Weakening warnings (D128; they replace the M4b-3 text above): every run prints on stderr (never on stdout
+  or in JSON) one `pin-toolkit: warning: {VAR or --flag} weakens {key} below the defaults and config files`
+  per guard key (class P with an env or CLI layer: `pin.min-age-days`, `pin.release-age-unknown`,
+  `pin.release-age-undated`, `moved-tags.git-exact`, `moved-tags.image-exact`, `moved-tags.floating`,
+  `moved-tags.accept`) whose winning env or CLI value is weaker than the value of the defaults and files.
+- `--only` naming a plugin with `run = false`: one stderr note, exit unchanged (D129).
+- HM module: typed, closed options for the global set; `config check --global` at build time (D119);
+  `hmMatchesSchema` compares it with the committed global schema in `nix flake check`.
+
 ### 7.2 Where settings may live
 
-| Setting | Global (HM) | Repo | Env / CLI |
-|---|---|---|---|
-| `plugins.<p>.run`, `kinds`, `files`, `ignore`, `update`, `release_age`, `moved_tags` (M4b-3), plugin options | default | ✓ overrides, so CI and local runs agree | ✓ |
-| `concurrency`, output format | ✓ | — | ✓ |
-| **`[limits]`**: `tag-list-pages` (1–100000, default 1000), `tag-list-mib` (1–4096, default 64), `response-mib` (1–4096, default 32): the caps of a tag list and of a response (D79) | **✓ only** | ✗ (exit 2) | ✓ (`PIN_TOOLKIT_TAG_LIST_PAGES`, `PIN_TOOLKIT_TAG_LIST_MIB`, `PIN_TOOLKIT_RESPONSE_MIB`; `--tag-list-pages`, `--tag-list-mib`, `--response-mib`) |
-| **`[hosts]`**: GitLab hosts that may receive tokens, which env var holds each token, helm repo URL → credential env names, CA file, registry aliases/mirrors | **✓ only** | ✗ (exit 2) | ✓ (`--gitlab-host`, `CI_SERVER_HOST`) |
-| secrets | never | never | env and the files of the registry credential-tier table (§7.3 as built, D67: T1 env, T2 `$REGISTRY_AUTH_FILE`, `$DOCKER_CONFIG/config.json`, T3 containers `auth.json`, `~/.docker/config.json`) plus the credential helpers they name (D68); `$HELM_REGISTRY_CONFIG`, `$HELM_REPOSITORY_CONFIG` |
+Where each key may live (layers G/R/E/C), with its env variable, flags, default, bounds, merge rule and
+security class, is stated once, in the registry `pin_core::keys::KEYS`, and rendered as the README
+[Settings reference](../../../README.md#settings-reference), which a test compares with the registry (K;
+config review M10: the table that stood here restated defaults and bounds by hand). In short: `[pin]`,
+`[moved-tags]` and `[plugins.<id>]` are repository settings (the global file rejects them as unknown keys);
+`concurrency`, `json`, `gitlab-host`, `[limits]` and `[hosts]` are global-only (a repository file that sets
+them exits 2); `walk.gitignore` may be in both; env variables and flags follow the registry. Secrets are
+never in a config file: they come from env and the files of the registry credential-tier table (§7.3 as
+built, D67: T1 env, T2 `$REGISTRY_AUTH_FILE`, `$DOCKER_CONFIG/config.json`, T3 containers `auth.json`,
+`~/.docker/config.json`) plus the credential helpers they name (D68); `$HELM_REGISTRY_CONFIG`,
+`$HELM_REPOSITORY_CONFIG`.
 
 **As built (reg-tags-cap, D79):** the `[limits]` table is global-only, with the same layering as `concurrency`
 (global < env < CLI, per key). Bounds are checked where each source is read; an out-of-range or non-numeric value
@@ -1208,6 +1268,7 @@ S ≈ 1–2 tasks, M ≈ 3–4, L ≈ 5+. Each milestone gets its own plan in `d
 | F3 | **done** (branch `f3`, F3.T1–T5 + review fixes; D74): native TLS roots + `SSL_CERT_FILE`/`SSL_CERT_DIR` + per-host `ca-file` (§8.4 as built); its `CI_JOB_TOKEN` half moved to M5d (D37) | S (built as M) | yes, documented |
 | M4b-2 | done (branch `m4b2`, commits `M4b2.T1`…`M4b2.T17`; D75–D77): component/include `--update` (GitLab tag list, all pages, `order_by=version` requested but not relied on), comment-aware re-pin from the version comment (`existing_comment`/`version_comment`), verify in `--check` (D14), GitLab tag `created_at` for release age, version comment appended after an existing comment (G1 review M2) | M | yes |
 | M4b-3 | done (branch `m4b3`, commits `M4b3.T1`…`M4b3.T26` and `M4b3.T13-fix`; D80–D85; plan `docs/plans/m4b3-moved-tag-guard.md`): moved-tag guard (exact/floating, block/warn/quiet, rules, `--accept-moved`, `-v`), GitLab Releases API dates and `release_age.undated`, Q3 text; T13 security-review fixes (registry digest header validated, release date max with the tag date, 403 text, class of prefixed versions) | M | yes |
+| K | done (branch `k-config`, K.T1–K.T26; D100–D130; plan `docs/plans/k-config-consolidation.md`; security review `.superpowers/sdd/2026-11-14-config-review/security-review.md`): config consolidation — keys registry, kebab-case rename, strict parsing, `config check`/`config schema`, TOML `config show`, README Settings reference and Security, typed HM module (§7.1 as built) | L | yes: renamed keys and env variables (no hints, owner O2/O7), stricter values |
 | M7 | gitlab-ci `helm-oci` (C5): script-line shell tokenizer, OCI chart resolver (`+`→`_`, Accept, helm config mediaType check) | M | new kind |
 | M8a | helm plugin skeleton + values images (H2, H3 digest-key form, O2) on `core::yaml` with template masking (§6.9) | M–L | new plugin |
 | M8b | Chart.yaml/requirements deps (H1): `HelmRepoClient` (pin-core feature `helm-repo`; index.yaml, gzip, per-run cache, relative `urls`), OCI chart tags, `ver::semver` constraints, follow-ups | L | new kind |
@@ -1216,7 +1277,7 @@ S ≈ 1–2 tasks, M ≈ 3–4, L ≈ 5+. Each milestone gets its own plan in `d
 | later | C6 classic `helm … repo/chart`, `sha:` value keys, template scan for `tag-digest`, `--refresh-lock` (shells out to `helm dependency update`), `include:integrity`, `doctor` subcommand (§14.1 follow-ups) | — | — |
 
 Order (D34): M4b-1 ✓ → S2 ✓ → M5a ✓ → M5b ✓ → M5c ✓ → M5c-y ✓ → M5d ✓ → M5f ✓ → M5e' ✓ → M6 ✓ → **DF1** → G1 ✓ → F3 ✓ →
-M4b-2 ✓ → M4b-3 ✓ → M7 → M8a → M8b → M8c → M9. Real use comes before Helm (owner, 2026-11-10): what dogfooding finds
+M4b-2 ✓ → M4b-3 ✓ → K ✓ → M7 → M8a → M8b → M8c → M9 (K before M7's user-visible parts: owner, config review O3). Real use comes before Helm (owner, 2026-11-10): what dogfooding finds
 shapes the core before the helm plugin builds on it. GitLab first (owner); distribution right after
 the minimal binary, so dogfooding uses the real install path. M5f precedes M5e' because M6 needs the
 GitHub repo, and M5e' precedes M6 because the HM module writes the global config.
@@ -1324,6 +1385,37 @@ GitHub repo, and M5e' precedes M6 because the HM module writes the global config
 | D84 | Still-undated tags: `release_age.undated = "unknown"` (default: `release_age.unknown` decides) or `"commit-date"` (the tag list's `commit.committed_date`, no extra request; author-controlled, hence opt-in). Precedence (T13 review M1, orchestrator): a release present → max(tag `created_at`, release date); else tag `created_at` → commit date (opt-in) → `release_age.unknown`. Env `PIN_TOOLKIT_RELEASE_AGE_RELEASES`, `PIN_TOOLKIT_RELEASE_AGE_UNDATED` | owner Q2, C5; main (M1) | the commit date can make a fresh tag look old |
 | D85 | Q3: a pinned SHA's one-word comment that names no tag or branch fails as before, with the reason extended: `{client text} — the comment "# {v}" after a pinned SHA is read as its version (--update would overwrite it); correct it, or move the note to its own line` (only for not-found; `git::REF_NOT_FOUND` is the one source of the client's text) | owner Q3 | loud and self-explaining |
 | D99 | Host normalisation (M5e' carry-over; D86–D98 are reserved for the M7 plan): a host that picks a credential or decides trust is ASCII-lowercased once where it enters (`pin_core::run::normalise_host`: `to_ascii_lowercase`, `:port` kept, no Unicode folding) — `[hosts]` keys at load (two keys equal after lowercasing → config error, exit 2: ``duplicate host in hosts: `{first}` and `{second}` (host names are case-insensitive)``), `--gitlab-host`/`PIN_TOOLKIT_GITLAB_HOST`/`GITLAB_URI`/`CI_SERVER_HOST`/`gitlab-hosts` in `GitlabEnv::from_vars` (after the validity check, so errors echo the value as given), a queried host in `GitlabEnv::{enabled, auth_source}` and `Ctx::gitlab_{resolve,tags,releases}` (component hosts from CI files: client, credential and memo key), the host part of `auths`/`credHelpers` keys and of every registry lookup (`oci::creds::canonical_host`; a repository path after the host keeps its case; within one auth file a lowercase-host key beats a case variant of it in the host step, the repository step and `credHelpers`, as before D99 when case variants never matched — review L2), and the host segment (before the first `/`) of the full reference that moved-tag rules (D81) match (`moved::rule_subject`; path, name and tag as written): a component's host as spelled in the file and an include's configured primary host are both matched lowercased, so a rule cannot be bypassed by the host's spelling — write rules with lowercase hosts (review L3). Image hosts were already lowercase-only (`invalid registry host`); the TLS `ca-file` lookup already was case-insensitive (D74). File text is never rewritten: rows, reasons and written pins keep the file's spelling (`host not enabled: GitLab.Example.com`); the D45 reason keeps its format and names the normalised host. Unchanged: non-ASCII hosts (rejected by `valid_gitlab_host` and the image grammar; a component host is compared as given, e.g. U+212A never matches `k`), a trailing dot (`gitlab.com.` is invalid config and another name in a CI file) | main (host-norm brief) | DNS names are case-insensitive: a case variant of host A is A, so it gets A's credential and nothing else does; one normalisation at the edge instead of scattered `eq_ignore_ascii_case` |
+| D100 | Keys registry `pin_core::keys`: `KEYS: &[Key]` (name, env, flags, kind with bounds or values, default, layers, security class, merge rule, `config show` mode, one-line doc), `keys::name::*` constants for every text that names a key, and the default/bound constants the runtime uses (`Limits`, `RetryPolicy`, `GitlabEnv`, concurrency) | main (K plan, decision 1) | pin-core texts (moved, age, gitlab, decide) need key names and defaults live in pin-core; pin-toolkit depends on pin-core, not the reverse. A pin-toolkit registry would leave pin-core with its own literals (two sources) |
+| D101 | The registry is data; the renderers (help, show, schema, env parsing) live in pin-toolkit; the README renderer is test-only | K plan | pin-core stays free of CLI/doc concerns; README rendering is a drift check, not a feature (rejected: a `config keys --markdown` subcommand) |
+| D102 | Key names per K plan §D.1: kebab-case everywhere; the `[pin]` scalars (`update`, `update-major`, `min-age-days`, `release-age-unknown`, `release-age-releases`, `release-age-undated`; P's names) replace `[update]`/`[release_age]`; `[moved-tags]` with `git-exact`, `image-exact`, `floating`, `rules` replaces `[moved_tags]`; `own` and `[[pin.rules]]` stay with P. No compatibility layer and no rename hints | owner O2, O3, O7 | one rename in one go; renaming only snake → kebab inside the old tables would need a second rename when P lands |
+| D103 | Leaf rule: env = `PIN_TOOLKIT_` + SCREAMING(leaf), prefixed by the table for `moved-tags` (`PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT`); flag = `--leaf`, bools `--x`/`--no-x`. Exceptions: env `config.repo-file` → `PIN_TOOLKIT_CONFIG` (`keys::ENV_EXCEPTIONS`); flags of `moved-tags.accept`, `verbosity`, `config.repo-file`, `plugins.<id>.kinds.<kind>`, `plugins.gitlab-ci.image-paths` (`keys::FLAG_EXCEPTIONS`) | K plan, config review M5 | tested as a property; free naming per key drifts |
+| D104 | Strict parsing (O6) in every layer: env bools `true`/`false`/`1`/`0` in any ASCII case; enums exact lowercase; file values keep their TOML types; integers through one bounded validator, numeric flags included (parsed as strings, so clap never echoes them and `+5` is rejected; security review L1) | owner O6 | one validator per kind; `yes`/`no`/`on`/`off` existed in no other layer |
+| D105 | `concurrency` 1..=256 on every layer; `0` rejected | owner O9 | clamping 0 → 1 silently (pin-core's clamp stays as defence) |
+| D106 | `*-env` values: grammar `[A-Za-z_][A-Za-z0-9_]*`, at most 64 characters, no secret prefix (`glpat-`, `gldt-`, `glptt-`, `glrt-`, `gloas-`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `dckr_pat_`, `dckr_oat_`; the last two from security review L5); the message never repeats the value. The same rules guard the HM `envName` type and reach the schema (`pattern`, `maxLength`, `x-pin-secret-prefixes`), compared in nix (`hmMatchesSchema`). A host name with a secret prefix is refused too (security review N4) | K plan, config review M1/M6 | a pasted token would be echoed in an error and stay in a world-readable store file (HM writes it before any build-time check); the grammar alone lets `ghp_…` pass |
+| D107 | One host-key message for every kind: `invalid host in hosts at line L, column C (expected name[:port])` (no host text, D125) | config review M1 | "GitLab host" was wrong for `helm-repo`/`oci` bindings |
+| D108 | Helm alias URL (`plugins.helm.aliases.<name>`): scheme `https`, `http` or `oci`; no userinfo, query, fragment, whitespace or control characters. `http` stays for internal ChartMuseum/Nexus repositories; M8b never sends a credential to an `http` alias URL (§14.1) | main (K decision 6), config review M7 | https/oci only would break internal repositories |
+| D109 | `gitlab-host` is global-only (O4). Primary host: `--gitlab-host` > `PIN_TOOLKIT_GITLAB_HOST` > global `gitlab-host` > `GITLAB_URI` > `CI_SERVER_HOST` > `gitlab.com`. In a CI job (`CI_SERVER_HOST` non-empty) the global `gitlab-host` is ignored; if it differs from the host that wins, one stderr warning names both hosts. D37 unchanged | owner O4; main (K decisions 3 and 20, security review M1; the owner may veto the CI rule) | our own explicit setting beats ambient foreign variables; in CI no file may move the job's `GITLAB_TOKEN` away from the CI instance, as before K (the variables design ignores the global config in CI too) |
+| D110 | The O5 knobs are `[limits]` keys with self-describing leaves (`http-timeout-secs`, `helper-timeout-secs`, `retry-attempts`, `retry-base-ms`, `retry-cap-ms`, `retry-budget-secs`, `retry-after-max-secs`; bounds and defaults in the registry), env variables, no CLI flags. Fixed with reasons (README Fixed limits): redirect hop limit 10 and the https → non-https refusal, helper output caps, the YAML tab-retry budget, the bound maxima, the Docker Hub API bases | owner O5; main (K decision 2) | one global-only resource table; flags can be added later without a break |
+| D111 | The HTTP timeout applies per request in `Net::send` (`Request::timeout_mut`); the helper timeout via `ResolverEnv::creds()` → `Creds::with_helper_timeout` | K plan | covers every request without touching `oci/*` |
+| D112 | Help lines are set from `KEYS` with `Command::mut_arg`; the `Opts` doc comments are gone | K plan | `mut_arg` panics on an unknown id: a free drift detector, one text source |
+| D113 | Bool flag pairs `--json`/`--no-json`, `--update`/`--no-update`, `--update-major`/`--no-update-major`, `--gitignore`/`--no-gitignore` (clap `overrides_with`, last wins) | config review M4 | the usual `--x`/`--no-x` convention |
+| D114 | `config check [--global\|--repo] FILE`: default `--repo`, offline, no env or CLI layer, prints `{file}: ok`; the same parse functions and messages as a run (`config file not found: {file}` included). `config check` and `config schema` reject run-only flags (`--only`/`--skip`) like the other subcommands | main (K decisions 7, 18, 19) | the repository file is what users edit most; a separate validator would be a second error path |
+| D115 | Schema structure from schemars derives (workspace dependency); metadata patched from the registry: `description`, `default`, `minimum`/`maximum`, `enum`, `pattern`, `maxLength`, `x-pin-env`, `x-pin-flags`, `x-pin-layers`, `x-pin-class`, `x-pin-merge`, `x-pin-secret-prefixes` | main (K decision 4) | serde types are the truth for structure (`deny_unknown_fields`, tagged hosts), the registry for bounds: no second copy of either |
+| D116 | Schemas committed at `crates/pin-toolkit/schemas/{global,repo}.schema.json` (inside the crane fileset) and drift-tested; README documents `#:schema https://raw.githubusercontent.com/GRBurst/pin-toolkit/v<version>/crates/pin-toolkit/schemas/repo.schema.json` and `pin-toolkit config schema --repo` offline; no versioned `$id` | owner O10; main (K decision 5) | a root `schemas/` is outside the crane fileset; a versioned `$id` churns on every release |
+| D117 | `config show` prints TOML: values via `toml::Value`, key segments quoted when not bare, meta values (`config.*`, `moved-tags.accept`, `verbosity`) as `# key = value` comments, the origin as a `  # origin` suffix; control characters escaped | config review M2 | a copied line works in a file; a separate `--toml` mode would be two formats |
+| D118 | README drift tests and the old-name guard are cargo tests reading `../../README.md` and `../../nix/*.nix`; the crane fileset (`nix/common.nix`) has `../README.md` and `../nix` | main (K decisions 8, 13) | they run in `nix flake check` too, non-vacuously; cost: README and nix edits rebuild the crane test derivation |
+| D119 | HM module: typed options for the closed global set, no `freeformType`; `config check --global` at build when the build platform can run the binary; names, bounds, enums and the `*-env` rules compared with the committed global schema in nix | main (K decision 9), config review M6 | typos fail at evaluation; the build-time check replaces what `freeformType` gave |
+| D120 | Helm `values` and `helmfile` option tables removed until M8 (using them is an unknown-field error); `aliases` typed. Their meaning stays recorded in §4 (H3, H4) | owner O8 | no key without an effect |
+| D121 | The version pre-pass runs first, before the global-only pre-pass | K plan (config review L1) | an unsupported version should not be reported as a global-only key |
+| D122 | Old-name guard: a literal pattern list (K plan §D.6) over production sources (up to the first column-0 `#[cfg(test)]`), `nix/*.nix` and README.md; Rust identifiers are not matched | K plan (plan review H1) | catches stragglers and M7 texts at merge time |
+| D123 | `--help` ends with a short security notice: GitLab tokens per host (primary, `CI_SERVER_HOST`, a `[hosts]` binding), registry logins per stored host (docker credential chain, `DOCKERHUB_*` → Docker Hub, `GITHUB_TOKEN` → ghcr.io; also to the token service that host names), everything else anonymous; it links README `#security` | config review H4, plan review H2 | users read `--help` first |
+| D124 | TOML errors of every config file (global, repository, later group) read `{message} at line L, column C`, never toml's source excerpt; the text is escaped | main (K decision 12) | the excerpt can hold a token pasted under a typo'd key; repository files are printed in CI logs as well; one rule |
+| D125 | Echo rule: configuration messages may name keys, plugin and kind ids (only when shaped `[a-z0-9-]{1,32}`), helm alias names and host keys that passed validation, the expected type or bound, and the position (file line, env variable, flag); they never print a value from a file, an env variable or a flag (`{name}: expected true, false, 1 or 0`; `concurrency: expected an integer from 1 to 256`; a regex error kind without the pattern; `invalid glob in plugins.{id}.files: {why}`) | main (K decisions 14, 16–19) | names locate the problem; a value may be a pasted secret, and CI logs are widely readable |
+| D126 | Control characters are rejected in every key and string value of both config files (`{key path}: control characters are not allowed`) and in alias URLs; `config show`, TOML error texts and the unknown-variable warning escape them | main (K decision 20, security review L2; K.T19b) | a line break would forge lines in `config show`, stderr and CI logs |
+| D127 | No `[hosts]` binding (`token-env`, `username-env`, `password-env`) may name a job-scoped CI secret: `CI_JOB_TOKEN`, `CI_REGISTRY_PASSWORD`, `CI_DEPENDENCY_PROXY_PASSWORD`, `CI_DEPLOY_PASSWORD` (exit 2, the message names the key) | main (K decisions 20 L3 and 21 b) | those secrets belong to the CI instance only (D37) |
+| D128 | Weakening warnings compare with the lower layers: for every guard key (class P with an env or CLI layer) one `pin-toolkit: warning: {VAR or --flag} weakens {key} below the defaults and config files` when the winning env or CLI value is weaker than what defaults + global + repository give; the source that won is named, the value never. Weaker: a lower `min-age-days`; `allow` below `block`; `quiet` < `warn` < `block`; `--accept-moved`; `release-age-undated = "commit-date"` under `release-age-unknown = "block"` and `"unknown"` under `"allow"`. Replaces "weaker than the default" (M4b-3 final review L1) | main (K decision 21 a) | a CI variable that undoes a reviewed repository setting is exactly the case to name; values are not echoed (D125) |
+| D129 | `--only`/`PIN_TOOLKIT_ONLY` naming a plugin with `plugins.<id>.run = false`: one stderr note `plugin {id} is named by --only/PIN_TOOLKIT_ONLY but plugins.{id}.run = false: nothing ran for it`; exit code unchanged; `--only` still does not override `run` | main (K decision 21 c; docs review N4) | a silent no-op looked like success |
+| D130 | Defaults printed where they are not rendered from the registry — the runtime fold through `config show`, README `key = value  # default` lines, the `(default …)` texts of the HM options — are compared with `KEYS` by `defaults_match_registry` | main (K decision 21 f) | the fold's literals (`json`, `walk.gitignore`, `[pin]`, `moved-tags`) have no `keys::DEFAULT_*` constant yet (V/P `defaults.rs`) |
 
 ## 13. Owner answers
 
@@ -1341,10 +1433,29 @@ Open for the owner: retiring the oracle, decided after DF1 (D29).
 | O8 | (2026-11-10) `Ctx` shape | **Lazy, feature-gated resolvers in pin-core**, no extra crates | §6.2, D36 |
 | O9 | (2026-11-17) DF1 owner steps for gitlab.com | Before the first push: CI/CD and instance runners enabled on `GRBurst/pin-toolkit`; CI/CD configuration file left empty (default `.gitlab-ci.yml`); the project stays **public**; no CI/CD variables or tokens (`GITLAB_TOKEN`, `GITHUB_TOKEN`, `PIN_TOOLKIT_*` are not needed and would mask the job-token path). **Gate before the first push:** a CI Lint dry run (project CI Lint page, "Simulate a pipeline", or the API with a PAT with `api`) for `ref: main` and `ref: v0.1.0`; a rejected `spec:` header blocks every pipeline, including `dogfood` and `smoke` (code-review M3). Code reaches GitLab by the owner's direct push to `origin`; if that ever becomes a pull mirror, enable "Trigger pipelines for mirror updates". A pipeline can also be started by hand (Build → Pipelines → Run pipeline, `web` rule). After the first `main` push: `dogfood` and `smoke` green; `pin-report.json` summary pinned 0, ok 2, skipped 1, unresolved 0; the smoke log ends `smoke: OK`. On the next `v*` tag: `release-image` shows as delayed, then green (or Retry). If GitLab rejects the `spec:` header or the `$[[ … ]]` image: switch `release-image` to fallback B (D61) as a follow-up commit. After a release: `pin-toolkit --update .gitlab-ci.yml` bumps the dogfood image. Usage quotas: check per-job minutes after a week (estimate ≤ 1 min per job) | DF1, D60, D61 |
 
+Owner answers on the config review (2026-11-14; `.superpowers/sdd/2026-11-14-config-review/owner-decisions.md`), built in K.
+Principle (owner, O2/O7): once pin-toolkit has other users, every rename ships a "renamed to …" hint; K, with one user,
+breaks old names without hints.
+
+| # | Question | Owner answer | Affects |
+|---|---|---|---|
+| K-O1 | `--no-config`: skip the global file too (as built), or keep it (P §6.5)? | Keep as built: `--no-config` skips the global **and** the repository file; P §6.5 is fixed instead | K registry row `no-config`; V/P designs |
+| K-O2 | Env renames `PIN_TOOLKIT_MOVED_*` → `PIN_TOOLKIT_MOVED_TAGS_*` | Yes. "This tool is only used by me, so we can just break it. Later we should have renamed hints" | D102, D103 |
+| K-O3 | Milestone K (rename, registry, `config check`) before M7's user-visible parts, with P's `[pin]` scalar names | Yes; `[[pin.rules]]` stays in P's milestone | §10 order, D102 |
+| K-O4 | A global-only `gitlab-host` key | Yes, personal global config only (repository or group file → error) | D109 |
+| K-O5 | Configurable internal limits | Make configurable whatever a user may sensibly need (HTTP timeout, retries, backoff, budgets, helper timeout) with bounds; hostile-server safety caps stay fixed, each with its reason | D110, D111 |
+| K-O6 | Env value leniency (`yes`/`on`, any case) | One parser per type in every layer: bools `true/false/1/0` any case, enums exact lowercase | D104 |
+| K-O7 | Old `PIN_TOOLKIT_*` names | Break them (with K-O2): old file keys are unknown keys (exit 2), old env names fall under the unknown-variable warning; no hint machinery | D102 |
+| K-O8 | Helm keys without effect (`values`, `helmfile`) | Remove until M8; keep their meaning and decisions recorded | D120, §4 H3/H4 |
+| K-O9 | `concurrency` bounds | 1..=256, reject 0 | D105 |
+| K-O10 | Schema for editors | A JSON Schema file at each release tag plus `pin-toolkit config schema` offline | D115, D116 |
+
 ## 14. Left to the builder
 
 - Library picks: `ignore`/`globset` for walking, a hand-rolled `toml::Value` deep merge vs `figment` (no release since 2024-05), how the memo coalesces in-flight lookups, clap layout for subcommands plus argv[0].
-- Exact toolkit human-output spacing, and the `config show --origin` format. Optional JSON Schema for the config.
+- Exact toolkit human-output spacing, and the `config show --origin` format. ~~Optional JSON Schema for the config.~~
+  **Done in K (D115, D116):** `pin-toolkit config schema [--global|--repo]`, committed schemas under
+  `crates/pin-toolkit/schemas/`.
 - Refining the default globs. Per-kind skip-reason wording (stable once released).
 - Verify before coding: helm/helm#32133 status. The first helmfile release containing PR #2398 (may flip D23). GitLab `include:integrity`. Whether Helm's registry login falls back to `~/.docker/config.json`.
 - Helm repo credential env naming (the global config binds URL → env var names; `repositories.yaml` is matched by URL).
@@ -1396,7 +1507,7 @@ Open for the owner: retiring the oracle, decided after DF1 (D29).
 - **Done in M5d (final review `.superpowers/sdd/2026-11-10-m5d/code-review-final.md`, log `fix-final.md`):** M1 an invalid `CI_SERVER_HOST` is fatal before any request, `valid_gitlab_host` moved to `pin_core::run` and `GitlabEnv::from_vars` checks it, + N5 tighter host syntax (2b90bcf); L1 an explicit out-of-root file is claimed by the directory rule, order-independent dedup (7cd4d1b); L3 `plugins` notes an unbuilt `only` plugin instead of exit 2 (f7a3ca7); N1–N4 docs, about text, walk-error test guard and root skip (782e91d); L2 a failing `cargo tree` fails the gate, + N6 `--locked`, `*.snap.new` and tests-changed-`crates/` checks (d38b71d).
 - **Carry-overs of the M5d final review:**
   - **Done in M5e' (reviews `.superpowers/sdd/2026-11-11-m5e/`):** the configuration for an out-of-root directory is the cwd repository's, not that directory's own `.pin-toolkit.toml` (documented in the README); the §7.3 `not trusted for credentials` message (D45) is implemented; review-1 N1 (drop `Selection: Default`, keep `From<KindSet>`) and review-2 N2 (module-wide `allow(dead_code)` narrowed to the test-only items) are fixed. Review-2 N4 (named `Plan` entry struct) stays for M7.
-  - **Later milestones (M5e' reviews):** ~~host normalisation — host keys, `GITLAB_URI`, `CI_SERVER_HOST` and `--gitlab-host` are matched case-sensitively today (ASCII-lowercase them)~~ **Done (branch `host-norm`, D99; review `.superpowers/sdd/2026-11-14-host-norm/code-review.md`, L1–L3 fixed).** Open lows of that review: L4 "already normalised" is an unenforced invariant (`GitlabEnv` fields are pub, `Ctx::with_gitlab` stores the primary as given; mismatches fail closed — a `HostName` newtype would enforce it); nits: `net/tls.rs` keeps its own `to_ascii_lowercase` instead of `normalise_host`, `normalise_key` strips only a lowercase `https://`/`http://` (`HTTPS://GHCR.io` never matches, as in podman), helpers are asked with the lowercased host (a login stored under `GHCR.io` may answer nothing), `host_cas` errors name the lowercased key while the relative-path error names it as written. Open: `Loaded::env_primary` in `config show` duplicates pin-core's primary-host precedence (could be exposed by `GitlabEnv`); `config show` keys are not round-trippable (dotted option sub-keys are printed unquoted; the printed kebab keys differ from the file keys).
+  - **Later milestones (M5e' reviews):** ~~host normalisation — host keys, `GITLAB_URI`, `CI_SERVER_HOST` and `--gitlab-host` are matched case-sensitively today (ASCII-lowercase them)~~ **Done (branch `host-norm`, D99; review `.superpowers/sdd/2026-11-14-host-norm/code-review.md`, L1–L3 fixed).** Open lows of that review: L4 "already normalised" is an unenforced invariant (`GitlabEnv` fields are pub, `Ctx::with_gitlab` stores the primary as given; mismatches fail closed — a `HostName` newtype would enforce it); nits: `net/tls.rs` keeps its own `to_ascii_lowercase` instead of `normalise_host`, `normalise_key` strips only a lowercase `https://`/`http://` (`HTTPS://GHCR.io` never matches, as in podman), helpers are asked with the lowercased host (a login stored under `GHCR.io` may answer nothing), `host_cas` errors name the lowercased key while the relative-path error names it as written. Open: `Loaded::env_primary` in `config show` duplicates pin-core's primary-host precedence (could be exposed by `GitlabEnv`); ~~`config show` keys are not round-trippable (dotted option sub-keys are printed unquoted; the printed kebab keys differ from the file keys).~~ **Resolved in K (D117):** `config show` prints TOML with the registry names.
   - **DF1/M6:** the walk-error policy in practice (an unreadable, un-ignored directory, e.g. a root-owned docker volume under the repo, makes every run exit 2; collect feedback, document `.ignore` as the workaround); run `scripts/gate.sh` in the flake checks/CI (it is `--locked` now). **Resolved in M6 (D51):** the gate legs run as flake checks (`scripts/nix-check.sh` locally, the `nix` job in CI); `scripts/gate.sh` stays the developer's cargo gate. The walk-error item stays open. The gate prints the `--no-default-features` test count but does not compare it with the previous one (main: not added).
   - **M7:** multi-plugin human lines, walked files claimed by 2+ plugins and per-plugin JSON errors are exercised only with fake plugin ids until a second plugin exists; add end-to-end rows then.
   - **Before M8:** per-finding splice validation (the first item of this list).
@@ -1417,7 +1528,7 @@ Open for the owner: retiring the oracle, decided after DF1 (D29).
   - *Tests (m3 N5, m5a report):* `tests/retry.rs::transport_error_line_has_no_url_query` binds port 0 and drops it, so a parallel MockServer may take the port; use `127.0.0.1:1`. No pin-core test asserts the `{label} auths["{key}"]: unusable entry` debug line.
   - *Credentials (m4ab N1, N4, N6, N8; m5 N4):* `cred_id` is built from the lossy `printable(raw)` key; build it from the raw key (`{tier}\0{label}\0{raw}`), unreachable today. `term::is_invisible_format` misses U+0600–0605, U+06DD, U+070F, U+08E2, U+110BD, U+110CD, U+13430–1343F, U+1BCA0–1BCA3, U+1D173–1D17A, U+E0001, the tag block U+E0020–E007F, and U+2028/2029. After a same-host http → https upgrade the authenticated retry targets the original http URL; unreachable (bases are https, `base_urls` is test-support only). `is_docker_hub` omits `registry-1.docker.io`, so `registry-1.docker.io/alpine` looks up `docker.io/alpine`, not `library/alpine` (pre-existing). A raw `auths` key is printed verbatim in `creds` lines (only made printable): a hand-written `https://u:p@host/v1/` key prints its userinfo; route URL-like keys through `redact_url`.
   - *Helpers (m4c N1, N2, N5, N6; m5a report):* the PATH probe (`is_exec_file`) runs on the runtime thread outside the helper timeout, so a hung network mount in PATH stalls the run (Docker's LookPath too). A helper that answers but leaves a background process holding stdout loses its answer and times out after 30 s (Docker would hang); the README could say so. Absolute PATH dirs, `HOME` or `DOCKER_CONFIG` inside the scanned repo (e.g. `CI_PROJECT_DIR/bin`, direnv `PATH_add`) make the repo trusted; no filtering. A dropped lookup future leaves its `OnceCell` empty, so a later lookup may run the helper again; unreachable (futures are joined, never cancelled). The helper debug line prints `{server}` unbounded, also in the over-1 KiB refusal (neutralised by `Trace::emit`, still unbounded).
-  - *Toolkit (m5 N3, N5, L5, P1):* `PIN_TOOLKIT_DEBUG` is parsed twice (`env::layer` and `run_mode`); carry the bool in `Loaded`. `show.rs` hard-codes `id == "gitlab-ci"` for `image-paths`. `image-paths` are validated at load and parsed again in `enable.rs` (`expect` since review M5 L5); parse once and carry `ImagePaths` in `PluginLayer`/`Effective`. `config show` quotes values as TOML, which escapes controls but lets bidi characters through; a fatal error text is escaped per line, so a raw newline inside a value still splits it.
+  - *Toolkit (m5 N3, N5, L5, P1):* `PIN_TOOLKIT_DEBUG` is parsed twice (`env::layer` and `run_mode`); carry the bool in `Loaded`. ~~`show.rs` hard-codes `id == "gitlab-ci"` for `image-paths`.~~ **Resolved in K (K.T16):** `image-paths` is shown for the plugin the registry names. `image-paths` are validated at load and parsed again in `enable.rs` (`expect` since review M5 L5); parse once and carry `ImagePaths` in `PluginLayer`/`Effective`. `config show` quotes values as TOML, which escapes controls but lets bidi characters through; a fatal error text is escaped per line, so a raw newline inside a value still splits it.
   - *Tests (M5b note):* the toolkit tests write their scratch repositories under `crates/pin-toolkit/.tmp` (`tests/support`, from `CARGO_MANIFEST_DIR`; git-ignored), not under `target/` as the plan invariant says; move them to `CARGO_TARGET_TMPDIR`.
 - **F3 (TLS trust, D74), not done by design or left open:**
   - reqwest still reads the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, …) from the process env itself
@@ -1461,3 +1572,23 @@ Open for the owner: retiring the oracle, decided after DF1 (D29).
   warns when a job's `image:` is a Helm image with a tag below 3.18 is a separate idea (M7 owner decisions,
   `.superpowers/sdd/2026-11-14-m7/owner-decisions.md`). Scope input: the config review
   (`.superpowers/sdd/2026-11-14-config-review/review.md`).
+  Deferred by K: the config review's `doctor` section (review.md, 2026-11-14: offline by default, never prints a secret, network checks only with `--online`, distinct exit codes) is the input for this follow-up; K builds no `doctor`.
+- **K (config consolidation; plan `docs/plans/k-config-consolidation.md`, security review
+  `.superpowers/sdd/2026-11-14-config-review/security-review.md`: 0 H, 1 M, 5 L, 6 N):**
+  - M8b: credentials are never sent to an `http` alias URL; an `http` alias with a credential source is refused with a clear reason (K, orchestrator decision 6).
+  - Security review N3, accepted (not fixed): the network knobs are bounded but generous; at the maxima one
+    request can wait about 11 h (10 attempts × 3600 s timeout + 3600 s budget). Reason: every knob is already
+    bounded, the worst case needs an explicit global or env setting by the machine owner, the defaults stay
+    4 × 30 s + 60 s, and a 600 s cap would change a registry bound (schema, HM module, docs) for no
+    trust-boundary gain.
+  - Open for the owner (K decision 20, security review M1): the CI rule of D109 (global `gitlab-host` ignored
+    when `CI_SERVER_HOST` is set) was decided by main; the owner may veto it.
+  - Open (K decisions 19/20, implementer calls kept): helm alias names are not restricted to a character set,
+    only control characters are rejected (names may be echoed, D125); `npm_` is not a secret prefix (not in
+    decision 20).
+  - M7 follow-up on rebase (K plan §I.1, 9 items): the M7 T23+ implementer rebases onto K first and names keys
+    through `pin_core::keys::name` (e.g. `PIN_RELEASE_AGE_UNKNOWN` in the T8 text); `tests/key_names.rs` fails the
+    merge on old names.
+  - Variables/projects-policy designs (V/P): the alignment with K is on branch `vars`, rev 8.2 (K.T25:
+    e603723, 3ba9ed3); the conflicts it leaves for the owner (verbosity levels, one help-notice constant, `CI` vs
+    `CI_SERVER_HOST` as the CI signal) are listed in `.superpowers/sdd/2026-11-12-variables/design-r82-k-changes.md`.
