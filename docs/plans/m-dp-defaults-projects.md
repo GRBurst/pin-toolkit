@@ -418,25 +418,7 @@ for pr in &prep.prepared {
 
 ### Planted violations (summary; tick in the commit body when the red was seen)
 
-- [ ] M-D.T1 (a) GITIGNORE=false (b) PLUGINS order (c) unknown id
-- [ ] M-D.T2 (a) GITIGNORE=false (b) helm run=false (c) tag-digest false
-- [ ] M-D.T3 dropped gitlab-ci glob
-- [ ] M-D.T4 (a) CONCURRENCY=5 (b) marker renamed
-- [ ] M-P.T1 (a) ceiling ignored (b) from_os Some
-- [ ] M-P.T2 (a) rel vs base (b) outermost root (c) `.git` is_dir
-- [ ] M-P.T3 (a) hosts ignored (b) client reset
-- [ ] M-P.T4 (a) lines with 1 project (b) unstable sort (c) follow-ups stale
-- [ ] M-P.T5 (a) prefix kept (b) named lazily per project
-- [ ] M-P.T6 (a) shared Loaded (b) sort by path
-- [ ] M-P.T7 first plan for all
-- [ ] M-P.T8 (a) start policy for all (b) outermost (c) explicit → start
-- [ ] M-P.T9 (a) no union (b) union gating
-- [ ] M-P.T10 (a) Fatal (b) duplicate error
-- [ ] M-P.T12 (a) all collected reported (b) whole-run summary
-- [ ] M-P.T13 (a) no warning (b) start warned
-- [ ] M-P.T14 (a) start selection (b) default tag-digest
-- [ ] M-P.T15 (a) no dedup (b) start only
-- [ ] M-P.T16 (a)–(f)
+[ ] M-D.T1 (a) GITIGNORE=false (b) PLUGINS order (c) unknown id · [ ] M-D.T2 (a) GITIGNORE=false (b) helm run=false (c) tag-digest false · [ ] M-D.T3 dropped gitlab-ci glob · [ ] M-D.T4 (a) CONCURRENCY=5 (b) marker renamed · [ ] M-P.T1 (a) ceiling ignored (b) from_os Some · [ ] M-P.T2 (a) rel vs base (b) outermost root (c) `.git` is_dir · [ ] M-P.T3 (a) hosts ignored (b) client reset · [ ] M-P.T4 (a) lines with 1 project (b) unstable sort (c) follow-ups stale · [ ] M-P.T5 (a) prefix kept (b) named lazily per project · [ ] M-P.T6 (a) shared Loaded (b) sort by path · [ ] M-P.T7 first plan for all · [ ] M-P.T8 (a) start policy for all (b) outermost (c) explicit → start · [ ] M-P.T9 (a) no union (b) union gating · [ ] M-P.T10 (a) Fatal (b) duplicate error · [ ] M-P.T12 (a) all collected reported (b) whole-run summary · [ ] M-P.T13 (a) no warning (b) start warned · [ ] M-P.T14 (a) start selection (b) default tag-digest · [ ] M-P.T15 (a) no dedup (b) start only · [ ] M-P.T16 (a)–(f)
 
 ### J. Coverage gap (run by hand)
 
