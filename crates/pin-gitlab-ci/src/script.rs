@@ -1,0 +1,434 @@
+//! Script items of a CI file: the decoded-value ↔ file-byte map of a script
+//! scalar (M7 §F.8, D88).
+
+use std::ops::Range;
+
+use pin_core::yaml::{ScalarRef, Style};
+
+/// One verified run: `value[dec..dec + len] == text[raw..raw + len]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Seg {
+    pub dec: usize,
+    pub raw: usize,
+    pub len: usize,
+}
+
+/// Maps byte ranges of a scalar's decoded value back to file bytes, only
+/// where the raw bytes equal the decoded ones (verified line by line).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScalarMap {
+    segs: Vec<Seg>,
+}
+
+impl ScalarMap {
+    /// Aligns the raw content of `s` with its decoded value line by line.
+    /// `Err("escaped script item")`: a `''` in a single-quoted or a `\` in
+    /// a double-quoted scalar; `Err("multi-line script item")`: a line that
+    /// does not occur in the value in order.
+    pub(crate) fn build(text: &str, s: &ScalarRef) -> Result<ScalarMap, &'static str> {
+        let (base, content) = match s.style {
+            Style::Single | Style::Double => {
+                (s.span.start + 1, &text[s.span.start + 1..s.span.end - 1])
+            }
+            Style::Plain | Style::Block => (s.span.start, &text[s.span.clone()]),
+        };
+        let escaped = match s.style {
+            Style::Single => content.contains("''"),
+            Style::Double => content.contains('\\'),
+            Style::Plain | Style::Block => false,
+        };
+        if escaped {
+            return Err("escaped script item");
+        }
+        const BLANKS: [char; 4] = [' ', '\t', '\r', '\n'];
+        let mut segs = Vec::new();
+        let mut cursor = 0;
+        let mut at = base;
+        for line in content.split('\n') {
+            let lead = line.len() - line.trim_start_matches([' ', '\t', '\r']).len();
+            let t = line.trim_matches([' ', '\t', '\r']);
+            if !t.is_empty() {
+                cursor +=
+                    s.value[cursor..].len() - s.value[cursor..].trim_start_matches(BLANKS).len();
+                if !s.value[cursor..].starts_with(t) {
+                    return Err("multi-line script item");
+                }
+                segs.push(Seg {
+                    dec: cursor,
+                    raw: at + lead,
+                    len: t.len(),
+                });
+                cursor += t.len();
+            }
+            at += line.len() + 1;
+        }
+        if !s.value[cursor..].trim_matches(BLANKS).is_empty() {
+            return Err("multi-line script item");
+        }
+        Ok(ScalarMap { segs })
+    }
+
+    /// The file range of the decoded range `dec`, when it lies inside one
+    /// verified segment.
+    pub(crate) fn range(&self, dec: Range<usize>) -> Option<Range<usize>> {
+        let seg = self
+            .segs
+            .iter()
+            .find(|g| g.dec <= dec.start && dec.end <= g.dec + g.len)?;
+        let at = seg.raw + (dec.start - seg.dec);
+        Some(at..at + dec.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use pin_core::yaml::{self, Node, PathSeg, ScanOpts};
+
+    use super::*;
+    use crate::shell::{Shape, tokenize};
+
+    /// Scalars with a `script`/`before_script`/`after_script` key in their path.
+    fn script_scalars(text: &str) -> Vec<ScalarRef> {
+        let Ok(nodes) = yaml::scan(
+            text,
+            ScanOpts {
+                mask_templates: false,
+            },
+        ) else {
+            return Vec::new();
+        };
+        nodes
+            .into_iter()
+            .filter_map(|n| match n {
+                Node::Scalar(s) => Some(s),
+                _ => None,
+            })
+            .filter(|s| {
+                s.path.iter().any(|p| {
+                    matches!(p, PathSeg::Key(k) if matches!(k.as_str(), "script" | "before_script" | "after_script"))
+                })
+            })
+            .collect()
+    }
+
+    fn first_scalar(text: &str) -> ScalarRef {
+        script_scalars(text).remove(0)
+    }
+
+    /// §G.6 rows: `(name, yaml, probe, expectation)`; the expectation is the
+    /// error, or `Ok(probe is mapped)`.
+    type Row = (
+        &'static str,
+        String,
+        &'static str,
+        Result<bool, &'static str>,
+    );
+
+    fn rows() -> Vec<Row> {
+        let j = |item: &str| format!("j:\n  script:\n{item}");
+        let m4 = j("    - |\n      helm pull \\\n        H\n");
+        vec![
+            (
+                "M1",
+                j("    - helm pull H --version 1.0.0\n"),
+                "1.0.0",
+                Ok(true),
+            ),
+            ("M2", j("    - 'helm pull H'\n"), "H", Ok(true)),
+            (
+                "M2b",
+                j("    - 'echo ''x'' H'\n"),
+                "H",
+                Err("escaped script item"),
+            ),
+            ("M3", j("    - \"helm pull H\"\n"), "H", Ok(true)),
+            (
+                "M3b",
+                j("    - \"helm pull \\\"H\\\"\"\n"),
+                "H",
+                Err("escaped script item"),
+            ),
+            ("M4", m4.clone(), "H", Ok(true)),
+            ("M4pull", m4.clone(), "pull", Ok(true)),
+            (
+                "M5",
+                j("    - |-\n      helm pull \\\n        H\n"),
+                "H",
+                Ok(true),
+            ),
+            (
+                "M6",
+                j("    - >\n      helm pull\n      H\n"),
+                "H",
+                Ok(true),
+            ),
+            (
+                "M6fold",
+                j("    - >\n      helm pull\n      H\n"),
+                "pull H",
+                Ok(false),
+            ),
+            ("M7", j("    - helm pull\n      H\n"), "H", Ok(true)),
+            ("M8", j("    - \"helm pull\n      H\"\n"), "H", Ok(true)),
+            ("M9", m4.replace('\n', "\r\n"), "H", Ok(true)),
+            (
+                "M10",
+                j("    - |\n      a\n        H\n      c\n"),
+                "H",
+                Ok(true),
+            ),
+        ]
+    }
+
+    #[test]
+    fn map_table() {
+        for (name, text, probe, want) in rows() {
+            let s = first_scalar(&text);
+            match (ScalarMap::build(&text, &s), want) {
+                (Err(got), Err(want)) => assert_eq!(got, want, "{name}"),
+                (Ok(m), Ok(mapped)) => {
+                    let at = s.value.find(probe).unwrap();
+                    let r = m.range(at..at + probe.len());
+                    if mapped {
+                        let r = r.unwrap_or_else(|| panic!("{name}: probe unmapped"));
+                        assert_eq!(&text[r.clone()], probe, "{name}");
+                        assert_eq!(r.start, text.find(probe).unwrap(), "{name}");
+                    } else {
+                        assert_eq!(r, None, "{name}");
+                    }
+                }
+                (got, want) => panic!("{name}: got {got:?}, want {want:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn alignment_failure_is_multi_line_error() {
+        let text = "j:\n  script:\n    - helm pull H\n";
+        let mut s = first_scalar(text);
+        s.value = "something else".to_string();
+        assert_eq!(ScalarMap::build(text, &s), Err("multi-line script item"));
+    }
+
+    /// The two map properties over every Ok map of `text`; returns the
+    /// number of Ok maps.
+    fn check_properties(text: &str, ctx: &str) -> usize {
+        let mut oks = 0;
+        for s in script_scalars(text) {
+            let Ok(m) = ScalarMap::build(text, &s) else {
+                continue;
+            };
+            oks += 1;
+            for seg in &m.segs {
+                assert_eq!(
+                    text[seg.raw..seg.raw + seg.len],
+                    s.value[seg.dec..seg.dec + seg.len],
+                    "{ctx}: segment {seg:?} of {text:?}"
+                );
+            }
+            for w in tokenize(&s.value).commands.iter().flatten() {
+                if w.shape == Shape::Complex {
+                    continue;
+                }
+                if let Some(r) = m.range(w.start..w.end) {
+                    assert_eq!(
+                        text[r],
+                        s.value[w.start..w.end],
+                        "{ctx}: word {w:?} of {text:?}"
+                    );
+                }
+            }
+        }
+        oks
+    }
+
+    fn fixture_texts() -> Vec<(String, String)> {
+        let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"));
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().is_some_and(|x| x == "yml") {
+                out.push((
+                    p.display().to_string(),
+                    std::fs::read_to_string(&p).unwrap(),
+                ));
+            }
+        }
+        out.sort();
+        assert!(!out.is_empty());
+        out
+    }
+
+    #[test]
+    fn map_segments_are_verified() {
+        let mut oks = 0;
+        for (name, text) in fixture_texts() {
+            oks += check_properties(&text, &name);
+        }
+        for (name, text, ..) in rows() {
+            oks += check_properties(&text, name);
+        }
+        assert!(oks > 10, "only {oks} Ok maps");
+    }
+
+    #[test]
+    fn map_words_roundtrip() {
+        // same scalars, word level: the property above checks both; here the
+        // word half must actually see mapped words
+        let text = "j:\n  script:\n    - |\n      helm pull oci://h.io/c --version 1.0.0\n";
+        let s = first_scalar(text);
+        let m = ScalarMap::build(text, &s).unwrap();
+        let words: Vec<_> = tokenize(&s.value).commands.into_iter().flatten().collect();
+        let mapped = words
+            .iter()
+            .filter(|w| m.range(w.start..w.end).is_some())
+            .count();
+        assert_eq!(mapped, words.len());
+        assert_eq!(check_properties(text, "words"), 1);
+    }
+
+    /// Fixed-seed LCG of §G.4 (seed 11 here).
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % n
+        }
+    }
+
+    const POOL: &[&str] = &[
+        "a",
+        "helm",
+        "pull",
+        "oci://h.io/c",
+        "'a b'",
+        "\"a b\"",
+        "'a\\b'",
+        "\"a\\\"b\"",
+        "a\\ b",
+        "\"a\"b",
+        "--version=1.2.3",
+        "$X",
+        "${X}/c",
+        "$(echo a b)x",
+        "`echo a b`",
+        "\"oci://$R/c\"",
+        "a#b",
+        "é",
+        "世界",
+    ];
+
+    /// §G.6: scripts of 1–4 commands of 1–6 words (the §G.4 pools, a subset
+    /// of its operators), 300 of them.
+    fn generated_scripts() -> Vec<String> {
+        let seps = [
+            " ", "  ", "\t", " ", " ", "  ", " ", " ", "\t", " ", "  ", " \\\n  ",
+        ];
+        let joins = [
+            "; ", " && ", " | ", " || ", " & ", "; ", " && ", "; ", " | ", " || ", "; ", "\n",
+        ];
+        let mut rng = Lcg(11);
+        (0..300)
+            .map(|_| {
+                let mut s = String::new();
+                for c in 0..1 + rng.next(4) {
+                    if c > 0 {
+                        s.push_str(joins[rng.next(joins.len())]);
+                    }
+                    for w in 0..1 + rng.next(6) {
+                        if w > 0 {
+                            s.push_str(seps[rng.next(seps.len())]);
+                        }
+                        s.push_str(POOL[rng.next(POOL.len())]);
+                    }
+                }
+                s
+            })
+            .collect()
+    }
+
+    fn embed(style: &str, script: &str) -> String {
+        let folded = |s: &str| s.split('\n').collect::<Vec<_>>().join("\n      ");
+        let item = match style {
+            "plain" => format!("    - {script}\n"),
+            "single" => format!("    - '{}'\n", folded(&script.replace('\'', "''"))),
+            "double" => format!(
+                "    - \"{}\"\n",
+                folded(&script.replace('\\', "\\\\").replace('"', "\\\""))
+            ),
+            "literal" | "folded" => {
+                let head = if style == "literal" { "|" } else { ">" };
+                let body: String = script.split('\n').map(|l| format!("      {l}\n")).collect();
+                format!("    - {head}\n{body}")
+            }
+            "multiline" => format!("    - {}\n", folded(script)),
+            _ => unreachable!(),
+        };
+        format!("j:\n  script:\n{item}")
+    }
+
+    /// What makes a script an escaped item in `style`.
+    fn escape_chars(style: &str) -> &'static [char] {
+        match style {
+            "single" => &['\''],
+            "double" => &['\\', '"'],
+            _ => &[],
+        }
+    }
+
+    #[test]
+    fn map_generated_corpus() {
+        let styles = [
+            "plain",
+            "single",
+            "double",
+            "literal",
+            "folded",
+            "multiline",
+        ];
+        let scripts = generated_scripts();
+        for style in styles {
+            for crlf in [false, true] {
+                let (mut oks, mut multi) = (0, 0);
+                for script in &scripts {
+                    let escapes = escape_chars(style);
+                    let clean: String = script.chars().filter(|c| !escapes.contains(c)).collect();
+                    let escaped = clean != *script;
+                    for (s, must_err) in [(script, escaped), (&clean, false)] {
+                        let mut text = embed(style, s);
+                        if crlf {
+                            text = text.replace('\n', "\r\n");
+                        }
+                        let nodes = script_scalars(&text);
+                        // only a scalar at j.script[0] counts
+                        if nodes.len() != 1 || nodes[0].path.len() != 3 {
+                            continue;
+                        }
+                        if must_err {
+                            assert_eq!(
+                                ScalarMap::build(&text, &nodes[0]),
+                                Err("escaped script item"),
+                                "{style} {text:?}"
+                            );
+                        } else {
+                            let n = check_properties(&text, style);
+                            oks += n;
+                            if s.contains('\n') {
+                                multi += n;
+                            }
+                        }
+                    }
+                }
+                assert!(oks >= 100, "{style} crlf={crlf}: only {oks} Ok maps");
+                if style != "plain" {
+                    assert!(multi >= 20, "{style} crlf={crlf}: only {multi} multi-line");
+                }
+            }
+        }
+    }
+}
