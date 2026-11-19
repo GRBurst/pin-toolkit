@@ -1,0 +1,556 @@
+---
+source: crates/pin-toolkit/tests/helm_values.rs
+expression: redact(&json)
+---
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 5,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 9,
+      "reference": "nginx:1.20",
+      "old": "nginx:1.20",
+      "new": "nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 13,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 18,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 23,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 28,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 34,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 39,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 46,
+      "reference": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "old": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "new": "docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 51,
+      "reference": "ghcr.io/org/app:v1",
+      "old": "ghcr.io/org/app:v1",
+      "new": "ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 56,
+      "reference": "quay.io/x/y:2",
+      "old": "quay.io/x/y:2",
+      "new": "quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 60,
+      "reference": "nginx:1.2.3",
+      "old": "nginx:1.2.3",
+      "new": "nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 64,
+      "reference": "nginx:1",
+      "old": "nginx:1",
+      "new": "nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 70,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 73,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 78,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 82,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 86,
+      "reference": "{{ .Values.global.repo }}/x:1",
+      "old": "{{ .Values.global.repo }}/x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 91,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "unsupported digest key: imageDigest"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 96,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "skipped",
+      "reason": "digest in tag and digest key"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 101,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "several digest keys"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 108,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 112,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 119,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 124,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 129,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 134,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 140,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 146,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned",
+      "reason": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 151,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 156,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 161,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 166,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 168,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "empty digest key in flow mapping"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 173,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "block scalar"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 178,
+      "reference": "nginx:1. 25",
+      "old": "nginx:1. 25",
+      "new": null,
+      "status": "skipped",
+      "reason": "multi-line scalar"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 183,
+      "reference": "nginx:!custom",
+      "old": "nginx:!custom",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 188,
+      "reference": "org/app:1.4.2",
+      "old": "org/app:1.4.2",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 192,
+      "reference": "org/worker:*v",
+      "old": "org/worker:*v",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 199,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 202,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 205,
+      "reference": "org/app:1",
+      "old": "org/app:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 210,
+      "reference": "org/worker",
+      "old": "org/worker",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 213,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 228,
+      "reference": "Not A Ref:1",
+      "old": "Not A Ref:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "unparseable reference"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 234,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 239,
+      "reference": "ingress-nginx/controller",
+      "old": "ingress-nginx/controller",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "maps.yaml",
+      "line": 244,
+      "reference": "ingress-nginx/default",
+      "old": "ingress-nginx/default",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key"
+    }
+  ],
+  "summary": {
+    "pinned": 23,
+    "ok": 3,
+    "updated": 0,
+    "skipped": 24,
+    "unresolved": 0
+  },
+  "plugins": {
+    "helm": {
+      "summary": {
+        "pinned": 23,
+        "ok": 3,
+        "updated": 0,
+        "skipped": 24,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": []
+}

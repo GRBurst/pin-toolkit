@@ -1,0 +1,227 @@
+---
+source: crates/pin-toolkit/tests/helm_values.rs
+expression: redact(&json)
+---
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 2,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 4,
+      "reference": "nginx:1.25",
+      "old": "\"nginx:1.25\"",
+      "new": "\"nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76\"",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 5,
+      "reference": "ghcr.io/o/a:v1",
+      "old": "'ghcr.io/o/a:v1'",
+      "new": "'ghcr.io/o/a:v1@sha256:71ab9fba32d5f2bc4a6c55c8eec569bb09cd7a288907f0d7960769724cae04c3'",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 6,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 8,
+      "reference": "busybox:1.36",
+      "old": "busybox:1.36",
+      "new": "busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 9,
+      "reference": "busybox:1.36",
+      "old": "busybox:1.36",
+      "new": "busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 10,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 10,
+      "reference": "quay.io/x/y:2",
+      "old": "quay.io/x/y:2",
+      "new": "quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 11,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 13,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 15,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 17,
+      "reference": "busybox:1.36",
+      "old": "\"busybox:1.36\"",
+      "new": "\"busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839\"",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 19,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 20,
+      "reference": "nginx",
+      "old": "\"nginx\"",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 21,
+      "reference": "nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 22,
+      "reference": "{{ .Values.registry }}/nginx:1.25",
+      "old": "\"{{ .Values.registry }}/nginx:1.25\"",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 24,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "block scalar"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 25,
+      "reference": "nginx: 1.25",
+      "old": "\"nginx:",
+      "new": null,
+      "status": "skipped",
+      "reason": "multi-line scalar"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "strings.yaml",
+      "line": 30,
+      "reference": "Not A Ref",
+      "old": "\"Not A Ref\"",
+      "new": null,
+      "status": "skipped",
+      "reason": "unparseable reference"
+    }
+  ],
+  "summary": {
+    "pinned": 11,
+    "ok": 1,
+    "updated": 0,
+    "skipped": 7,
+    "unresolved": 0
+  },
+  "plugins": {
+    "helm": {
+      "summary": {
+        "pinned": 11,
+        "ok": 1,
+        "updated": 0,
+        "skipped": 7,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": []
+}

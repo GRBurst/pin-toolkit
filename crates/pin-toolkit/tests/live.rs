@@ -118,3 +118,47 @@ fn live_pins_public_chart() {
         file
     );
 }
+
+/// M8a (H3): a values file's image map without a digest key is pinned
+/// `tag: "3.20@sha256:<64 hex>"` (`values.tag-digest` default); `--check`
+/// then exits 0.
+#[cfg(feature = "helm")]
+#[test]
+fn live_helm_values_pin() {
+    if std::env::var("PIN_CI_LIVE").is_err() {
+        eprintln!("SKIP live (set PIN_CI_LIVE=1)");
+        return;
+    }
+    let root = support::repo("live-helm-values");
+    let head = "image:\n  repository: library/alpine\n";
+    support::write(&root, "values.yaml", &format!("{head}  tag: \"3.20\"\n"));
+    let out = run(&root, &[]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let file = std::fs::read_to_string(root.join("values.yaml")).unwrap();
+    let pinned = file
+        .strip_prefix(&format!("{head}  tag: \"3.20@sha256:"))
+        .and_then(|rest| rest.strip_suffix("\"\n"))
+        .is_some_and(|hex| {
+            hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+    assert!(pinned, "{file:?}");
+
+    let out = run(&root, &["--check"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "--check after the pin: {}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("values.yaml")).unwrap(),
+        file
+    );
+}
