@@ -88,10 +88,12 @@ async fn usage_error_exits_2() {
         "stdout: {}",
         out.stdout
     );
-    // M5e' M4: the primary host's precedence names `GITLAB_URI`.
+    // M5e' M4: the primary host's precedence names `GITLAB_URI` (K.T13:
+    // the line is the registry doc of `gitlab-host`).
     assert!(
         out.stdout
-            .contains("(default: GITLAB_URI, else CI_SERVER_HOST, else gitlab.com)"),
+            .contains("else the GITLAB_URI host, else CI_SERVER_HOST")
+            && out.stdout.contains("default gitlab.com"),
         "stdout: {}",
         out.stdout
     );

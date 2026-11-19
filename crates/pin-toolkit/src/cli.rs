@@ -5,8 +5,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
-use pin_core::keys::MAX_CONCURRENCY;
+use clap::{ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use pin_core::keys::{self, Dflt, Kind, MAX_CONCURRENCY};
 use pin_core::plugin::ImagePaths;
 
 use crate::config::repo::{unknown_kind, unknown_plugin};
@@ -63,88 +63,61 @@ pub enum ConfigCmd {
 }
 
 /// The §6.6 options; each is one config field (or a CLI-only switch).
-/// Flags are presence-only (T-D8).
+/// Bool flags are presence-only (T-D8), some in `--x`/`--no-x` pairs
+/// (D113). No doc comments: [`command`] sets every help line from
+/// `keys::KEYS` (D112).
 #[derive(Debug, Args)]
 pub struct Opts {
-    /// Resolve and report without writing files
     #[arg(long, global = true)]
     pub dry_run: bool,
-    /// --dry-run, and exit 1 if anything would change (CI gate)
     #[arg(long, global = true)]
     pub check: bool,
-    /// Print the report as JSON
     #[arg(long, global = true, overrides_with = "no_json")]
     pub json: bool,
-    /// Turn off --json
     #[arg(long, global = true, overrides_with = "json")]
     pub no_json: bool,
-    /// Bump versioned references to the latest compatible stable tag
     #[arg(long, global = true, overrides_with = "no_update")]
     pub update: bool,
-    /// Turn off --update
     #[arg(long, global = true, overrides_with = "update")]
     pub no_update: bool,
-    /// With --update, also allow a higher major version
     #[arg(long, global = true, overrides_with = "no_update_major")]
     pub update_major: bool,
-    /// Turn off --update-major
     #[arg(long, global = true, overrides_with = "update_major")]
     pub no_update_major: bool,
-    /// With --update, skip candidates younger than N days (0 = off)
     #[arg(long, global = true, value_name = "N")]
     pub min_age_days: Option<u32>,
-    /// Also show quiet moved-tag notices (stderr notes)
     #[arg(short = 'v', long, global = true)]
     pub verbose: bool,
-    /// Re-pin moved tags this run even where the guard blocks them
-    /// (`block` → `warn`; see "Moved tags")
     #[arg(long, global = true)]
     pub accept_moved: bool,
-    /// Max resolutions in flight per file (default 4)
     #[arg(long, global = true, value_name = "N")]
     pub concurrency: Option<u64>,
-    /// Max pages per tag list, 1 to 100000 (default 1000; `limits.tag-list-pages`)
     #[arg(long, global = true, value_name = "N")]
     pub tag_list_pages: Option<u64>,
-    /// Max MiB of all pages of one tag list, 1 to 4096 (default 64; `limits.tag-list-mib`)
     #[arg(long, global = true, value_name = "N")]
     pub tag_list_mib: Option<u64>,
-    /// Max MiB per response body, 1 to 4096 (default 8; `limits.response-mib`)
     #[arg(long, global = true, value_name = "N")]
     pub response_mib: Option<u64>,
-    /// Run only these plugins
     #[arg(long, global = true, value_delimiter = ',', value_name = "P,…")]
     pub only: Option<Vec<String>>,
-    /// Do not run these plugins
     #[arg(long, global = true, value_delimiter = ',', value_name = "P,…")]
     pub skip: Option<Vec<String>>,
-    /// Turn one kind on or off (repeatable)
     #[arg(long, global = true, value_name = "P:K=on|off")]
     pub kind: Vec<String>,
-    /// Repository config file (default: .pin-toolkit.toml at the git root)
     #[arg(long, global = true, value_name = "FILE")]
     pub config: Option<PathBuf>,
-    /// Do not read the global or repo config file
     #[arg(long, global = true)]
     pub no_config: bool,
-    /// Walk from the git root instead of the current directory (no PATHS)
     #[arg(long, global = true)]
     pub repo_root: bool,
-    /// Skip git-ignored files (`[walk] gitignore = true`)
     #[arg(long, global = true, overrides_with = "no_gitignore")]
     pub gitignore: bool,
-    /// Walk git-ignored files too (`[walk] gitignore = false`)
     #[arg(long, global = true, overrides_with = "gitignore")]
     pub no_gitignore: bool,
-    /// Pin an image-valued key too (gitlab-ci `image-paths`; repeatable)
     #[arg(long, global = true, value_name = "PATH")]
     pub image_path: Vec<String>,
-    /// Primary GitLab host (default: GITLAB_URI, else CI_SERVER_HOST, else
-    /// gitlab.com)
     #[arg(long, global = true, value_name = "H")]
     pub gitlab_host: Option<String>,
-    /// Print debug lines on stderr (requests, retries, credential sources;
-    /// never a secret)
     #[arg(long, global = true)]
     pub debug: bool,
 }
@@ -210,13 +183,81 @@ pub fn dispatch_argv0(mut args: Vec<OsString>) -> Vec<OsString> {
     args
 }
 
+/// The `--help` epilogue (D123): the credential model (plan-review H2:
+/// run.rs `GitlabEnv::auth_source`, `REGISTRY_VARS`, oci/registry.rs;
+/// README "Multi-registry support").
+pub const SECURITY_NOTICE: &str = "\
+Security: GitLab tokens go only to their own host: GITLAB_TOKEN to the primary GitLab host,
+CI_JOB_TOKEN only to CI_SERVER_HOST, a [hosts] token-env only to the host it is bound to.
+Registry logins go only to the host they are stored for: Docker/Podman credential files
+(REGISTRY_AUTH_FILE, config.json, containers auth.json) and their helpers (credHelpers,
+credsStore), DOCKERHUB_USER/DOCKERHUB_TOKEN to Docker Hub, GITHUB_TOKEN to ghcr.io.
+Every other host is queried anonymously; a repository config can name hosts to query
+but never binds a credential to them.
+See https://github.com/GRBurst/pin-toolkit#security";
+
+/// The clap command with the registry's help lines (D112): `mut_arg`
+/// panics on a flag in `keys::KEYS` that `Opts` lacks.
+pub fn command() -> clap::Command {
+    let mut c = Cli::command()
+        .bin_name("pin-toolkit")
+        .after_help(SECURITY_NOTICE);
+    for k in keys::KEYS {
+        for (i, f) in k.flags.iter().enumerate() {
+            c = c.mut_arg(arg_id(f), |a| {
+                let repeatable = matches!(a.get_action(), ArgAction::Append);
+                a.help(help_line(k, i, repeatable)).long_help(None)
+            });
+        }
+    }
+    c
+}
+
+/// The clap id of `--x-y`: `x_y`.
+fn arg_id(flag: &str) -> String {
+    flag.trim_start_matches('-').replace('-', "_")
+}
+
+/// The help of `k.flags[i]`: `i = 0`: "{doc} (repeatable, {min}..={max},
+/// default {d}; `{name}`, {env})", each part only where it applies;
+/// `i = 1` (the `--no-x` of a pair): "Turn off --x (`{name}` = false)".
+fn help_line(k: &keys::Key, i: usize, repeatable: bool) -> String {
+    if i > 0 {
+        return format!("Turn off {} (`{}` = false)", k.flags[0], k.name);
+    }
+    let mut what: Vec<String> = Vec::new();
+    if repeatable {
+        what.push("repeatable".to_string());
+    }
+    if let Kind::Int { min, max } = k.kind {
+        what.push(format!("{min}..={max}"));
+    }
+    what.extend(shown_default(k.default).map(|d| format!("default {d}")));
+    let mut src = vec![format!("`{}`", k.name)];
+    src.extend(k.env.map(str::to_string));
+    let src = src.join(", ");
+    if what.is_empty() {
+        format!("{} ({src})", k.doc)
+    } else {
+        format!("{} ({}; {src})", k.doc, what.join(", "))
+    }
+}
+
+/// A default the help can state (`None`: an empty list or unset).
+fn shown_default(d: Dflt) -> Option<String> {
+    match d {
+        Dflt::Bool(b) => Some(b.to_string()),
+        Dflt::Int(n) => Some(n.to_string()),
+        Dflt::Str(s) | Dflt::Doc(s) => Some(s.to_string()),
+        Dflt::Empty | Dflt::Unset => None,
+    }
+}
+
 /// Parse `args` (`argv[0]` first, after [`dispatch_argv0`]). Usage and
 /// help always say `pin-toolkit`: after an alias dispatch, `pin-ci
 /// gitlab-ci …` would not work as shown (review-2 L4).
 pub fn parse(args: &[OsString]) -> Result<(Cli, Mode), clap::Error> {
-    let matches = Cli::command()
-        .bin_name("pin-toolkit")
-        .try_get_matches_from(args)?;
+    let matches = command().try_get_matches_from(args)?;
     let cli = Cli::from_arg_matches(&matches)?;
     let mode = cli.mode();
     Ok((cli, mode))
@@ -316,6 +357,117 @@ fn parse_kind(v: &str) -> Result<(&str, &str, bool), Fatal> {
 mod tests {
     use super::*;
     use crate::config::PluginLayer;
+
+    fn help_of(c: &clap::Command, id: &str) -> String {
+        let a = c
+            .get_arguments()
+            .find(|a| a.get_id() == id)
+            .unwrap_or_else(|| panic!("no arg {id}"));
+        a.get_help().map(|h| h.to_string()).unwrap_or_default()
+    }
+
+    /// D112: each flag's help states the registry default and key name.
+    #[test]
+    fn help_states_registry_defaults() {
+        let c = command();
+        let mut n = 0;
+        for k in keys::KEYS {
+            let (Some(f), Some(d)) = (k.flags.first(), shown_default(k.default)) else {
+                continue;
+            };
+            let h = help_of(&c, &arg_id(f));
+            assert!(h.contains(&format!("default {d}")), "{f}: {h}");
+            assert!(h.contains(&format!("`{}`", k.name)), "{f}: {h}");
+            n += 1;
+        }
+        assert!(n >= 10, "vacuous: {n} args");
+    }
+
+    /// Orchestrator T13 decision: the help states the registry bound of an
+    /// integer key and marks every repeatable (`Append`) flag.
+    #[test]
+    fn help_states_bounds_and_repeatable() {
+        let c = command();
+        let mut bounds = 0;
+        for k in keys::KEYS {
+            let (Some(f), keys::Kind::Int { min, max }) = (k.flags.first(), k.kind) else {
+                continue;
+            };
+            let h = help_of(&c, &arg_id(f));
+            assert!(h.contains(&format!("{min}..={max}")), "{f}: {h}");
+            bounds += 1;
+        }
+        let mut repeatable = 0;
+        for a in c.get_arguments().filter(|a| a.get_long().is_some()) {
+            let h = a.get_help().map(|h| h.to_string()).unwrap_or_default();
+            let append = matches!(a.get_action(), clap::ArgAction::Append);
+            assert_eq!(h.contains("repeatable"), append, "{:?}: {h}", a.get_id());
+            repeatable += usize::from(append);
+        }
+        assert!(
+            bounds >= 4 && repeatable >= 2,
+            "vacuous: {bounds}, {repeatable}"
+        );
+    }
+
+    /// §D.4 #15, literal criterion (review H2).
+    #[test]
+    fn response_mib_help_says_default_32() {
+        let h = help_of(&command(), "response_mib");
+        assert!(h.contains("default 32") && !h.contains("default 8"), "{h}");
+    }
+
+    /// Both directions: every long arg is a registry flag (`mut_arg` panics
+    /// on the other direction).
+    #[test]
+    fn every_global_arg_is_registered() {
+        let c = command();
+        let mut n = 0;
+        for a in c.get_arguments() {
+            let Some(long) = a.get_long() else { continue };
+            if ["help", "version"].contains(&long) {
+                continue;
+            }
+            let flag = format!("--{long}");
+            assert!(
+                keys::KEYS.iter().any(|k| k.flags.contains(&flag.as_str())),
+                "{flag} is not in keys::KEYS"
+            );
+            n += 1;
+        }
+        assert!(n >= 20, "vacuous: {n} args");
+    }
+
+    /// Plan-review N3: `mut_arg` re-pushes args; the help keeps the
+    /// declaration order.
+    #[test]
+    fn help_keeps_declaration_order() {
+        let help = command().render_long_help().to_string();
+        // Option header lines: `  -v, --verbose` or `      --json <N>`
+        // (help text is indented further).
+        let shown: Vec<&str> = help
+            .lines()
+            .filter(|l| l.len() - l.trim_start().len() <= 6 && l.trim_start().starts_with('-'))
+            .filter_map(|l| l.split([' ', ',', '<', '=']).find(|w| w.starts_with("--")))
+            .filter(|f| !["--help", "--version"].contains(f))
+            .collect();
+        let declared: Vec<String> = Cli::command()
+            .get_arguments()
+            .filter_map(|a| a.get_long())
+            .filter(|l| !["help", "version"].contains(l))
+            .map(|l| format!("--{l}"))
+            .collect();
+        assert!(declared.len() >= 20, "vacuous: {declared:?}");
+        assert_eq!(shown, declared, "{help}");
+    }
+
+    /// D123: the help ends with the credential notice.
+    #[test]
+    fn help_ends_with_security_notice() {
+        let help = command().render_long_help().to_string();
+        assert!(SECURITY_NOTICE.contains("#security"), "{SECURITY_NOTICE}");
+        assert!(help.trim_end().ends_with(SECURITY_NOTICE), "{help}");
+    }
 
     fn os(v: &[&str]) -> Vec<OsString> {
         v.iter().map(OsString::from).collect()
