@@ -72,6 +72,10 @@ pub struct ScalarRef {
     /// complete reference. Also a block `key:` null followed (across
     /// blanks) by a masked range: `key: {{ .x }}` has no value of its own.
     pub templated: bool,
+    /// Block implicit null (`key:` without a value): the byte after the key's
+    /// `:` — the only place a value may be inserted (never splice at
+    /// `span`). `None` for every other scalar.
+    pub insert_at: Option<usize>,
 }
 
 /// A value node.
@@ -541,6 +545,12 @@ impl Walker<'_> {
                 })?
         };
         let templated = self.templated(&range, style);
+        let insert_at = (range.is_empty()
+            && value.is_empty()
+            && !self.in_flow()
+            && !templated
+            && self.text.as_bytes().get(range.start) == Some(&b':'))
+        .then_some(range.start + 1);
         self.nodes.push(Node::Scalar(ScalarRef {
             path: self.path(),
             doc: self.docs_seen.saturating_sub(1),
@@ -552,6 +562,7 @@ impl Walker<'_> {
             parent: self.parent(),
             in_flow: self.in_flow(),
             templated,
+            insert_at,
         }));
         self.advance();
         Ok(())
@@ -906,6 +917,87 @@ mod tests {
                 msg: "invalid YAML: mapping values are not allowed in this context".into()
             })
         );
+    }
+
+    /// §14.1 L3, D140 (F.4): the insertion point of a block `key:` null.
+    #[test]
+    fn insert_at_table() {
+        let rows: [(&str, &str, bool, Option<usize>); 12] = [
+            ("digest:\n", "digest", false, Some(7)),
+            ("digest:   # c\n", "digest", false, Some(7)),
+            ("a:\n  digest:\n", "a.digest", false, Some(12)),
+            ("sha:\n", "sha", false, Some(4)),
+            ("digest: \"\"", "digest", false, None),
+            ("digest: ~", "digest", false, None),
+            ("{digest: }", "digest", false, None),
+            ("{digest}", "digest", false, None),
+            ("digest: &a\n", "digest", false, None),
+            ("digest: !!null\n", "digest", false, None),
+            // masking: a masked-empty value is templated, not an insertion point
+            ("digest: {{ x }}\n", "digest", true, None),
+            ("digest:\n", "digest", true, Some(7)),
+        ];
+        for (t, path, mask, want) in rows {
+            let opts = ScanOpts {
+                mask_templates: mask,
+            };
+            let s = scan(t, opts)
+                .unwrap()
+                .into_iter()
+                .find_map(|n| match n {
+                    Node::Scalar(s) if path_str(&s.path) == path => Some(s),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no scalar at {path} in {t:?}"));
+            assert_eq!(s.insert_at, want, "{t:?} mask={mask}");
+        }
+    }
+
+    /// P-insert_at: `Some(at)` only for an empty value with an empty span
+    /// right after a `:`, followed by blanks or a comment; never for a
+    /// non-empty span or a templated null. Every sample text and every
+    /// char-boundary prefix of it, with and without masking.
+    #[test]
+    fn insert_at_property() {
+        let mut some = 0;
+        let mut texts: Vec<&str> = SAMPLES.to_vec();
+        texts.extend(["digest:\n", "a:\n  digest:\n", "digest:   # c\n", "sha:\n"]);
+        for sample in texts {
+            for end in (0..=sample.len()).filter(|&i| sample.is_char_boundary(i)) {
+                let t = &sample[..end];
+                for mask_templates in [false, true] {
+                    let Ok(nodes) = scan(t, ScanOpts { mask_templates }) else {
+                        continue;
+                    };
+                    for n in nodes {
+                        let Node::Scalar(s) = n else { continue };
+                        match s.insert_at {
+                            None => {}
+                            Some(at) => {
+                                some += 1;
+                                let line_end = t[at..].find('\n').map_or(t.len(), |i| at + i);
+                                let rest = t[at..line_end]
+                                    .trim_start_matches([' ', '\t'])
+                                    .trim_end_matches('\r');
+                                assert!(
+                                    s.span.is_empty() && s.value.is_empty() && !s.templated,
+                                    "{t:?}: {s:?}"
+                                );
+                                assert!(t[..at].ends_with(':'), "{t:?}: {s:?}");
+                                assert!(
+                                    rest.is_empty() || rest.starts_with('#'),
+                                    "{t:?}: rest {rest:?}"
+                                );
+                            }
+                        }
+                        if !s.span.is_empty() {
+                            assert_eq!(s.insert_at, None, "{t:?}: {s:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(some > 30, "the property saw only {some} insertion points");
     }
 
     /// Review H1: an implicit null (`key:`, flow `{k}`) is an empty plain
