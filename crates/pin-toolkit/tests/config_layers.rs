@@ -718,7 +718,7 @@ async fn gitlab_host_file_beats_gitlab_uri() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     assert_eq!(
         host_line(&out).as_deref(),
-        Some("gitlab-host = g.example  # global")
+        Some("gitlab-host = \"g.example\"  # global")
     );
     let mut env_over = vars.to_vec();
     env_over.push(("PIN_TOOLKIT_GITLAB_HOST", "e.example"));
@@ -730,7 +730,7 @@ async fn gitlab_host_file_beats_gitlab_uri() {
     .await;
     assert_eq!(
         host_line(&out).as_deref(),
-        Some("gitlab-host = e.example  # env"),
+        Some("gitlab-host = \"e.example\"  # env"),
         "env over global"
     );
 }

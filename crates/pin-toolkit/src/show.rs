@@ -1,7 +1,12 @@
-//! `pin-toolkit config show` (spec §7.1, M5e'): the effective configuration
-//! as dotted keys, one `key = value` per line, values TOML-ish (lists as
-//! `["a", "b"]`). Pure over [`Loaded`]: no files, no env, no resolvers.
-//! Host bindings print env-var NAMES only, never values (§7.3).
+//! `pin-toolkit config show` (spec §7.1, M5e', M2/D117): the effective
+//! configuration as a TOML document of dotted registry keys
+//! ([`pin_core::keys`]), one `key = value` per line; key segments are
+//! quoted unless bare (`hosts."gitlab.example.com".kind = "gitlab"`),
+//! values are `toml::Value`s. Meta keys that no file sets
+//! (`config.global-file`, `config.repo-file`, `moved-tags.accept`,
+//! `verbosity`; `Show::Comment`) print as `# key = value` comments. Pure
+//! over [`Loaded`]: no files, no env, no resolvers. Host bindings print
+//! env-var NAMES only, never values (§7.3).
 //!
 //! With `--origin` each line ends `  # <origin>`: the highest layer that
 //! sets the value (default, global, repo, env, cli; `default` when none
@@ -9,8 +14,10 @@
 //! layers: its origin is the contributing layers in layer order (lowest
 //! first, the order the patterns concatenate in), joined by `+`.
 
+use std::borrow::Cow;
 use std::fmt::Display;
 
+use pin_core::keys::{self, name};
 use pin_core::moved::RuleSpec;
 use pin_core::plugin::DynPlugin;
 use pin_core::run::{AgePolicy, Undated};
@@ -27,22 +34,57 @@ struct Lines {
 }
 
 impl Lines {
-    fn push(&mut self, key: &str, value: impl Display, origin: impl Display) {
-        self.text.push_str(&format!("{key} = {value}"));
+    fn line(&mut self, prefix: &str, key: &str, value: toml::Value, origin: impl Display) {
+        self.text.push_str(&format!("{prefix}{key} = {value}"));
         if self.with_origin {
             self.text.push_str(&format!("  # {origin}"));
         }
         self.text.push('\n');
     }
+
+    /// `{key} = {value}`.
+    fn push(&mut self, key: &str, value: impl Into<toml::Value>, origin: impl Display) {
+        self.line("", key, value.into(), origin);
+    }
+
+    /// `# {key} = {value}`: a meta key (`Show::Comment`).
+    fn meta(&mut self, key: &str, value: impl Into<toml::Value>, origin: impl Display) {
+        self.line("# ", key, value.into(), origin);
+    }
+}
+
+/// A key segment: bare when TOML allows it, else a quoted string.
+fn seg(s: &str) -> Cow<'_, str> {
+    let bare = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    if !s.is_empty() && s.bytes().all(bare) {
+        s.into()
+    } else {
+        toml::Value::String(s.into()).to_string().into()
+    }
+}
+
+/// The registry name `template` with its `<…>` segments replaced by
+/// `args` in order, each segment quoted unless bare.
+fn key(template: &str, args: &[&str]) -> String {
+    let mut args = args.iter();
+    let segs: Vec<Cow<'_, str>> = template
+        .split('.')
+        .map(|s| match s.starts_with('<') {
+            true => seg(args.next().expect("an argument per template segment")),
+            false => seg(s),
+        })
+        .collect();
+    segs.join(".")
+}
+
+/// A count as a TOML integer.
+fn int(n: impl TryInto<i64>) -> toml::Value {
+    toml::Value::Integer(n.try_into().unwrap_or(i64::MAX))
 }
 
 /// A list as a TOML array of strings.
-fn list(items: &[String]) -> String {
-    let quoted: Vec<String> = items
-        .iter()
-        .map(|s| toml::Value::String(s.clone()).to_string())
-        .collect();
-    format!("[{}]", quoted.join(", "))
+fn list(items: &[String]) -> toml::Value {
+    toml::Value::Array(items.iter().map(|s| s.as_str().into()).collect())
 }
 
 /// `[moved_tags] rules` as a TOML inline array of `{ action, match }`
@@ -72,10 +114,11 @@ fn joined(highest_first: &[Origin]) -> String {
     names.join("+")
 }
 
-/// The `config show` text: `config.*`, `update.*`, `release-age.*`,
-/// `moved-tags.*`, `concurrency`, `walk.gitignore`, `json`, `verbosity`, `limits.*`, `gitlab-host` (`primary`, the host the run would
-/// use: it may come from `GITLAB_URI`/`CI_SERVER_HOST`), `plugins.*`, then
-/// `hosts.*`; with `origin`, each line ends with its origin.
+/// The `config show` text: `config.*`, `pin.*`, `moved-tags.*`,
+/// `concurrency`, `walk.gitignore`, `json`, `verbosity`, `limits.*`,
+/// `gitlab-host` (`primary`, the host the run would use: it may come from
+/// `GITLAB_URI`/`CI_SERVER_HOST`), `plugins.*`, then `hosts.*`; with
+/// `origin`, each line ends with its origin.
 pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     let e = &l.eff;
     let mut out = Lines {
@@ -86,112 +129,78 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     // A file is shown for the layer it was read as; no file, no layer.
     let file_origin =
         |file: &Option<String>, layer: Origin| file.as_ref().map_or(Origin::Default, |_| layer);
-    out.push(
-        "config.global-file",
-        l.global_file.as_deref().unwrap_or("none"),
-        file_origin(&l.global_file, Origin::Global),
+    let file = |f: &Option<String>| f.clone().unwrap_or_else(|| "none".into());
+    let global_origin = file_origin(&l.global_file, Origin::Global);
+    out.meta(
+        name::CONFIG_GLOBAL_FILE,
+        file(&l.global_file),
+        global_origin,
     );
-    out.push(
-        "config.repo-file",
-        l.repo_file.as_deref().unwrap_or("none"),
-        file_origin(&l.repo_file, Origin::Repo),
-    );
-    out.push(
-        "update.enabled",
-        e.update.enabled,
-        at(|x| x.update.is_some()),
-    );
-    out.push(
-        "update.major",
-        e.update.allow_major,
-        at(|x| x.update_major.is_some()),
-    );
-    out.push(
-        "release-age.min-days",
-        e.update.min_age_days,
-        at(|x| x.min_age_days.is_some()),
-    );
-    out.push(
-        "release-age.unknown",
-        match e.update.unknown_age {
-            AgePolicy::Allow => "allow",
-            AgePolicy::Block => "block",
-        },
-        at(|x| x.unknown_age.is_some()),
-    );
-    out.push(
-        "release-age.releases",
-        e.update.releases,
-        at(|x| x.releases.is_some()),
-    );
-    out.push(
-        "release-age.undated",
-        match e.update.undated {
-            Undated::Unknown => "unknown",
-            Undated::CommitDate => "commit-date",
-        },
-        at(|x| x.undated.is_some()),
-    );
+    let repo_origin = file_origin(&l.repo_file, Origin::Repo);
+    out.meta(name::CONFIG_REPO_FILE, file(&l.repo_file), repo_origin);
+    let u = &e.update;
+    out.push(name::PIN_UPDATE, u.enabled, at(|x| x.update.is_some()));
+    let major = at(|x| x.update_major.is_some());
+    out.push(name::PIN_UPDATE_MAJOR, u.allow_major, major);
+    let min_age = at(|x| x.min_age_days.is_some());
+    out.push(name::PIN_MIN_AGE_DAYS, int(u.min_age_days), min_age);
+    let unknown = match u.unknown_age {
+        AgePolicy::Allow => "allow",
+        AgePolicy::Block => "block",
+    };
+    let unknown_origin = at(|x| x.unknown_age.is_some());
+    out.push(name::PIN_RELEASE_AGE_UNKNOWN, unknown, unknown_origin);
+    let releases = at(|x| x.releases.is_some());
+    out.push(name::PIN_RELEASE_AGE_RELEASES, u.releases, releases);
+    let undated = match u.undated {
+        Undated::Unknown => "unknown",
+        Undated::CommitDate => "commit-date",
+    };
+    let undated_origin = at(|x| x.undated.is_some());
+    out.push(name::PIN_RELEASE_AGE_UNDATED, undated, undated_origin);
     let m = &e.moved;
-    out.push(
-        "moved-tags.git-exact",
-        m.git_exact.as_str(),
-        at(|x| x.moved_git_exact.is_some()),
-    );
-    out.push(
-        "moved-tags.image-exact",
-        m.image_exact.as_str(),
-        at(|x| x.moved_image_exact.is_some()),
-    );
-    out.push(
-        "moved-tags.floating",
-        m.floating.as_str(),
-        at(|x| x.moved_floating.is_some()),
-    );
-    out.push(
-        "moved-tags.rules",
-        rules(&m.rules),
-        at(|x| x.moved_rules.is_some()),
-    );
-    out.push(
-        "moved-tags.accept",
-        m.accept,
-        at(|x| x.accept_moved.is_some()),
-    );
-    out.push(
-        "concurrency",
-        e.concurrency,
-        at(|x| x.concurrency.is_some()),
-    );
-    out.push("walk.gitignore", e.gitignore, at(|x| x.gitignore.is_some()));
-    out.push("json", e.json, at(|x| x.json.is_some()));
-    out.push(
-        "verbosity",
-        if e.verbose { "verbose" } else { "default" },
-        at(|x| x.verbosity.is_some()),
-    );
-    out.push(
-        "limits.tag-list-pages",
-        e.limits.tag_list_pages,
-        at(|x| x.tag_list_pages.is_some()),
-    );
-    out.push(
-        "limits.tag-list-mib",
-        e.limits.tag_list_mib,
-        at(|x| x.tag_list_mib.is_some()),
-    );
-    out.push(
-        "limits.response-mib",
-        e.limits.response_mib,
-        at(|x| x.response_mib.is_some()),
-    );
+    let git = at(|x| x.moved_git_exact.is_some());
+    out.push(name::MOVED_TAGS_GIT_EXACT, m.git_exact.as_str(), git);
+    let image = at(|x| x.moved_image_exact.is_some());
+    out.push(name::MOVED_TAGS_IMAGE_EXACT, m.image_exact.as_str(), image);
+    let floating = at(|x| x.moved_floating.is_some());
+    out.push(name::MOVED_TAGS_FLOATING, m.floating.as_str(), floating);
+    let rules_origin = at(|x| x.moved_rules.is_some());
+    out.push(name::MOVED_TAGS_RULES, rules(&m.rules), rules_origin);
+    let accept = at(|x| x.accept_moved.is_some());
+    out.meta(name::MOVED_TAGS_ACCEPT, m.accept, accept);
+    let concurrency = at(|x| x.concurrency.is_some());
+    out.push(name::CONCURRENCY, int(e.concurrency), concurrency);
+    let gitignore = at(|x| x.gitignore.is_some());
+    out.push(name::WALK_GITIGNORE, e.gitignore, gitignore);
+    out.push(name::JSON, e.json, at(|x| x.json.is_some()));
+    let verbosity = if e.verbose { "verbose" } else { "default" };
+    out.meta(name::VERBOSITY, verbosity, at(|x| x.verbosity.is_some()));
+    let (lim, n) = (&e.limits, &e.net);
+    // `[limits]`: the caps and the network knobs (the same field names in
+    // `Layer` and in `Limits`/`NetSettings`).
+    macro_rules! limit {
+        ($name:ident, $src:ident . $field:ident) => {
+            out.push(name::$name, int($src.$field), at(|x| x.$field.is_some()))
+        };
+    }
+    limit!(LIMITS_TAG_LIST_PAGES, lim.tag_list_pages);
+    limit!(LIMITS_TAG_LIST_MIB, lim.tag_list_mib);
+    limit!(LIMITS_RESPONSE_MIB, lim.response_mib);
+    limit!(LIMITS_HTTP_TIMEOUT_SECS, n.http_timeout_secs);
+    limit!(LIMITS_HELPER_TIMEOUT_SECS, n.helper_timeout_secs);
+    limit!(LIMITS_RETRY_ATTEMPTS, n.retry_attempts);
+    limit!(LIMITS_RETRY_BASE_MS, n.retry_base_ms);
+    limit!(LIMITS_RETRY_CAP_MS, n.retry_cap_ms);
+    limit!(LIMITS_RETRY_BUDGET_SECS, n.retry_budget_secs);
+    limit!(LIMITS_RETRY_AFTER_MAX_SECS, n.retry_after_max_secs);
     // No layer names the host: the env vars the run reads (`GITLAB_URI`,
     // `CI_SERVER_HOST`) or the built-in default.
     let host_origin = match at(|x| x.gitlab_host.is_some()) {
         Origin::Default if l.env_primary => Origin::Env,
         o => o,
     };
-    out.push("gitlab-host", primary, host_origin);
+    out.push(name::GITLAB_HOST, primary, host_origin);
     plugins(&mut out, l);
     hosts(&mut out, l);
     out.text
@@ -223,27 +232,36 @@ fn plugin(
     built: Option<&'static dyn DynPlugin>,
     pl: &PluginLayer,
 ) {
-    let key = |field: &str| format!("plugins.{id}.{field}");
     let set_in = |set: &dyn Fn(&PluginLayer) -> bool| {
         origin_of(&l.layers, |x| x.plugins.get(id).is_some_and(set))
     };
+    // A plugin-specific key (`plugins.gitlab-ci.image-paths`): shown for a
+    // built plugin when the registry names it, else only when set.
+    let own = |leaf: &str| {
+        let k = format!("plugins.{}.{leaf}", seg(id));
+        (built.is_some() && keys::get(&k).is_some(), k)
+    };
     if let Some(run) = pl.run.or(built.map(|_| true)) {
-        out.push(&key("run"), run, set_in(&|x| x.run.is_some()));
+        let origin = set_in(&|x| x.run.is_some());
+        out.push(&key(name::PLUGINS_RUN, &[id]), run, origin);
     }
     if let Some(globs) = built.map(|p| files(&l.eff, p)).or_else(|| pl.files.clone()) {
-        out.push(&key("files"), list(&globs), set_in(&|x| x.files.is_some()));
+        let origin = set_in(&|x| x.files.is_some());
+        out.push(&key(name::PLUGINS_FILES, &[id]), list(&globs), origin);
     }
     if built.is_some() || !pl.ignore.is_empty() {
         let layers = origins_of(&l.layers, |x| {
             x.plugins.get(id).is_some_and(|x| !x.ignore.is_empty())
         });
-        out.push(&key("ignore"), list(&pl.ignore), joined(&layers));
+        let k = key(name::PLUGINS_IGNORE, &[id]);
+        out.push(&k, list(&pl.ignore), joined(&layers));
     }
-    if (built.is_some() && id == "gitlab-ci") || !pl.image_paths.is_empty() {
+    let (registered, k) = own("image-paths");
+    if registered || !pl.image_paths.is_empty() {
         let layers = origins_of(&l.layers, |x| {
             x.plugins.get(id).is_some_and(|x| !x.image_paths.is_empty())
         });
-        out.push(&key("image-paths"), list(&pl.image_paths), joined(&layers));
+        out.push(&k, list(&pl.image_paths), joined(&layers));
     }
     // The compiled kinds (in the plugin's order), then the other kinds the
     // config sets (known, not compiled in yet).
@@ -261,37 +279,38 @@ fn plugin(
     }
     for (kind, on) in kinds {
         let origin = set_in(&|x| x.kinds.contains_key(&kind));
-        out.push(&key(&format!("kinds.{kind}")), on, origin);
+        out.push(&key(name::PLUGINS_KINDS, &[id, &kind]), on, origin);
     }
-    let hosts = pl
+    let (registered, k) = own("gitlab-hosts");
+    if let Some(hosts) = pl
         .gitlab_hosts
         .clone()
-        .or_else(|| (built.is_some() && id == "gitlab-ci").then(Vec::new));
-    if let Some(hosts) = hosts {
-        out.push(
-            &key("gitlab-hosts"),
-            list(&hosts),
-            set_in(&|x| x.gitlab_hosts.is_some()),
-        );
+        .or_else(|| registered.then(Vec::new))
+    {
+        out.push(&k, list(&hosts), set_in(&|x| x.gitlab_hosts.is_some()));
     }
     // The options table is replaced as a whole by the highest layer that has one.
     let options = set_in(&|x| x.options.is_some());
     for (name, value) in pl.options.iter().flatten() {
-        option(out, &key(name), value, options);
+        option(
+            out,
+            &format!("plugins.{}.{}", seg(id), seg(name)),
+            value,
+            options,
+        );
     }
 }
 
-/// One plugin option (helm `values`, `helmfile`, `aliases`): a table as
-/// dotted keys, any other value as TOML.
+/// One plugin option (helm `aliases`): a table as dotted keys, any other
+/// value as TOML.
 fn option(out: &mut Lines, key: &str, value: &toml::Value, origin: Origin) {
     match value {
         toml::Value::Table(t) if !t.is_empty() => {
             for (name, v) in t {
-                option(out, &format!("{key}.{name}"), v, origin);
+                option(out, &format!("{key}.{}", seg(name)), v, origin);
             }
         }
-        toml::Value::Table(_) => out.push(key, "{}", origin),
-        v => out.push(key, v, origin),
+        v => out.push(key, v.clone(), origin),
     }
 }
 
@@ -300,27 +319,28 @@ fn option(out: &mut Lines, key: &str, value: &toml::Value, origin: Origin) {
 /// whole by the highest layer that has one.
 fn hosts(out: &mut Lines, l: &Loaded) {
     let origin = origin_of(&l.layers, |x| x.hosts.is_some());
+    let path = |p: &std::path::Path| p.display().to_string();
     for (host, binding) in &l.eff.hosts {
-        let key = |field: &str| format!("hosts.{host}.{field}");
+        let k = |template: &str| key(template, &[host]);
         match binding {
             HostBinding::Gitlab { token_env, ca_file } => {
-                out.push(&key("kind"), "gitlab", origin);
-                out.push(&key("token-env"), token_env, origin);
+                out.push(&k(name::HOSTS_KIND), "gitlab", origin);
+                out.push(&k(name::HOSTS_TOKEN_ENV), token_env.as_str(), origin);
                 if let Some(ca_file) = ca_file {
-                    out.push(&key("ca-file"), ca_file.display(), origin);
+                    out.push(&k(name::HOSTS_CA_FILE), path(ca_file), origin);
                 }
             }
             HostBinding::HelmRepo {
                 username_env,
                 password_env,
             } => {
-                out.push(&key("kind"), "helm-repo", origin);
-                out.push(&key("username-env"), username_env, origin);
-                out.push(&key("password-env"), password_env, origin);
+                out.push(&k(name::HOSTS_KIND), "helm-repo", origin);
+                out.push(&k(name::HOSTS_USERNAME_ENV), username_env.as_str(), origin);
+                out.push(&k(name::HOSTS_PASSWORD_ENV), password_env.as_str(), origin);
             }
             HostBinding::Oci { ca_file } => {
-                out.push(&key("kind"), "oci", origin);
-                out.push(&key("ca-file"), ca_file.display(), origin);
+                out.push(&k(name::HOSTS_KIND), "oci", origin);
+                out.push(&k(name::HOSTS_CA_FILE), path(ca_file), origin);
             }
         }
     }
@@ -359,27 +379,34 @@ mod tests {
         assert_eq!(
             core(&render(&l, "gitlab.com", false)),
             [
-                "config.global-file = none",
-                "config.repo-file = none",
-                "update.enabled = false",
-                "update.major = false",
-                "release-age.min-days = 0",
-                "release-age.unknown = allow",
-                "release-age.releases = true",
-                "release-age.undated = unknown",
-                "moved-tags.git-exact = block",
-                "moved-tags.image-exact = warn",
-                "moved-tags.floating = quiet",
+                "# config.global-file = \"none\"",
+                "# config.repo-file = \"none\"",
+                "pin.update = false",
+                "pin.update-major = false",
+                "pin.min-age-days = 0",
+                "pin.release-age-unknown = \"allow\"",
+                "pin.release-age-releases = true",
+                "pin.release-age-undated = \"unknown\"",
+                "moved-tags.git-exact = \"block\"",
+                "moved-tags.image-exact = \"warn\"",
+                "moved-tags.floating = \"quiet\"",
                 "moved-tags.rules = []",
-                "moved-tags.accept = false",
+                "# moved-tags.accept = false",
                 "concurrency = 4",
                 "walk.gitignore = true",
                 "json = false",
-                "verbosity = default",
+                "# verbosity = \"default\"",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
-                "gitlab-host = gitlab.com",
+                "limits.http-timeout-secs = 30",
+                "limits.helper-timeout-secs = 30",
+                "limits.retry-attempts = 4",
+                "limits.retry-base-ms = 1000",
+                "limits.retry-cap-ms = 8000",
+                "limits.retry-budget-secs = 60",
+                "limits.retry-after-max-secs = 30",
+                "gitlab-host = \"gitlab.com\"",
             ]
         );
     }
@@ -410,27 +437,34 @@ mod tests {
         assert_eq!(
             core(&render(&l, "gitlab.example.com:8443", false)),
             [
-                "config.global-file = xdg/pin-toolkit/config.toml",
-                "config.repo-file = .pin-toolkit.toml",
-                "update.enabled = true",
-                "update.major = true",
-                "release-age.min-days = 7",
-                "release-age.unknown = block",
-                "release-age.releases = false",
-                "release-age.undated = commit-date",
-                "moved-tags.git-exact = warn",
-                "moved-tags.image-exact = block",
-                "moved-tags.floating = quiet",
+                "# config.global-file = \"xdg/pin-toolkit/config.toml\"",
+                "# config.repo-file = \".pin-toolkit.toml\"",
+                "pin.update = true",
+                "pin.update-major = true",
+                "pin.min-age-days = 7",
+                "pin.release-age-unknown = \"block\"",
+                "pin.release-age-releases = false",
+                "pin.release-age-undated = \"commit-date\"",
+                "moved-tags.git-exact = \"warn\"",
+                "moved-tags.image-exact = \"block\"",
+                "moved-tags.floating = \"quiet\"",
                 "moved-tags.rules = []",
-                "moved-tags.accept = false",
+                "# moved-tags.accept = false",
                 "concurrency = 2",
                 "walk.gitignore = true",
                 "json = true",
-                "verbosity = default",
+                "# verbosity = \"default\"",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
-                "gitlab-host = gitlab.example.com:8443",
+                "limits.http-timeout-secs = 30",
+                "limits.helper-timeout-secs = 30",
+                "limits.retry-attempts = 4",
+                "limits.retry-base-ms = 1000",
+                "limits.retry-cap-ms = 8000",
+                "limits.retry-budget-secs = 60",
+                "limits.retry-after-max-secs = 30",
+                "gitlab-host = \"gitlab.example.com:8443\"",
             ]
         );
     }
@@ -478,16 +512,16 @@ mod tests {
         assert_eq!(
             hosts,
             [
-                "hosts.charts.example.com.kind = helm-repo",
-                "hosts.charts.example.com.username-env = CHARTS_USER",
-                "hosts.charts.example.com.password-env = CHARTS_PASSWORD",
-                "hosts.gitlab.corp.kind = gitlab",
-                "hosts.gitlab.corp.token-env = CORP_TOKEN",
-                "hosts.gitlab.corp.ca-file = /etc/ssl/corp-gitlab.pem",
-                "hosts.gitlab.example.com.kind = gitlab",
-                "hosts.gitlab.example.com.token-env = GITLAB_EXAMPLE_TOKEN",
-                "hosts.registry.example.com.kind = oci",
-                "hosts.registry.example.com.ca-file = /etc/ssl/corp-ca.pem",
+                "hosts.\"charts.example.com\".kind = \"helm-repo\"",
+                "hosts.\"charts.example.com\".username-env = \"CHARTS_USER\"",
+                "hosts.\"charts.example.com\".password-env = \"CHARTS_PASSWORD\"",
+                "hosts.\"gitlab.corp\".kind = \"gitlab\"",
+                "hosts.\"gitlab.corp\".token-env = \"CORP_TOKEN\"",
+                "hosts.\"gitlab.corp\".ca-file = \"/etc/ssl/corp-gitlab.pem\"",
+                "hosts.\"gitlab.example.com\".kind = \"gitlab\"",
+                "hosts.\"gitlab.example.com\".token-env = \"GITLAB_EXAMPLE_TOKEN\"",
+                "hosts.\"registry.example.com\".kind = \"oci\"",
+                "hosts.\"registry.example.com\".ca-file = \"/etc/ssl/corp-ca.pem\"",
             ]
         );
         assert!(text.ends_with('\n'), "every line ends with a newline");
@@ -535,7 +569,7 @@ mod tests {
         let first = all.iter().position(|l| l.starts_with("plugins.")).unwrap();
         assert_eq!(
             all[first - 1],
-            "gitlab-host = gitlab.com",
+            "gitlab-host = \"gitlab.com\"",
             "after gitlab-host"
         );
     }
@@ -692,27 +726,34 @@ mod tests {
         assert_eq!(
             core(&text),
             [
-                "config.global-file = none  # default",
-                "config.repo-file = none  # default",
-                "update.enabled = false  # default",
-                "update.major = false  # default",
-                "release-age.min-days = 0  # default",
-                "release-age.unknown = allow  # default",
-                "release-age.releases = true  # default",
-                "release-age.undated = unknown  # default",
-                "moved-tags.git-exact = block  # default",
-                "moved-tags.image-exact = warn  # default",
-                "moved-tags.floating = quiet  # default",
+                "# config.global-file = \"none\"  # default",
+                "# config.repo-file = \"none\"  # default",
+                "pin.update = false  # default",
+                "pin.update-major = false  # default",
+                "pin.min-age-days = 0  # default",
+                "pin.release-age-unknown = \"allow\"  # default",
+                "pin.release-age-releases = true  # default",
+                "pin.release-age-undated = \"unknown\"  # default",
+                "moved-tags.git-exact = \"block\"  # default",
+                "moved-tags.image-exact = \"warn\"  # default",
+                "moved-tags.floating = \"quiet\"  # default",
                 "moved-tags.rules = []  # default",
-                "moved-tags.accept = false  # default",
+                "# moved-tags.accept = false  # default",
                 "concurrency = 4  # default",
                 "walk.gitignore = true  # default",
                 "json = false  # default",
-                "verbosity = default  # default",
+                "# verbosity = \"default\"  # default",
                 "limits.tag-list-pages = 1000  # default",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 32  # default",
-                "gitlab-host = gitlab.com  # default",
+                "limits.http-timeout-secs = 30  # default",
+                "limits.helper-timeout-secs = 30  # default",
+                "limits.retry-attempts = 4  # default",
+                "limits.retry-base-ms = 1000  # default",
+                "limits.retry-cap-ms = 8000  # default",
+                "limits.retry-budget-secs = 60  # default",
+                "limits.retry-after-max-secs = 30  # default",
+                "gitlab-host = \"gitlab.com\"  # default",
             ]
         );
         assert!(text.lines().all(|l| l.ends_with("  # default")), "{text}");
@@ -774,27 +815,34 @@ mod tests {
         assert_eq!(
             core(&render(&l, "gitlab.com", true)),
             [
-                "config.global-file = g.toml  # global",
-                "config.repo-file = .pin-toolkit.toml  # repo",
-                "update.enabled = true  # repo",
-                "update.major = true  # repo",
-                "release-age.min-days = 30  # cli",
-                "release-age.unknown = block  # env",
-                "release-age.releases = false  # repo",
-                "release-age.undated = commit-date  # env",
-                "moved-tags.git-exact = warn  # repo",
-                "moved-tags.image-exact = quiet  # env",
-                "moved-tags.floating = quiet  # default",
+                "# config.global-file = \"g.toml\"  # global",
+                "# config.repo-file = \".pin-toolkit.toml\"  # repo",
+                "pin.update = true  # repo",
+                "pin.update-major = true  # repo",
+                "pin.min-age-days = 30  # cli",
+                "pin.release-age-unknown = \"block\"  # env",
+                "pin.release-age-releases = false  # repo",
+                "pin.release-age-undated = \"commit-date\"  # env",
+                "moved-tags.git-exact = \"warn\"  # repo",
+                "moved-tags.image-exact = \"quiet\"  # env",
+                "moved-tags.floating = \"quiet\"  # default",
                 "moved-tags.rules = []  # default",
-                "moved-tags.accept = true  # cli",
+                "# moved-tags.accept = true  # cli",
                 "concurrency = 5  # env",
                 "walk.gitignore = true  # default",
                 "json = true  # global",
-                "verbosity = verbose  # env",
+                "# verbosity = \"verbose\"  # env",
                 "limits.tag-list-pages = 2000  # global",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 16  # env",
-                "gitlab-host = gitlab.com  # default",
+                "limits.http-timeout-secs = 30  # default",
+                "limits.helper-timeout-secs = 30  # default",
+                "limits.retry-attempts = 4  # default",
+                "limits.retry-base-ms = 1000  # default",
+                "limits.retry-cap-ms = 8000  # default",
+                "limits.retry-budget-secs = 60  # default",
+                "limits.retry-after-max-secs = 30  # default",
+                "gitlab-host = \"gitlab.com\"  # default",
             ]
         );
     }
@@ -818,16 +866,19 @@ mod tests {
             Some(".pin-toolkit.toml"),
             vec![(Origin::Repo, repo), (Origin::Env, env), (Origin::Cli, cli)],
         );
+        let text = render(&l, "gitlab.com", true);
+        // `moved-tags.accept` is a meta comment (`# moved-tags.accept = …`).
+        let meta_or_value = |l: &&str| l.trim_start_matches("# ").starts_with("moved-tags.");
         assert_eq!(
-            under(&render(&l, "gitlab.com", true), "moved-tags."),
+            text.lines().filter(meta_or_value).collect::<Vec<_>>(),
             [
-                "moved-tags.git-exact = block  # default",
-                "moved-tags.image-exact = warn  # default",
-                "moved-tags.floating = warn  # env",
+                "moved-tags.git-exact = \"block\"  # default",
+                "moved-tags.image-exact = \"warn\"  # default",
+                "moved-tags.floating = \"warn\"  # env",
                 // A TOML literal string where a basic one would need escapes
                 // (as `toml::Value` renders `files`).
                 r#"moved-tags.rules = [{ action = "warn", match = '^docker\.io/library/' }]  # repo"#,
-                "moved-tags.accept = true  # cli",
+                "# moved-tags.accept = true  # cli",
             ]
         );
         let two = loaded(
@@ -885,26 +936,26 @@ mod tests {
         let none = |o: Origin| (o, Layer::default());
         assert_eq!(
             host(vec![none(Origin::Env), none(Origin::Cli)], false),
-            "gitlab-host = h.example  # default"
+            "gitlab-host = \"h.example\"  # default"
         );
         assert_eq!(
             host(vec![none(Origin::Env), none(Origin::Cli)], true),
-            "gitlab-host = h.example  # env",
+            "gitlab-host = \"h.example\"  # env",
             "from GITLAB_URI / CI_SERVER_HOST"
         );
         assert_eq!(
             host(vec![set(Origin::Env), none(Origin::Cli)], false),
-            "gitlab-host = h.example  # env",
+            "gitlab-host = \"h.example\"  # env",
             "from PIN_TOOLKIT_GITLAB_HOST"
         );
         assert_eq!(
             host(vec![none(Origin::Env), set(Origin::Cli)], true),
-            "gitlab-host = h.example  # cli",
+            "gitlab-host = \"h.example\"  # cli",
             "--gitlab-host beats the env fallback"
         );
         assert_eq!(
             host(vec![set(Origin::Global), none(Origin::Env)], true),
-            "gitlab-host = h.example  # global",
+            "gitlab-host = \"h.example\"  # global",
             "a config layer beats the env fallback"
         );
     }
@@ -1028,6 +1079,176 @@ mod tests {
         );
     }
 
+    /// The registry template `name` matches the key `path` (a `<…>`
+    /// segment matches any one segment).
+    fn matches(name: &str, path: &[String]) -> bool {
+        let t: Vec<&str> = name.split('.').collect();
+        t.len() == path.len()
+            && t.iter()
+                .zip(path)
+                .all(|(t, p)| t.starts_with('<') || t == p)
+    }
+
+    /// The dotted key of the one-key TOML line `line`, parsed by `toml`
+    /// (`a."b.c".d = 1` → `[a, b.c, d]`).
+    fn dotted_key(line: &str) -> Vec<String> {
+        let t: toml::Table = toml::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        let (mut path, mut cur) = (vec![], &t);
+        loop {
+            assert_eq!(cur.len(), 1, "one key: {line}");
+            let (k, v) = cur.iter().next().unwrap();
+            path.push(k.clone());
+            match v {
+                toml::Value::Table(t) if t.len() == 1 => cur = t,
+                _ => return path,
+            }
+        }
+    }
+
+    /// The registry row whose name matches `line`'s key.
+    fn key_of(line: &str) -> &'static pin_core::keys::Key {
+        let path = dotted_key(line);
+        let k = pin_core::keys::KEYS.iter().find(|k| matches(k.name, &path));
+        k.unwrap_or_else(|| panic!("no registry key for {path:?}: {line}"))
+    }
+
+    /// Every setting set somewhere: all scalars, every host kind (one host
+    /// with dots), helm aliases, two moved rules, plugin kinds and lists.
+    fn all_set() -> Loaded {
+        let bind = |kind: usize| match kind {
+            0 => HostBinding::Gitlab {
+                token_env: "GITLAB_EXAMPLE_TOKEN".into(),
+                ca_file: Some("/etc/ssl/gitlab.pem".into()),
+            },
+            1 => HostBinding::HelmRepo {
+                username_env: "CHARTS_USER".into(),
+                password_env: "CHARTS_PASSWORD".into(),
+            },
+            _ => HostBinding::Oci {
+                ca_file: "/etc/ssl/registry \"q\".pem".into(),
+            },
+        };
+        let global = layer_of(|l| {
+            l.json = Some(true);
+            l.concurrency = Some(8);
+            l.gitlab_host = Some("gitlab.example.com:8443".into());
+            l.gitignore = Some(false);
+            l.tag_list_pages = Some(10);
+            l.tag_list_mib = Some(11);
+            l.response_mib = Some(12);
+            l.http_timeout_secs = Some(13);
+            l.helper_timeout_secs = Some(14);
+            l.retry_attempts = Some(5);
+            l.retry_base_ms = Some(15);
+            l.retry_cap_ms = Some(16);
+            l.retry_budget_secs = Some(17);
+            l.retry_after_max_secs = Some(18);
+            l.hosts = Some(
+                [
+                    ("gitlab.example.com".to_string(), bind(0)),
+                    ("charts.example.com".to_string(), bind(1)),
+                    ("127.0.0.1:5000".to_string(), bind(2)),
+                ]
+                .into(),
+            );
+        });
+        let aliases = "aliases = { stable = \"https://charts.example.com\", \"a.b\" = \"oci://r.example/c\" }";
+        let repo = layer_of(|l| {
+            l.update = Some(true);
+            l.update_major = Some(true);
+            l.min_age_days = Some(3);
+            l.unknown_age = Some(AgePolicy::Block);
+            l.releases = Some(false);
+            l.undated = Some(Undated::CommitDate);
+            l.moved_git_exact = Some(MoveAction::Warn);
+            l.moved_image_exact = Some(MoveAction::Block);
+            l.moved_floating = Some(MoveAction::Warn);
+            l.moved_rules = Some(vec![
+                RuleSpec {
+                    pattern: r"^docker\.io/".into(),
+                    action: MoveAction::Warn,
+                },
+                RuleSpec {
+                    pattern: "a'b\"c".into(),
+                    action: MoveAction::Quiet,
+                },
+            ]);
+            l.plugins.insert(
+                "gitlab-ci".into(),
+                PluginLayer {
+                    run: Some(true),
+                    files: Some(strings(&["ci/*.yml"])),
+                    ignore: strings(&["vendor/**"]),
+                    kinds: [("image".to_string(), false)].into(),
+                    gitlab_hosts: Some(strings(&["gitlab.example.com"])),
+                    image_paths: strings(&["spec.inputs.image.default"]),
+                    options: None,
+                },
+            );
+            l.plugins.insert(
+                "helm".into(),
+                PluginLayer {
+                    run: Some(false),
+                    kinds: [("values-image".to_string(), true)].into(),
+                    options: Some(toml::from_str(aliases).unwrap()),
+                    ..PluginLayer::default()
+                },
+            );
+        });
+        let cli = layer_of(|l| {
+            l.accept_moved = Some(true);
+            l.verbosity = Some(Verbosity::Verbose);
+        });
+        loaded(
+            Some("/home/u/.config/pin-toolkit/config.toml"),
+            Some(".pin-toolkit.toml"),
+            vec![
+                (Origin::Global, global),
+                (Origin::Repo, repo),
+                (Origin::Cli, cli),
+            ],
+        )
+    }
+
+    /// M2 (K.T16): ∀ fixture × origin, the output is a TOML document;
+    /// every value line's key is a registry key shown as a value, every
+    /// `#` line is a meta key shown as a comment (`# key = value`).
+    #[test]
+    fn show_is_toml() {
+        use pin_core::keys::Show;
+        let defaults = loaded(None, None, vec![(Origin::Env, Layer::default())]);
+        for (fixture, l) in [("defaults", defaults), ("all-set", all_set())] {
+            for origin in [false, true] {
+                let out = render(&l, "gitlab.com", origin);
+                let doc = toml::from_str::<toml::Table>(&out);
+                assert!(doc.is_ok(), "{fixture} {origin}: {doc:?}\n{out}");
+                let mut values = 0;
+                for line in out.lines() {
+                    if let Some(meta) = line.strip_prefix("# ") {
+                        let k = key_of(meta);
+                        assert_eq!(k.show, Show::Comment, "{fixture}: {line}");
+                    } else {
+                        let k = key_of(line);
+                        assert_eq!(k.show, Show::Value, "{fixture}: {line}");
+                        values += 1;
+                    }
+                }
+                for k in pin_core::keys::KEYS
+                    .iter()
+                    .filter(|k| k.show == Show::Comment)
+                {
+                    let meta = format!("\n# {} = ", k.name);
+                    assert!(format!("\n{out}").contains(&meta), "{fixture}: {meta}");
+                }
+                if fixture == "all-set" {
+                    assert!(values >= 30, "{fixture}: only {values} value lines");
+                    let host = "\nhosts.\"gitlab.example.com\".kind = \"gitlab\"";
+                    assert!(out.contains(host), "{out}");
+                }
+            }
+        }
+    }
+
     /// Plugin options and the `[hosts]` map are replaced as a whole by the
     /// highest layer that has one.
     #[test]
@@ -1065,8 +1286,8 @@ mod tests {
         assert_eq!(
             under(&text, "hosts."),
             [
-                "hosts.gitlab.example.com.kind = gitlab  # global",
-                "hosts.gitlab.example.com.token-env = T  # global",
+                "hosts.\"gitlab.example.com\".kind = \"gitlab\"  # global",
+                "hosts.\"gitlab.example.com\".token-env = \"T\"  # global",
             ]
         );
     }

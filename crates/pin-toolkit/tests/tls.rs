@@ -250,8 +250,8 @@ async fn gitlab_ca_file_is_read_at_run_start_only() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(
         out.stdout.contains(
-            "hosts.gitlab.corp.token-env = CORP_TOKEN\n\
-             hosts.gitlab.corp.ca-file = /nonexistent/pin-f3/corp-gitlab.pem\n"
+            "hosts.\"gitlab.corp\".token-env = \"CORP_TOKEN\"\n\
+             hosts.\"gitlab.corp\".ca-file = \"/nonexistent/pin-f3/corp-gitlab.pem\"\n"
         ),
         "{}",
         out.stdout
@@ -277,7 +277,7 @@ async fn config_show_does_not_read_the_ca_file() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(
         out.stdout
-            .contains("hosts.127.0.0.1:1.ca-file = /nonexistent/pin-f3/corp.pem\n"),
+            .contains("hosts.\"127.0.0.1:1\".ca-file = \"/nonexistent/pin-f3/corp.pem\"\n"),
         "{}",
         out.stdout
     );

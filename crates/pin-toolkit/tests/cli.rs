@@ -167,27 +167,34 @@ async fn config_show_prints_defaults() {
     let root = repo("cli-config-show-defaults");
     let out = run_config(&root, &["pin-toolkit", "config", "show"], &[]).await;
     let want = format!(
-        "config.global-file = none\n\
-         config.repo-file = none\n\
-         update.enabled = false\n\
-         update.major = false\n\
-         release-age.min-days = 0\n\
-         release-age.unknown = allow\n\
-         release-age.releases = true\n\
-         release-age.undated = unknown\n\
-         moved-tags.git-exact = block\n\
-         moved-tags.image-exact = warn\n\
-         moved-tags.floating = quiet\n\
+        "# config.global-file = \"none\"\n\
+         # config.repo-file = \"none\"\n\
+         pin.update = false\n\
+         pin.update-major = false\n\
+         pin.min-age-days = 0\n\
+         pin.release-age-unknown = \"allow\"\n\
+         pin.release-age-releases = true\n\
+         pin.release-age-undated = \"unknown\"\n\
+         moved-tags.git-exact = \"block\"\n\
+         moved-tags.image-exact = \"warn\"\n\
+         moved-tags.floating = \"quiet\"\n\
          moved-tags.rules = []\n\
-         moved-tags.accept = false\n\
+         # moved-tags.accept = false\n\
          concurrency = 4\n\
          walk.gitignore = true\n\
          json = false\n\
-         verbosity = default\n\
+         # verbosity = \"default\"\n\
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
          limits.response-mib = 32\n\
-         gitlab-host = gitlab.com\n\
+         limits.http-timeout-secs = 30\n\
+         limits.helper-timeout-secs = 30\n\
+         limits.retry-attempts = 4\n\
+         limits.retry-base-ms = 1000\n\
+         limits.retry-cap-ms = 8000\n\
+         limits.retry-budget-secs = 60\n\
+         limits.retry-after-max-secs = 30\n\
+         gitlab-host = \"gitlab.com\"\n\
          {}",
         gitlab_ci_defaults()
     );
@@ -225,38 +232,45 @@ async fn config_show_prints_global_and_repo_values() {
     assert_eq!(out.code, 0, "stderr: {}", out.stderr);
     assert_eq!(out.stderr, "");
     let mut want = String::from(
-        "config.global-file = xdg/pin-toolkit/config.toml\n\
-         config.repo-file = .pin-toolkit.toml\n\
-         update.enabled = true\n\
-         update.major = true\n\
-         release-age.min-days = 7\n\
-         release-age.unknown = block\n\
-         release-age.releases = true\n\
-         release-age.undated = unknown\n\
-         moved-tags.git-exact = block\n\
-         moved-tags.image-exact = warn\n\
-         moved-tags.floating = quiet\n\
+        "# config.global-file = \"xdg/pin-toolkit/config.toml\"\n\
+         # config.repo-file = \".pin-toolkit.toml\"\n\
+         pin.update = true\n\
+         pin.update-major = true\n\
+         pin.min-age-days = 7\n\
+         pin.release-age-unknown = \"block\"\n\
+         pin.release-age-releases = true\n\
+         pin.release-age-undated = \"unknown\"\n\
+         moved-tags.git-exact = \"block\"\n\
+         moved-tags.image-exact = \"warn\"\n\
+         moved-tags.floating = \"quiet\"\n\
          moved-tags.rules = []\n\
-         moved-tags.accept = false\n\
+         # moved-tags.accept = false\n\
          concurrency = 3\n\
          walk.gitignore = true\n\
          json = true\n\
-         verbosity = default\n\
+         # verbosity = \"default\"\n\
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
          limits.response-mib = 32\n\
-         gitlab-host = gitlab.com\n",
+         limits.http-timeout-secs = 30\n\
+         limits.helper-timeout-secs = 30\n\
+         limits.retry-attempts = 4\n\
+         limits.retry-base-ms = 1000\n\
+         limits.retry-cap-ms = 8000\n\
+         limits.retry-budget-secs = 60\n\
+         limits.retry-after-max-secs = 30\n\
+         gitlab-host = \"gitlab.com\"\n",
     );
     want.push_str(gitlab_ci_defaults());
     want.push_str(
         "plugins.helm.run = false\n\
-         hosts.charts.example.com.kind = helm-repo\n\
-         hosts.charts.example.com.username-env = CHARTS_USER\n\
-         hosts.charts.example.com.password-env = CHARTS_PASSWORD\n\
-         hosts.gitlab.example.com.kind = gitlab\n\
-         hosts.gitlab.example.com.token-env = GITLAB_EXAMPLE_TOKEN\n\
-         hosts.registry.example.com.kind = oci\n\
-         hosts.registry.example.com.ca-file = /etc/ssl/corp-ca.pem\n",
+         hosts.\"charts.example.com\".kind = \"helm-repo\"\n\
+         hosts.\"charts.example.com\".username-env = \"CHARTS_USER\"\n\
+         hosts.\"charts.example.com\".password-env = \"CHARTS_PASSWORD\"\n\
+         hosts.\"gitlab.example.com\".kind = \"gitlab\"\n\
+         hosts.\"gitlab.example.com\".token-env = \"GITLAB_EXAMPLE_TOKEN\"\n\
+         hosts.\"registry.example.com\".kind = \"oci\"\n\
+         hosts.\"registry.example.com\".ca-file = \"/etc/ssl/corp-ca.pem\"\n",
     );
     assert_eq!(out.stdout, want);
 }
@@ -287,19 +301,19 @@ async fn config_show_prints_the_effective_primary_host() {
         ("GITLAB_URI", "https://uri.example.com/"),
         ("CI_SERVER_HOST", "ci.example.com"),
     ];
-    assert_eq!(host(&["config", "show"], &[]).await, "gitlab.com");
+    assert_eq!(host(&["config", "show"], &[]).await, "\"gitlab.com\"");
     assert_eq!(
         host(&["config", "show"], &[("CI_SERVER_HOST", "ci.example.com")]).await,
-        "ci.example.com"
+        "\"ci.example.com\""
     );
-    assert_eq!(host(&["config", "show"], BOTH).await, "uri.example.com");
+    assert_eq!(host(&["config", "show"], BOTH).await, "\"uri.example.com\"");
     assert_eq!(
         host(
             &["config", "show", "--gitlab-host", "cli.example.com"],
             BOTH
         )
         .await,
-        "cli.example.com"
+        "\"cli.example.com\""
     );
     assert_eq!(
         host(
@@ -307,7 +321,7 @@ async fn config_show_prints_the_effective_primary_host() {
             &[("PIN_TOOLKIT_GITLAB_HOST", "env.example.com")]
         )
         .await,
-        "env.example.com"
+        "\"env.example.com\""
     );
 
     let out = run_config(
@@ -318,7 +332,7 @@ async fn config_show_prints_the_effective_primary_host() {
     .await;
     assert!(
         out.stdout
-            .starts_with("config.global-file = none\nconfig.repo-file = none\n"),
+            .starts_with("# config.global-file = \"none\"\n# config.repo-file = \"none\"\n"),
         "{}",
         out.stdout
     );
@@ -417,11 +431,7 @@ async fn config_show_prints_config_only_no_run() {
     write(&root, ".gitlab-ci.yml", "image: alpine:3.20\n");
     let out = run_config(&root, &["pin-toolkit", "config", "show", "--update"], &[]).await;
     assert_eq!(out.code, 0, "stderr: {}", out.stderr);
-    assert!(
-        out.stdout.contains("update.enabled = true\n"),
-        "{}",
-        out.stdout
-    );
+    assert!(out.stdout.contains("pin.update = true\n"), "{}", out.stdout);
     assert!(!out.stdout.contains("pinned:"), "no report: {}", out.stdout);
     assert_eq!(
         std::fs::read_to_string(root.join(".gitlab-ci.yml")).unwrap(),
@@ -521,29 +531,36 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..21],
+        lines[..28],
         [
-            "config.global-file = xdg/pin-toolkit/config.toml  # global",
-            "config.repo-file = .pin-toolkit.toml  # repo",
-            "update.enabled = true  # repo",
-            "update.major = true  # cli",
-            "release-age.min-days = 7  # repo",
-            "release-age.unknown = allow  # default",
-            "release-age.releases = true  # default",
-            "release-age.undated = unknown  # default",
-            "moved-tags.git-exact = block  # default",
-            "moved-tags.image-exact = warn  # default",
-            "moved-tags.floating = quiet  # default",
+            "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
+            "# config.repo-file = \".pin-toolkit.toml\"  # repo",
+            "pin.update = true  # repo",
+            "pin.update-major = true  # cli",
+            "pin.min-age-days = 7  # repo",
+            "pin.release-age-unknown = \"allow\"  # default",
+            "pin.release-age-releases = true  # default",
+            "pin.release-age-undated = \"unknown\"  # default",
+            "moved-tags.git-exact = \"block\"  # default",
+            "moved-tags.image-exact = \"warn\"  # default",
+            "moved-tags.floating = \"quiet\"  # default",
             "moved-tags.rules = []  # default",
-            "moved-tags.accept = false  # default",
+            "# moved-tags.accept = false  # default",
             "concurrency = 3  # env",
             "walk.gitignore = true  # default",
             "json = true  # global",
-            "verbosity = default  # default",
+            "# verbosity = \"default\"  # default",
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
             "limits.response-mib = 32  # default",
-            "gitlab-host = uri.example.com  # env",
+            "limits.http-timeout-secs = 30  # default",
+            "limits.helper-timeout-secs = 30  # default",
+            "limits.retry-attempts = 4  # default",
+            "limits.retry-base-ms = 1000  # default",
+            "limits.retry-cap-ms = 8000  # default",
+            "limits.retry-budget-secs = 60  # default",
+            "limits.retry-after-max-secs = 30  # default",
+            "gitlab-host = \"uri.example.com\"  # env",
         ],
         "{}",
         out.stdout
@@ -570,8 +587,8 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!(
         lines[lines.len() - 2..],
         [
-            "hosts.gitlab.example.com.kind = gitlab  # global",
-            "hosts.gitlab.example.com.token-env = GITLAB_EXAMPLE_TOKEN  # global",
+            "hosts.\"gitlab.example.com\".kind = \"gitlab\"  # global",
+            "hosts.\"gitlab.example.com\".token-env = \"GITLAB_EXAMPLE_TOKEN\"  # global",
         ]
     );
 }
@@ -615,21 +632,21 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!(
         lines[2..20],
         [
-            "update.enabled = true  # cli",
-            "update.major = false  # default",
-            "release-age.min-days = 30  # cli",
-            "release-age.unknown = allow  # default",
-            "release-age.releases = true  # default",
-            "release-age.undated = unknown  # default",
-            "moved-tags.git-exact = block  # default",
-            "moved-tags.image-exact = warn  # default",
-            "moved-tags.floating = quiet  # default",
+            "pin.update = true  # cli",
+            "pin.update-major = false  # default",
+            "pin.min-age-days = 30  # cli",
+            "pin.release-age-unknown = \"allow\"  # default",
+            "pin.release-age-releases = true  # default",
+            "pin.release-age-undated = \"unknown\"  # default",
+            "moved-tags.git-exact = \"block\"  # default",
+            "moved-tags.image-exact = \"warn\"  # default",
+            "moved-tags.floating = \"quiet\"  # default",
             "moved-tags.rules = []  # default",
-            "moved-tags.accept = false  # default",
+            "# moved-tags.accept = false  # default",
             "concurrency = 4  # cli",
             "walk.gitignore = true  # default",
             "json = true  # cli",
-            "verbosity = default  # default",
+            "# verbosity = \"default\"  # default",
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
             "limits.response-mib = 32  # default",
@@ -643,8 +660,8 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!(
         (lines[2], lines[4], lines[13], lines[15]),
         (
-            "update.enabled = false  # repo",
-            "release-age.min-days = 9  # env",
+            "pin.update = false  # repo",
+            "pin.min-age-days = 9  # env",
             "concurrency = 3  # env",
             "json = false  # env"
         )
@@ -700,23 +717,26 @@ async fn config_show_origin_gitlab_host() {
                 .unwrap()
         }
     };
-    assert_eq!(line(&[], &[]).await, "gitlab-host = gitlab.com  # default");
+    assert_eq!(
+        line(&[], &[]).await,
+        "gitlab-host = \"gitlab.com\"  # default"
+    );
     assert_eq!(
         line(&[], &[("GITLAB_URI", "https://uri.example.com:8443/x")]).await,
-        "gitlab-host = uri.example.com:8443  # env"
+        "gitlab-host = \"uri.example.com:8443\"  # env"
     );
     assert_eq!(
         line(&[], &[("CI_SERVER_HOST", "ci.example.com")]).await,
-        "gitlab-host = ci.example.com  # env"
+        "gitlab-host = \"ci.example.com\"  # env"
     );
     assert_eq!(
         line(&[], &[("GITLAB_URI", "https://gitlab.com/")]).await,
-        "gitlab-host = gitlab.com  # env",
+        "gitlab-host = \"gitlab.com\"  # env",
         "an env value, even if it names the default"
     );
     assert_eq!(
         line(&[], &[("PIN_TOOLKIT_GITLAB_HOST", "pt.example.com")]).await,
-        "gitlab-host = pt.example.com  # env"
+        "gitlab-host = \"pt.example.com\"  # env"
     );
     assert_eq!(
         line(
@@ -724,7 +744,7 @@ async fn config_show_origin_gitlab_host() {
             &[("GITLAB_URI", "https://uri.example.com/")]
         )
         .await,
-        "gitlab-host = cli.example.com  # cli"
+        "gitlab-host = \"cli.example.com\"  # cli"
     );
 }
 
