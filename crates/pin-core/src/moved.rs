@@ -243,6 +243,9 @@ impl MovedPolicy {
 /// tag as written; without a `/` nothing is a host and nothing changes.
 /// So a file's host spelling (`GitLab.com/…`) cannot bypass a rule.
 fn rule_subject(full_ref: &str) -> String {
+    // N2: a chart's canonical ref starts `oci://`, so its "host" here is
+    // `oci:` and the lowercasing is a no-op. That is safe only because
+    // `ChartRef::parse` accepts lowercase hosts alone; keep it so.
     match full_ref.split_once('/') {
         Some((host, rest)) => format!("{}/{rest}", crate::run::normalise_host(host)),
         None => full_ref.to_string(),
