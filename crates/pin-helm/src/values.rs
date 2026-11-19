@@ -645,6 +645,47 @@ fn is_null(s: &ScalarRef) -> bool {
                 && matches!(s.value.as_str(), "~" | "null" | "Null" | "NULL")))
 }
 
+/// A plain scalar that YAML's core schema resolves to a bool, an integer
+/// or a float (`true`, `-12`, `0x1F`, `1e3`, `.inf`): no string, so no image
+/// reference (final review L1).
+fn is_non_string(s: &ScalarRef) -> bool {
+    let v = s.value.as_str();
+    let digits = |d: &str, radix: u32| !d.is_empty() && d.chars().all(|c| c.is_digit(radix));
+    let int = |p: &str, radix: u32| v.strip_prefix(p).is_some_and(|d| digits(d, radix));
+    !s.templated
+        && s.style == Style::Plain
+        && (matches!(v, "true" | "True" | "TRUE" | "false" | "False" | "FALSE")
+            || matches!(v, ".nan" | ".NaN" | ".NAN")
+            || int("0x", 16)
+            || int("0o", 8)
+            || is_decimal(v))
+}
+
+/// `[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?` or
+/// `[-+]?\.(inf|Inf|INF)`: a core-schema integer or float.
+fn is_decimal(v: &str) -> bool {
+    fn unsigned(t: &str) -> &str {
+        t.strip_prefix(['-', '+']).unwrap_or(t)
+    }
+    let v = unsigned(v);
+    if matches!(v, ".inf" | ".Inf" | ".INF") {
+        return true;
+    }
+    let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
+    let (mantissa, exponent) = match v.split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(unsigned(e))),
+        None => (v, None),
+    };
+    let (int, frac) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mantissa, ""),
+    };
+    digits(int)
+        && digits(frac)
+        && !(int.is_empty() && frac.is_empty())
+        && exponent.is_none_or(|e| !e.is_empty() && digits(e))
+}
+
 /// The text up to the first line break.
 fn first_line(s: &str) -> &str {
     &s[..s.find(['\r', '\n']).unwrap_or(s.len())]
@@ -671,7 +712,7 @@ fn string_target(
         let (start, written) = template_text(text, s);
         return skip(start, unquoted(written, s.style), written, "templated");
     }
-    if is_null(s) {
+    if is_null(s) || is_non_string(s) {
         return None;
     }
     let reason = if duplicates.has(s.doc, &s.path) {
@@ -2285,6 +2326,41 @@ mod tests {
                 ValuesTarget::Inline { value, .. } => ("inline", value),
             })
             .collect()
+    }
+
+    /// Final review L1: an image-key value that YAML's core schema resolves
+    /// to a bool, an integer or a float is no reference: no row, as a null
+    /// (`overwritePluginsFromImage: true`). Quoted or spelled otherwise it
+    /// is a string; a map field keeps its plain number (D139).
+    #[test]
+    fn non_string_image_values_have_no_row() {
+        for t in [
+            "overwritePluginsFromImage: true\n",
+            "alwaysPullImage: false\n",
+            "useStandaloneImage: True\nimage: FALSE\n",
+            "image: 3\nl:\n  - image: -12\n  - image: +7\n",
+            "image: 0x1F\nf: {image: 0o17}\n",
+            "image: 1.5\n---\nimage: .5\n---\nimage: 1e3\n---\nimage: -2.E-3\n",
+            "image: -.inf\n---\nimage: .NaN\n",
+        ] {
+            assert_eq!(found(t), vec![], "{t:?}");
+        }
+        for t in [
+            "image: \"true\"\n",
+            "image: 'false'\n",
+            "image: yes\n",
+            "image: true1\n",
+            "image: 1.2.3\n",
+            "image: 0x\n",
+            "image: inf\n",
+            "image: 1e\n",
+            "image: .\n",
+        ] {
+            let got = map_skips(t);
+            assert_eq!(got.len(), 1, "{t:?}: {got:?}");
+        }
+        let t = "image:\n  repository: nginx\n  tag: 1.20\n";
+        assert_eq!(map_skips(t), [("map", "nginx:1.20".to_string())]);
     }
 
     /// Final review M1: a template on a continuation line of a field or an
