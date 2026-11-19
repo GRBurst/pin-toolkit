@@ -4,7 +4,7 @@
 //! ([`Input::project`]); this module groups the inputs and loads each
 //! project's configuration once. No network, no walk.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use globset::GlobSet;
@@ -186,6 +186,49 @@ pub fn gitignore_warnings(projects: &[Project], start_root: &Path, used: bool) -
         })
     };
     projects.iter().filter_map(warning).collect()
+}
+
+/// The stderr lines of a run that print at most once each (D169, P §5.10):
+/// a line is told by its text, the first sight wins.
+#[derive(Default)]
+pub struct Once(BTreeSet<String>);
+
+impl Once {
+    /// `line` and its newline, or nothing when the run printed it before.
+    pub fn line(&mut self, line: String) -> String {
+        if self.0.contains(&line) {
+            return String::new();
+        }
+        let text = format!("{line}\n");
+        self.0.insert(line);
+        text
+    }
+}
+
+/// One project's configuration warnings (P §5.10): the repository file
+/// `--no-config`, `--config` or `PIN_TOOLKIT_CONFIG` bypasses (escaped),
+/// then the env and CLI values that weaken a guard; each text once per
+/// run. A project whose config failed has none.
+pub fn config_warnings(p: &Process, cli: &Cli, project: &Project, once: &mut Once) -> String {
+    let Ok(loaded) = &project.loaded else {
+        return String::new();
+    };
+    let bypassed = config::repo_bypassed(p, &project.root, cli, &loaded.layers)
+        .map(|w| format!("pin-toolkit: warning: {}", escape(&w)));
+    let weakened = config::guard_weakened(&loaded.layers)
+        .into_iter()
+        .map(|w| format!("pin-toolkit: warning: {w}"));
+    bypassed
+        .into_iter()
+        .chain(weakened)
+        .map(|line| once.line(line))
+        .collect()
+}
+
+/// A plan's notices (escaped), each once per run.
+pub fn notices(plan: &Plan, once: &mut Once) -> String {
+    let line = |n: &String| once.line(format!("pin-toolkit: {}", escape(n)));
+    plan.notices.iter().map(line).collect()
 }
 
 /// The plugin ids of the report (D176, review M3): those of the start

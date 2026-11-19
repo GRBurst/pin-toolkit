@@ -226,30 +226,23 @@ async fn run_mode(
     // that weakens a guard below the files and defaults (stderr only;
     // never stdout or JSON). First the committed repository file a
     // flag or variable bypassed (final review L1, D131), then the keys.
-    if let Ok(loaded) = &start.loaded {
-        if let Some(w) = config::repo_bypassed(p, &root, cli, &loaded.layers) {
-            out.stderr
-                .push_str(&format!("pin-toolkit: warning: {}\n", escape(&w)));
-        }
-        for w in config::guard_weakened(&loaded.layers) {
-            out.stderr.push_str(&format!("pin-toolkit: warning: {w}\n"));
-        }
-    }
+    // The start project's first; the other projects' follow the walk
+    // (D169: every line once per run).
+    let mut once = projects::Once::default();
+    out.stderr
+        .push_str(&projects::config_warnings(p, cli, &start, &mut once));
     // F3: the CA files are read now (never by `config show`, D50); an
     // unreadable or invalid one is fatal before any request.
     renv.tls.host_cas = host_cas(&run_eff)?;
     // D181: CLI/env plugin-selection errors, once per run, before any
     // project's plan.
     let run_plan = enable(&run_eff, &mode)?;
-    // Plan notices: the start project's (M-P.T15 widens them); a failing
-    // config has none (`prepare` records its error).
+    // Plan notices: the start project's first; a failing config has none
+    // (`prepare` records its error).
     if let Ok(loaded) = &start.loaded
         && let Ok(plan) = enable(&loaded.eff, &mode)
     {
-        for n in &plan.notices {
-            out.stderr
-                .push_str(&format!("pin-toolkit: {}\n", escape(n)));
-        }
+        out.stderr.push_str(&projects::notices(&plan, &mut once));
     }
     let forced = if let Mode::Plugin(id) = mode {
         Some(id)
@@ -293,6 +286,14 @@ async fn run_mode(
     // No plugin to report a config error under: fatal, today's text.
     if let (None, Some((_, e))) = (ids.first(), config_errors.first()) {
         return Err(Fatal(format!("{}: {}", e.file, e.message)));
+    }
+    // P §5.10: what the other projects add, after the start project's.
+    for project in &projects {
+        out.stderr
+            .push_str(&projects::config_warnings(p, cli, project, &mut once));
+    }
+    for pr in &prepared {
+        out.stderr.push_str(&projects::notices(&pr.plan, &mut once));
     }
     // P §5.9, D164: clients for the union of the projects' GitLab hosts;
     // each project resolves only its own (`set_project`).

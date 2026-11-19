@@ -107,11 +107,69 @@ async fn json_projects_always_present() {
     assert_eq!(v["projects"], serde_json::json!([]), "{v}");
 }
 
+/// An empty `.git/` in each of `dirs` below `g`.
+fn git(g: &std::path::Path, dirs: &[&str]) {
+    for d in dirs {
+        std::fs::create_dir_all(g.join(d).join(".git")).unwrap();
+    }
+}
+
+/// The plan notice of a not built plugin that a config file asks to run.
+const NOT_BUILT: &str = "pin-toolkit: skipped (plugin github-actions not in this build)\n";
+
+/// D169, P §5.10 (M-P.T15): the same plan notice from several projects
+/// prints once per run.
+#[tokio::test]
+async fn plan_notices_once_per_run() {
+    let g = group("proj-notices");
+    git(&g, &["a", "b"]);
+    for p in ["a", "b"] {
+        let file = format!("{p}/.pin-toolkit.toml");
+        write(
+            &g,
+            &file,
+            "version = 1\n[plugins.github-actions]\nrun = true\n",
+        );
+    }
+    let out = run_group(&g, &["pin-toolkit", "--dry-run"], &[], |_| {}).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.stderr, NOT_BUILT);
+}
+
+/// The env value weakening `moved-tags.image-exact`, and its warning.
+const IMAGE_WEAK: [(&str, &str); 1] = [("PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT", "warn")];
+const IMAGE_WEAK_LINE: &str = "pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT weakens \
+                               moved-tags.image-exact below the defaults and config files\n";
+
+/// D169 (M-P.T15): a guard weakened by an env value is named once per
+/// run, however many projects' files it is weaker than. The start project
+/// (loose G) already holds the weak value, so only a and b's stronger
+/// files make it visible.
+#[tokio::test]
+async fn guard_weakening_once() {
+    let g = group("proj-weak-once");
+    git(&g, &["a", "b"]);
+    write(
+        &g,
+        ".pin-toolkit.toml",
+        "version = 1\n[moved-tags]\nimage-exact = \"warn\"\n",
+    );
+    for p in ["a", "b"] {
+        let file = format!("{p}/.pin-toolkit.toml");
+        write(
+            &g,
+            &file,
+            "version = 1\n[moved-tags]\nimage-exact = \"block\"\n",
+        );
+    }
+    let out = run_group(&g, &["pin-toolkit", "--dry-run"], &IMAGE_WEAK, |_| {}).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.stderr, IMAGE_WEAK_LINE);
+}
+
 /// Helpers of the runs against the fakes of `common`.
 #[cfg(any(feature = "gitlab-ci", feature = "helm"))]
 mod runs {
-    use std::path::Path;
-
     use crate::common::Fakes;
     use crate::support;
 
@@ -125,13 +183,6 @@ mod runs {
             .iter()
             .map(|r| format!("{}:{}", r["file"].as_str().unwrap(), r["line"]))
             .collect()
-    }
-
-    /// An empty `.git/` in each of `dirs` below `g`.
-    pub fn git(g: &Path, dirs: &[&str]) {
-        for d in dirs {
-            std::fs::create_dir_all(g.join(d).join(".git")).unwrap();
-        }
     }
 
     pub fn json(out: &pin_toolkit::Output) -> serde_json::Value {
@@ -850,6 +901,57 @@ mod gitlab {
             .map(|r| &r["status"]);
         assert!(statuses.clone().all(|s| s == "pinned"), "{v}");
         assert!(!out.stderr.contains("does not apply"), "{}", out.stderr);
+    }
+
+    /// P §5.10 (M-P.T15): `--config shared.toml` replaces every project's
+    /// file, so each committed file is named once; every project's repo
+    /// file is the named one.
+    #[tokio::test]
+    async fn config_flag_bypasses_every_project_file() {
+        let g = group("proj-bypass");
+        git(&g, &["a", "b"]);
+        write(&g, "shared.toml", "version = 1\n");
+        for p in ["a", "b"] {
+            write(&g, &format!("{p}/.pin-toolkit.toml"), "version = 1\n");
+            write(&g, &format!("{p}/.gitlab-ci.yml"), "image: $X\n");
+        }
+        let argv = [
+            "pin-toolkit",
+            "--json",
+            "--dry-run",
+            "--config",
+            "shared.toml",
+        ];
+        let out = run_group(&g, &argv, &[], |_| {}).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let want = "pin-toolkit: warning: --config bypasses a/.pin-toolkit.toml\n\
+                    pin-toolkit: warning: --config bypasses b/.pin-toolkit.toml\n";
+        assert_eq!(out.stderr, want);
+        let projects = json(&out)["projects"].clone();
+        let entries = projects.as_array().unwrap().iter();
+        let files: Vec<_> = entries.map(|p| (&p["root"], &p["repo_file"])).collect();
+        let shared = serde_json::json!("shared.toml");
+        let (a, b) = (serde_json::json!("a"), serde_json::json!("b"));
+        assert_eq!(files, [(&a, &shared), (&b, &shared)], "{projects}");
+    }
+
+    /// Review M2 (T11): a start project whose config fails does not drop
+    /// the weakening warning while another project runs under the env
+    /// value.
+    #[tokio::test]
+    async fn guard_weakening_with_a_broken_start_config() {
+        let g = group("proj-weak-broken");
+        write(&g, ".pin-toolkit.toml", "version = 2\n");
+        git(&g, &["c"]);
+        write(&g, "c/.gitlab-ci.yml", "image: $X\n");
+        let vars = [("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "quiet")];
+        let out = run_group(&g, &DRY_JSON, &vars, |_| {}).await;
+        assert_eq!(out.code, 2, "{}", out.stderr);
+        let weak = "pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT weakens \
+                    moved-tags.git-exact below the defaults and config files\n";
+        let error = "pin-toolkit: .pin-toolkit.toml: unsupported version (expected 1)\n";
+        assert_eq!(out.stderr, format!("{weak}{error}"));
+        assert_eq!(rows(&out.stdout), ["c/.gitlab-ci.yml:1"]);
     }
 }
 
