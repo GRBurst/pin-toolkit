@@ -180,7 +180,7 @@ fn read_word(s: &str, start: usize) -> Word {
     let mut pos = start;
     while let Some(c) = at(s, pos) {
         match c {
-            ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '(' | ')' => break,
+            ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>' => break,
             '\'' => {
                 pos += 1;
                 match s[pos..].find('\'') {
@@ -272,9 +272,43 @@ fn read_word(s: &str, start: usize) -> Word {
     }
 }
 
+/// Drops the word directly before the operator at `op` when it is an
+/// all-digit file descriptor (`2>err`; `2 > err` keeps the `2`).
+fn drop_fd(cmd: &mut Vec<Word>, op: usize) {
+    if let Some(last) = cmd.last() {
+        if last.end == op
+            && last.shape == Shape::Plain
+            && !last.value.is_empty()
+            && last.value.bytes().all(|b| b.is_ascii_digit())
+        {
+            cmd.pop();
+        }
+    }
+}
+
+/// Handles the redirection operator at `pos` (`<<<`, `&>`, `>>`, …): drops
+/// it, its fd word and the target word. Returns the position after the target.
+fn redirection(s: &str, cmd: &mut Vec<Word>, pos: usize) -> usize {
+    const OPS: &[&str] = &["<<<", "&>>", "&>", "<>", "<&", ">>", ">&", ">|", "<", ">"];
+    let len = OPS
+        .iter()
+        .find(|op| s[pos..].starts_with(**op))
+        .map_or(1, |op| op.len());
+    drop_fd(cmd, pos);
+    let mut p = pos + len;
+    while matches!(at(s, p), Some(' ' | '\t' | '\r')) {
+        p += 1;
+    }
+    if at(s, p).is_some_and(|c| !"\n;&|()<>".contains(c)) {
+        p = read_word(s, p).end;
+    }
+    p
+}
+
 /// Tokenizes a script line into commands of words: blanks, newlines,
-/// operators (`;` `&` `|` `(` `)`, so `&&`, `||`, `|&`, `;;` too) and `#`
-/// comments; `\`+newline between words is a blank.
+/// operators (`;` `&` `|` `(` `)`, so `&&`, `||`, `|&`, `;;` too), `#`
+/// comments and redirections (dropped with their target); a heredoc
+/// (`<<`, `<<-`) ends the scan with `truncated`.
 pub(crate) fn tokenize(s: &str) -> Script {
     let mut out = Script::default();
     let mut cmd: Vec<Word> = Vec::new();
@@ -283,6 +317,15 @@ pub(crate) fn tokenize(s: &str) -> Script {
         match c {
             ' ' | '\t' | '\r' => pos += 1,
             '\\' if at(s, pos + 1) == Some('\n') => pos += 2,
+            '<' | '>' => {
+                if s[pos..].starts_with("<<") && !s[pos..].starts_with("<<<") {
+                    drop_fd(&mut cmd, pos);
+                    out.truncated = true;
+                    break;
+                }
+                pos = redirection(s, &mut cmd, pos);
+            }
+            '&' if at(s, pos + 1) == Some('>') => pos = redirection(s, &mut cmd, pos),
             '\n' | ';' | '&' | '|' | '(' | ')' => {
                 end_command(&mut out, &mut cmd);
                 pos += 1;
@@ -425,7 +468,8 @@ mod tests {
     fn commands_roundtrip_generated() {
         let seps = [" ", "  ", "\t", " \\\n  "];
         let joins = ["; ", " && ", " || ", " | ", "\n"];
-        for (text, expected) in generated(7, 600, WORD_POOL, &seps, &joins) {
+        let redirs = ["> out", "2>err", "<<< x", "&>log", "2>&1"];
+        for (text, expected) in generated(7, 600, WORD_POOL, &seps, &joins, &redirs) {
             let got: Vec<Vec<(String, String)>> = tokenize(&text)
                 .commands
                 .into_iter()
@@ -437,6 +481,21 @@ mod tests {
                 .collect();
             assert_eq!(got, expected, "script {text:?}");
         }
+    }
+
+    #[test]
+    fn redirections_table() {
+        assert_eq!(commands_of("a > out b"), cmds(&[&["a", "b"]]), "C9");
+        assert_eq!(commands_of("a 2>err b"), cmds(&[&["a", "b"]]), "C10");
+        assert_eq!(commands_of("a <<< \"x\" b"), cmds(&[&["a", "b"]]), "C11");
+        let heredoc = tokenize("cat <<EOF\nhelm install r oci://h.io/c\nEOF");
+        assert_eq!(commands_of("cat <<EOF\nhelm install r oci://h.io/c\nEOF"), cmds(&[&["cat"]]), "C12");
+        assert!(heredoc.truncated, "C12 truncated");
+        let dash = tokenize("a <<-EOF");
+        assert_eq!(commands_of("a <<-EOF"), cmds(&[&["a"]]), "C13");
+        assert!(dash.truncated, "C13 truncated");
+        assert_eq!(commands_of("a &>log b"), cmds(&[&["a", "b"]]), "C14");
+        assert_eq!(commands_of("a 2 > err b"), cmds(&[&["a", "2", "b"]]), "C15");
     }
 
     #[test]
@@ -467,6 +526,7 @@ mod tests {
         pool: &[(&str, &str)],
         seps: &[&str],
         joins: &[&str],
+        redirs: &[&str],
     ) -> Vec<(String, Vec<Vec<(String, String)>>)> {
         let mut rng = Lcg(seed);
         (0..count)
@@ -483,6 +543,10 @@ mod tests {
                     for w in 0..nw {
                         if w > 0 {
                             text.push_str(seps[rng.next(seps.len())]);
+                            if !redirs.is_empty() && rng.next(3) == 0 {
+                                text.push_str(redirs[rng.next(redirs.len())]);
+                                text.push_str(seps[rng.next(seps.len())]);
+                            }
                         }
                         let (raw, val) = pool[rng.next(pool.len())];
                         text.push_str(raw);
@@ -519,7 +583,7 @@ mod tests {
     fn words_roundtrip_generated() {
         let seps = [" ", "  ", "\t"];
         let joins = ["\n"];
-        for (text, cmds) in generated(7, 600, WORD_POOL, &seps, &joins) {
+        for (text, cmds) in generated(7, 600, WORD_POOL, &seps, &joins, &[]) {
             let got: Vec<Vec<(String, String)>> = tokenize(&text)
                 .commands
                 .into_iter()
