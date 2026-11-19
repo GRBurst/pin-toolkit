@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use pin_core::keys::{MAX_CONCURRENCY, name};
+use pin_core::keys::{self, Kind, MAX_CONCURRENCY, name};
 use pin_core::run::{normalise_host, valid_gitlab_host};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -91,6 +91,13 @@ struct LimitsTable {
     tag_list_pages: Option<u64>,
     tag_list_mib: Option<u64>,
     response_mib: Option<u64>,
+    http_timeout_secs: Option<u64>,
+    helper_timeout_secs: Option<u64>,
+    retry_attempts: Option<u64>,
+    retry_base_ms: Option<u64>,
+    retry_cap_ms: Option<u64>,
+    retry_budget_secs: Option<u64>,
+    retry_after_max_secs: Option<u64>,
 }
 
 /// `[walk]` in the global and the repo file (M1): `gitignore` only.
@@ -98,6 +105,16 @@ struct LimitsTable {
 #[serde(deny_unknown_fields)]
 pub struct WalkTable {
     pub gitignore: Option<bool>,
+}
+
+/// A `[limits]` network knob (O5): within the registry bounds of key
+/// `key`, as `u32` (every knob's maximum fits).
+fn knob(key: &str, v: Option<u64>) -> Result<Option<u32>, String> {
+    let Some(Kind::Int { min, max }) = keys::get(key).map(|k| k.kind) else {
+        unreachable!("{key} is a registered integer key");
+    };
+    v.map(|v| value::bounded(key, v, min, max).map(|n| u32::try_from(n).unwrap_or(u32::MAX)))
+        .transpose()
 }
 
 /// Parse the global config `text` read from `display` (shown in messages).
@@ -149,6 +166,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     let check = |key: &str, v: Option<u64>, max: u32| {
         limit_opt(&format!("limits.{key}"), v, max).map_err(fatal)
     };
+    let knob = |key: &str, v: Option<u64>| knob(key, v).map_err(fatal);
     Ok(Layer {
         json: file.json,
         // Bounded by MAX_CONCURRENCY (256), so the cast is lossless.
@@ -159,6 +177,16 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         tag_list_pages: check("tag-list-pages", limits.tag_list_pages, MAX_TAG_LIST_PAGES)?,
         tag_list_mib: check("tag-list-mib", limits.tag_list_mib, MAX_LIMIT_MIB)?,
         response_mib: check("response-mib", limits.response_mib, MAX_LIMIT_MIB)?,
+        http_timeout_secs: knob(name::LIMITS_HTTP_TIMEOUT_SECS, limits.http_timeout_secs)?,
+        helper_timeout_secs: knob(name::LIMITS_HELPER_TIMEOUT_SECS, limits.helper_timeout_secs)?,
+        retry_attempts: knob(name::LIMITS_RETRY_ATTEMPTS, limits.retry_attempts)?,
+        retry_base_ms: knob(name::LIMITS_RETRY_BASE_MS, limits.retry_base_ms)?,
+        retry_cap_ms: knob(name::LIMITS_RETRY_CAP_MS, limits.retry_cap_ms)?,
+        retry_budget_secs: knob(name::LIMITS_RETRY_BUDGET_SECS, limits.retry_budget_secs)?,
+        retry_after_max_secs: knob(
+            name::LIMITS_RETRY_AFTER_MAX_SECS,
+            limits.retry_after_max_secs,
+        )?,
         ..Layer::default()
     })
 }
@@ -216,11 +244,59 @@ pub(crate) mod tests {
             (layer.tag_list_pages, layer.tag_list_mib, layer.response_mib),
             (Some(2000), Some(128), Some(16))
         );
+        // O5 (K.T11): the seven network knobs.
+        let layer = parse_text(
+            "version = 1\n[limits]\nhttp-timeout-secs = 11\nhelper-timeout-secs = 12\n\
+             retry-attempts = 3\nretry-base-ms = 14\nretry-cap-ms = 15\n\
+             retry-budget-secs = 0\nretry-after-max-secs = 17\n",
+        )
+        .unwrap();
+        assert_eq!(
+            [
+                layer.http_timeout_secs,
+                layer.helper_timeout_secs,
+                layer.retry_attempts,
+                layer.retry_base_ms,
+                layer.retry_cap_ms,
+                layer.retry_budget_secs,
+                layer.retry_after_max_secs,
+            ],
+            [11, 12, 3, 14, 15, 0, 17].map(Some)
+        );
         assert_eq!(
             parse_text("version = 1\n"),
             Ok(Layer::default()),
             "no table"
         );
+    }
+
+    /// O5 (K.T11): every `limits.*` network knob is checked against its
+    /// registry bounds (min and max accepted, min−1 and max+1 rejected).
+    #[test]
+    fn global_limits_net_knobs_use_registry_bounds() {
+        use pin_core::keys::{KEYS, Kind, leaf};
+        let knobs: Vec<_> = KEYS
+            .iter()
+            .filter(|k| k.name.starts_with("limits.") && k.flags.is_empty())
+            .collect();
+        assert_eq!(knobs.len(), 7, "the seven O5 knobs");
+        for k in knobs {
+            let Kind::Int { min, max } = k.kind else {
+                panic!("{}: {:?}", k.name, k.kind)
+            };
+            let leaf = leaf(k.name);
+            let text = |v: u64| format!("version = 1\n[limits]\n{leaf} = {v}\n");
+            let want = format!(
+                "{PATH}: {}: expected an integer from {min} to {max}",
+                k.name
+            );
+            assert!(parse_text(&text(min)).is_ok(), "{}: min", k.name);
+            assert!(parse_text(&text(max)).is_ok(), "{}: max", k.name);
+            assert_eq!(parse_text(&text(max + 1)), Err(Fatal(want.clone())));
+            if min > 0 {
+                assert_eq!(parse_text(&text(min - 1)), Err(Fatal(want)));
+            }
+        }
     }
 
     #[test]

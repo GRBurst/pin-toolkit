@@ -57,6 +57,13 @@ pub const CONCURRENCY: &str = env_of(name::CONCURRENCY);
 pub const TAG_LIST_PAGES: &str = env_of(name::LIMITS_TAG_LIST_PAGES);
 pub const TAG_LIST_MIB: &str = env_of(name::LIMITS_TAG_LIST_MIB);
 pub const RESPONSE_MIB: &str = env_of(name::LIMITS_RESPONSE_MIB);
+pub const HTTP_TIMEOUT_SECS: &str = env_of(name::LIMITS_HTTP_TIMEOUT_SECS);
+pub const HELPER_TIMEOUT_SECS: &str = env_of(name::LIMITS_HELPER_TIMEOUT_SECS);
+pub const RETRY_ATTEMPTS: &str = env_of(name::LIMITS_RETRY_ATTEMPTS);
+pub const RETRY_BASE_MS: &str = env_of(name::LIMITS_RETRY_BASE_MS);
+pub const RETRY_CAP_MS: &str = env_of(name::LIMITS_RETRY_CAP_MS);
+pub const RETRY_BUDGET_SECS: &str = env_of(name::LIMITS_RETRY_BUDGET_SECS);
+pub const RETRY_AFTER_MAX_SECS: &str = env_of(name::LIMITS_RETRY_AFTER_MAX_SECS);
 pub const JSON: &str = env_of(name::JSON);
 /// `default` | `verbose` (`-v`; D81).
 pub const VERBOSITY: &str = env_of(name::VERBOSITY);
@@ -177,6 +184,13 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         tag_list_pages: int(vars, TAG_LIST_PAGES)?,
         tag_list_mib: int(vars, TAG_LIST_MIB)?,
         response_mib: int(vars, RESPONSE_MIB)?,
+        http_timeout_secs: int(vars, HTTP_TIMEOUT_SECS)?,
+        helper_timeout_secs: int(vars, HELPER_TIMEOUT_SECS)?,
+        retry_attempts: int(vars, RETRY_ATTEMPTS)?,
+        retry_base_ms: int(vars, RETRY_BASE_MS)?,
+        retry_cap_ms: int(vars, RETRY_CAP_MS)?,
+        retry_budget_secs: int(vars, RETRY_BUDGET_SECS)?,
+        retry_after_max_secs: int(vars, RETRY_AFTER_MAX_SECS)?,
         gitignore: boolean(vars, GITIGNORE)?,
         json: boolean(vars, JSON)?,
         verbosity: choice(vars, VERBOSITY, VERBOSITY_VALUES)?,
@@ -297,6 +311,63 @@ mod tests {
                 "16",
                 Layer {
                     response_mib: Some(16),
+                    ..Layer::default()
+                },
+            ),
+            // O5 (K.T11): the seven network knobs.
+            (
+                HTTP_TIMEOUT_SECS,
+                "11",
+                Layer {
+                    http_timeout_secs: Some(11),
+                    ..Layer::default()
+                },
+            ),
+            (
+                HELPER_TIMEOUT_SECS,
+                "12",
+                Layer {
+                    helper_timeout_secs: Some(12),
+                    ..Layer::default()
+                },
+            ),
+            (
+                RETRY_ATTEMPTS,
+                "1",
+                Layer {
+                    retry_attempts: Some(1),
+                    ..Layer::default()
+                },
+            ),
+            (
+                RETRY_BASE_MS,
+                "14",
+                Layer {
+                    retry_base_ms: Some(14),
+                    ..Layer::default()
+                },
+            ),
+            (
+                RETRY_CAP_MS,
+                "15",
+                Layer {
+                    retry_cap_ms: Some(15),
+                    ..Layer::default()
+                },
+            ),
+            (
+                RETRY_BUDGET_SECS,
+                "0",
+                Layer {
+                    retry_budget_secs: Some(0),
+                    ..Layer::default()
+                },
+            ),
+            (
+                RETRY_AFTER_MAX_SECS,
+                "17",
+                Layer {
+                    retry_after_max_secs: Some(17),
                     ..Layer::default()
                 },
             ),
@@ -626,6 +697,35 @@ mod tests {
             match kind(var) {
                 Some(Kind::Enum(values)) => assert_eq!(values, table.as_slice(), "{var}"),
                 other => panic!("{var}: {other:?}"),
+            }
+        }
+    }
+
+    /// O5 (K.T11): every network-knob variable is checked against its
+    /// registry bounds (min and max accepted, min−1 and max+1 rejected).
+    #[test]
+    fn env_net_knobs_use_registry_bounds() {
+        let knobs = [
+            HTTP_TIMEOUT_SECS,
+            HELPER_TIMEOUT_SECS,
+            RETRY_ATTEMPTS,
+            RETRY_BASE_MS,
+            RETRY_CAP_MS,
+            RETRY_BUDGET_SECS,
+            RETRY_AFTER_MAX_SECS,
+        ];
+        for var in knobs {
+            let Some(Kind::Int { min, max }) = kind(var) else {
+                panic!("{var}: {:?}", kind(var))
+            };
+            let want = format!("{var}: expected an integer from {min} to {max}");
+            let at = |v: u64| layer(&vars(&[(var, &v.to_string())]));
+            assert_ne!(at(min), Ok(Layer::default()), "{var}: min");
+            assert_ne!(at(max), Ok(Layer::default()), "{var}: max");
+            assert!(at(min).is_ok() && at(max).is_ok(), "{var}");
+            assert_eq!(at(max + 1), Err(Fatal(want.clone())), "{var}");
+            if min > 0 {
+                assert_eq!(at(min - 1), Err(Fatal(want)), "{var}");
             }
         }
     }

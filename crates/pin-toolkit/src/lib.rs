@@ -162,7 +162,7 @@ async fn run_mode(
     // (M5d final M1).
     let mut renv = ResolverEnv::from_vars(&p.env, eff.gitlab_host.clone(), gitlab_hosts(eff))
         .map_err(Fatal)?;
-    renv.limits = eff.limits;
+    config::apply(eff, &mut renv);
     // Before `tune`, so tests may replace it.
     if cli.opts.debug || env::debug(&p.env)? {
         renv.net.trace = debug;

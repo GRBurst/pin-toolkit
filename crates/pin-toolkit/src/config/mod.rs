@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
-use pin_core::run::{AgePolicy, Limits, Undated, UpdatePolicy};
+use pin_core::run::{AgePolicy, Limits, ResolverEnv, Undated, UpdatePolicy};
 
 use crate::Process;
 use crate::cli::{self, Cli};
@@ -79,6 +79,15 @@ pub struct Layer {
     pub tag_list_pages: Option<u32>,
     pub tag_list_mib: Option<u32>,
     pub response_mib: Option<u32>,
+    /// `[limits]` network knobs (O5, D110; global file and env only):
+    /// see [`NetSettings`].
+    pub http_timeout_secs: Option<u32>,
+    pub helper_timeout_secs: Option<u32>,
+    pub retry_attempts: Option<u32>,
+    pub retry_base_ms: Option<u32>,
+    pub retry_cap_ms: Option<u32>,
+    pub retry_budget_secs: Option<u32>,
+    pub retry_after_max_secs: Option<u32>,
     /// `[walk] gitignore` / `PIN_TOOLKIT_GITIGNORE` / `--no-gitignore`.
     pub gitignore: Option<bool>,
     pub json: Option<bool>,
@@ -115,6 +124,49 @@ pub struct PluginLayer {
     pub options: Option<toml::Table>,
 }
 
+/// The network knobs of one run (`limits.http-timeout-secs` …
+/// `limits.retry-after-max-secs`, O5); [`apply`] hands them to the
+/// resolvers' `NetConfig`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetSettings {
+    pub http_timeout_secs: u64,
+    pub helper_timeout_secs: u64,
+    pub retry_attempts: u32,
+    pub retry_base_ms: u64,
+    pub retry_cap_ms: u64,
+    pub retry_budget_secs: u64,
+    pub retry_after_max_secs: u64,
+}
+
+impl Default for NetSettings {
+    fn default() -> Self {
+        Self {
+            http_timeout_secs: keys::DEFAULT_HTTP_TIMEOUT_SECS,
+            helper_timeout_secs: keys::DEFAULT_HELPER_TIMEOUT_SECS,
+            retry_attempts: keys::DEFAULT_RETRY_ATTEMPTS,
+            retry_base_ms: keys::DEFAULT_RETRY_BASE_MS,
+            retry_cap_ms: keys::DEFAULT_RETRY_CAP_MS,
+            retry_budget_secs: keys::DEFAULT_RETRY_BUDGET_SECS,
+            retry_after_max_secs: keys::DEFAULT_RETRY_AFTER_MAX_SECS,
+        }
+    }
+}
+
+/// Hand the folded resource caps and network knobs to the resolvers.
+pub(crate) fn apply(eff: &Effective, renv: &mut ResolverEnv) {
+    use std::time::Duration;
+    let n = &eff.net;
+    renv.limits = eff.limits;
+    renv.net.timeout = Duration::from_secs(n.http_timeout_secs);
+    renv.net.helper_timeout = Duration::from_secs(n.helper_timeout_secs);
+    let r = &mut renv.net.retry;
+    r.max_attempts = n.retry_attempts;
+    r.base = Duration::from_millis(n.retry_base_ms);
+    r.cap = Duration::from_millis(n.retry_cap_ms);
+    r.budget = Duration::from_secs(n.retry_budget_secs);
+    r.max_retry_after = Duration::from_secs(n.retry_after_max_secs);
+}
+
 /// The folded configuration of one run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Effective {
@@ -124,6 +176,8 @@ pub struct Effective {
     pub concurrency: usize,
     /// The resource caps of the resolvers (`[limits]`).
     pub limits: Limits,
+    /// The network knobs (`[limits]`, O5).
+    pub net: NetSettings,
     /// Honour `.gitignore` and git's excludes (default true).
     pub gitignore: bool,
     pub json: bool,
@@ -179,6 +233,19 @@ impl Effective {
                     response_mib: acc.response_mib.unwrap_or(d.response_mib),
                 }
             },
+            net: {
+                let d = NetSettings::default();
+                let or = |v: Option<u32>, d: u64| v.map_or(d, u64::from);
+                NetSettings {
+                    http_timeout_secs: or(acc.http_timeout_secs, d.http_timeout_secs),
+                    helper_timeout_secs: or(acc.helper_timeout_secs, d.helper_timeout_secs),
+                    retry_attempts: acc.retry_attempts.unwrap_or(d.retry_attempts),
+                    retry_base_ms: or(acc.retry_base_ms, d.retry_base_ms),
+                    retry_cap_ms: or(acc.retry_cap_ms, d.retry_cap_ms),
+                    retry_budget_secs: or(acc.retry_budget_secs, d.retry_budget_secs),
+                    retry_after_max_secs: or(acc.retry_after_max_secs, d.retry_after_max_secs),
+                }
+            },
             gitignore: acc.gitignore.unwrap_or(true),
             json: acc.json.unwrap_or(false),
             verbose: acc.verbosity == Some(Verbosity::Verbose),
@@ -218,6 +285,13 @@ impl Layer {
         over(&mut self.tag_list_pages, &h.tag_list_pages);
         over(&mut self.tag_list_mib, &h.tag_list_mib);
         over(&mut self.response_mib, &h.response_mib);
+        over(&mut self.http_timeout_secs, &h.http_timeout_secs);
+        over(&mut self.helper_timeout_secs, &h.helper_timeout_secs);
+        over(&mut self.retry_attempts, &h.retry_attempts);
+        over(&mut self.retry_base_ms, &h.retry_base_ms);
+        over(&mut self.retry_cap_ms, &h.retry_cap_ms);
+        over(&mut self.retry_budget_secs, &h.retry_budget_secs);
+        over(&mut self.retry_after_max_secs, &h.retry_after_max_secs);
         over(&mut self.gitignore, &h.gitignore);
         over(&mut self.json, &h.json);
         over(&mut self.verbosity, &h.verbosity);
@@ -553,8 +627,39 @@ mod tests {
         }]
     }
 
+    /// A `[limits]` network knob (K.T11): layer `k` sets `base + k`.
+    macro_rules! net_field {
+        ($name:expr, $field:ident, $base:literal) => {
+            Field {
+                name: $name,
+                set: |l, k| l.$field = Some($base + k as u32),
+                get: |e| e.net.$field.to_string(),
+                want: |k| {
+                    k.map_or(NetSettings::default().$field.to_string(), |k| {
+                        ($base + k as u32).to_string()
+                    })
+                },
+            }
+        };
+    }
+
     fn fields() -> Vec<Field> {
         vec![
+            net_field!(keys::name::LIMITS_HTTP_TIMEOUT_SECS, http_timeout_secs, 40),
+            net_field!(
+                keys::name::LIMITS_HELPER_TIMEOUT_SECS,
+                helper_timeout_secs,
+                50
+            ),
+            net_field!(keys::name::LIMITS_RETRY_ATTEMPTS, retry_attempts, 5),
+            net_field!(keys::name::LIMITS_RETRY_BASE_MS, retry_base_ms, 60),
+            net_field!(keys::name::LIMITS_RETRY_CAP_MS, retry_cap_ms, 70),
+            net_field!(keys::name::LIMITS_RETRY_BUDGET_SECS, retry_budget_secs, 80),
+            net_field!(
+                keys::name::LIMITS_RETRY_AFTER_MAX_SECS,
+                retry_after_max_secs,
+                90
+            ),
             Field {
                 name: "update",
                 set: |l, k| l.update = Some(b(k)),
@@ -833,6 +938,62 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// O5 (K.T11): `apply` hands every network knob and the caps to the
+    /// resolvers; each of the seven is set to a distinct non-default value
+    /// and read back from `renv.net`.
+    #[test]
+    fn net_settings_reach_resolver_env() {
+        fn read(r: &ResolverEnv) -> NetSettings {
+            let ms = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap();
+            NetSettings {
+                http_timeout_secs: r.net.timeout.as_secs(),
+                helper_timeout_secs: r.net.helper_timeout.as_secs(),
+                retry_attempts: r.net.retry.max_attempts,
+                retry_base_ms: ms(r.net.retry.base),
+                retry_cap_ms: ms(r.net.retry.cap),
+                retry_budget_secs: r.net.retry.budget.as_secs(),
+                retry_after_max_secs: r.net.retry.max_retry_after.as_secs(),
+            }
+        }
+        let renv = || ResolverEnv::from_vars(&BTreeMap::new(), None, Default::default()).unwrap();
+        let d = NetSettings::default();
+        assert_eq!(read(&renv()), d, "the defaults agree with pin-core's");
+        let set = NetSettings {
+            http_timeout_secs: 7,
+            helper_timeout_secs: 8,
+            retry_attempts: 9,
+            retry_base_ms: 10,
+            retry_cap_ms: 11,
+            retry_budget_secs: 12,
+            retry_after_max_secs: 13,
+        };
+        let fields = |n: &NetSettings| {
+            [
+                n.http_timeout_secs,
+                n.helper_timeout_secs,
+                u64::from(n.retry_attempts),
+                n.retry_base_ms,
+                n.retry_cap_ms,
+                n.retry_budget_secs,
+                n.retry_after_max_secs,
+            ]
+        };
+        for (i, (s, d)) in fields(&set).iter().zip(fields(&d)).enumerate() {
+            assert_ne!(*s, d, "knob {i} must differ from its default");
+        }
+        let mut eff = Effective::fold(&[]);
+        eff.net = set;
+        eff.limits = Limits {
+            tag_list_pages: 3,
+            tag_list_mib: 4,
+            response_mib: 5,
+        };
+        let mut r = renv();
+        apply(&eff, &mut r);
+        assert_eq!(read(&r), set);
+        assert_eq!(r.limits, eff.limits);
     }
 
     /// The built-in moved-tag settings are pin-core's constants (D80).
