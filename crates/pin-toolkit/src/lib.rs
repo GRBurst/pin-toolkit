@@ -158,7 +158,13 @@ async fn run_mode(
                     "--only/--skip cannot be combined with `config check`".into(),
                 ));
             }
-            Mode::All | Mode::Plugins | Mode::ConfigSchema { .. } => {}
+            // Decision 19: nor does `config schema`.
+            Mode::ConfigSchema { .. } => {
+                return Err(Fatal(
+                    "--only/--skip cannot be combined with `config schema`".into(),
+                ));
+            }
+            Mode::All | Mode::Plugins => {}
         }
     }
     // `config check` reads one file and nothing else (D114).

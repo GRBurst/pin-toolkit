@@ -934,6 +934,25 @@ async fn config_check_rejects_only_skip_warns_once() {
     );
 }
 
+/// Decision 19 (security review N6): `config schema` rejects `--only`/
+/// `--skip` like `config check`.
+#[tokio::test]
+async fn config_schema_rejects_only_skip() {
+    let root = repo("cli-config-schema-only");
+    for flag in ["--only", "--skip"] {
+        for scope in ["--global", "--repo"] {
+            let argv = ["pin-toolkit", "config", "schema", scope, flag, "gitlab-ci"];
+            let out = run_in(&root, &argv, &[]).await;
+            let want = "pin-toolkit: --only/--skip cannot be combined with `config schema`\n";
+            assert_eq!(
+                (out.code, out.stdout.as_str(), out.stderr.as_str()),
+                (2, "", want),
+                "{argv:?}"
+            );
+        }
+    }
+}
+
 /// L5: a missing file is the run's `--config` message, in both scopes.
 #[tokio::test]
 async fn config_check_missing_file() {

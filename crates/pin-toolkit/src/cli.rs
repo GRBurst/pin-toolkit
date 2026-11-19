@@ -540,7 +540,10 @@ mod tests {
         assert!(SECURITY_NOTICE.contains("#security"), "{SECURITY_NOTICE}");
         assert!(help.trim_end().ends_with(SECURITY_NOTICE), "{help}");
         // Decision 20 (security review N1): the Bearer token flow.
-        let words = SECURITY_NOTICE.split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = SECURITY_NOTICE
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let bearer = "Registry logins go only to the host they are stored for \
                       (and to the https token service that host names):";
         assert!(words.contains(bearer), "{SECURITY_NOTICE}");
