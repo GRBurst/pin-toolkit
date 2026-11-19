@@ -275,14 +275,14 @@ fn read_word(s: &str, start: usize) -> Word {
 /// Drops the word directly before the operator at `op` when it is an
 /// all-digit file descriptor (`2>err`; `2 > err` keeps the `2`).
 fn drop_fd(cmd: &mut Vec<Word>, op: usize) {
-    if let Some(last) = cmd.last() {
-        if last.end == op
+    let fd = cmd.last().is_some_and(|last| {
+        last.end == op
             && last.shape == Shape::Plain
             && !last.value.is_empty()
             && last.value.bytes().all(|b| b.is_ascii_digit())
-        {
-            cmd.pop();
-        }
+    });
+    if fd {
+        cmd.pop();
     }
 }
 
@@ -376,12 +376,24 @@ mod tests {
         );
         assert_eq!(
             words_of("a  b\tc"),
-            vec![row("a", "a", Plain), row("b", "b", Plain), row("c", "c", Plain)],
+            vec![
+                row("a", "a", Plain),
+                row("b", "b", Plain),
+                row("c", "c", Plain)
+            ],
             "W2"
         );
         assert_eq!(words_of("'a b'"), vec![row("'a b'", "a b", Quoted)], "W3");
-        assert_eq!(words_of("\"a b\""), vec![row("\"a b\"", "a b", Quoted)], "W4");
-        assert_eq!(words_of("'a\\b'"), vec![row("'a\\b'", "a\\b", Quoted)], "W5");
+        assert_eq!(
+            words_of("\"a b\""),
+            vec![row("\"a b\"", "a b", Quoted)],
+            "W4"
+        );
+        assert_eq!(
+            words_of("'a\\b'"),
+            vec![row("'a\\b'", "a\\b", Quoted)],
+            "W5"
+        );
         assert_eq!(
             words_of("\"a\\\"b\""),
             vec![row("\"a\\\"b\"", "a\"b", Complex)],
@@ -405,7 +417,11 @@ mod tests {
     fn expansions_table() {
         use Shape::{Complex, Plain, Quoted};
         assert_eq!(words_of("$X"), vec![row("$X", "$X", Plain)], "W9");
-        assert_eq!(words_of("${X}/c"), vec![row("${X}/c", "${X}/c", Plain)], "W9");
+        assert_eq!(
+            words_of("${X}/c"),
+            vec![row("${X}/c", "${X}/c", Plain)],
+            "W9"
+        );
         assert_eq!(
             words_of("$(echo a b)x"),
             vec![row("$(echo a b)x", "$(echo a b)x", Plain)],
@@ -451,8 +467,16 @@ mod tests {
     #[test]
     fn commands_table() {
         assert_eq!(commands_of("a; b"), cmds(&[&["a"], &["b"]]), "C1");
-        assert_eq!(commands_of("a && b || c"), cmds(&[&["a"], &["b"], &["c"]]), "C2");
-        assert_eq!(commands_of("a | b |& c"), cmds(&[&["a"], &["b"], &["c"]]), "C3");
+        assert_eq!(
+            commands_of("a && b || c"),
+            cmds(&[&["a"], &["b"], &["c"]]),
+            "C2"
+        );
+        assert_eq!(
+            commands_of("a | b |& c"),
+            cmds(&[&["a"], &["b"], &["c"]]),
+            "C3"
+        );
         assert_eq!(commands_of("a & b"), cmds(&[&["a"], &["b"]]), "C4");
         assert_eq!(
             commands_of("(a) && { b; }"),
@@ -489,7 +513,11 @@ mod tests {
         assert_eq!(commands_of("a 2>err b"), cmds(&[&["a", "b"]]), "C10");
         assert_eq!(commands_of("a <<< \"x\" b"), cmds(&[&["a", "b"]]), "C11");
         let heredoc = tokenize("cat <<EOF\nhelm install r oci://h.io/c\nEOF");
-        assert_eq!(commands_of("cat <<EOF\nhelm install r oci://h.io/c\nEOF"), cmds(&[&["cat"]]), "C12");
+        assert_eq!(
+            commands_of("cat <<EOF\nhelm install r oci://h.io/c\nEOF"),
+            cmds(&[&["cat"]]),
+            "C12"
+        );
         assert!(heredoc.truncated, "C12 truncated");
         let dash = tokenize("a <<-EOF");
         assert_eq!(commands_of("a <<-EOF"), cmds(&[&["a"]]), "C13");
@@ -517,6 +545,9 @@ mod tests {
         }
     }
 
+    /// A generated script and its expected (raw, value) commands.
+    type Generated = (String, Vec<Vec<(String, String)>>);
+
     /// Random scripts: 1–4 commands of 1–6 words drawn from `pool`
     /// (raw, decoded), joined by `seps` (blanks) and `joins` (command ends).
     /// Returns the script text and the expected (raw, value) commands.
@@ -527,7 +558,7 @@ mod tests {
         seps: &[&str],
         joins: &[&str],
         redirs: &[&str],
-    ) -> Vec<(String, Vec<Vec<(String, String)>>)> {
+    ) -> Vec<Generated> {
         let mut rng = Lcg(seed);
         (0..count)
             .map(|_| {

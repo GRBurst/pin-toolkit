@@ -54,9 +54,101 @@ fn is_flag(v: &str) -> bool {
 const BOOL_TRUE: &[&str] = &["1", "t", "T", "true", "TRUE", "True"];
 const BOOL_FALSE: &[&str] = &["0", "f", "F", "false", "FALSE", "False"];
 
-/// One argument word of a helm command, in order.
+/// Helm v3.17.0 flags (§F.7; the same in v3.19.0 and v3.22.1, §A.1). The
+/// hidden klog flags are deliberately absent: unknown, so fail-safe (L3).
+const VALUE_LONG: &[&str] = &[
+    "api-versions",
+    "burst-limit",
+    "ca-file",
+    "cert-file",
+    "description",
+    "destination",
+    "history-max",
+    "jsonpath",
+    "key-file",
+    "keyring",
+    "kube-apiserver",
+    "kube-as-group",
+    "kube-as-user",
+    "kube-ca-file",
+    "kube-context",
+    "kube-tls-server-name",
+    "kube-token",
+    "kube-version",
+    "kubeconfig",
+    "labels",
+    "name-template",
+    "namespace",
+    "output",
+    "output-dir",
+    "password",
+    "post-renderer",
+    "post-renderer-args",
+    "qps",
+    "registry-config",
+    "repo",
+    "repository-cache",
+    "repository-config",
+    "set",
+    "set-file",
+    "set-json",
+    "set-literal",
+    "set-string",
+    "show-only",
+    "timeout",
+    "untardir",
+    "username",
+    "values",
+    "version",
+];
+const VALUE_SHORT: &[char] = &['a', 'd', 'f', 'l', 'n', 'o', 's'];
+const BOOL_LONG: &[&str] = &[
+    "atomic",
+    "cleanup-on-fail",
+    "create-namespace",
+    "debug",
+    "dependency-update",
+    "devel",
+    "disable-openapi-validation",
+    "dry-run",
+    "enable-dns",
+    "force",
+    "generate-name",
+    "help",
+    "hide-notes",
+    "hide-secret",
+    "include-crds",
+    "insecure-skip-tls-verify",
+    "install",
+    "is-upgrade",
+    "kube-insecure-skip-tls-verify",
+    "no-hooks",
+    "pass-credentials",
+    "plain-http",
+    "prov",
+    "recreate-pods",
+    "release-name",
+    "render-subchart-notes",
+    "replace",
+    "reset-then-reuse-values",
+    "reset-values",
+    "reuse-values",
+    "skip-crds",
+    "skip-schema-validation",
+    "skip-tests",
+    "take-ownership",
+    "untar",
+    "validate",
+    "verify",
+    "wait",
+    "wait-for-jobs",
+];
+const BOOL_SHORT: &[char] = &['g', 'h', 'i'];
+
+/// One argument word of a helm command, in order. `Pos` carries the unknown
+/// flag written directly before it, if any.
 enum Item<'a> {
-    Pos(&'a Word),
+    Pos(&'a Word, Option<String>),
     Version(Arg),
     Devel(bool),
 }
@@ -76,42 +168,81 @@ fn value_arg(s: &str, start: usize, end: usize) -> Arg {
     }
 }
 
-/// The arguments of a helm command (`--` ends the options). Options are
-/// boolean except `--version` (T14; the full table is T15); `--devel=B` with
-/// an unknown B is a self-contained unknown flag.
+/// The argument word `w` as a value (the word after `--version`).
+fn word_arg(w: &Word) -> Arg {
+    Arg {
+        value: w.value.clone(),
+        start: w.start,
+        end: w.end,
+        shape: w.shape,
+    }
+}
+
+/// The arguments of a helm command (`--` ends the options), read with the
+/// flag tables: value flags consume the next word (or the rest of a short
+/// cluster), boolean flags consume nothing, `--x=…` is self-contained, an
+/// unknown flag is remembered for the word right after it (§F.7 step 4).
 fn items<'a>(s: &str, rest: &'a [Word]) -> Vec<Item<'a>> {
     let mut out = Vec::new();
     let mut only = false;
+    let mut unknown: Option<String> = None;
     let mut k = 0;
     while k < rest.len() {
         let w = &rest[k];
         k += 1;
         let v = w.value.as_str();
+        let before = unknown.take();
         if only || !is_flag(v) {
-            out.push(Item::Pos(w));
+            out.push(Item::Pos(w, before));
         } else if v == "--" {
             only = true;
-        } else if let Some(name) = v.strip_prefix("--version") {
-            if name.starts_with('=') {
-                let start = w.start + "--version=".len();
-                out.push(Item::Version(value_arg(s, start, w.end)));
-            } else if name.is_empty()
-                && let Some(next) = rest.get(k)
-            {
-                k += 1;
-                out.push(Item::Version(Arg {
-                    value: next.value.clone(),
-                    start: next.start,
-                    end: next.end,
-                    shape: next.shape,
-                }));
+        } else if let Some(long) = v.strip_prefix("--") {
+            let (name, value) = match long.split_once('=') {
+                Some((n, b)) => (n, Some(b)),
+                None => (long, None),
+            };
+            match (name, value) {
+                ("version", Some(_)) => {
+                    out.push(Item::Version(value_arg(
+                        s,
+                        w.start + "--version=".len(),
+                        w.end,
+                    )));
+                }
+                ("version", None) => {
+                    if let Some(next) = rest.get(k) {
+                        k += 1;
+                        out.push(Item::Version(word_arg(next)));
+                    }
+                }
+                ("devel", Some(b)) => {
+                    if BOOL_TRUE.contains(&b) {
+                        out.push(Item::Devel(true));
+                    } else if BOOL_FALSE.contains(&b) {
+                        out.push(Item::Devel(false));
+                    }
+                }
+                ("devel", None) => out.push(Item::Devel(true)),
+                (_, Some(_)) => {}
+                (_, None) if VALUE_LONG.contains(&name) => k += 1,
+                (_, None) if BOOL_LONG.contains(&name) => {}
+                (_, None) => unknown = Some(v.to_string()),
             }
-        } else if let Some(rest_name) = v.strip_prefix("--devel") {
-            match rest_name.strip_prefix('=') {
-                None if rest_name.is_empty() => out.push(Item::Devel(true)),
-                Some(b) if BOOL_TRUE.contains(&b) => out.push(Item::Devel(true)),
-                Some(b) if BOOL_FALSE.contains(&b) => out.push(Item::Devel(false)),
-                _ => {}
+        } else {
+            // A short cluster, per character as pflag reads it (L2).
+            let chars: Vec<char> = v.chars().skip(1).collect();
+            for (j, c) in chars.iter().enumerate() {
+                if BOOL_SHORT.contains(c) {
+                    continue;
+                }
+                if VALUE_SHORT.contains(c) {
+                    if j + 1 == chars.len() {
+                        k += 1;
+                    }
+                } else {
+                    unknown = Some(v.to_string());
+                }
+                break;
             }
         }
     }
@@ -130,25 +261,30 @@ fn command_uses(s: &str, cmd: &[Word]) -> Vec<ChartUse> {
         return vec![];
     }
     let items = items(s, &cmd[i + 1..]);
-    let pos: Vec<&Word> = items
+    let pos: Vec<(&Word, Option<String>)> = items
         .iter()
         .filter_map(|it| match it {
-            Item::Pos(w) => Some(*w),
+            Item::Pos(w, before) => Some((*w, before.clone())),
             _ => None,
         })
         .collect();
-    let Some(sub) = pos.first() else {
+    let Some((sub, _)) = pos.first() else {
         return vec![];
     };
     let first_chart = match sub.value.as_str() {
         v if SUBCOMMANDS.contains(&v) => 1,
-        v if SHOW.contains(&v) && pos.get(1).is_some_and(|w| SHOW_SUB.contains(&w.value.as_str())) => 2,
+        v if SHOW.contains(&v)
+            && pos
+                .get(1)
+                .is_some_and(|(w, _)| SHOW_SUB.contains(&w.value.as_str())) =>
+        {
+            2
+        }
         _ => return vec![],
     };
-    let charts: Vec<&Word> = pos[first_chart..]
+    let charts: Vec<&(&Word, Option<String>)> = pos[first_chart..]
         .iter()
-        .copied()
-        .filter(|w| w.value.starts_with("oci://"))
+        .filter(|(w, _)| w.value.starts_with("oci://"))
         .collect();
     let versions: Vec<Arg> = items
         .iter()
@@ -163,7 +299,7 @@ fn command_uses(s: &str, cmd: &[Word]) -> Vec<ChartUse> {
             Item::Devel(d) => Some(*d),
             _ => None,
         })
-        .last()
+        .next_back()
         .unwrap_or(false);
     let problem = if versions.len() >= 2 {
         Some("--version given twice".to_string())
@@ -174,11 +310,14 @@ fn command_uses(s: &str, cmd: &[Word]) -> Vec<ChartUse> {
     };
     charts
         .into_iter()
-        .map(|w| ChartUse {
-            chart: w.clone(),
+        .map(|(w, before)| ChartUse {
+            chart: (*w).clone(),
             version: versions.first().cloned(),
             devel,
-            problem: problem.clone(),
+            problem: before
+                .as_ref()
+                .map(|f| format!("unknown helm flag {f} before the chart"))
+                .or_else(|| problem.clone()),
         })
         .collect()
 }
@@ -229,34 +368,260 @@ mod tests {
             assert_eq!(uses(text).len(), *n, "{text}");
         }
         assert_eq!(uses("helm install r oci://h.io/c")[0].chart.value, H);
-        assert_eq!(uses("helm pull oci://h.io/c oci://h.io/d")[1].chart.value, "oci://h.io/d");
+        assert_eq!(
+            uses("helm pull oci://h.io/c oci://h.io/d")[1].chart.value,
+            "oci://h.io/d"
+        );
+    }
+
+    /// Helm 3.17 flag tables (§F.7); the rows of §G.5-style arity tests.
+    const VALUE_CONSUMING: &[&str] = &[
+        "-n",
+        "--namespace",
+        "-f",
+        "--set",
+        "--values",
+        "-o",
+        "--timeout",
+        "--post-renderer",
+        "-d",
+        "--kube-context",
+    ];
+    const NOT_CONSUMING: &[&str] = &[
+        "--wait",
+        "--atomic",
+        "-i",
+        "--install",
+        "--dry-run",
+        "--debug",
+        "--untar",
+        "--create-namespace",
+        "-g",
+    ];
+
+    #[test]
+    fn flag_arity_table() {
+        for f in VALUE_CONSUMING {
+            let text = format!("helm install r {f} oci://h.io/v oci://h.io/c");
+            let got = uses(&text);
+            assert_eq!(got.len(), 1, "{text}");
+            assert_eq!(got[0].chart.value, "oci://h.io/c", "{text}");
+        }
+        for f in NOT_CONSUMING {
+            let text = format!("helm install r {f} oci://h.io/c");
+            let got = uses(&text);
+            assert_eq!(got.len(), 1, "{text}");
+            assert_eq!(got[0].chart.value, "oci://h.io/c", "{text}");
+        }
+    }
+
+    const VALUE_LONG_FLAGS: &[&str] = &[
+        "api-versions",
+        "burst-limit",
+        "ca-file",
+        "cert-file",
+        "description",
+        "destination",
+        "history-max",
+        "jsonpath",
+        "key-file",
+        "keyring",
+        "kube-apiserver",
+        "kube-as-group",
+        "kube-as-user",
+        "kube-ca-file",
+        "kube-context",
+        "kube-tls-server-name",
+        "kube-token",
+        "kube-version",
+        "kubeconfig",
+        "labels",
+        "name-template",
+        "namespace",
+        "output",
+        "output-dir",
+        "password",
+        "post-renderer",
+        "post-renderer-args",
+        "qps",
+        "registry-config",
+        "repo",
+        "repository-cache",
+        "repository-config",
+        "set",
+        "set-file",
+        "set-json",
+        "set-literal",
+        "set-string",
+        "show-only",
+        "timeout",
+        "untardir",
+        "username",
+        "values",
+    ];
+    const VALUE_SHORT_FLAGS: &[char] = &['a', 'd', 'f', 'l', 'n', 'o', 's'];
+    const BOOL_LONG_FLAGS: &[&str] = &[
+        "atomic",
+        "cleanup-on-fail",
+        "create-namespace",
+        "debug",
+        "dependency-update",
+        "devel",
+        "disable-openapi-validation",
+        "dry-run",
+        "enable-dns",
+        "force",
+        "generate-name",
+        "help",
+        "hide-notes",
+        "hide-secret",
+        "include-crds",
+        "insecure-skip-tls-verify",
+        "install",
+        "is-upgrade",
+        "kube-insecure-skip-tls-verify",
+        "no-hooks",
+        "pass-credentials",
+        "plain-http",
+        "prov",
+        "recreate-pods",
+        "release-name",
+        "render-subchart-notes",
+        "replace",
+        "reset-then-reuse-values",
+        "reset-values",
+        "reuse-values",
+        "skip-crds",
+        "skip-schema-validation",
+        "skip-tests",
+        "take-ownership",
+        "untar",
+        "validate",
+        "verify",
+        "wait",
+        "wait-for-jobs",
+    ];
+    const BOOL_SHORT_FLAGS: &[char] = &['g', 'h', 'i'];
+
+    #[test]
+    fn every_value_flag_hides_an_oci_value() {
+        for f in VALUE_LONG_FLAGS.iter().filter(|f| **f != "version") {
+            let text = format!("helm install r --{f} oci://h.io/x");
+            assert!(uses(&text).is_empty(), "{text}");
+            let text = format!("helm install r --{f}=v oci://h.io/x");
+            assert_eq!(uses(&text).len(), 1, "{text}");
+        }
+        for c in VALUE_SHORT_FLAGS {
+            let text = format!("helm install r -{c} oci://h.io/x");
+            assert!(uses(&text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_bool_flag_keeps_the_chart() {
+        for f in BOOL_LONG_FLAGS {
+            let text = format!("helm install r --{f} oci://h.io/x");
+            let got = uses(&text);
+            assert_eq!(got.len(), 1, "{text}");
+            assert_eq!(got[0].problem, None, "{text}");
+        }
+        for c in BOOL_SHORT_FLAGS {
+            let text = format!("helm install r -{c} oci://h.io/x");
+            let got = uses(&text);
+            assert_eq!(got.len(), 1, "{text}");
+            assert_eq!(got[0].problem, None, "{text}");
+        }
+    }
+
+    #[test]
+    fn unknown_flag_before_chart() {
+        let got = uses("helm install r --frobnicate oci://h.io/x");
+        assert_eq!(
+            got[0].problem.as_deref(),
+            Some("unknown helm flag --frobnicate before the chart")
+        );
+        assert_eq!(
+            uses("helm install r --frobnicate=1 oci://h.io/x")[0].problem,
+            None
+        );
+        assert_eq!(
+            uses("helm install --frobnicate r oci://h.io/x")[0].problem,
+            None
+        );
+    }
+
+    #[test]
+    fn global_flags_before_subcommand() {
+        assert_eq!(uses("helm -n ns install r oci://h.io/x").len(), 1);
+        assert_eq!(
+            uses("helm --kube-context c upgrade --install r oci://h.io/x").len(),
+            1
+        );
+    }
+
+    #[test]
+    fn short_cluster_table() {
+        let got = uses("helm upgrade -in prod r oci://h.io/x");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].chart.value, "oci://h.io/x");
+        let got = uses("helm install -if oci://h.io/v r oci://h.io/c");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].chart.value, "oci://h.io/c");
+        assert_eq!(uses("helm install -nprod r oci://h.io/x").len(), 1);
+        let got = uses("helm install r -iz oci://h.io/x");
+        assert_eq!(
+            got[0].problem.as_deref(),
+            Some("unknown helm flag -iz before the chart")
+        );
     }
 
     #[test]
     fn version_table() {
         let r2 = uses("helm upgrade --install r oci://h.io/c --version 1.0.0");
         assert_eq!(r2.len(), 1);
-        assert_eq!(r2[0].version.as_ref().map(|v| v.value.as_str()), Some("1.0.0"), "R2");
+        assert_eq!(
+            r2[0].version.as_ref().map(|v| v.value.as_str()),
+            Some("1.0.0"),
+            "R2"
+        );
         assert_eq!(r2[0].problem, None, "R2");
 
         let text = "helm install r oci://h.io/c --version=1.0.0";
         let r17 = uses(text);
         let v = r17[0].version.as_ref().expect("R17 version");
-        assert_eq!((v.value.as_str(), &text[v.start..v.end]), ("1.0.0", "1.0.0"), "R17");
+        assert_eq!(
+            (v.value.as_str(), &text[v.start..v.end]),
+            ("1.0.0", "1.0.0"),
+            "R17"
+        );
 
         let r18 = uses("helm install r oci://h.io/c --version 1 --version 2");
         assert_eq!(r18.len(), 1, "R18");
-        assert_eq!(r18[0].problem.as_deref(), Some("--version given twice"), "R18");
+        assert_eq!(
+            r18[0].problem.as_deref(),
+            Some("--version given twice"),
+            "R18"
+        );
 
         let r19 = uses("helm pull oci://h.io/c oci://h.io/d --version 1");
         assert_eq!(r19.len(), 2, "R19");
         for u in &r19 {
-            assert_eq!(u.problem.as_deref(), Some("several charts share one --version"), "R19");
+            assert_eq!(
+                u.problem.as_deref(),
+                Some("several charts share one --version"),
+                "R19"
+            );
         }
 
         let r21 = uses("helm install r --devel oci://h.io/c");
         assert!(r21[0].devel, "R21");
-        assert!(uses("helm install r --devel=true oci://h.io/c")[0].devel, "R23");
-        assert!(!uses("helm install r --devel=false oci://h.io/c")[0].devel, "R24");
+        assert!(
+            uses("helm install r --devel=true oci://h.io/c")[0].devel,
+            "R23"
+        );
+        assert!(
+            !uses("helm install r --devel=false oci://h.io/c")[0].devel,
+            "R24"
+        );
     }
 }
