@@ -1,6 +1,10 @@
 //! The `helm` plugin (spec §4 H2/H3): container images in Helm values files.
 
+pub mod edit;
 pub mod values;
+
+#[cfg(test)]
+mod test_corpus;
 
 use std::path::Path;
 

@@ -290,7 +290,7 @@ fn position(lines: &LineIndex, n: &Node) -> Option<(usize, usize)> {
 }
 
 /// 64 lowercase hex characters: a bare sha256 (D146).
-fn is_hex64(v: &str) -> bool {
+pub(crate) fn is_hex64(v: &str) -> bool {
     v.len() == 64 && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -604,12 +604,9 @@ fn template_text<'a>(text: &'a str, s: &ScalarRef) -> (usize, &'a str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_corpus::{hex, map_corpus, nginx, with_tag};
 
     const NO_TAG: &str = "no tag; the chart may supply it";
-
-    fn hex(c: char) -> String {
-        std::iter::repeat_n(c, 64).collect()
-    }
 
     /// The position of `needle` in `text`.
     fn at(text: &str, needle: &str) -> usize {
@@ -1342,11 +1339,6 @@ mod tests {
         skip(text, anchor, reference, reference, reason)
     }
 
-    /// `repository: nginx` with the tag lines `tag_lines` below `image:`.
-    fn nginx(tag_lines: &str) -> String {
-        format!("image:\n  repository: nginx\n{tag_lines}")
-    }
-
     /// §G.5 compose rows.
     #[test]
     fn compose_table() {
@@ -1583,11 +1575,6 @@ mod tests {
     }
 
     // ---- T10: digest slot and the remaining reasons ----
-
-    /// `repository: nginx`, `tag: "1.25"` and `lines` below `image:`.
-    fn with_tag(lines: &str) -> String {
-        nginx(&format!("  tag: \"1.25\"\n{lines}"))
-    }
 
     /// The expected map of a `with_tag` text.
     fn tagged(t: &str, reference: &str, write: Write) -> ValuesTarget {
@@ -1848,59 +1835,6 @@ mod tests {
                 "{t:?}"
             );
         }
-    }
-
-    /// §G.5 rows with whether the `tag-digest` option changes the result
-    /// (D142: only a map without a digest key and without a tag digest).
-    fn map_corpus() -> Vec<(String, bool)> {
-        let d = format!("sha256:{}", hex('a'));
-        let flow = |f: &str| format!("image: {{repository: nginx, {f}}}\n");
-        let mut rows: Vec<(String, bool)> = vec![
-            (nginx("  tag: \"1.25\"\n"), true),
-            (nginx("  tag: 1.20\n"), true),
-            (nginx("  tag: '1.25'\n"), true),
-            (nginx("  version: 1.2.3\n"), true),
-            (nginx("  version: \"2\"\n  tag: \"1\"\n"), true),
-            (flow("tag: \"1.25\""), true),
-            (
-                "image:\n  registry: ghcr.io\n  repository: org/app\n  tag: v1\n".into(),
-                true,
-            ),
-            (nginx(""), false),
-            (nginx("  tag: \"\"\n"), false),
-            (nginx("  tag: \"{{ .Chart.AppVersion }}\"\n"), false),
-            (nginx("  tag: |\n    1.25\n"), false),
-            (nginx("  tag: !custom 1\n"), false),
-            // without a digest key the option is checked before the reference parses
-            ("image:\n  repository: Nginx\n  tag: \"1\"\n".into(), true),
-            (with_tag("  imageDigest: x\n"), false),
-            (with_tag("  digest: \"\"\n"), false),
-            (with_tag("  digest:\n"), false),
-            (with_tag("  sha: \"\"\n"), false),
-            (with_tag(&format!("  digest: {d}\n")), false),
-            (with_tag(&format!("  sha: {}\n", hex('a'))), false),
-            (with_tag("  sha: abc\n"), false),
-            (with_tag(&format!("  digest: {d}\n  sha: \"\"\n")), false),
-            (nginx(&format!("  tag: \"1.25@{d}\"\n")), false),
-            (
-                nginx(&format!("  tag: \"1.25@{d}\"\n  digest: \"\"\n")),
-                false,
-            ),
-            (flow("tag: \"1.25\", digest: "), false),
-            (flow("tag: \"1.25\", digest: \"\""), false),
-        ];
-        // anchors (T11): written around without an alias, skipped with one, `<<`
-        rows.push((nginx("  tag: &v \"1.25\"\n"), true));
-        rows.push((nginx("  tag: &v \"1.25\"\nk: *v\n"), false));
-        rows.push((
-            "b: &b {registry: r}\nimage: {<<: *b, repository: x, tag: \"1\"}\n".into(),
-            false,
-        ));
-        rows.push((
-            "image: a:1\nl:\n  - image:\n      repository: b\n      tag: \"2\"\n".into(),
-            true,
-        ));
-        rows
     }
 
     /// P-tag-digest (T10, D142): the option changes exactly the maps without
