@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use pin_core::keys::MAX_CONCURRENCY;
 use pin_core::plugin::ImagePaths;
 
 use crate::config::repo::{unknown_kind, unknown_plugin};
@@ -72,14 +73,23 @@ pub struct Opts {
     #[arg(long, global = true)]
     pub check: bool,
     /// Print the report as JSON
-    #[arg(long, global = true)]
+    #[arg(long, global = true, overrides_with = "no_json")]
     pub json: bool,
+    /// Turn off --json
+    #[arg(long, global = true, overrides_with = "json")]
+    pub no_json: bool,
     /// Bump versioned references to the latest compatible stable tag
-    #[arg(long, global = true)]
+    #[arg(long, global = true, overrides_with = "no_update")]
     pub update: bool,
+    /// Turn off --update
+    #[arg(long, global = true, overrides_with = "update")]
+    pub no_update: bool,
     /// With --update, also allow a higher major version
-    #[arg(long, global = true)]
+    #[arg(long, global = true, overrides_with = "no_update_major")]
     pub update_major: bool,
+    /// Turn off --update-major
+    #[arg(long, global = true, overrides_with = "update_major")]
+    pub no_update_major: bool,
     /// With --update, skip candidates younger than N days (0 = off)
     #[arg(long, global = true, value_name = "N")]
     pub min_age_days: Option<u32>,
@@ -92,7 +102,7 @@ pub struct Opts {
     pub accept_moved: bool,
     /// Max resolutions in flight per file (default 4)
     #[arg(long, global = true, value_name = "N")]
-    pub concurrency: Option<usize>,
+    pub concurrency: Option<u64>,
     /// Max pages per tag list, 1 to 100000 (default 1000; `limits.tag-list-pages`)
     #[arg(long, global = true, value_name = "N")]
     pub tag_list_pages: Option<u64>,
@@ -120,8 +130,11 @@ pub struct Opts {
     /// Walk from the git root instead of the current directory (no PATHS)
     #[arg(long, global = true)]
     pub repo_root: bool,
+    /// Skip git-ignored files (`[walk] gitignore = true`)
+    #[arg(long, global = true, overrides_with = "no_gitignore")]
+    pub gitignore: bool,
     /// Walk git-ignored files too (`[walk] gitignore = false`)
-    #[arg(long, global = true)]
+    #[arg(long, global = true, overrides_with = "gitignore")]
     pub no_gitignore: bool,
     /// Pin an image-valued key too (gitlab-ci `image-paths`; repeatable)
     #[arg(long, global = true, value_name = "PATH")]
@@ -209,6 +222,12 @@ pub fn parse(args: &[OsString]) -> Result<(Cli, Mode), clap::Error> {
     Ok((cli, mode))
 }
 
+/// A `--x`/`--no-x` pair (D113; clap's `overrides_with` keeps only the
+/// last of the two): `Some(true)`, `Some(false)` or unset.
+fn pair(on: bool, off: bool) -> Option<bool> {
+    if on { Some(true) } else { off.then_some(false) }
+}
+
 /// The CLI layer: presence flags → `Some(true)`, absent → `None`;
 /// `--only`/`--skip` per [`id_list`]; `--kind` and `--gitlab-host`
 /// validated. `--config`/`--no-config` select
@@ -220,17 +239,23 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         value::host("--gitlab-host", h).map_err(Fatal)?;
     }
     let mut layer = Layer {
-        update: flag(o.update),
-        update_major: flag(o.update_major),
+        update: pair(o.update, o.no_update),
+        update_major: pair(o.update_major, o.no_update_major),
         min_age_days: o.min_age_days,
         accept_moved: flag(o.accept_moved),
-        concurrency: o.concurrency,
+        // Bounded by MAX_CONCURRENCY (256), so the cast is lossless.
+        concurrency: o
+            .concurrency
+            .map(|v| value::bounded("--concurrency", v, 1, MAX_CONCURRENCY))
+            .transpose()
+            .map_err(Fatal)?
+            .map(|v| v as usize),
         tag_list_pages: limit_opt("--tag-list-pages", o.tag_list_pages, MAX_TAG_LIST_PAGES)
             .map_err(Fatal)?,
         tag_list_mib: limit_opt("--tag-list-mib", o.tag_list_mib, MAX_LIMIT_MIB).map_err(Fatal)?,
         response_mib: limit_opt("--response-mib", o.response_mib, MAX_LIMIT_MIB).map_err(Fatal)?,
-        gitignore: o.no_gitignore.then_some(false),
-        json: flag(o.json),
+        gitignore: pair(o.gitignore, o.no_gitignore),
+        json: pair(o.json, o.no_json),
         verbosity: o.verbose.then_some(Verbosity::Verbose),
         dry_run: flag(o.dry_run),
         check: flag(o.check),
@@ -339,6 +364,58 @@ mod tests {
             ))
         );
         assert!(bad(&["--tag-list-mib", "4096"]).is_ok());
+        // O9 (D105): `--concurrency` 1..=256, 0 rejected.
+        for v in ["0", "257"] {
+            assert_eq!(
+                bad(&["--concurrency", v]),
+                Err(Fatal(
+                    "--concurrency: expected an integer from 1 to 256".into()
+                )),
+                "{v}"
+            );
+        }
+        for (v, n) in [("1", 1), ("256", 256)] {
+            assert_eq!(bad(&["--concurrency", v]).unwrap().concurrency, Some(n));
+        }
+    }
+
+    /// M4 (D113): every registry bool with a `--x`/`--no-x` pair: the last
+    /// of the two wins, neither = unset.
+    #[test]
+    fn bool_flag_pairs_last_wins() {
+        use pin_core::keys::{KEYS, Kind, name};
+        let pairs: Vec<_> = KEYS
+            .iter()
+            .filter(|k| k.kind == Kind::Bool && k.flags.len() == 2)
+            .collect();
+        let names: Vec<&str> = pairs.iter().map(|k| k.name).collect();
+        assert_eq!(
+            names,
+            [
+                name::JSON,
+                name::WALK_GITIGNORE,
+                name::PIN_UPDATE,
+                name::PIN_UPDATE_MAJOR
+            ]
+        );
+        for k in pairs {
+            let get = |args: &[&str]| {
+                let l = layer(&parsed(args).0).unwrap();
+                match k.name {
+                    name::JSON => l.json,
+                    name::WALK_GITIGNORE => l.gitignore,
+                    name::PIN_UPDATE => l.update,
+                    name::PIN_UPDATE_MAJOR => l.update_major,
+                    other => panic!("{other}: no layer field mapped"),
+                }
+            };
+            let (x, no_x) = (k.flags[0], k.flags[1]);
+            assert_eq!(get(&[x, no_x]), Some(false), "{x} {no_x}");
+            assert_eq!(get(&[no_x, x]), Some(true), "{no_x} {x}");
+            assert_eq!(get(&[x]), Some(true), "{x}");
+            assert_eq!(get(&[no_x]), Some(false), "{no_x}");
+            assert_eq!(get(&[]), None, "{}", k.name);
+        }
     }
 
     #[test]
