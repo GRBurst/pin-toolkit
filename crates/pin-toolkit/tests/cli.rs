@@ -34,12 +34,15 @@ async fn plugins_notes_an_unbuilt_only_plugin() {
         expected.push_str(&format!("  {}: on — {}\n", k.id, k.help));
     }
     expected.push_str("helm: not in this build\ngithub-actions: not in this build\n");
-    let note = "pin-toolkit: note: plugin helm not in this build (named by --only/PIN_TOOLKIT_ONLY; a run exits 2)\n";
+    let note = "pin-toolkit: note: plugin github-actions not in this build (named by --only/PIN_TOOLKIT_ONLY; a run exits 2)\n";
     type Row<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
     let rows: [Row; 3] = [
-        (&["pin-toolkit", "--only", "helm", "plugins"], &[]),
-        (&["pin-toolkit", "plugins", "--only", "helm"], &[]),
-        (&["pin-toolkit", "plugins"], &[("PIN_TOOLKIT_ONLY", "helm")]),
+        (&["pin-toolkit", "--only", "github-actions", "plugins"], &[]),
+        (&["pin-toolkit", "plugins", "--only", "github-actions"], &[]),
+        (
+            &["pin-toolkit", "plugins"],
+            &[("PIN_TOOLKIT_ONLY", "github-actions")],
+        ),
     ];
     for (argv, vars) in rows {
         let out = run_in(&root, argv, vars).await;
@@ -229,7 +232,7 @@ async fn config_show_prints_global_and_repo_values() {
         ".pin-toolkit.toml",
         "version = 1\n[pin]\nupdate = true\nupdate-major = true\n\
          min-age-days = 7\nrelease-age-unknown = \"block\"\n\
-         [plugins.helm]\nrun = false\n",
+         [plugins.github-actions]\nrun = false\n",
     );
     let xdg = root.join("xdg").display().to_string();
     let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
@@ -268,7 +271,7 @@ async fn config_show_prints_global_and_repo_values() {
     );
     want.push_str(gitlab_ci_defaults());
     want.push_str(
-        "plugins.helm.run = false\n\
+        "plugins.github-actions.run = false\n\
          hosts.\"charts.example.com\".kind = \"helm-repo\"\n\
          hosts.\"charts.example.com\".username-env = \"CHARTS_USER\"\n\
          hosts.\"charts.example.com\".password-env = \"CHARTS_PASSWORD\"\n\

@@ -599,7 +599,7 @@ mod tests {
         let l = loaded(None, None, vec![(Origin::Env, Layer::default())]);
         let text = render(&l, "gitlab.com", false);
         assert_eq!(
-            under(&text, "plugins."),
+            under(&text, "plugins.gitlab-ci."),
             [
                 "plugins.gitlab-ci.run = true",
                 r#"plugins.gitlab-ci.files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]"#,
@@ -651,7 +651,7 @@ mod tests {
             vec![(Origin::Global, layer(global)), (Origin::Repo, layer(repo))],
         );
         assert_eq!(
-            under(&render(&l, "gitlab.com", false), "plugins."),
+            under(&render(&l, "gitlab.com", false), "plugins.gitlab-ci."),
             [
                 "plugins.gitlab-ci.run = false",
                 // A TOML literal string where a basic one would need escapes.
@@ -673,44 +673,41 @@ mod tests {
     /// the keys it sets; no table, no lines.
     #[test]
     fn plugins_unbuilt_lists_set_keys_only() {
-        let options: toml::Table = toml::from_str(
-            "values = { tag-digest = true }\nhelmfile = { oci-digest = false }\n\
-             aliases = { stable = \"https://charts.helm.sh/stable\" }\nextra = [1, 2]",
-        )
-        .unwrap();
+        let options: toml::Table = toml::from_str("x = { y = true }\nextra = [1, 2]").unwrap();
         let l = with_plugin(
-            "helm",
+            "github-actions",
             PluginLayer {
                 run: Some(true),
                 ignore: strings(&["x"]),
-                kinds: [("values-image".to_string(), false)].into(),
+                kinds: [("action".to_string(), false)].into(),
                 options: Some(options),
                 ..PluginLayer::default()
             },
         );
         let text = render(&l, "gitlab.com", false);
         assert_eq!(
-            under(&text, "plugins.helm."),
+            under(&text, "plugins.github-actions."),
             [
-                "plugins.helm.run = true",
-                r#"plugins.helm.ignore = ["x"]"#,
-                "plugins.helm.kinds.values-image = false",
-                "plugins.helm.aliases.stable = \"https://charts.helm.sh/stable\"",
-                "plugins.helm.extra = [1, 2]",
-                "plugins.helm.helmfile.oci-digest = false",
-                "plugins.helm.values.tag-digest = true",
+                "plugins.github-actions.run = true",
+                r#"plugins.github-actions.ignore = ["x"]"#,
+                "plugins.github-actions.kinds.action = false",
+                "plugins.github-actions.extra = [1, 2]",
+                "plugins.github-actions.x.y = true",
             ]
         );
+
+        // No table, no lines; an empty table sets nothing.
+        let none = loaded(None, None, vec![(Origin::Env, Layer::default())]);
         assert!(
-            under(&text, "plugins.github-actions.").is_empty(),
+            under(
+                &render(&none, "gitlab.com", false),
+                "plugins.github-actions."
+            )
+            .is_empty(),
             "no table"
         );
-
-        // An empty table sets nothing.
         let l = with_plugin("github-actions", PluginLayer::default());
         assert!(under(&render(&l, "gitlab.com", false), "plugins.github-actions.").is_empty());
-        let l = with_plugin("helm", PluginLayer::default());
-        assert!(under(&render(&l, "gitlab.com", false), "plugins.helm.").is_empty());
     }
 
     /// Without the gitlab-ci plugin (`--no-default-features`) its table is
@@ -719,7 +716,7 @@ mod tests {
     #[test]
     fn plugins_gitlab_ci_unbuilt() {
         let l = loaded(None, None, vec![(Origin::Env, Layer::default())]);
-        assert!(under(&render(&l, "gitlab.com", false), "plugins.").is_empty());
+        assert!(under(&render(&l, "gitlab.com", false), "plugins.gitlab-ci.").is_empty());
         let l = with_plugin(
             "gitlab-ci",
             PluginLayer {
@@ -728,7 +725,7 @@ mod tests {
             },
         );
         assert_eq!(
-            under(&render(&l, "gitlab.com", false), "plugins."),
+            under(&render(&l, "gitlab.com", false), "plugins.gitlab-ci."),
             [r#"plugins.gitlab-ci.gitlab-hosts = ["gitlab.example.com"]"#]
         );
     }
@@ -1012,20 +1009,20 @@ mod tests {
     /// layer order; the other plugin keys name the highest layer.
     #[test]
     fn origin_plugin_lists_and_kinds() {
-        let global = plugin_layer("helm", ignoring(&["a"]));
+        let global = plugin_layer("github-actions", ignoring(&["a"]));
         let repo = plugin_layer(
-            "helm",
+            "github-actions",
             PluginLayer {
                 run: Some(false),
                 ignore: strings(&["b"]),
-                kinds: [("values-image".to_string(), false)].into(),
+                kinds: [("action".to_string(), false)].into(),
                 ..PluginLayer::default()
             },
         );
         let cli = plugin_layer(
-            "helm",
+            "github-actions",
             PluginLayer {
-                kinds: [("values-image".to_string(), true)].into(),
+                kinds: [("action".to_string(), true)].into(),
                 ..PluginLayer::default()
             },
         );
@@ -1039,21 +1036,24 @@ mod tests {
             ],
         );
         assert_eq!(
-            under(&render(&l, "gitlab.com", true), "plugins.helm."),
+            under(&render(&l, "gitlab.com", true), "plugins.github-actions."),
             [
-                "plugins.helm.run = false  # repo",
-                r#"plugins.helm.ignore = ["a", "b"]  # global+repo"#,
-                "plugins.helm.kinds.values-image = true  # cli",
+                "plugins.github-actions.run = false  # repo",
+                r#"plugins.github-actions.ignore = ["a", "b"]  # global+repo"#,
+                "plugins.github-actions.kinds.action = true  # cli",
             ]
         );
         let only_repo = loaded(
             None,
             None,
-            vec![(Origin::Repo, plugin_layer("helm", ignoring(&["b"])))],
+            vec![(
+                Origin::Repo,
+                plugin_layer("github-actions", ignoring(&["b"])),
+            )],
         );
         assert!(
             render(&only_repo, "gitlab.com", true)
-                .contains("plugins.helm.ignore = [\"b\"]  # repo\n")
+                .contains("plugins.github-actions.ignore = [\"b\"]  # repo\n")
         );
     }
 
@@ -1078,7 +1078,7 @@ mod tests {
         );
         let l = loaded(None, None, vec![(Origin::Repo, repo), (Origin::Cli, cli)]);
         assert_eq!(
-            under(&render(&l, "gitlab.com", true), "plugins."),
+            under(&render(&l, "gitlab.com", true), "plugins.gitlab-ci."),
             [
                 "plugins.gitlab-ci.run = true  # default",
                 r#"plugins.gitlab-ci.files = ["ci/*.yml"]  # repo"#,
@@ -1352,7 +1352,7 @@ mod tests {
     fn origin_options_and_hosts() {
         let opts = |t: &str| Some(toml::from_str::<toml::Table>(t).unwrap());
         let repo = plugin_layer(
-            "helm",
+            "github-actions",
             PluginLayer {
                 options: opts("aliases = { s = \"https://c.example\" }"),
                 ..PluginLayer::default()
@@ -1377,8 +1377,8 @@ mod tests {
         );
         let text = render(&l, "gitlab.com", true);
         assert_eq!(
-            under(&text, "plugins.helm."),
-            [r#"plugins.helm.aliases.s = "https://c.example"  # repo"#]
+            under(&text, "plugins.github-actions."),
+            [r#"plugins.github-actions.aliases.s = "https://c.example"  # repo"#]
         );
         assert_eq!(
             under(&text, "hosts."),

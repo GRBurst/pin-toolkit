@@ -225,14 +225,14 @@ async fn exit_code_table() {
 
     // 11, 12: a plugin not in this build → 2 (12: stdout empty with --json).
     for (n, args) in [
-        ("11", &["helm"][..]),
-        ("12", &["--only", "helm", "--json"][..]),
+        ("11", &["github-actions"][..]),
+        ("12", &["--only", "github-actions", "--json"][..]),
     ] {
         let (_, out) = row(&f, n, &pin, args, &[]).await;
         code(n, &out, 2);
         assert_eq!(out.stdout, "", "row {n}");
         assert_eq!(
-            out.stderr, "pin-toolkit: plugin helm not in this build\n",
+            out.stderr, "pin-toolkit: plugin github-actions not in this build\n",
             "row {n}"
         );
     }

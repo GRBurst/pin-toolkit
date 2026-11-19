@@ -304,10 +304,10 @@ async fn only_and_subcommand_rules() {
     type Row<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], u8, String);
     let rows: Vec<Row> = vec![
         (
-            &["pin-toolkit", "--only", "helm"],
+            &["pin-toolkit", "--only", "github-actions"],
             &[],
             2,
-            "pin-toolkit: plugin helm not in this build\n".into(),
+            "pin-toolkit: plugin github-actions not in this build\n".into(),
         ),
         (
             &["pin-toolkit", "--only", "nope"],
@@ -342,7 +342,12 @@ async fn only_and_subcommand_rules() {
             2,
             format!("pin-toolkit: unknown plugin {known}\n"),
         ),
-        (&["pin-toolkit", "--skip", "helm"], &[], 0, String::new()),
+        (
+            &["pin-toolkit", "--skip", "github-actions"],
+            &[],
+            0,
+            String::new(),
+        ),
         (
             &["pin-toolkit", "gitlab-ci", "--skip", "x"],
             &[],
@@ -356,10 +361,10 @@ async fn only_and_subcommand_rules() {
             conflict.into(),
         ),
         (
-            &["pin-toolkit", "helm"],
+            &["pin-toolkit", "github-actions"],
             &[],
             2,
-            "pin-toolkit: plugin helm not in this build\n".into(),
+            "pin-toolkit: plugin github-actions not in this build\n".into(),
         ),
         // PR-L6: env ONLY/SKIP are ignored in subcommand/alias mode ...
         (
@@ -370,16 +375,16 @@ async fn only_and_subcommand_rules() {
         ),
         (
             &["pin-ci"],
-            &[("PIN_TOOLKIT_ONLY", "helm")],
+            &[("PIN_TOOLKIT_ONLY", "github-actions")],
             0,
             String::new(),
         ),
         // ... and apply without one.
         (
             &["pin-toolkit"],
-            &[("PIN_TOOLKIT_ONLY", "helm")],
+            &[("PIN_TOOLKIT_ONLY", "github-actions")],
             2,
-            "pin-toolkit: plugin helm not in this build\n".into(),
+            "pin-toolkit: plugin github-actions not in this build\n".into(),
         ),
     ];
     for (argv, vars, code, stderr) in rows {
@@ -417,16 +422,16 @@ async fn only_and_subcommand_rules() {
 #[tokio::test]
 async fn not_built_plugin_in_config_is_a_notice() {
     let root = repo("enable-notice");
-    let notice = "pin-toolkit: skipped (plugin helm not in this build)\n";
+    let notice = "pin-toolkit: skipped (plugin github-actions not in this build)\n";
     for (table, count) in [
         ("run = true\n", 1),
-        ("kinds = { values-image = false }\n", 1),
+        ("kinds = { action = false }\n", 1),
         ("run = false\n", 0),
     ] {
         write(
             &root,
             ".pin-toolkit.toml",
-            &format!("version = 1\n[plugins.helm]\n{table}"),
+            &format!("version = 1\n[plugins.github-actions]\n{table}"),
         );
         let out = run_in(&root, &["pin-toolkit"], &[]).await;
         assert_eq!(out.code, 0, "{table}: {}", out.stderr);

@@ -81,13 +81,17 @@ fn pin_gitlab_ci_alias() {
 }
 
 #[test]
-fn pin_helm_alias_not_in_build() {
-    let root = notes_repo("pin-helm");
-    let out = run(&link("pin-helm", "pin-helm"), &root, &["--dry-run"]);
+fn pin_github_actions_alias_not_in_build() {
+    let root = notes_repo("pin-github-actions");
+    let out = run(
+        &link("pin-github-actions", "pin-github-actions"),
+        &root,
+        &["--dry-run"],
+    );
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out.stdout).is_empty());
     assert_eq!(
         text(&out.stderr),
-        "pin-toolkit: plugin helm not in this build\n"
+        "pin-toolkit: plugin github-actions not in this build\n"
     );
 }
