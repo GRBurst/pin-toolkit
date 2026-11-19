@@ -1001,8 +1001,9 @@ components and includes.
      `skipped (release age unknown (<host>; release_age.unknown = block))`).
 - **The release list** (`GET /projects/:id/releases`, all pages, the same
   `[limits]` caps as the tag list) is requested only with `--update`,
-  `--min-age-days` > 0 and `release_age.releases = true`, once per project
-  and run, on the same host, with the same client and token as the tag
+  `--min-age-days` > 0 and `release_age.releases = true`, and only for a
+  reference with a newer candidate (one already at its newest tag never
+  asks, so a 403 cannot fail it), once per project and run, on the same host, with the same client and token as the tag
   list. No URL found in a release is ever requested. A 404 means no
   release dates; a 403 is
   `unresolved (releases: not readable (403) — the token needs read access to releases, or set release_age.releases = false)`;

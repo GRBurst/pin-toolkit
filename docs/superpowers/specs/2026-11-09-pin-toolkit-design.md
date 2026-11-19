@@ -543,8 +543,10 @@ tag present → max(tag `created_at`, release date) (`ver::age::merge_release_da
 (`git::Tag.committed_unix`, `ver::age::fill_dates`); else unknown → `release_age.unknown`. The release date
 is max(`created_at`, `released_at`). The release list (`GitLabClient::releases`, `Ctx::gitlab_releases`,
 memo `(host, project)`) is requested iff `--update` ∧ the current version parses ∧ `min_age_days > 0` ∧
-`release_age.releases` (default true; `ver::age::wants_release_dates`), also when every candidate is dated
-(an annotated tag's `created_at` is the client-set tagger date). 404 on page 1 → no release dates; 403 →
+`release_age.releases` (default true; `ver::age::wants_release_dates`) ∧ a newer candidate exists
+(`pick_latest_stable` ≠ current; final review L2: a ref already at its newest tag never asks, so a 403
+cannot fail it), also when every candidate is dated (an annotated tag's `created_at` is the client-set
+tagger date). 404 on page 1 → no release dates; 403 →
 `unresolved (releases: not readable (403) — the token needs read access to releases, or set
 release_age.releases = false)`; any other failure → `unresolved (releases: …)`. `pick_dated` is unchanged.
 Remaining risk: an annotated tag without a release dates by its tagger date alone (§14.1).

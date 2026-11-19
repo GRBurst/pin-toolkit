@@ -1907,13 +1907,16 @@ async fn release_dates_match_oracle() {
 }
 
 /// D83 as amended by T13 review M1: the release list is asked once per
-/// project per run whenever `--update`, a version, the guard and
-/// `release_age.releases` are on (also for a fully dated list, g/p), and
-/// never otherwise.
+/// project per run whenever `--update`, a version with a newer candidate
+/// (final review L2), the guard and `release_age.releases` are on (also
+/// for a fully dated list, g/p), and never otherwise.
 #[tokio::test]
 async fn releases_requested_only_when_needed() {
     let two_rel = "component: gitlab.com/g/rel/c@1.0.0\ninclude:\n  project: g/rel\n  ref: 1.0.0\n";
-    let rows: [(&str, u32, bool, bool, usize); 6] = [
+    let rows: [(&str, u32, bool, bool, usize); 7] = [
+        // final review L2: already at the newest (1.2.0; 2.0.0 is a major
+        // away): no candidate, no release list
+        ("component: gitlab.com/g/p/c@1.2.0\n", 14, true, true, 0),
         // (text, d, releases, update, /releases requests)
         ("component: gitlab.com/g/rel/c@1.0.0\n", 0, true, true, 0),
         ("component: gitlab.com/g/rel/c@1.0.0\n", 14, false, true, 0),
@@ -1946,6 +1949,30 @@ async fn releases_requested_only_when_needed() {
             "{text:?} d={d} releases={releases} update={update}"
         );
     }
+}
+
+/// Final review L2: a release list that would fail (403) is never asked
+/// for a ref without a newer candidate: pinned at the newest stays `ok`,
+/// an unpinned newest is pinned; no `/releases` request.
+#[tokio::test]
+async fn release_list_not_needed_at_the_newest_tag() {
+    let fakes = start_fakes().await;
+    wiremock::Mock::given(wiremock::matchers::path("/projects/g%2Fp/releases"))
+        .respond_with(wiremock::ResponseTemplate::new(403))
+        .with_priority(1)
+        .mount(&fakes.gitlab)
+        .await;
+    let ctx = dates_ctx(&fakes, 14, AgePolicy::Allow, true, Undated::Unknown);
+    let text = format!(
+        "component: gitlab.com/g/p/c@{}  # 1.2.0\n",
+        s("g%2Fp", "1.2.0")
+    );
+    let f = resolve_one(&ctx, &text).await;
+    assert_eq!(f.status, Status::Ok, "{:?}", f.reason);
+    assert!(f.edits.is_empty());
+    let f = resolve_one(&ctx, "component: gitlab.com/g/p/c@1.2.0\n").await;
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    assert_eq!(release_requests(&fakes).await, 0);
 }
 
 /// A failing release list is `unresolved (releases: …)`: a 500, and a 403

@@ -100,6 +100,7 @@ Review: `.superpowers/sdd/2026-11-13-m4b3/code-review-t13.md` (main checkout); t
 
 Review: `.superpowers/sdd/2026-11-13-m4b3/code-review-final.md` (main checkout).
 - M1 → C.8/D82: under `--update`, a moved current whose action is Block blocks the bump too (`MovedPolicy::bumped` → `Err(the verdict's block text)`): row `unresolved (tag moved: …)`, nothing written, exit 1; `--accept-moved` (Block → Warn) releases it and the bump proceeds as before with a warning. Warn/Quiet unchanged. Snapshots `ci-update-components__update__{human,json}` (toolkit) and `ci-update-components__update__file` (pin-gitlab-ci) change on the moved line.
+- L2: the release list is asked only when `pick_latest_stable(cur, names) ≠ cur` (policy.rs `decide_ref`); the max-date rule for candidates is unchanged. Tests: `release_list_not_needed_at_the_newest_tag` (403 on releases, at the newest → `ok`/`pinned`, 0 requests), a row in `releases_requested_only_when_needed`.
 
 ### C. Decisions
 

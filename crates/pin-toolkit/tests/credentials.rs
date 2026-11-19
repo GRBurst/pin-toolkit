@@ -506,6 +506,22 @@ async fn pin_ci(
     a: &MockServer,
     b: &MockServer,
 ) {
+    let both_pinned = "pinned: 2, ok: 0, updated: 0, skipped: 0, unresolved: 0\n";
+    run_ci(name, ci_text, extra, args, vars, a, b, both_pinned).await;
+}
+
+/// [`pin_ci`] whose stdout ends with `summary` (exit 0).
+#[allow(clippy::too_many_arguments)]
+async fn run_ci(
+    name: &str,
+    ci_text: &str,
+    extra: &str,
+    args: &[&str],
+    vars: &[(&str, &str)],
+    a: &MockServer,
+    b: &MockServer,
+    summary: &str,
+) {
     let root = repo(name);
     write(
         &root,
@@ -524,9 +540,8 @@ async fn pin_ci(
         out.stdout, out.stderr
     );
     assert!(
-        out.stdout
-            .ends_with("pinned: 2, ok: 0, updated: 0, skipped: 0, unresolved: 0\n"),
-        "both rows pinned: {}",
+        out.stdout.ends_with(summary),
+        "want `{summary}`: {}",
         out.stdout
     );
 }
@@ -774,7 +789,8 @@ async fn update_skips_disabled_host_without_request() {
 // (T13 review M1: update ∧ min_age_days > 0 ∧ release_age.releases).
 
 /// `GET /projects/{p}/repository/tags/{tag}` → `SHA`, the tag list of `p`
-/// → `[tag]` dated 2020 (nothing to bump: the row stays `pinned`), and the
+/// → `[tag, newer(tag)]` dated 2020 (a newer candidate, so the guard asks
+/// for release dates, final review L2; `--update` bumps the row), and the
 /// release list of `p` → `[]`; each answered only with `header` when given.
 async fn tags_and_releases(
     server: &MockServer,
@@ -802,11 +818,10 @@ async fn tags_and_releases(
     list.respond_with(
         ResponseTemplate::new(200)
             .insert_header("x-next-page", "")
-            .set_body_json(json!([{
-                "name": tag,
-                "commit": {"id": SHA},
-                "created_at": "2020-01-01T00:00:00Z"
-            }])),
+            .set_body_json(json!([
+                {"name": tag, "commit": {"id": SHA}, "created_at": "2020-01-01T00:00:00Z"},
+                {"name": newer(tag), "commit": {"id": SHA}, "created_at": "2020-01-01T00:00:00Z"},
+            ])),
     )
     .mount(server)
     .await;
@@ -819,6 +834,15 @@ async fn tags_and_releases(
         .mount(server)
         .await;
 }
+
+/// The next patch of `tag` (`1.0.0` → `1.0.1`, `v1.0.0` → `v1.0.1`).
+fn newer(tag: &str) -> String {
+    let base = tag.strip_suffix('0').expect("a tag ending in 0");
+    format!("{base}1")
+}
+
+/// Both rows of [`component_a_include_b`] bumped by `--update`.
+const BOTH_UPDATED: &str = "pinned: 0, ok: 0, updated: 2, skipped: 0, unresolved: 0\n";
 
 /// The release-list requests `server` received.
 async fn release_requests(server: &MockServer) -> Vec<wiremock::Request> {
@@ -848,7 +872,7 @@ async fn release_list_job_token_only_to_ci_server_host() {
     let vars = [("CI_JOB_TOKEN", "jt"), ("CI_SERVER_HOST", A)];
     let args = ["--gitlab-host", B, "--update", "--min-age-days", "14"];
     let ci = component_a_include_b();
-    pin_ci("cred-rel-job", &ci, A, &args, &vars, &a, &b).await;
+    run_ci("cred-rel-job", &ci, A, &args, &vars, &a, &b, BOTH_UPDATED).await;
     let got = release_requests(&a).await;
     assert_eq!(got.len(), 1, "one release list on A (memoised)");
     assert_eq!(got[0].url.path(), "/projects/g%2Fq/releases");
@@ -881,9 +905,10 @@ async fn release_list_untrusted_host_names_the_global_config() {
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("x-next-page", "")
-                .set_body_json(
-                    json!([{"name": "1.0.0", "commit": {"id": SHA}, "created_at": null}]),
-                ),
+                .set_body_json(json!([
+                    {"name": "1.0.0", "commit": {"id": SHA}, "created_at": null},
+                    {"name": "1.0.1", "commit": {"id": SHA}, "created_at": null},
+                ])),
         )
         .expect(1)
         .mount(&b)
@@ -954,7 +979,7 @@ async fn release_list_bound_token_only_to_bound_host() {
     ];
     let args = ["--gitlab-host", B, "--update", "--min-age-days", "14"];
     let ci = component_a_include_b();
-    pin_ci("cred-rel-bound", &ci, A, &args, &vars, &a, &b).await;
+    run_ci("cred-rel-bound", &ci, A, &args, &vars, &a, &b, BOTH_UPDATED).await;
     let got = release_requests(&a).await;
     assert_eq!(got.len(), 1, "one release list on A");
     assert_eq!(
@@ -978,25 +1003,31 @@ type Setting = (
 
 /// No release request unless the guard needs dates (D83, T13 review M1):
 /// no `--update`, no `--min-age-days`, or `release_age.releases = false`
-/// → zero `/releases` requests on A and B (the rows still pin).
+/// → zero `/releases` requests on A and B, although a newer candidate
+/// exists (the rows pin, or bump under `--update`).
 #[tokio::test]
 async fn release_list_not_requested_unless_needed() {
-    let rows: [Setting; 3] = [
-        ("no-update", &["--min-age-days", "14"], &[]),
-        ("no-min-age", &["--update"], &[]),
+    let both_pinned = "pinned: 2, ok: 0, updated: 0, skipped: 0, unresolved: 0\n";
+    let rows: [(Setting, &str); 3] = [
+        (("no-update", &["--min-age-days", "14"], &[]), both_pinned),
+        (("no-min-age", &["--update"], &[]), BOTH_UPDATED),
         (
-            "releases-off",
-            &["--update", "--min-age-days", "14"],
-            &[("PIN_TOOLKIT_RELEASE_AGE_RELEASES", "false")],
+            (
+                "releases-off",
+                &["--update", "--min-age-days", "14"],
+                &[("PIN_TOOLKIT_RELEASE_AGE_RELEASES", "false")],
+            ),
+            BOTH_UPDATED,
         ),
     ];
-    for (name, flags, env) in rows {
+    for ((name, flags, env), summary) in rows {
         let (a, b) = (MockServer::start().await, MockServer::start().await);
         tags_and_releases(&a, "g%2Fq", "1.0.0", None).await;
         tags_and_releases(&b, "g%2Fp", "v1.0.0", None).await;
         let args: Vec<&str> = ["--gitlab-host", B].iter().chain(flags).copied().collect();
         let ci = component_a_include_b();
-        pin_ci(&format!("cred-rel-none-{name}"), &ci, A, &args, env, &a, &b).await;
+        let name = format!("cred-rel-none-{name}");
+        run_ci(&name, &ci, A, &args, env, &a, &b, summary).await;
         for server in [&a, &b] {
             assert!(release_requests(server).await.is_empty(), "{name}");
         }

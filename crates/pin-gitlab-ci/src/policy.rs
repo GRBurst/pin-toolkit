@@ -145,7 +145,8 @@ fn comment_hint(e: String, cur: &Current<'_>) -> String {
 /// `release_age.releases`, the project's release list (memoised) dates each
 /// tag with a release as the later of the two dates (T13 review M1); with
 /// `release_age.undated = commit-date` a still-undated tag takes its commit
-/// date; a failing release list is `Err("releases: …")`. The policies are parameters (not `ctx.update`/`ctx.moved`) so a
+/// date; a failing release list is `Err("releases: …")`. The release list
+/// is asked only when a newer candidate exists (final review L2). The policies are parameters (not `ctx.update`/`ctx.moved`) so a
 /// per-target policy can be passed later.
 async fn decide_ref(
     ctx: &Ctx,
@@ -178,9 +179,15 @@ async fn decide_ref(
             .iter()
             .map(|t| (t.name.clone(), t.created_unix))
             .collect();
+        // Dates only matter with a newer candidate (`pick_dated` keeps the
+        // current otherwise): without one the release list is not asked,
+        // so its failure cannot fail the row (final review L2).
+        let names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
+        let newer = docker::pick_latest_stable(cur.version, &names, update.allow_major)
+            .is_some_and(|c| c != cur.version);
         // D83 (T13 review M1): a release dates its tag as the later of the
         // two; D84: a still-undated tag by its commit date (opt-in).
-        if wants_release_dates(update) {
+        if newer && wants_release_dates(update) {
             let rel = ctx
                 .gitlab_releases(host, project)
                 .await
