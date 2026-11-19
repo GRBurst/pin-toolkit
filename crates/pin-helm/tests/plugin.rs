@@ -146,6 +146,21 @@ async fn escaped_strings_are_skipped() {
     assert_eq!(reg.requests().await, 0);
 }
 
+/// T20 review L2: under a non-empty `global.imageRegistry` a map without its
+/// own registry is skipped without a request; a map with one is pinned.
+#[tokio::test]
+async fn global_registry_skips_maps_without_registry() {
+    let reg = Registry::start().await;
+    let text = "global:\n  imageRegistry: mirror.example\na:\n  image:\n    repository: nginx\n    tag: \"1.25\"\n";
+    let found = reg.plan(text, &selection()).await;
+    let rows: Vec<_> = found
+        .iter()
+        .map(|f| (f.status, f.reason.as_deref()))
+        .collect();
+    assert_eq!(rows, [(Status::Skipped, Some("global.imageRegistry set"))]);
+    assert_eq!(reg.requests().await, 0);
+}
+
 /// `values-image` off: nothing is scanned, so nothing is planned.
 #[tokio::test]
 async fn kind_off_scans_nothing() {

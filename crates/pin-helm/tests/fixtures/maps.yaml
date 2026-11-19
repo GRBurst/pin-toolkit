@@ -227,8 +227,8 @@ m26:
   image:
     repository: "Not A Ref"
     tag: "1"
-global:
-  imageRegistry: mirror.example
+# M27: a top-level global.imageRegistry skips every map without its own
+# registry (T20 L2), so it is tested in values.rs and plugin.rs, not here
 m27:
   image:
     repository: nginx

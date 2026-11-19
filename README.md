@@ -2038,10 +2038,16 @@ always quoted, and the tag never gains `@` in the digest or sha forms.
   `1.2`, so the chart deploys `nginx:1.2` today. The write is quoted and
   pins `1.20`: the deployed tag changes. Check numeric tags before the first
   run.
-- **`global.imageRegistry` is ignored.** Each map resolves against its own
+- **`global.imageRegistry`.** Each map resolves against its own
   `registry`; the digest is taken from the registry written in the image
   value. A pure pull-through mirror serves the same digest; a mirror that
-  rebuilds images does not.
+  rebuilds images does not. When the file sets a non-empty top-level
+  `global.imageRegistry`, a map without its own non-empty `registry` is
+  `skipped (global.imageRegistry set)`: charts built on bitnami-common pull
+  it from the global registry, and a virtual repository there may serve
+  another image for the Docker Hub name (dependency confusion). Write the
+  registry into the map (`registry: docker.io`) to pin it. Image strings
+  are not affected.
 - **Templated values** (`{{ … }}`) are masked and skipped, including an
   unquoted `image: {{ .Values.image }}` and `tag: "{{ .Chart.AppVersion }}"`.
   A `{{` inside a YAML comment masks nothing. A template that spans YAML
@@ -2089,6 +2095,7 @@ and the reference is the value as written (a map: the parts it has), so
 | `digest in tag and digest key` | a digest key next to a `@sha256` in the tag |
 | `empty digest key in flow mapping` | a flow map with an empty `digest:` (`{repository: nginx, tag: "1.25", digest: }`) |
 | `no digest key` | `tag-digest = false` and no digest key or tag digest |
+| `global.imageRegistry set` | a map without its own non-empty `registry` in a file that sets a non-empty top-level `global.imageRegistry` (see above) |
 
 **Limits of the scan.** Only values files are read. A chart template that
 reuses a value under another key (`{{ .Values.app.image.tag }}` in a worker

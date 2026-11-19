@@ -155,8 +155,11 @@ pub fn discover(text: &str, tag_digest: bool) -> Result<Vec<ValuesTarget>, ScanE
         },
     )?;
     let parents = Parents::of(&nodes);
-    let anchors = Anchors::of(&nodes);
-    let duplicates = DuplicateImageKeys::of(&nodes);
+    let facts = FileFacts {
+        anchors: Anchors::of(&nodes),
+        duplicates: DuplicateImageKeys::of(&nodes),
+        global_registry: sets_global_registry(&nodes),
+    };
     let lines = LineIndex::new(text);
     // `(start, target)`: the start byte orders the targets (a line is a
     // monotone function of it)
@@ -165,20 +168,13 @@ pub fn discover(text: &str, tag_digest: bool) -> Result<Vec<ValuesTarget>, ScanE
         if let Node::Scalar(s) = node
             && let Some(PathSeg::Key(k)) = s.path.last()
             && is_image_key(k)
-            && let Some(t) = string_target(text, s, &parents, &duplicates)
+            && let Some(t) = string_target(text, s, &parents, &facts.duplicates)
         {
             found.push((target_start(&t), t));
         }
     }
     for g in Group::of(&nodes).values() {
-        found.extend(map_target(
-            text,
-            &lines,
-            &anchors,
-            &duplicates,
-            g,
-            tag_digest,
-        ));
+        found.extend(map_target(text, &lines, &facts, g, tag_digest));
     }
     found.sort_by_key(|(start, _)| *start);
     Ok(found.into_iter().map(|(_, t)| t).collect())
@@ -189,6 +185,25 @@ fn target_start(t: &ValuesTarget) -> usize {
         ValuesTarget::Inline { start, .. } | ValuesTarget::Skip { start, .. } => *start,
         ValuesTarget::Map(_) => unreachable!("a map sorts by its repository, see map_target"),
     }
+}
+
+/// What the whole file tells about each image map.
+struct FileFacts<'a> {
+    anchors: Anchors,
+    duplicates: DuplicateImageKeys<'a>,
+    /// See [`sets_global_registry`].
+    global_registry: bool,
+}
+
+/// A non-null top-level `global.imageRegistry` in any document (D138, T20
+/// review L2): charts built on bitnami-common pull a map without its own
+/// `registry` from it, where a virtual repository may serve another image
+/// for the Docker Hub name. A templated, alias or tagged value counts.
+fn sets_global_registry(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| {
+        matches!(path_of(n), [PathSeg::Key(g), PathSeg::Key(r)] if g == "global" && r == "imageRegistry")
+            && !matches!(n, Node::Scalar(s) if is_null(s))
+    })
 }
 
 /// What the siblings of a mapping tell (D153): per mapping id, a
@@ -508,11 +523,11 @@ fn digest_slot(
 fn map_target(
     text: &str,
     lines: &LineIndex,
-    anchors: &Anchors,
-    duplicates: &DuplicateImageKeys,
+    facts: &FileFacts,
     g: &Group,
     tag_digest: bool,
 ) -> Option<(usize, ValuesTarget)> {
+    let (anchors, duplicates) = (&facts.anchors, &facts.duplicates);
     let repository = g.fields[REPOSITORY]?;
     if matches!(repository, Node::Scalar(s) if is_null(s)) {
         return None;
@@ -600,6 +615,9 @@ fn map_target(
     };
     if key.is_none() && !tag_has_digest && !tag_digest {
         return skip(partial(), "no digest key");
+    }
+    if registry.is_none() && facts.global_registry {
+        return skip(partial(), "global.imageRegistry set");
     }
     let reference = compose(registry.as_deref(), repo, tag, digest.as_deref());
     if ImageRef::parse(&reference).is_err() {
@@ -1689,10 +1707,14 @@ mod tests {
             found(t),
             vec![skipped_map(t, "Nginx", "Nginx:1", "unparseable reference")]
         );
-        // M27: global.imageRegistry is ignored (D138)
+        // M27: a map without its own registry under global.imageRegistry
+        // (D138 as changed by T20 review L2)
         let t =
             "global:\n  imageRegistry: mirror.example\nimage:\n  repository: nginx\n  tag: \"1\"\n";
-        assert_eq!(found(t).len(), 1);
+        assert_eq!(
+            found(t),
+            vec![skipped_map(t, "nginx", "nginx:1", GLOBAL_REGISTRY)]
+        );
         // M28: H2 string and H3 map, two documents
         let t = "image: a:1\n---\nimage:\n  repository: b\n  tag: \"2\"\nsidecarImage: c:3\n";
         let got = found(t);
@@ -1702,16 +1724,62 @@ mod tests {
         assert!(matches!(got[2], ValuesTarget::Inline { .. }));
     }
 
-    /// D138: the registry of the value, never `global.imageRegistry`.
+    const GLOBAL_REGISTRY: &str = "global.imageRegistry set";
+
+    /// D138 (T20 review L2): a file that sets a non-empty top-level
+    /// `global.imageRegistry` may deploy a map without its own registry from
+    /// that registry (bitnami-common), where a virtual repository can serve
+    /// another image for the Docker Hub name: such maps are skipped. A map
+    /// with its own registry resolves against it; strings are unaffected.
     #[test]
-    fn global_image_registry_ignored() {
-        let t =
-            "global:\n  imageRegistry: mirror.example\nimage:\n  repository: nginx\n  tag: \"1\"\n";
-        let got = found(t);
-        assert!(
-            matches!(&got[..], [ValuesTarget::Map(m)] if m.reference == "nginx:1" && m.registry.is_none()),
-            "{got:?}"
-        );
+    fn global_image_registry_table() {
+        let g = "global:\n  imageRegistry: mirror.example\n";
+        let rows: Vec<(String, Vec<(&str, &str)>)> = vec![
+            (
+                format!("{g}image:\n  repository: nginx\n  tag: \"1\"\n"),
+                vec![(GLOBAL_REGISTRY, "nginx:1")],
+            ),
+            (
+                format!("{g}image:\n  registry: \"\"\n  repository: org/app\n  tag: \"1\"\n"),
+                vec![(GLOBAL_REGISTRY, "org/app:1")],
+            ),
+            (
+                format!("app: {{image: {{repository: org/app, tag: \"1\"}}}}\n{g}"),
+                vec![(GLOBAL_REGISTRY, "org/app:1")],
+            ),
+            (
+                format!("{g}image:\n  registry: docker.io\n  repository: org/app\n  tag: \"1\"\n"),
+                vec![("map", "docker.io/org/app:1")],
+            ),
+            (format!("{g}image: nginx:1.25\n"), vec![("inline", "nginx:1.25")]),
+            // a templated value counts as set; the whole file counts
+            (
+                "global: {imageRegistry: \"{{ .r }}\"}\nimage: {repository: nginx, tag: \"1\"}\n".into(),
+                vec![(GLOBAL_REGISTRY, "nginx:1")],
+            ),
+            (
+                format!("{g}---\nimage: {{repository: nginx, tag: \"1\"}}\n"),
+                vec![(GLOBAL_REGISTRY, "nginx:1")],
+            ),
+            // not set: empty, null, not top-level
+            (
+                "global: {imageRegistry: \"\"}\nimage: {repository: nginx, tag: \"1\"}\n".into(),
+                vec![("map", "nginx:1")],
+            ),
+            (
+                "global:\n  imageRegistry:\nimage: {repository: nginx, tag: \"1\"}\n".into(),
+                vec![("map", "nginx:1")],
+            ),
+            (
+                "x:\n  global: {imageRegistry: m.example}\nimage: {repository: nginx, tag: \"1\"}\n"
+                    .into(),
+                vec![("map", "nginx:1")],
+            ),
+        ];
+        for (t, want) in rows {
+            let want: Vec<_> = want.into_iter().map(|(r, f)| (r, f.to_string())).collect();
+            assert_eq!(map_skips(&t), want, "{t:?}");
+        }
     }
 
     // ---- T10: digest slot and the remaining reasons ----
@@ -2139,6 +2207,19 @@ mod tests {
                 with_tag("  imageDigest: x\n  imageDigest: y\n"),
                 true,
                 DUPLICATE,
+            ),
+            // no tag / no digest key, global.imageRegistry set
+            (format!("global: {{imageRegistry: m}}\n{}", nginx("")), true, NO_TAG),
+            (
+                format!("global: {{imageRegistry: m}}\n{}", nginx("  tag: \"1\"\n")),
+                false,
+                "no digest key",
+            ),
+            // global.imageRegistry set, unparseable reference
+            (
+                "global: {imageRegistry: m}\nimage:\n  repository: Nginx\n  tag: \"1\"\n".into(),
+                true,
+                GLOBAL_REGISTRY,
             ),
         ];
         for (t, tag_digest, reason) in rows {
