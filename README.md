@@ -1312,6 +1312,12 @@ components and includes.
   and `N > 0`, a reference with an update candidate is left untouched:
   `skipped (release age unknown (<host>; pin.release-age-unknown = block))`.
   Without a candidate it is pinned as usual.
+- **Helm charts: always `pin.release-age-unknown`.** Chart tags carry no
+  dates, also on Docker Hub (`oci://registry-1.docker.io/…`), so the
+  Hub rule does not apply to them. With the default `allow` they update as
+  without the guard, so `--min-age-days` gives them no cooldown. With
+  `block` (`[pin] release-age-unknown = "block"`) and `N > 0`, a chart with
+  an update candidate is `skipped (release age unknown (<host>; pin.release-age-unknown = block))`.
 - **Recommended: `14`.** The old pipeline (`pin-ci-images.sh`, renovate)
   sets `minimumReleaseAge: 14d` in its config — but that rule is scoped to
   `matchUpdateTypes: ['pinDigest','digest']`, so it did not apply to tag
