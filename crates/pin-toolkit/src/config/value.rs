@@ -73,15 +73,22 @@ pub fn parse_int(name: &str, v: &str, min: u64, max: u64) -> Result<u64, String>
     }
 }
 
-/// A GitLab host (`name[:port]`, `pin_core::run::valid_gitlab_host`).
+/// A GitLab host (`name[:port]`, `pin_core::run::valid_gitlab_host`) that
+/// does not start with a [`SECRET_PREFIXES`] prefix, any case (security
+/// review N4: `glpat-…` is a valid DNS label).
 pub fn host(name: &str, v: &str) -> Result<(), String> {
-    if pin_core::run::valid_gitlab_host(v) {
-        Ok(())
-    } else {
-        Err(format!(
+    if !pin_core::run::valid_gitlab_host(v) {
+        return Err(format!(
             "{name}: invalid GitLab host (expected name[:port])"
-        ))
+        ));
     }
+    let lower = v.to_ascii_lowercase();
+    if SECRET_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return Err(format!(
+            "{name}: this looks like a secret, not a GitLab host"
+        ));
+    }
+    Ok(())
 }
 
 /// A pasted secret rather than a variable name: a [`SECRET_PREFIXES`]
@@ -301,6 +308,15 @@ mod tests {
                 host(n, v),
                 v,
                 &format!("{n}: invalid GitLab host (expected name[:port])"),
+            );
+        }
+        // Security review N4: a host-shaped token is not a host (it would be
+        // printed, resolved and sent GITLAB_TOKEN).
+        for v in ["glpat-abcdefghij0123456789", "GLRT-abc"] {
+            rejected(
+                host(n, v),
+                v,
+                &format!("{n}: this looks like a secret, not a GitLab host"),
             );
         }
     }
