@@ -598,3 +598,10 @@ Applied in fix-up commits on m7: L1 (`oci_chart_digest` refuses a non-`tag_ok` t
 - `chart_versions` keeps list order; Helm's `Tags()` sorts descending. Sort descending in M8b before the list is reused for constraint matching (Helm takes the first match of the sorted list).
 - `ChartRef` stays lowercase-only (host and repo). Future mixed-case support: store as written, normalise only the lookup and memo keys (`normalise_host`), for `ImageRef` and `ChartRef` together.
 - T23 (moved-tag verdicts) must land before T24 (enables the kind).
+
+### Implementation notes T16–T22 (impl-m7-c, accepted by orchestrator)
+
+- T17 `dec` excludes the quotes of a quoted word (`scalar_value[dec] == value`, asserted by `helm_spans_are_tokens`); F.8 said `word.start..word.end`.
+- T16 duplicates a small generator in script.rs tests (shell.rs not in T16 files) + multi-line non-vacuity count; T18 extra row P6b; T19 `1.1.1+build.5` asserted via `RegistryClient::chart_digest` (Ctx rejects `+` tags before any request); T21 row 42 uses local wiremock.
+- For T23: in `helm_oci::resolve` the Pin/Update arms ignore `note` today. Apply the note AFTER `written(..)` returns (it replaces the `--version {old} -> {new}` reason); never when `written` returns early (`--version not editable`, `internal: unsafe chart edit`). T21 rows 5 and 8 deliberately do not assert `reason`.
+- After K lands: rebase m7 onto it and build the T8 text from `pin_core::keys::name::PIN_RELEASE_AGE_UNKNOWN` (K plan, open-for-main 10).
