@@ -726,3 +726,4 @@ Deviations / choices among the reviewer's options:
 13. Accept `../nix` in the crane fileset.
 14. Widen K.T10b: no config error message may echo a VALUE from the file (serde `invalid type: string "…"` included). Messages name the key and the expected type/bound only (`concurrency: expected an integer 1..=256`). RED test: a `ghp_…` value under a typed key (`concurrency = "ghp_…"`) and under an unknown key is absent from stderr, for the global and the repo file.
 15. The M7 rebase follow-up (§I.1 list) is done by the M7 T23+ implementer as its first task after K is on main; the orchestrator adds it to the M7 plan then.
+16. (Clarifies 14 for K.T6) Validator error texts never echo the value, for any source (file, env, CLI): `{name}: expected true, false, 1 or 0` instead of `… got "{v}"`. One rule, no per-source branching; the key name and the source (file:line or env var name) locate the problem.
