@@ -109,6 +109,22 @@ pub struct Report {
     /// (routing conflicts, walk errors) is not in here. Never serialised.
     #[serde(skip)]
     pub ran: BTreeSet<String>,
+    /// The reported projects (P §5.6, D167), serialised last; `None` (not
+    /// serialised) unless the front end sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<ProjectReport>>,
+}
+
+/// One project of a run (P §5.6), fields in this order.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProjectReport {
+    /// Display of the project root, relative to the cwd (P §5.5).
+    pub root: String,
+    /// The group config files that applied (empty until group configs).
+    pub group_files: Vec<String>,
+    /// The repository config file read or failed; `null` when none.
+    pub repo_file: Option<String>,
+    pub summary: Summary,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -182,6 +198,36 @@ impl Report {
             plugins,
             follow_ups,
             ran: ran_set,
+            projects: None,
+        }
+    }
+
+    /// Merge `other` (one project's run) into this report (D170): rows
+    /// appended, then stable-sorted by `file` (a file's rows keep their
+    /// order); `ran` and the plugin entries united, plugin errors appended;
+    /// the summaries and follow-ups recomputed from the rows, as
+    /// [`Report::assemble`] computes them.
+    pub fn absorb(&mut self, other: Report) {
+        self.results.extend(other.results);
+        self.results.sort_by(|a, b| a.file.cmp(&b.file));
+        self.ran.extend(other.ran);
+        for (id, p) in other.plugins {
+            self.plugins.entry(id).or_default().errors.extend(p.errors);
+        }
+        self.summary = Summary::default();
+        self.follow_ups.clear();
+        for p in self.plugins.values_mut() {
+            p.summary = Summary::default();
+        }
+        for r in &self.results {
+            self.summary.count(r.status);
+            let plugin = self.plugins.entry(r.plugin.to_string()).or_default();
+            plugin.summary.count(r.status);
+            if let Some(f) = &r.follow_up
+                && !self.follow_ups.contains(f)
+            {
+                self.follow_ups.push(f.clone());
+            }
         }
     }
 
@@ -202,11 +248,14 @@ impl Report {
 
     /// Human report (T-D21, spec §6.4): one line per result, the total
     /// summary line, then one `{plugin}: …` summary line per plugin when
-    /// more than one plugin ran ([`Report::ran`]), then the follow-ups:
+    /// more than one plugin ran ([`Report::ran`]), then one
+    /// `project {root}: …` line per project when more than one is reported
+    /// ([`Report::projects`], PD7), then the follow-ups:
     /// `{file}:{line}  {plugin}:{kind}  {status}{ (reason)}  {old} -> {new or "-"}  # {reference}`
     /// (a [`Notice::Quiet`] reason is left out: JSON only)
     /// `pinned: {n}, ok: {n}, updated: {n}, skipped: {n}, unresolved: {n}`
     /// `{plugin}: pinned: {n}, …`
+    /// `project {root}: pinned: {n}, …`
     /// `follow-up: {text}`
     ///
     /// Values from the repository or a server (file, reference, old, new,
@@ -242,6 +291,14 @@ impl Report {
                     "{id}: {}",
                     summary_line(s.unwrap_or(&Summary::default()))
                 ));
+            }
+        }
+        if let Some(projects) = &self.projects
+            && projects.len() > 1
+        {
+            for p in projects {
+                let line = summary_line(&p.summary);
+                out.push_str(&format!("project {}: {line}", escape(&p.root)));
             }
         }
         for f in &self.follow_ups {
@@ -695,5 +752,227 @@ mod tests {
         ];
         let r = Report::assemble(rows, &["a"], vec![]);
         assert_eq!(r.follow_ups, ["x", "y"]);
+    }
+
+    // ── M-P.T4: projects and absorb (P §5.6, D167, D170) ────
+
+    fn project(root: &str, summary: Summary) -> ProjectReport {
+        ProjectReport {
+            root: root.into(),
+            group_files: vec![],
+            repo_file: None,
+            summary,
+        }
+    }
+
+    fn pinned(n: usize) -> Summary {
+        Summary {
+            pinned: n,
+            ..Summary::default()
+        }
+    }
+
+    /// PD7: the per-project lines follow the per-plugin lines and precede
+    /// the follow-ups, only when more than one project is reported.
+    #[test]
+    fn project_lines_only_with_two_projects() {
+        let rows = vec![
+            row_of("a", Status::Pinned, Some("x")),
+            row_of("a", Status::Pinned, None),
+        ];
+        let base = Report::assemble(rows, &["a"], vec![]);
+        let plain = "f:1  a:k  pinned  r -> -  # r\n\
+                     f:1  a:k  pinned  r -> -  # r\n\
+                     pinned: 2, ok: 0, updated: 0, skipped: 0, unresolved: 0\n\
+                     follow-up: x\n";
+        assert_eq!(base.render_human(), plain);
+        let one = Report {
+            projects: Some(vec![project(".", pinned(2))]),
+            ..base.clone()
+        };
+        assert_eq!(one.render_human(), plain);
+        let two = Report {
+            projects: Some(vec![project("a", pinned(1)), project("b", pinned(1))]),
+            ..base
+        };
+        assert_eq!(
+            two.render_human(),
+            "f:1  a:k  pinned  r -> -  # r\n\
+             f:1  a:k  pinned  r -> -  # r\n\
+             pinned: 2, ok: 0, updated: 0, skipped: 0, unresolved: 0\n\
+             project a: pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0\n\
+             project b: pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0\n\
+             follow-up: x\n"
+        );
+    }
+
+    #[test]
+    fn project_root_is_escaped() {
+        let r = Report {
+            projects: Some(vec![
+                project("a\u{1b}b", Summary::default()),
+                project("c", Summary::default()),
+            ]),
+            ..Report::new(vec![])
+        };
+        let human = r.render_human();
+        assert!(!human.contains('\u{1b}'), "{human:?}");
+        assert!(
+            human.contains(&format!(
+                "project {}: pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 0\n",
+                escape("a\u{1b}b")
+            )),
+            "{human:?}"
+        );
+    }
+
+    /// D167: `projects` is the last key when set, absent when `None`.
+    #[test]
+    fn projects_serialised_last() {
+        let r = Report {
+            projects: Some(vec![]),
+            ..Report::new(vec![])
+        };
+        assert_eq!(
+            keys(&r),
+            [
+                "schema_version",
+                "results",
+                "summary",
+                "plugins",
+                "follow_ups",
+                "projects"
+            ]
+        );
+        let p = project("a", Summary::default());
+        assert_eq!(keys(&p), ["root", "group_files", "repo_file", "summary"]);
+        let v: serde_json::Value = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["repo_file"], serde_json::Value::Null);
+        assert_eq!(v["group_files"], serde_json::json!([]));
+        let v: serde_json::Value = serde_json::to_value(Report {
+            projects: Some(vec![p]),
+            ..Report::new(vec![])
+        })
+        .unwrap();
+        assert_eq!(v["projects"][0]["root"], "a");
+    }
+
+    /// One file of §G.3: name, rows, plugins its part ran, errors.
+    type G3File = (
+        &'static str,
+        Vec<Row>,
+        Vec<&'static str>,
+        Vec<(&'static str, ErrorEntry)>,
+    );
+
+    /// §G.3: rows of files `a/x` (two, in line order), `a/y`, `b/z` (two),
+    /// mixed statuses and follow-ups; errors on plugin `p`; the plugins a
+    /// part ran (`k` ran over `b/z`'s part without rows).
+    fn g3() -> Vec<G3File> {
+        let row = |plugin, file: &str, line, status, follow_up: Option<&str>| Row {
+            file: file.into(),
+            line,
+            ..row_of(plugin, status, follow_up)
+        };
+        vec![
+            (
+                "a/x",
+                vec![
+                    row("g", "a/x", 1, Status::Pinned, Some("f1")),
+                    row("g", "a/x", 3, Status::Ok, None),
+                ],
+                vec!["g"],
+                vec![],
+            ),
+            (
+                "a/y",
+                vec![row("h", "a/y", 2, Status::Unresolved, Some("f2"))],
+                vec!["h"],
+                vec![("p", entry("a/y"))],
+            ),
+            (
+                "b/z",
+                vec![
+                    row("g", "b/z", 1, Status::Updated, Some("f1")),
+                    row("g", "b/z", 5, Status::Skipped, Some("f3")),
+                ],
+                vec!["g", "k"],
+                vec![("p", entry("b/z"))],
+            ),
+        ]
+    }
+
+    /// Every ordered partition of `n` items into at most 3 non-empty parts.
+    fn ordered_partitions(n: usize) -> Vec<Vec<Vec<usize>>> {
+        let mut out = Vec::new();
+        // Assign each item a part label 0..3, keep surjective labelings onto
+        // 0..k, then every order of the k parts.
+        for code in 0..3usize.pow(n as u32) {
+            let labels: Vec<usize> = (0..n).map(|i| code / 3usize.pow(i as u32) % 3).collect();
+            let k = labels.iter().max().map_or(0, |m| m + 1);
+            if (0..k).any(|l| !labels.contains(&l)) {
+                continue;
+            }
+            let parts: Vec<Vec<usize>> = (0..k)
+                .map(|l| (0..n).filter(|i| labels[*i] == l).collect())
+                .collect();
+            if parts.windows(2).any(|w| w[0][0] > w[1][0]) {
+                continue; // one canonical labeling per set partition
+            }
+            let orders: &[&[usize]] = match k {
+                1 => &[&[0]],
+                2 => &[&[0, 1], &[1, 0]],
+                _ => &[
+                    &[0, 1, 2],
+                    &[0, 2, 1],
+                    &[1, 0, 2],
+                    &[1, 2, 0],
+                    &[2, 0, 1],
+                    &[2, 1, 0],
+                ],
+            };
+            for o in orders {
+                out.push(o.iter().map(|i| parts[*i].clone()).collect());
+            }
+        }
+        out
+    }
+
+    /// P2 (§G.3): absorbing the parts' reports in any order equals
+    /// assembling all rows sorted by file — `ran`, plugin summaries,
+    /// errors (appended in part order) and follow-ups included.
+    #[test]
+    fn absorb_equals_assemble() {
+        let files = g3();
+        let partitions = ordered_partitions(files.len());
+        assert_eq!(partitions.len(), 13);
+        for parts in partitions {
+            let mut merged = Report::assemble(vec![], &[], vec![]);
+            let (mut ran, mut errors) = (Vec::new(), Vec::new());
+            for part in &parts {
+                let (mut rows, mut part_ran, mut part_errors) = (vec![], vec![], vec![]);
+                for i in part {
+                    let (_, r, pr, e) = &files[*i];
+                    rows.extend(r.clone());
+                    part_ran.extend(pr.iter().copied());
+                    part_errors.extend(e.iter().cloned());
+                }
+                ran.extend(part_ran.iter().copied());
+                errors.extend(part_errors.iter().cloned());
+                merged.absorb(Report::assemble(rows, &part_ran, part_errors));
+            }
+            let all: Vec<Row> = files.iter().flat_map(|(_, r, _, _)| r.clone()).collect();
+            assert_eq!(merged, Report::assemble(all, &ran, errors), "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn absorb_of_one_is_identity() {
+        let files = g3();
+        let rows: Vec<Row> = files.iter().flat_map(|(_, r, _, _)| r.clone()).collect();
+        let one = Report::assemble(rows, &["g", "h", "k"], vec![("p", entry("b/z"))]);
+        let mut merged = Report::assemble(vec![], &[], vec![]);
+        merged.absorb(one.clone());
+        assert_eq!(merged, one);
     }
 }
