@@ -1,10 +1,8 @@
 pub mod discover;
-#[cfg_attr(not(test), allow(dead_code))]
 mod helm_cmd;
+mod helm_oci;
 mod policy;
-#[cfg_attr(not(test), allow(dead_code))]
 mod script;
-#[cfg_attr(not(test), allow(dead_code))]
 mod shell;
 
 use std::path::Path;
@@ -24,6 +22,10 @@ pub const SERVICE: &str = "service";
 pub const COMPONENT: &str = "component";
 /// Kind id of classic `include:` project/ref mappings.
 pub const INCLUDE: &str = "include";
+
+/// Kind id of `oci://` Helm charts in script lines (C5). Not in [`KINDS`]
+/// until the kind is enabled (M7.T24).
+pub const HELM_OCI: &str = "helm-oci";
 
 /// The reference kinds this plugin finds (all on by default).
 pub const KINDS: [KindSpec; 4] = [
@@ -95,6 +97,9 @@ impl Plugin for GitlabCi {
     fn ignore_key(&self, t: &PinTarget) -> Option<String> {
         Some(match t {
             PinTarget::IncludeRef { project, value, .. } => format!("{project}@{value}"),
+            PinTarget::HelmOci { value, version, .. } => {
+                helm_oci::reference(value, version.as_ref().map(|v| v.value.as_str()))
+            }
             _ => t.value().to_string(),
         })
     }
@@ -128,6 +133,7 @@ impl Plugin for GitlabCi {
             PinTarget::IncludeRef { project, .. } => {
                 policy::resolve_include(ctx, src, t, project).await
             }
+            PinTarget::HelmOci { .. } => helm_oci::resolve(ctx, src, t).await,
             PinTarget::Unsupported { kind, reason, .. } => {
                 policy::unsupported(src, t, kind, reason)
             }
@@ -141,6 +147,7 @@ fn target_kind(t: &PinTarget) -> &'static str {
         PinTarget::Image { kind, .. } => kind,
         PinTarget::Component { .. } => COMPONENT,
         PinTarget::IncludeRef { .. } => INCLUDE,
+        PinTarget::HelmOci { .. } => HELM_OCI,
         PinTarget::Unsupported { kind, .. } => kind,
     }
 }

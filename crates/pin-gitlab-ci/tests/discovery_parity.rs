@@ -25,6 +25,7 @@ fn kind(t: &PinTarget) -> &'static str {
         PinTarget::Image { .. } => "image",
         PinTarget::Component { .. } => "component",
         PinTarget::IncludeRef { .. } => "include",
+        PinTarget::HelmOci { .. } => "helm-oci",
         PinTarget::Unsupported {
             kind: "service", ..
         } => "image",
@@ -52,6 +53,7 @@ fn render(name: &str, text: &str, ts: &[PinTarget]) -> Vec<String> {
                     flow,
                     ..
                 } => format!("value={value:?} project={project:?} flow={flow}"),
+                PinTarget::HelmOci { value, .. } => format!("value={value:?}"),
                 PinTarget::Unsupported { value, reason, .. } => {
                     format!("value={value:?} reason={reason}")
                 }

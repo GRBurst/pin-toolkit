@@ -1,9 +1,15 @@
 //! Script items of a CI file: the decoded-value ↔ file-byte map of a script
-//! scalar (M7 §F.8, D88).
+//! scalar (M7 §F.8, D88) and the helm chart targets found in it.
 
 use std::ops::Range;
 
-use pin_core::yaml::{ScalarRef, Style};
+use pin_core::text::LineIndex;
+use pin_core::yaml::{PathSeg, ScalarRef, Style};
+
+use crate::HELM_OCI;
+use crate::discover::{HelmVersion, PinTarget};
+use crate::helm_cmd::chart_uses;
+use crate::shell::{Shape, tokenize};
 
 /// One verified run: `value[dec..dec + len] == text[raw..raw + len]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +84,85 @@ impl ScalarMap {
         let at = seg.raw + (dec.start - seg.dec);
         Some(at..at + dec.len())
     }
+}
+
+/// `script` / `before_script` / `after_script` at the root or one key down
+/// (a job, `default`, a hidden template), then indices only. A first key of
+/// `variables`, `spec`, `include`, `workflow` or `stages` is no job: a
+/// variable named `script` is no script (plan review L5).
+pub(crate) fn is_script_path(p: &[PathSeg]) -> bool {
+    const SCRIPT: [&str; 3] = ["script", "before_script", "after_script"];
+    const NOT_A_JOB: [&str; 5] = ["variables", "spec", "include", "workflow", "stages"];
+    let is = |k: &str, set: &[&str]| set.contains(&k);
+    let rest = match p {
+        [PathSeg::Key(a), PathSeg::Key(b), rest @ ..] if is(b, &SCRIPT) && !is(a, &NOT_A_JOB) => {
+            rest
+        }
+        [PathSeg::Key(a), rest @ ..] if is(a, &SCRIPT) => rest,
+        _ => return false,
+    };
+    rest.iter().all(|s| matches!(s, PathSeg::Index(_)))
+}
+
+/// The helm chart targets of one script scalar: one `HelmOci` per chart
+/// word, or an `Unsupported` where the scalar or the word cannot be mapped
+/// to file bytes. Nothing for a scalar without a helm chart command.
+pub(crate) fn helm_targets(text: &str, lines: &LineIndex, s: &ScalarRef) -> Vec<PinTarget> {
+    if !is_script_path(&s.path) || !s.value.contains("helm") || !s.value.contains("oci://") {
+        return Vec::new();
+    }
+    let uses = chart_uses(&s.value, &tokenize(&s.value));
+    let Some(first) = uses.first() else {
+        return Vec::new();
+    };
+    let token = &text[s.span.clone()];
+    let first_line = s.span.start + token.find(['\r', '\n']).unwrap_or(token.len());
+    let unsupported = |value: &str, reason: &'static str, range: Option<Range<usize>>| {
+        let r = range.unwrap_or(s.span.start..first_line);
+        PinTarget::Unsupported {
+            kind: HELM_OCI,
+            line: lines.line_of(r.start),
+            start: r.start,
+            end: r.end,
+            value: value.to_string(),
+            reason,
+        }
+    };
+    let map = match ScalarMap::build(text, s) {
+        Ok(m) => m,
+        Err(reason) => return vec![unsupported(&first.chart.value, reason, None)],
+    };
+    let inner = |start: usize, end: usize, shape: Shape| match shape {
+        Shape::Quoted => (start + 1, end - 1),
+        Shape::Plain | Shape::Complex => (start, end),
+    };
+    uses.iter()
+        .map(|u| {
+            let w = &u.chart;
+            let mapped = map.range(w.start..w.end);
+            let Some(r) = mapped.clone().filter(|_| w.shape != Shape::Complex) else {
+                return unsupported(&w.value, "unsupported shell quoting", mapped);
+            };
+            PinTarget::HelmOci {
+                line: lines.line_of(r.start),
+                start: r.start,
+                end: r.end,
+                value: w.value.clone(),
+                version: u.version.as_ref().map(|a| HelmVersion {
+                    value: a.value.clone(),
+                    span: Some(a.shape)
+                        .filter(|sh| *sh != Shape::Complex)
+                        .and_then(|_| map.range(a.start..a.end))
+                        .map(|r| (r.start, r.end)),
+                    dec: inner(a.start, a.end, a.shape),
+                }),
+                devel: u.devel,
+                skip: u.problem.clone(),
+                scalar: s.span.start,
+                dec: inner(w.start, w.end, w.shape),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

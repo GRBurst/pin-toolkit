@@ -27,6 +27,7 @@ use pin_core::plugin::{ImagePaths, ScanError};
 use pin_core::text::LineIndex;
 use pin_core::yaml::{self, Node, PathSeg, ScalarRef, ScanOpts, Style};
 
+use crate::script;
 use crate::{COMPONENT, IMAGE, INCLUDE, SERVICE};
 
 /// One discovered reference location in a CI file (M3: image, component or
@@ -91,6 +92,30 @@ pub enum PinTarget {
         /// See [`PinTarget::shared_line`].
         shared_line: bool,
     },
+    /// An `oci://` Helm chart word of a `helm install|upgrade|template|pull|
+    /// fetch|show|inspect` command in a script item (C5, D86): `start..end`
+    /// is the word's token in the file (quotes included).
+    HelmOci {
+        /// 0-based line index of the chart word.
+        line: usize,
+        /// Byte offset where the chart token begins (incl. quotes).
+        start: usize,
+        /// Byte offset where the chart token ends.
+        end: usize,
+        /// The decoded chart word (quotes stripped).
+        value: String,
+        /// The `--version` argument of the same command, if any.
+        version: Option<HelmVersion>,
+        /// `--devel` is set.
+        devel: bool,
+        /// A discovery problem: the row is `skipped (<reason>)`.
+        skip: Option<String>,
+        /// `span.start` of the script scalar (the splice-guard re-scan key).
+        scalar: usize,
+        /// The chart word's range in the scalar's decoded value (quotes
+        /// excluded).
+        dec: (usize, usize),
+    },
     /// A reference at a target path that cannot be spliced (a block or
     /// multi-line scalar): reported `skipped (<reason>)`, never edited.
     ///
@@ -111,6 +136,18 @@ pub enum PinTarget {
         /// Why it is skipped.
         reason: &'static str,
     },
+}
+
+/// The `--version` argument of a helm command (C5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelmVersion {
+    /// The decoded value (quotes stripped).
+    pub value: String,
+    /// Byte range of the value token in the file (quotes included); `None`
+    /// when it cannot be mapped (complex shell quoting).
+    pub span: Option<(usize, usize)>,
+    /// The value's range in the scalar's decoded value (quotes excluded).
+    pub dec: (usize, usize),
 }
 
 /// Parsed pieces of a component reference
@@ -134,6 +171,7 @@ impl PinTarget {
             Self::Image { line, .. }
             | Self::Component { line, .. }
             | Self::IncludeRef { line, .. }
+            | Self::HelmOci { line, .. }
             | Self::Unsupported { line, .. } => *line,
         }
     }
@@ -144,6 +182,7 @@ impl PinTarget {
             Self::Image { start, .. }
             | Self::Component { start, .. }
             | Self::IncludeRef { start, .. }
+            | Self::HelmOci { start, .. }
             | Self::Unsupported { start, .. } => *start,
         }
     }
@@ -154,6 +193,7 @@ impl PinTarget {
             Self::Image { end, .. }
             | Self::Component { end, .. }
             | Self::IncludeRef { end, .. }
+            | Self::HelmOci { end, .. }
             | Self::Unsupported { end, .. } => *end,
         }
     }
@@ -165,7 +205,7 @@ impl PinTarget {
     pub fn comment_ok(&self) -> bool {
         match self {
             Self::Component { comment_ok, .. } | Self::IncludeRef { comment_ok, .. } => *comment_ok,
-            Self::Image { .. } | Self::Unsupported { .. } => true,
+            Self::Image { .. } | Self::HelmOci { .. } | Self::Unsupported { .. } => true,
         }
     }
 
@@ -178,7 +218,7 @@ impl PinTarget {
             Self::Component { shared_line, .. } | Self::IncludeRef { shared_line, .. } => {
                 *shared_line
             }
-            Self::Image { .. } | Self::Unsupported { .. } => false,
+            Self::Image { .. } | Self::HelmOci { .. } | Self::Unsupported { .. } => false,
         }
     }
 
@@ -190,6 +230,7 @@ impl PinTarget {
             Self::Image { value, .. }
             | Self::Component { value, .. }
             | Self::IncludeRef { value, .. }
+            | Self::HelmOci { value, .. }
             | Self::Unsupported { value, .. } => value,
         }
     }
@@ -256,6 +297,8 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
                 "component" => out.push(yaml_target(text, s, COMPONENT, comment_ok(s.line))),
                 _ => {}
             }
+        } else if let ts @ [_, ..] = &script::helm_targets(text, &lines, s)[..] {
+            out.extend(ts.iter().cloned());
         } else if extra.matches(&s.path) {
             out.push(yaml_target(text, s, IMAGE, true));
         }
@@ -791,7 +834,9 @@ mod tests {
                 PinTarget::Image { .. } => (x.line(), x.start(), "image"),
                 PinTarget::Component { .. } => (x.line(), x.start(), "component"),
                 PinTarget::IncludeRef { .. } => (x.line(), x.start(), "include"),
-                PinTarget::Unsupported { .. } => unreachable!("not produced"),
+                PinTarget::HelmOci { .. } | PinTarget::Unsupported { .. } => {
+                    unreachable!("not produced")
+                }
             })
             .collect();
         assert_eq!(
@@ -1281,6 +1326,7 @@ mod tests {
                     PinTarget::Image { kind, .. } | PinTarget::Unsupported { kind, .. } => *kind,
                     PinTarget::Component { .. } => COMPONENT,
                     PinTarget::IncludeRef { .. } => INCLUDE,
+                    PinTarget::HelmOci { .. } => crate::HELM_OCI,
                 };
                 (kind, t.line(), t.value().to_string())
             })
@@ -1453,5 +1499,322 @@ mod tests {
                 ("include", 4, "main".into()),
             ]
         );
+    }
+
+    // ---- M7: helm-oci discovery (§G.7) ------------------------------------
+
+    const H: &str = "oci://ghcr.io/org/charts";
+
+    fn script(item: &str) -> String {
+        format!("j:\n  script:\n    - {item}\n")
+    }
+
+    /// One line per helm target: `{line} {token:?} {value:?} ver={..} skip={..}`
+    /// or `{line} unsupported {reason} {value:?}`.
+    fn helm_rows(text: &str) -> Vec<String> {
+        discover(text)
+            .unwrap()
+            .iter()
+            .filter_map(|t| match t {
+                PinTarget::HelmOci {
+                    line,
+                    start,
+                    end,
+                    value,
+                    version,
+                    devel,
+                    skip,
+                    ..
+                } => {
+                    let ver = version.as_ref().map(|v| {
+                        v.span
+                            .map_or_else(|| "?".to_string(), |(a, b)| text[a..b].to_string())
+                    });
+                    Some(format!(
+                        "{line} {:?} {value:?} ver={ver:?} devel={devel} skip={skip:?}",
+                        &text[*start..*end]
+                    ))
+                }
+                PinTarget::Unsupported {
+                    kind: crate::HELM_OCI,
+                    line,
+                    value,
+                    reason,
+                    ..
+                } => Some(format!("{line} unsupported {reason} {value:?}")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn row(line: usize, token: &str, value: &str, ver: Option<&str>, skip: Option<&str>) -> String {
+        format!(
+            "{line} {token:?} {value:?} ver={:?} devel=false skip={:?}",
+            ver.map(str::to_string),
+            skip.map(str::to_string)
+        )
+    }
+
+    #[test]
+    fn helm_targets_table() {
+        let app = format!("{H}/app");
+        let sha = format!("{app}:1.0.0@sha256:{}", "0".repeat(64));
+        let none: &[String] = &[];
+        let tbl: Vec<(&str, String, Vec<String>)> = vec![
+            (
+                "D1",
+                script(&format!("helm install r {app} --version 1.0.0")),
+                vec![row(2, &app, &app, Some("1.0.0"), None)],
+            ),
+            (
+                "D1q",
+                script(&format!("helm install r \"{app}\" --version '1.0.0'")),
+                vec![row(2, &format!("\"{app}\""), &app, Some("'1.0.0'"), None)],
+            ),
+            (
+                "D1=",
+                script(&format!("helm install r {app} --version=\"1.0.0\"")),
+                vec![row(2, &app, &app, Some("\"1.0.0\""), None)],
+            ),
+            (
+                "D2",
+                script(&format!("helm template d {app}:1.1.0")),
+                vec![row(
+                    2,
+                    &format!("{app}:1.1.0"),
+                    &format!("{app}:1.1.0"),
+                    None,
+                    None,
+                )],
+            ),
+            (
+                "D3",
+                script(&format!("helm show values {app}")),
+                vec![row(2, &app, &app, None, None)],
+            ),
+            (
+                "D4",
+                script("helm install r oci://ghcr.io/$ORG/charts/app"),
+                vec![row(
+                    2,
+                    "oci://ghcr.io/$ORG/charts/app",
+                    "oci://ghcr.io/$ORG/charts/app",
+                    None,
+                    None,
+                )],
+            ),
+            (
+                "D5",
+                script(&format!("helm push app.tgz {H}")),
+                none.to_vec(),
+            ),
+            (
+                "D6",
+                script(&format!("docker run alpine/helm pull {app}")),
+                none.to_vec(),
+            ),
+            (
+                "D7",
+                script(&format!("echo \"helm install q {app}\"")),
+                none.to_vec(),
+            ),
+            (
+                "D8",
+                script(&format!("\"helm pull {app} --version \\\"1.0.0\\\"\"")),
+                vec![format!("2 unsupported escaped script item {app:?}")],
+            ),
+            (
+                "D9",
+                format!(
+                    "j:\n  script:\n    - |\n      helm upgrade --install app \\\n        {app} \\\n        --version 1.1.0 \\\n        --wait\n"
+                ),
+                vec![row(4, &app, &app, Some("1.1.0"), None)],
+            ),
+            (
+                "D10",
+                script("helm install r oci://ghcr.io/org/\"charts\"/app"),
+                vec![
+                    "2 unsupported unsupported shell quoting \"oci://ghcr.io/org/charts/app\""
+                        .to_string(),
+                ],
+            ),
+            (
+                "D11",
+                format!("j:\n  script:\n    - >\n      helm template folded\n      {sha}\n"),
+                vec![row(4, &sha, &sha, None, None)],
+            ),
+            (
+                "D12",
+                script("helm install r $CHART --version 1.0.0"),
+                none.to_vec(),
+            ),
+            (
+                "D13",
+                format!(
+                    "j:\n  script:\n    - |\n      cat <<EOF\n      x\n      EOF\n      helm install r {app}\n"
+                ),
+                none.to_vec(),
+            ),
+            (
+                "D14",
+                format!("j:\n  script: helm pull {app}\n"),
+                vec![row(1, &app, &app, None, None)],
+            ),
+            (
+                "D15a",
+                format!(".tmpl:\n  before_script: [helm pull {app}]\n"),
+                vec![row(1, &app, &app, None, None)],
+            ),
+            (
+                "D15b",
+                format!("default:\n  after_script:\n    - helm pull {app}\n"),
+                vec![row(2, &app, &app, None, None)],
+            ),
+            (
+                "D15c",
+                format!("before_script:\n  - helm pull {app}\n"),
+                vec![row(1, &app, &app, None, None)],
+            ),
+            (
+                "D15d",
+                format!("j:\n  script:\n    - - helm pull {app}\n"),
+                vec![row(2, &app, &app, None, None)],
+            ),
+            (
+                "D16",
+                format!("variables:\n  X: helm pull {app}\n"),
+                none.to_vec(),
+            ),
+            (
+                "D17a",
+                format!("variables:\n  script: helm pull {app}\n"),
+                none.to_vec(),
+            ),
+            (
+                "D17b",
+                format!("workflow:\n  script: helm pull {app}\n"),
+                none.to_vec(),
+            ),
+            (
+                "twice",
+                script(&format!(
+                    "helm pull {app} oci://ghcr.io/org/charts/lib --version 1"
+                )),
+                vec![
+                    row(
+                        2,
+                        &app,
+                        &app,
+                        Some("1"),
+                        Some("several charts share one --version"),
+                    ),
+                    row(
+                        2,
+                        "oci://ghcr.io/org/charts/lib",
+                        "oci://ghcr.io/org/charts/lib",
+                        Some("1"),
+                        Some("several charts share one --version"),
+                    ),
+                ],
+            ),
+        ];
+        for (name, text, want) in tbl {
+            assert_eq!(helm_rows(&text), want, "{name}: {text:?}");
+        }
+    }
+
+    fn fixture_files() -> Vec<(String, String)> {
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"));
+        let mut out: Vec<(String, String)> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "yml"))
+            .map(|p| {
+                (
+                    p.file_name().unwrap().to_string_lossy().into_owned(),
+                    std::fs::read_to_string(&p).unwrap(),
+                )
+            })
+            .collect();
+        out.sort();
+        assert!(!out.is_empty());
+        out
+    }
+
+    /// A token is the value, or the value in one pair of quotes.
+    fn is_token_of(tok: &str, v: &str) -> bool {
+        tok == v || tok == format!("'{v}'") || tok == format!("\"{v}\"")
+    }
+
+    #[test]
+    fn helm_spans_are_tokens() {
+        let app = format!("{H}/app");
+        let mut texts: Vec<String> = fixture_files().into_iter().map(|(_, t)| t).collect();
+        texts.extend([
+            script(&format!("helm install r \"{app}\" --version '1.0.0'")),
+            script(&format!("helm install r {app} --version=\"1.0.0\" -n x")),
+            format!("j:\n  script:\n    - |\n      helm upgrade --install a \\\n        {app} \\\n        --version 1.1.0\n"),
+            format!("j:\n  script:\n    - >\n      helm template f\n      '{app}:1.0.0'\n"),
+            format!("j:\r\n  script:\r\n    - |\r\n      helm pull \\\r\n        {app} --version 1.0.0\r\n"),
+            script(&format!("helm pull {app} --version 1.0.0 && helm pull {app} --version \"2.0.0\"")),
+        ]);
+        let mut seen = 0;
+        for text in &texts {
+            let nodes = yaml::scan(
+                text,
+                ScanOpts {
+                    mask_templates: false,
+                },
+            )
+            .unwrap();
+            for t in discover(text).unwrap() {
+                let PinTarget::HelmOci {
+                    start,
+                    end,
+                    value,
+                    version,
+                    scalar,
+                    dec,
+                    ..
+                } = &t
+                else {
+                    continue;
+                };
+                seen += 1;
+                assert!(is_token_of(&text[*start..*end], value), "{t:?}");
+                let sc = nodes
+                    .iter()
+                    .find_map(|n| match n {
+                        Node::Scalar(s) if s.span.start == *scalar => Some(s),
+                        _ => None,
+                    })
+                    .expect("scalar of the target");
+                assert_eq!(&sc.value[dec.0..dec.1], value, "{t:?}");
+                if let Some(v) = version
+                    && let Some((a, b)) = v.span
+                {
+                    assert!(is_token_of(&text[a..b], &v.value), "{t:?}");
+                    assert_eq!(sc.value[v.dec.0..v.dec.1], v.value, "{t:?}");
+                }
+            }
+        }
+        assert!(seen >= 7, "only {seen} helm targets");
+    }
+
+    #[test]
+    fn no_existing_fixture_has_helm_targets() {
+        for (name, text) in fixture_files() {
+            if name.contains("helm") {
+                continue;
+            }
+            let rows = helm_rows(&text);
+            assert!(rows.is_empty(), "{name}: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn image_paths_script_item_without_helm_stays_image() {
+        let t = with_paths("j:\n  script:\n    - alpine:3.20\n", &["j.script.*"]);
+        assert_eq!(image_values(&t), [("image", "alpine:3.20")]);
     }
 }
