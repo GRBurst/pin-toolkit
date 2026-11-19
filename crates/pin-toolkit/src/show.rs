@@ -133,7 +133,7 @@ fn list(items: &[String]) -> toml::Value {
     toml::Value::Array(items.iter().map(|s| s.as_str().into()).collect())
 }
 
-/// `[moved_tags] rules` as a TOML inline array of `{ action, match }`
+/// `[moved-tags] rules` as a TOML inline array of `{ action, match }`
 /// tables (keys sorted, as `toml::Value` renders them).
 fn rules(rules: &[RuleSpec]) -> toml::Value {
     toml::Value::Array(

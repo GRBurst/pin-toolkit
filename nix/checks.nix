@@ -93,7 +93,7 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
     assert lib.assertMsg (validated pkgs && !validated noExec) "config validated by the binary only when the build platform can run it";
     assert lib.assertMsg (lib.any (lib.hasInfix "has no `.override`") (failedAssertions { programs.pin-toolkit.package = pkgs.runCommand "w" { passthru.plugins = pkg.passthru.plugins; } "mkdir $out"; programs.pin-toolkit.plugins.gitlab-ci.enable = false; })) "package without .override and a disabled plugin: assertion message";
     assert lib.assertMsg (failedAssertions { programs.pin-toolkit.package = pkgs.runCommand "w" { passthru.plugins = pkg.passthru.plugins; } "mkdir $out"; } == [ ]) "package without .override with every plugin enabled: fine";
-    assert lib.assertMsg (lib.any (lib.hasInfix "programs.pin-toolkit.settings: update not allowed") (failedAssertions { programs.pin-toolkit.settings.update.enabled = true; })) "repo-only key in settings: assertion message";
+    assert lib.assertMsg (lib.any (lib.hasInfix "programs.pin-toolkit.settings: pin not allowed") (failedAssertions { programs.pin-toolkit.settings.pin.update = true; })) "repo-only key in settings: assertion message";
     pkgs.runCommand "pin-toolkit-hm-module-check" { } ''
       f=${full.xdg.configFile."pin-toolkit/config.toml".source}
       grep -qx 'version = 1' $f

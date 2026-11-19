@@ -11,7 +11,7 @@ let
   enabled = lib.filter (p: cfg.plugins.${p}.enable) allPlugins;
   available = cfg.package.passthru.plugins or [ ];
   missing = lib.subtractLists available enabled;
-  repoOnly = lib.intersectLists (lib.attrNames cfg.settings) [ "version" "plugins" "update" "release_age" ];
+  repoOnly = lib.intersectLists (lib.attrNames cfg.settings) [ "version" "plugins" "pin" "moved-tags" ];
   # An environment variable NAME (spec §7.3), never a value: a pasted value with
   # characters a name cannot contain (e.g. `glpat-…`) is refused at evaluation,
   # before anything reaches the world-readable store. Values that happen to be

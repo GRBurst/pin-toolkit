@@ -11,6 +11,7 @@ let
       ../Cargo.toml
       ../Cargo.lock
       ../crates
+      ../nix # crates/pin-toolkit/tests/key_names.rs scans nix/*.nix (D118)
       ../pin-ci-images.sh # oracle.rs `oracle_repo_root_has_script` (not env-gated)
     ];
   };

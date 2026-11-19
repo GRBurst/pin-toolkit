@@ -64,10 +64,10 @@ pub struct Layer {
     pub update_major: Option<bool>,
     pub min_age_days: Option<u32>,
     pub unknown_age: Option<AgePolicy>,
-    /// `[release_age] releases` / `undated` (D83, D84).
+    /// `[pin] release-age-releases` / `release-age-undated` (D83, D84).
     pub releases: Option<bool>,
     pub undated: Option<Undated>,
-    /// `[moved_tags]` (repo, env, CLI; D81): the class settings, the
+    /// `[moved-tags]` (repo, env, CLI; D81): the class settings, the
     /// rules (a higher layer's list replaces the lower ones) and
     /// `--accept-moved`.
     pub moved_git_exact: Option<MoveAction>,
