@@ -610,3 +610,13 @@ Open questions for main:
 - Q1: accepted — `rustix` as a direct unix-only dependency for the effective uid (already in Cargo.lock via tempfile, MIT/Apache, no `unsafe` in our code). The Gate's dependency VIOLATION is waived by this decision; `cargo deny check` must stay green.
 - Q2: yes — the nested-guard warning (T15a) also compares `pin.update-major` (allowing majors is weaker than not allowing them).
 - Accepted: owner check on every loose root; warnings print no values (D125).
+
+### Orchestrator decisions on the T11 review (2026-11-20; review `.superpowers/sdd/2026-11-09-pin-toolkit/m-dp-security-review.md`)
+
+- T11 done: verdict fixes-first, no H. New task **M-P.T10b** (before T12) takes M1, L1 and the stale-comment nit.
+- M1 fix (like git's safe.directory, CVE-2022-24765): a `.git` entry exempts its folder from the owner check only when the `.git` entry is owned by the current user **or by root (uid 0)**; otherwise the folder's `.pin-toolkit.toml` goes through the owner check like a loose root. The owner check itself also accepts files owned by root (uid 0): a root-owned file cannot be planted by another non-root user, and container/CI checkouts are often root-owned. An explicit `--config`/`PIN_TOOLKIT_CONFIG` path is never owner-checked (the user named it). RED: `/tmp`-style fixture with a foreign `.git` + foreign config → ignored with the warning; own `.git` → read; root-owned → read (via the owner_check seam). Update `foreign_check_spares_git_roots` accordingly (named test change). D178 text amended (D180).
+- L1 fix: open the config file once and check the opened handle's metadata (`fstat`), then read from that handle; the owner-check API takes the handle so M-G reuses it.
+- M2: scheduled in T15 (guard_weakened per project, one RED row with a broken start config and `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=quiet`); T18 verifies.
+- L2 accepted: a host bound in the global `[hosts]` keeps its token for lookups triggered by nested projects' files (no token reaches an unbound host). T17 README line; §H 2 wording corrected in T19.
+- L3 accepted as is (start plan enables nothing + nested config error → Fatal, empty stdout); recorded for T19 §14.1.
+- Nits: stale comment lib.rs:221 → T10b; rustix in the binary graph accepted (Cargo.lock unchanged, deny ok); T12 project↔config-error link: T12 adds the failing project's root to its JSON `projects` entry with `summary` zeroed and an `error` count if cheap, else §14.1.
