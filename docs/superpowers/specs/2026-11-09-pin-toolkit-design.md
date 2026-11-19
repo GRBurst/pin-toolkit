@@ -1614,7 +1614,7 @@ breaks old names without hints.
     e603723, 3ba9ed3); the conflicts it leaves for the owner (verbosity levels, one help-notice constant, `CI` vs
     `CI_SERVER_HOST` as the CI signal) are listed in `.superpowers/sdd/2026-11-12-variables/design-r82-k-changes.md`.
 - **M7 close-out carry-overs (plan `docs/plans/m7-helm-oci.md`, reviews `.superpowers/sdd/2026-11-14-m7/`):**
-  - L4 (tokenizer, review T1–T8): `component_ok` rejects `a__b` and `a--b` (`unparseable reference`, nothing written) — kept fail-safe, §G.1 of the plan.
+  - L4 (reference grammar, review T1–T8; N5 of the M7 final review relabelled it): `chart.rs::component_ok` (the OCI component rule of charts) rejects `a__b` and `a--b` (`unparseable reference`, nothing written) — kept fail-safe, §G.1 of the plan.
   - `chart_versions` keeps the registry's list order; Helm's `Tags()` sorts descending. M8b sorts descending before the list feeds constraint matching (Helm takes the first match of the sorted list).
   - `ChartRef` is lowercase-only (host and repo). Mixed-case support, if wanted later: store as written, normalise only the lookup and memo keys (`normalise_host`), for `ImageRef` and `ChartRef` together.
   - L3 (review T16–T22): the exact-parent rule of D97 over-skips third-party charts that share the namespace of a pushed chart (`helm push x-1.0.0.tgz oci://h/ns` also skips `oci://h/ns/other`); kept by design, visible as `skipped (pushed in this pipeline)`; README names it. Optional refinement: restrict to `dest/<name>` when the push argument is a literal `<name>-<semver>.tgz`.
