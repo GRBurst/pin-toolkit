@@ -472,14 +472,55 @@ async fn untrusted_host_failure_names_the_global_config() {
     assert!(stdout.contains(&want), "want `{want}` in: {stdout}");
 }
 
-/// The hint's path is not a file the run reads: `--no-config` keeps it.
+/// Under `--no-config` only the primary host is enabled (`gitlab-hosts`
+/// is a repository key): a component on another host is skipped without a
+/// request, so the D45 hint never applies. M-P.T8b (main's decision A)
+/// replaced `untrusted_host_hint_survives_no_config`, whose host was
+/// enabled through `tune` only, a state no real run reaches.
 #[tokio::test]
-async fn untrusted_host_hint_survives_no_config() {
-    let (stdout, xdg) = failing_component("cred-untrusted-nc", B, &["--no-config"]).await;
-    let want = format!(
-        "unresolved ({B}: not trusted for credentials — bind it in {xdg}/pin-toolkit/config.toml)"
+async fn no_config_skips_a_non_primary_host() {
+    let (a, b) = (MockServer::start().await, MockServer::start().await);
+    for server in [&a, &b] {
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(0)
+            .mount(server)
+            .await;
+    }
+    let xdg = repo("cred-untrusted-nc-xdg");
+    let xdg = xdg.to_str().unwrap().to_string();
+    let root = repo("cred-untrusted-nc");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        &format!("version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{B}\"]\n"),
     );
-    assert!(stdout.contains(&want), "want `{want}` in: {stdout}");
+    write(
+        &root,
+        ".gitlab-ci.yml",
+        &format!("component: {B}/g/q/c@main\n"),
+    );
+    let argv = ["pin-toolkit", "--gitlab-host", A, "--no-config"];
+    let bases = BTreeMap::from([(A.to_string(), a.uri()), (B.to_string(), b.uri())]);
+    let out = run_tuned(&root, &argv, &[("XDG_CONFIG_HOME", &xdg)], |env| {
+        env.base_urls.gitlab = bases
+    })
+    .await;
+    assert_eq!(out.code, 0, "stderr: {}", out.stderr);
+    assert!(
+        out.stdout
+            .contains(&format!("skipped (host not enabled: {B})")),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        !out.stdout.contains("not trusted for credentials"),
+        "{}",
+        out.stdout
+    );
+    for server in [&a, &b] {
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
 }
 
 /// A failure on the primary host is never rewritten (no D45 text).

@@ -8,8 +8,6 @@ pub mod config;
 pub mod defaults;
 pub mod enable;
 pub mod known;
-// Wired into the run in M-P.T8a/T8b.
-#[allow(dead_code)]
 mod projects;
 pub mod show;
 pub mod walk;
@@ -20,8 +18,6 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use globset::GlobSet;
-use pin_core::moved::MovedPolicy;
 use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::plugin::{DynPlugin, Selection};
@@ -235,14 +231,12 @@ async fn run_mode(
     renv.tls.host_cas = host_cas(&run_eff)?;
     // D181: CLI/env plugin-selection errors, once per run, before any
     // project's plan.
-    enable(&run_eff, &mode)?;
-    let plan = enable(eff, &mode)?;
-    for n in &plan.notices {
+    let run_plan = enable(&run_eff, &mode)?;
+    // Plan notices: the start project's (M-P.T15 widens them).
+    for n in &enable(eff, &mode)?.notices {
         out.stderr
             .push_str(&format!("pin-toolkit: {}\n", escape(n)));
     }
-    let claims: Vec<(&'static str, &GlobSet)> =
-        plan.plugins.iter().map(|(p, _, g)| (p.id(), g)).collect();
     let forced = if let Mode::Plugin(id) = mode {
         Some(id)
     } else {
@@ -253,6 +247,7 @@ async fn run_mode(
             "--repo-root takes no paths (it chooses where the walk starts)".into(),
         ));
     }
+    // One discovery walk with the start project's `walk.gitignore` (D165).
     let opts = walk::WalkOpts {
         from_root: cli.opts.repo_root,
         gitignore: eff.gitignore,
@@ -262,41 +257,41 @@ async fn run_mode(
         out.stderr
             .push_str(&format!("pin-toolkit: warning: {}\n", escape(w)));
     }
-    let routed = walk::route(found.files, &claims, forced)?;
+    let projects = projects::collect(p, cli, &run_cfg, start, found.files);
+    // Every project's routes and moved-tag guard before any network
+    // (P §5.8, D180).
+    let prepared = projects::prepare(&projects, &mode, forced)?;
+    let ids = projects::union_ids(&prepared, &root, &run_plan);
     tune(&mut renv);
-    // The repo layer already checked the rules (with its file name).
-    let moved = MovedPolicy::compile(eff.moved.clone())
-        .map_err(|e| Fatal(format!("{}.{e}", pin_core::keys::name::MOVED_TAGS)))?;
-    let ctx = Ctx::new(eff.update.clone(), now_unix(), renv).with_moved(moved);
-    let routes: Vec<Route<'_>> = routed
-        .routes
-        .into_iter()
-        .map(|(input, id)| {
-            let (plugin, sel) = plugin_of(&plan, id);
-            Route {
-                plugin,
-                sel,
-                path: input.path,
-                display: input.display,
-            }
-        })
-        .collect();
+    // One context: the memo and the clients are the run's (P §5.9, D164).
+    let mut ctx = Ctx::new(run_eff.update.clone(), now_unix(), renv);
     let options = RunOptions {
         dry_run: run_eff.dry_run,
         check: run_eff.check,
         concurrency: run_eff.concurrency,
     };
-    let mut report = run(&routes, &ctx, options).await;
-    record_file_errors(&mut report, routed.conflicts);
-    // Walk errors have no claimant: the first enabled plugin takes them
+    let mut report = Report::assemble(vec![], &[], vec![]);
+    for pr in prepared {
+        let eff = &pr
+            .project
+            .loaded
+            .as_ref()
+            .expect("prepared projects load")
+            .eff;
+        ctx.set_project(eff.update.clone(), pr.moved, &gitlab_hosts(eff));
+        let routes = routes_of(&pr.plan, pr.routed.routes);
+        report.absorb(run(&routes, &ctx, options).await);
+        record_file_errors(&mut report, pr.routed.conflicts);
+    }
+    // Walk errors have no claimant: the first reported plugin takes them
     // (review-2 L3); without one, nothing could have been routed.
-    if let Some(first) = plan.ids().first() {
+    if let Some(first) = ids.first() {
         record_file_errors(
             &mut report,
             found.errors.into_iter().map(|e| (*first, e)).collect(),
         );
     }
-    finish_report(&mut report, &plan.ids());
+    finish_report(&mut report, &ids);
     out.stdout = if run_eff.json {
         report.to_json() + "\n"
     } else {
@@ -370,6 +365,21 @@ fn resolver_env(
         renv.net.trace = debug;
     }
     Ok(renv)
+}
+
+/// One project's routes: each routed input with its plugin and selection
+/// from the project's `plan`.
+fn routes_of<'a>(plan: &'a Plan, routed: Vec<(walk::Input, &'static str)>) -> Vec<Route<'a>> {
+    let route = |(input, id): (walk::Input, &'static str)| {
+        let (plugin, sel) = plugin_of(plan, id);
+        Route {
+            plugin,
+            sel,
+            path: input.path,
+            display: input.display,
+        }
+    };
+    routed.into_iter().map(route).collect()
 }
 
 /// Per-file errors found before the run: walked files claimed by 2+

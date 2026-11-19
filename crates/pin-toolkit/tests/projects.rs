@@ -85,9 +85,53 @@ fn rows(json: &str) -> Vec<String> {
 
 #[cfg(feature = "gitlab-ci")]
 mod gitlab {
+    use std::path::Path;
+
+    use pin_core::plugin::{DynPlugin, KindSet};
+    use pin_core::run::{Ctx, ResolverEnv, UpdatePolicy, now_unix};
+    use pin_gitlab_ci::{GitlabCi, KINDS};
+
     use super::*;
 
-    use crate::common::{Fakes, start_fakes};
+    use crate::common::{Fakes, gitlab_client, start_fakes};
+
+    const ALPINE: &str = "image: alpine:3.20\n";
+    const IGNORE_ALPINE: &str = "version = 1\n[plugins.gitlab-ci]\nignore = [\"alpine*\"]\n";
+    const DRY_JSON: [&str; 3] = ["pin-toolkit", "--json", "--dry-run"];
+
+    /// An empty `.git/` in each of `dirs` below `g`.
+    fn git(g: &Path, dirs: &[&str]) {
+        for d in dirs {
+            std::fs::create_dir_all(g.join(d).join(".git")).unwrap();
+        }
+    }
+
+    fn json(out: &pin_toolkit::Output) -> serde_json::Value {
+        serde_json::from_str(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", out.stderr))
+    }
+
+    /// `(line, kind, status, reason, new)` of the rows of `file`.
+    fn rows_of(v: &serde_json::Value, file: &str) -> Vec<serde_json::Value> {
+        let all = v["results"].as_array().expect("results array").iter();
+        all.filter(|r| r["file"] == file)
+            .map(|r| serde_json::json!([r["line"], r["kind"], r["status"], r["reason"], r["new"]]))
+            .collect()
+    }
+
+    /// The plugin's findings for `text` under `update` (as
+    /// tests/component_updates.rs `plugin_rows`), as `rows_of` rows.
+    async fn plugin_rows(f: &Fakes, text: &str, update: UpdatePolicy) -> Vec<serde_json::Value> {
+        let ctx = Ctx::new(update, now_unix(), ResolverEnv::default())
+            .with_gitlab("gitlab.com", Ok(gitlab_client(f)));
+        let sel = KindSet::defaults(&KINDS).into();
+        let found = GitlabCi.plan(&ctx, Path::new(".gitlab-ci.yml"), text, &sel, 4);
+        found
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|x| serde_json::json!([x.line + 1, x.kind, x.status.as_str(), x.reason, x.new]))
+            .collect()
+    }
 
     /// The resolvers of a run, pointed at `f`.
     fn tune(f: &Fakes) -> impl FnOnce(&mut pin_core::run::ResolverEnv) {
@@ -118,5 +162,116 @@ mod gitlab {
             rows(&out.stdout),
             ["a/.gitlab/ci/x.yml:1", "b/.gitlab-ci.yml:1"]
         );
+    }
+
+    /// PT-P2 (P §5.8): a repo's `.pin-toolkit.toml` applies to its own
+    /// files only (§G.2 tree P2).
+    #[tokio::test]
+    async fn repo_config_applies_only_to_its_repo() {
+        let f = start_fakes().await;
+        let g = p1("proj-p2");
+        write(&g, "a/.pin-toolkit.toml", IGNORE_ALPINE);
+        let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(rows(&out.stdout), ["b/.gitlab-ci.yml:1"]);
+    }
+
+    /// PT-P3 (P §5.1, §5.2): a nested repo is its own project with its own
+    /// config (§G.2 tree P3: `run = false` in `vendor/c`).
+    #[tokio::test]
+    async fn nested_repo_is_own_project() {
+        let f = start_fakes().await;
+        let g = group("proj-p3");
+        git(&g, &["a", "a/vendor/c"]);
+        write(&g, "a/.gitlab-ci.yml", ALPINE);
+        write(&g, "a/vendor/c/.gitlab-ci.yml", ALPINE);
+        write(
+            &g,
+            "a/vendor/c/.pin-toolkit.toml",
+            "version = 1\n[plugins.gitlab-ci]\nrun = false\n",
+        );
+        let out = run_group(&g.join("a"), &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(rows(&out.stdout), [".gitlab-ci.yml:1"]);
+    }
+
+    /// PT-P6 (P §5.4): an explicit file is pinned with its own project's
+    /// config (§G.2 tree P6: b ignores alpine).
+    #[tokio::test]
+    async fn explicit_file_uses_its_project_config() {
+        let f = start_fakes().await;
+        let g = group("proj-p6");
+        git(&g, &["a", "b"]);
+        write(&g, "a/.gitlab-ci.yml", ALPINE);
+        write(&g, "b/.gitlab-ci.yml", ALPINE);
+        write(&g, "b/.pin-toolkit.toml", IGNORE_ALPINE);
+        let argv = ["pin-toolkit", "--json", "--dry-run", "../b/.gitlab-ci.yml"];
+        let out = run_group(&g.join("a"), &argv, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let v = json(&out);
+        assert_eq!(v["results"], serde_json::json!([]), "{}", out.stdout);
+        let zero =
+            serde_json::json!({"pinned": 0, "ok": 0, "updated": 0, "skipped": 0, "unresolved": 0});
+        assert_eq!(v["summary"], zero);
+    }
+
+    /// PT-P7 (P §5.4): `--repo-root` from `a/sub` walks a and discovers the
+    /// nested `vendor/c` with c's own config (its `files` glob).
+    #[tokio::test]
+    async fn repo_root_discovers_nested() {
+        let f = start_fakes().await;
+        let g = group("proj-p7");
+        git(&g, &["a", "a/vendor/c"]);
+        std::fs::create_dir_all(g.join("a/sub")).unwrap();
+        write(
+            &g,
+            "a/vendor/c/.pin-toolkit.toml",
+            "version = 1\n[plugins.gitlab-ci]\nfiles = [\"ci.yml\"]\n",
+        );
+        write(&g, "a/vendor/c/ci.yml", ALPINE);
+        let argv = ["pin-toolkit", "--json", "--dry-run", "--repo-root"];
+        let out = run_group(&g.join("a/sub"), &argv, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(rows(&out.stdout), ["../vendor/c/ci.yml:1"]);
+    }
+
+    /// P §14 R5, D164 (review M2): one shared memo, each project's rows
+    /// under its own update policy, in either order. The component is the
+    /// first line of tests/component_updates.rs `update_text()`.
+    #[tokio::test]
+    async fn memo_shared_policy_per_project() {
+        let f = start_fakes().await;
+        let text = "component: gitlab.com/g/p/root@1.0.0\n";
+        let on = UpdatePolicy {
+            enabled: true,
+            ..Default::default()
+        };
+        let major = UpdatePolicy {
+            allow_major: true,
+            ..on.clone()
+        };
+        let (want_major, want_minor) = (
+            plugin_rows(&f, text, major).await,
+            plugin_rows(&f, text, on).await,
+        );
+        assert_ne!(want_major, want_minor, "the component must discriminate");
+        let major_cfg = "version = 1\n[pin]\nupdate = true\nupdate-major = true\n";
+        let minor_cfg = "version = 1\n[pin]\nupdate = true\n";
+        let orders = [
+            (major_cfg, minor_cfg, &want_major, &want_minor),
+            (minor_cfg, major_cfg, &want_minor, &want_major),
+        ];
+        for (i, (a_cfg, b_cfg, a_want, b_want)) in orders.into_iter().enumerate() {
+            let g = group(&format!("proj-memo-{i}"));
+            git(&g, &["a", "b"]);
+            write(&g, "a/.gitlab-ci.yml", text);
+            write(&g, "b/.gitlab-ci.yml", text);
+            write(&g, "a/.pin-toolkit.toml", a_cfg);
+            write(&g, "b/.pin-toolkit.toml", b_cfg);
+            let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+            let v = json(&out);
+            assert_eq!(&rows_of(&v, "a/.gitlab-ci.yml"), a_want, "order {i}");
+            assert_eq!(&rows_of(&v, "b/.gitlab-ci.yml"), b_want, "order {i}");
+        }
     }
 }

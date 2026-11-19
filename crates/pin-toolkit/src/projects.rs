@@ -16,6 +16,7 @@ use crate::Process;
 use crate::cli::{Cli, Mode};
 use crate::config::{self, Fatal, Loaded, RunConfig};
 use crate::enable::{Plan, enable};
+use crate::known::compiled;
 use crate::walk::{self, Input, Routed};
 
 /// One project: its root, how it is shown, its inputs and its
@@ -104,6 +105,31 @@ pub fn prepare<'a>(
         })
     };
     projects.iter().map(prepare_one).collect()
+}
+
+/// The plugin ids of the report (D176, review M3): those of the start
+/// project's plan (root `start_root`) and of every project with at least
+/// one route, in `compiled()` order. A nested project without routes never
+/// widens the JSON `plugins`. Without a start plan (its config failed,
+/// M-P.T10) an empty union is `run_plan`'s ids: a lone config error still
+/// lists every enabled plugin (D46); a start plan that enables nothing
+/// stays empty, as today.
+pub fn union_ids(prepared: &[Prepared], start_root: &Path, run_plan: &Plan) -> Vec<&'static str> {
+    let reported = prepared
+        .iter()
+        .filter(|pr| pr.project.root == start_root || !pr.routed.routes.is_empty());
+    let used: Vec<&'static str> = reported.flat_map(|pr| pr.plan.ids()).collect();
+    let ids: Vec<&'static str> = compiled()
+        .iter()
+        .map(|p| p.id())
+        .filter(|id| used.contains(id))
+        .collect();
+    let start_planned = prepared.iter().any(|pr| pr.project.root == start_root);
+    if ids.is_empty() && !start_planned {
+        run_plan.ids()
+    } else {
+        ids
+    }
 }
 
 #[cfg(test)]
@@ -272,6 +298,7 @@ mod tests {
     }
 
     /// `(display, plugin)` per route of `pr`.
+    #[cfg(feature = "gitlab-ci")]
     fn routes(pr: &Prepared) -> Vec<(String, &'static str)> {
         let routes = pr.routed.routes.iter();
         routes.map(|(i, id)| (i.display.clone(), *id)).collect()
@@ -335,6 +362,39 @@ mod tests {
         let prepared = prepare(&projects, &mode, Some("gitlab-ci")).unwrap();
         let got: Vec<_> = prepared.iter().map(routes).collect();
         assert_eq!(got, [vec![], vec![("../b/x.txt".to_string(), "gitlab-ci")]]);
+    }
+
+    /// D176 (review M3): the start project's plan and those of projects
+    /// with routes; a nested project without routes adds nothing; a start
+    /// plan that enables nothing stays empty (no run-plan fallback while
+    /// the start project has a plan).
+    #[cfg(all(feature = "gitlab-ci", feature = "helm"))]
+    #[test]
+    fn union_ids_start_and_routed_projects() {
+        let g = tmp("projects-union");
+        git(&g, &["a", "a/vendor/c", "b"]);
+        let helm_off = "version = 1\n[plugins.helm]\nrun = false\n";
+        write(&g, "a/.pin-toolkit.toml", helm_off);
+        write(&g, "a/.gitlab-ci.yml", "image: alpine:3.20\n");
+        write(&g, "a/vendor/c/README.md", "");
+        let (p, cli) = process_in(&g.join("a"), &[]);
+        let run_eff = load_run(&p, &cli).unwrap().eff();
+        let run_plan = enable(&run_eff, &Mode::All).unwrap();
+        let (_, projects) = run(&g, &g.join("a"), &[]);
+        let prepared = prepare(&projects, &Mode::All, None).unwrap();
+        assert_eq!(displays(&projects), [".", "vendor/c"]);
+        assert_eq!(union_ids(&prepared, &g.join("a"), &run_plan), ["gitlab-ci"]);
+        write(&g, "a/vendor/c/x.gitlab-ci.yml", "image: alpine:3.20\n");
+        let (_, projects) = run(&g, &g.join("a"), &[]);
+        let prepared = prepare(&projects, &Mode::All, None).unwrap();
+        let ids = union_ids(&prepared, &g.join("a"), &run_plan);
+        assert_eq!(ids, ["gitlab-ci", "helm"]);
+        let all_off =
+            "version = 1\n[plugins.helm]\nrun = false\n[plugins.gitlab-ci]\nrun = false\n";
+        write(&g, "b/.pin-toolkit.toml", all_off);
+        let (_, projects) = run(&g, &g.join("b"), &[]);
+        let prepared = prepare(&projects, &Mode::All, None).unwrap();
+        assert!(union_ids(&prepared, &g.join("b"), &run_plan).is_empty());
     }
 
     /// D180: each project's `MovedPolicy` is compiled from its own
