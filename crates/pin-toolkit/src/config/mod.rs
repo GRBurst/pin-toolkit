@@ -432,6 +432,18 @@ fn undated_rank(u: Undated, unknown: AgePolicy) -> u8 {
     }
 }
 
+/// How strict the (`release-age-unknown`, `release-age-undated`) pair is
+/// overall: (`allow`, `unknown`) lets every undated tag pass,
+/// `commit-date` lets it pass only when its commit is old enough, and
+/// (`block`, `unknown`) blocks it (final review L2).
+fn undated_pair_rank(u: Undated, unknown: AgePolicy) -> u8 {
+    match (u, unknown) {
+        (Undated::Unknown, AgePolicy::Allow) => 0,
+        (Undated::CommitDate, _) => 1,
+        (Undated::Unknown, AgePolicy::Block) => 2,
+    }
+}
+
 /// The [`GuardCheck`]s, in registry order (`guard_checks_cover_the_guard_keys`).
 const GUARD_CHECKS: &[GuardCheck] = &[
     GuardCheck {
@@ -450,10 +462,13 @@ const GUARD_CHECKS: &[GuardCheck] = &[
         name: keys::name::PIN_RELEASE_AGE_UNDATED,
         set: |l| l.undated.is_some(),
         // Both under the effective `release-age-unknown`: only this key's
-        // change is judged here.
+        // change is judged here, and only when the (unknown, undated) pair
+        // is weaker overall too (final review L2: `block` + `commit-date`
+        // over the defaults is stronger, not weaker).
         weaker: |e, l| {
-            let unknown = e.update.unknown_age;
-            undated_rank(e.update.undated, unknown) < undated_rank(l.update.undated, unknown)
+            let (eu, lu) = (e.update.unknown_age, l.update.unknown_age);
+            undated_rank(e.update.undated, eu) < undated_rank(l.update.undated, eu)
+                && undated_pair_rank(e.update.undated, eu) < undated_pair_rank(l.update.undated, lu)
         },
     },
     GuardCheck {
@@ -2083,6 +2098,18 @@ mod tests {
                 vec![(
                     Origin::Env,
                     Layer {
+                        undated: Some(Undated::CommitDate),
+                        ..l()
+                    },
+                )],
+                vec![],
+            ),
+            (
+                "env block + commit-date over the defaults is stronger overall",
+                vec![(
+                    Origin::Env,
+                    Layer {
+                        unknown_age: Some(AgePolicy::Block),
                         undated: Some(Undated::CommitDate),
                         ..l()
                     },

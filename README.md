@@ -814,8 +814,11 @@ later layer is the higher one.
   lower in `block` > `warn` > `quiet`, `--accept-moved`, and for
   `release-age-undated` the value that lets an undated tag pass
   (`commit-date` when `release-age-unknown` is `block`, `unknown` when it
-  is `allow`). When the flag and the variable both set a key, the flag
-  wins and is the one named.
+  is `allow`), but only when the pair of `release-age-unknown` and
+  `release-age-undated` is weaker overall too, ranked `allow` + `unknown` <
+  any `commit-date` < `block` + `unknown` (so `block` + `commit-date` over
+  the defaults is not named). When the flag and the variable both set a
+  key, the flag wins and is the one named.
 - `pin.release-age-undated = "commit-date"` dates a GitLab tag that has
   no other date; `unknown` leaves it to `pin.release-age-unknown`.
 - `pin.release-age-releases = false` with `pin.release-age-unknown = "block"`:
