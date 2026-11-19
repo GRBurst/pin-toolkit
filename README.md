@@ -229,13 +229,13 @@ for the primary host (see [GitLab hosts and auth](#gitlab-hosts-and-auth)).
 ## Plugins
 
 One plugin per file format, selected by subcommand or alias. This build
-ships `gitlab-ci`; `helm` and `github-actions` are known plugin ids that
-are not built yet (`pin-toolkit plugins` shows the state of each).
+ships `gitlab-ci` and `helm`; `github-actions` is a known plugin id that
+is not built yet (`pin-toolkit plugins` shows the state of each).
 
 | Plugin | State | Pins |
 |---|---|---|
 | [gitlab-ci](#plugin-gitlab-ci) | built | images, services and OCI Helm charts in script lines to digests, components and includes to commit SHAs |
-| [helm](#plugin-helm) | known, not built | Chart.yaml dependencies, values images, helmfile releases (planned) |
+| [helm](#plugin-helm) | built | images in Helm values files (`values-image`) to digests; Chart.yaml dependencies and helmfile releases (planned) |
 | [github-actions](#plugin-github-actions) | known, not built | actions, docker-action, container (planned) |
 
 ## Usage
@@ -300,10 +300,10 @@ Bool flags come in pairs `--x`/`--no-x`; the last one wins.
 `github-actions`); items are trimmed, empty items are dropped, and an
 empty list counts as not given. An unknown id exits `2`
 (``unknown plugin `x` (known: gitlab-ci, helm, github-actions)``), for
-`--skip` too. `--only helm` in this build exits `2` with
-`plugin helm not in this build`; `pin-toolkit --only helm plugins` (or
-`PIN_TOOLKIT_ONLY=helm pin-toolkit plugins`) still lists, exit `0`, with
-`pin-toolkit: note: plugin helm not in this build (named by --only/PIN_TOOLKIT_ONLY; a run exits 2)`
+`--skip` too. `--only github-actions` in this build exits `2` with
+`plugin github-actions not in this build`; `pin-toolkit --only github-actions plugins` (or
+`PIN_TOOLKIT_ONLY=github-actions pin-toolkit plugins`) still lists, exit `0`, with
+`pin-toolkit: note: plugin github-actions not in this build (named by --only/PIN_TOOLKIT_ONLY; a run exits 2)`
 on stderr. On the command line, `--only`/`--skip`
 together with a plugin subcommand or alias exit `2`
 (`--only/--skip cannot be combined with a plugin subcommand`).
@@ -326,8 +326,9 @@ the Nix package and the release tarballs ship the symlinks. Elsewhere (for
 example `cargo install`), create one by hand (`ln -s pin-toolkit pin-ci`). `pin-ci` has no legacy mode: without paths it
 walks the current directory (there is no `ci/.gitlab-ci.yml` default any more),
 and it accepts any explicit file. Usage and help texts always say
-`pin-toolkit`. `pin-helm` (a known plugin that is not built) exits `2` with
-`plugin helm not in this build`.
+`pin-toolkit`. `pin-helm` runs the helm plugin (`pin-toolkit helm`).
+`pin-github-actions` (a known plugin that is not built) exits `2` with
+`plugin github-actions not in this build`.
 
 ### Which files are pinned
 
@@ -356,7 +357,8 @@ and it accepts any explicit file. Usage and help texts always say
   directory's git root, or to its directory.
 - **Walked files** nobody claims are ignored. A walked file claimed by two
   plugins is a per-file error (exit `2`; the other files still run):
-  ``x.yml is claimed by p1 and p2 (narrow their `files` globs, or choose one: pin-toolkit <plugin> x.yml)``.
+  ``x.yml is claimed by p1 and p2 (narrow their `files` globs, or choose one: pin-toolkit <plugin> x.yml)``. `.gitlab/ci/values.yml` is one
+  example: gitlab-ci and helm both claim it (see [Plugin: helm](#plugin-helm)).
 - **Explicit files.** With a plugin subcommand or alias a file is claimed
   regardless of the globs. Otherwise it must match exactly one enabled
   plugin's globs (relative as above), else exit `2` before the run:
@@ -511,6 +513,20 @@ image (see [Helm charts in scripts](#helm-charts-in-scripts-helm-oci)).
 To keep the old behaviour, opt out with `kinds = { helm-oci = false }` in
 the config or `--kind gitlab-ci:helm-oci=off`.
 
+**Behaviour changes (M8a).** The `helm` plugin is built and on by default
+(kind `values-image`), so existing repos gain targets: every walked file
+named `values.yaml`, `values.yml`, `values[-.]*.yaml` or `values[-.]*.yml`
+(vendored `charts/*/values.yaml` included) is read. `pin-toolkit --check`
+(no subcommand) can turn red (exit `1`) on its first run, on an unpinned
+image in such a file. A run without `--check` rewrites those files and
+contacts their registries. A walked file that both plugins claim (for
+example `.gitlab/ci/values.yml`) is a per-file error (exit `2`); named on
+the command line it is fatal (exit `2`, before the run). Opt-outs:
+`[plugins.helm] run = false`, `--skip helm`,
+`[plugins.helm] kinds = { values-image = false }` (or
+`--kind helm:values-image=off`), and for vendored subcharts a narrower
+`files` or an `ignore` (see [Plugin: helm](#plugin-helm)).
+
 ## Configuration
 
 Settings come from five layers, each overriding the one before:
@@ -557,9 +573,10 @@ gitlab-hosts = ["gitlab.com", "gitlab.example.com"]   # hosts to resolve; never 
 kinds = { image = true, service = true, component = true, include = true, helm-oci = true }
 [walk]
 gitignore = true                              # false: also walk git-ignored files (= --no-gitignore)
-[plugins.helm]                                # accepted and validated, unused until helm is built
+[plugins.helm]                                # values-image pins images; the other kinds and aliases have no effect yet
 run = true
 kinds = { chart-dependency = true, values-image = true, helmfile-release = true }
+values = { tag-digest = true }               # false: maps without a digest key are skipped (see Plugin: helm)
 aliases = { stable = "https://charts.helm.sh/stable" }
 [plugins.github-actions]                      # accepted and validated, unused until built
 run = true
@@ -641,8 +658,8 @@ Each `[hosts.<host>]` table carries exactly the keys of its kind:
   GitLab with a private CA, trusted for that host only.
 - `kind = "helm-repo"`: `username-env = "ENV"` and
   `password-env = "ENV"` — variable names for a helm repository
-  (validated and shown by [`config show`](#config-show); consumed by
-  the helm plugin, not yet built).
+  (validated and shown by [`config show`](#config-show); no kind reads
+  them yet).
 - `kind = "oci"`: `ca-file = "PATH"` — an absolute path to a PEM file
   with the CA certificates of an OCI registry, trusted for that host
   only (see [TLS trust](#tls-trust)). A relative path exits `2`.
@@ -994,12 +1011,12 @@ with a short version of this section.
 | `gitlab-host` | GitLab API requests (tag lists, branches, releases) and the GitLab token for the primary host | the primary GitLab host only | Not settable in a repository file; in CI (`CI_SERVER_HOST` set) the global value is ignored (a warning names both hosts when they differ); `--gitlab-host` and `PIN_TOOLKIT_GITLAB_HOST` still win in CI | G E C |
 | `hosts.<host>.kind` | nothing by itself: it selects how the host is used | — | only the global file has `[hosts]`; a repository file that sets it exits `2` | G |
 | `hosts.<host>.token-env` | the value of the named variable, as `PRIVATE-TOKEN` (`gitlab` kind) | that host only | a variable name only: a value that looks like a token exits `2` and is not printed; a binding grants a credential, not a lookup; the job-scoped CI secrets `CI_JOB_TOKEN`, `CI_REGISTRY_PASSWORD`, `CI_DEPENDENCY_PROXY_PASSWORD` and `CI_DEPLOY_PASSWORD` cannot be bound (exit `2`) | G |
-| `hosts.<host>.username-env` | the values of the named variables, for a helm repository (nothing is sent until the helm plugin is built) | that host only | variable names only; a token-shaped value or a job-scoped CI secret exits `2`, as for `token-env` | G |
-| `hosts.<host>.password-env` | the value of the named variable, for a helm repository (nothing is sent until the helm plugin is built) | that host only | variable names only; a token-shaped value or a job-scoped CI secret exits `2`, as for `token-env` | G |
+| `hosts.<host>.username-env` | the values of the named variables, for a helm repository (nothing is sent yet: no kind reads helm-repo hosts) | that host only | variable names only; a token-shaped value or a job-scoped CI secret exits `2`, as for `token-env` | G |
+| `hosts.<host>.password-env` | the value of the named variable, for a helm repository (nothing is sent yet: no kind reads helm-repo hosts) | that host only | variable names only; a token-shaped value or a job-scoped CI secret exits `2`, as for `token-env` | G |
 | `hosts.<host>.ca-file` | nothing secret; the certificates in the file are trusted for that host | that host only | an absolute path; a relative path exits `2`; see [TLS trust](#tls-trust) | G |
 | `pin.release-age-releases` | a request to the GitLab Releases API for each project, with that host's token | the host of the tag list (same token) | `false` turns it off; only requested with `--update`, `--min-age-days` > 0 and a candidate tag | R E |
 | `plugins.gitlab-ci.gitlab-hosts` | requests to each listed host, with the credential [Credentials](#credentials) gives that host (`CI_JOB_TOKEN` if it is `CI_SERVER_HOST`, else a `[hosts]` binding, else anonymous) | the listed hosts | a list carries no credential; a repository file can name a host but cannot bind one | R |
-| `plugins.helm.aliases.<name>` | nothing yet: the helm plugin is not in this build | — | no credentials, query or fragment in the URL; `https`, `http` or `oci` only | R |
+| `plugins.helm.aliases.<name>` | nothing yet: unused in this build (no kind reads it yet) | — | no credentials, query or fragment in the URL; `https`, `http` or `oci` only | R |
 | `debug` | stderr: request URLs (hosts, repository and project paths; user info and fragment removed, query values outside a fixed list redacted), retries, local file paths, and which source each credential came from — never a request header, a body or a credential value | whoever reads the terminal or CI log | off by default; see [Debugging](#debugging---debug) | E C |
 | `config.repo-file` | nothing sent; the file decides which hosts, plugins and guards apply | — | the file is reviewed with the code; it cannot bind a credential or set the primary host | E C |
 | `config.global-file` | nothing sent; its `[hosts]` bindings and `ca-file` are trusted | — | read only from `$XDG_CONFIG_HOME/pin-toolkit/config.toml` or `$HOME/.config/pin-toolkit/config.toml` (absolute paths) | — |
@@ -1956,11 +1973,139 @@ semantics).
 
 ## Plugin: helm
 
-Known plugin id, **not built yet**: `pin-toolkit helm` (and the
-`pin-helm` alias) exit `2` with `plugin helm not in this build`. Its
-config table in `.pin-toolkit.toml` is accepted and validated; planned
-kinds: `chart-dependency` (Chart.yaml dependencies), `values-image`
-(values files), `helmfile-release` (helmfile).
+The helm plugin pins container images in Helm values files. It is built
+and on by default. The built kind is `values-image`; `chart-dependency`
+(Chart.yaml dependencies) and `helmfile-release` (helmfile) are planned and
+have no effect yet. `pin-toolkit helm` and the `pin-helm` alias run it alone.
+
+Default `files` (relative to the git root, as for every plugin):
+`**/values.yaml`, `**/values.yml`, `**/values[-.]*.yaml` and
+`**/values[-.]*.yml`, so `values-prod.yaml`, `values.prod.yml` and a
+vendored `charts/app/values.yaml` are read. Chart.yaml and helmfile files
+are not read yet. Images resolve through the same OCI path as gitlab-ci
+images: the per-host credentials, the [release age](#release-age-guard) and
+[moved-tag](#moved-tags) guards and `--update` all apply. No new credential
+source is read.
+
+### Values images (values-image)
+
+Every key that ends in `image` (ASCII, case-insensitive) is an image key,
+at any depth, in any document, in sequences and in flow style: `image`,
+`sidecarImage`, `baseImage`. `images`, `imageName` and `imagePullPolicy`
+are not. An image key takes one of two forms:
+
+- **String** (`image: nginx:1.25`, `image: "ghcr.io/o/a:v1"`): as an
+  image in gitlab-ci. A tag is required. It is pinned as
+  `nginx:1.25@sha256:<d>`; quotes and a trailing comment are kept.
+- **Map**: a mapping under an image key with a non-empty `repository`:
+
+  ```yaml
+  image:
+    registry: docker.io          # optional
+    repository: bitnami/nginx
+    tag: "1.25.3-debian-12-r0"   # or version: when there is no tag key
+    digest: ""                   # optional digest key, see below
+  ```
+
+  The reference is `registry/repository:tag`, or `repository:tag` when
+  `registry` is empty or absent. `tag` is used when the key exists, else
+  `version`. Flow style (`{repository: nginx, tag: "1.25"}`) works too.
+
+**The digest of a map.** Its digest key decides where the digest goes:
+
+| The map has | `pin` writes | Notes |
+|---|---|---|
+| `digest:` (empty, null, or a `sha256:` digest) | `digest: "sha256:<d>"`; the tag is kept | an existing digest is checked and re-pinned when the tag's digest has moved. Single and double quotes are kept; a plain or null value becomes bare `sha256:<d>` |
+| `sha:` (bare hex) | `sha: "<64 hex>"`; the tag is kept | for charts that render `@sha256:{{ .sha }}`, such as kube-prometheus-stack. Empty is filled; 64 lowercase hex is checked and re-pinned like `digest:`; any other value is `skipped (sha is not 64 lowercase hex)` |
+| neither | `tag: "1.2.3@sha256:<d>"` (the default) | with `plugins.helm.values.tag-digest = false`: `skipped (no digest key)` |
+
+`--update` writes the new tag with the new digest: `tag: "1.27.0"` with
+`digest: "sha256:<d'>"` (digest form), `tag: "1.27.0@sha256:<d'>"` (tag
+form), or `tag: "1.27.0"` with `sha: "<hex>"` (sha form). A written tag is
+always quoted, and the tag never gains `@` in the digest or sha forms.
+
+- **`tag-digest` (O2).** The default writes the digest into the tag of a
+  map that has no digest key. Set it in the repository file only:
+  `[plugins.helm]` with `values = { tag-digest = false }` (key
+  `plugins.helm.values.tag-digest`, see the [Settings reference](#settings-reference)).
+  `false` skips such maps; it never stops the check of a digest already in
+  the tag (`tag: "1.25@sha256:…"` is always checked).
+- **Numeric tags.** Helm renders an unquoted `tag: 1.20` as the number
+  `1.2`, so the chart deploys `nginx:1.2` today. The write is quoted and
+  pins `1.20`: the deployed tag changes. Check numeric tags before the first
+  run.
+- **`global.imageRegistry` is ignored.** Each map resolves against its own
+  `registry`; the digest is taken from the registry written in the image
+  value. A pure pull-through mirror serves the same digest; a mirror that
+  rebuilds images does not.
+- **Templated values** (`{{ … }}`) are masked and skipped, including an
+  unquoted `image: {{ .Values.image }}` and `tag: "{{ .Chart.AppVersion }}"`.
+  A `{{` inside a YAML comment masks nothing. A `}}` inside a quoted template
+  string (`"{{ … "}}" … }}"`) ends the mask early; the file then usually
+  fails to parse (exit `2`, nothing written).
+- **Anchors and merge keys.** A field that would be written and whose anchor
+  an alias uses elsewhere (`tag: &v "1.4.2"` with `tag: *v` in another map)
+  is `anchored value`: a rewrite would change every alias user too. An image
+  map whose own mapping anchor is aliased is `anchored value` as well. A map
+  with a `<<` merge key is `merge key`, since its fields may come from
+  another mapping. An image value that is an alias (`image: *img`) has no row:
+  its definition is scanned where it is.
+
+**Skipped rows** send no request. The reason is shown as `skipped (…)`,
+and the reference is the value as written (a map: the parts it has), so
+`ignore` patterns match it:
+
+| Reason | When |
+|---|---|
+| `templated` | a value or field used for the reference holds a template |
+| `block scalar` | the value is a literal or folded block (`\|`, `>`) |
+| `multi-line scalar` | the value continues on the next line |
+| `alias or tag` | a used field is an alias (`*v`) or carries a tag (`!custom`) |
+| `anchored value` | see above |
+| `merge key` | see above |
+| `no tag; the chart may supply it` | no tag (or an empty one): the chart may take `.Chart.AppVersion`, so the row is not pinned to `latest` |
+| `unparseable reference` | the composed reference does not parse |
+| `image map without repository key` | the ingress-nginx shape: `controller.image: {image: ingress-nginx/controller, tag, digest}`; the repository is under `image`, not `repository` |
+| `unsupported digest key: imageDigest` | an `imageDigest` key, with any value |
+| `several digest keys` | both `digest` and `sha` |
+| `sha is not 64 lowercase hex` | a non-empty `sha` that is not 64 lowercase hex (`sha256:<hex>`, upper case) |
+| `digest in tag and digest key` | a digest key next to a `@sha256` in the tag |
+| `empty digest key in flow mapping` | a flow map with an empty `digest:` (`{repository: nginx, tag: "1.25", digest: }`) |
+| `no digest key` | `tag-digest = false` and no digest key or tag digest |
+
+**Limits of the scan.** Only values files are read. A chart template that
+reuses a value under another key (`{{ .Values.app.image.tag }}` in a worker
+template) renders an image the scan does not see. Whether a chart uses the
+digest that is written is a property of its templates, so check once per
+chart with `helm template`; every image must show `@sha256:`:
+
+```console
+$ helm template <chart> -f values.yaml | grep 'image:'
+```
+
+**The O2 risk.** The tag form changes the `tag` a chart reads. A chart that
+uses `.tag` in labels, in `semverCompare`, or to fill a semver-parsed custom
+resource `version` (prometheus-operator does this for Prometheus and
+Alertmanager) receives `v0.28.1@sha256:…`. This applies only to charts
+without a digest key: a chart with a digest key keeps its tag. The named
+example, kube-prometheus-stack, has a `sha:` key on each image and takes the
+sha form. Any other such chart needs `values = { tag-digest = false }` in
+the repository file, or `ignore` for its images. The sha form has the same
+kind of risk: a chart that expects `sha256:` inside `sha` renders
+`repo@<hex>`, so `ignore` its images (`helm template` shows it).
+
+**Conflicts with gitlab-ci.** `.gitlab/ci/values.yml` and
+`values.gitlab-ci.yml` are claimed by both plugins. Walked, such a file is a
+per-file error, `… is claimed by gitlab-ci and helm (narrow their files
+globs, or choose one: pin-toolkit <plugin> …)`; the other files still run.
+Named on the command line it exits `2` before the run. Resolve it by
+narrowing one plugin's `files` (a list replaces that plugin's defaults), or
+by naming one plugin with a subcommand: `pin-toolkit helm .gitlab/ci/values.yml`.
+
+**Opt-outs.** `[plugins.helm] run = false` (all-plugins runs only),
+`--skip helm`, `[plugins.helm] kinds = { values-image = false }` or
+`--kind helm:values-image=off`. For vendored subcharts, narrow `files` or add
+an `ignore` pattern.
 
 ## Plugin: github-actions
 
