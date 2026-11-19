@@ -88,6 +88,19 @@ let
   hostOptions = lib.removeAttrs (settingsOptions.hosts.type.getSubOptions [ ]) [ "_module" ];
   hostWith = h: { programs.pin-toolkit.settings.hosts."h.example" = h; };
   nameOf = n: lib.concatStrings (lib.genList (_: "a") (n - 1)) + "A";
+  # K final review N3: `gitlab-host` against the schema's `pattern` (anchors
+  # stripped: builtins.match matches the whole string) and secret prefixes.
+  gitlabHostDef = schema.properties.gitlab-host;
+  gitlabHostRe = lib.removePrefix "^" (lib.removeSuffix "$" gitlabHostDef.pattern);
+  gitlabHostFails = v: settingsFail { programs.pin-toolkit.settings.gitlab-host = v; };
+  hostSamples = [
+    "gitlab.com" "GitLab.Example.com:8443" "localhost" "1.2.3.4" "a" "a-b.c"
+    "h:1" "h:9999" "h:10000" "h:59999" "h:60000" "h:64999" "h:65000" "h:65499"
+    "h:65500" "h:65529" "h:65530" "h:65535" "h:065535" "h:0080"
+    "h:0" "h:000" "h:65536" "h:70000" "h:99999" "h:" "h:+80" "h:1:2"
+    "https://gitlab.com" "gitlab.com/" "-a.com" "a-.com" "a..b" "a." ".a" ""
+    "a b" "a_b.com" "ä.com" "user@gitlab.com"
+  ];
   hmMismatches =
     lib.optional (lib.sort lib.lessThan (map (l: dotted l.path) leaves) != lib.sort lib.lessThan hmNames)
       "option names differ: schema ${toString (map (l: dotted l.path) leaves)}, module ${toString hmNames}"
@@ -118,6 +131,14 @@ let
                 "${n}: accepts a name of ${toString (d.maxLength + 1)} characters"))
           (lib.attrNames v.properties))
       hostVariants
+    ++ lib.concatMap
+      (v: lib.optional ((builtins.match gitlabHostRe v != null) == gitlabHostFails v)
+        "gitlab-host: module and schema pattern disagree on ${builtins.toJSON v}")
+      hostSamples
+    ++ lib.concatMap
+      (p: lib.optional (!gitlabHostFails (p + "abc") || !gitlabHostFails (lib.toUpper p + "abc"))
+        "gitlab-host: accepts the secret prefix ${p}")
+      gitlabHostDef.x-pin-secret-prefixes
     ++ lib.concatMap
       (k: lib.optional (settingsFail (hostWith { kind = k; })) "host kind ${k} rejected")
       (lib.head hostVariants).properties.kind.enum

@@ -880,7 +880,9 @@ aliases = { stable = "https://charts.helm.sh/stable" }   # name → URL only (ht
   naming the source, the file and the guard keys the replacement (or no file) sets weaker (D131).
 - `--only` naming a plugin with `run = false`: one stderr note, exit unchanged (D129).
 - HM module: typed, closed options for the global set; `config check --global` at build time (D119);
-  `hmMatchesSchema` compares it with the committed global schema in `nix flake check`.
+  `hmMismatches` (the `hm-module` flake check) compares it with the committed global schema: names, integer
+  bounds, `*-env` length and secret prefixes, host kinds, `ca-file`, and the `gitlab-host` `pattern` and secret
+  prefixes over fixed samples (K final review N3; the schema's `gitlab-host` carries both).
 
 ### 7.2 Where settings may live
 

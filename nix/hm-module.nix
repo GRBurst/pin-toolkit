@@ -28,9 +28,11 @@ let
     (v: lib.stringLength v <= 64 && !looksSecret lib.id v);
   envOption = nullOpt envName;
   # `name[:port]` (pin_core::run::valid_gitlab_host, upper case allowed: the host
-  # is lowercased later); the port range is left to `config check`.
+  # is lowercased later), port 1..65535 with leading zeros as `u16` parses them;
+  # nix/checks.nix compares it with the schema's `gitlab-host` pattern.
   labelRe = "[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?";
-  gitlabHost = lib.types.addCheck (lib.types.strMatching "${labelRe}(\\.${labelRe})*(:[0-9]+)?")
+  portRe = "0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])";
+  gitlabHost = lib.types.addCheck (lib.types.strMatching "${labelRe}(\\.${labelRe})*(:${portRe})?")
     (v: !looksSecret lib.toLower v);
   nullOpt = type: description: lib.mkOption { type = lib.types.nullOr type; default = null; inherit description; };
   # unset (null) keys and empty tables are not written

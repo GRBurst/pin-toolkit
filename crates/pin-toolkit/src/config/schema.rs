@@ -11,7 +11,7 @@ use schemars::transform::transform_subschemas;
 use schemars::{Schema, SchemaGenerator, json_schema};
 use serde_json::{Map, Value, json};
 
-use super::value::{ENV_NAME_MAX, SECRET_PREFIXES};
+use super::value::{ENV_NAME_MAX, HOST_PATTERN, SECRET_PREFIXES};
 
 /// Which config file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +92,12 @@ fn metadata(k: &Key) -> Map<String, Value> {
         }
         Kind::AbsPath => {
             m.insert("pattern".into(), "^/".into());
+        }
+        // K final review N3: the host grammar and the secret prefixes of
+        // value::host.
+        Kind::Host => {
+            m.insert("pattern".into(), HOST_PATTERN.into());
+            m.insert("x-pin-secret-prefixes".into(), json!(SECRET_PREFIXES));
         }
         _ => {}
     }
@@ -290,6 +296,51 @@ mod tests {
         }
     }
 
+    /// Hosts the `gitlab-host` pattern must judge as `valid_gitlab_host`
+    /// does (both outcomes, every port bound).
+    const HOST_SAMPLES: &[&str] = &[
+        "gitlab.com",
+        "GitLab.Example.com:8443",
+        "localhost",
+        "1.2.3.4",
+        "a",
+        "a-b.c",
+        "h:1",
+        "h:9999",
+        "h:10000",
+        "h:59999",
+        "h:60000",
+        "h:64999",
+        "h:65000",
+        "h:65499",
+        "h:65500",
+        "h:65529",
+        "h:65530",
+        "h:65535",
+        "h:065535",
+        "h:0080",
+        "h:0",
+        "h:000",
+        "h:65536",
+        "h:70000",
+        "h:99999",
+        "h:",
+        "h:+80",
+        "h:1:2",
+        "https://gitlab.com",
+        "gitlab.com/",
+        "-a.com",
+        "a-.com",
+        "a..b",
+        "a.",
+        ".a",
+        "",
+        "a b",
+        "a_b.com",
+        "\u{e4}.com",
+        "user@gitlab.com",
+    ];
+
     /// K.T18 (D115, M6): ∀ resolved key: description, default, bounds,
     /// enum and the `x-pin-*` fields come from its registry row; `*-env`
     /// names carry the secret check of `value.rs`.
@@ -363,6 +414,14 @@ mod tests {
                     }
                     if k.kind == Kind::AbsPath {
                         for (v, ok) in [("/etc/ca.pem", true), ("ca.pem", false), ("", false)] {
+                            assert_eq!(pattern(v), ok, "{at}: {v:?}");
+                        }
+                    }
+                    // K final review N3: `gitlab-host` is `name[:port]`.
+                    if k.kind == Kind::Host {
+                        assert_eq!(s["x-pin-secret-prefixes"], json!(SECRET_PREFIXES), "{at}");
+                        for v in HOST_SAMPLES {
+                            let ok = pin_core::run::valid_gitlab_host(v);
                             assert_eq!(pattern(v), ok, "{at}: {v:?}");
                         }
                     }

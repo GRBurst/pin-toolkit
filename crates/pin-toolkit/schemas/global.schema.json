@@ -411,6 +411,7 @@
     "gitlab-host": {
       "default": "gitlab.com",
       "description": "Primary GitLab host (else the GITLAB_URI host, else CI_SERVER_HOST)",
+      "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$",
       "type": "string",
       "x-pin-class": "credential",
       "x-pin-env": "PIN_TOOLKIT_GITLAB_HOST",
@@ -422,7 +423,22 @@
         "env",
         "cli"
       ],
-      "x-pin-merge": "last"
+      "x-pin-merge": "last",
+      "x-pin-secret-prefixes": [
+        "glpat-",
+        "gldt-",
+        "glptt-",
+        "glrt-",
+        "gloas-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "dckr_pat_",
+        "dckr_oat_"
+      ]
     },
     "hosts": {
       "additionalProperties": {

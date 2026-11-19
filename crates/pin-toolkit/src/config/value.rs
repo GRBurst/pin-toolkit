@@ -73,6 +73,14 @@ pub fn parse_int(name: &str, v: &str, min: u64, max: u64) -> Result<u64, String>
     }
 }
 
+/// `pin_core::run::valid_gitlab_host` as a regex (ECMA-262 and POSIX ERE
+/// alike), for the schema and the HM module's check (K final review N3):
+/// dot-separated labels of ASCII letters, digits and inner `-`, and an
+/// optional port 1..=65535 (leading zeros allowed, as `u16` parses them).
+pub const HOST_PATTERN: &str = "^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\
+     (\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\
+     (:0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$";
+
 /// A GitLab host (`name[:port]`, `pin_core::run::valid_gitlab_host`) that
 /// does not start with a [`SECRET_PREFIXES`] prefix, any case (security
 /// review N4: `glpat-…` is a valid DNS label).
