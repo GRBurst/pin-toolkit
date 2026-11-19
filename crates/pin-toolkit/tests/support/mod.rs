@@ -14,11 +14,27 @@ use pin_toolkit::{Output, Process, execute};
 
 /// A fresh scratch repo `.tmp/{name}-{pid}/` with an empty `.git/`.
 pub fn repo(name: &str) -> PathBuf {
-    let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(".tmp/{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = group(name);
     std::fs::create_dir_all(dir.join(".git")).unwrap();
     dir
+}
+
+/// A fresh scratch folder `.tmp/{name}-{pid}/` WITHOUT `.git/`: a loose
+/// folder for runs through [`run_group`] (whose `.git` lookups stop at
+/// [`ceiling`]). The ceiling stops only the toolkit's own `.git` lookups;
+/// the `ignore` crate (`parents`, `require_git`) still sees this
+/// repository, so its own `.gitignore` applies here but not in a real
+/// loose folder — no test may depend on it.
+pub fn group(name: &str) -> PathBuf {
+    let dir = ceiling().join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// `$CARGO_MANIFEST_DIR/.tmp`: the `git_ceiling` of [`run_group`].
+pub fn ceiling() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(".tmp")
 }
 
 /// Write `text` to `root/rel` (parents created).
@@ -52,15 +68,32 @@ pub async fn run_tuned(
     vars: &[(&str, &str)],
     tune: impl FnOnce(&mut ResolverEnv),
 ) -> Output {
-    execute(
-        Process {
-            args: args(argv),
-            env: env(vars),
-            cwd: cwd.to_path_buf(),
-        },
-        tune,
-    )
-    .await
+    execute(process(cwd, argv, vars), tune).await
+}
+
+/// [`run_tuned`] with `.git` lookups stopped at [`ceiling`] (D162), so a
+/// [`group`] folder is loose.
+pub async fn run_group(
+    cwd: &Path,
+    argv: &[&str],
+    vars: &[(&str, &str)],
+    tune: impl FnOnce(&mut ResolverEnv),
+) -> Output {
+    let p = Process {
+        git_ceiling: Some(ceiling()),
+        ..process(cwd, argv, vars)
+    };
+    execute(p, tune).await
+}
+
+/// The process of `argv` in `cwd` with the env map `vars`, no seams.
+fn process(cwd: &Path, argv: &[&str], vars: &[(&str, &str)]) -> Process {
+    Process {
+        args: args(argv),
+        env: env(vars),
+        cwd: cwd.to_path_buf(),
+        git_ceiling: None,
+    }
 }
 
 /// Resolvers pointed at fakes: registry hosts `docker.io` and `ghcr.io` →

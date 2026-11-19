@@ -38,6 +38,11 @@ pub struct Process {
     pub args: Vec<OsString>,
     pub env: BTreeMap<String, String>,
     pub cwd: PathBuf,
+    /// Test seam (D162): `.git` lookups never test this directory or an
+    /// ancestor of it, so a test folder inside this repository can be a
+    /// loose folder. [`Process::from_os`] sets `None`; no flag or
+    /// environment variable reaches it.
+    pub git_ceiling: Option<PathBuf>,
 }
 
 impl Process {
@@ -50,6 +55,7 @@ impl Process {
                 .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
                 .collect(),
             cwd: std::env::current_dir()?,
+            git_ceiling: None,
         })
     }
 }
@@ -180,7 +186,12 @@ async fn run_mode(
         out.stdout = render(if global { Scope::Global } else { Scope::Repo });
         return Ok(());
     }
-    let root = walk::git_root(&p.cwd).unwrap_or_else(|| p.cwd.clone());
+    let ceiling = p.git_ceiling.as_deref();
+    // Normalised like `Input.project`: a cwd spelled with `..` cannot split
+    // the start project (review L13).
+    let root = walk::normalize(
+        &walk::git_root_below(&p.cwd, ceiling, |x| x.exists()).unwrap_or_else(|| p.cwd.clone()),
+    );
     let loaded = config::load_sources(p, &root, cli)?;
     let eff = &loaded.eff;
     // Before any work: an invalid `CI_SERVER_HOST`/`GITLAB_URI` is fatal
@@ -256,7 +267,7 @@ async fn run_mode(
         from_root: cli.opts.repo_root,
         gitignore: eff.gitignore,
     };
-    let found = walk::inputs(&p.cwd, &root, cli.paths(), opts);
+    let found = walk::inputs_in(&p.cwd, &root, cli.paths(), opts, ceiling);
     for w in &found.warnings {
         out.stderr
             .push_str(&format!("pin-toolkit: warning: {}\n", escape(w)));

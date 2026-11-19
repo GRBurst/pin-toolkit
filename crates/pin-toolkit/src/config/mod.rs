@@ -1693,6 +1693,7 @@ mod tests {
             args,
             env,
             cwd: root.to_path_buf(),
+            git_ceiling: None,
         };
         load_sources(&p, root, &cli)
     }
@@ -1706,6 +1707,7 @@ mod tests {
             args,
             env: env_of(vars),
             cwd: root.to_path_buf(),
+            git_ceiling: None,
         };
         let loaded = load_sources(&p, root, &cli).unwrap();
         repo_bypassed(&p, root, &cli, &loaded.layers)
@@ -1833,6 +1835,7 @@ mod tests {
             args,
             env: env_of(&[("XDG_CONFIG_HOME", xdg.as_str())]),
             cwd: root.clone(),
+            git_ceiling: None,
         };
         let loaded = load_sources(&p, &root, &cli).unwrap();
         assert_eq!(load(&p, &root, &cli), Ok(loaded.eff));

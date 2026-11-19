@@ -13,19 +13,32 @@ use crate::config::Fatal;
 
 /// The first ancestor of `cwd` (incl.) that contains a `.git` entry.
 pub fn git_root(cwd: &Path) -> Option<PathBuf> {
-    git_root_with(cwd, |p| p.exists())
+    git_root_below(cwd, None, |p| p.exists())
 }
 
-/// [`git_root`] with the existence check injected (tests).
-fn git_root_with(cwd: &Path, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    cwd.ancestors()
-        .find(|a| exists(&a.join(".git")))
+/// The innermost of `dir` and its ancestors holding a `.git` entry (any
+/// type, P §5.1 / PD1), never testing `ceiling` or an ancestor of it (D162).
+pub fn git_root_below(
+    dir: &Path,
+    ceiling: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    dir.ancestors()
+        .take_while(|d| ceiling.is_none_or(|c| !c.starts_with(d)))
+        .find(|d| exists(&d.join(".git")))
         .map(Path::to_path_buf)
+}
+
+/// The `.git` entry `git` may be tested: its directory is neither
+/// `ceiling` nor an ancestor of it.
+pub(crate) fn below(ceiling: Option<&Path>, git: &Path) -> bool {
+    git.parent()
+        .is_some_and(|d| ceiling.is_none_or(|c| !c.starts_with(d)))
 }
 
 /// Lexical normalisation: drops `.`, pops on `..` (never above `/`); no
 /// file-system access (PR-M9).
-fn normalize(p: &Path) -> PathBuf {
+pub(crate) fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
@@ -196,7 +209,20 @@ impl Default for WalkOpts {
 /// file are all its ancestors), so the claim does not depend on argument
 /// order. Sorted by display.
 pub fn inputs(cwd: &Path, root: &Path, paths: &[PathBuf], opts: WalkOpts) -> Inputs {
-    inputs_with(cwd, root, paths, opts, |p| p.exists())
+    inputs_in(cwd, root, paths, opts, None)
+}
+
+/// [`inputs`] whose `.git` lookups stop below `ceiling` (test seam, D162).
+pub fn inputs_in(
+    cwd: &Path,
+    root: &Path,
+    paths: &[PathBuf],
+    opts: WalkOpts,
+    ceiling: Option<&Path>,
+) -> Inputs {
+    inputs_with(cwd, root, paths, opts, move |g| {
+        below(ceiling, g) && g.exists()
+    })
 }
 
 /// [`inputs`] with the `.git` existence check injected (tests).
@@ -213,7 +239,7 @@ fn inputs_with(
         if dir.starts_with(&root) {
             root.clone()
         } else {
-            git_root_with(dir, &exists).unwrap_or_else(|| dir.to_path_buf())
+            git_root_below(dir, None, &exists).unwrap_or_else(|| dir.to_path_buf())
         }
     };
     let mut found = Inputs::default();
@@ -698,19 +724,32 @@ mod tests {
 
     #[test]
     fn no_git_root_falls_back_to_cwd() {
-        assert_eq!(git_root_with(Path::new("/a/b"), |_| false), None);
+        assert_eq!(git_root_below(Path::new("/a/b"), None, |_| false), None);
         assert_eq!(
-            git_root_with(Path::new("/a/b"), |p| p == Path::new("/a/.git")),
+            git_root_below(Path::new("/a/b"), None, |p| p == Path::new("/a/.git")),
             Some(PathBuf::from("/a"))
         );
         let root = tree("no_git_root_falls_back_to_cwd");
         let cwd = root.join("ci");
-        let walked = inputs(&cwd, &cwd, &[], WalkOpts::default()).files;
+        let walked = inputs_in(&cwd, &cwd, &[], WalkOpts::default(), Some(&root)).files;
         let shown: Vec<_> = walked
             .iter()
             .map(|i| (i.display.as_str(), i.rel.as_deref()))
             .collect();
         assert_eq!(shown, [(".gitlab-ci.yml", Some(".gitlab-ci.yml"))]);
+    }
+
+    /// D162, review L2: the ceiling and its ancestors are never tested; an
+    /// unrelated ceiling changes nothing.
+    #[test]
+    fn ceiling_stops_lookup() {
+        let dir = Path::new("/a/b/c");
+        let only_a = |p: &Path| p == Path::new("/a/.git");
+        let root = |ceiling: Option<&str>| git_root_below(dir, ceiling.map(Path::new), only_a);
+        assert_eq!(root(None), Some(PathBuf::from("/a")));
+        assert_eq!(root(Some("/x")), Some(PathBuf::from("/a")));
+        assert_eq!(root(Some("/a/b")), None);
+        assert_eq!(root(Some("/a/b/c")), None);
     }
 
     #[test]
