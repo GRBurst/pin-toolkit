@@ -146,7 +146,7 @@ pub fn is_image_key(k: &str) -> bool {
 
 /// Every image of a values file, sorted by (line, start). `Err`: the file
 /// does not parse (§6.9).
-pub fn discover(text: &str, _tag_digest: bool) -> Result<Vec<ValuesTarget>, ScanError> {
+pub fn discover(text: &str, tag_digest: bool) -> Result<Vec<ValuesTarget>, ScanError> {
     let nodes = yaml::scan(
         text,
         ScanOpts {
@@ -168,7 +168,7 @@ pub fn discover(text: &str, _tag_digest: bool) -> Result<Vec<ValuesTarget>, Scan
         }
     }
     for g in Group::of(&nodes).values() {
-        found.extend(map_target(text, &lines, g));
+        found.extend(map_target(text, &lines, g, tag_digest));
     }
     found.sort_by_key(|(start, _)| *start);
     Ok(found.into_iter().map(|(_, t)| t).collect())
@@ -242,6 +242,8 @@ const REPOSITORY: usize = 1;
 const TAG: usize = 2;
 const VERSION: usize = 3;
 const DIGEST: usize = 4;
+const SHA: usize = 5;
+const IMAGE_DIGEST: usize = 6;
 
 impl<'a> Group<'a> {
     /// Group the nodes `[.., Key(image key), Key(field)]` by their mapping.
@@ -286,35 +288,97 @@ fn position(lines: &LineIndex, n: &Node) -> Option<(usize, usize)> {
     }
 }
 
+/// 64 lowercase hex characters: a bare sha256 (D146).
+fn is_hex64(v: &str) -> bool {
+    v.len() == 64 && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn field(s: &ScalarRef) -> Field {
+    Field {
+        line: s.line,
+        span: s.span.clone(),
+        value: s.value.clone(),
+        style: s.style,
+        anchor: s.anchor,
+    }
+}
+
+/// The skip reason of the digest keys that comes before the tag check:
+/// `imageDigest`, `digest` and `sha` together, a `sha` that is no bare hex.
+fn digest_defect(g: &Group) -> Option<&'static str> {
+    if g.0[IMAGE_DIGEST].is_some() {
+        Some("unsupported digest key: imageDigest")
+    } else if g.0[DIGEST].is_some() && g.0[SHA].is_some() {
+        Some("several digest keys")
+    } else if matches!(g.0[SHA], Some(Node::Scalar(s)) if !is_null(s) && !is_hex64(&s.value)) {
+        Some("sha is not 64 lowercase hex")
+    } else {
+        None
+    }
+}
+
+/// The digest key to write: `Ok(None)` without one. `Err`: a skip reason
+/// (a tag digest next to the key; a flow null has no insertion point, D140).
+fn digest_slot(
+    g: &Group,
+    tag_has_digest: bool,
+) -> Result<Option<(DigestSlot, DigestForm)>, &'static str> {
+    let key = match (g.0[DIGEST], g.0[SHA]) {
+        (Some(Node::Scalar(d)), _) => (d, DigestForm::Prefixed),
+        (_, Some(Node::Scalar(d))) => (d, DigestForm::BareHex),
+        _ => return Ok(None),
+    };
+    if tag_has_digest {
+        return Err("digest in tag and digest key");
+    }
+    let slot = match (key.0.span.is_empty(), key.0.insert_at) {
+        (false, _) => DigestSlot::Token(field(key.0)),
+        (true, Some(at)) => DigestSlot::Insert { at },
+        (true, None) => return Err("empty digest key in flow mapping"),
+    };
+    Ok(Some((slot, key.1)))
+}
+
 /// The H3 target of a group (§F.7 order) with the start byte of its
 /// repository, `None` when there is no non-empty repository (M25) or no
 /// position to report at.
-fn map_target(text: &str, lines: &LineIndex, g: &Group) -> Option<(usize, ValuesTarget)> {
+fn map_target(
+    text: &str,
+    lines: &LineIndex,
+    g: &Group,
+    tag_digest: bool,
+) -> Option<(usize, ValuesTarget)> {
     let repository = g.0[REPOSITORY]?;
     if matches!(repository, Node::Scalar(s) if is_null(s)) {
         return None;
     }
     let tag_field = if g.0[TAG].is_some() { TAG } else { VERSION };
-    let used: Vec<&Node> = [REPOSITORY, REGISTRY, tag_field, DIGEST]
+    let used: Vec<&Node> = [REPOSITORY, REGISTRY, tag_field, DIGEST, SHA]
         .iter()
         .filter_map(|&i| g.0[i])
         .collect();
     let (line, start) = used.iter().find_map(|n| position(lines, n))?;
     let part = |i: usize| g.0[i].and_then(|n| part_text(text, n));
-    let (registry, repo, tag, digest) = (
-        part(REGISTRY),
-        part(REPOSITORY),
-        part(tag_field),
-        part(DIGEST),
-    );
+    let (registry, repo, tag) = (part(REGISTRY), part(REPOSITORY), part(tag_field));
+    // `sha` is bare hex: its digest part is `sha256:<hex>` (D146)
+    let sha = match g.0[SHA] {
+        Some(Node::Scalar(s)) if !s.templated && is_hex64(&s.value) => {
+            Some(format!("sha256:{}", s.value))
+        }
+        _ => None,
+    };
+    let digest = part(DIGEST).or(sha);
     let scalars = || {
-        used.iter().filter_map(|n| {
-            if let Node::Scalar(s) = n {
-                Some(s)
-            } else {
-                None
-            }
+        used.iter().filter_map(|n| match n {
+            Node::Scalar(s) => Some(s),
+            _ => None,
         })
+    };
+    let tag_has_digest = tag.as_deref().is_some_and(|t| t.contains('@'));
+    // the tag shows as written: a digest key next to it is not part of it
+    let partial = || {
+        let digest = digest.as_deref().filter(|_| !tag_has_digest);
+        compose_partial(registry.as_deref(), repo.as_deref(), tag.as_deref(), digest)
     };
     let skip = |reference: String, reason: &'static str| {
         Some((
@@ -328,14 +392,6 @@ fn map_target(text: &str, lines: &LineIndex, g: &Group) -> Option<(usize, Values
             },
         ))
     };
-    let partial = || {
-        compose_partial(
-            registry.as_deref(),
-            repo.as_deref(),
-            tag.as_deref(),
-            digest.as_deref(),
-        )
-    };
     if scalars().any(|s| s.templated) {
         return skip(partial(), "templated");
     }
@@ -348,27 +404,25 @@ fn map_target(text: &str, lines: &LineIndex, g: &Group) -> Option<(usize, Values
     if scalars().any(|s| text[s.span.clone()].contains('\n')) {
         return skip(partial(), "multi-line scalar");
     }
+    if let Some(reason) = digest_defect(g) {
+        return skip(partial(), reason);
+    }
     let (Some(Node::Scalar(tag_scalar)), Some(tag), Some(repo)) = (g.0[tag_field], &tag, &repo)
     else {
         return skip(partial(), NO_TAG);
     };
+    let key = match digest_slot(g, tag_has_digest) {
+        Ok(key) => key,
+        Err(reason) => return skip(partial(), reason),
+    };
+    if key.is_none() && !tag_has_digest && !tag_digest {
+        return skip(partial(), "no digest key");
+    }
     let reference = compose(registry.as_deref(), repo, tag, digest.as_deref());
     if ImageRef::parse(&reference).is_err() {
         return skip(reference, "unparseable reference");
     }
-    let field = |s: &ScalarRef| Field {
-        line: s.line,
-        span: s.span.clone(),
-        value: s.value.clone(),
-        style: s.style,
-        anchor: s.anchor,
-    };
-    let write = match g.0[DIGEST] {
-        Some(Node::Scalar(d)) => {
-            Write::DigestKey(DigestSlot::Token(field(d)), DigestForm::Prefixed)
-        }
-        _ => Write::Tag,
-    };
+    let write = key.map_or(Write::Tag, |(slot, form)| Write::DigestKey(slot, form));
     let map = ImageMap {
         line,
         registry,
@@ -1455,5 +1509,456 @@ mod tests {
             matches!(&got[..], [ValuesTarget::Map(m)] if m.reference == "nginx:1" && m.registry.is_none()),
             "{got:?}"
         );
+    }
+
+    // ---- T10: digest slot and the remaining reasons ----
+
+    /// `repository: nginx`, `tag: "1.25"` and `lines` below `image:`.
+    fn with_tag(lines: &str) -> String {
+        nginx(&format!("  tag: \"1.25\"\n{lines}"))
+    }
+
+    /// The expected map of a `with_tag` text.
+    fn tagged(t: &str, reference: &str, write: Write) -> ValuesTarget {
+        let tag = field(t, "\"1.25\"", "1.25", Style::Double);
+        image_map(t, None, ("nginx", "nginx"), tag, reference, write)
+    }
+
+    fn token(t: &str, needle: &str, value: &str, style: Style, form: DigestForm) -> Write {
+        Write::DigestKey(DigestSlot::Token(field(t, needle, value, style)), form)
+    }
+
+    fn insert_after(t: &str, key: &str, form: DigestForm) -> Write {
+        let at = at(t, key) + key.len();
+        Write::DigestKey(DigestSlot::Insert { at }, form)
+    }
+
+    /// §D rows M4–M7, M16a–M16c, M18: a digest key is filled or checked.
+    #[test]
+    fn digest_slot_table() {
+        use DigestForm::{BareHex, Prefixed};
+        let (d, other) = (
+            format!("sha256:{}", hex('a')),
+            format!("sha256:{}", hex('b')),
+        );
+        let with_d = format!("nginx:1.25@{d}");
+        // M4–M6: an empty digest is a slot, nothing is appended to the reference
+        let t = with_tag("  digest: \"\"\n");
+        assert_eq!(
+            found(&t),
+            vec![tagged(
+                &t,
+                "nginx:1.25",
+                token(&t, "\"\"", "", Style::Double, Prefixed)
+            )]
+        );
+        let t = with_tag("  digest:   # c\n");
+        assert_eq!(
+            found(&t),
+            vec![tagged(
+                &t,
+                "nginx:1.25",
+                insert_after(&t, "digest:", Prefixed)
+            )]
+        );
+        let t = with_tag("  digest:\n");
+        assert_eq!(
+            found(&t),
+            vec![tagged(
+                &t,
+                "nginx:1.25",
+                insert_after(&t, "digest:", Prefixed)
+            )]
+        );
+        for null in ["~", "null", "Null", "NULL"] {
+            let t = with_tag(&format!("  digest: {null}\n"));
+            assert_eq!(
+                found(&t),
+                vec![tagged(
+                    &t,
+                    "nginx:1.25",
+                    token(&t, null, null, Style::Plain, Prefixed)
+                )],
+                "{null}"
+            );
+        }
+        // M7: a digest, current or stale, is part of the reference
+        for (digest, token_text) in [(&d, d.clone()), (&other, format!("'{other}'"))] {
+            let t = with_tag(&format!("  digest: {token_text}\n"));
+            let style = if token_text.starts_with('\'') {
+                Style::Single
+            } else {
+                Style::Plain
+            };
+            assert_eq!(
+                found(&t),
+                vec![tagged(
+                    &t,
+                    &format!("nginx:1.25@{digest}"),
+                    token(&t, &token_text, digest, style, Prefixed)
+                )]
+            );
+        }
+        // M16a: kube-prometheus-stack, `sha` is bare hex
+        let t = "image:\n  registry: quay.io\n  repository: prometheus/alertmanager\n  tag: v0.28.1\n  sha: \"\"\n";
+        let want = image_map(
+            t,
+            Some("quay.io"),
+            ("prometheus/alertmanager", "prometheus"),
+            field(t, "v0.28.1", "v0.28.1", Style::Plain),
+            "quay.io/prometheus/alertmanager:v0.28.1",
+            token(t, "\"\"", "", Style::Double, BareHex),
+        );
+        assert_eq!(found(t), vec![want]);
+        // M16b: null `sha`
+        let t = with_tag("  sha:   # c\n");
+        assert_eq!(
+            found(&t),
+            vec![tagged(&t, "nginx:1.25", insert_after(&t, "sha:", BareHex))]
+        );
+        let t = with_tag("  sha: ~\n");
+        assert_eq!(
+            found(&t),
+            vec![tagged(
+                &t,
+                "nginx:1.25",
+                token(&t, "~", "~", Style::Plain, BareHex)
+            )]
+        );
+        let t = with_tag("  sha: ''\n");
+        assert_eq!(
+            found(&t),
+            vec![tagged(
+                &t,
+                "nginx:1.25",
+                token(&t, "''", "", Style::Single, BareHex)
+            )]
+        );
+        // M16c: 64 hex, current or stale; written as the `@sha256:` digest of the reference
+        for style in [Style::Plain, Style::Double] {
+            let t = with_tag(&format!(
+                "  sha: {}\n",
+                if style == Style::Plain {
+                    hex('a')
+                } else {
+                    format!("\"{}\"", hex('a'))
+                }
+            ));
+            let tok = if style == Style::Plain {
+                hex('a')
+            } else {
+                format!("\"{}\"", hex('a'))
+            };
+            assert_eq!(
+                found(&t),
+                vec![tagged(
+                    &t,
+                    &with_d,
+                    token(&t, &tok, &hex('a'), style, BareHex)
+                )]
+            );
+        }
+        // M18: a tag digest and no digest key: the tag form, with or without the option
+        let t = with_tag("").replace("\"1.25\"", &format!("\"1.25@{d}\""));
+        let want = image_map(
+            &t,
+            None,
+            ("nginx", "nginx"),
+            field(
+                &t,
+                &format!("\"1.25@{d}\""),
+                &format!("1.25@{d}"),
+                Style::Double,
+            ),
+            &with_d,
+            Write::Tag,
+        );
+        assert_eq!(found(&t), vec![want.clone()]);
+        assert_eq!(discover(&t, false).unwrap(), vec![want]);
+        // flow: a digest with a value is a slot, a null digest has no insertion point
+        let t = "image: {repository: nginx, tag: \"1.25\", digest: \"\"}\n";
+        assert_eq!(
+            found(t),
+            vec![tagged(
+                t,
+                "nginx:1.25",
+                token(t, "\"\"", "", Style::Double, Prefixed)
+            )]
+        );
+    }
+
+    /// The skip reasons of the digest keys (M16, M16d, M16e, M17, M20b).
+    #[test]
+    fn digest_key_skips() {
+        let (d, hex_a) = (format!("sha256:{}", hex('a')), hex('a'));
+        let upper = hex('a').to_uppercase();
+        let sha_bad = "sha is not 64 lowercase hex";
+        let image_digest = "unsupported digest key: imageDigest";
+        let in_tag = "digest in tag and digest key";
+        let rows: Vec<(String, &str, String)> = vec![
+            (
+                with_tag(&format!("  imageDigest: {d}\n")),
+                image_digest,
+                "nginx:1.25".into(),
+            ),
+            (
+                with_tag("  imageDigest:\n"),
+                image_digest,
+                "nginx:1.25".into(),
+            ),
+            (
+                with_tag("  imageDigest: \"\"\n"),
+                image_digest,
+                "nginx:1.25".into(),
+            ),
+            (
+                with_tag(&format!("  sha: {d}\n")),
+                sha_bad,
+                "nginx:1.25".into(),
+            ),
+            (
+                with_tag(&format!("  sha: {upper}\n")),
+                sha_bad,
+                "nginx:1.25".into(),
+            ),
+            (with_tag("  sha: abc\n"), sha_bad, "nginx:1.25".into()),
+            (
+                with_tag(&format!("  digest: {d}\n  sha: \"\"\n")),
+                "several digest keys",
+                format!("nginx:1.25@{d}"),
+            ),
+            (
+                with_tag(&format!("  sha: {hex_a}\n  digest: {d}\n")),
+                "several digest keys",
+                format!("nginx:1.25@{d}"),
+            ),
+        ];
+        for (t, reason, reference) in rows {
+            assert_eq!(
+                found(&t),
+                vec![skipped_map(&t, "nginx", &reference, reason)],
+                "{t:?}"
+            );
+        }
+        // M17: a tag digest next to any digest key, the tag shows as written
+        let tagged_d = format!("1.25@{d}");
+        for lines in [
+            format!("  digest: {d}\n"),
+            "  digest: \"\"\n".to_string(),
+            "  digest:\n".to_string(),
+            "  sha: \"\"\n".to_string(),
+            format!("  sha: {hex_a}\n"),
+        ] {
+            let t = nginx(&format!("  tag: \"{tagged_d}\"\n{lines}"));
+            assert_eq!(
+                found(&t),
+                vec![skipped_map(
+                    &t,
+                    "nginx",
+                    &format!("nginx:{tagged_d}"),
+                    in_tag
+                )],
+                "{t:?}"
+            );
+        }
+        // M20b: a flow null has no insertion point
+        for t in [
+            "image: {repository: nginx, tag: \"1.25\", digest: }\n",
+            "image: {repository: nginx, tag: \"1.25\", sha}\n",
+        ] {
+            assert_eq!(
+                found(t),
+                vec![skipped_map(
+                    t,
+                    "nginx",
+                    "nginx:1.25",
+                    "empty digest key in flow mapping"
+                )],
+                "{t:?}"
+            );
+        }
+    }
+
+    /// §G.5 rows with whether the `tag-digest` option changes the result
+    /// (D142: only a map without a digest key and without a tag digest).
+    fn map_corpus() -> Vec<(String, bool)> {
+        let d = format!("sha256:{}", hex('a'));
+        let flow = |f: &str| format!("image: {{repository: nginx, {f}}}\n");
+        let mut rows: Vec<(String, bool)> = vec![
+            (nginx("  tag: \"1.25\"\n"), true),
+            (nginx("  tag: 1.20\n"), true),
+            (nginx("  tag: '1.25'\n"), true),
+            (nginx("  version: 1.2.3\n"), true),
+            (nginx("  version: \"2\"\n  tag: \"1\"\n"), true),
+            (flow("tag: \"1.25\""), true),
+            (
+                "image:\n  registry: ghcr.io\n  repository: org/app\n  tag: v1\n".into(),
+                true,
+            ),
+            (nginx(""), false),
+            (nginx("  tag: \"\"\n"), false),
+            (nginx("  tag: \"{{ .Chart.AppVersion }}\"\n"), false),
+            (nginx("  tag: |\n    1.25\n"), false),
+            (nginx("  tag: !custom 1\n"), false),
+            // without a digest key the option is checked before the reference parses
+            ("image:\n  repository: Nginx\n  tag: \"1\"\n".into(), true),
+            (with_tag("  imageDigest: x\n"), false),
+            (with_tag("  digest: \"\"\n"), false),
+            (with_tag("  digest:\n"), false),
+            (with_tag("  sha: \"\"\n"), false),
+            (with_tag(&format!("  digest: {d}\n")), false),
+            (with_tag(&format!("  sha: {}\n", hex('a'))), false),
+            (with_tag("  sha: abc\n"), false),
+            (with_tag(&format!("  digest: {d}\n  sha: \"\"\n")), false),
+            (nginx(&format!("  tag: \"1.25@{d}\"\n")), false),
+            (
+                nginx(&format!("  tag: \"1.25@{d}\"\n  digest: \"\"\n")),
+                false,
+            ),
+            (flow("tag: \"1.25\", digest: "), false),
+            (flow("tag: \"1.25\", digest: \"\""), false),
+        ];
+        rows.push((
+            "image: a:1\nl:\n  - image:\n      repository: b\n      tag: \"2\"\n".into(),
+            true,
+        ));
+        rows
+    }
+
+    /// P-tag-digest (T10, D142): the option changes exactly the maps without
+    /// a digest key and without a tag digest, to `no digest key`.
+    #[test]
+    fn tag_digest_off_table() {
+        for (t, changes) in map_corpus() {
+            let (on, off) = (discover(&t, true).unwrap(), discover(&t, false).unwrap());
+            assert_eq!(on != off, changes, "{t:?}");
+            if !changes {
+                continue;
+            }
+            for (a, b) in on.iter().zip(&off) {
+                let ValuesTarget::Skip {
+                    reference,
+                    old,
+                    reason,
+                    line,
+                    ..
+                } = b
+                else {
+                    assert_eq!(a, b, "{t:?}");
+                    continue;
+                };
+                assert_eq!(
+                    (reference, old, *reason),
+                    (reference, reference, "no digest key")
+                );
+                match a {
+                    ValuesTarget::Map(m) => {
+                        assert!(matches!(m.write, Write::Tag), "{t:?}");
+                        assert_eq!((&m.reference, m.line), (reference, *line));
+                    }
+                    ValuesTarget::Skip {
+                        reason, line: l, ..
+                    } => {
+                        assert_eq!((*reason, l), ("unparseable reference", line));
+                    }
+                    ValuesTarget::Inline { .. } => assert_eq!(a, b, "{t:?}"),
+                }
+            }
+        }
+        // the plain and the skipped row, spelled out (M15)
+        let t = nginx("  tag: \"1.25\"\n");
+        assert_eq!(
+            discover(&t, false).unwrap(),
+            vec![skipped_map(&t, "nginx", "nginx:1.25", "no digest key")]
+        );
+    }
+
+    /// D145: of two defects the earlier reason of §F.7 wins.
+    #[test]
+    fn reason_precedence() {
+        let d = format!("sha256:{}", hex('a'));
+        // (text, tag-digest option, reason, the pair)
+        let rows: Vec<(String, bool, &str)> = vec![
+            // templated, alias or tag
+            (
+                "x: &x \"1\"\nimage:\n  registry: \"{{ .r }}\"\n  repository: nginx\n  tag: *x\n"
+                    .into(),
+                true,
+                "templated",
+            ),
+            // alias or tag, block scalar
+            (
+                "x: &x \"1\"\nimage:\n  registry: |\n    r.io\n  repository: nginx\n  tag: *x\n"
+                    .into(),
+                true,
+                "alias or tag",
+            ),
+            // block scalar, multi-line scalar
+            (
+                "image:\n  registry: |\n    r.io\n  repository: nginx\n  tag: \"1.\n    25\"\n"
+                    .into(),
+                true,
+                "block scalar",
+            ),
+            // multi-line scalar, unsupported digest key
+            (
+                nginx("  tag: \"1.\n    25\"\n  imageDigest: x\n"),
+                true,
+                "multi-line scalar",
+            ),
+            // unsupported digest key, several digest keys
+            (
+                with_tag("  imageDigest: x\n  digest: \"\"\n  sha: \"\"\n"),
+                true,
+                "unsupported digest key: imageDigest",
+            ),
+            // several digest keys, sha is not hex
+            (
+                with_tag("  digest: \"\"\n  sha: abc\n"),
+                true,
+                "several digest keys",
+            ),
+            // sha is not hex, no tag
+            (nginx("  sha: abc\n"), true, "sha is not 64 lowercase hex"),
+            // no tag, empty digest key in flow mapping
+            (
+                "image: {repository: nginx, digest: }\n".into(),
+                true,
+                NO_TAG,
+            ),
+            // digest in tag and digest key, empty digest key in flow mapping
+            (
+                format!("image: {{repository: nginx, tag: \"1.25@{d}\", digest: }}\n"),
+                true,
+                "digest in tag and digest key",
+            ),
+            // digest in tag and digest key, unparseable reference
+            (
+                format!("image:\n  repository: Nginx\n  tag: \"1@{d}\"\n  digest: \"\"\n"),
+                true,
+                "digest in tag and digest key",
+            ),
+            // empty digest key in flow mapping, unparseable reference
+            (
+                "image: {repository: Nginx, tag: \"1\", digest: }\n".into(),
+                true,
+                "empty digest key in flow mapping",
+            ),
+            // no digest key, unparseable reference
+            (
+                "image:\n  repository: Nginx\n  tag: \"1\"\n".into(),
+                false,
+                "no digest key",
+            ),
+            // no tag, no digest key (the option off)
+            (nginx(""), false, NO_TAG),
+        ];
+        for (t, tag_digest, reason) in rows {
+            let got = discover(&t, tag_digest).unwrap();
+            assert!(
+                matches!(&got[..], [ValuesTarget::Skip { reason: r, .. }] if *r == reason),
+                "{t:?}: {got:?}"
+            );
+        }
     }
 }
