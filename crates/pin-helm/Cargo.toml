@@ -1,0 +1,17 @@
+[package]
+name = "pin-helm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+pin-core = { workspace = true, features = ["oci", "yaml"] }
+
+[dev-dependencies]
+pin-core = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+serde_json = { workspace = true }
+wiremock = { workspace = true }
+insta = { workspace = true }
+globset = { workspace = true }

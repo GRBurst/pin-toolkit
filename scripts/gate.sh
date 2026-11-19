@@ -62,10 +62,10 @@ grep -E '^test result' .tmp/gate-nd-test.log | awk '{p+=$4; f+=$6} END {print "t
 # D38: raw registry/GitLab clients unreachable from plugin and binary code
 # (dev-dependency features are not unified by `cargo check -p`), and no
 # normal/build dependency enables pin-core/test-support.
-step "D38 cargo check -p pin-gitlab-ci -p pin-toolkit" d38-check \
-  cargo check --locked -p pin-gitlab-ci -p pin-toolkit
+step "D38 cargo check -p pin-gitlab-ci -p pin-helm -p pin-toolkit" d38-check \
+  cargo check --locked -p pin-gitlab-ci -p pin-helm -p pin-toolkit
 # `cargo tree` itself failing is a FAIL too (M5d final L2): capture, then grep.
-for p in pin-gitlab-ci pin-toolkit; do
+for p in pin-gitlab-ci pin-helm pin-toolkit; do
   if ! t=$(cargo tree --locked -p "$p" -e normal,build -f '{p} {f}' 2> ".tmp/gate-d38-tree-$p.log"); then
     echo "FAIL  D38 cargo tree [$p]: cargo tree failed (.tmp/gate-d38-tree-$p.log)"
     tail -20 ".tmp/gate-d38-tree-$p.log"; fail=1
