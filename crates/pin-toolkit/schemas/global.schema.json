@@ -7,6 +7,7 @@
           "properties": {
             "ca-file": {
               "description": "Absolute path of a PEM CA bundle trusted for this host",
+              "pattern": "^/",
               "type": "string",
               "x-pin-class": "trust",
               "x-pin-flags": [],
@@ -34,6 +35,7 @@
             "token-env": {
               "description": "Env variable holding the GitLab token for this host (kind gitlab)",
               "maxLength": 64,
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
               "type": "string",
               "x-pin-class": "credential",
               "x-pin-flags": [],
@@ -86,6 +88,7 @@
             "password-env": {
               "description": "Env variable holding the password for this host (kind helm-repo)",
               "maxLength": 64,
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
               "type": "string",
               "x-pin-class": "credential",
               "x-pin-flags": [],
@@ -112,6 +115,7 @@
             "username-env": {
               "description": "Env variable holding the username for this host (kind helm-repo)",
               "maxLength": 64,
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
               "type": "string",
               "x-pin-class": "credential",
               "x-pin-flags": [],
@@ -148,6 +152,7 @@
           "properties": {
             "ca-file": {
               "description": "Absolute path of a PEM CA bundle trusted for this host",
+              "pattern": "^/",
               "type": "string",
               "x-pin-class": "trust",
               "x-pin-flags": [],

@@ -83,9 +83,15 @@ fn metadata(k: &Key) -> Map<String, Value> {
         Kind::Enum(values) => {
             m.insert("enum".into(), json!(values));
         }
+        // `pattern`s mirror value::env_name and the ca-file check (security
+        // review N5), so editors flag what the parser rejects.
         Kind::EnvName => {
+            m.insert("pattern".into(), "^[A-Za-z_][A-Za-z0-9_]*$".into());
             m.insert("maxLength".into(), ENV_NAME_MAX.into());
             m.insert("x-pin-secret-prefixes".into(), json!(SECRET_PREFIXES));
+        }
+        Kind::AbsPath => {
+            m.insert("pattern".into(), "^/".into());
         }
         _ => {}
     }
@@ -343,6 +349,22 @@ mod tests {
                     if k.kind == Kind::EnvName {
                         assert_eq!(s["maxLength"], 64, "{at}");
                         assert_eq!(s["x-pin-secret-prefixes"], json!(SECRET_PREFIXES), "{at}");
+                    }
+                    // Security review N5: editors flag what the parser rejects.
+                    let pattern = |v: &str| {
+                        let p = s["pattern"].as_str().expect(&at);
+                        regex::Regex::new(p).unwrap().is_match(v)
+                    };
+                    if k.kind == Kind::EnvName {
+                        for v in ["GITLAB_TOKEN", "_x9", "9X", "A-B", "", "A B"] {
+                            let ok = super::super::value::env_name("k", v).is_ok();
+                            assert_eq!(pattern(v), ok, "{at}: {v:?}");
+                        }
+                    }
+                    if k.kind == Kind::AbsPath {
+                        for (v, ok) in [("/etc/ca.pem", true), ("ca.pem", false), ("", false)] {
+                            assert_eq!(pattern(v), ok, "{at}: {v:?}");
+                        }
                     }
                     n += 1;
                 }

@@ -1121,6 +1121,7 @@ dependencies = [
  "pin-core",
  "pin-gitlab-ci",
  "rcgen",
+ "regex",
  "schemars",
  "serde",
  "serde_json",
