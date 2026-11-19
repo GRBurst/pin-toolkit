@@ -46,7 +46,7 @@ let
   trimmed = hmConfig { programs.pin-toolkit.plugins.gitlab-ci.enable = false; };
   # The bare module on stub options (HM's own evaluation only throws failed
   # assertions; this can read their messages and the generated file's recipe).
-  stubConfig = pkgs': extra:
+  stubEval = pkgs': extra:
     let
       stub = { options = {
         assertions = lib.mkOption { type = lib.types.listOf lib.types.raw; default = [ ]; };
@@ -54,9 +54,10 @@ let
         xdg.configFile = lib.mkOption { type = lib.types.attrsOf lib.types.raw; default = { }; };
       }; };
     in
-    (lib.evalModules {
+    lib.evalModules {
       modules = [ stub self.homeManagerModules.default { _module.args.pkgs = pkgs'; programs.pin-toolkit.enable = true; } extra ];
-    }).config;
+    };
+  stubConfig = pkgs': extra: (stubEval pkgs' extra).config;
   failedAssertions = extra:
     map (a: a.message) (lib.filter (a: !a.assertion) (stubConfig pkgs extra).assertions);
   # Evaluation of `settings` fails (a type or unknown-option error). builtins.tryEval
@@ -67,6 +68,65 @@ let
   # a build platform that cannot run the host's binaries (cross-built generation)
   noExec = pkgs // { stdenv = pkgs.stdenv // { buildPlatform = pkgs.stdenv.buildPlatform // { canExecute = _: false; }; }; };
   validated = pkgs': lib.hasInfix "config check" (stubConfig pkgs' { }).xdg.configFile."pin-toolkit/config.toml".source.buildCommand;
+  # The module's options against the committed global schema (K.T21b): the
+  # names, the integer bounds, the host kinds and the `*-env` secret rule. Every
+  # mismatch is listed; the hm-module check asserts there is none.
+  schema = lib.importJSON ../crates/pin-toolkit/schemas/global.schema.json;
+  settingsOptions = lib.removeAttrs ((stubEval pkgs { }).options.programs.pin-toolkit.settings.type.getSubOptions [ ]) [ "_module" ];
+  deref = p: if p ? "$ref" then schema."$defs".${lib.removePrefix "#/$defs/" p."$ref"} else p;
+  # leaf properties as { path, def }; `hosts` (additionalProperties) is a leaf
+  schemaLeaves = prefix: props: lib.concatLists (lib.mapAttrsToList
+    (n: p:
+      let d = deref p; in
+      if d ? properties then schemaLeaves (prefix ++ [ n ]) d.properties
+      else [ { path = prefix ++ [ n ]; def = d; } ])
+    props);
+  leaves = lib.filter (l: l.path != [ "version" ]) (schemaLeaves [ ] schema.properties);
+  dotted = lib.concatStringsSep ".";
+  hmNames = map (o: dotted o.loc) (lib.collect lib.isOption settingsOptions);
+  hostVariants = (deref schema.properties.hosts.additionalProperties).oneOf;
+  hostOptions = lib.removeAttrs (settingsOptions.hosts.type.getSubOptions [ ]) [ "_module" ];
+  hostWith = h: { programs.pin-toolkit.settings.hosts."h.example" = h; };
+  nameOf = n: lib.concatStrings (lib.genList (_: "a") (n - 1)) + "A";
+  hmMismatches =
+    lib.optional (lib.sort lib.lessThan (map (l: dotted l.path) leaves) != lib.sort lib.lessThan hmNames)
+      "option names differ: schema ${toString (map (l: dotted l.path) leaves)}, module ${toString hmNames}"
+    ++ lib.optional
+      (lib.sort lib.lessThan (lib.unique (lib.concatMap (v: lib.attrNames v.properties) hostVariants)) != lib.sort lib.lessThan (lib.attrNames hostOptions))
+      "host option names differ from the schema's host variants"
+    ++ lib.concatMap
+      (l:
+        let t = (lib.getAttrFromPath l.path settingsOptions).type; in
+        lib.optional (l.def ? minimum && l.def ? maximum && !(
+          t.check l.def.minimum && t.check l.def.maximum
+          && !t.check (l.def.minimum - 1) && !t.check (l.def.maximum + 1)))
+          "${dotted l.path}: bounds differ from ${toString l.def.minimum}..${toString l.def.maximum}")
+      (lib.filter (l: lib.hasAttrByPath l.path settingsOptions) leaves) # a missing option is reported by the names row
+    ++ lib.concatMap
+      (v:
+        lib.concatMap
+          (n:
+            let d = v.properties.${n}; in
+            lib.optionals (d ? x-pin-secret-prefixes)
+              (lib.concatMap
+                (p: lib.optional (!settingsFail (hostWith { kind = v.properties.kind.const; ${n} = p + "ABC"; }))
+                  "${n}: accepts the secret prefix ${p}")
+                d.x-pin-secret-prefixes
+              ++ lib.optional (settingsFail (hostWith { kind = v.properties.kind.const; ${n} = nameOf d.maxLength; }))
+                "${n}: rejects a name of ${toString d.maxLength} characters"
+              ++ lib.optional (!settingsFail (hostWith { kind = v.properties.kind.const; ${n} = nameOf (d.maxLength + 1); }))
+                "${n}: accepts a name of ${toString (d.maxLength + 1)} characters"))
+          (lib.attrNames v.properties))
+      hostVariants
+    ++ lib.concatMap
+      (k: lib.optional (settingsFail (hostWith { kind = k; })) "host kind ${k} rejected")
+      (lib.head hostVariants).properties.kind.enum
+    ++ lib.concatMap
+      (v: lib.optionals (v.properties ? ca-file) [
+        (lib.optionalString (settingsFail (hostWith { kind = v.properties.kind.const; ca-file = "/abs/ca.pem"; })) "ca-file: rejects an absolute path")
+        (lib.optionalString (!settingsFail (hostWith { kind = v.properties.kind.const; ca-file = "rel/ca.pem"; })) "ca-file: accepts a relative path")
+      ])
+      hostVariants;
   layout = pkgs.callPackage ./layout.nix { };
 in
 lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
@@ -93,6 +153,7 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
     assert lib.assertMsg (validated pkgs && !validated noExec) "config validated by the binary only when the build platform can run it";
     assert lib.assertMsg (lib.any (lib.hasInfix "has no `.override`") (failedAssertions { programs.pin-toolkit.package = pkgs.runCommand "w" { passthru.plugins = pkg.passthru.plugins; } "mkdir $out"; programs.pin-toolkit.plugins.gitlab-ci.enable = false; })) "package without .override and a disabled plugin: assertion message";
     assert lib.assertMsg (failedAssertions { programs.pin-toolkit.package = pkgs.runCommand "w" { passthru.plugins = pkg.passthru.plugins; } "mkdir $out"; } == [ ]) "package without .override with every plugin enabled: fine";
+    assert lib.assertMsg (lib.filter (m: m != "") hmMismatches == [ ]) "HM options differ from the global schema: ${lib.concatStringsSep "; " (lib.filter (m: m != "") hmMismatches)}";
     # the module system rejects what is not in the closed global set (K.T21a)
     assert lib.assertMsg (settingsFail { programs.pin-toolkit.settings.pin.update = true; }) "settings.pin (repo-only table): unknown option";
     assert lib.assertMsg (settingsFail { programs.pin-toolkit.settings.update = { enabled = true; }; }) "the old `update` table (repo-only): unknown option";
