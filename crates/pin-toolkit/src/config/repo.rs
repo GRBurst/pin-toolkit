@@ -302,14 +302,17 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
     Ok(layer)
 }
 
-/// `` `{name}` `` when `name` is id-shaped (`[a-z0-9-]{1,32}`), else
-/// nothing: env and flag values may hold a pasted token or a forged
-/// line, which is never echoed (security review N2).
+/// `` `{name}` `` when `name` is id-shaped (`[a-z0-9-]{1,32}`) and does
+/// not start with a secret prefix (`value::looks_like_secret`, K final
+/// review N1: `glpat-…` is id-shaped), else nothing: env and flag values
+/// may hold a pasted token or a forged line, which is never echoed
+/// (security review N2).
 fn quoted_id(name: &str) -> String {
     let id_shaped = (1..=32).contains(&name.len())
         && name
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !value::looks_like_secret(name);
     if id_shaped {
         format!(" `{name}`")
     } else {

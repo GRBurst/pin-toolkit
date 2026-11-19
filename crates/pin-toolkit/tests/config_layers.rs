@@ -329,6 +329,13 @@ async fn only_and_subcommand_rules() {
             2,
             format!("pin-toolkit: unknown plugin {known}\n"),
         ),
+        // K final review N1: id-shaped, but a secret prefix (`glpat-`).
+        (
+            &["pin-toolkit", "--only", "glpat-abcdefghij0123456789"],
+            &[],
+            2,
+            format!("pin-toolkit: unknown plugin {known}\n"),
+        ),
         (
             &["pin-toolkit"],
             &[("PIN_TOOLKIT_SKIP", "x\npin-toolkit: forged")],
