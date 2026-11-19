@@ -520,7 +520,8 @@ fn digest_slot(
 
 /// The H3 target of a group (§F.7 order) with the start byte of its
 /// repository, `None` when there is no non-empty repository (M25) or no
-/// position to report at.
+/// position to report at. A map without a repository field whose mapping
+/// has a `<<` key may get it from there: `merge key` (final review L2).
 fn map_target(
     text: &str,
     lines: &LineIndex,
@@ -529,8 +530,8 @@ fn map_target(
     tag_digest: bool,
 ) -> Option<(usize, ValuesTarget)> {
     let (anchors, duplicates) = (&facts.anchors, &facts.duplicates);
-    let repository = g.fields[REPOSITORY]?;
-    if matches!(repository, Node::Scalar(s) if is_null(s)) {
+    let repository = g.fields[REPOSITORY];
+    if matches!(repository, Some(Node::Scalar(s)) if is_null(s)) {
         return None;
     }
     let tag_field = if g.fields[TAG].is_some() {
@@ -543,6 +544,13 @@ fn map_target(
         .filter_map(|&i| g.fields[i])
         .collect();
     let (line, start) = used.iter().find_map(|n| position(lines, n))?;
+    // the mapping that holds the image key: a field's path without its key
+    let map_path = path_of(used.first()?)
+        .split_last()
+        .map_or(&[][..], |(_, p)| p);
+    if repository.is_none() && !anchors.merges(map_path) {
+        return None;
+    }
     let part = |i: usize| g.fields[i].and_then(|n| part_text(text, n));
     let (registry, repo, tag) = (part(REGISTRY), part(REPOSITORY), part(tag_field));
     // `sha` is bare hex: its digest part is `sha256:<hex>` (D146)
@@ -586,8 +594,6 @@ fn map_target(
     if anchored(g, tag_field, anchors) {
         return skip(partial(), "anchored value");
     }
-    // the mapping that holds the image key: the path without the field's key
-    let map_path = path_of(repository).split_last().map_or(&[][..], |(_, p)| p);
     if anchors.merges(map_path) {
         return skip(partial(), "merge key");
     }
@@ -2506,6 +2512,38 @@ mod tests {
                 format!("{base}app:\n  <<: *base\n  image: {{repository: x, tag: \"1\"}}\n"),
                 vec![("map", "x:1")],
             ),
+        ];
+        for (t, want) in rows {
+            let want: Vec<_> = want.into_iter().map(|(r, f)| (r, f.to_string())).collect();
+            assert_eq!(map_skips(&t), want, "{t:?}");
+        }
+    }
+
+    /// Final review L2: an image map whose repository can only come from a
+    /// `<<` merge key is `merge key`, at its first own field; a map with no
+    /// own field has no position: no row (README). Without `<<`, a map
+    /// without repository has no row (M25).
+    #[test]
+    fn merge_key_supplies_the_repository() {
+        let base = "base: &b {repository: nginx, tag: \"1\"}\n";
+        let t = format!("{base}image: {{<<: *b, tag: \"2\"}}\n");
+        assert_eq!(
+            found(&t),
+            vec![skip(&t, "\"2\"", ":2", ":2", "merge key")],
+            "{t:?}"
+        );
+        let rows: Vec<(String, Vec<(&str, &str)>)> = vec![
+            (
+                format!("{base}image:\n  <<: *b\n  registry: r\n  tag: \"2\"\n"),
+                vec![("merge key", "r:2")],
+            ),
+            (
+                format!("{base}image:\n  <<: *b\n  tag: \"{{{{ .x }}}}\"\n"),
+                vec![("templated", ":{{ .x }}")],
+            ),
+            (format!("{base}image:\n  <<: *b\n"), vec![]),
+            (format!("{base}image:\n  <<: *b\n  repository: ~\n"), vec![]),
+            ("image: {tag: \"2\"}\n".to_string(), vec![]),
         ];
         for (t, want) in rows {
             let want: Vec<_> = want.into_iter().map(|(r, f)| (r, f.to_string())).collect();

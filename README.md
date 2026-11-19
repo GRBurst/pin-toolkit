@@ -2064,8 +2064,11 @@ always quoted, and the tag never gains `@` in the digest or sha forms.
   is `anchored value`: a rewrite would change every alias user too. An image
   map whose own mapping anchor is aliased is `anchored value` as well. A map
   with a `<<` merge key is `merge key`, since its fields may come from
-  another mapping. An image value that is an alias (`image: *img`) has no row:
-  its definition is scanned where it is.
+  another mapping; this includes a map whose `repository` can only come from
+  there (`image: {<<: *base, tag: "2"}`, row at its first own field). A map
+  whose image fields all come from `<<` (`image: {<<: *base}`) has no field
+  of its own to report at and gets no row. An image value that is an alias
+  (`image: *img`) has no row: its definition is scanned where it is.
 - **Duplicate keys.** Helm keeps the last of two equal keys without a
   warning. An image key with two values in one mapping, or an image map
   with a field (`registry`, `repository`, `tag`, `version`, `digest`, `sha`,
