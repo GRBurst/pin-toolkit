@@ -642,10 +642,8 @@ fn comment_item_replaced(o_line: &str, l: &str, rows: &[&Row]) -> bool {
 /// reasons: `--version {old} -> {new}`, or the moved form
 /// `tag moved: {old} was …; updated to {new}` (M7.T23: the moved reason
 /// replaces the `--version` one).
-pub fn helm_version_swaps(report: &Report) -> Vec<(String, String)> {
-    report
-        .results
-        .iter()
+pub fn helm_version_swaps(rows: &[&Row]) -> Vec<(String, String)> {
+    rows.iter()
         .filter(|r| r.kind == pin_gitlab_ci::HELM_OCI && r.status == Status::Updated)
         .filter_map(|r| {
             let reason = r.reason.as_deref()?;
@@ -670,21 +668,34 @@ pub fn check_byte_exact(
     e: &str,
     report: &Report,
 ) -> Result<Vec<Option<Insertion>>, String> {
-    let swaps = helm_version_swaps(report);
+    check_lines(o, e, &report.results)
+}
+
+/// [`check_byte_exact`] over report rows. N6: a version swap is taken only
+/// from a row whose line is this line or whose shell command continues onto
+/// it (every line from the row's to this one ends in a backslash), so a swap
+/// on an unrelated line does not pass.
+pub fn check_lines(o: &str, e: &str, results: &[Row]) -> Result<Vec<Option<Insertion>>, String> {
     let ol: Vec<&str> = o.split_inclusive('\n').collect();
     let el: Vec<&str> = e.split_inclusive('\n').collect();
     if ol.len() != el.len() {
         return Err(format!("line count {} -> {}", ol.len(), el.len()));
     }
+    let continues =
+        |from: usize, to: usize| (from..to).all(|k| ol[k - 1].trim_end().ends_with('\\'));
     let mut out = Vec::with_capacity(ol.len());
     for (i, (o_line, e_line)) in ol.iter().zip(&el).enumerate() {
-        let rows: Vec<&Row> = report
-            .results
+        let rows: Vec<&Row> = results
             .iter()
             .filter(|r| {
                 r.line == i + 1 && (r.status == Status::Pinned || r.status == Status::Updated)
             })
             .collect();
+        let reach: Vec<&Row> = results
+            .iter()
+            .filter(|r| r.line <= i + 1 && (r.line == i + 1 || continues(r.line, i + 1)))
+            .collect();
+        let swaps = helm_version_swaps(&reach);
         out.push(
             line_diff(o_line, e_line, &rows, &swaps).map_err(|m| format!("line {}: {m}", i + 1))?,
         );
@@ -919,4 +930,43 @@ pub fn check_spans(o: &str, e1: &str, findings: &[Finding]) -> Result<(), String
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod swap_tests {
+    use super::*;
+
+    fn row(line: usize, status: Status, old: &str, new: &str, reason: &str) -> Row {
+        Row {
+            plugin: "gitlab-ci",
+            kind: pin_gitlab_ci::HELM_OCI,
+            file: "x.yml".to_string(),
+            line,
+            reference: String::new(),
+            old: old.to_string(),
+            new: Some(new.to_string()),
+            status,
+            reason: Some(reason.to_string()),
+            notice: Default::default(),
+            follow_up: None,
+        }
+    }
+
+    /// N6 (M7 final review): the chart is edited on line 1 and its
+    /// `--version` token on line 2, which does not continue line 1's
+    /// command: the swap is not accepted, so the file must not pass. (The
+    /// continuation form is the fixture's literal block, §G.8 line 17.)
+    #[test]
+    fn version_swap_only_on_the_rows_line() {
+        let o = "helm pull oci://h/c@sha256:0\n  --version 1.0.0\n";
+        let e = "helm pull oci://h/c@sha256:1\n  --version 1.2.0\n";
+        let rows = [row(
+            1,
+            Status::Updated,
+            "oci://h/c@sha256:0",
+            "oci://h/c@sha256:1",
+            "--version 1.0.0 -> 1.2.0",
+        )];
+        assert!(check_lines(o, e, &rows).is_err());
+    }
 }
