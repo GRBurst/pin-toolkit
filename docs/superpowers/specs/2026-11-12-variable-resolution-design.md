@@ -19,9 +19,9 @@ are R8.2-n; P's rows are P8.2-n (P's Rev. 8.2 section). The full table of change
 
 | # | Finding | Change | By | Where |
 |---|---|---|---|---|
-| R8.2-1 | K §D.1, D102, O2/O7: kebab-case everywhere | `image_exact` → `image-exact` in every example and scenario text (`[moved-tags]`, the env `PIN_TOOLKIT_MOVED_TAGS_*` as P §11.6 gives them); the migration references name the new keys; the old names stay where they describe the migration from | K; owner | S62 (the scenario rows near l.436 and l.2154), VD65 (near l.2333) |
+| R8.2-1 | K §D.1, D102, O2/O7: kebab-case everywhere | `image_exact` → `image-exact` in every example and scenario text (`[moved-tags]`, the env `PIN_TOOLKIT_MOVED_TAGS_*` as P §11.6 gives them); the migration references name the new keys; the old names stay where they describe the migration from | K; owner | scenario rows at l.454 (S62), l.2172, l.2351 (VD65); §15.1 notes at l.2501 and l.2528 |
 | R8.2-2 | O1 (`--no-config` skips global and repo) | V names no `--no-config` rule of its own: its scenarios run with `--no-config` only as P's PT-G6 defines it. No change | owner O1 | none |
-| R8.2-3 | K decision 20 (M1): a global `gitlab-host` is ignored in CI (`CI_SERVER_HOST` set) | the primary host is P §6.5's rule (D40 chain: `--gitlab-host` > `PIN_TOOLKIT_GITLAB_HOST` > global file, outside CI > `GITLAB_URI` > `CI_SERVER_HOST` > `gitlab.com`); V uses the primary host only through P §9.11, so no V text changes | K; P §6.5 | §6.1, §9 (by reference) |
+| R8.2-3 | K decision 20 (M1): a global `gitlab-host` is ignored in CI (`CI_SERVER_HOST` set) | the primary host is P §6.5's rule (D40 chain: `--gitlab-host` > `PIN_TOOLKIT_GITLAB_HOST` > global file, outside CI > `GITLAB_URI` > `CI_SERVER_HOST` > `gitlab.com`); the chain sentence in §9 ("Nothing else is new") now names the global file's `gitlab-host` (outside CI) | K; P §6.5 | §9 (chain sentence) |
 | R8.2-4 | review L8: `own-path-api` is top-level while the other `api-*` switches are under `plugins.gitlab-ci` | why stated in P §11.6 (it resolves `$CI_REGISTRY_IMAGE` for every plugin, VD67); V keeps the name | review L8 | P §11.6 |
 | R8.2-5 | K D100, §F.1: defaults from `pin_core::keys` | V's `defaults::PLUGINS` and `defaults::RESOLVE_ANYWAY` are policy defaults and stay in `defaults.rs`; V names no registry default that moves | K | §8.10 (`defaults::RESOLVE_ANYWAY`), VD67 (`defaults::PLUGINS`) |
 | R8.2-6 | K decisions 12, 14, 16, 19 (error-echo rule) | V's new diagnostics print names only (host, plugin, key, reason); none prints a value from a file or env. V adds no config error text | K | §10 (diagnostics), §6.1 |
@@ -2084,7 +2084,7 @@ values only.
   apply only when it is named (S49 names it).
 - Nothing else is new (rev. 6: apart from the remote-read switches and
   `[pin.resolve-anyway]` above). Predefined server values follow the existing host chain (D40,
-  `--gitlab-host`, `PIN_TOOLKIT_GITLAB_HOST`, `GITLAB_URI`, `CI_SERVER_HOST`). There is no key
+  `--gitlab-host`, `PIN_TOOLKIT_GITLAB_HOST`, the global file's `gitlab-host` (rev. 8.2: outside CI only, P §6.5), `GITLAB_URI`, `CI_SERVER_HOST`). There is no key
   for a self-managed `CI_REGISTRY` or a relative URL root (Q3 closed, *owner*: wait for a
   request; then a registry-host mapping next to `gitlab-hosts`), and none for a custom CI
   config path (Q5 closed).
