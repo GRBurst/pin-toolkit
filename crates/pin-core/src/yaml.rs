@@ -392,6 +392,9 @@ impl Walker<'_> {
     /// parser ends the token where the template begins (`x-{{ .v }}`) and
     /// starts it where the template ends (`{{ .r }}/x`), but Go renders one
     /// scalar. Blanks stay on the line; a flow separator ends the scalar.
+    ///
+    /// A block scalar also counts the masked lines before and after its
+    /// content (final review H1): they are its content in the original.
     fn templated(&self, range: &Range<usize>, style: Style) -> bool {
         if self.mask.is_empty() {
             return false;
@@ -409,7 +412,52 @@ impl Walker<'_> {
                 end += 1;
             }
         }
-        self.mask.iter().any(|m| m.start < end && start < m.end)
+        if self.overlaps(start..end) {
+            return true;
+        }
+        style == Style::Block && self.continued(range)
+    }
+
+    /// A masked range overlaps `r` (the ranges are sorted and disjoint).
+    fn overlaps(&self, r: Range<usize>) -> bool {
+        let i = self.mask.partition_point(|m| m.end <= r.start);
+        self.mask.get(i).is_some_and(|m| m.start < r.end)
+    }
+
+    /// Only blanks and line breaks of `src` (masked bytes are blanks)
+    /// separate the token `range` from a masked range: before it, up to its
+    /// indicator; or after it, on its last line or starting a later line
+    /// indented deeper than its indicator's line (YAML continues the token
+    /// there; a template line at that indent or less is structure).
+    fn continued(&self, range: &Range<usize>) -> bool {
+        let gap = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+        let before = self.src[..range.start]
+            .iter()
+            .rev()
+            .take_while(|b| gap(b))
+            .count();
+        let lead = range.start - before;
+        if self.overlaps(lead..range.start) {
+            return true;
+        }
+        let after = self.src[range.end..].iter().take_while(|b| gap(b)).count();
+        let i = self.mask.partition_point(|m| m.end <= range.end);
+        let last_line = self.lines.line_of(range.end.saturating_sub(1));
+        // the indicator's line; none for a root token (every line is deeper)
+        let lead_indent = (lead > 0).then(|| self.indent_of(self.lines.line_of(lead - 1)));
+        self.mask[i..]
+            .iter()
+            .take_while(|m| m.start < range.end + after)
+            .any(|m| {
+                let line = self.lines.line_of(m.start);
+                line == last_line || lead_indent.is_none_or(|l| self.indent_of(line) > l)
+            })
+    }
+
+    /// The blank-led indentation of line `line` of the original text.
+    fn indent_of(&self, line: usize) -> usize {
+        let start = self.lines.line_start(line).unwrap_or(0);
+        indent(&self.text[start..])
     }
 
     /// An empty value at `s` (a block `key:`, the marker sits at the `:`) is
@@ -889,6 +937,10 @@ fn crossing_mask(
 /// `span`s are byte ranges of the original, and a scalar whose non-empty
 /// span overlaps a masked range is `templated` (a plain scalar also when
 /// only blanks separate it from the range: `x-{{ .v }}`, `{{ .r }}/x`).
+/// When the masked text does not parse (a template-only line blanked as
+/// the first line of a block scalar is longer than its content indent),
+/// the original text is parsed instead and used when every masked range
+/// lies inside one scalar token; else the masked parse's error stands.
 ///
 /// A tab after `key:` is separator whitespace in YAML but an error for the
 /// parser: it is blanked (tab → space, offsets unchanged) in the scan copy
@@ -908,33 +960,77 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node
     if let Some(err) = bare_cr(text) {
         return Err(err);
     }
-    let (mut src, mask) = if opts.mask_templates {
-        mask_templates(text)
-    } else {
-        (text.to_string(), Vec::new())
-    };
+    let lines = LineIndex::new(text);
+    if !opts.mask_templates {
+        return parse(text, text.to_string(), &lines, &[], &mut budget).map(|(nodes, _)| nodes);
+    }
+    let (masked, mask) = mask_templates(text);
+    match parse(text, masked, &lines, &mask, &mut budget) {
+        Ok((nodes, src)) => match crossing_mask(text, &src, &nodes, &mask, &lines) {
+            Some(err) => Err(err),
+            None => Ok(nodes),
+        },
+        Err(err) if !mask.is_empty() => unmasked(text, &lines, &mask, &mut budget).ok_or(err),
+        Err(err) => Err(err),
+    }
+}
+
+/// The nodes of `src` (the text the parser sees) and the final scan copy,
+/// with the tab retries of [`scan`] within `budget`.
+fn parse(
+    text: &str,
+    mut src: String,
+    lines: &LineIndex,
+    mask: &[Range<usize>],
+    budget: &mut usize,
+) -> Result<(Vec<Node>, String), ScanError> {
     // the parser counts the chars of the text it sees; a blanked tab is
     // one char for one char, so the table serves every retry
     let mut c2b: Vec<usize> = src.char_indices().map(|(b, _)| b).collect();
     c2b.push(src.len());
-    let lines = LineIndex::new(text);
     loop {
-        match walk(text, &src, &c2b, &lines, &mask) {
-            Ok(nodes) => match crossing_mask(text, &src, &nodes, &mask, &lines) {
-                Some(err) => return Err(err),
-                None => return Ok(nodes),
-            },
+        match walk(text, &src, &c2b, lines, mask) {
+            Ok(nodes) => return Ok((nodes, src)),
             // every retry blanks at least one tab: the loop ends
-            Err((err, Some(marker))) if budget >= src.len() => {
+            Err((err, Some(marker))) if *budget >= src.len() => {
                 let Some(next) = blank_tabs_before(&src, &c2b, marker) else {
                     return Err(err);
                 };
-                budget -= src.len();
+                *budget -= src.len();
                 src = next;
             }
             Err((err, _)) => return Err(err),
         }
     }
+}
+
+/// The masked parse failed (final review H1: a template-only line blanked
+/// as the first line of a block scalar is longer than its content indent).
+/// The original text is plain YAML to Helm, which does not render a values
+/// file: its nodes, when it parses and every masked range lies inside one
+/// scalar token (a template the parser reads as a flow collection, or one
+/// that spans structure, is not one). A token overlapping a masked range
+/// is `templated`.
+fn unmasked(
+    text: &str,
+    lines: &LineIndex,
+    mask: &[Range<usize>],
+    budget: &mut usize,
+) -> Option<Vec<Node>> {
+    let (nodes, _) = parse(text, text.to_string(), lines, mask, budget).ok()?;
+    let mut tokens: Vec<&Range<usize>> = nodes
+        .iter()
+        .filter_map(|n| match n {
+            Node::Scalar(s) if !s.span.is_empty() => Some(&s.span),
+            _ => None,
+        })
+        .collect();
+    tokens.sort_by_key(|t| t.start);
+    let inside = |m: &Range<usize>| {
+        let i = tokens.partition_point(|t| t.start <= m.start);
+        i.checked_sub(1).is_some_and(|i| m.end <= tokens[i].end)
+    };
+    mask.iter().all(inside).then_some(nodes)
 }
 
 #[cfg(test)]
@@ -1843,6 +1939,99 @@ mod tests {
         }
     }
 
+    /// Final review H1: template-only lines in a block scalar (first,
+    /// middle, last; nested; `|-`, `>`) of a valid values file. Masked, a
+    /// blank first line longer than the content indent is a parser error
+    /// (loki, the GitLab chart, sentry).
+    const BLOCK_TEMPLATE_LINES: [(&str, &str); 6] = [
+        (
+            "config: |\n  {{- if .Values.enterprise.enabled }}\n  a: 1\n  {{- end }}\nimage:\n  repository: nginx\n  tag: \"1.25\"\n",
+            "config",
+        ),
+        (
+            "openbao:\n  extraVolumes: |\n    {{- if .Values.global.x }}\n    - name: v\n    {{- end }}\n  image:\n    repository: nginx\n    tag: \"1.25\"\n",
+            "openbao.extraVolumes",
+        ),
+        (
+            "web:\n  - extraVolumeMounts: |-\n      {{- if or .Values.a .Values.b }}\n      - name: c\n      {{- end }}\n    image:\n      repository: nginx\n      tag: \"1.25\"\n",
+            "web[0].extraVolumeMounts",
+        ),
+        (
+            "a: >\n  {{ x }}\n  {{- y }}\n    b\nimage:\n  repository: nginx\n  tag: \"1.25\"\n",
+            "a",
+        ),
+        (
+            "a: |\n  b\n  {{- if .X }}\n  c\n  {{- end }}\nimage:\n  repository: nginx\n  tag: \"1.25\"\n",
+            "a",
+        ),
+        (
+            "a: |\n  b\n  {{- end }}\nimage:\n  repository: nginx\n  tag: \"1.25\"\n",
+            "a",
+        ),
+    ];
+
+    /// The block scalar is `templated` and the image map around it is
+    /// found with its plain values.
+    #[test]
+    fn block_scalar_template_lines_scan() {
+        for (t, block) in BLOCK_TEMPLATE_LINES {
+            let nodes = scan(t, mask_on()).unwrap_or_else(|e| panic!("{t:?}: {e:?}"));
+            let find = |p: &str| {
+                nodes
+                    .iter()
+                    .find_map(|n| match n {
+                        Node::Scalar(s) if path_str(&s.path).ends_with(p) => Some(s),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("no scalar at {p} in {t:?}"))
+            };
+            let b = find(block);
+            assert_eq!((b.style, b.templated), (Style::Block, true), "{t:?}");
+            let tag = find("image.tag");
+            assert_eq!(
+                (tag.value.as_str(), tag.templated),
+                ("1.25", false),
+                "{t:?}"
+            );
+            assert_eq!(&t[tag.span.clone()], "\"1.25\"", "{t:?}");
+            assert_eq!(tag.line, t[..tag.span.start].matches('\n').count(), "{t:?}");
+            assert!(!find("image.repository").templated, "{t:?}");
+        }
+    }
+
+    /// The unmasked parse is used only when every template is inside one
+    /// scalar token: a template that the unmasked parser reads as a flow
+    /// collection or that spans structure keeps the masked parse's error.
+    #[test]
+    fn unmasked_retry_needs_templates_inside_scalars() {
+        let first = "a: |\n  {{- if .X }}\n  b: 1\n";
+        let masked_err = |t: &str| scan(t, mask_on()).expect_err(t);
+        for t in [
+            // a plain value that starts with a template is a flow mapping
+            format!("{first}c: {{{{ .y }}}}\n"),
+            // one template across two block scalars and a key
+            "a: |\n  {{\nimage:\n  repository: nginx\nb: |\n  }} y\n".to_string(),
+        ] {
+            let e = masked_err(&t);
+            assert!(e.msg.starts_with("invalid YAML: "), "{t:?}: {e:?}");
+        }
+        // a quoted or plain value with a template elsewhere is fine
+        let t = format!("{first}c: \"x{{{{ .y }}}}\"\nd: x-{{{{ .z }}}}\ne: v\n");
+        let nodes = scan(&t, mask_on()).unwrap();
+        let templated: Vec<_> = nodes
+            .iter()
+            .filter_map(|n| match n {
+                Node::Scalar(s) => Some((path_str(&s.path), s.templated)),
+                _ => None,
+            })
+            .collect();
+        let want = [("a", true), ("c", true), ("d", true), ("e", false)];
+        assert_eq!(templated, want.map(|(p, b)| (p.to_string(), b)), "{t:?}");
+        // invalid YAML stays invalid, with the masked parse's line
+        let t = "a: |\n  {{- if .X }}\n  b: 1\nc: [\n";
+        assert_eq!(masked_err(t).line, Some(3), "{t:?}");
+    }
+
     /// Characterisation (M8a decided what to report, T4): an unquoted
     /// `{{ … }}` value parses as nested flow mappings without error and
     /// yields no value at the key; masked, it is an implicit null that is
@@ -1896,6 +2085,7 @@ mod tests {
         "a: {{ .x }}\n{{- if y\n }}\nb: \"r:{{ ü }}\"\nc: {{ open\n",
         "img: \"r:{{ .t }}\"\nplain: r:1\n{{- if .x }}\nother: v\n{{- end }}\n",
         "image: {{ .x }}\n",
+        "config: |\n  {{- if .X }}\n  a: 1\n  {{- end }}\nimage:\n  repository: nginx\n  tag: \"1.25\"\n",
         "variables:\n  FOO:\tbar\nimage:\tnginx:1.25\n",
         "a:\t- b\n",
         "job:\n\timage: x\n",

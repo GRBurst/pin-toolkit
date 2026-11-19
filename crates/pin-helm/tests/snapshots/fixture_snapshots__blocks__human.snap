@@ -1,0 +1,11 @@
+---
+source: crates/pin-helm/tests/fixture_snapshots.rs
+expression: "visible(&Report::new(rows).render_human())"
+---
+blocks.yaml:9  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+blocks.yaml:16  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+blocks.yaml:22  helm:values-image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+blocks.yaml:29  helm:values-image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+blocks.yaml:32  helm:values-image  skipped (templated)  {{- if .Values.x }} -> -  # {{- if .Values.x }}
+blocks.yaml:37  helm:values-image  skipped (templated)  nginx:1.25 -> -  # nginx:1.25
+pinned: 4, ok: 0, updated: 0, skipped: 2, unresolved: 0

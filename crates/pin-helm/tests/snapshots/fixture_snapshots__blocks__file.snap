@@ -1,0 +1,42 @@
+---
+source: crates/pin-helm/tests/fixture_snapshots.rs
+expression: visible(&run.after)
+---
+# Final review H1: template-only lines in block scalars (first, middle,
+# last; nested; `|-`, `>`) hide no image and are never written.
+loki:
+  config: |
+    {{- if .Values.enterprise.enabled}}
+    auth_enabled: true
+    {{- end }}
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+openbao:
+  extraVolumes: |-
+    {{- if .Values.global.x }}
+    - name: v
+    {{- end }}
+  image: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+sentry:
+  - extraVolumeMounts: >
+      {{- if or .Values.a .Values.b }}
+      - name: c
+      {{- end }}
+    image: alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+middle:
+  config: |
+    a: 1
+    {{- if .Values.b }}
+    b: 2
+    {{- end }}
+  image: alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+blockImage:
+  image: |
+    {{- if .Values.x }}
+    nginx:1.25
+    {{- end }}
+tailImage:
+  image: |
+    nginx:1.25
+    {{- end }}

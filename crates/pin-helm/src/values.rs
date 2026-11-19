@@ -1073,6 +1073,45 @@ mod tests {
         }
     }
 
+    /// Final review H1: template-only lines in a block scalar (the loki,
+    /// GitLab chart and sentry shapes) hide no image around it; an image
+    /// key whose block scalar holds one is `templated`, never written.
+    #[test]
+    fn block_scalar_template_lines_keep_targets() {
+        let map = "image:\n  repository: nginx\n  tag: \"1.25\"\n";
+        let shapes = [
+            format!(
+                "config: |\n  {{{{- if .Values.enterprise.enabled}}}}\n  a: 1\n  {{{{- end }}}}\n{map}"
+            ),
+            format!(
+                "openbao:\n  extraVolumes: |\n    {{{{- if .Values.global.x }}}}\n    - name: v\n    {{{{- end }}}}\n{map}"
+            ),
+            format!(
+                "sentry:\n  - extraVolumeMounts: |-\n      {{{{- if or .Values.a .Values.b }}}}\n      - name: c\n      {{{{- end }}}}\n{map}"
+            ),
+        ];
+        for t in &shapes {
+            let refs: Vec<String> = found(t)
+                .into_iter()
+                .map(|x| match x {
+                    ValuesTarget::Map(m) => m.reference,
+                    other => panic!("{t:?}: {other:?}"),
+                })
+                .collect();
+            assert_eq!(refs, ["nginx:1.25"], "{t:?}");
+        }
+        let first = "image: |\n  {{- if .X }}\n  nginx:1.25\n  {{- end }}\n";
+        let last = "image: |\n  nginx:1.25\n  {{- end }}\n";
+        let rows = [(first, "{{- if .X }}"), (last, "nginx:1.25")];
+        for (t, anchor) in rows {
+            assert_eq!(
+                found(t),
+                vec![skip(t, anchor, anchor, anchor, "templated")],
+                "{t:?}"
+            );
+        }
+    }
+
     /// G.4: a fixed-seed generator of documents with image strings and image
     /// maps at random depths; the expected targets come from the generator,
     /// not from `discover`.

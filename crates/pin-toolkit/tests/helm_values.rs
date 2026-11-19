@@ -449,6 +449,33 @@ async fn control_chars_escaped() {
     assert!(f.registry.received_requests().await.unwrap().is_empty());
 }
 
+/// The loki shape of final review H1: a block scalar whose first content
+/// line is a template, before [`VALUES_MAP`].
+const LOKI_SHAPE: &str = "loki:\n  config: |\n    {{- if .Values.enterprise.enabled}}\n    auth_enabled: true\n    {{- end }}\n";
+
+/// E12 (final review H1): a walked values file with template-only lines in
+/// a block scalar is no file error: `--check` exits 1 (the image map would
+/// be pinned), the pin leaves the block scalar's bytes, `--check` is then
+/// green.
+#[tokio::test]
+async fn block_scalar_template_lines_end_to_end() {
+    let f = start_fakes().await;
+    let root = repo("helm-e12");
+    let text = format!("{LOKI_SHAPE}{VALUES_MAP}");
+    write(&root, "charts/loki/values.yaml", &text);
+    let out = run(&f, &root, &["pin-toolkit", "--check"]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (1, ""), "{}", out.stdout);
+    assert_eq!(read(&root, "charts/loki/values.yaml"), text);
+
+    let out = run(&f, &root, &["pin-toolkit"]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    let pinned = format!("{LOKI_SHAPE}{}", pinned_map());
+    assert_eq!(read(&root, "charts/loki/values.yaml"), pinned);
+
+    let out = run(&f, &root, &["pin-toolkit", "--check"]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+}
+
 /// The pin-helm fixture `{stem}.yaml` as text.
 fn fixture(stem: &str) -> String {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))

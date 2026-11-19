@@ -191,6 +191,7 @@ pub fn fixtures() -> Vec<Fixture> {
         ("multidoc", Mode::Pin),
         ("crlf", Mode::Pin),
         ("templated", Mode::Pin),
+        ("blocks", Mode::Pin),
         ("update", Mode::Update),
     ]
     .into_iter()

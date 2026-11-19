@@ -1,0 +1,38 @@
+# Final review H1: template-only lines in block scalars (first, middle,
+# last; nested; `|-`, `>`) hide no image and are never written.
+loki:
+  config: |
+    {{- if .Values.enterprise.enabled}}
+    auth_enabled: true
+    {{- end }}
+  image:
+    repository: nginx
+    tag: "1.25"
+openbao:
+  extraVolumes: |-
+    {{- if .Values.global.x }}
+    - name: v
+    {{- end }}
+  image: nginx:1.25
+sentry:
+  - extraVolumeMounts: >
+      {{- if or .Values.a .Values.b }}
+      - name: c
+      {{- end }}
+    image: alpine:3.20
+middle:
+  config: |
+    a: 1
+    {{- if .Values.b }}
+    b: 2
+    {{- end }}
+  image: alpine:3.20
+blockImage:
+  image: |
+    {{- if .Values.x }}
+    nginx:1.25
+    {{- end }}
+tailImage:
+  image: |
+    nginx:1.25
+    {{- end }}
