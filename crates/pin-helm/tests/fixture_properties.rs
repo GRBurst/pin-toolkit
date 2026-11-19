@@ -297,6 +297,28 @@ async fn rescan_over_all_fixtures() {
     }
 }
 
+/// P-helm (final review M1): Helm reads a values file unmasked; a fixture
+/// that parses so is still plain YAML after the run (the masked re-scan
+/// alone cannot see a template line left below a written scalar).
+#[tokio::test]
+async fn unmasked_parse_survives_over_all_fixtures() {
+    let reg = Registry::start().await;
+    let mut checked = Vec::new();
+    for (fx, run) in run_all(&reg, "unmasked").await {
+        if yaml::scan(&run.before, ScanOpts::default()).is_err() {
+            continue;
+        }
+        if let Err(e) = yaml::scan(&run.after, ScanOpts::default()) {
+            panic!(
+                "{}: the written file does not parse unmasked: {e:?}\n{}",
+                fx.stem, run.after
+            );
+        }
+        checked.push(fx.stem);
+    }
+    assert!(checked.contains(&"continued"), "{checked:?}");
+}
+
 /// CRLF bytes survive: every line break is still `\r\n`, none is added.
 #[tokio::test]
 async fn crlf_preserved() {

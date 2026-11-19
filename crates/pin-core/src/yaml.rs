@@ -393,8 +393,9 @@ impl Walker<'_> {
     /// starts it where the template ends (`{{ .r }}/x`), but Go renders one
     /// scalar. Blanks stay on the line; a flow separator ends the scalar.
     ///
-    /// A block scalar also counts the masked lines before and after its
-    /// content (final review H1): they are its content in the original.
+    /// A plain or block scalar also counts the masked lines before it and
+    /// after it that YAML would continue it with (final review H1, M1):
+    /// see [`Walker::continued`].
     fn templated(&self, range: &Range<usize>, style: Style) -> bool {
         if self.mask.is_empty() {
             return false;
@@ -415,7 +416,7 @@ impl Walker<'_> {
         if self.overlaps(start..end) {
             return true;
         }
-        style == Style::Block && self.continued(range)
+        matches!(style, Style::Plain | Style::Block) && self.continued(range)
     }
 
     /// A masked range overlaps `r` (the ranges are sorted and disjoint).
@@ -430,24 +431,30 @@ impl Walker<'_> {
     /// indented deeper than its indicator's line (YAML continues the token
     /// there; a template line at that indent or less is structure).
     fn continued(&self, range: &Range<usize>) -> bool {
-        let gap = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
         let before = self.src[..range.start]
             .iter()
             .rev()
-            .take_while(|b| gap(b))
+            .take_while(|&&b| is_blank(b))
             .count();
         let lead = range.start - before;
         if self.overlaps(lead..range.start) {
             return true;
         }
-        let after = self.src[range.end..].iter().take_while(|b| gap(b)).count();
-        let i = self.mask.partition_point(|m| m.end <= range.end);
-        let last_line = self.lines.line_of(range.end.saturating_sub(1));
         // the indicator's line; none for a root token (every line is deeper)
         let lead_indent = (lead > 0).then(|| self.indent_of(self.lines.line_of(lead - 1)));
+        self.continued_after(range.end, lead_indent)
+    }
+
+    /// Only blanks and line breaks of `src` separate `end` from a masked
+    /// range on the line of `end - 1`, or from one that starts a later line
+    /// indented deeper than `lead_indent` (any line when `None`).
+    fn continued_after(&self, end: usize, lead_indent: Option<usize>) -> bool {
+        let after = self.src[end..].iter().take_while(|&&b| is_blank(b)).count();
+        let i = self.mask.partition_point(|m| m.end <= end);
+        let last_line = self.lines.line_of(end.saturating_sub(1));
         self.mask[i..]
             .iter()
-            .take_while(|m| m.start < range.end + after)
+            .take_while(|m| m.start < end + after)
             .any(|m| {
                 let line = self.lines.line_of(m.start);
                 line == last_line || lead_indent.is_none_or(|l| self.indent_of(line) > l)
@@ -461,23 +468,16 @@ impl Walker<'_> {
     }
 
     /// An empty value at `s` (a block `key:`, the marker sits at the `:`) is
-    /// templated when only blanks separate the colon from a masked range
-    /// (`key: {{ .x }}`: the whole value is a template). The blanks are
-    /// counted on the ORIGINAL text: in the masked one the template bytes are
-    /// blanks too, so the run would cross the mask (review M2). A flow null
-    /// never sits at a `:` (documented limit).
+    /// templated when only blanks and line breaks separate the colon from a
+    /// masked range on its line (`key: {{ .x }}`: the whole value is a
+    /// template) or on a later line indented deeper than the key's line
+    /// (`key:\n  {{ .x }}`, final review M1). A flow null never sits at a
+    /// `:` (documented limit).
     fn masked_empty(&self, s: usize) -> bool {
-        let orig = self.text.as_bytes();
-        if self.in_flow() || orig.get(s) != Some(&b':') {
+        if self.in_flow() || self.text.as_bytes().get(s) != Some(&b':') {
             return false;
         }
-        let blanks = orig[s + 1..]
-            .iter()
-            .take_while(|b| matches!(b, b' ' | b'\t'))
-            .count();
-        let at = s + 1 + blanks;
-        let i = self.mask.partition_point(|m| m.end <= at);
-        self.mask.get(i).is_some_and(|m| m.start <= at)
+        self.continued_after(s + 1, Some(self.indent_of(self.lines.line_of(s))))
     }
 
     fn at_key(&self) -> bool {
@@ -1840,6 +1840,62 @@ mod tests {
         assert_eq!(templated("[x, {{ .z }}]\n", "[0]"), no("x"));
         assert_eq!(templated("a: x  # {{ c }}\n", "a"), no("x"));
         assert_eq!(templated("a: x\n{{- if .z }}\nb: y\n", "a"), no("x"));
+    }
+
+    /// Final review M1: a template that starts a line indented deeper than
+    /// the value's indicator line continues the value (Go renders one
+    /// scalar), as does one between the indicator and the value; a
+    /// template line at the indicator's indent or less is structure.
+    #[test]
+    fn template_continuation_lines_are_templated() {
+        let templated = |t: &str, path: &str| {
+            scan(t, mask_on())
+                .unwrap_or_else(|e| panic!("{t:?}: {e:?}"))
+                .into_iter()
+                .find_map(|n| match n {
+                    Node::Scalar(s) if path_str(&s.path) == path => Some(s.templated),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no scalar at {path} in {t:?}"))
+        };
+        let rows = [
+            // after: plain map field, image string, sequence item, root
+            (
+                "image:\n  repository: nginx\n  tag: 1.25\n    {{ .Values.suffix }}\n",
+                "image.tag",
+                true,
+            ),
+            ("image: nginx:1.25\n  {{ .Values.suffix }}\n", "image", true),
+            ("l:\n  - nginx:1.25\n    {{ .x }}\n", "l[0]", true),
+            ("a: x\n\n   {{ .x }}\n", "a", true),
+            ("nginx:1.25\n{{ .x }}\n", "", true),
+            // an empty value continued on the next line
+            (
+                "image:\n  digest:\n    {{ .Values.d }}\n",
+                "image.digest",
+                true,
+            ),
+            // before: between the indicator and the value
+            ("a:\n  tag:\n    {{ .x }}\n    1.25\n", "a.tag", true),
+            ("l: [a,\n  {{ .x }}\n  b]\n", "l[1]", true),
+            // structure: a sibling's indent or less, a comment between
+            (
+                "image:\n  tag: 1.25\n  {{- if .X }}\n  pullPolicy: Always\n  {{- end }}\n",
+                "image.tag",
+                false,
+            ),
+            (
+                "image:\n  digest:\n  {{- if .X }}\n  pullPolicy: Always\n  {{- end }}\n",
+                "image.digest",
+                false,
+            ),
+            ("image:\n  tag: 1.25\n{{- end }}\n", "image.tag", false),
+            ("a: x\n  # c\n    {{ .x }}\n", "a", false),
+            ("a: x\nb: y\n  {{ .x }}\n", "a", false),
+        ];
+        for (t, path, want) in rows {
+            assert_eq!(templated(t, path), want, "{t:?}");
+        }
     }
 
     /// Review M2: a line break inside a scalar token is not a place for a

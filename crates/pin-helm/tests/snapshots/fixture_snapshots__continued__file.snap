@@ -1,0 +1,22 @@
+---
+source: crates/pin-helm/tests/fixture_snapshots.rs
+expression: visible(&run.after)
+---
+# Final review M1: a template on a continuation line belongs to the value
+# before it (Helm reads one scalar): templated, never written.
+plain:
+  image:
+    repository: nginx
+    tag: 1.25
+      {{ .Values.suffix }}
+string:
+  image: nginx:1.25
+    {{ .Values.suffix }}
+digest:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest:
+      {{ .Values.digest }}
+pinned:
+  image: alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313

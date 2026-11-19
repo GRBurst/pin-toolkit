@@ -301,9 +301,10 @@ impl<'a> Group<'a> {
 /// for a null.
 fn part_text(text: &str, n: &Node) -> Option<String> {
     match n {
-        Node::Scalar(s) if s.templated => {
-            Some(unquoted(template_text(text, s).1, s.style).to_string())
-        }
+        // empty: the template is on a later line (`digest:\n  {{ .d }}`)
+        Node::Scalar(s) if s.templated => Some(unquoted(template_text(text, s).1, s.style))
+            .filter(|t| !t.is_empty())
+            .map(str::to_string),
         Node::Scalar(s) => (!is_null(s)).then(|| s.value.clone()),
         Node::Alias { span, .. } => Some(text[span.clone()].to_string()),
         Node::Tagged { tag, .. } => Some(tag.clone()),
@@ -2284,6 +2285,34 @@ mod tests {
                 ValuesTarget::Inline { value, .. } => ("inline", value),
             })
             .collect()
+    }
+
+    /// Final review M1: a template on a continuation line of a field or an
+    /// image string, or on the line after an empty digest key, is part of
+    /// that value: `templated`, never written. A template line at the
+    /// fields' indent is structure.
+    #[test]
+    fn template_continuation_is_templated() {
+        let rows = [
+            (
+                "image:\n  repository: nginx\n  tag: 1.25\n    {{ .Values.suffix }}\n",
+                "templated",
+            ),
+            (
+                "image:\n  repository: nginx\n  tag: \"1.25\"\n  digest:\n    {{ .Values.d }}\n",
+                "templated",
+            ),
+            ("image: nginx:1.25\n  {{ .Values.suffix }}\n", "templated"),
+            (
+                "image:\n  repository: nginx\n  tag: 1.25\n  {{- if .X }}\n  pullPolicy: Always\n  {{- end }}\n",
+                "map",
+            ),
+        ];
+        for (t, reason) in rows {
+            let got = map_skips(t);
+            assert_eq!(got.len(), 1, "{t:?}: {got:?}");
+            assert_eq!(got[0].0, reason, "{t:?}: {got:?}");
+        }
     }
 
     const ANCHORED: &str = "anchored value";
