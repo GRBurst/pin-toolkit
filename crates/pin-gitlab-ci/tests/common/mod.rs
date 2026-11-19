@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use pin_core::edit::{Splice, apply, coalesce_comments, version_comment};
 use pin_core::gitlab::GitLabClient;
-use pin_core::oci::{ImageRef, RegistryClient};
+use pin_core::oci::{ChartRef, ImageRef, RegistryClient, manifest_digest};
 use pin_core::plugin::{DynPlugin, Finding, KindSet};
 use pin_core::report::{Report, Row, Status};
 use pin_core::run::{Ctx, ResolverEnv, UpdatePolicy, now_unix};
@@ -84,6 +84,78 @@ pub fn fake_hex(key: &str, len: usize) -> String {
     out
 }
 
+/// Tags of the fake chart repo `org/charts/{n}` (§G.3); empty for others.
+pub fn fake_chart_tags(n: &str) -> Vec<&'static str> {
+    match n {
+        "app" => vec![
+            "0.9.0",
+            "1.0.0",
+            "1.1.0",
+            "1.2.0",
+            "2.0.0",
+            "1.3.0-rc.1",
+            "v1.9.0",
+            "latest",
+            "1.1.1_build.5",
+        ],
+        "lib" => vec!["0.1.0"],
+        "notachart" | "indexed" | "badheader" => vec!["1.0.0"],
+        "nostable" => vec!["1.0.0-rc.1", "latest"],
+        _ => vec![],
+    }
+}
+
+/// The chart manifest body of the fake `org/charts/{n}` at reference `r`
+/// (§G.3: exact bytes, no whitespace).
+pub fn chart_manifest(n: &str, r: &str) -> String {
+    match n {
+        "indexed" => {
+            r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}"#
+                .to_string()
+        }
+        _ => {
+            let config = if n == "notachart" {
+                "application/vnd.oci.image.config.v1+json"
+            } else {
+                "application/vnd.cncf.helm.config.v1+json"
+            };
+            format!(
+                r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"{config}","digest":"sha256:{}","size":123}},"layers":[{{"mediaType":"application/vnd.cncf.helm.chart.content.v1.tar+gzip","digest":"sha256:{}","size":456}}]}}"#,
+                fake_hex(&format!("cfg {n}:{r}"), 64),
+                fake_hex(&format!("layer {n}:{r}"), 64)
+            )
+        }
+    }
+}
+
+/// `sha256:` of [`chart_manifest`]: what a chart pin writes.
+pub fn chart_digest_of(n: &str, r: &str) -> String {
+    manifest_digest(chart_manifest(n, r).as_bytes())
+}
+
+/// The answer for a chart manifest request (GET or HEAD) of `org/charts/{n}`:
+/// 404 unless the reference is a listed tag, verbatim, and the OCI manifest
+/// type is accepted (ghcr answers a docker-only Accept with 404).
+fn chart_manifest_response(req: &Request, n: &str, reference: &str) -> ResponseTemplate {
+    let accepts_oci = req
+        .headers
+        .get("accept")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|a| a.contains("application/vnd.oci.image.manifest.v1+json"));
+    if !accepts_oci || !fake_chart_tags(n).contains(&reference) {
+        return ResponseTemplate::new(404);
+    }
+    let body = chart_manifest(n, reference);
+    let digest = if n == "badheader" {
+        format!("sha256:{}", "0".repeat(64))
+    } else {
+        manifest_digest(body.as_bytes())
+    };
+    ResponseTemplate::new(200)
+        .insert_header("docker-content-digest", digest)
+        .set_body_string(body)
+}
+
 /// Registry fake. Manifests: `mystery*`/`missing*` repos → 404, everything
 /// else answers a digest derived from `repo:ref`. Tag lists: fixed per repo.
 struct FakeRegistry;
@@ -99,10 +171,17 @@ impl Respond for FakeRegistry {
             if name.starts_with("mystery") || name.starts_with("missing") {
                 return ResponseTemplate::new(404);
             }
+            if let Some(n) = repo.strip_prefix("org/charts/") {
+                return chart_manifest_response(req, n, reference);
+            }
             let digest = format!("sha256:{}", fake_hex(&format!("{repo}:{reference}"), 64));
             return ResponseTemplate::new(200).insert_header("docker-content-digest", digest);
         }
         if let Some(repo) = rest.strip_suffix("/tags/list") {
+            if let Some(n) = repo.strip_prefix("org/charts/") {
+                return ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "tags": fake_chart_tags(n) }));
+            }
             let tags: &[&str] = match repo {
                 "library/alpine" => &["3.16", "3.20", "3.24"],
                 "org/img" => &["v1"],
@@ -387,19 +466,26 @@ pub fn scratch_copy(fx: &Fixture, mode: Mode, tag: &str) -> PathBuf {
 }
 
 /// Run `pin_files` over `path` against the fakes. Panics when the file holds
-/// an image on a registry host the fakes do not serve (it would hit the
-/// network).
+/// an image or a non-templated chart on a registry host the fakes do not
+/// serve (it would hit the network).
 pub async fn pin_once(f: &Fakes, path: &Path, mode: Mode) -> Report {
     let text = std::fs::read_to_string(path).unwrap();
     for t in discover(&text).expect("fixture parses") {
-        if let PinTarget::Image { .. } = t
-            && let Ok(r) = ImageRef::parse(t.value())
-            && !MAPPED_HOSTS.contains(&r.host_str())
+        let host = match &t {
+            PinTarget::Image { .. } => ImageRef::parse(t.value())
+                .ok()
+                .map(|r| r.host_str().to_string()),
+            PinTarget::HelmOci { value, .. } if !value.contains(['$', '`']) => {
+                ChartRef::parse(value).ok().map(|c| c.host)
+            }
+            _ => None,
+        };
+        if let Some(host) = host
+            && !MAPPED_HOSTS.contains(&host.as_str())
         {
             panic!(
-                "fixture {}: unmapped registry host {} (would hit the network)",
+                "fixture {}: unmapped registry host {host} (would hit the network)",
                 path.file_name().unwrap().to_string_lossy(),
-                r.host_str()
             );
         }
     }

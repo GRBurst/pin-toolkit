@@ -8,7 +8,7 @@ use std::path::Path;
 use common::*;
 use pin_core::edit::Splice;
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec, short_id};
-use pin_core::oci::RegistryClient;
+use pin_core::oci::{ChartRef, ImageRef, RegistryClient};
 use pin_core::plugin::{
     DynPlugin, ImagePaths, KindSet, Plugin, PluginMeta, RefPatterns, ScanError, Selection, Source,
 };
@@ -2019,4 +2019,94 @@ async fn release_list_error_is_unresolved() {
              or set pin.release-age-releases = false"
         )
     );
+}
+
+/// T19: the fake registry serves the chart repos of §G.3 like ghcr: the OCI
+/// Accept is required, a `+` is `_` in the tag, an image config is no chart.
+#[tokio::test]
+async fn fake_chart_repos_answer_like_ghcr() {
+    let fakes = start_fakes().await;
+    let ctx = Ctx::new(Default::default(), 0, env()).with_oci(Ok(registry_client(&fakes)));
+    let chart = |n: &str| ChartRef::parse(&format!("oci://ghcr.io/org/charts/{n}")).unwrap();
+    assert_eq!(
+        ctx.oci_chart_digest(&chart("app"), "1.0.0").await.unwrap(),
+        chart_digest_of("app", "1.0.0")
+    );
+    assert_eq!(
+        ctx.oci_chart_digest(&chart("notachart"), "1.0.0")
+            .await
+            .unwrap_err()
+            .to_string(),
+        "unresolved: not a helm chart: config media type application/vnd.oci.image.config.v1+json"
+    );
+    assert_eq!(
+        ctx.oci_chart_digest(&chart("indexed"), "1.0.0")
+            .await
+            .unwrap_err()
+            .to_string(),
+        "unresolved: not a helm chart: application/vnd.oci.image.index.v1+json"
+    );
+    assert!(
+        ctx.oci_chart_digest(&chart("app"), "1.1.1_build.5")
+            .await
+            .is_ok()
+    );
+    // `+` is not a tag: the registry (and the fake) only know `_`
+    let client = registry_client(&fakes);
+    let plus = chart("app").image_ref(Some("1.1.1+build.5"));
+    assert_eq!(
+        client.chart_digest(&plus).await.unwrap_err().to_string(),
+        "unresolved: org/charts/app:1.1.1+build.5 not found"
+    );
+    assert!(
+        ctx.oci_chart_digest(&chart("missing"), "1.0.0")
+            .await
+            .unwrap_err()
+            .to_string()
+            .ends_with("org/charts/missing:1.0.0 not found")
+    );
+    assert_eq!(
+        ctx.oci_chart_digest(&chart("badheader"), "1.0.0")
+            .await
+            .unwrap_err()
+            .to_string(),
+        "unresolved: manifest digest mismatch at /v2/org/charts/badheader/manifests/1.0.0"
+    );
+    let tags = ctx
+        .oci_tags(&ImageRef::parse("ghcr.io/org/charts/app").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(tags, fake_chart_tags("app"));
+    assert_eq!(
+        tags,
+        [
+            "0.9.0",
+            "1.0.0",
+            "1.1.0",
+            "1.2.0",
+            "2.0.0",
+            "1.3.0-rc.1",
+            "v1.9.0",
+            "latest",
+            "1.1.1_build.5"
+        ]
+    );
+}
+
+/// T19: `pin_once` refuses a literal chart on a host the fakes do not serve
+/// (as it does for images); a templated chart host is not checked.
+#[tokio::test]
+#[should_panic(expected = "unmapped registry host registry.example.org")]
+async fn pin_once_panics_on_an_unmapped_chart_host() {
+    let fakes = start_fakes().await;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!(".tmp/unmapped-chart-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("ci.yml");
+    std::fs::write(
+        &p,
+        "j:\n  script:\n    - helm pull oci://registry.example.org/org/charts/app\n",
+    )
+    .unwrap();
+    pin_once(&fakes, &p, Mode::Pin).await;
 }
