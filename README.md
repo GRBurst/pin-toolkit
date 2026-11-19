@@ -94,7 +94,7 @@ programs.pin-toolkit = {
 
 `settings` is written to the global config file `pin-toolkit/config.toml`
 (`version = 1` is added). It takes `json`, `concurrency`, `walk`, `limits` and `[hosts]` only;
-`update`, `release_age`, `plugins` and `version` belong in a repository's
+`pin`, `moved-tags`, `plugins`, `walk` and `version` belong in a repository's
 `.pin-toolkit.toml`. The `*-env` host values are environment-variable **names**: a value
 that is not a valid variable name (for example a pasted `glpat-…` token with a
 dash) fails evaluation. A well-formed name such as `ghp_…` is accepted, so the
@@ -262,8 +262,11 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--dry-run` | resolve and report without writing files |
 | `--check` | `--dry-run`, and exit `1` if anything would change (CI gate) |
 | `--json` | print the report as JSON (schema v1, see [Report](#report)) |
+| `--no-json` | print the text report (undoes `--json`) |
 | `--update` | bump versioned references to the latest compatible stable tag before pinning |
+| `--no-update` | do not bump versions (undoes `--update`) |
 | `--update-major` | with `--update`, also allow a higher major version |
+| `--no-update-major` | do not allow a higher major version (undoes `--update-major`) |
 | `--min-age-days <N>` | with `--update`, skip candidates younger than N days (`0` = off, the default; recommended `14`) |
 | `--accept-moved` | re-pin [moved tags](#moved-tags) this run even where the guard blocks them (`block` → `warn`; no env variable) |
 | `-v`, `--verbose` | also print quiet moved-tag notices on stderr (`pin-toolkit: note: …`); stdout is unchanged |
@@ -278,12 +281,11 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--no-config` | read neither the repository config nor the [global config file](#global-config-file) |
 | `--repo-root` | walk the git root instead of the current directory (takes no PATHS; see [Which files are pinned](#which-files-are-pinned)) |
 | `--image-path <PATH>` | also pin the image-valued key at this dot path (gitlab-ci; repeatable; see [Pinning image inputs](#pinning-image-inputs-image-paths)) |
-| `--no-gitignore` | also walk git-ignored files (`.gitignore`, `.git/info/exclude`, git's global excludes); `[walk] gitignore = false` and `PIN_TOOLKIT_GITIGNORE=false` do the same; `.ignore` files still hide |
+| `--gitignore`, `--no-gitignore` | `--no-gitignore` also walks git-ignored files (`.gitignore`, `.git/info/exclude`, git's global excludes); `[walk] gitignore = false` and `PIN_TOOLKIT_GITIGNORE=false` do the same; `.ignore` files still hide |
 | `--gitlab-host <H>` | primary GitLab host (default: `PIN_TOOLKIT_GITLAB_HOST`, `GITLAB_URI`, `CI_SERVER_HOST`, else `gitlab.com`; see [GitLab hosts and auth](#gitlab-hosts-and-auth)) |
 | `--debug` | print debug lines on stderr: requests, retries, credential sources, never a secret (see [Debugging](#debugging---debug)) |
 
-Flags are presence-only (there is no `--no-update`; use
-`PIN_TOOLKIT_UPDATE=0` over a repo `enabled = true`).
+Bool flags come in pairs `--x`/`--no-x`; the last one wins.
 
 `--only`/`--skip` take known plugin ids (`gitlab-ci`, `helm`,
 `github-actions`); items are trimmed, empty items are dropped, and an
@@ -518,17 +520,16 @@ all of the user's repositories (the HM module generates it).
 
 ```toml
 version = 1                                   # required, must be 1
-[update]
-enabled = false                               # = --update
-major = false                                 # = --update-major
-[release_age]
-min_days = 0                                  # = --min-age-days
-unknown = "allow"                             # "allow" | "block", see Release age guard
-releases = true                               # ask the GitLab Releases API for dates
-undated = "unknown"                           # "unknown" | "commit-date": still-undated GitLab tags
-[moved_tags]                                  # see Moved tags
-git_exact = "block"                           # "block" | "warn" | "quiet"
-image_exact = "warn"
+[pin]
+update = false                                # = --update
+update-major = false                          # = --update-major
+min-age-days = 0                              # = --min-age-days
+release-age-unknown = "allow"                 # "allow" | "block", see Release age guard
+release-age-releases = true                   # ask the GitLab Releases API for dates
+release-age-undated = "unknown"               # "unknown" | "commit-date": still-undated GitLab tags
+[moved-tags]                                  # see Moved tags
+git-exact = "block"                           # "block" | "warn" | "quiet"
+image-exact = "warn"
 floating = "quiet"
 rules = [{ match = '^docker\.io/library/', action = "quiet" }]   # first match wins
 [plugins.gitlab-ci]
@@ -543,8 +544,6 @@ gitignore = true                              # false: also walk git-ignored fil
 [plugins.helm]                                # accepted and validated, unused until helm is built
 run = true
 kinds = { chart-dependency = true, values-image = true, helmfile-release = true }
-values = { tag-digest = true }
-helmfile = { oci-digest = false }
 aliases = { stable = "https://charts.helm.sh/stable" }
 [plugins.github-actions]                      # accepted and validated, unused until built
 run = true
@@ -555,11 +554,11 @@ Exit `2` (the message names the file) for: a missing `version` or one
 other than `1`; any unknown key, plugin id or kind; a wrong type; an
 invalid glob in any plugin's `files`
 (``invalid glob `[` in plugins.gitlab-ci.files: …``); an invalid regex in
-`moved_tags.rules` (``moved_tags.rules[0].match: invalid regex `(`: unclosed group``); a `gitlab-hosts`
+`moved-tags.rules` (``moved-tags.rules[0].match: invalid regex: unclosed group``); a `gitlab-hosts`
 entry that is not a plain host (see [GitLab hosts and auth](#gitlab-hosts-and-auth));
 a helm `aliases` URL with credentials
 (`plugins.helm.aliases.<name>: a repository URL must not contain credentials`);
-and the **global-only** keys `hosts`, `concurrency` and `limits`
+and the **global-only** keys `hosts`, `concurrency`, `json`, `gitlab-host` and `limits`
 (`` `hosts` is a global-only key; it is not allowed in a repository config ``).
 A repository cannot set the primary GitLab host, the output format,
 `--dry-run`/`--check` or `--only`/`--skip`: no such key exists.
@@ -594,24 +593,21 @@ layer. A missing file is simply no
 layer; an unreadable or invalid one exits `2` naming the path (shown
 relative to the current directory, like the repo file).
 
-The file may set only the scalar keys `version`, `json` and
-`concurrency` and the `[walk]`, `[limits]` and `[hosts]` tables — not `update`,
-`release_age`, `moved_tags` or `[plugins]` (those are repository-level; an unknown key
-exits `2`):
+The file may set only `version`, `json`, `concurrency` and `gitlab-host`, and the `[walk]`, `[limits]` and `[hosts]` tables — not `[pin]`, `[moved-tags]` or `[plugins]` (those are repository-level; an unknown key exits `2`):
 
 ```toml
 version = 1              # required, must be 1
 
-concurrency = 2          # = --concurrency (default 4)
+concurrency = 2          # = --concurrency
 json = true              # = --json
 
 [walk]
-gitignore = false        # = --no-gitignore (default true)
+gitignore = false        # = --no-gitignore
 
-[limits]                 # resource caps: global file, env and CLI only
-tag-list-pages = 1000    # = --tag-list-pages, 1 to 100000 (default 1000)
-tag-list-mib = 64        # = --tag-list-mib, 1 to 4096 (default 64)
-response-mib = 32        # = --response-mib, 1 to 4096 (default 32)
+[limits]                 # resource caps, see Settings reference
+tag-list-pages = 1000    # = --tag-list-pages
+tag-list-mib = 64        # = --tag-list-mib
+response-mib = 32        # = --response-mib
 
 [hosts.<host>]           # one table per host, a plain host with optional :port
 kind = "gitlab"          # "gitlab" | "helm-repo" | "oci"
@@ -643,10 +639,10 @@ at all. Environment tokens win over bindings — `GITLAB_TOKEN` still goes
 to the primary host, `CI_JOB_TOKEN` still to `CI_SERVER_HOST` only.
 
 Exit `2` (the message names the file) for: a missing `version` or one
-other than `1`; an unknown key (including `update`, `release_age`,
-`moved_tags` and `plugins`) or host kind; a key that does not belong to the table's kind;
+other than `1`; an unknown key (including `pin`, `moved-tags` and `plugins`)
+or host kind; a key that does not belong to the table's kind;
 and a host key that is not a plain host
-(``invalid GitLab host `x` in hosts``).
+(``{file}: invalid host in hosts at line L, column C (expected name[:port])``).
 
 ### `config show`
 
@@ -668,46 +664,34 @@ comes from `GITLAB_URI` or `CI_SERVER_HOST`. Invalid
 
 ```console
 $ pin-toolkit config show --origin
-config.global-file = .config/pin-toolkit/config.toml  # global
-config.repo-file = .pin-toolkit.toml  # repo
-update.enabled = true  # repo
-update.major = false  # default
-release-age.min-days = 0  # default
-release-age.unknown = allow  # default
-release-age.releases = true  # default
-release-age.undated = unknown  # default
-moved-tags.git-exact = block  # default
-moved-tags.image-exact = warn  # default
-moved-tags.floating = quiet  # default
+# config.global-file = ".config/pin-toolkit/config.toml"  # global
+# config.repo-file = ".pin-toolkit.toml"  # repo
+pin.update = true  # repo
+pin.update-major = false  # default
+pin.min-age-days = 0  # repo
+pin.release-age-unknown = "allow"  # default
+pin.release-age-releases = true  # default
+pin.release-age-undated = "commit-date"  # repo
+moved-tags.git-exact = "block"  # default
+moved-tags.image-exact = "warn"  # repo
+moved-tags.floating = "quiet"  # default
 moved-tags.rules = [{ action = "quiet", match = '^docker\.io/library/' }]  # repo
-moved-tags.accept = false  # default
 concurrency = 2  # global
-walk.gitignore = true  # default
-json = false  # default
-verbosity = default  # default
-limits.tag-list-pages = 1000  # default
+walk.gitignore = true  # repo
+json = true  # global
+limits.tag-list-pages = 1000  # global
 limits.tag-list-mib = 64  # default
-limits.response-mib = 32  # default
-gitlab-host = gitlab.com  # default
-plugins.gitlab-ci.run = true  # default
-plugins.gitlab-ci.files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]  # default
+gitlab-host = "gitlab.com"  # default
 plugins.gitlab-ci.ignore = ["registry.example.com/legacy/*"]  # repo
-plugins.gitlab-ci.image-paths = []  # default
-plugins.gitlab-ci.kinds.image = true  # default
-plugins.gitlab-ci.kinds.service = true  # default
-plugins.gitlab-ci.kinds.component = true  # default
-plugins.gitlab-ci.kinds.include = true  # default
 plugins.gitlab-ci.gitlab-hosts = ["gitlab.example.com"]  # repo
-hosts.charts.example.com.kind = helm-repo  # global
-hosts.charts.example.com.username-env = CHARTS_USER  # global
-hosts.charts.example.com.password-env = CHARTS_PASSWORD  # global
-hosts.gitlab.example.com.kind = gitlab  # global
-hosts.gitlab.example.com.token-env = GITLAB_EXAMPLE_TOKEN  # global
-hosts.registry.example.com.kind = oci  # global
-hosts.registry.example.com.ca-file = /etc/ssl/certs/corp-ca.pem  # global
+hosts."gitlab.example.com".kind = "gitlab"  # global
+hosts."gitlab.example.com".token-env = "GITLAB_EXAMPLE_TOKEN"  # global
+hosts."registry.example.com".kind = "oci"  # global
+hosts."registry.example.com".ca-file = "/etc/ssl/certs/corp-ca.pem"  # global
 ```
 
-(Without `--origin` the same lines print without the `# …` comments.
+(An excerpt: the defaults of the other keys are omitted. Without `--origin`
+the `  # …` suffixes are omitted; the `# config.…` meta lines stay comments.
 Paths are shown relative to the current directory — in this example
 `$HOME` is the repository root itself.)
 
@@ -773,25 +757,68 @@ R repo file, E environment, C command line.
 | `repo-root` | bool | false | C | — | `--repo-root` | — | - |
 <!-- keys:end -->
 
+Renamed keys are rejected as unknown; renamed env vars are ignored with a
+warning. There is no compatibility alias.
+
+**Env-only** (no flag): `pin.release-age-*`, `moved-tags.*` (except
+`accept`), `limits.http-*`, `limits.helper-*` and `limits.retry-*`.
+**CLI-only**: `moved-tags.accept` (`--accept-moved`), `no-config`,
+`dry-run`, `check`, `repo-root`, `--kind` and `--image-path`.
+
+#### Merge rules
+
+Layers apply in the order of the [Configuration](#configuration) list; the
+later layer is the higher one.
+
+- **Scalars** (bool, number, enum, path): the highest layer that sets the
+  key wins.
+- **Replace**: a higher layer replaces the whole value of `hosts`,
+  `plugins.<id>.files`, `plugins.gitlab-ci.gitlab-hosts`,
+  `plugins.helm.aliases` (the whole table) and `moved-tags.rules`.
+- **Concatenate**: `plugins.<id>.ignore` lists all add up;
+  `plugins.gitlab-ci.image-paths` concatenates and drops duplicates.
+- **Per key**: `plugins.<id>.kinds` is merged kind by kind; the last layer
+  sets each kind it names.
+
+#### Interactions
+
+- `--accept-moved` with `moved-tags`: it turns a `block` into `warn` for
+  one run; the other values of `moved-tags` still apply.
+- An env value weaker than the repository file wins (env is a higher
+  layer) and is named on stderr.
+- `pin.release-age-undated = "commit-date"` dates a GitLab tag that has
+  no other date; `unknown` leaves it to `pin.release-age-unknown`.
+- `pin.release-age-releases = false` with `pin.release-age-unknown = "block"`:
+  GitLab versions without a date are blocked.
+- `pin.min-age-days = 0`: no age check, and no Releases API call.
+- `--kind P:K=on|off` overrides the file's `plugins.<id>.kinds` for that kind.
+- `--check` implies `--dry-run` and exits `1` when anything would change.
+- `--config FILE`, `--no-config` and `PIN_TOOLKIT_CONFIG`: `--no-config`
+  reads neither file; `--config` replaces only the repository path.
+
 ### Environment
 
 
-- An empty value counts as unset.
-- A bad value exits `2`: `PIN_TOOLKIT_UPDATE: expected a boolean (1/0, true/false, yes/no, on/off), got "maybe"`,
-  `…: expected a number, got "x"`, `…: expected allow or block, got "x"`,
-  `…: expected unknown or commit-date, got "x"`,
-  `…: expected block, warn or quiet, got "x"`,
-  `…: expected default or verbose, got "x"`,
-  ``PIN_TOOLKIT_GITLAB_HOST: invalid GitLab host `x` ``.
+- Boolean variables take `true`, `false`, `1` or `0`, in any case; the
+  other kinds are exact lowercase (`BLOCK` is rejected). An empty value
+  counts as unset.
+- A bad value exits `2` and the message does not repeat the value, e.g.
+  `PIN_TOOLKIT_UPDATE: expected true, false, 1 or 0`,
+  `PIN_TOOLKIT_CONCURRENCY: expected an integer from 1 to 256`,
+  `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN: expected allow or block`,
+  `PIN_TOOLKIT_MOVED_TAGS_FLOATING: expected block, warn or quiet`,
+  `PIN_TOOLKIT_RELEASE_AGE_UNDATED: expected unknown or commit-date`,
+  `PIN_TOOLKIT_VERBOSITY: expected default or verbose`,
+  ``PIN_TOOLKIT_GITLAB_HOST: invalid GitLab host (expected name[:port])``.
 - `--accept-moved` has no variable on purpose: set in CI, it would turn
   the moved-tag guard off for every pipeline (see [Moved tags](#moved-tags)).
-- `PIN_TOOLKIT_MOVED_GIT_EXACT`, `PIN_TOOLKIT_MOVED_IMAGE_EXACT` and
-  `PIN_TOOLKIT_MOVED_FLOATING` **can weaken the guard** for every pipeline
+- `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT`, `PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT` and
+  `PIN_TOOLKIT_MOVED_TAGS_FLOATING` **can weaken the guard** for every pipeline
   that sees them (a CI/CD variable reaches every job):
-  `PIN_TOOLKIT_MOVED_GIT_EXACT=quiet` re-pins moved git version tags with
+  `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=quiet` re-pins moved git version tags with
   no visible output. Each value weaker than its default is named on
   stderr on every run, e.g.
-  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_GIT_EXACT=warn weakens the moved-tag guard (default block)`;
+  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=warn weakens the moved-tag guard (default block)`;
   `pin-toolkit config show --origin` shows where each value came from.
 - Any other `PIN_TOOLKIT_*` variable only warns, exit unaffected
   (GitLab exports every CI/CD variable to the job):
@@ -805,6 +832,25 @@ Credentials are read from the environment too, see
 [Per-host logins](#per-host-logins). Nothing secret is written to files or
 logs. `SSL_CERT_FILE` and `SSL_CERT_DIR` are read too, see
 [TLS trust](#tls-trust).
+
+### Checking a file and the schema
+
+`pin-toolkit config check [--global|--repo] FILE` parses one file with the
+same rules as a run, offline: no environment or command-line layers and no
+network. `--repo` is the default. A valid file prints `FILE: ok` and exits
+`0`; an invalid one exits `2` with the message a run would give.
+
+`pin-toolkit config schema [--global|--repo]` prints the JSON Schema of the
+file. The committed copies are `crates/pin-toolkit/schemas/global.schema.json`
+and `crates/pin-toolkit/schemas/repo.schema.json`. For completion in an
+editor that reads taplo or Even Better TOML, put this first line in
+`.pin-toolkit.toml`, with the tag of your version:
+
+```toml
+#:schema https://raw.githubusercontent.com/GRBurst/pin-toolkit/v<version>/crates/pin-toolkit/schemas/repo.schema.json
+```
+
+Offline, point the editor at a local file written by `config schema --repo`.
 
 ### TLS trust
 
@@ -868,22 +914,95 @@ GitLab CI/CD *file* variable).
 
 ## Security
 
+What leaves the machine, to whom, and what limits it. The table lists
+every key that sends a credential, widens trust or can leak data (classes
+C, T and L of the [Settings reference](#settings-reference)). `--help` ends
+with a short version of this section.
+
 <!-- security:begin -->
 | Key | What leaves the machine | To whom | Mitigation | Layers |
 |---|---|---|---|---|
-| `gitlab-host` | (K.T23) | (K.T23) | (K.T23) | G E C |
-| `hosts.<host>.kind` | (K.T23) | (K.T23) | (K.T23) | G |
-| `hosts.<host>.token-env` | (K.T23) | (K.T23) | (K.T23) | G |
-| `hosts.<host>.username-env` | (K.T23) | (K.T23) | (K.T23) | G |
-| `hosts.<host>.password-env` | (K.T23) | (K.T23) | (K.T23) | G |
-| `hosts.<host>.ca-file` | (K.T23) | (K.T23) | (K.T23) | G |
-| `pin.release-age-releases` | (K.T23) | (K.T23) | (K.T23) | R E |
-| `plugins.gitlab-ci.gitlab-hosts` | (K.T23) | (K.T23) | (K.T23) | R |
-| `plugins.helm.aliases.<name>` | (K.T23) | (K.T23) | (K.T23) | R |
-| `debug` | (K.T23) | (K.T23) | (K.T23) | E C |
-| `config.repo-file` | (K.T23) | (K.T23) | (K.T23) | E C |
-| `config.global-file` | (K.T23) | (K.T23) | (K.T23) | — |
+| `gitlab-host` | GitLab API requests (tag lists, branches, releases) and the GitLab token for the primary host | the primary GitLab host only | Not settable in a repository file; in CI (`CI_SERVER_HOST` set) the global value is ignored with a warning | G E C |
+| `hosts.<host>.kind` | nothing by itself: it selects how the host is used | — | only the global file has `[hosts]`; a repository file that sets it exits `2` | G |
+| `hosts.<host>.token-env` | the value of the named variable, as `PRIVATE-TOKEN` (`gitlab` kind) | that host only | a variable name only: a value that looks like a token exits `2` and is not printed; a binding grants a credential, not a lookup | G |
+| `hosts.<host>.username-env` | the values of the named variables, for a helm repository (nothing is sent until the helm plugin is built) | that host only | variable names only, checked the same way as `token-env` | G |
+| `hosts.<host>.password-env` | the value of the named variable, for a helm repository (nothing is sent until the helm plugin is built) | that host only | variable names only, checked the same way as `token-env` | G |
+| `hosts.<host>.ca-file` | nothing secret; the certificates in the file are trusted for that host | that host only | an absolute path; a relative path exits `2`; see [TLS trust](#tls-trust) | G |
+| `pin.release-age-releases` | a request to the GitLab Releases API for each project, with that host's token | the host of the tag list (same token) | `false` turns it off; only requested with `--update`, `--min-age-days` > 0 and a candidate tag | R E |
+| `plugins.gitlab-ci.gitlab-hosts` | requests to each listed host (anonymous unless the global file binds it) | the listed hosts | a list carries no credential; a repository file can name a host but cannot bind one | R |
+| `plugins.helm.aliases.<name>` | requests to the alias URL (anonymous) | the URL's host | no credentials, query or fragment in the URL; `https`, `http` or `oci` only | R |
+| `debug` | stderr: requests, retries, which source each credential came from (never the secret; URLs redacted) | whoever reads the terminal or CI log | off by default; see [Debugging](#debugging---debug) | E C |
+| `config.repo-file` | nothing sent; the file decides which hosts, plugins and guards apply | — | the file is reviewed with the code; it cannot bind a credential or set the primary host | E C |
+| `config.global-file` | nothing sent; its `[hosts]` bindings and `ca-file` are trusted | — | read only from `$XDG_CONFIG_HOME/pin-toolkit/config.toml` or `$HOME/.config/pin-toolkit/config.toml` (absolute paths) | — |
 <!-- security:end -->
+
+### Credentials
+
+**GitLab** (one rule per host, first match wins):
+
+- `GITLAB_TOKEN` is sent as `PRIVATE-TOKEN` to the primary host only.
+- `CI_JOB_TOKEN` is sent as `JOB-TOKEN` to `CI_SERVER_HOST` only.
+- A `[hosts]` `token-env` in the global file sends its variable's value as
+  `PRIVATE-TOKEN` to the one host it binds, and to no other host.
+- Every other GitLab host is queried **anonymously**. A repository file
+  can name hosts (`plugins.gitlab-ci.gitlab-hosts`, `plugins.helm.aliases`)
+  but can never bind a credential to them.
+
+**Registries** (per host, the Docker credential chain):
+
+- Logins are read from `$REGISTRY_AUTH_FILE`, `$DOCKER_CONFIG/config.json`
+  or `~/.docker/config.json` (`auths`, `credHelpers`, `credsStore`), and
+  from `containers/auth.json` under `$XDG_RUNTIME_DIR` or `~/.config`. A
+  login is used only for the host it is stored for, and for the token
+  service that host names.
+- `DOCKERHUB_USER` and `DOCKERHUB_TOKEN` go to Docker Hub only;
+  `GITHUB_TOKEN` goes to `ghcr.io` only.
+- Every other registry is queried anonymously.
+
+### Trust
+
+- `ca-file` (global file, `[hosts]`) trusts the certificates in a PEM file
+  for that one host. [TLS trust](#tls-trust) lists the variables that
+  widen trust for every host (`SSL_CERT_FILE`, `SSL_CERT_DIR`).
+- The global file is trusted, because it can bind credentials. It is read
+  only from `$XDG_CONFIG_HOME/pin-toolkit/` or `$HOME/.config/pin-toolkit/`
+  (absolute paths); a repository file cannot do either.
+- `--config`, `PIN_TOOLKIT_CONFIG` and `--no-config` choose the repository
+  file or none; see [Configuration](#configuration).
+
+### Guards, and what weakens them
+
+- The supply-chain guards are on by default: a moved git version tag is
+  blocked (a moved image warns; see [Moved tags](#moved-tags)), and the
+  release-age guard is off until `pin.min-age-days` is above `0`
+  ([Release age guard](#release-age-guard)).
+- Environment variables reach every job of a CI pipeline. A run names every
+  env or CLI value that weakens a guard on stderr, e.g.
+  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=warn weakens the moved-tag guard (default block)`;
+  `--accept-moved` is named the same way, for that run.
+- A repository file is committed and reviewed with the code, so it cannot
+  bind a credential or set the primary host.
+
+### Debug output
+
+`--debug` (see [Debugging](#debugging---debug)) prints requests, retries and
+the source of each credential on stderr. It never prints a secret, and
+URLs are shown with their query values redacted.
+
+### Fixed limits
+
+Some bounds are not settings, on purpose:
+
+- redirects: at most 10 hops, and a redirect from `https` to a non-`https`
+  URL is refused (a hostile server cannot loop or downgrade);
+- helper output: a credential helper's stdout is capped at 64 KiB and a
+  server name at 1 KiB (untrusted text is parsed; a credential is under 1 KiB);
+- YAML: the tab-retry budget is 64 MiB (a CPU and memory guard against
+  hostile input);
+- the maxima `limits.tag-list-pages` 100000, `limits.tag-list-mib` and
+  `limits.response-mib` 4096, and `concurrency` 256 (the bounds of the
+  settings above);
+- the Docker Hub API endpoints are fixed: a trust decision, not tuning.
 
 ## Debugging (--debug)
 
@@ -952,7 +1071,7 @@ Unavailable`; other statuses and network errors are not retried.
   usual message (`…429 Too Many Requests at /v2/…`,
   `gitlab api: rate limited (429), retry later`, …).
 - Worst case for one request: 60 s of waits plus 4 × the 30 s request
-  timeout. Up to `--concurrency` lookups per file (default 4) run at
+  timeout. Up to `--concurrency` lookups per file (default: [Settings reference](#settings-reference)) run at
   once; for a registry with a strict limit, lower it
   (`--concurrency 1`).
 
@@ -986,8 +1105,8 @@ a body over 32 MiB (`tag list: response larger than 32 MiB (limits.response-mib)
 64 MiB in total (`tag list: larger than 64 MiB in total (limits.tag-list-mib)`) is an error, never a
 truncated list: registries that list oldest first would hide the newest tags,
 and Renovate reads up to 1000 pages for such hosts. The three caps are
-`limits.tag-list-pages` (default 1000), `limits.tag-list-mib` (64) and
-`limits.response-mib` (32), set with `--tag-list-pages`, `--tag-list-mib`,
+`limits.tag-list-pages`, `limits.tag-list-mib` and
+`limits.response-mib` (defaults: [Settings reference](#settings-reference)), set with `--tag-list-pages`, `--tag-list-mib`,
 `--response-mib` or the matching `PIN_TOOLKIT_*` variables; the message names
 the cap that was hit. Artifactory virtual repositories (RTFACT-18971) can send a
 `Link` that drops the repo-key path; the next page is then requested on the path
@@ -1054,7 +1173,7 @@ components and includes.
 - **Components and includes: GitLab dates.** A candidate tag's date is,
   in this order:
   1. **with a release** of that tag (GitLab Releases API, since M4b-3,
-     `release_age.releases`, default on): the later of the tag's
+     `pin.release-age-releases`, default on): the later of the tag's
      `created_at` and the release date; the release date is the later of
      the release's `created_at` (set by the server) and its `released_at`
      (set by the user: backdated for a "historical" release, in the future
@@ -1062,31 +1181,31 @@ components and includes.
      backdated tag nor a backdated release passes the guard;
   2. **else** the tag's `created_at` (since M4b-2; annotated tags only —
      it is the tagger date, which the tag's author sets);
-  3. **else**, with `release_age.undated = "commit-date"` (opt-in), the
+  3. **else**, with `pin.release-age-undated = "commit-date"` (opt-in), the
      date of the tag's commit (`committed_date` from the tag list, no
      extra request; set by the commit's author, hence opt-in);
-  4. **else** the age is unknown and follows `release_age.unknown` below
+  4. **else** the age is unknown and follows `pin.release-age-unknown` below
      (`allow`, the default: eligible; `block`: not eligible, and when the
      newest candidate is such a tag and nothing older qualifies, the
      reference is
-     `skipped (release age unknown (<host>; release_age.unknown = block))`).
+     `skipped (release age unknown (<host>; pin.release-age-unknown = block))`).
 - **The release list** (`GET /projects/:id/releases`, all pages, the same
   `[limits]` caps as the tag list) is requested only with `--update`,
-  `--min-age-days` > 0 and `release_age.releases = true`, and only for a
+  `--min-age-days` > 0 and `pin.release-age-releases = true`, and only for a
   reference with a newer candidate (one already at its newest tag never
   asks, so a 403 cannot fail it), once per project and run, on the same host, with the same client and token as the tag
   list. No URL found in a release is ever requested. A 404 means no
   release dates; a 403 is
-  `unresolved (releases: not readable (403) — the token needs read access to releases, or set release_age.releases = false)`;
+  `unresolved (releases: not readable (403) — the token needs read access to releases, or set pin.release-age-releases = false)`;
   any other failure is `unresolved (releases: …)`, exit `1`. Turn it off
-  with `[release_age] releases = false` or
+  with `[pin] release-age-releases = false` or
   `PIN_TOOLKIT_RELEASE_AGE_RELEASES=false`. An annotated tag without a
   release is still dated by its tagger date alone.
-- **Other image hosts: `release_age.unknown`.** Their age is unknown. With
+- **Other image hosts: `pin.release-age-unknown`.** Their age is unknown. With
   `allow` (the default) they update as without the guard. With `block`
-  (`[release_age] unknown = "block"` or `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN=block`)
+  (`[pin] release-age-unknown = "block"` or `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN=block`)
   and `N > 0`, a reference with an update candidate is left untouched:
-  `skipped (release age unknown (<host>; release_age.unknown = block))`.
+  `skipped (release age unknown (<host>; pin.release-age-unknown = block))`.
   Without a candidate it is pinned as usual.
 - **Recommended: `14`.** The old pipeline (`pin-ci-images.sh`, renovate)
   sets `minimumReleaseAge: 14d` in its config — but that rule is scoped to
@@ -1129,8 +1248,8 @@ a note with `-v`). A move is classed, and the class gives the action:
 
 `V` is the version (`latest` for an image without a tag); `O` and `N`
 are the old and new ids, shortened to 12 hex digits (`sha256:` kept).
-`SOURCE` names what decided: `moved_tags.image_exact = warn`,
-`moved_tags.floating = quiet`, `moved_tags.rules[0]` or `--accept-moved`.
+`SOURCE` names what decided: `moved-tags.image-exact = warn`,
+`moved-tags.floating = quiet`, `moved-tags.rules[0]` or `--accept-moved`.
 
 **Defaults** (one constant each in `pin_core::moved`):
 
@@ -1147,10 +1266,10 @@ fixes; Renovate treats it as a plain digest update), so an image warns.
 **Settings** (repository file, env, CLI; not the global file):
 
 ```toml
-[moved_tags]
-git_exact = "block"     # = PIN_TOOLKIT_MOVED_GIT_EXACT
-image_exact = "warn"    # = PIN_TOOLKIT_MOVED_IMAGE_EXACT
-floating = "quiet"      # = PIN_TOOLKIT_MOVED_FLOATING
+[moved-tags]
+git-exact = "block"     # = PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT
+image-exact = "warn"    # = PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT
+floating = "quiet"      # = PIN_TOOLKIT_MOVED_TAGS_FLOATING
 rules = [
   { match = '^docker\.io/library/', action = "quiet" },   # Docker official images rebuild
   { match = '^gitlab\.com/my-group/', action = "warn" },
@@ -1168,7 +1287,7 @@ rules = [
   `GitLab.com/…` cannot slip past a rule; write rules with lowercase
   hosts (path, name and tag are matched as written; D99). An invalid
   regex exits `2`:
-  ``pin-toolkit: .pin-toolkit.toml: moved_tags.rules[0].match: invalid regex `(`: unclosed group``
+  ``pin-toolkit: .pin-toolkit.toml: moved-tags.rules[0].match: invalid regex: unclosed group``
   (the reason is the regex library's, e.g. a pattern over its size limit).
 - **`--accept-moved`** turns `block` into `warn` for this run: after
   verifying a move, `pin-toolkit --accept-moved` re-pins it (row source
@@ -1179,7 +1298,7 @@ rules = [
   sees them. Each env value weaker than its default (`block` > `warn` >
   `quiet`) and `--accept-moved` print one warning first on stderr (never
   on stdout or in JSON):
-  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_GIT_EXACT=warn weakens the moved-tag guard (default block)`,
+  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT=warn weakens the moved-tag guard (default block)`,
   `pin-toolkit: warning: --accept-moved weakens the moved-tag guard for this run (block → warn)`.
   The repository file is reviewed with the code and prints nothing;
   `pin-toolkit config show --origin` shows where each value came from.
@@ -1210,10 +1329,10 @@ rules = [
 
 ```console
 $ pin-toolkit
-.gitlab-ci.yml:2  gitlab-ci:image  pinned (tag moved: 3.20.1 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved_tags.image_exact = warn))  alpine:3.20.1@sha256:0000… -> alpine:3.20.1@sha256:988c…  # alpine:3.20.1@sha256:0000…
+.gitlab-ci.yml:2  gitlab-ci:image  pinned (tag moved: 3.20.1 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved-tags.image-exact = warn))  alpine:3.20.1@sha256:0000… -> alpine:3.20.1@sha256:988c…  # alpine:3.20.1@sha256:0000…
 .gitlab-ci.yml:7  gitlab-ci:component  unresolved (tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43 — possible supply-chain attack; verify it, then re-run with --accept-moved)  gitlab.com/g/p/c@e3262fdd… -> -  # gitlab.com/g/p/c@e3262fdd…
 pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 1
-pin-toolkit: warning: .gitlab-ci.yml:2: tag moved: 3.20.1 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved_tags.image_exact = warn)
+pin-toolkit: warning: .gitlab-ci.yml:2: tag moved: 3.20.1 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved-tags.image-exact = warn)
 ```
 
 ### Components & includes
@@ -1377,8 +1496,7 @@ includes (`job: include:`, `job: trigger: include:`); indented (job-level)
   (`https://gitlab.example.com` → `gitlab.example.com`). A value with
   credentials (`user@host`) is rejected (``GITLAB_URI: a GitLab URL must
   not contain credentials``); an invalid value exits `2` before any
-  request, even when `--gitlab-host` is also given (``GITLAB_URI:
-  invalid GitLab host `x` ``); like `CI_SERVER_HOST` it never carries
+  request, even when `--gitlab-host` is also given (``GITLAB_URI: invalid GitLab host (expected [https://]name[:port][/path])``); like `CI_SERVER_HOST` it never carries
   `CI_JOB_TOKEN`; and like it, a URL under a relative URL root
   (`https://ex.com/gitlab`) makes `ex.com` the primary.
 - **Resolved hosts:** the primary plus `plugins.gitlab-ci.gitlab-hosts`;
@@ -1414,9 +1532,9 @@ includes (`job: include:`, `job: trigger: include:`); indented (job-level)
   optional port: dot-separated labels of letters, digits and `-` (no empty
   label, no label starting or ending with `-`), then optionally `:port`
   with port 1–65535. Anything else (a URL, `user@host`, a path) exits `2`
-  before any request: ``--gitlab-host: invalid GitLab host `x` ``,
-  ``invalid GitLab host `x` in plugins.gitlab-ci.gitlab-hosts``,
-  ``CI_SERVER_HOST: invalid GitLab host `x` `` (no fallback to
+  before any request: ``--gitlab-host: invalid GitLab host (expected name[:port])``,
+  ``plugins.gitlab-ci.gitlab-hosts[0]: invalid GitLab host (expected name[:port])``,
+  ``CI_SERVER_HOST: invalid GitLab host (expected name[:port])`` (no fallback to
   `gitlab.com`).
 - Host names are matched **ASCII-case-insensitively** wherever they pick
   a credential or decide trust (`[hosts]` keys, the primary-host sources,
