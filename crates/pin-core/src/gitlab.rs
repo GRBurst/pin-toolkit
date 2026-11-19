@@ -79,7 +79,7 @@ fn unauthorized(status: u16) -> String {
 /// permission is missing (members-only releases, or a job token without
 /// `read_releases`); both fixes are named.
 const RELEASES_FORBIDDEN: &str = "not readable (403) — the token needs read access to releases, \
-                                  or set release_age.releases = false";
+                                  or set pin.release-age-releases = false";
 
 fn malformed_err() -> GitLabError {
     GitLabError::Unresolved("gitlab api: malformed response".to_string())
@@ -338,7 +338,7 @@ impl GitLabClient {
     /// over [`GitLabClient::get_all_pages`] (`release list`; the client's
     /// [`Limits`], as the tag list);
     /// 404 on page 1 (no release list visible) → empty, so a server can
-    /// only make dates unknown, which `release_age.unknown` governs; a 403
+    /// only make dates unknown, which `pin.release-age-unknown` governs; a 403
     /// → `not readable (403) — …` naming both fixes (T13 review L1). Per
     /// item ([`parse_releases`]): `tag_name` → the later of `created_at` and
     /// `released_at` (a backdated historical release keeps its creation
@@ -1391,13 +1391,19 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
+    /// Review H3: the 403 text names the registry key.
+    #[test]
+    fn releases_forbidden_names_the_key() {
+        assert!(RELEASES_FORBIDDEN.contains(crate::keys::name::PIN_RELEASE_AGE_RELEASES));
+    }
+
     /// T13 review L1: GitLab answers a release list the token may not read
     /// with 403 (`authorize! :read_release`), on any page; the text names
     /// both fixes. 401 keeps the client's generic text.
     #[tokio::test]
     async fn releases_403_names_both_fixes() {
         let want = "not readable (403) — the token needs read access to releases, \
-                    or set release_age.releases = false";
+                    or set pin.release-age-releases = false";
         let server = MockServer::start().await;
         rel_mount(&server, 1, ResponseTemplate::new(403)).await;
         let c = GitLabClient::new(server.uri(), Some("t".into()), false);

@@ -1,6 +1,7 @@
 //! Moved references (M4b-3, spec §6.10, D80–D82): a pinned reference whose
 //! version now resolves to another id. Pure: no I/O.
 
+use crate::keys::name;
 use crate::report::Notice;
 
 /// What a run does with a moved reference.
@@ -79,7 +80,7 @@ pub const DEFAULT_FLOATING: MoveAction = MoveAction::Quiet;
 /// The machine-readable start of every moved reason (D80).
 pub const MOVED_PREFIX: &str = "tag moved: ";
 
-/// One `[moved_tags] rules` entry as configured.
+/// One `moved-tags.rules` entry as configured.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleSpec {
     pub pattern: String,
@@ -186,14 +187,21 @@ impl MovedPolicy {
     ) -> (MoveAction, String) {
         let subject = rule_subject(full_ref);
         let (a, src) = match self.rules.iter().position(|re| re.is_match(&subject)) {
-            Some(i) => (self.spec.rules[i].action, format!("moved_tags.rules[{i}]")),
+            Some(i) => (
+                self.spec.rules[i].action,
+                format!("{}[{i}]", name::MOVED_TAGS_RULES),
+            ),
             None => {
                 let (key, a) = match (class, family) {
-                    (MoveClass::Floating, _) => ("floating", self.spec.floating),
-                    (MoveClass::Exact, MoveFamily::Git) => ("git_exact", self.spec.git_exact),
-                    (MoveClass::Exact, MoveFamily::Image) => ("image_exact", self.spec.image_exact),
+                    (MoveClass::Floating, _) => (name::MOVED_TAGS_FLOATING, self.spec.floating),
+                    (MoveClass::Exact, MoveFamily::Git) => {
+                        (name::MOVED_TAGS_GIT_EXACT, self.spec.git_exact)
+                    }
+                    (MoveClass::Exact, MoveFamily::Image) => {
+                        (name::MOVED_TAGS_IMAGE_EXACT, self.spec.image_exact)
+                    }
                 };
-                (a, format!("moved_tags.{key} = {}", a.as_str()))
+                (a, format!("{key} = {}", a.as_str()))
             }
         };
         if self.spec.accept && a == MoveAction::Block {
@@ -414,18 +422,43 @@ mod tests {
         assert!(got.ends_with("`: unclosed character class"), "{got}");
     }
 
+    /// Review H3: every reason names a registry key (`keys::get`), for each
+    /// (class, family) default and for a rule hit.
+    #[test]
+    fn reasons_name_registry_keys() {
+        let key_part = |src: &str| -> String {
+            let k = src.split(" = ").next().unwrap_or(src);
+            k.split('[').next().unwrap_or(k).to_string()
+        };
+        let mut seen = 0;
+        for class in CLASSES {
+            for family in FAMILIES {
+                let (_, src) = policy(MovedSpec::default()).action(family, class, "h.example/i:1");
+                assert!(crate::keys::get(&key_part(&src)).is_some(), "{src}");
+                seen += 1;
+            }
+        }
+        let (_, src) = policy(spec(&[("^h", MoveAction::Warn)])).action(
+            MoveFamily::Git,
+            MoveClass::Exact,
+            "h.example/g/p@1",
+        );
+        assert!(crate::keys::get(&key_part(&src)).is_some(), "{src}");
+        assert_eq!(seen, 4);
+    }
+
     #[test]
     fn rule_beats_class_default() {
         let p = policy(spec(&[("^gitlab\\.com/g/p@", MoveAction::Quiet)]));
         assert_eq!(
             p.action(MoveFamily::Git, MoveClass::Exact, "gitlab.com/g/p@1.2.3"),
-            (MoveAction::Quiet, "moved_tags.rules[0]".to_string())
+            (MoveAction::Quiet, "moved-tags.rules[0]".to_string())
         );
         assert_eq!(
             p.action(MoveFamily::Git, MoveClass::Exact, "gitlab.com/g/q@1.2.3"),
             (
                 MoveAction::Block,
-                "moved_tags.git_exact = block".to_string()
+                "moved-tags.git-exact = block".to_string()
             )
         );
     }
@@ -442,7 +475,7 @@ mod tests {
                 MoveClass::Exact,
                 "docker.io/library/alpine:3.20.1"
             ),
-            (MoveAction::Quiet, "moved_tags.rules[0]".to_string())
+            (MoveAction::Quiet, "moved-tags.rules[0]".to_string())
         );
         assert_eq!(
             p.action(
@@ -450,7 +483,7 @@ mod tests {
                 MoveClass::Exact,
                 "docker.io/library/debian:12.1.0"
             ),
-            (MoveAction::Block, "moved_tags.rules[1]".to_string())
+            (MoveAction::Block, "moved-tags.rules[1]".to_string())
         );
     }
 
@@ -465,7 +498,7 @@ mod tests {
                 MoveClass::Floating,
                 "GitLab.Example.com/G/p@main"
             ),
-            (MoveAction::Block, "moved_tags.rules[0]".to_string())
+            (MoveAction::Block, "moved-tags.rules[0]".to_string())
         );
         // the path keeps its case: `g/p` is not `G/p`
         assert_eq!(
@@ -474,7 +507,7 @@ mod tests {
                 MoveClass::Floating,
                 "GitLab.Example.com/g/p@main"
             ),
-            (MoveAction::Quiet, "moved_tags.floating = quiet".to_string())
+            (MoveAction::Quiet, "moved-tags.floating = quiet".to_string())
         );
         // no `/`: nothing is a host, nothing is folded
         let p = policy(spec(&[("^alpine:v1$", MoveAction::Block)]));
@@ -494,7 +527,7 @@ mod tests {
                 MoveClass::Exact,
                 "docker.io/library/alpine:3.20"
             ),
-            (MoveAction::Quiet, "moved_tags.rules[0]".to_string())
+            (MoveAction::Quiet, "moved-tags.rules[0]".to_string())
         );
     }
 
@@ -509,7 +542,7 @@ mod tests {
             let got = policy(s).action(MoveFamily::Git, MoveClass::Exact, "x");
             let want = match a {
                 MoveAction::Block => (MoveAction::Warn, "--accept-moved".to_string()),
-                _ => (a, format!("moved_tags.git_exact = {}", a.as_str())),
+                _ => (a, format!("moved-tags.git-exact = {}", a.as_str())),
             };
             assert_eq!(got, want, "{a:?}");
         }
@@ -527,18 +560,18 @@ mod tests {
         rule: Option<MoveAction>,
     ) -> (MoveAction, String) {
         let (a, src) = match (rule, class, family) {
-            (Some(r), _, _) => (r, "moved_tags.rules[0]".to_string()),
+            (Some(r), _, _) => (r, "moved-tags.rules[0]".to_string()),
             (None, MoveClass::Floating, _) => (
                 floating,
-                format!("moved_tags.floating = {}", floating.as_str()),
+                format!("moved-tags.floating = {}", floating.as_str()),
             ),
             (None, MoveClass::Exact, MoveFamily::Git) => (
                 git_exact,
-                format!("moved_tags.git_exact = {}", git_exact.as_str()),
+                format!("moved-tags.git-exact = {}", git_exact.as_str()),
             ),
             (None, MoveClass::Exact, MoveFamily::Image) => (
                 image_exact,
-                format!("moved_tags.image_exact = {}", image_exact.as_str()),
+                format!("moved-tags.image-exact = {}", image_exact.as_str()),
             ),
         };
         match (accept, a) {
@@ -636,7 +669,7 @@ mod tests {
         assert_eq!(
             warn.verdict(&m),
             Verdict::Repin {
-                reason: format!("{head}; re-pinned (moved_tags.git_exact = warn)"),
+                reason: format!("{head}; re-pinned (moved-tags.git-exact = warn)"),
                 notice: Notice::Warn
             }
         );
@@ -655,7 +688,7 @@ mod tests {
         assert_eq!(
             rule.verdict(&m),
             Verdict::Repin {
-                reason: format!("{head}; re-pinned (moved_tags.rules[0])"),
+                reason: format!("{head}; re-pinned (moved-tags.rules[0])"),
                 notice: Notice::Quiet
             }
         );
@@ -670,14 +703,14 @@ mod tests {
         assert_eq!(
             def.verdict(&image(MoveClass::Exact, "3.20.1")),
             Verdict::Repin {
-                reason: "tag moved: 3.20.1 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved_tags.image_exact = warn)".into(),
+                reason: "tag moved: 3.20.1 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved-tags.image-exact = warn)".into(),
                 notice: Notice::Warn
             }
         );
         assert_eq!(
             def.verdict(&image(MoveClass::Floating, "3.20")),
             Verdict::Repin {
-                reason: "tag moved: 3.20 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved_tags.floating = quiet)".into(),
+                reason: "tag moved: 3.20 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved-tags.floating = quiet)".into(),
                 notice: Notice::Quiet
             }
         );

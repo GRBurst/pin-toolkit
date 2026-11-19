@@ -201,7 +201,7 @@ async fn ghcr_update(
     (d, hub)
 }
 
-/// §6.8: `release_age.unknown = block` — a non-docker.io host has no
+/// §6.8: `pin.release-age-unknown = block` — a non-docker.io host has no
 /// timestamps, so an update is skipped with its own reason; no Hub or
 /// tag-time request is made.
 #[tokio::test]
@@ -210,7 +210,7 @@ async fn unknown_age_block_skips_non_hub_updates() {
     assert_eq!(
         d,
         Ok(ImageDecision::Skip(
-            "release age unknown (ghcr.io; release_age.unknown = block)".to_string()
+            "release age unknown (ghcr.io; pin.release-age-unknown = block)".to_string()
         ))
     );
     hub.verify().await;
@@ -280,7 +280,7 @@ async fn moved_image_exact_default_warns() {
     let r = parse(&format!("alpine:3.20.1@{}", z()));
     let d = decide_image(&ctx(&s, Default::default()), &r).await;
     let reason = format!(
-        "tag moved: 3.20.1 was sha256:000000000000, now {}; re-pinned (moved_tags.image_exact = warn)",
+        "tag moved: 3.20.1 was sha256:000000000000, now {}; re-pinned (moved-tags.image-exact = warn)",
         short_id(D1)
     );
     assert_eq!(d, repin(reason, Notice::Warn));
@@ -292,7 +292,7 @@ async fn moved_image_floating_default_is_quiet() {
     let r = parse(&format!("alpine:3.20@{}", z()));
     let d = decide_image(&ctx(&s, Default::default()), &r).await;
     let reason = format!(
-        "tag moved: 3.20 was sha256:000000000000, now {}; re-pinned (moved_tags.floating = quiet)",
+        "tag moved: 3.20 was sha256:000000000000, now {}; re-pinned (moved-tags.floating = quiet)",
         short_id(D1)
     );
     assert_eq!(d, repin(reason, Notice::Quiet));
@@ -304,7 +304,7 @@ async fn moved_image_untagged_is_floating() {
     let r = parse(&format!("alpine@{}", z()));
     let d = decide_image(&ctx(&s, Default::default()), &r).await;
     let reason = format!(
-        "tag moved: latest was sha256:000000000000, now {}; re-pinned (moved_tags.floating = quiet)",
+        "tag moved: latest was sha256:000000000000, now {}; re-pinned (moved-tags.floating = quiet)",
         short_id(D1)
     );
     assert_eq!(d, repin(reason, Notice::Quiet));
@@ -343,7 +343,7 @@ async fn moved_image_rule_first_match() {
     }));
     let d = decide_image(&ctx, &parse(&format!("alpine:3.20.1@{}", z()))).await;
     let reason = format!(
-        "tag moved: 3.20.1 was sha256:000000000000, now {}; re-pinned (moved_tags.rules[0])",
+        "tag moved: 3.20.1 was sha256:000000000000, now {}; re-pinned (moved-tags.rules[0])",
         short_id(D1)
     );
     assert_eq!(d, repin(reason, Notice::Quiet));
@@ -373,7 +373,7 @@ async fn moved_image_pinned_never_bumped_under_update() {
     let r = parse(&format!("alpine:3.20.1@{}", z()));
     let d = decide_image(&ctx(&s, update_on()), &r).await;
     let reason = format!(
-        "tag moved: 3.20.1 was sha256:000000000000, now {}; re-pinned (moved_tags.image_exact = warn)",
+        "tag moved: 3.20.1 was sha256:000000000000, now {}; re-pinned (moved-tags.image-exact = warn)",
         short_id(D1)
     );
     assert_eq!(d, repin(reason, Notice::Warn));
@@ -413,7 +413,7 @@ async fn inline_moved_quiet_finding() {
     assert_eq!(
         f.reason,
         Some(format!(
-            "tag moved: 3.20 was sha256:000000000000, now {}; re-pinned (moved_tags.floating = quiet)",
+            "tag moved: 3.20 was sha256:000000000000, now {}; re-pinned (moved-tags.floating = quiet)",
             short_id(D1)
         ))
     );

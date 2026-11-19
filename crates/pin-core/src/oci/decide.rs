@@ -83,7 +83,7 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, Stri
             let allow_major = ctx.update.allow_major;
             let candidate = versioning::pick_latest_stable(tag, &tags, allow_major);
             // M4b-1 release-age guard (R3-R6): active iff `min_age_days > 0`
-            // AND (the ref is docker.io OR `release_age.unknown = block`,
+            // AND (the ref is docker.io OR `pin.release-age-unknown = block`,
             // §6.8) — otherwise every other host stays pure M2.
             // Double-pick: the unfiltered M2 candidate vs the candidate
             // picked from the tags old enough; a tag missing from the Hub
@@ -97,8 +97,9 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, Stri
                 match candidate {
                     Some(c) if c != tag => {
                         return Ok(ImageDecision::Skip(format!(
-                            "release age unknown ({}; release_age.unknown = block)",
-                            r.host_str()
+                            "release age unknown ({}; {} = block)",
+                            r.host_str(),
+                            crate::keys::name::PIN_RELEASE_AGE_UNKNOWN
                         )));
                     }
                     _ => None,

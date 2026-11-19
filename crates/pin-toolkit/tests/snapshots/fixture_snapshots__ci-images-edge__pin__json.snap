@@ -24,7 +24,7 @@ expression: redact(&stdout)
       "old": "alpine:3.20@sha256:0000000000000000000000000000000000000000000000000000000000000000",
       "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
       "status": "pinned",
-      "reason": "tag moved: 3.20 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved_tags.floating = quiet)"
+      "reason": "tag moved: 3.20 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved-tags.floating = quiet)"
     },
     {
       "plugin": "gitlab-ci",

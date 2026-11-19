@@ -134,7 +134,7 @@ fn comment_hint(e: String, cur: &Current<'_>) -> String {
 }
 
 /// Resolve `cur.version` on GitLab `host` (`None` = primary); under
-/// `update.enabled` a version-like `cur.version` is bumped over the tag list
+/// `pin.update` a version-like `cur.version` is bumped over the tag list
 /// with the image rules and the release-age guard (spec D76, D77). A pinned
 /// SHA whose version now resolves elsewhere has moved (M4b-3, D80): `moved`
 /// decides on `{full}@{version}` (block → `Err`, else a re-pin with a
@@ -142,9 +142,9 @@ fn comment_hint(e: String, cur: &Current<'_>) -> String {
 /// (`Err`, the verdict's text) when the move's action is block (final
 /// review M1), else it carries the move; a bump blocked by the release age
 /// falls back to the move's verdict (D82). Tag dates (D83, D84): with the guard on and
-/// `release_age.releases`, the project's release list (memoised) dates each
+/// `pin.release-age-releases`, the project's release list (memoised) dates each
 /// tag with a release as the later of the two dates (T13 review M1); with
-/// `release_age.undated = commit-date` a still-undated tag takes its commit
+/// `pin.release-age-undated = commit-date` a still-undated tag takes its commit
 /// date; a failing release list is `Err("releases: …")`. The release list
 /// is asked only when a newer candidate exists (final review L2). The policies are parameters (not `ctx.update`/`ctx.moved`) so a
 /// per-target policy can be passed later.

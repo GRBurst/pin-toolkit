@@ -93,8 +93,8 @@ fn reasons(image_exact: &str, floating: &str, l7: String) -> Reasons {
 
 fn default_reasons() -> Reasons {
     reasons(
-        "moved_tags.image_exact = warn",
-        "moved_tags.floating = quiet",
+        "moved-tags.image-exact = warn",
+        "moved-tags.floating = quiet",
         blocked("1.1.0", SHA0, &s("g%2Fp", "1.1.0")),
     )
 }
@@ -316,8 +316,8 @@ async fn accept_moved_repairs_then_check_is_clean() {
     let root = scratch("moved-accept", None);
     let new = s("g%2Fp", "1.1.0");
     let r = reasons(
-        "moved_tags.image_exact = warn",
-        "moved_tags.floating = quiet",
+        "moved-tags.image-exact = warn",
+        "moved-tags.floating = quiet",
         repinned("1.1.0", SHA0, &new, "--accept-moved"),
     );
     let out = run(&f, &root, &["--accept-moved"], &[]).await;
@@ -359,7 +359,7 @@ async fn rules_first_match_wins_end_to_end() {
     assert_eq!(json_row(&v, 7)["status"], "pinned");
     assert_eq!(
         json_row(&v, 7)["reason"],
-        repinned("1.1.0", SHA0, &new, "moved_tags.rules[0]")
+        repinned("1.1.0", SHA0, &new, "moved-tags.rules[0]")
     );
     assert_eq!(json_row(&v, 10)["status"], "unresolved");
     assert_eq!(
@@ -404,8 +404,8 @@ async fn env_overrides_class_defaults() {
     let vars = [("PIN_TOOLKIT_MOVED_FLOATING", "warn")];
     let out = run(&f, &root, &[], &vars).await;
     let w = reasons(
-        "moved_tags.image_exact = warn",
-        "moved_tags.floating = warn",
+        "moved-tags.image-exact = warn",
+        "moved-tags.floating = warn",
         r.l7.clone(),
     );
     assert_eq!(

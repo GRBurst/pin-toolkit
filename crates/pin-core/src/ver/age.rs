@@ -124,6 +124,7 @@ pub fn pick_dated(
     now_unix: i64,
     host: &str,
 ) -> Pick {
+    use crate::keys::name;
     use crate::ver::docker::pick_latest_stable;
     let names: Vec<String> = tags.iter().map(|t| t.0.clone()).collect();
     let Some(c) = pick_latest_stable(cur, &names, u.allow_major).filter(|c| c != cur) else {
@@ -146,14 +147,15 @@ pub fn pick_dated(
     match pick_latest_stable(cur, &aged, u.allow_major) {
         Some(a) if a != cur => Pick::To(a),
         _ if tags.iter().any(|t| t.0 == c && t.1.is_none()) => Pick::Blocked(format!(
-            "release age unknown ({host}; release_age.unknown = block)"
+            "release age unknown ({host}; {} = block)",
+            name::PIN_RELEASE_AGE_UNKNOWN
         )),
         _ => Pick::Blocked(format!("release age: no candidate ≥ {days}d")),
     }
 }
 
 /// Whether the GitLab release list is asked for dates (D83, as amended by
-/// T13 review M1): the guard is on and `release_age.releases`. The caller
+/// T13 review M1): the guard is on and `pin.release-age-releases`. The caller
 /// has already checked `--update` and a parseable current version. Dated
 /// candidates count too: a release can make an annotated tag younger.
 pub fn wants_release_dates(u: &crate::run::UpdatePolicy) -> bool {
@@ -229,13 +231,31 @@ mod tests {
         }
     }
 
+    /// Review H3: the blocked text names the registry key.
+    #[test]
+    fn blocked_text_names_the_registry_key() {
+        let tags = vec![("1.0.0".to_string(), Some(0)), ("1.1.0".to_string(), None)];
+        let u = UpdatePolicy {
+            enabled: true,
+            min_age_days: 14,
+            unknown_age: AgePolicy::Block,
+            ..UpdatePolicy::default()
+        };
+        let Pick::Blocked(text) = pick_dated("1.0.0", &tags, &u, 30 * 86_400, "h.example") else {
+            panic!("not blocked");
+        };
+        let want = format!("{} = block", crate::keys::name::PIN_RELEASE_AGE_UNKNOWN);
+        assert!(text.contains(&want), "{text}");
+    }
+
     #[test]
     fn pick_dated_table() {
         use AgePolicy::{Allow, Block};
         let to = |v: &str| Pick::To(v.to_string());
         let no_cand = Pick::Blocked("release age: no candidate ≥ 14d".into());
-        let unknown =
-            Pick::Blocked("release age unknown (gitlab.com; release_age.unknown = block)".into());
+        let unknown = Pick::Blocked(
+            "release age unknown (gitlab.com; pin.release-age-unknown = block)".into(),
+        );
         let rows: Vec<(&str, u32, AgePolicy, bool, Pick)> = vec![
             ("1.0.0", 0, Allow, false, to("1.2.1")),
             ("1.0.0", 14, Allow, false, to("1.2.0")),
@@ -298,7 +318,7 @@ mod tests {
         match (max(aged), cand.1) {
             (Some(a), _) => Pick::To(a.0),
             (None, None) => Pick::Blocked(
-                "release age unknown (gitlab.com; release_age.unknown = block)".into(),
+                "release age unknown (gitlab.com; pin.release-age-unknown = block)".into(),
             ),
             (None, Some(_)) => Pick::Blocked(format!("release age: no candidate ≥ {days}d")),
         }
@@ -397,7 +417,7 @@ mod tests {
     }
 
     /// D83 as amended by T13 review M1: releases are asked iff `--update`,
-    /// the guard is on and `release_age.releases`, whatever the dates.
+    /// the guard is on and `pin.release-age-releases`, whatever the dates.
     #[test]
     fn wants_release_dates_table() {
         for enabled in [false, true] {

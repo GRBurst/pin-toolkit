@@ -14,7 +14,7 @@ pub const REF_NOT_FOUND: &str = "not found (no tag or branch)";
 /// its name, the commit SHA it points at (`commit.id`) and its creation
 /// time (`created_at`, unix seconds; `None` for a lightweight tag or an
 /// unparseable date) and its commit's date (`commit.committed_date`, the
-/// `release_age.undated = commit-date` fallback, M4b-3 D84; `None` when
+/// `pin.release-age-undated = commit-date` fallback, M4b-3 D84; `None` when
 /// null, missing or unparseable). Here, not in the crate-private `gitlab`
 /// module (D38).
 #[derive(Debug, Clone, PartialEq, Eq)]

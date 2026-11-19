@@ -963,7 +963,7 @@ async fn default_git_floating_is_quiet() {
         assert_eq!(
             f.reason,
             Some(format!(
-                "{}; re-pinned (moved_tags.floating = quiet)",
+                "{}; re-pinned (moved-tags.floating = quiet)",
                 moved_head("g%2Fp", "main")
             )),
             "{text:?}"
@@ -987,7 +987,7 @@ async fn git_floating_version_tag_is_quiet() {
     assert_eq!(
         f.reason,
         Some(format!(
-            "{}; re-pinned (moved_tags.floating = quiet)",
+            "{}; re-pinned (moved-tags.floating = quiet)",
             moved_head("g%2Fp", "v1")
         ))
     );
@@ -1031,7 +1031,7 @@ async fn git_rule_and_accept() {
     assert_eq!(
         f.reason,
         Some(format!(
-            "{}; re-pinned (moved_tags.rules[0])",
+            "{}; re-pinned (moved-tags.rules[0])",
             moved_head("g%2Fp", "v1.2.3")
         ))
     );
@@ -1041,7 +1041,7 @@ async fn git_rule_and_accept() {
     assert_eq!(
         f.reason,
         Some(format!(
-            "{}; re-pinned (moved_tags.rules[1])",
+            "{}; re-pinned (moved-tags.rules[1])",
             moved_head("g%2Fp", "1.0.0")
         ))
     );
@@ -1419,7 +1419,7 @@ fn age_now() -> i64 {
     pin_core::ver::age::parse_rfc3339_unix("2026-11-20T00:00:00Z").unwrap()
 }
 
-/// A Ctx with `--update --min-age-days d`, `release_age.unknown = unknown`
+/// A Ctx with `--update --min-age-days d`, `pin.release-age-unknown = unknown`
 /// and the fake GitLab as primary `primary`.
 fn age_ctx(fakes: &common::Fakes, d: u32, unknown: AgePolicy, primary: &str) -> Ctx {
     let update = UpdatePolicy {
@@ -1486,7 +1486,7 @@ async fn age_unknown_block_skips() {
     assert_eq!(f.status, Status::Skipped);
     assert_eq!(
         f.reason.as_deref(),
-        Some("release age unknown (gitlab.com; release_age.unknown = block)")
+        Some("release age unknown (gitlab.com; pin.release-age-unknown = block)")
     );
     assert!(f.edits.is_empty());
     let f = resolve_one(&ctx, "component: gitlab.com/g/v/c@v1.2.3\n").await;
@@ -1503,7 +1503,7 @@ async fn age_unknown_block_include_names_primary() {
     assert_eq!(f.status, Status::Skipped);
     assert_eq!(
         f.reason.as_deref(),
-        Some("release age unknown (gitlab.example; release_age.unknown = block)")
+        Some("release age unknown (gitlab.example; pin.release-age-unknown = block)")
     );
 }
 
@@ -1652,7 +1652,7 @@ async fn update_age_blocked_moved_warn_repins_current() {
     assert_eq!(
         f.reason,
         Some(format!(
-            "{}; re-pinned (moved_tags.git_exact = warn)",
+            "{}; re-pinned (moved-tags.git-exact = warn)",
             moved_head("g%2Fp", "1.1.0")
         ))
     );
@@ -1750,8 +1750,8 @@ async fn comment_other_errors_have_no_hint() {
 
 // ── M4b-3 T16: release dates and the commit-date fallback (D83, D84) ──
 
-/// A Ctx with `--update --min-age-days d`, `release_age.unknown`,
-/// `release_age.releases` and `release_age.undated` on the fake GitLab as
+/// A Ctx with `--update --min-age-days d`, `pin.release-age-unknown`,
+/// `pin.release-age-releases` and `pin.release-age-undated` on the fake GitLab as
 /// `gitlab.com` (NOW = `age_now()`).
 fn dates_ctx(
     fakes: &common::Fakes,
@@ -1809,7 +1809,7 @@ async fn release_dates_fill_undated_tags() {
             false,
             Unknown,
             Block,
-            Err("release age unknown (gitlab.com; release_age.unknown = block)"),
+            Err("release age unknown (gitlab.com; pin.release-age-unknown = block)"),
         ),
         ("g/rel", 0, true, Unknown, Block, Ok("1.4.0")),
         (
@@ -1925,7 +1925,7 @@ async fn release_dates_match_oracle() {
 
 /// D83 as amended by T13 review M1: the release list is asked once per
 /// project per run whenever `--update`, a version with a newer candidate
-/// (final review L2), the guard and `release_age.releases` are on (also
+/// (final review L2), the guard and `pin.release-age-releases` are on (also
 /// for a fully dated list, g/p), and never otherwise.
 #[tokio::test]
 async fn releases_requested_only_when_needed() {
@@ -2016,7 +2016,7 @@ async fn release_list_error_is_unresolved() {
         f.reason.as_deref(),
         Some(
             "releases: not readable (403) — the token needs read access to releases, \
-             or set release_age.releases = false"
+             or set pin.release-age-releases = false"
         )
     );
 }

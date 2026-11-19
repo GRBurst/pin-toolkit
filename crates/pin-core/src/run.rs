@@ -28,7 +28,7 @@ use crate::plugin::{DynPlugin, Finding, Selection};
 use crate::report::{ErrorEntry, Notice, Report, Row, Status};
 use crate::secret::{Redacted, redact};
 
-/// `release_age.unknown` (spec §6.8): what the release-age guard does when
+/// `pin.release-age-unknown` (spec §6.8): what the release-age guard does when
 /// a registry has no timestamps.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AgePolicy {
@@ -39,11 +39,11 @@ pub enum AgePolicy {
     Block,
 }
 
-/// `release_age.undated` (M4b-3, D84): what dates a GitLab tag that is
+/// `pin.release-age-undated` (M4b-3, D84): what dates a GitLab tag that is
 /// still undated after the Releases API.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Undated {
-    /// No date: `release_age.unknown` decides.
+    /// No date: `pin.release-age-unknown` decides.
     #[default]
     Unknown,
     /// The tag's commit date (`commit.committed_date`; author-controlled,
@@ -60,10 +60,10 @@ pub struct UpdatePolicy {
     pub min_age_days: u32,
     /// The guard for hosts without timestamps (every host but docker.io).
     pub unknown_age: AgePolicy,
-    /// `release_age.releases` (M4b-3, D83): ask the GitLab Releases API for
+    /// `pin.release-age-releases` (M4b-3, D83): ask the GitLab Releases API for
     /// tag dates while the guard is on (default true).
     pub releases: bool,
-    /// `release_age.undated` (M4b-3, D84).
+    /// `pin.release-age-undated` (M4b-3, D84).
     pub undated: Undated,
 }
 
