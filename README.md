@@ -772,7 +772,10 @@ R repo file, E environment, C command line.
 <!-- keys:end -->
 
 Renamed keys are rejected as unknown; renamed env vars are ignored with a
-warning. There is no compatibility alias.
+warning. There is no compatibility alias. The old and new names, and the
+other changes of that release, are listed in the design spec
+([`docs/superpowers/specs/2026-11-09-pin-toolkit-design.md`](docs/superpowers/specs/2026-11-09-pin-toolkit-design.md),
+§7.1, "As built (K, config consolidation …)", the "Renamed …" item).
 
 **No flag** (file or env only): `pin.release-age-*`, `moved-tags.git-exact`,
 `moved-tags.image-exact`, `moved-tags.floating`, `limits.http-*`,

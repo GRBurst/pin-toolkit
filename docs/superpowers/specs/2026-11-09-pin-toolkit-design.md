@@ -849,7 +849,9 @@ aliases = { stable = "https://charts.helm.sh/stable" }   # name → URL only (ht
   `[moved-tags] git-exact|image-exact|floating|rules`; `PIN_TOOLKIT_MOVED_*` → `PIN_TOOLKIT_MOVED_TAGS_*`. An old
   file key is an unknown field (exit 2); an old env name gets the unknown-variable warning. The helm `values`
   and `helmfile` tables are gone (O8, D120). `tests/key_names.rs` guards against old names in production
-  sources, `nix/*.nix` and README.md (D122).
+  sources, `nix/*.nix` and README.md (D122). Two more behaviour changes: a helm alias URL with a query, a
+  fragment or a scheme other than `https`, `http` or `oci` now exits 2 (D108), and a repository file that
+  sets `json` gets the global-only message (exit 2 before as well, as an unknown field; plan review L4).
 - New keys: global-only `gitlab-host` (O4, D109) and seven `[limits]` network knobs `http-timeout-secs`,
   `helper-timeout-secs`, `retry-attempts`, `retry-base-ms`, `retry-cap-ms`, `retry-budget-secs`,
   `retry-after-max-secs` (O5, D110, D111; env variables, no flags). Global-only keys: `concurrency`,
