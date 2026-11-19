@@ -208,9 +208,10 @@ async fn run_mode(
     let loaded =
         (start.loaded.as_ref()).map_err(|e| Fatal(format!("{}: {}", e.file, e.message)))?;
     let eff = &loaded.eff;
-    // `gitlab-hosts` is a repository key: the start project's (review M6).
+    // `gitlab-hosts` is a repository key: every project's, added below
+    // (review M6).
     let ignored = run_cfg.ignored_gitlab_host.as_deref();
-    let mut renv = resolver_env(p, cli, &run_eff, gitlab_hosts(eff), ignored, out, debug)?;
+    let mut renv = resolver_env(p, cli, &run_eff, BTreeSet::new(), ignored, out, debug)?;
     renv.gitlab.bound = bound_tokens(&run_eff, &p.env);
     // The path D45 names in its hint (composed in pin-core): set even with
     // `--no-config`, which only skips reading the file.
@@ -262,6 +263,16 @@ async fn run_mode(
     // (P §5.8, D180).
     let prepared = projects::prepare(&projects, &mode, forced)?;
     let ids = projects::union_ids(&prepared, &root, &run_plan);
+    // P §5.9, D164: clients for the union of the projects' GitLab hosts;
+    // each project resolves only its own (`set_project`).
+    let configs = projects
+        .iter()
+        .filter_map(|project| project.loaded.as_ref().ok());
+    (renv.gitlab.hosts).extend(
+        configs
+            .flat_map(|l| gitlab_hosts(&l.eff))
+            .map(|h| pin_core::run::normalise_host(&h)),
+    );
     tune(&mut renv);
     // One context: the memo and the clients are the run's (P §5.9, D164).
     let mut ctx = Ctx::new(run_eff.update.clone(), now_unix(), renv);

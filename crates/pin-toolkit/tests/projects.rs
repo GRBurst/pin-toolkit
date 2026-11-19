@@ -274,4 +274,46 @@ mod gitlab {
             assert_eq!(&rows_of(&v, "b/.gitlab-ci.yml"), b_want, "order {i}");
         }
     }
+
+    /// P §5.9, D164 (review M6, L5): the run builds GitLab clients for the
+    /// union of the projects' `gitlab-hosts`; each project resolves only its
+    /// own. b's row matches a run of b alone (policy.rs, host not enabled),
+    /// and the fake never sees b's component project.
+    #[tokio::test]
+    async fn gitlab_hosts_follow_each_project() {
+        let f = start_fakes().await;
+        let g = group("proj-hosts");
+        git(&g, &["a", "b"]);
+        let hosts = "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"gitlab.example.com\"]\n";
+        write(&g, "a/.pin-toolkit.toml", hosts);
+        let a = "include:\n  - component: gitlab.example.com/grp/comp/x@1.0.0\n";
+        let b = "include:\n  - component: gitlab.example.com/grp/other/y@1.0.0\n";
+        write(&g, "a/.gitlab-ci.yml", a);
+        write(&g, "b/.gitlab-ci.yml", b);
+        let tune_hosts = |f: &Fakes| {
+            let (registry, gitlab) = (f.registry.uri(), f.gitlab.uri());
+            move |env: &mut ResolverEnv| {
+                support::fakes(registry, gitlab.clone())(env);
+                let example = "gitlab.example.com".to_string();
+                env.base_urls.gitlab.insert(example, gitlab);
+            }
+        };
+        let out = run_group(&g, &DRY_JSON, &[], tune_hosts(&f)).await;
+        let v = json(&out);
+        let a_rows = rows_of(&v, "a/.gitlab-ci.yml");
+        assert_eq!(a_rows.len(), 1, "{v}");
+        assert_eq!(a_rows[0][2], "pinned", "{v}");
+        let alone = run_group(&g.join("b"), &DRY_JSON, &[], tune_hosts(&f)).await;
+        let want_b = rows_of(&json(&alone), ".gitlab-ci.yml");
+        assert_eq!(want_b.len(), 1);
+        assert_eq!(rows_of(&v, "b/.gitlab-ci.yml"), want_b);
+        let paths: Vec<String> = (f.gitlab.received_requests().await.unwrap().iter())
+            .map(|r| r.url.path().to_string())
+            .collect();
+        assert!(paths.iter().any(|p| p.contains("grp%2Fcomp")), "{paths:?}");
+        assert!(
+            !paths.iter().any(|p| p.contains("grp%2Fother")),
+            "{paths:?}"
+        );
+    }
 }

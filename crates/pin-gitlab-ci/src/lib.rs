@@ -56,8 +56,8 @@ pub const KINDS: [KindSpec; 5] = [
 ];
 
 /// The gitlab-ci plugin: `.gitlab-ci.yml` images, components and includes.
-/// Component hosts that resolve come from the run's one GitLab host set
-/// ([`Ctx::gitlab_enabled`], review L9); any other host is skipped before a
+/// Component hosts that resolve come from the current project's GitLab host
+/// set ([`Ctx::gitlab_enabled`], review L9); any other host is skipped before a
 /// client is built (host gate, spec §6.2).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GitlabCi;
