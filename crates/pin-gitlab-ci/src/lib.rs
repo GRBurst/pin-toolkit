@@ -1,4 +1,6 @@
 pub mod discover;
+#[cfg_attr(not(test), allow(dead_code))]
+mod shell;
 mod policy;
 
 use std::path::Path;
