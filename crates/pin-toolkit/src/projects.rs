@@ -77,34 +77,76 @@ pub struct Prepared<'a> {
     pub moved: MovedPolicy,
 }
 
+/// The projects ready to run, and the config errors of the others (P
+/// §5.8, PD5: a project whose config fails is skipped, the run goes on).
+pub struct Preparation<'a> {
+    pub prepared: Vec<Prepared<'a>>,
+    pub config_errors: Vec<ErrorEntry>,
+}
+
 /// Each project's plan (from its own configuration), its inputs routed by
 /// that plan's globs (`forced`: a plugin subcommand claims every explicit
-/// file) and its compiled `MovedPolicy`, in project order. A project's
-/// config error is fatal here, with today's text (M-P.T10 makes it the
-/// project's).
+/// file) and its compiled `MovedPolicy`, in project order. A project
+/// whose config fails is not prepared; its error is collected. Fatal: an
+/// explicit file no plugin claims, and an error without a repo file to
+/// name (only run-level settings, which the run plan already checked).
 pub fn prepare<'a>(
     projects: &'a [Project],
     mode: &Mode,
     forced: Option<&'static str>,
-) -> Result<Vec<Prepared<'a>>, Fatal> {
-    let prepare_one = |project: &'a Project| {
-        let error = |e: &ErrorEntry| Fatal(format!("{}: {}", e.file, e.message));
-        let eff = &project.loaded.as_ref().map_err(error)?.eff;
-        let plan = enable(eff, mode)?;
-        let claims: Vec<(&'static str, &GlobSet)> =
-            plan.plugins.iter().map(|(p, _, g)| (p.id(), g)).collect();
-        let routed = walk::route(project.inputs.clone(), &claims, forced)?;
-        // The repo layer already checked the rules (with its file name).
-        let moved = MovedPolicy::compile(eff.moved.clone())
-            .map_err(|e| Fatal(format!("{}.{e}", keys::name::MOVED_TAGS)))?;
-        Ok(Prepared {
-            project,
-            plan,
-            routed,
-            moved,
-        })
+) -> Result<Preparation<'a>, Fatal> {
+    let mut out = Preparation {
+        prepared: Vec::new(),
+        config_errors: Vec::new(),
     };
-    projects.iter().map(prepare_one).collect()
+    for project in projects {
+        match prepare_one(project, mode, forced)? {
+            Ok(prepared) => out.prepared.push(prepared),
+            Err(e) => out.config_errors.push(e),
+        }
+    }
+    Ok(out)
+}
+
+/// One project: `Ok(Err(e))` is the project's config error.
+fn prepare_one<'a>(
+    project: &'a Project,
+    mode: &Mode,
+    forced: Option<&'static str>,
+) -> Result<Result<Prepared<'a>, ErrorEntry>, Fatal> {
+    let loaded = match &project.loaded {
+        Ok(loaded) => loaded,
+        Err(e) => return Ok(Err(e.clone())),
+    };
+    // An enable or moved-tags error stems from the project's own file:
+    // CLI/env selection errors failed once through the run plan (review L9).
+    let own = |message: String| match &loaded.repo_file {
+        Some(file) => Ok(Err(ErrorEntry {
+            file: file.clone(),
+            line: None,
+            message,
+        })),
+        None => Err(Fatal(message)),
+    };
+    let eff = &loaded.eff;
+    let plan = match enable(eff, mode) {
+        Ok(plan) => plan,
+        Err(Fatal(message)) => return own(message),
+    };
+    let claims: Vec<(&'static str, &GlobSet)> =
+        plan.plugins.iter().map(|(p, _, g)| (p.id(), g)).collect();
+    let routed = walk::route(project.inputs.clone(), &claims, forced)?;
+    // The repo layer already checked the rules (with its file name).
+    let moved = match MovedPolicy::compile(eff.moved.clone()) {
+        Ok(moved) => moved,
+        Err(e) => return own(format!("{}.{e}", keys::name::MOVED_TAGS)),
+    };
+    Ok(Ok(Prepared {
+        project,
+        plan,
+        routed,
+        moved,
+    }))
 }
 
 /// The plugin ids of the report (D176, review M3): those of the start
@@ -319,7 +361,7 @@ mod tests {
             write(&g, f, "image: alpine:3.20\n");
         }
         let (_, projects) = run(&g, &g, &[]);
-        let prepared = prepare(&projects, &Mode::All, None).unwrap();
+        let prepared = prepare(&projects, &Mode::All, None).unwrap().prepared;
         let got: Vec<_> = prepared
             .iter()
             .map(|pr| (pr.project.display.as_str(), routes(pr)))
@@ -359,7 +401,9 @@ mod tests {
         write(&g, "b/x.txt", "image: alpine:3.20\n");
         let (_, projects) = run(&g, &g.join("a"), &["gitlab-ci", "../b/x.txt"]);
         let mode = Mode::Plugin("gitlab-ci");
-        let prepared = prepare(&projects, &mode, Some("gitlab-ci")).unwrap();
+        let prepared = prepare(&projects, &mode, Some("gitlab-ci"))
+            .unwrap()
+            .prepared;
         let got: Vec<_> = prepared.iter().map(routes).collect();
         assert_eq!(got, [vec![], vec![("../b/x.txt".to_string(), "gitlab-ci")]]);
     }
@@ -381,19 +425,19 @@ mod tests {
         let run_eff = load_run(&p, &cli).unwrap().eff();
         let run_plan = enable(&run_eff, &Mode::All).unwrap();
         let (_, projects) = run(&g, &g.join("a"), &[]);
-        let prepared = prepare(&projects, &Mode::All, None).unwrap();
+        let prepared = prepare(&projects, &Mode::All, None).unwrap().prepared;
         assert_eq!(displays(&projects), [".", "vendor/c"]);
         assert_eq!(union_ids(&prepared, &g.join("a"), &run_plan), ["gitlab-ci"]);
         write(&g, "a/vendor/c/x.gitlab-ci.yml", "image: alpine:3.20\n");
         let (_, projects) = run(&g, &g.join("a"), &[]);
-        let prepared = prepare(&projects, &Mode::All, None).unwrap();
+        let prepared = prepare(&projects, &Mode::All, None).unwrap().prepared;
         let ids = union_ids(&prepared, &g.join("a"), &run_plan);
         assert_eq!(ids, ["gitlab-ci", "helm"]);
         let all_off =
             "version = 1\n[plugins.helm]\nrun = false\n[plugins.gitlab-ci]\nrun = false\n";
         write(&g, "b/.pin-toolkit.toml", all_off);
         let (_, projects) = run(&g, &g.join("b"), &[]);
-        let prepared = prepare(&projects, &Mode::All, None).unwrap();
+        let prepared = prepare(&projects, &Mode::All, None).unwrap().prepared;
         assert!(union_ids(&prepared, &g.join("b"), &run_plan).is_empty());
     }
 
@@ -411,7 +455,7 @@ mod tests {
         write(&g, "a/x.txt", "");
         write(&g, "b/x.txt", "");
         let (_, projects) = run(&g, &g, &[]);
-        let prepared = prepare(&projects, &Mode::All, None).unwrap();
+        let prepared = prepare(&projects, &Mode::All, None).unwrap().prepared;
         let debug = |m: &MovedPolicy| format!("{m:?}");
         let own = |pr: &Prepared| {
             let eff = &pr.project.loaded.as_ref().unwrap().eff;

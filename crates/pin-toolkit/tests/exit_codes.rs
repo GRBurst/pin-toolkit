@@ -194,8 +194,9 @@ async fn exit_code_table() {
     code("8", &out, 2);
     assert_eq!(out.stdout, "", "row 8");
 
-    // 9: `[hosts]` in the repo file → 2, nothing written, stdout empty
-    // also with --json (T-D22, review-2 L5).
+    // 9: `[hosts]` in the repo file → 2, nothing written (T-D22, review-2
+    // L5); P §5.8, PD5: stdout is the JSON report with a zero summary and
+    // the error under `plugins["gitlab-ci"].errors`.
     let hosts = [
         (".gitlab-ci.yml", NEEDS_PIN),
         (
@@ -210,7 +211,15 @@ async fn exit_code_table() {
         NEEDS_PIN,
         "row 9: nothing written"
     );
-    assert_eq!(out.stdout, "", "row 9");
+    let v: serde_json::Value = serde_json::from_str(&out.stdout).expect("row 9: JSON report");
+    let zero =
+        serde_json::json!({"ok": 0, "pinned": 0, "skipped": 0, "unresolved": 0, "updated": 0});
+    assert_eq!(v["summary"], zero, "row 9");
+    let error = serde_json::json!([{
+        "file": ".pin-toolkit.toml",
+        "message": "`hosts` is a global-only key; it is not allowed in a repository config",
+    }]);
+    assert_eq!(v["plugins"]["gitlab-ci"]["errors"], error, "row 9");
 
     // 10: an explicit file no plugin claims → 2 (stdout empty with --json).
     let readme = [("docs/readme.yml", NEEDS_PIN)];

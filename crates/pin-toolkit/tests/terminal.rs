@@ -59,6 +59,8 @@ async fn report_and_errors_escape_repository_controls() {
     );
 }
 
+/// A repo file's error is its project's (P §5.8, PD5): stdout carries the
+/// empty report, stderr the escaped error.
 #[tokio::test]
 async fn fatal_errors_escape_repository_controls() {
     for (tag, toml) in [
@@ -73,7 +75,10 @@ async fn fatal_errors_escape_repository_controls() {
         write(&root, ".pin-toolkit.toml", toml);
         let out = run_in(&root, &["pin-toolkit", "--dry-run"], &[]).await;
         assert_eq!(out.code, 2, "{tag}: {}", out.stderr);
-        assert!(out.stdout.is_empty(), "{tag}: {}", out.stdout);
+        assert_eq!(
+            out.stdout, "pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 0\n",
+            "{tag}"
+        );
         assert_no_raw_controls(&out);
         // D124 / decision 17: neither a TOML error nor a rejected value
         // echoes the file's text, so the control text is absent.

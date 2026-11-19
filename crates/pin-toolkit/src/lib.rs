@@ -204,10 +204,9 @@ async fn run_mode(
         root.clone(),
         config::load_project(p, &run_cfg, &root, cli),
     );
-    // Still fatal, today's text (M-P.T10 makes it the project's error).
-    let loaded =
-        (start.loaded.as_ref()).map_err(|e| Fatal(format!("{}: {}", e.file, e.message)))?;
-    let eff = &loaded.eff;
+    // A start-project config error is that project's (P §5.8, PD5):
+    // the run goes on with the run-level settings.
+    let eff = start.loaded.as_ref().map_or(&run_eff, |l| &l.eff);
     // `gitlab-hosts` is a repository key: every project's, added below
     // (review M6).
     let ignored = run_cfg.ignored_gitlab_host.as_deref();
@@ -220,12 +219,14 @@ async fn run_mode(
     // that weakens a guard below the files and defaults (stderr only;
     // never stdout or JSON). First the committed repository file a
     // flag or variable bypassed (final review L1, D131), then the keys.
-    if let Some(w) = config::repo_bypassed(p, &root, cli, &loaded.layers) {
-        out.stderr
-            .push_str(&format!("pin-toolkit: warning: {}\n", escape(&w)));
-    }
-    for w in config::guard_weakened(&loaded.layers) {
-        out.stderr.push_str(&format!("pin-toolkit: warning: {w}\n"));
+    if let Ok(loaded) = &start.loaded {
+        if let Some(w) = config::repo_bypassed(p, &root, cli, &loaded.layers) {
+            out.stderr
+                .push_str(&format!("pin-toolkit: warning: {}\n", escape(&w)));
+        }
+        for w in config::guard_weakened(&loaded.layers) {
+            out.stderr.push_str(&format!("pin-toolkit: warning: {w}\n"));
+        }
     }
     // F3: the CA files are read now (never by `config show`, D50); an
     // unreadable or invalid one is fatal before any request.
@@ -233,10 +234,15 @@ async fn run_mode(
     // D181: CLI/env plugin-selection errors, once per run, before any
     // project's plan.
     let run_plan = enable(&run_eff, &mode)?;
-    // Plan notices: the start project's (M-P.T15 widens them).
-    for n in &enable(eff, &mode)?.notices {
-        out.stderr
-            .push_str(&format!("pin-toolkit: {}\n", escape(n)));
+    // Plan notices: the start project's (M-P.T15 widens them); a failing
+    // config has none (`prepare` records its error).
+    if let Ok(loaded) = &start.loaded
+        && let Ok(plan) = enable(&loaded.eff, &mode)
+    {
+        for n in &plan.notices {
+            out.stderr
+                .push_str(&format!("pin-toolkit: {}\n", escape(n)));
+        }
     }
     let forced = if let Mode::Plugin(id) = mode {
         Some(id)
@@ -261,8 +267,15 @@ async fn run_mode(
     let projects = projects::collect(p, cli, &run_cfg, start, found.files);
     // Every project's routes and moved-tag guard before any network
     // (P §5.8, D180).
-    let prepared = projects::prepare(&projects, &mode, forced)?;
+    let projects::Preparation {
+        prepared,
+        config_errors,
+    } = projects::prepare(&projects, &mode, forced)?;
     let ids = projects::union_ids(&prepared, &root, &run_plan);
+    // No plugin to report a config error under: fatal, today's text.
+    if let (None, Some(e)) = (ids.first(), config_errors.first()) {
+        return Err(Fatal(format!("{}: {}", e.file, e.message)));
+    }
     // P §5.9, D164: clients for the union of the projects' GitLab hosts;
     // each project resolves only its own (`set_project`).
     let configs = projects
@@ -294,13 +307,12 @@ async fn run_mode(
         report.absorb(run(&routes, &ctx, options).await);
         record_file_errors(&mut report, pr.routed.conflicts);
     }
-    // Walk errors have no claimant: the first reported plugin takes them
-    // (review-2 L3); without one, nothing could have been routed.
+    // Walk and config errors have no claimant: the first reported plugin
+    // takes them (review-2 L3); without one, nothing could have been
+    // routed (a config error was fatal above).
     if let Some(first) = ids.first() {
-        record_file_errors(
-            &mut report,
-            found.errors.into_iter().map(|e| (*first, e)).collect(),
-        );
+        let errors = found.errors.into_iter().chain(config_errors);
+        record_file_errors(&mut report, errors.map(|e| (*first, e)).collect());
     }
     finish_report(&mut report, &ids);
     out.stdout = if run_eff.json {

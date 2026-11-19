@@ -425,7 +425,8 @@ async fn env_overrides_class_defaults() {
     assert_eq!(read(&root), repinned_text(SHA0));
 }
 
-/// An invalid rule regex is fatal before the run (exit 2, stdout empty).
+/// An invalid rule regex is the repo file's error, before the run (exit 2,
+/// stdout carries the empty report; P §5.8, PD5).
 #[tokio::test]
 async fn bad_rule_regex_is_fatal() {
     let f = start_fakes().await;
@@ -436,7 +437,7 @@ async fn bad_rule_regex_is_fatal() {
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
         (
             2,
-            "",
+            "pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 0\n",
             "pin-toolkit: .pin-toolkit.toml: moved-tags.rules[0].match: invalid regex: \
              unclosed group\n"
         )

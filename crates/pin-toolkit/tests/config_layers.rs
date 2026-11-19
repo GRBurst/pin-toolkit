@@ -79,7 +79,14 @@ async fn repo_hosts_exits_2() {
         out.stderr,
         "pin-toolkit: .pin-toolkit.toml: `hosts` is a global-only key; it is not allowed in a repository config\n"
     );
-    assert_eq!(out.stdout, "");
+    // P §5.8, PD5: the repo file's error is its project's, the empty
+    // report carries it; a build without plugins has no report: fatal.
+    let empty = if cfg!(any(feature = "gitlab-ci", feature = "helm")) {
+        "pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 0\n"
+    } else {
+        ""
+    };
+    assert_eq!(out.stdout, empty);
     assert_eq!(
         std::fs::read_to_string(root.join(".gitlab-ci.yml")).unwrap(),
         "image: alpine:3.20\n"

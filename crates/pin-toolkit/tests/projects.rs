@@ -71,6 +71,30 @@ async fn ceiling_env_var_is_ignored() {
     assert_eq!(ceiled.stdout, plain.stdout);
 }
 
+/// Review L9 (D181): a CLI plugin-selection error is the run's: fatal
+/// once, before any project, never one error per project (each project
+/// has a config file it could be attributed to).
+#[tokio::test]
+async fn cli_enable_error_is_fatal_once() {
+    let g = group("proj-cli-enable");
+    write(&g, ".pin-toolkit.toml", "version = 1\n");
+    for d in ["a", "b"] {
+        std::fs::create_dir_all(g.join(d).join(".git")).unwrap();
+        write(&g, &format!("{d}/.gitlab-ci.yml"), "image: alpine:3.20\n");
+        write(&g, &format!("{d}/.pin-toolkit.toml"), "version = 1\n");
+    }
+    let argv = ["pin-toolkit", "--only", "github-actions", "--json"];
+    let out = run_group(&g, &argv, &[], |_| {}).await;
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (
+            2,
+            "",
+            "pin-toolkit: plugin github-actions not in this build\n"
+        )
+    );
+}
+
 /// The `file:line` of every JSON result row.
 #[cfg(feature = "gitlab-ci")]
 fn rows(json: &str) -> Vec<String> {
@@ -315,5 +339,161 @@ mod gitlab {
             !paths.iter().any(|p| p.contains("grp%2Fother")),
             "{paths:?}"
         );
+    }
+
+    /// The empty human report: a project's config error still prints it
+    /// (P §5.8).
+    const EMPTY: &str = "pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 0\n";
+    const JSON_IN_REPO: &str = "version = 1\njson = true\n";
+    const JSON_ERROR: &str =
+        "`json` is a global-only key; it is not allowed in a repository config";
+
+    /// §G.2 tree P9: P1 with b's config setting a global-only key.
+    fn p9(name: &str) -> std::path::PathBuf {
+        let g = p1(name);
+        write(&g, "b/.pin-toolkit.toml", JSON_IN_REPO);
+        g
+    }
+
+    /// PT-P9 (P §5.8, PD5): a project's config error skips that project,
+    /// the others run, exit 2 at the end; a global config error stays fatal.
+    #[tokio::test]
+    async fn project_config_error_skips_project() {
+        let f = start_fakes().await;
+        let g = p9("proj-p9");
+        let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 2, "{}", out.stderr);
+        assert_eq!(rows(&out.stdout), ["a/.gitlab/ci/x.yml:1"]);
+        let want = format!("pin-toolkit: b/.pin-toolkit.toml: {JSON_ERROR}\n");
+        assert_eq!(out.stderr, want);
+        let xdg = group("proj-p9-xdg");
+        write(&xdg, "pin-toolkit/config.toml", "version = 2\n");
+        let vars = [("XDG_CONFIG_HOME", xdg.to_str().unwrap())];
+        let out = run_group(&g, &DRY_JSON, &vars, tune(&f)).await;
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    }
+
+    /// P §5.8 (review L4, M3): the JSON error of a project's config file
+    /// has no `line`; a lone repo whose config fails keeps the `plugins`
+    /// keys of the run plan (D46).
+    #[tokio::test]
+    async fn project_config_error_json() {
+        let f = start_fakes().await;
+        let g = p9("proj-p9-json");
+        let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+        let want = serde_json::json!([{ "file": "b/.pin-toolkit.toml", "message": JSON_ERROR }]);
+        assert_eq!(json(&out)["plugins"]["gitlab-ci"]["errors"], want);
+        assert_eq!(rows(&out.stdout), ["a/.gitlab/ci/x.yml:1"]);
+        let r = repo("proj-lone-error");
+        write(&r, ".gitlab-ci.yml", ALPINE);
+        write(&r, ".pin-toolkit.toml", JSON_IN_REPO);
+        let keys = |out: &pin_toolkit::Output| -> Vec<String> {
+            json(out)["plugins"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect()
+        };
+        let broken = run_group(&r, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(broken.code, 2, "{}", broken.stderr);
+        std::fs::remove_file(r.join(".pin-toolkit.toml")).unwrap();
+        let fine = run_group(&r, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(keys(&broken), keys(&fine));
+    }
+
+    /// Repo a with a CI file and a nested repo `vendor/c` holding no CI
+    /// file, only a broken config.
+    fn nested_error(name: &str) -> std::path::PathBuf {
+        let a = repo(name);
+        write(&a, ".gitlab-ci.yml", ALPINE);
+        git(&a, &["vendor/c"]);
+        write(&a, "vendor/c/README.md", "# c\n");
+        write(&a, "vendor/c/.pin-toolkit.toml", "version = 2\n");
+        a
+    }
+
+    /// D179 (orchestrator M5): a nested repo's config error counts without
+    /// CI files; `.ignore` and `.gitignore` hide the folder, `--skip` does
+    /// not (it selects plugins).
+    #[tokio::test]
+    async fn nested_config_error_without_ci_files_exits_2() {
+        let f = start_fakes().await;
+        let out = run_group(&nested_error("proj-nested-err"), &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 2, "{}", out.stderr);
+        assert_eq!(
+            out.stderr,
+            "pin-toolkit: vendor/c/.pin-toolkit.toml: unsupported version (expected 1)\n"
+        );
+        assert_eq!(rows(&out.stdout), [".gitlab-ci.yml:1"]);
+        for hatch in [".ignore", ".gitignore"] {
+            let a = nested_error(&format!("proj-nested-{}", &hatch[1..]));
+            write(&a, hatch, "vendor/c/\n");
+            let out = run_group(&a, &DRY_JSON, &[], tune(&f)).await;
+            assert_eq!(out.code, 0, "{hatch}: {}", out.stderr);
+            assert!(!out.stderr.contains("vendor/c"), "{hatch}: {}", out.stderr);
+        }
+        let argv = ["pin-toolkit", "--dry-run", "--skip", "gitlab-ci"];
+        let out = run_group(&nested_error("proj-nested-skip"), &argv, &[], tune(&f)).await;
+        assert_eq!(out.code, 2, "{}", out.stderr);
+    }
+
+    /// PT-P12 error half (P §5.8, review L7): a loose folder's config
+    /// error is its project's: exit 2, the empty report, no rows.
+    #[tokio::test]
+    async fn loose_project_config_error() {
+        let f = start_fakes().await;
+        let g = group("proj-loose-error");
+        write(&g, "x.gitlab-ci.yml", ALPINE);
+        let trusted = "version = 1\n[pin]\ntrusted-registries = [\"r\"]\n";
+        write(&g, ".pin-toolkit.toml", trusted);
+        let out = run_group(&g, &["pin-toolkit", "--dry-run"], &[], tune(&f)).await;
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (2, EMPTY),
+            "{}",
+            out.stderr
+        );
+        assert_eq!(out.stderr.lines().count(), 1, "{}", out.stderr);
+        assert!(
+            out.stderr.starts_with("pin-toolkit: .pin-toolkit.toml: "),
+            "{}",
+            out.stderr
+        );
+        assert!(out.stderr.contains("trusted-registries"), "{}", out.stderr);
+    }
+
+    /// Decision 18: a project's config error never echoes the value.
+    #[tokio::test]
+    async fn project_config_error_never_echoes_value() {
+        let f = start_fakes().await;
+        let g = p1("proj-secret");
+        let secret = "version = 1\n[pin]\nmin-age-days = \"glpat-SECRETSECRETSECRET\"\n";
+        write(&g, "b/.pin-toolkit.toml", secret);
+        for argv in [&["pin-toolkit", "--dry-run"][..], &DRY_JSON] {
+            let out = run_group(&g, argv, &[], tune(&f)).await;
+            assert_eq!(out.code, 2, "{}", out.stderr);
+            for text in [&out.stdout, &out.stderr] {
+                assert!(!text.contains("SECRETSECRET"), "{text}");
+            }
+        }
+    }
+
+    /// D180: every project is prepared before any request: b's explicit
+    /// unclaimed file is fatal before a's image is looked up.
+    #[tokio::test]
+    async fn no_request_before_all_projects_prepared() {
+        let f = start_fakes().await;
+        let g = p1("proj-prepared");
+        write(&g, "b/docs/readme.yml", ALPINE);
+        let argv = [
+            "pin-toolkit",
+            "--dry-run",
+            "a/.gitlab/ci/x.yml",
+            "b/docs/readme.yml",
+        ];
+        let out = run_group(&g, &argv, &[], tune(&f)).await;
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+        assert!(f.registry.received_requests().await.unwrap().is_empty());
     }
 }
