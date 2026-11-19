@@ -100,7 +100,7 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
       mkdir -p xdg/pin-toolkit && cp $f xdg/pin-toolkit/config.toml
       XDG_CONFIG_HOME=$PWD/xdg ${pkg}/bin/pin-toolkit config show > show
       grep -qx 'concurrency = 4' show
-      grep -qx 'hosts.gitlab.example.com.token-env = GITLAB_EXAMPLE_TOKEN' show
+      grep -qx 'hosts."gitlab.example.com".token-env = "GITLAB_EXAMPLE_TOKEN"' show
       touch $out
     '';
   workflows = pkgs.runCommand "pin-toolkit-workflows-check" {
