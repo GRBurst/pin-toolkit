@@ -613,3 +613,9 @@ H1 reorder (helm built T16 before key T17; `cfg!(feature = "helm")` filter in `d
 - Branch rebased onto main 4992f2e (contains M7 final fixes a0a1912 and insights docs); gate 1062/0, nodefault 178 verified by the orchestrator before the rebase.
 - Deviations 1–5 of T1–T6 accepted (report .tmp/m8a-a-report.md): T1 unbuilt-keys check renders a layer without tables; T3 linear test via thread + recv_timeout(5s); T4 flipped the characterisation test yaml.rs `unmasked_template_is_not_an_error` to `templated` (plan omission, intended T4 behaviour); T4 extra row `image:\n{{ x }}\n`; T6 doc avoids the literal key name.
 - T17 addition (plan gap): crates/pin-toolkit/tests/key_names.rs `SRC` bans `"tag-digest"` (K removed the no-effect key, owner O8). T17 re-adds the key on purpose: remove `"tag-digest"` from `SRC` in T17 (existing test changed, named here) and keep `"oci-digest"`. key_names.rs joins T17's file list. Guard: the README/keys registry row and `keys::name::HELM_VALUES_TAG_DIGEST` are the only spellings in production sources (use the constant in messages/docs where code builds them).
+
+### Orchestrator notes after T7–T11 (impl-m8a-b)
+
+- Gate verified by the orchestrator at 4ee2672: rc 0, 1098/0, nodefault 178.
+- Deviations 1–6 accepted (.tmp/m8a-b-report.md): empty tag `nginx:` = `no tag`; templated rows show the template text cut at the first line break; alias/tagged H3 fields shown as their token, a map whose used fields are all tagged has no position → no row (contrived; T15 closure generator must not produce it); tag-digest off + unparseable reference → `no digest key` (§F.7 order); merge keys detected by path (fail-safe); values.rs larger than estimated.
+- T13: expose the §G.5 corpus `map_corpus()` as `#[cfg(test)] pub(crate)` in values.rs and reuse it (no duplicate).
