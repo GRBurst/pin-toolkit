@@ -749,6 +749,56 @@ the `  # …` suffixes are omitted; the `# …` meta lines (`config.*`, `moved-t
 Paths are shown relative to the current directory — in this example
 `$HOME` is the repository root itself.)
 
+With no configuration file and no environment, `config show` prints every default:
+
+<!-- defaults:begin -->
+```toml
+# config.global-file = "none"
+# config.repo-file = "none"
+pin.update = false
+pin.update-major = false
+pin.min-age-days = 0
+pin.release-age-unknown = "allow"
+pin.release-age-releases = true
+pin.release-age-undated = "unknown"
+moved-tags.git-exact = "block"
+moved-tags.image-exact = "warn"
+moved-tags.floating = "quiet"
+moved-tags.rules = []
+# moved-tags.accept = false
+concurrency = 4
+walk.gitignore = true
+json = false
+# verbosity = "default"
+limits.tag-list-pages = 1000
+limits.tag-list-mib = 64
+limits.response-mib = 32
+limits.http-timeout-secs = 30
+limits.helper-timeout-secs = 30
+limits.retry-attempts = 4
+limits.retry-base-ms = 1000
+limits.retry-cap-ms = 8000
+limits.retry-budget-secs = 60
+limits.retry-after-max-secs = 30
+gitlab-host = "gitlab.com"
+plugins.gitlab-ci.run = true
+plugins.gitlab-ci.files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]
+plugins.gitlab-ci.ignore = []
+plugins.gitlab-ci.image-paths = []
+plugins.gitlab-ci.kinds.image = true
+plugins.gitlab-ci.kinds.service = true
+plugins.gitlab-ci.kinds.component = true
+plugins.gitlab-ci.kinds.include = true
+plugins.gitlab-ci.kinds.helm-oci = true
+plugins.gitlab-ci.gitlab-hosts = []
+plugins.helm.run = true
+plugins.helm.files = ["**/values.yaml", "**/values.yml", "**/values[-.]*.yaml", "**/values[-.]*.yml"]
+plugins.helm.ignore = []
+plugins.helm.kinds.values-image = true
+plugins.helm.values.tag-digest = true
+```
+<!-- defaults:end -->
+
 ### Settings reference
 
 Every key, its values, default, the layers that may set it, its environment
