@@ -302,15 +302,34 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
     Ok(layer)
 }
 
+/// `` `{name}` `` when `name` is id-shaped (`[a-z0-9-]{1,32}`), else
+/// nothing: env and flag values may hold a pasted token or a forged
+/// line, which is never echoed (security review N2).
+fn quoted_id(name: &str) -> String {
+    let id_shaped = (1..=32).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if id_shaped {
+        format!(" `{name}`")
+    } else {
+        String::new()
+    }
+}
+
 /// `unknown plugin `{id}` (known: …)`.
 pub fn unknown_plugin(id: &str) -> String {
     let ids: Vec<&str> = KNOWN.iter().map(|k| k.id).collect();
-    format!("unknown plugin `{id}` (known: {})", ids.join(", "))
+    format!(
+        "unknown plugin{} (known: {})",
+        quoted_id(id),
+        ids.join(", ")
+    )
 }
 
-/// `unknown kind `{kind}` for plugin `{id}``.
+/// `unknown kind `{kind}` for plugin `{id}`` (`id` is a known plugin).
 pub fn unknown_kind(id: &str, kind: &str) -> String {
-    format!("unknown kind `{kind}` for plugin `{id}`")
+    format!("unknown kind{} for plugin `{id}`", quoted_id(kind))
 }
 
 #[cfg(test)]

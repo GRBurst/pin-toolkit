@@ -932,6 +932,12 @@ mod tests {
             ("image=on", KIND_FORM),
             ("ghp_0123456789abcdefghijklmnopqrstuvwxyz", KIND_FORM),
             ("helm:nope=on", "unknown kind `nope` for plugin `helm`"),
+            // Security review N2: not id-shaped, so not echoed.
+            ("helm:Tok_en=on", "unknown kind for plugin `helm`"),
+            (
+                "Tok_en:image=on",
+                "unknown plugin (known: gitlab-ci, helm, github-actions)",
+            ),
             (
                 "gitlab:image=on",
                 "unknown plugin `gitlab` (known: gitlab-ci, helm, github-actions)",

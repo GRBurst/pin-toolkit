@@ -277,6 +277,20 @@ async fn only_and_subcommand_rules() {
             2,
             format!("pin-toolkit: unknown plugin `nope` {known}\n"),
         ),
+        // Security review N2: an id that is not id-shaped is not echoed
+        // (a pasted token, or a forged second stderr line).
+        (
+            &["pin-toolkit", "--only", "Secret_Token"],
+            &[],
+            2,
+            format!("pin-toolkit: unknown plugin {known}\n"),
+        ),
+        (
+            &["pin-toolkit"],
+            &[("PIN_TOOLKIT_SKIP", "x\npin-toolkit: forged")],
+            2,
+            format!("pin-toolkit: unknown plugin {known}\n"),
+        ),
         (&["pin-toolkit", "--skip", "helm"], &[], 0, String::new()),
         (
             &["pin-toolkit", "gitlab-ci", "--skip", "x"],
