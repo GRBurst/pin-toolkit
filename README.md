@@ -93,13 +93,22 @@ programs.pin-toolkit = {
 ```
 
 `settings` is written to the global config file `pin-toolkit/config.toml`
-(`version = 1` is added). It takes `json`, `concurrency`, `walk`, `limits` and `[hosts]` only;
-`pin`, `moved-tags`, `plugins`, `walk` and `version` belong in a repository's
-`.pin-toolkit.toml`. The `*-env` host values are environment-variable **names**: a value
-that is not a valid variable name (for example a pasted `glpat-…` token with a
-dash) fails evaluation. A well-formed name such as `ghp_…` is accepted, so the
-rule is "names only", not "no token-looking text". The Nix store is
-world-readable: never put a secret in `settings`.
+(`version = 1` is added; unset options are left out). Its options are typed
+and closed — `json`, `concurrency` (1 to 256), `gitlab-host`, `walk.gitignore`,
+`limits.*` (with the bounds of the [Settings reference](#settings-reference))
+and `hosts."<host>"` (`kind` = `gitlab`, `helm-repo` or `oci`; `token-env`,
+`username-env`, `password-env`, `ca-file`) — and any other key, such as
+`pin`, `moved-tags` or `plugins` (they belong in a repository's
+`.pin-toolkit.toml`), fails evaluation. The `*-env` host values are
+environment-variable **names**: a value that is not a variable name of at
+most 64 characters, or that starts like a token (`glpat-`, `ghp_`,
+`github_pat_`, `dckr_pat_` and the other prefixes `config check` refuses),
+fails evaluation, so a token with such a prefix never reaches the store; `ca-file` must
+be an absolute path. The build then runs `pin-toolkit config check --global`
+on the generated file, so every rule of the binary applies as well (for
+example the job-scoped CI secrets a `*-env` value may not name); a
+cross-built generation cannot run the binary and skips that step. The Nix
+store is world-readable: never put a secret in `settings`.
 
 `programs.pin-toolkit.plugins.<name>.enable` decides whether a plugin is
 **in the build**. Disabling one makes `finalPackage` a feature-trimmed build
