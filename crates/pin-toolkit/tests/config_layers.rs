@@ -924,3 +924,29 @@ async fn value_errors_hide_a_pasted_token() {
         assert!(!out.stdout.contains(S), "{}", out.stdout);
     }
 }
+
+/// Decision 20 (security review L1): a numeric flag's value is never
+/// echoed (clap would quote it); the message is the env family's, with the
+/// registry bounds.
+#[tokio::test]
+async fn numeric_flags_hide_a_pasted_token() {
+    const S: &str = "ghp_0123456789abcdef";
+    let rows = [
+        ("--concurrency", "1 to 256"),
+        ("--min-age-days", "0 to 4294967295"),
+        ("--tag-list-pages", "1 to 100000"),
+        ("--tag-list-mib", "1 to 4096"),
+        ("--response-mib", "1 to 4096"),
+    ];
+    let root = repo("numeric-flags-pasted-token");
+    for (flag, range) in rows {
+        let out = run_in(&root, &["pin-toolkit", "--dry-run", flag, S], &[]).await;
+        assert_eq!(out.code, 2, "{flag}");
+        assert_eq!(
+            out.stderr,
+            format!("pin-toolkit: {flag}: expected an integer from {range}\n"),
+            "{flag}"
+        );
+        assert!(!out.stdout.contains(S), "{}", out.stdout);
+    }
+}

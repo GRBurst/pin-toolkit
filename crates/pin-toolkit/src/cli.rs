@@ -6,13 +6,11 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use clap::{ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
-use pin_core::keys::{self, Dflt, Kind, MAX_CONCURRENCY};
+use pin_core::keys::{self, Dflt, Kind};
 use pin_core::plugin::ImagePaths;
 
 use crate::config::repo::{unknown_kind, unknown_plugin};
-use crate::config::{
-    Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, Verbosity, id_list, limit_opt, value,
-};
+use crate::config::{Fatal, Layer, Verbosity, id_list, value};
 use crate::known::{ALIASES, KNOWN, known};
 
 // No `args_conflicts_with_subcommands` (PR-H1): with it, clap stops
@@ -104,20 +102,22 @@ pub struct Opts {
     pub update_major: bool,
     #[arg(long, global = true, overrides_with = "update_major")]
     pub no_update_major: bool,
+    // The numeric flags are text, parsed in [`layer`]: clap would quote
+    // a bad value in its error (decision 20, security review L1).
     #[arg(long, global = true, value_name = "N")]
-    pub min_age_days: Option<u32>,
+    pub min_age_days: Option<String>,
     #[arg(short = 'v', long, global = true)]
     pub verbose: bool,
     #[arg(long, global = true)]
     pub accept_moved: bool,
     #[arg(long, global = true, value_name = "N")]
-    pub concurrency: Option<u64>,
+    pub concurrency: Option<String>,
     #[arg(long, global = true, value_name = "N")]
-    pub tag_list_pages: Option<u64>,
+    pub tag_list_pages: Option<String>,
     #[arg(long, global = true, value_name = "N")]
-    pub tag_list_mib: Option<u64>,
+    pub tag_list_mib: Option<String>,
     #[arg(long, global = true, value_name = "N")]
-    pub response_mib: Option<u64>,
+    pub response_mib: Option<String>,
     #[arg(long, global = true, value_delimiter = ',', value_name = "P,…")]
     pub only: Option<Vec<String>>,
     #[arg(long, global = true, value_delimiter = ',', value_name = "P,…")]
@@ -333,19 +333,12 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
     let mut layer = Layer {
         update: pair(o.update, o.no_update),
         update_major: pair(o.update_major, o.no_update_major),
-        min_age_days: o.min_age_days,
+        min_age_days: int_flag("--min-age-days", &o.min_age_days)?,
         accept_moved: flag(o.accept_moved),
-        // Bounded by MAX_CONCURRENCY (256), so the cast is lossless.
-        concurrency: o
-            .concurrency
-            .map(|v| value::bounded("--concurrency", v, 1, MAX_CONCURRENCY))
-            .transpose()
-            .map_err(Fatal)?
-            .map(|v| v as usize),
-        tag_list_pages: limit_opt("--tag-list-pages", o.tag_list_pages, MAX_TAG_LIST_PAGES)
-            .map_err(Fatal)?,
-        tag_list_mib: limit_opt("--tag-list-mib", o.tag_list_mib, MAX_LIMIT_MIB).map_err(Fatal)?,
-        response_mib: limit_opt("--response-mib", o.response_mib, MAX_LIMIT_MIB).map_err(Fatal)?,
+        concurrency: int_flag("--concurrency", &o.concurrency)?,
+        tag_list_pages: int_flag("--tag-list-pages", &o.tag_list_pages)?,
+        tag_list_mib: int_flag("--tag-list-mib", &o.tag_list_mib)?,
+        response_mib: int_flag("--response-mib", &o.response_mib)?,
         gitignore: pair(o.gitignore, o.no_gitignore),
         json: pair(o.json, o.no_json),
         verbosity: o.verbose.then_some(Verbosity::Verbose),
@@ -381,6 +374,26 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
             .insert(kind.to_string(), on);
     }
     Ok(layer)
+}
+
+/// A numeric flag's text as a decimal integer within the registry bounds
+/// of the key that owns `flag`, with the env family's message (never the
+/// value; decision 20, security review L1).
+fn int_flag<T: TryFrom<u64>>(flag: &str, v: &Option<String>) -> Result<Option<T>, Fatal> {
+    let Some(v) = v else {
+        return Ok(None);
+    };
+    let (min, max) = match keys::KEYS.iter().find(|k| k.flags.contains(&flag)) {
+        Some(keys::Key {
+            kind: Kind::Int { min, max },
+            ..
+        }) => (*min, *max),
+        _ => unreachable!("{flag} is a registry integer flag"),
+    };
+    let n = value::parse_int(flag, v, min, max).map_err(Fatal)?;
+    T::try_from(n)
+        .map(Some)
+        .map_err(|_| Fatal(format!("{flag}: expected an integer from {min} to {max}")))
 }
 
 /// The `--kind` form error; never the value (decision 18).

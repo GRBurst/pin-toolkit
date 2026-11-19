@@ -498,9 +498,7 @@ pub fn load_sources(p: &Process, root: &Path, cli: &Cli) -> Result<Loaded, Fatal
         global_file,
         repo_file,
         layers: origins.into_iter().zip(layers).collect(),
-        env_primary: ["GITLAB_URI", "CI_SERVER_HOST"]
-            .into_iter()
-            .any(non_empty),
+        env_primary: ["GITLAB_URI", "CI_SERVER_HOST"].into_iter().any(non_empty),
         ignored_gitlab_host,
     })
 }
