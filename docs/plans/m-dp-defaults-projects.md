@@ -603,3 +603,9 @@ Declined (Low):
 Open questions for main:
 - **Q1** (D178, Gate VIOLATION): the M4(b) owner check needs the effective uid; std has none, `libc::geteuid` is `unsafe` (D72). Plan: `rustix` (already in Cargo.lock via `tempfile`) as a direct unix-only dependency. Accept, or take the no-dependency fallback (Linux `/proc/self` owner; other Unix incl. aarch64-darwin read the file unchecked)?
 - **Q2** (D177): `GUARD_CHECKS` (the registry's `guard` keys) does not contain `pin.update-major` (nor `pin.update`), which the decision text listed. The plan compares `GUARD_CHECKS` only. Add `update-major` to the nested comparison (≈ 3 lines in T15a), or keep it out as the registry does?
+
+### Orchestrator answers after the review fixes (2026-11-19)
+
+- Q1: accepted — `rustix` as a direct unix-only dependency for the effective uid (already in Cargo.lock via tempfile, MIT/Apache, no `unsafe` in our code). The Gate's dependency VIOLATION is waived by this decision; `cargo deny check` must stay green.
+- Q2: yes — the nested-guard warning (T15a) also compares `pin.update-major` (allowing majors is weaker than not allowing them).
+- Accepted: owner check on every loose root; warnings print no values (D125).
