@@ -21,9 +21,9 @@ use crate::moved::MovedPolicy;
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use crate::net::tls::Tls;
 #[cfg(feature = "oci")]
-use crate::oci::ImageRef;
-#[cfg(feature = "oci")]
 use crate::oci::registry::{Creds, RegError, RegistryClient};
+#[cfg(feature = "oci")]
+use crate::oci::{ChartRef, ImageRef};
 use crate::plugin::{DynPlugin, Finding, Selection};
 use crate::report::{ErrorEntry, Notice, Report, Row, Status};
 use crate::secret::{Redacted, redact};
@@ -708,6 +708,10 @@ struct Memos {
     /// `(host, api_repo, effective_tag)` → manifest digest.
     #[cfg(feature = "oci")]
     digest: Memo<(String, String, String), Result<String, RegError>>,
+    /// `(host, api_repo, tag)` → chart manifest digest (C5; separate from
+    /// `digest`: a GET plus the helm config check).
+    #[cfg(feature = "oci")]
+    chart_digest: Memo<(String, String, String), Result<String, RegError>>,
     /// `(host, api_repo)` → tag list.
     #[cfg(feature = "oci")]
     tags: Memo<(String, String), Result<Vec<String>, RegError>>,
@@ -914,6 +918,24 @@ impl Ctx {
                 self.oci()
                     .map_err(|e| RegError::Unresolved(e.to_string()))?
                     .digest(r)
+                    .await
+            })
+            .await
+    }
+
+    /// Manifest digest of the Helm chart `c` at OCI tag `tag` (C5): a GET plus
+    /// the helm config check, separate from [`Ctx::oci_digest`]. Memoised per
+    /// `(host, api_repo, tag)`; a construction error is `RegError::Unresolved`.
+    #[cfg(feature = "oci")]
+    pub async fn oci_chart_digest(&self, c: &ChartRef, tag: &str) -> Result<String, RegError> {
+        let r = c.image_ref(Some(tag));
+        let key = (r.host_str().to_string(), r.api_repo(), tag.to_string());
+        self.memo
+            .chart_digest
+            .get(key, || async {
+                self.oci()
+                    .map_err(|e| RegError::Unresolved(e.to_string()))?
+                    .chart_digest(&r)
                     .await
             })
             .await

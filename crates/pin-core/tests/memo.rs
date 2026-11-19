@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use pin_core::gitlab::GitLabClient;
-use pin_core::oci::ImageRef;
-use pin_core::oci::registry::{Creds, RegistryClient};
+use pin_core::oci::registry::{Creds, RegError, RegistryClient};
+use pin_core::oci::{ChartRef, ImageRef, manifest_digest};
 use pin_core::run::{Ctx, ResolverEnv};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -165,4 +165,89 @@ async fn primary_host_none_and_name_share_one_lookup() {
     assert_eq!(a, Ok(SHA.to_string()));
     assert_eq!(b, Ok(SHA.to_string()));
     server.verify().await;
+}
+
+// ---- oci_chart_digest (M7, C5): GET + helm config check, own memo ----
+
+const HELM_MANIFEST: &str = r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.cncf.helm.config.v1+json","digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","size":123},"layers":[]}"#;
+
+fn chart_ctx(server: &MockServer) -> Ctx {
+    let client = RegistryClient::new(
+        Creds::none(),
+        HashMap::from([("ghcr.io".to_string(), server.uri())]),
+    );
+    Ctx::new(Default::default(), 0, ResolverEnv::default()).with_oci(Ok(client))
+}
+
+fn chart() -> ChartRef {
+    ChartRef::parse("oci://ghcr.io/org/charts/app").unwrap()
+}
+
+/// A delayed chart manifest `GET` that must be requested exactly once.
+async fn mount_chart(server: &MockServer, tag: &str, code: u16, body: &str) {
+    Mock::given(method("GET"))
+        .and(path(format!("/v2/org/charts/app/manifests/{tag}")))
+        .respond_with(
+            ResponseTemplate::new(code)
+                .set_body_string(body)
+                .set_delay(DELAY),
+        )
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn oci_chart_digest_memoised_per_tag() {
+    let server = MockServer::start().await;
+    mount_chart(&server, "1.0.0", 200, HELM_MANIFEST).await;
+    mount_chart(&server, "1.1.0", 200, HELM_MANIFEST).await;
+    let ctx = chart_ctx(&server);
+    let c = chart();
+    let want = Ok(manifest_digest(HELM_MANIFEST.as_bytes()));
+    let (a, b) = tokio::join!(
+        ctx.oci_chart_digest(&c, "1.0.0"),
+        ctx.oci_chart_digest(&c, "1.0.0")
+    );
+    assert_eq!(a, want);
+    assert_eq!(b, want);
+    assert_eq!(ctx.oci_chart_digest(&c, "1.1.0").await, want);
+}
+
+#[tokio::test]
+async fn oci_chart_digest_error_cached() {
+    let server = MockServer::start().await;
+    mount_chart(&server, "9.9.9", 404, "").await;
+    let ctx = chart_ctx(&server);
+    let c = chart();
+    let a = ctx.oci_chart_digest(&c, "9.9.9").await;
+    let b = ctx.oci_chart_digest(&c, "9.9.9").await;
+    assert_eq!(
+        a,
+        Err(RegError::Unresolved(
+            "org/charts/app:9.9.9 not found".to_string()
+        ))
+    );
+    assert_eq!(a, b);
+}
+
+/// The image memo for the same `(host, repo, tag)` does not answer a chart
+/// call: one HEAD (image) and one GET (chart).
+#[tokio::test]
+async fn oci_chart_digest_separate_from_image_digest() {
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .and(path("/v2/org/charts/app/manifests/1.0.0"))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+        .expect(1)
+        .mount(&server)
+        .await;
+    mount_chart(&server, "1.0.0", 200, HELM_MANIFEST).await;
+    let ctx = chart_ctx(&server);
+    let image = ImageRef::parse("ghcr.io/org/charts/app:1.0.0").unwrap();
+    assert_eq!(ctx.oci_digest(&image).await, Ok(DIGEST.to_string()));
+    assert_eq!(
+        ctx.oci_chart_digest(&chart(), "1.0.0").await,
+        Ok(manifest_digest(HELM_MANIFEST.as_bytes()))
+    );
 }
