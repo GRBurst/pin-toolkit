@@ -292,6 +292,9 @@ async fn run_mode(
         out.stderr
             .push_str(&projects::config_warnings(p, cli, project, &mut once));
     }
+    out.stderr.push_str(&projects::weaker_guards(
+        &projects, &prepared, &root, &run_eff, &mut once,
+    ));
     for pr in &prepared {
         out.stderr.push_str(&projects::notices(&pr.plan, &mut once));
     }

@@ -517,6 +517,21 @@ const GUARD_CHECKS: &[GuardCheck] = &[
     },
 ];
 
+/// The guard keys for which `eff` lets more through than `than`, in
+/// registry order: the `GUARD_CHECKS` judgement `repo_bypassed` uses, plus
+/// `pin.update-major` (not a registry guard key; allowing majors is weaker
+/// than not allowing them, D177). Names only, never values (D125).
+pub fn guards_weaker(eff: &Effective, than: &Effective) -> Vec<&'static str> {
+    let major = eff.update.allow_major && !than.update.allow_major;
+    let checks = GUARD_CHECKS.iter().filter(|c| (c.weaker)(eff, than));
+    let names = checks.map(|c| c.name);
+    major
+        .then_some(keys::name::PIN_UPDATE_MAJOR)
+        .into_iter()
+        .chain(names)
+        .collect()
+}
+
 /// The stderr warnings for env and CLI values that weaken a supply-chain
 /// guard (final review L1, decision 21 a): one per security-relevant key
 /// (`GUARD_CHECKS`, registry order) whose effective value is weaker than
@@ -2332,6 +2347,36 @@ mod tests {
         assert!(want.contains(&keys::name::PIN_RELEASE_AGE_RELEASES));
         let got: Vec<&str> = GUARD_CHECKS.iter().map(|c| c.name).collect();
         assert_eq!(got, want);
+    }
+
+    /// D177 (M-P.T15a): the keys one folded config lets more through than
+    /// another, in registry order, `pin.update-major` first; none for equal
+    /// or stronger values, and the other way round.
+    #[test]
+    fn guards_weaker_names_the_weaker_keys() {
+        use MoveAction::{Block, Quiet};
+        use keys::name;
+        let fold = |l: Layer| Effective::fold(&[l]);
+        let l = Layer::default;
+        let strict = fold(Layer {
+            min_age_days: Some(7),
+            moved_floating: Some(Block),
+            ..l()
+        });
+        let loose = fold(Layer {
+            update_major: Some(true),
+            min_age_days: Some(0),
+            moved_floating: Some(Quiet),
+            ..l()
+        });
+        let want = [
+            name::PIN_UPDATE_MAJOR,
+            name::PIN_MIN_AGE_DAYS,
+            name::MOVED_TAGS_FLOATING,
+        ];
+        assert_eq!(guards_weaker(&loose, &strict), want);
+        assert_eq!(guards_weaker(&strict, &loose), Vec::<&str>::new());
+        assert_eq!(guards_weaker(&strict, &strict), Vec::<&str>::new());
     }
 
     /// Decision 21 (a): one warning per guard key whose env or CLI value

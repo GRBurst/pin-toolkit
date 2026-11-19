@@ -15,7 +15,7 @@ use pin_core::term::escape;
 
 use crate::Process;
 use crate::cli::{Cli, Mode};
-use crate::config::{self, Fatal, Loaded, RunConfig};
+use crate::config::{self, Effective, Fatal, Loaded, RunConfig};
 use crate::enable::{Plan, enable};
 use crate::known::compiled;
 use crate::walk::{self, Input, Routed};
@@ -223,6 +223,41 @@ pub fn config_warnings(p: &Process, cli: &Cli, project: &Project, once: &mut Onc
         .chain(weakened)
         .map(|line| once.line(line))
         .collect()
+}
+
+/// D177 (P §5.10, orchestrator M4(a)): a project other than the start
+/// (root `start_root`) with at least one route runs under its own guards;
+/// one warning per such project whose guard keys are weaker than the start
+/// project's (`run_eff` when its config failed). Keys only, never a value
+/// (D125); displays escaped.
+pub fn weaker_guards(
+    projects: &[Project],
+    prepared: &[Prepared],
+    start_root: &Path,
+    run_eff: &Effective,
+    once: &mut Once,
+) -> String {
+    let start = projects.iter().find(|p| p.root == start_root);
+    let start = start.expect("the start project is collected");
+    let base = start.loaded.as_ref().map_or(run_eff, |l| &l.eff);
+    let start = escape(&start.display);
+    let warning = |pr: &Prepared| {
+        if pr.project.root == start_root || pr.routed.routes.is_empty() {
+            return None;
+        }
+        let eff = &pr.project.loaded.as_ref().ok()?.eff;
+        let keys = config::guards_weaker(eff, base);
+        (!keys.is_empty()).then(|| {
+            format!(
+                "pin-toolkit: warning: project {}: its config weakens {} compared with \
+                 the start project {start}; its own config applies to its files",
+                escape(&pr.project.display),
+                keys.join(", ")
+            )
+        })
+    };
+    let lines = prepared.iter().filter_map(warning);
+    lines.map(|line| once.line(line)).collect()
 }
 
 /// A plan's notices (escaped), each once per run.

@@ -935,6 +935,90 @@ mod gitlab {
         assert_eq!(files, [(&a, &shared), (&b, &shared)], "{projects}");
     }
 
+    /// The component of the update tests (component_updates.rs
+    /// `update_text()`, first line), a nested repo `vendor/c` with `c_cfg`
+    /// and, when `ci`, the component in its CI file, in repo `name`
+    /// (config `a_cfg`, the component in its CI file).
+    fn nested_guard(name: &str, a_cfg: &str, c_cfg: &str, ci: bool) -> std::path::PathBuf {
+        let a = repo(name);
+        git(&a, &["vendor/c"]);
+        write(&a, ".gitlab-ci.yml", COMPONENT);
+        write(&a, ".pin-toolkit.toml", a_cfg);
+        write(&a, "vendor/c/.pin-toolkit.toml", c_cfg);
+        match ci {
+            true => write(&a, "vendor/c/.gitlab-ci.yml", COMPONENT),
+            false => write(&a, "vendor/c/README.md", "# c\n"),
+        }
+        a
+    }
+
+    const COMPONENT: &str = "component: gitlab.com/g/p/root@1.0.0\n";
+    const UPDATE_JSON: [&str; 4] = ["pin-toolkit", "--json", "--dry-run", "--update"];
+
+    fn min_age(days: u32) -> String {
+        format!("version = 1\n[pin]\nmin-age-days = {days}\n")
+    }
+
+    /// The D177 warning naming `keys` for project `vendor/c`.
+    fn weakens(keys: &str) -> String {
+        format!(
+            "pin-toolkit: warning: project vendor/c: its config weakens {keys} compared \
+             with the start project .; its own config applies to its files\n"
+        )
+    }
+
+    /// D177 (M-P.T15a, orchestrator M4(a)): a nested project with routes
+    /// runs under its own guards; when they are weaker than the start
+    /// project's one warning names the project and the keys.
+    #[tokio::test]
+    async fn nested_weaker_guard_warns() {
+        let f = start_fakes().await;
+        let aged = |days| UpdatePolicy {
+            enabled: true,
+            min_age_days: days,
+            ..Default::default()
+        };
+        let (strict, loose) = (
+            plugin_rows(&f, COMPONENT, aged(7)).await,
+            plugin_rows(&f, COMPONENT, aged(0)).await,
+        );
+        assert_ne!(strict, loose, "the component must discriminate");
+        // (i) c weaker than a: warned once; c's row is the row of a run
+        // inside c (its own guard), not the one a's guard would give.
+        let a = nested_guard("proj-weak-i", &min_age(7), &min_age(0), true);
+        let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+        assert_eq!(out.stderr, weakens("pin.min-age-days"));
+        let nested = rows_of(&json(&out), "vendor/c/.gitlab-ci.yml");
+        let inside = run_group(&a.join("vendor/c"), &UPDATE_JSON, &[], tune(&f)).await;
+        assert_eq!(nested, rows_of(&json(&inside), ".gitlab-ci.yml"));
+        assert_eq!(nested, loose, "c runs under its own guard");
+        // (ii) c stronger: no warning.
+        let a = nested_guard("proj-weak-ii", &min_age(7), &min_age(14), true);
+        let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+        assert_eq!(out.stderr, "", "{}", out.stderr);
+        // (iii) nothing of c runs: no warning.
+        let a = nested_guard("proj-weak-iii", &min_age(7), &min_age(0), false);
+        let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+        assert_eq!(out.stderr, "", "{}", out.stderr);
+        // (iv) `--config` replaces every project's file: nothing differs.
+        let a = nested_guard("proj-weak-iv", &min_age(7), &min_age(0), true);
+        write(&a, "shared.toml", &min_age(7));
+        let mut argv = UPDATE_JSON.to_vec();
+        argv.extend(["--config", "shared.toml"]);
+        let out = run_group(&a, &argv, &[], tune(&f)).await;
+        assert!(!out.stderr.contains("its config weakens"), "{}", out.stderr);
+        // (v) `pin.update-major` counts too, listed first (registry order).
+        let major = "version = 1\n[pin]\nupdate-major = true\nmin-age-days = 0\n";
+        let a = nested_guard("proj-weak-v", &min_age(7), major, true);
+        let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+        assert_eq!(
+            out.stderr,
+            weakens("pin.update-major, pin.min-age-days"),
+            "{}",
+            out.stderr
+        );
+    }
+
     /// Review M2 (T11): a start project whose config fails does not drop
     /// the weakening warning while another project runs under the env
     /// value.
