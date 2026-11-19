@@ -366,7 +366,7 @@ async fn config_show_prints_nothing_on_bad_config() {
         (
             2,
             "",
-            "pin-toolkit: xdg/pin-toolkit/config.toml: unsupported version 2 (expected 1)\n"
+            "pin-toolkit: xdg/pin-toolkit/config.toml: unsupported version (expected 1)\n"
         )
     );
 

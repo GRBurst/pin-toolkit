@@ -167,7 +167,7 @@ fn no_config_skips_repo_file() {
     assert_eq!(
         load_in(&root, &root, &["pin-toolkit"], &[]),
         Err(Fatal(
-            ".pin-toolkit.toml: unsupported version 2 (expected 1)".into()
+            ".pin-toolkit.toml: unsupported version (expected 1)".into()
         ))
     );
     // Review-2 N1: from a subdirectory the root file is shown like walked
@@ -176,7 +176,7 @@ fn no_config_skips_repo_file() {
     assert_eq!(
         load_in(&root, &root.join("ci/deep"), &["pin-toolkit"], &[]),
         Err(Fatal(
-            "../../.pin-toolkit.toml: unsupported version 2 (expected 1)".into()
+            "../../.pin-toolkit.toml: unsupported version (expected 1)".into()
         ))
     );
 }
@@ -566,7 +566,7 @@ fn global_no_config_skips_global_and_repo() {
     assert_eq!(
         load_in(&root, &root, &["pin-toolkit"], &vars),
         Err(Fatal(
-            "xdg/pin-toolkit/config.toml: unsupported version 2 (expected 1)".into()
+            "xdg/pin-toolkit/config.toml: unsupported version (expected 1)".into()
         ))
     );
 
@@ -662,7 +662,7 @@ async fn global_bad_file_exits_2_naming_path() {
     assert_eq!(out.code, 2);
     assert_eq!(
         out.stderr,
-        "pin-toolkit: xdg/pin-toolkit/config.toml: unsupported version 2 (expected 1)\n"
+        "pin-toolkit: xdg/pin-toolkit/config.toml: unsupported version (expected 1)\n"
     );
     assert_eq!(out.stdout, "");
     assert_eq!(
@@ -682,7 +682,7 @@ async fn global_bad_file_exits_2_naming_path() {
     assert_eq!(
         load_in(&root, &root.join("ci/deep"), &["pin-toolkit"], &vars),
         Err(Fatal(
-            "../../xdg/pin-toolkit/config.toml: unsupported version 2 (expected 1)".into()
+            "../../xdg/pin-toolkit/config.toml: unsupported version (expected 1)".into()
         ))
     );
 
@@ -733,4 +733,68 @@ async fn gitlab_host_file_beats_gitlab_uri() {
         Some("gitlab-host = e.example  # env"),
         "env over global"
     );
+}
+
+/// Plan-review M5, D124 (orchestrator decisions 12/14): a token pasted
+/// under a typo'd `*-env` key or as the value of a typed key never reaches
+/// stderr (CI logs); the error names the key and the position.
+#[tokio::test]
+async fn global_toml_error_hides_a_pasted_token() {
+    const S: &str = "ghp_0123456789abcdef";
+    let rows = [
+        (
+            format!("version = 1\n[hosts.\"h.example\"]\nkind = \"gitlab\"\ntoken_env = \"{S}\"\n"),
+            "unknown field `token_env`",
+        ),
+        (
+            format!("version = 1\nconcurrency = \"{S}\"\n"),
+            "invalid type: string, expected u64",
+        ),
+    ];
+    for (i, (text, want)) in rows.iter().enumerate() {
+        let root = repo(&format!("global-pasted-token-{i}"));
+        let xdg = global_file(&root, text);
+        let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+        let out = run_in(&root, &["pin-toolkit", "--dry-run"], &vars).await;
+        assert_eq!(out.code, 2, "{text}");
+        assert!(
+            out.stderr
+                .starts_with("pin-toolkit: xdg/pin-toolkit/config.toml: "),
+            "{}",
+            out.stderr
+        );
+        assert!(out.stderr.contains(want), "{}", out.stderr);
+        assert!(!out.stderr.contains(S), "{}", out.stderr);
+        assert!(!out.stdout.contains(S), "{}", out.stdout);
+    }
+}
+
+/// Decision 12/14: the same for the repository file.
+#[tokio::test]
+async fn repo_toml_error_hides_a_pasted_token() {
+    const S: &str = "ghp_0123456789abcdef";
+    let rows = [
+        (
+            format!("version = 1\n[pin]\ntoken_env = \"{S}\"\n"),
+            "unknown field `token_env`",
+        ),
+        (
+            format!("version = 1\n[pin]\nmin-age-days = \"{S}\"\n"),
+            "invalid type: string, expected u32",
+        ),
+    ];
+    for (i, (text, want)) in rows.iter().enumerate() {
+        let root = repo(&format!("repo-pasted-token-{i}"));
+        write(&root, ".pin-toolkit.toml", text);
+        let out = run_in(&root, &["pin-toolkit", "--dry-run"], &[]).await;
+        assert_eq!(out.code, 2, "{text}");
+        assert!(
+            out.stderr.starts_with("pin-toolkit: .pin-toolkit.toml: "),
+            "{}",
+            out.stderr
+        );
+        assert!(out.stderr.contains(want), "{}", out.stderr);
+        assert!(!out.stderr.contains(S), "{}", out.stderr);
+        assert!(!out.stdout.contains(S), "{}", out.stdout);
+    }
 }

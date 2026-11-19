@@ -11,7 +11,7 @@ use pin_core::run::{normalise_host, valid_gitlab_host};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, limit_opt, value};
+use super::{Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, limit_opt, toml_error, value};
 
 /// One `[hosts."<host>"]` binding (spec §7.3), exactly one shape per
 /// `kind`. Env-var NAMES (and a CA file path) only: secret values are
@@ -104,15 +104,13 @@ pub struct WalkTable {
 pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     let p = display.display();
     let fatal = |msg: String| Fatal(format!("{p}: {msg}"));
-    let table: toml::Table =
-        toml::from_str(text).map_err(|e| fatal(e.to_string().trim_end().to_string()))?;
+    let table: toml::Table = toml::from_str(text).map_err(|e| fatal(toml_error(&e, text)))?;
     match table.get("version") {
         None => return Err(fatal("missing `version = 1`".into())),
         Some(toml::Value::Integer(1)) => {}
-        Some(v) => return Err(fatal(format!("unsupported version {v} (expected 1)"))),
+        Some(_) => return Err(fatal("unsupported version (expected 1)".into())),
     }
-    let file: GlobalFile =
-        toml::from_str(text).map_err(|e| fatal(e.to_string().trim_end().to_string()))?;
+    let file: GlobalFile = toml::from_str(text).map_err(|e| fatal(toml_error(&e, text)))?;
     if let Some(h) = file
         .hosts
         .iter()
@@ -142,8 +140,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
             && !ca_file.is_absolute()
         {
             return Err(fatal(format!(
-                "hosts.\"{host}\".ca-file: expected an absolute path, got \"{}\"",
-                ca_file.display()
+                "hosts.\"{host}\".ca-file: expected an absolute path"
             )));
         }
     }
@@ -185,7 +182,7 @@ fn lowercase_keys(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::Effective;
 
@@ -264,11 +261,8 @@ mod tests {
     fn global_rejects() {
         let rows = [
             ("json = true\n", "missing `version = 1`"),
-            ("version = 2\n", "unsupported version 2 (expected 1)"),
-            (
-                "version = \"1\"\n",
-                "unsupported version \"1\" (expected 1)",
-            ),
+            ("version = 2\n", "unsupported version (expected 1)"),
+            ("version = \"1\"\n", "unsupported version (expected 1)"),
             ("version = 1\njsno = true\n", "unknown field `jsno`"),
             (
                 "version = 1\n[update]\nenabled = true\n",
@@ -329,6 +323,86 @@ mod tests {
             }
         }
         assert_eq!(n, 12);
+    }
+
+    /// `… at line L, column C` at the end of a message.
+    pub(crate) fn has_position(m: &str) -> bool {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        m.rsplit_once(" at line ")
+            .and_then(|(_, pos)| pos.split_once(", column "))
+            .is_some_and(|(l, c)| digits(l) && digits(c))
+    }
+
+    /// Plan-review M5, D124 (orchestrator decisions 12/14): a TOML error
+    /// names the key and the position, never the source line (toml's
+    /// excerpt) and never a value from the file.
+    #[test]
+    fn toml_errors_never_echo_the_line() {
+        const S: &str = "ghp_0123456789abcdef";
+        let host = |kind: &str, rest: &str| {
+            format!("version = 1\n[hosts.\"h.example\"]\nkind = \"{kind}\"\n{rest}")
+        };
+        let rows: Vec<(String, &str, &str)> = vec![
+            (
+                host("helm-repo", "token-env = \"glpat-abc0123456789\"\n"),
+                "glpat-abc0123456789",
+                "unknown field `token-env`",
+            ),
+            (
+                host("gitlab", &format!("token_env = \"{S}\"\n")),
+                S,
+                "unknown field `token_env`",
+            ),
+            // Decision 14: a value under a typed key (serde's `invalid type`).
+            (
+                format!("version = 1\nconcurrency = \"{S}\"\n"),
+                S,
+                "invalid type: string, expected u64",
+            ),
+            (
+                format!("version = 1\njson = \"{S}\"\n"),
+                S,
+                "invalid type: string, expected a boolean",
+            ),
+            (
+                format!("version = 1\n[limits]\nresponse-mib = \"{S}\"\n"),
+                S,
+                "invalid type: string, expected u64",
+            ),
+            (
+                format!("version = 1\n[hosts.\"h.example\"]\nkind = \"{S}\"\n"),
+                S,
+                "unknown variant, expected one of",
+            ),
+            // A syntax error (unterminated string) on the secret's line.
+            (format!("version = 1\njson = \"{S}\n"), S, ""),
+        ];
+        assert_eq!(rows.len(), 7);
+        for (text, secret, want) in &rows {
+            let m = parse_text(text).expect_err(text).0;
+            assert!(!m.contains(secret), "{text}: echoes the value: {m}");
+            assert!(m.contains(want), "{text}: {m}");
+            assert!(has_position(&m), "{text}: {m}");
+            assert!(!m.contains('\n'), "{text}: {m}");
+        }
+        // A `[hosts]` binding is buffered (tagged by `kind`): its errors
+        // point at the table header.
+        let m = parse_text(&rows[1].0).unwrap_err().0;
+        assert!(m.ends_with(" at line 2, column 1"), "{m}");
+        // The column counts characters, not bytes.
+        let line = "hosts = { \"\u{e4}\u{e4}\" = { kind = \"gitlab\", token-env = \"T\", x = 1 } }";
+        // (the inner table is buffered too: its error points at its `{`)
+        let col = line[..line.find("{ kind").unwrap()].chars().count() + 1;
+        let m = parse_text(&format!("version = 1\n{line}\n")).unwrap_err().0;
+        assert!(m.ends_with(&format!(" at line 2, column {col}")), "{m}");
+        // Values our own checks reject are not echoed either.
+        for text in [
+            format!("version = \"{S}\"\n"),
+            host("oci", &format!("ca-file = \"{S}\"\n")),
+        ] {
+            let m = parse_text(&text).expect_err(&text).0;
+            assert!(!m.contains(S), "{text}: echoes the value: {m}");
+        }
     }
 
     const HOSTS: &str = r#"version = 1
@@ -491,7 +565,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
                 assert_eq!(
                     parse_text(&text),
                     Err(Fatal(format!(
-                        "{PATH}: hosts.\"h.example\".ca-file: expected an absolute path, got \"{path}\""
+                        "{PATH}: hosts.\"h.example\".ca-file: expected an absolute path"
                     ))),
                     "{kind} {path}"
                 );

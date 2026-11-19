@@ -479,6 +479,45 @@ impl fmt::Display for Fatal {
     }
 }
 
+/// A config file's TOML error as `{message} at line L, column C` (D124,
+/// orchestrator decisions 12/14): never toml's source excerpt and never a
+/// value from the file, since a token pasted under a typo'd key would reach
+/// stderr and CI logs. L and C are 1-based, C in characters.
+pub(crate) fn toml_error(e: &toml::de::Error, text: &str) -> String {
+    let msg = redact(e.message().trim_end());
+    let Some(span) = e.span() else {
+        return msg;
+    };
+    let before = text.get(..span.start).unwrap_or(text);
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    format!("{msg} at line {line}, column {column}")
+}
+
+/// serde's value-carrying messages with the value dropped:
+/// ``invalid type: string "…", expected u64`` → `invalid type: string,
+/// expected u64`; ``unknown variant `…`, expected …`` → `unknown variant,
+/// expected …`. Keys (`unknown field `x``) stay: they locate the problem.
+fn redact(msg: &str) -> String {
+    // The expectation is the code's text; the value comes first and may
+    // itself contain `, expected `, so split at the last one.
+    fn split(rest: &str) -> Option<(&str, &str)> {
+        rest.rfind(", expected ").map(|i| rest.split_at(i))
+    }
+    for prefix in ["invalid type: ", "invalid value: "] {
+        if let Some((found, expected)) = msg.strip_prefix(prefix).and_then(split) {
+            // `string "…"`, `integer `…``, `boolean `…``: the kind only.
+            let kind = found.split(['"', '`']).next().unwrap_or("").trim_end();
+            return format!("{prefix}{kind}{expected}");
+        }
+    }
+    if let Some(rest) = msg.strip_prefix("unknown variant `") {
+        let expected = split(rest).map_or("", |(_, e)| e);
+        return format!("unknown variant{expected}");
+    }
+    msg.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1106,7 +1145,7 @@ mod tests {
         assert_eq!(
             sources(&root, &[], &[]),
             Err(Fatal(
-                "xdg/pin-toolkit/config.toml: unsupported version 2 (expected 1)".into()
+                "xdg/pin-toolkit/config.toml: unsupported version (expected 1)".into()
             ))
         );
     }

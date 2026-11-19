@@ -13,7 +13,7 @@ use pin_core::run::{AgePolicy, Undated, valid_gitlab_host};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::{Fatal, Layer, PluginLayer, value};
+use super::{Fatal, Layer, PluginLayer, toml_error, value};
 use crate::enable::file_glob;
 use crate::known::{KNOWN, known};
 
@@ -160,13 +160,12 @@ struct GithubActionsTable {
 pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
     let p = path.display();
     let fatal = |msg: String| Fatal(format!("{p}: {msg}"));
-    let table: toml::Table =
-        toml::from_str(text).map_err(|e| fatal(e.to_string().trim_end().to_string()))?;
+    let table: toml::Table = toml::from_str(text).map_err(|e| fatal(toml_error(&e, text)))?;
     // The version first (L1, D121), then the global-only keys.
     match table.get("version") {
         None => return Err(fatal("missing `version = 1`".into())),
         Some(toml::Value::Integer(1)) => {}
-        Some(v) => return Err(fatal(format!("unsupported version {v} (expected 1)"))),
+        Some(_) => return Err(fatal("unsupported version (expected 1)".into())),
     }
     for key in global_only() {
         if table.contains_key(key) {
@@ -182,8 +181,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             }
         }
     }
-    let file: RepoFile =
-        toml::from_str(text).map_err(|e| fatal(e.to_string().trim_end().to_string()))?;
+    let file: RepoFile = toml::from_str(text).map_err(|e| fatal(toml_error(&e, text)))?;
 
     let mut layer = Layer {
         gitignore: file.walk.and_then(|w| w.gitignore),
@@ -483,7 +481,7 @@ rules = [
         let cred = "plugins.helm.aliases.s: a repository URL must not contain credentials";
         let rows: Vec<(&str, Want)> = vec![
             ("[pin]\nupdate = true\n", Exact("missing `version = 1`")),
-            ("version = 2\n", Exact("unsupported version 2 (expected 1)")),
+            ("version = 2\n", Exact("unsupported version (expected 1)")),
             (
                 "version = 1\n[pin]\nenable = true\n",
                 Contains("unknown field `enable`"),
@@ -498,7 +496,7 @@ rules = [
             ),
             (
                 "version = 1\n[pin]\nrelease-age-unknown = \"maybe\"\n",
-                Contains("unknown variant `maybe`"),
+                Contains("unknown variant, expected"),
             ),
             (
                 "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"https://x\"]\n",
@@ -573,12 +571,12 @@ rules = [
             // M4b-3 `pin.release-age-undated` (D84).
             (
                 "version = 1\n[pin]\nrelease-age-undated = \"commit\"\n",
-                Contains("unknown variant `commit`"),
+                Contains("unknown variant, expected"),
             ),
             // M4b-3 `[moved-tags]` (D81).
             (
                 "version = 1\n[moved-tags]\ngit-exact = \"allow\"\n",
-                Contains("unknown variant `allow`"),
+                Contains("unknown variant, expected"),
             ),
             (
                 "version = 1\n[moved-tags]\nexact = \"block\"\n",
@@ -681,12 +679,49 @@ rules = [
         }
     }
 
+    /// D124 (orchestrator decisions 12/14): the repository file's errors
+    /// carry no source excerpt and no value from the file either.
+    #[test]
+    fn toml_errors_never_echo_the_line() {
+        use crate::config::global::tests::has_position;
+        const S: &str = "ghp_0123456789abcdef";
+        let rows = [
+            (
+                format!("version = 1\n[pin]\nmin-age-days = \"{S}\"\n"),
+                "invalid type: string, expected u32",
+            ),
+            (
+                format!("version = 1\n[pin]\ntoken_env = \"{S}\"\n"),
+                "unknown field `token_env`",
+            ),
+            (
+                format!("version = 1\n[moved-tags]\nfloating = \"{S}\"\n"),
+                "unknown variant, expected one of",
+            ),
+            (format!("version = 1\n[pin]\nupdate = \"{S}\n"), ""),
+        ];
+        for (text, want) in &rows {
+            let m = parse_text(text).expect_err(text).0;
+            assert!(!m.contains(S), "{text}: echoes the value: {m}");
+            assert!(m.contains(want), "{text}: {m}");
+            assert!(has_position(&m), "{text}: {m}");
+            assert!(!m.contains('\n'), "{text}: {m}");
+        }
+        for text in [
+            format!("version = \"{S}\"\n"),
+            format!("version = 1\nconcurrency = \"{S}\"\n"),
+        ] {
+            let m = parse_text(&text).expect_err(&text).0;
+            assert!(!m.contains(S), "{text}: echoes the value: {m}");
+        }
+    }
+
     /// L1 (D121): an unsupported version is reported before anything else.
     #[test]
     fn repo_version_is_checked_first() {
         assert_eq!(
             parse_text("version = 2\nconcurrency = 1\n"),
-            Err(Fatal(format!("{PATH}: unsupported version 2 (expected 1)")))
+            Err(Fatal(format!("{PATH}: unsupported version (expected 1)")))
         );
     }
 
