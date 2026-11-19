@@ -5,7 +5,7 @@ use pin_core::edit::{Splice, apply, requote};
 use pin_core::oci::chart::{is_helm_exact, tag_of, version_of};
 use pin_core::oci::{ChartDecision, ChartRef, decide_chart};
 use pin_core::plugin::{Finding, Source};
-use pin_core::report::Status;
+use pin_core::report::{Notice, Status};
 use pin_core::run::Ctx;
 use pin_core::yaml::{self, Node, ScalarRef, ScanOpts};
 
@@ -70,16 +70,18 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
         Err(e) => with(f, Status::Unresolved, Some(e)),
         Ok(ChartDecision::Current) => with(f, Status::Ok, None),
         Ok(ChartDecision::Skip(why)) => skipped(f, why),
-        Ok(ChartDecision::Pin { tag, digest, .. }) => {
+        Ok(ChartDecision::Pin { tag, digest, note }) => {
             let new = ChartRef {
                 tag: tag.or(c.tag.clone()),
                 digest: Some(digest),
                 ..c
             };
-            written(f, src, t, &new, Status::Pinned, None)
+            noted(written(f, src, t, &new, Status::Pinned, None), note)
         }
         Ok(ChartDecision::Update {
-            version: p, digest, ..
+            version: p,
+            digest,
+            note,
         }) => {
             let new = ChartRef {
                 tag: c.tag.as_ref().map(|_| tag_of(&p)),
@@ -87,9 +89,23 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
                 ..c
             };
             let old = ver.unwrap_or_default().to_string();
-            written(f, src, t, &new, Status::Updated, ver.map(|_| (old, p)))
+            let f = written(f, src, t, &new, Status::Updated, ver.map(|_| (old, p)));
+            noted(f, note)
         }
     }
+}
+
+/// A moved-tag `note` (T23) sets reason and notice of a written finding; it
+/// replaces `--version {old} -> {new}` (it says `updated to {p}` and carries
+/// the `tag moved: ` marker). A finding `written` refused keeps its reason.
+fn noted(mut f: Finding, note: Option<(String, Notice)>) -> Finding {
+    if let Some((reason, notice)) = note
+        && matches!(f.status, Status::Pinned | Status::Updated)
+    {
+        f.reason = Some(reason);
+        f.notice = notice;
+    }
+    f
 }
 
 /// `f` written: the chart word → `new` (quotes kept); on an update the

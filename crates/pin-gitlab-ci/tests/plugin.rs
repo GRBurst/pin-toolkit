@@ -2810,3 +2810,123 @@ async fn helm_edits_apply_byte_exact() {
     }
     assert!(with_edits >= 20, "only {with_edits} rows with edits");
 }
+
+/// `(row, ctx, item, status, [(old, new)], (reason, notice))`.
+type MovedRow<'a> = (
+    &'a str,
+    Ctx,
+    &'a str,
+    Status,
+    &'a [(String, String)],
+    Option<(String, Notice)>,
+);
+
+/// T23: §D rows 5, 47, 48 and 54 — the moved-tag verdicts reach the
+/// finding (reason and notice); the moved reason replaces `--version {old}
+/// -> {new}` on an `updated` row; a blocked move writes nothing.
+#[tokio::test]
+async fn helm_moved_rows() {
+    let fakes = start_fakes().await;
+    let a = format!("{HC}/app");
+    let zero = format!("sha256:{}", "0".repeat(64));
+    let head = format!(
+        "tag moved: 1.0.0 was sha256:000000000000, now {}",
+        short_id(&d("1.0.0"))
+    );
+    let block = format!(
+        "{head} — possible supply-chain attack; verify it, then re-run with --accept-moved"
+    );
+    let blocking = |accept| {
+        moved(MovedSpec {
+            image_exact: MoveAction::Block,
+            accept,
+            ..MovedSpec::default()
+        })
+    };
+    let row5 = format!("helm install r {a}:1.0.0@{zero}");
+    let row47 = format!("helm install r {a}@{zero} --version 1.0.0");
+    let repin5 = [(
+        format!("{a}:1.0.0@{zero}"),
+        format!("{a}:1.0.0@{}", d("1.0.0")),
+    )];
+    let repin47 = [(format!("{a}@{zero}"), format!("{a}@{}", d("1.0.0")))];
+    let bump47 = [
+        (format!("{a}@{zero}"), format!("{a}@{}", d("1.2.0"))),
+        ("1.0.0".to_string(), "1.2.0".to_string()),
+    ];
+    let warn = |src: &str| Some((format!("{head}; re-pinned ({src})"), Notice::Warn));
+    let bumped = Some((format!("{head}; updated to 1.2.0"), Notice::Warn));
+    let blocked = Some((block.clone(), Notice::Plain));
+    let pin = || helm_ctx(&fakes);
+    let upd = || helm_update_ctx(&fakes, false, 0, AgePolicy::Allow);
+    let aged = || helm_update_ctx(&fakes, false, 14, AgePolicy::Block);
+    let ie = "moved-tags.image-exact = warn";
+    let cases: Vec<MovedRow> = vec![
+        ("5", pin(), &row5, Status::Pinned, &repin5, warn(ie)),
+        (
+            "47",
+            upd(),
+            &row47,
+            Status::Updated,
+            &bump47,
+            bumped.clone(),
+        ),
+        (
+            "48 pin",
+            pin().with_moved(blocking(false)),
+            &row47,
+            Status::Unresolved,
+            &[],
+            blocked.clone(),
+        ),
+        (
+            "48 update",
+            upd().with_moved(blocking(false)),
+            &row47,
+            Status::Unresolved,
+            &[],
+            blocked.clone(),
+        ),
+        (
+            "48 pin --accept-moved",
+            pin().with_moved(blocking(true)),
+            &row47,
+            Status::Pinned,
+            &repin47,
+            warn("--accept-moved"),
+        ),
+        (
+            "48 update --accept-moved",
+            upd().with_moved(blocking(true)),
+            &row47,
+            Status::Updated,
+            &bump47,
+            bumped.clone(),
+        ),
+        ("54", aged(), &row5, Status::Pinned, &repin5, warn(ie)),
+        (
+            "54 block",
+            aged().with_moved(blocking(false)),
+            &row5,
+            Status::Unresolved,
+            &[],
+            blocked.clone(),
+        ),
+    ];
+    for (name, ctx, item, status, edits, note) in cases {
+        let text = script_item(item);
+        let got = resolve_helm(&ctx, &text).await;
+        assert_eq!(got.len(), 1, "row {name}");
+        let f = &got[0];
+        assert_eq!(f.status, status, "row {name}: {:?}", f.reason);
+        let mut want: Vec<Splice> = edits
+            .iter()
+            .map(|(old, new)| splice_of(&text, old, new.clone()))
+            .collect();
+        want.sort_by_key(|s| s.start);
+        assert_eq!(f.edits, want, "row {name}");
+        let (reason, notice) = note.unwrap();
+        assert_eq!(f.reason.as_deref(), Some(reason.as_str()), "row {name}");
+        assert_eq!(f.notice, notice, "row {name}");
+    }
+}

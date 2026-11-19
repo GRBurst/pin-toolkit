@@ -3,6 +3,7 @@
 //! (D38). Component model of M4b-3 `decide_ref` (charts are bumped when
 //! pinned, D94), not `decide_image`.
 
+use crate::moved::{Move, MoveClass, MoveFamily, Verdict};
 use crate::oci::ChartRef;
 use crate::oci::chart::{chart_versions, highest_stable, stable_versions, tag_of, version_of};
 use crate::oci::registry::RegError;
@@ -54,9 +55,24 @@ pub async fn decide_chart(
         return tagless(ctx, c).await;
     };
     let digest = ctx.oci_chart_digest(c, tag).await.map_err(inner)?;
-    // A pinned digest that differs is a moved tag (T23 adds the verdict).
-    let stale = c.digest.as_deref().is_some_and(|old| old != digest);
+    // A pinned digest that differs is a moved tag (M4b-3, D96): image
+    // family, class from the version core before `+`, rules match the
+    // canonical reference.
     let version = version_of(tag);
+    let full_ref = c.canonical(Some(&version));
+    let core = version.split('+').next().unwrap_or_default();
+    let mv = c
+        .digest
+        .as_deref()
+        .filter(|old| *old != digest)
+        .map(|old| Move {
+            family: MoveFamily::Image,
+            class: MoveClass::of(Some(core)),
+            full_ref: &full_ref,
+            version: &version,
+            old,
+            new: &digest,
+        });
     if ctx.update.enabled && docker::parse(&version).is_some() {
         let tags = ctx
             .oci_tags(&c.image_ref(None))
@@ -72,14 +88,17 @@ pub async fn decide_chart(
             let age_blocked =
                 ctx.update.min_age_days > 0 && ctx.update.unknown_age == AgePolicy::Block;
             if !age_blocked {
+                // A bump away from a moved tag: blocked when its action is
+                // block (D82 as amended), else noted.
+                let note = mv.as_ref().map(|m| ctx.moved.bumped(m, &p)).transpose()?;
                 let digest = ctx.oci_chart_digest(c, &tag_of(&p)).await.map_err(inner)?;
                 return Ok(ChartDecision::Update {
                     version: p,
                     digest,
-                    note: None,
+                    note,
                 });
             }
-            if !stale {
+            if mv.is_none() {
                 return Ok(ChartDecision::Skip(format!(
                     "release age unknown ({}; {} = block)",
                     c.host,
@@ -88,13 +107,16 @@ pub async fn decide_chart(
             }
         }
     }
-    if c.digest.is_some() && !stale {
-        return Ok(ChartDecision::Current);
-    }
+    let note = match mv.as_ref().map(|m| ctx.moved.verdict(m)) {
+        None if c.digest.is_some() => return Ok(ChartDecision::Current),
+        None => None,
+        Some(Verdict::Block(t)) => return Err(t),
+        Some(Verdict::Repin { reason, notice }) => Some((reason, notice)),
+    };
     Ok(ChartDecision::Pin {
         tag: None,
         digest,
-        note: None,
+        note,
     })
 }
 

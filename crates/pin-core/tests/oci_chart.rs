@@ -4,8 +4,10 @@
 
 use std::collections::HashMap;
 
+use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec, short_id};
 use pin_core::oci::chart::{chart_versions, stable_versions, version_of};
 use pin_core::oci::{ChartDecision, ChartRef, RegistryClient, decide_chart, manifest_digest};
+use pin_core::report::Notice;
 use pin_core::run::{AgePolicy, Ctx, ResolverEnv, UpdatePolicy};
 use pin_core::ver::docker;
 use sha2::{Digest as _, Sha256};
@@ -147,13 +149,14 @@ async fn current_digest_is_current() {
     assert_eq!(got, Ok(ChartDecision::Current));
 }
 
-/// A digest that is not the tag's current manifest is a moved tag: re-pin.
+/// A digest that is not the tag's current manifest is a moved tag: re-pin
+/// (from T23 with the moved-tag note).
 #[tokio::test]
 async fn stale_digest_repins() {
     let s = server().await;
     let c = chart("app", Some("1.0.0"), Some(&zeros()));
     let got = decide_chart(&ctx(&s, Default::default()), &c, Some("1.0.0")).await;
-    assert_eq!(got, Ok(pin(None, d("app", "1.0.0"))));
+    assert_eq!(got, Ok(moved_repin("app", "1.0.0", WARN, Notice::Warn)));
 }
 
 #[tokio::test]
@@ -412,7 +415,7 @@ async fn update_age_blocked_stale_digest_repins() {
     let s = server().await;
     let c = chart("app", Some("1.0.0"), Some(&zeros()));
     let got = decide_chart(&ctx(&s, aged(AgePolicy::Block)), &c, Some("1.0.0")).await;
-    assert_eq!(got, Ok(pin(None, d("app", "1.0.0"))));
+    assert_eq!(got, Ok(moved_repin("app", "1.0.0", WARN, Notice::Warn)));
 }
 
 /// L7: a hostile tag list never reaches a file except as a strict `N.N.N`.
@@ -451,4 +454,171 @@ async fn invalid_tag_is_refused_without_a_request() {
         );
     }
     assert!(requested_paths(&s).await.is_empty());
+}
+
+// --- T23: the M4b-3 moved-tag guard for charts (component model, D82) ---
+
+fn moved(spec: MovedSpec) -> MovedPolicy {
+    MovedPolicy::compile(spec).unwrap()
+}
+
+fn blocking() -> MovedSpec {
+    MovedSpec {
+        image_exact: MoveAction::Block,
+        ..MovedSpec::default()
+    }
+}
+
+/// `tag moved: {v} was sha256:000000000000, now {short D(n, tag)}`.
+fn moved_head(n: &str, tag: &str) -> String {
+    format!(
+        "tag moved: {} was sha256:000000000000, now {}",
+        version_of(tag),
+        short_id(&d(n, tag))
+    )
+}
+
+fn moved_block(n: &str, tag: &str) -> Result<ChartDecision, String> {
+    Err(format!(
+        "{} — possible supply-chain attack; verify it, then re-run with --accept-moved",
+        moved_head(n, tag)
+    ))
+}
+
+/// The re-pin of a moved `n:tag` with `; re-pinned ({src})`.
+fn moved_repin(n: &str, tag: &str, src: &str, notice: Notice) -> ChartDecision {
+    ChartDecision::Pin {
+        tag: None,
+        digest: d(n, tag),
+        note: Some((format!("{}; re-pinned ({src})", moved_head(n, tag)), notice)),
+    }
+}
+
+fn moved_bump(n: &str, from: &str, to: &str) -> ChartDecision {
+    ChartDecision::Update {
+        version: to.to_string(),
+        digest: d(n, to),
+        note: Some((
+            format!("{}; updated to {to}", moved_head(n, from)),
+            Notice::Warn,
+        )),
+    }
+}
+
+const WARN: &str = "moved-tags.image-exact = warn";
+
+#[tokio::test]
+async fn moved_chart_tag_warns_by_default() {
+    let s = server().await;
+    let c = chart("app", Some("1.0.0"), Some(&zeros()));
+    let got = decide_chart(&ctx(&s, Default::default()), &c, Some("1.0.0")).await;
+    assert_eq!(got, Ok(moved_repin("app", "1.0.0", WARN, Notice::Warn)));
+}
+
+#[tokio::test]
+async fn moved_chart_tag_blocks_when_configured() {
+    let s = server().await;
+    let c = chart("app", Some("1.0.0"), Some(&zeros()));
+    let ctx = ctx(&s, Default::default()).with_moved(moved(blocking()));
+    let got = decide_chart(&ctx, &c, Some("1.0.0")).await;
+    assert_eq!(got, moved_block("app", "1.0.0"));
+}
+
+#[tokio::test]
+async fn update_away_from_moved_chart_warns() {
+    let s = server().await;
+    let c = chart("app", Some("1.0.0"), Some(&zeros()));
+    let got = decide_chart(&ctx(&s, update(false)), &c, Some("1.0.0")).await;
+    assert_eq!(got, Ok(moved_bump("app", "1.0.0", "1.2.0")));
+}
+
+/// D82 as amended: a bump away from a moved tag whose action is block is
+/// blocked too.
+#[tokio::test]
+async fn update_away_from_moved_chart_blocks() {
+    let s = server().await;
+    let c = chart("app", Some("1.0.0"), Some(&zeros()));
+    let ctx = ctx(&s, update(false)).with_moved(moved(blocking()));
+    let got = decide_chart(&ctx, &c, Some("1.0.0")).await;
+    assert_eq!(got, moved_block("app", "1.0.0"));
+}
+
+#[tokio::test]
+async fn update_away_from_moved_chart_accept_moved() {
+    let s = server().await;
+    let c = chart("app", Some("1.0.0"), Some(&zeros()));
+    let spec = MovedSpec {
+        accept: true,
+        ..blocking()
+    };
+    let ctx = ctx(&s, update(false)).with_moved(moved(spec));
+    let got = decide_chart(&ctx, &c, Some("1.0.0")).await;
+    assert_eq!(got, Ok(moved_bump("app", "1.0.0", "1.2.0")));
+}
+
+/// An age block never hides a moved tag: the move's verdict, never
+/// `Skip("release age unknown …")`.
+#[tokio::test]
+async fn age_blocked_moved_chart_gets_verdict() {
+    let s = server().await;
+    let c = chart("app", Some("1.0.0"), Some(&zeros()));
+    let warn = ctx(&s, aged(AgePolicy::Block));
+    let got = decide_chart(&warn, &c, Some("1.0.0")).await;
+    assert_eq!(got, Ok(moved_repin("app", "1.0.0", WARN, Notice::Warn)));
+    let block = ctx(&s, aged(AgePolicy::Block)).with_moved(moved(blocking()));
+    let got = decide_chart(&block, &c, Some("1.0.0")).await;
+    assert_eq!(got, moved_block("app", "1.0.0"));
+}
+
+/// The class comes from the version core before `+`: `1.1.1+build.5` is
+/// exact, not floating.
+#[tokio::test]
+async fn moved_build_metadata_chart_is_exact() {
+    let s = server().await;
+    let c = chart("app", Some("1.1.1_build.5"), Some(&zeros()));
+    let got = decide_chart(&ctx(&s, Default::default()), &c, Some("1.1.1_build.5")).await;
+    assert_eq!(
+        got,
+        Ok(moved_repin("app", "1.1.1_build.5", WARN, Notice::Warn))
+    );
+}
+
+/// Rules match the canonical reference `oci://{host}/{repo}:{version}`.
+#[tokio::test]
+async fn moved_chart_rule_matches_the_canonical_ref() {
+    let s = server().await;
+    let spec = MovedSpec {
+        rules: vec![RuleSpec {
+            pattern: r"^oci://ghcr\.io/org/charts/app:".to_string(),
+            action: MoveAction::Block,
+        }],
+        ..MovedSpec::default()
+    };
+    let ctx = ctx(&s, Default::default()).with_moved(moved(spec));
+    let app = chart("app", Some("1.0.0"), Some(&zeros()));
+    assert_eq!(
+        decide_chart(&ctx, &app, Some("1.0.0")).await,
+        moved_block("app", "1.0.0")
+    );
+    let lib = chart("lib", Some("0.1.0"), Some(&zeros()));
+    assert_eq!(
+        decide_chart(&ctx, &lib, Some("0.1.0")).await,
+        Ok(moved_repin("lib", "0.1.0", WARN, Notice::Warn))
+    );
+}
+
+#[tokio::test]
+async fn floating_chart_tag_is_quiet() {
+    let s = server().await;
+    let c = chart("app", Some("latest"), Some(&zeros()));
+    let got = decide_chart(&ctx(&s, Default::default()), &c, Some("latest")).await;
+    assert_eq!(
+        got,
+        Ok(moved_repin(
+            "app",
+            "latest",
+            "moved-tags.floating = quiet",
+            Notice::Quiet
+        ))
+    );
 }
