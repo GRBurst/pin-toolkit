@@ -1,7 +1,7 @@
 //! Helm values files: the targets of the `values-image` kind (spec §4 H2/H3).
 //! Pure: text in, targets out (no network, no files).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use pin_core::oci::ImageRef;
@@ -154,6 +154,7 @@ pub fn discover(text: &str, tag_digest: bool) -> Result<Vec<ValuesTarget>, ScanE
         },
     )?;
     let parents = Parents::of(&nodes);
+    let anchors = Anchors::of(&nodes);
     let lines = LineIndex::new(text);
     // `(start, target)`: the start byte orders the targets (a line is a
     // monotone function of it)
@@ -168,7 +169,7 @@ pub fn discover(text: &str, tag_digest: bool) -> Result<Vec<ValuesTarget>, ScanE
         }
     }
     for g in Group::of(&nodes).values() {
-        found.extend(map_target(text, &lines, g, tag_digest));
+        found.extend(map_target(text, &lines, &anchors, g, tag_digest));
     }
     found.sort_by_key(|(start, _)| *start);
     Ok(found.into_iter().map(|(_, t)| t).collect())
@@ -303,6 +304,67 @@ fn field(s: &ScalarRef) -> Field {
     }
 }
 
+/// What the whole scan says about aliases and merge keys (D152).
+#[derive(Default)]
+struct Anchors {
+    /// The anchor ids some alias refers to (ids are unique per definition).
+    aliased: HashSet<usize>,
+    /// The paths (as `{:?}`: `PathSeg` has no `Hash`) of the mappings that
+    /// have a `<<` key; a `<<: {…}`/`<<: [*a]` value counts through its path.
+    merges: HashSet<String>,
+}
+
+impl Anchors {
+    fn of(nodes: &[Node]) -> Self {
+        let mut a = Self::default();
+        for n in nodes {
+            if let Node::Alias { id, .. } = n {
+                a.aliased.insert(*id);
+            }
+            let path = path_of(n);
+            for (i, seg) in path.iter().enumerate() {
+                if matches!(seg, PathSeg::Key(k) if k == "<<") {
+                    a.merges.insert(format!("{:?}", &path[..i]));
+                }
+            }
+        }
+        a
+    }
+
+    fn aliased(&self, anchor: Option<usize>) -> bool {
+        anchor.is_some_and(|a| self.aliased.contains(&a))
+    }
+
+    /// The map at `path` has a `<<` key.
+    fn merges(&self, path: &[PathSeg]) -> bool {
+        self.merges.contains(&format!("{path:?}"))
+    }
+}
+
+/// A written field (the tag field, the digest token) whose anchor has an
+/// alias, an anchored null digest (no insertion point, D140), or an image
+/// map whose own mapping anchor has an alias: another place would see the
+/// write (D152).
+fn anchored(g: &Group, tag_field: usize, anchors: &Anchors) -> bool {
+    let scalar = |i: usize| match g.0[i] {
+        Some(Node::Scalar(s)) => Some(s),
+        _ => None,
+    };
+    let own = g.0.iter().flatten().find_map(|n| match n {
+        Node::Scalar(s) => Some(s.parent_anchor),
+        _ => None,
+    });
+    anchors.aliased(own.flatten())
+        || [tag_field, DIGEST, SHA]
+            .into_iter()
+            .filter_map(scalar)
+            .any(|s| anchors.aliased(s.anchor))
+        || [DIGEST, SHA]
+            .into_iter()
+            .filter_map(scalar)
+            .any(|s| s.anchor.is_some() && s.span.is_empty())
+}
+
 /// The skip reason of the digest keys that comes before the tag check:
 /// `imageDigest`, `digest` and `sha` together, a `sha` that is no bare hex.
 fn digest_defect(g: &Group) -> Option<&'static str> {
@@ -345,6 +407,7 @@ fn digest_slot(
 fn map_target(
     text: &str,
     lines: &LineIndex,
+    anchors: &Anchors,
     g: &Group,
     tag_digest: bool,
 ) -> Option<(usize, ValuesTarget)> {
@@ -397,6 +460,14 @@ fn map_target(
     }
     if used.iter().any(|n| !matches!(n, Node::Scalar(_))) {
         return skip(partial(), "alias or tag");
+    }
+    if anchored(g, tag_field, anchors) {
+        return skip(partial(), "anchored value");
+    }
+    // the mapping that holds the image key: the path without the field's key
+    let map_path = path_of(repository).split_last().map_or(&[][..], |(_, p)| p);
+    if anchors.merges(map_path) {
+        return skip(partial(), "merge key");
     }
     if scalars().any(|s| s.style == Style::Block) {
         return skip(partial(), "block scalar");
@@ -1818,6 +1889,13 @@ mod tests {
             (flow("tag: \"1.25\", digest: "), false),
             (flow("tag: \"1.25\", digest: \"\""), false),
         ];
+        // anchors (T11): written around without an alias, skipped with one, `<<`
+        rows.push((nginx("  tag: &v \"1.25\"\n"), true));
+        rows.push((nginx("  tag: &v \"1.25\"\nk: *v\n"), false));
+        rows.push((
+            "b: &b {registry: r}\nimage: {<<: *b, repository: x, tag: \"1\"}\n".into(),
+            false,
+        ));
         rows.push((
             "image: a:1\nl:\n  - image:\n      repository: b\n      tag: \"2\"\n".into(),
             true,
@@ -1952,6 +2030,24 @@ mod tests {
             ),
             // no tag, no digest key (the option off)
             (nginx(""), false, NO_TAG),
+            // alias or tag, anchored value
+            (
+                "x: &x \"1\"\nimage:\n  repository: nginx\n  tag: *x\n  digest: &d \"\"\nk: *d\n".into(),
+                true,
+                "alias or tag",
+            ),
+            // anchored value, merge key
+            (
+                "b: &b {registry: r}\nimage:\n  <<: *b\n  repository: nginx\n  tag: &v \"1\"\nk: *v\n".into(),
+                true,
+                ANCHORED,
+            ),
+            // merge key, block scalar
+            (
+                "b: &b {registry: r}\nimage:\n  <<: *b\n  repository: nginx\n  tag: |\n    1\n".into(),
+                true,
+                "merge key",
+            ),
         ];
         for (t, tag_digest, reason) in rows {
             let got = discover(&t, tag_digest).unwrap();
@@ -1959,6 +2055,144 @@ mod tests {
                 matches!(&got[..], [ValuesTarget::Skip { reason: r, .. }] if *r == reason),
                 "{t:?}: {got:?}"
             );
+        }
+    }
+
+    // ---- T11: anchored values and merge keys (D152) ----
+
+    /// The H3 skips of `text` as `(reason, reference)`.
+    fn map_skips(text: &str) -> Vec<(&'static str, String)> {
+        found(text)
+            .into_iter()
+            .map(|t| match t {
+                ValuesTarget::Skip {
+                    reason, reference, ..
+                } => (reason, reference),
+                ValuesTarget::Map(m) => ("map", m.reference),
+                ValuesTarget::Inline { value, .. } => ("inline", value),
+            })
+            .collect()
+    }
+
+    const ANCHORED: &str = "anchored value";
+
+    /// §D M23b: a written field with an alias, an anchor on the map itself.
+    #[test]
+    fn anchored_value_table() {
+        let app = "image: &img {repository: org/app, tag: \"1\"}\n";
+        let rows: Vec<(String, Vec<(&str, &str)>)> = vec![
+            // the map's own anchor with a merge user: app is anchored, worker has a merge key
+            (
+                format!("{app}worker: {{image: {{<<: *img, repository: org/worker}}}}\n"),
+                vec![(ANCHORED, "org/app:1"), ("merge key", "org/worker")],
+            ),
+            // a plain alias to the map renders the same image: fail-safe
+            (format!("{app}other: *img\n"), vec![(ANCHORED, "org/app:1")]),
+            // the tag's anchor, used by another map
+            (
+                "app: {image: {repository: org/app, tag: &v \"1.4.2\"}}\nworker: {image: {repository: org/worker, tag: *v}}\n".into(),
+                vec![(ANCHORED, "org/app:1.4.2"), ("alias or tag", "org/worker:*v")],
+            ),
+            // the alias in a sequence or under any other key
+            (
+                "a: {image: {repository: org/app, tag: &v \"1\"}}\nl:\n  - *v\n".into(),
+                vec![(ANCHORED, "org/app:1")],
+            ),
+            (
+                "a: {image: {repository: org/app, tag: &v \"1\"}}\nk: {n: *v}\n".into(),
+                vec![(ANCHORED, "org/app:1")],
+            ),
+            // the version field is the written tag field
+            (
+                "image: {repository: org/app, version: &v \"1\"}\nk: *v\n".into(),
+                vec![(ANCHORED, "org/app:1")],
+            ),
+            // digest and sha tokens
+            (
+                format!("{}k: *d\n", with_tag("  digest: &d \"\"\n")),
+                vec![(ANCHORED, "nginx:1.25")],
+            ),
+            (
+                format!("{}k: *s\n", with_tag("  sha: &s \"\"\n")),
+                vec![(ANCHORED, "nginx:1.25")],
+            ),
+            // an anchored null has no insertion point, with or without an alias
+            (with_tag("  digest: &d\n"), vec![(ANCHORED, "nginx:1.25")]),
+            (with_tag("  sha: &s\n"), vec![(ANCHORED, "nginx:1.25")]),
+            (
+                format!("{}k: *d\n", with_tag("  digest: &d\n")),
+                vec![(ANCHORED, "nginx:1.25")],
+            ),
+            (
+                "image: {repository: nginx, tag: \"1.25\", digest: &d}\n".into(),
+                vec![(ANCHORED, "nginx:1.25")],
+            ),
+            // an anchor with no alias is written around, not skipped
+            ("image: &img {repository: org/app, tag: \"1\"}\n".into(), vec![("map", "org/app:1")]),
+            (nginx("  tag: &v \"1.25\"\n"), vec![("map", "nginx:1.25")]),
+            (with_tag("  digest: &d \"\"\n"), vec![("map", "nginx:1.25")]),
+            // two documents each define `&v`; the alias is in the second only
+            (
+                "image:\n  repository: a\n  tag: &v \"1\"\n---\nimage:\n  repository: b\n  tag: &v \"2\"\nx: *v\n".into(),
+                vec![("map", "a:1"), (ANCHORED, "b:2")],
+            ),
+            // an anchor on an ancestor needs no rule
+            (
+                "app: &a\n  image: {repository: org/app, tag: \"1\"}\nother: *a\n".into(),
+                vec![("map", "org/app:1")],
+            ),
+        ];
+        for (t, want) in rows {
+            let want: Vec<_> = want.into_iter().map(|(r, f)| (r, f.to_string())).collect();
+            assert_eq!(map_skips(&t), want, "{t:?}");
+        }
+        // an anchored tag without an alias keeps its anchor in the field
+        let got = found(&nginx("  tag: &v \"1.25\"\n"));
+        assert!(
+            matches!(&got[..], [ValuesTarget::Map(m)] if m.tag.anchor.is_some()),
+            "{got:?}"
+        );
+    }
+
+    /// §D M23c: a `<<` key in the image map itself.
+    #[test]
+    fn merge_key_table() {
+        let base = "base: &base {registry: r}\n";
+        let rows: Vec<(String, Vec<(&str, &str)>)> = vec![
+            (
+                format!("{base}image: {{<<: *base, repository: x, tag: \"1\"}}\n"),
+                vec![("merge key", "x:1")],
+            ),
+            (
+                "image: {<<: {registry: r}, repository: x, tag: \"1\"}\n".into(),
+                vec![("merge key", "x:1")],
+            ),
+            (
+                "a: &a {registry: r}\nb: &b {tag: \"2\"}\nimage: {<<: [*a, *b], repository: x}\n"
+                    .to_string(),
+                vec![("merge key", "x")],
+            ),
+            (
+                format!("{base}image:\n  <<: *base\n  repository: x\n  tag: \"1\"\n"),
+                vec![("merge key", "x:1")],
+            ),
+            (
+                format!("{base}image:\n  repository: x\n  tag: \"1\"\n  <<: *base\n"),
+                vec![("merge key", "x:1")],
+            ),
+            // `<<` in a sibling map, or above the image key: this map is untouched
+            (
+                format!("{base}other: {{<<: *base}}\nimage: {{repository: x, tag: \"1\"}}\n"),
+                vec![("map", "x:1")],
+            ),
+            (
+                format!("{base}app:\n  <<: *base\n  image: {{repository: x, tag: \"1\"}}\n"),
+                vec![("map", "x:1")],
+            ),
+        ];
+        for (t, want) in rows {
+            let want: Vec<_> = want.into_iter().map(|(r, f)| (r, f.to_string())).collect();
+            assert_eq!(map_skips(&t), want, "{t:?}");
         }
     }
 }

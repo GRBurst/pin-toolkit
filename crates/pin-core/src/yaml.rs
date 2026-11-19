@@ -76,6 +76,10 @@ pub struct ScalarRef {
     /// `:` — the only place a value may be inserted (never splice at
     /// `span`). `None` for every other scalar.
     pub insert_at: Option<usize>,
+    /// The anchor id of the direct parent collection (`a: &m {b: 1}`: of
+    /// `b`; the id an alias `*m` carries), `None` without an anchor on it
+    /// (ancestors above the parent are not asked).
+    pub parent_anchor: Option<usize>,
 }
 
 /// A value node.
@@ -110,12 +114,15 @@ enum Frame {
     Map {
         id: usize,
         flow: bool,
+        /// The anchor id of this mapping (an alias `*name` carries it).
+        anchor: Option<usize>,
         key: Option<PathSeg>,
         want_key: bool,
     },
     Seq {
         id: usize,
         flow: bool,
+        anchor: Option<usize>,
         idx: usize,
     },
 }
@@ -130,6 +137,12 @@ impl Frame {
     fn flow(&self) -> bool {
         match self {
             Frame::Map { flow, .. } | Frame::Seq { flow, .. } => *flow,
+        }
+    }
+
+    fn anchor(&self) -> Option<usize> {
+        match self {
+            Frame::Map { anchor, .. } | Frame::Seq { anchor, .. } => *anchor,
         }
     }
 }
@@ -487,15 +500,22 @@ impl Walker<'_> {
         let flow = self.in_flow() || (s < e && matches!(self.src.get(s), Some(b'{' | b'[')));
         let id = self.next_id;
         self.next_id += 1;
+        let anchor = (anchor > 0).then_some(anchor);
         self.stack.push(if is_map {
             Frame::Map {
                 id,
                 flow,
+                anchor,
                 key: None,
                 want_key: true,
             }
         } else {
-            Frame::Seq { id, flow, idx: 0 }
+            Frame::Seq {
+                id,
+                flow,
+                anchor,
+                idx: 0,
+            }
         });
         Ok(())
     }
@@ -563,6 +583,7 @@ impl Walker<'_> {
             in_flow: self.in_flow(),
             templated,
             insert_at,
+            parent_anchor: self.stack.last().and_then(Frame::anchor),
         }));
         self.advance();
         Ok(())
@@ -998,6 +1019,34 @@ mod tests {
             }
         }
         assert!(some > 30, "the property saw only {some} insertion points");
+    }
+
+    /// D152 (review H3): the anchor of the direct parent collection only,
+    /// the id an alias to it carries.
+    #[test]
+    fn parent_anchor_table() {
+        let rows: [(&str, &str, bool); 8] = [
+            ("a: &m {b: 1}\nc: *m\n", "a.b", true),
+            ("a: &m\n  b: 1\nc: *m\n", "a.b", true),
+            ("s: &q [x]\nt: *q\n", "s[0]", true),
+            ("a: &m\n  - b: 1\n    c: 2\nd: *m\n", "a[0].c", false),
+            ("a: {b: &x 1}\nc: *x\n", "a.b", false),
+            ("a: &m {c: {d: 1}}\ne: *m\n", "a.c.d", false),
+            ("a: {b: 1}\n", "a.b", false),
+            ("a:\n  b: 1\n", "a.b", false),
+        ];
+        for (t, path, anchored) in rows {
+            let alias = scan(t, ScanOpts::default())
+                .unwrap()
+                .into_iter()
+                .find_map(|n| match n {
+                    Node::Alias { id, .. } => Some(id),
+                    _ => None,
+                });
+            let want = if anchored { alias } else { None };
+            assert!(!anchored || want.is_some(), "{t:?} has an alias");
+            assert_eq!(scalar_at(t, path).parent_anchor, want, "{t:?} at {path}");
+        }
     }
 
     /// Review H1: an implicit null (`key:`, flow `{k}`) is an empty plain
