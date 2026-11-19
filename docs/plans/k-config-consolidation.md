@@ -618,3 +618,18 @@ None blocking; Open for main below.
 9. D118 HM drops freeformType.
 10. M7 coordination (§I.1): 2-line overlap in `oci/decide.rs`; M7 T8 text must use `pin_core::keys::name::PIN_RELEASE_AGE_UNKNOWN` after K lands; K.T20 fails the merge otherwise.
 11. K.T25 is designer work on branch `vars` — who runs it.
+
+### Orchestrator decisions on Open for main (2026-11-15)
+
+0. Base: k-config is rebased onto branch `host-norm` (c44e38d, pending owner merge). host-norm already took **D99** (host normalisation) → this plan's decisions shift by one: D99→D100 … D122→D123 (fix at plan review).
+1. Accept: registry in `pin_core::keys`.
+2. Accept: O5 knobs in `[limits]` with env vars, no CLI flags (owner O5 asked for configurability, not flags; flags can be added later without a break).
+3. Accept: `--gitlab-host` > `PIN_TOOLKIT_GITLAB_HOST` > global `gitlab-host` > `GITLAB_URI` > `CI_SERVER_HOST` > gitlab.com. Reason: our own explicit setting beats ambient foreign variables. D37 unchanged (CI_JOB_TOKEN only ever to CI_SERVER_HOST).
+4. Accept: schemars (license check in deny.toml; record dependency count/size in the commit body).
+5. Accept.
+6. Keep `http` (internal ChartMuseum/Nexus repos exist). Record for M8b: credentials are never sent to an `http` alias URL (refuse with a clear reason); spec §14.1 carry-over.
+7. Accept.
+8. Accept.
+9. Accept: the build-time schema check replaces what freeformType gave us; same package ships module and binary.
+10. Order: K lands on main before M7's T23+; M7 branch then rebases onto K and changes the T8 text to use `pin_core::keys::name::PIN_RELEASE_AGE_UNKNOWN` (M7 follow-up task, orchestrator). K.T20 stays strict.
+11. K.T25 (designer edits on branch `vars`): orchestrator spawns a separate designer agent after K.T24; not part of the K implementer's lanes.
