@@ -11,8 +11,8 @@ use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::run::{AgePolicy, Limits, ResolverEnv, Undated, UpdatePolicy};
 use pin_core::term::escape;
 
-use crate::Process;
 use crate::cli::{self, Cli};
+use crate::{Process, defaults};
 
 use self::global::HostBinding;
 
@@ -21,9 +21,6 @@ pub mod global;
 pub mod repo;
 pub mod schema;
 pub mod value;
-
-/// The default `--concurrency` (the registry's, as `usize`).
-pub const DEFAULT_CONCURRENCY: usize = keys::DEFAULT_CONCURRENCY as usize;
 
 /// The largest `limits.tag-list-pages` and the largest `limits.tag-list-mib`
 /// and `limits.response-mib` (the registry's bounds, `pin_core::keys`).
@@ -238,7 +235,7 @@ impl Effective {
                     accept: acc.accept_moved.unwrap_or(d.accept),
                 }
             },
-            concurrency: acc.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
+            concurrency: acc.concurrency.unwrap_or(defaults::CONCURRENCY),
             limits: {
                 let d = Limits::default();
                 Limits {
@@ -260,9 +257,9 @@ impl Effective {
                     retry_after_max_secs: or(acc.retry_after_max_secs, d.retry_after_max_secs),
                 }
             },
-            gitignore: acc.gitignore.unwrap_or(true),
-            json: acc.json.unwrap_or(false),
-            verbose: acc.verbosity == Some(Verbosity::Verbose),
+            gitignore: acc.gitignore.unwrap_or(defaults::GITIGNORE),
+            json: acc.json.unwrap_or(defaults::JSON),
+            verbose: acc.verbosity.unwrap_or(defaults::VERBOSITY) == Verbosity::Verbose,
             dry_run: acc.dry_run.unwrap_or(false) || check,
             check,
             only: acc.only,
@@ -998,7 +995,7 @@ mod tests {
                 name: keys::name::CONCURRENCY,
                 set: |l, k| l.concurrency = Some(1 + k),
                 get: |e| e.concurrency.to_string(),
-                want: |k| k.map_or(DEFAULT_CONCURRENCY, |k| 1 + k).to_string(),
+                want: |k| k.map_or(defaults::CONCURRENCY, |k| 1 + k).to_string(),
             },
             Field {
                 name: keys::name::LIMITS_TAG_LIST_PAGES,

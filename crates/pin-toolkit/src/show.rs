@@ -24,6 +24,7 @@ use pin_core::run::{AgePolicy, Undated};
 
 use crate::config::global::HostBinding;
 use crate::config::{Layer, Loaded, Origin, PluginLayer, Verbosity, origin_of, origins_of};
+use crate::defaults;
 use crate::enable::{files, selection};
 use crate::known::{KNOWN, compiled_plugin};
 
@@ -292,7 +293,7 @@ fn plugin(
         let k = format!("plugins.{}.{leaf}", seg(id));
         (built.is_some() && keys::get(&k).is_some(), k)
     };
-    if let Some(run) = pl.run.or(built.map(|_| true)) {
+    if let Some(run) = pl.run.or(built.map(|_| defaults::plugin(id).run)) {
         let origin = set_in(&|x| x.run.is_some());
         out.push(&key(name::PLUGINS_RUN, &[id]), run, origin);
     }

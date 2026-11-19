@@ -9,6 +9,7 @@ use pin_core::plugin::{DynPlugin, ImagePaths, KindSet, RefPatterns, Selection};
 use crate::cli::Mode;
 use crate::config::repo::unknown_plugin;
 use crate::config::{Effective, Fatal};
+use crate::defaults;
 use crate::known::{compiled, compiled_plugin, known};
 
 /// The plugins of one run, in `compiled()` order, and the notices to print
@@ -78,14 +79,14 @@ pub fn enable(eff: &Effective, mode: &Mode) -> Result<Plan, Fatal> {
                 // review L4).
                 let named: BTreeSet<&String> = only.into_iter().flatten().collect();
                 for id in named {
-                    if eff.plugins.get(id).and_then(|p| p.run) == Some(false) {
+                    if !runs(eff, id) {
                         notices.push(format!(
                             "note: plugin {id} is named by --only/PIN_TOOLKIT_ONLY but plugins.{id}.run = false: nothing ran for it"
                         ));
                     }
                 }
                 for (id, pl) in &eff.plugins {
-                    if compiled_plugin(id).is_none() && pl.run != Some(false) {
+                    if compiled_plugin(id).is_none() && pl.run.unwrap_or(defaults::plugin(id).run) {
                         notices.push(format!("skipped (plugin {id} not in this build)"));
                     }
                 }
@@ -95,7 +96,7 @@ pub fn enable(eff: &Effective, mode: &Mode) -> Result<Plan, Fatal> {
                 .map(|p| p.id())
                 .filter(|id| only.is_none_or(|o| o.iter().any(|x| x == id)))
                 .filter(|id| !eff.skip.iter().any(|x| x == id))
-                .filter(|id| eff.plugins.get(*id).and_then(|p| p.run) != Some(false))
+                .filter(|id| runs(eff, id))
                 .collect()
         }
     };
@@ -105,6 +106,12 @@ pub fn enable(eff: &Effective, mode: &Mode) -> Result<Plan, Fatal> {
         plugins.push((p, selection(eff, p), globs(eff, p)?));
     }
     Ok(Plan { plugins, notices })
+}
+
+/// `plugins.<id>.run`, else the plugin's default.
+fn runs(eff: &Effective, id: &str) -> bool {
+    let set = eff.plugins.get(id).and_then(|p| p.run);
+    set.unwrap_or(defaults::plugin(id).run)
 }
 
 /// `p`'s kinds (its defaults, then `plugins.<id>.kinds` for its compiled
@@ -131,7 +138,9 @@ pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
         )
         .expect("image-paths are validated when the config loads"),
         // O2: on unless the config turns it off (D142).
-        tag_digest: pl.and_then(|pl| pl.tag_digest).unwrap_or(true),
+        tag_digest: pl
+            .and_then(|pl| pl.tag_digest)
+            .unwrap_or(defaults::HELM_VALUES_TAG_DIGEST),
     }
 }
 
