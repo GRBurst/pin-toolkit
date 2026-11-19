@@ -156,6 +156,7 @@ pub fn discover(text: &str, tag_digest: bool) -> Result<Vec<ValuesTarget>, ScanE
     )?;
     let parents = Parents::of(&nodes);
     let anchors = Anchors::of(&nodes);
+    let duplicates = DuplicateImageKeys::of(&nodes);
     let lines = LineIndex::new(text);
     // `(start, target)`: the start byte orders the targets (a line is a
     // monotone function of it)
@@ -164,13 +165,20 @@ pub fn discover(text: &str, tag_digest: bool) -> Result<Vec<ValuesTarget>, ScanE
         if let Node::Scalar(s) = node
             && let Some(PathSeg::Key(k)) = s.path.last()
             && is_image_key(k)
-            && let Some(t) = string_target(text, s, &parents)
+            && let Some(t) = string_target(text, s, &parents, &duplicates)
         {
             found.push((target_start(&t), t));
         }
     }
     for g in Group::of(&nodes).values() {
-        found.extend(map_target(text, &lines, &anchors, g, tag_digest));
+        found.extend(map_target(
+            text,
+            &lines,
+            &anchors,
+            &duplicates,
+            g,
+            tag_digest,
+        ));
     }
     found.sort_by_key(|(start, _)| *start);
     Ok(found.into_iter().map(|(_, t)| t).collect())
@@ -237,7 +245,11 @@ fn parent_of(n: &Node) -> usize {
 
 /// The fields of one image map (the first of each, in [`FIELDS`] order),
 /// found under an image key.
-struct Group<'a>([Option<&'a Node>; FIELDS.len()]);
+struct Group<'a> {
+    fields: [Option<&'a Node>; FIELDS.len()],
+    /// A field key appears twice (T20 review M2).
+    duplicate_field: bool,
+}
 
 const REGISTRY: usize = 0;
 const REPOSITORY: usize = 1;
@@ -256,11 +268,14 @@ impl<'a> Group<'a> {
                 continue;
             };
             if let (true, Some(i)) = (is_image_key(k), FIELDS.iter().position(|x| x == f)) {
-                groups
-                    .entry(parent_of(n))
-                    .or_insert(Group([None; FIELDS.len()]))
-                    .0[i]
-                    .get_or_insert(n);
+                let g = groups.entry(parent_of(n)).or_insert(Group {
+                    fields: [None; FIELDS.len()],
+                    duplicate_field: false,
+                });
+                match g.fields[i] {
+                    Some(_) => g.duplicate_field = true,
+                    None => g.fields[i] = Some(n),
+                }
             }
         }
         groups
@@ -368,16 +383,75 @@ impl Anchors {
     }
 }
 
+/// One value of an image key: a scalar, alias or tagged node (its index),
+/// or a collection (its id).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImageValue {
+    Node(usize),
+    Collection(usize),
+}
+
+/// The image keys with more than one value in one mapping, as `(document,
+/// path of the value)` (T20 review M2: Helm keeps the last value,
+/// helm/helm#4107). A collection value is seen through its direct child
+/// nodes (an empty one or one of collections only is not seen). An alias or
+/// tagged node has no document: the one of the scalar before it counts (a
+/// wrong one only adds a skip). A duplicate key above the image key gives
+/// the same paths, so it counts too (fail-safe).
+struct DuplicateImageKeys<'a>(HashSet<(usize, &'a [PathSeg])>);
+
+impl<'a> DuplicateImageKeys<'a> {
+    fn of(nodes: &'a [Node]) -> Self {
+        let mut first: HashMap<(usize, &'a [PathSeg]), ImageValue> = HashMap::new();
+        let mut duplicates = HashSet::new();
+        let mut note = |at: (usize, &'a [PathSeg]), v: ImageValue| {
+            if *first.entry(at).or_insert(v) != v {
+                duplicates.insert(at);
+            }
+        };
+        let mut collections = HashSet::new();
+        let mut doc = 0;
+        for (i, n) in nodes.iter().enumerate() {
+            if let Node::Scalar(s) = n {
+                doc = s.doc;
+            }
+            let path = path_of(n);
+            if let [.., PathSeg::Key(k)] = path
+                && is_image_key(k)
+            {
+                note((doc, path), ImageValue::Node(i));
+            }
+            // the direct children of one collection share its path
+            if let [.., PathSeg::Key(k), _] = path
+                && is_image_key(k)
+                && collections.insert(parent_of(n))
+            {
+                note(
+                    (doc, &path[..path.len() - 1]),
+                    ImageValue::Collection(parent_of(n)),
+                );
+            }
+        }
+        Self(duplicates)
+    }
+
+    /// The image key whose value sits at `path` in document `doc` has
+    /// another value in its mapping.
+    fn has(&self, doc: usize, path: &[PathSeg]) -> bool {
+        self.0.contains(&(doc, path))
+    }
+}
+
 /// A written field (the tag field, the digest token) whose anchor has an
 /// alias, an anchored null digest (no insertion point, D140), or an image
 /// map whose own mapping anchor has an alias: another place would see the
 /// write (D152).
 fn anchored(g: &Group, tag_field: usize, anchors: &Anchors) -> bool {
-    let scalar = |i: usize| match g.0[i] {
+    let scalar = |i: usize| match g.fields[i] {
         Some(Node::Scalar(s)) => Some(s),
         _ => None,
     };
-    let own = g.0.iter().flatten().find_map(|n| match n {
+    let own = g.fields.iter().flatten().find_map(|n| match n {
         Node::Scalar(s) => Some(s.parent_anchor),
         _ => None,
     });
@@ -395,11 +469,11 @@ fn anchored(g: &Group, tag_field: usize, anchors: &Anchors) -> bool {
 /// The skip reason of the digest keys that comes before the tag check:
 /// `imageDigest`, `digest` and `sha` together, a `sha` that is no bare hex.
 fn digest_defect(g: &Group) -> Option<&'static str> {
-    if g.0[IMAGE_DIGEST].is_some() {
+    if g.fields[IMAGE_DIGEST].is_some() {
         Some("unsupported digest key: imageDigest")
-    } else if g.0[DIGEST].is_some() && g.0[SHA].is_some() {
+    } else if g.fields[DIGEST].is_some() && g.fields[SHA].is_some() {
         Some("several digest keys")
-    } else if matches!(g.0[SHA], Some(Node::Scalar(s)) if !is_null(s) && !is_hex64(&s.value)) {
+    } else if matches!(g.fields[SHA], Some(Node::Scalar(s)) if !is_null(s) && !is_hex64(&s.value)) {
         Some("sha is not 64 lowercase hex")
     } else {
         None
@@ -412,7 +486,7 @@ fn digest_slot(
     g: &Group,
     tag_has_digest: bool,
 ) -> Result<Option<(DigestSlot, DigestForm)>, &'static str> {
-    let key = match (g.0[DIGEST], g.0[SHA]) {
+    let key = match (g.fields[DIGEST], g.fields[SHA]) {
         (Some(Node::Scalar(d)), _) => (d, DigestForm::Prefixed),
         (_, Some(Node::Scalar(d))) => (d, DigestForm::BareHex),
         _ => return Ok(None),
@@ -435,23 +509,28 @@ fn map_target(
     text: &str,
     lines: &LineIndex,
     anchors: &Anchors,
+    duplicates: &DuplicateImageKeys,
     g: &Group,
     tag_digest: bool,
 ) -> Option<(usize, ValuesTarget)> {
-    let repository = g.0[REPOSITORY]?;
+    let repository = g.fields[REPOSITORY]?;
     if matches!(repository, Node::Scalar(s) if is_null(s)) {
         return None;
     }
-    let tag_field = if g.0[TAG].is_some() { TAG } else { VERSION };
+    let tag_field = if g.fields[TAG].is_some() {
+        TAG
+    } else {
+        VERSION
+    };
     let used: Vec<&Node> = [REPOSITORY, REGISTRY, tag_field, DIGEST, SHA]
         .iter()
-        .filter_map(|&i| g.0[i])
+        .filter_map(|&i| g.fields[i])
         .collect();
     let (line, start) = used.iter().find_map(|n| position(lines, n))?;
-    let part = |i: usize| g.0[i].and_then(|n| part_text(text, n));
+    let part = |i: usize| g.fields[i].and_then(|n| part_text(text, n));
     let (registry, repo, tag) = (part(REGISTRY), part(REPOSITORY), part(tag_field));
     // `sha` is bare hex: its digest part is `sha256:<hex>` (D146)
-    let sha = match g.0[SHA] {
+    let sha = match g.fields[SHA] {
         Some(Node::Scalar(s)) if !s.templated && is_hex64(&s.value) => {
             Some(format!("sha256:{}", s.value))
         }
@@ -496,6 +575,11 @@ fn map_target(
     if anchors.merges(map_path) {
         return skip(partial(), "merge key");
     }
+    // every used field is a scalar here (`alias or tag` above)
+    let doc = scalars().next().map_or(0, |s| s.doc);
+    if g.duplicate_field || duplicates.has(doc, map_path) {
+        return skip(partial(), "duplicate key");
+    }
     if scalars().any(|s| s.style == Style::Block) {
         return skip(partial(), "block scalar");
     }
@@ -505,7 +589,8 @@ fn map_target(
     if let Some(reason) = digest_defect(g) {
         return skip(partial(), reason);
     }
-    let (Some(Node::Scalar(tag_scalar)), Some(tag), Some(repo)) = (g.0[tag_field], &tag, &repo)
+    let (Some(Node::Scalar(tag_scalar)), Some(tag), Some(repo)) =
+        (g.fields[tag_field], &tag, &repo)
     else {
         return skip(partial(), NO_TAG);
     };
@@ -547,7 +632,12 @@ fn first_line(s: &str) -> &str {
 }
 
 /// The H2 target of an image-key scalar (§F.7 order), `None` for a null.
-fn string_target(text: &str, s: &ScalarRef, parents: &Parents) -> Option<ValuesTarget> {
+fn string_target(
+    text: &str,
+    s: &ScalarRef,
+    parents: &Parents,
+    duplicates: &DuplicateImageKeys,
+) -> Option<ValuesTarget> {
     let skip = |start: usize, reference: &str, old: &str, reason: &'static str| {
         Some(ValuesTarget::Skip {
             line: s.line,
@@ -565,7 +655,9 @@ fn string_target(text: &str, s: &ScalarRef, parents: &Parents) -> Option<ValuesT
     if is_null(s) {
         return None;
     }
-    let reason = if s.style == Style::Block {
+    let reason = if duplicates.has(s.doc, &s.path) {
+        "duplicate key"
+    } else if s.style == Style::Block {
         "block scalar"
     } else if token.contains('\n') {
         "multi-line scalar"
@@ -1040,6 +1132,8 @@ mod tests {
 
     fn generate(rng: &mut Rng, depth: usize, flow: bool) -> Tree {
         let n = 1 + rng.below(3);
+        // distinct keys per mapping: a duplicate image key is skipped (T20 M2)
+        let mut keys = HashSet::new();
         let entries = (0..n)
             .map(|_| {
                 let key = if rng.below(2) == 0 {
@@ -1056,6 +1150,7 @@ mod tests {
                 };
                 (key, value)
             })
+            .filter(|(key, _)| keys.insert(*key))
             .collect();
         Tree::Map(entries, flow)
     }
@@ -1471,9 +1566,12 @@ mod tests {
             Write::Tag,
         );
         assert_eq!(found(&t), vec![want]);
-        // the first of each field wins (a duplicate key is parsed, not an error)
+        // a duplicate field is skipped: Helm keeps the last (T20 review M2)
         let t = nginx("  tag: \"1\"\n  tag: \"2\"\n");
-        assert!(matches!(&found(&t)[..], [ValuesTarget::Map(m)] if m.reference == "nginx:1"));
+        assert_eq!(
+            found(&t),
+            vec![skipped_map(&t, "nginx", "nginx:1", DUPLICATE)]
+        );
         // M13: no tag at all
         for t in [
             nginx(""),
@@ -2009,6 +2107,24 @@ mod tests {
                 true,
                 "merge key",
             ),
+            // merge key, duplicate key
+            (
+                "b: &b {registry: r}\nimage:\n  <<: *b\n  repository: nginx\n  tag: \"1\"\n  tag: \"2\"\n".into(),
+                true,
+                "merge key",
+            ),
+            // duplicate key, block scalar
+            (
+                "image:\n  repository: nginx\n  tag: |\n    1\n  tag: \"2\"\n".into(),
+                true,
+                DUPLICATE,
+            ),
+            // duplicate key, unsupported digest key
+            (
+                with_tag("  imageDigest: x\n  imageDigest: y\n"),
+                true,
+                DUPLICATE,
+            ),
         ];
         for (t, tag_digest, reason) in rows {
             let got = discover(&t, tag_digest).unwrap();
@@ -2149,6 +2265,107 @@ mod tests {
             (
                 format!("{base}app:\n  <<: *base\n  image: {{repository: x, tag: \"1\"}}\n"),
                 vec![("map", "x:1")],
+            ),
+        ];
+        for (t, want) in rows {
+            let want: Vec<_> = want.into_iter().map(|(r, f)| (r, f.to_string())).collect();
+            assert_eq!(map_skips(&t), want, "{t:?}");
+        }
+    }
+
+    const DUPLICATE: &str = "duplicate key";
+
+    /// T20 review M2: Helm keeps the LAST of duplicate keys (helm/helm#4107),
+    /// so a pin of the first would be a false `pinned`/`ok`: an image key
+    /// with two values in one mapping, or an image map with a field twice,
+    /// is skipped.
+    #[test]
+    fn duplicate_key_table() {
+        let d = format!("sha256:{}", hex('a'));
+        let with_d = format!("nginx:1.25@{d}");
+        let rows: Vec<(String, Vec<(&str, &str)>)> = vec![
+            // a map field twice (the reference shows the first of each)
+            (
+                "image: {repository: nginx, tag: \"1.25\", tag: latest}\n".into(),
+                vec![(DUPLICATE, "nginx:1.25")],
+            ),
+            (
+                "image:\n  repository: a\n  repository: b\n  tag: \"1\"\n".into(),
+                vec![(DUPLICATE, "a:1")],
+            ),
+            (
+                "image:\n  registry: r.io\n  registry: s.io\n  repository: a\n  tag: \"1\"\n"
+                    .into(),
+                vec![(DUPLICATE, "r.io/a:1")],
+            ),
+            (
+                nginx("  version: \"1\"\n  version: \"2\"\n"),
+                vec![(DUPLICATE, "nginx:1")],
+            ),
+            (
+                with_tag(&format!("  digest: {d}\n  digest: \"\"\n")),
+                vec![(DUPLICATE, &with_d)],
+            ),
+            (
+                with_tag("  sha: \"\"\n  sha: \"\"\n"),
+                vec![(DUPLICATE, "nginx:1.25")],
+            ),
+            // an image key twice in one mapping: string, map, either order
+            (
+                "image: nginx:1.25\nimage: nginx:latest\n".into(),
+                vec![(DUPLICATE, "nginx:1.25"), (DUPLICATE, "nginx:latest")],
+            ),
+            (
+                "image: nginx:1.25\nimage:\n  repository: nginx\n  tag: latest\n".into(),
+                vec![(DUPLICATE, "nginx:1.25"), (DUPLICATE, "nginx:latest")],
+            ),
+            (
+                "image: {repository: a, tag: \"1\"}\nimage: {repository: b, tag: \"2\"}\n".into(),
+                vec![(DUPLICATE, "a:1"), (DUPLICATE, "b:2")],
+            ),
+            (
+                "x:\n  image: {repository: a, tag: \"1\"}\n  image: nginx:1.25\n".into(),
+                vec![(DUPLICATE, "a:1"), (DUPLICATE, "nginx:1.25")],
+            ),
+            // a null, an alias, another map shape as the other value
+            (
+                "image:\nimage: nginx:1.25\n".into(),
+                vec![(DUPLICATE, "nginx:1.25")],
+            ),
+            (
+                "r: &r x:1\nimage: nginx:1.25\nimage: *r\n".into(),
+                vec![(DUPLICATE, "nginx:1.25")],
+            ),
+            (
+                "image: {repository: a, tag: \"1\"}\nimage: {name: b}\n".into(),
+                vec![(DUPLICATE, "a:1")],
+            ),
+            // templated comes first (\u{a7}F.7)
+            (
+                "image: \"{{ .x }}\"\nimage: nginx:1.25\n".into(),
+                vec![("templated", "{{ .x }}"), (DUPLICATE, "nginx:1.25")],
+            ),
+            // no duplicate: other mappings, sequence items, documents, `tag` and `version`
+            (
+                "a: {image: x:1}\nb: {image: y:2}\n".into(),
+                vec![("inline", "x:1"), ("inline", "y:2")],
+            ),
+            (
+                "l:\n  - image: x:1\n  - image: y:2\n".into(),
+                vec![("inline", "x:1"), ("inline", "y:2")],
+            ),
+            (
+                "image: x:1\n---\nimage: {repository: y, tag: \"2\"}\n".into(),
+                vec![("inline", "x:1"), ("map", "y:2")],
+            ),
+            (
+                "image: {repository: a, tag: \"1\"}\ninitImage: {repository: a, tag: \"1\"}\n"
+                    .into(),
+                vec![("map", "a:1"), ("map", "a:1")],
+            ),
+            (
+                nginx("  version: \"2\"\n  tag: \"1\"\n"),
+                vec![("map", "nginx:1")],
             ),
         ];
         for (t, want) in rows {

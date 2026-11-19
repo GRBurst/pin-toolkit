@@ -2050,6 +2050,11 @@ always quoted, and the tag never gains `@` in the digest or sha forms.
   with a `<<` merge key is `merge key`, since its fields may come from
   another mapping. An image value that is an alias (`image: *img`) has no row:
   its definition is scanned where it is.
+- **Duplicate keys.** Helm keeps the last of two equal keys without a
+  warning. An image key with two values in one mapping, or an image map
+  with a field (`registry`, `repository`, `tag`, `version`, `digest`, `sha`,
+  `imageDigest`) twice, is `duplicate key`: pinning the first value would
+  report a pin that Helm does not deploy. Remove the duplicate.
 
 **Skipped rows** send no request. The reason is shown as `skipped (…)`,
 and the reference is the value as written (a map: the parts it has), so
@@ -2063,6 +2068,7 @@ and the reference is the value as written (a map: the parts it has), so
 | `alias or tag` | a used field is an alias (`*v`) or carries a tag (`!custom`) |
 | `anchored value` | see above |
 | `merge key` | see above |
+| `duplicate key` | an image key twice in one mapping, or an image map field twice (see above) |
 | `no tag; the chart may supply it` | no tag (or an empty one): the chart may take `.Chart.AppVersion`, so the row is not pinned to `latest` |
 | `unparseable reference` | the composed reference does not parse |
 | `image map without repository key` | the ingress-nginx shape: `controller.image: {image: ingress-nginx/controller, tag, digest}`; the repository is under `image`, not `repository` |
