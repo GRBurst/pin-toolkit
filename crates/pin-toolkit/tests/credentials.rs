@@ -186,8 +186,7 @@ async fn invalid_ci_server_host_is_fatal_before_any_request() {
         assert_eq!(out.code, 2, "{argv:?} stderr: {}", out.stderr);
         assert_eq!(out.stdout, "", "{argv:?}");
         assert_eq!(
-            out.stderr,
-            format!("pin-toolkit: CI_SERVER_HOST: invalid GitLab host `{BAD}`\n"),
+            out.stderr, "pin-toolkit: CI_SERVER_HOST: invalid GitLab host (expected name[:port])\n",
             "{argv:?}"
         );
     }
@@ -417,7 +416,7 @@ async fn gitlab_uri_invalid_is_fatal_before_any_request() {
     assert_eq!(out.stdout, "");
     assert_eq!(
         out.stderr,
-        "pin-toolkit: GITLAB_URI: invalid GitLab host `gitlab.example.com:notaport`\n"
+        "pin-toolkit: GITLAB_URI: invalid GitLab host (expected [https://]name[:port][/path])\n"
     );
     for server in [&a, &b] {
         assert!(server.received_requests().await.unwrap().is_empty());

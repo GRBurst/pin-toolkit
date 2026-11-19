@@ -139,17 +139,6 @@ async fn run_mode(
     tune: impl FnOnce(&mut ResolverEnv),
     debug: Trace,
 ) -> Result<(), Fatal> {
-    // `config check` reads one file and nothing else (D114).
-    if let (Mode::ConfigCheck { global }, Some(file)) = (mode, cli.check_file()) {
-        out.stdout = config::check(p, file, global)?;
-        return Ok(());
-    }
-    // `config schema` reads nothing (O10).
-    if let Mode::ConfigSchema { global } = mode {
-        use config::schema::{Scope, render};
-        out.stdout = render(if global { Scope::Global } else { Scope::Repo });
-        return Ok(());
-    }
     // CLI values only: env ONLY/SKIP are ignored in these modes (T-D28).
     if cli.opts.only.is_some() || cli.opts.skip.is_some() {
         match mode {
@@ -163,8 +152,25 @@ async fn run_mode(
                     "--only/--skip cannot be combined with `config show`".into(),
                 ));
             }
-            Mode::All | Mode::Plugins | Mode::ConfigCheck { .. } | Mode::ConfigSchema { .. } => {}
+            // Decision 18: a check runs no plugin.
+            Mode::ConfigCheck { .. } => {
+                return Err(Fatal(
+                    "--only/--skip cannot be combined with `config check`".into(),
+                ));
+            }
+            Mode::All | Mode::Plugins | Mode::ConfigSchema { .. } => {}
         }
+    }
+    // `config check` reads one file and nothing else (D114).
+    if let (Mode::ConfigCheck { global }, Some(file)) = (mode, cli.check_file()) {
+        out.stdout = config::check(p, file, global)?;
+        return Ok(());
+    }
+    // `config schema` reads nothing (O10).
+    if let Mode::ConfigSchema { global } = mode {
+        use config::schema::{Scope, render};
+        out.stdout = render(if global { Scope::Global } else { Scope::Repo });
+        return Ok(());
     }
     let root = walk::git_root(&p.cwd).unwrap_or_else(|| p.cwd.clone());
     let loaded = config::load_sources(p, &root, cli)?;

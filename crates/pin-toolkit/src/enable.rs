@@ -1,7 +1,7 @@
 //! Which plugins run, with which kinds, ignore patterns and file globs
 //! (spec §6.5, §6.6, §8.2/O1; T-D11, T-D28).
 
-use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
+use globset::{ErrorKind, Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use pin_core::plugin::{DynPlugin, ImagePaths, KindSet, RefPatterns, Selection};
 
 use crate::cli::Mode;
@@ -126,7 +126,18 @@ pub fn file_glob(id: &str, g: &str) -> Result<Glob, String> {
     GlobBuilder::new(g)
         .literal_separator(true)
         .build()
-        .map_err(|e| format!("invalid glob in plugins.{id}.files: {}", e.kind()))
+        .map_err(|e| format!("invalid glob in plugins.{id}.files: {}", why(e.kind())))
+}
+
+/// A glob error without any part of the glob (decision 18): globset's
+/// `InvalidRange` text quotes the range's ends and a regex error may
+/// quote the pattern.
+fn why(kind: &ErrorKind) -> String {
+    match kind {
+        ErrorKind::InvalidRange(..) => "invalid character range".into(),
+        ErrorKind::Regex(_) => "the glob does not compile".into(),
+        other => other.to_string(),
+    }
 }
 
 /// `plugins.<id>.files`, else `p`'s default globs.
@@ -143,7 +154,7 @@ fn globs(eff: &Effective, p: &dyn DynPlugin) -> Result<GlobSet, Fatal> {
         set.add(file_glob(p.id(), g).map_err(Fatal)?);
     }
     set.build()
-        .map_err(|e| Fatal(format!("plugins.{}.files: {}", p.id(), e.kind())))
+        .map_err(|e| Fatal(format!("plugins.{}.files: {}", p.id(), why(e.kind()))))
 }
 
 #[cfg(all(test, feature = "gitlab-ci"))]

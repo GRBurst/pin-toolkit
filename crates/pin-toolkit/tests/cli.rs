@@ -351,7 +351,7 @@ async fn config_show_prints_nothing_on_bad_config() {
         (
             2,
             "",
-            "pin-toolkit: CI_SERVER_HOST: invalid GitLab host `bad host!`\n"
+            "pin-toolkit: CI_SERVER_HOST: invalid GitLab host (expected name[:port])\n"
         )
     );
     let out = run_config(&root, &argv, &[("GITLAB_URI", "https://bad_host/")]).await;
@@ -360,7 +360,7 @@ async fn config_show_prints_nothing_on_bad_config() {
         (
             2,
             "",
-            "pin-toolkit: GITLAB_URI: invalid GitLab host `bad_host`\n"
+            "pin-toolkit: GITLAB_URI: invalid GitLab host (expected [https://]name[:port][/path])\n"
         )
     );
 
@@ -882,6 +882,51 @@ async fn config_check_ignores_env() {
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
         (0, "ok.toml: ok\n", "")
+    );
+}
+
+/// Decision 18: `--only`/`--skip` are rejected like with `config show`
+/// (a check runs no plugin); an unknown env var is reported once.
+#[tokio::test]
+async fn config_check_rejects_only_skip_warns_once() {
+    let root = repo("cli-config-check-only");
+    write(&root, "ok.toml", "version = 1\n");
+    let warn = "pin-toolkit: ignoring unknown environment variable PIN_TOOLKIT_NOPE\n";
+    let vars = [("PIN_TOOLKIT_NOPE", "1")];
+    for flag in ["--only", "--skip"] {
+        for argv in [
+            [
+                "pin-toolkit",
+                "config",
+                "check",
+                flag,
+                "gitlab-ci",
+                "ok.toml",
+            ],
+            [
+                "pin-toolkit",
+                flag,
+                "gitlab-ci",
+                "config",
+                "check",
+                "ok.toml",
+            ],
+        ] {
+            let out = run_in(&root, &argv, &vars).await;
+            let want = format!(
+                "{warn}pin-toolkit: --only/--skip cannot be combined with `config check`\n"
+            );
+            assert_eq!(
+                (out.code, out.stdout.as_str(), out.stderr.as_str()),
+                (2, "", want.as_str()),
+                "{argv:?}"
+            );
+        }
+    }
+    let out = run_in(&root, &["pin-toolkit", "config", "check", "ok.toml"], &vars).await;
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "ok.toml: ok\n", warn)
     );
 }
 

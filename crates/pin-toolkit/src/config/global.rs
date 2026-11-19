@@ -124,6 +124,21 @@ fn knob(key: &str, v: Option<u64>) -> Result<Option<u32>, String> {
         .transpose()
 }
 
+/// ` at line L, column C` of the `[hosts]` entry `h` in `text`: where an
+/// invalid host is, without its text (a pasted token; decision 18).
+fn host_at(text: &str, h: &str) -> String {
+    let Ok(doc) = toml::de::DeTable::parse(text) else {
+        return String::new();
+    };
+    let hosts = doc.get_ref().iter().find(|(k, _)| k.get_ref() == "hosts");
+    let Some(toml::de::DeValue::Table(t)) = hosts.map(|(_, v)| v.get_ref()) else {
+        return String::new();
+    };
+    let key = t.keys().find(|k| k.get_ref() == h);
+    key.map(|k| format!(" at {}", super::line_column(text, k.span().start)))
+        .unwrap_or_default()
+}
+
 /// Parse the global config `text` read from `display` (shown in messages).
 pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     let p = display.display();
@@ -142,7 +157,8 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         .find(|h| !valid_gitlab_host(h))
     {
         return Err(fatal(format!(
-            "invalid host `{h}` in hosts (expected name[:port])"
+            "invalid host in hosts{} (expected name[:port])",
+            host_at(text, h)
         )));
     }
     for (host, binding) in file.hosts.iter().flatten() {
@@ -660,17 +676,28 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
 
     #[test]
     fn hosts_bad_key() {
-        for key in ["https://x", "", "a b", "a@b", "h:x", "-h.example"] {
+        // Decision 18: the entry's position, never its text.
+        let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+        for key in ["https://x", "", "a b", "a@b", "h:x", "-h.example", token] {
             let text =
                 format!("version = 1\n[hosts.\"{key}\"]\nkind = \"gitlab\"\ntoken-env = \"T\"\n");
             assert_eq!(
                 parse_text(&text),
                 Err(Fatal(format!(
-                    "{PATH}: invalid host `{key}` in hosts (expected name[:port])"
+                    "{PATH}: invalid host in hosts at line 2, column 8 (expected name[:port])"
                 ))),
                 "{key}"
             );
         }
+        let text = format!(
+            "version = 1\nhosts.ok = {{ kind = \"oci\", ca-file = \"/c\" }}\nhosts.{token} = {{ kind = \"oci\", ca-file = \"/c\" }}\n"
+        );
+        assert_eq!(
+            parse_text(&text),
+            Err(Fatal(format!(
+                "{PATH}: invalid host in hosts at line 3, column 7 (expected name[:port])"
+            )))
+        );
     }
 
     /// D99: `[hosts]` keys are ASCII-lowercased at load (port kept); two
@@ -698,7 +725,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
         assert_eq!(
             parse_text(kelvin),
             Err(Fatal(format!(
-                "{PATH}: invalid host `\u{212A}.example` in hosts (expected name[:port])"
+                "{PATH}: invalid host in hosts at line 2, column 8 (expected name[:port])"
             )))
         );
     }

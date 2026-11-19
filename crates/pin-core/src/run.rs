@@ -232,11 +232,10 @@ impl GitlabEnv {
     /// [`valid_gitlab_host`] is an error, never a fallback: either would be
     /// the default primary, `CI_SERVER_HOST` also the job token's host (M5d
     /// final M1). `GITLAB_URI` never binds `CI_JOB_TOKEN` (D37). A
-    /// `GITLAB_URI` with an `@` (userinfo, review H1) is rejected with an
-    /// error that echoes none of the value; any other invalid one echoes only
-    /// the host part, never a path, query or fragment. Every host (`primary`,
-    /// `hosts`, the env hosts) is stored [`normalise_host`]d (D99); errors
-    /// echo the value as given.
+    /// `GITLAB_URI` with an `@` (userinfo, review H1) is rejected; no error
+    /// echoes the value, only the variable's name (decision 18). Every host
+    /// (`primary`, `hosts`, the env hosts) is stored [`normalise_host`]d
+    /// (D99).
     pub fn from_vars(
         vars: &BTreeMap<String, String>,
         primary: Option<String>,
@@ -246,7 +245,7 @@ impl GitlabEnv {
         if let Some(h) = &ci_server_host
             && !valid_gitlab_host(h)
         {
-            return Err(format!("CI_SERVER_HOST: invalid GitLab host `{h}`"));
+            return Err("CI_SERVER_HOST: invalid GitLab host (expected name[:port])".to_string());
         }
         let uri = non_empty(vars, "GITLAB_URI");
         if uri.as_deref().is_some_and(|v| v.contains('@')) {
@@ -256,7 +255,10 @@ impl GitlabEnv {
         if let Some(h) = uri_host
             && !valid_gitlab_host(h)
         {
-            return Err(format!("GITLAB_URI: invalid GitLab host `{h}`"));
+            return Err(
+                "GITLAB_URI: invalid GitLab host (expected [https://]name[:port][/path])"
+                    .to_string(),
+            );
         }
         let primary = primary
             .filter(|p| !p.is_empty())
@@ -2470,17 +2472,35 @@ mod tests {
         };
         assert_eq!(
             err(&[("CI_SERVER_HOST", "Bad_Host.COM")]),
-            "CI_SERVER_HOST: invalid GitLab host `Bad_Host.COM`"
+            "CI_SERVER_HOST: invalid GitLab host (expected name[:port])"
         );
         assert_eq!(
             err(&[("GITLAB_URI", "https://Bad_Host.COM/")]),
-            "GITLAB_URI: invalid GitLab host `Bad_Host.COM`"
+            "GITLAB_URI: invalid GitLab host (expected [https://]name[:port][/path])"
         );
         // Non-ASCII is still rejected, never folded.
         assert_eq!(
             err(&[("CI_SERVER_HOST", "gitlab.\u{212A}.example")]),
-            "CI_SERVER_HOST: invalid GitLab host `gitlab.\u{212A}.example`"
+            "CI_SERVER_HOST: invalid GitLab host (expected name[:port])"
         );
+        // Decision 18: a pasted token is never echoed, only the variable.
+        let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+        for (var, v, want) in [
+            (
+                "CI_SERVER_HOST",
+                token.to_string(),
+                "CI_SERVER_HOST: invalid GitLab host (expected name[:port])",
+            ),
+            (
+                "GITLAB_URI",
+                format!("https://{token}/x"),
+                "GITLAB_URI: invalid GitLab host (expected [https://]name[:port][/path])",
+            ),
+        ] {
+            let e = err(&[(var, v.as_str())]);
+            assert_eq!(e, want, "{var}");
+            assert!(!e.contains("ghp_"), "{var}: {e}");
+        }
     }
 
     fn vars(kv: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -2568,15 +2588,20 @@ mod tests {
             ("https://-x.example/p", "-x.example"),
         ];
         for (uri, shown) in table {
+            let e = err(uri);
             assert_eq!(
-                err(uri),
-                format!("GITLAB_URI: invalid GitLab host `{shown}`")
+                e, "GITLAB_URI: invalid GitLab host (expected [https://]name[:port][/path])",
+                "{uri}"
             );
+            assert!(shown.is_empty() || !e.contains(shown), "{uri}: {e}");
         }
-        // Review L2: the host is cut before it is echoed, so a secret in the
-        // query of an invalid URL never reaches the message.
+        // Review L2, decision 18: no part of an invalid URL reaches the
+        // message.
         let e = err("https://bad_host/?private_token=SECRET");
-        assert_eq!(e, "GITLAB_URI: invalid GitLab host `bad_host`");
+        assert_eq!(
+            e,
+            "GITLAB_URI: invalid GitLab host (expected [https://]name[:port][/path])"
+        );
         assert!(!e.contains("SECRET"), "{e}");
         // Review H1: any `@` is a credential, even where the host cut would
         // land inside the userinfo (`oauth2:1234` would be a valid host).
@@ -2701,7 +2726,7 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-        let want = Err(format!("CI_SERVER_HOST: invalid GitLab host `{bad}`"));
+        let want = Err("CI_SERVER_HOST: invalid GitLab host (expected name[:port])".to_string());
         assert_eq!(GitlabEnv::from_vars(&vars, None, BTreeSet::new()), want);
         assert_eq!(
             GitlabEnv::from_vars(&vars, Some("gitlab.com".into()), BTreeSet::new()),

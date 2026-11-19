@@ -581,10 +581,16 @@ pub(crate) fn toml_error(e: &toml::de::Error, text: &str) -> String {
     let Some(span) = e.span() else {
         return msg;
     };
-    let before = text.get(..span.start).unwrap_or(text);
+    format!("{msg} at {}", line_column(text, span.start))
+}
+
+/// `line L, column C` of byte `offset` in `text` (1-based, C in
+/// characters).
+pub(crate) fn line_column(text: &str, offset: usize) -> String {
+    let before = text.get(..offset).unwrap_or(text);
     let line = before.matches('\n').count() + 1;
     let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-    format!("{msg} at line {line}, column {column}")
+    format!("line {line}, column {column}")
 }
 
 /// serde's value-carrying messages with the value dropped:

@@ -252,7 +252,9 @@ pub fn command() -> clap::Command {
         for (i, f) in k.flags.iter().enumerate() {
             c = c.mut_arg(arg_id(f), |a| {
                 let repeatable = matches!(a.get_action(), ArgAction::Append);
-                a.help(help_line(k, i, repeatable)).long_help(None)
+                let sets_one = matches!(a.get_action(), ArgAction::SetTrue) && k.kind != Kind::Bool;
+                a.help(help_line(k, i, repeatable, sets_one))
+                    .long_help(None)
             });
         }
     }
@@ -267,7 +269,9 @@ fn arg_id(flag: &str) -> String {
 /// The help of `k.flags[i]`: `i = 0`: "{doc} (repeatable, {min}..={max},
 /// default {d}; `{name}`, {env})", each part only where it applies;
 /// `i = 1` (the `--no-x` of a pair): "Turn off --x (`{name}` = false)".
-fn help_line(k: &keys::Key, i: usize, repeatable: bool) -> String {
+/// A presence flag that sets one value of a non-bool key (`--verbose`)
+/// states no default (decision 18: not "default default").
+fn help_line(k: &keys::Key, i: usize, repeatable: bool, sets_one: bool) -> String {
     if i > 0 {
         return format!("Turn off {} (`{}` = false)", k.flags[0], k.name);
     }
@@ -278,7 +282,8 @@ fn help_line(k: &keys::Key, i: usize, repeatable: bool) -> String {
     if let Kind::Int { min, max } = k.kind {
         what.push(format!("{min}..={max}"));
     }
-    what.extend(shown_default(k.default).map(|d| format!("default {d}")));
+    let default = shown_default(k.default).filter(|_| !sets_one);
+    what.extend(default.map(|d| format!("default {d}")));
     let mut src = vec![format!("`{}`", k.name)];
     src.extend(k.env.map(str::to_string));
     let src = src.join(", ");
@@ -378,13 +383,12 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
     Ok(layer)
 }
 
+/// The `--kind` form error; never the value (decision 18).
+const KIND_FORM: &str = "--kind expects <plugin>:<kind>=on|off";
+
 /// `<plugin>:<kind>=on|off` with a known plugin and kind.
 fn parse_kind(v: &str) -> Result<(&str, &str, bool), Fatal> {
-    let bad = || {
-        Fatal(format!(
-            "--kind expects <plugin>:<kind>=on|off, got \"{v}\""
-        ))
-    };
+    let bad = || Fatal(KIND_FORM.into());
     let (pk, state) = v.split_once('=').ok_or_else(bad)?;
     let (id, kind) = pk.split_once(':').ok_or_else(bad)?;
     let on = match state {
@@ -422,6 +426,14 @@ mod tests {
                 continue;
             };
             let h = help_of(&c, &arg_id(f));
+            let arg = c.get_arguments().find(|a| a.get_id() == arg_id(f).as_str());
+            let action = arg.map(|a| a.get_action().clone());
+            if matches!(action, Some(ArgAction::SetTrue)) && k.kind != Kind::Bool {
+                // Decision 18: `--verbose` sets `verbosity`, no default.
+                assert!(!h.contains("default"), "{f}: {h}");
+                assert!(h.contains(&format!("`{}`", k.name)), "{f}: {h}");
+                continue;
+            }
             assert!(h.contains(&format!("default {d}")), "{f}: {h}");
             assert!(h.contains(&format!("`{}`", k.name)), "{f}: {h}");
             n += 1;
@@ -892,18 +904,11 @@ mod tests {
             [("image".into(), false)].into()
         );
         for (v, want) in [
-            (
-                "gitlab-ci:image",
-                "--kind expects <plugin>:<kind>=on|off, got \"gitlab-ci:image\"",
-            ),
-            (
-                "gitlab-ci:image=yes",
-                "--kind expects <plugin>:<kind>=on|off, got \"gitlab-ci:image=yes\"",
-            ),
-            (
-                "image=on",
-                "--kind expects <plugin>:<kind>=on|off, got \"image=on\"",
-            ),
+            // Decision 18: the value is never echoed (a pasted token).
+            ("gitlab-ci:image", KIND_FORM),
+            ("gitlab-ci:image=yes", KIND_FORM),
+            ("image=on", KIND_FORM),
+            ("ghp_0123456789abcdefghijklmnopqrstuvwxyz", KIND_FORM),
             ("helm:nope=on", "unknown kind `nope` for plugin `helm`"),
             (
                 "gitlab:image=on",

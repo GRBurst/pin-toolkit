@@ -579,6 +579,11 @@ rules = [
                 "version = 1\n[plugins.github-actions]\nfiles = [\"a{b\"]\n",
                 Contains("invalid glob in plugins.github-actions.files: "),
             ),
+            // Decision 18: not even the two chars of a bad range.
+            (
+                "version = 1\n[plugins.helm]\nfiles = [\"ghp_[z-a]0123456789abcdef\"]\n",
+                Exact("invalid glob in plugins.helm.files: invalid character range"),
+            ),
             // M4b-3 `pin.release-age-undated` (D84).
             (
                 "version = 1\n[pin]\nrelease-age-undated = \"commit\"\n",
