@@ -69,7 +69,8 @@ pub struct ScalarRef {
     pub in_flow: bool,
     /// A non-empty span overlaps a masked `{{…}}`, or (plain) touches one
     /// across blanks: the value is a fragment of a template, never a
-    /// complete reference.
+    /// complete reference. Also a block `key:` null followed (across
+    /// blanks) by a masked range: `key: {{ .x }}` has no value of its own.
     pub templated: bool,
 }
 
@@ -375,8 +376,11 @@ impl Walker<'_> {
     /// starts it where the template ends (`{{ .r }}/x`), but Go renders one
     /// scalar. Blanks stay on the line; a flow separator ends the scalar.
     fn templated(&self, range: &Range<usize>, style: Style) -> bool {
-        if range.is_empty() || self.mask.is_empty() {
+        if self.mask.is_empty() {
             return false;
+        }
+        if range.is_empty() {
+            return self.masked_empty(range.start);
         }
         let blank = |i: usize| matches!(self.src.get(i), Some(b' ' | b'\t'));
         let (mut start, mut end) = (range.start, range.end);
@@ -389,6 +393,26 @@ impl Walker<'_> {
             }
         }
         self.mask.iter().any(|m| m.start < end && start < m.end)
+    }
+
+    /// An empty value at `s` (a block `key:`, the marker sits at the `:`) is
+    /// templated when only blanks separate the colon from a masked range
+    /// (`key: {{ .x }}`: the whole value is a template). The blanks are
+    /// counted on the ORIGINAL text: in the masked one the template bytes are
+    /// blanks too, so the run would cross the mask (review M2). A flow null
+    /// never sits at a `:` (documented limit).
+    fn masked_empty(&self, s: usize) -> bool {
+        let orig = self.text.as_bytes();
+        if self.in_flow() || orig.get(s) != Some(&b':') {
+            return false;
+        }
+        let blanks = orig[s + 1..]
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        let at = s + 1 + blanks;
+        let i = self.mask.partition_point(|m| m.end <= at);
+        self.mask.get(i).is_some_and(|m| m.start <= at)
     }
 
     fn at_key(&self) -> bool {
@@ -1302,6 +1326,39 @@ mod tests {
         }
     }
 
+    /// §6.9 "M8a must report it", D141: with masking, a block implicit null
+    /// (`key:`) whose value is only a template (`key: {{ x }}`) is
+    /// `templated`; a null with no template after it, a comment, or in a flow
+    /// collection (documented) is not.
+    #[test]
+    fn masked_empty_value_is_templated() {
+        let rows = [
+            ("image: {{ .Values.x }}\n", "image", true),
+            ("image:   {{ x }} # c\n", "image", true),
+            ("image:\t{{ x }}\n", "image", true),
+            ("image:\n", "image", false),
+            ("image: # {{ x }}\n", "image", false),
+            ("a: {b: {{ x }}}\n", "a.b", false),
+            ("image: \"\"\n", "image", false),
+            ("image:\nb: {{ x }}\n", "image", false),
+            ("image:\n{{ x }}\n", "image", false),
+            ("image: {{ x }}\nb:\n", "b", false),
+            ("a:\n  image: {{ x }}\n", "a.image", true),
+        ];
+        for (t, path, templated) in rows {
+            let nodes = scan(t, mask_on()).unwrap();
+            let s = nodes
+                .iter()
+                .find_map(|n| match n {
+                    Node::Scalar(s) if path_str(&s.path) == path => Some(s),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no scalar at {path} in {t:?}"));
+            assert_eq!(s.value, "", "{t:?}");
+            assert_eq!(s.templated, templated, "{t:?}");
+        }
+    }
+
     #[test]
     fn masked_scalars_are_templated() {
         let t = "img: \"r:{{ .t }}\"\nplain: r:1\n{{- if .x }}\nother: v\n{{- end }}\n";
@@ -1424,9 +1481,10 @@ mod tests {
         assert!(!at(t, 3) && !at(t, 5) && at(t, 4));
     }
 
-    /// Characterisation (M8a decides what to report): an unquoted
+    /// Characterisation (M8a decided what to report, T4): an unquoted
     /// `{{ … }}` value parses as nested flow mappings without error and
-    /// yields no value at the key; masked, it is an implicit null.
+    /// yields no value at the key; masked, it is an implicit null that is
+    /// `templated`.
     #[test]
     fn unmasked_template_is_not_an_error() {
         let t = "image: {{ .x }}\n";
@@ -1448,7 +1506,7 @@ mod tests {
         assert_eq!(path_str(&s.path), "image");
         assert_eq!(s.value, "");
         assert!(s.span.is_empty());
-        assert!(!s.templated);
+        assert!(s.templated);
     }
 
     /// Texts of every test above and below: `scan` returns (no panic) on
