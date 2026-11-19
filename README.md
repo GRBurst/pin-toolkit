@@ -525,7 +525,21 @@ the command line it is fatal (exit `2`, before the run). Opt-outs:
 `[plugins.helm] run = false`, `--skip helm`,
 `[plugins.helm] kinds = { values-image = false }` (or
 `--kind helm:values-image=off`), and for vendored subcharts a narrower
-`files` or an `ignore` (see [Plugin: helm](#plugin-helm)).
+`files` or an `ignore` (see [Plugin: helm](#plugin-helm)). Two more
+changes come with it:
+
+- **Walked values files that do not parse.** A walked `values*.yaml` that
+  is not valid YAML, or whose template spans YAML structure, is now a
+  per-file error (exit `2`, nothing written in it); before, nothing read
+  it. Template-only lines inside a block scalar (`config: |` followed by
+  `{{- if … }}`, as in the loki, GitLab and sentry charts) are no error
+  (see [Values images](#values-images-values-image)).
+- **gitlab-ci: escaped image values.** A double-quoted image value with a
+  `\` escape (`image: "nginx\x3a1.25"`) is now `skipped (escaped
+  characters)` and never rewritten. Before, it was pinned, panicked on a
+  re-pin, or was written corrupt on `--update`. An already-pinned escaped
+  value is no longer verified, and `--check` stays green for it (skipped
+  rows do not fail it).
 
 ## Configuration
 
@@ -2000,7 +2014,9 @@ are not. An image key takes one of two forms:
 
 - **String** (`image: nginx:1.25`, `image: "ghcr.io/o/a:v1"`): as an
   image in gitlab-ci. A tag is required. It is pinned as
-  `nginx:1.25@sha256:<d>`; quotes and a trailing comment are kept.
+  `nginx:1.25@sha256:<d>`; quotes and a trailing comment are kept. An
+  empty or null value, and an unquoted bool or number
+  (`alwaysPullImage: false`, `useImage: 3`), is no image: no row.
 - **Map**: a mapping under an image key with a non-empty `repository`:
 
   ```yaml
@@ -2059,6 +2075,15 @@ always quoted, and the tag never gains `@` in the digest or sha forms.
   single-quoted value, `'{{ "}}" }}'` stays `skipped (templated)`. Not
   checked: a template within one line of a flow collection that swallows
   the next entries (`{a: x {{, image: y, b: }} }`).
+  A template that starts a line indented deeper than the value's key, right
+  after the value (`tag: 1.25` with `    {{ .Values.suffix }}` below it), or
+  between the key and the value, continues that value: `skipped
+  (templated)`; so does one below an empty `digest:`. A template line at the
+  key's indent or less (`{{- if … }}` between sibling keys) is structure.
+  Template-only lines inside a block scalar (`config: |` followed by
+  `{{- if … }}`) do not stop the scan: such a file is read as Helm reads
+  it, as plain YAML, when every template in it is inside one value; the
+  block scalar is never written, and the images around it are found.
 - **Anchors and merge keys.** A field that would be written and whose anchor
   an alias uses elsewhere (`tag: &v "1.4.2"` with `tag: *v` in another map)
   is `anchored value`: a rewrite would change every alias user too. An image
