@@ -120,6 +120,7 @@ mod gitlab {
 
     use crate::common::{Fakes, gitlab_client, start_fakes};
     use crate::support::run_group_seamed;
+    use pin_toolkit::config::Owner;
 
     const ALPINE: &str = "image: alpine:3.20\n";
     const IGNORE_ALPINE: &str = "version = 1\n[plugins.gitlab-ci]\nignore = [\"alpine*\"]\n";
@@ -516,11 +517,11 @@ mod gitlab {
     async fn foreign_loose_root_config_is_ignored() {
         let f = start_fakes().await;
         let g = foreign_tree("proj-foreign");
-        let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| false).await;
+        let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::Other).await;
         assert_eq!((out.code, out.stderr.as_str()), (0, FOREIGN));
         assert_eq!(rows(&out.stdout), ["x.gitlab-ci.yml:1"]);
         let show = ["pin-toolkit", "config", "show"];
-        let out = run_group_seamed(&g, &show, &[], |_| {}, |_| false).await;
+        let out = run_group_seamed(&g, &show, &[], |_| {}, |_| Owner::Other).await;
         assert_eq!((out.code, out.stderr.as_str()), (0, FOREIGN));
         let none = "# config.repo-file = \"none\"\n";
         assert!(out.stdout.contains(none), "{}", out.stdout);
@@ -529,13 +530,80 @@ mod gitlab {
         assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
     }
 
-    /// D178: a git root's config file is never owner-checked.
+    /// The `.git` entry owned by the current user, every other path by
+    /// another user.
+    fn own_git(path: &Path) -> Owner {
+        if path.ends_with(".git") {
+            Owner::CurrentUser
+        } else {
+            Owner::Other
+        }
+    }
+
+    /// The `.git` entry owned by root, every other path by another user.
+    fn root_git(path: &Path) -> Owner {
+        if path.ends_with(".git") {
+            Owner::Root
+        } else {
+            Owner::Other
+        }
+    }
+
+    /// D178, D182: the config file of a git root whose `.git` entry the
+    /// current user or root owns is never owner-checked.
     #[tokio::test]
     async fn foreign_check_spares_git_roots() {
         let f = start_fakes().await;
         let a = foreign_tree("proj-foreign-git");
         std::fs::create_dir_all(a.join(".git")).unwrap();
-        let out = run_group_seamed(&a, &DRY_JSON, &[], tune(&f), |_| false).await;
+        for owner in [own_git, root_git] {
+            let out = run_group_seamed(&a, &DRY_JSON, &[], tune(&f), owner).await;
+            assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+            assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
+        }
+    }
+
+    /// D182 (T11 review M1, like git's `safe.directory`): a `.git` entry
+    /// another user created (`mkdir /tmp/.git`) does not spare its
+    /// folder's config file: the owner check applies as at a loose root.
+    #[tokio::test]
+    async fn foreign_git_entry_does_not_spare_its_folder() {
+        let f = start_fakes().await;
+        let g = foreign_tree("proj-foreign-dotgit");
+        std::fs::create_dir_all(g.join(".git")).unwrap();
+        let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::Other).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, FOREIGN));
+        assert_eq!(rows(&out.stdout), ["x.gitlab-ci.yml:1"]);
+    }
+
+    /// D182: a root-owned config file is read (no non-root user can plant
+    /// one; container and CI checkouts often are root's).
+    #[tokio::test]
+    async fn root_owned_config_is_read() {
+        let f = start_fakes().await;
+        let g = foreign_tree("proj-root-owned");
+        let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::Root).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+        assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
+    }
+
+    /// The owner check of the config file, during which another user swaps
+    /// `swapped.toml` in at its path (the race of T11 review L1).
+    fn swap_while_checked(path: &Path) -> Owner {
+        if path.ends_with(".pin-toolkit.toml") {
+            let _ = std::fs::rename(path.with_file_name("swapped.toml"), path);
+        }
+        Owner::CurrentUser
+    }
+
+    /// D182 (T11 review L1): the config file read is the file whose owner
+    /// was checked (one open handle), not whatever its path names later.
+    #[tokio::test]
+    async fn config_read_is_the_file_checked() {
+        let f = start_fakes().await;
+        let g = foreign_tree("proj-owner-race");
+        write(&g, "swapped.toml", "version = 1\n");
+        let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), swap_while_checked).await;
         assert_eq!((out.code, out.stderr.as_str()), (0, ""));
         assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
     }
@@ -555,7 +623,7 @@ mod gitlab {
             "--dry-run",
             "../loose/x.gitlab-ci.yml",
         ];
-        let out = run_group_seamed(&g.join("a"), &argv, &[], tune(&f), |_| false).await;
+        let out = run_group_seamed(&g.join("a"), &argv, &[], tune(&f), |_| Owner::Other).await;
         let want = FOREIGN.replace(" .pin-toolkit.toml", " ../loose/.pin-toolkit.toml");
         assert_eq!((out.code, out.stderr.as_str()), (0, want.as_str()));
         assert_eq!(rows(&out.stdout), ["../loose/x.gitlab-ci.yml:1"]);
@@ -569,7 +637,7 @@ mod gitlab {
         write(&g, "cfg.toml", IGNORE_ALPINE);
         write(&g, "x.gitlab-ci.yml", ALPINE);
         let argv = ["pin-toolkit", "--json", "--dry-run", "--config", "cfg.toml"];
-        let out = run_group_seamed(&g, &argv, &[], tune(&f), |_| false).await;
+        let out = run_group_seamed(&g, &argv, &[], tune(&f), |_| Owner::Other).await;
         assert_eq!((out.code, out.stderr.as_str()), (0, ""));
         assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
     }

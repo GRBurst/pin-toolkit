@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use pin_core::run::ResolverEnv;
+use pin_toolkit::config::Owner;
 use pin_toolkit::{Output, Process, execute};
 
 /// A fresh scratch repo `.tmp/{name}-{pid}/` with an empty `.git/`.
@@ -86,18 +87,18 @@ pub async fn run_group(
     execute(p, tune).await
 }
 
-/// [`run_group`] with the owner check of loose roots' config files
-/// replaced by `owned` (D178 seam).
+/// [`run_group`] with the owner of project roots' config files and
+/// `.git` entries replaced by `owner` (D178, D182 seam).
 pub async fn run_group_seamed(
     cwd: &Path,
     argv: &[&str],
     vars: &[(&str, &str)],
     tune: impl FnOnce(&mut ResolverEnv),
-    owned: fn(&Path) -> bool,
+    owner: fn(&Path) -> Owner,
 ) -> Output {
     let p = Process {
         git_ceiling: Some(ceiling()),
-        owner_check: Some(owned),
+        owner_check: Some(owner),
         ..process(cwd, argv, vars)
     };
     execute(p, tune).await

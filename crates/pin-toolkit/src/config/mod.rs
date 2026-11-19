@@ -398,8 +398,10 @@ pub struct Loaded {
     /// The global file's `gitlab-host`, dropped from its layer because
     /// `CI_SERVER_HOST` is set (decision 20, security review M1).
     pub ignored_gitlab_host: Option<String>,
-    /// A loose root's config file not owned by the current user, as shown
-    /// in messages: ignored, no repo layer (D178).
+    /// A project root's config file the owner check refuses (a loose
+    /// root's, or one whose `.git` entry neither the current user nor root
+    /// owns; the file not the current user's or root's), as shown in
+    /// messages: ignored, no repo layer (D178, D182).
     pub ignored_repo_file: Option<String>,
 }
 
@@ -672,34 +674,89 @@ pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
     })
 }
 
-/// The current user owns `path` (D178; M-G's P §6.4 check reuses it):
-/// on Unix the file's uid is the effective uid (a symlink is followed, so
-/// the content's owner counts); elsewhere always.
-pub fn owned_by_current_user(path: &Path) -> bool {
+/// Who owns a config file or a `.git` entry, as the owner check sees it
+/// (D178, D182).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// The effective user of this process.
+    CurrentUser,
+    /// uid 0, when that is not the effective user.
+    Root,
+    /// Anyone else.
+    Other,
+}
+
+impl Owner {
+    /// The owner uid `uid` as seen by a process with effective uid `euid`.
+    pub fn of_uid(uid: u32, euid: u32) -> Self {
+        match uid {
+            _ if uid == euid => Self::CurrentUser,
+            0 => Self::Root,
+            _ => Self::Other,
+        }
+    }
+
+    /// Whether a file of this owner may configure the current user's run:
+    /// the current user's or root's (D182, like git's `safe.directory`: no
+    /// other non-root user can plant a root-owned file; container and CI
+    /// checkouts often are root's).
+    pub fn trusted(self) -> bool {
+        self != Self::Other
+    }
+}
+
+/// The owner of the open file `file` (D178; M-G's P §6.4 check reuses
+/// it): on Unix from the handle's own metadata (`fstat`), so the file
+/// checked is the file read; elsewhere the current user.
+pub fn owner_of(file: &std::fs::File) -> Owner {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        let euid = rustix::process::geteuid().as_raw();
-        std::fs::metadata(path).is_ok_and(|m| m.uid() == euid)
+        owner_of_meta(file.metadata())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        Owner::CurrentUser
+    }
+}
+
+/// The owner of the directory entry `path` itself, not following a
+/// symlink: another user's link to the current user's `.git` is the
+/// other user's entry (D182); elsewhere the current user.
+fn entry_owner(path: &Path) -> Owner {
+    #[cfg(unix)]
+    {
+        owner_of_meta(std::fs::symlink_metadata(path))
     }
     #[cfg(not(unix))]
     {
         let _ = path;
-        true
+        Owner::CurrentUser
     }
 }
 
-/// D178: a loose root's (no `.git` entry) own config file the current
-/// user does not own (`p.owner_check`, else [`owned_by_current_user`]),
-/// as shown in messages. Never with `--no-config` or a named file, never
-/// at a git root.
-fn foreign_root_file(p: &Process, run: &RunConfig, root: &Path, cli: &Cli) -> Option<String> {
-    if cli.opts.no_config || run.named.is_some() || root.join(".git").exists() {
-        return None;
-    }
-    let file = root.join(REPO_FILE);
-    let owned = p.owner_check.unwrap_or(owned_by_current_user);
-    (file.is_file() && !owned(&file)).then(|| crate::walk::shown(&p.cwd, &file))
+/// The owner of the metadata `meta` (its uid against the effective uid);
+/// none to be had: [`Owner::Other`].
+#[cfg(unix)]
+fn owner_of_meta(meta: std::io::Result<std::fs::Metadata>) -> Owner {
+    use std::os::unix::fs::MetadataExt;
+    let euid = rustix::process::geteuid().as_raw();
+    meta.map_or(Owner::Other, |m| Owner::of_uid(m.uid(), euid))
+}
+
+/// The owner of `path`: the test seam `p.owner_check` if set, else
+/// `real()`.
+fn owner(p: &Process, path: &Path, real: impl FnOnce() -> Owner) -> Owner {
+    p.owner_check.map_or_else(real, |seam| seam(path))
+}
+
+/// Whether `root`'s config file goes through the owner check (D178,
+/// D182): unless `root` holds a `.git` entry the current user or root
+/// owns (T11 review M1: anyone may `mkdir /tmp/.git`; git's
+/// `safe.directory`, CVE-2022-24765).
+fn owner_checked(p: &Process, root: &Path) -> bool {
+    let git = root.join(".git");
+    !(git.exists() && owner(p, &git, || entry_owner(&git)).trusted())
 }
 
 /// One project's configuration: the run-level layers of `run` with the
@@ -714,11 +771,13 @@ pub fn load_project(
     root: &Path,
     cli: &Cli,
 ) -> Result<Loaded, ErrorEntry> {
-    let ignored_repo_file = foreign_root_file(p, run, root, cli);
-    let repo = match &run.named {
-        Some(named) => Some(named.clone()),
-        None if ignored_repo_file.is_some() => None,
-        None => root_layer(p, root, cli)?,
+    let (repo, ignored_repo_file) = match &run.named {
+        Some(named) => (Some(named.clone()), None),
+        None => match root_layer(p, root, cli)? {
+            RootFile::Absent => (None, None),
+            RootFile::Foreign(shown) => (None, Some(shown)),
+            RootFile::Read(shown, layer) => (Some((shown, *layer)), None),
+        },
     };
     let repo_file = repo.as_ref().map(|(shown, _)| shown.clone());
     let mut layers = Vec::with_capacity(4);
@@ -795,17 +854,26 @@ fn named_layer(p: &Process, cli: &Cli) -> Result<Option<(String, Layer)>, Fatal>
     Ok(Some((given.display().to_string(), layer)))
 }
 
-/// `<root>/.pin-toolkit.toml` as shown in messages and its layer, if it
-/// exists; none with `--no-config`. A read or parse error is the
-/// project's [`ErrorEntry`].
-fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<Option<(String, Layer)>, ErrorEntry> {
+/// A project root's own `.pin-toolkit.toml` (D178).
+enum RootFile {
+    /// None there, or `--no-config`.
+    Absent,
+    /// Owned by a user the owner check refuses: ignored; as shown in
+    /// messages.
+    Foreign(String),
+    /// Read: as shown in messages, and its layer.
+    Read(String, Box<Layer>),
+}
+
+/// `<root>/.pin-toolkit.toml`, if it exists; none with `--no-config`.
+/// Opened once: the owner check ([`owner_checked`], D178, D182) sees the
+/// open handle, and that handle is read (T11 review L1). A read or parse
+/// error is the project's [`ErrorEntry`].
+fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<RootFile, ErrorEntry> {
     if cli.opts.no_config {
-        return Ok(None);
+        return Ok(RootFile::Absent);
     }
     let path = root.join(REPO_FILE);
-    if !path.exists() {
-        return Ok(None);
-    }
     let file = crate::walk::shown(&p.cwd, &path);
     let display = PathBuf::from(&file);
     let entry = |Fatal(text): Fatal| {
@@ -817,20 +885,34 @@ fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<Option<(String, Lay
             message,
         }
     };
-    let text = read_named(&path, &display).map_err(entry)?;
+    let mut handle = match std::fs::File::open(&path) {
+        Ok(handle) => handle,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(RootFile::Absent),
+        Err(e) => return Err(entry(read_error(&e, &display))),
+    };
+    let regular = handle.metadata().is_ok_and(|m| m.is_file());
+    if regular && owner_checked(p, root) && !owner(p, &path, || owner_of(&handle)).trusted() {
+        return Ok(RootFile::Foreign(file));
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut handle, &mut text)
+        .map_err(|e| entry(read_error(&e, &display)))?;
     let layer = repo::parse(&display, &text).map_err(entry)?;
-    Ok(Some((file, layer)))
+    Ok(RootFile::Read(file, Box::new(layer)))
 }
 
 /// A config file that must exist, named `display` in messages.
 fn read_named(path: &Path, display: &Path) -> Result<String, Fatal> {
-    std::fs::read_to_string(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            Fatal(format!("config file not found: {}", display.display()))
-        } else {
-            Fatal(format!("{}: {e}", display.display()))
-        }
-    })
+    std::fs::read_to_string(path).map_err(|e| read_error(&e, display))
+}
+
+/// The fatal text of an error reading the config file `display`.
+fn read_error(e: &std::io::Error, display: &Path) -> Fatal {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        Fatal(format!("config file not found: {}", display.display()))
+    } else {
+        Fatal(format!("{}: {e}", display.display()))
+    }
 }
 
 /// `config check [--global|--repo] FILE` (D114): read `file` (relative to
@@ -1782,14 +1864,31 @@ mod tests {
         );
     }
 
-    /// D178: a file this process wrote is the current user's.
+    /// D178: a file this process wrote is the current user's (seen
+    /// through its open handle, D182).
     #[cfg(unix)]
     #[test]
     fn own_file_is_owned() {
         let root = scratch("config-owned");
         write(&root, REPO_FILE, "version = 1\n");
-        assert!(owned_by_current_user(&root.join(REPO_FILE)));
-        assert!(!owned_by_current_user(&root.join("missing.toml")));
+        let file = std::fs::File::open(root.join(REPO_FILE)).unwrap();
+        assert_eq!(owner_of(&file), Owner::CurrentUser);
+    }
+
+    /// D182 (T11 review M1, like git's `safe.directory`): the effective
+    /// user and root are trusted owners, anyone else is not.
+    #[test]
+    fn root_and_current_user_are_trusted() {
+        let rows = [
+            (1000, 1000, Owner::CurrentUser, true),
+            (0, 1000, Owner::Root, true),
+            (4242, 1000, Owner::Other, false),
+            (0, 0, Owner::CurrentUser, true),
+        ];
+        for (uid, euid, owner, trusted) in rows {
+            assert_eq!(Owner::of_uid(uid, euid), owner, "{uid} {euid}");
+            assert_eq!(owner.trusted(), trusted, "{owner:?}");
+        }
     }
 
     /// A fresh `$CARGO_MANIFEST_DIR/.tmp/<name>-<pid>/` with a `.git/`.

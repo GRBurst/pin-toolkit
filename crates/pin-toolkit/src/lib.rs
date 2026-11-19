@@ -43,11 +43,11 @@ pub struct Process {
     /// loose folder. [`Process::from_os`] sets `None`; no flag or
     /// environment variable reaches it.
     pub git_ceiling: Option<PathBuf>,
-    /// Test seam (D178): whether the current user owns a loose root's
-    /// config file. [`Process::from_os`] sets `None`, the real check
-    /// ([`config::owned_by_current_user`]); no flag or environment
-    /// variable reaches it.
-    pub owner_check: Option<fn(&Path) -> bool>,
+    /// Test seam (D178, D182): the owner of a project root's config file
+    /// or `.git` entry at this path. [`Process::from_os`] sets `None`, the
+    /// real check ([`config::owner_of`] on the open file); no flag or
+    /// environment variable reaches it.
+    pub owner_check: Option<fn(&Path) -> config::Owner>,
 }
 
 impl Process {
@@ -218,8 +218,9 @@ async fn run_mode(
     let ignored = run_cfg.ignored_gitlab_host.as_deref();
     let mut renv = resolver_env(p, cli, &run_eff, BTreeSet::new(), ignored, out, debug)?;
     renv.gitlab.bound = bound_tokens(&run_eff, &p.env);
-    // The path D45 names in its hint (composed in pin-core): set even with
-    // `--no-config`, which only skips reading the file.
+    // The path D45 names in its hint (composed in pin-core). Set even with
+    // `--no-config`, where the hint cannot occur: `gitlab-hosts` is a
+    // repository key, so no non-primary host is enabled (decision A).
     renv.gitlab.global_config = config::global_path(&p.env).map(|g| g.display().to_string());
     // Final review L1, decision 21 (a): a run names every env/CLI value
     // that weakens a guard below the files and defaults (stderr only;
