@@ -223,6 +223,7 @@ Digest `D` = the fake registry digest of the reference's (repo, tag); `D'` of th
 | X1 | own edits out of bounds / self-overlap (any plugin) | `unresolved (internal: invalid edit)` / `(internal: overlapping edits)` | other findings still written |
 | X2 | `# a {{ c` ⏎ `image: nginx:1` ⏎ `b: }}`… | the `image` line is found (comment opens no mask) | pinned |
 | X3 | H3 written value fails the D148 guard | `unresolved (internal: unsafe edit)` | unchanged |
+| X4 | (T20 review L1) a mask that spans YAML structure: `a: "{{"` ⏎ image map ⏎ `b: "}}"`; a block scalar with an unbalanced `{{`, an image map, a later block scalar with `}}`; `a: -'x # {{ y` ⏎ … ⏎ `b: z }}` (comment missed); `- {{ "}}" }}` ⏎ `- image: nginx:1.25` ⏎ `- a"` | file error `template spans YAML structure` (ScanError at the `{{` line, exit 2, nothing written; before: 0 targets, silent). yaml.rs `crossing_mask`: by where the mask starts in the masked parse — quoted scalar: holds its closing quote, or a later line not deeper than the first line's content column; block scalar (at/right of its content column): a later line left of it; plain scalar / elsewhere: a later line not deeper; elsewhere also: the template ends inside a Go string/raw/char literal. Unchecked: single-line masks in flow collections | unchanged |
 
 ### E. Scenario coverage
 

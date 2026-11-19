@@ -2044,9 +2044,15 @@ always quoted, and the tag never gains `@` in the digest or sha forms.
   rebuilds images does not.
 - **Templated values** (`{{ … }}`) are masked and skipped, including an
   unquoted `image: {{ .Values.image }}` and `tag: "{{ .Chart.AppVersion }}"`.
-  A `{{` inside a YAML comment masks nothing. A `}}` inside a quoted template
-  string (`"{{ … "}}" … }}"`) ends the mask early; the file then usually
-  fails to parse (exit `2`, nothing written).
+  A `{{` inside a YAML comment masks nothing. A template that spans YAML
+  structure is a file error, `template spans YAML structure` (exit `2`,
+  nothing written), so it cannot hide an image: a `{{` whose `}}` sits in
+  another scalar (`a: "{{"` … `b: "}}"`), an unbalanced `{{` in a block
+  scalar, a `{{` in a comment the scan does not recognise as one, or a
+  `}}` inside a Go string (`- {{ "}}" }}`) that leaves a stray quote. In a
+  single-quoted value, `'{{ "}}" }}'` stays `skipped (templated)`. Not
+  checked: a template within one line of a flow collection that swallows
+  the next entries (`{a: x {{, image: y, b: }} }`).
 - **Anchors and merge keys.** A field that would be written and whose anchor
   an alias uses elsewhere (`tag: &v "1.4.2"` with `tag: *v` in another map)
   is `anchored value`: a rewrite would change every alias user too. An image

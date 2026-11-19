@@ -729,6 +729,154 @@ fn bare_cr(text: &str) -> Option<ScanError> {
     })
 }
 
+/// The message of a mask that spans YAML structure (T20 review L1).
+const CROSSING_MASK: &str = "template spans YAML structure";
+
+/// The scalar regions of the masked parse, sorted by start, with their
+/// style: the token span; a block scalar from the line after its header to
+/// the end of the blank run after its content (masked lines before, inside
+/// and after its content belong to it) and with its content column.
+fn scalar_regions(src: &str, nodes: &[Node]) -> Vec<(Range<usize>, Style, usize)> {
+    let column = |at: usize| at - src[..at].rfind('\n').map_or(0, |i| i + 1);
+    let mut regions: Vec<_> = nodes
+        .iter()
+        .filter_map(|n| match n {
+            Node::Scalar(s) if s.style == Style::Block => {
+                let (start, end) = (s.span.start, s.span.end);
+                let header = src[..start].trim_end().len();
+                let first = src[header..start]
+                    .find('\n')
+                    .map_or(start, |i| header + i + 1);
+                let blank_end = end + (src[end..].len() - src[end..].trim_start().len());
+                Some((first..blank_end, Style::Block, column(start)))
+            }
+            Node::Scalar(s) if !s.span.is_empty() => Some((s.span.clone(), s.style, 0)),
+            _ => None,
+        })
+        .collect();
+    regions.sort_by_key(|(r, ..)| r.start);
+    regions
+}
+
+/// The blank-led indentation of a line.
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t']).len()
+}
+
+/// The column of a line's content: its blanks and `- ` sequence indicators
+/// skipped (`- a: v` → 2).
+fn content_column(line: &str) -> usize {
+    let b = line.as_bytes();
+    let mut i = indent(line);
+    while b.get(i) == Some(&b'-') && matches!(b.get(i + 1), Some(b' ' | b'\t')) {
+        i += 1 + indent(&line[i + 1..]);
+    }
+    i
+}
+
+/// A non-blank line of the masked range `m` after its first is indented
+/// less than `min`: YAML would end the scalar or collection there, so the
+/// mask swallowed structure.
+fn dedented(text: &str, m: &Range<usize>, min: usize) -> bool {
+    text[m.clone()]
+        .split('\n')
+        .skip(1)
+        .any(|l| !l.trim_matches([' ', '\t', '\r']).is_empty() && indent(l) < min)
+}
+
+/// The masked text holds the closing quote of the quoted scalar around it
+/// (`"` unescaped; `'` not doubled): in the original the scalar ends inside
+/// the mask.
+fn closes_quote(body: &str, style: Style) -> bool {
+    let b = body.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match (style, b[i]) {
+            (Style::Double, b'\\') => i += 1,
+            (Style::Single, b'\'') if b.get(i + 1) == Some(&b'\'') => i += 1,
+            (Style::Double, b'"') | (Style::Single, b'\'') => return true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The template `body` (`{{…}}`) ends inside a Go string, raw string or
+/// character literal: its `}}` belongs to the literal (`{{ "}}" }}`), so
+/// the template goes on after the mask. A comment (`{{/* … */}}`) holds no
+/// literals.
+fn open_literal(body: &str) -> bool {
+    let inner = body
+        .get(2..body.len().saturating_sub(2))
+        .unwrap_or_default();
+    if inner.trim_start_matches(['-', ' ', '\t']).starts_with("/*") {
+        return false;
+    }
+    let b = inner.as_bytes();
+    let mut open: Option<u8> = None;
+    let mut i = 0;
+    while i < b.len() {
+        match (open, b[i]) {
+            (Some(q), b'\\') if q != b'`' => i += 1,
+            (Some(q), c) if c == q => open = None,
+            (None, c @ (b'"' | b'`' | b'\'')) => open = Some(c),
+            _ => {}
+        }
+        i += 1;
+    }
+    open.is_some()
+}
+
+/// The first masked range that spans YAML structure (T20 review L1), as a
+/// [`ScanError`] at its line: the masked parse would silently miss what it
+/// swallowed. Where the range starts in the masked parse decides:
+/// - in a quoted scalar: the range holds that scalar's closing quote, or a
+///   later line of it is not indented deeper than the first line's content;
+/// - in a block scalar (at or right of its content column): a later line is
+///   left of the content column;
+/// - in a plain scalar: a later line is not indented deeper than the first
+///   line's content;
+/// - elsewhere: the same, or the template ends inside a Go literal
+///   (`{{ "}}" }}` leaves a stray quote that opens a scalar).
+fn crossing_mask(
+    text: &str,
+    src: &str,
+    nodes: &[Node],
+    mask: &[Range<usize>],
+    lines: &LineIndex,
+) -> Option<ScanError> {
+    if mask.is_empty() {
+        return None;
+    }
+    let regions = scalar_regions(src, nodes);
+    let m = mask.iter().find(|m| {
+        let line_start = lines.line_start(lines.line_of(m.start)).unwrap_or(0);
+        let first = &text[line_start..m.start];
+        let deeper = content_column(first) + 1;
+        let body = &text[m.start..m.end];
+        let i = regions.partition_point(|(r, ..)| r.start <= m.start);
+        let site = i
+            .checked_sub(1)
+            .map(|i| &regions[i])
+            .filter(|(r, ..)| m.start < r.end);
+        match site {
+            Some((_, q @ (Style::Double | Style::Single), _)) => {
+                closes_quote(body, *q) || dedented(text, m, deeper)
+            }
+            Some((_, Style::Block, column)) if indent(first) >= *column => {
+                dedented(text, m, *column)
+            }
+            Some((_, Style::Plain, _)) => dedented(text, m, deeper),
+            _ => open_literal(body) || dedented(text, m, deeper),
+        }
+    })?;
+    Some(ScanError {
+        line: Some(lines.line_of(m.start) + 1),
+        msg: CROSSING_MASK.into(),
+    })
+}
+
 /// Every value node of `text` in event order.
 ///
 /// `Err` on the first parser error (sticky upstream): no partial result.
@@ -772,7 +920,10 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node
     let lines = LineIndex::new(text);
     loop {
         match walk(text, &src, &c2b, &lines, &mask) {
-            Ok(nodes) => return Ok(nodes),
+            Ok(nodes) => match crossing_mask(text, &src, &nodes, &mask, &lines) {
+                Some(err) => return Err(err),
+                None => return Ok(nodes),
+            },
             // every retry blanks at least one tab: the loop ends
             Err((err, Some(marker))) if budget >= src.len() => {
                 let Some(next) = blank_tabs_before(&src, &c2b, marker) else {
@@ -1620,6 +1771,76 @@ mod tests {
         // token bounds are not inside: start and end of a one-line scalar
         let t = "a: xy\n";
         assert!(!at(t, 3) && !at(t, 5) && at(t, 4));
+    }
+
+    /// T20 review L1: the four shapes in which a mask spans YAML structure
+    /// and swallows a value without a trace (no template at all, a block
+    /// scalar's unbalanced `{{`, a missed comment, a `"}}"` inside a
+    /// template that leaves a stray quote) are errors, not 0 nodes.
+    const CROSSING: [&str; 4] = [
+        "a: \"{{\"\nimage:\n  repository: nginx\n  tag: \"1.25\"\nb: \"}}\"\n",
+        "a: |\n  x {{\nimage:\n  repository: nginx\n  tag: \"1.25\"\nb: |\n  }} y\n",
+        "a: -'x # {{ y\nimage:\n  repository: nginx\n  tag: \"1.25\"\nb: z }}\n",
+        "- {{ \"}}\" }}\n- image: nginx:1.25\n- a\"\n",
+    ];
+
+    #[test]
+    fn crossing_masks_are_errors() {
+        for (t, line) in CROSSING.iter().zip([1, 2, 1, 1]) {
+            let e = scan(t, mask_on()).expect_err(t);
+            assert_eq!(e.msg, "template spans YAML structure", "{t:?}");
+            assert_eq!(e.line, Some(line), "{t:?}");
+        }
+        // the block scalar's `{{` alone on its first line, and nested deeper
+        let t = "a: |\n  {{\nimage:\n  repository: nginx\nb: |\n  }} y\n";
+        assert!(scan(t, mask_on()).is_err(), "{t:?}");
+        let t = "x:\n  a: v {{\n  image: nginx:1.25\n  b: }}\n";
+        assert!(scan(t, mask_on()).is_err(), "{t:?}");
+        let t = "- a: v {{\n  image: nginx:1.25\n  b: }}\n";
+        assert!(scan(t, mask_on()).is_err(), "{t:?}");
+        // still fine: a directive with an indented continuation, a template
+        // continued inside its block scalar, quoted or plain value, and a
+        // `"}}"` inside a single-quoted template (`templated`, loud)
+        for t in [
+            "a: {{ .x }}\n{{- if y\n }}\nb: c\n",
+            "a: |\n  x {{ toYaml .x\n  | nindent 2 }}\n  foo\nb: c\n",
+            "a: |\n  foo\n  {{ toYaml .x\n  | nindent 2 }}\nb: c\n",
+            "a: \"{{ include \\\"x\\\"\n  . }}\"\nb: c\n",
+            "a: {{ include \"x\"\n  . }}\nb: c\n",
+            "a: '{{ \"}}\" }}'\nb: c\n",
+            "a: x-{{ \"}}\" }}y\nb: c\n",
+        ] {
+            let nodes = scan(t, mask_on()).unwrap_or_else(|e| panic!("{t:?}: {e:?}"));
+            assert!(
+                nodes
+                    .iter()
+                    .any(|n| matches!(n, Node::Scalar(s) if path_str(&s.path) == "b")),
+                "{t:?}"
+            );
+        }
+        // without masking nothing is checked
+        assert!(scan(CROSSING[0], ScanOpts::default()).is_ok());
+    }
+
+    /// Linear: the crossing check finds each mask's line in one lookup, not
+    /// by a scan back to the line start (1 MiB of templates on one line).
+    #[test]
+    fn crossing_check_is_linear() {
+        const MIB: usize = 1 << 20;
+        let texts = [
+            format!("a: \"{}\"\nb: c\n", "{{ x }}".repeat(MIB / 7)),
+            format!("a: x{}\nb: c\n", "{{ x }}".repeat(MIB / 7)),
+        ];
+        for t in texts {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(scan(&t, mask_on()).map(|n| n.len()));
+            });
+            let got = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("scan did not finish within 5 s");
+            assert_eq!(got, Ok(2));
+        }
     }
 
     /// Characterisation (M8a decided what to report, T4): an unquoted

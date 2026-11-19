@@ -1040,6 +1040,21 @@ mod tests {
         assert!(e.line.is_some(), "{e:?}");
     }
 
+    /// T20 review L1: a mask that spans YAML structure is a file error, not
+    /// a file without targets (the review's four shapes hide an image).
+    #[test]
+    fn crossing_template_is_scan_error() {
+        for t in [
+            "a: \"{{\"\nimage:\n  repository: nginx\n  tag: \"1.25\"\nb: \"}}\"\n",
+            "a: |\n  x {{\nimage:\n  repository: nginx\n  tag: \"1.25\"\nb: |\n  }} y\n",
+            "a: -'x # {{ y\nimage:\n  repository: nginx\n  tag: \"1.25\"\nb: z }}\n",
+            "- {{ \"}}\" }}\n- image: nginx:1.25\n- a\"\n",
+        ] {
+            let e = discover(t, true).expect_err(t);
+            assert_eq!(e.msg, "template spans YAML structure", "{t:?}");
+        }
+    }
+
     /// G.4: a fixed-seed generator of documents with image strings and image
     /// maps at random depths; the expected targets come from the generator,
     /// not from `discover`.
