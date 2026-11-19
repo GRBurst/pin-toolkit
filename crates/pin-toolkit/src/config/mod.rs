@@ -679,25 +679,25 @@ mod tests {
                 90
             ),
             Field {
-                name: "update",
+                name: keys::name::PIN_UPDATE,
                 set: |l, k| l.update = Some(b(k)),
                 get: |e| e.update.enabled.to_string(),
                 want: |k| k.is_some_and(b).to_string(),
             },
             Field {
-                name: "update_major",
+                name: keys::name::PIN_UPDATE_MAJOR,
                 set: |l, k| l.update_major = Some(b(k)),
                 get: |e| e.update.allow_major.to_string(),
                 want: |k| k.is_some_and(b).to_string(),
             },
             Field {
-                name: "min_age_days",
+                name: keys::name::PIN_MIN_AGE_DAYS,
                 set: |l, k| l.min_age_days = Some(10 + k as u32),
                 get: |e| e.update.min_age_days.to_string(),
                 want: |k| k.map_or(0, |k| 10 + k as u32).to_string(),
             },
             Field {
-                name: "unknown_age",
+                name: keys::name::PIN_RELEASE_AGE_UNKNOWN,
                 set: |l, k| {
                     l.unknown_age = Some(if b(k) {
                         AgePolicy::Block
@@ -718,13 +718,13 @@ mod tests {
                 },
             },
             Field {
-                name: "releases",
+                name: keys::name::PIN_RELEASE_AGE_RELEASES,
                 set: |l, k| l.releases = Some(b(k)),
                 get: |e| e.update.releases.to_string(),
                 want: |k| k.map_or(UpdatePolicy::default().releases, b).to_string(),
             },
             Field {
-                name: "undated",
+                name: keys::name::PIN_RELEASE_AGE_UNDATED,
                 set: |l, k| {
                     l.undated = Some(if b(k) {
                         Undated::CommitDate
@@ -745,44 +745,44 @@ mod tests {
                 },
             },
             Field {
-                name: "moved_git_exact",
+                name: keys::name::MOVED_TAGS_GIT_EXACT,
                 set: |l, k| l.moved_git_exact = Some(act(k)),
                 get: |e| format!("{:?}", e.moved.git_exact),
                 want: |k| format!("{:?}", k.map_or(pin_core::moved::DEFAULT_GIT_EXACT, act)),
             },
             Field {
-                name: "moved_image_exact",
+                name: keys::name::MOVED_TAGS_IMAGE_EXACT,
                 set: |l, k| l.moved_image_exact = Some(act(k)),
                 get: |e| format!("{:?}", e.moved.image_exact),
                 want: |k| format!("{:?}", k.map_or(pin_core::moved::DEFAULT_IMAGE_EXACT, act)),
             },
             Field {
-                name: "moved_floating",
+                name: keys::name::MOVED_TAGS_FLOATING,
                 set: |l, k| l.moved_floating = Some(act(k)),
                 get: |e| format!("{:?}", e.moved.floating),
                 want: |k| format!("{:?}", k.map_or(pin_core::moved::DEFAULT_FLOATING, act)),
             },
             Field {
-                name: "moved_rules",
+                name: keys::name::MOVED_TAGS_RULES,
                 set: |l, k| l.moved_rules = Some(rules(k)),
                 get: |e| format!("{:?}", e.moved.rules),
                 // Replace-merge: only the highest layer's list survives.
                 want: |k| format!("{:?}", k.map_or(vec![], rules)),
             },
             Field {
-                name: "accept_moved",
+                name: keys::name::MOVED_TAGS_ACCEPT,
                 set: |l, k| l.accept_moved = Some(b(k)),
                 get: |e| e.moved.accept.to_string(),
                 want: |k| k.is_some_and(b).to_string(),
             },
             Field {
-                name: "concurrency",
+                name: keys::name::CONCURRENCY,
                 set: |l, k| l.concurrency = Some(1 + k),
                 get: |e| e.concurrency.to_string(),
                 want: |k| k.map_or(DEFAULT_CONCURRENCY, |k| 1 + k).to_string(),
             },
             Field {
-                name: "limits.tag_list_pages",
+                name: keys::name::LIMITS_TAG_LIST_PAGES,
                 set: |l, k| l.tag_list_pages = Some(10 + k as u32),
                 get: |e| e.limits.tag_list_pages.to_string(),
                 want: |k| {
@@ -791,7 +791,7 @@ mod tests {
                 },
             },
             Field {
-                name: "limits.tag_list_mib",
+                name: keys::name::LIMITS_TAG_LIST_MIB,
                 set: |l, k| l.tag_list_mib = Some(20 + k as u32),
                 get: |e| e.limits.tag_list_mib.to_string(),
                 want: |k| {
@@ -800,7 +800,7 @@ mod tests {
                 },
             },
             Field {
-                name: "limits.response_mib",
+                name: keys::name::LIMITS_RESPONSE_MIB,
                 set: |l, k| l.response_mib = Some(30 + k as u32),
                 get: |e| e.limits.response_mib.to_string(),
                 want: |k| {
@@ -809,19 +809,19 @@ mod tests {
                 },
             },
             Field {
-                name: "gitignore",
+                name: keys::name::WALK_GITIGNORE,
                 set: |l, k| l.gitignore = Some(b(k)),
                 get: |e| e.gitignore.to_string(),
                 want: |k| k.is_none_or(b).to_string(),
             },
             Field {
-                name: "json",
+                name: keys::name::JSON,
                 set: |l, k| l.json = Some(b(k)),
                 get: |e| e.json.to_string(),
                 want: |k| k.is_some_and(b).to_string(),
             },
             Field {
-                name: "verbosity",
+                name: keys::name::VERBOSITY,
                 set: |l, k| {
                     l.verbosity = Some(if b(k) {
                         Verbosity::Verbose
@@ -833,31 +833,31 @@ mod tests {
                 want: |k| k.is_some_and(b).to_string(),
             },
             Field {
-                name: "dry_run",
+                name: keys::name::DRY_RUN,
                 set: |l, k| l.dry_run = Some(b(k)),
                 get: |e| e.dry_run.to_string(),
                 want: |k| k.is_some_and(b).to_string(),
             },
             Field {
-                name: "check",
+                name: keys::name::CHECK,
                 set: |l, k| l.check = Some(b(k)),
                 get: |e| e.check.to_string(),
                 want: |k| k.is_some_and(b).to_string(),
             },
             Field {
-                name: "only",
+                name: keys::name::ONLY,
                 set: |l, k| l.only = Some(vec![format!("p{k}")]),
                 get: |e| format!("{:?}", e.only),
                 want: |k| format!("{:?}", k.map(|k| vec![format!("p{k}")])),
             },
             Field {
-                name: "skip",
+                name: keys::name::SKIP,
                 set: |l, k| l.skip = Some(vec![format!("p{k}")]),
                 get: |e| format!("{:?}", e.skip),
                 want: |k| format!("{:?}", k.map_or(vec![], |k| vec![format!("p{k}")])),
             },
             Field {
-                name: "gitlab_host",
+                name: keys::name::GITLAB_HOST,
                 set: |l, k| l.gitlab_host = Some(format!("h{k}.example")),
                 get: |e| format!("{:?}", e.gitlab_host),
                 want: |k| format!("{:?}", k.map(|k| format!("h{k}.example"))),
@@ -895,13 +895,13 @@ mod tests {
                 },
             },
             Field {
-                name: "plugins.x.run",
+                name: keys::name::PLUGINS_RUN,
                 set: |l, k| plugin(l).run = Some(b(k)),
                 get: |e| format!("{:?}", e.plugins.get("x").and_then(|p| p.run)),
                 want: |k| format!("{:?}", k.map(b)),
             },
             Field {
-                name: "plugins.x.kinds.image",
+                name: keys::name::PLUGINS_KINDS,
                 set: |l, k| {
                     plugin(l).kinds.insert("image".into(), b(k));
                 },
@@ -1085,6 +1085,280 @@ mod tests {
         assert_eq!((d.only, d.skip, d.gitlab_host), (None, vec![], None));
         assert!(d.hosts.is_empty() && d.plugins.is_empty());
         assert_eq!(d.limits, Limits::default(), "the built-in caps");
+    }
+
+    /// §D.5 (K.T15, M3): the merge rule of every file key, literally.
+    #[test]
+    fn merge_rule_matches_registry() {
+        use keys::Merge::{Concat, ConcatDedup, Last, Never, PerKey, Replace};
+        let want: BTreeMap<&str, keys::Merge> = [
+            ("json", Last),
+            ("concurrency", Last),
+            ("gitlab-host", Last),
+            ("walk.gitignore", Last),
+            ("limits.tag-list-pages", Last),
+            ("limits.tag-list-mib", Last),
+            ("limits.response-mib", Last),
+            ("limits.http-timeout-secs", Last),
+            ("limits.helper-timeout-secs", Last),
+            ("limits.retry-attempts", Last),
+            ("limits.retry-base-ms", Last),
+            ("limits.retry-cap-ms", Last),
+            ("limits.retry-budget-secs", Last),
+            ("limits.retry-after-max-secs", Last),
+            ("hosts.<host>.kind", Replace),
+            ("hosts.<host>.token-env", Replace),
+            ("hosts.<host>.username-env", Replace),
+            ("hosts.<host>.password-env", Replace),
+            ("hosts.<host>.ca-file", Replace),
+            ("pin.update", Last),
+            ("pin.update-major", Last),
+            ("pin.min-age-days", Last),
+            ("pin.release-age-unknown", Last),
+            ("pin.release-age-releases", Last),
+            ("pin.release-age-undated", Last),
+            ("moved-tags.git-exact", Last),
+            ("moved-tags.image-exact", Last),
+            ("moved-tags.floating", Last),
+            ("moved-tags.rules", Replace),
+            ("plugins.<id>.run", Last),
+            ("plugins.<id>.files", Replace),
+            ("plugins.<id>.ignore", Concat),
+            ("plugins.<id>.kinds.<kind>", PerKey),
+            ("plugins.gitlab-ci.gitlab-hosts", Replace),
+            ("plugins.gitlab-ci.image-paths", ConcatDedup),
+            ("plugins.helm.aliases.<name>", Replace),
+            // §D.1 row 31: merge "—" (one value, checked first).
+            ("version", Never),
+        ]
+        .into();
+        let file =
+            |k: &&keys::Key| k.layers.has(keys::Layers::GLOBAL) || k.layers.has(keys::Layers::REPO);
+        let got: BTreeMap<&str, keys::Merge> = keys::KEYS
+            .iter()
+            .filter(file)
+            .map(|k| (k.name, k.merge))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    /// `Merge::Last` keys resolved before the fold, not by
+    /// `Effective::fold`: `debug` (lib.rs: `--debug` or
+    /// `PIN_TOOLKIT_DEBUG`; the flag only sets true) and `config.repo-file`
+    /// (`repo_layer`: `--config` over `PIN_TOOLKIT_CONFIG`).
+    const NOT_FOLDED: &[&str] = &[keys::name::DEBUG, keys::name::CONFIG_REPO_FILE];
+
+    fn keys_with(m: keys::Merge) -> Vec<&'static keys::Key> {
+        keys::KEYS.iter().filter(|k| k.merge == m).collect()
+    }
+
+    /// P-prec for one row over every presence pattern of
+    /// L = [defaults, global, repo, env, cli].
+    fn assert_last_wins(f: &Field) {
+        for pattern in 0u8..32 {
+            let mut layers = vec![Layer::default(); 5];
+            for (k, l) in layers.iter_mut().enumerate() {
+                if pattern & (1 << k) != 0 {
+                    (f.set)(l, k);
+                }
+            }
+            let highest = (0..5).rev().find(|k| pattern & (1 << k) != 0);
+            assert_eq!(
+                (f.get)(&Effective::fold(&layers)),
+                (f.want)(highest),
+                "{} with layers {pattern:05b} set",
+                f.name
+            );
+        }
+    }
+
+    /// K.T15: ∀ `Merge::Last` key, the highest layer that sets it wins.
+    #[test]
+    fn merge_last_wins_scalars() {
+        let rows = fields();
+        let mut n = 0;
+        for k in keys_with(keys::Merge::Last) {
+            if NOT_FOLDED.contains(&k.name) {
+                continue;
+            }
+            let f = rows.iter().find(|f| f.name == k.name);
+            assert_last_wins(f.unwrap_or_else(|| panic!("{}: no fold row", k.name)));
+            n += 1;
+        }
+        for name in NOT_FOLDED {
+            let k = keys::get(name).map(|k| k.merge);
+            assert_eq!(k, Some(keys::Merge::Last), "{name}");
+        }
+        assert!(n >= 28, "only {n} last-wins keys");
+    }
+
+    /// One list- or table-valued key (K.T15): `set` puts `items` into a
+    /// layer, `get` reads the folded items (per-key items as `kind=bool`).
+    struct Coll {
+        name: &'static str,
+        set: fn(&mut Layer, &[&str]),
+        get: fn(&Effective) -> Vec<String>,
+    }
+
+    fn pl<'a>(l: &'a mut Layer, id: &str) -> &'a mut PluginLayer {
+        l.plugins.entry(id.into()).or_default()
+    }
+
+    fn hosts_row(name: &'static str) -> Coll {
+        Coll {
+            name,
+            set: |l, items| {
+                let oci = || HostBinding::Oci {
+                    ca_file: "/ca.pem".into(),
+                };
+                l.hosts = Some(items.iter().map(|h| (h.to_string(), oci())).collect());
+            },
+            get: |e| e.hosts.keys().cloned().collect(),
+        }
+    }
+
+    fn colls() -> Vec<Coll> {
+        let mut rows: Vec<Coll> = [
+            keys::name::HOSTS_KIND,
+            keys::name::HOSTS_TOKEN_ENV,
+            keys::name::HOSTS_USERNAME_ENV,
+            keys::name::HOSTS_PASSWORD_ENV,
+            keys::name::HOSTS_CA_FILE,
+        ]
+        .into_iter()
+        .map(hosts_row)
+        .collect();
+        rows.extend([
+            Coll {
+                name: keys::name::MOVED_TAGS_RULES,
+                set: |l, items| {
+                    let rule = |p: &&str| RuleSpec {
+                        pattern: p.to_string(),
+                        action: MoveAction::Warn,
+                    };
+                    l.moved_rules = Some(items.iter().map(rule).collect());
+                },
+                get: |e| e.moved.rules.iter().map(|r| r.pattern.clone()).collect(),
+            },
+            Coll {
+                name: keys::name::PLUGINS_FILES,
+                set: |l, items| plugin(l).files = Some(strings(items)),
+                get: |e| e.plugins["x"].files.clone().unwrap_or_default(),
+            },
+            Coll {
+                name: keys::name::PLUGINS_IGNORE,
+                set: |l, items| plugin(l).ignore = strings(items),
+                get: |e| e.plugins["x"].ignore.clone(),
+            },
+            Coll {
+                name: keys::name::PLUGINS_KINDS,
+                set: |l, items| {
+                    let kind = |i: &&str| {
+                        let (k, on) = i.split_once('=').unwrap();
+                        (k.to_string(), on == "true")
+                    };
+                    plugin(l).kinds = items.iter().map(kind).collect();
+                },
+                get: |e| {
+                    let kinds = &e.plugins["x"].kinds;
+                    kinds.iter().map(|(k, on)| format!("{k}={on}")).collect()
+                },
+            },
+            Coll {
+                name: keys::name::GITLAB_CI_GITLAB_HOSTS,
+                set: |l, items| pl(l, "gitlab-ci").gitlab_hosts = Some(strings(items)),
+                get: |e| {
+                    e.plugins["gitlab-ci"]
+                        .gitlab_hosts
+                        .clone()
+                        .unwrap_or_default()
+                },
+            },
+            Coll {
+                name: keys::name::GITLAB_CI_IMAGE_PATHS,
+                set: |l, items| pl(l, "gitlab-ci").image_paths = strings(items),
+                get: |e| e.plugins["gitlab-ci"].image_paths.clone(),
+            },
+            Coll {
+                name: keys::name::HELM_ALIASES,
+                set: |l, items| {
+                    let url =
+                        |a: &&str| (a.to_string(), toml::Value::String(format!("https://{a}")));
+                    let aliases = toml::Value::Table(items.iter().map(url).collect());
+                    pl(l, "helm").options =
+                        Some([("aliases".to_string(), aliases)].into_iter().collect());
+                },
+                get: |e| {
+                    let options = e.plugins["helm"].options.as_ref();
+                    let aliases = options.and_then(|o| o.get("aliases")?.as_table().cloned());
+                    aliases.map_or_else(Vec::new, |t| t.keys().cloned().collect())
+                },
+            },
+        ]);
+        rows
+    }
+
+    /// The rows of every key with merge rule `m` (each key has one; the
+    /// set is not empty).
+    fn rows_for(m: keys::Merge) -> Vec<Coll> {
+        let names: Vec<&str> = keys_with(m).iter().map(|k| k.name).collect();
+        assert!(!names.is_empty(), "no {m:?} key");
+        let mut rows = colls();
+        for n in &names {
+            assert!(rows.iter().any(|c| c.name == *n), "{n}: no fold row");
+        }
+        rows.retain(|c| names.contains(&c.name));
+        rows
+    }
+
+    /// Fold `upper` (not set when empty) over `lower` and read `c` back.
+    fn fold2(c: &Coll, lower: &[&str], upper: &[&str]) -> Vec<String> {
+        let (mut l0, mut l1) = (Layer::default(), Layer::default());
+        (c.set)(&mut l0, lower);
+        if !upper.is_empty() {
+            (c.set)(&mut l1, upper);
+        }
+        (c.get)(&Effective::fold(&[l0, l1]))
+    }
+
+    /// K.T15: ∀ `Merge::Replace` key, the highest layer's list or table
+    /// replaces the lower ones whole.
+    #[test]
+    fn merge_replace_whole() {
+        for c in rows_for(keys::Merge::Replace) {
+            assert_eq!(fold2(&c, &["a", "b"], &["c"]), ["c"], "{}", c.name);
+            assert_eq!(fold2(&c, &["a", "b"], &[]), ["a", "b"], "{}", c.name);
+        }
+    }
+
+    /// K.T15: ∀ `Merge::Concat` key, the layers' lists concatenate in
+    /// layer order, duplicates kept.
+    #[test]
+    fn merge_concat() {
+        for c in rows_for(keys::Merge::Concat) {
+            let got = fold2(&c, &["a", "b"], &["b", "c"]);
+            assert_eq!(got, ["a", "b", "b", "c"], "{}", c.name);
+        }
+    }
+
+    /// K.T15: ∀ `Merge::ConcatDedup` key, the lists concatenate in layer
+    /// order, a repeated entry kept at its first place.
+    #[test]
+    fn merge_concat_dedup() {
+        for c in rows_for(keys::Merge::ConcatDedup) {
+            let got = fold2(&c, &["a", "b"], &["b", "c"]);
+            assert_eq!(got, ["a", "b", "c"], "{}", c.name);
+        }
+    }
+
+    /// K.T15: ∀ `Merge::PerKey` key, the tables merge key by key, the
+    /// highest layer winning per key.
+    #[test]
+    fn merge_per_key() {
+        for c in rows_for(keys::Merge::PerKey) {
+            let got = fold2(&c, &["image=false", "include=false"], &["image=true"]);
+            assert_eq!(got, ["image=true", "include=false"], "{}", c.name);
+        }
     }
 
     /// `[limits]` values are integers from 1 to the key's maximum (pages
