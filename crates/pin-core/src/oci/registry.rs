@@ -247,8 +247,8 @@ impl Creds {
         self
     }
 
-    /// Test hook: the credential-helper timeout (default 30 s).
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
+    /// The credential-helper timeout (default 30 s; `limits.helper-timeout-secs`,
+    /// set by `ResolverEnv::creds()`).
     pub fn with_helper_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.helpers.timeout = timeout;
         self

@@ -2559,7 +2559,7 @@ async fn helm_update_forms() {
         &block,
         vec![with_reason(
             hrow("11", item1.clone(), Status::Skipped, &[]),
-            "release age unknown (ghcr.io; release_age.unknown = block)",
+            "release age unknown (ghcr.io; pin.release-age-unknown = block)",
         )],
     )
     .await;

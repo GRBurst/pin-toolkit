@@ -362,7 +362,7 @@ async fn update_bumps_a_pinned_chart() {
     assert_eq!(got, Ok(bump("app", "1.2.0")));
 }
 
-/// No timestamps for charts: `release_age.unknown = block` skips the bump.
+/// No timestamps for charts: `pin.release-age-unknown = block` skips the bump.
 #[tokio::test]
 async fn update_age_unknown_block_skips() {
     let s = server().await;
@@ -371,7 +371,7 @@ async fn update_age_unknown_block_skips() {
     assert_eq!(
         got,
         Ok(ChartDecision::Skip(
-            "release age unknown (ghcr.io; release_age.unknown = block)".to_string()
+            "release age unknown (ghcr.io; pin.release-age-unknown = block)".to_string()
         ))
     );
 }

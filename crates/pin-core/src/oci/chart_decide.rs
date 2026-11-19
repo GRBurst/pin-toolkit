@@ -81,8 +81,9 @@ pub async fn decide_chart(
             }
             if !stale {
                 return Ok(ChartDecision::Skip(format!(
-                    "release age unknown ({}; release_age.unknown = block)",
-                    c.host
+                    "release age unknown ({}; {} = block)",
+                    c.host,
+                    crate::keys::name::PIN_RELEASE_AGE_UNKNOWN
                 )));
             }
         }
