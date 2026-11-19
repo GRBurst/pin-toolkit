@@ -3,7 +3,7 @@
 Status: approved by owner 2026-11-10; revised 2026-11-10 with four owner changes (O5–O8 in [§13](#13-owner-answers)):
 no compatibility layer, parser-based YAML discovery (spike S2 done: adopt with caveats, §6.9), real use
 (DF1) before Helm with a smaller config first, lazy feature-gated resolvers. M4b-1 merged (0e2047b); M4b-2 built (branch `m4b2`, D75–D77); M4b-3 built (branch `m4b3`, D80–D85: moved-tag guard, release dates, §6.10); K built (branch `k-config`,
-plan `docs/plans/k-config-consolidation.md`, D100–D130: one keys registry, kebab-case keys, strict uniform parsing,
+plan `docs/plans/k-config-consolidation.md`, D100–D131: one keys registry, kebab-case keys, strict uniform parsing,
 `config check`/`config schema`, README Settings reference and Security; §7.1 as built); next: M7 (rebased onto K).
 Date: 2026-11-09. Supersedes the "Helm chart pinning — separate tool" note in
 `2026-11-01-pin-ci-design.md`. That spec describes the `pin-ci` behaviour the restructure starts
@@ -835,7 +835,7 @@ aliases = { stable = "https://charts.helm.sh/stable" }   # name → URL only (ht
   `moved-tags.accept`; after `json` the line `verbosity`. Defaults `true`, `unknown`, `block`, `warn`,
   `quiet`, `[]`, `false`, `default`.
 
-**As built (K, config consolidation; plan `docs/plans/k-config-consolidation.md`, D100–D130):**
+**As built (K, config consolidation; plan `docs/plans/k-config-consolidation.md`, D100–D131):**
 - One registry, `pin_core::keys::KEYS` (D100–D102): per key its kebab-case name, env variable, flags, kind
   with bounds or values, default, layers (G global, R repo, E env, C CLI), security class (C credential
   binding, T trust, L leak-capable, P supply-chain guard, R resource cap), merge rule, `config show` mode and
@@ -876,6 +876,8 @@ aliases = { stable = "https://charts.helm.sh/stable" }   # name → URL only (ht
   `pin.release-age-undated`, `moved-tags.git-exact`, `moved-tags.image-exact`, `moved-tags.floating`,
   `moved-tags.accept`; and `pin.release-age-releases`, class L, marked `guard` in the registry) whose winning
   env or CLI value is weaker than the value of the defaults and files.
+- `--no-config`, `--config` or `PIN_TOOLKIT_CONFIG` bypassing an existing `.pin-toolkit.toml`: one stderr warning
+  naming the source, the file and the guard keys the replacement (or no file) sets weaker (D131).
 - `--only` naming a plugin with `run = false`: one stderr note, exit unchanged (D129).
 - HM module: typed, closed options for the global set; `config check --global` at build time (D119);
   `hmMatchesSchema` compares it with the committed global schema in `nix flake check`.
@@ -1269,7 +1271,7 @@ S ≈ 1–2 tasks, M ≈ 3–4, L ≈ 5+. Each milestone gets its own plan in `d
 | F3 | **done** (branch `f3`, F3.T1–T5 + review fixes; D74): native TLS roots + `SSL_CERT_FILE`/`SSL_CERT_DIR` + per-host `ca-file` (§8.4 as built); its `CI_JOB_TOKEN` half moved to M5d (D37) | S (built as M) | yes, documented |
 | M4b-2 | done (branch `m4b2`, commits `M4b2.T1`…`M4b2.T17`; D75–D77): component/include `--update` (GitLab tag list, all pages, `order_by=version` requested but not relied on), comment-aware re-pin from the version comment (`existing_comment`/`version_comment`), verify in `--check` (D14), GitLab tag `created_at` for release age, version comment appended after an existing comment (G1 review M2) | M | yes |
 | M4b-3 | done (branch `m4b3`, commits `M4b3.T1`…`M4b3.T26` and `M4b3.T13-fix`; D80–D85; plan `docs/plans/m4b3-moved-tag-guard.md`): moved-tag guard (exact/floating, block/warn/quiet, rules, `--accept-moved`, `-v`), GitLab Releases API dates and `release_age.undated`, Q3 text; T13 security-review fixes (registry digest header validated, release date max with the tag date, 403 text, class of prefixed versions) | M | yes |
-| K | done (branch `k-config`, K.T1–K.T26; D100–D130; plan `docs/plans/k-config-consolidation.md`; security review `.superpowers/sdd/2026-11-14-config-review/security-review.md`): config consolidation — keys registry, kebab-case rename, strict parsing, `config check`/`config schema`, TOML `config show`, README Settings reference and Security, typed HM module (§7.1 as built) | L | yes: renamed keys and env variables (no hints, owner O2/O7), stricter values |
+| K | done (branch `k-config`, K.T1–K.T26; D100–D131; plan `docs/plans/k-config-consolidation.md`; security review `.superpowers/sdd/2026-11-14-config-review/security-review.md`): config consolidation — keys registry, kebab-case rename, strict parsing, `config check`/`config schema`, TOML `config show`, README Settings reference and Security, typed HM module (§7.1 as built) | L | yes: renamed keys and env variables (no hints, owner O2/O7), stricter values |
 | M7 | gitlab-ci `helm-oci` (C5): script-line shell tokenizer, OCI chart resolver (`+`→`_`, Accept, helm config mediaType check) | M | new kind |
 | M8a | helm plugin skeleton + values images (H2, H3 digest-key form, O2) on `core::yaml` with template masking (§6.9) | M–L | new plugin |
 | M8b | Chart.yaml/requirements deps (H1): `HelmRepoClient` (pin-core feature `helm-repo`; index.yaml, gzip, per-run cache, relative `urls`), OCI chart tags, `ver::semver` constraints, follow-ups | L | new kind |
@@ -1417,6 +1419,7 @@ GitHub repo, and M5e' precedes M6 because the HM module writes the global config
 | D128 | Weakening warnings compare with the lower layers: for every guard key (`Key::guard`: class P, and `pin.release-age-releases` (class L); with an env or CLI layer) one `pin-toolkit: warning: {VAR or --flag} weakens {key} below the defaults and config files` when the winning env or CLI value is weaker than what defaults + global + repository give; the source that won is named, the value never. Weaker: a lower `min-age-days`; `allow` below `block`; `quiet` < `warn` < `block`; `--accept-moved`; `release-age-releases = false` over `true` while `min-age-days` > 0 (K final review L3: without release dates a backdated annotated tag passes, and under `allow` + `unknown` an undated tag); `release-age-undated = "commit-date"` under `release-age-unknown = "block"` and `"unknown"` under `"allow"`, only when the (`release-age-unknown`, `release-age-undated`) pair is weaker overall too, ranked (`allow`, `unknown`) < (any, `commit-date`) < (`block`, `unknown`) (K final review L2: `block` + `commit-date` over the defaults is stronger). Replaces "weaker than the default" (M4b-3 final review L1) | main (K decision 21 a) | a CI variable that undoes a reviewed repository setting is exactly the case to name; values are not echoed (D125) |
 | D129 | `--only`/`PIN_TOOLKIT_ONLY` naming a plugin with `plugins.<id>.run = false`: one stderr note `plugin {id} is named by --only/PIN_TOOLKIT_ONLY but plugins.{id}.run = false: nothing ran for it`; exit code unchanged; `--only` still does not override `run` | main (K decision 21 c; docs review N4) | a silent no-op looked like success |
 | D130 | Defaults printed where they are not rendered from the registry — the runtime fold through `config show`, README `key = value  # default` lines, the `(default …)` texts of the HM options — are compared with `KEYS` by `defaults_match_registry` | main (K decision 21 f) | the fold's literals (`json`, `walk.gitignore`, `[pin]`, `moved-tags`) have no `keys::DEFAULT_*` constant yet (V/P `defaults.rs`) |
+| D131 | `--no-config`, `--config` or `PIN_TOOLKIT_CONFIG` bypassing an existing `<root>/.pin-toolkit.toml`: one stderr warning per run `pin-toolkit: warning: {source} bypasses {file}`, with ` and weakens {key}, …` for every guard key (D128) for which the folded files (global + replacement, or none) are weaker than global + the committed file; `{source}` is the one that chose (`--no-config`, else `--config`, else the variable); names only; the same file named explicitly bypasses nothing; a committed file that does not parse adds no keys and is not fatal | main (K final review L1) | a CI variable that swaps the reviewed repository file undoes its guards unseen, the case D128 names for single keys |
 
 ## 13. Owner answers
 

@@ -538,6 +538,68 @@ pub fn guard_weakened(layers: &[(Origin, Layer)]) -> Vec<String> {
     out
 }
 
+/// The stderr warning when `--no-config`, `--config` or `PIN_TOOLKIT_CONFIG`
+/// (the one that chose, in that order) bypasses an existing
+/// `<root>/.pin-toolkit.toml` (final review L1, D131): it names the source
+/// and the file, and the guard keys (`GUARD_CHECKS`, registry order) for
+/// which the files the run folded (`layers`, env and CLI left out) are
+/// weaker than the same files with the committed file as the repository
+/// layer; never a value. `--config`/`PIN_TOOLKIT_CONFIG` naming that same
+/// file bypasses nothing. A committed file that does not read or parse
+/// adds no keys (the run does not depend on it).
+pub fn repo_bypassed(
+    p: &Process,
+    root: &Path,
+    cli: &Cli,
+    layers: &[(Origin, Layer)],
+) -> Option<String> {
+    let flag = |n: &str| keys::get(n).and_then(|k| k.flags.first().copied());
+    let committed = root.join(REPO_FILE);
+    let (source, given) = if cli.opts.no_config {
+        (flag(keys::name::NO_CONFIG)?, None)
+    } else if let Some(given) = &cli.opts.config {
+        (flag(keys::name::CONFIG_REPO_FILE)?, Some(given.clone()))
+    } else {
+        (env::CONFIG, Some(env::config_path(&p.env)?))
+    };
+    if !committed.is_file() {
+        return None;
+    }
+    if let Some(given) = given {
+        let same =
+            std::fs::canonicalize(p.cwd.join(given)).ok() == std::fs::canonicalize(&committed).ok();
+        if same {
+            return None;
+        }
+    }
+    let display = crate::walk::shown(&p.cwd, &committed);
+    let mut msg = format!("{source} bypasses {display}");
+    let read = std::fs::read_to_string(&committed).ok();
+    let Some(layer) = read.and_then(|t| repo::parse(Path::new(&display), &t).ok()) else {
+        return Some(msg);
+    };
+    let global = layers.iter().filter(|(o, _)| *o == Origin::Global);
+    let files: Vec<Layer> = global
+        .clone()
+        .chain(layers.iter().filter(|(o, _)| *o == Origin::Repo))
+        .map(|(_, l)| l.clone())
+        .collect();
+    let with: Vec<Layer> = global
+        .map(|(_, l)| l.clone())
+        .chain(std::iter::once(layer))
+        .collect();
+    let (eff, lower) = (Effective::fold(&files), Effective::fold(&with));
+    let weaker: Vec<&str> = GUARD_CHECKS
+        .iter()
+        .filter(|c| (c.weaker)(&eff, &lower))
+        .map(|c| c.name)
+        .collect();
+    if !weaker.is_empty() {
+        msg.push_str(&format!(" and weakens {}", weaker.join(", ")));
+    }
+    Some(msg)
+}
+
 /// The effective configuration of one run: defaults < global file < repo
 /// file < env < CLI. See [`load_sources`] for the file rules.
 pub fn load(p: &Process, root: &Path, cli: &Cli) -> Result<Effective, Fatal> {
@@ -1616,6 +1678,57 @@ mod tests {
             cwd: root.to_path_buf(),
         };
         load_sources(&p, root, &cli)
+    }
+
+    /// `repo_bypassed` for `argv` in `root` (also the cwd) with `vars`.
+    fn bypassed(root: &Path, argv: &[&str], vars: &[(&str, &str)]) -> Option<String> {
+        let mut args = vec![OsString::from("pin-toolkit")];
+        args.extend(argv.iter().map(OsString::from));
+        let (cli, _) = cli::parse(&args).unwrap();
+        let p = Process {
+            args,
+            env: env_of(vars),
+            cwd: root.to_path_buf(),
+        };
+        let loaded = load_sources(&p, root, &cli).unwrap();
+        repo_bypassed(&p, root, &cli, &loaded.layers)
+    }
+
+    /// Final review L1 (D131): the warning names the source and the
+    /// committed file, and every guard key the replacement is weaker for;
+    /// a committed file that does not parse adds no keys and is not fatal.
+    #[test]
+    fn repo_bypassed_names_source_file_and_weaker_keys() {
+        let root = scratch("repo-bypassed");
+        write(
+            &root,
+            REPO_FILE,
+            "version = 1\n[pin]\nmin-age-days = 7\nrelease-age-unknown = \"block\"\n",
+        );
+        write(&root, "weak.toml", "version = 1\n");
+        write(
+            &root,
+            "same.toml",
+            "version = 1\n[pin]\nmin-age-days = 9\nrelease-age-unknown = \"block\"\n",
+        );
+        let env = [("PIN_TOOLKIT_CONFIG", "weak.toml")];
+        assert_eq!(
+            bypassed(&root, &[], &env).as_deref(),
+            Some(
+                "PIN_TOOLKIT_CONFIG bypasses .pin-toolkit.toml and weakens pin.min-age-days, \
+                 pin.release-age-unknown"
+            )
+        );
+        assert_eq!(
+            bypassed(&root, &["--config", "same.toml"], &env).as_deref(),
+            Some("--config bypasses .pin-toolkit.toml")
+        );
+        assert_eq!(bypassed(&root, &[], &[]), None);
+        write(&root, REPO_FILE, "version = 1\n[pin\n");
+        assert_eq!(
+            bypassed(&root, &["--no-config"], &[]).as_deref(),
+            Some("--no-config bypasses .pin-toolkit.toml")
+        );
     }
 
     fn origins(l: &Loaded) -> Vec<Origin> {

@@ -707,3 +707,90 @@ async fn weakening_env_or_cli_warns() {
         }
     }
 }
+
+/// Final review L1 (D131): `PIN_TOOLKIT_CONFIG`, `--config` or
+/// `--no-config` bypassing an existing `<root>/.pin-toolkit.toml` is named
+/// once on stderr with the source and the file, plus the guard keys the
+/// replacement (or no file) sets weaker than the committed file — names
+/// only; never on stdout.
+#[tokio::test]
+async fn bypassing_the_repo_file_warns() {
+    let f = start_fakes().await;
+    const COMMITTED: &str =
+        "version = 1\n[moved-tags]\ngit-exact = \"block\"\nimage-exact = \"block\"\n";
+    let weakens = |src: &str| {
+        format!(
+            "pin-toolkit: warning: {src} bypasses .pin-toolkit.toml and weakens \
+             moved-tags.image-exact\n"
+        )
+    };
+    type Row = (
+        &'static str,
+        Option<&'static str>,
+        &'static [&'static str],
+        &'static [(&'static str, &'static str)],
+        Vec<String>,
+    );
+    let rows: Vec<Row> = vec![
+        ("committed-only", Some(COMMITTED), &[], &[], vec![]),
+        (
+            "env-weak",
+            Some(COMMITTED),
+            &[],
+            &[("PIN_TOOLKIT_CONFIG", "weak.toml")],
+            vec![weakens("PIN_TOOLKIT_CONFIG")],
+        ),
+        (
+            "flag-weak",
+            Some(COMMITTED),
+            &["--config", "weak.toml"],
+            &[("PIN_TOOLKIT_CONFIG", "strong.toml")],
+            vec![weakens("--config")],
+        ),
+        (
+            "no-config",
+            Some(COMMITTED),
+            &["--no-config"],
+            &[("PIN_TOOLKIT_CONFIG", "strong.toml")],
+            vec![weakens("--no-config")],
+        ),
+        (
+            "flag-strong",
+            Some(COMMITTED),
+            &["--config", "strong.toml"],
+            &[],
+            vec!["pin-toolkit: warning: --config bypasses .pin-toolkit.toml\n".into()],
+        ),
+        (
+            "flag-names-the-committed-file",
+            Some(COMMITTED),
+            &["--config", ".pin-toolkit.toml"],
+            &[],
+            vec![],
+        ),
+        (
+            "no-committed-file",
+            None,
+            &["--config", "weak.toml"],
+            &[],
+            vec![],
+        ),
+    ];
+    for (name, committed, flags, vars, want) in rows {
+        let root = scratch(&format!("repo-bypass-{name}"), committed);
+        write(&root, "weak.toml", "version = 1\n");
+        write(
+            &root,
+            "strong.toml",
+            "version = 1\n[moved-tags]\nimage-exact = \"block\"\nfloating = \"block\"\n",
+        );
+        let out = run(&f, &root, flags, vars).await;
+        let got: Vec<&str> = out
+            .stderr
+            .split_inclusive('\n')
+            .filter(|l| l.contains(" bypasses "))
+            .collect();
+        assert_eq!(got, want, "{name}: {}", out.stderr);
+        assert!(!out.stdout.contains("bypasses"), "{name}");
+    }
+}

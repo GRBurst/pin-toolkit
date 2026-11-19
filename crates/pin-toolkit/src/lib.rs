@@ -222,7 +222,12 @@ async fn run_mode(
     }
     // Final review L1, decision 21 (a): a run names every env/CLI value
     // that weakens a guard below the files and defaults (stderr only;
-    // never stdout or JSON).
+    // never stdout or JSON). First the committed repository file a
+    // flag or variable bypassed (final review L1, D131), then the keys.
+    if let Some(w) = config::repo_bypassed(p, &root, cli, &loaded.layers) {
+        out.stderr
+            .push_str(&format!("pin-toolkit: warning: {}\n", escape(&w)));
+    }
     for w in config::guard_weakened(&loaded.layers) {
         out.stderr.push_str(&format!("pin-toolkit: warning: {w}\n"));
     }

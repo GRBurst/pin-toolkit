@@ -847,6 +847,8 @@ later layer is the higher one.
 - `--check` implies `--dry-run` and exits `1` when anything would change.
 - `--config FILE`, `--no-config` and `PIN_TOOLKIT_CONFIG`: `--no-config`
   reads neither file; `--config` replaces only the repository path.
+  Bypassing an existing `.pin-toolkit.toml` is named on stderr (see
+  [Guards, and what weakens them](#guards-and-what-weakens-them)).
 
 ### Environment
 
@@ -1055,6 +1057,15 @@ with a short version of this section.
   `--accept-moved` is named the same way, for that run (see
   [Interactions](#interactions)). A value from a config file is not named;
   `config show --origin` shows where each value came from.
+- `PIN_TOOLKIT_CONFIG`, `--config` and `--no-config` replace the repository
+  file, guard settings included. When one of them bypasses an existing
+  `.pin-toolkit.toml` at the git root, a run says so once on stderr: the
+  variable or flag that chose (`--no-config`, else `--config`, else the
+  variable), the file, and the guard keys for which the replacement (or no
+  file) is weaker than that file, names only, e.g.
+  `pin-toolkit: warning: PIN_TOOLKIT_CONFIG bypasses .pin-toolkit.toml and weakens pin.min-age-days`.
+  `--config` or the variable naming that same file bypasses nothing; a
+  committed file that does not parse adds no keys.
 - A repository file is committed and reviewed with the code, so it cannot
   bind a credential or set the primary host.
 
