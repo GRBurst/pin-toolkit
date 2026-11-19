@@ -8,6 +8,9 @@ pub mod config;
 pub mod defaults;
 pub mod enable;
 pub mod known;
+// Wired into the run in M-P.T8a/T8b.
+#[allow(dead_code)]
+mod projects;
 pub mod show;
 pub mod walk;
 
