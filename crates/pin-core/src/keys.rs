@@ -159,6 +159,11 @@ pub struct Key {
     pub default: Dflt,
     pub layers: Layers,
     pub class: Class,
+    /// A supply-chain guard key: an env or CLI value weaker than the
+    /// defaults and files give is named on stderr (D128). Every class-P
+    /// key, and `pin.release-age-releases` (class L: `false` drops the
+    /// release dates; K final review L3).
+    pub guard: bool,
     pub merge: Merge,
     pub show: Show,
     /// One line for `--help`, the schema and the README.
@@ -253,6 +258,7 @@ impl Key {
             default,
             layers,
             class: Class::None,
+            guard: false,
             merge: Merge::Last,
             show: Show::Value,
             doc,
@@ -266,8 +272,15 @@ impl Key {
         self.flags = flags;
         self
     }
+    /// Also marks a class-P key as a [`Key::guard`].
     const fn class(mut self, class: Class) -> Self {
         self.class = class;
+        self.guard = self.guard || matches!(class, Class::Guard);
+        self
+    }
+    /// A guard key outside class P (see [`Key::guard`]).
+    const fn guard(mut self) -> Self {
+        self.guard = true;
         self
     }
     const fn merge(mut self, merge: Merge) -> Self {
@@ -527,7 +540,8 @@ pub static KEYS: &[Key] = &[
         "Ask the GitLab Releases API for release dates",
     )
     .env("PIN_TOOLKIT_RELEASE_AGE_RELEASES")
-    .class(Class::Leak),
+    .class(Class::Leak)
+    .guard(),
     Key::new(
         name::PIN_RELEASE_AGE_UNDATED,
         Kind::Enum(&["unknown", "commit-date"]),

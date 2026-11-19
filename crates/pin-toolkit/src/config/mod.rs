@@ -411,9 +411,9 @@ pub fn origins_of(layers: &[(Origin, Layer)], set: impl Fn(&Layer) -> bool) -> V
         .collect()
 }
 
-/// One security-relevant key (class `Guard` in `pin_core::keys::KEYS`
-/// with an env or CLI layer): whether a layer sets it, and whether one
-/// folded configuration is weaker than another for it.
+/// One security-relevant key (`guard` in `pin_core::keys::KEYS`, with an
+/// env or CLI layer): whether a layer sets it, and whether one folded
+/// configuration is weaker than another for it.
 struct GuardCheck {
     name: &'static str,
     set: fn(&Layer) -> bool,
@@ -457,6 +457,14 @@ const GUARD_CHECKS: &[GuardCheck] = &[
         weaker: |e, l| {
             e.update.unknown_age == AgePolicy::Allow && l.update.unknown_age == AgePolicy::Block
         },
+    },
+    GuardCheck {
+        name: keys::name::PIN_RELEASE_AGE_RELEASES,
+        set: |l| l.releases.is_some(),
+        // Without the release dates a backdated annotated tag passes on
+        // its tagger date, and a lightweight tag falls to `undated`
+        // (final review L3); only while the age guard is on.
+        weaker: |e, l| !e.update.releases && l.update.releases && e.update.min_age_days > 0,
     },
     GuardCheck {
         name: keys::name::PIN_RELEASE_AGE_UNDATED,
@@ -1862,19 +1870,23 @@ mod tests {
         }
     }
 
-    /// Decision 21 (a): the security-relevant keys (class `Guard` with an
-    /// env or CLI layer) are exactly the keys `guard_weakened` compares,
-    /// in registry order.
+    /// Decision 21 (a): the security-relevant keys (`guard`: class P and
+    /// `pin.release-age-releases`, with an env or CLI layer) are exactly
+    /// the keys `guard_weakened` compares, in registry order.
     #[test]
     fn guard_checks_cover_the_guard_keys() {
         use keys::{Class, KEYS, Layers};
+        for k in KEYS.iter().filter(|k| k.class == Class::Guard) {
+            assert!(k.guard, "{} is class P", k.name);
+        }
         let want: Vec<&str> = KEYS
             .iter()
-            .filter(|k| k.class == Class::Guard)
+            .filter(|k| k.guard)
             .filter(|k| k.layers.has(Layers::ENV) || k.layers.has(Layers::CLI))
             .map(|k| k.name)
             .collect();
-        assert!(want.len() >= 7, "{want:?}");
+        assert!(want.len() >= 8, "{want:?}");
+        assert!(want.contains(&keys::name::PIN_RELEASE_AGE_RELEASES));
         let got: Vec<&str> = GUARD_CHECKS.iter().map(|c| c.name).collect();
         assert_eq!(got, want);
     }
@@ -2138,6 +2150,61 @@ mod tests {
                     "PIN_TOOLKIT_RELEASE_AGE_UNDATED",
                     name::PIN_RELEASE_AGE_UNDATED,
                 )],
+            ),
+            (
+                "env releases off while the age guard is on (L3)",
+                vec![
+                    (
+                        Origin::Repo,
+                        Layer {
+                            min_age_days: Some(7),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Env,
+                        Layer {
+                            releases: Some(false),
+                            ..l()
+                        },
+                    ),
+                ],
+                vec![w(
+                    "PIN_TOOLKIT_RELEASE_AGE_RELEASES",
+                    name::PIN_RELEASE_AGE_RELEASES,
+                )],
+            ),
+            (
+                "env releases off without an age guard",
+                vec![(
+                    Origin::Env,
+                    Layer {
+                        releases: Some(false),
+                        ..l()
+                    },
+                )],
+                vec![],
+            ),
+            (
+                "env releases off over a repo that already has it off",
+                vec![
+                    (
+                        Origin::Repo,
+                        Layer {
+                            min_age_days: Some(7),
+                            releases: Some(false),
+                            ..l()
+                        },
+                    ),
+                    (
+                        Origin::Env,
+                        Layer {
+                            releases: Some(false),
+                            ..l()
+                        },
+                    ),
+                ],
+                vec![],
             ),
             (
                 "accept-moved",

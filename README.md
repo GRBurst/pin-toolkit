@@ -804,14 +804,17 @@ later layer is the higher one.
 - An env value wins over the repository file (env is a higher layer). An
   env or CLI value of a supply-chain guard key (class P: `pin.min-age-days`,
   `pin.release-age-unknown`, `pin.release-age-undated`, `moved-tags.git-exact`,
-  `moved-tags.image-exact`, `moved-tags.floating`, `--accept-moved`) that is
+  `moved-tags.image-exact`, `moved-tags.floating`, `--accept-moved`; and
+  `pin.release-age-releases`, class L) that is
   weaker than the value the defaults and the config files give is named once
   on stderr, with the key and the variable or flag that set it, never the
   value: repo `image-exact = "block"` with `PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT=warn`
   prints
   `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT weakens moved-tags.image-exact below the defaults and config files`.
   Weaker is a lower `min-age-days`, `allow` instead of `block`, an action
-  lower in `block` > `warn` > `quiet`, `--accept-moved`, and for
+  lower in `block` > `warn` > `quiet`, `--accept-moved`,
+  `release-age-releases = false` over `true` while `min-age-days` is above
+  `0`, and for
   `release-age-undated` the value that lets an undated tag pass
   (`commit-date` when `release-age-unknown` is `block`, `unknown` when it
   is `allow`), but only when the pair of `release-age-unknown` and
@@ -821,8 +824,14 @@ later layer is the higher one.
   key, the flag wins and is the one named.
 - `pin.release-age-undated = "commit-date"` dates a GitLab tag that has
   no other date; `unknown` leaves it to `pin.release-age-unknown`.
-- `pin.release-age-releases = false` with `pin.release-age-unknown = "block"`:
-  GitLab versions without a date are blocked.
+- `pin.release-age-releases = false` drops the release dates: a GitLab tag
+  is then dated by its tagger date alone (annotated tags; the tag's author
+  sets it), else as `pin.release-age-undated` says. With
+  `pin.release-age-unknown = "block"` GitLab versions without a date are
+  blocked; with `allow` (the default) they pass the age guard. An env value
+  `false` over `true` is therefore named as a weakening (above) while
+  `pin.min-age-days` is above `0`, also when it follows the `releases: not
+  readable (403)` hint ([Release age guard](#release-age-guard)).
 - `pin.min-age-days = 0`: no age check, and no Releases API call.
 - `--only`/`--skip` with `plugins.<id>.run`: in all-plugins mode a compiled-in
   plugin runs only if `--only` (when given) names it, `--skip` does not name it,
@@ -1038,8 +1047,9 @@ with a short version of this section.
   release-age guard is off until `pin.min-age-days` is above `0`
   ([Release age guard](#release-age-guard)).
 - Environment variables reach every job of a CI pipeline. A run names on
-  stderr each environment variable or flag that sets a guard key (class P)
-  weaker than the defaults and the config files do — the key and the
+  stderr each environment variable or flag that sets a guard key (class P,
+  and `pin.release-age-releases`) weaker than the defaults and the config
+  files do — the key and the
   variable or flag, never the value — e.g.
   `pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT weakens moved-tags.git-exact below the defaults and config files`;
   `--accept-moved` is named the same way, for that run (see
@@ -1267,7 +1277,12 @@ components and includes.
   any other failure is `unresolved (releases: …)`, exit `1`. Turn it off
   with `[pin] release-age-releases = false` or
   `PIN_TOOLKIT_RELEASE_AGE_RELEASES=false`. An annotated tag without a
-  release is still dated by its tagger date alone.
+  release is still dated by its tagger date alone. Turning it off weakens
+  the guard (a backdated annotated tag passes, and under the default
+  `pin.release-age-unknown = "allow"` and `pin.release-age-undated =
+  "unknown"` a lightweight tag passes undated), so the variable is named on
+  stderr when it turns off what the defaults and files turn on and
+  `pin.min-age-days` is above `0` (see [Interactions](#interactions)).
 - **Other image hosts: `pin.release-age-unknown`.** Their age is unknown. With
   `allow` (the default) they update as without the guard. With `block`
   (`[pin] release-age-unknown = "block"` or `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN=block`)
