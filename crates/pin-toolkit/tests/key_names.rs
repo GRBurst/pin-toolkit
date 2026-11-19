@@ -1,7 +1,7 @@
 //! Old-name guard (plan K, §D.6, D118): the renamed config keys and
-//! environment variables must not survive in production sources or in the
-//! nix modules. Test modules and `tests/` are not scanned: they assert that
-//! the old names are rejected.
+//! environment variables must not survive in production sources, in the
+//! nix modules or in README.md. Test modules and `tests/` are not scanned:
+//! they assert that the old names are rejected.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ const SRC: &[&str] = &[
     "oci-digest",
 ];
 
-/// Extra patterns for the documentation-like files (nix, README).
+/// Extra patterns for the documentation-like files (nix, README.md).
 const DOCS: &[&str] = &[
     "release-age.",
     "git_exact",
@@ -74,8 +74,9 @@ fn hits(name: &str, text: &str, stop: Option<&str>, patterns: &[&str]) -> Vec<St
 }
 
 /// Every hit in `crates/*/src/**/*.rs` (up to the first column-0
-/// `#[cfg(test)]`) and `nix/*.nix` (whole file); counts of files read.
-fn scan(root: &Path) -> (Vec<String>, usize, usize) {
+/// `#[cfg(test)]`), `nix/*.nix` and `README.md` (whole files); counts of
+/// the Rust, nix and README files read.
+fn scan(root: &Path) -> (Vec<String>, usize, usize, usize) {
     let mut found = Vec::new();
     let mut src = Vec::new();
     let mut crates: Vec<_> = fs::read_dir(root.join("crates"))
@@ -100,14 +101,20 @@ fn scan(root: &Path) -> (Vec<String>, usize, usize) {
         let name = p.strip_prefix(root).unwrap().display().to_string();
         found.extend(hits(&name, &text, None, &both));
     }
-    (found, src.len(), nix.len())
+    let mut readme = 0;
+    if let Ok(text) = fs::read_to_string(root.join("README.md")) {
+        readme += 1;
+        found.extend(hits("README.md", &text, None, &both));
+    }
+    (found, src.len(), nix.len(), readme)
 }
 
 #[test]
 fn no_old_key_names() {
-    let (found, src, nix) = scan(&workspace());
+    let (found, src, nix, readme) = scan(&workspace());
     assert!(src >= 1, "no Rust source read: the guard is vacuous");
     assert!(nix >= 1, "no nix file read: the guard is vacuous");
+    assert_eq!(readme, 1, "README.md not read: the guard is vacuous");
     assert!(
         found.is_empty(),
         "old key names left (docs/plans/k-config-consolidation.md §D.6):\n{}",
