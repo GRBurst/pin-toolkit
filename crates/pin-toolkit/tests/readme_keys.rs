@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use pin_core::keys::{Class, Dflt, Kind, Key, Layers, Merge, KEYS};
+use pin_core::keys::{Class, Dflt, KEYS, Key, Kind, Layers, Merge};
 
 const README: &str = "../../README.md";
 const HEADER: &str = "| Key | Values | Default | Layers | Env | Flags | Merge | Class |";
@@ -165,7 +165,10 @@ fn readme_security_rows_are_the_sensitive_keys() {
         .filter(|k| matches!(k.class, Class::Credential | Class::Trust | Class::Leak))
         .map(|k| k.name)
         .collect();
-    assert!(!want.is_empty(), "no C/T/L keys: the check would be vacuous");
+    assert!(
+        !want.is_empty(),
+        "no C/T/L keys: the check would be vacuous"
+    );
 
     let mut got = BTreeSet::new();
     for line in &rows {
@@ -173,7 +176,10 @@ fn readme_security_rows_are_the_sensitive_keys() {
         let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
         assert_eq!(cells.len(), 5, "security row has 5 cells: {line}");
         let name = cells[0].trim_matches('`');
-        assert!(got.insert(name.to_string()), "duplicate security row: {name}");
+        assert!(
+            got.insert(name.to_string()),
+            "duplicate security row: {name}"
+        );
         let key = KEYS
             .iter()
             .find(|k| k.name == name)
