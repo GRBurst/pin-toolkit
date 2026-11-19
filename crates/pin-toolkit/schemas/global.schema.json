@@ -52,7 +52,9 @@
                 "ghu_",
                 "ghs_",
                 "ghr_",
-                "github_pat_"
+                "github_pat_",
+                "dckr_pat_",
+                "dckr_oat_"
               ]
             }
           },
@@ -102,7 +104,9 @@
                 "ghu_",
                 "ghs_",
                 "ghr_",
-                "github_pat_"
+                "github_pat_",
+                "dckr_pat_",
+                "dckr_oat_"
               ]
             },
             "username-env": {
@@ -126,7 +130,9 @@
                 "ghu_",
                 "ghs_",
                 "ghr_",
-                "github_pat_"
+                "github_pat_",
+                "dckr_pat_",
+                "dckr_oat_"
               ]
             }
           },

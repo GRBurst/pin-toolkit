@@ -3,8 +3,9 @@
 //! expects, never the value (orchestrator decisions 14/16): a token pasted
 //! into the wrong place must not reach stderr or a CI log.
 
-/// Prefixes of well-known token formats (GitLab, GitHub): a `*-env` value
-/// starting with one is a pasted secret, not a variable name (D106).
+/// Prefixes of well-known token formats (GitLab, GitHub, Docker Hub): a
+/// `*-env` value starting with one is a pasted secret, not a variable name
+/// (D106; Docker Hub: decision 20, security review L5).
 pub const SECRET_PREFIXES: &[&str] = &[
     "glpat-",
     "gldt-",
@@ -17,6 +18,8 @@ pub const SECRET_PREFIXES: &[&str] = &[
     "ghs_",
     "ghr_",
     "github_pat_",
+    "dckr_pat_",
+    "dckr_oat_",
 ];
 
 /// The longest accepted environment variable name (D106).
@@ -230,9 +233,13 @@ mod tests {
             "glpat-abc".to_string(),
             "ghp_0123456789abcdef".to_string(),
             "github_pat_x".to_string(),
+            // Docker Hub PAT/OAT (decision 20, security review L5): valid
+            // variable names when the random part has no `-`.
+            "dckr_pat_0123456789abcdefABCDEF".to_string(),
+            "dckr_oat_0123456789abcdefABCDEF".to_string(),
             long,
         ];
-        assert_eq!(SECRET_PREFIXES.len(), 11);
+        assert_eq!(SECRET_PREFIXES.len(), 13);
         secrets.extend(SECRET_PREFIXES.iter().map(|p| format!("{p}ABC")));
         for v in &secrets {
             assert!(looks_like_secret(v), "{v}");
