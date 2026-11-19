@@ -23,12 +23,11 @@ pub const COMPONENT: &str = "component";
 /// Kind id of classic `include:` project/ref mappings.
 pub const INCLUDE: &str = "include";
 
-/// Kind id of `oci://` Helm charts in script lines (C5). Not in [`KINDS`]
-/// until the kind is enabled (M7.T24).
+/// Kind id of `oci://` Helm charts in script lines (C5, needs Helm >= 3.18).
 pub const HELM_OCI: &str = "helm-oci";
 
 /// The reference kinds this plugin finds (all on by default).
-pub const KINDS: [KindSpec; 4] = [
+pub const KINDS: [KindSpec; 5] = [
     KindSpec {
         id: IMAGE,
         default_on: true,
@@ -48,6 +47,11 @@ pub const KINDS: [KindSpec; 4] = [
         id: INCLUDE,
         default_on: true,
         help: "include: project/ref mappings (C4)",
+    },
+    KindSpec {
+        id: HELM_OCI,
+        default_on: true,
+        help: "oci:// Helm charts in script lines (C5, Helm >= 3.18)",
     },
 ];
 

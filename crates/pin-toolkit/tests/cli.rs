@@ -157,6 +157,7 @@ fn gitlab_ci_defaults() -> &'static str {
             "plugins.gitlab-ci.kinds.service = true\n",
             "plugins.gitlab-ci.kinds.component = true\n",
             "plugins.gitlab-ci.kinds.include = true\n",
+            "plugins.gitlab-ci.kinds.helm-oci = true\n",
             "plugins.gitlab-ci.gitlab-hosts = []\n",
         )
     } else {

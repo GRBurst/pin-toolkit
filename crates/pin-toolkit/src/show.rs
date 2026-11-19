@@ -609,6 +609,7 @@ mod tests {
                 "plugins.gitlab-ci.kinds.service = true",
                 "plugins.gitlab-ci.kinds.component = true",
                 "plugins.gitlab-ci.kinds.include = true",
+                "plugins.gitlab-ci.kinds.helm-oci = true",
                 "plugins.gitlab-ci.gitlab-hosts = []",
             ]
         );
@@ -661,7 +662,7 @@ mod tests {
                 "plugins.gitlab-ci.kinds.service = true",
                 "plugins.gitlab-ci.kinds.component = true",
                 "plugins.gitlab-ci.kinds.include = true",
-                // Set, known, not compiled in yet: listed after the compiled kinds.
+                // Set: listed in KINDS order.
                 "plugins.gitlab-ci.kinds.helm-oci = false",
                 r#"plugins.gitlab-ci.gitlab-hosts = ["gitlab.example.com"]"#,
             ]
@@ -1087,6 +1088,7 @@ mod tests {
                 "plugins.gitlab-ci.kinds.service = true  # default",
                 "plugins.gitlab-ci.kinds.component = true  # default",
                 "plugins.gitlab-ci.kinds.include = true  # default",
+                "plugins.gitlab-ci.kinds.helm-oci = true  # default",
                 r#"plugins.gitlab-ci.gitlab-hosts = ["gitlab.example.com"]  # repo"#,
             ]
         );

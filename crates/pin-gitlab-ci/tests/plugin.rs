@@ -90,7 +90,7 @@ fn ids_kinds_and_files() {
     assert_eq!(as_dyn(&p), "gitlab-ci");
     assert_eq!(
         p.kinds().iter().map(|k| k.id).collect::<Vec<_>>(),
-        ["image", "service", "component", "include"]
+        ["image", "service", "component", "include", "helm-oci"]
     );
     assert!(p.kinds().iter().all(|k| k.default_on));
     assert_eq!(p.default_files(), &DEFAULT_FILES[..]);
@@ -2929,4 +2929,30 @@ async fn helm_moved_rows() {
         assert_eq!(f.reason.as_deref(), Some(reason.as_str()), "row {name}");
         assert_eq!(f.notice, notice, "row {name}");
     }
+}
+
+/// T24: `helm-oci` is a compiled default-on kind and selects like the others.
+#[test]
+fn helm_kind_selects_targets() {
+    let text = "j:\n  image: alpine:3.20\n  script:\n    - helm pull oci://ghcr.io/org/charts/app --version 1.0.0\n";
+    let p = GitlabCi;
+    let path = Path::new(".gitlab-ci.yml");
+    let on = KindSet::defaults(&KINDS);
+    assert_eq!(p.scan(path, text, &on).unwrap().len(), 2);
+    let mut no_helm = KindSet::defaults(&KINDS);
+    no_helm.set("helm-oci", false);
+    let targets = p.scan(path, text, &no_helm).unwrap();
+    assert_eq!(targets.len(), 1);
+    assert!(
+        !targets
+            .iter()
+            .any(|t| matches!(t, PinTarget::HelmOci { .. }))
+    );
+    let mut only_helm = KindSet::defaults(&KINDS);
+    for k in KINDS.iter().filter(|k| k.id != "helm-oci") {
+        only_helm.set(k.id, false);
+    }
+    let targets = p.scan(path, text, &only_helm).unwrap();
+    assert_eq!(targets.len(), 1);
+    assert!(matches!(targets[0], PinTarget::HelmOci { .. }));
 }

@@ -108,7 +108,7 @@ pub fn enable(eff: &Effective, mode: &Mode) -> Result<Plan, Fatal> {
 }
 
 /// `p`'s kinds (its defaults, then `plugins.<id>.kinds` for its compiled
-/// kinds; known kinds it does not have yet, e.g. `helm-oci`, are ignored),
+/// kinds; unknown kinds are ignored),
 /// its `ignore` patterns and its `image-paths` (M5b).
 pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
     let mut kinds = KindSet::defaults(p.kinds());
