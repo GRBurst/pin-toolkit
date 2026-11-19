@@ -13,6 +13,7 @@ let
       ../crates
       ../nix # crates/pin-toolkit/tests/key_names.rs scans nix/*.nix (D118)
       ../pin-ci-images.sh # oracle.rs `oracle_repo_root_has_script` (not env-gated)
+      ../README.md # readme_keys.rs (K.T22, D118)
     ];
   };
   args = {

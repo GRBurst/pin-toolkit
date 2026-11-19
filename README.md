@@ -267,10 +267,10 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--min-age-days <N>` | with `--update`, skip candidates younger than N days (`0` = off, the default; recommended `14`) |
 | `--accept-moved` | re-pin [moved tags](#moved-tags) this run even where the guard blocks them (`block` → `warn`; no env variable) |
 | `-v`, `--verbose` | also print quiet moved-tag notices on stderr (`pin-toolkit: note: …`); stdout is unchanged |
-| `--concurrency <N>` | max resolutions in flight per file (default `4`) |
-| `--tag-list-pages <N>` | max pages per tag list, `1`–`100000` (default `1000`; `limits.tag-list-pages`, global file, env and CLI only) |
-| `--tag-list-mib <N>` | max MiB of all pages of one tag list, `1`–`4096` (default `64`; `limits.tag-list-mib`) |
-| `--response-mib <N>` | max MiB per response body, `1`–`4096` (default `32`; `limits.response-mib`) |
+| `--concurrency <N>` | max resolutions in flight per file (default and bounds: [Settings reference](#settings-reference)) |
+| `--tag-list-pages <N>` | max pages per tag list (`limits.tag-list-pages`; default and bounds: [Settings reference](#settings-reference)) |
+| `--tag-list-mib <N>` | max MiB of all pages of one tag list (`limits.tag-list-mib`; default and bounds: [Settings reference](#settings-reference)) |
+| `--response-mib <N>` | max MiB per response body (`limits.response-mib`; default and bounds: [Settings reference](#settings-reference)) |
 | `--only <P,…>` | run only these plugins |
 | `--skip <P,…>` | do not run these plugins |
 | `--kind <P:K=on\|off>` | turn one kind on or off, repeatable (e.g. `--kind gitlab-ci:service=off`) |
@@ -711,26 +711,70 @@ hosts.registry.example.com.ca-file = /etc/ssl/certs/corp-ca.pem  # global
 Paths are shown relative to the current directory — in this example
 `$HOME` is the repository root itself.)
 
+### Settings reference
+
+Every key, its values, default, the layers that may set it, its environment
+variable and flags, its merge rule and its security class (C credential
+binding, T trust, L leak-capable, P supply-chain guard, R resource cap).
+Generated from `pin_core::keys::KEYS`; `crates/pin-toolkit/tests/readme_keys.rs`
+fails when this table and the registry differ. Layers: G global file,
+R repo file, E environment, C command line.
+
+<!-- keys:begin -->
+| Key | Values | Default | Layers | Env | Flags | Merge | Class |
+|---|---|---|---|---|---|---|---|
+| `json` | bool | false | G E C | `PIN_TOOLKIT_JSON` | `--json`, `--no-json` | last | - |
+| `concurrency` | 1..=256 | 4 | G E C | `PIN_TOOLKIT_CONCURRENCY` | `--concurrency` | last | R |
+| `gitlab-host` | host | `gitlab.com` | G E C | `PIN_TOOLKIT_GITLAB_HOST` | `--gitlab-host` | last | C |
+| `walk.gitignore` | bool | true | G R E C | `PIN_TOOLKIT_GITIGNORE` | `--gitignore`, `--no-gitignore` | last | - |
+| `limits.tag-list-pages` | 1..=100000 | 1000 | G E C | `PIN_TOOLKIT_TAG_LIST_PAGES` | `--tag-list-pages` | last | R |
+| `limits.tag-list-mib` | 1..=4096 | 64 | G E C | `PIN_TOOLKIT_TAG_LIST_MIB` | `--tag-list-mib` | last | R |
+| `limits.response-mib` | 1..=4096 | 32 | G E C | `PIN_TOOLKIT_RESPONSE_MIB` | `--response-mib` | last | R |
+| `limits.http-timeout-secs` | 1..=3600 | 30 | G E | `PIN_TOOLKIT_HTTP_TIMEOUT_SECS` | — | last | R |
+| `limits.helper-timeout-secs` | 1..=600 | 30 | G E | `PIN_TOOLKIT_HELPER_TIMEOUT_SECS` | — | last | R |
+| `limits.retry-attempts` | 1..=10 | 4 | G E | `PIN_TOOLKIT_RETRY_ATTEMPTS` | — | last | R |
+| `limits.retry-base-ms` | 1..=60000 | 1000 | G E | `PIN_TOOLKIT_RETRY_BASE_MS` | — | last | R |
+| `limits.retry-cap-ms` | 1..=600000 | 8000 | G E | `PIN_TOOLKIT_RETRY_CAP_MS` | — | last | R |
+| `limits.retry-budget-secs` | 0..=3600 | 60 | G E | `PIN_TOOLKIT_RETRY_BUDGET_SECS` | — | last | R |
+| `limits.retry-after-max-secs` | 0..=3600 | 30 | G E | `PIN_TOOLKIT_RETRY_AFTER_MAX_SECS` | — | last | R |
+| `hosts.<host>.kind` | gitlab\|helm-repo\|oci | — | G | — | — | replace | C |
+| `hosts.<host>.token-env` | env name | — | G | — | — | replace | C |
+| `hosts.<host>.username-env` | env name | — | G | — | — | replace | C |
+| `hosts.<host>.password-env` | env name | — | G | — | — | replace | C |
+| `hosts.<host>.ca-file` | absolute path | — | G | — | — | replace | T |
+| `pin.update` | bool | false | R E C | `PIN_TOOLKIT_UPDATE` | `--update`, `--no-update` | last | - |
+| `pin.update-major` | bool | false | R E C | `PIN_TOOLKIT_UPDATE_MAJOR` | `--update-major`, `--no-update-major` | last | - |
+| `pin.min-age-days` | 0..=4294967295 | 0 | R E C | `PIN_TOOLKIT_MIN_AGE_DAYS` | `--min-age-days` | last | P |
+| `pin.release-age-unknown` | allow\|block | `allow` | R E | `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN` | — | last | P |
+| `pin.release-age-releases` | bool | true | R E | `PIN_TOOLKIT_RELEASE_AGE_RELEASES` | — | last | L |
+| `pin.release-age-undated` | unknown\|commit-date | `unknown` | R E | `PIN_TOOLKIT_RELEASE_AGE_UNDATED` | — | last | P |
+| `moved-tags.git-exact` | block\|warn\|quiet | `block` | R E | `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT` | — | last | P |
+| `moved-tags.image-exact` | block\|warn\|quiet | `warn` | R E | `PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT` | — | last | P |
+| `moved-tags.floating` | block\|warn\|quiet | `quiet` | R E | `PIN_TOOLKIT_MOVED_TAGS_FLOATING` | — | last | P |
+| `moved-tags.rules` | rules | [] | R | — | — | replace | P |
+| `plugins.<id>.run` | bool | per plugin | R | — | — | last | - |
+| `plugins.<id>.files` | globs | per plugin | R | — | — | replace | - |
+| `plugins.<id>.ignore` | globs | [] | R | — | — | concat | - |
+| `plugins.<id>.kinds.<kind>` | bool | per kind | R C | — | `--kind` | per key | - |
+| `plugins.gitlab-ci.gitlab-hosts` | hosts | [] | R | — | — | replace | L |
+| `plugins.gitlab-ci.image-paths` | strings | [] | R C | — | `--image-path` | concat+dedup | - |
+| `plugins.helm.aliases.<name>` | URL | — | R | — | — | replace | L |
+| `version` | const 1 | 1 | G R | — | — | — | - |
+| `moved-tags.accept` | bool | false | C | — | `--accept-moved` | last | P |
+| `verbosity` | default\|verbose | `default` | E C | `PIN_TOOLKIT_VERBOSITY` | `--verbose` | last | - |
+| `debug` | bool | false | E C | `PIN_TOOLKIT_DEBUG` | `--debug` | last | L |
+| `config.repo-file` | path | .pin-toolkit.toml at the git root | E C | `PIN_TOOLKIT_CONFIG` | `--config` | last | T |
+| `config.global-file` | path | $XDG_CONFIG_HOME/pin-toolkit/config.toml | — | — | — | — | T |
+| `no-config` | bool | false | C | — | `--no-config` | — | - |
+| `only` | plugin ids | — | E C | `PIN_TOOLKIT_ONLY` | `--only` | last | - |
+| `skip` | plugin ids | — | E C | `PIN_TOOLKIT_SKIP` | `--skip` | last | - |
+| `dry-run` | bool | false | C | — | `--dry-run` | — | - |
+| `check` | bool | false | C | — | `--check` | — | - |
+| `repo-root` | bool | false | C | — | `--repo-root` | — | - |
+<!-- keys:end -->
+
 ### Environment
 
-| Variable | Setting | Values |
-|---|---|---|
-| `PIN_TOOLKIT_UPDATE`, `PIN_TOOLKIT_UPDATE_MAJOR`, `PIN_TOOLKIT_JSON` | `--update`, `--update-major`, `--json` | boolean: `1/0`, `true/false`, `yes/no`, `on/off` (any case) |
-| `PIN_TOOLKIT_MIN_AGE_DAYS` | `--min-age-days` | number |
-| `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN` | `release_age.unknown` | `allow`, `block` (any case) |
-| `PIN_TOOLKIT_RELEASE_AGE_RELEASES` | `release_age.releases` | boolean |
-| `PIN_TOOLKIT_RELEASE_AGE_UNDATED` | `release_age.undated` | `unknown`, `commit-date` (any case) |
-| `PIN_TOOLKIT_MOVED_GIT_EXACT`, `PIN_TOOLKIT_MOVED_IMAGE_EXACT`, `PIN_TOOLKIT_MOVED_FLOATING` | `moved_tags.git_exact`, `moved_tags.image_exact`, `moved_tags.floating` | `block`, `warn`, `quiet` (any case) |
-| `PIN_TOOLKIT_VERBOSITY` | `-v`/`--verbose` (not a config key) | `default`, `verbose` (any case) |
-| `PIN_TOOLKIT_CONCURRENCY` | `--concurrency` | number |
-| `PIN_TOOLKIT_TAG_LIST_PAGES` | `--tag-list-pages` (`limits.tag-list-pages`) | number, `1`–`100000` |
-| `PIN_TOOLKIT_TAG_LIST_MIB` | `--tag-list-mib` (`limits.tag-list-mib`) | number, `1`–`4096` |
-| `PIN_TOOLKIT_RESPONSE_MIB` | `--response-mib` (`limits.response-mib`) | number, `1`–`4096` |
-| `PIN_TOOLKIT_GITIGNORE` | `[walk] gitignore` (`--no-gitignore`) | boolean |
-| `PIN_TOOLKIT_ONLY`, `PIN_TOOLKIT_SKIP` | `--only`, `--skip` | comma list of plugin ids (as on the CLI) |
-| `PIN_TOOLKIT_GITLAB_HOST` | `--gitlab-host` | host |
-| `PIN_TOOLKIT_CONFIG` | repo config path (below `--config`) | path |
-| `PIN_TOOLKIT_DEBUG` | `--debug` (not a config key) | boolean |
 
 - An empty value counts as unset.
 - A bad value exits `2`: `PIN_TOOLKIT_UPDATE: expected a boolean (1/0, true/false, yes/no, on/off), got "maybe"`,
@@ -821,6 +865,25 @@ GitLab CI/CD *file* variable).
   are `certificate not valid for this host`, `certificate expired`,
   `certificate not valid yet`,
   `invalid certificate` and `handshake failed`.
+
+## Security
+
+<!-- security:begin -->
+| Key | What leaves the machine | To whom | Mitigation | Layers |
+|---|---|---|---|---|
+| `gitlab-host` | (K.T23) | (K.T23) | (K.T23) | G E C |
+| `hosts.<host>.kind` | (K.T23) | (K.T23) | (K.T23) | G |
+| `hosts.<host>.token-env` | (K.T23) | (K.T23) | (K.T23) | G |
+| `hosts.<host>.username-env` | (K.T23) | (K.T23) | (K.T23) | G |
+| `hosts.<host>.password-env` | (K.T23) | (K.T23) | (K.T23) | G |
+| `hosts.<host>.ca-file` | (K.T23) | (K.T23) | (K.T23) | G |
+| `pin.release-age-releases` | (K.T23) | (K.T23) | (K.T23) | R E |
+| `plugins.gitlab-ci.gitlab-hosts` | (K.T23) | (K.T23) | (K.T23) | R |
+| `plugins.helm.aliases.<name>` | (K.T23) | (K.T23) | (K.T23) | R |
+| `debug` | (K.T23) | (K.T23) | (K.T23) | E C |
+| `config.repo-file` | (K.T23) | (K.T23) | (K.T23) | E C |
+| `config.global-file` | (K.T23) | (K.T23) | (K.T23) | — |
+<!-- security:end -->
 
 ## Debugging (--debug)
 
