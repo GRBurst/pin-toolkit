@@ -165,6 +165,474 @@ pub struct Key {
     pub doc: &'static str,
 }
 
+/// The `name` of every registry row, for the texts that name a key.
+pub mod name {
+    pub const JSON: &str = "json";
+    pub const CONCURRENCY: &str = "concurrency";
+    pub const GITLAB_HOST: &str = "gitlab-host";
+    pub const WALK_GITIGNORE: &str = "walk.gitignore";
+    pub const LIMITS_TAG_LIST_PAGES: &str = "limits.tag-list-pages";
+    pub const LIMITS_TAG_LIST_MIB: &str = "limits.tag-list-mib";
+    pub const LIMITS_RESPONSE_MIB: &str = "limits.response-mib";
+    pub const LIMITS_HTTP_TIMEOUT_SECS: &str = "limits.http-timeout-secs";
+    pub const LIMITS_HELPER_TIMEOUT_SECS: &str = "limits.helper-timeout-secs";
+    pub const LIMITS_RETRY_ATTEMPTS: &str = "limits.retry-attempts";
+    pub const LIMITS_RETRY_BASE_MS: &str = "limits.retry-base-ms";
+    pub const LIMITS_RETRY_CAP_MS: &str = "limits.retry-cap-ms";
+    pub const LIMITS_RETRY_BUDGET_SECS: &str = "limits.retry-budget-secs";
+    pub const LIMITS_RETRY_AFTER_MAX_SECS: &str = "limits.retry-after-max-secs";
+    pub const HOSTS_KIND: &str = "hosts.<host>.kind";
+    pub const HOSTS_TOKEN_ENV: &str = "hosts.<host>.token-env";
+    pub const HOSTS_USERNAME_ENV: &str = "hosts.<host>.username-env";
+    pub const HOSTS_PASSWORD_ENV: &str = "hosts.<host>.password-env";
+    pub const HOSTS_CA_FILE: &str = "hosts.<host>.ca-file";
+    pub const PIN_UPDATE: &str = "pin.update";
+    pub const PIN_UPDATE_MAJOR: &str = "pin.update-major";
+    pub const PIN_MIN_AGE_DAYS: &str = "pin.min-age-days";
+    pub const PIN_RELEASE_AGE_UNKNOWN: &str = "pin.release-age-unknown";
+    pub const PIN_RELEASE_AGE_RELEASES: &str = "pin.release-age-releases";
+    pub const PIN_RELEASE_AGE_UNDATED: &str = "pin.release-age-undated";
+    /// The table (a prefix, no trailing dot; plan-review N1).
+    pub const MOVED_TAGS: &str = "moved-tags";
+    pub const MOVED_TAGS_GIT_EXACT: &str = "moved-tags.git-exact";
+    pub const MOVED_TAGS_IMAGE_EXACT: &str = "moved-tags.image-exact";
+    pub const MOVED_TAGS_FLOATING: &str = "moved-tags.floating";
+    pub const MOVED_TAGS_RULES: &str = "moved-tags.rules";
+    pub const PLUGINS_RUN: &str = "plugins.<id>.run";
+    pub const PLUGINS_FILES: &str = "plugins.<id>.files";
+    pub const PLUGINS_IGNORE: &str = "plugins.<id>.ignore";
+    pub const PLUGINS_KINDS: &str = "plugins.<id>.kinds.<kind>";
+    pub const GITLAB_CI_GITLAB_HOSTS: &str = "plugins.gitlab-ci.gitlab-hosts";
+    pub const GITLAB_CI_IMAGE_PATHS: &str = "plugins.gitlab-ci.image-paths";
+    pub const HELM_ALIASES: &str = "plugins.helm.aliases.<name>";
+    pub const VERSION: &str = "version";
+}
+
+/// Tables whose env names keep the table name before the leaf (D103):
+/// `moved-tags.git-exact` → `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT`.
+pub const PREFIXED_TABLES: &[&str] = &["moved-tags"];
+
+/// Keys whose first flag is not `--{leaf}` (§D.2).
+pub const FLAG_EXCEPTIONS: &[&str] = &[
+    "moved-tags.accept",
+    "verbosity",
+    "config.repo-file",
+    name::PLUGINS_KINDS,
+    name::GITLAB_CI_IMAGE_PATHS,
+];
+
+/// Keys whose env name is not built from the leaf (§D.2).
+pub const ENV_EXCEPTIONS: &[(&str, &str)] = &[];
+
+impl Key {
+    /// A row with class none, merge `Last`, shown as a value, no env, no
+    /// flags; the builders below set the rest.
+    const fn new(
+        name: &'static str,
+        kind: Kind,
+        default: Dflt,
+        layers: Layers,
+        doc: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            env: None,
+            flags: &[],
+            kind,
+            default,
+            layers,
+            class: Class::None,
+            merge: Merge::Last,
+            show: Show::Value,
+            doc,
+        }
+    }
+    const fn env(mut self, env: &'static str) -> Self {
+        self.env = Some(env);
+        self
+    }
+    const fn flags(mut self, flags: &'static [&'static str]) -> Self {
+        self.flags = flags;
+        self
+    }
+    const fn class(mut self, class: Class) -> Self {
+        self.class = class;
+        self
+    }
+    const fn merge(mut self, merge: Merge) -> Self {
+        self.merge = merge;
+        self
+    }
+    const fn show(mut self, show: Show) -> Self {
+        self.show = show;
+        self
+    }
+}
+
+const G: Layers = Layers::GLOBAL;
+const R: Layers = Layers::REPO;
+const E: Layers = Layers::ENV;
+const C: Layers = Layers::CLI;
+const GEC: Layers = G.or(E).or(C);
+const GE: Layers = G.or(E);
+const REC: Layers = R.or(E).or(C);
+const RE: Layers = R.or(E);
+const RC: Layers = R.or(C);
+
+const fn int(min: u64, max: u64) -> Kind {
+    Kind::Int { min, max }
+}
+
+const ACTIONS: &[&str] = &["block", "warn", "quiet"];
+const fn moved(
+    name: &'static str,
+    env: &'static str,
+    dflt: &'static str,
+    doc: &'static str,
+) -> Key {
+    Key::new(name, Kind::Enum(ACTIONS), Dflt::Str(dflt), RE, doc)
+        .env(env)
+        .class(Class::Guard)
+}
+
+const fn limit(
+    name: &'static str,
+    env: &'static str,
+    kind: Kind,
+    dflt: u64,
+    doc: &'static str,
+) -> Key {
+    Key::new(name, kind, Dflt::Int(dflt), GE, doc)
+        .env(env)
+        .class(Class::Resource)
+}
+
+/// Every key, in `--help`/`config show`/README order.
+pub static KEYS: &[Key] = &[
+    Key::new(
+        name::JSON,
+        Kind::Bool,
+        Dflt::Bool(false),
+        GEC,
+        "Print the report as JSON",
+    )
+    .env("PIN_TOOLKIT_JSON")
+    .flags(&["--json", "--no-json"]),
+    Key::new(
+        name::CONCURRENCY,
+        int(1, MAX_CONCURRENCY),
+        Dflt::Int(DEFAULT_CONCURRENCY),
+        GEC,
+        "Max resolutions in flight per file",
+    )
+    .env("PIN_TOOLKIT_CONCURRENCY")
+    .flags(&["--concurrency"])
+    .class(Class::Resource),
+    Key::new(
+        name::GITLAB_HOST,
+        Kind::Host,
+        Dflt::Str(DEFAULT_GITLAB_HOST),
+        GEC,
+        "Primary GitLab host (else the GITLAB_URI host, else CI_SERVER_HOST)",
+    )
+    .env("PIN_TOOLKIT_GITLAB_HOST")
+    .flags(&["--gitlab-host"])
+    .class(Class::Credential),
+    Key::new(
+        name::WALK_GITIGNORE,
+        Kind::Bool,
+        Dflt::Bool(true),
+        G.or(REC),
+        "Skip git-ignored files when walking directories",
+    )
+    .env("PIN_TOOLKIT_GITIGNORE")
+    .flags(&["--gitignore", "--no-gitignore"]),
+    Key::new(
+        name::LIMITS_TAG_LIST_PAGES,
+        int(1, MAX_TAG_LIST_PAGES as u64),
+        Dflt::Int(DEFAULT_TAG_LIST_PAGES as u64),
+        GEC,
+        "Max pages per tag list",
+    )
+    .env("PIN_TOOLKIT_TAG_LIST_PAGES")
+    .flags(&["--tag-list-pages"])
+    .class(Class::Resource),
+    Key::new(
+        name::LIMITS_TAG_LIST_MIB,
+        int(1, MAX_LIMIT_MIB as u64),
+        Dflt::Int(DEFAULT_TAG_LIST_MIB as u64),
+        GEC,
+        "Max MiB of all pages of one tag list",
+    )
+    .env("PIN_TOOLKIT_TAG_LIST_MIB")
+    .flags(&["--tag-list-mib"])
+    .class(Class::Resource),
+    Key::new(
+        name::LIMITS_RESPONSE_MIB,
+        int(1, MAX_LIMIT_MIB as u64),
+        Dflt::Int(DEFAULT_RESPONSE_MIB as u64),
+        GEC,
+        "Max MiB per response body",
+    )
+    .env("PIN_TOOLKIT_RESPONSE_MIB")
+    .flags(&["--response-mib"])
+    .class(Class::Resource),
+    limit(
+        name::LIMITS_HTTP_TIMEOUT_SECS,
+        "PIN_TOOLKIT_HTTP_TIMEOUT_SECS",
+        int(1, 3600),
+        DEFAULT_HTTP_TIMEOUT_SECS,
+        "Seconds per HTTP request",
+    ),
+    limit(
+        name::LIMITS_HELPER_TIMEOUT_SECS,
+        "PIN_TOOLKIT_HELPER_TIMEOUT_SECS",
+        int(1, 600),
+        DEFAULT_HELPER_TIMEOUT_SECS,
+        "Seconds per docker credential-helper call",
+    ),
+    limit(
+        name::LIMITS_RETRY_ATTEMPTS,
+        "PIN_TOOLKIT_RETRY_ATTEMPTS",
+        int(1, 10),
+        DEFAULT_RETRY_ATTEMPTS as u64,
+        "Attempts per request on 429/503, the first included",
+    ),
+    limit(
+        name::LIMITS_RETRY_BASE_MS,
+        "PIN_TOOLKIT_RETRY_BASE_MS",
+        int(1, 60_000),
+        DEFAULT_RETRY_BASE_MS,
+        "Backoff of the first retry in ms (before jitter)",
+    ),
+    limit(
+        name::LIMITS_RETRY_CAP_MS,
+        "PIN_TOOLKIT_RETRY_CAP_MS",
+        int(1, 600_000),
+        DEFAULT_RETRY_CAP_MS,
+        "Longest backoff in ms",
+    ),
+    limit(
+        name::LIMITS_RETRY_BUDGET_SECS,
+        "PIN_TOOLKIT_RETRY_BUDGET_SECS",
+        int(0, 3600),
+        DEFAULT_RETRY_BUDGET_SECS,
+        "Total retry wait per request in seconds",
+    ),
+    limit(
+        name::LIMITS_RETRY_AFTER_MAX_SECS,
+        "PIN_TOOLKIT_RETRY_AFTER_MAX_SECS",
+        int(0, 3600),
+        DEFAULT_RETRY_AFTER_MAX_SECS,
+        "Longest Retry-After honoured in seconds (longer gives up)",
+    ),
+    Key::new(
+        name::HOSTS_KIND,
+        Kind::Enum(&["gitlab", "helm-repo", "oci"]),
+        Dflt::Unset,
+        G,
+        "What the host serves",
+    )
+    .class(Class::Credential)
+    .merge(Merge::Replace),
+    Key::new(
+        name::HOSTS_TOKEN_ENV,
+        Kind::EnvName,
+        Dflt::Unset,
+        G,
+        "Env variable holding the GitLab token for this host (kind gitlab)",
+    )
+    .class(Class::Credential)
+    .merge(Merge::Replace),
+    Key::new(
+        name::HOSTS_USERNAME_ENV,
+        Kind::EnvName,
+        Dflt::Unset,
+        G,
+        "Env variable holding the username for this host (kind helm-repo)",
+    )
+    .class(Class::Credential)
+    .merge(Merge::Replace),
+    Key::new(
+        name::HOSTS_PASSWORD_ENV,
+        Kind::EnvName,
+        Dflt::Unset,
+        G,
+        "Env variable holding the password for this host (kind helm-repo)",
+    )
+    .class(Class::Credential)
+    .merge(Merge::Replace),
+    Key::new(
+        name::HOSTS_CA_FILE,
+        Kind::AbsPath,
+        Dflt::Unset,
+        G,
+        "Absolute path of a PEM CA bundle trusted for this host",
+    )
+    .class(Class::Trust)
+    .merge(Merge::Replace),
+    Key::new(
+        name::PIN_UPDATE,
+        Kind::Bool,
+        Dflt::Bool(false),
+        REC,
+        "Bump versioned references to the latest compatible stable tag",
+    )
+    .env("PIN_TOOLKIT_UPDATE")
+    .flags(&["--update", "--no-update"]),
+    Key::new(
+        name::PIN_UPDATE_MAJOR,
+        Kind::Bool,
+        Dflt::Bool(false),
+        REC,
+        "With pin.update, also allow a higher major version",
+    )
+    .env("PIN_TOOLKIT_UPDATE_MAJOR")
+    .flags(&["--update-major", "--no-update-major"]),
+    Key::new(
+        name::PIN_MIN_AGE_DAYS,
+        int(0, u32::MAX as u64),
+        Dflt::Int(0),
+        REC,
+        "With pin.update, skip candidates younger than N days (0 = off)",
+    )
+    .env("PIN_TOOLKIT_MIN_AGE_DAYS")
+    .flags(&["--min-age-days"])
+    .class(Class::Guard),
+    Key::new(
+        name::PIN_RELEASE_AGE_UNKNOWN,
+        Kind::Enum(&["allow", "block"]),
+        Dflt::Str("allow"),
+        RE,
+        "A candidate whose age is unknown: allow or block",
+    )
+    .env("PIN_TOOLKIT_RELEASE_AGE_UNKNOWN")
+    .class(Class::Guard),
+    Key::new(
+        name::PIN_RELEASE_AGE_RELEASES,
+        Kind::Bool,
+        Dflt::Bool(true),
+        RE,
+        "Ask the GitLab Releases API for release dates",
+    )
+    .env("PIN_TOOLKIT_RELEASE_AGE_RELEASES")
+    .class(Class::Leak),
+    Key::new(
+        name::PIN_RELEASE_AGE_UNDATED,
+        Kind::Enum(&["unknown", "commit-date"]),
+        Dflt::Str("unknown"),
+        RE,
+        "A git tag without a release date: unknown or its commit date",
+    )
+    .env("PIN_TOOLKIT_RELEASE_AGE_UNDATED")
+    .class(Class::Guard),
+    moved(
+        name::MOVED_TAGS_GIT_EXACT,
+        "PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT",
+        "block",
+        "A moved exact git tag: block, warn or quiet",
+    ),
+    moved(
+        name::MOVED_TAGS_IMAGE_EXACT,
+        "PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT",
+        "warn",
+        "A moved exact image tag: block, warn or quiet",
+    ),
+    moved(
+        name::MOVED_TAGS_FLOATING,
+        "PIN_TOOLKIT_MOVED_TAGS_FLOATING",
+        "quiet",
+        "A moved floating tag: block, warn or quiet",
+    ),
+    Key::new(
+        name::MOVED_TAGS_RULES,
+        Kind::Rules,
+        Dflt::Empty,
+        R,
+        "Ordered { match, action } rules on the full reference; the first match wins",
+    )
+    .class(Class::Guard)
+    .merge(Merge::Replace),
+    Key::new(
+        name::PLUGINS_RUN,
+        Kind::Bool,
+        Dflt::Doc("per plugin"),
+        R,
+        "Run this plugin",
+    ),
+    Key::new(
+        name::PLUGINS_FILES,
+        Kind::Globs,
+        Dflt::Doc("per plugin"),
+        R,
+        "The files this plugin reads",
+    )
+    .merge(Merge::Replace),
+    Key::new(
+        name::PLUGINS_IGNORE,
+        Kind::Globs,
+        Dflt::Empty,
+        R,
+        "Files this plugin skips",
+    )
+    .merge(Merge::Concat),
+    Key::new(
+        name::PLUGINS_KINDS,
+        Kind::Bool,
+        Dflt::Doc("per kind"),
+        RC,
+        "Turn one reference kind on or off",
+    )
+    .flags(&["--kind"])
+    .merge(Merge::PerKey),
+    Key::new(
+        name::GITLAB_CI_GITLAB_HOSTS,
+        Kind::Hosts,
+        Dflt::Empty,
+        R,
+        "More GitLab hosts whose includes resolve (anonymously unless bound in [hosts])",
+    )
+    .class(Class::Leak)
+    .merge(Merge::Replace),
+    Key::new(
+        name::GITLAB_CI_IMAGE_PATHS,
+        Kind::Strings,
+        Dflt::Empty,
+        RC,
+        "Image-valued keys to pin too",
+    )
+    .flags(&["--image-path"])
+    .merge(Merge::ConcatDedup),
+    Key::new(
+        name::HELM_ALIASES,
+        Kind::Url,
+        Dflt::Unset,
+        R,
+        "Repository URL of a Helm repository alias (@name)",
+    )
+    .class(Class::Leak)
+    .merge(Merge::Replace),
+    Key::new(
+        name::VERSION,
+        Kind::Const(1),
+        Dflt::Int(1),
+        G.or(R),
+        "Config file format version",
+    )
+    .merge(Merge::Never)
+    .show(Show::Hidden),
+];
+
+/// The registry row named `name`.
+pub fn get(name: &str) -> Option<&'static Key> {
+    KEYS.iter().find(|k| k.name == name)
+}
+
+/// The last dotted segment of a key name.
+pub fn leaf(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +673,159 @@ mod tests {
         assert_eq!(GitlabEnv::default().primary, DEFAULT_GITLAB_HOST);
         let none = GitlabEnv::from_vars(&BTreeMap::new(), None, BTreeSet::new()).unwrap();
         assert_eq!(none.primary, DEFAULT_GITLAB_HOST);
+    }
+
+    /// §D.1 rows 1–31: every key a file can set (literal criterion).
+    const FILE_KEYS: &[&str] = &[
+        "json",
+        "concurrency",
+        "gitlab-host",
+        "walk.gitignore",
+        "limits.tag-list-pages",
+        "limits.tag-list-mib",
+        "limits.response-mib",
+        "limits.http-timeout-secs",
+        "limits.helper-timeout-secs",
+        "limits.retry-attempts",
+        "limits.retry-base-ms",
+        "limits.retry-cap-ms",
+        "limits.retry-budget-secs",
+        "limits.retry-after-max-secs",
+        "hosts.<host>.kind",
+        "hosts.<host>.token-env",
+        "hosts.<host>.username-env",
+        "hosts.<host>.password-env",
+        "hosts.<host>.ca-file",
+        "pin.update",
+        "pin.update-major",
+        "pin.min-age-days",
+        "pin.release-age-unknown",
+        "pin.release-age-releases",
+        "pin.release-age-undated",
+        "moved-tags.git-exact",
+        "moved-tags.image-exact",
+        "moved-tags.floating",
+        "moved-tags.rules",
+        "plugins.<id>.run",
+        "plugins.<id>.files",
+        "plugins.<id>.ignore",
+        "plugins.<id>.kinds.<kind>",
+        "plugins.gitlab-ci.gitlab-hosts",
+        "plugins.gitlab-ci.image-paths",
+        "plugins.helm.aliases.<name>",
+        "version",
+    ];
+
+    /// The non-vacuity guard of every property over `KEYS`.
+    fn non_vacuous() {
+        assert!(KEYS.len() >= 31, "KEYS has {} rows", KEYS.len());
+    }
+
+    #[test]
+    fn file_keys_are_the_renamed_set() {
+        let file = Layers::GLOBAL.or(Layers::REPO);
+        let got: BTreeSet<&str> = KEYS
+            .iter()
+            .filter(|k| k.layers.0 & file.0 != 0)
+            .map(|k| k.name)
+            .collect();
+        assert_eq!(got, FILE_KEYS.iter().copied().collect::<BTreeSet<_>>());
+    }
+
+    fn kebab(seg: &str) -> bool {
+        let template = ["<host>", "<id>", "<kind>", "<name>"].contains(&seg);
+        let word = |w: &str| {
+            !w.is_empty()
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        };
+        template || seg.split('-').all(word)
+    }
+
+    #[test]
+    fn names_are_kebab_and_unique() {
+        non_vacuous();
+        let mut seen = BTreeSet::new();
+        for k in KEYS {
+            assert!(k.name.split('.').all(kebab), "not kebab-case: {}", k.name);
+            assert!(seen.insert(k.name), "duplicate: {}", k.name);
+        }
+    }
+
+    /// The leaf an env name is built from (D103).
+    fn env_leaf(name: &str) -> String {
+        let (table, leaf) = name.rsplit_once('.').unwrap_or(("", name));
+        if PREFIXED_TABLES.contains(&table) {
+            format!("{table}-{leaf}")
+        } else {
+            leaf.to_string()
+        }
+    }
+
+    #[test]
+    fn env_follows_leaf_rule() {
+        non_vacuous();
+        for k in KEYS
+            .iter()
+            .filter(|k| !ENV_EXCEPTIONS.iter().any(|(n, _)| *n == k.name))
+        {
+            if let Some(env) = k.env {
+                let want = format!(
+                    "PIN_TOOLKIT_{}",
+                    env_leaf(k.name).replace('-', "_").to_ascii_uppercase()
+                );
+                assert_eq!(env, want, "{}", k.name);
+            }
+        }
+        for (name, env) in ENV_EXCEPTIONS {
+            assert_eq!(get(name).map(|k| k.env), Some(Some(*env)), "{name}");
+        }
+    }
+
+    #[test]
+    fn envs_are_unique() {
+        non_vacuous();
+        let mut seen = BTreeSet::new();
+        for env in KEYS.iter().filter_map(|k| k.env) {
+            assert!(seen.insert(env), "duplicate: {env}");
+        }
+    }
+
+    #[test]
+    fn flags_follow_leaf_rule() {
+        non_vacuous();
+        for k in KEYS.iter().filter(|k| !k.flags.is_empty()) {
+            if !FLAG_EXCEPTIONS.contains(&k.name) {
+                assert_eq!(k.flags[0], format!("--{}", leaf(k.name)), "{}", k.name);
+            }
+            if k.kind == Kind::Bool && k.flags.len() == 2 {
+                assert_eq!(k.flags[1], format!("--no-{}", leaf(k.name)), "{}", k.name);
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_fit_their_kind() {
+        non_vacuous();
+        for k in KEYS {
+            match (k.kind, k.default) {
+                (Kind::Int { min, max }, Dflt::Int(d)) => {
+                    assert!(
+                        min <= d && d <= max,
+                        "{}: {d} outside {min}..={max}",
+                        k.name
+                    )
+                }
+                (Kind::Int { .. }, d) => panic!("{}: Int with default {d:?}", k.name),
+                (Kind::Enum(values), Dflt::Str(d)) => {
+                    assert!(values.contains(&d), "{}: {d}", k.name)
+                }
+                (Kind::Enum(_), Dflt::Unset) => {}
+                (Kind::Enum(_), d) => panic!("{}: Enum with default {d:?}", k.name),
+                (Kind::Bool, Dflt::Bool(_) | Dflt::Doc(_)) => {}
+                (Kind::Bool, d) => panic!("{}: Bool with default {d:?}", k.name),
+                _ => {}
+            }
+        }
     }
 }
