@@ -1152,8 +1152,9 @@ async fn read_capped_body(
     {
         if body.len() + chunk.len() > limits.response_bytes() {
             return Err(RegError::Unresolved(format!(
-                "{what}: response larger than {} MiB (limits.response-mib)",
-                limits.response_mib
+                "{what}: response larger than {} MiB ({})",
+                limits.response_mib,
+                crate::keys::name::LIMITS_RESPONSE_MIB
             )));
         }
         body.extend_from_slice(&chunk);
