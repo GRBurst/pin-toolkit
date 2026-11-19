@@ -4,10 +4,11 @@
 //! pinned, D94), not `decide_image`.
 
 use crate::oci::ChartRef;
-use crate::oci::chart::{chart_versions, highest_stable, tag_of};
+use crate::oci::chart::{chart_versions, highest_stable, stable_versions, tag_of, version_of};
 use crate::oci::registry::RegError;
 use crate::report::Notice;
-use crate::run::Ctx;
+use crate::run::{AgePolicy, Ctx};
+use crate::ver::docker;
 
 /// What to do with one chart reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,10 +54,42 @@ pub async fn decide_chart(
         return tagless(ctx, c).await;
     };
     let digest = ctx.oci_chart_digest(c, tag).await.map_err(inner)?;
-    if c.digest.as_deref() == Some(digest.as_str()) {
+    // A pinned digest that differs is a moved tag (T23 adds the verdict).
+    let stale = c.digest.as_deref().is_some_and(|old| old != digest);
+    let version = version_of(tag);
+    if ctx.update.enabled && docker::parse(&version).is_some() {
+        let tags = ctx
+            .oci_tags(&c.image_ref(None))
+            .await
+            .map_err(|e| format!("tag list: {e}"))?;
+        let cands = stable_versions(&chart_versions(&tags));
+        if let Some(p) = docker::pick_latest_stable(&version, &cands, ctx.update.allow_major)
+            && p != version
+        {
+            // Charts carry no dates: a guard that needs them blocks the bump
+            // (the non-Hub image rule). An age block never hides a moved tag:
+            // a stale digest falls through to the re-pin below.
+            let age_blocked =
+                ctx.update.min_age_days > 0 && ctx.update.unknown_age == AgePolicy::Block;
+            if !age_blocked {
+                let digest = ctx.oci_chart_digest(c, &tag_of(&p)).await.map_err(inner)?;
+                return Ok(ChartDecision::Update {
+                    version: p,
+                    digest,
+                    note: None,
+                });
+            }
+            if !stale {
+                return Ok(ChartDecision::Skip(format!(
+                    "release age unknown ({}; release_age.unknown = block)",
+                    c.host
+                )));
+            }
+        }
+    }
+    if c.digest.is_some() && !stale {
         return Ok(ChartDecision::Current);
     }
-    // A pinned digest that differs is a moved tag: re-pin (T23 adds the verdict).
     Ok(ChartDecision::Pin {
         tag: None,
         digest,

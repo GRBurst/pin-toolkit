@@ -4,8 +4,10 @@
 
 use std::collections::HashMap;
 
+use pin_core::oci::chart::{chart_versions, stable_versions, version_of};
 use pin_core::oci::{ChartDecision, ChartRef, RegistryClient, decide_chart, manifest_digest};
-use pin_core::run::{Ctx, ResolverEnv, UpdatePolicy};
+use pin_core::run::{AgePolicy, Ctx, ResolverEnv, UpdatePolicy};
+use pin_core::ver::docker;
 use sha2::{Digest as _, Sha256};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -74,7 +76,31 @@ async fn server() -> MockServer {
     mount_repo(&s, "app", &APP_TAGS).await;
     mount_repo(&s, "lib", &["0.1.0"]).await;
     mount_repo(&s, "nostable", &["1.0.0-rc.1", "latest"]).await;
+    mount_hostile(&s).await;
     s
+}
+
+/// §G.3 `hostile` (plan review L7): only `1.0.0` and `2.0.0` are strict
+/// semver. The tag list names the hostile texts; manifests exist for the
+/// strict tags and `v9.9.9` (what a lenient filter would pick).
+async fn mount_hostile(s: &MockServer) {
+    let tags = [
+        "1.0.0",
+        "2.0.0",
+        "v9.9.9",
+        "9.9.9 #c",
+        "9.9.9\n- x",
+        "10.0.0'",
+        "${X}",
+    ];
+    mount_repo(s, "hostile", &["1.0.0", "2.0.0", "v9.9.9"]).await;
+    Mock::given(method("GET"))
+        .and(path("/v2/org/charts/hostile/tags/list"))
+        .and(query_param("n", "1000"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"tags": tags})))
+        .with_priority(1)
+        .mount(s)
+        .await;
 }
 
 fn ctx(s: &MockServer, update: UpdatePolicy) -> Ctx {
@@ -206,4 +232,200 @@ async fn update_off_never_lists_tags() {
         paths.iter().all(|p| !p.ends_with("/tags/list")),
         "{paths:?}"
     );
+}
+
+// ---- update branch (T8) ----
+
+fn update(allow_major: bool) -> UpdatePolicy {
+    UpdatePolicy {
+        enabled: true,
+        allow_major,
+        ..Default::default()
+    }
+}
+
+fn aged(unknown: AgePolicy) -> UpdatePolicy {
+    UpdatePolicy {
+        min_age_days: 14,
+        unknown_age: unknown,
+        ..update(false)
+    }
+}
+
+fn bump(n: &str, version: &str) -> ChartDecision {
+    ChartDecision::Update {
+        version: version.to_string(),
+        digest: d(n, version),
+        note: None,
+    }
+}
+
+fn is_n_n_n(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// P11 (plan review L7): server text reaches a file only as `N.N.N` from
+/// `stable_versions` or as a digest computed locally from the served body.
+/// `resolved` = the OCI tag the caller asked for (the digest of a `Pin`
+/// without a tag).
+fn assert_written(n: &str, resolved: Option<&str>, got: &ChartDecision) {
+    match got {
+        ChartDecision::Pin { tag, digest, .. } => {
+            if let Some(t) = tag {
+                assert!(is_n_n_n(t), "{t}");
+            }
+            let served = tag.as_deref().or(resolved).expect("a pin names its tag");
+            assert_eq!(*digest, d(n, served));
+        }
+        ChartDecision::Update {
+            version, digest, ..
+        } => {
+            assert!(is_n_n_n(version), "{version}");
+            assert_eq!(*digest, d(n, version));
+        }
+        ChartDecision::Current | ChartDecision::Skip(_) => {}
+    }
+}
+
+/// §G.3 update table: (cur tag, allow_major, expected: `Some(version)` =
+/// update, `None` = pin), and whether the tag list is requested.
+#[tokio::test]
+async fn update_table() {
+    let rows: [(&str, bool, Option<&str>, bool); 14] = [
+        ("0.9.0", false, None, true),
+        ("0.9.0", true, Some("2.0.0"), true),
+        ("1.0.0", false, Some("1.2.0"), true),
+        ("1.1.0", false, Some("1.2.0"), true),
+        ("1.2.0", false, None, true),
+        ("1.2.0", true, Some("2.0.0"), true),
+        ("2.0.0", false, None, true),
+        ("2.0.0", true, None, true),
+        ("1.3.0-rc.1", false, None, true),
+        ("1.3.0-rc.1", true, None, true),
+        ("1.1.1_build.5", false, None, false),
+        ("1.1.1_build.5", true, None, false),
+        ("latest", false, None, false),
+        ("latest", true, None, false),
+    ];
+    for (cur, allow_major, want, lists) in rows {
+        let s = server().await;
+        let c = chart("app", Some(cur), None);
+        let got = decide_chart(&ctx(&s, update(allow_major)), &c, Some(cur)).await;
+        let expected = match want {
+            Some(v) => bump("app", v),
+            None => pin(None, d("app", cur)),
+        };
+        assert_eq!(got, Ok(expected), "{cur} allow_major={allow_major}");
+        assert_written("app", Some(cur), got.as_ref().unwrap());
+        let listed = requested_paths(&s)
+            .await
+            .iter()
+            .any(|p| p.ends_with("/tags/list"));
+        assert_eq!(listed, lists, "{cur}: tag list requested");
+    }
+}
+
+/// P6: the decision is `pick_latest_stable` over `stable_versions(
+/// chart_versions(tags))`, derived from `ver::docker` and the T3 functions.
+#[tokio::test]
+async fn update_matches_pick_latest_stable() {
+    let all: Vec<String> = APP_TAGS.iter().map(|t| t.to_string()).collect();
+    let cands = stable_versions(&chart_versions(&all));
+    for tag in APP_TAGS {
+        for allow_major in [false, true] {
+            let cur = version_of(tag);
+            let expected = match docker::parse(&cur) {
+                None => pin(None, d("app", tag)),
+                Some(_) => match docker::pick_latest_stable(&cur, &cands, allow_major) {
+                    Some(p) if p != cur => bump("app", &p),
+                    _ => pin(None, d("app", tag)),
+                },
+            };
+            let s = server().await;
+            let c = chart("app", Some(tag), None);
+            let got = decide_chart(&ctx(&s, update(allow_major)), &c, Some(tag)).await;
+            assert_eq!(got, Ok(expected), "{tag} allow_major={allow_major}");
+        }
+    }
+}
+
+/// D94: a pinned chart is bumped too (images never are).
+#[tokio::test]
+async fn update_bumps_a_pinned_chart() {
+    let s = server().await;
+    let c = chart("app", Some("1.0.0"), Some(&d("app", "1.0.0")));
+    let got = decide_chart(&ctx(&s, update(false)), &c, Some("1.0.0")).await;
+    assert_eq!(got, Ok(bump("app", "1.2.0")));
+}
+
+/// No timestamps for charts: `release_age.unknown = block` skips the bump.
+#[tokio::test]
+async fn update_age_unknown_block_skips() {
+    let s = server().await;
+    let c = chart("app", Some("1.0.0"), None);
+    let got = decide_chart(&ctx(&s, aged(AgePolicy::Block)), &c, Some("1.0.0")).await;
+    assert_eq!(
+        got,
+        Ok(ChartDecision::Skip(
+            "release age unknown (ghcr.io; release_age.unknown = block)".to_string()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn update_age_unknown_allow_updates() {
+    let s = server().await;
+    let c = chart("app", Some("1.0.0"), None);
+    let got = decide_chart(&ctx(&s, aged(AgePolicy::Allow)), &c, Some("1.0.0")).await;
+    assert_eq!(got, Ok(bump("app", "1.2.0")));
+}
+
+#[tokio::test]
+async fn update_no_newer_repins() {
+    let s = server().await;
+    let c = chart("lib", Some("0.1.0"), None);
+    let got = decide_chart(&ctx(&s, update(false)), &c, Some("0.1.0")).await;
+    assert_eq!(got, Ok(pin(None, d("lib", "0.1.0"))));
+}
+
+#[tokio::test]
+async fn update_build_metadata_current_is_not_bumped() {
+    let s = server().await;
+    let c = chart("app", Some("1.1.1_build.5"), None);
+    let got = decide_chart(&ctx(&s, update(true)), &c, Some("1.1.1_build.5")).await;
+    assert_eq!(got, Ok(pin(None, d("app", "1.1.1_build.5"))));
+    let paths = requested_paths(&s).await;
+    assert!(
+        paths.iter().all(|p| !p.ends_with("/tags/list")),
+        "{paths:?}"
+    );
+}
+
+/// A stale pinned digest is a moved tag: an age block never hides it (plan
+/// review M1, M4b-3 D82) - the re-pin happens, not the age skip.
+#[tokio::test]
+async fn update_age_blocked_stale_digest_repins() {
+    let s = server().await;
+    let c = chart("app", Some("1.0.0"), Some(&zeros()));
+    let got = decide_chart(&ctx(&s, aged(AgePolicy::Block)), &c, Some("1.0.0")).await;
+    assert_eq!(got, Ok(pin(None, d("app", "1.0.0"))));
+}
+
+/// L7: a hostile tag list never reaches a file except as a strict `N.N.N`.
+#[tokio::test]
+async fn hostile_tags_never_written() {
+    let s = server().await;
+    let tagless = chart("hostile", None, None);
+    let got = decide_chart(&ctx(&s, Default::default()), &tagless, None).await;
+    assert_eq!(got, Ok(pin(Some("2.0.0"), d("hostile", "2.0.0"))));
+    assert_written("hostile", None, got.as_ref().unwrap());
+
+    let c = chart("hostile", Some("1.0.0"), None);
+    let got = decide_chart(&ctx(&s, update(true)), &c, Some("1.0.0")).await;
+    assert_eq!(got, Ok(bump("hostile", "2.0.0")));
+    assert_written("hostile", Some("1.0.0"), got.as_ref().unwrap());
 }
