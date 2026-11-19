@@ -191,7 +191,8 @@ impl ImagePaths {
 }
 
 /// What one plugin plans in a file: the enabled kinds, the `ignore`
-/// patterns and the `image-paths` (M2). No `Default` (review-1 N1): the default would be an empty
+/// patterns, the `image-paths` (M2) and the helm tag digest option (D143).
+/// No `Default` (review-1 N1): the default would be an empty
 /// `KindSet` that scans nothing, so a `..Default::default()` would silently
 /// disable every kind. Build one with [`From<KindSet>`] instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,15 +200,21 @@ pub struct Selection {
     pub kinds: KindSet,
     pub ignore: RefPatterns,
     pub image_paths: ImagePaths,
+    /// helm's tag digest option: an image map without a digest key gets the
+    /// digest appended to its tag (O2). Read by the helm plugin only. (The
+    /// key's name joins this doc via `keys::name` once the key exists.)
+    pub tag_digest: bool,
 }
 
 impl From<KindSet> for Selection {
-    /// `kinds`, nothing ignored, no image paths.
+    /// `kinds`, nothing ignored, no image paths, `tag_digest` on (the O2
+    /// default).
     fn from(kinds: KindSet) -> Self {
         Self {
             kinds,
             ignore: RefPatterns::default(),
             image_paths: ImagePaths::default(),
+            tag_digest: true,
         }
     }
 }
@@ -378,6 +385,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D143: `tag_digest` is on unless a plugin's options turn it off.
+    #[test]
+    fn selection_from_kinds_defaults_tag_digest_on() {
+        assert!(Selection::from(KindSet::defaults(&[])).tag_digest);
+    }
 
     #[test]
     fn kindset_defaults_contains_set() {

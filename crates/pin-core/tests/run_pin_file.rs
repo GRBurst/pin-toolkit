@@ -510,6 +510,7 @@ async fn ignored_targets_have_no_row_and_no_resolve() {
         kinds: KindSet::defaults(&KINDS),
         ignore: RefPatterns::new(["r1".to_string()]),
         image_paths: ImagePaths::default(),
+        tag_digest: true,
     };
     let rows = pin_file(&fake, &ctx(), &p, &sel, &opts(4)).await.unwrap();
     assert_eq!(rows, want);
@@ -529,6 +530,7 @@ async fn plan_passes_selection_to_scan_selected() {
         kinds: KindSet::defaults(&KINDS),
         ignore: RefPatterns::default(),
         image_paths: paths.clone(),
+        tag_digest: true,
     };
     let spy = Spy {
         seen: std::cell::RefCell::new(None),
@@ -542,6 +544,7 @@ async fn plan_passes_selection_to_scan_selected() {
         kinds: KindSet::default(),
         ignore: RefPatterns::default(),
         image_paths: ImagePaths::default(),
+        tag_digest: true,
     };
     assert!(
         fake.plan(&ctx(), &p, TEXT, &off, 1)

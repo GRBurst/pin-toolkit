@@ -129,6 +129,8 @@ pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
                 .flat_map(|pl| pl.image_paths.iter().map(String::as_str)),
         )
         .expect("image-paths are validated when the config loads"),
+        // the key comes with the helm plugin's table (T17)
+        tag_digest: true,
     }
 }
 
