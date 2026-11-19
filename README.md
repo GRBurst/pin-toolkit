@@ -503,6 +503,14 @@ Details: [Components & includes](#components--includes).
 - a stray one-word comment after a pinned SHA (`# TODO`) still fails,
   and the reason now says why.
 
+**Behaviour changes (M7).** The `helm-oci` kind is on by default, so
+existing repos gain targets: every `helm … oci://` script line is read.
+Such a repo can see its `--check` gate turn red (exit `1`) on its first
+run, and a `pin` run rewrites helm lines that need Helm ≥ 3.18 in the job
+image (see [Helm charts in scripts](#helm-charts-in-scripts-helm-oci)).
+To keep the old behaviour, opt out with `kinds = { helm-oci = false }` in
+the config or `--kind gitlab-ci:helm-oci=off`.
+
 ## Configuration
 
 Settings come from five layers, each overriding the one before:
