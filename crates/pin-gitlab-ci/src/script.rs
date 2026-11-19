@@ -113,8 +113,9 @@ pub(crate) fn is_script_path(p: &[PathSeg]) -> bool {
 
 /// The `(host, path)` of every literal `helm push` destination in a script
 /// scalar (D97): `oci://` stripped, a trailing `/` trimmed, split at the
-/// first `/` (`path` is `""` for a registry root), `host` lowercased (D99). Value level: no map is
-/// needed, so a push inside an unmappable scalar counts too.
+/// first `/` (`path` is `""` for a registry root), `host` lowercased (D99).
+/// Value level: no map is needed, so a push inside an unmappable scalar counts
+/// too.
 pub(crate) fn push_dests(s: &ScalarRef) -> Vec<(String, String)> {
     if !is_script_path(&s.path) || !s.value.contains("helm") || !s.value.contains("oci://") {
         return Vec::new();

@@ -607,3 +607,7 @@ Applied in fix-up commits on m7: L1 (`oci_chart_digest` refuses a non-`tag_ok` t
 - After K lands: rebase m7 onto it and build the T8 text from `pin_core::keys::name::PIN_RELEASE_AGE_UNKNOWN` (K plan, open-for-main 10).
 - L3 (review t16–t22): parent-prefix skip kept by design; README limitation in T27.
 - N4 (review t16–t22), for T27 README limitations: `helm cm-push`, `oras push`, `sudo helm push` and `bash -c "helm push …"` are not detected as pushes.
+
+### Fix spot-check notes (orchestrator)
+
+Spot-check of the `M7.final:` fixes (.superpowers/sdd/2026-11-14-m7/fix-review-final.md): merge. Open, non-blocking: no test for a pinned row under `--update` with a non-editable `--version` that also carries a moved-tag note (the `"; "` join of reasons); a `--version` on a YAML-folded next line (no `\`) would be a false red in the test harness `check_lines` (no fixture has it). Harness now guards `r.line >= 1`.

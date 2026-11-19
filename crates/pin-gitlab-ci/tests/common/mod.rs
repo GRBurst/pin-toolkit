@@ -693,7 +693,9 @@ pub fn check_lines(o: &str, e: &str, results: &[Row]) -> Result<Vec<Option<Inser
             .collect();
         let reach: Vec<&Row> = results
             .iter()
-            .filter(|r| r.line <= i + 1 && (r.line == i + 1 || continues(r.line, i + 1)))
+            .filter(|r| {
+                r.line >= 1 && r.line <= i + 1 && (r.line == i + 1 || continues(r.line, i + 1))
+            })
             .collect();
         let swaps = helm_version_swaps(&reach);
         out.push(
