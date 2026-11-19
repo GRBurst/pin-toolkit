@@ -94,6 +94,44 @@ impl fmt::Display for ChartRef {
     }
 }
 
+/// Helm's "fixed version, no tag listing": Masterminds `NewVersion` (lenient)
+/// parses it: `^v?N(\.N(\.N)?)?(-PRE)?(\+BUILD)?$`, N = `[0-9]+`, PRE/BUILD =
+/// dot-separated `[0-9A-Za-z-]+`. Everything else (ranges, `latest`, empty) is
+/// a constraint Helm resolves through the tag list.
+pub fn is_helm_exact(v: &str) -> bool {
+    let v = v.strip_prefix('v').unwrap_or(v);
+    let (v, build) = match v.split_once('+') {
+        Some((v, b)) => (v, Some(b)),
+        None => (v, None),
+    };
+    let (core, pre) = match v.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (v, None),
+    };
+    let nums = core.split('.').count() <= 3 && core.split('.').all(is_digits);
+    nums && pre.is_none_or(idents_ok) && build.is_none_or(idents_ok)
+}
+
+fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Dot-separated `[0-9A-Za-z-]+` identifiers.
+fn idents_ok(s: &str) -> bool {
+    s.split('.')
+        .all(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+/// The OCI tag Helm requests for version `v`: `+` is not a tag character.
+pub fn tag_of(v: &str) -> String {
+    v.replace('+', "_")
+}
+
+/// The version of an OCI chart tag (`_` -> `+`, as Helm's `Tags()`).
+pub fn version_of(tag: &str) -> String {
+    tag.replace('_', "+")
+}
+
 fn host_ok(host: &str) -> bool {
     let (h, port) = match host.rsplit_once(':') {
         Some((h, p)) => (h, Some(p)),
@@ -259,6 +297,60 @@ mod tests {
         for s in accepted() {
             let c = ChartRef::parse(&s).unwrap();
             assert_eq!(c.image_ref(None).api_repo(), c.repo, "{s}");
+        }
+    }
+
+    /// §G.2: exact vs range.
+    #[test]
+    fn helm_exact_table() {
+        let exact = [
+            "1.2.3",
+            "v1.2.3",
+            "1.2",
+            "1",
+            "1.2.3-rc.1",
+            "1.2.3+b.5",
+            "0.2.1-1a2b3c4d",
+            "0.0.0-SNAPSHOT",
+        ];
+        for v in exact {
+            assert!(is_helm_exact(v), "exact {v}");
+        }
+        let ranges = [
+            "~1.2",
+            "^1",
+            ">=1.0.0",
+            ">=1.0 <2",
+            "1.x",
+            "1.2.*",
+            "*",
+            "1.0.0 - 2.0.0",
+            "1 || 2",
+            "",
+            "latest",
+        ];
+        for v in ranges {
+            assert!(!is_helm_exact(v), "range {v}");
+        }
+    }
+
+    /// P9: `version_of∘tag_of = id` on `_`-free versions; a tag has no `+`.
+    #[test]
+    fn tag_mapping_roundtrips() {
+        let exact = [
+            "1.2.3",
+            "v1.2.3",
+            "1.2",
+            "1.2.3-rc.1",
+            "1.2.3+b.5",
+            "0.2.1-1a2b3c4d",
+            "1.1.1+build.5",
+        ];
+        for v in exact {
+            assert!(is_helm_exact(v) && !v.contains('_'), "{v}");
+            let t = tag_of(v);
+            assert!(!t.contains('+'), "{v} -> {t}");
+            assert_eq!(version_of(&t), v);
         }
     }
 }
