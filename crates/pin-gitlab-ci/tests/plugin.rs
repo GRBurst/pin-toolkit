@@ -2093,6 +2093,15 @@ async fn fake_chart_repos_answer_like_ghcr() {
     );
 }
 
+/// A scratch directory removed when dropped, also while a test unwinds (N2).
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// T19: `pin_once` refuses a literal chart on a host the fakes do not serve
 /// (as it does for images); a templated chart host is not checked.
 #[tokio::test]
@@ -2102,6 +2111,7 @@ async fn pin_once_panics_on_an_unmapped_chart_host() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!(".tmp/unmapped-chart-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    let _scratch = Scratch(dir.clone());
     let p = dir.join("ci.yml");
     std::fs::write(
         &p,
