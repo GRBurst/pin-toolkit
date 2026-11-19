@@ -176,11 +176,18 @@ pub fn merge_release_dates(
     }
 }
 
-/// Fill unknown dates from `date` (D84's opt-in commit date); known dates
-/// are kept.
-pub fn fill_dates(tags: &mut [(String, Option<i64>)], date: impl Fn(&str) -> Option<i64>) {
-    for t in tags.iter_mut().filter(|t| t.1.is_none()) {
-        t.1 = date(&t.0);
+/// Fill unknown dates from `dates` (D84's opt-in commit date), position
+/// by position: the i-th date belongs to the i-th entry (one pass, no
+/// lookup by name, final review L3); known dates are kept, entries beyond
+/// `dates` stay unknown.
+pub fn fill_dates(
+    tags: &mut [(String, Option<i64>)],
+    dates: impl IntoIterator<Item = Option<i64>>,
+) {
+    for (t, d) in tags.iter_mut().zip(dates) {
+        if t.1.is_none() {
+            t.1 = d;
+        }
     }
 }
 
@@ -482,7 +489,7 @@ mod tests {
         for fill in fills {
             let before = dated_set();
             let mut after = before.clone();
-            fill_dates(&mut after, fill);
+            fill_dates(&mut after, before.iter().map(|(n, _)| fill(n)));
             assert_eq!(after.len(), before.len());
             for ((n, b), (n2, a)) in before.iter().zip(&after) {
                 assert_eq!(n, n2);
@@ -492,5 +499,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Final review L3: the dates are positional (one pass, no lookup by
+    /// name), so a name listed twice takes each entry's own date; a short
+    /// date list leaves the rest unknown.
+    #[test]
+    fn fill_dates_is_positional() {
+        let mut tags = vec![
+            ("1.0.0".to_string(), None),
+            ("1.0.0".to_string(), None),
+            ("1.1.0".to_string(), Some(NOW)),
+            ("1.2.0".to_string(), None),
+        ];
+        fill_dates(&mut tags, [Some(1), Some(2), Some(3)]);
+        let got: Vec<Option<i64>> = tags.iter().map(|t| t.1).collect();
+        assert_eq!(got, [Some(1), Some(2), Some(NOW), None]);
     }
 }

@@ -195,11 +195,8 @@ async fn decide_ref(
             merge_release_dates(&mut dated, |n| rel.get(n).copied());
         }
         if update.min_age_days > 0 && update.undated == Undated::CommitDate {
-            fill_dates(&mut dated, |n| {
-                tags.iter()
-                    .find(|t| t.name == n)
-                    .and_then(|t| t.committed_unix)
-            });
+            // `dated` is `tags` in order: positional (final review L3).
+            fill_dates(&mut dated, tags.iter().map(|t| t.committed_unix));
         }
         let label = host.unwrap_or(ctx.gitlab_primary());
         match pick_dated(cur.version, &dated, update, ctx.now_unix, label) {
