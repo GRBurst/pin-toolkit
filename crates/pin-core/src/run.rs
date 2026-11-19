@@ -141,7 +141,7 @@ impl Default for GitlabEnv {
     /// Primary `gitlab.com`, no other host, no token.
     fn default() -> Self {
         Self {
-            primary: "gitlab.com".to_string(),
+            primary: crate::keys::DEFAULT_GITLAB_HOST.to_string(),
             hosts: BTreeSet::new(),
             gitlab_token: None,
             ci_job_token: None,
@@ -262,7 +262,7 @@ impl GitlabEnv {
             .filter(|p| !p.is_empty())
             .or_else(|| uri_host.map(str::to_string))
             .or_else(|| ci_server_host.clone())
-            .unwrap_or_else(|| "gitlab.com".to_string());
+            .unwrap_or_else(|| crate::keys::DEFAULT_GITLAB_HOST.to_string());
         Ok(Self {
             primary: normalise_host(&primary),
             hosts: hosts.iter().map(|h| normalise_host(h)).collect(),
@@ -565,9 +565,9 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            tag_list_pages: 1000,
-            tag_list_mib: 64,
-            response_mib: 32,
+            tag_list_pages: crate::keys::DEFAULT_TAG_LIST_PAGES,
+            tag_list_mib: crate::keys::DEFAULT_TAG_LIST_MIB,
+            response_mib: crate::keys::DEFAULT_RESPONSE_MIB,
         }
     }
 }

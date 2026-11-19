@@ -9,6 +9,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use crate::keys;
+
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 pub(crate) mod http;
 pub mod tls;
@@ -31,11 +33,11 @@ pub struct RetryPolicy {
 impl Default for RetryPolicy {
     fn default() -> Self {
         Self {
-            max_attempts: 4,
-            max_retry_after: Duration::from_secs(30),
-            budget: Duration::from_secs(60),
-            base: Duration::from_secs(1),
-            cap: Duration::from_secs(8),
+            max_attempts: keys::DEFAULT_RETRY_ATTEMPTS,
+            max_retry_after: Duration::from_secs(keys::DEFAULT_RETRY_AFTER_MAX_SECS),
+            budget: Duration::from_secs(keys::DEFAULT_RETRY_BUDGET_SECS),
+            base: Duration::from_millis(keys::DEFAULT_RETRY_BASE_MS),
+            cap: Duration::from_millis(keys::DEFAULT_RETRY_CAP_MS),
         }
     }
 }

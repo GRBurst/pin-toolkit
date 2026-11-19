@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::run::{AgePolicy, Limits, Undated, UpdatePolicy};
 
@@ -18,15 +19,12 @@ pub mod env;
 pub mod global;
 pub mod repo;
 
-/// The default `--concurrency`.
-pub const DEFAULT_CONCURRENCY: usize = 4;
+/// The default `--concurrency` (the registry's, as `usize`).
+pub const DEFAULT_CONCURRENCY: usize = keys::DEFAULT_CONCURRENCY as usize;
 
-/// The largest `limits.tag-list-pages` (the built-in default is
-/// [`Limits::default`]'s, in pin-core).
-pub const MAX_TAG_LIST_PAGES: u32 = 100_000;
-
-/// The largest `limits.tag-list-mib` and `limits.response-mib`.
-pub const MAX_LIMIT_MIB: u32 = 4096;
+/// The largest `limits.tag-list-pages` and the largest `limits.tag-list-mib`
+/// and `limits.response-mib` (the registry's bounds, `pin_core::keys`).
+pub use pin_core::keys::{MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES};
 
 /// One `[limits]` value (global key, env variable or CLI flag, all named
 /// as given): an integer from 1 to `max`, or the message to exit 2 with.

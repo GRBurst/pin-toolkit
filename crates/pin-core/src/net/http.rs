@@ -178,13 +178,13 @@ pub(crate) fn refused_redirect(kind: Redirects, resp: &reqwest::Response) -> Str
         .unwrap_or_default()
 }
 
-/// The client builder for registry and GitLab clients: 30 s timeout, the
-/// redirect policy of `kind`, no `Referer` on a followed redirect, the
-/// run's TLS trust `tls` (F3). A build error is `"http client: {e}"`.
+/// The client builder for registry and GitLab clients: the default timeout
+/// (`keys::DEFAULT_HTTP_TIMEOUT_SECS`), the redirect policy of `kind`, no
+/// `Referer` on a followed redirect, the run's TLS trust `tls` (F3). A build error is `"http client: {e}"`.
 pub(crate) fn client(kind: Redirects, tls: &Tls) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .use_preconfigured_tls(tls.rustls())
-        .timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(crate::keys::DEFAULT_HTTP_TIMEOUT_SECS))
         .referer(false)
         .redirect(reqwest::redirect::Policy::custom(move |a| {
             let prev = a.previous().last().cloned();
