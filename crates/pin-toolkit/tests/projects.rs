@@ -800,4 +800,44 @@ mod gitlab {
         assert_eq!(keys(&nested), keys(&alone));
         assert!(!keys(&nested).contains(&"helm".to_string()), "{nested}");
     }
+
+    /// §G.2 tree P11: loose G with repo c whose config turns
+    /// `walk.gitignore` off and whose `.gitignore` names a CI file.
+    fn p11(name: &str) -> std::path::PathBuf {
+        let g = group(name);
+        git(&g, &["c"]);
+        write(&g, "c/.gitlab-ci.yml", ALPINE);
+        write(&g, "c/.gitignore", "ignored.gitlab-ci.yml\n");
+        write(&g, "c/ignored.gitlab-ci.yml", ALPINE);
+        let off = "version = 1\n[walk]\ngitignore = false\n";
+        write(&g, "c/.pin-toolkit.toml", off);
+        g
+    }
+
+    /// PT-P11 (P §5.3, PD4, D172): a nested project's `walk.gitignore`
+    /// does not re-walk it; one warning says so. Inside c it applies.
+    #[tokio::test]
+    async fn nested_gitignore_warns() {
+        let f = start_fakes().await;
+        let g = p11("proj-p11");
+        let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(rows(&out.stdout), ["c/.gitlab-ci.yml:1"]);
+        assert_eq!(rows_of(&json(&out), "c/.gitlab-ci.yml")[0][2], "pinned");
+        let want = "pin-toolkit: warning: project c: walk.gitignore = false from its config \
+                    does not apply in a run started in .; run inside it\n";
+        assert_eq!(out.stderr, want);
+        let out = run_group(&g.join("c"), &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let both = [".gitlab-ci.yml:1", "ignored.gitlab-ci.yml:1"];
+        assert_eq!(rows(&out.stdout), both);
+        let v = json(&out);
+        let statuses = v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| &r["status"]);
+        assert!(statuses.clone().all(|s| s == "pinned"), "{v}");
+        assert!(!out.stderr.contains("does not apply"), "{}", out.stderr);
+    }
 }

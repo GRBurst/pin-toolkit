@@ -278,6 +278,11 @@ async fn run_mode(
             out.stderr.push_str(&foreign_warning(loaded));
         }
     }
+    out.stderr.push_str(&projects::gitignore_warnings(
+        &projects,
+        &root,
+        opts.gitignore,
+    ));
     // Every project's routes and moved-tag guard before any network
     // (P §5.8, D180).
     let projects::Preparation {

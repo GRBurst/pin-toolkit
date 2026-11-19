@@ -11,6 +11,7 @@ use globset::GlobSet;
 use pin_core::keys;
 use pin_core::moved::MovedPolicy;
 use pin_core::report::{ErrorEntry, ProjectReport, Summary};
+use pin_core::term::escape;
 
 use crate::Process;
 use crate::cli::{Cli, Mode};
@@ -165,6 +166,26 @@ pub fn reports(projects: &[Project], mut reported: BTreeMap<&Path, Summary>) -> 
         })
     };
     projects.iter().filter_map(report).collect()
+}
+
+/// D172 (P §5.3, PD4): one warning per project other than the start
+/// (root `start_root`) whose own `walk.gitignore` differs from `used`, the
+/// value the run's one walk used; displays escaped. No re-walk.
+pub fn gitignore_warnings(projects: &[Project], start_root: &Path, used: bool) -> String {
+    let start = projects.iter().find(|p| p.root == start_root);
+    let start = escape(&start.expect("the start project is collected").display);
+    let warning = |p: &Project| {
+        let own = p.loaded.as_ref().ok()?.eff.gitignore;
+        (p.root != start_root && own != used).then(|| {
+            format!(
+                "pin-toolkit: warning: project {}: {} = {own} from its config does not apply \
+                 in a run started in {start}; run inside it\n",
+                escape(&p.display),
+                keys::name::WALK_GITIGNORE
+            )
+        })
+    };
+    projects.iter().filter_map(warning).collect()
 }
 
 /// The plugin ids of the report (D176, review M3): those of the start
