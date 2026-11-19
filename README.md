@@ -805,7 +805,9 @@ later layer is the higher one.
 - `pin.min-age-days = 0`: no age check, and no Releases API call.
 - `--only`/`--skip` with `plugins.<id>.run`: in all-plugins mode a compiled-in
   plugin runs only if `--only` (when given) names it, `--skip` does not name it,
-  **and** its `run` is not `false`. `--only` does not override `run = false`,
+  **and** its `run` is not `false`. `--only` does not override `run = false`
+  (the run says so once on stderr, exit unaffected:
+  `pin-toolkit: note: plugin gitlab-ci is named by --only/PIN_TOOLKIT_ONLY but plugins.gitlab-ci.run = false: nothing ran for it`),
   and `--skip` wins over `--only`. If no plugin is left, the run does nothing
   and exits `0` (`pinned: 0, …`). To run a plugin with `run = false`, use its
   subcommand (`pin-toolkit gitlab-ci`): a subcommand or alias ignores `run` and

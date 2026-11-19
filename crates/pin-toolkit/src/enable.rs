@@ -36,7 +36,8 @@ fn not_in_build(id: &str) -> Fatal {
 /// (T-D11); in `Mode::Plugins` (the listing that explains a run) an `only`
 /// id that is not compiled in is a notice instead (M5d final L3). In
 /// `Mode::All`, a config table for a known plugin that is not compiled in
-/// (unless `run = false`) gives a notice, never an error.
+/// (unless `run = false`) gives a notice, never an error, and so does an
+/// `only` id whose `plugins.<id>.run` is `false` (it does not run).
 pub fn enable(eff: &Effective, mode: &Mode) -> Result<Plan, Fatal> {
     let mut notices = Vec::new();
     let ids: Vec<&'static str> = match *mode {
@@ -70,6 +71,14 @@ pub fn enable(eff: &Effective, mode: &Mode) -> Result<Plan, Fatal> {
                 ));
             }
             if *mode == Mode::All {
+                // Decision 21 (c): `only` cannot override `run = false`.
+                for id in only.into_iter().flatten() {
+                    if eff.plugins.get(id).and_then(|p| p.run) == Some(false) {
+                        notices.push(format!(
+                            "note: plugin {id} is named by --only/PIN_TOOLKIT_ONLY but plugins.{id}.run = false: nothing ran for it"
+                        ));
+                    }
+                }
                 for (id, pl) in &eff.plugins {
                     if compiled_plugin(id).is_none() && pl.run != Some(false) {
                         notices.push(format!("skipped (plugin {id} not in this build)"));

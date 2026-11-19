@@ -247,6 +247,43 @@ async fn run_false_disables_but_subcommand_runs() {
     );
 }
 
+/// Decision 21 (c), docs review N4: `--only`/`PIN_TOOLKIT_ONLY` naming a
+/// plugin whose config has `run = false` runs nothing for it and says so
+/// once on stderr; the exit code is unchanged. Without `only` there is no
+/// note.
+#[cfg(feature = "gitlab-ci")]
+#[tokio::test]
+async fn only_a_run_false_plugin_notes_it() {
+    let root = repo("enable-only-run-false");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[plugins.gitlab-ci]\nrun = false\n",
+    );
+    let note = "pin-toolkit: note: plugin gitlab-ci is named by --only/PIN_TOOLKIT_ONLY \
+                but plugins.gitlab-ci.run = false: nothing ran for it\n";
+    type Row<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a str);
+    let rows: [Row; 4] = [
+        (&["pin-toolkit", "--only", "gitlab-ci"], &[], note),
+        (&["pin-toolkit"], &[("PIN_TOOLKIT_ONLY", "gitlab-ci")], note),
+        (&["pin-toolkit", "--only", "gitlab-ci", "--json"], &[], note),
+        (&["pin-toolkit"], &[], ""),
+    ];
+    for (argv, vars, want) in rows {
+        let out = run_in(&root, argv, vars).await;
+        assert_eq!(
+            (out.code, out.stderr.as_str()),
+            (0, want),
+            "{argv:?} {vars:?}"
+        );
+        assert!(!out.stdout.contains("nothing ran"), "{argv:?}");
+    }
+    let eff = load_in(&root, &root, &["pin-toolkit", "--only", "gitlab-ci"], &[]).unwrap();
+    let plan = enable(&eff, &Mode::All).unwrap();
+    assert_eq!(plan.ids(), Vec::<&str>::new());
+    assert_eq!(plan.notices.len(), 1, "{:?}", plan.notices);
+}
+
 #[cfg(feature = "gitlab-ci")]
 #[tokio::test]
 async fn only_and_subcommand_rules() {
