@@ -86,6 +86,23 @@ pub async fn run_group(
     execute(p, tune).await
 }
 
+/// [`run_group`] with the owner check of loose roots' config files
+/// replaced by `owned` (D178 seam).
+pub async fn run_group_seamed(
+    cwd: &Path,
+    argv: &[&str],
+    vars: &[(&str, &str)],
+    tune: impl FnOnce(&mut ResolverEnv),
+    owned: fn(&Path) -> bool,
+) -> Output {
+    let p = Process {
+        git_ceiling: Some(ceiling()),
+        owner_check: Some(owned),
+        ..process(cwd, argv, vars)
+    };
+    execute(p, tune).await
+}
+
 /// The process of `argv` in `cwd` with the env map `vars`, no seams.
 fn process(cwd: &Path, argv: &[&str], vars: &[(&str, &str)]) -> Process {
     Process {
@@ -93,6 +110,7 @@ fn process(cwd: &Path, argv: &[&str], vars: &[(&str, &str)]) -> Process {
         env: env(vars),
         cwd: cwd.to_path_buf(),
         git_ceiling: None,
+        owner_check: None,
     }
 }
 

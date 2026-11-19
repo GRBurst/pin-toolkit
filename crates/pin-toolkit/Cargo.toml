@@ -27,6 +27,10 @@ ignore = { workspace = true }
 globset = { workspace = true }
 schemars = { workspace = true }
 
+# D178: the loose-root config owner check (`config::owned_by_current_user`).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
 [dev-dependencies]
 pin-core = { workspace = true, features = ["oci", "gitlab", "yaml", "test-support"] }
 pin-gitlab-ci = { workspace = true }

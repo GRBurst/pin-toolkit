@@ -32,6 +32,9 @@ saphyr-parser = "0.3.3"
 toml = "0.9"
 ignore = "0.4"
 globset = "0.4"
+# D178: the effective uid for the loose-root config owner check (safe API,
+# already in Cargo.lock through tempfile; unix only).
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
 regex = "1"
 # `config schema` (K, D115): JSON Schema structure from the serde types.
 schemars = "1"

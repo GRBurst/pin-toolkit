@@ -39,6 +39,7 @@ fn load_in(
         env: env(vars),
         cwd: cwd.to_path_buf(),
         git_ceiling: None,
+        owner_check: None,
     };
     let (cli, _) = parse(&p.args).unwrap();
     load(&p, root, &cli)

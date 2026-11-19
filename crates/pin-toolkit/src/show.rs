@@ -425,6 +425,7 @@ mod tests {
             layers,
             env_primary: false,
             ignored_gitlab_host: None,
+            ignored_repo_file: None,
         }
     }
 

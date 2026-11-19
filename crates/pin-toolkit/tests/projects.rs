@@ -41,6 +41,7 @@ async fn ceiling_makes_a_loose_folder() {
 fn from_os_has_no_seams() {
     let p = pin_toolkit::Process::from_os().unwrap();
     assert!(p.git_ceiling.is_none());
+    assert!(p.owner_check.is_none());
 }
 
 /// D162, review L3: `GIT_CEILING_DIRECTORIES` does not reach the seam.
@@ -118,6 +119,7 @@ mod gitlab {
     use super::*;
 
     use crate::common::{Fakes, gitlab_client, start_fakes};
+    use crate::support::run_group_seamed;
 
     const ALPINE: &str = "image: alpine:3.20\n";
     const IGNORE_ALPINE: &str = "version = 1\n[plugins.gitlab-ci]\nignore = [\"alpine*\"]\n";
@@ -495,5 +497,80 @@ mod gitlab {
         let out = run_group(&g, &argv, &[], tune(&f)).await;
         assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
         assert!(f.registry.received_requests().await.unwrap().is_empty());
+    }
+
+    const FOREIGN: &str = "pin-toolkit: warning: .pin-toolkit.toml: not owned by the current user; ignored (a config file outside a git repository must be)\n";
+
+    /// Loose G holding a config ignoring `alpine*` and a CI file with it.
+    fn foreign_tree(name: &str) -> std::path::PathBuf {
+        let g = group(name);
+        write(&g, ".pin-toolkit.toml", IGNORE_ALPINE);
+        write(&g, "x.gitlab-ci.yml", ALPINE);
+        g
+    }
+
+    /// D178 (P §6.4 owner part): a loose root's config file the current
+    /// user does not own is ignored with one warning, in a run and in
+    /// `config show`; the real check reads the test's own file.
+    #[tokio::test]
+    async fn foreign_loose_root_config_is_ignored() {
+        let f = start_fakes().await;
+        let g = foreign_tree("proj-foreign");
+        let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| false).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, FOREIGN));
+        assert_eq!(rows(&out.stdout), ["x.gitlab-ci.yml:1"]);
+        let show = ["pin-toolkit", "config", "show"];
+        let out = run_group_seamed(&g, &show, &[], |_| {}, |_| false).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, FOREIGN));
+        let none = "# config.repo-file = \"none\"\n";
+        assert!(out.stdout.contains(none), "{}", out.stdout);
+        let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+        assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
+    }
+
+    /// D178: a git root's config file is never owner-checked.
+    #[tokio::test]
+    async fn foreign_check_spares_git_roots() {
+        let f = start_fakes().await;
+        let a = foreign_tree("proj-foreign-git");
+        std::fs::create_dir_all(a.join(".git")).unwrap();
+        let out = run_group_seamed(&a, &DRY_JSON, &[], tune(&f), |_| false).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+        assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
+    }
+
+    /// D178: the folder of an explicit file outside every repository is a
+    /// loose root: its foreign config file is ignored.
+    #[tokio::test]
+    async fn foreign_explicit_folder_config_is_ignored() {
+        let f = start_fakes().await;
+        let g = group("proj-foreign-explicit");
+        git(&g, &["a"]);
+        write(&g, "loose/.pin-toolkit.toml", IGNORE_ALPINE);
+        write(&g, "loose/x.gitlab-ci.yml", ALPINE);
+        let argv = [
+            "pin-toolkit",
+            "--json",
+            "--dry-run",
+            "../loose/x.gitlab-ci.yml",
+        ];
+        let out = run_group_seamed(&g.join("a"), &argv, &[], tune(&f), |_| false).await;
+        let want = FOREIGN.replace(" .pin-toolkit.toml", " ../loose/.pin-toolkit.toml");
+        assert_eq!((out.code, out.stderr.as_str()), (0, want.as_str()));
+        assert_eq!(rows(&out.stdout), ["../loose/x.gitlab-ci.yml:1"]);
+    }
+
+    /// D178: a `--config` file is the user's choice: never owner-checked.
+    #[tokio::test]
+    async fn named_config_is_never_owner_checked() {
+        let f = start_fakes().await;
+        let g = group("proj-foreign-named");
+        write(&g, "cfg.toml", IGNORE_ALPINE);
+        write(&g, "x.gitlab-ci.yml", ALPINE);
+        let argv = ["pin-toolkit", "--json", "--dry-run", "--config", "cfg.toml"];
+        let out = run_group_seamed(&g, &argv, &[], tune(&f), |_| false).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+        assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
     }
 }

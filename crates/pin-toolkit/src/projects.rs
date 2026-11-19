@@ -217,6 +217,7 @@ mod tests {
             env: Default::default(),
             cwd: cwd.to_path_buf(),
             git_ceiling: None,
+            owner_check: None,
         };
         (p, cli)
     }

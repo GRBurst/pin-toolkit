@@ -157,6 +157,7 @@ fn main_with_writes_lines_live() {
         env: Default::default(),
         cwd: root,
         git_ceiling: None,
+        owner_check: None,
     });
     assert!(out.stdout.contains("unresolved"), "{}", out.stdout);
     assert!(!out.stderr.contains("debug:"), "{}", out.stderr);

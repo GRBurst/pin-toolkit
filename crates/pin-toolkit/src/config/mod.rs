@@ -398,6 +398,9 @@ pub struct Loaded {
     /// The global file's `gitlab-host`, dropped from its layer because
     /// `CI_SERVER_HOST` is set (decision 20, security review M1).
     pub ignored_gitlab_host: Option<String>,
+    /// A loose root's config file not owned by the current user, as shown
+    /// in messages: ignored, no repo layer (D178).
+    pub ignored_repo_file: Option<String>,
 }
 
 /// The highest layer in `layers` (lowest first) where `set` holds, or
@@ -669,6 +672,36 @@ pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
     })
 }
 
+/// The current user owns `path` (D178; M-G's P §6.4 check reuses it):
+/// on Unix the file's uid is the effective uid (a symlink is followed, so
+/// the content's owner counts); elsewhere always.
+pub fn owned_by_current_user(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let euid = rustix::process::geteuid().as_raw();
+        std::fs::metadata(path).is_ok_and(|m| m.uid() == euid)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        true
+    }
+}
+
+/// D178: a loose root's (no `.git` entry) own config file the current
+/// user does not own (`p.owner_check`, else [`owned_by_current_user`]),
+/// as shown in messages. Never with `--no-config` or a named file, never
+/// at a git root.
+fn foreign_root_file(p: &Process, run: &RunConfig, root: &Path, cli: &Cli) -> Option<String> {
+    if cli.opts.no_config || run.named.is_some() || root.join(".git").exists() {
+        return None;
+    }
+    let file = root.join(REPO_FILE);
+    let owned = p.owner_check.unwrap_or(owned_by_current_user);
+    (file.is_file() && !owned(&file)).then(|| crate::walk::shown(&p.cwd, &file))
+}
+
 /// One project's configuration: the run-level layers of `run` with the
 /// repository layer of the project at `root` — the named file if any,
 /// else `<root>/.pin-toolkit.toml` if it exists, none with `--no-config`.
@@ -681,8 +714,10 @@ pub fn load_project(
     root: &Path,
     cli: &Cli,
 ) -> Result<Loaded, ErrorEntry> {
+    let ignored_repo_file = foreign_root_file(p, run, root, cli);
     let repo = match &run.named {
         Some(named) => Some(named.clone()),
+        None if ignored_repo_file.is_some() => None,
         None => root_layer(p, root, cli)?,
     };
     let repo_file = repo.as_ref().map(|(shown, _)| shown.clone());
@@ -699,6 +734,7 @@ pub fn load_project(
         layers,
         env_primary: run.env_primary,
         ignored_gitlab_host: run.ignored_gitlab_host.clone(),
+        ignored_repo_file,
     })
 }
 
@@ -1746,6 +1782,16 @@ mod tests {
         );
     }
 
+    /// D178: a file this process wrote is the current user's.
+    #[cfg(unix)]
+    #[test]
+    fn own_file_is_owned() {
+        let root = scratch("config-owned");
+        write(&root, REPO_FILE, "version = 1\n");
+        assert!(owned_by_current_user(&root.join(REPO_FILE)));
+        assert!(!owned_by_current_user(&root.join("missing.toml")));
+    }
+
     /// A fresh `$CARGO_MANIFEST_DIR/.tmp/<name>-<pid>/` with a `.git/`.
     fn scratch(name: &str) -> PathBuf {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1776,6 +1822,7 @@ mod tests {
             env,
             cwd: root.to_path_buf(),
             git_ceiling: None,
+            owner_check: None,
         };
         load_sources(&p, root, &cli)
     }
@@ -1796,6 +1843,7 @@ mod tests {
             env,
             cwd: cwd.to_path_buf(),
             git_ceiling: None,
+            owner_check: None,
         };
         (p, cli)
     }
@@ -1869,6 +1917,7 @@ mod tests {
             env: env_of(vars),
             cwd: root.to_path_buf(),
             git_ceiling: None,
+            owner_check: None,
         };
         let loaded = load_sources(&p, root, &cli).unwrap();
         repo_bypassed(&p, root, &cli, &loaded.layers)
@@ -1997,6 +2046,7 @@ mod tests {
             env: env_of(&[("XDG_CONFIG_HOME", xdg.as_str())]),
             cwd: root.clone(),
             git_ceiling: None,
+            owner_check: None,
         };
         let loaded = load_sources(&p, &root, &cli).unwrap();
         assert_eq!(load(&p, &root, &cli), Ok(loaded.eff));

@@ -15,7 +15,7 @@ pub mod walk;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pin_core::net::Trace;
@@ -43,6 +43,11 @@ pub struct Process {
     /// loose folder. [`Process::from_os`] sets `None`; no flag or
     /// environment variable reaches it.
     pub git_ceiling: Option<PathBuf>,
+    /// Test seam (D178): whether the current user owns a loose root's
+    /// config file. [`Process::from_os`] sets `None`, the real check
+    /// ([`config::owned_by_current_user`]); no flag or environment
+    /// variable reaches it.
+    pub owner_check: Option<fn(&Path) -> bool>,
 }
 
 impl Process {
@@ -56,6 +61,7 @@ impl Process {
                 .collect(),
             cwd: std::env::current_dir()?,
             git_ceiling: None,
+            owner_check: None,
         })
     }
 }
@@ -265,6 +271,12 @@ async fn run_mode(
             .push_str(&format!("pin-toolkit: warning: {}\n", escape(w)));
     }
     let projects = projects::collect(p, cli, &run_cfg, start, found.files);
+    // D178: once per project, after the walk warnings.
+    for project in &projects {
+        if let Ok(loaded) = &project.loaded {
+            out.stderr.push_str(&foreign_warning(loaded));
+        }
+    }
     // Every project's routes and moved-tag guard before any network
     // (P §5.8, D180).
     let projects::Preparation {
@@ -340,6 +352,7 @@ fn config_mode(
     debug: Trace,
 ) -> Result<(), Fatal> {
     let loaded = config::load_sources(p, root, cli)?;
+    out.stderr.push_str(&foreign_warning(&loaded));
     let eff = &loaded.eff;
     let ignored = loaded.ignored_gitlab_host.as_deref();
     let renv = resolver_env(p, cli, eff, gitlab_hosts(eff), ignored, out, debug)?;
@@ -354,6 +367,21 @@ fn config_mode(
             .push_str(&format!("pin-toolkit: {}\n", escape(n)));
     }
     Ok(())
+}
+
+/// D178: the warning for a loose root's config file the current user does
+/// not own (ignored), [`escape`]d; empty without one.
+fn foreign_warning(loaded: &config::Loaded) -> String {
+    loaded
+        .ignored_repo_file
+        .as_deref()
+        .map_or_else(String::new, |file| {
+            format!(
+                "pin-toolkit: warning: {}: not owned by the current user; ignored \
+             (a config file outside a git repository must be)\n",
+                escape(file)
+            )
+        })
 }
 
 /// The resolver env of every mode, from the run-level settings in `eff`
