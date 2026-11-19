@@ -338,6 +338,45 @@ pub fn origins_of(layers: &[(Origin, Layer)], set: impl Fn(&Layer) -> bool) -> V
         .collect()
 }
 
+/// The stderr warnings for env and CLI values that weaken the moved-tag
+/// guard (final review L1), in that order: each `PIN_TOOLKIT_MOVED_*`
+/// set weaker than its `pin_core::moved` default, then `--accept-moved`.
+/// A CI/CD variable applies to every pipeline unseen, so it is named; the
+/// repository file is reviewed with the code and stays silent (D81).
+pub fn guard_weakened(layers: &[(Origin, Layer)]) -> Vec<String> {
+    use pin_core::moved::{DEFAULT_FLOATING, DEFAULT_GIT_EXACT, DEFAULT_IMAGE_EXACT};
+    let mut out = Vec::new();
+    for (origin, l) in layers {
+        match origin {
+            Origin::Env => {
+                let settings = [
+                    (env::MOVED_GIT_EXACT, l.moved_git_exact, DEFAULT_GIT_EXACT),
+                    (
+                        env::MOVED_IMAGE_EXACT,
+                        l.moved_image_exact,
+                        DEFAULT_IMAGE_EXACT,
+                    ),
+                    (env::MOVED_FLOATING, l.moved_floating, DEFAULT_FLOATING),
+                ];
+                for (var, value, default) in settings {
+                    if let Some(v) = value.filter(|v| v.weaker_than(default)) {
+                        out.push(format!(
+                            "{var}={} weakens the moved-tag guard (default {})",
+                            v.as_str(),
+                            default.as_str()
+                        ));
+                    }
+                }
+            }
+            Origin::Cli if l.accept_moved == Some(true) => out.push(
+                "--accept-moved weakens the moved-tag guard for this run (block → warn)".into(),
+            ),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// The effective configuration of one run: defaults < global file < repo
 /// file < env < CLI. See [`load_sources`] for the file rules.
 pub fn load(p: &Process, root: &Path, cli: &Cli) -> Result<Effective, Fatal> {

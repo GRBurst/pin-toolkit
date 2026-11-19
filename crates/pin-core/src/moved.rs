@@ -19,6 +19,17 @@ impl MoveAction {
             Self::Quiet => "quiet",
         }
     }
+
+    /// `block` > `warn` > `quiet` (final review L1: which settings lower
+    /// the guard).
+    pub fn weaker_than(self, other: Self) -> bool {
+        let rank = |a: Self| match a {
+            Self::Quiet => 0,
+            Self::Warn => 1,
+            Self::Block => 2,
+        };
+        rank(self) < rank(other)
+    }
 }
 
 /// Where the reference's id comes from.
@@ -715,6 +726,18 @@ mod tests {
                         assert_eq!(*b, v, "the bump's block is the verdict's: {ctx}");
                     }
                 }
+            }
+        }
+    }
+
+    /// Final review L1: block > warn > quiet; nothing is weaker than itself.
+    #[test]
+    fn weaker_than_orders_block_warn_quiet() {
+        use MoveAction::{Block, Quiet, Warn};
+        let weaker = [(Warn, Block), (Quiet, Block), (Quiet, Warn)];
+        for a in ACTIONS {
+            for b in ACTIONS {
+                assert_eq!(a.weaker_than(b), weaker.contains(&(a, b)), "{a:?} < {b:?}");
             }
         }
     }

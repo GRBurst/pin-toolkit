@@ -305,7 +305,10 @@ async fn accept_moved_repairs_then_check_is_clean() {
     );
     let out = run(&f, &root, &["--accept-moved"], &[]).await;
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
-    assert_eq!(out.stderr, [warning(2, &r.l2), warning(7, &r.l7)].concat());
+    assert_eq!(
+        out.stderr,
+        [ACCEPT_WEAKENS, &warning(2, &r.l2), &warning(7, &r.l7)].concat()
+    );
     assert!(
         human_row(&out.stdout, 7).contains(&format!("  pinned ({})  ", r.l7)),
         "{}",
@@ -561,4 +564,107 @@ async fn update_blocks_bump_to_a_new_tag() {
         after,
         format!("component: gitlab.com/g/tj/c@{X}  # 1.3.0\n")
     );
+}
+
+// ── Final review L1: env/CLI values that weaken the guard warn ──
+
+/// The stderr line of `--accept-moved`.
+const ACCEPT_WEAKENS: &str = "pin-toolkit: warning: --accept-moved weakens the moved-tag guard for this run (block → warn)\n";
+
+/// The stderr line of an env variable set below its default.
+fn env_weakens(var: &str, value: &str, default: &str) -> String {
+    format!("pin-toolkit: warning: {var}={value} weakens the moved-tag guard (default {default})\n")
+}
+
+/// One warning per env variable or CLI flag that sets an action weaker
+/// than its default, before the run's own lines; none for an equal or
+/// stronger value, none for the (reviewed) repository file; stdout and
+/// JSON never carry it.
+#[tokio::test]
+async fn weakening_env_or_cli_warns() {
+    let f = start_fakes().await;
+    let git_warn = env_weakens("PIN_TOOLKIT_MOVED_GIT_EXACT", "warn", "block");
+    let git_quiet = env_weakens("PIN_TOOLKIT_MOVED_GIT_EXACT", "quiet", "block");
+    let image_quiet = env_weakens("PIN_TOOLKIT_MOVED_IMAGE_EXACT", "quiet", "warn");
+    type Row = (
+        &'static str,
+        &'static [&'static str],
+        &'static [(&'static str, &'static str)],
+        Option<&'static str>,
+        Vec<String>,
+    );
+    let rows: Vec<Row> = vec![
+        ("none", &[], &[], None, vec![]),
+        (
+            "git-warn",
+            &[],
+            &[("PIN_TOOLKIT_MOVED_GIT_EXACT", "warn")],
+            None,
+            vec![git_warn.clone()],
+        ),
+        (
+            "git-quiet-image-quiet",
+            &[],
+            &[
+                ("PIN_TOOLKIT_MOVED_GIT_EXACT", "QUIET"),
+                ("PIN_TOOLKIT_MOVED_IMAGE_EXACT", "quiet"),
+            ],
+            None,
+            vec![git_quiet, image_quiet.clone()],
+        ),
+        (
+            "equal-or-stronger",
+            &[],
+            &[
+                ("PIN_TOOLKIT_MOVED_GIT_EXACT", "block"),
+                ("PIN_TOOLKIT_MOVED_IMAGE_EXACT", "block"),
+                ("PIN_TOOLKIT_MOVED_FLOATING", "quiet"),
+            ],
+            None,
+            vec![],
+        ),
+        (
+            "accept",
+            &["--accept-moved"],
+            &[],
+            None,
+            vec![ACCEPT_WEAKENS.to_string()],
+        ),
+        (
+            "accept-and-env",
+            &["--accept-moved"],
+            &[("PIN_TOOLKIT_MOVED_GIT_EXACT", "warn")],
+            None,
+            vec![git_warn, ACCEPT_WEAKENS.to_string()],
+        ),
+        (
+            "repo-file",
+            &[],
+            &[],
+            Some("version = 1\n[moved_tags]\ngit_exact = \"quiet\"\nimage_exact = \"quiet\"\n"),
+            vec![],
+        ),
+    ];
+    for (name, flags, vars, config, want) in rows {
+        for json in [false, true] {
+            let root = scratch(&format!("moved-weakens-{name}-{json}"), config);
+            let mut argv: Vec<&str> = flags.to_vec();
+            if json {
+                argv.push("--json");
+            }
+            let out = run(&f, &root, &argv, vars).await;
+            let got: Vec<&str> = out
+                .stderr
+                .split_inclusive('\n')
+                .filter(|l| l.contains("weakens the moved-tag guard"))
+                .collect();
+            assert_eq!(got, want, "{name} json={json}: {}", out.stderr);
+            assert!(
+                out.stderr.starts_with(&want.concat()),
+                "{name} json={json}: first on stderr: {}",
+                out.stderr
+            );
+            assert!(!out.stdout.contains("weakens"), "{name} json={json}");
+        }
+    }
 }

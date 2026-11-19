@@ -741,6 +741,14 @@ Paths are shown relative to the current directory — in this example
   ``PIN_TOOLKIT_GITLAB_HOST: invalid GitLab host `x` ``.
 - `--accept-moved` has no variable on purpose: set in CI, it would turn
   the moved-tag guard off for every pipeline (see [Moved tags](#moved-tags)).
+- `PIN_TOOLKIT_MOVED_GIT_EXACT`, `PIN_TOOLKIT_MOVED_IMAGE_EXACT` and
+  `PIN_TOOLKIT_MOVED_FLOATING` **can weaken the guard** for every pipeline
+  that sees them (a CI/CD variable reaches every job):
+  `PIN_TOOLKIT_MOVED_GIT_EXACT=quiet` re-pins moved git version tags with
+  no visible output. Each value weaker than its default is named on
+  stderr on every run, e.g.
+  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_GIT_EXACT=warn weakens the moved-tag guard (default block)`;
+  `pin-toolkit config show --origin` shows where each value came from.
 - Any other `PIN_TOOLKIT_*` variable only warns, exit unaffected
   (GitLab exports every CI/CD variable to the job):
   `pin-toolkit: ignoring unknown environment variable PIN_TOOLKIT_VERSION`.
@@ -1097,6 +1105,15 @@ rules = [
   verifying a move, `pin-toolkit --accept-moved` re-pins it (row source
   `--accept-moved`, one warning each). It has no environment variable:
   set in CI, it would switch the guard off for every pipeline.
+- **Weakening is named.** The env variables (below) and `--accept-moved`
+  can weaken the guard; the env variables do it for every pipeline that
+  sees them. Each env value weaker than its default (`block` > `warn` >
+  `quiet`) and `--accept-moved` print one warning first on stderr (never
+  on stdout or in JSON):
+  `pin-toolkit: warning: PIN_TOOLKIT_MOVED_GIT_EXACT=warn weakens the moved-tag guard (default block)`,
+  `pin-toolkit: warning: --accept-moved weakens the moved-tag guard for this run (block → warn)`.
+  The repository file is reviewed with the code and prints nothing;
+  `pin-toolkit config show --origin` shows where each value came from.
 - **`-v`/`--verbose`** (or `PIN_TOOLKIT_VERBOSITY=verbose`) prints the
   notes of quiet moves. stderr order: notes, per-file errors, warnings.
   stdout never depends on `-v`.

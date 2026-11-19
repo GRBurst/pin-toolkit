@@ -185,6 +185,11 @@ async fn run_mode(
         }
         return Ok(());
     }
+    // Final review L1: a run names every env/CLI value that weakens the
+    // moved-tag guard (stderr only; never stdout or JSON).
+    for w in config::guard_weakened(&loaded.layers) {
+        out.stderr.push_str(&format!("pin-toolkit: warning: {w}\n"));
+    }
     // F3: the CA files are read now (never by `config show`, D50); an
     // unreadable or invalid one is fatal before any request.
     renv.tls.host_cas = host_cas(eff)?;
