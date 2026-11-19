@@ -76,7 +76,7 @@ impl HostBinding {
 /// `username-env`, `password-env`) can name them, so they never go to a
 /// host other than the CI instance (D37; decision 20, security review L3;
 /// decision 21 b).
-const JOB_SECRETS: &[&str] = &[
+pub const JOB_SECRETS: &[&str] = &[
     "CI_JOB_TOKEN",
     "CI_REGISTRY_PASSWORD",
     "CI_DEPENDENCY_PROXY_PASSWORD",

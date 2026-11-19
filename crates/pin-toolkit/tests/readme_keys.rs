@@ -302,3 +302,50 @@ async fn defaults_match_registry() {
     }
     assert!(n >= 4, "nix/hm-module.nix: {n} `(default …)` options");
 }
+
+const SPEC: &str = "../../docs/superpowers/specs/2026-11-09-pin-toolkit-design.md";
+
+/// The names listed after each "job-scoped CI secret(s)" in `text`
+/// (`` `A`, `B` and `C` `` after ` (`, `: ` or a space); one list per
+/// occurrence that is followed by one.
+fn job_secret_lists(text: &str) -> Vec<Vec<String>> {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut lists = Vec::new();
+    for (at, _) in flat.match_indices("job-scoped CI secret") {
+        let mut rest = flat[at + "job-scoped CI secret".len()..].trim_start_matches('s');
+        rest = ["(", ":"]
+            .iter()
+            .fold(rest.trim_start(), |r, p| r.strip_prefix(p).unwrap_or(r))
+            .trim_start();
+        let mut names = Vec::new();
+        while let Some(tail) = rest.strip_prefix('`') {
+            let Some(end) = tail.find('`') else { break };
+            names.push(tail[..end].to_string());
+            rest = tail[end + 1..].trim_start_matches(',').trim_start();
+            rest = rest.strip_prefix("and ").unwrap_or(rest);
+        }
+        if !names.is_empty() {
+            lists.push(names);
+        }
+    }
+    lists
+}
+
+/// K final review N2: every list of job-scoped CI secrets in README.md and
+/// the spec (D127) is `config::global::JOB_SECRETS`, in its order.
+#[test]
+fn job_secret_lists_match_the_code() {
+    let want: Vec<String> = pin_toolkit::config::global::JOB_SECRETS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SPEC);
+    let spec = std::fs::read_to_string(&spec).unwrap_or_else(|e| panic!("{}: {e}", spec.display()));
+    for (doc, text, min) in [("README.md", readme(), 4), ("spec", spec, 1)] {
+        let lists = job_secret_lists(&text);
+        assert!(lists.len() >= min, "{doc}: {} lists", lists.len());
+        for l in lists {
+            assert_eq!(l, want, "{doc}");
+        }
+    }
+}
