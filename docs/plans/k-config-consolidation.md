@@ -719,3 +719,10 @@ Deviations / choices among the reviewer's options:
 13. D118 widened: `../nix` joins README.md in the crane fileset (deviation 1). Accept?
 14. §K item 1 residual: a token pasted as the value of a non-string key (`concurrency = "ghp_…"`) is still quoted by serde's `invalid type: string "…"`; K leaves it to the T19 reviewer. Accept, or widen K.T10b to sanitize `invalid type` messages?
 15. §I.1 "M7 follow-up on rebase" (9 items) is input for the orchestrator's M7 amendment — who amends the M7 plan, and when?
+
+### Orchestrator decisions on Open for main 12–15 (2026-11-15)
+
+12. D124 applies to EVERY config file (global, repo, later group): config errors print `{message} at line L, column C`, never a source excerpt. Reason: repo files are printed in CI logs and a pasted secret is just as likely there; one rule is simpler to test.
+13. Accept `../nix` in the crane fileset.
+14. Widen K.T10b: no config error message may echo a VALUE from the file (serde `invalid type: string "…"` included). Messages name the key and the expected type/bound only (`concurrency: expected an integer 1..=256`). RED test: a `ghp_…` value under a typed key (`concurrency = "ghp_…"`) and under an unknown key is absent from stderr, for the global and the repo file.
+15. The M7 rebase follow-up (§I.1 list) is done by the M7 T23+ implementer as its first task after K is on main; the orchestrator adds it to the M7 plan then.
