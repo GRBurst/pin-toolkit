@@ -8,13 +8,14 @@ mod test_corpus;
 
 use std::path::Path;
 
-use pin_core::oci::pin_inline_image;
+use pin_core::oci::{ImageDecision, ImageRef, decide_image, pin_inline_image};
 use pin_core::plugin::{
     Finding, KindSet, KindSpec, Plugin, PluginMeta, ScanError, Selection, Source,
 };
 use pin_core::report::{Notice, Status};
 use pin_core::run::Ctx;
 
+use crate::edit::map_edit;
 use crate::values::{ImageMap, ValuesTarget, discover};
 
 /// Kind id of the images in values files.
@@ -136,9 +137,44 @@ fn skipped(mut f: Finding, reason: &str) -> Finding {
     f
 }
 
-/// The finding of an image map (T14).
-async fn resolve_map(_ctx: &Ctx, m: &ImageMap) -> Finding {
-    skipped(finding(m.line, &m.reference, &m.reference), "todo")
+/// The finding of an image map: the decision of `decide_image` on its
+/// composed reference, written by `map_edit` (§F.12).
+async fn resolve_map(ctx: &Ctx, m: &ImageMap) -> Finding {
+    let mut f = finding(m.line, &m.reference, &m.reference);
+    let Ok(r) = ImageRef::parse(&m.reference) else {
+        return skipped(f, "unparseable reference");
+    };
+    let (status, tag, digest) = match decide_image(ctx, &r).await {
+        Ok(ImageDecision::Current) => {
+            f.status = Status::Ok;
+            return f;
+        }
+        Ok(ImageDecision::Pin { digest }) => (Status::Pinned, None, digest),
+        Ok(ImageDecision::Repin {
+            digest,
+            reason,
+            notice,
+        }) => {
+            f.reason = Some(reason);
+            f.notice = notice;
+            (Status::Pinned, None, digest)
+        }
+        Ok(ImageDecision::Update { tag, digest }) => (Status::Updated, Some(tag), digest),
+        Ok(ImageDecision::Skip(reason)) => return skipped(f, &reason),
+        Err(msg) => {
+            f.reason = Some(msg);
+            return f;
+        }
+    };
+    match map_edit(m, tag.as_deref(), &digest) {
+        Ok(e) => {
+            f.status = status;
+            f.new = Some(e.new_ref);
+            f.edits = e.edits;
+        }
+        Err(why) => f.reason = Some(why.to_string()),
+    }
+    f
 }
 
 #[cfg(test)]

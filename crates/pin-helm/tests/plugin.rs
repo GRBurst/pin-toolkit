@@ -204,3 +204,366 @@ async fn skips_honour_ignore() {
     assert_eq!(only_map[0].reference, "nginx");
     assert_eq!(reg.requests().await, 0);
 }
+
+// ---- T14: image maps (H3) ----
+
+use pin_core::moved::short_id;
+use pin_core::oci::RegistryClient;
+use pin_core::plugin::Finding;
+use pin_core::run::UpdatePolicy;
+use wiremock::matchers::{method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// The hex of the fake digest of `{repo}:{tag}` (what a `sha:` key holds).
+fn hex(repo: &str, tag: &str) -> String {
+    hex_of(repo, tag)
+}
+
+/// `{repository: nginx, tag}` under `image:`, plus `extra` lines.
+fn nginx(tag: &str, extra: &str) -> String {
+    format!("image:\n  repository: nginx\n  tag: {tag}\n{extra}")
+}
+
+fn only(found: Vec<Finding>) -> Finding {
+    assert_eq!(found.len(), 1, "{found:?}");
+    found.into_iter().next().unwrap()
+}
+
+/// M1–M3: no digest key → the digest joins the tag, quoted; the row sits on
+/// the repository line.
+#[tokio::test]
+async fn map_tag_digest_pins() {
+    let reg = Registry::start().await;
+    let text = "image:\n  repository: nginx\n  tag: \"1.25\"\na:\n  image:\n    repository: nginx\n    tag: 1.20\nb:\n  image:\n    repository: nginx\n    tag: '1.25'\n";
+    let found = reg.plan(text, &selection()).await;
+    let (d25, d20) = (
+        digest_of("library/nginx", "1.25"),
+        digest_of("library/nginx", "1.20"),
+    );
+    let rows: Vec<_> = found
+        .iter()
+        .map(|f| (f.status, f.line, f.old.as_str(), f.new.clone().unwrap()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (Status::Pinned, 1, "nginx:1.25", format!("nginx:1.25@{d25}")),
+            (Status::Pinned, 5, "nginx:1.20", format!("nginx:1.20@{d20}")),
+            (Status::Pinned, 9, "nginx:1.25", format!("nginx:1.25@{d25}")),
+        ]
+    );
+    assert!(
+        found
+            .iter()
+            .all(|f| f.reference == f.old && f.kind == VALUES_IMAGE)
+    );
+    assert_eq!(
+        edited(text, &found),
+        format!(
+            "image:\n  repository: nginx\n  tag: \"1.25@{d25}\"\na:\n  image:\n    repository: nginx\n    tag: \"1.20@{d20}\"\nb:\n  image:\n    repository: nginx\n    tag: '1.25@{d25}'\n"
+        )
+    );
+}
+
+/// M4–M6: an existing `digest:` key is filled and the tag kept: a quoted
+/// token keeps its quotes, a block null gets an insertion, `~` is replaced.
+#[tokio::test]
+async fn map_digest_key_fills() {
+    let reg = Registry::start().await;
+    let d = digest_of("library/nginx", "1.25");
+    let text = "a:\n  image:\n    repository: nginx\n    tag: \"1.25\"\n    digest: \"\"\nb:\n  image:\n    repository: nginx\n    tag: \"1.25\"\n    digest: # c\nc:\n  image:\n    repository: nginx\n    tag: \"1.25\"\n    digest: ~\n";
+    let found = reg.plan(text, &selection()).await;
+    assert_eq!(
+        found.iter().map(|f| f.status).collect::<Vec<_>>(),
+        [Status::Pinned; 3]
+    );
+    assert!(
+        found
+            .iter()
+            .all(|f| f.new.as_deref() == Some(&format!("nginx:1.25@{d}")))
+    );
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [2, 7, 12]);
+    assert_eq!(
+        found.iter().map(|f| f.edits.len()).collect::<Vec<_>>(),
+        [1, 1, 1]
+    );
+    assert_eq!(
+        edited(text, &found),
+        format!(
+            "a:\n  image:\n    repository: nginx\n    tag: \"1.25\"\n    digest: \"{d}\"\nb:\n  image:\n    repository: nginx\n    tag: \"1.25\"\n    digest: {d} # c\nc:\n  image:\n    repository: nginx\n    tag: \"1.25\"\n    digest: {d}\n"
+        )
+    );
+}
+
+/// M7, M18: a current digest (key or tag form) is `ok`.
+#[tokio::test]
+async fn map_current_is_ok() {
+    let reg = Registry::start().await;
+    let d = digest_of("library/nginx", "1.25");
+    let text = format!(
+        "a:\n  image:\n    repository: nginx\n    tag: \"1.25\"\n    digest: {d}\nb:\n  image:\n    repository: nginx\n    tag: \"1.25@{d}\"\n"
+    );
+    let found = reg.plan(&text, &selection()).await;
+    assert_eq!(found.len(), 2);
+    for f in &found {
+        assert_eq!(
+            (f.status, f.edits.len(), f.new.clone()),
+            (Status::Ok, 0, None),
+            "{f:?}"
+        );
+        assert_eq!(f.reference, format!("nginx:1.25@{d}"));
+    }
+    // the tag-digest option never blocks the check of an existing tag digest
+    let off = Selection {
+        tag_digest: false,
+        ..selection()
+    };
+    let again = reg.plan(&text, &off).await;
+    assert_eq!(
+        again.iter().map(|f| f.status).collect::<Vec<_>>(),
+        [Status::Ok; 2]
+    );
+}
+
+/// M4b-3: a pinned exact tag whose digest moved is re-pinned with the
+/// image-exact warning, in the digest key and in the tag.
+#[tokio::test]
+async fn map_moved_digest_repins_with_notice() {
+    let reg = Registry::start().await;
+    let (stale, now) = (
+        format!("sha256:{}", "0".repeat(64)),
+        digest_of("library/nginx", "1.25.3"),
+    );
+    let text = format!(
+        "a:\n  image:\n    repository: nginx\n    tag: \"1.25.3\"\n    digest: {stale}\nb:\n  image:\n    repository: nginx\n    tag: \"1.25.3@{stale}\"\n"
+    );
+    let found = reg.plan(&text, &selection()).await;
+    let reason = format!(
+        "tag moved: 1.25.3 was {}, now {}; re-pinned (moved-tags.image-exact = warn)",
+        short_id(&stale),
+        short_id(&now)
+    );
+    for f in &found {
+        assert_eq!(f.status, Status::Pinned, "{f:?}");
+        assert_eq!(f.reason.as_deref(), Some(reason.as_str()));
+        assert_eq!(f.notice, pin_core::report::Notice::Warn);
+    }
+    assert_eq!(
+        edited(&text, &found),
+        format!(
+            "a:\n  image:\n    repository: nginx\n    tag: \"1.25.3\"\n    digest: {now}\nb:\n  image:\n    repository: nginx\n    tag: \"1.25.3@{now}\"\n"
+        )
+    );
+}
+
+/// M19: `--update` writes the new tag with its digest, in the digest-key
+/// form (two edits: tag and key) and in the tag form (one edit).
+#[tokio::test]
+async fn map_update_both_forms() {
+    let reg = Registry::start().await;
+    let d = digest_of("library/nginx", "1.27.0");
+    let text = "a:\n  image:\n    repository: nginx\n    tag: 1.25.3\n    digest: \"\"\nb:\n  image:\n    repository: nginx\n    tag: \"1.25.3\"\n";
+    let found = reg.plan_update(text, &selection()).await;
+    assert_eq!(
+        found.iter().map(|f| f.status).collect::<Vec<_>>(),
+        [Status::Updated; 2]
+    );
+    assert_eq!(
+        found.iter().map(|f| f.edits.len()).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    assert!(found.iter().all(|f| f.old == "nginx:1.25.3"));
+    assert!(
+        found
+            .iter()
+            .all(|f| f.new.as_deref() == Some(&format!("nginx:1.27.0@{d}")))
+    );
+    assert_eq!(
+        edited(text, &found),
+        format!(
+            "a:\n  image:\n    repository: nginx\n    tag: \"1.27.0\"\n    digest: \"{d}\"\nb:\n  image:\n    repository: nginx\n    tag: \"1.27.0@{d}\"\n"
+        )
+    );
+}
+
+/// D146, M16a–c: the kube-prometheus-stack shape. An empty `sha` is filled
+/// in bare hex and the tag stays; the hex is checked like a digest; `--update`
+/// writes tag and hex, never an `@` in the tag.
+#[tokio::test]
+async fn map_sha_fills_and_checks() {
+    let reg = Registry::start().await;
+    let repo = "prometheus/alertmanager";
+    let (d, h) = (digest_of(repo, "v0.28.1"), hex(repo, "v0.28.1"));
+    let sha = |v: &str| {
+        format!(
+            "alertmanager:\n  image:\n    registry: quay.io\n    repository: {repo}\n    tag: v0.28.1\n    sha: {v}\n"
+        )
+    };
+    // M16a: empty -> filled, tag bytes unchanged
+    let text = sha("\"\"");
+    let f = only(reg.plan(&text, &selection()).await);
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    assert_eq!(
+        f.new.as_deref(),
+        Some(format!("quay.io/{repo}:v0.28.1@{d}").as_str())
+    );
+    assert_eq!(edited(&text, &[f]), sha(&format!("\"{h}\"")));
+    // M16b: a block null with a comment
+    let text = "a:\n  image:\n    repository: nginx\n    tag: \"1.25\"\n    sha: # c\n";
+    let f = only(reg.plan(text, &selection()).await);
+    assert_eq!(
+        edited(text, &[f]),
+        format!(
+            "a:\n  image:\n    repository: nginx\n    tag: \"1.25\"\n    sha: \"{}\" # c\n",
+            hex("library/nginx", "1.25")
+        )
+    );
+    // M16c: current -> ok; stale -> re-pinned with the moved-tag reason, hex replaced
+    let current = sha(&h);
+    let f = only(reg.plan(&current, &selection()).await);
+    assert_eq!((f.status, f.edits.len()), (Status::Ok, 0), "{f:?}");
+    let stale_hex = "0".repeat(64);
+    let stale = sha(&stale_hex);
+    let f = only(reg.plan(&stale, &selection()).await);
+    assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
+    assert!(
+        f.reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("tag moved: v0.28.1 was"))
+    );
+    assert_eq!(edited(&stale, &[f]), sha(&format!("\"{h}\"")));
+    // --update: tag and sha move, no `@` in the tag
+    let f = only(reg.plan_update(&text_sha_update(repo), &selection()).await);
+    assert_eq!(f.status, Status::Updated, "{:?}", f.reason);
+    let (d2, h2) = (digest_of(repo, "v0.29.0"), hex(repo, "v0.29.0"));
+    assert_eq!(
+        f.new.as_deref(),
+        Some(format!("quay.io/{repo}:v0.29.0@{d2}").as_str())
+    );
+    assert_eq!(
+        edited(&text_sha_update(repo), &[f]),
+        format!(
+            "alertmanager:\n  image:\n    registry: quay.io\n    repository: {repo}\n    tag: \"v0.29.0\"\n    sha: \"{h2}\"\n"
+        )
+    );
+}
+
+fn text_sha_update(repo: &str) -> String {
+    format!(
+        "alertmanager:\n  image:\n    registry: quay.io\n    repository: {repo}\n    tag: v0.28.1\n    sha: \"\"\n"
+    )
+}
+
+/// The Docker Hub tag listing answering `tag_last_pushed` per tag.
+fn hub_mock(repo: &str, entries: &[(&str, &str)]) -> Mock {
+    let results: Vec<_> = entries
+        .iter()
+        .map(|(name, ts)| serde_json::json!({ "name": name, "tag_last_pushed": ts }))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path(format!("/v2/repositories/{repo}/tags")))
+        .and(query_param("page_size", "100"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({ "count": results.len(), "next": null, "results": results }),
+        ))
+}
+
+/// M30: the release-age guard holds back a young tag for a map as for an
+/// image string; the file is untouched.
+#[tokio::test]
+async fn map_release_age_skip() {
+    let reg = Registry::start().await;
+    let hub = MockServer::start().await;
+    hub_mock(
+        "library/nginx",
+        &[
+            ("1.25.3", "2020-01-01T00:00:00Z"),
+            ("1.27.0", "2999-01-01T00:00:00Z"),
+        ],
+    )
+    .mount(&hub)
+    .await;
+    let update = UpdatePolicy {
+        enabled: true,
+        min_age_days: 14,
+        ..Default::default()
+    };
+    let client: RegistryClient = reg.client().with_hub_base(&hub.uri());
+    let ctx = reg.ctx_with(update, client);
+    let text = "image:\n  repository: nginx\n  tag: \"1.25.3\"\n";
+    let f = only(reg.plan_with(&ctx, text, &selection()).await);
+    assert_eq!(f.status, Status::Skipped, "{:?}", f.reason);
+    assert_eq!(f.reason.as_deref(), Some("release age: no candidate ≥ 14d"));
+    assert!(f.edits.is_empty());
+}
+
+/// M30: a registry failure reaches the row as `unresolved`.
+#[tokio::test]
+async fn map_unresolved_passes_reason() {
+    let reg = Registry::start().await;
+    let f = only(
+        reg.plan(
+            &nginx("\"1\"", "").replace("nginx", "missing-app"),
+            &selection(),
+        )
+        .await,
+    );
+    assert_eq!(f.status, Status::Unresolved);
+    assert!(
+        f.reason.as_deref().is_some_and(|r| r.contains("not found")),
+        "{:?}",
+        f.reason
+    );
+    assert!(f.edits.is_empty() && f.new.is_none());
+}
+
+/// P-edits: every map finding has at most two edits, disjoint, and an empty
+/// splice only as the insertion after a `digest:`/`sha:` colon.
+#[tokio::test]
+async fn map_findings_have_at_most_two_edits() {
+    let reg = Registry::start().await;
+    let d = digest_of("library/nginx", "1.25");
+    let mut text = String::new();
+    for (i, extra) in [
+        "".to_string(),
+        "  digest:\n".to_string(),
+        "  digest: ~\n".to_string(),
+        "  digest: \"\"\n".to_string(),
+        "  sha:\n".to_string(),
+        "  sha: ''\n".to_string(),
+        format!("  digest: {d}\n"),
+        "  digest: sha256:00\n".to_string(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        text.push_str(&format!(
+            "m{i}:\n  image:\n    repository: nginx\n    tag: 1.25.3\n"
+        ));
+        for l in extra.lines() {
+            text.push_str(&format!("  {l}\n"));
+        }
+        text.push_str(&format!(
+            "s{i}: {{image: {{repository: nginx, tag: \"1.25\"}}}}\n"
+        ));
+    }
+    for found in [
+        reg.plan(&text, &selection()).await,
+        reg.plan_update(&text, &selection()).await,
+    ] {
+        assert!(found.len() >= 16);
+        for f in &found {
+            assert!(f.edits.len() <= 2, "{f:?}");
+            let mut sorted = f.edits.clone();
+            sorted.sort_by_key(|e| (e.start, e.end));
+            for w in sorted.windows(2) {
+                assert!(w[0].end <= w[1].start, "{f:?}");
+            }
+            for e in &sorted {
+                assert!(e.start != e.end || text[..e.start].ends_with(':'), "{f:?}");
+            }
+        }
+        // each edit is applied against the original text without overlap
+        let _ = edited(&text, &found);
+    }
+}
