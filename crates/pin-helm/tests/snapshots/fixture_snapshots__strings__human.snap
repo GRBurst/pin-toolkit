@@ -1,0 +1,24 @@
+---
+source: crates/pin-helm/tests/fixture_snapshots.rs
+expression: "visible(&Report::new(rows).render_human())"
+---
+strings.yaml:2  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+strings.yaml:4  helm:values-image  pinned  "nginx:1.25" -> "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"  # nginx:1.25
+strings.yaml:5  helm:values-image  pinned  'ghcr.io/o/a:v1' -> 'ghcr.io/o/a:v1@sha256:71ab9fba32d5f2bc4a6c55c8eec569bb09cd7a288907f0d7960769724cae04c3'  # ghcr.io/o/a:v1
+strings.yaml:6  helm:values-image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+strings.yaml:8  helm:values-image  pinned  busybox:1.36 -> busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839  # busybox:1.36
+strings.yaml:9  helm:values-image  pinned  busybox:1.36 -> busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839  # busybox:1.36
+strings.yaml:10  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+strings.yaml:10  helm:values-image  pinned  quay.io/x/y:2 -> quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672  # quay.io/x/y:2
+strings.yaml:11  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+strings.yaml:13  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+strings.yaml:15  helm:values-image  pinned (tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn))  nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57  # nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+strings.yaml:17  helm:values-image  pinned  "busybox:1.36" -> "busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839"  # busybox:1.36
+strings.yaml:19  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+strings.yaml:20  helm:values-image  skipped (no tag; the chart may supply it)  "nginx" -> -  # nginx
+strings.yaml:21  helm:values-image  skipped (no tag; the chart may supply it)  nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> -  # nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000
+strings.yaml:22  helm:values-image  skipped (templated)  "{{ .Values.registry }}/nginx:1.25" -> -  # {{ .Values.registry }}/nginx:1.25
+strings.yaml:24  helm:values-image  skipped (block scalar)  nginx:1.25 -> -  # nginx:1.25
+strings.yaml:25  helm:values-image  skipped (multi-line scalar)  "nginx: -> -  # nginx: 1.25
+strings.yaml:30  helm:values-image  skipped (unparseable reference)  "Not A Ref" -> -  # Not A Ref
+pinned: 11, ok: 1, updated: 0, skipped: 7, unresolved: 0

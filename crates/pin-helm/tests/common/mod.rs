@@ -5,11 +5,13 @@
 #![allow(dead_code)] // each test crate uses a subset
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use pin_core::oci::RegistryClient;
-use pin_core::plugin::{DynPlugin, Finding, KindSet, Selection};
-use pin_core::run::{Ctx, ResolverEnv, UpdatePolicy, now_unix};
+use pin_core::oci::{ImageRef, RegistryClient};
+use pin_core::plugin::{DynPlugin, Finding, KindSet, Plugin, Selection};
+use pin_core::report::Row;
+use pin_core::run::{Ctx, ResolverEnv, RunOptions, UpdatePolicy, now_unix, pin_file};
+use pin_helm::values::ValuesTarget;
 use pin_helm::{Helm, KINDS};
 use wiremock::matchers::path_regex;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -154,4 +156,114 @@ impl Registry {
 /// Every kind on, nothing ignored, the O2 default.
 pub fn selection() -> Selection {
     Selection::from(KindSet::defaults(&KINDS))
+}
+
+// ---- fixtures (T15) ----
+
+/// How a fixture is run: `pin` (default) or `--update`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Pin,
+    Update,
+}
+
+impl Mode {
+    pub fn policy(self) -> UpdatePolicy {
+        UpdatePolicy {
+            enabled: self == Mode::Update,
+            ..Default::default()
+        }
+    }
+}
+
+/// One fixture of `tests/fixtures/`.
+pub struct Fixture {
+    pub stem: &'static str,
+    pub mode: Mode,
+    pub text: String,
+}
+
+/// Every fixture with the mode it is run in (`update.yaml` with `--update`).
+pub fn fixtures() -> Vec<Fixture> {
+    [
+        ("strings", Mode::Pin),
+        ("maps", Mode::Pin),
+        ("multidoc", Mode::Pin),
+        ("crlf", Mode::Pin),
+        ("templated", Mode::Pin),
+        ("update", Mode::Update),
+    ]
+    .into_iter()
+    .map(|(stem, mode)| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(format!("{stem}.yaml"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        Fixture { stem, mode, text }
+    })
+    .collect()
+}
+
+/// A scratch copy of `text` under the target tmp dir (never the repo tree).
+pub fn scratch(tag: &str, stem: &str, text: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("pin-helm-{tag}-{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(format!("{stem}.yaml"));
+    std::fs::write(&p, text).unwrap();
+    p
+}
+
+/// One run of a fixture text through `pin_file`.
+pub struct Run {
+    /// The text that was run.
+    pub before: String,
+    /// The file after the run.
+    pub after: String,
+    /// What `plan` found (the edits behind the written file).
+    pub findings: Vec<Finding>,
+    /// The rows `pin_file` reported.
+    pub rows: Vec<Row>,
+}
+
+impl Registry {
+    /// Run `text` through `pin_file` in `mode` on a scratch copy, and plan
+    /// it once more for the findings. Panics when `text` names a registry
+    /// host the fake does not serve (it would reach the network).
+    pub async fn run(&self, tag: &str, stem: &str, mode: Mode, text: &str) -> Run {
+        let sel = selection();
+        let targets = Helm
+            .scan(Path::new("values.yaml"), text, &sel.kinds)
+            .expect("the fixture parses");
+        for t in &targets {
+            let reference = match t {
+                ValuesTarget::Inline { value, .. } => value,
+                ValuesTarget::Map(m) => &m.reference,
+                ValuesTarget::Skip { .. } => continue,
+            };
+            let host = ImageRef::parse(reference).map(|r| r.host_str().to_string());
+            assert!(
+                host.as_deref().is_ok_and(|h| MAPPED_HOSTS.contains(&h)),
+                "{stem}: {reference} is on a host the fake does not serve"
+            );
+        }
+        let findings = self.plan_with(&self.ctx(mode.policy()), text, &sel).await;
+        let path = scratch(tag, stem, text);
+        let options = RunOptions {
+            dry_run: false,
+            check: false,
+            concurrency: 4,
+        };
+        let rows = pin_file(&Helm, &self.ctx(mode.policy()), &path, &sel, &options)
+            .await
+            .expect("pin_file runs");
+        let after = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        Run {
+            before: text.to_string(),
+            after,
+            findings,
+            rows,
+        }
+    }
 }

@@ -1,0 +1,15 @@
+image: nginx:1.25
+web:
+  image:
+    repository: nginx
+    tag: "1.25"
+  sidecar:
+    image:
+      repository: nginx
+      tag: "1.25"
+      digest: # c
+  keyed:
+    image:
+      repository: nginx
+      tag: "1.25"
+      sha: ""

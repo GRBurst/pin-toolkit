@@ -1,0 +1,11 @@
+---
+source: crates/pin-helm/tests/fixture_snapshots.rs
+expression: "visible(&Report::new(rows).render_human())"
+---
+update.yaml:2  helm:values-image  updated  nginx:1.25.3 -> nginx:1.27.0@sha256:e76a691518d2a5ce77797b654c58196c9a5d5d7a5bd3a049652aaf8ebfbbf41d  # nginx:1.25.3
+update.yaml:5  helm:values-image  updated  nginx:1.25.3 -> nginx:1.27.0@sha256:e76a691518d2a5ce77797b654c58196c9a5d5d7a5bd3a049652aaf8ebfbbf41d  # nginx:1.25.3
+update.yaml:10  helm:values-image  updated  nginx:1.25.3 -> nginx:1.27.0@sha256:e76a691518d2a5ce77797b654c58196c9a5d5d7a5bd3a049652aaf8ebfbbf41d  # nginx:1.25.3
+update.yaml:15  helm:values-image  updated  quay.io/prometheus/alertmanager:v0.28.1 -> quay.io/prometheus/alertmanager:v0.29.0@sha256:ec96142b9a9c3bf94bb60fd29f2a127cbde6583817e80f4bd6b16031434aa97b  # quay.io/prometheus/alertmanager:v0.28.1
+update.yaml:18  helm:values-image  skipped (empty digest key in flow mapping)  nginx:1.25.3 -> -  # nginx:1.25.3
+update.yaml:20  helm:values-image  pinned (tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn))  nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57  # nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+pinned: 1, ok: 0, updated: 4, skipped: 1, unresolved: 0

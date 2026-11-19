@@ -1,0 +1,27 @@
+# Two documents with maps, strings and anchors (S17, S18, M28).
+image: nginx:1.25
+app:
+  image:
+    repository: nginx
+    tag: &v "1.25"
+refs:
+  image: &ref "nginx:1.25"
+  sidecarImage: *ref
+---
+tools:
+  - image: busybox:1.36
+  - image:
+      repository: busybox
+      tag: "1.36"
+      digest: ""
+app:
+  image:
+    repository: nginx
+    tag: &v "1.27.0"
+worker:
+  image:
+    repository: nginx
+    tag: *v
+---
+# a third document, a map and a string on one line
+both: {image: {repository: nginx, tag: "1.25"}, sidecarImage: alpine:3.20}

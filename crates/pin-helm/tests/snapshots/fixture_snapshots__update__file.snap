@@ -1,0 +1,24 @@
+---
+source: crates/pin-helm/tests/fixture_snapshots.rs
+expression: visible(&run.after)
+---
+# Run with --update (S6, M19: tag form, digest key, sha key).
+image: nginx:1.27.0@sha256:e76a691518d2a5ce77797b654c58196c9a5d5d7a5bd3a049652aaf8ebfbbf41d
+a:
+  image:
+    repository: nginx
+    tag: "1.27.0"
+    digest: "sha256:e76a691518d2a5ce77797b654c58196c9a5d5d7a5bd3a049652aaf8ebfbbf41d"
+b:
+  image:
+    repository: nginx
+    tag: "1.27.0@sha256:e76a691518d2a5ce77797b654c58196c9a5d5d7a5bd3a049652aaf8ebfbbf41d"
+c:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: "v0.29.0"
+    sha: "ec96142b9a9c3bf94bb60fd29f2a127cbde6583817e80f4bd6b16031434aa97b"
+d: {image: {repository: nginx, tag: '1.25.3', digest: }}
+e:
+  image: nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57

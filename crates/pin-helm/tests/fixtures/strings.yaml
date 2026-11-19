@@ -1,0 +1,36 @@
+# Helm values: image strings (H2). Registries are the test fake's.
+image: nginx:1.25
+web:
+  image: "nginx:1.25"
+  sidecarImage: 'ghcr.io/o/a:v1'
+  baseimage: alpine:3.20 # keep this comment
+  initContainers:
+    - image: busybox:1.36
+    - Image: busybox:1.36
+  flow: {image: nginx:1.25, sidecarImage: quay.io/x/y:2}
+  IMAGE: nginx:1.25
+current:
+  image: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+moved:
+  image: nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+defs:
+  baseImage: &ref "busybox:1.36"
+skipped:
+  image: nginx
+  sidecarImage: "nginx"
+  initImage: nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  tmplImage: "{{ .Values.registry }}/nginx:1.25"
+  blockImage: |
+    nginx:1.25
+  multiImage: "nginx:
+    1.25"
+  nullImage:
+  emptyImage: ""
+  tildeImage: ~
+  badImage: "Not A Ref"
+  aliasImage: *ref
+not-images:
+  images: nginx:1.25
+  imageName: nginx:1.25
+  imagePullPolicy: Always
+  ïmage: nginx:1.25

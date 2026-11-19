@@ -1,0 +1,19 @@
+---
+source: crates/pin-helm/tests/fixture_snapshots.rs
+expression: visible(&run.after)
+---
+image: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76␍
+web:␍
+  image:␍
+    repository: nginx␍
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"␍
+  sidecar:␍
+    image:␍
+      repository: nginx␍
+      tag: "1.25"␍
+      digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 # c␍
+  keyed:␍
+    image:␍
+      repository: nginx␍
+      tag: "1.25"␍
+      sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"␍

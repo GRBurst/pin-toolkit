@@ -1,0 +1,27 @@
+---
+source: crates/pin-helm/tests/fixture_snapshots.rs
+expression: visible(&run.after)
+---
+# a {{ comment that opens no mask (X2)
+image: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+tail: c }}
+s9:
+  image: "{{ .Values.registry }}/nginx:1.25"
+s10:
+  image: {{ .Values.image }}
+m14:
+  image:
+    repository: nginx
+    tag: "{{ .Chart.AppVersion }}"
+m14u:
+  image:
+    repository: nginx
+    tag: {{ .Chart.AppVersion }}
+m21:
+  image:
+    repository: "{{ .Values.global.repo }}/x"
+    tag: "1"
+{{- if .Values.extra }}
+extra:
+  image: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+{{- end }}
