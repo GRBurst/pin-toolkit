@@ -175,15 +175,17 @@ impl MovedPolicy {
     }
 
     /// The action and its source: the first rule whose regex matches
-    /// `full_ref` (unanchored search), else the (family, class) setting;
-    /// then `accept` turns `Block` into `Warn`.
+    /// `full_ref` (unanchored search) with its host lowercased
+    /// (`rule_subject`, D99), else the (family, class) setting; then
+    /// `accept` turns `Block` into `Warn`.
     pub fn action(
         &self,
         family: MoveFamily,
         class: MoveClass,
         full_ref: &str,
     ) -> (MoveAction, String) {
-        let (a, src) = match self.rules.iter().position(|re| re.is_match(full_ref)) {
+        let subject = rule_subject(full_ref);
+        let (a, src) = match self.rules.iter().position(|re| re.is_match(&subject)) {
             Some(i) => (self.spec.rules[i].action, format!("moved_tags.rules[{i}]")),
             None => {
                 let (key, a) = match (class, family) {
@@ -228,6 +230,17 @@ impl MovedPolicy {
 }
 
 /// The unresolved reason of a blocked move.
+/// What rules match (D99): `full_ref` with the host segment (before the
+/// first `/`) ASCII-lowercased via [`crate::run::normalise_host`], path and
+/// tag as written; without a `/` nothing is a host and nothing changes.
+/// So a file's host spelling (`GitLab.com/…`) cannot bypass a rule.
+fn rule_subject(full_ref: &str) -> String {
+    match full_ref.split_once('/') {
+        Some((host, rest)) => format!("{}/{rest}", crate::run::normalise_host(host)),
+        None => full_ref.to_string(),
+    }
+}
+
 fn blocked(m: &Move<'_>) -> String {
     format!(
         "{} — possible supply-chain attack; verify it, then re-run with --accept-moved",
@@ -438,6 +451,37 @@ mod tests {
                 "docker.io/library/debian:12.1.0"
             ),
             (MoveAction::Block, "moved_tags.rules[1]".to_string())
+        );
+    }
+
+    /// D99: rules see the host segment ASCII-lowercased (path and tag as
+    /// written), so a host's spelling cannot bypass a stricter rule.
+    #[test]
+    fn rule_matches_the_host_lowercased_only() {
+        let p = policy(spec(&[("^gitlab\\.example\\.com/G/p@", MoveAction::Block)]));
+        assert_eq!(
+            p.action(
+                MoveFamily::Git,
+                MoveClass::Floating,
+                "GitLab.Example.com/G/p@main"
+            ),
+            (MoveAction::Block, "moved_tags.rules[0]".to_string())
+        );
+        // the path keeps its case: `g/p` is not `G/p`
+        assert_eq!(
+            p.action(
+                MoveFamily::Git,
+                MoveClass::Floating,
+                "GitLab.Example.com/g/p@main"
+            ),
+            (MoveAction::Quiet, "moved_tags.floating = quiet".to_string())
+        );
+        // no `/`: nothing is a host, nothing is folded
+        let p = policy(spec(&[("^alpine:v1$", MoveAction::Block)]));
+        assert_eq!(
+            p.action(MoveFamily::Image, MoveClass::Floating, "alpine:V1")
+                .0,
+            MoveAction::Quiet
         );
     }
 

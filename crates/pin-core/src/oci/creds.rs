@@ -161,8 +161,22 @@ pub(crate) struct AuthEntry {
     pub(crate) creds: Option<HostCreds>,
 }
 
+/// Whether a raw key's host part (after an `http(s)://` scheme, before the
+/// first `/`) has an ASCII uppercase letter: a case variant, ranked after
+/// the exact spelling of the same key (D99, review L2).
+fn case_variant(raw: &str) -> bool {
+    let rest = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))
+        .unwrap_or(raw);
+    let host = rest.split('/').next().unwrap_or(rest);
+    host.bytes().any(|b| b.is_ascii_uppercase())
+}
+
 /// One parsed auth file (design §6.3): `auths` entries in raw-key order,
-/// `credHelpers` (host keys only) and `credsStore`.
+/// lowercase-host keys before case variants ([`case_variant`]),
+/// `credHelpers` (host keys only, chosen in the same order) and
+/// `credsStore`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AuthFile {
     pub(crate) tier: Tier,
@@ -189,11 +203,15 @@ impl AuthFile {
                 creds: crate::oci::registry::entry_to_creds(entry),
             })
             .collect();
-        // serde_json's map is already sorted by key (no `preserve_order`);
-        // sorting keeps the raw-key order whatever its features.
-        entries.sort_by(|a, b| a.raw.cmp(&b.raw));
+        // Exact (lowercase-host) spellings first, then case variants, each
+        // in raw-key order whatever serde_json's features (D99, review L2:
+        // uppercase sorts first, yet `ghcr.io` beats `GHCR.io`).
+        let rank = |raw: &str| (case_variant(raw), raw.to_string());
+        entries.sort_by_cached_key(|e| rank(&e.raw));
+        let mut helpers: Vec<_> = object("credHelpers").into_iter().flatten().collect();
+        helpers.sort_by_cached_key(|(raw, _)| rank(raw));
         let mut cred_helpers = BTreeMap::new();
-        for (raw, helper) in object("credHelpers").into_iter().flatten() {
+        for (raw, helper) in helpers {
             if let (Key::Host(host), Some(helper)) = (normalise_key(raw), helper.as_str()) {
                 cred_helpers
                     .entry(host)
@@ -1294,6 +1312,34 @@ mod tests {
             Some("gh")
         );
         assert_eq!(file.cred_helpers.len(), 2);
+    }
+
+    /// D99 (review L2): within one file the exact (lowercase-host) spelling
+    /// beats a case variant of the same key, at every step, whatever the
+    /// raw-key order (uppercase sorts first).
+    #[test]
+    fn exact_spelling_beats_a_case_variant() {
+        let file = auth_file(
+            &serde_json::json!({
+                "auths": {
+                    "GHCR.io": up("variant"),
+                    "ghcr.io": up("exact"),
+                    "Team.Example/ns": up("ns-variant"),
+                    "team.example/ns": up("ns-exact"),
+                },
+                "credHelpers": {"GHCR.io": "other", "ghcr.io": "gh"},
+            })
+            .to_string(),
+        );
+        assert_eq!(host_user(&file, "ghcr.io").as_deref(), Some("exact"));
+        assert_eq!(
+            repo_user(&file, "team.example", "ns/app").0.as_deref(),
+            Some("ns-exact")
+        );
+        assert_eq!(
+            file.cred_helpers.get("ghcr.io").map(String::as_str),
+            Some("gh")
+        );
     }
 
     #[test]

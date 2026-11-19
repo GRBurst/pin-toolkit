@@ -1100,7 +1100,11 @@ rules = [
   Docker Hub written `docker.io` and official images `library/…`
   (`alpine` → `docker.io/library/alpine:latest`); for components
   `{host}/{project}/{name}@{version}`; for includes
-  `{primary host}/{project}@{ref}`. An invalid regex exits `2`:
+  `{primary host}/{project}@{ref}`. The host part (before the first
+  `/`) is matched lowercased, whatever the file's spelling, so
+  `GitLab.com/…` cannot slip past a rule; write rules with lowercase
+  hosts (path, name and tag are matched as written; D99). An invalid
+  regex exits `2`:
   ``pin-toolkit: .pin-toolkit.toml: moved_tags.rules[0].match: invalid regex `(`: unclosed group``
   (the reason is the regex library's, e.g. a pattern over its size limit).
 - **`--accept-moved`** turns `block` into `warn` for this run: after
@@ -1342,8 +1346,8 @@ includes (`job: include:`, `job: trigger: include:`); indented (job-level)
 - Host names are matched **ASCII-case-insensitively** wherever they pick
   a credential or decide trust (`[hosts]` keys, the primary-host sources,
   `CI_SERVER_HOST`, `gitlab-hosts`, component hosts, `auths`/`credHelpers`
-  keys; two `[hosts]` keys that differ only in case exit `2`), while
-  files keep their spelling (D99).
+  keys, moved-tag rules; two `[hosts]` keys that differ only in case
+  exit `2`), while files keep their spelling (D99).
 
 Resolution failures are reported per reference and never abort the run —
 other targets in the file are still written:
@@ -1475,7 +1479,9 @@ Within one file the steps are, in order (the first that yields wins):
    present entry decides; an unusable one yields nothing.
 
 Keys are compared without an `http://`/`https://` prefix or a trailing
-`/`, and case-sensitively. A key with a scheme is host-wide, as in
+`/`, the host part ASCII-case-insensitively (D99) and a repository path
+after it case-sensitively; within one file the lowercase-host spelling
+of a key beats a case variant of it (`ghcr.io` over `GHCR.io`). A key with a scheme is host-wide, as in
 Docker and podman: `https://ghcr.io/org-a` covers all of `ghcr.io`; for
 a per-repository login write the key without a scheme (`ghcr.io/org-a`).
 A Docker Hub repository key names the API repository, so official

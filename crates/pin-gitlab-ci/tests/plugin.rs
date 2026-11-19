@@ -993,6 +993,23 @@ async fn git_floating_version_tag_is_quiet() {
     );
 }
 
+/// D99 (review L3): a rule matches the component's host lowercased, so
+/// spelling the host `GitLab.com` in the file cannot bypass a stricter
+/// rule (here `block` over the `floating = quiet` class setting).
+#[tokio::test]
+async fn git_rule_matches_the_host_lowercased() {
+    let fakes = start_fakes().await;
+    let text = format!("component: GitLab.com/g/p/c@{SHA0}  # main\n");
+    let ctx = component_ctx(&fakes).with_moved(moved(MovedSpec {
+        rules: vec![rule(r"^gitlab\.com/g/p/", MoveAction::Block)],
+        ..MovedSpec::default()
+    }));
+    let f = resolve_one(&ctx, &text).await;
+    assert_eq!(f.status, Status::Unresolved, "{:?}", f.reason);
+    assert!(f.edits.is_empty());
+    assert_eq!(f.new, None);
+}
+
 /// Rules match the full reference (`{primary}/{project}@{version}` for an
 /// include, `{host}/{project}/{name}@{version}` for a component);
 /// `--accept-moved` turns the component's block into a warning.
