@@ -1187,15 +1187,18 @@ pub async fn run(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
 }
 
 const OVERLAP: &str = "internal: overlapping edits";
+const INVALID: &str = "internal: invalid edit";
 
 /// Read `path`, resolve every target `p` finds (kinds in `sel`, minus the
 /// targets its `ignore` patterns match: no row, never resolved), apply the
 /// edits unless `o.dry_run`/`o.check`, and write only if there is at least
 /// one splice. Rows are sorted by line (stable). Findings whose splices
 /// overlap another finding's become `unresolved (internal: overlapping
-/// edits)` without edits or follow-up; other findings' edits are still
-/// written. Edits of findings that are neither pinned nor updated are
-/// dropped (review L2).
+/// edits)` without edits or follow-up; so do findings whose own splices
+/// overlap, and findings with an invalid splice (out of bounds, reversed,
+/// off a char boundary) become `unresolved (internal: invalid edit)` (D147);
+/// other findings' edits are still written. Edits of findings that are
+/// neither pinned nor updated are dropped (review L2).
 /// Trailing comments at one offset merge into one (R1, `coalesce_comments`).
 pub async fn pin_file(
     p: &dyn DynPlugin,
@@ -1225,6 +1228,7 @@ pub async fn pin_file(
             f.edits.clear();
         }
     }
+    mark_invalid(&mut findings, &text);
     mark_overlaps(&mut findings);
 
     let splices = ordered_splices(&findings);
@@ -1300,14 +1304,44 @@ fn mark_overlaps(findings: &mut [Finding]) {
     }
     for (f, hit) in findings.iter_mut().zip(hit) {
         if hit {
-            f.status = Status::Unresolved;
-            f.reason = Some(OVERLAP.to_string());
-            f.new = None;
-            f.edits.clear();
-            f.follow_up = None;
-            f.notice = Notice::Plain;
+            unresolve(f, OVERLAP);
         }
     }
+}
+
+/// Reject each finding's own splices that `apply` could not take (§14.1
+/// "Before M8", D147): a reversed or out-of-bounds range or one off a char
+/// boundary is `INVALID`; two of the finding's own splices overlapping is
+/// `OVERLAP`. Run before `mark_overlaps`, so a rejected finding's splices
+/// cannot take a valid neighbour down with them.
+fn mark_invalid(findings: &mut [Finding], text: &str) {
+    for f in findings.iter_mut() {
+        let invalid = f.edits.iter().any(|s| {
+            s.start > s.end
+                || s.end > text.len()
+                || !text.is_char_boundary(s.start)
+                || !text.is_char_boundary(s.end)
+        });
+        let self_overlap = f
+            .edits
+            .iter()
+            .enumerate()
+            .any(|(i, a)| f.edits[i + 1..].iter().any(|b| overlaps(a, b)));
+        if invalid || self_overlap {
+            unresolve(f, if invalid { INVALID } else { OVERLAP });
+        }
+    }
+}
+
+/// `f` becomes `unresolved (reason)`: no new value, edits, follow-up or
+/// notice.
+fn unresolve(f: &mut Finding, reason: &str) {
+    f.status = Status::Unresolved;
+    f.reason = Some(reason.to_string());
+    f.new = None;
+    f.edits.clear();
+    f.follow_up = None;
+    f.notice = Notice::Plain;
 }
 
 #[cfg(all(test, feature = "oci", feature = "gitlab"))]

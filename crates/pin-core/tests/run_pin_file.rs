@@ -551,3 +551,152 @@ async fn plan_passes_selection_to_scan_selected() {
     );
     cleanup(&p);
 }
+
+const INVALID: &str = "internal: invalid edit";
+const OVERLAP: &str = "internal: overlapping edits";
+
+/// A pinned finding on `line` with `edits`, a follow-up and a warn notice:
+/// what a rejected finding must lose.
+fn loaded_finding(line: usize, edits: Vec<Splice>) -> Finding {
+    let mut f = finding(line, Status::Pinned, edits);
+    f.follow_up = Some("helm dependency update".into());
+    f.notice = Notice::Warn;
+    f
+}
+
+fn assert_rejected(r: &pin_core::report::Row, reason: &str, what: &str) {
+    assert_eq!(r.status, Status::Unresolved, "{what}");
+    assert_eq!(r.reason.as_deref(), Some(reason), "{what}");
+    assert_eq!(r.new, None, "{what}");
+    assert_eq!(r.follow_up, None, "{what}");
+    assert_eq!(r.notice, Notice::Plain, "{what}");
+}
+
+/// §14.1 "Before M8", D147: a finding whose own splice is out of bounds,
+/// reversed or off a char boundary is `unresolved`, never applied (no panic
+/// in `apply`, in debug or release); the file stays as it was.
+#[tokio::test]
+async fn invalid_edit_bounds_unresolved() {
+    let text = "äb: cdef\nnext: line\n"; // `ä` is bytes 0..2
+    let len = text.len();
+    let rows = [
+        ("start > end", Splice::replace(6, 3, "x")),
+        ("end = len + 1", Splice::replace(4, len + 1, "x")),
+        ("start past len", Splice::insert(len + 5, "x")),
+        ("start inside a char", Splice::replace(1, 4, "x")),
+        ("end inside a char", Splice::replace(0, 1, "x")),
+    ];
+    for (n, (what, edit)) in rows.into_iter().enumerate() {
+        let p = scratch(&format!("invalid-{n}"), text);
+        let fake = Fake::new(vec![loaded_finding(0, vec![edit])]);
+        let out = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+        assert_eq!(out.len(), 1, "{what}");
+        assert_rejected(&out[0], INVALID, what);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), text, "{what}");
+        cleanup(&p);
+    }
+}
+
+/// D147: two of a finding's OWN splices that overlap are rejected like two
+/// findings' (the same reason).
+#[tokio::test]
+async fn self_overlap_unresolved() {
+    let p = scratch("self-overlap", TEXT);
+    let fake = Fake::new(vec![loaded_finding(
+        0,
+        vec![Splice::replace(0, 4, "aaaa"), Splice::replace(2, 6, "bbbb")],
+    )]);
+    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    assert_rejected(&rows[0], OVERLAP, "0..4 and 2..6");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), TEXT);
+    cleanup(&p);
+
+    // An insertion strictly inside the finding's own replacement overlaps too.
+    let p = scratch("self-overlap-insert", TEXT);
+    let fake = Fake::new(vec![loaded_finding(
+        0,
+        vec![Splice::replace(0, 6, "aaaa"), Splice::insert(3, "  # c")],
+    )]);
+    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    assert_rejected(&rows[0], OVERLAP, "insert inside own replacement");
+    cleanup(&p);
+}
+
+/// Fixed-seed LCG (no external rng): the next value in `0..n`.
+fn next(state: &mut u64, n: usize) -> usize {
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    ((*state >> 33) as usize) % n
+}
+
+/// D147 property: ∀ file with one invalid and one valid finding (either
+/// order, the invalid splice overlapping the valid one or not), the written
+/// file is `apply(text, valid.edits)`: the invalid finding neither panics
+/// the write nor takes its neighbour down.
+#[tokio::test]
+async fn valid_neighbours_still_written() {
+    let alphabet = ['a', 'b', 'ä', 'é', ' ', '\n', ':'];
+    let mut seed = 0x5eed_u64;
+    for case in 0..120 {
+        let chars = 12 + next(&mut seed, 30);
+        let text: String = (0..chars)
+            .map(|_| alphabet[next(&mut seed, alphabet.len())])
+            .collect();
+        let bounds: Vec<usize> = text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect();
+        let (a, b) = (next(&mut seed, bounds.len()), next(&mut seed, bounds.len()));
+        let valid = Splice::replace(bounds[a.min(b)], bounds[a.max(b)], "V");
+        // an invalid splice that lies over the valid one half of the time
+        let lo = valid.start.saturating_sub(next(&mut seed, 2));
+        let invalid = match case % 3 {
+            0 => Splice::replace(valid.end + 1, valid.start, "x"),
+            1 => Splice::replace(lo, text.len() + 1 + next(&mut seed, 3), "x"),
+            _ => match text.char_indices().find(|(_, c)| c.len_utf8() > 1) {
+                Some((i, _)) => Splice::replace(i + 1, i + 1, "x"),
+                None => Splice::replace(text.len() + 2, text.len() + 2, "x"),
+            },
+        };
+        let (bad_line, good_line) = if case % 2 == 0 { (0, 1) } else { (1, 0) };
+        let p = scratch(&format!("neighbours-{case}"), &text);
+        let fake = Fake::new(vec![
+            finding(bad_line, Status::Pinned, vec![invalid.clone()]),
+            finding(good_line, Status::Pinned, vec![valid.clone()]),
+        ]);
+        let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+        let by_line = |l: usize| rows.iter().find(|r| r.line == l + 1).unwrap();
+        assert_rejected(
+            by_line(bad_line),
+            INVALID,
+            &format!("case {case}: {invalid:?}"),
+        );
+        assert_eq!(by_line(good_line).status, Status::Pinned, "case {case}");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            apply(&text, &[valid]),
+            "case {case}: {text:?} {invalid:?}"
+        );
+        cleanup(&p);
+    }
+}
+
+/// Guard (green at RED): two insertions at one offset of one finding are not
+/// an overlap (`overlaps` is false for two empty splices); both are written
+/// in the given order.
+#[tokio::test]
+async fn two_inserts_same_offset_allowed() {
+    let p = scratch("two-inserts", TEXT);
+    let edits = vec![Splice::insert(7, "A"), Splice::insert(7, "B")];
+    let fake = Fake::new(vec![loaded_finding(0, edits.clone())]);
+    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    assert_eq!(rows[0].status, Status::Pinned);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), apply(TEXT, &edits));
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "image: ABabcdefgh\nnext: line\n"
+    );
+    cleanup(&p);
+}
