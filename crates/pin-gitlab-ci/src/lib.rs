@@ -1,6 +1,8 @@
 pub mod discover;
 #[cfg_attr(not(test), allow(dead_code))]
 mod shell;
+#[cfg_attr(not(test), allow(dead_code))]
+mod helm_cmd;
 mod policy;
 
 use std::path::Path;
