@@ -607,11 +607,11 @@ rules = [
             ),
             (
                 "version = 1\n[moved_tags]\nrules = [{ match = '(', action = \"warn\" }]\n",
-                Exact("moved_tags.rules[0].match: invalid regex `(`"),
+                Exact("moved_tags.rules[0].match: invalid regex `(`: unclosed group"),
             ),
             (
                 "version = 1\n[moved_tags]\nrules = [{ match = 'a', action = \"warn\" }, { match = 'b[', action = \"quiet\" }]\n",
-                Exact("moved_tags.rules[1].match: invalid regex `b[`"),
+                Exact("moved_tags.rules[1].match: invalid regex `b[`: unclosed character class"),
             ),
         ];
         for (text, want) in rows {

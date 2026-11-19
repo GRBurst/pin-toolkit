@@ -289,6 +289,23 @@ async fn verbose_prints_quiet_notes() {
     assert_eq!(verbose.stdout, plain.stdout, "stdout independent of -v");
     assert_eq!(env.stdout, plain.stdout);
     assert_eq!((verbose.code, env.code, plain.code), (1, 1, 1));
+    // --json as well (final review N5): the notes go to stderr only.
+    let json = run(&f, &scratch("moved-verbose-json", None), &["--json"], &[]).await;
+    let json_v = run(
+        &f,
+        &scratch("moved-verbose-json-v", None),
+        &["--json", "-v"],
+        &[],
+    )
+    .await;
+    assert!(json.stdout.contains("tag moved: "), "{}", json.stdout);
+    assert_eq!(
+        json_v.stdout, json.stdout,
+        "--json stdout independent of -v"
+    );
+    assert_eq!(json_v.stderr, want);
+    assert_eq!(json.stderr, warning(2, &r.l2));
+    assert_eq!((json.code, json_v.code), (1, 1));
 }
 
 /// `--accept-moved` (D81): the blocked component is re-pinned with a
@@ -416,7 +433,8 @@ async fn bad_rule_regex_is_fatal() {
         (
             2,
             "",
-            "pin-toolkit: .pin-toolkit.toml: moved_tags.rules[0].match: invalid regex `(`\n"
+            "pin-toolkit: .pin-toolkit.toml: moved_tags.rules[0].match: invalid regex `(`: \
+             unclosed group\n"
         )
     );
     assert_eq!(read(&root), text());

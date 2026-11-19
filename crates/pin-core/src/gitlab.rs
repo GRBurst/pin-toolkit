@@ -55,7 +55,10 @@ enum Lookup {
     Commit(String),
     /// 404, or a job-token branch list without an exact-name match.
     NotFound,
-    /// Auth, rate-limit, other non-2xx, or malformed 2xx body.
+    /// 401/403, kept as the status so a list can name its own fix
+    /// (final review N2); otherwise [`unauthorized`].
+    Denied(u16),
+    /// Rate-limit, other non-2xx, network, or malformed 2xx body.
     Error(GitLabError),
 }
 
@@ -66,7 +69,8 @@ fn malformed() -> Lookup {
     ))
 }
 
-/// A 401/403 answer (every endpoint).
+/// A 401/403 answer ([`Lookup::Denied`]; every endpoint but the release
+/// list's 403, [`RELEASES_FORBIDDEN`]).
 fn unauthorized(status: u16) -> String {
     format!("gitlab api: {status} unauthorized (check GITLAB_TOKEN/CI_JOB_TOKEN)")
 }
@@ -319,7 +323,7 @@ impl GitLabClient {
             )
         };
         let pages = self
-            .get_all_pages(url, "tag list")
+            .get_all_pages(url, "tag list", unauthorized)
             .await?
             .ok_or_else(not_found)?;
         let mut out = Vec::new();
@@ -352,15 +356,13 @@ impl GitLabClient {
                 url_encode(project)
             )
         };
+        let denied = |status| match status {
+            403 => RELEASES_FORBIDDEN.to_string(),
+            s => unauthorized(s),
+        };
         let pages = self
-            .get_all_pages(url, "release list")
-            .await
-            .map_err(|e| match e {
-                GitLabError::Unresolved(m) if m == unauthorized(403) => {
-                    GitLabError::Unresolved(RELEASES_FORBIDDEN.to_string())
-                }
-                e => e,
-            })?
+            .get_all_pages(url, "release list", denied)
+            .await?
             .unwrap_or_default();
         for body in &pages {
             for (tag, date) in parse_releases(body)? {
@@ -384,11 +386,12 @@ impl GitLabClient {
     /// `Ok(None)` = 404 on page 1; a 404 later → `gitlab api: {list} page
     /// {n} not found` (review N3); other failures as
     /// [`GitLabClient::resolve`]. The bodies are returned unparsed, in page
-    /// order.
+    /// order. A 401/403 on any page → `denied(status)` (final review N2).
     async fn get_all_pages(
         &self,
         url: impl Fn(u32) -> String,
         list: &str,
+        denied: impl Fn(u16) -> String,
     ) -> Result<Option<Vec<String>>, GitLabError> {
         let (max_pages, max_total) = (self.limits.tag_list_pages, self.limits.tag_list_bytes());
         let mut out = Vec::new();
@@ -404,6 +407,7 @@ impl GitLabClient {
                     )));
                 }
                 Err(Lookup::Error(e)) => return Err(e),
+                Err(Lookup::Denied(s)) => return Err(GitLabError::Unresolved(denied(s))),
                 Err(_) => return Err(malformed_err()),
             };
             total += body.len();
@@ -447,13 +451,14 @@ impl GitLabClient {
                     // GitLab tag-precedence semantics: a tag and branch may
                     // share a name — the tag wins; only a 404 falls back.
                     Lookup::NotFound => self.fetch_branch(project, name).await,
-                    Lookup::Error(e) => Lookup::Error(e),
+                    failed => failed,
                 }
             }
         };
         match lookup {
             Lookup::Commit(sha) => Ok(sha),
             Lookup::NotFound => Err(not_found()),
+            Lookup::Denied(s) => Err(GitLabError::Unresolved(unauthorized(s))),
             Lookup::Error(e) => Err(e),
         }
     }
@@ -561,9 +566,11 @@ impl GitLabClient {
         if status == StatusCode::NOT_FOUND {
             return Ok(None);
         }
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            return Err(Lookup::Denied(status.as_u16()));
+        }
         if !status.is_success() {
             let msg = match status {
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => unauthorized(status.as_u16()),
                 StatusCode::TOO_MANY_REQUESTS => {
                     "gitlab api: rate limited (429), retry later".to_string()
                 }
@@ -1348,13 +1355,30 @@ mod tests {
     }
 
     /// Backdated historical release → `created_at`; upcoming → `released_at`;
-    /// one parseable → it; neither → no entry.
+    /// one parseable → it; neither → no entry. A `tag_name` listed twice
+    /// (only a hostile server does) keeps the later date, whichever row
+    /// comes first (final review N4).
     #[tokio::test]
     async fn releases_date_is_the_later_of_created_and_released() {
         let server = MockServer::start().await;
         mount_g4(&server, NOWHERE).await;
         let c = GitLabClient::new(server.uri(), None, false);
         assert_eq!(c.releases("g/p").await.unwrap(), g4_dates());
+
+        let server = MockServer::start().await;
+        let row =
+            |tag: &str, created: &str| serde_json::json!({"tag_name": tag, "created_at": created});
+        let page = serde_json::json!([
+            row("2.0.0", "2026-02-01T00:00:00Z"),
+            row("2.1.0", "2025-01-01T00:00:00Z"),
+            row("2.0.0", "2025-01-01T00:00:00Z"),
+            row("2.1.0", "2026-02-01T00:00:00Z"),
+        ]);
+        rel_mount(&server, 1, rel_resp(page, None)).await;
+        let c = GitLabClient::new(server.uri(), None, false);
+        let young = unix("2026-02-01T00:00:00Z");
+        let want = BTreeMap::from([("2.0.0".to_string(), young), ("2.1.0".to_string(), young)]);
+        assert_eq!(c.releases("g/p").await.unwrap(), want);
     }
 
     /// No release list (404 on page 1, e.g. releases disabled or not

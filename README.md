@@ -555,7 +555,7 @@ Exit `2` (the message names the file) for: a missing `version` or one
 other than `1`; any unknown key, plugin id or kind; a wrong type; an
 invalid glob in any plugin's `files`
 (``invalid glob `[` in plugins.gitlab-ci.files: …``); an invalid regex in
-`moved_tags.rules` (``moved_tags.rules[0].match: invalid regex `(` ``); a `gitlab-hosts`
+`moved_tags.rules` (``moved_tags.rules[0].match: invalid regex `(`: unclosed group``); a `gitlab-hosts`
 entry that is not a plain host (see [GitLab hosts and auth](#gitlab-hosts-and-auth));
 a helm `aliases` URL with credentials
 (`plugins.helm.aliases.<name>: a repository URL must not contain credentials`);
@@ -1046,8 +1046,9 @@ A pinned reference has **moved** when the version it carries now
 resolves to another id: an image `alpine:3.20.1@sha256:<old>` whose tag
 now has another digest, or a component/include SHA whose version comment
 (`…@<sha>  # 1.2.3`, `ref: <sha>  # main`) now names another commit.
-Since M4b-3 such a reference is never re-pinned silently. A move is
-classed, and the class gives the action:
+Since M4b-3 such a reference is never re-pinned without a record (a
+floating move is re-pinned quietly: a `tag moved: …` reason in `--json`,
+a note with `-v`). A move is classed, and the class gives the action:
 
 - **`exact`**: a full version, at least three numeric parts after an
   optional `v`/`V` or a letters-only prefix ending in `-`/`_`: `1.2.3`,
@@ -1100,7 +1101,8 @@ rules = [
   (`alpine` → `docker.io/library/alpine:latest`); for components
   `{host}/{project}/{name}@{version}`; for includes
   `{primary host}/{project}@{ref}`. An invalid regex exits `2`:
-  ``pin-toolkit: .pin-toolkit.toml: moved_tags.rules[0].match: invalid regex `(` ``.
+  ``pin-toolkit: .pin-toolkit.toml: moved_tags.rules[0].match: invalid regex `(`: unclosed group``
+  (the reason is the regex library's, e.g. a pattern over its size limit).
 - **`--accept-moved`** turns `block` into `warn` for this run: after
   verifying a move, `pin-toolkit --accept-moved` re-pins it (row source
   `--accept-moved`, one warning each). It has no environment variable:

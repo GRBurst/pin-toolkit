@@ -103,6 +103,12 @@ Review: `.superpowers/sdd/2026-11-13-m4b3/code-review-final.md` (main checkout).
 - L2: the release list is asked only when `pick_latest_stable(cur, names) ≠ cur` (policy.rs `decide_ref`); the max-date rule for candidates is unchanged. Tests: `release_list_not_needed_at_the_newest_tag` (403 on releases, at the newest → `ok`/`pinned`, 0 requests), a row in `releases_requested_only_when_needed`.
 - L3: `ver::age::fill_dates(tags, dates)` takes the dates positionally (zip with the tag list, one pass); a name listed twice takes each entry's own commit date. Test: `fill_dates_is_positional`.
 - L1: README ("Moved tags", "Environment") says the `PIN_TOOLKIT_MOVED_*` variables and `--accept-moved` can weaken the guard; a run prints one stderr warning per env value weaker than its default and for `--accept-moved` (`config::guard_weakened`, `MoveAction::weaker_than`); the repository file stays silent. Tests: `weakening_env_or_cli_warns`, `weaker_than_orders_block_warn_quiet`; `accept_moved_repairs_then_check_is_clean` gains the line.
+- N1: README "Moved tags" says "never re-pinned without a record" (a floating move re-pins quietly: JSON reason, `-v` note).
+- N2: a 401/403 is `Lookup::Denied(status)` (gitlab.rs `get_page`), and `get_all_pages` takes `denied: Fn(u16) -> String`; the release list maps 403 to `RELEASES_FORBIDDEN` without comparing texts. Guard: `releases_403_names_both_fixes`.
+- N3: `MovedPolicy::compile` keeps the reason: ``rules[i].match: invalid regex `p`: {reason}`` (the last line of the `regex::Error`, without `error: `). Tests: `compile_rejects_bad_regex`, `compile_names_the_regex_reason` (size limit), `repo_rejects`, `bad_rule_regex_is_fatal`.
+- N4: `releases_date_is_the_later_of_created_and_released` gains a page with a `tag_name` listed twice in both orders (later date wins).
+- N5: `verbose_prints_quiet_notes` also checks that `--json -v` and `--json` give identical stdout.
+- N6: stays in spec §14.1 (no change).
 
 ### C. Decisions
 

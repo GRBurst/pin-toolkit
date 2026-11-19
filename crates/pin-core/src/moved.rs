@@ -129,6 +129,21 @@ pub enum Verdict {
     Repin { reason: String, notice: Notice },
 }
 
+/// The reason of a `regex::Error` on one line (final review N3): its last
+/// non-empty line without `error: ` — a syntax error ends in
+/// `error: unclosed group` below the pattern and a caret; the size limit is
+/// one line.
+fn regex_reason(e: &regex::Error) -> String {
+    let text = e.to_string();
+    let last = text
+        .lines()
+        .map(str::trim)
+        .rev()
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    last.strip_prefix("error: ").unwrap_or(last).to_string()
+}
+
 /// [`MovedSpec`] with its rules compiled.
 #[derive(Debug, Clone, Default)]
 pub struct MovedPolicy {
@@ -137,16 +152,19 @@ pub struct MovedPolicy {
 }
 
 impl MovedPolicy {
-    /// `Err` names the first bad rule (0-based):
-    /// ``rules[{i}].match: invalid regex `{p}` ``.
+    /// `Err` names the first bad rule (0-based) and the reason:
+    /// ``rules[{i}].match: invalid regex `{p}`: {reason}`` (the last line of
+    /// the regex error, without `error: `).
     pub fn compile(spec: MovedSpec) -> Result<Self, String> {
         let rules = spec
             .rules
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                regex::Regex::new(&r.pattern)
-                    .map_err(|_| format!("rules[{i}].match: invalid regex `{}`", r.pattern))
+                regex::Regex::new(&r.pattern).map_err(|e| {
+                    let reason = regex_reason(&e);
+                    format!("rules[{i}].match: invalid regex `{}`: {reason}", r.pattern)
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { spec, rules })
@@ -364,9 +382,23 @@ mod tests {
         ]);
         assert_eq!(
             MovedPolicy::compile(s).err().as_deref(),
-            Some("rules[1].match: invalid regex `(`")
+            Some("rules[1].match: invalid regex `(`: unclosed group")
         );
         assert!(MovedPolicy::compile(spec(&[("^a", MoveAction::Warn)])).is_ok());
+    }
+
+    /// The reason of a `regex::Error` is kept on one line (final review N3):
+    /// a pattern over the size limit says so.
+    #[test]
+    fn compile_names_the_regex_reason() {
+        let big = r"\w{1000}{1000}";
+        let got = MovedPolicy::compile(spec(&[(big, MoveAction::Warn)])).unwrap_err();
+        let want =
+            format!("rules[0].match: invalid regex `{big}`: Compiled regex exceeds size limit of ");
+        assert!(got.starts_with(&want), "{got}");
+        assert!(!got.contains('\n'), "{got}");
+        let got = MovedPolicy::compile(spec(&[("a\nb[", MoveAction::Warn)])).unwrap_err();
+        assert!(got.ends_with("`: unclosed character class"), "{got}");
     }
 
     #[test]
