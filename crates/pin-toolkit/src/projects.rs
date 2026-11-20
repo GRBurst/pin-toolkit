@@ -6,16 +6,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use globset::GlobSet;
 use pin_core::keys;
 use pin_core::moved::MovedPolicy;
+use pin_core::policy::{OwnPathInputs, Policy, Trust};
 use pin_core::report::{ErrorEntry, ProjectReport, Summary};
+use pin_core::run::ProjectSettings;
 use pin_core::term::escape;
 
 use crate::Process;
 use crate::cli::{Cli, Mode};
 use crate::config::{self, Effective, Fatal, Loaded, RunConfig};
+use crate::defaults;
 use crate::enable::{Plan, enable};
 use crate::known::compiled;
 use crate::walk::{self, Input, Routed};
@@ -68,14 +72,15 @@ pub fn collect(
     projects
 }
 
-/// One project ready to run: its plan, its routes and its moved-tag
-/// guard, all built before any network (P §5.8; D180: no `Fatal` can
-/// arise in the run loop after earlier projects made requests).
+/// One project ready to run: its plan, its routes and its settings
+/// (policy, moved-tag guard, GitLab hosts), all built before any network
+/// (P §5.8; D180: no `Fatal` can arise in the run loop after earlier
+/// projects made requests).
 pub struct Prepared<'a> {
     pub project: &'a Project,
     pub plan: Plan,
     pub routed: Routed,
-    pub moved: MovedPolicy,
+    pub settings: ProjectSettings,
 }
 
 /// The projects ready to run, and the others with their config errors (P
@@ -137,17 +142,42 @@ fn prepare_one<'a>(
     let claims: Vec<(&'static str, &GlobSet)> =
         plan.plugins.iter().map(|(p, _, g)| (p.id(), g)).collect();
     let routed = walk::route(project.inputs.clone(), &claims, forced)?;
-    // The repo layer already checked the rules (with its file name).
-    let moved = match MovedPolicy::compile(eff.moved.clone()) {
-        Ok(moved) => moved,
-        Err(e) => return own(format!("{}.{e}", keys::name::MOVED_TAGS)),
+    let settings = match settings(eff, &crate::gitlab_hosts(eff)) {
+        Ok(settings) => settings,
+        Err(message) => return own(message),
     };
     Ok(Ok(Prepared {
         project,
         plan,
         routed,
-        moved,
+        settings,
     }))
+}
+
+/// One project's settings from its configuration (P §8.9, D198): the
+/// policy of its rules (defaults, then each layer's base settings and
+/// `[[pin.rules]]`) and trust inputs, its compiled moved-tag guard, its
+/// GitLab `hosts`. `Err`: the moved-tags rules' error (the repo layer
+/// already checked them with its file name).
+pub fn settings(eff: &Effective, hosts: &BTreeSet<String>) -> Result<ProjectSettings, String> {
+    let moved = MovedPolicy::compile(eff.moved.clone())
+        .map_err(|e| format!("{}.{e}", keys::name::MOVED_TAGS))?;
+    // `Policy::new` sorts by `Rule::key` alone, the fold also by layer
+    // position within a rank: equal while each rank has one layer with
+    // rules (Lane A review N6).
+    debug_assert!(eff.rules.is_sorted_by_key(|r| r.key));
+    let trust = Trust {
+        registries: eff.trusted_registries.clone(),
+        own_extra: eff.own.clone(),
+        ..Trust::default()
+    };
+    let policy = Policy::new(defaults::PIN, eff.rules.clone(), Arc::new(trust));
+    Ok(ProjectSettings {
+        policy: Arc::new(policy),
+        moved,
+        hosts: hosts.clone(),
+        own: OwnPathInputs::default(),
+    })
 }
 
 /// The JSON `projects` (P §5.6, D166, D167): the projects in `reported`
@@ -581,8 +611,11 @@ mod tests {
         };
         assert_eq!(prepared.len(), 3);
         for pr in &prepared {
-            assert_eq!(debug(&pr.moved), own(pr), "{}", pr.project.display);
+            assert_eq!(debug(&pr.settings.moved), own(pr), "{}", pr.project.display);
         }
-        assert_ne!(debug(&prepared[1].moved), debug(&prepared[2].moved));
+        assert_ne!(
+            debug(&prepared[1].settings.moved),
+            debug(&prepared[2].settings.moved)
+        );
     }
 }

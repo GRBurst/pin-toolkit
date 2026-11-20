@@ -26,6 +26,7 @@ use crate::oci::registry::{Creds, RegError, RegistryClient};
 #[cfg(feature = "oci")]
 use crate::oci::{ChartRef, ImageRef};
 use crate::plugin::{DynPlugin, Finding, Selection};
+use crate::policy::own_path::OwnPathInputs;
 use crate::policy::{Decision, Location, Policy, Subject, Where, Whose};
 use crate::report::{ErrorEntry, Notice, Report, Row, Status};
 use crate::secret::{Redacted, redact};
@@ -733,6 +734,18 @@ struct Memos {
     gitlab_releases: Memo<(String, String), Result<BTreeMap<String, i64>, String>>,
 }
 
+/// One project's settings (P §8.9, §5.9; D198): its pinning policy, its
+/// moved-tag guard, its GitLab hosts and the inputs of its own registry
+/// path.
+#[derive(Debug, Clone)]
+pub struct ProjectSettings {
+    pub policy: Arc<Policy>,
+    pub moved: MovedPolicy,
+    /// The project's `gitlab-hosts` (the primary always resolves).
+    pub hosts: BTreeSet<String>,
+    pub own: OwnPathInputs,
+}
+
 /// Per-run context: policy, clock, the per-run memo and lazily built,
 /// feature-gated resolvers (D36). Plugins resolve only through its entry
 /// points (D38).
@@ -765,11 +778,24 @@ pub struct Ctx {
 impl Ctx {
     /// Builds nothing: resolvers are created on first use.
     pub fn new(update: UpdatePolicy, now_unix: i64, env: ResolverEnv) -> Self {
-        Self {
-            policy: Arc::new(Policy::uniform(update.clone())),
-            update,
-            now_unix,
+        let s = ProjectSettings {
+            policy: Arc::new(Policy::uniform(update)),
             moved: MovedPolicy::default(),
+            hosts: BTreeSet::new(),
+            own: OwnPathInputs::default(),
+        };
+        Self::for_run(s, now_unix, env)
+    }
+
+    /// The run's context with the policy and moved-tag guard of `s`;
+    /// builds nothing (resolvers are created on first use). GitLab hosts
+    /// are gated by `env.gitlab.hosts` until [`Ctx::set_project`].
+    pub fn for_run(s: ProjectSettings, now_unix: i64, env: ResolverEnv) -> Self {
+        Self {
+            update: s.policy.base().update.clone(),
+            policy: s.policy,
+            now_unix,
+            moved: s.moved,
             env,
             project_hosts: None,
             #[cfg(any(feature = "oci", feature = "gitlab"))]
@@ -791,16 +817,11 @@ impl Ctx {
     /// One project's policy and resolvable GitLab hosts (P §5.9). The memo,
     /// TLS, OCI and GitLab clients stay the run's (PD6; R5: memo keys hold
     /// no policy).
-    pub fn set_project(
-        &mut self,
-        update: UpdatePolicy,
-        moved: MovedPolicy,
-        hosts: &BTreeSet<String>,
-    ) {
-        self.policy = Arc::new(Policy::uniform(update.clone()));
-        self.update = update;
-        self.moved = moved;
-        self.project_hosts = Some(hosts.iter().map(|h| normalise_host(h)).collect());
+    pub fn set_project(&mut self, s: ProjectSettings) {
+        self.update = s.policy.base().update.clone();
+        self.policy = s.policy;
+        self.moved = s.moved;
+        self.project_hosts = Some(s.hosts.iter().map(|h| normalise_host(h)).collect());
     }
 
     /// Replace the policy (rules and trust under test).
@@ -1944,21 +1965,31 @@ mod resolver_tests {
 
     // ── M-P.T3: Ctx::set_project (P §5.9, D164, D175) ────
 
+    /// A project's settings with a uniform `update` and no trust inputs.
+    fn settings(update: UpdatePolicy, moved: MovedPolicy, hosts: &[&str]) -> ProjectSettings {
+        ProjectSettings {
+            policy: Arc::new(Policy::uniform(update)),
+            moved,
+            hosts: hosts.iter().map(|h| h.to_string()).collect(),
+            own: OwnPathInputs::default(),
+        }
+    }
+
     #[test]
     fn set_project_gates_hosts() {
         let mut env = env();
         env.gitlab.primary = "gitlab.example".to_string();
         env.gitlab.hosts = BTreeSet::from(["x.example".to_string(), "y.example".to_string()]);
         let mut ctx = Ctx::new(Default::default(), 0, env);
-        ctx.set_project(
+        ctx.set_project(settings(
             Default::default(),
             MovedPolicy::default(),
-            &BTreeSet::from(["X.Example".to_string()]),
-        );
+            &["X.Example"],
+        ));
         assert!(ctx.gitlab_enabled("x.example"));
         assert!(ctx.gitlab_enabled("gitlab.example"));
         assert!(!ctx.gitlab_enabled("y.example"));
-        ctx.set_project(Default::default(), MovedPolicy::default(), &BTreeSet::new());
+        ctx.set_project(settings(Default::default(), MovedPolicy::default(), &[]));
         assert!(ctx.gitlab_enabled("gitlab.example"));
         assert!(!ctx.gitlab_enabled("x.example"));
         assert!(!ctx.gitlab_enabled("y.example"));
@@ -1986,11 +2017,11 @@ mod resolver_tests {
             ..Default::default()
         })
         .unwrap();
-        ctx.set_project(update.clone(), moved.clone(), &BTreeSet::new());
+        ctx.set_project(settings(update.clone(), moved.clone(), &[]));
         assert_eq!(ctx.resolvers_built(), built);
         assert_eq!(ctx.oci().err(), Some("oci: preset"));
         assert_eq!(ctx.gitlab().err(), Some("gitlab: preset"));
-        assert_eq!(ctx.update, update);
+        assert_eq!(ctx.policy().base().update, update);
         assert_eq!(format!("{:?}", ctx.moved), format!("{moved:?}"));
     }
 
@@ -2006,13 +2037,16 @@ mod resolver_tests {
         tag_list(&b, "g%2Fp", &["2.0.0"], 1).await;
         tag_list(&a, "g%2Fp", &["1.0.0"], 1).await;
         let mut ctx = Ctx::new(Default::default(), 0, two_gitlabs(&a, &b));
-        let other = BTreeSet::from(["other.example".to_string()]);
-        ctx.set_project(Default::default(), MovedPolicy::default(), &other);
+        ctx.set_project(settings(
+            Default::default(),
+            MovedPolicy::default(),
+            &["other.example"],
+        ));
         assert_eq!(
             tag_names(ctx.gitlab_tags(Some("other.example"), "g/p").await),
             ["2.0.0"]
         );
-        ctx.set_project(Default::default(), MovedPolicy::default(), &BTreeSet::new());
+        ctx.set_project(settings(Default::default(), MovedPolicy::default(), &[]));
         let refused = Err("gitlab: no client for other.example".to_string());
         assert_eq!(
             ctx.gitlab_tags(Some("other.example"), "g/p")

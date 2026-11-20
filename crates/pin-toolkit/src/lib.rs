@@ -310,7 +310,8 @@ async fn run_mode(
     );
     tune(&mut renv);
     // One context: the memo and the clients are the run's (P §5.9, D164).
-    let mut ctx = Ctx::new(run_eff.update.clone(), now_unix(), renv);
+    let run_settings = projects::settings(&run_eff, &BTreeSet::new()).map_err(Fatal)?;
+    let mut ctx = Ctx::for_run(run_settings, now_unix(), renv);
     let options = RunOptions {
         dry_run: run_eff.dry_run,
         check: run_eff.check,
@@ -321,13 +322,7 @@ async fn run_mode(
     let failed = config_errors.iter().map(|(pr, _)| pr.root.as_path());
     let mut reported: BTreeMap<&Path, Summary> = failed.map(|r| (r, Summary::default())).collect();
     for pr in prepared {
-        let eff = &pr
-            .project
-            .loaded
-            .as_ref()
-            .expect("prepared projects load")
-            .eff;
-        ctx.set_project(eff.update.clone(), pr.moved, &gitlab_hosts(eff));
+        ctx.set_project(pr.settings);
         let routes = routes_of(&pr.plan, pr.routed.routes);
         let r = run(&routes, &ctx, options).await;
         if !routes.is_empty() {
@@ -524,7 +519,7 @@ fn host_cas(eff: &Effective) -> Result<BTreeMap<String, CaCerts>, Fatal> {
 
 /// The GitLab hosts to resolve besides the primary
 /// (`plugins.gitlab-ci.gitlab-hosts`).
-fn gitlab_hosts(eff: &Effective) -> BTreeSet<String> {
+pub(crate) fn gitlab_hosts(eff: &Effective) -> BTreeSet<String> {
     eff.plugins
         .get("gitlab-ci")
         .and_then(|pl| pl.gitlab_hosts.clone())

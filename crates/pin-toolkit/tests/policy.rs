@@ -1,0 +1,221 @@
+//! M-C (P §8): the `[pin]` base settings and `[[pin.rules]]` decide each
+//! reference of a run end to end (closest layer first, then specificity;
+//! `whose` from the trust inputs), against wiremock fakes.
+#![cfg(feature = "gitlab-ci")]
+
+#[path = "../../pin-gitlab-ci/tests/common/mod.rs"]
+mod common;
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use pin_core::run::ResolverEnv;
+use pin_toolkit::Output;
+use support::{repo, run_tuned, write};
+use wiremock::matchers::{method, path, path_regex};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+/// The registry (`docker.io` and `registry.example.com`) and the Docker
+/// Hub API of a run.
+struct Fakes {
+    registry: MockServer,
+    hub: MockServer,
+}
+
+/// Manifests: a digest derived from `repo:ref`; tag lists: alpine
+/// `3.20`, `3.24`, every other repository `1.0`, `1.1`.
+fn registry_answer(req: &Request) -> ResponseTemplate {
+    let rest = req.url.path().strip_prefix("/v2/").unwrap_or_default();
+    if let Some((repo, reference)) = rest.split_once("/manifests/") {
+        let hex = common::fake_hex(&format!("{repo}:{reference}"), 64);
+        return ResponseTemplate::new(200)
+            .insert_header("docker-content-digest", format!("sha256:{hex}"));
+    }
+    if let Some(repo) = rest.strip_suffix("/tags/list") {
+        let tags = if repo == "library/alpine" {
+            ["3.20", "3.24"]
+        } else {
+            ["1.0", "1.1"]
+        };
+        return ResponseTemplate::new(200).set_body_json(serde_json::json!({ "tags": tags }));
+    }
+    ResponseTemplate::new(404)
+}
+
+/// Fakes where alpine `3.24` is younger than any `min-age-days`.
+async fn start() -> Fakes {
+    let registry = MockServer::start().await;
+    Mock::given(path_regex(r"^/v2/.+$"))
+        .respond_with(registry_answer)
+        .mount(&registry)
+        .await;
+    let hub = MockServer::start().await;
+    let results = serde_json::json!([
+        {"name": "3.20", "tag_last_pushed": common::TAG_OLD},
+        {"name": "3.24", "tag_last_pushed": "2999-01-01T00:00:00Z"},
+    ]);
+    Mock::given(method("GET"))
+        .and(path("/v2/repositories/library/alpine/tags"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"count": 2, "next": null, "results": results})),
+        )
+        .mount(&hub)
+        .await;
+    Fakes { registry, hub }
+}
+
+fn tune(f: &Fakes) -> impl FnOnce(&mut ResolverEnv) {
+    let (registry, hub) = (f.registry.uri(), f.hub.uri());
+    move |env| {
+        for host in ["docker.io", "registry.example.com"] {
+            env.base_urls.registry.insert(host.into(), registry.clone());
+        }
+        env.base_urls.hub = Some(hub);
+    }
+}
+
+/// A scratch repo with `.gitlab-ci.yml` = `ci` and, when given, the repo
+/// config `version = 1` + `config`.
+fn scratch(name: &str, ci: &str, config: Option<&str>) -> PathBuf {
+    let root = repo(name);
+    write(&root, ".gitlab-ci.yml", ci);
+    if let Some(config) = config {
+        write(
+            &root,
+            ".pin-toolkit.toml",
+            &format!("version = 1\n{config}"),
+        );
+    }
+    root
+}
+
+/// A global config `version = 1` + `text`; returns its `XDG_CONFIG_HOME`.
+fn global(name: &str, text: &str) -> String {
+    let xdg = repo(&format!("{name}-xdg"));
+    write(
+        &xdg,
+        "pin-toolkit/config.toml",
+        &format!("version = 1\n{text}"),
+    );
+    xdg.to_str().unwrap().to_string()
+}
+
+async fn run(f: &Fakes, root: &Path, argv: &[&str], vars: &[(&str, &str)]) -> Output {
+    let mut args = vec!["pin-toolkit"];
+    args.extend_from_slice(argv);
+    let out = run_tuned(root, &args, vars, tune(f)).await;
+    assert!(out.code <= 1, "stderr: {}", out.stderr);
+    out
+}
+
+/// The stdout row of `line` of `.gitlab-ci.yml`.
+fn row(stdout: &str, line: u32) -> &str {
+    let prefix = format!(".gitlab-ci.yml:{line} ");
+    stdout
+        .lines()
+        .find(|l| l.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("no row {line} in {stdout}"))
+}
+
+const OWN_AND_ALPINE: &str =
+    "a:\n  image: registry.example.com/app:1.0\nb:\n  image: alpine:3.20\n";
+const TRUSTED: &str = "trusted-registries = [\"registry.example.com\"]\n";
+
+/// PT-C3: a repo `[pin] update = true` updates as `--update` does.
+#[tokio::test]
+async fn pin_update_base() {
+    let f = start().await;
+    let ci = "image: alpine:3.20\n";
+    let by_file = scratch("policy-update-base", ci, Some("[pin]\nupdate = true\n"));
+    let by_flag = scratch("policy-update-flag", ci, None);
+    let file = run(&f, &by_file, &[], &[]).await;
+    let flag = run(&f, &by_flag, &["--update"], &[]).await;
+    assert!(
+        row(&flag.stdout, 1).contains("  updated  "),
+        "{}",
+        flag.stdout
+    );
+    assert_eq!(file.stdout, flag.stdout);
+    assert_eq!(file.stderr, flag.stderr);
+}
+
+/// PT-C4: the update settings follow `whose`: a trusted (own) image
+/// updates, a third-party one under `min-age-days = 7` is held exactly as
+/// `--min-age-days 7` holds it.
+#[tokio::test]
+async fn whose_splits_update_policy() {
+    let f = start().await;
+    let xdg = global("policy-whose", TRUSTED);
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let rule = "[[pin.rules]]\nwhose = \"third-party\"\nmin-age-days = 7\n";
+    let root = scratch("policy-whose", OWN_AND_ALPINE, Some(rule));
+    let out = run(&f, &root, &["--update"], &vars).await;
+    let own = row(&out.stdout, 2);
+    assert!(own.contains("  updated  "), "{own}");
+    assert!(
+        own.contains("registry.example.com/app:1.1@sha256:"),
+        "{own}"
+    );
+    let held = scratch("policy-whose-held", OWN_AND_ALPINE, None);
+    let today = run(&f, &held, &["--update", "--min-age-days", "7"], &vars).await;
+    assert_eq!(row(&out.stdout, 4), row(&today.stdout, 4));
+    assert!(
+        !row(&out.stdout, 4).contains("  updated  "),
+        "{}",
+        out.stdout
+    );
+}
+
+/// PT-C6: the CLI base beats a repo rule (closest layer first): `--update`
+/// updates an own image a repo rule says not to update.
+#[tokio::test]
+async fn cli_beats_files_run() {
+    let f = start().await;
+    let xdg = global("policy-cli-beats", TRUSTED);
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let rule = "[[pin.rules]]\nwhose = \"own\"\nupdate = false\n";
+    let root = scratch("policy-cli-beats", OWN_AND_ALPINE, Some(rule));
+    let out = run(&f, &root, &["--update"], &vars).await;
+    let own = row(&out.stdout, 2);
+    assert!(own.contains("  updated  "), "{own}");
+}
+
+/// PT-C13: a rule `style = "off"` skips the reference with the rule's
+/// label, before any lookup.
+#[tokio::test]
+async fn off_rule_row_run() {
+    let f = start().await;
+    let rule = "[[pin.rules]]\nwhose = \"third-party\"\nstyle = \"off\"\n";
+    let root = scratch("policy-off", "image: alpine:3.20\n", Some(rule));
+    let out = run(&f, &root, &[], &[]).await;
+    let alpine = row(&out.stdout, 1);
+    assert!(alpine.contains("skipped"), "{alpine}");
+    assert!(
+        alpine.contains("(pinning off by pin.rules[0] in repo)"),
+        "{alpine}"
+    );
+    assert_eq!(f.registry.received_requests().await.unwrap().len(), 0);
+    assert_eq!(
+        std::fs::read_to_string(root.join(".gitlab-ci.yml")).unwrap(),
+        "image: alpine:3.20\n"
+    );
+}
+
+/// PT-C20: `pin.own` makes an image own (a `whose = "own"` rule applies)
+/// without trusting it.
+#[tokio::test]
+async fn pin_own_is_own_not_trusted() {
+    let f = start().await;
+    let config = "[pin]\nown = [\"registry.example.com/team\"]\n\
+                  [[pin.rules]]\nwhose = \"own\"\nupdate = true\n";
+    let ci = "image: registry.example.com/team/app:1.0\n";
+    let root = scratch("policy-pin-own", ci, Some(config));
+    let out = run(&f, &root, &[], &[]).await;
+    let own = row(&out.stdout, 1);
+    assert!(own.contains("  updated  "), "{own}");
+    assert!(
+        own.contains("registry.example.com/team/app:1.1@sha256:"),
+        "{own}"
+    );
+}
