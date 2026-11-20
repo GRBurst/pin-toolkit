@@ -262,9 +262,8 @@ pub async fn pin_inline_image(
             f.new = Some(t);
         }
         Some(Err(internal)) => {
-            f.status = Status::Unresolved;
-            f.reason = Some(internal.to_string());
             f.notice = Notice::Plain;
+            return f.unresolved(Skip::new(ReasonClass::Error, internal.to_string()));
         }
         None => {}
     }

@@ -249,3 +249,22 @@ fn span_checker_rejects_wrong_occurrence() {
     let err = check_spans(o, "servi  # a:1ces: [a:1, a:1@x]\n", &[stray]).unwrap_err();
     assert!(err.contains("not at the line end"), "{err}");
 }
+
+/// D217, VD56: a row is skipped or unresolved iff it carries a reason class.
+#[tokio::test]
+async fn every_skip_has_a_class() {
+    let failures = over_all_fixtures("class", |_, _, r, _| {
+        for row in &r.results {
+            let skip = matches!(row.status, Status::Skipped | Status::Unresolved);
+            if skip != row.reason_class.is_some() {
+                return Err(format!(
+                    "line {}: {:?} with class {:?}",
+                    row.line, row.status, row.reason_class
+                ));
+            }
+        }
+        Ok(())
+    })
+    .await;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

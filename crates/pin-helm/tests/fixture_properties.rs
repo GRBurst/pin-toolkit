@@ -397,3 +397,15 @@ async fn closure_over_all_fixtures() {
     assert_eq!(rows.iter().map(|f| f.line).collect::<Vec<_>>(), [0, 0]);
     assert_eq!(KINDS.len(), 1);
 }
+
+/// D217, VD56: a row is skipped or unresolved iff it carries a reason class.
+#[tokio::test]
+async fn every_skip_has_a_class() {
+    let reg = Registry::start().await;
+    for (fx, run) in run_all(&reg, "class").await {
+        for r in &run.rows {
+            let skip = matches!(r.status, Status::Skipped | Status::Unresolved);
+            assert_eq!(skip, r.reason_class.is_some(), "{}: {r:?}", fx.stem);
+        }
+    }
+}

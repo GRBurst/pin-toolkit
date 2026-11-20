@@ -120,7 +120,8 @@ fn finding(line: usize, status: Status, edits: Vec<Splice>) -> Finding {
         new: (!edits.is_empty()).then(|| "new".to_string()),
         status,
         reason: None,
-        reason_class: None,
+        reason_class: matches!(status, Status::Skipped | Status::Unresolved)
+            .then_some(ReasonClass::Policy),
         edits,
         follow_up: None,
         notice: Notice::Plain,

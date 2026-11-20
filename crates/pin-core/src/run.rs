@@ -1512,6 +1512,15 @@ pub async fn pin_file(
             msg: e.to_string(),
         })?;
     }
+    for f in &findings {
+        debug_assert_eq!(
+            matches!(f.status, Status::Skipped | Status::Unresolved),
+            f.reason_class.is_some(),
+            "{file}:{} {:?}",
+            f.line + 1,
+            f.reason
+        );
+    }
     Ok(findings
         .into_iter()
         .map(|f| Row {
