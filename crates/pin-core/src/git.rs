@@ -92,6 +92,17 @@ pub enum Refused {
     TooLarge,
 }
 
+impl Refused {
+    /// Why, for a warning (no path, no value; T40 M1).
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Untrusted => "its git directory is not owned by you or root",
+            Self::NotRegular => "a git file (.git, commondir or config) is not a regular file",
+            Self::TooLarge => "a git file (.git, commondir or config) is larger than 1 MiB",
+        }
+    }
+}
+
 /// The most bytes a git file read for the origin may hold (T38 L2).
 pub const GIT_FILE_CAP: u64 = 1 << 20;
 

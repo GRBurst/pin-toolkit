@@ -1190,11 +1190,12 @@ mod gitlab {
         "-v",
     ];
 
-    /// The T38 M2 warning of project `display`.
+    /// The trust line of project `display` whose origin was refused
+    /// (T40 M1): printed only when a rule needs the own path.
     fn origin_untrusted(display: &str) -> String {
         format!(
-            "pin-toolkit: warning: project {display}: its git directory is not owned by you \
-             or root; origin not read (no own registry path)\n"
+            "pin-toolkit: warning: own registry path of {display} unknown (origin not read: \
+             its git directory is not owned by you or root); only trusted-registries count\n"
         )
     }
 
@@ -1243,11 +1244,40 @@ mod gitlab {
             out.stderr
         );
         assert!(!out.stderr.contains("evil"), "{}", out.stderr);
+        // One line per project, not a second one saying `no origin remote`.
+        assert_eq!(out.stderr.matches("origin not read").count(), 1);
+        assert!(!out.stderr.contains("no origin remote"), "{}", out.stderr);
         assert_ne!(status(&out), "skipped", "{}", out.stdout);
         let out = run_group(&a, &OWN_OFF, &[], tune_gitlab_registry(&f)).await;
         assert!(out.stderr.contains(note), "{}", out.stderr);
         assert!(!out.stderr.contains("not owned"), "{}", out.stderr);
         assert_eq!(status(&out), "skipped", "{}", out.stdout);
+    }
+
+    /// T40 M1 (final review; D194, D197): the refusal rides the trust line
+    /// of the derivation, so a run no rule asks `whose` for (a plain run, a
+    /// rule without `whose`) has no new stderr line.
+    #[tokio::test]
+    async fn refused_origin_is_silent_without_whose_rule() {
+        let f = start_fakes().await;
+        let evil = "registry.gitlab.com/evil/x/img:1.0";
+        let a = two_origins("proj-foreign-silent", "evil/x", evil, false);
+        let plain = ["pin-toolkit", "--json", "--dry-run", "-v"];
+        let no_whose = [
+            "pin-toolkit",
+            "--json",
+            "--dry-run",
+            "--pin",
+            "gitlab-ci:include=off",
+            "-v",
+        ];
+        for args in [&plain[..], &no_whose[..]] {
+            let out = run_group_seamed(&a, args, &[], tune_gitlab_registry(&f), foreign_c).await;
+            assert_eq!(out.code, 0, "{}", out.stderr);
+            for word in ["origin not read", "own registry path", "not owned"] {
+                assert!(!out.stderr.contains(word), "{args:?}: {}", out.stderr);
+            }
+        }
     }
 
     /// T38 L3 (security review probe t38-iso; `Ctx::set_project` resets
@@ -1303,8 +1333,9 @@ mod gitlab {
         text.push_str(&format!("#{}\n", "x".repeat(1 << 20)));
         std::fs::write(&config, text).unwrap();
         let out = run_group(&a, &OWN_OFF, &[], tune_gitlab_registry(&f)).await;
-        let want = "pin-toolkit: warning: project vendor/c: a git file (.git, commondir or \
-                    config) is larger than 1 MiB; origin not read (no own registry path)\n";
+        let want = "pin-toolkit: warning: own registry path of vendor/c unknown (origin not \
+                    read: a git file (.git, commondir or config) is larger than 1 MiB); only \
+                    trusted-registries count\n";
         assert!(out.stderr.contains(want), "{}", out.stderr);
         assert!(
             !out.stderr.contains("registry.gitlab.com/g/c"),

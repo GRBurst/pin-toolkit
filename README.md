@@ -1570,10 +1570,15 @@ with a short version of this section.
   `pin-toolkit: note: project .: trust-gitlab-registry has no effect on gitlab.com`.
 - **The origin is trusted input.** It is read from the project's own
   `.git/config`, and only when the `.git` entry, and behind a `.git` file
-  the git directory and the common directory, are owned by you or root and
-  are regular files of at most 1 MiB. Else the project has no origin (so no
-  derived path and no own GitLab server) and one warning says why, e.g.
-  `pin-toolkit: warning: project .: its git directory is not owned by you or root; origin not read (no own registry path)`.
+  the git directory and the common directory, are owned by you or root, and
+  the git files read (the `.git` file, `commondir`, `config`) are regular
+  files of at most 1 MiB. Else the project has no origin (so no derived
+  path and no own GitLab server). A run no `whose` rule asks about prints
+  nothing; one that does gets the unknown-path warning once per project,
+  with the refusal as its reason, e.g.
+  `pin-toolkit: warning: own registry path of . unknown (origin not read: its git directory is not owned by you or root); only trusted-registries count`
+  (the other reasons read `a git file (.git, commondir or config) is not a
+  regular file` and `… is larger than 1 MiB`).
   What a directory you own says is believed: a checkout or an unpacked
   archive with a `.git/config` that names another origin makes that origin's
   registry path on the primary host "ours". A folder outside a git

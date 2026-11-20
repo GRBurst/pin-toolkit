@@ -39,7 +39,8 @@ pub struct Project {
     /// The `origin` remote of its repository, read from files before any
     /// network (P §11.2); `None` for a loose folder.
     pub origin: Option<Remote>,
-    /// Why its origin was not read (T38 M2): a warning, no origin.
+    /// Why its origin was not read (T38 M2): no origin; the reason is the
+    /// own-path warning's, shown only when a rule needs the path (T40 M1).
     pub origin_refused: Option<Refused>,
 }
 
@@ -61,23 +62,6 @@ impl Project {
             loaded,
         }
     }
-}
-
-/// T38 M2, L2: the warning of a project whose origin was not read (its
-/// display escaped; no value), or nothing.
-pub fn origin_warning(project: &Project) -> String {
-    let Some(refused) = project.origin_refused else {
-        return String::new();
-    };
-    let why = match refused {
-        Refused::Untrusted => "its git directory is not owned by you or root",
-        Refused::NotRegular => "a git file (.git, commondir or config) is not a regular file",
-        Refused::TooLarge => "a git file (.git, commondir or config) is larger than 1 MiB",
-    };
-    format!(
-        "pin-toolkit: warning: project {}: {why}; origin not read (no own registry path)\n",
-        escape(&project.display)
-    )
 }
 
 /// The run-level inputs of every project's trust (M-C.T34): the run's
@@ -123,6 +107,7 @@ pub fn trust_inputs(
     });
     let own = OwnPathInputs {
         origin: origin.cloned(),
+        origin_refused: None,
         primary: primary.to_string(),
         ci: CiVars::from_vars(vars),
         registry_of: registry_of.collect(),
@@ -255,8 +240,12 @@ fn prepare_one<'a>(
         plan.plugins.iter().map(|(p, _, g)| (p.id(), g)).collect();
     let routed = walk::route(project.inputs.clone(), &claims, forced)?;
     let origin = project.origin.as_ref();
-    let trust = trust_inputs(eff, rt.run, origin, rt.primary, rt.vars);
-    let settings = match settings(eff, &crate::gitlab_hosts(eff), trust) {
+    let (trust, own_inputs) = trust_inputs(eff, rt.run, origin, rt.primary, rt.vars);
+    let own_inputs = OwnPathInputs {
+        origin_refused: project.origin_refused,
+        ..own_inputs
+    };
+    let settings = match settings(eff, &crate::gitlab_hosts(eff), (trust, own_inputs)) {
         Ok(settings) => settings,
         Err(message) => return own(message),
     };

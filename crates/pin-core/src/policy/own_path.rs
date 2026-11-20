@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use super::{ProjectPath, RegistryPrefix, RemoteReads};
-use crate::git::Remote;
+use crate::git::{Refused, Remote};
 use crate::registry_host::{
     HostName, PUBLIC_GITLAB, PUBLIC_GITLAB_REGISTRY, host_key, public_match,
 };
@@ -59,6 +59,8 @@ impl CiVars {
 #[derive(Debug, Clone, Default)]
 pub struct OwnPathInputs {
     pub origin: Option<Remote>,
+    /// Why `origin` was not read (T40 M1): the reason of step 1's warning.
+    pub origin_refused: Option<Refused>,
     /// The primary GitLab host as configured.
     pub primary: String,
     pub ci: CiVars,
@@ -94,7 +96,10 @@ pub enum OwnPath {
 /// comparison goes through `host_key` (D211).
 pub fn derive_own_path(i: &OwnPathInputs) -> OwnPath {
     let Some(origin) = &i.origin else {
-        return unknown("no origin remote", true);
+        return match i.origin_refused {
+            Some(refused) => unknown(format!("origin not read: {}", refused.reason()), true),
+            None => unknown("no origin remote", true),
+        };
     };
     let Some(project) = ProjectPath::parse(&origin.path) else {
         return unknown("invalid project path", false);
@@ -366,6 +371,32 @@ mod tests {
             derive_own_path(&no_origin),
             unknown("no origin remote", true)
         );
+
+        // T40 M1: an origin not read says why, instead of `no origin remote`.
+        for (refused, why) in [
+            (
+                Refused::Untrusted,
+                "origin not read: its git directory is not owned by you or root",
+            ),
+            (
+                Refused::NotRegular,
+                "origin not read: a git file (.git, commondir or config) is not a regular file",
+            ),
+            (
+                Refused::TooLarge,
+                "origin not read: a git file (.git, commondir or config) is larger than 1 MiB",
+            ),
+        ] {
+            let not_read = OwnPathInputs {
+                origin_refused: Some(refused),
+                ..no_origin.clone()
+            };
+            assert_eq!(
+                derive_own_path(&not_read),
+                unknown(why, true),
+                "{refused:?}"
+            );
+        }
 
         assert_eq!(
             derive_own_path(&inputs("https://gitlab.com/acme/../evil/x")),
