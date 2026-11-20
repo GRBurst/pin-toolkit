@@ -11,6 +11,7 @@ pub mod moved;
 pub mod net;
 pub mod oci;
 pub mod plugin;
+pub mod policy;
 pub mod registry_host;
 pub mod report;
 pub mod run;
