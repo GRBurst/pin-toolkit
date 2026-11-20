@@ -13,6 +13,7 @@ mod projects;
 pub mod show;
 mod state;
 mod stderr;
+pub mod terminal;
 pub mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
