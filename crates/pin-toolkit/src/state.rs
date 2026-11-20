@@ -250,6 +250,68 @@ fn read_text(path: &Path) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
+/// The point of [`write_staged`] its hook sees (a test seam for faults).
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// The temp file is written and synced; the rename comes next.
+    BeforeRename,
+}
+
+/// Write `file` to `path` atomically (D253): see [`write_staged`].
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn write(path: &Path, file: &StateFile) -> std::io::Result<()> {
+    write_staged(path, &render(file), |_| Ok(()))
+}
+
+/// Write `text` to `path` atomically (D253): the parent is created with
+/// mode 0700 when missing, `{file}.tmp-{pid}` is created new with mode
+/// 0600, written, synced, `hook(Stage::BeforeRename)` runs, and the temp
+/// file is renamed over `path`. On any error the temp file is removed and
+/// `path` keeps its old bytes. No lock: the last rename wins.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn write_staged(
+    path: &Path,
+    text: &str,
+    hook: impl Fn(Stage) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let Some(name) = path.file_name() else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let mut dir = std::fs::DirBuilder::new();
+        dir.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+        dir.create(parent)?;
+    }
+    let mut temp_name = name.to_os_string();
+    temp_name.push(format!(".tmp-{}", std::process::id()));
+    let temp = path.with_file_name(temp_name);
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    // Nothing to remove when this fails: the temp file is not ours.
+    let mut f = open.open(&temp)?;
+    let written = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
+    drop(f);
+    let done = written
+        .and_then(|()| hook(Stage::BeforeRename))
+        .and_then(|()| std::fs::rename(&temp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    done
+}
+
+/// Delete the state file (`state prune` when no entry is left).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn remove_file(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,6 +672,115 @@ mod tests {
             assert_eq!(read(&link), symlink, "symlink to a valid file");
             assert_eq!(read(&real), StateLoad::Read(want), "its target");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The names in `dir` that look like a temp file of [`write_staged`].
+    fn temp_files(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp-"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn mode(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn write_atomic() {
+        let dir = scratch("state-write-atomic");
+        let parent = dir.join("pin-toolkit");
+        let path = parent.join("remote-reads.toml");
+        let first = tricky_file();
+        write(&path, &first).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), render(&first));
+        let sorted = parse(&render(&first)).unwrap();
+        assert_eq!(read(&path), StateLoad::Read(sorted), "read back");
+        #[cfg(unix)]
+        {
+            assert_eq!(mode(&path), 0o600, "file mode");
+            assert_eq!(mode(&parent), 0o700, "new directory mode");
+        }
+        assert_eq!(temp_files(&parent), Vec::<String>::new(), "temp left");
+
+        // A rewrite replaces the bytes, and the file is 0600 again.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let loose = std::fs::Permissions::from_mode(0o644);
+            std::fs::set_permissions(&path, loose).unwrap();
+        }
+        let mut second = first.clone();
+        second.entries.truncate(1);
+        write(&path, &second).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), render(&second));
+        #[cfg(unix)]
+        assert_eq!(mode(&path), 0o600, "rewritten file mode");
+        assert_eq!(temp_files(&parent), Vec::<String>::new(), "temp left");
+
+        remove_file(&path).unwrap();
+        assert!(!path.exists(), "removed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_fault_keeps_old() {
+        let dir = scratch("state-write-fault");
+        let path = dir.join("remote-reads.toml");
+        std::fs::write(&path, "old bytes\n").unwrap();
+        let seen = std::cell::Cell::new(None);
+        let fault = |s: Stage| {
+            seen.set(Some(s));
+            // The temp file holds the whole new text before the rename.
+            let temps = temp_files(&dir);
+            assert_eq!(temps.len(), 1, "{temps:?}");
+            let staged = std::fs::read_to_string(dir.join(&temps[0])).unwrap();
+            assert_eq!(staged, "new bytes\n");
+            Err(std::io::Error::other("planted fault"))
+        };
+        let err = write_staged(&path, "new bytes\n", fault).unwrap_err();
+        assert_eq!(err.to_string(), "planted fault");
+        assert_eq!(seen.get(), Some(Stage::BeforeRename));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old bytes\n");
+        assert_eq!(temp_files(&dir), Vec::<String>::new(), "temp left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Restores `0o755` on drop, also when an assertion panics (the
+    /// pattern of `tests/support::Locked`).
+    #[cfg(unix)]
+    struct Locked(std::path::PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let open = std::fs::Permissions::from_mode(0o755);
+            let _ = std::fs::set_permissions(&self.0, open);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_readonly_dir_errs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("state-write-readonly");
+        let path = dir.join("remote-reads.toml");
+        std::fs::write(&path, "old bytes\n").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let locked = Locked(dir.clone());
+        if std::fs::File::create(dir.join("probe")).is_ok() {
+            eprintln!("skipped: permissions do not apply (running as root?)");
+        } else {
+            assert!(write(&path, &tricky_file()).is_err(), "0o500 directory");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "old bytes\n");
+        }
+        drop(locked);
+        assert_eq!(temp_files(&dir), Vec::<String>::new(), "temp left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
