@@ -445,7 +445,7 @@ async fn live_gitlab_component_tags() {
     }
     const PROJECT: &str = "components/secret-detection";
     let ctx = pin_core::run::Ctx::new(
-        Default::default(),
+        pin_core::run::UpdatePolicy::for_tests(),
         pin_core::run::now_unix(),
         pin_core::run::ResolverEnv::default(),
     );
@@ -488,7 +488,7 @@ async fn live_gitlab_component_releases() {
     }
     const PROJECT: &str = "components/secret-detection";
     let ctx = pin_core::run::Ctx::new(
-        Default::default(),
+        pin_core::run::UpdatePolicy::for_tests(),
         pin_core::run::now_unix(),
         pin_core::run::ResolverEnv::default(),
     );

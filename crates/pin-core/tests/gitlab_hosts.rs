@@ -66,7 +66,11 @@ fn ctx(
     a: &MockServer,
     b: &MockServer,
 ) -> Ctx {
-    Ctx::new(Default::default(), 0, env(vars, primary, hosts, a, b))
+    Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        env(vars, primary, hosts, a, b),
+    )
 }
 
 /// [`ctx`] with `bound` as the global config's `[hosts]` tokens.
@@ -83,7 +87,7 @@ fn ctx_bound(
         .iter()
         .map(|(h, t)| (h.to_string(), t.to_string()))
         .collect();
-    Ctx::new(Default::default(), 0, env)
+    Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env)
 }
 
 async fn resolve_both(ctx: &Ctx) {
@@ -287,7 +291,7 @@ async fn unbound_host_failure_401_is_not_trusted() {
     allow(&b).await;
     let mut env = env(&[("GITLAB_TOKEN", "pt")], B, &[A], &a, &b);
     env.gitlab.global_config = Some("/xdg/pin-toolkit/config.toml".into());
-    let ctx = Ctx::new(Default::default(), 0, env);
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env);
     assert_eq!(
         ctx.gitlab_resolve(Some(A), "g/p", "v1").await,
         Err(format!(

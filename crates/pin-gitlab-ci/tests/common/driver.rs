@@ -110,7 +110,7 @@ pub async fn pin_files(
         allow_major: opts.update_major,
         min_age_days: u32::try_from(opts.min_age_days).unwrap_or(u32::MAX),
         unknown_age: AgePolicy::Allow,
-        ..Default::default()
+        ..UpdatePolicy::for_tests()
     };
     let ctx = Ctx::new(
         update,

@@ -23,7 +23,12 @@ fn oci_ctx(server: &MockServer) -> Ctx {
         Creds::none(),
         HashMap::from([("docker.io".to_string(), server.uri())]),
     );
-    Ctx::new(Default::default(), 0, ResolverEnv::default()).with_oci(Ok(client))
+    Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    )
+    .with_oci(Ok(client))
 }
 
 async fn mount_digest(server: &MockServer, tag: &str, code: u16, digest: &str) {
@@ -79,8 +84,12 @@ async fn concurrent_gitlab_lookups_are_one_request() {
             .await;
     }
     let client = GitLabClient::new(server.uri(), None, false);
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
-        .with_gitlab("gitlab.com", Ok(client));
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    )
+    .with_gitlab("gitlab.com", Ok(client));
     let (a, b) = tokio::join!(
         ctx.gitlab_resolve(Some("gitlab.com"), "g/p", "v1"),
         ctx.gitlab_resolve(Some("gitlab.com"), "g/p", "v1")
@@ -129,7 +138,12 @@ async fn same_repo_on_two_hosts_is_two_lookups() {
             ("b.example".to_string(), b.uri()),
         ]),
     );
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default()).with_oci(Ok(client));
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    )
+    .with_oci(Ok(client));
     let ra = ImageRef::parse("a.example/org/app:1.0").unwrap();
     let rb = ImageRef::parse("b.example/org/app:2.0").unwrap();
     let tags = |t: [&str; 2]| Ok(t.map(str::to_string).to_vec());
@@ -156,8 +170,12 @@ async fn primary_host_none_and_name_share_one_lookup() {
         .mount(&server)
         .await;
     let client = GitLabClient::new(server.uri(), None, false);
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
-        .with_gitlab("gitlab.com", Ok(client));
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    )
+    .with_gitlab("gitlab.com", Ok(client));
     let (a, b) = tokio::join!(
         ctx.gitlab_resolve(None, "g/p", "v1"),
         ctx.gitlab_resolve(Some("gitlab.com"), "g/p", "v1")
@@ -176,7 +194,12 @@ fn chart_ctx(server: &MockServer) -> Ctx {
         Creds::none(),
         HashMap::from([("ghcr.io".to_string(), server.uri())]),
     );
-    Ctx::new(Default::default(), 0, ResolverEnv::default()).with_oci(Ok(client))
+    Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    )
+    .with_oci(Ok(client))
 }
 
 fn chart() -> ChartRef {

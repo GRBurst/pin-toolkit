@@ -64,7 +64,7 @@ fn ctx(s: &MockServer, update: UpdatePolicy) -> Ctx {
 fn update_on() -> UpdatePolicy {
     UpdatePolicy {
         enabled: true,
-        ..Default::default()
+        ..UpdatePolicy::for_tests()
     }
 }
 
@@ -140,7 +140,11 @@ async fn decide_image_off_skips_without_request() {
 #[tokio::test]
 async fn decide_pin_unpinned() {
     let s = mock_server().await;
-    let d = decide_image(&ctx(&s, Default::default()), &parse("alpine:3.20")).await;
+    let d = decide_image(
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+        &parse("alpine:3.20"),
+    )
+    .await;
     assert_eq!(
         d,
         Ok(ImageDecision::Pin {
@@ -153,7 +157,7 @@ async fn decide_pin_unpinned() {
 async fn decide_current_when_digest_matches() {
     let s = mock_server().await;
     let r = parse(&format!("alpine:3.20@{D1}"));
-    let d = decide_image(&ctx(&s, Default::default()), &r).await;
+    let d = decide_image(&ctx(&s, pin_core::run::UpdatePolicy::for_tests()), &r).await;
     assert_eq!(d, Ok(ImageDecision::Current));
 }
 
@@ -187,13 +191,21 @@ async fn decide_tag_list_error_is_prefixed() {
 #[tokio::test]
 async fn decide_digest_error_is_inner_message() {
     let s = mock_server().await;
-    let d = decide_image(&ctx(&s, Default::default()), &parse("mystery:1.0")).await;
+    let d = decide_image(
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+        &parse("mystery:1.0"),
+    )
+    .await;
     assert_eq!(d, Err("library/mystery:1.0 not found".to_string()));
 }
 
 #[tokio::test]
 async fn inline_unparseable_builds_no_client() {
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default());
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    );
     let text = "image: ${X}:${Y}\n";
     let f = pin_inline_image(&ctx, "gitlab-ci", text, 0, 7, 16, "${X}:${Y}", "image").await;
     assert_eq!(f.status, Status::Skipped);
@@ -207,7 +219,11 @@ async fn inline_unparseable_builds_no_client() {
 /// edited and asks no resolver.
 #[tokio::test]
 async fn inline_escaped_token_is_skipped() {
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default());
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    );
     let text = "image: \"alpine\\x3a3.20\"\n";
     let f = pin_inline_image(&ctx, "gitlab-ci", text, 0, 7, 23, "alpine:3.20", "image").await;
     assert_eq!(f.status, Status::Skipped);
@@ -222,7 +238,7 @@ async fn inline_pin_single_splice_keeps_quotes() {
     let s = mock_server().await;
     let text = "image: \"alpine:3.20\"\n";
     let f = pin_inline_image(
-        &ctx(&s, Default::default()),
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
         "gitlab-ci",
         text,
         0,
@@ -244,7 +260,12 @@ async fn inline_pin_single_splice_keeps_quotes() {
 
 #[tokio::test]
 async fn inline_construction_error_is_unresolved() {
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default()).with_oci(Err("ca: x".into()));
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    )
+    .with_oci(Err("ca: x".into()));
     let text = "image: alpine:3.20\n";
     let f = pin_inline_image(&ctx, "gitlab-ci", text, 0, 7, 18, "alpine:3.20", "image").await;
     assert_eq!(f.status, Status::Unresolved);
@@ -281,7 +302,7 @@ async fn ghcr_update(
         allow_major,
         min_age_days: 7,
         unknown_age,
-        ..Default::default()
+        ..UpdatePolicy::for_tests()
     };
     let ctx = Ctx::new(update, 0, ResolverEnv::default()).with_oci(Ok(client));
     let d = decide_image(&ctx, &parse("ghcr.io/org/img:v1")).await;
@@ -365,7 +386,7 @@ fn repin(reason: String, notice: Notice) -> Result<ImageDecision, String> {
 async fn moved_image_exact_default_warns() {
     let s = moved_server().await;
     let r = parse(&format!("alpine:3.20.1@{}", z()));
-    let d = decide_image(&ctx(&s, Default::default()), &r).await;
+    let d = decide_image(&ctx(&s, pin_core::run::UpdatePolicy::for_tests()), &r).await;
     let reason = format!(
         "tag moved: 3.20.1 was sha256:000000000000, now {}; re-pinned (moved-tags.image-exact = warn)",
         short_id(D1)
@@ -377,7 +398,7 @@ async fn moved_image_exact_default_warns() {
 async fn moved_image_floating_default_is_quiet() {
     let s = moved_server().await;
     let r = parse(&format!("alpine:3.20@{}", z()));
-    let d = decide_image(&ctx(&s, Default::default()), &r).await;
+    let d = decide_image(&ctx(&s, pin_core::run::UpdatePolicy::for_tests()), &r).await;
     let reason = format!(
         "tag moved: 3.20 was sha256:000000000000, now {}; re-pinned (moved-tags.floating = quiet)",
         short_id(D1)
@@ -389,7 +410,7 @@ async fn moved_image_floating_default_is_quiet() {
 async fn moved_image_untagged_is_floating() {
     let s = moved_server().await;
     let r = parse(&format!("alpine@{}", z()));
-    let d = decide_image(&ctx(&s, Default::default()), &r).await;
+    let d = decide_image(&ctx(&s, pin_core::run::UpdatePolicy::for_tests()), &r).await;
     let reason = format!(
         "tag moved: latest was sha256:000000000000, now {}; re-pinned (moved-tags.floating = quiet)",
         short_id(D1)
@@ -400,9 +421,9 @@ async fn moved_image_untagged_is_floating() {
 #[tokio::test]
 async fn moved_image_block_is_unresolved() {
     let s = moved_server().await;
-    let ctx = ctx(&s, Default::default()).with_moved(policy(MovedSpec {
+    let ctx = ctx(&s, pin_core::run::UpdatePolicy::for_tests()).with_moved(policy(MovedSpec {
         image_exact: MoveAction::Block,
-        ..MovedSpec::default()
+        ..MovedSpec::for_tests()
     }));
     let d = decide_image(&ctx, &parse(&format!("alpine:3.20.1@{}", z()))).await;
     assert_eq!(
@@ -421,12 +442,12 @@ async fn moved_image_rule_first_match() {
         pattern: p.to_string(),
         action,
     };
-    let ctx = ctx(&s, Default::default()).with_moved(policy(MovedSpec {
+    let ctx = ctx(&s, pin_core::run::UpdatePolicy::for_tests()).with_moved(policy(MovedSpec {
         rules: vec![
             rule(r"^docker\.io/library/alpine:", MoveAction::Quiet),
             rule(r"^docker\.io/", MoveAction::Block),
         ],
-        ..MovedSpec::default()
+        ..MovedSpec::for_tests()
     }));
     let d = decide_image(&ctx, &parse(&format!("alpine:3.20.1@{}", z()))).await;
     let reason = format!(
@@ -439,10 +460,10 @@ async fn moved_image_rule_first_match() {
 #[tokio::test]
 async fn moved_image_accept_turns_block_into_warn() {
     let s = moved_server().await;
-    let ctx = ctx(&s, Default::default()).with_moved(policy(MovedSpec {
+    let ctx = ctx(&s, pin_core::run::UpdatePolicy::for_tests()).with_moved(policy(MovedSpec {
         image_exact: MoveAction::Block,
         accept: true,
-        ..MovedSpec::default()
+        ..MovedSpec::for_tests()
     }));
     let d = decide_image(&ctx, &parse(&format!("alpine:3.20.1@{}", z()))).await;
     let reason = format!(
@@ -483,7 +504,7 @@ async fn inline_moved_quiet_finding() {
     let text = format!("image: {value}\n");
     let end = 7 + value.len();
     let f = pin_inline_image(
-        &ctx(&s, Default::default()),
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
         "gitlab-ci",
         &text,
         0,
@@ -522,7 +543,11 @@ async fn off_rule_row() {
         ..Settings::NONE
     };
     let rules = vec![third_party_rule(off, "pin.rules[0] in repo")];
-    let ctx = ctx(&s, Default::default()).with_policy(pin_policy(Default::default(), rules, &[]));
+    let ctx = ctx(&s, pin_core::run::UpdatePolicy::for_tests()).with_policy(pin_policy(
+        pin_core::run::UpdatePolicy::for_tests(),
+        rules,
+        &[],
+    ));
     let pinned = format!("alpine:3.20@{D1}");
     for value in ["alpine:3.20", pinned.as_str()] {
         let text = format!("image: {value}\n");
@@ -575,9 +600,13 @@ async fn whose_splits_update_policy_core() {
     };
     let rules = vec![third_party_rule(min_age, "pin.rules[0] in repo")];
     let p = pin_policy(update_on(), rules, &["registry.example.com"]);
-    let ctx = Ctx::new(Default::default(), 1_800_000_000, ResolverEnv::default())
-        .with_oci(Ok(client))
-        .with_policy(p);
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        1_800_000_000,
+        ResolverEnv::default(),
+    )
+    .with_oci(Ok(client))
+    .with_policy(p);
     assert_eq!(
         decide_image(&ctx, &parse("registry.example.com/app:1.0")).await,
         Ok(ImageDecision::Update {

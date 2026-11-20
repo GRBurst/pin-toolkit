@@ -274,7 +274,7 @@ async fn update_modes_rows_and_exit() {
     let text = fixture();
     let on = UpdatePolicy {
         enabled: true,
-        ..Default::default()
+        ..UpdatePolicy::for_tests()
     };
     let modes: [Mode; 4] = [
         (&["--update"], &[], on.clone(), false),

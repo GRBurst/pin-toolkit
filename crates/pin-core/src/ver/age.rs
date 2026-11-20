@@ -227,7 +227,7 @@ mod tests {
             allow_major,
             min_age_days,
             unknown_age,
-            ..Default::default()
+            ..UpdatePolicy::for_tests()
         }
     }
 
@@ -239,7 +239,7 @@ mod tests {
             enabled: true,
             min_age_days: 14,
             unknown_age: AgePolicy::Block,
-            ..UpdatePolicy::default()
+            ..UpdatePolicy::for_tests()
         };
         let Pick::Blocked(text) = pick_dated("1.0.0", &tags, &u, 30 * 86_400, "h.example") else {
             panic!("not blocked");
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn update_policy_defaults() {
-        let u = UpdatePolicy::default();
+        let u = UpdatePolicy::for_tests();
         assert!(u.releases);
         assert_eq!(u.undated, Undated::Unknown);
         assert!(!u.enabled && !u.allow_major);
@@ -427,7 +427,7 @@ mod tests {
                         enabled,
                         min_age_days: d,
                         releases,
-                        ..Default::default()
+                        ..UpdatePolicy::for_tests()
                     };
                     assert_eq!(
                         wants_release_dates(&u),

@@ -344,7 +344,7 @@ mod gitlab {
         let text = "component: gitlab.com/g/p/root@1.0.0\n";
         let on = UpdatePolicy {
             enabled: true,
-            ..Default::default()
+            ..UpdatePolicy::for_tests()
         };
         let major = UpdatePolicy {
             allow_major: true,
@@ -995,7 +995,7 @@ mod gitlab {
         let aged = |days| UpdatePolicy {
             enabled: true,
             min_age_days: days,
-            ..Default::default()
+            ..UpdatePolicy::for_tests()
         };
         let (strict, loose) = (
             plugin_rows(&f, COMPONENT, aged(7)).await,

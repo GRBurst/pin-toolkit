@@ -792,7 +792,7 @@ pub fn check_comments_present(
 pub async fn plan_once(f: &Fakes, name: &str, text: &str, mode: Mode) -> Vec<Finding> {
     let update = UpdatePolicy {
         enabled: matches!(mode, Mode::Update),
-        ..Default::default()
+        ..UpdatePolicy::for_tests()
     };
     let env = ResolverEnv::default();
     let ctx = Ctx::new(update, now_unix(), env)

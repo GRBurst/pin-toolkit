@@ -37,7 +37,7 @@ fn off_rule(what: Option<&str>, where_: Option<Where>, whose: Option<Whose>) -> 
 fn policy(rules: Vec<Rule>, trust: Trust) -> Policy {
     let base = BaseSettings {
         style: Style::Digest,
-        update: UpdatePolicy::default(),
+        update: UpdatePolicy::for_tests(),
     };
     Policy::new(base, rules, Arc::new(trust))
 }
@@ -68,9 +68,13 @@ async fn helm_oci_off_rule_row() {
         ..Trust::default()
     };
     let rule = off_rule(Some("gitlab-ci:helm-oci"), None, Some(Whose::ThirdParty));
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
-        .with_oci(Ok(registry_client(&fakes)))
-        .with_policy(policy(vec![rule], trust));
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    )
+    .with_oci(Ok(registry_client(&fakes)))
+    .with_policy(policy(vec![rule], trust));
     let text = "a:\n  script:\n    - helm pull oci://ghcr.io/org/charts/app --version 1.0.0\n\
                 b:\n  script:\n    - helm pull oci://ghcr.io/org/charts/lib --version 0.1.0\n";
     let found = plan(&ctx, text).await;
@@ -111,9 +115,13 @@ async fn gitlab_paths(f: &Fakes) -> Vec<String> {
 async fn component_off_rule_row() {
     let fakes = start_fakes().await;
     let rule = off_rule(Some("gitlab-ci:component"), None, None);
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
-        .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)))
-        .with_policy(policy(vec![rule], Trust::default()));
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    )
+    .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)))
+    .with_policy(policy(vec![rule], Trust::default()));
     let sha = "a".repeat(40);
     let text = format!(
         "include:\n  - component: gitlab.com/x/y@1.0.0\n  - component: gitlab.com/x/y@{sha}\n\
@@ -141,9 +149,13 @@ async fn component_off_rule_row() {
 async fn include_off_rule_row() {
     let fakes = start_fakes().await;
     let rule = off_rule(Some("gitlab-ci:include"), None, Some(Whose::ThirdParty));
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
-        .with_gitlab("gitlab.example.com", Ok(gitlab_client(&fakes)))
-        .with_policy(policy(vec![rule], Trust::default()));
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    )
+    .with_gitlab("gitlab.example.com", Ok(gitlab_client(&fakes)))
+    .with_policy(policy(vec![rule], Trust::default()));
     let sha = "a".repeat(40);
     let text = format!(
         "include:\n  - project: g/lib\n    ref: 1.0.0\n  - project: g/lib\n    ref: {sha}\n"
@@ -174,9 +186,13 @@ async fn component_pin_own_is_own() {
         ..Trust::default()
     };
     let rule = off_rule(None, None, Some(Whose::ThirdParty));
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
-        .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)))
-        .with_policy(policy(vec![rule], trust));
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    )
+    .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)))
+    .with_policy(policy(vec![rule], trust));
     let text =
         "include:\n  - component: gitlab.com/X/y/c@1.0.0\n  - component: gitlab.com/z/y/c@1.0.0\n";
     let found = plan(&ctx, text).await;
@@ -204,9 +220,13 @@ async fn shared_saas_server_is_third_party() {
         ..Trust::default()
     };
     let rule = off_rule(None, None, Some(Whose::ThirdParty));
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
-        .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)))
-        .with_policy(policy(vec![rule], trust));
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    )
+    .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)))
+    .with_policy(policy(vec![rule], trust));
     let found = plan(&ctx, "include:\n  - component: gitlab.com/x/y/c@1.0.0\n").await;
     let rows: Vec<_> = found
         .iter()
@@ -228,9 +248,13 @@ async fn include_whose_by_server() {
         ..Trust::default()
     };
     let rule = off_rule(None, None, Some(Whose::ThirdParty));
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
-        .with_gitlab("gitlab.example.com", Ok(gitlab_client(&fakes)))
-        .with_policy(policy(vec![rule], trust));
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    )
+    .with_gitlab("gitlab.example.com", Ok(gitlab_client(&fakes)))
+    .with_policy(policy(vec![rule], trust));
     let text = "include:\n  - project: g/lib\n    ref: 1.0.0\n  - component: gitlab.com/x/y@1.0\n";
     let found = plan(&ctx, text).await;
     let row = |kind: &str| {

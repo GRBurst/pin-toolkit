@@ -130,8 +130,41 @@ fn finding(line: usize, status: Status, edits: Vec<Splice>) -> Finding {
     }
 }
 
+/// The run context from production constructors only (this target runs
+/// without `test-support`): digest style, today's update defaults, no
+/// rules, the default moved-tag guard (M-C.T30: no `Default` policies).
 fn ctx() -> Ctx {
-    Ctx::new(Default::default(), 0, ResolverEnv::default())
+    use pin_core::moved::{
+        DEFAULT_FLOATING, DEFAULT_GIT_EXACT, DEFAULT_IMAGE_EXACT, MovedPolicy, MovedSpec,
+    };
+    use pin_core::policy::{BaseSettings, OwnPathInputs, Policy, Style};
+    use pin_core::run::{AgePolicy, ProjectSettings, Undated, UpdatePolicy};
+    let update = UpdatePolicy {
+        enabled: false,
+        allow_major: false,
+        min_age_days: 0,
+        unknown_age: AgePolicy::Allow,
+        releases: true,
+        undated: Undated::Unknown,
+    };
+    let base = BaseSettings {
+        style: Style::Digest,
+        update,
+    };
+    let moved = MovedSpec {
+        git_exact: DEFAULT_GIT_EXACT,
+        image_exact: DEFAULT_IMAGE_EXACT,
+        floating: DEFAULT_FLOATING,
+        rules: Vec::new(),
+        accept: false,
+    };
+    let s = ProjectSettings {
+        policy: std::sync::Arc::new(Policy::new(base, Vec::new(), Default::default())),
+        moved: MovedPolicy::compile(moved).expect("no rules"),
+        hosts: Default::default(),
+        own: OwnPathInputs::default(),
+    };
+    Ctx::for_run(s, 0, ResolverEnv::default())
 }
 
 fn opts(concurrency: usize) -> RunOptions {

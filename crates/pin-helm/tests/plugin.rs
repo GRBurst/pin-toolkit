@@ -412,7 +412,7 @@ async fn refused_repin_drops_the_notice() {
     m.tag.value = format!("1.25.3 x@{stale}");
     let src = pin_core::plugin::Source::new(Path::new("values.yaml"), &text);
     let f = Helm
-        .resolve(&reg.ctx(UpdatePolicy::default()), &src, &targets[0])
+        .resolve(&reg.ctx(UpdatePolicy::for_tests()), &src, &targets[0])
         .await;
     assert_eq!(
         (f.status, f.reason.as_deref(), f.edits.len()),
@@ -552,7 +552,7 @@ async fn map_release_age_skip() {
     let update = UpdatePolicy {
         enabled: true,
         min_age_days: 14,
-        ..Default::default()
+        ..UpdatePolicy::for_tests()
     };
     let client: RegistryClient = reg.client().with_hub_base(&hub.uri());
     let ctx = reg.ctx_with(update, client);

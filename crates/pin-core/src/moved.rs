@@ -98,8 +98,12 @@ pub struct MovedSpec {
     pub accept: bool,
 }
 
-impl Default for MovedSpec {
-    fn default() -> Self {
+impl MovedSpec {
+    /// The built-in classes, no rules (production reads its defaults from
+    /// the toolkit, PD16).
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn for_tests() -> Self {
         Self {
             git_exact: DEFAULT_GIT_EXACT,
             image_exact: DEFAULT_IMAGE_EXACT,
@@ -146,7 +150,7 @@ fn regex_reason(e: &regex::Error) -> String {
 }
 
 /// [`MovedSpec`] with its rules compiled.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct MovedPolicy {
     spec: MovedSpec,
     rules: Vec<regex::Regex>,
@@ -385,7 +389,7 @@ mod tests {
                     action: *a,
                 })
                 .collect(),
-            ..MovedSpec::default()
+            ..MovedSpec::for_tests()
         }
     }
 
@@ -438,7 +442,8 @@ mod tests {
         let mut seen = 0;
         for class in CLASSES {
             for family in FAMILIES {
-                let (_, src) = policy(MovedSpec::default()).action(family, class, "h.example/i:1");
+                let (_, src) =
+                    policy(MovedSpec::for_tests()).action(family, class, "h.example/i:1");
                 assert!(crate::keys::get(&key_part(&src)).is_some(), "{src}");
                 seen += 1;
             }
@@ -542,7 +547,7 @@ mod tests {
             let s = MovedSpec {
                 git_exact: a,
                 accept: true,
-                ..MovedSpec::default()
+                ..MovedSpec::for_tests()
             };
             let got = policy(s).action(MoveFamily::Git, MoveClass::Exact, "x");
             let want = match a {
@@ -660,7 +665,7 @@ mod tests {
         let z = format!("sha256:{}", "0".repeat(64));
         let head = "tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43";
         let m = git(MoveClass::Exact, "gitlab.com/g/p/c@1.1.0");
-        let def = MovedPolicy::default();
+        let def = MovedPolicy::compile(MovedSpec::for_tests()).unwrap();
         assert_eq!(
             def.verdict(&m),
             Verdict::Block(format!(
@@ -669,7 +674,7 @@ mod tests {
         );
         let warn = policy(MovedSpec {
             git_exact: MoveAction::Warn,
-            ..MovedSpec::default()
+            ..MovedSpec::for_tests()
         });
         assert_eq!(
             warn.verdict(&m),
@@ -680,7 +685,7 @@ mod tests {
         );
         let accept = policy(MovedSpec {
             accept: true,
-            ..MovedSpec::default()
+            ..MovedSpec::for_tests()
         });
         assert_eq!(
             accept.verdict(&m),

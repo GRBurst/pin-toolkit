@@ -1433,7 +1433,7 @@ mod tests {
                 name: keys::name::PIN_RELEASE_AGE_RELEASES,
                 set: |l, k| l.releases = Some(b(k)),
                 get: |e| e.update.releases.to_string(),
-                want: |k| k.map_or(UpdatePolicy::default().releases, b).to_string(),
+                want: |k| k.map_or(UpdatePolicy::for_tests().releases, b).to_string(),
             },
             Field {
                 name: keys::name::PIN_RELEASE_AGE_UNDATED,
@@ -1448,7 +1448,7 @@ mod tests {
                 want: |k| {
                     format!(
                         "{:?}",
-                        k.map_or(UpdatePolicy::default().undated, |k| if b(k) {
+                        k.map_or(UpdatePolicy::for_tests().undated, |k| if b(k) {
                             Undated::CommitDate
                         } else {
                             Undated::Unknown
@@ -1816,7 +1816,7 @@ mod tests {
         let d = Effective::fold(&[]);
         assert_eq!(d.concurrency, 4);
         assert!(d.gitignore, "walk.gitignore defaults to true");
-        assert_eq!(d.update, UpdatePolicy::default());
+        assert_eq!(d.update, UpdatePolicy::for_tests());
         assert!(!d.json && !d.dry_run && !d.check);
         assert_eq!((d.only, d.skip, d.gitlab_host), (None, vec![], None));
         assert!(d.hosts.is_empty() && d.plugins.is_empty());

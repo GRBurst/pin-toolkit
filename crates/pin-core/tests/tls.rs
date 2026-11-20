@@ -47,7 +47,9 @@ fn env(vars: &[(&str, &str)]) -> ResolverEnv {
 
 async fn digest(env: ResolverEnv, host: &str) -> Result<String, RegError> {
     let r = ImageRef::parse(&format!("{host}/app:1")).unwrap();
-    Ctx::new(Default::default(), 0, env).oci_digest(&r).await
+    Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env)
+        .oci_digest(&r)
+        .await
 }
 
 /// A network error naming the TLS cause in fixed words (F3): reqwest's
@@ -245,7 +247,7 @@ async fn gitlab_client_trusts_ssl_cert_file() {
         let mut e = env(vars);
         e.base_urls.gitlab.insert("gitlab.com".into(), base.clone());
         async move {
-            Ctx::new(Default::default(), 0, e)
+            Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, e)
                 .gitlab_resolve(None, "g/p", "v1")
                 .await
         }

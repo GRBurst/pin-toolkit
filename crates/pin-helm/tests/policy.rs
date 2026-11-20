@@ -24,7 +24,7 @@ fn values_off() -> Policy {
     };
     let base = BaseSettings {
         style: Style::Digest,
-        update: UpdatePolicy::default(),
+        update: UpdatePolicy::for_tests(),
     };
     Policy::new(base, vec![rule], Arc::new(Trust::default()))
 }
@@ -34,7 +34,7 @@ fn values_off() -> Policy {
 #[tokio::test]
 async fn values_off_rule_row() {
     let reg = Registry::start().await;
-    let ctx = reg.ctx(UpdatePolicy::default()).with_policy(values_off());
+    let ctx = reg.ctx(UpdatePolicy::for_tests()).with_policy(values_off());
     let text = "image: nginx:1.25\nb:\n  image:\n    repository: nginx\n    tag: \"1.25\"\n";
     let found = reg.plan_with(&ctx, text, &selection()).await;
     assert_eq!(found.len(), 2, "{found:?}");

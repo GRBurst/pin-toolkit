@@ -93,7 +93,11 @@ fn ids_kinds_and_files() {
         ["image", "service", "component", "include", "helm-oci"]
     );
     assert!(p.kinds().iter().all(|k| k.default_on));
-    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default());
+    let ctx = Ctx::new(
+        pin_core::run::UpdatePolicy::for_tests(),
+        0,
+        ResolverEnv::default(),
+    );
     assert!(ctx.gitlab_enabled("gitlab.com") && !ctx.gitlab_enabled("gitlab.example.com"));
 }
 
@@ -113,7 +117,7 @@ async fn component_host_enabled_by_env() {
     env.base_urls
         .gitlab
         .insert("gitlab.example.com".into(), fakes.gitlab.uri());
-    let ctx = Ctx::new(Default::default(), 0, env);
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env);
     let p = GitlabCi;
     let resolve = async |text: &str| {
         let targets = p
@@ -138,7 +142,7 @@ async fn component_host_enabled_by_env() {
 #[tokio::test]
 async fn component_other_host_builds_no_client() {
     let p = GitlabCi;
-    let ctx = Ctx::new(Default::default(), 0, env());
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env());
     let text = "component: example.org/g/p/c@1.0.0\n";
     let targets = p
         .scan(Path::new("x.yml"), text, &KindSet::defaults(&KINDS))
@@ -171,7 +175,7 @@ async fn resolve_one(ctx: &Ctx, text: &str) -> pin_core::plugin::Finding {
 async fn include_component_templated_host_skipped() {
     for host in ["$CI_SERVER_FQDN", "$CI_SERVER_HOST", "${CI_SERVER_FQDN}"] {
         let text = format!("include:\n  - component: {host}/g/p/c@1.0.0\n");
-        let ctx = Ctx::new(Default::default(), 0, env());
+        let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env());
         let f = resolve_one(&ctx, &text).await;
         assert_eq!(f.status, Status::Skipped, "{text:?}");
         assert_eq!(f.reason.as_deref(), Some("templated host"), "{text:?}");
@@ -186,7 +190,7 @@ async fn include_component_templated_host_skipped() {
 async fn root_component_templated_host_skipped() {
     for host in ["$CI_SERVER_FQDN", "$CI_SERVER_HOST", "${CI_SERVER_FQDN}"] {
         let text = format!("component: {host}/g/p/c@1.0.0\n");
-        let ctx = Ctx::new(Default::default(), 0, env());
+        let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env());
         let f = resolve_one(&ctx, &text).await;
         assert_eq!(f.status, Status::Skipped, "{text:?}");
         assert_eq!(f.reason.as_deref(), Some("templated host"), "{text:?}");
@@ -204,7 +208,7 @@ async fn component_unparseable_reason_unchanged() {
             format!("component: {value}\n"),
             format!("include:\n  - component: {value}\n"),
         ] {
-            let ctx = Ctx::new(Default::default(), 0, env());
+            let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env());
             let f = resolve_one(&ctx, &text).await;
             assert_eq!(f.status, Status::Skipped, "{text:?}");
             assert_eq!(
@@ -220,8 +224,8 @@ async fn component_unparseable_reason_unchanged() {
 async fn include_pin_has_replacement_and_comment() {
     let fakes = start_fakes().await;
     let p = GitlabCi;
-    let ctx =
-        Ctx::new(Default::default(), 0, env()).with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)));
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env())
+        .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)));
     let text = "include:\n  project: g/p\n  ref: main\n";
     let targets = p
         .scan(Path::new("x.yml"), text, &KindSet::defaults(&KINDS))
@@ -251,8 +255,8 @@ async fn include_pin_has_replacement_and_comment() {
 async fn include_pin_with_tab_separators() {
     let fakes = start_fakes().await;
     let p = GitlabCi;
-    let ctx =
-        Ctx::new(Default::default(), 0, env()).with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)));
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env())
+        .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)));
     let text = "include:\n  project:\tg/p\n  ref:\tmain\n";
     let targets = p
         .scan(Path::new("x.yml"), text, &KindSet::defaults(&KINDS))
@@ -297,7 +301,7 @@ async fn include_without_a_safe_comment_place_is_skipped() {
         ]
         .join(nl);
         std::fs::write(&path, &text).unwrap();
-        let ctx = Ctx::new(Default::default(), 0, env())
+        let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env())
             .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)));
         let opts = RunOptions {
             dry_run: false,
@@ -344,7 +348,7 @@ async fn include_without_a_safe_comment_place_is_skipped() {
 #[tokio::test]
 async fn unsupported_target_is_skipped_without_client() {
     let p = GitlabCi;
-    let ctx = Ctx::new(Default::default(), 0, env());
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env());
     let text = "image: >-\n  alpine:3.20\n";
     let t = PinTarget::Unsupported {
         kind: "image",
@@ -411,7 +415,7 @@ async fn invalid_yaml_file_is_parse_error_and_untouched() {
     let text = "image: alpine:3.20\nb: c: d\n";
     std::fs::write(&path, text).unwrap();
 
-    let ctx = Ctx::new(Default::default(), 0, env());
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env());
     let opts = RunOptions {
         dry_run: false,
         check: false,
@@ -471,7 +475,7 @@ include:
             .collect(),
     );
     let ctx = || {
-        Ctx::new(Default::default(), 0, env())
+        Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env())
             .with_oci(Ok(reg.clone()))
             .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)))
     };
@@ -507,7 +511,7 @@ async fn plan_selected(
     text: &str,
     sel: &Selection,
 ) -> Vec<pin_core::plugin::Finding> {
-    let ctx = Ctx::new(Default::default(), 0, env())
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env())
         .with_oci(Ok(registry_client(fakes)))
         .with_gitlab("gitlab.com", Ok(gitlab_client(fakes)));
     GitlabCi
@@ -603,7 +607,8 @@ const COMPONENT_VALUES: [&str; 10] = [
 ];
 
 fn component_ctx(fakes: &common::Fakes) -> Ctx {
-    Ctx::new(Default::default(), 0, env()).with_gitlab("gitlab.com", Ok(gitlab_client(fakes)))
+    Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env())
+        .with_gitlab("gitlab.com", Ok(gitlab_client(fakes)))
 }
 
 /// G1 property P-equiv (guard, green at RED): for every value of V, the
@@ -727,7 +732,7 @@ fn include_component_ignore_key() {
 /// G1 host gate (D45 path): a host outside the enabled set builds no client.
 #[tokio::test]
 async fn include_component_other_host_builds_no_client() {
-    let ctx = Ctx::new(Default::default(), 0, env());
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env());
     let f = resolve_one(&ctx, "include:\n  - component: other.example/g/p/c@1.0.0\n").await;
     assert_eq!(f.status, Status::Skipped);
     assert_eq!(f.reason.as_deref(), Some("host not enabled: other.example"));
@@ -866,7 +871,7 @@ async fn repin_include_flow_comment() {
     let text = format!("include: {{ project: g/p, ref: {SHA0} }}  # v1.2.3\n");
     let ctx = component_ctx(&fakes).with_moved(moved(MovedSpec {
         accept: true,
-        ..MovedSpec::default()
+        ..MovedSpec::for_tests()
     }));
     let f = resolve_one(&ctx, &text).await;
     let start = text.find(SHA0).unwrap();
@@ -1004,7 +1009,7 @@ async fn git_rule_matches_the_host_lowercased() {
     let text = format!("component: GitLab.com/g/p/c@{SHA0}  # main\n");
     let ctx = component_ctx(&fakes).with_moved(moved(MovedSpec {
         rules: vec![rule(r"^gitlab\.com/g/p/", MoveAction::Block)],
-        ..MovedSpec::default()
+        ..MovedSpec::for_tests()
     }));
     let f = resolve_one(&ctx, &text).await;
     assert_eq!(f.status, Status::Unresolved, "{:?}", f.reason);
@@ -1025,7 +1030,7 @@ async fn git_rule_and_accept() {
             rule(r"^gitlab\.com/g/p@", MoveAction::Warn),
             rule(r"^gitlab\.com/g/p/c@1\.0\.0$", MoveAction::Quiet),
         ],
-        ..MovedSpec::default()
+        ..MovedSpec::for_tests()
     }));
     let f = resolve_one(&rules, &include).await;
     assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
@@ -1049,7 +1054,7 @@ async fn git_rule_and_accept() {
     );
     let accept = component_ctx(&fakes).with_moved(moved(MovedSpec {
         accept: true,
-        ..MovedSpec::default()
+        ..MovedSpec::for_tests()
     }));
     let f = resolve_one(&accept, &component).await;
     assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
@@ -1127,7 +1132,7 @@ async fn repin_keeps_gates() {
             "templated host",
         ),
     ] {
-        let ctx = Ctx::new(Default::default(), 0, env());
+        let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env());
         let f = resolve_one(&ctx, &text).await;
         assert_eq!(f.status, Status::Skipped, "{text:?}");
         assert_eq!(f.reason.as_deref(), Some(reason), "{text:?}");
@@ -1197,7 +1202,7 @@ fn update_ctx(fakes: &common::Fakes, allow_major: bool) -> Ctx {
     let update = UpdatePolicy {
         enabled: true,
         allow_major,
-        ..Default::default()
+        ..UpdatePolicy::for_tests()
     };
     Ctx::new(update, pin_core::run::now_unix(), env())
         .with_gitlab("gitlab.com", Ok(gitlab_client(fakes)))
@@ -1428,7 +1433,7 @@ fn age_ctx(fakes: &common::Fakes, d: u32, unknown: AgePolicy, primary: &str) -> 
         enabled: true,
         min_age_days: d,
         unknown_age: unknown,
-        ..Default::default()
+        ..UpdatePolicy::for_tests()
     };
     Ctx::new(update, age_now(), env()).with_gitlab(primary, Ok(gitlab_client(fakes)))
 }
@@ -1573,7 +1578,7 @@ async fn update_away_from_moved_exact_accepted_warns() {
     let text = moved_component();
     let ctx = update_ctx(&fakes, false).with_moved(moved(MovedSpec {
         accept: true,
-        ..MovedSpec::default()
+        ..MovedSpec::for_tests()
     }));
     let f = resolve_one(&ctx, &text).await;
     assert_moved_updated(&f, &text);
@@ -1598,7 +1603,7 @@ async fn update_away_from_moved_floating_is_quiet() {
     let text = moved_component();
     let ctx = update_ctx(&fakes, false).with_moved(moved(MovedSpec {
         rules: vec![rule(r"^gitlab\.com/g/p/", MoveAction::Quiet)],
-        ..MovedSpec::default()
+        ..MovedSpec::for_tests()
     }));
     let f = resolve_one(&ctx, &text).await;
     assert_moved_updated(&f, &text);
@@ -1640,7 +1645,7 @@ async fn update_age_blocked_moved_warn_repins_current() {
     let text = moved_component();
     let ctx = age_ctx(&fakes, 400, AgePolicy::Allow, "gitlab.com").with_moved(moved(MovedSpec {
         git_exact: MoveAction::Warn,
-        ..MovedSpec::default()
+        ..MovedSpec::for_tests()
     }));
     let f = resolve_one(&ctx, &text).await;
     let new = format!("gitlab.com/g/p/moved@{}", s("g%2Fp", "1.1.0"));
@@ -1685,7 +1690,8 @@ async fn update_age_blocked_unmoved_still_skips() {
 /// A Ctx whose GitLab `gitlab.com` (primary) is the server at `uri`.
 fn ctx_at(uri: String) -> Ctx {
     let client = pin_core::gitlab::GitLabClient::new(uri, None, false);
-    Ctx::new(Default::default(), 0, env()).with_gitlab("gitlab.com", Ok(client))
+    Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env())
+        .with_gitlab("gitlab.com", Ok(client))
 }
 
 /// A typo in the version comment after a SHA (component and include): the
@@ -1769,7 +1775,7 @@ fn dates_ctx(
         unknown_age: unknown,
         releases,
         undated,
-        ..Default::default()
+        ..UpdatePolicy::for_tests()
     };
     Ctx::new(update, age_now(), env()).with_gitlab("gitlab.com", Ok(gitlab_client(fakes)))
 }
@@ -1900,7 +1906,7 @@ async fn release_dates_match_oracle() {
                     for p in ["g/rel", "g/backdated", "g/p", "g/light"] {
                         let enc = p.replace('/', "%2F");
                         let tags = oracle_fill(&enc, d, releases, undated);
-                        let u = ctx.update.clone();
+                        let u = ctx.policy().base().update.clone();
                         let want = pick_dated("1.0.0", &tags, &u, age_now(), "gitlab.com");
                         let text = format!("component: gitlab.com/{p}/c@1.0.0\n");
                         let f = resolve_one(&ctx, &text).await;
@@ -2035,7 +2041,8 @@ async fn release_list_error_is_unresolved() {
 #[tokio::test]
 async fn fake_chart_repos_answer_like_ghcr() {
     let fakes = start_fakes().await;
-    let ctx = Ctx::new(Default::default(), 0, env()).with_oci(Ok(registry_client(&fakes)));
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env())
+        .with_oci(Ok(registry_client(&fakes)));
     let chart = |n: &str| ChartRef::parse(&format!("oci://ghcr.io/org/charts/{n}")).unwrap();
     assert_eq!(
         ctx.oci_chart_digest(&chart("app"), "1.0.0").await.unwrap(),
@@ -2159,7 +2166,8 @@ async fn resolve_helm(ctx: &Ctx, text: &str) -> Vec<pin_core::plugin::Finding> {
 }
 
 fn helm_ctx(fakes: &Fakes) -> Ctx {
-    Ctx::new(Default::default(), 0, env()).with_oci(Ok(registry_client(fakes)))
+    Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env())
+        .with_oci(Ok(registry_client(fakes)))
 }
 
 /// §D rows 14, 16, 18, 21–24, 34, 44, 49, 52 (+ review nit n1): skips that
@@ -2351,7 +2359,7 @@ fn helm_update_ctx(fakes: &Fakes, major: bool, age_days: u32, unknown: AgePolicy
         allow_major: major,
         min_age_days: age_days,
         unknown_age: unknown,
-        ..Default::default()
+        ..UpdatePolicy::for_tests()
     };
     Ctx::new(update, pin_core::run::now_unix(), env()).with_oci(Ok(registry_client(fakes)))
 }
@@ -2648,7 +2656,7 @@ async fn helm_unresolved_texts() {
         response_mib: 1,
         ..Default::default()
     });
-    let ctx = Ctx::new(Default::default(), 0, env()).with_oci(Ok(client));
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env()).with_oci(Ok(client));
     let got = resolve_helm(
         &ctx,
         &script_item(&format!("helm pull {HC}/app --version 1.0.0")),
@@ -2847,7 +2855,7 @@ async fn helm_moved_rows() {
         moved(MovedSpec {
             image_exact: MoveAction::Block,
             accept,
-            ..MovedSpec::default()
+            ..MovedSpec::for_tests()
         })
     };
     let row5 = format!("helm install r {a}:1.0.0@{zero}");

@@ -124,7 +124,7 @@ impl Registry {
 
     /// The findings of `text` as `values.yaml`, no update.
     pub async fn plan(&self, text: &str, sel: &Selection) -> Vec<Finding> {
-        self.plan_with(&self.ctx(UpdatePolicy::default()), text, sel)
+        self.plan_with(&self.ctx(UpdatePolicy::for_tests()), text, sel)
             .await
     }
 
@@ -132,7 +132,7 @@ impl Registry {
     pub async fn plan_update(&self, text: &str, sel: &Selection) -> Vec<Finding> {
         let update = UpdatePolicy {
             enabled: true,
-            ..Default::default()
+            ..UpdatePolicy::for_tests()
         };
         self.plan_with(&self.ctx(update), text, sel).await
     }
@@ -171,7 +171,7 @@ impl Mode {
     pub fn policy(self) -> UpdatePolicy {
         UpdatePolicy {
             enabled: self == Mode::Update,
-            ..Default::default()
+            ..UpdatePolicy::for_tests()
         }
     }
 }

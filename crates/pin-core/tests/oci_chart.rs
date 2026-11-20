@@ -177,7 +177,12 @@ async fn decide_chart_off_skips_without_request() {
 async fn exact_tag_pins() {
     let s = server().await;
     let c = chart("app", Some("1.0.0"), None);
-    let got = decide_chart(&ctx(&s, Default::default()), &c, Some("1.0.0")).await;
+    let got = decide_chart(
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+        &c,
+        Some("1.0.0"),
+    )
+    .await;
     assert_eq!(got, Ok(pin(None, d("app", "1.0.0"))));
 }
 
@@ -185,7 +190,12 @@ async fn exact_tag_pins() {
 async fn current_digest_is_current() {
     let s = server().await;
     let c = chart("app", Some("1.0.0"), Some(&d("app", "1.0.0")));
-    let got = decide_chart(&ctx(&s, Default::default()), &c, Some("1.0.0")).await;
+    let got = decide_chart(
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+        &c,
+        Some("1.0.0"),
+    )
+    .await;
     assert_eq!(got, Ok(ChartDecision::Current));
 }
 
@@ -195,7 +205,12 @@ async fn current_digest_is_current() {
 async fn stale_digest_repins() {
     let s = server().await;
     let c = chart("app", Some("1.0.0"), Some(&zeros()));
-    let got = decide_chart(&ctx(&s, Default::default()), &c, Some("1.0.0")).await;
+    let got = decide_chart(
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+        &c,
+        Some("1.0.0"),
+    )
+    .await;
     assert_eq!(got, Ok(moved_repin("app", "1.0.0", WARN, Notice::Warn)));
 }
 
@@ -203,7 +218,7 @@ async fn stale_digest_repins() {
 async fn digest_only_is_current_without_request() {
     let s = server().await;
     let c = chart("lib", None, Some(&zeros()));
-    let got = decide_chart(&ctx(&s, Default::default()), &c, None).await;
+    let got = decide_chart(&ctx(&s, pin_core::run::UpdatePolicy::for_tests()), &c, None).await;
     assert_eq!(got, Ok(ChartDecision::Current));
     assert!(s.received_requests().await.unwrap().is_empty());
 }
@@ -212,7 +227,7 @@ async fn digest_only_is_current_without_request() {
 async fn tagless_pins_highest_stable() {
     let s = server().await;
     let c = chart("app", None, None);
-    let got = decide_chart(&ctx(&s, Default::default()), &c, None).await;
+    let got = decide_chart(&ctx(&s, pin_core::run::UpdatePolicy::for_tests()), &c, None).await;
     assert_eq!(got, Ok(pin(Some("2.0.0"), d("app", "2.0.0"))));
 }
 
@@ -220,7 +235,7 @@ async fn tagless_pins_highest_stable() {
 async fn tagless_without_stable_is_unresolved() {
     let s = server().await;
     let c = chart("nostable", None, None);
-    let got = decide_chart(&ctx(&s, Default::default()), &c, None).await;
+    let got = decide_chart(&ctx(&s, pin_core::run::UpdatePolicy::for_tests()), &c, None).await;
     assert_eq!(
         got,
         Err("no stable version of org/charts/nostable in the tag list".to_string())
@@ -232,7 +247,12 @@ async fn tagless_without_stable_is_unresolved() {
 async fn build_metadata_tag_is_requested_with_underscore() {
     let s = server().await;
     let c = chart("app", Some("1.1.1_build.5"), None);
-    let got = decide_chart(&ctx(&s, Default::default()), &c, Some("1.1.1_build.5")).await;
+    let got = decide_chart(
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+        &c,
+        Some("1.1.1_build.5"),
+    )
+    .await;
     assert_eq!(got, Ok(pin(None, d("app", "1.1.1_build.5"))));
     assert!(
         requested_paths(&s)
@@ -245,7 +265,12 @@ async fn build_metadata_tag_is_requested_with_underscore() {
 async fn not_found_is_the_inner_text() {
     let s = server().await;
     let c = chart("app", Some("9.9.9"), None);
-    let got = decide_chart(&ctx(&s, Default::default()), &c, Some("9.9.9")).await;
+    let got = decide_chart(
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+        &c,
+        Some("9.9.9"),
+    )
+    .await;
     assert_eq!(got, Err("org/charts/app:9.9.9 not found".to_string()));
 }
 
@@ -258,7 +283,7 @@ async fn tag_list_error_is_prefixed() {
         .mount(&s)
         .await;
     let c = chart("app", None, None);
-    let err = decide_chart(&ctx(&s, Default::default()), &c, None)
+    let err = decide_chart(&ctx(&s, pin_core::run::UpdatePolicy::for_tests()), &c, None)
         .await
         .unwrap_err();
     assert!(err.starts_with("tag list: "), "{err}");
@@ -268,7 +293,12 @@ async fn tag_list_error_is_prefixed() {
 async fn update_off_never_lists_tags() {
     let s = server().await;
     let c = chart("app", Some("1.0.0"), None);
-    let got = decide_chart(&ctx(&s, Default::default()), &c, Some("1.0.0")).await;
+    let got = decide_chart(
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+        &c,
+        Some("1.0.0"),
+    )
+    .await;
     assert_eq!(got, Ok(pin(None, d("app", "1.0.0"))));
     let paths = requested_paths(&s).await;
     assert!(
@@ -283,7 +313,7 @@ fn update(allow_major: bool) -> UpdatePolicy {
     UpdatePolicy {
         enabled: true,
         allow_major,
-        ..Default::default()
+        ..UpdatePolicy::for_tests()
     }
 }
 
@@ -463,7 +493,12 @@ async fn update_age_blocked_stale_digest_repins() {
 async fn hostile_tags_never_written() {
     let s = server().await;
     let tagless = chart("hostile", None, None);
-    let got = decide_chart(&ctx(&s, Default::default()), &tagless, None).await;
+    let got = decide_chart(
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+        &tagless,
+        None,
+    )
+    .await;
     assert_eq!(got, Ok(pin(Some("2.0.0"), d("hostile", "2.0.0"))));
     assert_written("hostile", None, got.as_ref().unwrap());
 
@@ -486,7 +521,12 @@ async fn invalid_tag_is_refused_without_a_request() {
         "1 0",
         "",
     ] {
-        let got = decide_chart(&ctx(&s, Default::default()), &c, Some(t)).await;
+        let got = decide_chart(
+            &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+            &c,
+            Some(t),
+        )
+        .await;
         assert_eq!(
             got,
             Err(format!("invalid chart tag {t:?}")),
@@ -505,7 +545,7 @@ fn moved(spec: MovedSpec) -> MovedPolicy {
 fn blocking() -> MovedSpec {
     MovedSpec {
         image_exact: MoveAction::Block,
-        ..MovedSpec::default()
+        ..MovedSpec::for_tests()
     }
 }
 
@@ -551,7 +591,12 @@ const WARN: &str = "moved-tags.image-exact = warn";
 async fn moved_chart_tag_warns_by_default() {
     let s = server().await;
     let c = chart("app", Some("1.0.0"), Some(&zeros()));
-    let got = decide_chart(&ctx(&s, Default::default()), &c, Some("1.0.0")).await;
+    let got = decide_chart(
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+        &c,
+        Some("1.0.0"),
+    )
+    .await;
     assert_eq!(got, Ok(moved_repin("app", "1.0.0", WARN, Notice::Warn)));
 }
 
@@ -559,7 +604,7 @@ async fn moved_chart_tag_warns_by_default() {
 async fn moved_chart_tag_blocks_when_configured() {
     let s = server().await;
     let c = chart("app", Some("1.0.0"), Some(&zeros()));
-    let ctx = ctx(&s, Default::default()).with_moved(moved(blocking()));
+    let ctx = ctx(&s, pin_core::run::UpdatePolicy::for_tests()).with_moved(moved(blocking()));
     let got = decide_chart(&ctx, &c, Some("1.0.0")).await;
     assert_eq!(got, moved_block("app", "1.0.0"));
 }
@@ -616,7 +661,12 @@ async fn age_blocked_moved_chart_gets_verdict() {
 async fn moved_build_metadata_chart_is_exact() {
     let s = server().await;
     let c = chart("app", Some("1.1.1_build.5"), Some(&zeros()));
-    let got = decide_chart(&ctx(&s, Default::default()), &c, Some("1.1.1_build.5")).await;
+    let got = decide_chart(
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+        &c,
+        Some("1.1.1_build.5"),
+    )
+    .await;
     assert_eq!(
         got,
         Ok(moved_repin("app", "1.1.1_build.5", WARN, Notice::Warn))
@@ -632,9 +682,9 @@ async fn moved_chart_rule_matches_the_canonical_ref() {
             pattern: r"^oci://ghcr\.io/org/charts/app:".to_string(),
             action: MoveAction::Block,
         }],
-        ..MovedSpec::default()
+        ..MovedSpec::for_tests()
     };
-    let ctx = ctx(&s, Default::default()).with_moved(moved(spec));
+    let ctx = ctx(&s, pin_core::run::UpdatePolicy::for_tests()).with_moved(moved(spec));
     let app = chart("app", Some("1.0.0"), Some(&zeros()));
     assert_eq!(
         decide_chart(&ctx, &app, Some("1.0.0")).await,
@@ -651,7 +701,12 @@ async fn moved_chart_rule_matches_the_canonical_ref() {
 async fn floating_chart_tag_is_quiet() {
     let s = server().await;
     let c = chart("app", Some("latest"), Some(&zeros()));
-    let got = decide_chart(&ctx(&s, Default::default()), &c, Some("latest")).await;
+    let got = decide_chart(
+        &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
+        &c,
+        Some("latest"),
+    )
+    .await;
     assert_eq!(
         got,
         Ok(moved_repin(

@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use super::{BaseSettings, Decision, Rule, Style, Subject, Trust, Where, Whose};
-use crate::run::UpdatePolicy;
 
 /// One project's pinning policy.
 #[derive(Debug, Clone)]
@@ -20,16 +19,6 @@ impl Policy {
     pub fn new(base: BaseSettings, mut rules: Vec<Rule>, trust: Arc<Trust>) -> Self {
         rules.sort_by_key(|r| r.key);
         Self { base, rules, trust }
-    }
-
-    /// Transitional (D198): `style = digest`, `update` for every reference,
-    /// no rules, no trust. Removed in M-C.T30.
-    pub fn uniform(update: UpdatePolicy) -> Self {
-        let base = BaseSettings {
-            style: Style::Digest,
-            update,
-        };
-        Self::new(base, Vec::new(), Arc::default())
     }
 
     pub fn base(&self) -> &BaseSettings {
@@ -95,6 +84,7 @@ impl Policy {
 mod tests {
     use super::*;
     use crate::policy::{Settings, What};
+    use crate::run::UpdatePolicy;
 
     fn rule(
         key: (u16, u8, u8, u16),
@@ -131,7 +121,7 @@ mod tests {
     fn base() -> BaseSettings {
         BaseSettings {
             style: Style::Digest,
-            update: UpdatePolicy::default(),
+            update: UpdatePolicy::for_tests(),
         }
     }
 
@@ -255,9 +245,9 @@ mod tests {
 
     #[test]
     fn settings_apply_overrides_each_set_field() {
-        let mut u = UpdatePolicy::default();
+        let mut u = UpdatePolicy::for_tests();
         Settings::NONE.apply(&mut u);
-        assert_eq!(u, UpdatePolicy::default());
+        assert_eq!(u, UpdatePolicy::for_tests());
         let all = Settings {
             style: Some(Style::Off),
             update: Some(true),

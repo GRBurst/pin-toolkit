@@ -33,10 +33,9 @@ use crate::secret::{Redacted, redact};
 
 /// `pin.release-age-unknown` (spec §6.8): what the release-age guard does when
 /// a registry has no timestamps.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgePolicy {
     /// Unknown age passes the guard (today's no-op for non-docker.io).
-    #[default]
     Allow,
     /// Unknown age blocks an update (skipped, `release age unknown (…)`).
     Block,
@@ -44,10 +43,9 @@ pub enum AgePolicy {
 
 /// `pin.release-age-undated` (M4b-3, D84): what dates a GitLab tag that is
 /// still undated after the Releases API.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Undated {
     /// No date: `pin.release-age-unknown` decides.
-    #[default]
     Unknown,
     /// The tag's commit date (`commit.committed_date`; author-controlled,
     /// hence opt-in).
@@ -70,8 +68,12 @@ pub struct UpdatePolicy {
     pub undated: Undated,
 }
 
-impl Default for UpdatePolicy {
-    fn default() -> Self {
+impl UpdatePolicy {
+    /// The defaults of `defaults::PIN` (P §7.2, PD16: production reads them
+    /// from the toolkit, never from here).
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn for_tests() -> Self {
         Self {
             enabled: false,
             allow_major: false,
@@ -746,13 +748,31 @@ pub struct ProjectSettings {
     pub own: OwnPathInputs,
 }
 
+impl ProjectSettings {
+    /// `style = digest` and `update` for every reference, no rules, no
+    /// trust inputs, the default moved-tag guard, no `gitlab-hosts`.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn for_tests(update: UpdatePolicy) -> Self {
+        use crate::moved::MovedSpec;
+        use crate::policy::{BaseSettings, Style};
+        let base = BaseSettings {
+            style: Style::Digest,
+            update,
+        };
+        Self {
+            policy: Arc::new(Policy::new(base, Vec::new(), Arc::default())),
+            moved: MovedPolicy::compile(MovedSpec::for_tests()).expect("no rules"),
+            hosts: BTreeSet::new(),
+            own: OwnPathInputs::default(),
+        }
+    }
+}
+
 /// Per-run context: policy, clock, the per-run memo and lazily built,
 /// feature-gated resolvers (D36). Plugins resolve only through its entry
 /// points (D38).
 pub struct Ctx {
-    /// The run's update policy. `Ctx.update` is read-only legacy until T30;
-    /// mutate the policy through `with_policy`/`set_project`.
-    pub update: UpdatePolicy,
     pub now_unix: i64,
     /// The moved-tag guard (M4b-3, D80/D81).
     pub moved: MovedPolicy,
@@ -762,7 +782,7 @@ pub struct Ctx {
     /// The current project's GitLab hosts ([`Ctx::set_project`]); `None`:
     /// `env.gitlab.hosts` (a run without projects).
     project_hosts: Option<BTreeSet<String>>,
-    /// The current project's pinning policy (P §8.9; uniform until T30).
+    /// The current project's pinning policy (P §8.9).
     policy: Arc<Policy>,
     #[cfg(any(feature = "oci", feature = "gitlab"))]
     memo: Memos,
@@ -776,15 +796,11 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// Builds nothing: resolvers are created on first use.
+    /// [`Ctx::for_run`] with [`ProjectSettings::for_tests`]`(update)`.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
     pub fn new(update: UpdatePolicy, now_unix: i64, env: ResolverEnv) -> Self {
-        let s = ProjectSettings {
-            policy: Arc::new(Policy::uniform(update)),
-            moved: MovedPolicy::default(),
-            hosts: BTreeSet::new(),
-            own: OwnPathInputs::default(),
-        };
-        Self::for_run(s, now_unix, env)
+        Self::for_run(ProjectSettings::for_tests(update), now_unix, env)
     }
 
     /// The run's context with the policy and moved-tag guard of `s`;
@@ -792,7 +808,6 @@ impl Ctx {
     /// are gated by `env.gitlab.hosts` until [`Ctx::set_project`].
     pub fn for_run(s: ProjectSettings, now_unix: i64, env: ResolverEnv) -> Self {
         Self {
-            update: s.policy.base().update.clone(),
             policy: s.policy,
             now_unix,
             moved: s.moved,
@@ -818,7 +833,6 @@ impl Ctx {
     /// TLS, OCI and GitLab clients stay the run's (PD6; R5: memo keys hold
     /// no policy).
     pub fn set_project(&mut self, s: ProjectSettings) {
-        self.update = s.policy.base().update.clone();
         self.policy = s.policy;
         self.moved = s.moved;
         self.project_hosts = Some(s.hosts.iter().map(|h| normalise_host(h)).collect());
@@ -1462,6 +1476,7 @@ fn unresolve(f: &mut Finding, reason: &str) {
 mod resolver_tests {
     use super::*;
     use crate::gitlab::GitLabClient;
+    use crate::moved::MovedSpec;
     use crate::oci::ImageRef;
     use crate::oci::registry::RegError;
     use crate::plugin::{KindSet, KindSpec, Plugin, PluginMeta, ScanError, Source};
@@ -1594,7 +1609,7 @@ mod resolver_tests {
         env.base_urls
             .registry
             .insert("docker.io".to_string(), server.uri());
-        let ctx = Ctx::new(Default::default(), 0, env);
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env);
         assert_eq!(
             ctx.gitlab_resolve(None, "g/p", "v1").await,
             Ok(SHA.to_string())
@@ -1635,7 +1650,7 @@ mod resolver_tests {
             bound: BTreeMap::from([("bound.example".to_string(), "bt-SECRET-VALUE".to_string())]),
             global_config: None,
         };
-        let ctx = Ctx::new(Default::default(), 0, env);
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env);
         assert!(ctx.gitlab().is_ok());
         assert!(ctx.gitlab().is_ok());
         let lines = lines.lock().unwrap();
@@ -1663,7 +1678,7 @@ mod resolver_tests {
         let mut env = env();
         env.net.trace = trace;
         env.tls.cert_file = Some("/nonexistent/pin-f3/ssl.crt".into());
-        let ctx = Ctx::new(Default::default(), 0, env);
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env);
         assert!(ctx.oci().is_ok());
         assert!(ctx.gitlab().is_ok());
         let lines = lines.lock().unwrap();
@@ -1691,7 +1706,7 @@ mod resolver_tests {
             "h.example".into(),
             crate::net::tls::CaCerts::unchecked("/bad.pem", vec![vec![1, 2, 3].into()]),
         );
-        let ctx = Ctx::new(Default::default(), 0, env);
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env);
         let want = "tls: /bad.pem: invalid certificate";
         assert_eq!(ctx.oci().err(), Some(want));
         assert_eq!(ctx.gitlab().err(), Some(want));
@@ -1715,7 +1730,7 @@ mod resolver_tests {
 
     #[tokio::test]
     async fn no_resolver_needed_builds_none() {
-        let ctx = Ctx::new(Default::default(), 0, env());
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env());
         run_fake(
             "none",
             &Fake {
@@ -1730,7 +1745,7 @@ mod resolver_tests {
 
     #[tokio::test]
     async fn oci_target_builds_only_oci() {
-        let ctx = Ctx::new(Default::default(), 0, env());
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env());
         run_fake(
             "oci",
             &Fake {
@@ -1745,7 +1760,7 @@ mod resolver_tests {
 
     #[tokio::test]
     async fn gitlab_target_builds_only_gitlab() {
-        let ctx = Ctx::new(Default::default(), 0, env());
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env());
         run_fake(
             "gitlab",
             &Fake {
@@ -1760,7 +1775,8 @@ mod resolver_tests {
 
     #[tokio::test]
     async fn construction_error_is_cached() {
-        let ctx = Ctx::new(Default::default(), 0, env()).with_oci(Err("ca: unreadable".into()));
+        let ctx =
+            Ctx::new(UpdatePolicy::for_tests(), 0, env()).with_oci(Err("ca: unreadable".into()));
         assert_eq!(ctx.oci().err(), Some("ca: unreadable"));
         assert_eq!(ctx.oci().err(), Some("ca: unreadable"));
         let r = ImageRef::parse("alpine:3.20").unwrap();
@@ -1774,13 +1790,14 @@ mod resolver_tests {
     #[tokio::test]
     async fn gitlab_resolve_errors_without_request() {
         let client = GitLabClient::new("http://127.0.0.1:9".into(), None, false);
-        let ctx = Ctx::new(Default::default(), 0, env()).with_gitlab("gitlab.com", Ok(client));
+        let ctx =
+            Ctx::new(UpdatePolicy::for_tests(), 0, env()).with_gitlab("gitlab.com", Ok(client));
         assert_eq!(
             ctx.gitlab_resolve(Some("example.org"), "g/p", "main").await,
             Err("gitlab: no client for example.org".to_string())
         );
-        let ctx =
-            Ctx::new(Default::default(), 0, env()).with_gitlab("gitlab.com", Err("ca: x".into()));
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env())
+            .with_gitlab("gitlab.com", Err("ca: x".into()));
         assert_eq!(
             ctx.gitlab_resolve(None, "g/p", "main").await,
             Err("ca: x".to_string())
@@ -1835,7 +1852,7 @@ mod resolver_tests {
         tag_list(&a, "g%2Fp", &["1.0.0"], 1).await;
         tag_list(&a, "g%2Fq", &["3.0.0"], 1).await;
         tag_list(&b, "g%2Fp", &["2.0.0"], 1).await;
-        let ctx = Ctx::new(Default::default(), 0, two_gitlabs(&a, &b));
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, two_gitlabs(&a, &b));
         assert_eq!(tag_names(ctx.gitlab_tags(None, "g/p").await), ["1.0.0"]);
         assert_eq!(
             tag_names(ctx.gitlab_tags(Some("gitlab.example"), "g/p").await),
@@ -1871,7 +1888,7 @@ mod resolver_tests {
             .expect(1)
             .mount(&a)
             .await;
-        let ctx = Ctx::new(Default::default(), 0, two_gitlabs(&a, &b));
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, two_gitlabs(&a, &b));
         let first = ctx.gitlab_tags(None, "g/p").await;
         assert_eq!(
             first,
@@ -1900,7 +1917,7 @@ mod resolver_tests {
         let mut env = two_gitlabs(&a, &b);
         env.gitlab.gitlab_token = Some("pt".into());
         env.gitlab.global_config = Some("/xdg/pin-toolkit/config.toml".into());
-        let ctx = Ctx::new(Default::default(), 0, env);
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env);
         assert_eq!(
             ctx.gitlab_tags(Some("other.example"), "g/p").await,
             Err("other.example: not trusted for credentials — bind it in /xdg/pin-toolkit/config.toml".to_string())
@@ -1942,7 +1959,7 @@ mod resolver_tests {
         let mut env = two_gitlabs(&a, &b);
         env.gitlab.gitlab_token = Some("pt".into());
         env.gitlab.global_config = Some("/xdg/pin-toolkit/config.toml".into());
-        let ctx = Ctx::new(Default::default(), 0, env);
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env);
         for h in ["GitLab.Example", "OTHER.example", "other.example"] {
             assert!(ctx.gitlab_enabled(h), "{h}");
         }
@@ -1968,10 +1985,9 @@ mod resolver_tests {
     /// A project's settings with a uniform `update` and no trust inputs.
     fn settings(update: UpdatePolicy, moved: MovedPolicy, hosts: &[&str]) -> ProjectSettings {
         ProjectSettings {
-            policy: Arc::new(Policy::uniform(update)),
             moved,
             hosts: hosts.iter().map(|h| h.to_string()).collect(),
-            own: OwnPathInputs::default(),
+            ..ProjectSettings::for_tests(update)
         }
     }
 
@@ -1980,16 +1996,20 @@ mod resolver_tests {
         let mut env = env();
         env.gitlab.primary = "gitlab.example".to_string();
         env.gitlab.hosts = BTreeSet::from(["x.example".to_string(), "y.example".to_string()]);
-        let mut ctx = Ctx::new(Default::default(), 0, env);
+        let mut ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env);
         ctx.set_project(settings(
-            Default::default(),
-            MovedPolicy::default(),
+            UpdatePolicy::for_tests(),
+            MovedPolicy::compile(MovedSpec::for_tests()).unwrap(),
             &["X.Example"],
         ));
         assert!(ctx.gitlab_enabled("x.example"));
         assert!(ctx.gitlab_enabled("gitlab.example"));
         assert!(!ctx.gitlab_enabled("y.example"));
-        ctx.set_project(settings(Default::default(), MovedPolicy::default(), &[]));
+        ctx.set_project(settings(
+            UpdatePolicy::for_tests(),
+            MovedPolicy::compile(MovedSpec::for_tests()).unwrap(),
+            &[],
+        ));
         assert!(ctx.gitlab_enabled("gitlab.example"));
         assert!(!ctx.gitlab_enabled("x.example"));
         assert!(!ctx.gitlab_enabled("y.example"));
@@ -2002,7 +2022,7 @@ mod resolver_tests {
     #[test]
     fn set_project_keeps_shared_state() {
         // Presets no rebuild from `env` could reproduce: a reset is seen.
-        let mut ctx = Ctx::new(Default::default(), 0, env())
+        let mut ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env())
             .with_oci(Err("oci: preset".into()))
             .with_gitlab("gitlab.com", Err("gitlab: preset".into()));
         let built = ctx.resolvers_built();
@@ -2010,11 +2030,11 @@ mod resolver_tests {
         let update = UpdatePolicy {
             enabled: true,
             allow_major: true,
-            ..Default::default()
+            ..UpdatePolicy::for_tests()
         };
         let moved = MovedPolicy::compile(crate::moved::MovedSpec {
             accept: true,
-            ..Default::default()
+            ..crate::moved::MovedSpec::for_tests()
         })
         .unwrap();
         ctx.set_project(settings(update.clone(), moved.clone(), &[]));
@@ -2036,17 +2056,21 @@ mod resolver_tests {
         );
         tag_list(&b, "g%2Fp", &["2.0.0"], 1).await;
         tag_list(&a, "g%2Fp", &["1.0.0"], 1).await;
-        let mut ctx = Ctx::new(Default::default(), 0, two_gitlabs(&a, &b));
+        let mut ctx = Ctx::new(UpdatePolicy::for_tests(), 0, two_gitlabs(&a, &b));
         ctx.set_project(settings(
-            Default::default(),
-            MovedPolicy::default(),
+            UpdatePolicy::for_tests(),
+            MovedPolicy::compile(MovedSpec::for_tests()).unwrap(),
             &["other.example"],
         ));
         assert_eq!(
             tag_names(ctx.gitlab_tags(Some("other.example"), "g/p").await),
             ["2.0.0"]
         );
-        ctx.set_project(settings(Default::default(), MovedPolicy::default(), &[]));
+        ctx.set_project(settings(
+            UpdatePolicy::for_tests(),
+            MovedPolicy::compile(MovedSpec::for_tests()).unwrap(),
+            &[],
+        ));
         let refused = Err("gitlab: no client for other.example".to_string());
         assert_eq!(
             ctx.gitlab_tags(Some("other.example"), "g/p")
@@ -2111,7 +2135,7 @@ mod resolver_tests {
         release_list(&a, "g%2Fp", &["1.0.0"], 1).await;
         release_list(&a, "g%2Fq", &["3.0.0"], 1).await;
         release_list(&b, "g%2Fp", &["2.0.0"], 1).await;
-        let ctx = Ctx::new(Default::default(), 0, two_gitlabs(&a, &b));
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, two_gitlabs(&a, &b));
         assert_eq!(
             release_tags(ctx.gitlab_releases(None, "g/p").await),
             ["1.0.0"]
@@ -2147,7 +2171,7 @@ mod resolver_tests {
             .expect(1)
             .mount(&a)
             .await;
-        let ctx = Ctx::new(Default::default(), 0, two_gitlabs(&a, &b));
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, two_gitlabs(&a, &b));
         let first = ctx.gitlab_releases(None, "g/p").await;
         assert_eq!(
             first,
@@ -2177,7 +2201,7 @@ mod resolver_tests {
         let mut env = two_gitlabs(&a, &b);
         env.gitlab.gitlab_token = Some("pt".into());
         env.gitlab.global_config = Some("/xdg/pin-toolkit/config.toml".into());
-        let ctx = Ctx::new(Default::default(), 0, env);
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env);
         assert_eq!(
             ctx.gitlab_releases(Some("other.example"), "g/p").await,
             Err("other.example: not trusted for credentials — bind it in /xdg/pin-toolkit/config.toml".to_string())
@@ -2194,13 +2218,13 @@ mod resolver_tests {
     #[test]
     fn gitlab_primary_is_the_primary() {
         assert_eq!(
-            Ctx::new(Default::default(), 0, env()).gitlab_primary(),
+            Ctx::new(UpdatePolicy::for_tests(), 0, env()).gitlab_primary(),
             "gitlab.com"
         );
         let mut e = env();
         e.gitlab.primary = "gitlab.example".to_string();
         assert_eq!(
-            Ctx::new(Default::default(), 0, e).gitlab_primary(),
+            Ctx::new(UpdatePolicy::for_tests(), 0, e).gitlab_primary(),
             "gitlab.example"
         );
     }
@@ -2364,9 +2388,9 @@ mod tests {
     fn policy_ctx(rules: Vec<Rule>, trust: Trust) -> Ctx {
         let base = BaseSettings {
             style: Style::Digest,
-            update: UpdatePolicy::default(),
+            update: UpdatePolicy::for_tests(),
         };
-        Ctx::new(UpdatePolicy::default(), 0, ResolverEnv::default()).with_policy(Policy::new(
+        Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default()).with_policy(Policy::new(
             base,
             rules,
             Arc::new(trust),
