@@ -224,7 +224,13 @@ pub async fn pin_inline_image(
     };
     // D208: the policy first, once the location is known.
     let d = ctx
-        .decide(plugin, kind, Where::Literal, Some(&Location::image(&r)))
+        .decide_at(
+            (&src.display, line),
+            plugin,
+            kind,
+            Where::Literal,
+            Some(&Location::image(&r)),
+        )
         .await;
     if d.style == Style::Off {
         return f.skipped(Skip::new(

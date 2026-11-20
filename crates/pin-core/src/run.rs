@@ -988,17 +988,59 @@ impl Ctx {
         where_: Where,
         loc: Option<&Location>,
     ) -> Decision {
+        self.decide_whose(plugin, kind, where_, loc).await.1
+    }
+
+    /// [`Ctx::decide`] plus the `policy` debug line (D232, PT-V4): `at` is
+    /// the file's display path and the 0-based line of the reference. The
+    /// line is built only when the trace is on, and carries no path beyond
+    /// `at` and no value.
+    pub async fn decide_at(
+        &self,
+        at: (&str, usize),
+        plugin: &str,
+        kind: &str,
+        where_: Where,
+        loc: Option<&Location>,
+    ) -> Decision {
+        let (whose, d) = self.decide_whose(plugin, kind, where_, loc).await;
+        self.env.net.trace.emit(|| {
+            let on = |b: bool| if b { "on" } else { "off" };
+            format!(
+                "policy {}:{} {plugin}:{kind} where={} whose={} -> style={} update={} major={} min-age-days={} ({})",
+                at.0,
+                at.1 + 1,
+                where_.as_str(),
+                whose.map_or("-", Whose::as_str),
+                d.style.as_str(),
+                on(d.update.enabled),
+                on(d.update.allow_major),
+                d.update.min_age_days,
+                d.rule,
+            )
+        });
+        d
+    }
+
+    async fn decide_whose(
+        &self,
+        plugin: &str,
+        kind: &str,
+        where_: Where,
+        loc: Option<&Location>,
+    ) -> (Option<Whose>, Decision) {
         let whose = if self.policy.needs_whose(plugin, kind) {
             Some(self.whose(loc).await)
         } else {
             None
         };
-        self.policy.decide(&Subject {
+        let d = self.policy.decide(&Subject {
             plugin,
             kind,
             where_,
             whose,
-        })
+        });
+        (whose, d)
     }
 
     /// Whose the reference at `loc` is: own per the offline trust inputs
@@ -2626,6 +2668,15 @@ mod tests {
         }
     }
 
+    /// Sends `ctx`'s trace lines to the returned sink.
+    fn trace_lines(ctx: &mut Ctx) -> Arc<std::sync::Mutex<Vec<String>>> {
+        let lines: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let sink = Arc::clone(&lines);
+        ctx.env.net.trace =
+            crate::net::Trace::to(move |l| sink.lock().unwrap().push(l.to_string()));
+        lines
+    }
+
     fn policy_ctx(rules: Vec<Rule>, trust: Trust) -> Ctx {
         let base = BaseSettings {
             style: Style::Digest,
@@ -2636,6 +2687,75 @@ mod tests {
             rules,
             Arc::new(trust),
         ))
+    }
+
+    /// PT-V4 (D232): `decide_at` emits the `policy` line; `whose=-` when no
+    /// rule needs `whose`.
+    #[tokio::test]
+    async fn decide_at_emits_policy_line() {
+        let label = "pin.rules[0] in repo";
+        let docker = Location::image(&ImageRef::parse("alpine:3.20").expect("test image parses"));
+        let mut ctx = policy_ctx(
+            vec![off_rule(None, Some(Whose::ThirdParty), label)],
+            Trust::default(),
+        );
+        let lines = trace_lines(&mut ctx);
+        let d = ctx
+            .decide_at(
+                (".gitlab-ci.yml", 4),
+                "gitlab-ci",
+                "image",
+                Where::Literal,
+                Some(&docker),
+            )
+            .await;
+        assert_eq!((d.style, d.rule.as_str()), (Style::Off, label));
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [format!(
+                "policy .gitlab-ci.yml:5 gitlab-ci:image where=literal whose=third-party -> style=off update=off major=off min-age-days=0 ({label})"
+            )]
+        );
+
+        let mut ctx = policy_ctx(vec![off_rule(None, None, "r")], Trust::default());
+        let lines = trace_lines(&mut ctx);
+        ctx.decide_at(
+            ("a.yml", 0),
+            "gitlab-ci",
+            "image",
+            Where::Literal,
+            Some(&docker),
+        )
+        .await;
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [
+                "policy a.yml:1 gitlab-ci:image where=literal whose=- -> style=off update=off major=off min-age-days=0 (r)"
+            ]
+        );
+    }
+
+    /// PT-V4: without a trace `decide_at` is `decide` and writes nothing.
+    #[tokio::test]
+    async fn decide_at_without_trace_is_decide() {
+        let docker = Location::image(&ImageRef::parse("alpine:3.20").expect("test image parses"));
+        let ctx = policy_ctx(
+            vec![off_rule(None, Some(Whose::ThirdParty), "r")],
+            Trust::default(),
+        );
+        let at = ctx
+            .decide_at(
+                ("a.yml", 0),
+                "gitlab-ci",
+                "image",
+                Where::Literal,
+                Some(&docker),
+            )
+            .await;
+        let plain = ctx
+            .decide("gitlab-ci", "image", Where::Literal, Some(&docker))
+            .await;
+        assert_eq!(at, plain);
     }
 
     /// P §8.9: `Ctx::decide` asks the policy with the reference's `whose`

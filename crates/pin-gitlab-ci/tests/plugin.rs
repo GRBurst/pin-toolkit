@@ -3092,3 +3092,49 @@ async fn component_reason_classes() {
     );
     assert_eq!(f.reason_class, Some(ReasonClass::Error));
 }
+
+/// PT-V4 (D232, D234): the `policy` line names the file as the report shows
+/// it (the display path), never the absolute path that was read.
+#[tokio::test]
+async fn policy_line_uses_display() {
+    let fakes = start_fakes().await;
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join(format!(".tmp/plugin-policy-line-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(".gitlab-ci.yml");
+    std::fs::write(&path, "image: alpine:3.20\n").unwrap();
+    let lines: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let sink = std::sync::Arc::clone(&lines);
+    let mut res = env();
+    res.net.trace = pin_core::net::Trace::to(move |l| sink.lock().unwrap().push(l.to_string()));
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, res)
+        .with_oci(Ok(registry_client(&fakes)));
+    let opts = RunOptions {
+        dry_run: true,
+        check: false,
+        concurrency: 4,
+    };
+    let rows = pin_file(
+        &GitlabCi,
+        &ctx,
+        &path,
+        ".gitlab-ci.yml",
+        &KindSet::defaults(&KINDS).into(),
+        &opts,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    let lines = lines.lock().unwrap().clone();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("policy .gitlab-ci.yml:1 gitlab-ci:image ")),
+        "{lines:?}"
+    );
+    let abs = dir.display().to_string();
+    assert!(lines.iter().all(|l| !l.contains(&abs)), "{lines:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -325,9 +325,16 @@ pub(crate) fn unsupported(
 
 /// The policy's decision for a `kind` reference to `project` on `host`
 /// (`None`: the primary GitLab host; a GitLab-project location, D205).
-async fn decide(ctx: &Ctx, kind: &str, host: Option<&str>, project: &str) -> Decision {
+async fn decide(
+    ctx: &Ctx,
+    at: (&str, usize),
+    kind: &str,
+    host: Option<&str>,
+    project: &str,
+) -> Decision {
     let loc = Location::project(host.unwrap_or(ctx.gitlab_primary()), project);
-    ctx.decide(ID, kind, Where::Literal, Some(&loc)).await
+    ctx.decide_at(at, ID, kind, Where::Literal, Some(&loc))
+        .await
 }
 
 /// The reason of a row under a `style = off` decision (D208).
@@ -355,7 +362,14 @@ pub(crate) async fn resolve_component(
         return f.skipped(Skip::new(ReasonClass::Policy, reason));
     };
     // D208: the policy first, once host and project are known.
-    let d = decide(ctx, COMPONENT, Some(&parts.host), &parts.project).await;
+    let d = decide(
+        ctx,
+        (&src.display, t.line()),
+        COMPONENT,
+        Some(&parts.host),
+        &parts.project,
+    )
+    .await;
     if d.style == Style::Off {
         return f.skipped(Skip::new(ReasonClass::Off, off_reason(&d)));
     }
@@ -413,7 +427,7 @@ pub(crate) async fn resolve_include(
     project: &str,
 ) -> Finding {
     let f = base(src, t, INCLUDE);
-    let d = decide(ctx, INCLUDE, None, project).await;
+    let d = decide(ctx, (&src.display, t.line()), INCLUDE, None, project).await;
     if d.style == Style::Off {
         return f.skipped(Skip::new(ReasonClass::Off, off_reason(&d)));
     }

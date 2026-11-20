@@ -94,7 +94,7 @@ impl Plugin for Helm {
                 end,
                 value,
             } => pin_inline_image(ctx, ID, src, *line, *start, *end, value, VALUES_IMAGE).await,
-            ValuesTarget::Map(m) => resolve_map(ctx, m).await,
+            ValuesTarget::Map(m) => resolve_map(ctx, src, m).await,
             ValuesTarget::Skip {
                 line,
                 reference,
@@ -126,13 +126,19 @@ fn finding(line: usize, reference: &str, old: &str) -> Finding {
 /// The finding of an image map: `skipped` under a `style = off` decision
 /// (D208), else the decision of `decide_image` on its composed reference,
 /// written by `map_edit` (§F.12).
-async fn resolve_map(ctx: &Ctx, m: &ImageMap) -> Finding {
+async fn resolve_map(ctx: &Ctx, src: &Source<'_>, m: &ImageMap) -> Finding {
     let mut f = finding(m.line, &m.reference, &m.reference);
     let Ok(r) = ImageRef::parse(&m.reference) else {
         return f.skipped(Skip::new(ReasonClass::Policy, "unparseable reference"));
     };
     let d = ctx
-        .decide(ID, VALUES_IMAGE, Where::Literal, Some(&Location::image(&r)))
+        .decide_at(
+            (&src.display, m.line),
+            ID,
+            VALUES_IMAGE,
+            Where::Literal,
+            Some(&Location::image(&r)),
+        )
         .await;
     if d.style == Style::Off {
         return f.skipped(Skip::new(

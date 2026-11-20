@@ -55,7 +55,13 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
     };
     // D208: the policy first, once the location is known.
     let d = ctx
-        .decide(ID, HELM_OCI, Where::Literal, Some(&Location::chart(&c)))
+        .decide_at(
+            (&src.display, t.line()),
+            ID,
+            HELM_OCI,
+            Where::Literal,
+            Some(&Location::chart(&c)),
+        )
         .await;
     if d.style == Style::Off {
         return f.skipped(Skip::new(
