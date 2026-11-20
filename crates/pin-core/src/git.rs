@@ -40,9 +40,9 @@ pub struct Remote {
 
 /// The host, port and path of a remote URL: `http(s)://[userinfo@]host[:port]/path`,
 /// `ssh://[user@]host[:port]/path` (port dropped) or scp-like
-/// `[user@]host:path`. The URL is cut at the first `?` or `#`; the userinfo
-/// ends at the last `@` before the host. `None` for local paths, other
-/// schemes and an empty host or path.
+/// `[user@]host:path` (split at the first `:`, as git does). The URL is cut
+/// at the first `?` or `#`; the userinfo ends at the last `@` before the
+/// host. `None` for local paths, other schemes and an empty host or path.
 pub fn parse_remote_url(url: &str) -> Option<Remote> {
     let url = url.split(['?', '#']).next().unwrap_or_default();
     let (authority, path, keep_port) = match url.split_once("://") {
@@ -55,12 +55,13 @@ pub fn parse_remote_url(url: &str) -> Option<Remote> {
             let (authority, path) = rest.split_once('/')?;
             (authority, path, keep_port)
         }
+        // scp form like git: `[user@]host` before the first `:` (none when a
+        // `/` comes first: a local path), the path after it (Lane A review L2).
         None => {
-            if url.split_once(':')?.0.contains('/') {
+            let (authority, path) = url.split_once(':')?;
+            if authority.contains('/') {
                 return None;
             }
-            let after_user = url.rsplit_once('@').map_or(url, |(_, h)| h);
-            let (authority, path) = after_user.split_once(':')?;
             (authority, path, false)
         }
     };
@@ -198,6 +199,28 @@ mod tests {
             ("https://u@/g/a", None),
             ("git://gitlab.example.com/g/a", None),
             ("/srv/u@gitlab.example.com:g/a", None),
+            // scp form like git (Lane A review L2): split at the first `:`,
+            // the user ends at the last `@` before it; an `@` in the path
+            // stays in the path.
+            (
+                "git@gitlab.example.com:g/a@x.example:b",
+                remote("gitlab.example.com", None, "g/a@x.example:b"),
+            ),
+            (
+                "a@b@gitlab.example.com:g/a.git",
+                remote("gitlab.example.com", None, "g/a"),
+            ),
+            (
+                "gitlab.example.com:g/a@1.0",
+                remote("gitlab.example.com", None, "g/a@1.0"),
+            ),
+            // git reads `user:pass@host:path` as host `user` (an scp URL has
+            // no password); the path is no valid project path (refused
+            // before use, `ProjectPath`).
+            (
+                "u:p@gitlab.example.com:g/a.git",
+                remote("u", None, "p@gitlab.example.com:g/a"),
+            ),
         ] {
             assert_eq!(parse_remote_url(url), want, "{url:?}");
         }
@@ -208,7 +231,7 @@ mod tests {
             "https://x@seekrituser:seekrittok@gitlab.example.com/g/a",
             "ssh://seekrituser:seekrittok@gitlab.example.com:2222/g/a.git",
             "seekrituser@gitlab.example.com:g/a.git",
-            "seekrituser:seekrittok@gitlab.example.com:g/a.git",
+            "seekrituser@seekrituser@gitlab.example.com:g/a.git",
             "https://gitlab.example.com/g/a.git?private_token=seekrittok",
             "https://gitlab.example.com/g/a?private_token=seekrittok#seekrituser",
             "https://seekrituser:seekrittok@gitlab.example.com/g/a?private_token=seekrittok",
@@ -286,10 +309,26 @@ mod tests {
         );
         assert_eq!(origin(&absolute.join("wt")), want);
 
+        // A submodule: `gitdir:` without `commondir` is the config dir.
+        let submodule = tmp("submodule");
+        write(&submodule.join(".git/modules/sub/config"), ORIGIN);
+        write(&submodule.join("sub/.git"), "gitdir: ../.git/modules/sub\n");
+        assert_eq!(origin(&submodule.join("sub")), want);
+
+        // The subsection name is case-sensitive: `"Origin"` is another remote.
+        let cased = tmp("cased");
+        write(
+            &cased.join(".git/config"),
+            "[remote \"Origin\"]\n\turl = https://gitlab.example.com/g/a.git\n",
+        );
+        assert_eq!(origin(&cased), None);
+
         let none = tmp("none");
         assert_eq!(origin(&none), None);
 
-        for dir in [plain, upstream, quoted, relative, absolute, none] {
+        for dir in [
+            plain, upstream, quoted, relative, absolute, submodule, cased, none,
+        ] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
