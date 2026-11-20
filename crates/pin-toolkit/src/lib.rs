@@ -7,6 +7,7 @@ pub mod cli;
 pub mod config;
 pub mod defaults;
 pub mod enable;
+mod export;
 pub mod known;
 mod projects;
 pub mod show;
