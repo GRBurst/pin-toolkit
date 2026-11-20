@@ -5,7 +5,7 @@
 use std::fmt;
 
 use crate::oci::{ChartRef, ImageRef};
-use crate::registry_host::{HostName, canonical_host};
+use crate::registry_host::{HostName, canonical_host, public_match};
 use crate::run::{AgePolicy, Undated, UpdatePolicy};
 
 /// Where the edit site of a decision unit is, relative to the reference it
@@ -280,6 +280,89 @@ fn split_host(h: &str) -> (String, Option<u16>) {
     }
 }
 
+/// A `trusted-registries` / `pin.own` entry (P §11.2): a canonical host,
+/// an optional port and an optional path; matches as a segment prefix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryPrefix {
+    pub host: String,
+    pub port: Option<u16>,
+    pub path: Option<String>,
+}
+
+/// Why an entry is refused. Neither variant carries the user's text
+/// (D202): the public one names the matched `PUBLIC_REGISTRIES` constant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryError {
+    /// Not `host[:port][/path]` in the accepted form.
+    Invalid,
+    /// A whole public registry; the matched list entry. Name a path.
+    WholePublic(&'static str),
+}
+
+impl RegistryPrefix {
+    /// `host[:port][/path]`: the host through [`HostName`] and
+    /// [`canonical_host`], the path `[a-z0-9._-]+` segments (no empty,
+    /// `.` or `..` segment, no trailing `/`); an entry without a path for
+    /// a [`public_match`] host is [`EntryError::WholePublic`].
+    pub fn parse_entry(s: &str) -> Result<Self, EntryError> {
+        let (host, path) = match s.split_once('/') {
+            Some((h, p)) => (h, Some(p)),
+            None => (s, None),
+        };
+        let name = HostName::parse(host).ok_or(EntryError::Invalid)?;
+        if path.is_some_and(|p| !p.split('/').all(path_segment_ok)) {
+            return Err(EntryError::Invalid);
+        }
+        let host = canonical_host(name.host());
+        if path.is_none()
+            && let Some(constant) = public_match(&host)
+        {
+            return Err(EntryError::WholePublic(constant));
+        }
+        Ok(Self {
+            host,
+            port: name.port(),
+            path: path.map(str::to_string),
+        })
+    }
+
+    /// A registry location under this prefix: same host (ASCII
+    /// case-insensitive), the port when the entry names one, the path on a
+    /// segment boundary. A GitLab project location never matches.
+    pub fn matches(&self, l: &Location) -> bool {
+        l.kind == LocationKind::Registry
+            && self.host.eq_ignore_ascii_case(&l.host)
+            && self.port.is_none_or(|p| l.port == Some(p))
+            && self.path.as_deref().is_none_or(|p| {
+                l.path == p
+                    || l.path
+                        .strip_prefix(p)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+    }
+}
+
+/// One path segment of an entry: `[a-z0-9._-]+`, not `.` or `..`.
+fn path_segment_ok(seg: &str) -> bool {
+    !matches!(seg, "" | "." | "..")
+        && seg.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
+impl fmt::Display for RegistryPrefix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.host)?;
+        if let Some(p) = self.port {
+            write!(f, ":{p}")?;
+        }
+        if let Some(p) = &self.path {
+            write!(f, "/{p}")?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,5 +552,102 @@ mod tests {
             Location::project("gitlab.example.com:8443", "g/a").port,
             Some(8443)
         );
+    }
+
+    fn entry(s: &str) -> RegistryPrefix {
+        RegistryPrefix::parse_entry(s).unwrap_or_else(|e| panic!("{s}: {e:?}"))
+    }
+
+    fn at(host: &str, port: Option<u16>, path: &str) -> Location {
+        registry(host, port, path)
+    }
+
+    /// PT-C15.
+    #[test]
+    fn trusted_prefix_matching() {
+        let team = entry("registry.example.com/team");
+        assert!(team.matches(&image("registry.example.com/team/app:1")));
+        assert!(team.matches(&image("registry.example.com:5000/team/app:1")));
+        assert!(team.matches(&at("registry.example.com", None, "team")));
+        assert!(!team.matches(&image("registry.example.com/teamx/app:1")));
+        assert!(!team.matches(&image("registry.example.com/other/team/app:1")));
+        assert!(!team.matches(&image("other.example.com/team/app:1")));
+
+        let port = entry("h.example:5000");
+        assert!(
+            !port.matches(&image("h.example/x:1")),
+            "entry port, location none"
+        );
+        assert!(port.matches(&image("h.example:5000/x:1")));
+        assert!(!port.matches(&image("h.example:5001/x:1")));
+
+        let whole = entry("h.example");
+        assert!(whole.matches(&image("h.example/any/thing:1")));
+        assert!(whole.matches(&image("h.example:5000/any:1")));
+
+        assert!(
+            team.matches(&at("Registry.Example.com", None, "team/app")),
+            "host case"
+        );
+        assert!(!team.matches(&Location::project("registry.example.com", "team/app")));
+        assert!(!whole.matches(&Location::project("h.example", "g/a")));
+    }
+
+    /// PT-C18.
+    #[test]
+    fn public_registry_needs_path() {
+        for (e, constant) in [
+            ("docker.io", "docker.io"),
+            ("index.docker.io", "docker.io"),
+            ("registry-1.docker.io", "docker.io"),
+            ("eu.gcr.io", "*.gcr.io"),
+            ("europe-docker.pkg.dev", "*.pkg.dev"),
+            ("cgr.dev", "cgr.dev"),
+            ("lscr.io", "lscr.io"),
+        ] {
+            assert_eq!(
+                RegistryPrefix::parse_entry(e),
+                Err(EntryError::WholePublic(constant)),
+                "{e}"
+            );
+        }
+        assert!(RegistryPrefix::parse_entry("docker.io/myorg").is_ok());
+        assert!(RegistryPrefix::parse_entry("myorg.azurecr.io").is_ok());
+        let alias = entry("index.docker.io/myorg");
+        assert_eq!(alias.to_string(), "docker.io/myorg");
+        assert!(alias.matches(&image("docker.io/myorg/app:1")));
+    }
+
+    #[test]
+    fn entry_syntax() {
+        for bad in [
+            "",
+            "https://h.example",
+            "h.example/",
+            "h.example//x",
+            "h.example/X",
+            "h.example/./x",
+            "h.example/../x",
+            "u@h.example",
+            "h.example:0",
+            "*.h.example",
+            " h.example",
+            "h.example/a b",
+            "h.example/a/",
+        ] {
+            assert_eq!(
+                RegistryPrefix::parse_entry(bad),
+                Err(EntryError::Invalid),
+                "{bad:?}"
+            );
+        }
+        for ok in ["h.example", "H.Example:5000/a/b.c_d-e", "[::1]:5000/x"] {
+            assert!(RegistryPrefix::parse_entry(ok).is_ok(), "{ok}");
+        }
+        assert_eq!(
+            entry("H.Example:5000/a/b").to_string(),
+            "h.example:5000/a/b"
+        );
+        assert_eq!(entry("h.example:443/a").port, None, "default port dropped");
     }
 }
