@@ -2,10 +2,12 @@
 //! run's one collector (P §10.3, D216). Pure values: pin-core never prints;
 //! the toolkit owns the collector and writes stderr.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 
+use crate::report::{ReasonClass, Row, Status};
 use crate::term::escape;
 
 /// Severity of a diagnostic (P §10.2): a warning shows at default, a note
@@ -119,6 +121,98 @@ pub fn line(d: &Diagnostic) -> String {
     format!("pin-toolkit: {sev}: {loc}{}\n", escape(&d.message))
 }
 
+/// The end-of-run summary (P §10.6, D222, D223): header, one line per
+/// reason class in summary order, the warnings, then the orphan note. Empty
+/// when no row is skipped or unresolved, no warning and no orphan. Sites are
+/// `file:line` by (file, line), at most three unless `all_sites`.
+pub fn summary_block(
+    rows: &[Row],
+    warnings: &[&Diagnostic],
+    all_sites: bool,
+    orphans: &[(String, usize)],
+) -> String {
+    type Class = (usize, usize, BTreeSet<(String, usize)>);
+    let mut by: BTreeMap<ReasonClass, Class> = BTreeMap::new();
+    let (mut skipped, mut unresolved) = (0, 0);
+    for r in rows {
+        let Some(class) = r.reason_class else {
+            continue;
+        };
+        let entry = by.entry(class).or_default();
+        match r.status {
+            Status::Skipped => {
+                skipped += 1;
+                entry.0 += 1;
+            }
+            Status::Unresolved => {
+                unresolved += 1;
+                entry.1 += 1;
+            }
+            _ => continue,
+        }
+        entry.2.insert((r.file.clone(), r.line));
+    }
+    if skipped + unresolved == 0 && warnings.is_empty() && orphans.is_empty() {
+        return String::new();
+    }
+    let noun = if warnings.len() == 1 {
+        "warning"
+    } else {
+        "warnings"
+    };
+    let mut out = format!(
+        "pin-toolkit: summary: {skipped} skipped, {unresolved} unresolved, {} {noun}\n",
+        warnings.len()
+    );
+    for (class, (k, m, sites)) in &by {
+        let mut parts = Vec::new();
+        if *k > 0 {
+            parts.push(format!("{k} skipped"));
+        }
+        if *m > 0 {
+            parts.push(format!("{m} unresolved"));
+        }
+        out += &format!(
+            "pin-toolkit: summary: {}: {} ({})",
+            class.as_str(),
+            parts.join(", "),
+            class.explanation()
+        );
+        if *class != ReasonClass::Off && !sites.is_empty() {
+            out += &format!(": {}", sites_of(sites, all_sites));
+        }
+        out.push('\n');
+    }
+    for w in warnings {
+        out += &line(w);
+    }
+    if !orphans.is_empty() {
+        let n = orphans.len();
+        let noun = if n == 1 { "variable" } else { "variables" };
+        let set: BTreeSet<(String, usize)> = orphans.iter().cloned().collect();
+        out += &format!(
+            "pin-toolkit: summary: note: {n} {noun} pinned in files no pipeline here includes; other projects that include them are not checked: {}\n",
+            sites_of(&set, all_sites)
+        );
+    }
+    out
+}
+
+/// `file:line` sites in order, three at default (`… +n more` after them).
+fn sites_of(set: &BTreeSet<(String, usize)>, all: bool) -> String {
+    let shown = if all { set.len() } else { set.len().min(3) };
+    let mut parts: Vec<String> = set
+        .iter()
+        .take(shown)
+        .map(|(f, l)| format!("{}:{l}", escape(f)))
+        .collect();
+    let rest = set.len() - shown;
+    if rest > 0 {
+        parts.push(format!("… +{rest} more"));
+    }
+    parts.join(", ")
+}
+
 /// The run's one collector. Shared by reference; `take` drains it.
 #[derive(Debug, Default)]
 pub struct Diagnostics(Mutex<Vec<Diagnostic>>);
@@ -177,6 +271,209 @@ mod tests {
             line: None,
             message: message.into(),
         }
+    }
+
+    fn row(status: Status, class: Option<ReasonClass>, file: &str, line: usize) -> Row {
+        Row {
+            plugin: "gitlab-ci",
+            kind: "image",
+            file: file.into(),
+            line,
+            reference: "r".into(),
+            old: "o".into(),
+            new: None,
+            status,
+            reason: class.map(|c| c.as_str().to_string()),
+            reason_class: class,
+            follow_up: None,
+            notice: crate::report::Notice::Plain,
+        }
+    }
+
+    /// The §G.2 data: 9 skipped, 2 unresolved, 2 warnings.
+    fn g2() -> (Vec<Row>, Vec<Diagnostic>) {
+        use ReasonClass::*;
+        use Status::{Pinned, Skipped, Unresolved};
+        let rows = vec![
+            row(Skipped, Some(Trust), "a.yml", 1),
+            row(Skipped, Some(Trust), "a.yml", 2),
+            row(Skipped, Some(Trust), "b.yml", 9),
+            row(Skipped, Some(Trust), "b.yml", 10),
+            row(Skipped, Some(Follow), "c.yml", 3),
+            row(Unresolved, Some(Shared), "d.yml", 4),
+            row(Skipped, Some(Off), "e.yml", 5),
+            row(Skipped, Some(Off), "e.yml", 6),
+            row(Unresolved, Some(Error), "f.yml", 1),
+            row(Skipped, Some(Policy), "g.yml", 2),
+            row(Skipped, Some(Policy), "h.yml", 3),
+            row(Pinned, None, "i.yml", 1),
+        ];
+        let warnings = vec![
+            Diagnostic {
+                severity: Severity::Warning,
+                class: WarnClass::Config,
+                file: None,
+                line: None,
+                message: "w1".into(),
+            },
+            Diagnostic {
+                severity: Severity::Warning,
+                class: WarnClass::Moved,
+                file: Some("a.yml".into()),
+                line: Some(7),
+                message: "tag moved: x".into(),
+            },
+        ];
+        (rows, warnings)
+    }
+
+    /// PT-V9 (D222): lines in summary order, sites by (file, line), three
+    /// sites and `… +n more` at default, warnings last.
+    #[test]
+    fn summary_groups_by_class() {
+        let (rows, warnings) = g2();
+        let w: Vec<&Diagnostic> = warnings.iter().collect();
+        let got = summary_block(&rows, &w, false, &[]);
+        let want = "\
+pin-toolkit: summary: 9 skipped, 2 unresolved, 2 warnings
+pin-toolkit: summary: trust: 4 skipped (a trust guard blocked it: untrusted host or registry): a.yml:1, a.yml:2, b.yml:9, … +1 more
+pin-toolkit: summary: follow: 1 skipped (an include could not be read, is not followed, or needs a remote read that is off): c.yml:3
+pin-toolkit: summary: error: 1 unresolved (a lookup or internal step failed): f.yml:1
+pin-toolkit: summary: shared: 1 unresolved (a variable is also read elsewhere): d.yml:4
+pin-toolkit: summary: policy: 2 skipped (the tool's rules leave this reference alone): g.yml:2, h.yml:3
+pin-toolkit: summary: off: 2 skipped (pinning off by configuration)
+pin-toolkit: warning: w1
+pin-toolkit: warning: a.yml:7: tag moved: x
+";
+        assert_eq!(got, want);
+    }
+
+    /// `all_sites` (verbose, debug): every site, no `more`.
+    #[test]
+    fn summary_all_sites() {
+        let (rows, warnings) = g2();
+        let w: Vec<&Diagnostic> = warnings.iter().collect();
+        let got = summary_block(&rows, &w, true, &[]);
+        let trust = got.lines().find(|l| l.contains(": trust:")).unwrap();
+        assert_eq!(
+            trust,
+            "pin-toolkit: summary: trust: 4 skipped (a trust guard blocked it: untrusted host or registry): a.yml:1, a.yml:2, b.yml:9, b.yml:10"
+        );
+        assert!(!got.contains("more"), "{got}");
+    }
+
+    /// Only ok and pinned rows, no warning, no orphan: nothing.
+    #[test]
+    fn summary_empty() {
+        let rows = vec![
+            row(Status::Ok, None, "a.yml", 1),
+            row(Status::Pinned, None, "a.yml", 2),
+        ];
+        assert_eq!(summary_block(&rows, &[], true, &[]), "");
+    }
+
+    /// VD61 hook: an orphan alone is content; the note is the last line.
+    #[test]
+    fn summary_orphan_note() {
+        let one = summary_block(&[], &[], false, &[("templates/go.yml".into(), 2)]);
+        assert_eq!(
+            one,
+            "pin-toolkit: summary: 0 skipped, 0 unresolved, 0 warnings\n\
+pin-toolkit: summary: note: 1 variable pinned in files no pipeline here includes; other projects that include them are not checked: templates/go.yml:2\n"
+        );
+        let two = summary_block(&[], &[], false, &[("a.yml".into(), 1), ("b.yml".into(), 2)]);
+        assert!(
+            two.ends_with(
+                "note: 2 variables pinned in files no pipeline here includes; other projects that include them are not checked: a.yml:1, b.yml:2\n"
+            ),
+            "{two}"
+        );
+    }
+
+    /// Partition (§E): the class lines' counts add up to the skipped and
+    /// unresolved rows, and every listed site is a row of its class.
+    #[test]
+    fn summary_counts_partition() {
+        let classes = ReasonClass::ORDER;
+        let mut seed: u64 = 7;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        for _ in 0..20 {
+            let rows: Vec<Row> = (0..40)
+                .map(|i| {
+                    let status =
+                        [Status::Ok, Status::Skipped, Status::Unresolved][next(3) as usize];
+                    let class = (status != Status::Ok).then(|| classes[next(10) as usize]);
+                    row(status, class, &format!("f{}.yml", next(4)), i as usize + 1)
+                })
+                .collect();
+            let got = summary_block(&rows, &[], true, &[]);
+            let skipped = rows.iter().filter(|r| r.status == Status::Skipped).count();
+            let unresolved = rows
+                .iter()
+                .filter(|r| r.status == Status::Unresolved)
+                .count();
+            let mut sum = 0;
+            for line in got.lines().skip(1) {
+                let Some(rest) = line.strip_prefix("pin-toolkit: summary: ") else {
+                    continue;
+                };
+                let (name, body) = rest.split_once(": ").unwrap();
+                let class = classes.iter().find(|c| c.as_str() == name).unwrap();
+                let head = body.split_once(" (").map_or(body, |x| x.0);
+                let count = |word: &str| -> usize {
+                    head.split(", ")
+                        .find(|p| p.ends_with(word))
+                        .and_then(|p| p.split(' ').next())
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(0)
+                };
+                let (k, m) = (count("skipped"), count("unresolved"));
+                let of_class = |s: Status| {
+                    rows.iter()
+                        .filter(|r| r.status == s && r.reason_class == Some(*class))
+                        .count()
+                };
+                assert_eq!(
+                    (k, m),
+                    (of_class(Status::Skipped), of_class(Status::Unresolved)),
+                    "{line}"
+                );
+                sum += k + m;
+                let sites = body.split_once("): ").map(|x| x.1).unwrap_or("");
+                for site in sites.split(", ").filter(|s| !s.is_empty()) {
+                    let (f, l) = site.rsplit_once(':').unwrap();
+                    assert!(
+                        rows.iter().any(|r| r.file == f
+                            && r.line.to_string() == l
+                            && r.reason_class == Some(*class)),
+                        "{site} in {line}"
+                    );
+                }
+            }
+            assert_eq!(sum, skipped + unresolved, "{got}");
+        }
+    }
+
+    /// The file goes through `escape` (D221).
+    #[test]
+    fn summary_escapes() {
+        let rows = vec![row(
+            Status::Skipped,
+            Some(ReasonClass::Trust),
+            "a\u{202e}.yml",
+            1,
+        )];
+        let got = summary_block(&rows, &[], false, &[]);
+        assert!(!got.contains('\u{202e}'), "{got}");
+        assert!(
+            got.contains(&format!("{}:1", escape("a\u{202e}.yml"))),
+            "{got}"
+        );
     }
 
     #[test]
