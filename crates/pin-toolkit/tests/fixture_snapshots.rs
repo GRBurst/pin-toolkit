@@ -35,7 +35,8 @@ async fn toolkit(f: &Fakes, file: &Path, mode: Mode, json: bool) -> String {
     // M1 ci-update-components blocks its moved exact tag: no warning).
     for line in out.stderr.lines() {
         assert!(
-            line.starts_with("pin-toolkit: warning: ") && line.contains(": tag moved: "),
+            line.starts_with("pin-toolkit: summary: ")
+                || line.starts_with("pin-toolkit: warning: ") && line.contains(": tag moved: "),
             "{name} ({json}): unexpected stderr line {line:?}"
         );
     }

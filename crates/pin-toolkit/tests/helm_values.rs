@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use common::{Fakes, fake_hex, redact, start_fakes};
 use pin_toolkit::Output;
 use serde_json::Value;
-use support::{fakes, repo, run_tuned, write};
+use support::{fakes, no_summary, repo, run_tuned, write};
 
 /// The resolvers of a run, pointed at `f` (also `quay.io`, which the
 /// pin-helm fixtures name).
@@ -305,7 +305,8 @@ async fn tag_digest_false_end_to_end() {
         "version = 1\n[plugins.helm]\nvalues = { tag-digest = false }\n",
     );
     let out = run(&f, &root, &["pin-toolkit"]).await;
-    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    let stderr = no_summary(&out.stderr);
+    assert_eq!((out.code, stderr.as_str()), (0, ""), "{}", out.stdout);
     assert_eq!(
         helm_rows(&out),
         [
@@ -499,7 +500,8 @@ async fn toolkit(f: &Fakes, stem: &str, json: bool) -> String {
     assert_eq!(out.code, 0, "{stem}: {}", out.stderr);
     for line in out.stderr.lines() {
         assert!(
-            line.starts_with("pin-toolkit: warning: ") && line.contains(": tag moved: "),
+            line.starts_with("pin-toolkit: summary: ")
+                || line.starts_with("pin-toolkit: warning: ") && line.contains(": tag moved: "),
             "{stem} ({json}): unexpected stderr line {line:?}"
         );
     }

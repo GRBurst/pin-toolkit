@@ -9,7 +9,7 @@ mod support;
 use common::{Fakes, fake_hex, start_fakes};
 #[cfg(unix)]
 use support::lock;
-use support::{fakes, repo, run_tuned, write};
+use support::{fakes, no_summary, repo, run_tuned, write};
 
 /// The resolvers of a run, pointed at `f`.
 fn tune(f: &Fakes) -> impl FnOnce(&mut pin_core::run::ResolverEnv) {
@@ -101,7 +101,7 @@ async fn walk_errors_exit_2_ignore_file_lines_warn() {
     let warning = "pin-toolkit: warning: .gitignore:1: error parsing glob '[z-a]': invalid range; 'z' > 'a'\n";
     let out = run_tuned(&root, &["pin-toolkit", "--dry-run"], &[], tune(&f)).await;
     assert_eq!(
-        (out.code, out.stderr.as_str()),
+        (out.code, no_summary(&out.stderr).as_str()),
         (0, warning),
         "{}",
         out.stdout
@@ -117,7 +117,7 @@ async fn walk_errors_exit_2_ignore_file_lines_warn() {
     ] {
         let out = run_tuned(&root, argv, &[], tune(&f)).await;
         assert_eq!(
-            (out.code, out.stderr.clone()),
+            (out.code, no_summary(&out.stderr)),
             (
                 2,
                 format!("pin-toolkit: locked: Permission denied (os error 13)\n{warning}")

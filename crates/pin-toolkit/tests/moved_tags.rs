@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use common::{Fakes, fake_hex, start_fakes};
 use pin_core::moved::short_id;
 use pin_core::run::ResolverEnv;
-use support::{fakes, repo, run_tuned, write};
+use support::{fakes, no_summary, repo, run_tuned, write};
 
 const SHA0: &str = "e3262fdd0914fa823210cdb79a8c421e2cef79d8";
 
@@ -183,7 +183,11 @@ async fn defaults_per_source_and_class() {
     let out = run(&f, &root, &[], &[]).await;
     let r = default_reasons();
     assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
-    assert_eq!(out.stderr, warning(2, &r.l2), "exactly one warning");
+    assert_eq!(
+        no_summary(&out.stderr),
+        warning(2, &r.l2),
+        "exactly one warning"
+    );
     assert!(
         human_row(&out.stdout, 2).contains(&format!("  pinned ({})  ", r.l2)),
         "{}",
@@ -219,7 +223,8 @@ async fn moved_warning_in_tail() {
     };
     let out = run(&f, &scratch("moved-tail"), &[], &[]).await;
     assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
-    assert_eq!(out.stderr, format!("{error}{}", warning(2, &r.l2)));
+    let stderr = no_summary(&out.stderr);
+    assert_eq!(stderr, format!("{error}{}", warning(2, &r.l2)));
     let out = run(&f, &scratch("moved-tail-quiet"), &["-q"], &[]).await;
     assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
     assert_eq!(out.stderr, error, "-q: the error line only");
@@ -312,9 +317,9 @@ async fn verbose_prints_quiet_notes() {
         warning(2, &r.l2),
     ]
     .concat();
-    assert_eq!(verbose.stderr, want);
-    assert_eq!(env.stderr, want);
-    assert_eq!(plain.stderr, warning(2, &r.l2));
+    assert_eq!(no_summary(&verbose.stderr), want);
+    assert_eq!(no_summary(&env.stderr), want);
+    assert_eq!(no_summary(&plain.stderr), warning(2, &r.l2));
     assert_eq!(verbose.stdout, plain.stdout, "stdout independent of -v");
     assert_eq!(env.stdout, plain.stdout);
     assert_eq!((verbose.code, env.code, plain.code), (1, 1, 1));
@@ -332,8 +337,8 @@ async fn verbose_prints_quiet_notes() {
         json_v.stdout, json.stdout,
         "--json stdout independent of -v"
     );
-    assert_eq!(json_v.stderr, want);
-    assert_eq!(json.stderr, warning(2, &r.l2));
+    assert_eq!(no_summary(&json_v.stderr), want);
+    assert_eq!(no_summary(&json.stderr), warning(2, &r.l2));
     assert_eq!((json.code, json_v.code), (1, 1));
 }
 
@@ -352,7 +357,7 @@ async fn accept_moved_repairs_then_check_is_clean() {
     let out = run(&f, &root, &["--accept-moved"], &[]).await;
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     assert_eq!(
-        out.stderr,
+        no_summary(&out.stderr),
         [ACCEPT_WEAKENS, &warning(2, &r.l2), &warning(7, &r.l7)].concat()
     );
     assert!(
@@ -399,7 +404,7 @@ async fn rules_first_match_wins_end_to_end() {
     assert_eq!(json_row(&v, 2)["reason"], r.l2.as_str());
     assert_eq!(json_row(&v, 4)["reason"], r.l4.as_str());
     assert_eq!(
-        out.stderr,
+        no_summary(&out.stderr),
         warning(2, &r.l2),
         "the quiet rule prints nothing"
     );
@@ -420,7 +425,7 @@ async fn env_overrides_class_defaults() {
     let vars = [("PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT", "block")];
     let out = run(&f, &root, &[], &vars).await;
     assert_eq!(out.code, 1);
-    assert_eq!(out.stderr, "", "blocked rows are no warnings");
+    assert_eq!(no_summary(&out.stderr), "", "blocked rows are no warnings");
     let l2 = blocked("3.20.1", &z(), &d("3.20.1"));
     assert!(
         human_row(&out.stdout, 2).contains(&format!("  unresolved ({l2})  ")),
@@ -438,7 +443,7 @@ async fn env_overrides_class_defaults() {
         r.l7.clone(),
     );
     assert_eq!(
-        out.stderr,
+        no_summary(&out.stderr),
         [
             warning(2, &w.l2),
             warning(4, &w.l4),
@@ -557,7 +562,7 @@ async fn update_blocks_when_every_tag_moved() {
         "{}",
         out.stdout
     );
-    assert_eq!(out.stderr, "");
+    assert_eq!(no_summary(&out.stderr), "");
     assert_eq!(after, before);
 
     let (out, after) = tj_run("moved-tj-accept", tags, &["--update", "--accept-moved"]).await;
@@ -725,7 +730,7 @@ async fn weakening_env_or_cli_warns() {
                 .collect();
             assert_eq!(got, want, "{name} json={json}: {}", out.stderr);
             assert!(
-                out.stderr.starts_with(&want.concat()),
+                no_summary(&out.stderr).starts_with(&want.concat()),
                 "{name} json={json}: first on stderr: {}",
                 out.stderr
             );

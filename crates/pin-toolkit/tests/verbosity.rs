@@ -9,7 +9,7 @@ mod support;
 
 use common::*;
 use serde_json::Value;
-use support::{fakes, group, repo, run_group, run_tuned, write};
+use support::{fakes, group, no_summary, repo, run_group, run_tuned, write};
 
 /// The ten classes of P §10.2 / D217, as JSON values.
 const CLASSES: [&str; 10] = [
@@ -127,12 +127,16 @@ async fn verbose_notes() {
     let argv = ["pin-toolkit", "--dry-run"];
     let out = run_group(&g, &argv, &[], |_| {}).await;
     assert_eq!(
-        (out.code, out.stderr.as_str()),
+        (out.code, no_summary(&out.stderr).as_str()),
         (0, ""),
         "default: no notes"
     );
     let out = run_group(&g, &["pin-toolkit", "--dry-run", "-v"], &[], |_| {}).await;
-    assert_eq!((out.code, out.stderr.as_str()), (0, want), "-v");
+    assert_eq!(
+        (out.code, no_summary(&out.stderr).as_str()),
+        (0, want),
+        "-v"
+    );
     let xdg = repo("verbosity-project-notes-xdg");
     write(
         &xdg,
@@ -141,7 +145,8 @@ async fn verbose_notes() {
     );
     let vars = [("XDG_CONFIG_HOME", xdg.to_str().unwrap())];
     let out = run_group(&g, &argv, &vars, |_| {}).await;
-    assert_eq!((out.code, out.stderr.as_str()), (0, want), "global verbose");
+    let stderr = no_summary(&out.stderr);
+    assert_eq!((out.code, stderr.as_str()), (0, want), "global verbose");
 }
 
 /// PT-V2 (PD27, D224): `-q` hides the `ok` and `skipped` rows of the human
@@ -339,5 +344,27 @@ async fn json_ignores_level() {
             assert_eq!(got, (base.code, &base.stdout), "{name} {extra:?}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// R-SUMMARY (D240): `no_summary` drops the lines starting
+/// `pin-toolkit: summary: ` and nothing else; a text without one is equal.
+#[test]
+fn no_summary_drops_only_summary_lines() {
+    let mixed = "pin-toolkit: a.yml:1: e\n\
+                 pin-toolkit: summary: 1 skipped, 0 unresolved, 1 warning\n\
+                 pin-toolkit: summary: policy: 1 skipped (x): a.yml:1\n\
+                 pin-toolkit: warning: w\n\
+                 not pin-toolkit: summary: inside\n\
+                 pin-toolkit: summary:no space\n\
+                 last without newline";
+    let want = "pin-toolkit: a.yml:1: e\n\
+                pin-toolkit: warning: w\n\
+                not pin-toolkit: summary: inside\n\
+                pin-toolkit: summary:no space\n\
+                last without newline";
+    assert_eq!(no_summary(mixed), want);
+    for plain in ["", "pin-toolkit: warning: w\n", "a\n\nb", want] {
+        assert_eq!(no_summary(plain), plain);
     }
 }

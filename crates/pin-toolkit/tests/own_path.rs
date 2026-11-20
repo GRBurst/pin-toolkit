@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
-use support::{origin, repo, run_tuned, write};
+use support::{no_summary, origin, repo, run_tuned, write};
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -199,7 +199,10 @@ async fn derived_own_path_run() {
     let root = scratch("own-path-run-403", IMAGE, OWN_RULE, Some(ORIGIN));
     let out = run(&reg, &[("gitlab.example.com", &api)], &root, &[], &vars).await;
     assert!(!updated(&out.stdout, 1), "{}", out.stdout);
-    assert_eq!(out.stderr, warning("projects API answered HTTP 403"));
+    assert_eq!(
+        no_summary(&out.stderr),
+        warning("projects API answered HTTP 403")
+    );
 }
 
 /// PT-C22: without `own-path-api` no request; the reason is a `-v` note,
@@ -304,7 +307,7 @@ async fn trust_gitlab_registry_effects() {
     let want = "pin-toolkit: warning: project .: trust-gitlab-registry has no effect: the \
                 own registry path is unknown (own-path-api = false; set registry in \
                 [hosts.\"gitlab.example.com\"] of the global config)\n";
-    assert_eq!(out.stderr, want);
+    assert_eq!(no_summary(&out.stderr), want);
     let hosts = "[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\n\
                  registry = \"registry.gitlab.example.com\"\n";
     let xdg = global("tgr-registry", &[PRIMARY, on, hosts].concat());
@@ -431,7 +434,7 @@ async fn remote_read_hosts() {
     let fakes = [("evil.example.com", &evil), ("gitlab.example.com", &api)];
     let out = run(&reg, &fakes, &root, &[], &vars).await;
     let want = "evil.example.com is not the primary GitLab host or bound in the global [hosts]";
-    assert_eq!(out.stderr, warning(want));
+    assert_eq!(no_summary(&out.stderr), warning(want));
     let ci = "include:\n  - component: gitlab.gnome.org/a/p/c@1.0\n\
               image: registry.example.com/a/p/x:1.0\n";
     let url = Some("https://gitlab.gnome.org/a/p.git");
@@ -445,7 +448,7 @@ async fn remote_read_hosts() {
     let root = scratch("remote-read-gnome", ci, WHOSE_OFF, url);
     let out = run(&reg, &[("gitlab.gnome.org", &gnome)], &root, &[], &vars).await;
     let want = "gitlab.gnome.org is not the primary GitLab host or bound in the global [hosts]";
-    assert_eq!(out.stderr, warning(want));
+    assert_eq!(no_summary(&out.stderr), warning(want));
     assert_eq!(
         (whose(&out.stdout, 2), whose(&out.stdout, 3)),
         ("third-party", "third-party")
@@ -470,7 +473,7 @@ async fn remote_read_hosts() {
         let vars = [("XDG_CONFIG_HOME", xdg.as_str()), ("GNOME_TOKEN", "gt")];
         let root = scratch(name, ci, WHOSE_OFF, url);
         let out = run(&reg, &[("gitlab.gnome.org", &gnome)], &root, &[], &vars).await;
-        assert_eq!(out.stderr, "");
+        assert_eq!(no_summary(&out.stderr), "");
         assert_eq!(
             (whose(&out.stdout, 2), whose(&out.stdout, 3)),
             ("own", "own")

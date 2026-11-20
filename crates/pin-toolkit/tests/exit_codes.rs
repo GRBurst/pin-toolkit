@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Fakes, start_fakes};
 use pin_toolkit::Output;
-use support::{fakes, repo, run_tuned, write};
+use support::{fakes, no_summary, repo, run_tuned, write};
 
 const NEEDS_PIN: &str = "image: alpine:3.20\n";
 
@@ -295,7 +295,7 @@ async fn exit_code_table() {
         "row 16: file changed"
     );
     assert_eq!(
-        out.stderr,
+        no_summary(&out.stderr),
         "pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_VERSION\n",
         "row 16"
     );

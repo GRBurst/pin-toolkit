@@ -164,3 +164,14 @@ pub fn origin(root: &Path, url: &str) {
     let config = format!("[remote \"origin\"]\n\turl = {url}\n");
     write(root, ".git/config", &config);
 }
+
+/// R-SUMMARY (D240): `stderr` without the lines of the end-of-run summary
+/// block (`pin-toolkit: summary: …`), every other line kept as given. The
+/// block's warnings carry no such prefix, so what is left is the stderr of a
+/// `--no-summary` run.
+pub fn no_summary(stderr: &str) -> String {
+    stderr
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with("pin-toolkit: summary: "))
+        .collect()
+}

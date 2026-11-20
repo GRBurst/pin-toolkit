@@ -11,7 +11,7 @@ use std::process::Command;
 
 use common::{Fakes, start_fakes};
 use pin_toolkit::{Output, Process, main_with};
-use support::{args, fakes, repo, run_tuned, write};
+use support::{args, fakes, no_summary, repo, run_tuned, write};
 
 const PREFIX: &str = "pin-toolkit: debug: ";
 const DEBUG: &str = "PIN_TOOLKIT_DEBUG";
@@ -69,7 +69,8 @@ async fn debug_flag_prints_http_lines() {
     );
     // --debug also shows notes (PD26); M-O.T22 (D233, J1 R-ORDER): the
     // project note is the second last line, before the warning.
-    let mut lines = out.stderr.lines();
+    let stderr = no_summary(&out.stderr);
+    let mut lines = stderr.lines();
     lines.next_back();
     let note = lines.next_back();
     assert_eq!(

@@ -4,7 +4,7 @@ mod support;
 
 use std::path::Path;
 
-use support::{repo, run_in, write};
+use support::{no_summary, repo, run_in, write};
 
 /// The `helm` lines of `pin-toolkit plugins` (M8a.T16): its `state` and
 /// its kinds when it is built, else `not in this build`.
@@ -1084,7 +1084,7 @@ async fn unknown_env_is_a_warning() {
     let warn = "pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_NOPE\n";
     let vars = [("PIN_TOOLKIT_NOPE", "1")];
     let out = run_in(&root, &["pin-toolkit"], &vars).await;
-    assert_eq!((out.code, out.stderr.as_str()), (0, warn));
+    assert_eq!((out.code, no_summary(&out.stderr).as_str()), (0, warn));
     assert!(out.stderr.ends_with(warn), "ends with the warning");
     let out = run_in(&root, &["pin-toolkit", "-q"], &vars).await;
     assert_eq!((out.code, out.stderr.as_str()), (0, ""), "-q hides it");

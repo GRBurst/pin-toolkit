@@ -14,7 +14,7 @@ use pin_toolkit::config::global::HostBinding;
 use pin_toolkit::config::{Effective, Fatal, load};
 #[cfg(feature = "gitlab-ci")]
 use pin_toolkit::enable::enable;
-use support::{args, env, repo, run_in, write};
+use support::{args, env, no_summary, repo, run_in, write};
 
 /// The ids `helm` adds to a run without a subcommand (M8a.T16: none
 /// unless it is built).
@@ -301,7 +301,7 @@ async fn only_a_run_false_plugin_notes_it() {
     for (argv, vars, want) in rows {
         let out = run_in(&root, argv, vars).await;
         assert_eq!(
-            (out.code, out.stderr.as_str()),
+            (out.code, no_summary(&out.stderr).as_str()),
             (0, want),
             "{argv:?} {vars:?}"
         );
@@ -422,7 +422,7 @@ async fn only_and_subcommand_rules() {
     for (argv, vars, code, stderr) in rows {
         let out = run_in(&root, argv, vars).await;
         assert_eq!(
-            (out.code, out.stderr.as_str()),
+            (out.code, no_summary(&out.stderr).as_str()),
             (code, stderr.as_str()),
             "{argv:?} {vars:?}"
         );
@@ -477,7 +477,7 @@ async fn not_built_plugin_in_config_is_a_notice() {
             out.stderr
         );
         assert_eq!(
-            out.stderr.len(),
+            no_summary(&out.stderr).len(),
             notice.len() * count,
             "{table}: {}",
             out.stderr

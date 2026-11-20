@@ -8,7 +8,7 @@
 mod common;
 mod support;
 
-use support::{group, repo, run_group, run_in, write};
+use support::{group, no_summary, repo, run_group, run_in, write};
 
 /// PT-P12 seam: with the ceiling, a folder inside this repository is loose
 /// and its own `.pin-toolkit.toml` is the repo file (without the seam the
@@ -133,7 +133,7 @@ async fn plan_notices_once_per_run() {
     }
     let out = run_group(&g, &["pin-toolkit", "--dry-run"], &[], |_| {}).await;
     assert_eq!(out.code, 0, "{}", out.stderr);
-    assert_eq!(out.stderr, NOT_BUILT);
+    assert_eq!(no_summary(&out.stderr), NOT_BUILT);
 }
 
 /// The env value weakening `moved-tags.image-exact`, and its warning.
@@ -164,7 +164,7 @@ async fn guard_weakening_once() {
     }
     let out = run_group(&g, &["pin-toolkit", "--dry-run"], &IMAGE_WEAK, |_| {}).await;
     assert_eq!(out.code, 0, "{}", out.stderr);
-    assert_eq!(out.stderr, IMAGE_WEAK_LINE);
+    assert_eq!(no_summary(&out.stderr), IMAGE_WEAK_LINE);
 }
 
 /// T19 (P §11.4, D209, P §10.2): `trust-gitlab-registry` on a gitlab.com
@@ -630,7 +630,7 @@ mod gitlab {
         let f = start_fakes().await;
         let g = foreign_tree("proj-foreign");
         let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::Other).await;
-        assert_eq!((out.code, out.stderr.as_str()), (0, FOREIGN));
+        assert_eq!((out.code, no_summary(&out.stderr).as_str()), (0, FOREIGN));
         assert_eq!(rows(&out.stdout), ["x.gitlab-ci.yml:1"]);
         let show = ["pin-toolkit", "config", "show"];
         let out = run_group_seamed(&g, &show, &[], |_| {}, |_| Owner::Other).await;
@@ -684,7 +684,7 @@ mod gitlab {
         let g = foreign_tree("proj-foreign-dotgit");
         std::fs::create_dir_all(g.join(".git")).unwrap();
         let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::Other).await;
-        assert_eq!((out.code, out.stderr.as_str()), (0, FOREIGN));
+        assert_eq!((out.code, no_summary(&out.stderr).as_str()), (0, FOREIGN));
         assert!(!out.stderr.contains("outside a git repository"));
         assert_eq!(rows(&out.stdout), ["x.gitlab-ci.yml:1"]);
     }
@@ -738,7 +738,10 @@ mod gitlab {
         ];
         let out = run_group_seamed(&g.join("a"), &argv, &[], tune(&f), |_| Owner::Other).await;
         let want = FOREIGN.replace(" .pin-toolkit.toml", " ../loose/.pin-toolkit.toml");
-        assert_eq!((out.code, out.stderr.as_str()), (0, want.as_str()));
+        assert_eq!(
+            (out.code, no_summary(&out.stderr).as_str()),
+            (0, want.as_str())
+        );
         assert_eq!(rows(&out.stdout), ["../loose/x.gitlab-ci.yml:1"]);
     }
 
@@ -928,7 +931,7 @@ mod gitlab {
         assert_eq!(rows_of(&json(&out), "c/.gitlab-ci.yml")[0][2], "pinned");
         let want = "pin-toolkit: warning: project c: walk.gitignore = false from its config \
                     does not apply in a run started in .; run inside it\n";
-        assert_eq!(out.stderr, want);
+        assert_eq!(no_summary(&out.stderr), want);
         let out = run_group(&g.join("c"), &DRY_JSON, &[], tune(&f)).await;
         assert_eq!(out.code, 0, "{}", out.stderr);
         let both = [".gitlab-ci.yml:1", "ignored.gitlab-ci.yml:1"];
@@ -967,7 +970,7 @@ mod gitlab {
             "pin-toolkit: warning: project c: walk.gitignore = false from its config does \
              not apply in a run started in .; run inside it\n",
         ];
-        assert_eq!(out.stderr, want.concat());
+        assert_eq!(no_summary(&out.stderr), want.concat());
     }
 
     /// T20 (D227, main spec §14.1 M-P T15): `--only gitlab-ci` with the start
@@ -982,13 +985,15 @@ mod gitlab {
         let alone = group("proj-named-off-alone");
         write(&alone, ".pin-toolkit.toml", off);
         let out = run_group(&alone, &argv, &[], |_| {}).await;
-        assert_eq!((out.code, out.stderr.as_str()), (0, line), "nothing ran");
+        let stderr = no_summary(&out.stderr);
+        assert_eq!((out.code, stderr.as_str()), (0, line), "nothing ran");
         let nested = group("proj-named-off-nested");
         write(&nested, ".pin-toolkit.toml", off);
         git(&nested, &["a"]);
         write(&nested, "a/.gitlab-ci.yml", "image: $X\n");
         let out = run_group(&nested, &argv, &[], |_| {}).await;
-        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "a project ran it");
+        let stderr = no_summary(&out.stderr);
+        assert_eq!((out.code, stderr.as_str()), (0, ""), "a project ran it");
         assert!(out.stdout.contains("a/.gitlab-ci.yml:1"), "{}", out.stdout);
     }
 
@@ -1015,7 +1020,7 @@ mod gitlab {
         assert_eq!(out.code, 0, "{}", out.stderr);
         let want = "pin-toolkit: warning: --config bypasses a/.pin-toolkit.toml\n\
                     pin-toolkit: warning: --config bypasses b/.pin-toolkit.toml\n";
-        assert_eq!(out.stderr, want);
+        assert_eq!(no_summary(&out.stderr), want);
         let projects = json(&out)["projects"].clone();
         let entries = projects.as_array().unwrap().iter();
         let files: Vec<_> = entries.map(|p| (&p["root"], &p["repo_file"])).collect();
@@ -1076,7 +1081,7 @@ mod gitlab {
         // inside c (its own guard), not the one a's guard would give.
         let a = nested_guard("proj-weak-i", &min_age(7), &min_age(0), true);
         let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
-        assert_eq!(out.stderr, weakens("pin.min-age-days"));
+        assert_eq!(no_summary(&out.stderr), weakens("pin.min-age-days"));
         let nested = rows_of(&json(&out), "vendor/c/.gitlab-ci.yml");
         let inside = run_group(&a.join("vendor/c"), &UPDATE_JSON, &[], tune(&f)).await;
         assert_eq!(nested, rows_of(&json(&inside), ".gitlab-ci.yml"));
@@ -1101,7 +1106,7 @@ mod gitlab {
         let a = nested_guard("proj-weak-v", &min_age(7), major, true);
         let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
         assert_eq!(
-            out.stderr,
+            no_summary(&out.stderr),
             weakens("pin.update-major, pin.min-age-days"),
             "{}",
             out.stderr
@@ -1149,7 +1154,7 @@ mod gitlab {
         // A nested rule weaker than the start's base.
         let a = nested_rules("rules-nested", &min_age(7), &aged_rules(THIRD_ZERO), true);
         let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
-        assert_eq!(out.stderr, rule_weakens(0, "pin.min-age-days"));
+        assert_eq!(no_summary(&out.stderr), rule_weakens(0, "pin.min-age-days"));
         assert!(!out.stderr.contains("= 0") && !out.stderr.contains('7'));
         // T25 (D220): `warnings[]` lists it, no row does.
         let results = json(&out)["results"].to_string();
@@ -1164,12 +1169,12 @@ mod gitlab {
         let major = "[[pin.rules]]\nwhose = \"own\"\nupdate-major = true\n";
         let a = nested_rules("rules-major", &min_age(7), &aged_rules(major), true);
         let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
-        assert_eq!(out.stderr, rule_weakens(0, "pin.update-major"));
+        assert_eq!(no_summary(&out.stderr), rule_weakens(0, "pin.update-major"));
         // `style = "off"` over a digest start; silent under a covering rule.
         let off = "[[pin.rules]]\nwhat = \"gitlab-ci:include\"\nstyle = \"off\"\n";
         let a = nested_rules("rules-off", &min_age(7), &aged_rules(off), true);
         let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
-        assert_eq!(out.stderr, rule_weakens(0, "pin.style"));
+        assert_eq!(no_summary(&out.stderr), rule_weakens(0, "pin.style"));
         let wide = aged_rules("[[pin.rules]]\nwhat = \"gitlab-ci\"\nstyle = \"off\"\n");
         quiet("rules-off-covered", &wide, &aged_rules(off), true).await;
         // Stronger values and `update` never count.
@@ -1188,7 +1193,7 @@ mod gitlab {
         let a = nested_rules("rules-two", &min_age(7), &aged_rules(THIRD_ZERO), true);
         write(&a, "vendor/c/.gitlab/ci/b.yml", COMPONENT);
         let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
-        assert_eq!(out.stderr, rule_weakens(0, "pin.min-age-days"));
+        assert_eq!(no_summary(&out.stderr), rule_weakens(0, "pin.min-age-days"));
         // T40 M2: the file's index, not the precedence order's: the weaker
         // rule is written first and, with two selectors, sorts after the
         // one-selector rule written second.
@@ -1196,7 +1201,7 @@ mod gitlab {
                    [[pin.rules]]\nwhose = \"own\"\nupdate = false\n";
         let a = nested_rules("rules-file-index", &min_age(7), &aged_rules(two), true);
         let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
-        assert_eq!(out.stderr, rule_weakens(0, "pin.min-age-days"));
+        assert_eq!(no_summary(&out.stderr), rule_weakens(0, "pin.min-age-days"));
         // After the D177 base line, which stays as it was.
         let loose = format!("{}{major}", min_age(0));
         let a = nested_rules("rules-base", &min_age(7), &loose, true);
@@ -1205,7 +1210,7 @@ mod gitlab {
             weakens("pin.min-age-days"),
             rule_weakens(0, "pin.update-major"),
         ];
-        assert_eq!(out.stderr, want.concat());
+        assert_eq!(no_summary(&out.stderr), want.concat());
     }
 
     /// D210 (revised: T38 M1, security review probes t38-where/-what/
@@ -1228,7 +1233,7 @@ mod gitlab {
                 weakens("pin.min-age-days"),
                 rule_weakens(0, "pin.min-age-days"),
             ];
-            assert_eq!(out.stderr, want.concat(), "{name}");
+            assert_eq!(no_summary(&out.stderr), want.concat(), "{name}");
             assert!(!out.stderr.contains('7') && !out.stderr.contains("= 0"));
             let v = json(&out);
             let (start, nested) = (
@@ -1238,7 +1243,11 @@ mod gitlab {
             assert_ne!(start[0][4], nested[0][4], "{name}: {start:?} {nested:?}");
             let absent = nested_rules(&format!("{name}-absent"), &rule(sel), "version = 1\n", true);
             let out = run_group(&absent, &UPDATE_JSON, &[], tune(&f)).await;
-            assert_eq!(out.stderr, weakens("pin.min-age-days"), "{name}");
+            assert_eq!(
+                no_summary(&out.stderr),
+                weakens("pin.min-age-days"),
+                "{name}"
+            );
         }
     }
 
@@ -1705,7 +1714,7 @@ mod gitlab {
         let weak = "pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT weakens \
                     moved-tags.git-exact below the defaults and config files\n";
         let error = "pin-toolkit: .pin-toolkit.toml: unsupported version (expected 1)\n";
-        assert_eq!(out.stderr, format!("{error}{weak}"));
+        assert_eq!(no_summary(&out.stderr), format!("{error}{weak}"));
         assert_eq!(rows(&out.stdout), ["c/.gitlab-ci.yml:1"]);
     }
 }
