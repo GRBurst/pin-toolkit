@@ -14,7 +14,7 @@ pub struct Known {
 }
 
 /// The static list of known plugins (main: anything else is exit 2).
-/// Config tables and `--kind` values are validated against it, so a repo
+/// Config tables and `--pin`/`what` selectors are validated against it, so a repo
 /// config written for a larger build still loads.
 pub const KNOWN: [Known; 3] = [
     Known {

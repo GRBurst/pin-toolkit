@@ -290,13 +290,15 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--response-mib <N>` | max MiB per response body (`limits.response-mib`; default and bounds: [Settings reference](#settings-reference)) |
 | `--only <P,…>` | run only these plugins |
 | `--skip <P,…>` | do not run these plugins |
-| `--kind <P:K=on\|off>` | turn one kind on or off, repeatable (e.g. `--kind gitlab-ci:service=off`) |
+| `--pin <[SELECTOR=]STYLE>` | how references are pinned, repeatable: `--pin off` for every reference, or `--pin SELECTOR=STYLE` for the ones a selector matches (e.g. `--pin gitlab-ci:service=off`, `--pin third-party=off`); see [Pinning policy](#pinning-policy) |
 | `--config <FILE>` | repository config file for every project (default: each project's own `.pin-toolkit.toml` at its root); the [global config file](#global-config-file) is read separately |
 | `--no-config` | read neither the repository config nor the [global config file](#global-config-file) |
 | `--repo-root` | walk the project root instead of the current directory (takes no PATHS; see [Which files are pinned](#which-files-are-pinned) and [Projects](#projects)) |
 | `--image-path <PATH>` | also pin the image-valued key at this dot path (gitlab-ci; repeatable; see [Pinning image inputs](#pinning-image-inputs-image-paths)) |
 | `--gitignore`, `--no-gitignore` | `--no-gitignore` also walks git-ignored files (`.gitignore`, `.git/info/exclude`, git's global excludes); `[walk] gitignore = false` and `PIN_TOOLKIT_GITIGNORE=false` do the same; `.ignore` files still hide |
 | `--gitlab-host <H>` | primary GitLab host (default: `PIN_TOOLKIT_GITLAB_HOST`, the global file's `gitlab-host` (ignored in CI), `GITLAB_URI`, `CI_SERVER_HOST`, `gitlab.com`; see [GitLab hosts and auth](#gitlab-hosts-and-auth)) |
+| `--trusted-registry <ENTRY>` | a registry prefix `host[:port][/path]` that is ours, repeatable (`trusted-registries`, env `PIN_TOOLKIT_TRUSTED_REGISTRIES`; see [Trust](#trust)) |
+| `--own-path-api`, `--no-own-path-api` | ask the GitLab projects API for the project's own registry path when no offline step gives it (`own-path-api`, default off; see [Remote reads](#remote-reads)) |
 | `--debug` | print debug lines on stderr: requests, retries, credential sources, never a secret (see [Debugging](#debugging---debug)) |
 
 Bool flags come in pairs `--x`/`--no-x`; the last one wins.
@@ -449,6 +451,18 @@ each by its own rules:
   `floating` and `accept` (see [Guards](#guards-and-what-weakens-them)); a
   project with nothing to pin is not compared, and `--config` gives every
   project the same file.
+- **Nested projects' rules are judged too.** A nested project's
+  `[[pin.rules]]` that give a reference weaker settings than the start
+  project gives it (one of the keys above, or `style = "off"` where the
+  start project pins) add one warning per rule, naming the rule by its
+  position, the keys and the start project, never a value, e.g.
+  `pin-toolkit: warning: project vendor/c: its pin.rules[0] weakens pin.min-age-days compared with the start project .; its own config applies to its files`.
+  The comparison is made for every combination of kind, `where` and
+  `whose`, with the settings each project's own defaults, file and rules
+  give that combination (closest layer first), so a start-project rule that
+  is narrower than the nested one, or one the nested project lacks, does
+  not hide it. The start project's own rules never warn, and a project's
+  rules are not compared with its own `[pin]`.
 - **Who may configure a project (Unix).** A `.pin-toolkit.toml` is read only
   when you or root own it, or when you or root own the `.git` entry of its
   folder (git's `safe.directory` rule; a symlink another user made does not
@@ -494,8 +508,11 @@ The JSON report keeps the values unchanged (JSON escapes them itself).
 Kinds of the gitlab-ci plugin: `image`, `service`, `component`, `include`,
 `helm-oci` (see [Helm charts in scripts](#helm-charts-in-scripts-helm-oci)).
 `services:` items are reported as `service` (before M5d: `image`). A
-disabled kind produces no row. Since G1 an `include: - component:` item
-gets `component` rows too; `--kind gitlab-ci:component=off` turns both forms
+kind that is off for every reference (`--pin gitlab-ci:component=off`, or a
+`[[pin.rules]]` entry, see [Pinning policy](#pinning-policy)) produces no row;
+a rule that turns pinning off for only some references leaves them as
+`skipped (pinning off by …)` rows. Since G1 an `include: - component:` item
+gets `component` rows too; `--pin gitlab-ci:component=off` turns both forms
 off (R6).
 
 JSON (`--json`, stdout), schema version 1:
@@ -561,7 +578,7 @@ Exit `2` comes in two forms:
 - **Fatal, before the run:** a usage error, a config error (the global
   config file, the file named by `--config`/`PIN_TOOLKIT_CONFIG`,
   `GITLAB_URI` or `CI_SERVER_HOST`, env value,
-  `--kind`, `--gitlab-host`), an unusable `[hosts]` `ca-file`, an explicit
+  `--pin`, `--trusted-registry`, `--gitlab-host`), an unusable `[hosts]` `ca-file`, an explicit
   path claimed by no or two plugins, a plugin that is requested
   (subcommand, alias, `--only`, `PIN_TOOLKIT_ONLY`) but not in this build
   (`plugins` only notes the latter two). stderr says
@@ -618,8 +635,9 @@ existing repos gain targets: every `helm … oci://` script line is read.
 Such a repo can see its `--check` gate turn red (exit `1`) on its first
 run, and a `pin` run rewrites helm lines that need Helm ≥ 3.18 in the job
 image (see [Helm charts in scripts](#helm-charts-in-scripts-helm-oci)).
-To keep the old behaviour, opt out with `kinds = { helm-oci = false }` in
-the config or `--kind gitlab-ci:helm-oci=off`.
+To keep the old behaviour, opt out with a rule in the repository file
+(`[[pin.rules]]` with `what = "gitlab-ci:helm-oci"` and `style = "off"`) or
+with `--pin gitlab-ci:helm-oci=off` (see [Pinning policy](#pinning-policy)).
 
 **Behaviour changes (M8a).** The `helm` plugin is built and on by default
 (kind `values-image`), so existing repos gain targets: every walked file
@@ -631,9 +649,9 @@ contacts their registries. A walked file that both plugins claim (for
 example `.gitlab/ci/values.yml`) is a per-file error (exit `2`); named on
 the command line it is fatal (exit `2`, before the run). Opt-outs:
 `[plugins.helm] run = false`, `--skip helm`,
-`[plugins.helm] kinds = { values-image = false }` (or
-`--kind helm:values-image=off`), and for vendored subcharts a narrower
-`files` or an `ignore` (see [Plugin: helm](#plugin-helm)). Two more
+a `[[pin.rules]]` entry with `what = "helm:values-image"` and
+`style = "off"` (or `--pin helm:values-image=off`), and for vendored
+subcharts a narrower `files` or an `ignore` (see [Plugin: helm](#plugin-helm)). Two more
 changes come with it:
 
 - **Walked values files that do not parse.** A walked `values*.yaml` that
@@ -672,6 +690,51 @@ report on stdout (with `--json` the full report, the error under
 `projects`, and with more than one project the human report gains one
 `project {root}: {summary}` line per project.
 
+**Behaviour changes (M-C).** Pinning policy and trust arrive (see
+[Pinning policy](#pinning-policy), [Trust](#trust) and
+[Remote reads](#remote-reads)). Three changes can break a working setup;
+the rest is additive and off or empty by default:
+
+- **The per-kind switches are gone.** The `kinds` table under
+  `[plugins.<id>]` and the `kind` flag are removed with no alias: a file with
+  `kinds` exits `2` (``unknown field `kinds` ``) and the flag is an unknown
+  argument (exit `2`). A kind that was `false` or `off` is now a rule that
+  sets `style = "off"`, in the file or on the command line:
+
+  ```toml
+  # was: helm-oci = false in the kinds table of [plugins.gitlab-ci]
+  [[pin.rules]]
+  what = "gitlab-ci:helm-oci"
+  style = "off"
+  ```
+
+  and `--pin gitlab-ci:helm-oci=off` for one run (was: the `kind` flag with
+  the same value). The same for the other kinds (`gitlab-ci:include`,
+  `helm:values-image`, …). A kind that was `true` needs only the line
+  deleted: every kind is on unless a rule turns it off.
+- **A nested project's weaker rules are named.** A nested or vendored
+  project that sets `[[pin.rules]]` weaker than the project you started in
+  (a lower `min-age-days`, a newer major allowed, `style = "off"` where the
+  start project pins, and the other guard keys) now adds a warning per
+  rule on stderr, on top of the existing one for its `[pin]` and
+  `[moved-tags]` values. The comparison is made per kind of reference (the
+  `what`, `where` and `whose` combinations), so a start-project rule that
+  is narrower than the nested one does not hide it. Names only, never a
+  value; exit codes and stdout are unchanged (see [Projects](#projects)).
+- **The origin is read only from a `.git` you own.** The project's `origin`
+  remote, which gives the own registry path and the project's own GitLab
+  server, is read from `.git/config` only when the `.git` entry (and, behind
+  a `.git` file, the git directory and the common directory) is owned by you
+  or root; else there is no origin and one warning per project says so, in
+  every run (see [Trust](#trust)). A folder outside a git repository has no
+  origin.
+
+New keys (`pin.style`, `pin.own`, `pin.rules`, `trusted-registries`,
+`trust-gitlab-registry`, `own-path-api` and the `[hosts]` keys `registry`,
+`remote-reads`, `remote-read-paths`) change nothing until set. A run that
+sets none of them behaves as before, apart from the origin warning above
+and the extra lines of `config show`.
+
 ## Configuration
 
 Settings come from five layers, each overriding the one before:
@@ -697,13 +760,19 @@ all of the user's repositories (the HM module generates it).
 
 ```toml
 version = 1                                   # required, must be 1
+own-path-api = false                          # = --own-path-api, see Remote reads
 [pin]
+style = "digest"                              # "digest" | "off", see Pinning policy
 update = false                                # = --update
 update-major = false                          # = --update-major
 min-age-days = 0                              # = --min-age-days
 release-age-unknown = "allow"                 # "allow" | "block", see Release age guard
 release-age-releases = true                   # ask the GitLab Releases API for dates
 release-age-undated = "unknown"               # "unknown" | "commit-date": still-undated GitLab tags
+own = ["registry.example.com/acme"]           # registries whose references count as own, see Trust
+[[pin.rules]]                                 # settings for the references a selector matches
+what = "gitlab-ci:include"                    # selectors: what, where, whose (at least one)
+style = "off"                                 # the settings of [pin] (at least one)
 [moved-tags]                                  # see Moved tags
 git-exact = "block"                           # "block" | "warn" | "quiet"
 image-exact = "warn"
@@ -715,28 +784,30 @@ files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]   # repl
 ignore = ["registry.example.com/legacy/*"]    # references never touched
 image-paths = ["spec.inputs.image.default"]   # more image-valued keys to pin (repo file only, see Pinning image inputs)
 gitlab-hosts = ["gitlab.com", "gitlab.example.com"]   # hosts to resolve; never credentials
-kinds = { image = true, service = true, component = true, include = true, helm-oci = true }
 [walk]
 gitignore = true                              # false: also walk git-ignored files (= --no-gitignore)
 [plugins.helm]                                # values-image pins images; the other kinds and aliases have no effect yet
 run = true
-kinds = { chart-dependency = true, values-image = true, helmfile-release = true }
 values = { tag-digest = true }               # false: maps without a digest key are skipped (see Plugin: helm)
 aliases = { stable = "https://charts.helm.sh/stable" }
 [plugins.github-actions]                      # accepted and validated, unused until built
 run = true
-kinds = { action = true, docker-action = true, container = true }
 ```
 
 Exit `2` (the message names the file) for: a missing `version` or one
-other than `1`; any unknown key, plugin id or kind; a wrong type; an
+other than `1`; any unknown key or plugin id (a removed key such as `kinds`
+too); a wrong type; a `[[pin.rules]]` entry with an unknown `what`, a
+reserved `where`, no selector or no setting (see
+[Pinning policy](#pinning-policy)); an entry of `pin.own` that is not a
+registry prefix (see [Trust](#trust)); an
 invalid glob in any plugin's `files`
 (``invalid glob in plugins.gitlab-ci.files: …``); an invalid regex in
 `moved-tags.rules` (``moved-tags.rules[0].match: invalid regex: unclosed group``); a `gitlab-hosts`
 entry that is not a plain host (see [GitLab hosts and auth](#gitlab-hosts-and-auth));
 a helm `aliases` URL with credentials
 (`plugins.helm.aliases.<name>: a repository URL must not contain credentials`);
-and the **global-only** keys `hosts`, `concurrency`, `json`, `gitlab-host` and `limits`
+and the **global-only** keys `hosts`, `concurrency`, `json`, `gitlab-host`, `limits`,
+`trusted-registries` and `trust-gitlab-registry`
 (`` `hosts` is a global-only key; it is not allowed in a repository config ``).
 A repository cannot set the primary GitLab host or the output format:
 `gitlab-host` and `json` are global-only (exit `2`); `--dry-run`, `--check`,
@@ -772,13 +843,16 @@ layer. A missing file is simply no
 layer; an unreadable or invalid one exits `2` naming the path (shown
 relative to the current directory, like the repo file).
 
-The file may set only `version`, `json`, `concurrency` and `gitlab-host`, and the `[walk]`, `[limits]` and `[hosts]` tables — not `[pin]`, `[moved-tags]` or `[plugins]` (those are repository-level; an unknown key exits `2`):
+The file may set only `version`, `json`, `concurrency`, `gitlab-host`, `trusted-registries`, `trust-gitlab-registry` and `own-path-api`, and the `[walk]`, `[limits]` and `[hosts]` tables — not `[pin]`, `[moved-tags]` or `[plugins]` (those are repository-level; an unknown key exits `2`):
 
 ```toml
 version = 1              # required, must be 1
 
 concurrency = 2          # = --concurrency
 json = true              # = --json
+trusted-registries = ["registry.example.com/shared"]   # = --trusted-registry, see Trust
+trust-gitlab-registry = false                          # see Trust
+own-path-api = false     # = --own-path-api, see Remote reads
 
 [walk]
 gitignore = false        # = --no-gitignore
@@ -791,6 +865,8 @@ response-mib = 32        # = --response-mib
 [hosts."gitlab.example.com"]  # one table per host, a plain host with optional :port
 kind = "gitlab"          # "gitlab" | "helm-repo" | "oci"
 token-env = "GITLAB_EXAMPLE_TOKEN"
+registry = "registry.example.com:5050"   # its container registry, see Trust
+remote-read-paths = ["acme/"]            # remote reads only for these projects, see Remote reads
 ```
 
 Each `[hosts.<host>]` table carries exactly the keys of its kind:
@@ -800,7 +876,13 @@ Each `[hosts.<host>]` table carries exactly the keys of its kind:
   `PRIVATE-TOKEN` to that host (see
   [GitLab hosts and auth](#gitlab-hosts-and-auth)). Optionally
   `ca-file = "PATH"`, as for `oci`: the CA certificates of a self-hosted
-  GitLab with a private CA, trusted for that host only.
+  GitLab with a private CA, trusted for that host only. Three more keys
+  belong to this kind alone: `registry = "host[:port]"` (the host's own
+  container registry, see [Trust](#trust)), and `remote-reads = true|false`
+  and `remote-read-paths = ["acme/", …]` (which requests a repository's
+  files may cause to that host, see [Remote reads](#remote-reads)). On any
+  other kind they exit `2`
+  (``hosts."h".registry is only for kind = "gitlab"``).
 - `kind = "helm-repo"`: `username-env = "ENV"` and
   `password-env = "ENV"` — variable names for a helm repository
   (validated and shown by [`config show`](#config-show); no kind reads
@@ -828,6 +910,117 @@ looks like a token, or names a job-scoped CI secret (`CI_JOB_TOKEN`,
 and a host key that is not a plain host
 (``{file}: invalid host in hosts at line L, column C (expected name[:port])``).
 
+### Pinning policy
+
+`[pin]` says how every reference of a [project](#projects) is pinned.
+`[[pin.rules]]` changes that for the references a selector matches. Both
+live in the project's repository file; the command line adds `--pin`. The
+layers, defaults and flags of every key are in the
+[Settings reference](#settings-reference).
+
+```toml
+[pin]
+style = "digest"                    # "digest" (default) | "off": leave the reference as written
+update = true                       # one of the six scalars, see below
+own = ["registry.example.com/acme"] # registries that count as own, see Trust
+
+[[pin.rules]]                       # a selector (what, where, whose) and the settings it changes
+whose = "third-party"
+update = false                      # bump versions of our own references only
+
+[[pin.rules]]
+what = "gitlab-ci:include"
+style = "off"                       # never touch project includes
+```
+
+- **Settings.** `style` and six scalars: `update`, `update-major`,
+  `min-age-days`, `release-age-unknown`, `release-age-releases` and
+  `release-age-undated` (see [Interactions](#interactions) and
+  [Release age guard](#release-age-guard)). `[pin]` sets them for every
+  reference; a rule sets any of them for the references it selects and
+  leaves the others alone. `own` and `rules` are not settings a rule can
+  set.
+- **Selectors.** A rule has at least one of `what`, `where` and `whose` and
+  sets at least one setting (else exit `2`: ``pin.rules[0] has no selector;
+  settings for every reference go in [pin]`` or ``pin.rules[0] sets
+  nothing``). A reference matches when it matches every selector the rule
+  has:
+  - `what` is a plugin (`gitlab-ci`, `helm`) or one of its kinds
+    (`gitlab-ci:include`). The kinds are `image`, `service`, `component`,
+    `include` and `helm-oci` of gitlab-ci and `values-image` of helm
+    (`pin-toolkit plugins` lists them; the planned kinds of a plugin are
+    accepted too); an unknown plugin or kind exits `2`.
+  - `where` is how the reference is written in the file: `literal`,
+    `variable` or `variable-part`. Every reference in this build is
+    `literal`, so a rule with `variable` or `variable-part` is accepted
+    and matches nothing yet. `input-default` and `recipe` are reserved
+    (exit `2`).
+  - `whose` is `own` or `third-party`: whether the reference's registry (or,
+    for a component or include, its GitLab project) is own, see
+    [Trust](#trust). Everything that is not own is third-party.
+- **Which rule wins.** Every matching rule applies, the weakest first, and
+  for each setting the last rule that sets it wins. The order is: the
+  layer, closest to the command line last (repository file, then
+  environment, then command line); within a layer the rule with more
+  selectors; then a `what` that names a kind over one that names only a
+  plugin; then the later one in the file (or among the `--pin` flags). The
+  value a layer gives without a selector (a `[pin]` key, a variable such as
+  `PIN_TOOLKIT_UPDATE`, a flag such as `--update`) counts as a rule with no
+  selector in that layer. So a layer beats every rule of the layers before
+  it, and inside a layer a rule with selectors beats the layer's own
+  selector-less values.
+
+  Worked example. The repository file has `[pin] style = "digest"` and a
+  rule `whose = "third-party"`, `style = "off"`: third-party references
+  are skipped and our own are pinned, because the rule has a selector and
+  `[pin]` has none, in the same layer. `--pin third-party=digest` on top
+  of that file pins third-party references again: the command line is
+  closer than the file, whatever the selectors. Likewise a rule
+  `whose = "own"`, `update = false` in the file does not stop `--update`
+  from updating our own references.
+- **Rows and labels.** A kind that is off for every reference (`[pin]
+  style = "off"`, `--pin off`, or a rule such as `what =
+  "gitlab-ci:include"`, `style = "off"` that no other rule undoes) is not
+  scanned: it has no rows, like a disabled kind. For the references an off
+  rule leaves out only (a `whose` or `where` rule) the row is `skipped`
+  and names the rule, also for a reference that is already pinned; a
+  skipped row never fails `--check`:
+
+  ```console
+  $ pin-toolkit --dry-run
+  .gitlab-ci.yml:1  gitlab-ci:image  skipped (pinning off by pin.rules[0] in repo)  alpine:3.20 -> -  # alpine:3.20
+  ```
+
+  The label is that of the last rule that set the style: `pin.rules[i] in
+  repo`, `pin in repo` (the `[pin] style` of the file), `--pin {value}` as
+  you typed it, or `defaults`. `i` is the position in the `pin.rules` line of
+  `config show` (below), which lists the rules in the order above, not in
+  file order.
+- **`--pin`.** `--pin STYLE` sets `pin.style` for this run
+  (`--pin off`). `--pin SELECTOR=STYLE` adds a rule that sets the style for
+  the references the selector matches. A selector is one to three tokens
+  joined by `+`, at most one for each of `what`, `where` and `whose`, told
+  apart by their value: `--pin third-party+gitlab-ci:image=off`. It can be
+  given more than once. `--pin` sets the style only; the scalars have their
+  own flags (`--update`, `--min-age-days`, …). A bad value exits `2` with
+  the fixed text `pin-toolkit: --pin expects [SELECTOR=]STYLE (tokens …)`
+  and never prints the value.
+- **`config show`.** It prints `pin.style`, the six scalars, `pin.own` and
+  `pin.rules`. `pin.rules` is one line, a TOML inline array with the rules
+  in the order above (the weakest first) and the keys of each in the order
+  `what`, `where`, `whose`, then the settings. With `--origin` the comment
+  lists the layer of every element: for the file above and
+  `--pin third-party=digest`:
+
+  ```console
+  $ pin-toolkit config show --origin --pin third-party=digest
+  …
+  pin.rules = [{ whose = "third-party", style = "off" }, { whose = "third-party", style = "digest" }]  # repo, cli
+  …
+  ```
+- **Nested projects.** A nested project's rules that are weaker than the
+  start project's are named on stderr, see [Projects](#projects).
+
 ### `config show`
 
 `pin-toolkit config show` prints the effective configuration of the current
@@ -852,12 +1045,15 @@ comes from `GITLAB_URI` or `CI_SERVER_HOST`. Invalid
 $ pin-toolkit config show --origin
 # config.global-file = ".config/pin-toolkit/config.toml"  # global
 # config.repo-file = ".pin-toolkit.toml"  # repo
+pin.style = "digest"  # default
 pin.update = true  # repo
 pin.update-major = false  # default
 pin.min-age-days = 0  # repo
 pin.release-age-unknown = "allow"  # default
 pin.release-age-releases = true  # default
 pin.release-age-undated = "commit-date"  # repo
+pin.own = ["registry.example.com/acme"]  # repo
+pin.rules = [{ whose = "third-party", update = false }, { what = "gitlab-ci:include", style = "off" }]  # repo, repo
 moved-tags.git-exact = "block"  # default
 moved-tags.image-exact = "warn"  # repo
 moved-tags.floating = "quiet"  # default
@@ -865,11 +1061,11 @@ moved-tags.rules = [{ action = "quiet", match = '^docker\.io/library/' }]  # rep
 concurrency = 2  # global
 walk.gitignore = true  # repo
 json = true  # global
+trusted-registries = ["registry.example.com/shared"]  # global
 limits.tag-list-pages = 1000  # global
 limits.tag-list-mib = 64  # default
 gitlab-host = "gitlab.com"  # default
 plugins.gitlab-ci.ignore = ["registry.example.com/legacy/*"]  # repo
-plugins.gitlab-ci.kinds.helm-oci = true  # repo
 plugins.gitlab-ci.gitlab-hosts = ["gitlab.example.com"]  # repo
 hosts."gitlab.example.com".kind = "gitlab"  # global
 hosts."gitlab.example.com".token-env = "GITLAB_EXAMPLE_TOKEN"  # global
@@ -1013,11 +1209,14 @@ other changes of that release, are listed in the design spec
 
 **No flag** (file or env only): `pin.release-age-*`, `moved-tags.git-exact`,
 `moved-tags.image-exact`, `moved-tags.floating`, `limits.http-*`,
-`limits.helper-*`, `limits.retry-*`. **Repository file only**:
-`moved-tags.rules`, `plugins.<id>.run`/`files`/`ignore`, `gitlab-hosts`,
-`aliases`. **CLI only**: `moved-tags.accept` (`--accept-moved`), `no-config`,
-`dry-run`, `check`, `repo-root`. `--kind` and `--image-path` have a flag but
-no env variable.
+`limits.helper-*`, `limits.retry-*`, `trust-gitlab-registry`. **Repository
+file only**: `pin.own`, `moved-tags.rules`, `plugins.<id>.run`/`files`/`ignore`,
+`gitlab-hosts`, `aliases`. **Not in a repository file**: `hosts`,
+`trusted-registries` (global file, environment and `--trusted-registry`) and
+`trust-gitlab-registry`. **CLI only**: `moved-tags.accept`
+(`--accept-moved`), `no-config`, `dry-run`, `check`, `repo-root`. `--pin` and
+`--image-path` have a flag but no env variable; `pin.style` has no flag of
+its own, `--pin STYLE` sets it.
 
 #### Merge rules
 
@@ -1028,11 +1227,13 @@ later layer is the higher one.
   key wins.
 - **Replace**: a higher layer replaces the whole value of `hosts`,
   `plugins.<id>.files`, `plugins.gitlab-ci.gitlab-hosts`,
-  `plugins.helm.aliases` (the whole table) and `moved-tags.rules`.
+  `plugins.helm.aliases` (the whole table), `moved-tags.rules` and `pin.own`.
 - **Concatenate**: `plugins.<id>.ignore` lists all add up;
-  `plugins.gitlab-ci.image-paths` concatenates and drops duplicates.
-- **Per key**: `plugins.<id>.kinds` is merged kind by kind; the last layer
-  sets each kind it names.
+  `plugins.gitlab-ci.image-paths` concatenates and drops duplicates;
+  `trusted-registries` of the global file, the environment and the command
+  line add up.
+- **Rules**: `pin.rules` entries of every layer apply together, ordered by
+  layer and specificity, not replaced (see [Pinning policy](#pinning-policy)).
 
 #### Interactions
 
@@ -1080,7 +1281,10 @@ later layer is the higher one.
   subcommand (`pin-toolkit gitlab-ci`): a subcommand or alias ignores `run` and
   `PIN_TOOLKIT_ONLY`/`PIN_TOOLKIT_SKIP`; `--only`/`--skip` together with it exit
   `2`. `pin-toolkit plugins` shows the result (`gitlab-ci: disabled`).
-- `--kind P:K=on|off` overrides the file's `plugins.<id>.kinds` for that kind.
+- `--pin` is the closest layer for the style and for its rules: `--pin off`
+  beats every `style` of the file, and a `--pin SELECTOR=STYLE` rule beats
+  every rule of the file, however specific (see
+  [Pinning policy](#pinning-policy)).
 - `--check` implies `--dry-run` and exits `1` when anything would change.
 - `--config FILE`, `--no-config` and `PIN_TOOLKIT_CONFIG`: `--no-config`
   reads neither file; `--config` replaces only the repository path.
@@ -1285,6 +1489,168 @@ with a short version of this section.
   (absolute paths); a repository file cannot do either.
 - `--config`, `PIN_TOOLKIT_CONFIG` and `--no-config` choose the repository
   file or none; see [Configuration](#configuration).
+- **Own and ours.** A rule's `whose` selector asks whether a reference is
+  *own*. A reference is **ours** when it is on a trusted registry (below),
+  on the project's own registry path (below), on that path's whole host with
+  `trust-gitlab-registry`, or, for a component or include, in a project on
+  the project's own GitLab server: the host of its `origin`, when that host
+  is not gitlab.com and is the primary GitLab host or is bound in the global
+  `[hosts]` (`token-env` or `registry`; a host that only a repository's
+  `gitlab-hosts` adds never counts). It is **own** when it is ours or under
+  a `pin.own` entry. Everything else is third-party. In this build these
+  inputs decide `whose` and nothing else.
+- **`trusted-registries`** (global file, `PIN_TOOLKIT_TRUSTED_REGISTRIES`
+  as a comma list, `--trusted-registry` repeatable; the layers add up; never
+  in a repository file, which exits `2`) lists registry prefixes that are
+  ours. An entry is `host[:port][/path]`: the host is case-insensitive, a
+  `:443` is dropped and Docker Hub's aliases count as `docker.io`; the path
+  is lowercase segments of `a-z`, `0-9`, `.`, `_` and `-`, without a
+  trailing `/`, and covers whole segments (`ghcr.io/acme` covers
+  `ghcr.io/acme/app`, not `ghcr.io/acme-evil/app`). An entry without a port
+  covers every port of the host; one with a port covers that port only.
+- **Public registries.** An entry that names a whole public registry
+  exits `2`, because anyone can publish there: `docker.io`, `ghcr.io`,
+  `quay.io`, `registry.gitlab.com`, `gcr.io`, `*.gcr.io`, `*.pkg.dev`,
+  `public.ecr.aws`, `mcr.microsoft.com`, `registry.k8s.io`, `nvcr.io`,
+  `cgr.dev`, `docker.elastic.co`, `lscr.io` and a few more (the list is
+  `PUBLIC_REGISTRIES` in `pin_core::registry_host`). Name a path:
+  `pin-toolkit: --trusted-registry[0] would trust a whole public registry
+  (docker.io); name a path (e.g. docker.io/myorg)`. The list is a guard
+  against typos, not a security boundary: a public registry that is not on
+  it is accepted without a path, and a path on a listed registry is accepted
+  as written, so check what you trust. The same rule holds for `pin.own`
+  and, as a host, for `[hosts] registry`; messages name the key (or flag)
+  and the entry's index, never its value.
+- **`pin.own`** (repository file) lists registry prefixes, and for components
+  and includes GitLab hosts or projects (`gitlab.example.com/group`), that
+  count as own for this project's `whose` rules. It changes `whose` only: an
+  `own` entry is never ours, so it never makes a registry a trusted
+  destination.
+- **The own registry path.** Besides the configured entries, a project's own
+  registry path is ours. It is derived from the project's `origin` remote,
+  in this order, the first step that gives a path wins:
+  1. an origin on gitlab.com: `registry.gitlab.com/{path}` (lowercased;
+     no request);
+  2. in GitLab CI, for this project on this server (`GITLAB_CI=true`,
+     `CI_PROJECT_PATH` and `CI_SERVER_HOST` equal to the origin's):
+     `CI_REGISTRY_IMAGE`;
+  2b. a global `[hosts."{origin host}"]` with `registry = "host[:port]"`:
+     `{registry}/{path}` (lowercased; no request);
+  3. with `own-path-api` on, the GitLab projects API of the origin host (see
+     [Remote reads](#remote-reads));
+  4. otherwise no path.
+
+  A path on a public registry (from `CI_REGISTRY_IMAGE`, `registry` or the
+  API) is refused; `registry.gitlab.com` in step 1 is the one exception,
+  because its path is per project. The path is looked up only when a `whose`
+  rule can apply to the kind being decided and no configured entry already
+  decides the reference. Without a path only `trusted-registries` and
+  `pin.own` count, and a run that needs the path says so on stderr, once per
+  project: a warning when something is wrong
+  (`pin-toolkit: warning: own registry path of . unknown (no origin remote);
+  only trusted-registries count`, also for an origin host that is neither
+  the primary nor bound, or an answer of the API that failed), a note with
+  `-v` when it is the configured state (`own-path-api = false`, a host or
+  project not allowed for remote reads, an invalid project path, a moved
+  project):
+  `pin-toolkit: note: own registry path of . unknown (own-path-api = false)`.
+  With `-v` a known path is named too:
+  `pin-toolkit: note: own registry path of .: registry.example.com:5050/acme/app (from [hosts] registry)`.
+  `{from}` is `gitlab.com`, `CI_REGISTRY_IMAGE`, `[hosts] registry` or
+  `projects API`.
+- **`trust-gitlab-registry`** (global file or
+  `PIN_TOOLKIT_TRUST_GITLAB_REGISTRY`; no flag, never in a repository file)
+  makes every path on the registry host of the derived own path ours, other
+  groups' images included. It never adds a public registry, and it
+  does nothing on gitlab.com, where `registry.gitlab.com` stays per project.
+  When it is on and there is no derived path, it has no effect, and the run
+  says so once per project:
+  `pin-toolkit: warning: project .: trust-gitlab-registry has no effect: the own registry path is unknown (own-path-api = false; set registry in [hosts."gitlab.example.com"] of the global config)`;
+  on gitlab.com, with `-v`:
+  `pin-toolkit: note: project .: trust-gitlab-registry has no effect on gitlab.com`.
+- **The origin is trusted input.** It is read from the project's own
+  `.git/config`, and only when the `.git` entry, and behind a `.git` file
+  the git directory and the common directory, are owned by you or root and
+  are regular files of at most 1 MiB. Else the project has no origin (so no
+  derived path and no own GitLab server) and one warning says why, e.g.
+  `pin-toolkit: warning: project .: its git directory is not owned by you or root; origin not read (no own registry path)`.
+  What a directory you own says is believed: a checkout or an unpacked
+  archive with a `.git/config` that names another origin makes that origin's
+  registry path on the primary host "ours". A folder outside a git
+  repository has no origin.
+- **CI/CD variables.** `PIN_TOOLKIT_TRUSTED_REGISTRIES`,
+  `PIN_TOOLKIT_OWN_PATH_API` and `PIN_TOOLKIT_TRUST_GITLAB_REGISTRY` are
+  environment input like the others, so CI/CD variables, including the
+  `variables:` of a repository's own `.gitlab-ci.yml`, can set them. That is by
+  design (the repository owns its pipeline); the rule that a repository
+  file cannot set `trusted-registries` or `trust-gitlab-registry` is about
+  the committed config file.
+
+### Remote reads
+
+A *remote read* is a request pin-toolkit makes only because the files it
+reads ask for it, to a GitLab host those files point at, with the
+credential [Credentials](#credentials) gives that host. This build has one:
+the projects API request of `own-path-api`. Its switch is off by default and
+a host list limits where it may go.
+
+- **`own-path-api`** (default off; `own-path-api` in the global or the
+  repository file, `PIN_TOOLKIT_OWN_PATH_API`, `--own-path-api` and
+  `--no-own-path-api`) lets a run ask the GitLab projects API of the
+  project's origin host for its container registry path
+  (`GET /projects/{path}`, the field `container_registry_image_prefix`),
+  step 3 of [the own registry path](#trust). It asks only when
+  steps 1, 2 and 2b gave no path and a `whose` rule needs it, once per
+  project and run. It asks only when all of these hold; else there is no
+  request and the reason is in the stderr line of [Trust](#trust):
+  - the switch is on, and this build has the gitlab-ci plugin (without it,
+    `own-path-api: not built without the gitlab-ci plugin`);
+  - the origin host is the primary GitLab host or is bound in the global
+    `[hosts]` by `token-env` or `registry`; a host that only a repository's
+    `gitlab-hosts` adds is never asked, and `remote-reads` alone does not
+    bind it;
+  - the host is allowed for remote reads, and its `remote-read-paths`, if it
+    has any, cover the project path (below);
+  - the project path is valid: two or more segments of letters, digits, `_`,
+    `.` and `-`, none of them `.` or `..`. An invalid path is never
+    requested (`invalid project path`); `%` is not decoded.
+
+  A redirect is never followed: an answer of `3xx` is the note
+  `project moved`, with no second request. An error status or a failed
+  request gives no path and a warning (`projects API answered HTTP 403`);
+  an answer that is not a valid registry path, or is on a public registry,
+  is refused the same way.
+- **`[hosts."h"]` keys** (global file, `kind = "gitlab"` only):
+  - `registry = "host[:port]"` is the host's container registry: the own
+    registry path of a project on `h` is `{registry}/{path}`, with no
+    request (step 2b). No scheme or path, not a public registry, not a value
+    that looks like a secret, and not on gitlab.com (`registry.gitlab.com` is
+    step 1); else exit `2`, naming the key, never its value.
+  - `remote-reads = true | false` allows or refuses remote reads to `h`.
+    Without any entry, the primary GitLab host is allowed and no other host
+    is, except that gitlab.com is never allowed by default: it is a shared
+    SaaS host that serves other organisations' projects. `false` on the
+    primary refuses it. `config show` prints the hosts that are allowed as
+    `# remote-read-hosts = [...]`, with `--origin` the label `default`,
+    `primary`, `global` or `primary+global` for what allows them.
+  - `remote-read-paths = ["acme/", "acme-tools/shared"]` limits the remote
+    reads to `h` to projects below one of the prefixes. A prefix is whole
+    leading segments, compared case-insensitively, with an optional
+    trailing `/` (`acme` covers `acme/app`, not `acme-evil/app`); no globs
+    and no percent-decoding. The list must not be empty, an entry must be a
+    valid prefix, and it cannot be combined with `remote-reads = false`
+    (exit `2`, naming the key and the entry's index only). Setting it implies
+    `remote-reads = true` (`config show --origin` says `# global
+    (remote-read-paths)`).
+
+  **Use `remote-read-paths` for gitlab.com and for every other primary host
+  that serves more than your own organisation** (a shared or multi-tenant
+  instance). On such a host a repository could otherwise point the token at
+  any project of anyone; with the prefixes only your own namespaces are
+  asked. For gitlab.com that is `[hosts."gitlab.com"]` with
+  `kind = "gitlab"` and `remote-read-paths = ["acme/"]`. (`own-path-api` never
+  asks gitlab.com, whose step 1 answers offline, so the entry is the safe
+  setting for any remote read to a shared host.)
 
 ### Guards, and what weakens them
 
@@ -1313,9 +1679,14 @@ with a short version of this section.
   committed file that does not parse adds no keys.
 - A repository file is committed and reviewed with the code, so it cannot
   bind a credential or set the primary host.
+- `style = "off"` (in `[pin]`, in a rule or as `--pin off`) and the rules
+  of [Pinning policy](#pinning-policy) are not keys of the environment and
+  command-line check above: `--pin` sets only the style and the environment
+  sets no rules. A nested project's rules are compared with the start
+  project's (next item).
 - Every [project](#projects) is pinned under its own repository file. A
-  nested or vendored repository with weaker guards than the one you started
-  in is named on stderr (names only), and a config file you do not own,
+  nested or vendored repository with weaker guards or rules than the one you
+  started in is named on stderr (names only), and a config file you do not own,
   outside a git repository or in a folder whose `.git` you do not own, is
   ignored with a warning.
 
@@ -1925,8 +2296,9 @@ other targets in the file are still written:
 > `oci://h/c:V@sha256:D` by tag (the digest is ignored) and pins only the
 > `oci://h/c@sha256:D --version V` form, whose `--version` it does not
 > check; Helm 3.17 is out of upstream support — upgrade to ≥ 3.18. On
-> older Helm, switch the kind off: `kinds = { helm-oci = false }` under
-> `[plugins.gitlab-ci]` (or `--kind gitlab-ci:helm-oci=off`).
+> older Helm, switch the kind off: a `[[pin.rules]]` entry with
+> `what = "gitlab-ci:helm-oci"` and `style = "off"` (or
+> `--pin gitlab-ci:helm-oci=off`).
 
 The `helm-oci` kind (default on) pins OCI charts that `helm install`,
 `upgrade`, `template`, `pull`/`fetch` and `show`/`inspect <what>` read in
@@ -2058,7 +2430,7 @@ For one run: `pin-toolkit --image-path spec.inputs.image.default`.
 - **Where.** Every YAML document of a matched file is searched.
 - **What.** Only a scalar that matches is pinned, as kind `image`: the same
   pinning, comments, `--update` and `ignore` rules as `image:`, and
-  `--kind gitlab-ci:image=off` turns it off.
+  `--pin gitlab-ci:image=off` turns it off.
 - **Built-in locations keep their kind.** A value that a built-in rule already
   claims (`image:`, `services:`, `component:`, the keys of an `include:` mapping)
   is never pinned twice and never changes kind: `*.services.*` stays `service`,
@@ -2362,8 +2734,8 @@ narrowing one plugin's `files` (a list replaces that plugin's defaults), or
 by naming one plugin with a subcommand: `pin-toolkit helm .gitlab/ci/values.yml`.
 
 **Opt-outs.** `[plugins.helm] run = false` (all-plugins runs only),
-`--skip helm`, `[plugins.helm] kinds = { values-image = false }` or
-`--kind helm:values-image=off`. For vendored subcharts, narrow `files` or add
+`--skip helm`, a `[[pin.rules]]` entry with `what = "helm:values-image"` and
+`style = "off"`, or `--pin helm:values-image=off`. For vendored subcharts, narrow `files` or add
 an `ignore` pattern.
 
 ## Plugin: github-actions

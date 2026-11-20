@@ -24,6 +24,10 @@ const SRC: &[&str] = &[
     "PIN_TOOLKIT_MOVED_*",
     // `tag-digest` is a key again (M8a, D142); `oci-digest` stays gone (M8c).
     "oci-digest",
+    // The per-kind switches are gone (M-C.T33); `--pin` and `[[pin.rules]]`
+    // replace them (M-C.T39).
+    "--kind",
+    "kinds = {",
 ];
 
 /// Extra patterns for the documentation-like files (nix, README.md).
