@@ -9,15 +9,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use globset::GlobSet;
+use pin_core::git::{self, Remote};
 use pin_core::keys;
 use pin_core::moved::MovedPolicy;
-use pin_core::policy::{OwnPathInputs, Policy, Trust};
+use pin_core::policy::{CiVars, OwnPathInputs, Policy, Trust};
+use pin_core::registry_host::{HostName, host_key, is_shared_saas};
 use pin_core::report::{ErrorEntry, ProjectReport, Summary};
 use pin_core::run::ProjectSettings;
 use pin_core::term::escape;
 
 use crate::Process;
 use crate::cli::{Cli, Mode};
+use crate::config::global::HostBinding;
 use crate::config::{self, Effective, Fatal, Loaded, RunConfig};
 use crate::defaults;
 use crate::enable::{Plan, enable};
@@ -33,6 +36,9 @@ pub struct Project {
     pub display: String,
     pub inputs: Vec<Input>,
     pub loaded: Result<Loaded, ErrorEntry>,
+    /// The `origin` remote of its repository, read from files before any
+    /// network (P §11.2); `None` for a loose folder.
+    pub origin: Option<Remote>,
 }
 
 impl Project {
@@ -40,10 +46,88 @@ impl Project {
     pub fn new(cwd: &Path, root: PathBuf, loaded: Result<Loaded, ErrorEntry>) -> Self {
         Self {
             display: walk::shown(cwd, &root),
+            origin: git::origin(&root),
             root,
             inputs: Vec::new(),
             loaded,
         }
+    }
+}
+
+/// The run-level inputs of every project's trust (M-C.T34): the run's
+/// configuration (its `[hosts]` is the global file's; a repository cannot
+/// set it), the primary GitLab host and the env map (CI variables).
+pub struct RunTrust<'a> {
+    pub run: &'a Effective,
+    pub primary: &'a str,
+    pub vars: &'a BTreeMap<String, String>,
+}
+
+/// One project's trust and own-path inputs (P §8.3, §11.2, §F.16; D193,
+/// D211). `eff` is the project's configuration, `run` the run-level one:
+/// `bound`, `registry_of` and `remote_reads` come from the global
+/// `[hosts]` only, never from a repository's `gitlab-hosts`.
+pub fn trust_inputs(
+    eff: &Effective,
+    run: &Effective,
+    origin: Option<&Remote>,
+    primary: &str,
+    vars: &BTreeMap<String, String>,
+) -> (Trust, OwnPathInputs) {
+    let bound = bound_hosts(run);
+    let origin_key = origin.and_then(remote_key);
+    let ours = |k: &String| {
+        !is_shared_saas(k) && (host_key(primary).as_ref() == Some(k) || bound.contains_key(k))
+    };
+    let trust = Trust {
+        registries: eff.trusted_registries.clone(),
+        gitlab_registry: eff.trust_gitlab_registry
+            && origin_key.as_deref() != Some(defaults::PUBLIC_GITLAB),
+        gitlab_server: (origin_key.as_ref())
+            .filter(|k| ours(k))
+            .and_then(|k| HostName::parse(k))
+            .map(|n| (n.host().to_string(), n.port())),
+        own_extra: eff.own.clone(),
+    };
+    let registry_of = run.hosts.iter().filter_map(|(h, b)| match b {
+        HostBinding::Gitlab {
+            registry: Some(r), ..
+        } => Some((host_key(h)?, r.clone())),
+        _ => None,
+    });
+    let own = OwnPathInputs {
+        origin: origin.cloned(),
+        primary: primary.to_string(),
+        ci: CiVars::from_vars(vars),
+        registry_of: registry_of.collect(),
+        bound,
+        remote_reads: config::remote_reads(run, primary),
+        own_path_api: eff.own_path_api,
+        api_built: cfg!(feature = "gitlab-ci"),
+    };
+    (trust, own)
+}
+
+/// The global `kind = "gitlab"` entries bound by `token-env` or
+/// `registry` (not by `remote-reads` alone, P8.1-4): `host_key` → the
+/// stored `[hosts]` key (D211).
+fn bound_hosts(run: &Effective) -> BTreeMap<String, String> {
+    let bound = |(h, b): (&String, &HostBinding)| match b {
+        HostBinding::Gitlab {
+            token_env,
+            registry,
+            ..
+        } if token_env.is_some() || registry.is_some() => Some((host_key(h)?, h.clone())),
+        _ => None,
+    };
+    run.hosts.iter().filter_map(bound).collect()
+}
+
+/// A remote's `host[:port]` in the [`host_key`] form.
+fn remote_key(o: &Remote) -> Option<String> {
+    match o.port {
+        Some(p) => host_key(&format!("{}:{p}", o.host)),
+        None => host_key(&o.host),
     }
 }
 
@@ -100,13 +184,14 @@ pub fn prepare<'a>(
     projects: &'a [Project],
     mode: &Mode,
     forced: Option<&'static str>,
+    rt: &RunTrust,
 ) -> Result<Preparation<'a>, Fatal> {
     let mut out = Preparation {
         prepared: Vec::new(),
         config_errors: Vec::new(),
     };
     for project in projects {
-        match prepare_one(project, mode, forced)? {
+        match prepare_one(project, mode, forced, rt)? {
             Ok(prepared) => out.prepared.push(prepared),
             Err(e) => out.config_errors.push((project, e)),
         }
@@ -119,6 +204,7 @@ fn prepare_one<'a>(
     project: &'a Project,
     mode: &Mode,
     forced: Option<&'static str>,
+    rt: &RunTrust,
 ) -> Result<Result<Prepared<'a>, ErrorEntry>, Fatal> {
     let loaded = match &project.loaded {
         Ok(loaded) => loaded,
@@ -142,7 +228,9 @@ fn prepare_one<'a>(
     let claims: Vec<(&'static str, &GlobSet)> =
         plan.plugins.iter().map(|(p, _, g)| (p.id(), g)).collect();
     let routed = walk::route(project.inputs.clone(), &claims, forced)?;
-    let settings = match settings(eff, &crate::gitlab_hosts(eff)) {
+    let origin = project.origin.as_ref();
+    let trust = trust_inputs(eff, rt.run, origin, rt.primary, rt.vars);
+    let settings = match settings(eff, &crate::gitlab_hosts(eff), trust) {
         Ok(settings) => settings,
         Err(message) => return own(message),
     };
@@ -156,27 +244,26 @@ fn prepare_one<'a>(
 
 /// One project's settings from its configuration (P §8.9, D198): the
 /// policy of its rules (defaults, then each layer's base settings and
-/// `[[pin.rules]]`) and trust inputs, its compiled moved-tag guard, its
-/// GitLab `hosts`. `Err`: the moved-tags rules' error (the repo layer
-/// already checked them with its file name).
-pub fn settings(eff: &Effective, hosts: &BTreeSet<String>) -> Result<ProjectSettings, String> {
+/// `[[pin.rules]]`) with its `trust`, its own-path inputs, its compiled
+/// moved-tag guard, its GitLab `hosts`. `Err`: the moved-tags rules'
+/// error (the repo layer already checked them with its file name).
+pub fn settings(
+    eff: &Effective,
+    hosts: &BTreeSet<String>,
+    (trust, own): (Trust, OwnPathInputs),
+) -> Result<ProjectSettings, String> {
     let moved = MovedPolicy::compile(eff.moved.clone())
         .map_err(|e| format!("{}.{e}", keys::name::MOVED_TAGS))?;
     // `Policy::new` sorts by `Rule::key` alone, the fold also by layer
     // position within a rank: equal while each rank has one layer with
     // rules (Lane A review N6).
     debug_assert!(eff.rules.is_sorted_by_key(|r| r.key));
-    let trust = Trust {
-        registries: eff.trusted_registries.clone(),
-        own_extra: eff.own.clone(),
-        ..Trust::default()
-    };
     let policy = Policy::new(defaults::PIN, eff.rules.clone(), Arc::new(trust));
     Ok(ProjectSettings {
         policy: Arc::new(policy),
         moved,
         hosts: hosts.clone(),
-        own: OwnPathInputs::default(),
+        own,
     })
 }
 
@@ -382,6 +469,23 @@ mod tests {
         (inputs, collect(&p, &cli, &run, start, found.files))
     }
 
+    /// [`prepare`] with the run-level trust inputs of a run without
+    /// config files or env (M-C.T34: only the signature grew).
+    fn prepare_offline<'a>(
+        projects: &'a [Project],
+        mode: &Mode,
+        forced: Option<&'static str>,
+    ) -> Result<Preparation<'a>, Fatal> {
+        let run = Effective::fold(&[]);
+        let vars = BTreeMap::new();
+        let rt = RunTrust {
+            run: &run,
+            primary: "gitlab.com",
+            vars: &vars,
+        };
+        prepare(projects, mode, forced, &rt)
+    }
+
     fn displays(projects: &[Project]) -> Vec<&str> {
         projects.iter().map(|p| p.display.as_str()).collect()
     }
@@ -509,7 +613,9 @@ mod tests {
             write(&g, f, "image: alpine:3.20\n");
         }
         let (_, projects) = run(&g, &g, &[]);
-        let prepared = prepare(&projects, &Mode::All, None).unwrap().prepared;
+        let prepared = prepare_offline(&projects, &Mode::All, None)
+            .unwrap()
+            .prepared;
         let got: Vec<_> = prepared
             .iter()
             .map(|pr| (pr.project.display.as_str(), routes(pr)))
@@ -531,7 +637,7 @@ mod tests {
         git(&g, &["a"]);
         write(&g, "a/x.txt", "");
         let (_, projects) = run(&g, &g.join("a"), &["x.txt"]);
-        let err = prepare(&projects, &Mode::All, None).err();
+        let err = prepare_offline(&projects, &Mode::All, None).err();
         assert_eq!(
             err,
             Some(Fatal(
@@ -549,7 +655,7 @@ mod tests {
         write(&g, "b/x.txt", "image: alpine:3.20\n");
         let (_, projects) = run(&g, &g.join("a"), &["gitlab-ci", "../b/x.txt"]);
         let mode = Mode::Plugin("gitlab-ci");
-        let prepared = prepare(&projects, &mode, Some("gitlab-ci"))
+        let prepared = prepare_offline(&projects, &mode, Some("gitlab-ci"))
             .unwrap()
             .prepared;
         let got: Vec<_> = prepared.iter().map(routes).collect();
@@ -573,19 +679,25 @@ mod tests {
         let run_eff = load_run(&p, &cli).unwrap().eff();
         let run_plan = enable(&run_eff, &Mode::All).unwrap();
         let (_, projects) = run(&g, &g.join("a"), &[]);
-        let prepared = prepare(&projects, &Mode::All, None).unwrap().prepared;
+        let prepared = prepare_offline(&projects, &Mode::All, None)
+            .unwrap()
+            .prepared;
         assert_eq!(displays(&projects), [".", "vendor/c"]);
         assert_eq!(union_ids(&prepared, &g.join("a"), &run_plan), ["gitlab-ci"]);
         write(&g, "a/vendor/c/x.gitlab-ci.yml", "image: alpine:3.20\n");
         let (_, projects) = run(&g, &g.join("a"), &[]);
-        let prepared = prepare(&projects, &Mode::All, None).unwrap().prepared;
+        let prepared = prepare_offline(&projects, &Mode::All, None)
+            .unwrap()
+            .prepared;
         let ids = union_ids(&prepared, &g.join("a"), &run_plan);
         assert_eq!(ids, ["gitlab-ci", "helm"]);
         let all_off =
             "version = 1\n[plugins.helm]\nrun = false\n[plugins.gitlab-ci]\nrun = false\n";
         write(&g, "b/.pin-toolkit.toml", all_off);
         let (_, projects) = run(&g, &g.join("b"), &[]);
-        let prepared = prepare(&projects, &Mode::All, None).unwrap().prepared;
+        let prepared = prepare_offline(&projects, &Mode::All, None)
+            .unwrap()
+            .prepared;
         assert!(union_ids(&prepared, &g.join("b"), &run_plan).is_empty());
     }
 
@@ -603,7 +715,9 @@ mod tests {
         write(&g, "a/x.txt", "");
         write(&g, "b/x.txt", "");
         let (_, projects) = run(&g, &g, &[]);
-        let prepared = prepare(&projects, &Mode::All, None).unwrap().prepared;
+        let prepared = prepare_offline(&projects, &Mode::All, None)
+            .unwrap()
+            .prepared;
         let debug = |m: &MovedPolicy| format!("{m:?}");
         let own = |pr: &Prepared| {
             let eff = &pr.project.loaded.as_ref().unwrap().eff;
@@ -617,5 +731,234 @@ mod tests {
             debug(&prepared[1].settings.moved),
             debug(&prepared[2].settings.moved)
         );
+    }
+
+    /// The run-level and the project's configuration of the repo `p` in a
+    /// fresh `name` folder: `global` as the global file, `repo` as its
+    /// `.pin-toolkit.toml` (none when empty), `argv` and `vars` (M-C.T34).
+    fn effs(
+        name: &str,
+        global: &str,
+        repo: &str,
+        argv: &[&str],
+        vars: &[(&str, &str)],
+    ) -> (Effective, Effective) {
+        let g = tmp(name);
+        git(&g, &["p"]);
+        let root = g.join("p");
+        if !repo.is_empty() {
+            write(&root, ".pin-toolkit.toml", &format!("version = 1\n{repo}"));
+        }
+        let global = format!("version = 1\n{global}");
+        write(&g, "xdg/pin-toolkit/config.toml", &global);
+        let (mut p, cli) = process_in(&root, argv);
+        p.env = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let xdg = g.join("xdg").display().to_string();
+        p.env.insert("XDG_CONFIG_HOME".into(), xdg);
+        let run = load_run(&p, &cli).unwrap();
+        let eff = load_project(&p, &run, &root, &cli).unwrap().eff;
+        (run.eff(), eff)
+    }
+
+    fn remote(url: &str) -> Remote {
+        git::parse_remote_url(url).unwrap_or_else(|| panic!("{url} parses"))
+    }
+
+    fn gitlab_entry(host: &str, line: &str) -> String {
+        format!("[hosts.\"{host}\"]\nkind = \"gitlab\"\n{line}\n")
+    }
+
+    const OTHER: &str = "https://git.other.example/g/p.git";
+    const OTHER_HOSTS: &str = "[plugins.gitlab-ci]\ngitlab-hosts = [\"git.other.example\"]\n";
+
+    /// M-C.T34, PT-C19 config (P §8.3, P5-5, P8.1-4; D193): the origin
+    /// server is ours when it is the primary or bound in the global
+    /// `[hosts]` (token-env or registry), never gitlab.com, never by a
+    /// repository's `gitlab-hosts` or a remote-reads-only entry;
+    /// `trusted-registries` holds env and CLI entries; the gitlab.com
+    /// registry is never trusted whole.
+    #[test]
+    fn ours_gitlab_server_and_additions() {
+        let server = |global: &str, repo: &str, url: &str, primary: &str| {
+            let (run, eff) = effs("trust-server", global, repo, &[], &[]);
+            let (trust, _) =
+                trust_inputs(&eff, &run, Some(&remote(url)), primary, &BTreeMap::new());
+            trust.gitlab_server
+        };
+        let some = |h: &str| Some((h.to_string(), None));
+        let primary = "gitlab.example.com";
+        let own = "https://gitlab.example.com/g/p.git";
+        assert_eq!(server("", "", own, primary), some(primary));
+        assert_eq!(
+            server("", "", "https://gitlab.com/g/p.git", "gitlab.com"),
+            None
+        );
+        assert_eq!(server("", OTHER_HOSTS, OTHER, primary), None);
+        let token = gitlab_entry("git.other.example", "token-env = \"T\"");
+        assert_eq!(
+            server(&token, OTHER_HOSTS, OTHER, primary),
+            some("git.other.example")
+        );
+        let registry = gitlab_entry("git.other.example", "registry = \"r.other.example\"");
+        assert_eq!(
+            server(&registry, "", OTHER, primary),
+            some("git.other.example")
+        );
+        let reads = gitlab_entry("git.other.example", "remote-reads = true");
+        assert_eq!(server(&reads, OTHER_HOSTS, OTHER, primary), None, "P8.1-4");
+        let (run, eff) = effs(
+            "trust-registries",
+            "",
+            "",
+            &["--trusted-registry", "c.example"],
+            &[("PIN_TOOLKIT_TRUSTED_REGISTRIES", "a.example,b.example")],
+        );
+        let (trust, _) = trust_inputs(&eff, &run, None, primary, &BTreeMap::new());
+        let got: Vec<String> = trust.registries.iter().map(ToString::to_string).collect();
+        for want in ["a.example", "b.example", "c.example"] {
+            assert!(got.iter().any(|g| g == want), "{want} in {got:?}");
+        }
+        let (run, eff) = effs(
+            "trust-glreg",
+            "trust-gitlab-registry = true\n",
+            "",
+            &[],
+            &[],
+        );
+        let flag = |url: &str| {
+            let (trust, _) =
+                trust_inputs(&eff, &run, Some(&remote(url)), primary, &BTreeMap::new());
+            trust.gitlab_registry
+        };
+        assert!(flag(own));
+        assert!(!flag("https://gitlab.com/g/p.git"));
+        assert!(!flag("https://GitLab.com:443/g/p.git"));
+    }
+
+    /// M-C.T34 property (§E): the repository layer never changes `bound`,
+    /// `registry_of` or `remote_reads`, whatever its `gitlab-hosts`.
+    #[test]
+    fn trust_inputs_global_only() {
+        let global = [
+            gitlab_entry("git.other.example", "token-env = \"T\""),
+            gitlab_entry("gitlab.example.com", "registry = \"registry.example.com\""),
+            gitlab_entry("reads.example", "remote-reads = true"),
+        ]
+        .concat();
+        let inputs = |repo: &str| {
+            let (run, eff) = effs("trust-global-only", &global, repo, &[], &[]);
+            let origin = remote(OTHER);
+            let (_, own) = trust_inputs(
+                &eff,
+                &run,
+                Some(&origin),
+                "gitlab.example.com",
+                &BTreeMap::new(),
+            );
+            (own.bound, own.registry_of, own.remote_reads)
+        };
+        let want = inputs("");
+        assert_eq!(
+            want.0,
+            BTreeMap::from([
+                (
+                    "git.other.example".to_string(),
+                    "git.other.example".to_string()
+                ),
+                (
+                    "gitlab.example.com".to_string(),
+                    "gitlab.example.com".to_string()
+                ),
+            ])
+        );
+        let registries: Vec<String> = want.1.iter().map(|(h, r)| format!("{h}={r}")).collect();
+        assert_eq!(registries, ["gitlab.example.com=registry.example.com"]);
+        let reads: Vec<&String> = want.2.hosts.keys().collect();
+        assert_eq!(reads, ["gitlab.example.com", "reads.example"]);
+        for hosts in [
+            "[\"git.other.example\"]",
+            "[\"evil.example.com\", \"reads.example\"]",
+            "[]",
+        ] {
+            let repo = format!("[plugins.gitlab-ci]\ngitlab-hosts = {hosts}\n");
+            assert_eq!(inputs(&repo), want, "{hosts}");
+        }
+    }
+
+    /// M-C.T34: the CI variables reach pin-core as the env map; the other
+    /// inputs are the project's config and the run's primary.
+    #[test]
+    fn ci_vars_mapped() {
+        let vars = [
+            ("CI", "true"),
+            ("GITLAB_CI", "true"),
+            ("CI_PROJECT_PATH", "g/p"),
+            ("CI_SERVER_HOST", "gitlab.example.com"),
+            ("CI_REGISTRY_IMAGE", "registry.example.com/g/p"),
+        ];
+        let map: BTreeMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let (run, eff) = effs("trust-ci", "own-path-api = true\n", "", &[], &[]);
+        let origin = remote("https://gitlab.example.com/g/p.git");
+        let (_, own) = trust_inputs(&eff, &run, Some(&origin), "gitlab.example.com", &map);
+        assert_eq!(own.ci, CiVars::from_vars(&map));
+        assert!(own.ci.gitlab_ci);
+        assert_eq!(
+            own.ci.registry_image.as_deref(),
+            Some("registry.example.com/g/p")
+        );
+        assert_eq!(own.origin, Some(origin));
+        assert_eq!(own.primary, "gitlab.example.com");
+        assert!(own.own_path_api);
+    }
+
+    /// M-C.T34, D211 (review M7): every host comparison is by `host_key`.
+    #[test]
+    fn host_keys_443() {
+        let (run, eff) = effs("trust-443", "", "", &[], &[]);
+        let at_443 = Remote {
+            host: "gitlab.example.com".into(),
+            port: Some(443),
+            path: "g/p".into(),
+        };
+        let none = BTreeMap::new();
+        let (trust, _) = trust_inputs(&eff, &run, Some(&at_443), "gitlab.example.com", &none);
+        assert_eq!(
+            trust.gitlab_server,
+            Some(("gitlab.example.com".into(), None))
+        );
+        let origin = remote("https://gitlab.example.com/g/p.git");
+        let (trust, _) = trust_inputs(&eff, &run, Some(&origin), "GitLab.Example.com:443", &none);
+        assert_eq!(
+            trust.gitlab_server,
+            Some(("gitlab.example.com".into(), None))
+        );
+        let (trust, _) = trust_inputs(&eff, &run, Some(&at_443), "gitlab.com", &none);
+        assert_eq!(trust.gitlab_server, None);
+        let global = gitlab_entry("gitlab.example.com:443", "token-env = \"T\"");
+        let (run, eff) = effs("trust-443-bound", &global, "", &[], &[]);
+        let (trust, own) = trust_inputs(&eff, &run, Some(&at_443), "gitlab.com", &none);
+        assert_eq!(
+            own.bound,
+            BTreeMap::from([("gitlab.example.com".into(), "gitlab.example.com:443".into())])
+        );
+        assert_eq!(
+            trust.gitlab_server,
+            Some(("gitlab.example.com".into(), None))
+        );
+    }
+
+    /// D213: a requested remote read is possible only with the gitlab-ci
+    /// plugin compiled in.
+    #[test]
+    fn api_built_follows_the_plugin() {
+        let (run, eff) = effs("trust-built", "", "", &[], &[]);
+        let (_, own) = trust_inputs(&eff, &run, None, "gitlab.com", &BTreeMap::new());
+        assert_eq!(own.api_built, cfg!(feature = "gitlab-ci"));
     }
 }

@@ -281,7 +281,16 @@ async fn run_mode(
     let projects::Preparation {
         prepared,
         config_errors,
-    } = projects::prepare(&projects, &mode, forced)?;
+    } = projects::prepare(
+        &projects,
+        &mode,
+        forced,
+        &projects::RunTrust {
+            run: &run_eff,
+            primary: &renv.gitlab.primary,
+            vars: &p.env,
+        },
+    )?;
     let ids = projects::union_ids(&prepared, &root, &run_plan);
     // No plugin to report a config error under: fatal, today's text.
     if let (None, Some((_, e))) = (ids.first(), config_errors.first()) {
@@ -310,7 +319,8 @@ async fn run_mode(
     );
     tune(&mut renv);
     // One context: the memo and the clients are the run's (P §5.9, D164).
-    let run_settings = projects::settings(&run_eff, &BTreeSet::new()).map_err(Fatal)?;
+    let run_trust = projects::trust_inputs(&run_eff, &run_eff, None, &renv.gitlab.primary, &p.env);
+    let run_settings = projects::settings(&run_eff, &BTreeSet::new(), run_trust).map_err(Fatal)?;
     let mut ctx = Ctx::for_run(run_settings, now_unix(), renv);
     let options = RunOptions {
         dry_run: run_eff.dry_run,
