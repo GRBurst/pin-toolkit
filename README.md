@@ -174,8 +174,8 @@ cargo install --locked --git https://github.com/GRBurst/pin-toolkit pin-toolkit
 2. Write the pins with `pin-toolkit`, then review them with `git diff`.
 3. In CI, fail while anything would still change: `pin-toolkit --check`
    (exit `1`; see [CI image](#ci-image)).
-4. Optional: a `.pin-toolkit.toml` at the git root narrows or extends what
-   is pinned (see [Configuration](#configuration)):
+4. Optional: a `.pin-toolkit.toml` at the project root (the git root) narrows
+   or extends what is pinned (see [Configuration](#configuration)):
 
    ```toml
    version = 1
@@ -190,9 +190,10 @@ cargo install --locked --git https://github.com/GRBurst/pin-toolkit pin-toolkit
    [Debugging](#debugging---debug)).
 
 Report paths are relative to the current directory. `files` globs and
-`.pin-toolkit.toml` itself are relative to the git root, wherever you run
-pin-toolkit; `ignore` patterns match references, not paths, so they do not
-depend on where you run it either.
+`.pin-toolkit.toml` itself are relative to the project root (the git root of
+the repository that holds the file, see [Projects](#projects)), wherever you
+run pin-toolkit; `ignore` patterns match references, not paths, so they do
+not depend on where you run it either.
 
 ## CI image
 
@@ -249,13 +250,16 @@ pin-toolkit config show [--origin]           # the effective configuration
 
 - `PATHS` — files or directories. Default: the current directory is
   walked (a subfolder walks only that subtree). `--repo-root` walks the
-  git root instead (the first ancestor of the current directory that
-  contains `.git`; else the current directory) and takes no paths:
+  project root instead (the first ancestor of the current directory that
+  contains `.git`, a directory or a file; else the current directory) and
+  takes no paths:
   `pin-toolkit --repo-root a.yml` exits `2` with
   `pin-toolkit: --repo-root takes no paths (it chooses where the walk starts)`.
   Paths are shown relative to the current directory (`../.gitlab-ci.yml`);
-  `files` globs match paths relative to the git root, and
-  `.pin-toolkit.toml` is read from the git root, in both cases. See [Which files are pinned](#which-files-are-pinned).
+  `files` globs match paths relative to the file's project root, and
+  `.pin-toolkit.toml` is read from the project root, in both cases (every
+  git repository the walk finds is its own project, see [Projects](#projects)).
+  See [Which files are pinned](#which-files-are-pinned).
 - A plugin subcommand must come **before** the paths:
   `pin-toolkit a.yml gitlab-ci` treats `gitlab-ci` as a path, so it is an
   all-plugins run that fails with `no plugin claims …` (exit `2`).
@@ -279,16 +283,16 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--min-age-days <N>` | with `--update`, skip candidates younger than N days (`0` = off; recommended `14`) |
 | `--accept-moved` | re-pin [moved tags](#moved-tags) this run even where the guard blocks them (`block` → `warn`; no env variable) |
 | `-v`, `--verbose` | also print quiet moved-tag notices on stderr (`pin-toolkit: note: …`); stdout is unchanged |
-| `--concurrency <N>` | max resolutions in flight per file (default and bounds: [Settings reference](#settings-reference)) |
+| `--concurrency <N>` | max resolutions in flight per file (default and bounds: [Settings reference](#settings-reference); every default: [`config show`](#config-show)) |
 | `--tag-list-pages <N>` | max pages per tag list (`limits.tag-list-pages`; default and bounds: [Settings reference](#settings-reference)) |
 | `--tag-list-mib <N>` | max MiB of all pages of one tag list (`limits.tag-list-mib`; default and bounds: [Settings reference](#settings-reference)) |
 | `--response-mib <N>` | max MiB per response body (`limits.response-mib`; default and bounds: [Settings reference](#settings-reference)) |
 | `--only <P,…>` | run only these plugins |
 | `--skip <P,…>` | do not run these plugins |
 | `--kind <P:K=on\|off>` | turn one kind on or off, repeatable (e.g. `--kind gitlab-ci:service=off`) |
-| `--config <FILE>` | repository config file (default: `.pin-toolkit.toml` at the git root); the [global config file](#global-config-file) is read separately |
+| `--config <FILE>` | repository config file for every project (default: each project's own `.pin-toolkit.toml` at its root); the [global config file](#global-config-file) is read separately |
 | `--no-config` | read neither the repository config nor the [global config file](#global-config-file) |
-| `--repo-root` | walk the git root instead of the current directory (takes no PATHS; see [Which files are pinned](#which-files-are-pinned)) |
+| `--repo-root` | walk the project root instead of the current directory (takes no PATHS; see [Which files are pinned](#which-files-are-pinned) and [Projects](#projects)) |
 | `--image-path <PATH>` | also pin the image-valued key at this dot path (gitlab-ci; repeatable; see [Pinning image inputs](#pinning-image-inputs-image-paths)) |
 | `--gitignore`, `--no-gitignore` | `--no-gitignore` also walks git-ignored files (`.gitignore`, `.git/info/exclude`, git's global excludes); `[walk] gitignore = false` and `PIN_TOOLKIT_GITIGNORE=false` do the same; `.ignore` files still hide |
 | `--gitlab-host <H>` | primary GitLab host (default: `PIN_TOOLKIT_GITLAB_HOST`, the global file's `gitlab-host` (ignored in CI), `GITLAB_URI`, `CI_SERVER_HOST`, `gitlab.com`; see [GitLab hosts and auth](#gitlab-hosts-and-auth)) |
@@ -333,28 +337,31 @@ and it accepts any explicit file. Usage and help texts always say
 ### Which files are pinned
 
 - **Walk start.** Without PATHS the walk starts at the current directory,
-  so from `ci/` only `ci/` is walked; `--repo-root` starts at the git root
-  instead. A directory passed as a path is walked the same way.
+  so from `ci/` only `ci/` is walked; `--repo-root` starts at the project
+  root instead. A directory passed as a path is walked the same way.
 - **Gitignore.** Inside a git repository `.gitignore`, `.git/info/exclude`
   and the user's global gitignore are honoured, so results can differ per
   machine. `[walk] gitignore = false` (global or repo file),
   `PIN_TOOLKIT_GITIGNORE=false` and `--no-gitignore` walk git-ignored files
-  too. A `.ignore` file is always honoured, so it is the escape hatch that
-  hides files whatever the gitignore setting.
+  too (the default is on: [`config show`](#config-show) prints every
+  default). A `.ignore` file is always honoured, so it is the escape hatch
+  that hides files whatever the gitignore setting.
 - **Ignored directories.** A walk that starts inside an ignored directory
   lists its files (you asked from there); deeper ignored paths stay hidden.
 - Hidden files are walked (`.gitlab-ci.yml`, `.gitlab/`); `.git` is
   skipped. Symlinks are not followed during a walk; a symlink passed
   explicitly is used as given.
 - **Globs.** Each walked file is matched against the `files` globs of
-  every enabled plugin, **relative to the git root** (also for an explicit
-  directory such as `ci/`). gitlab-ci defaults:
+  every enabled plugin, **relative to its project root** (the root of the
+  innermost git repository holding it; also for an explicit directory such
+  as `ci/`). gitlab-ci defaults (every default is in the block under
+  [`config show`](#config-show)):
   `.gitlab-ci.yml`, `**/*.gitlab-ci.yml`, `.gitlab/ci/**/*.yml`; `*` does
   not cross `/`, and `**/*.gitlab-ci.yml` also matches
-  `ci/.gitlab-ci.yml`. A directory outside the git root is matched
-  relative to its own git root, or to itself when it is in no repository;
-  an explicit file outside the git root likewise, relative to its
-  directory's git root, or to its directory.
+  `ci/.gitlab-ci.yml`. A file in another repository than the current one
+  (a directory outside it, a nested clone, an explicit file) is matched
+  relative to its own repository's root, or, in no repository, relative to
+  its loose root (see [Projects](#projects)).
 - **Walked files** nobody claims are ignored. A walked file claimed by two
   plugins is a per-file error (exit `2`; the other files still run):
   ``x.yml is claimed by p1 and p2 (narrow their `files` globs, or choose one: pin-toolkit <plugin> x.yml)``. `.gitlab/ci/values.yml` is one
@@ -374,16 +381,99 @@ and it accepts any explicit file. Usage and help texts always say
   line in an ignore file only warns, exit unaffected:
   `pin-toolkit: warning: .gitignore:3: …`.
 
+### Projects
+
+A **project** is a directory that holds a `.git` entry, a directory or a
+file (clones, submodules and worktrees included). Every file belongs to the
+innermost project above it, and one run handles all the projects it finds,
+each by its own rules:
+
+- **Globs and config per project.** `files` globs match paths relative to
+  the file's project root, and the project's own `.pin-toolkit.toml` (at its
+  root) applies to its files: its `[plugins.*]`, `[pin]` and `[moved-tags]`
+  settings. Run in a folder that holds several clones (`a/`, `b/`) and each
+  clone is pinned by its own globs and config; the files of a clone nested
+  in another (`a/vendor/c/`) are c's, not a's.
+- **Loose folders.** A file in no git repository belongs to a loose
+  project: the current directory when that is in no repository either and
+  the file is below it, else the directory that was walked (for an explicit
+  file, its own directory). The loose project's `.pin-toolkit.toml` is its
+  config.
+- **Explicit paths.** An explicit file is pinned with its own project's
+  config, wherever you run: `pin-toolkit ../b/.gitlab-ci.yml` uses b's.
+  `--repo-root` walks the current project from its root and finds the
+  projects nested below it.
+- **`--config`.** `--config FILE` and `PIN_TOOLKIT_CONFIG` replace every
+  project's file with one; `--no-config` reads none. A run names each
+  committed file they bypass, once.
+- **`walk.gitignore`.** One walk finds every project, with the value of the
+  project you started in (the one that holds the current directory). A
+  nested project whose own config sets a different value is not walked
+  again: one warning says so, e.g.
+  `pin-toolkit: warning: project c: walk.gitignore = false from its config does not apply in a run started in .; run inside it`.
+  Run pin-toolkit inside that project to apply its value.
+- **Hiding a folder.** A `.ignore` line (always honoured) hides a nested
+  clone or submodule: it is no project then. So does a `.gitignore` line
+  inside a git repository, unless `walk.gitignore = false` or
+  `--no-gitignore` walks ignored files. To stop one plugin in one project,
+  set `[plugins.<id>] run = false` in that project's own file.
+- **Config errors are per project.** A project's own `.pin-toolkit.toml`
+  that cannot be read, parsed or validated skips that project only: stderr
+  names the file once (`pin-toolkit: b/.pin-toolkit.toml: …`, never a
+  value), the other projects run, their rows are printed (the empty report
+  when there are none) and the run exits `2`. In `--json` the error is listed
+  under the first reported plugin's `errors` (no `line`) and the project
+  appears in `projects` with a zero summary. This holds for a nested clone or
+  submodule that holds no CI file too: a vendored repository whose
+  `.pin-toolkit.toml` is broken or newer than this pin-toolkit (a `version`
+  other than `1`) makes the run exit `2`. To skip the folder, list it in
+  `.ignore` (always honoured) or `.gitignore` (inside a git repository,
+  unless `walk.gitignore = false` or `--no-gitignore`); `--skip` does not
+  help, it selects plugins and the folder's config is still loaded. Errors
+  in the global config file, an env value, the command line and a file named
+  by `--config`/`PIN_TOOLKIT_CONFIG` stay fatal (exit `2`, stdout empty,
+  nothing written).
+- **Nested projects use their own guards.** A nested or vendored
+  repository's files are pinned under its own `[pin]` and `[moved-tags]`
+  settings, not yours. When they are weaker than the start project's, one
+  warning names the project and the keys, never a value, e.g.
+  `pin-toolkit: warning: project vendor/c: its config weakens pin.min-age-days compared with the start project .; its own config applies to its files`.
+  The keys are `pin.update-major`, `pin.min-age-days`, the
+  `pin.release-age-*` keys and `moved-tags.git-exact`, `image-exact`,
+  `floating` and `accept` (see [Guards](#guards-and-what-weakens-them)); a
+  project with nothing to pin is not compared, and `--config` gives every
+  project the same file.
+- **Who may configure a project (Unix).** A `.pin-toolkit.toml` is read only
+  when you or root own it, or when you or root own the `.git` entry of its
+  folder (git's `safe.directory` rule; a symlink another user made does not
+  count). Otherwise it is ignored with
+  `pin-toolkit: warning: {file}: not owned by you or root; ignored (…)`. In a
+  shared folder such as `/tmp` another user could plant a config that adds
+  `gitlab-hosts` or weakens guards. A file named with `--config` or
+  `PIN_TOOLKIT_CONFIG` is never checked: you chose it, so that is the way to
+  use a file someone else owns. Other platforms read the file.
+- **GitLab hosts.** A project's `gitlab-hosts` enable those hosts for that
+  project's files only. A host you bound in the global `[hosts]` keeps its
+  token for the lookups a project's files trigger there; a repository file
+  never adds a credential, and no token reaches a host that is not bound
+  (see [GitLab hosts and auth](#gitlab-hosts-and-auth)).
+- **Report.** With more than one project the human report adds one
+  `project {root}: {summary}` line per project after the total (see
+  [Report](#report)); a one-project run prints what it always did. JSON
+  gains `projects`.
+
 ### Report
 
 Human (stdout): one row per reference, the total summary line, then (when
-more than one plugin ran) one summary line per plugin, then `follow-up:`
+more than one plugin ran) one summary line per plugin, then (when more than
+one [project](#projects) reported) one line per project, then `follow-up:`
 lines (gitlab-ci has none):
 
 ```
 {file}:{line}  {plugin}:{kind}  {status}[ ({reason})]  {old} -> {new|-}  # {reference}
 pinned: N, ok: N, updated: N, skipped: N, unresolved: N
 {plugin}: pinned: N, ok: N, updated: N, skipped: N, unresolved: N
+project {root}: pinned: N, ok: N, updated: N, skipped: N, unresolved: N
 follow-up: {text}
 ```
 
@@ -419,7 +509,11 @@ JSON (`--json`, stdout), schema version 1:
       "errors": [ { "file": "bad.gitlab-ci.yml", "line": 2, "message": "invalid YAML: …" } ]
     }
   },
-  "follow_ups": []
+  "follow_ups": [],
+  "projects": [
+    { "root": ".", "group_files": [], "repo_file": null,
+      "summary": { "pinned": 1, "ok": 0, "updated": 0, "skipped": 0, "unresolved": 0 } }
+  ]
 }
 ```
 
@@ -436,6 +530,12 @@ JSON (`--json`, stdout), schema version 1:
 - `errors` are sorted by file, then line, whatever their origin (read,
   parse or write error, walk error, walked file claimed twice). A walk
   error is listed under the first enabled plugin.
+- `projects` lists the [projects](#projects) that had a file to pin or a
+  config error, in the order of `root` (shown relative to the current
+  directory). `repo_file` is the config file read (the named file with
+  `--config`), `null` for none, `--no-config` or an ignored file; `summary`
+  holds that project's counts; `group_files` stays empty until group config
+  files exist. `projects` is always present, `[]` when nothing was found.
 - Per-file errors also go to **stderr**, in both modes:
   `pin-toolkit: {file}:{line}: {message}` or `pin-toolkit: {file}: {message}`.
 - Moved-tag warnings and (with `-v`) notes go to stderr too, in both
@@ -452,8 +552,9 @@ JSON (`--json`, stdout), schema version 1:
 
 Exit `2` comes in two forms:
 
-- **Fatal, before the run:** a usage error, a config error (global or
-  repo config file, `GITLAB_URI` or `CI_SERVER_HOST`, env value,
+- **Fatal, before the run:** a usage error, a config error (the global
+  config file, the file named by `--config`/`PIN_TOOLKIT_CONFIG`,
+  `GITLAB_URI` or `CI_SERVER_HOST`, env value,
   `--kind`, `--gitlab-host`), an unusable `[hosts]` `ca-file`, an explicit
   path claimed by no or two plugins, a plugin that is requested
   (subcommand, alias, `--only`, `PIN_TOOLKIT_ONLY`) but not in this build
@@ -461,9 +562,10 @@ Exit `2` comes in two forms:
   `pin-toolkit: {message}`; **stdout is empty, also with `--json`**;
   nothing is written.
 - **Per-file:** a file that cannot be read, parsed or written, a walk
-  error, a walked file claimed twice. The file is recorded under
-  `plugins.<id>.errors`; the other files are still pinned and the report
-  is printed.
+  error, a walked file claimed twice, and a [project](#projects)'s own
+  `.pin-toolkit.toml` that cannot be read, parsed or validated (that
+  project is skipped). The file is recorded under `plugins.<id>.errors`;
+  the other files are still pinned and the report is printed.
 
 A file that is not valid YAML (e.g. a tab as block indentation) is a
 per-file error (`<path>:<line>: invalid YAML: …`); nothing in it is
@@ -541,6 +643,20 @@ changes come with it:
   value is no longer verified, and `--check` stays green for it (skipped
   rows do not fail it).
 
+**Behaviour changes (projects).** A run in a folder that holds several git
+repositories now pins each repository's files by its own `files` globs and
+its own `.pin-toolkit.toml`; before, the globs matched paths relative to the
+folder you ran in (so `a/.gitlab/ci/x.yml` was never claimed) and the nested
+configs were ignored. A nested clone or submodule inside your repository is
+now its own project too: its files follow its config (its guards, its
+errors), not the superproject's, and an explicit file uses its own project's
+config instead of the current repository's. Compare with
+`pin-toolkit --dry-run` before writing. Consequences (see
+[Projects](#projects)): a nested project's weaker guards warn, a broken
+nested config exits `2` even when the clone holds no CI file (hide the
+folder with `.ignore`), and a config file you do not own outside a git
+repository is ignored.
+
 ## Configuration
 
 Settings come from five layers, each overriding the one before:
@@ -553,14 +669,14 @@ all of the user's repositories (the HM module generates it).
 - Scalars: the highest layer that sets them wins. For lists and tables, see
   [Merge rules](#merge-rules).
 - The repo file is `--config FILE` if given, else `PIN_TOOLKIT_CONFIG`,
-  else `.pin-toolkit.toml` at the git root if it exists. A named file must
-  exist (`config file not found: …`); a file that cannot be read exits `2`
-  with `{path}: {error}`. `--no-config` reads neither the repo file nor
-  the global file; `--config`/`PIN_TOOLKIT_CONFIG` replace only the repo
-  path, the global file still applies. An explicit path outside the
-  current repository is pinned with the current repository's config —
-  its own `.pin-toolkit.toml`, if any, is not read; the global layer is
-  independent of the current directory.
+  else `.pin-toolkit.toml` at the project root if it exists, read for each
+  [project](#projects) separately. A named file must exist (`config file
+  not found: …`); a file that cannot be read exits `2` with
+  `{path}: {error}`. `--no-config` reads neither the repo file nor the
+  global file; `--config`/`PIN_TOOLKIT_CONFIG` replace only the repo path
+  (of every project), the global file still applies. An explicit file is
+  pinned with its own project's config, whichever repository that is; the
+  global layer is independent of the current directory.
 
 ### `.pin-toolkit.toml`
 
@@ -699,8 +815,10 @@ and a host key that is not a plain host
 
 ### `config show`
 
-`pin-toolkit config show` prints the effective configuration without
-walking the repository: the two config-file paths (or `none`), the
+`pin-toolkit config show` prints the effective configuration of the current
+directory's [project](#projects) without walking the repository: the two
+config-file paths (or `none`; a repo file the owner rule ignores is named by
+the same warning a run prints), the
 scalar settings, every plugin's settings (defaults included for
 compiled-in plugins; only set keys for plugins not in this build) and
 the `[hosts]` bindings. It prints environment-variable *names* from
@@ -1153,7 +1271,8 @@ with a short version of this section.
   `config show --origin` shows where each value came from.
 - `PIN_TOOLKIT_CONFIG`, `--config` and `--no-config` replace the repository
   file, guard settings included. When one of them bypasses an existing
-  `.pin-toolkit.toml` at the git root, a run says so once on stderr: the
+  `.pin-toolkit.toml` at a project root, a run says so once per file on
+  stderr: the
   variable or flag that chose (`--no-config`, else `--config`, else the
   variable), the file, and the guard keys for which the replacement (or no
   file) is weaker than that file, names only, e.g.
@@ -1162,6 +1281,11 @@ with a short version of this section.
   committed file that does not parse adds no keys.
 - A repository file is committed and reviewed with the code, so it cannot
   bind a credential or set the primary host.
+- Every [project](#projects) is pinned under its own repository file. A
+  nested or vendored repository with weaker guards than the one you started
+  in is named on stderr (names only), and a config file you do not own,
+  outside a git repository or in a folder whose `.git` you do not own, is
+  ignored with a warning.
 
 ### Debug output
 
@@ -1697,7 +1821,8 @@ includes (`job: include:`, `job: trigger: include:`); indented (job-level)
   request, even when `--gitlab-host` is also given (``GITLAB_URI: invalid GitLab host (expected [https://]name[:port][/path])``); like `CI_SERVER_HOST` it never carries
   `CI_JOB_TOKEN`; and like it, a URL under a relative URL root
   (`https://ex.com/gitlab`) makes `ex.com` the primary.
-- **Resolved hosts:** the primary plus `plugins.gitlab-ci.gitlab-hosts`;
+- **Resolved hosts:** the primary plus the `plugins.gitlab-ci.gitlab-hosts`
+  of the [project](#projects) the file belongs to (each project its own);
   components (either form) on other hosts are
   `skipped (host not enabled: …)`.
   `CI_SERVER_HOST` is not added implicitly when it is not the primary.
@@ -2046,7 +2171,7 @@ and on by default. The built kind is `values-image`; `chart-dependency`
 (Chart.yaml dependencies) and `helmfile-release` (helmfile) are planned and
 have no effect yet. `pin-toolkit helm` and the `pin-helm` alias run it alone.
 
-Default `files` (relative to the git root, as for every plugin):
+Default `files` (relative to the project root, as for every plugin):
 `**/values.yaml`, `**/values.yml`, `**/values[-.]*.yaml` and
 `**/values[-.]*.yml`, so `values-prod.yaml`, `values.prod.yml` and a
 vendored `charts/app/values.yaml` are read. Chart.yaml and helmfile files

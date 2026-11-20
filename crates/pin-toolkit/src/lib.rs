@@ -390,16 +390,19 @@ fn config_mode(
     Ok(())
 }
 
-/// D178: the warning for a loose root's config file the current user does
-/// not own (ignored), [`escape`]d; empty without one.
+/// D178, D182: the warning for a project's config file that neither the
+/// current user nor root owns while its folder has no `.git` entry of
+/// theirs (ignored), [`escape`]d; empty without one. One text for a loose
+/// folder and for a folder whose `.git` another user owns.
 fn foreign_warning(loaded: &config::Loaded) -> String {
     loaded
         .ignored_repo_file
         .as_deref()
         .map_or_else(String::new, |file| {
             format!(
-                "pin-toolkit: warning: {}: not owned by the current user; ignored \
-             (a config file outside a git repository must be)\n",
+                "pin-toolkit: warning: {}: not owned by you or root; ignored (a config \
+                 file is read only if you or root own it, or own the .git entry of its \
+                 folder)\n",
                 escape(file)
             )
         })

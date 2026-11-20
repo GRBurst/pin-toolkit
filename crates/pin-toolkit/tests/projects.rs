@@ -573,7 +573,9 @@ mod gitlab {
         assert!(f.registry.received_requests().await.unwrap().is_empty());
     }
 
-    const FOREIGN: &str = "pin-toolkit: warning: .pin-toolkit.toml: not owned by the current user; ignored (a config file outside a git repository must be)\n";
+    /// The D178/D182 warning, true for a loose folder and for a folder
+    /// whose `.git` another user owns (T17, orchestrator decision 4).
+    const FOREIGN: &str = "pin-toolkit: warning: .pin-toolkit.toml: not owned by you or root; ignored (a config file is read only if you or root own it, or own the .git entry of its folder)\n";
 
     /// Loose G holding a config ignoring `alpine*` and a CI file with it.
     fn foreign_tree(name: &str) -> std::path::PathBuf {
@@ -646,6 +648,7 @@ mod gitlab {
         std::fs::create_dir_all(g.join(".git")).unwrap();
         let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::Other).await;
         assert_eq!((out.code, out.stderr.as_str()), (0, FOREIGN));
+        assert!(!out.stderr.contains("outside a git repository"));
         assert_eq!(rows(&out.stdout), ["x.gitlab-ci.yml:1"]);
     }
 
