@@ -30,7 +30,7 @@ fn civil_to_days(y: i64, m: u32, d: u32) -> i64 {
 
 /// The UTC civil date of `unix` seconds as `YYYY-MM-DD` (the state
 /// file's `date`, D262): Hinnant's `civil_from_days`, the inverse of
-/// [`civil_to_days`].
+/// `civil_to_days`.
 pub fn iso_date(unix: i64) -> String {
     let z = unix.div_euclid(86_400) + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;

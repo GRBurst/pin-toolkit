@@ -287,10 +287,9 @@ pub fn in_config(m: &Remembered, allow: &[Entry], deny: &[Entry]) -> bool {
 }
 
 /// An origin in identity form (D251): `""` (a project without origin) or
-/// `host[:port]/path` with `host[:port]` already in
-/// [`host_key`](crate::registry_host::host_key) form (lowercase, no
-/// `:443`) and `path` a [`ProjectPath`](super::ProjectPath) (M-C's rules:
-/// no scheme, user, query, `%`, space, quote or control character).
+/// `host[:port]/path` with `host[:port]` already in [`host_key`] form
+/// (lowercase, no `:443`) and `path` a [`ProjectPath`] (M-C's rules: no
+/// scheme, user, query, `%`, space, quote or control character).
 pub fn valid_origin(s: &str) -> bool {
     if s.is_empty() {
         return true;
@@ -311,7 +310,7 @@ pub fn valid_root(p: &Path) -> bool {
         && p.components().collect::<PathBuf>().as_os_str() == p.as_os_str()
 }
 
-/// No [`is_unsafe`](crate::term::is_unsafe) character: required of a root
+/// No [`is_unsafe`] character: required of a root
 /// (the origin rules already exclude every unsafe character).
 pub fn printable(s: &str) -> bool {
     !s.chars().any(is_unsafe)
@@ -330,6 +329,137 @@ impl Identity {
         let root_ok = valid_root(&root) && root.to_str().is_some_and(printable);
         (root_ok && valid_origin(&origin)).then_some(Self { root, origin })
     }
+}
+
+/// Why an entry of the global `allow`/`deny` lists or of the state file is
+/// invalid (D270): the field and, for a list item, its index; never the
+/// value (K D125).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryErr {
+    Root,
+    Origin,
+    ReadsEmpty,
+    Read(usize),
+    ReadsDuplicate,
+    HostsEmpty,
+    Host(usize),
+    NeverLists,
+    Date,
+}
+
+/// A global `allow`/`deny` entry, validated (D251, D270, D271): the root
+/// [`valid_root`] and [`printable`]; the origin, when given,
+/// [`valid_origin`] (`""` included); `reads`, when given, non-empty, each a
+/// [`REMOTE_READ_SWITCHES`] name, no duplicate, stored in table order;
+/// `hosts`, when given, non-empty, each a valid [`host_key`], stored as
+/// the sorted, deduplicated key forms.
+pub fn parse_entry(
+    root: &str,
+    origin: Option<&str>,
+    reads: Option<&[String]>,
+    hosts: Option<&[String]>,
+) -> Result<Entry, EntryErr> {
+    if !(valid_root(Path::new(root)) && printable(root)) {
+        return Err(EntryErr::Root);
+    }
+    if origin.is_some_and(|o| !valid_origin(o)) {
+        return Err(EntryErr::Origin);
+    }
+    Ok(Entry {
+        root: PathBuf::from(root),
+        origin: origin.map(str::to_string),
+        reads: reads.map(reads_of).transpose()?,
+        hosts: hosts.map(hosts_of).transpose()?,
+    })
+}
+
+/// Non-empty, each a [`REMOTE_READ_SWITCHES`] name, no duplicate; table
+/// order.
+fn reads_of(r: &[String]) -> Result<Vec<String>, EntryErr> {
+    if r.is_empty() {
+        return Err(EntryErr::ReadsEmpty);
+    }
+    for (i, name) in r.iter().enumerate() {
+        if !REMOTE_READ_SWITCHES.iter().any(|s| s.name == name) {
+            return Err(EntryErr::Read(i));
+        }
+        if r[..i].contains(name) {
+            return Err(EntryErr::ReadsDuplicate);
+        }
+    }
+    Ok(REMOTE_READ_SWITCHES
+        .iter()
+        .filter(|s| r.iter().any(|n| n == s.name))
+        .map(|s| s.name.to_string())
+        .collect())
+}
+
+/// Non-empty, each a valid `host_key`; the sorted, deduplicated key forms.
+fn hosts_of(h: &[String]) -> Result<Vec<String>, EntryErr> {
+    if h.is_empty() {
+        return Err(EntryErr::HostsEmpty);
+    }
+    let keys = h
+        .iter()
+        .enumerate()
+        .map(|(i, x)| host_key(x).ok_or(EntryErr::Host(i)))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    Ok(keys.into_iter().collect())
+}
+
+/// A state-file entry, validated with [`parse_entry`]'s rules (D270): an
+/// [`Identity::new`] identity, an `always` with both lists, a `never`
+/// with neither ([`EntryErr::NeverLists`]), and `date` as `YYYY-MM-DD` in
+/// ASCII digits.
+pub fn parse_remembered(
+    root: &str,
+    origin: &str,
+    answer: Answer,
+    reads: Option<&[String]>,
+    hosts: Option<&[String]>,
+    date: &str,
+) -> Result<Remembered, EntryErr> {
+    let Some(id) = Identity::new(PathBuf::from(root), origin.to_string()) else {
+        let root_ok = valid_root(Path::new(root)) && printable(root);
+        return Err(if root_ok {
+            EntryErr::Origin
+        } else {
+            EntryErr::Root
+        });
+    };
+    let (reads, hosts) = match answer {
+        Answer::Always => (
+            reads_of(reads.unwrap_or_default())?,
+            hosts_of(hosts.unwrap_or_default())?,
+        ),
+        Answer::Never if reads.is_some() || hosts.is_some() => {
+            return Err(EntryErr::NeverLists);
+        }
+        Answer::Never => (Vec::new(), Vec::new()),
+    };
+    if !iso_date_shape(date) {
+        return Err(EntryErr::Date);
+    }
+    Ok(Remembered {
+        id,
+        answer,
+        reads,
+        hosts,
+        date: date.to_string(),
+    })
+}
+
+/// `YYYY-MM-DD` in ASCII digits (the shape only).
+fn iso_date_shape(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
 }
 
 #[cfg(test)]
@@ -1123,5 +1253,273 @@ mod tests {
             Identity::new(PathBuf::from(ROOT), identity_origin(&odd)),
             None
         );
+    }
+
+    /// One `parse_entry` row: label, root, origin, reads, hosts, outcome.
+    type EntryRow<'a> = (
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+        Option<Vec<String>>,
+        Option<Vec<String>>,
+        Result<Entry, EntryErr>,
+    );
+
+    #[test]
+    fn entry_validation() {
+        let ok = |origin: Option<&str>, reads: Option<&[&str]>, hosts: Option<&[&str]>| {
+            Ok(Entry {
+                root: PathBuf::from(ROOT),
+                origin: origin.map(str::to_string),
+                reads: reads.map(strings),
+                hosts: hosts.map(strings),
+            })
+        };
+        let own = Some(strings(&["own-path-api"]));
+        let host = Some(strings(&["gitlab.example.com"]));
+        let rows: Vec<EntryRow> = vec![
+            (
+                "all lists omitted",
+                ROOT,
+                None,
+                None,
+                None,
+                ok(None, None, None),
+            ),
+            (
+                "origin \"\"",
+                ROOT,
+                Some(""),
+                None,
+                None,
+                ok(Some(""), None, None),
+            ),
+            (
+                "all given",
+                ROOT,
+                Some(ORIGIN),
+                own.clone(),
+                host.clone(),
+                ok(
+                    Some(ORIGIN),
+                    Some(&["own-path-api"]),
+                    Some(&["gitlab.example.com"]),
+                ),
+            ),
+            (
+                "relative root",
+                "home/u/app",
+                None,
+                None,
+                None,
+                Err(EntryErr::Root),
+            ),
+            (
+                "trailing / root",
+                "/home/u/app/",
+                None,
+                None,
+                None,
+                Err(EntryErr::Root),
+            ),
+            (
+                "root with ESC",
+                "/home/u/a\u{1b}",
+                None,
+                None,
+                None,
+                Err(EntryErr::Root),
+            ),
+            (
+                "root with LF",
+                "/home/u/a\nb",
+                None,
+                None,
+                None,
+                Err(EntryErr::Root),
+            ),
+            (
+                "origin with user",
+                ROOT,
+                Some("u:tok@h/g/a"),
+                None,
+                None,
+                Err(EntryErr::Origin),
+            ),
+            (
+                "origin with scheme",
+                ROOT,
+                Some("https://gitlab.example.com/g/a"),
+                None,
+                None,
+                Err(EntryErr::Origin),
+            ),
+            (
+                "reads = []",
+                ROOT,
+                None,
+                Some(vec![]),
+                None,
+                Err(EntryErr::ReadsEmpty),
+            ),
+            (
+                "unknown read",
+                ROOT,
+                None,
+                Some(strings(&["own-path-ap"])),
+                None,
+                Err(EntryErr::Read(0)),
+            ),
+            (
+                "unknown second read",
+                ROOT,
+                None,
+                Some(strings(&["own-path-api", "api-includes"])),
+                None,
+                Err(EntryErr::Read(1)),
+            ),
+            (
+                "duplicate read",
+                ROOT,
+                None,
+                Some(strings(&["own-path-api", "own-path-api"])),
+                None,
+                Err(EntryErr::ReadsDuplicate),
+            ),
+            (
+                "hosts = []",
+                ROOT,
+                None,
+                None,
+                Some(vec![]),
+                Err(EntryErr::HostsEmpty),
+            ),
+            (
+                "host with space",
+                ROOT,
+                None,
+                None,
+                Some(strings(&["a b"])),
+                Err(EntryErr::Host(0)),
+            ),
+            (
+                "host with ESC",
+                ROOT,
+                None,
+                None,
+                Some(strings(&["h\u{1b}.example"])),
+                Err(EntryErr::Host(0)),
+            ),
+            (
+                "second host with scheme",
+                ROOT,
+                None,
+                None,
+                Some(strings(&["gitlab.example.com", "https://h.example"])),
+                Err(EntryErr::Host(1)),
+            ),
+            (
+                "host in key form",
+                ROOT,
+                None,
+                None,
+                Some(strings(&["GitLab.Example.com:443"])),
+                ok(None, None, Some(&["gitlab.example.com"])),
+            ),
+            (
+                "hosts sorted, deduplicated",
+                ROOT,
+                None,
+                None,
+                Some(strings(&["b.example", "a.example:8443", "B.example"])),
+                ok(None, None, Some(&["a.example:8443", "b.example"])),
+            ),
+            (
+                "the first error wins",
+                "rel",
+                Some("u@h/g/a"),
+                Some(vec![]),
+                Some(vec![]),
+                Err(EntryErr::Root),
+            ),
+        ];
+        for (label, root, origin, reads, hosts, want) in rows {
+            let got = parse_entry(root, origin, reads.as_deref(), hosts.as_deref());
+            assert_eq!(got, want, "{label}");
+        }
+    }
+
+    #[test]
+    fn remembered_validation() {
+        let own = strings(&["own-path-api"]);
+        let host = strings(&["gitlab.example.com"]);
+        let parse =
+            |root: &str,
+             origin: &str,
+             answer: Answer,
+             reads: Option<&[String]>,
+             hosts: Option<&[String]>,
+             date: &str| { parse_remembered(root, origin, answer, reads, hosts, date) };
+        let date = "2026-11-21";
+        let always = |reads, hosts| parse(ROOT, ORIGIN, Answer::Always, reads, hosts, date);
+        let never = |reads, hosts| parse(ROOT, ORIGIN, Answer::Never, reads, hosts, date);
+        let want_always = Remembered {
+            id: id(ROOT, ORIGIN),
+            answer: Answer::Always,
+            reads: own.clone(),
+            hosts: host.clone(),
+            date: date.into(),
+        };
+        assert_eq!(always(Some(&own), Some(&host)), Ok(want_always.clone()));
+        let keyed = strings(&["GitLab.example.com:443", "gitlab.example.com"]);
+        assert_eq!(always(Some(&own), Some(&keyed)), Ok(want_always));
+        assert_eq!(
+            never(None, None),
+            Ok(Remembered {
+                id: id(ROOT, ORIGIN),
+                answer: Answer::Never,
+                reads: vec![],
+                hosts: vec![],
+                date: date.into(),
+            })
+        );
+        assert_eq!(never(Some(&own), None), Err(EntryErr::NeverLists));
+        assert_eq!(never(None, Some(&host)), Err(EntryErr::NeverLists));
+        assert_eq!(always(Some(&own), None), Err(EntryErr::HostsEmpty));
+        assert_eq!(always(None, Some(&host)), Err(EntryErr::ReadsEmpty));
+        assert_eq!(always(Some(&own), Some(&[])), Err(EntryErr::HostsEmpty));
+        assert_eq!(always(Some(&[]), Some(&host)), Err(EntryErr::ReadsEmpty));
+        let bad_read = strings(&["own-path-api", "x"]);
+        assert_eq!(always(Some(&bad_read), Some(&host)), Err(EntryErr::Read(1)));
+        assert_eq!(
+            always(Some(&own), Some(&strings(&["a b"]))),
+            Err(EntryErr::Host(0))
+        );
+        for bad in [
+            "2026-1-1",
+            "2026-11-2x",
+            "2026-11-21 ",
+            "+026-11-21",
+            "2026/11/21",
+            "",
+        ] {
+            let got = parse(ROOT, ORIGIN, Answer::Never, None, None, bad);
+            assert_eq!(got, Err(EntryErr::Date), "{bad:?}");
+        }
+        let at = parse(
+            ROOT,
+            "u@gitlab.example.com/g/a",
+            Answer::Never,
+            None,
+            None,
+            date,
+        );
+        assert_eq!(at, Err(EntryErr::Origin));
+        for root in ["home/u/app", "/home/u/a\u{1b}"] {
+            let got = parse(root, "", Answer::Never, None, None, date);
+            assert_eq!(got, Err(EntryErr::Root), "{root:?}");
+        }
+        let loose = parse(ROOT, "", Answer::Never, None, None, date);
+        assert_eq!(loose.map(|m| m.id), Ok(id(ROOT, "")));
     }
 }
