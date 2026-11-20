@@ -23,8 +23,8 @@ use pin_core::diag::{Diagnostic, Diagnostics, Level, WarnClass, settle};
 use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::plugin::{DynPlugin, Selection};
-use pin_core::report::{ErrorEntry, Notice, Report, Summary};
-use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, TrustLine, now_unix, run};
+use pin_core::report::{ErrorEntry, Report, Summary};
+use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, now_unix, run};
 use pin_core::term::escape;
 
 use crate::cli::{Cli, Mode};
@@ -355,17 +355,11 @@ async fn run_mode(
     // D166: the reported projects, a config error's with a zero summary.
     let failed = config_errors.iter().map(|(pr, _)| pr.root.as_path());
     let mut reported: BTreeMap<&Path, Summary> = failed.map(|r| (r, Summary::default())).collect();
-    let mut trust = String::new();
     for pr in prepared {
         ctx.set_project(pr.settings);
         let routes = routes_of(&pr.plan, pr.routed.routes);
         let r = run(&routes, &ctx, options).await;
-        let lines = ctx.take_trust_lines();
-        trust.push_str(&trust_lines(
-            &pr.project.display,
-            lines,
-            run_eff.level() >= Level::Verbose,
-        ));
+        stderr::trust(&pr.project.display, ctx.take_trust_lines(), diag);
         if !routes.is_empty() {
             reported.insert(&pr.project.root, r.summary.clone());
         }
@@ -390,38 +384,16 @@ async fn run_mode(
         diag.warn(WarnClass::Config, None, None, notice.message());
     }
     report.projects = Some(projects::reports(&projects, reported));
+    // D237: every diagnostic is pushed before the output is rendered.
+    stderr::moved(&report, diag);
     out.stdout = if run_eff.json {
         report.to_json() + "\n"
     } else {
         report.render_human()
     };
-    let (notes, warnings) = moved_lines(&report, run_eff.level() >= Level::Verbose);
-    out.stderr.push_str(&notes);
-    out.stderr.push_str(&error_lines(&report));
-    out.stderr.push_str(&warnings);
-    out.stderr.push_str(&trust);
+    end.errors = error_lines(&report);
     out.code = report.exit_code(run_eff.check);
     Ok(())
-}
-
-/// D197 (P §11.2, PD50): a project's trust lines ([`escape`]d): an
-/// unknown own registry path that matters warns; the others are `-v`
-/// notes.
-fn trust_lines(display: &str, lines: Vec<TrustLine>, verbose: bool) -> String {
-    let text = |l: TrustLine| match l {
-        TrustLine::Unknown { reason, warn: true } => Some(format!(
-            "warning: own registry path of {display} unknown ({reason}); only \
-             trusted-registries count"
-        )),
-        TrustLine::Unknown { reason, .. } => {
-            verbose.then(|| format!("note: own registry path of {display} unknown ({reason})"))
-        }
-        TrustLine::Known { path, from } => {
-            verbose.then(|| format!("note: own registry path of {display}: {path} (from {from})"))
-        }
-    };
-    let line = |t: String| format!("pin-toolkit: {}\n", escape(&t));
-    lines.into_iter().filter_map(text).map(line).collect()
 }
 
 /// `config show` and `plugins`: the cwd project's configuration (any
@@ -617,29 +589,6 @@ fn error_lines(report: &Report) -> String {
         }
     }
     out
-}
-
-/// Moved-tag notices (D81), in report order: `-v` notes for quiet
-/// re-pins, warnings for warn re-pins (and unblocked bumps away from a moved tag),
-/// `pin-toolkit: {note|warning}: {file}:{line}: {reason}`, [`escape`]d.
-/// Stdout never depends on them.
-fn moved_lines(report: &Report, verbose: bool) -> (String, String) {
-    let (mut notes, mut warnings) = (String::new(), String::new());
-    for r in &report.results {
-        let Some(reason) = &r.reason else { continue };
-        let (to, level) = match r.notice {
-            Notice::Warn => (&mut warnings, "warning"),
-            Notice::Quiet if verbose => (&mut notes, "note"),
-            Notice::Quiet | Notice::Plain => continue,
-        };
-        to.push_str(&format!(
-            "pin-toolkit: {level}: {}:{}: {}\n",
-            escape(&r.file),
-            r.line,
-            escape(reason)
-        ));
-    }
-    (notes, warnings)
 }
 
 /// A fatal error for stderr: each line [`escape`]d (review M5 P1). A

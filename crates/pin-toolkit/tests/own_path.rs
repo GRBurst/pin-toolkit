@@ -241,7 +241,9 @@ async fn remote_switch_layers_run() {
     assert_eq!(out.stderr, note(" unknown (own-path-api = false)"));
 }
 
-/// Review L3: the trust lines follow the moved-tag lines.
+/// Review L3: the trust lines and the moved-tag lines, in one run. M-O.T21
+/// (R-ORDER): the trust note (a note) now comes before the moved-tag
+/// warning: notes, errors, then warnings.
 #[tokio::test]
 async fn trust_lines_after_moved_lines() {
     let reg = registry().await;
@@ -256,7 +258,7 @@ async fn trust_lines_after_moved_lines() {
     let moved = lines.iter().position(|l| l.contains("tag moved"));
     let trust = lines.iter().position(|l| l.contains("own registry path"));
     assert!(
-        matches!((moved, trust), (Some(m), Some(t)) if m < t),
+        matches!((moved, trust), (Some(m), Some(t)) if t < m),
         "{}",
         out.stderr
     );

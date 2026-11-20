@@ -203,6 +203,28 @@ async fn defaults_per_source_and_class() {
     assert_eq!(read(&root), repinned_text(SHA0));
 }
 
+/// T21 (D81, D221, D228): a warn-level move is a warning (class moved,
+/// file and line) printed after the run's error lines; at `-q` only the
+/// error line stays.
+#[tokio::test]
+async fn moved_warning_in_tail() {
+    let f = start_fakes().await;
+    let r = default_reasons();
+    let error = "pin-toolkit: a.gitlab-ci.yml:1: invalid YAML: mapping values are not \
+                 allowed in this context\n";
+    let scratch = |name: &str| {
+        let root = scratch(name, None);
+        write(&root, "a.gitlab-ci.yml", "a: b: c\n");
+        root
+    };
+    let out = run(&f, &scratch("moved-tail"), &[], &[]).await;
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    assert_eq!(out.stderr, format!("{error}{}", warning(2, &r.l2)));
+    let out = run(&f, &scratch("moved-tail-quiet"), &["-q"], &[]).await;
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    assert_eq!(out.stderr, error, "-q: the error line only");
+}
+
 /// A named run setting: flags and env variables.
 type Setting = (
     &'static str,
@@ -328,7 +350,7 @@ async fn accept_moved_repairs_then_check_is_clean() {
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     assert_eq!(
         out.stderr,
-        [&warning(2, &r.l2), &warning(7, &r.l7), ACCEPT_WEAKENS].concat()
+        [ACCEPT_WEAKENS, &warning(2, &r.l2), &warning(7, &r.l7)].concat()
     );
     assert!(
         human_row(&out.stdout, 7).contains(&format!("  pinned ({})  ", r.l7)),
@@ -544,7 +566,7 @@ async fn update_blocks_when_every_tag_moved() {
         out.stdout
     );
     assert!(
-        out.stderr.starts_with(&format!(
+        out.stderr.ends_with(&format!(
             "pin-toolkit: warning: .gitlab-ci.yml:1: {reason}\n"
         )),
         "{}",
@@ -700,8 +722,8 @@ async fn weakening_env_or_cli_warns() {
                 .collect();
             assert_eq!(got, want, "{name} json={json}: {}", out.stderr);
             assert!(
-                out.stderr.ends_with(&want.concat()),
-                "{name} json={json}: last on stderr: {}",
+                out.stderr.starts_with(&want.concat()),
+                "{name} json={json}: first on stderr: {}",
                 out.stderr
             );
             assert!(!out.stdout.contains("weakens"), "{name} json={json}");

@@ -2,8 +2,9 @@
 //! diagnostics settled once, filtered by the output level and rendered in
 //! one place.
 
-use pin_core::diag::{Diagnostic, Level, Severity, line};
-use pin_core::report::Report;
+use pin_core::diag::{Diagnostic, Diagnostics, Level, Severity, WarnClass, line};
+use pin_core::report::{Notice, Report};
+use pin_core::run::TrustLine;
 
 use crate::cli::Cli;
 
@@ -19,6 +20,49 @@ pub fn early_level(cli: &Cli) -> Level {
         Level::Verbose
     } else {
         Level::Default
+    }
+}
+
+/// Moved-tag notices (D81, P §17), in report order: a row with a warn
+/// notice is a warning (class moved), one with a quiet notice a note, both
+/// at the row's file and line with the row's reason as text. Stdout never
+/// depends on them.
+pub fn moved(report: &Report, diag: &Diagnostics) {
+    for r in &report.results {
+        let Some(reason) = &r.reason else { continue };
+        let (file, line) = (Some(r.file.clone()), Some(r.line));
+        match r.notice {
+            Notice::Warn => diag.warn(WarnClass::Moved, file, line, reason.clone()),
+            Notice::Quiet => diag.note(file, line, reason.clone()),
+            Notice::Plain => {}
+        }
+    }
+}
+
+/// D197 (P §11.2, PD50): a project's trust lines: an unknown own registry
+/// path that matters is a warning (class trust), the others are notes.
+pub fn trust(display: &str, lines: Vec<TrustLine>, diag: &Diagnostics) {
+    for line in lines {
+        match line {
+            TrustLine::Unknown { reason, warn: true } => {
+                let text = format!(
+                    "own registry path of {display} unknown ({reason}); only \
+                     trusted-registries count"
+                );
+                diag.warn(WarnClass::Trust, None, None, text);
+            }
+            TrustLine::Unknown { reason, .. } => {
+                diag.note(
+                    None,
+                    None,
+                    format!("own registry path of {display} unknown ({reason})"),
+                );
+            }
+            TrustLine::Known { path, from } => {
+                let text = format!("own registry path of {display}: {path} (from {from})");
+                diag.note(None, None, text);
+            }
+        }
     }
 }
 
