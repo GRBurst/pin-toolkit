@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use crate::registry_host::HostName;
 
 /// 40-hex lowercase commit SHA (M3 constraint 7): already pinned, accepted
@@ -72,6 +74,62 @@ pub fn parse_remote_url(url: &str) -> Option<Remote> {
         port: name.port().filter(|_| keep_port),
         path: path.to_string(),
     })
+}
+
+/// The `origin` remote of the repository at `root` (V VD24), read from the
+/// git config files only (no `git` call): `.git/config`, or for a worktree
+/// the common dir behind the `.git` file's `gitdir:` (absolute or relative
+/// to `root`) and its `commondir`. No `include`/`insteadOf` handling.
+pub fn origin(root: &Path) -> Option<Remote> {
+    let config = std::fs::read_to_string(config_dir(root)?.join("config")).ok()?;
+    parse_remote_url(&origin_url(&config)?)
+}
+
+/// `.git`, or the `gitdir:` of a `.git` file followed by its `commondir`.
+fn config_dir(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let gitdir = root.join(text.lines().next()?.strip_prefix("gitdir:")?.trim());
+    match std::fs::read_to_string(gitdir.join("commondir")) {
+        Ok(common) => Some(gitdir.join(common.trim())),
+        Err(_) => Some(gitdir),
+    }
+}
+
+/// The first `url` of the `[remote "origin"]` section (key case-insensitive,
+/// value trimmed and unquoted).
+fn origin_url(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in config.lines().map(str::trim) {
+        if let Some(header) = line.strip_prefix('[') {
+            in_origin = is_origin_header(header);
+        } else if in_origin
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("url")
+        {
+            let value = value.trim();
+            let value = value
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(value);
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+/// `remote "origin"]` (section name case-insensitive, subsection exact).
+fn is_origin_header(header: &str) -> bool {
+    header
+        .trim_end()
+        .strip_suffix(']')
+        .and_then(|h| h.split_once(char::is_whitespace))
+        .is_some_and(|(section, sub)| {
+            section.eq_ignore_ascii_case("remote") && sub.trim() == "\"origin\""
+        })
 }
 
 #[cfg(test)]
@@ -161,6 +219,78 @@ mod tests {
                 !shown.contains("seekrituser") && !shown.contains("seekrittok"),
                 "{url} -> {shown}"
             );
+        }
+    }
+
+    /// A fresh scratch dir under `$CARGO_MANIFEST_DIR/.tmp/`.
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp")
+            .join(format!("git-origin-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    const ORIGIN: &str = "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://gitlab.example.com/Group/App.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
+
+    #[test]
+    fn origin_reads_git_config() {
+        let want = remote("gitlab.example.com", None, "Group/App");
+
+        let plain = tmp("plain");
+        write(&plain.join(".git/config"), ORIGIN);
+        assert_eq!(origin(&plain), want);
+
+        let upstream = tmp("upstream");
+        write(
+            &upstream.join(".git/config"),
+            "[remote \"upstream\"]\n\turl = https://gitlab.example.com/g/a.git\n",
+        );
+        assert_eq!(origin(&upstream), None);
+
+        let quoted = tmp("quoted");
+        write(
+            &quoted.join(".git/config"),
+            "[Remote \"origin\"]\n\tURL = \"https://gitlab.example.com/Group/App.git\"\n",
+        );
+        assert_eq!(origin(&quoted), want);
+
+        let relative = tmp("worktree-relative");
+        write(&relative.join("main/.git/config"), ORIGIN);
+        write(
+            &relative.join("main/.git/worktrees/wt/commondir"),
+            "../..\n",
+        );
+        write(
+            &relative.join("wt/.git"),
+            "gitdir: ../main/.git/worktrees/wt\n",
+        );
+        assert_eq!(origin(&relative.join("wt")), want);
+
+        let absolute = tmp("worktree-absolute");
+        write(&absolute.join("main/.git/config"), ORIGIN);
+        write(
+            &absolute.join("main/.git/worktrees/wt/commondir"),
+            "../..\n",
+        );
+        let gitdir = absolute.join("main/.git/worktrees/wt");
+        write(
+            &absolute.join("wt/.git"),
+            &format!("gitdir: {}\n", gitdir.display()),
+        );
+        assert_eq!(origin(&absolute.join("wt")), want);
+
+        let none = tmp("none");
+        assert_eq!(origin(&none), None);
+
+        for dir in [plain, upstream, quoted, relative, absolute, none] {
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 }
