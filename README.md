@@ -283,7 +283,9 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--no-update-major` | do not allow a higher major version (undoes `--update-major`) |
 | `--min-age-days <N>` | with `--update`, skip candidates younger than N days (`0` = off; recommended `14`) |
 | `--accept-moved` | re-pin [moved tags](#moved-tags) this run even where the guard blocks them (`block` → `warn`; no env variable) |
-| `-v`, `--verbose` | also print quiet moved-tag notices on stderr (`pin-toolkit: note: …`); stdout is unchanged |
+| `-v`, `--verbose` | also print the notes on stderr (`pin-toolkit: note: …`: quiet moved tags, project and trust notes) and every site of the summary; stdout is unchanged |
+| `-q`, `--quiet` | print only the error lines on stderr, and hide `ok` and `skipped` rows on stdout (totals unchanged); not with `-v` (see [Verbosity and the summary](#verbosity-and-the-summary)) |
+| `--summary`, `--no-summary` | print (default) or do not print the end-of-run summary block on stderr (`summary`, `PIN_TOOLKIT_SUMMARY`) |
 | `--concurrency <N>` | max resolutions in flight per file (default and bounds: [Settings reference](#settings-reference); every default: [`config show`](#config-show)) |
 | `--tag-list-pages <N>` | max pages per tag list (`limits.tag-list-pages`; default and bounds: [Settings reference](#settings-reference)) |
 | `--tag-list-mib <N>` | max MiB of all pages of one tag list (`limits.tag-list-mib`; default and bounds: [Settings reference](#settings-reference)) |
@@ -310,7 +312,7 @@ empty list counts as not given. An unknown id exits `2`
 `--skip` too. `--only github-actions` in this build exits `2` with
 `plugin github-actions not in this build`; `pin-toolkit --only github-actions plugins` (or
 `PIN_TOOLKIT_ONLY=github-actions pin-toolkit plugins`) still lists, exit `0`, with
-`pin-toolkit: note: plugin github-actions not in this build (named by --only/PIN_TOOLKIT_ONLY; a run exits 2)`
+`pin-toolkit: warning: plugin github-actions not in this build (named by --only/PIN_TOOLKIT_ONLY; a run exits 2)`
 on stderr. On the command line, `--only`/`--skip`
 together with a plugin subcommand or alias exit `2`
 (`--only/--skip cannot be combined with a plugin subcommand`).
@@ -323,6 +325,74 @@ $ pin-toolkit --update --update-major
 .gitlab-ci.yml:4  gitlab-ci:service  updated  postgres:16 -> postgres:17@sha256:8083fbb2465d13d61f77932a49d1a1fde3c2b1a09f8e7d6c5b4a39281706f5e4  # postgres:16
 pinned: 0, ok: 0, updated: 2, skipped: 0, unresolved: 0
 ```
+
+### Verbosity and the summary
+
+Two streams carry output. **stdout** is the report (rows and totals, or
+`--json`); **stderr** carries notes, error lines, warnings and, with
+`--debug`, debug lines. The level only changes stderr: stdout and the exit
+code are the same at every level, and warnings never change the exit code.
+
+| Level | Set by | stdout | stderr |
+|---|---|---|---|
+| `quiet` | `-q`/`--quiet`, `PIN_TOOLKIT_VERBOSITY=quiet`, `verbosity = "quiet"` | rows `ok` and `skipped` not printed; totals unchanged | error lines only: no notes, no warnings, no summary |
+| `default` | nothing (the default) | every row | error lines, then the summary block (or the warnings when it is off) |
+| `verbose` | `-v`/`--verbose`, `PIN_TOOLKIT_VERBOSITY=verbose`, `verbosity = "verbose"` | every row | notes, error lines, the summary block with every site listed |
+| `debug` | `--debug` or `PIN_TOOLKIT_DEBUG` (wins over `verbosity`, whatever its value) | as `default` | as `verbose`, plus `pin-toolkit: debug: …` lines |
+
+- `-q` and `-v` together exit `2` (a clap usage error). `PIN_TOOLKIT_VERBOSITY`
+  takes `quiet`, `default` or `verbose`; any other value (`debug` too: use
+  `--debug`) exits `2` with `pin-toolkit: PIN_TOOLKIT_VERBOSITY: expected quiet,
+  default or verbose`, which does not repeat the value.
+- `verbosity` is a global-file, environment and command-line setting. A
+  repository `.pin-toolkit.toml` that sets it is an error (exit `2`).
+- Stderr order, always: debug lines (as they happen), notes, error lines,
+  then the summary block, or the warnings when the summary is off. Each
+  warning is printed once, even when several projects report it.
+- `warning:` marks something to check (configuration, trust, moved tags);
+  `note:` marks information that `-v` adds (see [Moved tags](#moved-tags)).
+
+**The summary block** (`summary`, default `true`; levels `default` and up)
+sums up what did not get pinned and why. It is printed at the end of a run
+when there is something to report: a `skipped` or `unresolved` row, a
+warning, or a variable pinned only in files that no pipeline here includes.
+A run with only `pinned` and `ok` rows and no warning prints no summary line.
+Sample block (a run with one unresolved row, one policy skip, one skip for
+pinning off and one unknown `PIN_TOOLKIT_*` variable):
+
+```console
+pin-toolkit: summary: 2 skipped, 1 unresolved, 1 warning
+pin-toolkit: summary: error: 1 unresolved (a lookup or internal step failed): .gitlab-ci.yml:6
+pin-toolkit: summary: policy: 1 skipped (the tool's rules leave this reference alone): .gitlab-ci.yml:4
+pin-toolkit: summary: off: 1 skipped (pinning off by configuration)
+pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_NOPE
+```
+
+- The header counts the `skipped` and `unresolved` rows and the warnings
+  (zeros are printed). Then one line per reason class that has rows, in the
+  order of the table below, with its count and its fixed explanation.
+- Sites are `file:line` of the rows; at `default` the first three are shown
+  and the rest as `… +n more`; at `verbose` and `debug` all. `off` has no sites.
+- The warnings come after the class lines, in their stderr form.
+
+| Class (`reason_class` in JSON) | Printed explanation |
+|---|---|
+| `moved` | a pinned tag now points to another digest or commit: possible supply-chain attack; verify the move, then re-run with --accept-moved |
+| `trust` | a trust guard blocked it: untrusted host or registry |
+| `follow` | an include could not be read, is not followed, or needs a remote read that is off |
+| `error` | a lookup or internal step failed |
+| `shared` | a variable is also read elsewhere |
+| `outside` | the definition is not in this run's files |
+| `unknown-value` | the value is not known before run time |
+| `frozen` | the definition is in a place the tool must not edit |
+| `policy` | the tool's rules leave this reference alone |
+| `off` | pinning off by configuration |
+
+Turn the block off with `--no-summary`, `PIN_TOOLKIT_SUMMARY=false` or
+`summary = false` (global file). Then the warnings alone are printed, after the
+error lines and once. `--summary` turns it on again (the last flag wins). The
+block is not printed by `config show`, `config check`, `config schema` or
+`plugins`, which print their warnings at the same level rules.
 
 ### Aliases
 
@@ -539,6 +609,7 @@ JSON (`--json`, stdout), schema version 1:
     }
   },
   "follow_ups": [],
+  "warnings": [],
   "projects": [
     { "root": ".", "group_files": [], "repo_file": null,
       "summary": { "pinned": 1, "ok": 0, "updated": 0, "skipped": 0, "unresolved": 0 } }
@@ -565,11 +636,23 @@ JSON (`--json`, stdout), schema version 1:
   `--config`), `null` for none, `--no-config` or an ignored file; `summary`
   holds that project's counts; `group_files` stays empty until group config
   files exist. `projects` is always present, `[]` when nothing was found.
+- `warnings` is always present, `[]` when there is nothing to report. Each
+  entry is `{"class", "file", "line", "message"}` with `file` and `line` only
+  when known; `class` is `config`, `trust`, `moved`, `follow` or `other`, and
+  `message` is the text without the `warning:` prefix. It lists the warnings
+  of stderr (same order, each once) and never notes or the summary. Quiet and
+  `--no-summary` do not change it.
+- A `skipped` or `unresolved` row has `reason_class`, one of the ten classes
+  of the [summary table](#verbosity-and-the-summary) (`moved`, `trust`,
+  `follow`, `error`, `shared`, `outside`, `unknown-value`, `frozen`, `policy`,
+  `off`). Other rows have no `reason_class`. `reason` keeps its text. These
+  keys are additive, so `schema_version` stays `1`.
 - Per-file errors also go to **stderr**, in both modes:
   `pin-toolkit: {file}:{line}: {message}` or `pin-toolkit: {file}: {message}`.
 - Moved-tag warnings and (with `-v`) notes go to stderr too, in both
-  modes: `pin-toolkit: note: {file}:{line}: {reason}` first, then the
-  per-file errors, then `pin-toolkit: warning: {file}:{line}: {reason}`.
+  modes: `pin-toolkit: note: {file}:{line}: {reason}` (notes first), then the
+  per-file errors, then the summary or `pin-toolkit: warning: {file}:{line}: {reason}`.
+  See [Verbosity and the summary](#verbosity-and-the-summary).
 
 ### Exit codes
 
@@ -741,6 +824,30 @@ New keys (`pin.style`, `pin.own`, `pin.rules`, `trusted-registries`,
 sets none of them behaves as before, apart from the origin warning above
 and the extra lines of `config show`.
 
+**Behaviour changes (M-O).** Verbosity, the end-of-run summary and JSON
+warnings arrive (see [Verbosity and the summary](#verbosity-and-the-summary)
+and [Report](#report)). What changes for an existing setup:
+
+- **Stderr order.** Stderr is settled once, at the end of the run: debug
+  lines, notes, error lines, then the summary (or the warnings). Warnings used
+  to be interleaved with the error lines of other files; now they come last.
+- **The summary is on by default.** A run with a skipped or unresolved row, or
+  with a warning, ends with the summary block on stderr. A script that reads
+  stderr line by line can set `summary = false` or pass `--no-summary`.
+- **Prefixes.** The unknown-environment-variable line and the `plugin … not in
+  this build` lines are `warning:` lines (`note:` before). The notice that a
+  plugin named by `--only` has `run = false` is a `warning:` line, printed
+  only when no project ran that plugin.
+- **`--debug` shows the verbose notes** (the `debug` level is above `verbose`).
+  `-v` also prints one `note: project …: group none; repo …` line per
+  project.
+- **JSON** gains top-level `warnings` (always present) and `reason_class` on
+  `skipped` and `unresolved` rows. No other key changes; `schema_version`
+  stays `1`, and stdout is the same at every level.
+- **New settings.** `-q`/`--quiet`, `verbosity` (`PIN_TOOLKIT_VERBOSITY` now
+  takes `quiet`), `summary` (`PIN_TOOLKIT_SUMMARY`, `--summary`,
+  `--no-summary`), and `PIN_TOOLKIT_DEBUG` is read once.
+
 ## Configuration
 
 Settings come from five layers, each overriding the one before:
@@ -822,7 +929,7 @@ A repository cannot set the primary GitLab host or the output format:
 `run = false` stops a plugin in all-plugins mode; `pin-toolkit <plugin>`
 still runs it. A table for a known plugin that is not in this build (and
 not `run = false`) prints one notice in all-plugins mode,
-`pin-toolkit: skipped (plugin helm not in this build)`, exit unaffected.
+`pin-toolkit: warning: skipped (plugin helm not in this build)`, exit unaffected.
 
 `ignore` patterns match a reference's key as a whole: `*` matches any run
 of characters (including `/` and none), `?` one character.
@@ -1082,7 +1189,7 @@ hosts."registry.example.com".ca-file = "/etc/ssl/certs/corp-ca.pem"  # global
 ```
 
 (An excerpt: the defaults of the other keys are omitted. Without `--origin`
-the `  # …` suffixes are omitted; the `# …` meta lines (`config.*`, `moved-tags.accept`, `verbosity`) stay comments.
+the `  # …` suffixes are omitted; the `# …` meta lines (`config.*`, `moved-tags.accept`) stay comments.
 Paths are shown relative to the current directory — in this example
 `$HOME` is the repository root itself.)
 
@@ -1285,7 +1392,7 @@ later layer is the higher one.
   plugin runs only if `--only` (when given) names it, `--skip` does not name it,
   **and** its `run` is not `false`. `--only` does not override `run = false`
   (the run says so once on stderr, exit unaffected:
-  `pin-toolkit: note: plugin gitlab-ci is named by --only/PIN_TOOLKIT_ONLY but plugins.gitlab-ci.run = false: nothing ran for it`),
+  `pin-toolkit: warning: plugin gitlab-ci is named by --only/PIN_TOOLKIT_ONLY but plugins.gitlab-ci.run = false: nothing ran for it`),
   and `--skip` wins over `--only`. If no plugin is left, the run does nothing
   and exits `0` (`pinned: 0, …`). To run a plugin with `run = false`, use its
   subcommand (`pin-toolkit gitlab-ci`): a subcommand or alias ignores `run` and
@@ -1315,7 +1422,7 @@ Every supported `PIN_TOOLKIT_*` variable is listed in the Env column of the
   `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN: expected allow or block`,
   `PIN_TOOLKIT_MOVED_TAGS_FLOATING: expected block, warn or quiet`,
   `PIN_TOOLKIT_RELEASE_AGE_UNDATED: expected unknown or commit-date`,
-  `PIN_TOOLKIT_VERBOSITY: expected default or verbose`,
+  `PIN_TOOLKIT_VERBOSITY: expected quiet, default or verbose`,
   ``PIN_TOOLKIT_GITLAB_HOST: invalid GitLab host (expected name[:port])``.
 - `--accept-moved` has no variable on purpose: set in CI, it would turn
   the moved-tag guard off for every pipeline (see [Moved tags](#moved-tags)).
@@ -1329,7 +1436,7 @@ Every supported `PIN_TOOLKIT_*` variable is listed in the Env column of the
   `pin-toolkit config show --origin` shows where each value came from.
 - Any other `PIN_TOOLKIT_*` variable only warns, exit unaffected
   (GitLab exports every CI/CD variable to the job):
-  `pin-toolkit: ignoring unknown environment variable PIN_TOOLKIT_VERSION`.
+  `pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_VERSION`.
 - `PIN_TOOLKIT_ONLY`/`PIN_TOOLKIT_SKIP` are **ignored** with a plugin
   subcommand or alias, so a CI-wide value cannot break `pin-ci`. In
   all-plugins mode an unknown id exits `2`, as on the CLI.
@@ -1754,6 +1861,16 @@ one line.
 | credential helper | `helper docker-credential-pass for registry.example.com: not found on PATH (absolute directories only)` |
 | unusable entry | `/home/me/.docker/config.json auths["registry.example.com"]: unusable entry` |
 | GitLab credentials | `creds gitlab gitlab.example.com: CI_JOB_TOKEN (JOB-TOKEN)` |
+| pinning decision | `policy .gitlab-ci.yml:2 gitlab-ci:image where=literal whose=- -> style=digest update=off major=off min-age-days=0 (defaults)` |
+
+- A `policy` line is printed once per reference that reaches the pinning
+  decision: the file as the report shows it and the line, the plugin and kind,
+  `where` and `whose` (`-` when not computed), the `style`, whether `update`
+  and `major` are on, `min-age-days`, and the rule that decided (`defaults`,
+  or the rule's name such as `pin.rules[0] in repo`). It shows no secret and no absolute path.
+- `--debug` is the `debug` level: it also prints the notes of `-v` (the
+  project notes and the moved-tag notes). See
+  [Verbosity and the summary](#verbosity-and-the-summary).
 
 - An `http` line names the **request** URL, before any redirect, without
   user info or fragment; every query value except `service`, `scope`,
@@ -2039,7 +2156,8 @@ rules = [
   The repository file is reviewed with the code and prints nothing;
   `pin-toolkit config show --origin` shows where each value came from.
 - **`-v`/`--verbose`** (or `PIN_TOOLKIT_VERBOSITY=verbose`) prints the
-  notes of quiet moves. stderr order: notes, per-file errors, warnings.
+  notes (quiet moves, project and trust notes) and every site of the summary.
+  See [Verbosity and the summary](#verbosity-and-the-summary).
   stdout never depends on `-v`.
 - **JSON**: every moved reason starts with `tag moved: `, whatever the
   action, so a consumer finds every move in `reason`.
