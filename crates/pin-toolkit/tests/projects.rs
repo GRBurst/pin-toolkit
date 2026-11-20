@@ -1250,6 +1250,47 @@ mod gitlab {
         assert_eq!(status(&out), "skipped", "{}", out.stdout);
     }
 
+    /// T38 L3 (security review probe t38-iso; `Ctx::set_project` resets
+    /// the own path per project): each project's derived own registry path
+    /// is its own. Both CI files name an image under g/a and one under g/c:
+    /// under `--pin own=off` a skips g/a and pins g/c, `vendor/c` the
+    /// reverse; one note per project.
+    #[tokio::test]
+    async fn own_path_per_project() {
+        let f = start_fakes().await;
+        let a = two_origins("proj-own-iso", "g/c", "alpine:3.20", false);
+        let ci = "a:\n  image: registry.gitlab.com/g/a/img:1.0\n\
+                  c:\n  image: registry.gitlab.com/g/c/img:1.0\n";
+        write(&a, ".gitlab-ci.yml", ci);
+        write(&a, "vendor/c/.gitlab-ci.yml", ci);
+        let out = run_group(&a, &OWN_OFF, &[], tune_gitlab_registry(&f)).await;
+        let note = |display: &str, path: &str| {
+            format!(
+                "pin-toolkit: note: own registry path of {display}: registry.gitlab.com/{path} \
+                 (from gitlab.com)\n"
+            )
+        };
+        assert!(out.stderr.contains(&note(".", "g/a")), "{}", out.stderr);
+        assert!(
+            out.stderr.contains(&note("vendor/c", "g/c")),
+            "{}",
+            out.stderr
+        );
+        let v = json(&out);
+        let skipped = |file: &str| {
+            let rows = rows_of(&v, file);
+            let skip = |r: &serde_json::Value| r[2] == "skipped";
+            rows.iter().map(skip).collect::<Vec<_>>()
+        };
+        assert_eq!(skipped(".gitlab-ci.yml"), [true, false], "{}", out.stdout);
+        assert_eq!(
+            skipped("vendor/c/.gitlab-ci.yml"),
+            [false, true],
+            "{}",
+            out.stdout
+        );
+    }
+
     /// T38 L2: a git config over 1 MiB (or not a regular file) is not
     /// read: no origin, one warning naming the project, never a value.
     #[tokio::test]
