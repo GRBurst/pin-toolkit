@@ -3,6 +3,7 @@
 //! data: no I/O, no environment.
 
 pub mod decide;
+pub mod own_path;
 pub mod project_path;
 pub mod trust;
 
@@ -13,6 +14,7 @@ use crate::registry_host::{HostName, canonical_host, public_match};
 use crate::run::{AgePolicy, Undated, UpdatePolicy};
 
 pub use decide::Policy;
+pub use own_path::{CiVars, OwnPath, OwnPathInputs, derive_own_path};
 pub use project_path::{PathPrefix, ProjectPath, RemoteReads};
 pub use trust::Trust;
 
