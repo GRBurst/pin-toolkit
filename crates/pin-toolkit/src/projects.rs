@@ -21,7 +21,7 @@ use pin_core::term::escape;
 use crate::Process;
 use crate::cli::{Cli, Mode};
 use crate::config::global::HostBinding;
-use crate::config::{self, Effective, Fatal, Loaded, RunConfig};
+use crate::config::{self, Decider, Effective, Fatal, Loaded, RunConfig};
 use crate::defaults;
 use crate::enable::{Plan, enable};
 use crate::known::compiled;
@@ -345,10 +345,11 @@ pub fn config_warnings(p: &Process, cli: &Cli, project: &Project, once: &mut Onc
 /// D177 (P §5.10, orchestrator M4(a)): a project other than the start
 /// (root `start_root`) with at least one route runs under its own guards;
 /// one warning per such project whose guard keys are weaker than the start
-/// project's (`run_eff` when its config failed); after it one warning per
-/// rule of its repository file weaker than the start project's value for
-/// the rule's subset (D210, [`config::rules_weaker`]). Keys only, never a
-/// value (D125); displays escaped.
+/// project's (`run_eff` when its config failed), base or per cell of the
+/// selector grid; after it one warning per rule of its repository file
+/// that decides a cell weaker than the start project's (D210, revised: T38
+/// M1, [`config::weaker_than_start`]). Keys only, never a value (D125);
+/// displays escaped.
 pub fn weaker_guards(
     projects: &[Project],
     prepared: &[Prepared],
@@ -375,12 +376,12 @@ pub fn weaker_guards(
                 keys.join(", ")
             )
         };
-        let base_keys = config::guards_weaker(&loaded.eff, base);
-        let base_line = (!base_keys.is_empty()).then(|| line("config".into(), base_keys));
-        let rules = config::rules_weaker(&loaded.eff, base).into_iter();
-        let rule_lines =
-            rules.map(|(i, keys)| line(format!("{}[{i}]", keys::name::PIN_RULES), keys));
-        base_line.into_iter().chain(rule_lines).collect()
+        let source = |d: Decider| match d {
+            Decider::Config => "config".to_string(),
+            Decider::Rule(i) => format!("{}[{i}]", keys::name::PIN_RULES),
+        };
+        let weaker = config::weaker_than_start(&loaded.eff, base).into_iter();
+        weaker.map(|(d, keys)| line(source(d), keys)).collect()
     };
     let lines = prepared.iter().flat_map(warnings);
     lines.map(|line| once.line(line)).collect()

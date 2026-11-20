@@ -1128,6 +1128,40 @@ mod gitlab {
         assert_eq!(out.stderr, want.concat());
     }
 
+    /// D210 (revised: T38 M1, security review probes t38-where/-what/
+    /// -absent): a start rule narrower than the nested rule, and a start
+    /// rule the nested project lacks, are judged per cell: the nested rule
+    /// and its config name the key, never a value; the rows differ as the
+    /// warning says.
+    #[tokio::test]
+    async fn rules_weaker_per_cell() {
+        let f = start_fakes().await;
+        let rule = |sel: &str| format!("version = 1\n[[pin.rules]]\n{sel}\nmin-age-days = 7\n");
+        let third = "version = 1\n[[pin.rules]]\nwhose = \"third-party\"\nmin-age-days = 0\n";
+        for (name, sel) in [
+            ("rules-where", "where = \"literal\""),
+            ("rules-what", "what = \"gitlab-ci\""),
+        ] {
+            let a = nested_rules(name, &rule(sel), third, true);
+            let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+            let want = [
+                weakens("pin.min-age-days"),
+                rule_weakens(0, "pin.min-age-days"),
+            ];
+            assert_eq!(out.stderr, want.concat(), "{name}");
+            assert!(!out.stderr.contains('7') && !out.stderr.contains("= 0"));
+            let v = json(&out);
+            let (start, nested) = (
+                rows_of(&v, ".gitlab-ci.yml"),
+                rows_of(&v, "vendor/c/.gitlab-ci.yml"),
+            );
+            assert_ne!(start[0][4], nested[0][4], "{name}: {start:?} {nested:?}");
+            let absent = nested_rules(&format!("{name}-absent"), &rule(sel), "version = 1\n", true);
+            let out = run_group(&absent, &UPDATE_JSON, &[], tune(&f)).await;
+            assert_eq!(out.stderr, weakens("pin.min-age-days"), "{name}");
+        }
+    }
+
     /// PT-P4 (P §5.1, PD1): a `.git` FILE (`gitdir: …`, a worktree or
     /// submodule) makes its folder a project: its own `.gitlab/ci` glob
     /// matches relative to b.

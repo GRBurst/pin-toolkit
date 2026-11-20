@@ -10,7 +10,8 @@ use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
 use pin_core::policy::{
-    PathPrefix, RegistryPrefix, RemoteReads, Rule, Settings, Style, What, Where, Whose,
+    PathPrefix, Policy, RegistryPrefix, RemoteReads, Rule, Settings, Style, Subject, What, Where,
+    Whose,
 };
 use pin_core::registry_host::{host_key, is_shared_saas};
 use pin_core::report::ErrorEntry;
@@ -803,47 +804,123 @@ pub fn guards_weaker(eff: &Effective, than: &Effective) -> Vec<&'static str> {
         .collect()
 }
 
-/// D210 (P §5.10, §F.18): `s` applies to every reference `r` selects:
-/// each selector `s` sets, `r` sets to the same value (`what = p` covers
-/// `p:k`).
-fn covers(s: &Rule, r: &Rule) -> bool {
-    let what = s.what.as_ref().is_none_or(|w| {
-        (r.what.as_ref())
-            .is_some_and(|x| x.plugin == w.plugin && (w.kind.is_none() || x.kind == w.kind))
-    });
-    let where_ = s.where_.is_none_or(|w| r.where_ == Some(w));
-    let whose = s.whose.is_none_or(|w| r.whose == Some(w));
-    what && where_ && whose
+/// The nested project's source that decided a value weaker than the start
+/// project's (D210, revised: T38 M1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Decider {
+    /// Its base settings or the defaults: D177's `its config`.
+    Config,
+    /// Its repository `pin.rules[{i}]` (the show index, D188).
+    Rule(u16),
 }
 
-/// D210 (T36a): the repo-layer rules of `eff` (a nested project) weaker
-/// than the `start` project's effective value for their subset (its
-/// defaults and every rule of any layer covering that subset): per rule
-/// its show index (`pin.rules[{i}]`, D188) and the keys of
-/// [`guards_weaker`], then `pin.style` for a `style = "off"` over a start
-/// style that is not off. Names only, never values (D125).
-pub fn rules_weaker(eff: &Effective, start: &Effective) -> Vec<(u16, Vec<&'static str>)> {
+/// Whether `set` sets the `[pin]` key `key` (a key [`weaker_than_start`]
+/// names; the moved-tag keys have no rules).
+fn sets(set: &Settings, key: &str) -> bool {
+    use keys::name::{
+        PIN_MIN_AGE_DAYS, PIN_RELEASE_AGE_RELEASES, PIN_RELEASE_AGE_UNDATED,
+        PIN_RELEASE_AGE_UNKNOWN, PIN_STYLE, PIN_UPDATE_MAJOR,
+    };
+    match key {
+        PIN_STYLE => set.style.is_some(),
+        PIN_UPDATE_MAJOR => set.update_major.is_some(),
+        PIN_MIN_AGE_DAYS => set.min_age_days.is_some(),
+        PIN_RELEASE_AGE_UNKNOWN => set.release_age_unknown.is_some(),
+        PIN_RELEASE_AGE_RELEASES => set.release_age_releases.is_some(),
+        PIN_RELEASE_AGE_UNDATED => set.release_age_undated.is_some(),
+        _ => false,
+    }
+}
+
+/// The policy a run builds from `eff` ([`crate::projects::settings`]),
+/// without trust: `whose` comes with each cell.
+fn cell_policy(eff: &Effective) -> Policy {
+    Policy::new(defaults::PIN, eff.rules.clone(), Default::default())
+}
+
+/// D210 (revised: T38 M1; D177 extended): where the nested project `eff`
+/// is weaker than the `start` project. The selector grid is finite: every
+/// compiled `plugin:kind` × [`Where::ALL`] × own/third-party. Per cell
+/// both projects' values come from the run's own fold ([`Policy::decide`]:
+/// defaults, then base settings and rules, closest layer first, then
+/// specificity); a key of [`guards_weaker`], or `pin.style` for an `off`
+/// over a start style that is not off, where the nested value is weaker,
+/// is named under the nested source that decided the cell: its
+/// repository rule ([`Decider::Rule`], show index), else its config
+/// ([`Decider::Config`], which also takes the D177 base keys of
+/// [`guards_weaker`], moved-tags included). Each (source, key) once, the
+/// keys in registry order after `pin.update-major`, `pin.style` last;
+/// `Config` first, then the rules by index. A project's rules are never
+/// judged against its own base. Names only, never values (D125).
+pub fn weaker_than_start(eff: &Effective, start: &Effective) -> Vec<(Decider, Vec<&'static str>)> {
+    let (nested_policy, start_policy) = (cell_policy(eff), cell_policy(start));
     // The show index counts every selector rule in precedence order, as
-    // `fold_rules` labels them.
-    let shown = eff.rules.iter().filter(|r| r.selectors() > 0).zip(0u16..);
-    let repo = shown.filter(|(r, _)| r.key.0 == RANK_REPO);
-    let judge = |(r, i): (&Rule, u16)| {
-        let mut l = start.clone();
-        (l.style, l.update) = (defaults::PIN.style, defaults::PIN.update);
-        for s in start.rules.iter().filter(|s| covers(s, r)) {
-            s.set.apply(&mut l.update);
-            l.style = s.set.style.unwrap_or(l.style);
+    // `fold_rules` labels them; only the repository's are named.
+    let mut shown = 0u16;
+    let rules: Vec<(&Rule, Option<u16>)> = (eff.rules.iter())
+        .map(|r| {
+            let index = (r.selectors() > 0).then(|| {
+                shown += 1;
+                shown - 1
+            });
+            (r, index.filter(|_| r.key.0 == RANK_REPO))
+        })
+        .collect();
+    let mut found: BTreeMap<Decider, Vec<&'static str>> = BTreeMap::new();
+    let mut add = |d: Decider, key: &'static str| {
+        let keys = found.entry(d).or_default();
+        if !keys.contains(&key) {
+            keys.push(key);
         }
-        let mut e = l.clone();
-        r.set.apply(&mut e.update);
-        e.style = r.set.style.unwrap_or(e.style);
+    };
+    for key in guards_weaker(eff, start) {
+        add(Decider::Config, key);
+    }
+    // Only the update policy differs between `l` and `e`: the moved-tag
+    // guard is not per cell (D177 judged it above).
+    let (mut l, mut e) = (start.clone(), start.clone());
+    let cells = crate::known::compiled().into_iter().flat_map(|p| {
+        let kinds = p.kinds().iter().map(move |k| (p.id(), k.id));
+        kinds.flat_map(|(plugin, kind)| {
+            Where::ALL.into_iter().flat_map(move |where_| {
+                [Whose::Own, Whose::ThirdParty].map(|whose| Subject {
+                    plugin,
+                    kind,
+                    where_,
+                    whose: Some(whose),
+                })
+            })
+        })
+    });
+    for cell in cells {
+        let (n, s) = (nested_policy.decide(&cell), start_policy.decide(&cell));
+        (e.update, l.update) = (n.update, s.update);
         let mut keys = guards_weaker(&e, &l);
-        if r.set.style == Some(Style::Off) && l.style != Style::Off {
+        if n.style == Style::Off && s.style != Style::Off {
             keys.push(keys::name::PIN_STYLE);
         }
-        (!keys.is_empty()).then_some((i, keys))
+        for key in keys {
+            let decided = rules
+                .iter()
+                .rev()
+                .find(|(r, _)| r.matches(&cell) && sets(&r.set, key));
+            add(
+                decided
+                    .and_then(|(_, i)| *i)
+                    .map_or(Decider::Config, Decider::Rule),
+                key,
+            );
+        }
+    }
+    let order = |k: &&str| {
+        let checks = GUARD_CHECKS.iter().map(|c| c.name);
+        let all = std::iter::once(keys::name::PIN_UPDATE_MAJOR).chain(checks);
+        all.chain([keys::name::PIN_STYLE]).position(|n| n == *k)
     };
-    repo.filter_map(judge).collect()
+    for keys in found.values_mut() {
+        keys.sort_by_key(order);
+    }
+    found.into_iter().collect()
 }
 
 /// The stderr warnings for env and CLI values that weaken a supply-chain
@@ -2773,6 +2850,7 @@ mod tests {
     }
 
     /// A rule with these selectors (key and label left to the fold).
+    #[cfg(feature = "gitlab-ci")]
     fn selected(what: Option<&str>, where_: Option<Where>, whose: Option<Whose>) -> Rule {
         let what = what.map(|w| What::parse(w).unwrap());
         rule_of(
@@ -2786,6 +2864,7 @@ mod tests {
     }
 
     /// A layer from `origin` with `base` settings and one `rule`.
+    #[cfg(feature = "gitlab-ci")]
     fn ruled(origin: Origin, base: Settings, rule: Option<(Rule, Settings)>) -> Layer {
         let spec = |(r, set): (Rule, Settings)| PinRuleSpec {
             what: r.what,
@@ -2809,52 +2888,73 @@ mod tests {
         }
     }
 
-    /// D210 (T36a, §F.18): `covers` is the subset test over the T3 grid; a
-    /// nested rule names the keys weaker than the start's value for its
-    /// subset; a rule setting exactly that value never weakens.
+    /// D210 (revised: T38 M1): per cell of the selector grid (compiled
+    /// `plugin:kind` × `Where::ALL` × own/third-party) a nested value weaker
+    /// than the start project's names the nested source that decided the
+    /// cell (its repo rule, else its config) and the key, each once; a
+    /// project's rules are never judged against its own base. The grid is
+    /// the compiled kinds: gitlab-ci's here.
     #[test]
-    fn rules_weaker_keys() {
-        let whats = [
-            None,
-            Some("gitlab-ci"),
-            Some("helm"),
-            Some("gitlab-ci:image"),
-            Some("gitlab-ci:include"),
-            Some("helm:image"),
-            Some("helm:include"),
-        ];
-        let wheres = std::iter::once(None).chain(Where::ALL.map(Some));
-        let whoses = [None, Some(Whose::Own), Some(Whose::ThirdParty)];
-        let mut grid = vec![];
-        for what in whats {
-            for where_ in wheres.clone() {
-                for whose in whoses {
-                    grid.push(selected(what, where_, whose));
-                }
-            }
+    #[cfg(feature = "gitlab-ci")]
+    fn weaker_than_start_per_cell() {
+        use keys::name::{
+            MOVED_TAGS_FLOATING, PIN_MIN_AGE_DAYS as AGE, PIN_RELEASE_AGE_UNKNOWN, PIN_STYLE,
+            PIN_UPDATE_MAJOR,
+        };
+        use {Decider::Config, Decider::Rule as R};
+        let age = |d| Settings {
+            min_age_days: Some(d),
+            ..Settings::NONE
+        };
+        let repo = |base, rule| Effective::fold(&[ruled(Origin::Repo, base, rule)]);
+        let none = || repo(Settings::NONE, None);
+        let third = || selected(None, None, Some(Whose::ThirdParty));
+        let nested = repo(Settings::NONE, Some((third(), age(0))));
+        // A start rule narrower than the nested one (review M1 (i)): the
+        // nested rule decides the third-party cells, its config the own
+        // ones; a start rule the nested project lacks (M1 (ii)).
+        let literal = selected(None, Some(Where::Literal), None);
+        for narrow in [literal, selected(Some("gitlab-ci"), None, None)] {
+            let start = repo(Settings::NONE, Some((narrow, age(7))));
+            let want = vec![(Config, vec![AGE]), (R(0), vec![AGE])];
+            assert_eq!(weaker_than_start(&nested, &start), want);
+            assert_eq!(weaker_than_start(&none(), &start), [(Config, vec![AGE])]);
+            assert_eq!(weaker_than_start(&start, &nested), vec![]);
         }
-        let mut subjects = vec![];
-        for (plugin, kind) in ["gitlab-ci", "helm"]
-            .iter()
-            .flat_map(|p| ["image", "include"].map(|k| (*p, k)))
-        {
-            for where_ in Where::ALL {
-                for whose in whoses {
-                    subjects.push(pin_core::policy::Subject {
-                        plugin,
-                        kind,
-                        where_,
-                        whose,
-                    });
-                }
-            }
-        }
-        for s in &grid {
-            for r in &grid {
-                let subset = subjects.iter().all(|x| !r.matches(x) || s.matches(x));
-                assert_eq!(covers(s, r), subset, "{s:?} {r:?}");
-            }
-        }
+        // Never against its own base; the start's rules never warn.
+        let own_base = repo(age(7), Some((third(), age(0))));
+        assert_eq!(weaker_than_start(&own_base, &none()), vec![]);
+        // `style = "off"` where the start's style is not off.
+        let off = Settings {
+            style: Some(Style::Off),
+            ..Settings::NONE
+        };
+        let include = selected(Some("gitlab-ci:include"), None, None);
+        let nested_off = repo(Settings::NONE, Some((include, off)));
+        assert_eq!(
+            weaker_than_start(&nested_off, &none()),
+            [(R(0), vec![PIN_STYLE])]
+        );
+        let wide = selected(Some("gitlab-ci"), None, None);
+        let start_off = repo(Settings::NONE, Some((wide, off)));
+        assert_eq!(weaker_than_start(&nested_off, &start_off), vec![]);
+        // The D177 base keys stay `Config`'s, moved-tags included, in
+        // registry order after `pin.update-major`.
+        let major = Settings {
+            update_major: Some(true),
+            ..Settings::NONE
+        };
+        let loose = Layer {
+            moved_floating: Some(MoveAction::Quiet),
+            ..ruled(Origin::Repo, major, None)
+        };
+        let strict = Layer {
+            moved_floating: Some(MoveAction::Block),
+            ..ruled(Origin::Repo, age(7), None)
+        };
+        let (loose, strict) = (Effective::fold(&[loose]), Effective::fold(&[strict]));
+        let want = vec![PIN_UPDATE_MAJOR, AGE, MOVED_TAGS_FLOATING];
+        assert_eq!(weaker_than_start(&loose, &strict), [(Config, want)]);
         // `release-age-unknown = "allow"` under a `block` start.
         let block = Settings {
             release_age_unknown: Some(AgePolicy::Block),
@@ -2864,13 +2964,13 @@ mod tests {
             release_age_unknown: Some(AgePolicy::Allow),
             ..Settings::NONE
         };
-        let third = selected(None, None, Some(Whose::ThirdParty));
-        let start = Effective::fold(&[ruled(Origin::Repo, block, None)]);
-        let nested = Effective::fold(&[ruled(Origin::Repo, block, Some((third, allow)))]);
-        let want = vec![(0, vec![keys::name::PIN_RELEASE_AGE_UNKNOWN])];
-        assert_eq!(rules_weaker(&nested, &start), want);
-        assert_eq!(rules_weaker(&start, &nested), vec![]);
-        // Property: a rule setting the start's value for its subset.
+        let start = repo(block, None);
+        let nested = repo(block, Some((third(), allow)));
+        let want = [(R(0), vec![PIN_RELEASE_AGE_UNKNOWN])];
+        assert_eq!(weaker_than_start(&nested, &start), want);
+        assert_eq!(weaker_than_start(&start, &nested), vec![]);
+        // Property: a rule setting the start's value for its cells is
+        // never named.
         for bits in 0u8..128 {
             let b = |i: u8| bits & (1 << i) != 0;
             let value = Settings {
@@ -2891,10 +2991,9 @@ mod tests {
                 }),
             };
             let own = selected(Some("helm"), None, Some(Whose::Own));
-            let start = Effective::fold(&[ruled(Origin::Repo, value, None)]);
-            let nested =
-                Effective::fold(&[ruled(Origin::Repo, Settings::NONE, Some((own, value)))]);
-            assert_eq!(rules_weaker(&nested, &start), vec![], "{value:?}");
+            let start = repo(value, None);
+            let got = weaker_than_start(&repo(Settings::NONE, Some((own, value))), &start);
+            assert!(got.iter().all(|(d, _)| *d == Config), "{value:?}: {got:?}");
         }
     }
 
