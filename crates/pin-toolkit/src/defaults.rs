@@ -9,6 +9,12 @@ use pin_core::keys;
 
 use crate::config::Verbosity;
 
+/// Registry host constants live in `pin_core::registry_host` (pin-core's
+/// trust code reads them); re-exported so every default is found here.
+pub use pin_core::registry_host::{
+    PUBLIC_GITLAB, PUBLIC_GITLAB_REGISTRY, PUBLIC_REGISTRIES, SHARED_SAAS_HOSTS,
+};
+
 /// `json` (keys row).
 pub const JSON: bool = false;
 /// `walk.gitignore`.
