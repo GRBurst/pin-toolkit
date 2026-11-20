@@ -83,3 +83,7 @@ required-features = ["oci", "test-support"]
 [[test]]
 name = "tls"
 required-features = ["oci", "gitlab", "test-support"]
+
+[[test]]
+name = "gitlab_remote_read"
+required-features = ["gitlab", "test-support"]

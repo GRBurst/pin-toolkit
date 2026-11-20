@@ -62,6 +62,22 @@ enum Lookup {
     Error(GitLabError),
 }
 
+/// The answer of a remote-read projects API request (P §9.11, D196).
+#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // Ctx asks from M-C.T31a
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectLookup {
+    /// A non-empty `container_registry_image_prefix`, as sent.
+    Prefix(String),
+    /// The field is empty, null or missing: the registry is off.
+    NoRegistry,
+    /// A 3xx: never followed (VD76).
+    Moved,
+    /// Any other non-2xx status.
+    Status(u16),
+    /// A transport or body error, terminal-escaped.
+    Failed(String),
+}
+
 /// A 200 body without a usable `commit.id` (plan GREEN detail).
 fn malformed() -> Lookup {
     Lookup::Error(GitLabError::Unresolved(
@@ -250,7 +266,16 @@ impl GitLabClient {
         tls: &crate::net::tls::Tls,
     ) -> Result<Self, String> {
         let http = crate::net::http::client(crate::net::http::Redirects::SameOrigin, tls)?;
-        Ok(Self {
+        Ok(Self::with_http(base_url, token, job_token, http))
+    }
+
+    fn with_http(
+        base_url: String,
+        token: Option<String>,
+        job_token: bool,
+        http: reqwest::Client,
+    ) -> Self {
+        Self {
             base_url,
             token,
             job_token,
@@ -258,7 +283,67 @@ impl GitLabClient {
             net: crate::net::http::Net::default(),
             limits: Limits::default(),
             cache: Arc::new(Mutex::new(HashMap::new())),
-        })
+        }
+    }
+
+    /// A one-off remote-read client (D196): the shared builder with
+    /// [`Redirects::Never`](crate::net::http::Redirects::Never); its
+    /// [`GitLabClient::project_registry_prefix`] caches nothing.
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // Ctx asks from M-C.T31a
+    pub(crate) fn remote_read(
+        base_url: String,
+        token: Option<String>,
+        job_token: bool,
+        tls: &crate::net::tls::Tls,
+    ) -> Result<Self, String> {
+        let http = crate::net::http::client(crate::net::http::Redirects::Never, tls)?;
+        Ok(Self::with_http(base_url, token, job_token, http))
+    }
+
+    /// [`GitLabClient::remote_read`] trusting the bundled roots only.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn try_remote_read(
+        base_url: String,
+        token: Option<String>,
+        job_token: bool,
+    ) -> Result<Self, String> {
+        Self::remote_read(
+            base_url,
+            token,
+            job_token,
+            &crate::net::tls::Tls::bundled()?,
+        )
+    }
+
+    /// `GET {base}/projects/{p.encoded()}` (base ends in `/api/v4`) with
+    /// this client's token: the project's `container_registry_image_prefix`.
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // Ctx asks from M-C.T31a
+    pub async fn project_registry_prefix(&self, p: &crate::policy::ProjectPath) -> ProjectLookup {
+        let failed = |e: String| ProjectLookup::Failed(crate::term::escape(&e).into_owned());
+        let url = format!("{}/projects/{}", self.base(), p.encoded());
+        let resp = match self.net.send(self.with_token(self.http.get(url))).await {
+            Ok(r) => r,
+            Err(e) => return failed(crate::net::http::transport_error(&e)),
+        };
+        let status = resp.status();
+        if status.is_redirection() {
+            return ProjectLookup::Moved;
+        }
+        if !status.is_success() {
+            return ProjectLookup::Status(status.as_u16());
+        }
+        let body = match self.body_capped(resp).await {
+            Ok(b) => b,
+            Err(e) => return failed(e),
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+            return failed("gitlab api: malformed response".to_string());
+        };
+        match value["container_registry_image_prefix"].as_str() {
+            Some(prefix) if !prefix.is_empty() => ProjectLookup::Prefix(prefix.to_string()),
+            _ => ProjectLookup::NoRegistry,
+        }
     }
 
     /// The tag-list and response caps of this client.
@@ -544,16 +629,7 @@ impl GitLabClient {
     /// [`GitLabClient::get_text`] plus the raw `x-next-page` header of a 2xx
     /// response (read before the body consumes it; M4b-2 tag-list paging).
     async fn get_page(&self, url: &str) -> Result<Option<(String, Option<String>)>, Lookup> {
-        let mut req = self.http.get(url);
-        if let Some(token) = &self.token {
-            let header_name = if self.job_token {
-                "JOB-TOKEN"
-            } else {
-                "PRIVATE-TOKEN"
-            };
-            req = req.header(header_name, token.as_str());
-        }
-        let mut resp = match self.net.send(req).await {
+        let resp = match self.net.send(self.with_token(self.http.get(url))).await {
             Ok(r) => r,
             Err(e) => {
                 return Err(Lookup::Error(GitLabError::Unresolved(format!(
@@ -589,26 +665,45 @@ impl GitLabClient {
             .get("x-next-page")
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
+        match self.body_capped(resp).await {
+            Ok(body) => Ok(Some((body, next))),
+            Err(e) => Err(Lookup::Error(GitLabError::Unresolved(e))),
+        }
+    }
+
+    /// `req` with this client's token: `JOB-TOKEN` for a job token, else
+    /// `PRIVATE-TOKEN`; none when anonymous.
+    fn with_token(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.token {
+            Some(token) if self.job_token => req.header("JOB-TOKEN", token.as_str()),
+            Some(token) => req.header("PRIVATE-TOKEN", token.as_str()),
+            None => req,
+        }
+    }
+
+    /// The body of `resp`, at most `limits.response-mib`; the error text
+    /// names the cap or the transport error.
+    async fn body_capped(&self, mut resp: reqwest::Response) -> Result<String, String> {
         let mut body = Vec::new();
         loop {
             match resp.chunk().await {
                 Ok(Some(c)) if body.len() + c.len() > self.limits.response_bytes() => {
-                    return Err(Lookup::Error(GitLabError::Unresolved(format!(
+                    return Err(format!(
                         "gitlab api: response larger than {} MiB (limits.response-mib)",
                         self.limits.response_mib
-                    ))));
+                    ));
                 }
                 Ok(Some(c)) => body.extend_from_slice(&c),
                 Ok(None) => break,
                 Err(e) => {
-                    return Err(Lookup::Error(GitLabError::Unresolved(format!(
+                    return Err(format!(
                         "gitlab api: network error: {}",
                         crate::net::http::transport_error(&e)
-                    ))));
+                    ));
                 }
             }
         }
-        Ok(Some((String::from_utf8_lossy(&body).into_owned(), next)))
+        Ok(String::from_utf8_lossy(&body).into_owned())
     }
 
     /// The base URL without a trailing slash (callers append paths).

@@ -39,6 +39,10 @@ pub(crate) enum Redirects {
     /// cross-origin 307/308 would re-send the body and is not followed.
     #[cfg_attr(not(feature = "oci"), allow(dead_code))] // only the registry uses it
     Token,
+    /// Remote reads (P §9.11, VD76): no redirect at all, not even to the
+    /// same origin; a 3xx is the answer.
+    #[cfg_attr(not(feature = "gitlab"), allow(dead_code))] // only GitLab uses it
+    Never,
 }
 
 /// Same origin: scheme, host and port (the known default when absent).
@@ -59,7 +63,10 @@ pub(crate) fn follow(
     status: u16,
     hops: usize,
 ) -> bool {
-    if hops > 10 || (prev.scheme() == "https" && next.scheme() != "https") {
+    if kind == Redirects::Never
+        || hops > 10
+        || (prev.scheme() == "https" && next.scheme() != "https")
+    {
         return false;
     }
     if same_origin(prev, next) {
@@ -69,6 +76,7 @@ pub(crate) fn follow(
         Redirects::Registry => matches!(status, 301..=303 | 307 | 308),
         Redirects::Token => (301..=303).contains(&status),
         Redirects::SameOrigin => same_host_upgrade(prev, next),
+        Redirects::Never => false,
     }
 }
 
@@ -181,12 +189,11 @@ pub(crate) fn refused_redirect(kind: Redirects, resp: &reqwest::Response) -> Str
 /// The client builder for registry and GitLab clients: the default timeout
 /// (`keys::DEFAULT_HTTP_TIMEOUT_SECS`), the redirect policy of `kind`, no
 /// `Referer` on a followed redirect, the run's TLS trust `tls` (F3). A build error is `"http client: {e}"`.
+/// [`Redirects::Never`] uses reqwest's `Policy::none()`: a 3xx is returned.
 pub(crate) fn client(kind: Redirects, tls: &Tls) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .use_preconfigured_tls(tls.rustls())
-        .timeout(Duration::from_secs(crate::keys::DEFAULT_HTTP_TIMEOUT_SECS))
-        .referer(false)
-        .redirect(reqwest::redirect::Policy::custom(move |a| {
+    let redirect = match kind {
+        Redirects::Never => reqwest::redirect::Policy::none(),
+        _ => reqwest::redirect::Policy::custom(move |a| {
             let prev = a.previous().last().cloned();
             match prev {
                 Some(p) if follow(kind, &p, a.url(), a.status().as_u16(), a.previous().len()) => {
@@ -196,7 +203,13 @@ pub(crate) fn client(kind: Redirects, tls: &Tls) -> Result<reqwest::Client, Stri
                 }
                 _ => a.stop(),
             }
-        }))
+        }),
+    };
+    reqwest::Client::builder()
+        .use_preconfigured_tls(tls.rustls())
+        .timeout(Duration::from_secs(crate::keys::DEFAULT_HTTP_TIMEOUT_SECS))
+        .referer(false)
+        .redirect(redirect)
         .build()
         .map_err(|e| format!("http client: {e}"))
 }
@@ -834,6 +847,27 @@ mod tests {
         assert!(client(Redirects::Registry).is_ok());
         assert!(client(Redirects::SameOrigin).is_ok());
         assert!(client(Redirects::Token).is_ok());
+        assert!(client(Redirects::Never).is_ok());
+    }
+
+    /// VD76: a remote-read client follows nothing, not even a same-origin
+    /// hop or the same-host https upgrade.
+    #[test]
+    fn never_follows() {
+        let a = "https://a:5000/api/v4/projects/g%2Fa";
+        for (prev, next) in [
+            (a, "https://a:5000/api/v4/projects/other%2Fa"),
+            (a, a),
+            (a, "https://b/x"),
+            ("http://a/x", "https://a/x"),
+        ] {
+            for status in [301, 302, 303, 307, 308] {
+                assert!(
+                    !follow(Redirects::Never, &u(prev), &u(next), status, 1),
+                    "{prev} -> {next} {status}"
+                );
+            }
+        }
     }
 
     /// N1: like reqwest's default `Limit(10)`, 10 redirects are followed
