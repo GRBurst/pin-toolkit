@@ -153,7 +153,7 @@ fn remote_read(i: &OwnPathInputs, key: &str, project: ProjectPath) -> OwnPath {
 }
 
 /// The origin's `host_key` form (`host[:port]`, `:443` already dropped).
-fn origin_key(origin: &Remote) -> String {
+pub(crate) fn origin_key(origin: &Remote) -> String {
     match origin.port {
         Some(p) => format!("{}:{p}", origin.host),
         None => origin.host.clone(),

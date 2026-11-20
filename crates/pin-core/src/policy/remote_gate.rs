@@ -3,7 +3,13 @@
 //! request, and the decision. Pure: no I/O, no environment, no terminal.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
+
+use super::ProjectPath;
+use super::own_path::origin_key;
+use crate::git::Remote;
+use crate::registry_host::host_key;
+use crate::term::is_unsafe;
 
 /// One remote-read switch and the text the prompt shows for it.
 #[derive(Debug, PartialEq, Eq)]
@@ -277,6 +283,52 @@ pub fn in_config(m: &Remembered, allow: &[Entry], deny: &[Entry]) -> bool {
         Answer::Never => deny
             .iter()
             .any(|e| entry_matches(e, &m.id, true) && e.reads.is_none() && e.hosts.is_none()),
+    }
+}
+
+/// An origin in identity form (D251): `""` (a project without origin) or
+/// `host[:port]/path` with `host[:port]` already in
+/// [`host_key`](crate::registry_host::host_key) form (lowercase, no
+/// `:443`) and `path` a [`ProjectPath`](super::ProjectPath) (M-C's rules:
+/// no scheme, user, query, `%`, space, quote or control character).
+pub fn valid_origin(s: &str) -> bool {
+    if s.is_empty() {
+        return true;
+    }
+    let Some((host, path)) = s.split_once('/') else {
+        return false;
+    };
+    host_key(host).as_deref() == Some(host) && ProjectPath::parse(path).is_some()
+}
+
+/// A root in identity form (D251, PD61): absolute and lexically
+/// normalised (no `.`, `..` or empty component, no trailing `/` except `/`
+/// itself). Lexical only: no file-system access.
+pub fn valid_root(p: &Path) -> bool {
+    p.is_absolute()
+        && p.components()
+            .all(|c| !matches!(c, Component::CurDir | Component::ParentDir))
+        && p.components().collect::<PathBuf>().as_os_str() == p.as_os_str()
+}
+
+/// No [`is_unsafe`](crate::term::is_unsafe) character: required of a root
+/// (the origin rules already exclude every unsafe character).
+pub fn printable(s: &str) -> bool {
+    !s.chars().any(is_unsafe)
+}
+
+/// The identity origin of a remote: `{host[:port]}/{path}` (D259). The
+/// result may still be invalid ([`valid_origin`]): [`Identity::new`] checks.
+pub fn identity_origin(r: &Remote) -> String {
+    format!("{}/{}", origin_key(r), r.path)
+}
+
+impl Identity {
+    /// `None` unless the root is [`valid_root`] and [`printable`] and the
+    /// origin is [`valid_origin`] (D251, D274).
+    pub fn new(root: PathBuf, origin: String) -> Option<Self> {
+        let root_ok = valid_root(&root) && root.to_str().is_some_and(printable);
+        (root_ok && valid_origin(&origin)).then_some(Self { root, origin })
     }
 }
 
@@ -956,5 +1008,120 @@ mod tests {
         for (label, m, allow, deny, want) in rows {
             assert_eq!(in_config(m, &allow, &deny), want, "{label}");
         }
+    }
+
+    #[test]
+    fn origin_shape() {
+        let rows = [
+            ("gitlab.example.com/g/a", true),
+            ("gitlab.example.com:8443/g/a", true),
+            ("gitlab.example.com/g/sub/a.b_c-d", true),
+            ("[::1]:8443/g/a", true),
+            ("", true),
+            ("https://gitlab.example.com/g/a", false),
+            ("u:tok@gitlab.example.com/g/a", false),
+            ("gitlab.example.com/g/a?x", false),
+            ("gitlab.example.com/g/a#x", false),
+            ("gitlab.example.com/g/%2e", false),
+            ("GitLab.example.com/g/a", false),
+            ("gitlab.example.com:443/g/a", false),
+            ("gitlab.example.com", false),
+            ("gitlab.example.com/", false),
+            ("gitlab.example.com/a", false),
+            ("gitlab.example.com/g/../a", false),
+            ("gitlab.example.com/g/a/", false),
+            ("gitlab.example.com/g/a b", false),
+            ("gitlab.example.com/g/\"a", false),
+            ("gitlab.example.com/g/${a}", false),
+            ("gitlab.example.com/g/\u{e4}", false),
+            ("gitlab.example.com/g/a\u{1b}", false),
+            ("gitlab.example.com/g/a\u{202e}", false),
+        ];
+        for (origin, want) in rows {
+            assert_eq!(valid_origin(origin), want, "{origin:?}");
+        }
+    }
+
+    #[test]
+    fn root_lexical() {
+        let rows = [
+            ("/home/u/a", true),
+            ("/", true),
+            ("/home/u/a b/\u{fc}", true),
+            ("a/b", false),
+            ("", false),
+            ("/home/u/../a", false),
+            ("/home/u/./a", false),
+            ("/home//u/a", false),
+            ("/home/u/a/", false),
+        ];
+        for (root, want) in rows {
+            assert_eq!(valid_root(Path::new(root)), want, "{root:?}");
+            let id = Identity::new(PathBuf::from(root), String::new());
+            assert_eq!(id.is_some(), want, "Identity::new({root:?})");
+        }
+        // Lexically valid, but not printable: no identity (D274).
+        for root in ["/home/u/a\nb", "/home/u/a\u{1b}[31m", "/home/u/\u{202e}a"] {
+            assert!(valid_root(Path::new(root)), "{root:?}");
+            assert!(!printable(root), "{root:?}");
+            assert_eq!(
+                Identity::new(PathBuf::from(root), String::new()),
+                None,
+                "{root:?}"
+            );
+        }
+        assert!(printable("/home/u/\u{fc}/\u{e4}"));
+        // Either invalid part refuses the identity.
+        assert_eq!(Identity::new(PathBuf::from(ROOT), "u@h/g/a".into()), None);
+        assert_eq!(
+            Identity::new(PathBuf::from(ROOT), ORIGIN.into()),
+            Some(id(ROOT, ORIGIN))
+        );
+    }
+
+    #[test]
+    fn identity_of_remote() {
+        let remote = |url: &str| {
+            crate::git::parse_remote_url(url).unwrap_or_else(|| panic!("{url} must parse"))
+        };
+        let rows = [
+            (
+                "https://u:tok@GitLab.Example.com:8443/g/a.git",
+                "gitlab.example.com:8443/g/a",
+            ),
+            (
+                "https://gitlab.example.com:443/g/sub/a",
+                "gitlab.example.com/g/sub/a",
+            ),
+            ("git@gitlab.example.com:g/a.git", "gitlab.example.com/g/a"),
+            (
+                "ssh://git@gitlab.example.com:2222/g/a.git",
+                "gitlab.example.com/g/a",
+            ),
+        ];
+        for (url, want) in rows {
+            let origin = identity_origin(&remote(url));
+            assert_eq!(origin, want, "{url}");
+            assert_eq!(
+                Identity::new(PathBuf::from(ROOT), origin),
+                Some(id(ROOT, want)),
+                "{url}"
+            );
+        }
+        let with_port = Remote {
+            host: "gitlab.example.com".into(),
+            port: Some(8443),
+            path: "g/a".into(),
+        };
+        assert_eq!(identity_origin(&with_port), "gitlab.example.com:8443/g/a");
+        // A path outside ProjectPath gives no identity (D274).
+        let odd = Remote {
+            path: "g/a%2e".into(),
+            ..with_port
+        };
+        assert_eq!(
+            Identity::new(PathBuf::from(ROOT), identity_origin(&odd)),
+            None
+        );
     }
 }
