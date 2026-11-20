@@ -1,14 +1,19 @@
-//! M-C.T31a (P §11.2, §F.8, §F.10; D190, D195, D197, D211): the derived own
-//! registry path through `Ctx`. One projects-API read per project at most
-//! (memoised), never a request when an offline step knows the path or a
-//! gate refuses; exactly one trust line per project. GitLab fakes are
-//! wiremock servers reached through `base_urls.gitlab`; their
-//! expectations are verified when they drop.
+//! M-C.T31a/T31b (P §11.2, §11.3, §F.8, §F.10; D190, D194, D195, D197,
+//! D211): the derived own registry path through `Ctx`, `whose` and trusted
+//! destinations. One projects-API read per project at most (memoised),
+//! never a request when an offline step knows the path, a gate refuses, an
+//! offline trust input matches or no rule needs `whose`; exactly one trust
+//! line per project. GitLab fakes are wiremock servers reached through
+//! `base_urls.gitlab`; their expectations are verified when they drop.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use pin_core::oci::ImageRef;
-use pin_core::policy::{CiVars, Location, OwnPathInputs, RegistryPrefix, RemoteReads};
+use pin_core::policy::{
+    BaseSettings, CiVars, Location, OwnPathInputs, Policy, RegistryPrefix, RemoteReads, Rule,
+    Settings, Style, Trust, What, Where, Whose,
+};
 use pin_core::run::{Ctx, ProjectSettings, ResolverEnv, TrustLine, UpdatePolicy};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -281,4 +286,170 @@ async fn origin_with_port() {
     let bound = [(with_port, "T1"), (PRIMARY, "T2")];
     let c = ctx(own, "gitlab.com", &none, &fakes, &bound);
     assert_eq!(c.own_registry_path().await, Ok(DERIVED.to_string()));
+}
+
+fn image(s: &str) -> Location {
+    Location::image(&ImageRef::parse(s).unwrap())
+}
+
+fn entry(s: &str) -> RegistryPrefix {
+    RegistryPrefix::parse_entry(s).unwrap()
+}
+
+/// A repo rule (rank 1) selecting `what` and `whose` with `set`.
+fn rule(what: Option<&str>, whose: Option<Whose>, set: Settings) -> Rule {
+    let what = what.map(|w| What::parse(w).unwrap());
+    let n = u8::from(what.is_some()) + u8::from(whose.is_some());
+    Rule {
+        what,
+        where_: None,
+        whose,
+        set,
+        key: (1, n, 0, 0),
+        label: "pin.rules[0] in repo".to_string(),
+    }
+}
+
+fn off() -> Settings {
+    Settings {
+        style: Some(Style::Off),
+        ..Settings::NONE
+    }
+}
+
+fn policy(rules: Vec<Rule>, trust: Trust) -> Policy {
+    let base = BaseSettings {
+        style: Style::Digest,
+        update: UpdatePolicy::for_tests(),
+    };
+    Policy::new(base, rules, Arc::new(trust))
+}
+
+/// A project on the primary whose own path needs the projects API.
+fn asking(server: &MockServer) -> Ctx {
+    let none = vars(&[]);
+    ctx(
+        inputs(ORIGIN, PRIMARY, &none),
+        PRIMARY,
+        &none,
+        &[(PRIMARY, server)],
+        &[],
+    )
+}
+
+#[tokio::test]
+async fn trusted_destination_excludes_pin_own() {
+    // PT-C20 core: `pin.own` makes an image own, never a trusted
+    // destination; trusted-registries and the derived path do both.
+    let ci = vars(&[
+        ("GITLAB_CI", "true"),
+        ("CI_PROJECT_PATH", "Group/App"),
+        ("CI_SERVER_HOST", PRIMARY),
+        ("CI_REGISTRY_IMAGE", DERIVED),
+    ]);
+    let trust = Trust {
+        registries: vec![entry("registry.example.com/trusted")],
+        own_extra: vec![entry("registry.example.com/team")],
+        ..Trust::default()
+    };
+    let c = ctx(inputs(ORIGIN, PRIMARY, &ci), PRIMARY, &ci, &[], &[])
+        .with_policy(policy(vec![], trust));
+    let team = image("registry.example.com/team/app:1.0");
+    assert_eq!(c.whose(Some(&team)).await, Whose::Own);
+    assert!(!c.trusted_destination(&team).await);
+    for ours in [
+        "registry.example.com/trusted/app:1.0",
+        "registry.example.com/group/app/x:1.0",
+    ] {
+        assert_eq!(c.whose(Some(&image(ours))).await, Whose::Own, "{ours}");
+        assert!(c.trusted_destination(&image(ours)).await, "{ours}");
+    }
+    let other = image("registry.example.com/other/app:1.0");
+    assert_eq!(c.whose(Some(&other)).await, Whose::ThirdParty);
+    assert!(!c.trusted_destination(&other).await);
+}
+
+#[tokio::test]
+async fn ours_gitlab_server_core() {
+    // PT-C19: a component on the project's (bound) GitLab server is own
+    // and trusted; without that server, or on gitlab.com, neither.
+    let none = vars(&[]);
+    let component = Location::project(PRIMARY, "group/components");
+    let server = Trust {
+        gitlab_server: Some((PRIMARY.to_string(), None)),
+        ..Trust::default()
+    };
+    let saas = Trust {
+        gitlab_server: Some(("gitlab.com".to_string(), None)),
+        ..Trust::default()
+    };
+    let cases = [
+        (server, component.clone(), true),
+        (Trust::default(), component, false),
+        (
+            saas,
+            Location::project("gitlab.com", "group/components"),
+            false,
+        ),
+    ];
+    for (trust, l, ours) in cases {
+        let c = ctx(OwnPathInputs::default(), PRIMARY, &none, &[], &[])
+            .with_policy(policy(vec![], trust));
+        let whose = if ours { Whose::Own } else { Whose::ThirdParty };
+        assert_eq!(c.whose(Some(&l)).await, whose, "{l:?}");
+        assert_eq!(c.trusted_destination(&l).await, ours, "{l:?}");
+        assert_eq!(c.take_trust_lines(), vec![], "{l:?}");
+    }
+}
+
+#[tokio::test]
+async fn whose_offline_first() {
+    // A trusted-registries or pin.own match never asks the projects API.
+    let server = fake(prefix(DERIVED), 0).await;
+    let trust = Trust {
+        registries: vec![entry("registry.example.com/trusted")],
+        own_extra: vec![entry("registry.example.com/team")],
+        ..Trust::default()
+    };
+    let c = asking(&server).with_policy(policy(vec![], trust));
+    let trusted = image("registry.example.com/trusted/app:1.0");
+    assert_eq!(c.whose(Some(&trusted)).await, Whose::Own);
+    assert!(c.trusted_destination(&trusted).await);
+    let team = image("registry.example.com/team/app:1.0");
+    assert_eq!(c.whose(Some(&team)).await, Whose::Own);
+    assert_eq!(c.take_trust_lines(), vec![]);
+}
+
+#[tokio::test]
+async fn no_whose_rule_no_request() {
+    // D194, review M6: without a rule that needs `whose` for the decided
+    // plugin/kind, no request and no trust line.
+    let unmatched = image("registry.example.com/group/app/x:1.0");
+    let update = Settings {
+        update: Some(true),
+        ..Settings::NONE
+    };
+    let rule_sets = [
+        vec![rule(Some("gitlab-ci:include"), None, off())],
+        vec![rule(Some("helm"), Some(Whose::Own), update)],
+    ];
+    for rules in rule_sets {
+        let server = fake(prefix(DERIVED), 0).await;
+        let c = asking(&server).with_policy(policy(rules, Trust::default()));
+        let d = c
+            .decide("gitlab-ci", "image", Where::Literal, Some(&unmatched))
+            .await;
+        assert_eq!(d.style, Style::Digest);
+        assert_eq!(c.take_trust_lines(), vec![]);
+    }
+    // Control: a `whose` rule for the kind asks once; the image under the
+    // derived path is own.
+    let server = fake(prefix(DERIVED), 1).await;
+    let rules = vec![rule(Some("gitlab-ci:image"), Some(Whose::Own), off())];
+    let c = asking(&server).with_policy(policy(rules, Trust::default()));
+    let d = c
+        .decide("gitlab-ci", "image", Where::Literal, Some(&unmatched))
+        .await;
+    assert_eq!(d.style, Style::Off);
+    assert_eq!(c.take_trust_lines().len(), 1);
 }

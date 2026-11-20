@@ -865,8 +865,14 @@ impl Ctx {
         self.own_path = tokio::sync::OnceCell::new();
     }
 
+    /// `l` may receive pushes as ours (P §11.3): `pin.own` alone never
+    /// makes a destination trusted (PT-C20).
+    pub async fn trusted_destination(&self, l: &Location) -> bool {
+        let trust = self.policy.trust();
+        trust.ours(l, None) || (is_registry(l) && trust.ours(l, self.derived().await))
+    }
+
     /// The current project's derived own registry path (P §11.2, D195).
-    #[allow(dead_code)] // `whose` reads it from M-C.T31b
     async fn derived(&self) -> Option<&RegistryPrefix> {
         self.derivation().await.as_ref().ok()
     }
@@ -992,12 +998,18 @@ impl Ctx {
         })
     }
 
-    /// Whose the reference at `loc` is: own per the trust inputs (offline),
-    /// `ThirdParty` without a location.
+    /// Whose the reference at `loc` is: own per the offline trust inputs
+    /// first, then, for a registry location, the derived own registry path
+    /// (D194); `ThirdParty` without a location.
     pub async fn whose(&self, loc: Option<&Location>) -> Whose {
-        match loc {
-            Some(l) if self.policy.trust().own(l, None) => Whose::Own,
-            _ => Whose::ThirdParty,
+        let Some(l) = loc else {
+            return Whose::ThirdParty;
+        };
+        let trust = self.policy.trust();
+        if trust.own(l, None) || (is_registry(l) && trust.own(l, self.derived().await)) {
+            Whose::Own
+        } else {
+            Whose::ThirdParty
         }
     }
 
@@ -1576,6 +1588,11 @@ fn mark_invalid(findings: &mut [Finding], text: &str) {
             unresolve(f, if invalid { INVALID } else { OVERLAP });
         }
     }
+}
+
+/// Only registry locations consult the derived own registry path.
+fn is_registry(l: &Location) -> bool {
+    l.kind == crate::policy::LocationKind::Registry
 }
 
 fn known_line(prefix: RegistryPrefix, from: &'static str) -> Derived {
