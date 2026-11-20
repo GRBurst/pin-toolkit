@@ -466,6 +466,19 @@
     "limits": {
       "$ref": "#/$defs/LimitsTable"
     },
+    "trust-gitlab-registry": {
+      "default": false,
+      "description": "Trust the whole container registry of a self-managed GitLab host (never gitlab.com)",
+      "type": "boolean",
+      "x-pin-class": "trust",
+      "x-pin-env": "PIN_TOOLKIT_TRUST_GITLAB_REGISTRY",
+      "x-pin-flags": [],
+      "x-pin-layers": [
+        "global",
+        "env"
+      ],
+      "x-pin-merge": "last"
+    },
     "trusted-registries": {
       "default": [],
       "description": "Registry prefixes host[:port][/path] that are ours: they may receive text from followed files and count as own",

@@ -98,6 +98,8 @@ struct GlobalFile {
     limits: Option<LimitsTable>,
     #[serde(rename = "trusted-registries")]
     trusted_registries: Option<Vec<String>>,
+    #[serde(rename = "trust-gitlab-registry")]
+    trust_gitlab_registry: Option<bool>,
 }
 
 /// The structure of the global file (`config schema --global`, D115).
@@ -225,6 +227,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         gitignore: file.walk.and_then(|w| w.gitignore),
         hosts,
         trusted_registries,
+        trust_gitlab_registry: file.trust_gitlab_registry,
         tag_list_pages: check("tag-list-pages", limits.tag_list_pages, MAX_TAG_LIST_PAGES)?,
         tag_list_mib: check("tag-list-mib", limits.tag_list_mib, MAX_LIMIT_MIB)?,
         response_mib: check("response-mib", limits.response_mib, MAX_LIMIT_MIB)?,

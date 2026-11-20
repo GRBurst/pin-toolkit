@@ -235,7 +235,7 @@ fn joined(highest_first: &[Origin]) -> String {
 
 /// The `config show` text: `config.*`, `pin.*`, `moved-tags.*`,
 /// `concurrency`, `walk.gitignore`, `json`, `verbosity`,
-/// `trusted-registries`, `limits.*`,
+/// `trusted-registries`, `trust-gitlab-registry`, `limits.*`,
 /// `gitlab-host` (`primary`, the host the run would use: it may come from
 /// `GITLAB_URI`/`CI_SERVER_HOST`), `plugins.*`, then `hosts.*`; with
 /// `origin`, each line ends with its origin.
@@ -313,6 +313,12 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
         .collect();
     let layers = origins_of(&l.layers, |x| !x.trusted_registries.is_empty());
     out.push(name::TRUSTED_REGISTRIES, list(&trusted), joined(&layers));
+    let trust_gitlab = at(|x| x.trust_gitlab_registry.is_some());
+    out.push(
+        name::TRUST_GITLAB_REGISTRY,
+        e.trust_gitlab_registry,
+        trust_gitlab,
+    );
     let (lim, n) = (&e.limits, &e.net);
     // `[limits]`: the caps and the network knobs (the same field names in
     // `Layer` and in `Limits`/`NetSettings`).
@@ -549,6 +555,7 @@ mod tests {
                 "json = false",
                 "# verbosity = \"default\"",
                 "trusted-registries = []",
+                "trust-gitlab-registry = false",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
@@ -611,6 +618,7 @@ mod tests {
                 "json = true",
                 "# verbosity = \"default\"",
                 "trusted-registries = []",
+                "trust-gitlab-registry = false",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
@@ -907,6 +915,7 @@ mod tests {
                 "json = false  # default",
                 "# verbosity = \"default\"  # default",
                 "trusted-registries = []  # default",
+                "trust-gitlab-registry = false  # default",
                 "limits.tag-list-pages = 1000  # default",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 32  # default",
@@ -1076,6 +1085,7 @@ mod tests {
                 "json = true  # global",
                 "# verbosity = \"verbose\"  # env",
                 "trusted-registries = []  # default",
+                "trust-gitlab-registry = false  # default",
                 "limits.tag-list-pages = 2000  # global",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 16  # env",

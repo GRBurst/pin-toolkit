@@ -1483,3 +1483,34 @@ async fn trusted_registries_errors() {
         format!("pin-toolkit: --trusted-registry[1] {public}\n")
     );
 }
+
+/// M-C.T23 (P §11.4, §11.6): `trust-gitlab-registry` is a global and env
+/// key, off by default; a repository cannot set it.
+#[tokio::test]
+async fn trust_gitlab_registry_layers() {
+    let root = repo("trust-gitlab-registry");
+    let show = ["pin-toolkit", "config", "show", "--origin"];
+    let line = |out: &pin_toolkit::Output| show_line(out, "trust-gitlab-registry");
+    let out = run_in(&root, &show, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let want = "trust-gitlab-registry = false  # default";
+    assert_eq!(line(&out).as_deref(), Some(want));
+    let env = [("PIN_TOOLKIT_TRUST_GITLAB_REGISTRY", "true")];
+    let out = run_in(&root, &show, &env).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let want = "trust-gitlab-registry = true  # env";
+    assert_eq!(line(&out).as_deref(), Some(want));
+    let xdg = global_file(&root, "version = 1\ntrust-gitlab-registry = true\n");
+    let out = run_in(&root, &show, &[("XDG_CONFIG_HOME", xdg.as_str())]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let want = "trust-gitlab-registry = true  # global";
+    assert_eq!(line(&out).as_deref(), Some(want));
+    let got = show_with_repo(
+        "trust-gitlab-registry-repo",
+        "version = 1\ntrust-gitlab-registry = true\n",
+    )
+    .await;
+    let want = "pin-toolkit: .pin-toolkit.toml: `trust-gitlab-registry` is a global-only key; \
+                it is not allowed in a repository config\n";
+    assert_eq!(got, (2, String::new(), want.to_string()));
+}

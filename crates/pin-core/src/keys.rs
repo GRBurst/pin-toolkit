@@ -192,6 +192,7 @@ pub mod name {
     pub const HOSTS_PASSWORD_ENV: &str = "hosts.<host>.password-env";
     pub const HOSTS_CA_FILE: &str = "hosts.<host>.ca-file";
     pub const TRUSTED_REGISTRIES: &str = "trusted-registries";
+    pub const TRUST_GITLAB_REGISTRY: &str = "trust-gitlab-registry";
     pub const PIN_STYLE: &str = "pin.style";
     pub const PIN_UPDATE: &str = "pin.update";
     pub const PIN_UPDATE_MAJOR: &str = "pin.update-major";
@@ -513,6 +514,15 @@ pub static KEYS: &[Key] = &[
     .flags(&["--trusted-registry"])
     .class(Class::Trust)
     .merge(Merge::Concat),
+    Key::new(
+        name::TRUST_GITLAB_REGISTRY,
+        Kind::Bool,
+        Dflt::Bool(false),
+        GE,
+        "Trust the whole container registry of a self-managed GitLab host (never gitlab.com)",
+    )
+    .env("PIN_TOOLKIT_TRUST_GITLAB_REGISTRY")
+    .class(Class::Trust),
     Key::new(
         name::PIN_STYLE,
         Kind::Enum(&["digest", "off"]),
@@ -892,6 +902,7 @@ mod tests {
         "hosts.<host>.password-env",
         "hosts.<host>.ca-file",
         "trusted-registries",
+        "trust-gitlab-registry",
         "pin.style",
         "pin.update",
         "pin.update-major",
@@ -976,10 +987,11 @@ mod tests {
             "PIN_TOOLKIT_RETRY_BUDGET_SECS",
             "PIN_TOOLKIT_RETRY_AFTER_MAX_SECS",
             "PIN_TOOLKIT_TRUSTED_REGISTRIES",
+            "PIN_TOOLKIT_TRUST_GITLAB_REGISTRY",
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 29);
+        assert_eq!(want.len(), 30);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 

@@ -73,6 +73,8 @@ pub const GITLAB_HOST: &str = env_of(name::GITLAB_HOST);
 pub const GITIGNORE: &str = env_of(name::WALK_GITIGNORE);
 /// `trusted-registries` as a comma list (P §11.2).
 pub const TRUSTED_REGISTRIES: &str = env_of(name::TRUSTED_REGISTRIES);
+/// `trust-gitlab-registry` (P §11.4).
+pub const TRUST_GITLAB_REGISTRY: &str = env_of(name::TRUST_GITLAB_REGISTRY);
 /// `[moved-tags]` class settings (D81); `--accept-moved` has no env twin.
 pub const MOVED_TAGS_GIT_EXACT: &str = env_of(name::MOVED_TAGS_GIT_EXACT);
 pub const MOVED_TAGS_IMAGE_EXACT: &str = env_of(name::MOVED_TAGS_IMAGE_EXACT);
@@ -203,6 +205,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         skip: list(vars, SKIP),
         gitlab_host,
         trusted_registries,
+        trust_gitlab_registry: boolean(vars, TRUST_GITLAB_REGISTRY)?,
         ..Layer::default()
     })
 }

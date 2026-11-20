@@ -63,6 +63,10 @@ pub const PIN_OWN: &[&str] = &[];
 /// `RegistryPrefix` (test).
 pub const TRUSTED_REGISTRIES: &[&str] = &[];
 
+/// `trust-gitlab-registry` (P §11.4): off; when on, the whole registry
+/// host of a self-managed GitLab's derived own path is ours.
+pub const TRUST_GITLAB_REGISTRY: bool = false;
+
 /// `moved-tags.git-exact`.
 pub const MOVED_GIT_EXACT: MoveAction = MoveAction::Block;
 /// `moved-tags.image-exact`.
@@ -168,6 +172,10 @@ mod tests {
             ),
             (name::PIN_OWN, empty_or_unset(PIN_OWN)),
             (name::TRUSTED_REGISTRIES, empty_or_unset(TRUSTED_REGISTRIES)),
+            (
+                name::TRUST_GITLAB_REGISTRY,
+                Dflt::Bool(TRUST_GITLAB_REGISTRY),
+            ),
             (
                 name::MOVED_TAGS_GIT_EXACT,
                 Dflt::Str(MOVED_GIT_EXACT.as_str()),

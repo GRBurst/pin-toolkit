@@ -1049,6 +1049,7 @@ rules = [
                 "hosts",
                 "json",
                 "limits",
+                "trust-gitlab-registry",
                 "trusted-registries"
             ])
         );

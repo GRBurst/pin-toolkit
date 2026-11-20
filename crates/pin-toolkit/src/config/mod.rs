@@ -120,6 +120,8 @@ pub struct Layer {
     /// `trusted-registries` (global, env, CLI; P §11.2): concatenated in
     /// layer order (empty = unset).
     pub trusted_registries: Vec<RegistryPrefix>,
+    /// `trust-gitlab-registry` (global, env; P §11.4).
+    pub trust_gitlab_registry: Option<bool>,
     pub dry_run: Option<bool>,
     pub check: Option<bool>,
     pub only: Option<Vec<String>>,
@@ -243,6 +245,9 @@ pub struct Effective {
     /// `trusted-registries`: the built-in entries, then global ++ env ++
     /// CLI (P §11.2; the derived own path is added per project).
     pub trusted_registries: Vec<RegistryPrefix>,
+    /// `trust-gitlab-registry`: a self-managed GitLab's whole registry
+    /// host is ours (P §11.4; never a public host).
+    pub trust_gitlab_registry: bool,
     /// `dry_run ∨ check`.
     pub dry_run: bool,
     pub check: bool,
@@ -322,6 +327,9 @@ impl Effective {
                 let built_in = defaults::TRUSTED_REGISTRIES.iter().filter_map(entry);
                 built_in.chain(acc.trusted_registries).collect()
             },
+            trust_gitlab_registry: acc
+                .trust_gitlab_registry
+                .unwrap_or(defaults::TRUST_GITLAB_REGISTRY),
             dry_run: acc.dry_run.unwrap_or(false) || check,
             check,
             only: acc.only,
@@ -507,6 +515,7 @@ impl Layer {
         over(&mut self.verbosity, &h.verbosity);
         self.trusted_registries
             .extend(h.trusted_registries.iter().cloned());
+        over(&mut self.trust_gitlab_registry, &h.trust_gitlab_registry);
         over(&mut self.dry_run, &h.dry_run);
         over(&mut self.check, &h.check);
         over(&mut self.only, &h.only);
@@ -1454,6 +1463,12 @@ mod tests {
                 want: |k| k.is_none_or(b).to_string(),
             },
             Field {
+                name: keys::name::TRUST_GITLAB_REGISTRY,
+                set: |l, k| l.trust_gitlab_registry = Some(b(k)),
+                get: |e| e.trust_gitlab_registry.to_string(),
+                want: |k| k.is_some_and(b).to_string(),
+            },
+            Field {
                 name: keys::name::JSON,
                 set: |l, k| l.json = Some(b(k)),
                 get: |e| e.json.to_string(),
@@ -1804,6 +1819,7 @@ mod tests {
             ("pin.release-age-releases", Last),
             ("pin.release-age-undated", Last),
             ("trusted-registries", Concat),
+            ("trust-gitlab-registry", Last),
             ("pin.own", Replace),
             ("pin.rules", Concat),
             ("moved-tags.git-exact", Last),
