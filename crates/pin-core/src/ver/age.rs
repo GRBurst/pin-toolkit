@@ -28,6 +28,22 @@ fn civil_to_days(y: i64, m: u32, d: u32) -> i64 {
     era * 146097 + doe - 719468
 }
 
+/// The UTC civil date of `unix` seconds as `YYYY-MM-DD` (the state
+/// file's `date`, D262): Hinnant's `civil_from_days`, the inverse of
+/// [`civil_to_days`].
+pub fn iso_date(unix: i64) -> String {
+    let z = unix.div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // March-based [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// Parse an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac][Z|±HH:MM]`)
 /// to unix seconds. Fractional seconds are dropped; `None` when the
 /// string is not a valid, in-range timestamp.
@@ -202,6 +218,40 @@ mod tests {
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
+
+    /// `YYYY-MM-DD` → (y, m, d), digits only.
+    fn parse_iso(s: &str) -> Option<(i64, u32, u32)> {
+        let mut it = s.split('-');
+        let (y, m, d) = (it.next()?, it.next()?, it.next()?);
+        let digits = |f: &str, n: usize| f.len() == n && f.bytes().all(|b| b.is_ascii_digit());
+        if it.next().is_some() || !(digits(y, 4) && digits(m, 2) && digits(d, 2)) {
+            return None;
+        }
+        Some((y.parse().ok()?, m.parse().ok()?, d.parse().ok()?))
+    }
+
+    #[test]
+    fn iso_date_inverts_civil_to_days() {
+        let leap_days = [(2000, 2, 29), (1972, 2, 29), (2024, 2, 29), (2096, 2, 29)];
+        let days = (-1000..=30000)
+            .step_by(7)
+            .chain(leap_days.map(|(y, m, d)| civil_to_days(y, m, d)));
+        for d in days {
+            let s = iso_date(d * DAY);
+            let (y, m, dd) = parse_iso(&s).unwrap_or_else(|| panic!("day {d}: {s:?}"));
+            assert!((1..=days_in_month(y, m)).contains(&dd), "day {d}: {s}");
+            assert_eq!(civil_to_days(y, m, dd), d, "day {d}: {s}");
+            assert_eq!(iso_date(d * DAY + DAY - 1), s, "last second of day {d}");
+        }
+    }
+
+    #[test]
+    fn iso_date_known() {
+        assert_eq!(iso_date(0), "1970-01-01");
+        assert_eq!(iso_date(951_782_400), "2000-02-29");
+        assert_eq!(iso_date(1_794_614_400), "2026-11-14");
+        assert_eq!(iso_date(-1), "1969-12-31");
+    }
 
     /// G.2's dated tag set T: old = NOW − 400 d, young = NOW − 3 d.
     fn dated_set() -> Vec<(String, Option<i64>)> {
