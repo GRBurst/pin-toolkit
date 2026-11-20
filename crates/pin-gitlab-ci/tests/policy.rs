@@ -161,6 +161,36 @@ async fn include_off_rule_row() {
     assert!(paths.is_empty(), "{paths:?}");
 }
 
+/// PT-C20 (components, P §8.3 l.1127–1129; D191 amended by Lane A review
+/// M3): a `pin.own` entry makes a component own, so a third-party off rule
+/// leaves it pinned; a component outside the entry is skipped.
+#[tokio::test]
+async fn component_pin_own_is_own() {
+    let fakes = start_fakes().await;
+    let trust = Trust {
+        own_extra: vec![RegistryPrefix::parse_entry("gitlab.com/x").unwrap()],
+        ..Trust::default()
+    };
+    let rule = off_rule(None, None, Some(Whose::ThirdParty));
+    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
+        .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)))
+        .with_policy(policy(vec![rule], trust));
+    let text =
+        "include:\n  - component: gitlab.com/X/y/c@1.0.0\n  - component: gitlab.com/z/y/c@1.0.0\n";
+    let found = plan(&ctx, text).await;
+    let rows: Vec<_> = found
+        .iter()
+        .map(|f| (f.reference.as_str(), f.status, f.reason.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("gitlab.com/X/y/c@1.0.0", Status::Pinned, None),
+            ("gitlab.com/z/y/c@1.0.0", Status::Skipped, Some(OFF_REASON)),
+        ]
+    );
+}
+
 /// PT-C19 (D193, D205): an include is a project on the primary GitLab host,
 /// ours by `gitlab_server`, so a third-party off rule leaves it pinned; a
 /// component on another host is third-party and skipped.

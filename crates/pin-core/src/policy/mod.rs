@@ -361,14 +361,29 @@ impl RegistryPrefix {
 
     /// A registry location under this prefix: same host (ASCII
     /// case-insensitive), the port when the entry names one, the path on a
-    /// segment boundary. A GitLab project location never matches.
+    /// segment boundary. A GitLab project location never matches (D191).
     pub fn matches(&self, l: &Location) -> bool {
-        l.kind == LocationKind::Registry
-            && self.host.eq_ignore_ascii_case(&l.host)
+        l.kind == LocationKind::Registry && self.covers(l, &l.path)
+    }
+
+    /// A GitLab project location under this `pin.own` entry (P §8.3, PD45;
+    /// D191 amended, Lane A review M3): the host/port rule of [`matches`],
+    /// the project path compared ASCII-lowercased (GitLab paths are
+    /// case-insensitive). Never used for `trusted-registries`.
+    ///
+    /// [`matches`]: Self::matches
+    pub fn matches_project(&self, l: &Location) -> bool {
+        l.kind == LocationKind::GitLabProject && self.covers(l, &l.path.to_ascii_lowercase())
+    }
+
+    /// Same host (ASCII case-insensitive), the port when the entry names
+    /// one, `path` on a segment boundary.
+    fn covers(&self, l: &Location, path: &str) -> bool {
+        self.host.eq_ignore_ascii_case(&l.host)
             && self.port.is_none_or(|p| l.port == Some(p))
             && self.path.as_deref().is_none_or(|p| {
-                l.path == p
-                    || l.path
+                path == p
+                    || path
                         .strip_prefix(p)
                         .is_some_and(|rest| rest.starts_with('/'))
             })

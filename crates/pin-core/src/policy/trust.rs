@@ -16,7 +16,8 @@ pub struct Trust {
     /// The project's own GitLab server (host, port), D193: its project
     /// locations are ours.
     pub gitlab_server: Option<(String, Option<u16>)>,
-    /// `pin.own`: own, but not trusted (PT-C20).
+    /// `pin.own`: own, but not trusted (PT-C20); registries and GitLab
+    /// projects (P §8.3, D191 amended).
     pub own_extra: Vec<RegistryPrefix>,
 }
 
@@ -35,9 +36,14 @@ impl Trust {
         }
     }
 
-    /// `l` is own: ours, or under a `pin.own` entry.
+    /// `l` is own: ours, or under a `pin.own` entry (a registry location or
+    /// a GitLab project, P §8.3 l.1127–1129).
     pub fn own(&self, l: &Location, derived: Option<&RegistryPrefix>) -> bool {
-        self.ours(l, derived) || self.own_extra.iter().any(|e| e.matches(l))
+        self.ours(l, derived)
+            || self
+                .own_extra
+                .iter()
+                .any(|e| e.matches(l) || e.matches_project(l))
     }
 
     /// `trust-gitlab-registry`: any path on the derived path's host and
@@ -176,6 +182,50 @@ mod tests {
         assert!(t.own(&l, None));
         assert!(!t.ours(&l, None));
         assert!(!t.own(&registry("registry.example.com", None, "other/app"), None));
+    }
+
+    /// PT-C20 core, projects (P §8.3 l.1127–1129, PD45; D191 amended by
+    /// Lane A review M3): a `pin.own` entry also makes GitLab projects own
+    /// (components, includes on a repository-added host) — same host/port
+    /// rule, the project path compared lowercased — and never ours; a
+    /// `trusted-registries` entry still names registries only.
+    #[test]
+    fn pin_own_names_gitlab_projects() {
+        let t = Trust {
+            own_extra: vec![entry("gitlab.other.example"), entry("git.example.com/acme")],
+            ..Trust::default()
+        };
+        for l in [
+            project("gitlab.other.example", None, "x/y"),
+            project("GitLab.Other.example", Some(8443), "x/y"),
+            project("git.example.com", None, "acme/lib"),
+            project("git.example.com", None, "Acme/Sub/Lib"),
+            registry("git.example.com", None, "acme/app"),
+        ] {
+            assert!(t.own(&l, None), "{l:?}");
+            assert!(!t.ours(&l, None), "{l:?}: pin.own is never ours");
+        }
+        for l in [
+            project("gitlab.com", None, "x/y"),
+            project("git.example.com", None, "acme-evil/lib"),
+            project("git.example.com", None, "other/acme"),
+        ] {
+            assert!(!t.own(&l, None), "{l:?}");
+        }
+
+        let ported = Trust {
+            own_extra: vec![entry("gitlab.other.example:8443")],
+            ..Trust::default()
+        };
+        assert!(ported.own(&project("gitlab.other.example", Some(8443), "x/y"), None));
+        assert!(!ported.own(&project("gitlab.other.example", None, "x/y"), None));
+
+        let trusted = Trust {
+            registries: vec![entry("gitlab.other.example")],
+            ..Trust::default()
+        };
+        let l = project("gitlab.other.example", None, "x/y");
+        assert!(!trusted.own(&l, None) && !trusted.ours(&l, None), "D191");
     }
 
     /// ∀ l, d: ours(l, d) ⇒ own(l, d).
