@@ -132,6 +132,35 @@ async fn component_off_rule_row() {
     assert!(paths.is_empty(), "{paths:?}");
 }
 
+/// PT-C13 (includes, D208): a third-party off rule on the `include` kind
+/// (so the kind stays scanned) makes an include row `skipped` with the
+/// rule's label before any request, an already-SHA `ref:` too (not `ok`).
+#[tokio::test]
+async fn include_off_rule_row() {
+    let fakes = start_fakes().await;
+    let rule = off_rule(Some("gitlab-ci:include"), None, Some(Whose::ThirdParty));
+    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
+        .with_gitlab("gitlab.example.com", Ok(gitlab_client(&fakes)))
+        .with_policy(policy(vec![rule], Trust::default()));
+    let sha = "a".repeat(40);
+    let text = format!(
+        "include:\n  - project: g/lib\n    ref: 1.0.0\n  - project: g/lib\n    ref: {sha}\n"
+    );
+    let found = plan(&ctx, &text).await;
+    assert_eq!(found.len(), 2, "{found:?}");
+    for f in &found {
+        assert_eq!(
+            (f.kind, f.status, f.reason.as_deref()),
+            ("include", Status::Skipped, Some(OFF_REASON)),
+            "{}",
+            f.reference
+        );
+        assert!(f.edits.is_empty() && f.new.is_none(), "{f:?}");
+    }
+    let paths = gitlab_paths(&fakes).await;
+    assert!(paths.is_empty(), "{paths:?}");
+}
+
 /// PT-C19 (D193, D205): an include is a project on the primary GitLab host,
 /// ours by `gitlab_server`, so a third-party off rule leaves it pinned; a
 /// component on another host is third-party and skipped.

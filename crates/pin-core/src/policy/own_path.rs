@@ -317,6 +317,20 @@ mod tests {
             unknown("CI_REGISTRY_IMAGE is not a registry path", true)
         );
 
+        // L11: a non-public registry host without a path is no derived prefix
+        // (it would make the whole host "ours").
+        for host_only in ["registry.example.com", "registry.example.com:5050"] {
+            let no_path = OwnPathInputs {
+                ci: ci("group/app", "gitlab.example.com", host_only),
+                ..inputs("https://gitlab.example.com/Group/App.git")
+            };
+            assert_eq!(
+                derive_own_path(&no_path),
+                unknown("CI_REGISTRY_IMAGE is not a registry path", true),
+                "{host_only}"
+            );
+        }
+
         let no_origin = OwnPathInputs {
             origin: None,
             ..inputs("https://gitlab.example.com/g/a")
