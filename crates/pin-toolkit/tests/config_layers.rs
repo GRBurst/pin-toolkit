@@ -1152,3 +1152,80 @@ async fn tag_digest_repo_overrides_default() {
         out.stderr
     );
 }
+
+/// The `config show --origin` line of `key` (`key = …`).
+fn show_line(out: &pin_toolkit::Output, key: &str) -> Option<String> {
+    let prefix = format!("{key} = ");
+    out.stdout
+        .lines()
+        .find(|l| l.starts_with(&prefix))
+        .map(String::from)
+}
+
+/// PT-C23 (guard, M-C.T15): `[moved-tags]` folds default < repo < env per
+/// class, `[pin] release-age-releases` is a repo key, and the global file
+/// refuses both tables.
+#[tokio::test]
+async fn moved_and_release_age_layers() {
+    let root = repo("moved-release-age-layers");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[moved-tags]\nimage-exact = \"quiet\"\n\
+         [pin]\nrelease-age-releases = false\n",
+    );
+    let show = ["pin-toolkit", "config", "show", "--origin"];
+    let vars = [("PIN_TOOLKIT_MOVED_TAGS_FLOATING", "block")];
+    let out = run_in(&root, &show, &vars).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let lines: Vec<Option<String>> = [
+        "moved-tags.git-exact",
+        "moved-tags.image-exact",
+        "moved-tags.floating",
+        "pin.release-age-releases",
+    ]
+    .iter()
+    .map(|k| show_line(&out, k))
+    .collect();
+    assert_eq!(
+        lines,
+        [
+            Some("moved-tags.git-exact = \"block\"  # default".to_string()),
+            Some("moved-tags.image-exact = \"quiet\"  # repo".to_string()),
+            Some("moved-tags.floating = \"block\"  # env".to_string()),
+            Some("pin.release-age-releases = false  # repo".to_string()),
+        ]
+    );
+    for table in [
+        "version = 1\n[moved-tags]\nfloating = \"block\"\n",
+        "version = 1\n[pin]\nrelease-age-releases = false\n",
+    ] {
+        let xdg = global_file(&root, table);
+        let out = run_in(&root, &show, &[("XDG_CONFIG_HOME", xdg.as_str())]).await;
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    }
+}
+
+/// PT-C23 (guard, M-C.T15): the old `[release_age]` table is an unknown
+/// field, with no rename hint.
+#[tokio::test]
+async fn old_release_age_keys_are_unknown() {
+    let root = repo("old-release-age-keys");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[release_age]\nreleases = false\nundated = \"commit-date\"\n",
+    );
+    let out = run_in(&root, &["pin-toolkit", "config", "show"], &[]).await;
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("unknown field `release_age`"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("renamed") && !out.stderr.contains("[pin]"),
+        "{}",
+        out.stderr
+    );
+}

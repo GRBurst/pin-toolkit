@@ -233,7 +233,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         if let Some(rules) = &layer.moved_rules {
             MovedPolicy::compile(MovedSpec {
                 rules: rules.clone(),
-                ..MovedSpec::default()
+                ..super::moved_defaults(None, None, None)
             })
             .map_err(|e| fatal(format!("{}.{e}", name::MOVED_TAGS)))?;
         }

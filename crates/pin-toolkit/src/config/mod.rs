@@ -217,24 +217,26 @@ impl Effective {
             acc.merge(l);
         }
         let check = acc.check.unwrap_or(false);
+        let d = &defaults::PIN.update;
         Self {
             update: UpdatePolicy {
-                enabled: acc.update.unwrap_or(false),
-                allow_major: acc.update_major.unwrap_or(false),
-                min_age_days: acc.min_age_days.unwrap_or(0),
-                unknown_age: acc.unknown_age.unwrap_or_default(),
-                releases: acc.releases.unwrap_or(UpdatePolicy::default().releases),
-                undated: acc.undated.unwrap_or(UpdatePolicy::default().undated),
+                enabled: acc.update.unwrap_or(d.enabled),
+                allow_major: acc.update_major.unwrap_or(d.allow_major),
+                min_age_days: acc.min_age_days.unwrap_or(d.min_age_days),
+                unknown_age: acc.unknown_age.unwrap_or(d.unknown_age),
+                releases: acc.releases.unwrap_or(d.releases),
+                undated: acc.undated.unwrap_or(d.undated),
             },
-            moved: {
-                let d = MovedSpec::default();
-                MovedSpec {
-                    git_exact: acc.moved_git_exact.unwrap_or(d.git_exact),
-                    image_exact: acc.moved_image_exact.unwrap_or(d.image_exact),
-                    floating: acc.moved_floating.unwrap_or(d.floating),
-                    rules: acc.moved_rules.unwrap_or(d.rules),
-                    accept: acc.accept_moved.unwrap_or(d.accept),
-                }
+            moved: MovedSpec {
+                rules: acc
+                    .moved_rules
+                    .unwrap_or_else(|| defaults::MOVED_RULES.to_vec()),
+                accept: acc.accept_moved.unwrap_or(false),
+                ..moved_defaults(
+                    acc.moved_git_exact,
+                    acc.moved_image_exact,
+                    acc.moved_floating,
+                )
             },
             concurrency: acc.concurrency.unwrap_or(defaults::CONCURRENCY),
             limits: {
@@ -269,6 +271,22 @@ impl Effective {
             hosts: acc.hosts.unwrap_or_default(),
             plugins: acc.plugins,
         }
+    }
+}
+
+/// The moved-tag classes, each set or [`defaults`]' value; no rules, not
+/// accepted.
+pub(crate) fn moved_defaults(
+    git_exact: Option<MoveAction>,
+    image_exact: Option<MoveAction>,
+    floating: Option<MoveAction>,
+) -> MovedSpec {
+    MovedSpec {
+        git_exact: git_exact.unwrap_or(defaults::MOVED_GIT_EXACT),
+        image_exact: image_exact.unwrap_or(defaults::MOVED_IMAGE_EXACT),
+        floating: floating.unwrap_or(defaults::MOVED_FLOATING),
+        rules: Vec::new(),
+        accept: false,
     }
 }
 

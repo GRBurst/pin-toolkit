@@ -6,6 +6,9 @@
 //! `GitlabEnv` (no unread view here, P §17).
 
 use pin_core::keys;
+use pin_core::moved::{MoveAction, RuleSpec};
+use pin_core::policy::{BaseSettings, Style};
+use pin_core::run::{AgePolicy, Undated, UpdatePolicy};
 
 use crate::config::Verbosity;
 
@@ -25,6 +28,27 @@ pub const CONCURRENCY: usize = keys::DEFAULT_CONCURRENCY as usize;
 pub const VERBOSITY: Verbosity = Verbosity::Default;
 /// `plugins.helm.values.tag-digest` (O2).
 pub const HELM_VALUES_TAG_DIGEST: bool = true;
+
+/// `[pin]`: the base settings every layer starts from (P §7.1, D159).
+pub const PIN: BaseSettings = BaseSettings {
+    style: Style::Digest,
+    update: UpdatePolicy {
+        enabled: false,
+        allow_major: false,
+        min_age_days: 0,
+        unknown_age: AgePolicy::Allow,
+        releases: true,
+        undated: Undated::Unknown,
+    },
+};
+/// `moved-tags.git-exact`.
+pub const MOVED_GIT_EXACT: MoveAction = MoveAction::Block;
+/// `moved-tags.image-exact`.
+pub const MOVED_IMAGE_EXACT: MoveAction = MoveAction::Warn;
+/// `moved-tags.floating`.
+pub const MOVED_FLOATING: MoveAction = MoveAction::Quiet;
+/// `moved-tags.rules`.
+pub const MOVED_RULES: &[RuleSpec] = &[];
 
 /// One plugin's defaults (P §7.1; later fields land with their milestone).
 pub struct PluginDefaults {
@@ -93,6 +117,50 @@ mod tests {
                 Dflt::Bool(HELM_VALUES_TAG_DIGEST),
             ),
             (name::VERBOSITY, Dflt::Str(VERBOSITY.as_str())),
+            (name::PIN_UPDATE, Dflt::Bool(PIN.update.enabled)),
+            (name::PIN_UPDATE_MAJOR, Dflt::Bool(PIN.update.allow_major)),
+            (
+                name::PIN_MIN_AGE_DAYS,
+                Dflt::Int(u64::from(PIN.update.min_age_days)),
+            ),
+            (
+                name::PIN_RELEASE_AGE_UNKNOWN,
+                Dflt::Str(match PIN.update.unknown_age {
+                    AgePolicy::Allow => "allow",
+                    AgePolicy::Block => "block",
+                }),
+            ),
+            (
+                name::PIN_RELEASE_AGE_RELEASES,
+                Dflt::Bool(PIN.update.releases),
+            ),
+            (
+                name::PIN_RELEASE_AGE_UNDATED,
+                Dflt::Str(match PIN.update.undated {
+                    Undated::Unknown => "unknown",
+                    Undated::CommitDate => "commit-date",
+                }),
+            ),
+            (
+                name::MOVED_TAGS_GIT_EXACT,
+                Dflt::Str(MOVED_GIT_EXACT.as_str()),
+            ),
+            (
+                name::MOVED_TAGS_IMAGE_EXACT,
+                Dflt::Str(MOVED_IMAGE_EXACT.as_str()),
+            ),
+            (
+                name::MOVED_TAGS_FLOATING,
+                Dflt::Str(MOVED_FLOATING.as_str()),
+            ),
+            (
+                name::MOVED_TAGS_RULES,
+                if MOVED_RULES.is_empty() {
+                    Dflt::Empty
+                } else {
+                    Dflt::Unset
+                },
+            ),
         ];
         for (key, view) in table {
             let row = keys::get(key).unwrap_or_else(|| panic!("{key} not in the registry"));
