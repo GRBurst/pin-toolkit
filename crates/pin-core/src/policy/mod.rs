@@ -2,11 +2,15 @@
 //! decision for one reference and the location `whose` is judged by. Pure
 //! data: no I/O, no environment.
 
+pub mod project_path;
+
 use std::fmt;
 
 use crate::oci::{ChartRef, ImageRef};
 use crate::registry_host::{HostName, canonical_host, public_match};
 use crate::run::{AgePolicy, Undated, UpdatePolicy};
+
+pub use project_path::{PathPrefix, ProjectPath, RemoteReads};
 
 /// Where the edit site of a decision unit is, relative to the reference it
 /// pins (P §8.2). Every M-C row is `Literal`.
