@@ -42,9 +42,22 @@ let
     (v: !looksSecret lib.toLower v);
   nullOpt = type: description: lib.mkOption { type = lib.types.nullOr type; default = null; inherit description; };
   # unset (null) keys and empty tables are not written
+  # lists are pruned element-wise: a null `origin`, `reads` or `hosts` inside
+  # an entry is dropped too (D272)
   prune = a:
     lib.filterAttrs (_: v: v != null && v != { })
-      (lib.mapAttrs (_: v: if lib.isAttrs v then prune v else v) a);
+      (lib.mapAttrs (_: v: if lib.isAttrs v then prune v
+                           else if lib.isList v then map (x: if lib.isAttrs x then prune x else x) v
+                           else v) a);
+  # F.10 (D270, D271, D272): the switches of pin_core::policy::REMOTE_READ_SWITCHES
+  # (checks.nix compares them with the schema's enum)
+  remoteReadSwitches = [ "own-path-api" ];
+  remoteReadEntry = lib.types.submodule { options = {
+    root = lib.mkOption { type = lib.types.str; description = "Absolute path of the project root (compared after canonicalisation, else lexically)."; };
+    origin = nullOpt lib.types.str "The origin `host[:port]/path` (no scheme, user or query); \"\": a project without origin; unset: any origin in a deny entry, a project without origin in an allow entry.";
+    reads = nullOpt (lib.types.nonEmptyListOf (lib.types.enum remoteReadSwitches)) "Remote-read switches; unset: every; never empty.";
+    hosts = nullOpt (lib.types.nonEmptyListOf gitlabHost) "Hosts `host[:port]`; unset: every allowed host; never empty.";
+  }; };
   # [limits] names and registry bounds (pin_core::keys; K.T21b compares them
   # with the committed global schema)
   limitBounds = {
@@ -130,6 +143,8 @@ in
           trust-gitlab-registry = nullOpt lib.types.bool "Trust the whole container registry host of a self-managed GitLab's derived own path, never a public one (default false).";
           "repo-remote-reads" = {
             mode = nullOpt (lib.types.enum [ "allow" "ask" "ask-once" "deny" ]) "What a repository's own config may switch on (remote reads): allow (default), ask, ask-once or deny.";
+            allow = nullOpt (lib.types.listOf remoteReadEntry) "Repositories whose remote-read switches are allowed without a prompt (an entry: root, and optionally origin, reads and hosts).";
+            deny = nullOpt (lib.types.listOf remoteReadEntry) "Repositories whose remote-read switches are refused; a deny entry wins over an allow entry.";
           };
           limits = lib.mapAttrs
             (n: b: nullOpt (lib.types.ints.between (lib.elemAt b 0) (lib.elemAt b 1))
@@ -153,7 +168,8 @@ in
         The global configuration file `pin-toolkit/config.toml` (`version = 1`
         is added): `json`, `concurrency`, `gitlab-host`, `walk`,
         `trusted-registries`, `trust-gitlab-registry`, `own-path-api`,
-        `limits` (resource caps) and `[hosts]`; the options are typed,
+        `repo-remote-reads` (`mode`, `allow`, `deny`), `limits` (resource caps)
+        and `[hosts]`; the options are typed,
         unknown keys fail evaluation.
         Environment-variable names only, never secret values (the Nix store is
         world-readable). Repository settings belong in `.pin-toolkit.toml`.

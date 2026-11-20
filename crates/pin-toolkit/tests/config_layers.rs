@@ -2256,3 +2256,65 @@ async fn repo_file_refuses_repo_remote_reads() {
     assert_eq!(out.code, 2, "{}", out.stdout);
     assert!(out.stderr.contains(want), "{}", out.stderr);
 }
+
+/// PT-C26 (M-R.T10, P §9.10, D260, D272): the global `allow` and `deny`
+/// entries reach `Effective` in file order; an omitted `origin`, `reads`
+/// or `hosts` stays unset, an explicit `origin = ""` is `Some("")`. An
+/// unknown field in an entry is fatal (`deny_unknown_fields`).
+#[test]
+fn global_entries_parse() {
+    use pin_core::policy::remote_gate::Entry;
+    let root = repo("global-entries-parse");
+    let text = "version = 1\n\
+        [repo-remote-reads]\n\
+        deny = [ { root = \"/home/u/c\", origin = \"gitlab.example.com/g/c\" } ]\n\
+        [[repo-remote-reads.allow]]\n\
+        root = \"/home/u/a\"\n\
+        reads = [\"own-path-api\"]\n\
+        hosts = [\"gitlab.example.com\"]\n\
+        [[repo-remote-reads.allow]]\n\
+        root = \"/home/u/b\"\n\
+        origin = \"\"\n";
+    let xdg = global_file(&root, text);
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let eff = load_in(&root, &root, &["pin-toolkit"], &vars).unwrap();
+    let entry =
+        |root: &str, origin: Option<&str>, reads: Option<&[&str]>, hosts: Option<&[&str]>| {
+            let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+            Entry {
+                root: PathBuf::from(root),
+                origin: origin.map(String::from),
+                reads: reads.map(strings),
+                hosts: hosts.map(strings),
+            }
+        };
+    assert_eq!(
+        eff.remote_allow,
+        [
+            entry(
+                "/home/u/a",
+                None,
+                Some(&["own-path-api"]),
+                Some(&["gitlab.example.com"])
+            ),
+            entry("/home/u/b", Some(""), None, None),
+        ]
+    );
+    assert_eq!(
+        eff.remote_deny,
+        [entry(
+            "/home/u/c",
+            Some("gitlab.example.com/g/c"),
+            None,
+            None
+        )]
+    );
+    let bad = repo("global-entries-typo");
+    let text = "version = 1\n[[repo-remote-reads.allow]]\nroot = \"/home/u/a\"\nrot = \"x\"\n";
+    let xdg = global_file(&bad, text);
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    assert!(
+        load_in(&bad, &bad, &["pin-toolkit"], &vars).is_err(),
+        "unknown entry field"
+    );
+}

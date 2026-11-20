@@ -52,6 +52,9 @@ pub enum Kind {
     RegistryHost,
     /// A list of hosts.
     Hosts,
+    /// The global `repo-remote-reads` entries: an array of tables
+    /// `{root, origin?, reads?, hosts?}` (P §9.10, D271, D272).
+    Entries,
     /// The name of an environment variable (never its value).
     EnvName,
     /// An absolute path.
@@ -198,6 +201,8 @@ pub mod name {
     pub const TRUST_GITLAB_REGISTRY: &str = "trust-gitlab-registry";
     pub const OWN_PATH_API: &str = "own-path-api";
     pub const REPO_REMOTE_READS_MODE: &str = "repo-remote-reads.mode";
+    pub const REPO_REMOTE_READS_ALLOW: &str = "repo-remote-reads.allow";
+    pub const REPO_REMOTE_READS_DENY: &str = "repo-remote-reads.deny";
     pub const PIN_STYLE: &str = "pin.style";
     pub const PIN_UPDATE: &str = "pin.update";
     pub const PIN_UPDATE_MAJOR: &str = "pin.update-major";
@@ -586,6 +591,27 @@ pub static KEYS: &[Key] = &[
     .env("PIN_TOOLKIT_REPO_REMOTE_READS")
     .flags(&["--repo-remote-reads"])
     .class(Class::Trust),
+    // P §9.10, D260: declarative per-repository decisions (global file only;
+    // the layer is `G`, so the repository file refuses them). An omitted
+    // `origin` stays unset (D272).
+    Key::new(
+        name::REPO_REMOTE_READS_ALLOW,
+        Kind::Entries,
+        Dflt::Empty,
+        G,
+        "Repositories whose own remote-read switches are allowed without a prompt: an entry names the root and may name origin, reads and hosts (see README \"Remote reads\")",
+    )
+    .class(Class::Trust)
+    .merge(Merge::Never),
+    Key::new(
+        name::REPO_REMOTE_READS_DENY,
+        Kind::Entries,
+        Dflt::Empty,
+        G,
+        "Repositories whose own remote-read switches are refused: an entry names the root and may name origin, reads and hosts; it wins over allow (see README \"Remote reads\")",
+    )
+    .class(Class::Trust)
+    .merge(Merge::Never),
     Key::new(
         name::PIN_STYLE,
         Kind::Enum(&["digest", "off"]),
@@ -983,6 +1009,8 @@ mod tests {
         "trust-gitlab-registry",
         "own-path-api",
         "repo-remote-reads.mode",
+        "repo-remote-reads.allow",
+        "repo-remote-reads.deny",
         "pin.style",
         "pin.update",
         "pin.update-major",

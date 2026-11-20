@@ -102,8 +102,22 @@ let
     "https://gitlab.com" "gitlab.com/" "-a.com" "a-.com" "a..b" "a." ".a" ""
     "a b" "a_b.com" "ä.com" "user@gitlab.com"
   ];
+  # D266 (plan review N2): the module's `reads` and `hosts` against the schema
+  # by evaluation, not by reading the enum functor payload: every schema switch
+  # evaluates in an allow entry, a non-switch and empty lists do not (D271).
+  entryWith = e: { programs.pin-toolkit.settings."repo-remote-reads".allow = [ ({ root = "/home/u/app"; } // e) ]; };
+  switchNames = (deref (deref schema.properties."repo-remote-reads").properties.allow).items.properties.reads.items.enum;
+  switchMismatches =
+    lib.concatMap (s: lib.optional (settingsFail (entryWith { reads = [ s ]; })) "reads: the module rejects the schema switch ${s}") switchNames
+    ++ lib.optional (!settingsFail (entryWith { reads = [ "not-a-switch" ]; })) "reads: the module accepts a non-switch"
+    ++ lib.optional (settingsFail (entryWith { reads = [ "own-path-api" ]; })) "control: reads = [ own-path-api ] must evaluate"
+    ++ lib.optional (settingsFail (entryWith { reads = [ "own-path-api" ]; hosts = [ "gitlab.example.com" ]; })) "control: hosts = [ gitlab.example.com ] must evaluate"
+    ++ lib.optional (settingsFail (entryWith { })) "control: an entry with only root must evaluate"
+    ++ lib.optional (!settingsFail (entryWith { reads = [ ]; })) "reads: the module accepts an empty list"
+    ++ lib.optional (!settingsFail (entryWith { hosts = [ ]; })) "hosts: the module accepts an empty list";
   hmMismatches =
-    lib.optional (lib.sort lib.lessThan (map (l: dotted l.path) leaves) != lib.sort lib.lessThan hmNames)
+    switchMismatches
+    ++ lib.optional (lib.sort lib.lessThan (map (l: dotted l.path) leaves) != lib.sort lib.lessThan hmNames)
       "option names differ: schema ${toString (map (l: dotted l.path) leaves)}, module ${toString hmNames}"
     ++ lib.optional
       (lib.sort lib.lessThan (lib.unique (lib.concatMap (v: lib.attrNames v.properties) hostVariants)) != lib.sort lib.lessThan (lib.attrNames hostOptions))

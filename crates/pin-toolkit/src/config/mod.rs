@@ -10,7 +10,7 @@ use pin_core::diag::Level;
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
-use pin_core::policy::remote_gate::GateMode;
+use pin_core::policy::remote_gate::{Entry, GateMode};
 use pin_core::policy::{
     PathPrefix, Policy, RegistryPrefix, RemoteReads, Rule, Settings, Style, Subject, What, Where,
     Whose,
@@ -141,6 +141,10 @@ pub struct Layer {
     pub own_path_api: Option<bool>,
     /// `repo-remote-reads.mode` (global, env, CLI; P §9.10, D250).
     pub repo_remote_reads: Option<GateMode>,
+    /// `repo-remote-reads.allow` / `.deny` (global file only; P §9.10):
+    /// the entries as written, validated by the global file reader.
+    pub remote_allow: Option<Vec<Entry>>,
+    pub remote_deny: Option<Vec<Entry>>,
     pub dry_run: Option<bool>,
     pub check: Option<bool>,
     pub only: Option<Vec<String>>,
@@ -277,6 +281,9 @@ pub struct Effective {
     /// `repo-remote-reads.mode`: what a repository's own remote-read
     /// switches get (P §9.10, D250).
     pub repo_remote_reads: GateMode,
+    /// `repo-remote-reads.allow` / `.deny`, in file order (global only).
+    pub remote_allow: Vec<Entry>,
+    pub remote_deny: Vec<Entry>,
     /// `dry_run ∨ check`.
     pub dry_run: bool,
     pub check: bool,
@@ -363,6 +370,8 @@ impl Effective {
                 .unwrap_or(defaults::TRUST_GITLAB_REGISTRY),
             own_path_api: acc.own_path_api.unwrap_or(defaults::OWN_PATH_API),
             repo_remote_reads: acc.repo_remote_reads.unwrap_or(defaults::REPO_REMOTE_READS),
+            remote_allow: acc.remote_allow.unwrap_or_default(),
+            remote_deny: acc.remote_deny.unwrap_or_default(),
             dry_run: acc.dry_run.unwrap_or(false) || check,
             check,
             only: acc.only,
@@ -556,6 +565,8 @@ impl Layer {
         over(&mut self.trust_gitlab_registry, &h.trust_gitlab_registry);
         over(&mut self.own_path_api, &h.own_path_api);
         over(&mut self.repo_remote_reads, &h.repo_remote_reads);
+        over(&mut self.remote_allow, &h.remote_allow);
+        over(&mut self.remote_deny, &h.remote_deny);
         over(&mut self.dry_run, &h.dry_run);
         over(&mut self.check, &h.check);
         over(&mut self.only, &h.only);
@@ -2086,6 +2097,8 @@ mod tests {
             ("trust-gitlab-registry", Last),
             ("own-path-api", Last),
             ("repo-remote-reads.mode", Last),
+            ("repo-remote-reads.allow", Never),
+            ("repo-remote-reads.deny", Never),
             ("pin.own", Replace),
             ("pin.rules", Concat),
             ("moved-tags.git-exact", Last),

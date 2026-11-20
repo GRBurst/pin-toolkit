@@ -1,5 +1,32 @@
 {
   "$defs": {
+    "EntryTable": {
+      "additionalProperties": false,
+      "properties": {
+        "hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "reads": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "type": "object"
+    },
     "HostBinding": {
       "oneOf": [
         {
@@ -412,6 +439,96 @@
     "RepoRemoteReadsTable": {
       "additionalProperties": false,
       "properties": {
+        "allow": {
+          "default": [],
+          "description": "Repositories whose own remote-read switches are allowed without a prompt: an entry names the root and may name origin, reads and hosts (see README \"Remote reads\")",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "hosts": {
+                "items": {
+                  "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "origin": {
+                "type": "string"
+              },
+              "reads": {
+                "items": {
+                  "enum": [
+                    "own-path-api"
+                  ]
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "root": {
+                "pattern": "^/",
+                "type": "string"
+              }
+            },
+            "required": [
+              "root"
+            ],
+            "type": "object"
+          },
+          "type": "array",
+          "x-pin-class": "trust",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "global"
+          ],
+          "x-pin-merge": "never"
+        },
+        "deny": {
+          "default": [],
+          "description": "Repositories whose own remote-read switches are refused: an entry names the root and may name origin, reads and hosts; it wins over allow (see README \"Remote reads\")",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "hosts": {
+                "items": {
+                  "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "origin": {
+                "type": "string"
+              },
+              "reads": {
+                "items": {
+                  "enum": [
+                    "own-path-api"
+                  ]
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "root": {
+                "pattern": "^/",
+                "type": "string"
+              }
+            },
+            "required": [
+              "root"
+            ],
+            "type": "object"
+          },
+          "type": "array",
+          "x-pin-class": "trust",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "global"
+          ],
+          "x-pin-merge": "never"
+        },
         "mode": {
           "default": "allow",
           "description": "What a repository's own config may switch on (remote reads): allow (default), ask, ask-once or deny; see README \"Remote reads\"",

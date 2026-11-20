@@ -6,6 +6,7 @@
 //! registry row in [`pin_core::keys::KEYS`].
 
 use pin_core::keys::{Class, Dflt, KEYS, Key, Kind, Layers, Merge};
+use pin_core::policy::remote_gate::REMOTE_READ_SWITCHES;
 use schemars::generate::SchemaSettings;
 use schemars::transform::transform_subschemas;
 use schemars::{Schema, SchemaGenerator, json_schema};
@@ -83,6 +84,11 @@ fn metadata(k: &Key) -> Map<String, Value> {
         Kind::Enum(values) => {
             m.insert("enum".into(), json!(values));
         }
+        // P §9.10, D271: the entry table; `reads` names the switches, and
+        // neither `reads` nor `hosts` is an empty list.
+        Kind::Entries => {
+            m.insert("items".into(), entry_items());
+        }
         // `pattern`s mirror value::env_name and the ca-file check (security
         // review N5), so editors flag what the parser rejects.
         Kind::EnvName => {
@@ -138,6 +144,31 @@ fn metadata(k: &Key) -> Map<String, Value> {
     };
     m.insert("x-pin-merge".into(), merge.into());
     m
+}
+
+/// The schema of one `repo-remote-reads` entry (P §9.10, D271, D272).
+fn entry_items() -> Value {
+    let switches: Vec<&str> = REMOTE_READ_SWITCHES.iter().map(|r| r.name).collect();
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["root"],
+        "properties": {
+            "root": { "type": "string", "pattern": "^/" },
+            "origin": { "type": "string" },
+            "reads": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "enum": switches }
+            },
+            "hosts": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "pattern": HOST_PATTERN }
+            }
+        }
+    })
 }
 
 /// The JSON pointers of key `name`'s schemas: follows `properties`, a
@@ -443,6 +474,17 @@ mod tests {
                         }
                     }
                     // M-C.T25b (D212): `[hosts.h] registry` is `HostName`.
+                    // M-R.T10 (D271): the entry items name the switches and
+                    // forbid empty `reads`/`hosts`.
+                    if k.kind == Kind::Entries {
+                        let item = &s["items"]["properties"];
+                        let switches: Vec<&str> =
+                            REMOTE_READ_SWITCHES.iter().map(|r| r.name).collect();
+                        assert_eq!(item["reads"]["items"]["enum"], json!(switches), "{at}");
+                        assert_eq!(item["reads"]["minItems"], 1, "{at}");
+                        assert_eq!(item["hosts"]["minItems"], 1, "{at}");
+                        assert_eq!(s["items"]["required"], json!(["root"]), "{at}");
+                    }
                     if k.kind == Kind::RegistryHost {
                         assert_eq!(s["x-pin-secret-prefixes"], json!(SECRET_PREFIXES), "{at}");
                         for v in REGISTRY_HOST_SAMPLES {

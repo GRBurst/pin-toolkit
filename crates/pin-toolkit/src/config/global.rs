@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use pin_core::keys::{self, Kind, MAX_CONCURRENCY, name};
 use pin_core::policy::PathPrefix;
-use pin_core::policy::remote_gate::GateMode;
+use pin_core::policy::remote_gate::{Entry, GateMode};
 use pin_core::registry_host::{HostName, PUBLIC_GITLAB, host_key};
 use pin_core::run::{normalise_host, valid_gitlab_host};
 use schemars::JsonSchema;
@@ -150,6 +150,35 @@ struct GlobalFile {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct RepoRemoteReadsTable {
     mode: Option<String>,
+    allow: Option<Vec<EntryTable>>,
+    deny: Option<Vec<EntryTable>>,
+}
+
+/// One `[[repo-remote-reads.allow]]` or `deny` entry (P §9.10, D272): the
+/// root, and origin, reads, hosts when given. Only the types are checked
+/// here; `parse_entry` (pin-core) validates them in T11.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EntryTable {
+    root: String,
+    origin: Option<String>,
+    reads: Option<Vec<String>>,
+    hosts: Option<Vec<String>>,
+}
+
+/// The entries of one list as written (file order); `None` when the key
+/// is absent.
+fn entries(list: Option<&Vec<EntryTable>>) -> Option<Vec<Entry>> {
+    list.map(|l| {
+        l.iter()
+            .map(|e| Entry {
+                root: PathBuf::from(&e.root),
+                origin: e.origin.clone(),
+                reads: e.reads.clone(),
+                hosts: e.hosts.clone(),
+            })
+            .collect()
+    })
 }
 
 /// The structure of the global file (`config schema --global`, D115).
@@ -281,6 +310,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     control_free(&table).map_err(fatal)?;
     host_tables(&table).map_err(fatal)?;
     let file: GlobalFile = toml::from_str(text).map_err(|e| fatal(toml_error(&e, text)))?;
+    let remote = file.repo_remote_reads.as_ref();
     if let Some(h) = file
         .hosts
         .iter()
@@ -343,7 +373,9 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         trusted_registries,
         trust_gitlab_registry: file.trust_gitlab_registry,
         own_path_api: file.own_path_api,
-        repo_remote_reads: repo_remote_reads(file.repo_remote_reads.as_ref()).map_err(fatal)?,
+        repo_remote_reads: repo_remote_reads(remote).map_err(fatal)?,
+        remote_allow: entries(remote.and_then(|t| t.allow.as_ref())),
+        remote_deny: entries(remote.and_then(|t| t.deny.as_ref())),
         tag_list_pages: check("tag-list-pages", limits.tag_list_pages, MAX_TAG_LIST_PAGES)?,
         tag_list_mib: check("tag-list-mib", limits.tag_list_mib, MAX_LIMIT_MIB)?,
         response_mib: check("response-mib", limits.response_mib, MAX_LIMIT_MIB)?,
