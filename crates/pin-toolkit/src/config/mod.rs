@@ -338,7 +338,7 @@ impl PluginLayer {
     }
 }
 
-/// The repo config file name at the git root.
+/// The repo config file name at each project root.
 pub const REPO_FILE: &str = ".pin-toolkit.toml";
 
 /// The global config file: `<config dir>/pin-toolkit/config.toml`, where
