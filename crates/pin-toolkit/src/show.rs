@@ -930,6 +930,7 @@ mod tests {
             whose,
             set,
             index,
+            label: None,
         };
         let full = Settings {
             style: Some(Style::Off),

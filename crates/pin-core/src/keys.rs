@@ -238,6 +238,7 @@ pub const FLAG_EXCEPTIONS: &[&str] = &[
     name::CONFIG_REPO_FILE,
     name::PLUGINS_KINDS,
     name::GITLAB_CI_IMAGE_PATHS,
+    name::PIN_RULES,
 ];
 
 /// Keys whose env name is not built from the leaf (§D.2).
@@ -502,7 +503,7 @@ pub static KEYS: &[Key] = &[
         name::PIN_STYLE,
         Kind::Enum(&["digest", "off"]),
         Dflt::Str("digest"),
-        R,
+        RC,
         "digest pins every reference; off leaves it alone",
     ),
     Key::new(
@@ -565,9 +566,10 @@ pub static KEYS: &[Key] = &[
         name::PIN_RULES,
         Kind::Rules,
         Dflt::Empty,
-        R,
-        "{ what, where, whose } selectors with [pin] settings; the closest layer, then the most specific rule wins",
+        RC,
+        "{ what, where, whose } selectors with [pin] settings; the closest layer, then the most specific rule wins; `--pin [SELECTOR=]STYLE`; without a selector it sets pin.style",
     )
+    .flags(&["--pin"])
     .merge(Merge::Concat),
     moved(
         name::MOVED_TAGS_GIT_EXACT,

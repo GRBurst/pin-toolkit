@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use clap::{ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use pin_core::keys::{self, Dflt, Kind};
 use pin_core::plugin::ImagePaths;
+use pin_core::policy::{Settings, Style, What, Where, Whose};
 
-use crate::config::repo::{unknown_kind, unknown_plugin};
-use crate::config::{Fatal, Layer, Verbosity, id_list, value};
+use crate::config::repo::{self, unknown_kind, unknown_plugin};
+use crate::config::{Fatal, Layer, PinRuleSpec, Verbosity, id_list, value};
 use crate::known::{ALIASES, KNOWN, known};
 
 // No `args_conflicts_with_subcommands` (PR-H1): with it, clap stops
@@ -124,6 +125,9 @@ pub struct Opts {
     pub skip: Option<Vec<String>>,
     #[arg(long, global = true, value_name = "P:K=on|off")]
     pub kind: Vec<String>,
+    // Text, parsed in [`layer`]: clap would quote a bad value (D199).
+    #[arg(long = "pin", global = true, value_name = "[SELECTOR=]STYLE")]
+    pub pin: Vec<String>,
     #[arg(long, global = true, value_name = "FILE")]
     pub config: Option<PathBuf>,
     #[arg(long, global = true)]
@@ -322,8 +326,8 @@ fn pair(on: bool, off: bool) -> Option<bool> {
 }
 
 /// The CLI layer: presence flags → `Some(true)`, absent → `None`;
-/// `--only`/`--skip` per [`id_list`]; `--kind` and `--gitlab-host`
-/// validated. `--config`/`--no-config` select
+/// `--only`/`--skip` per [`id_list`]; `--pin`, `--kind` and
+/// `--gitlab-host` validated. `--config`/`--no-config` select
 /// the repo file and are no layer fields.
 pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
     let o = &cli.opts;
@@ -363,6 +367,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         pl.image_paths = o.image_path.clone();
         pl.image_paths_parsed = parsed;
     }
+    pin_flags(&mut layer, &o.pin)?;
     for v in &o.kind {
         let (id, kind, on) = parse_kind(v)?;
         layer
@@ -413,6 +418,93 @@ fn parse_kind(v: &str) -> Result<(&str, &str, bool), Fatal> {
         return Err(Fatal(unknown_kind(id, kind)));
     }
     Ok((id, kind, on))
+}
+
+/// The `--pin` form error; never the value (D199, review H3).
+const PIN_FORM: &str = "--pin expects [SELECTOR=]STYLE (tokens <plugin>[:<kind>], \
+                        literal|variable|variable-part, own|third-party; style digest|off)";
+
+/// The selectors of one `--pin` value: what, where, whose.
+type Selectors = (Option<What>, Option<Where>, Option<Whose>);
+
+/// One `--pin` value (F.14): `style` for every reference (`selector`
+/// `None`) or for the references the selectors match; `raw` as given.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinArg {
+    pub style: Style,
+    pub selector: Option<Selectors>,
+    pub raw: String,
+}
+
+impl PinArg {
+    /// The label of the rule this value sets (D188).
+    fn label(&self) -> String {
+        format!("--pin {}", self.raw)
+    }
+}
+
+/// `[SELECTOR=]STYLE` (P §8.8): split at the last `=`; the selector's
+/// `+`-separated tokens each set one dimension, told apart by value.
+fn parse_pin(v: &str) -> Result<PinArg, Fatal> {
+    let bad = || Fatal(PIN_FORM.into());
+    let (selector, style) = match v.rsplit_once('=') {
+        Some((selector, style)) => (Some(selector), style),
+        None => (None, v),
+    };
+    let style = Style::parse(style).ok_or_else(bad)?;
+    let selector = selector.map(|s| selectors(s).ok_or_else(bad)).transpose()?;
+    Ok(PinArg {
+        style,
+        selector,
+        raw: v.to_string(),
+    })
+}
+
+/// The tokens of `s`: `literal|variable|variable-part` (where),
+/// `own|third-party` (whose), else a known `<plugin>[:<kind>]` (what);
+/// `None` for an empty or unknown token or a dimension given twice.
+fn selectors(s: &str) -> Option<Selectors> {
+    let (mut what, mut where_, mut whose) = (None, None, None);
+    for t in s.split('+') {
+        let first = if let Some(w) = Where::parse(t) {
+            where_.replace(w).is_none()
+        } else if let Some(w) = Whose::parse(t) {
+            whose.replace(w).is_none()
+        } else {
+            what.replace(repo::what(t).ok()?).is_none()
+        };
+        if !first {
+            return None;
+        }
+    }
+    Some((what, where_, whose))
+}
+
+/// The `--pin` flags into `layer` (D188, D199): a value without selector
+/// sets `style` (the last one wins), one with selectors adds a rule at its
+/// position among the flags; each labelled `--pin {arg}`.
+fn pin_flags(layer: &mut Layer, values: &[String]) -> Result<(), Fatal> {
+    for (i, v) in values.iter().enumerate() {
+        let arg = parse_pin(v)?;
+        let label = Some(arg.label());
+        let Some((what, where_, whose)) = arg.selector else {
+            layer.style = Some(arg.style);
+            layer.style_label = label;
+            continue;
+        };
+        layer.rules.get_or_insert_with(Vec::new).push(PinRuleSpec {
+            what,
+            where_,
+            whose,
+            set: Settings {
+                style: Some(arg.style),
+                ..Settings::NONE
+            },
+            index: u16::try_from(i).unwrap_or(u16::MAX),
+            label,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -562,6 +654,105 @@ mod tests {
             .iter()
             .map(|p| p.display().to_string())
             .collect()
+    }
+
+    /// M-C.T20 (§G.6, D199): `[SELECTOR=]STYLE`, split at the last `=`,
+    /// the tokens told apart by value; every bad form is the fixed
+    /// `PIN_FORM` text, never the value.
+    #[test]
+    fn parse_pin_forms() {
+        use Style::{Digest, Off};
+        let what = |w: &str| What::parse(w);
+        let ok: [(&str, Style, Option<Selectors>); 6] = [
+            ("off", Off, None),
+            ("digest", Digest, None),
+            (
+                "gitlab-ci:include=off",
+                Off,
+                Some((what("gitlab-ci:include"), None, None)),
+            ),
+            (
+                "third-party+gitlab-ci=off",
+                Off,
+                Some((what("gitlab-ci"), None, Some(Whose::ThirdParty))),
+            ),
+            (
+                "variable-part=digest",
+                Digest,
+                Some((None, Some(Where::VariablePart), None)),
+            ),
+            ("own=digest", Digest, Some((None, None, Some(Whose::Own)))),
+        ];
+        for (v, style, selector) in ok {
+            let raw = v.to_string();
+            let want = PinArg {
+                style,
+                selector,
+                raw,
+            };
+            assert_eq!(parse_pin(v), Ok(want), "--pin {v}");
+        }
+        for v in [
+            "own+third-party=off",
+            "gitlab-ci+helm=off",
+            "nope=off",
+            "input-default=off",
+            "recipe=off",
+            "gitlab-ci:include=version",
+            "=off",
+            "gitlab-ci:include=",
+            "own++gitlab-ci=off",
+            "gitlab-ci:nokind=off",
+            "Digest",
+            "ghp_0123456789abcdefghijklmnopqrstuvwxyz",
+        ] {
+            assert_eq!(parse_pin(v), Err(Fatal(PIN_FORM.into())), "--pin {v}");
+        }
+    }
+
+    /// M-C.T20 (D188): a `--pin` without a selector sets `pin.style`, one
+    /// with selectors is a rule at its position among the `--pin` flags;
+    /// both are labelled `--pin {arg}` in the fold.
+    #[test]
+    fn pin_flags_layer_and_labels() {
+        let (cli, _) = parsed(&[
+            "--pin",
+            "third-party=off",
+            "--pin",
+            "off",
+            "--pin",
+            "gitlab-ci:include=digest",
+            "--update",
+        ]);
+        let l = layer(&cli).expect("valid --pin flags");
+        assert_eq!(l.style, Some(Style::Off));
+        let rules = l.rules.as_deref().unwrap_or_default();
+        let got: Vec<(u16, Option<&str>)> = rules
+            .iter()
+            .map(|r| (r.index, r.label.as_deref()))
+            .collect();
+        let want = [
+            (0, Some("--pin third-party=off")),
+            (2, Some("--pin gitlab-ci:include=digest")),
+        ];
+        assert_eq!(got, want);
+        let eff = crate::config::Effective::fold(&[Layer {
+            origin: crate::config::Origin::Cli,
+            ..l
+        }]);
+        type Key = (u16, u8, u8, u16);
+        let labels: Vec<(Key, &str)> = eff
+            .rules
+            .iter()
+            .map(|r| (r.key, r.label.as_str()))
+            .collect();
+        let want = [
+            ((3, 0, 0, 0), "--pin off"),
+            ((3, 1, 0, 0), "--pin third-party=off"),
+            ((3, 1, 1, 2), "--pin gitlab-ci:include=digest"),
+        ];
+        assert_eq!(labels, want);
+        assert_eq!(eff.rules[0].set.update, Some(true), "one base rule");
     }
 
     /// M4b-3: `-v`/`--verbose` are presence-only and global; `-V` is still

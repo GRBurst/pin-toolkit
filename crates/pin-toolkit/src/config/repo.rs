@@ -441,6 +441,7 @@ fn pin_rules(rules: Vec<PinRuleFile>) -> Result<Vec<PinRuleSpec>, String> {
                 whose: r.whose.map(Into::into),
                 set,
                 index,
+                label: None,
             };
             if spec.what.is_none() && spec.where_.is_none() && spec.whose.is_none() {
                 return Err(format!(
@@ -465,7 +466,7 @@ fn reserved(i: usize, word: &str) -> String {
 
 /// A `what` selector naming a known plugin and, after `:`, one of its
 /// kinds; the error is [`unknown_plugin`]/[`unknown_kind`]'s text.
-fn what(w: &str) -> Result<What, String> {
+pub(crate) fn what(w: &str) -> Result<What, String> {
     let (id, kind) = match w.split_once(':') {
         Some((id, kind)) => (id, Some(kind)),
         None => (w, None),
@@ -928,6 +929,7 @@ rules = [
                     ..Settings::NONE
                 },
                 index: 0,
+                label: None,
             },
             PinRuleSpec {
                 what: What::parse("helm"),
@@ -943,6 +945,7 @@ rules = [
                     ..Settings::NONE
                 },
                 index: 1,
+                label: None,
             },
         ];
         let got = parse_text(text).expect("valid rules");

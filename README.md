@@ -965,14 +965,14 @@ R repo file, E environment, C command line.
 | `hosts.<host>.username-env` | env name | — | G | — | — | replace | C |
 | `hosts.<host>.password-env` | env name | — | G | — | — | replace | C |
 | `hosts.<host>.ca-file` | absolute path | — | G | — | — | replace | T |
-| `pin.style` | digest\|off | `digest` | R | — | — | last | - |
+| `pin.style` | digest\|off | `digest` | R C | — | — | last | - |
 | `pin.update` | bool | false | R E C | `PIN_TOOLKIT_UPDATE` | `--update`, `--no-update` | last | - |
 | `pin.update-major` | bool | false | R E C | `PIN_TOOLKIT_UPDATE_MAJOR` | `--update-major`, `--no-update-major` | last | - |
 | `pin.min-age-days` | 0..=4294967295 | 0 | R E C | `PIN_TOOLKIT_MIN_AGE_DAYS` | `--min-age-days` | last | P |
 | `pin.release-age-unknown` | allow\|block | `allow` | R E | `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN` | — | last | P |
 | `pin.release-age-releases` | bool | true | R E | `PIN_TOOLKIT_RELEASE_AGE_RELEASES` | — | last | L |
 | `pin.release-age-undated` | unknown\|commit-date | `unknown` | R E | `PIN_TOOLKIT_RELEASE_AGE_UNDATED` | — | last | P |
-| `pin.rules` | rules | [] | R | — | — | concat | - |
+| `pin.rules` | rules | [] | R C | — | `--pin` | concat | - |
 | `moved-tags.git-exact` | block\|warn\|quiet | `block` | R E | `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT` | — | last | P |
 | `moved-tags.image-exact` | block\|warn\|quiet | `warn` | R E | `PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT` | — | last | P |
 | `moved-tags.floating` | block\|warn\|quiet | `quiet` | R E | `PIN_TOOLKIT_MOVED_TAGS_FLOATING` | — | last | P |

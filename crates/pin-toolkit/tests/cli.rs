@@ -816,6 +816,72 @@ async fn config_show_origin_bad_config_exits_2() {
     assert!(out.stderr.starts_with("error:"), "stderr: {}", out.stderr);
 }
 
+// ---- `--pin [SELECTOR=]STYLE` (M-C.T20, P §8.8, D199) -----------------------
+
+/// D199 (review H3): every bad `--pin` form is one fixed fatal line in the
+/// `--kind` errors' format: exit 2, stdout empty, the value never echoed.
+#[tokio::test]
+async fn pin_flag_usage_errors() {
+    let root = repo("cli-pin-usage");
+    let want = "pin-toolkit: --pin expects [SELECTOR=]STYLE (tokens <plugin>[:<kind>], \
+                literal|variable|variable-part, own|third-party; style digest|off)\n";
+    for v in [
+        "own+third-party=off",
+        "nope=off",
+        "input-default=off",
+        "gitlab-ci:include=version",
+        "=off",
+        "gitlab-ci:include=",
+        "gitlab-ci:nokind=off",
+        "ghp_0123456789abcdefghijklmnopqrstuvwxyz",
+    ] {
+        for argv in [
+            ["pin-toolkit", "--pin", v, "config", "show"],
+            ["pin-toolkit", "--dry-run", "--pin", v, "."],
+        ] {
+            let out = run_config(&root, &argv, &[]).await;
+            assert_eq!(
+                (out.code, out.stdout.as_str(), out.stderr.as_str()),
+                (2, "", want),
+                "{argv:?}"
+            );
+        }
+    }
+    let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+    let out = run_config(&root, &["pin-toolkit", "--pin", token, "plugins"], &[]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""));
+    assert!(!out.stderr.contains(token), "stderr: {}", out.stderr);
+}
+
+/// P §8.8 (D200): `--pin STYLE` is `pin.style` from the CLI, `--pin
+/// SELECTOR=STYLE` a CLI rule in `pin.rules`.
+#[tokio::test]
+async fn pin_flag_shows() {
+    let root = repo("cli-pin-shows");
+    let argv = [
+        "pin-toolkit",
+        "config",
+        "show",
+        "--origin",
+        "--pin",
+        "third-party=off",
+        "--pin",
+        "off",
+    ];
+    let out = run_config(&root, &argv, &[]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    for want in [
+        "pin.style = \"off\"  # cli",
+        "pin.rules = [{ whose = \"third-party\", style = \"off\" }]  # cli",
+    ] {
+        assert!(
+            out.stdout.lines().any(|l| l == want),
+            "{want}\n{}",
+            out.stdout
+        );
+    }
+}
+
 // ---- `config check` (K.T14, D114, §D.4 #17) ---------------------------------
 
 const GLOBAL_FILE: &str = "xdg/pin-toolkit/config.toml";

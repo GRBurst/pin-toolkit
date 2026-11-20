@@ -73,8 +73,11 @@ pub struct Layer {
     /// The source this layer was read from: the rank and labels of its
     /// `[pin]` rules (D187, D188); set where the run's layers are loaded.
     pub origin: Origin,
-    /// `[pin] style` (repo only, P §8.1).
+    /// `[pin] style` (repo, or `--pin STYLE`; P §8.1, §8.8).
     pub style: Option<Style>,
+    /// The label of this layer's base settings rule when `style` came
+    /// from a flag (`--pin {arg}`, D188); else the origin's.
+    pub style_label: Option<String>,
     /// `[[pin.rules]]` (P §8.1, §8.2), validated, in file order.
     pub rules: Option<Vec<PinRuleSpec>>,
     pub update: Option<bool>,
@@ -133,6 +136,9 @@ pub struct PinRuleSpec {
     pub whose: Option<Whose>,
     pub set: Settings,
     pub index: u16,
+    /// The rule's fixed label (`--pin {arg}`, D188); `None`: labelled
+    /// `pin.rules[{i}] in {origin}` by its `config show` position.
+    pub label: Option<String>,
 }
 
 /// One plugin's settings in one layer.
@@ -380,8 +386,9 @@ fn rule_of(
 /// The rules of `layers` (lowest first) in ascending precedence (F.13):
 /// [`defaults::RULES`], then per layer its base settings (when it sets
 /// any) and its `[[pin.rules]]`, sorted by key (layers of one rank by
-/// position); then each layer rule is labelled with its position among
-/// the selector rules, the `config show` order (D188).
+/// position); then each layer rule without a fixed label (`--pin {arg}`)
+/// is labelled with its position among the selector rules, the `config
+/// show` order (D188).
 fn fold_rules(layers: &[Layer]) -> Vec<Rule> {
     let defaults = defaults::RULES.iter().enumerate().map(|(i, d)| {
         let what = d.what.map(|(plugin, kind)| What {
@@ -397,13 +404,15 @@ fn fold_rules(layers: &[Layer]) -> Vec<Rule> {
         let (o, rank) = (l.origin, l.origin.rank());
         let base = l.base_settings();
         if !base.is_empty() {
-            let rule = rule_of(None, None, None, base, (rank, 0), o.base_label());
+            let label = l.style_label.clone().unwrap_or_else(|| o.base_label());
+            let rule = rule_of(None, None, None, base, (rank, 0), label);
             rules.push((pos + 1, None, rule));
         }
         for s in l.rules.iter().flatten() {
             let at = (rank, s.index);
-            let rule = rule_of(s.what.clone(), s.where_, s.whose, s.set, at, String::new());
-            rules.push((pos + 1, Some(o), rule));
+            let label = s.label.clone().unwrap_or_default();
+            let rule = rule_of(s.what.clone(), s.where_, s.whose, s.set, at, label);
+            rules.push((pos + 1, s.label.is_none().then_some(o), rule));
         }
     }
     rules.sort_by_key(|(pos, _, r)| (r.key.0, *pos, r.key.1, r.key.2, r.key.3));
@@ -1907,6 +1916,7 @@ mod tests {
                             ..Settings::NONE
                         },
                         index: i as u16,
+                        label: None,
                     };
                     l.rules = Some(items.iter().enumerate().map(rule).collect());
                 },
