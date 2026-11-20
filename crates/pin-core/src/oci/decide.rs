@@ -42,10 +42,14 @@ fn inner(e: RegError) -> String {
 }
 
 /// Decide `r` (M1 pin, M2 update, M4b-1 release-age guard) under the
-/// update settings of `d` (P §8.9; its style is the caller's). `Err` is the
-/// exact `unresolved` reason: digest errors report the inner message,
+/// update settings of `d` (P §8.9; `style = off` → `Skip("pinning off by
+/// {rule}")`, no request — like `decide_chart`, Lane A review L3). `Err` is
+/// the exact `unresolved` reason: digest errors report the inner message,
 /// tag-list errors read `tag list: {e}`, Hub API errors start `hub api:`.
 pub async fn decide_image(ctx: &Ctx, r: &ImageRef, d: &Decision) -> Result<ImageDecision, String> {
+    if d.style == Style::Off {
+        return Ok(ImageDecision::Skip(format!("pinning off by {}", d.rule)));
+    }
     let digest = ctx.oci_digest(r).await.map_err(inner)?;
     if r.digest.as_deref() == Some(digest.as_str()) {
         return Ok(ImageDecision::Current);

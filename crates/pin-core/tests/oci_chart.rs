@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec, short_id};
 use pin_core::oci::chart::{chart_versions, stable_versions, version_of};
 use pin_core::oci::{self, ChartDecision, ChartRef, RegistryClient, manifest_digest};
-use pin_core::policy::{Subject, Where};
+use pin_core::policy::{Decision, Style, Subject, Where};
 use pin_core::report::Notice;
 use pin_core::run::{AgePolicy, Ctx, ResolverEnv, UpdatePolicy};
 use pin_core::ver::docker;
@@ -144,6 +144,33 @@ fn pin(tag: Option<&str>, digest: String) -> ChartDecision {
 async fn requested_paths(s: &MockServer) -> Vec<String> {
     let reqs = s.received_requests().await.unwrap();
     reqs.iter().map(|r| r.url.path().to_string()).collect()
+}
+
+/// Lane A review L3: both pub chart decisions skip under `style = off`
+/// (defence in depth for a caller that forgets the D208 early check), with
+/// no registry request.
+#[tokio::test]
+async fn decide_chart_off_skips_without_request() {
+    let s = server().await;
+    let d = Decision {
+        style: Style::Off,
+        update: update(true),
+        rule: "pin.rules[0] in repo".into(),
+    };
+    let ctx = ctx(&s, update(true));
+    let want = Ok(ChartDecision::Skip(
+        "pinning off by pin.rules[0] in repo".into(),
+    ));
+    for tag in [Some("1.0.0"), None] {
+        let c = chart("app", tag, None);
+        assert_eq!(oci::decide_chart(&ctx, &c, tag, &d).await, want, "{tag:?}");
+        assert_eq!(
+            oci::decide_chart_pin(&ctx, &c, tag, &d).await,
+            want,
+            "{tag:?}"
+        );
+    }
+    assert_eq!(requested_paths(&s).await, Vec::<String>::new());
 }
 
 #[tokio::test]

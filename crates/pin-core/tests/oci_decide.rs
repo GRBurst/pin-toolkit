@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use pin_core::oci::{self, ImageDecision, ImageRef, RegistryClient, pin_inline_image};
 use pin_core::policy::{
-    BaseSettings, Location, Policy, RegistryPrefix, Rule, Settings, Style, Trust, Where, Whose,
+    BaseSettings, Decision, Location, Policy, RegistryPrefix, Rule, Settings, Style, Trust, Where,
+    Whose,
 };
 use pin_core::report::{Notice, Status};
 use pin_core::run::{AgePolicy, Ctx, ResolverEnv, UpdatePolicy};
@@ -111,6 +112,29 @@ fn pin_policy(update: UpdatePolicy, rules: Vec<Rule>, registries: &[&str]) -> Po
         update,
     };
     Policy::new(base, rules, Arc::new(trust))
+}
+
+/// Lane A review L3: the pub decision itself skips under `style = off`
+/// (defence in depth for a caller that forgets the D208 early check), with
+/// no registry request.
+#[tokio::test]
+async fn decide_image_off_skips_without_request() {
+    let s = mock_server().await;
+    let d = Decision {
+        style: Style::Off,
+        update: update_on(),
+        rule: "pin.rules[0] in repo".into(),
+    };
+    let ctx = ctx(&s, update_on());
+    let got = oci::decide_image(&ctx, &parse("alpine:3.20"), &d).await;
+    assert_eq!(
+        got,
+        Ok(ImageDecision::Skip(
+            "pinning off by pin.rules[0] in repo".into()
+        ))
+    );
+    let reqs = s.received_requests().await.unwrap();
+    assert!(reqs.is_empty(), "{reqs:?}");
 }
 
 #[tokio::test]
