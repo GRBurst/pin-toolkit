@@ -1545,14 +1545,8 @@ pub async fn pin_file(
     }
     mark_invalid(&mut findings, &text);
     mark_overlaps(&mut findings);
-
-    let splices = ordered_splices(&findings);
-    if !o.dry_run && !o.check && !splices.is_empty() {
-        std::fs::write(path, apply(&text, &splices)).map_err(|e| FileError::Write {
-            path: file.clone(),
-            msg: e.to_string(),
-        })?;
-    }
+    // Mid review N1: checked before the write, so a violating plugin panics
+    // (debug builds) without leaving a modified file behind.
     for f in &findings {
         debug_assert_eq!(
             matches!(f.status, Status::Skipped | Status::Unresolved),
@@ -1561,6 +1555,14 @@ pub async fn pin_file(
             f.line + 1,
             f.reason
         );
+    }
+
+    let splices = ordered_splices(&findings);
+    if !o.dry_run && !o.check && !splices.is_empty() {
+        std::fs::write(path, apply(&text, &splices)).map_err(|e| FileError::Write {
+            path: file.clone(),
+            msg: e.to_string(),
+        })?;
     }
     Ok(findings
         .into_iter()

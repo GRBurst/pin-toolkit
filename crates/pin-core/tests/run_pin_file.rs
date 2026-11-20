@@ -349,6 +349,31 @@ async fn internal_rows_are_error_class() {
     cleanup(&p);
 }
 
+/// Mid review N1 (D238): the `reason_class` invariant is checked before the
+/// file is written, so a plugin that skips without a class panics (debug
+/// builds) while the file is still as it was, its other edits unwritten.
+#[cfg(debug_assertions)]
+#[test]
+fn classless_skip_panics_before_the_write() {
+    let p = scratch("classless", TEXT);
+    let edits = vec![Splice::replace(7, 15, "pinned")];
+    let mut bad = finding(1, Status::Skipped, vec![]);
+    bad.reason_class = None;
+    let fake = Fake::new(vec![finding(0, Status::Pinned, edits), bad]);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let run = || rt.block_on(pin_file(&fake, &ctx(), &p, "f.yml", &on(), &opts(4)));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    assert!(result.is_err(), "the invariant did not fire");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        TEXT,
+        "nothing written"
+    );
+    cleanup(&p);
+}
+
 /// M5d review-1 L6: an overlapping finding loses its follow-up with its
 /// edits (nothing was written for it to follow up).
 #[tokio::test]
