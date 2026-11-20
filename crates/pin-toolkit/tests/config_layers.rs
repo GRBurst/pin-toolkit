@@ -2318,3 +2318,101 @@ fn global_entries_parse() {
         "unknown entry field"
     );
 }
+
+/// PT-C26 (M-R.T11, P §9.10 "Invalid entries", D251, D270, D271, F.11): an
+/// invalid global entry is fatal (exit 2, stdout empty), names its key and
+/// index and never its value. The ESC row names no escape either.
+#[tokio::test]
+async fn global_entries_invalid() {
+    const ROOT: &str = "repo-remote-reads.allow[1].root: expected an absolute, normalised path without control characters";
+    const ORIGIN: &str = "repo-remote-reads.allow[1].origin: expected host[:port]/path without scheme, user, query or control characters";
+    let ok = "root = \"/home/u/ok\"\n[[repo-remote-reads.allow]]\n";
+    let rows: [(&str, &str, &str); 11] = [
+        ("relative root", "root = \"home/u/app\"\n", ROOT),
+        ("dot-dot root", "root = \"/home/u/../app\"\n", ROOT),
+        ("ESC in root", "root = \"/home/u/\\u001b[2Japp\"\n", ROOT),
+        (
+            "origin with scheme",
+            "root = \"/home/u/app\"\norigin = \"https://gitlab.example.com/g/a\"\n",
+            ORIGIN,
+        ),
+        (
+            "origin with user",
+            "root = \"/home/u/app\"\norigin = \"u:tok@gitlab.example.com/g/a\"\n",
+            ORIGIN,
+        ),
+        (
+            "origin with query",
+            "root = \"/home/u/app\"\norigin = \"gitlab.example.com/g/a?x=1\"\n",
+            ORIGIN,
+        ),
+        (
+            "unknown read",
+            "root = \"/home/u/app\"\nreads = [\"own-path-ap\"]\n",
+            "repo-remote-reads.allow[1].reads[0]: unknown remote read (expected one of own-path-api)",
+        ),
+        (
+            "empty reads",
+            "root = \"/home/u/app\"\nreads = []\n",
+            "repo-remote-reads.allow[1].reads: expected a non-empty list; omit the key for every",
+        ),
+        (
+            "duplicate read",
+            "root = \"/home/u/app\"\nreads = [\"own-path-api\", \"own-path-api\"]\n",
+            "repo-remote-reads.allow[1].reads: duplicate remote read",
+        ),
+        (
+            "empty hosts",
+            "root = \"/home/u/app\"\nhosts = []\n",
+            "repo-remote-reads.allow[1].hosts: expected a non-empty list; omit the key for every",
+        ),
+        (
+            "host with a space",
+            "root = \"/home/u/app\"\nhosts = [\"a b\"]\n",
+            "repo-remote-reads.allow[1].hosts[0]: invalid GitLab host (expected name[:port])",
+        ),
+    ];
+    let root = repo("global-entries-invalid");
+    for (label, entry, want) in rows {
+        let text = format!("version = 1\n[[repo-remote-reads.allow]]\n{ok}{entry}");
+        let xdg = global_file(&root, &text);
+        let out = run_in(
+            &root,
+            &["pin-toolkit", "config", "show"],
+            &[("XDG_CONFIG_HOME", xdg.as_str())],
+        )
+        .await;
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{label}");
+        assert!(out.stderr.contains(want), "{label}: {}", out.stderr);
+        let leaked = out.stderr.replace("own-path-api", "");
+        assert!(
+            !leaked.contains("own-path-ap")
+                && !leaked.contains("tok")
+                && !out.stderr.contains('\u{1b}'),
+            "{label}: {}",
+            out.stderr
+        );
+    }
+}
+
+/// PT-C26 (M-R.T11, PD61): a root that does not exist is valid: entries are
+/// checked lexically, the directory is not read.
+#[tokio::test]
+async fn root_absent_dir_ok() {
+    let root = repo("global-entries-absent-root");
+    let text = "version = 1\n[[repo-remote-reads.allow]]\nroot = \"/home/u/no-such-dir\"\n";
+    write(&root, "xdg/pin-toolkit/config.toml", text);
+    let out = run_in(
+        &root,
+        &[
+            "pin-toolkit",
+            "config",
+            "check",
+            "--global",
+            "xdg/pin-toolkit/config.toml",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+}

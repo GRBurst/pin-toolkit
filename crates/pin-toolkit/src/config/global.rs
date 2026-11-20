@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use pin_core::keys::{self, Kind, MAX_CONCURRENCY, name};
 use pin_core::policy::PathPrefix;
-use pin_core::policy::remote_gate::{Entry, GateMode};
+use pin_core::policy::remote_gate::{Entry, EntryErr, GateMode, REMOTE_READ_SWITCHES, parse_entry};
 use pin_core::registry_host::{HostName, PUBLIC_GITLAB, host_key};
 use pin_core::run::{normalise_host, valid_gitlab_host};
 use schemars::JsonSchema;
@@ -166,19 +166,60 @@ struct EntryTable {
     hosts: Option<Vec<String>>,
 }
 
-/// The entries of one list as written (file order); `None` when the key
-/// is absent.
-fn entries(list: Option<&Vec<EntryTable>>) -> Option<Vec<Entry>> {
-    list.map(|l| {
-        l.iter()
-            .map(|e| Entry {
-                root: PathBuf::from(&e.root),
-                origin: e.origin.clone(),
-                reads: e.reads.clone(),
-                hosts: e.hosts.clone(),
-            })
-            .collect()
-    })
+/// The entries of one list (`allow` or `deny`) in file order, each through
+/// pin-core's `parse_entry` (the one validator, D270); the first invalid
+/// entry is an error naming its key and index (F.11), never its value.
+/// `None` when the key is absent.
+fn remote_entries(
+    list: &str,
+    entries: Option<&Vec<EntryTable>>,
+) -> Result<Option<Vec<Entry>>, String> {
+    entries
+        .map(|l| {
+            l.iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    parse_entry(
+                        &e.root,
+                        e.origin.as_deref(),
+                        e.reads.as_deref(),
+                        e.hosts.as_deref(),
+                    )
+                    .map_err(|err| entry_text(list, i, err))
+                })
+                .collect()
+        })
+        .transpose()
+}
+
+/// F.11: the message of one invalid entry (`{list}[{i}]` names it).
+fn entry_text(list: &str, i: usize, err: EntryErr) -> String {
+    let at = format!("repo-remote-reads.{list}[{i}]");
+    let names: Vec<&str> = REMOTE_READ_SWITCHES.iter().map(|r| r.name).collect();
+    match err {
+        EntryErr::Root => {
+            format!("{at}.root: expected an absolute, normalised path without control characters")
+        }
+        EntryErr::Origin => format!(
+            "{at}.origin: expected host[:port]/path without scheme, user, query or control characters"
+        ),
+        EntryErr::ReadsEmpty => {
+            format!("{at}.reads: expected a non-empty list; omit the key for every")
+        }
+        EntryErr::Read(j) => format!(
+            "{at}.reads[{j}]: unknown remote read (expected one of {})",
+            names.join(", ")
+        ),
+        EntryErr::ReadsDuplicate => format!("{at}.reads: duplicate remote read"),
+        EntryErr::HostsEmpty => {
+            format!("{at}.hosts: expected a non-empty list; omit the key for every")
+        }
+        EntryErr::Host(j) => {
+            format!("{at}.hosts[{j}]: invalid GitLab host (expected name[:port])")
+        }
+        // Remembered entries only (the state file, T16).
+        EntryErr::NeverLists | EntryErr::Date => format!("{at}: invalid entry"),
+    }
 }
 
 /// The structure of the global file (`config schema --global`, D115).
@@ -306,11 +347,18 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         Some(toml::Value::Integer(1)) => {}
         Some(_) => return Err(fatal("unsupported version (expected 1)".into())),
     }
-    // Before any message that names a key (decision 20, review L2).
-    control_free(&table).map_err(fatal)?;
+    // Before any message that names a key (decision 20, review L2). The
+    // entries are left to `parse_entry`, which names the key and index (F.11).
+    let mut rest = table.clone();
+    rest.remove("repo-remote-reads");
+    control_free(&rest).map_err(fatal)?;
     host_tables(&table).map_err(fatal)?;
     let file: GlobalFile = toml::from_str(text).map_err(|e| fatal(toml_error(&e, text)))?;
     let remote = file.repo_remote_reads.as_ref();
+    let remote_allow =
+        remote_entries("allow", remote.and_then(|t| t.allow.as_ref())).map_err(fatal)?;
+    let remote_deny =
+        remote_entries("deny", remote.and_then(|t| t.deny.as_ref())).map_err(fatal)?;
     if let Some(h) = file
         .hosts
         .iter()
@@ -374,8 +422,8 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         trust_gitlab_registry: file.trust_gitlab_registry,
         own_path_api: file.own_path_api,
         repo_remote_reads: repo_remote_reads(remote).map_err(fatal)?,
-        remote_allow: entries(remote.and_then(|t| t.allow.as_ref())),
-        remote_deny: entries(remote.and_then(|t| t.deny.as_ref())),
+        remote_allow,
+        remote_deny,
         tag_list_pages: check("tag-list-pages", limits.tag_list_pages, MAX_TAG_LIST_PAGES)?,
         tag_list_mib: check("tag-list-mib", limits.tag_list_mib, MAX_LIMIT_MIB)?,
         response_mib: check("response-mib", limits.response_mib, MAX_LIMIT_MIB)?,
