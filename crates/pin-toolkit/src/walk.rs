@@ -169,15 +169,25 @@ fn walk(dir: &Path, gitignore: bool) -> (Vec<PathBuf>, Vec<Issue>) {
     (files, found)
 }
 
+/// An invalid ignore-file line (git tolerates it too): the file as shown
+/// (relative to the cwd), its line when known, and the message without the
+/// location (D236).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalkWarning {
+    pub file: String,
+    pub line: Option<usize>,
+    pub message: String,
+}
+
 /// The inputs of a run and what the walks could not read (review-2 L3):
 /// I/O-type errors (an unreadable directory or entry) are per-file errors
-/// (exit 2); an invalid ignore-file line is a warning (`{file}:{line}:
-/// {message}`; git tolerates it too). Paths are shown relative to the cwd.
+/// (exit 2); an invalid ignore-file line is a [`WalkWarning`]. Paths are
+/// shown relative to the cwd.
 #[derive(Debug, Default, PartialEq)]
 pub struct Inputs {
     pub files: Vec<Input>,
     pub errors: Vec<ErrorEntry>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<WalkWarning>,
 }
 
 /// How a walk starts and what it honours.
@@ -288,9 +298,10 @@ fn inputs_with<E: Fn(&Path) -> bool>(
         for i in issues {
             let file = shown(&cwd, i.path.as_deref().unwrap_or(dir));
             if i.ignore_file {
-                found.warnings.push(match i.line {
-                    Some(line) => format!("{file}:{line}: {}", i.message),
-                    None => format!("{file}: {}", i.message),
+                found.warnings.push(WalkWarning {
+                    file,
+                    line: i.line.and_then(|l| usize::try_from(l).ok()),
+                    message: i.message,
                 });
             } else {
                 found.errors.push(ErrorEntry {
@@ -1237,11 +1248,28 @@ mod tests {
             }]
         );
         assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
+        let w = &found.warnings[0];
+        assert_eq!((w.file.as_str(), w.line), ("../.gitignore", Some(2)));
+        assert!(w.message.contains("'[z-a]'"), "{w:?}");
+    }
+
+    /// D236 (P §10.4): an invalid ignore-file line is a structured
+    /// warning: the shown file, its line and a message without either.
+    /// (The permission fixture above checks the same through a subfolder.)
+    #[test]
+    fn ignore_file_warning_is_structured() {
+        let root = tmp("ignore_file_warning_is_structured");
+        repo(&root, &["a.yml"]);
+        std::fs::write(root.join(".gitignore"), "ok/\n[z-a]\n").unwrap();
+        let found = inputs(&root, &root, &[], WalkOpts::default());
+        let [w] = found.warnings.as_slice() else {
+            panic!("one warning: {:?}", found.warnings)
+        };
+        assert_eq!((w.file.as_str(), w.line), (".gitignore", Some(2)), "{w:?}");
+        assert!(w.message.contains("'[z-a]'"), "{w:?}");
         assert!(
-            found.warnings[0].starts_with("../.gitignore:2: ")
-                && found.warnings[0].contains("'[z-a]'"),
-            "{:?}",
-            found.warnings
+            !w.message.contains(".gitignore"),
+            "no location in it: {w:?}"
         );
     }
 

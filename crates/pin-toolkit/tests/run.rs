@@ -120,7 +120,7 @@ async fn walk_errors_exit_2_ignore_file_lines_warn() {
             (out.code, out.stderr.clone()),
             (
                 2,
-                format!("{warning}pin-toolkit: locked: Permission denied (os error 13)\n")
+                format!("pin-toolkit: locked: Permission denied (os error 13)\n{warning}")
             ),
             "{argv:?}"
         );

@@ -167,6 +167,27 @@ async fn guard_weakening_once() {
     assert_eq!(out.stderr, IMAGE_WEAK_LINE);
 }
 
+/// T19 (P §11.4, D209, P §10.2): `trust-gitlab-registry` on a gitlab.com
+/// origin has no effect; that is a note, pushed at every level and shown
+/// only at `-v`.
+#[tokio::test]
+async fn gitlab_com_note_only_verbose() {
+    let root = repo("proj-gitlab-com-note");
+    support::origin(&root, "https://gitlab.com/Group/App.git");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[[pin.rules]]\nwhose = \"own\"\nupdate = true\n",
+    );
+    let vars = [("PIN_TOOLKIT_TRUST_GITLAB_REGISTRY", "true")];
+    let note = "pin-toolkit: note: project .: trust-gitlab-registry has no effect on gitlab.com\n";
+    let out = run_in(&root, &["pin-toolkit", "--dry-run"], &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "default");
+    let out = run_in(&root, &["pin-toolkit", "--dry-run", "-v"], &vars).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains(note), "-v: {}", out.stderr);
+}
+
 /// Helpers of the runs against the fakes of `common`.
 #[cfg(any(feature = "gitlab-ci", feature = "helm"))]
 mod runs {
@@ -922,6 +943,33 @@ mod gitlab {
         assert!(!out.stderr.contains("does not apply"), "{}", out.stderr);
     }
 
+    /// T19 (D169, D221, D228): the warnings of every project are settled:
+    /// the weak-guard line two projects produce prints once; the file-less
+    /// lines come sorted by message (config lines and the unknown env var
+    /// mixed), after the run's error line.
+    #[tokio::test]
+    async fn project_warnings_settled() {
+        let f = start_fakes().await;
+        let g = p11("proj-settled");
+        write(&g, ".gitlab-ci.yml", "a: b: c\n");
+        let vars = [
+            ("PIN_TOOLKIT_NOPE", "1"),
+            ("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "quiet"),
+        ];
+        let out = run_group(&g, &DRY_JSON, &vars, tune(&f)).await;
+        assert_eq!(out.code, 2, "{}", out.stderr);
+        let want = [
+            "pin-toolkit: .gitlab-ci.yml:1: invalid YAML: mapping values are not allowed in \
+             this context\n",
+            "pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT weakens \
+             moved-tags.git-exact below the defaults and config files\n",
+            "pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_NOPE\n",
+            "pin-toolkit: warning: project c: walk.gitignore = false from its config does \
+             not apply in a run started in .; run inside it\n",
+        ];
+        assert_eq!(out.stderr, want.concat());
+    }
+
     /// P §5.10 (M-P.T15): `--config shared.toml` replaces every project's
     /// file, so each committed file is named once; every project's repo
     /// file is the named one.
@@ -1633,7 +1681,7 @@ mod gitlab {
         let weak = "pin-toolkit: warning: PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT weakens \
                     moved-tags.git-exact below the defaults and config files\n";
         let error = "pin-toolkit: .pin-toolkit.toml: unsupported version (expected 1)\n";
-        assert_eq!(out.stderr, format!("{weak}{error}"));
+        assert_eq!(out.stderr, format!("{error}{weak}"));
         assert_eq!(rows(&out.stdout), ["c/.gitlab-ci.yml:1"]);
     }
 }

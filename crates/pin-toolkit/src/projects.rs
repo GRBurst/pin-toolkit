@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use globset::GlobSet;
+use pin_core::diag::{Diagnostics, WarnClass};
 use pin_core::git::{self, Refused, Remote};
 use pin_core::keys;
 use pin_core::moved::MovedPolicy;
@@ -300,152 +301,136 @@ pub fn reports(projects: &[Project], mut reported: BTreeMap<&Path, Summary>) -> 
     projects.iter().filter_map(report).collect()
 }
 
-/// D172 (P §5.3, PD4): one warning per project other than the start
-/// (root `start_root`) whose own `walk.gitignore` differs from `used`, the
-/// value the run's one walk used; displays escaped. No re-walk.
-pub fn gitignore_warnings(projects: &[Project], start_root: &Path, used: bool) -> String {
+/// D172 (P §5.3, PD4): one warning (class config) per project other than
+/// the start (root `start_root`) whose own `walk.gitignore` differs from
+/// `used`, the value the run's one walk used. No re-walk.
+pub fn gitignore_warnings(projects: &[Project], start_root: &Path, used: bool, diag: &Diagnostics) {
     let start = projects.iter().find(|p| p.root == start_root);
-    let start = escape(&start.expect("the start project is collected").display);
-    let warning = |p: &Project| {
-        let own = p.loaded.as_ref().ok()?.eff.gitignore;
-        (p.root != start_root && own != used).then(|| {
-            format!(
-                "pin-toolkit: warning: project {}: {} = {own} from its config does not apply \
-                 in a run started in {start}; run inside it\n",
-                escape(&p.display),
+    let start = &start.expect("the start project is collected").display;
+    for p in projects {
+        let Ok(loaded) = &p.loaded else { continue };
+        let own = loaded.eff.gitignore;
+        if p.root != start_root && own != used {
+            let text = format!(
+                "project {}: {} = {own} from its config does not apply in a run started in \
+                 {start}; run inside it",
+                p.display,
                 keys::name::WALK_GITIGNORE
-            )
-        })
-    };
-    projects.iter().filter_map(warning).collect()
-}
-
-/// The stderr lines of a run that print at most once each (D169, P §5.10):
-/// a line is told by its text, the first sight wins.
-#[derive(Default)]
-pub struct Once(BTreeSet<String>);
-
-impl Once {
-    /// `line` and its newline, or nothing when the run printed it before.
-    pub fn line(&mut self, line: String) -> String {
-        if self.0.contains(&line) {
-            return String::new();
+            );
+            diag.warn(WarnClass::Config, None, None, text);
         }
-        let text = format!("{line}\n");
-        self.0.insert(line);
-        text
     }
 }
 
-/// One project's configuration warnings (P §5.10): the repository file
-/// `--no-config`, `--config` or `PIN_TOOLKIT_CONFIG` bypasses (escaped),
-/// then the env and CLI values that weaken a guard; each text once per
-/// run. A project whose config failed has none.
-pub fn config_warnings(p: &Process, cli: &Cli, project: &Project, once: &mut Once) -> String {
+/// One project's configuration warnings (P §5.10, class config): the
+/// repository file `--no-config`, `--config` or `PIN_TOOLKIT_CONFIG`
+/// bypasses, then the env and CLI values that weaken a guard. A project
+/// whose config failed has none. The same text from several projects is one
+/// line (D169: [`pin_core::diag::settle`]).
+pub fn config_warnings(p: &Process, cli: &Cli, project: &Project, diag: &Diagnostics) {
     let Ok(loaded) = &project.loaded else {
-        return String::new();
+        return;
     };
-    let bypassed = config::repo_bypassed(p, &project.root, cli, &loaded.layers)
-        .map(|w| format!("pin-toolkit: warning: {}", escape(&w)));
-    let weakened = config::guard_weakened(&loaded.layers)
-        .into_iter()
-        .map(|w| format!("pin-toolkit: warning: {w}"));
-    bypassed
-        .into_iter()
-        .chain(weakened)
-        .map(|line| once.line(line))
-        .collect()
+    let bypassed = config::repo_bypassed(p, &project.root, cli, &loaded.layers);
+    let weakened = config::guard_weakened(&loaded.layers);
+    for text in bypassed.into_iter().chain(weakened) {
+        diag.warn(WarnClass::Config, None, None, text);
+    }
 }
 
 /// D177 (P §5.10, orchestrator M4(a)): a project other than the start
 /// (root `start_root`) with at least one route runs under its own guards;
-/// one warning per such project whose guard keys are weaker than the start
-/// project's (`run_eff` when its config failed), base or per cell of the
-/// selector grid; after it one warning per rule of its repository file
-/// that decides a cell weaker than the start project's (D210, revised: T38
-/// M1, [`config::weaker_than_start`]). Keys only, never a value (D125);
-/// displays escaped.
+/// one warning (class config) per such project whose guard keys are weaker
+/// than the start project's (`run_eff` when its config failed), base or per
+/// cell of the selector grid; after it one warning per rule of its
+/// repository file that decides a cell weaker than the start project's
+/// (D210, revised: T38 M1, [`config::weaker_than_start`]). Keys only, never
+/// a value (D125).
 pub fn weaker_guards(
     projects: &[Project],
     prepared: &[Prepared],
     start_root: &Path,
     run_eff: &Effective,
-    once: &mut Once,
-) -> String {
+    diag: &Diagnostics,
+) {
     let start = projects.iter().find(|p| p.root == start_root);
     let start = start.expect("the start project is collected");
     let base = start.loaded.as_ref().map_or(run_eff, |l| &l.eff);
-    let start = escape(&start.display);
-    let warnings = |pr: &Prepared| {
+    let start = &start.display;
+    for pr in prepared {
         if pr.project.root == start_root || pr.routed.routes.is_empty() {
-            return vec![];
+            continue;
         }
         let Ok(loaded) = &pr.project.loaded else {
-            return vec![];
+            continue;
         };
-        let display = escape(&pr.project.display);
-        let line = |what: String, keys: Vec<&str>| {
-            format!(
-                "pin-toolkit: warning: project {display}: its {what} weakens {} compared \
-                 with the start project {start}; its own config applies to its files",
-                keys.join(", ")
-            )
-        };
+        let display = &pr.project.display;
         let source = |d: Decider| match d {
             Decider::Config => "config".to_string(),
             Decider::Rule(i) => format!("{}[{i}]", keys::name::PIN_RULES),
         };
-        let weaker = config::weaker_than_start(&loaded.eff, base).into_iter();
-        weaker.map(|(d, keys)| line(source(d), keys)).collect()
-    };
-    let lines = prepared.iter().flat_map(warnings);
-    lines.map(|line| once.line(line)).collect()
+        for (d, keys) in config::weaker_than_start(&loaded.eff, base) {
+            let text = format!(
+                "project {display}: its {} weakens {} compared with the start project \
+                 {start}; its own config applies to its files",
+                source(d),
+                keys.join(", ")
+            );
+            diag.warn(WarnClass::Config, None, None, text);
+        }
+    }
 }
 
-/// P §11.4, D209: per project with `trust-gitlab-registry`, a warning when
-/// it has no effect because the own registry path stays unknown with
-/// `own-path-api = false` (decided offline, [`derive_own_path`]); on a
-/// gitlab.com origin a `-v` note. Displays escaped; each text once per run.
-pub fn gitlab_registry_warnings(prepared: &[Prepared], verbose: bool, once: &mut Once) -> String {
-    let line = |pr: &Prepared| {
-        let eff = &pr.project.loaded.as_ref().ok()?.eff;
+/// P §11.4, D209: per project with `trust-gitlab-registry`, a warning
+/// (class config) when it has no effect because the own registry path stays
+/// unknown with `own-path-api = false` (decided offline,
+/// [`derive_own_path`]); on a gitlab.com origin a note, pushed at every
+/// level (the output level filters it, P §10.2).
+pub fn gitlab_registry_warnings(prepared: &[Prepared], diag: &Diagnostics) {
+    for pr in prepared {
+        let Ok(loaded) = &pr.project.loaded else {
+            continue;
+        };
         let own = &pr.settings.own;
-        let key = own.origin.as_ref().and_then(remote_key)?;
-        if !eff.trust_gitlab_registry {
-            return None;
+        let Some(key) = own.origin.as_ref().and_then(remote_key) else {
+            continue;
+        };
+        if !loaded.eff.trust_gitlab_registry {
+            continue;
         }
-        let display = escape(&pr.project.display);
+        let display = &pr.project.display;
         if key == defaults::PUBLIC_GITLAB {
-            return verbose.then(|| {
-                format!(
-                    "pin-toolkit: note: project {display}: {} has no effect on gitlab.com",
-                    keys::name::TRUST_GITLAB_REGISTRY
-                )
-            });
+            let text = format!(
+                "project {display}: {} has no effect on gitlab.com",
+                keys::name::TRUST_GITLAB_REGISTRY
+            );
+            diag.note(None, None, text);
+            continue;
         }
         let unknown = OwnPath::Unknown {
             reason: format!("{} = false", keys::name::OWN_PATH_API),
             warn: false,
         };
-        (derive_own_path(own) == unknown).then(|| {
-            format!(
-                "pin-toolkit: warning: project {display}: {} has no effect: the own \
-                 registry path is unknown ({} = false; set registry in [hosts.\"{}\"] of \
-                 the global config)",
+        if derive_own_path(own) == unknown {
+            let text = format!(
+                "project {display}: {} has no effect: the own registry path is unknown \
+                 ({} = false; set registry in [hosts.\"{key}\"] of the global config)",
                 keys::name::TRUST_GITLAB_REGISTRY,
                 keys::name::OWN_PATH_API,
-                escape(&key)
-            )
-        })
-    };
-    let lines = prepared.iter().filter_map(line);
-    lines.map(|line| once.line(line)).collect()
+            );
+            diag.warn(WarnClass::Config, None, None, text);
+        }
+    }
 }
 
-/// A plan's notices (escaped), each once per run.
-pub fn notices(plan: &Plan, once: &mut Once) -> String {
-    let line = |n: &String| once.line(format!("pin-toolkit: {}", escape(n)));
-    plan.notices.iter().map(line).collect()
+/// A plan's notices (escaped), each once per run: `shown` holds those
+/// already printed. Still plain lines until the notices are structured
+/// (T20).
+pub fn notices(plan: &Plan, shown: &mut BTreeSet<String>) -> String {
+    let fresh = plan.notices.iter().filter(|n| shown.insert((*n).clone()));
+    fresh
+        .map(|n| format!("pin-toolkit: {}\n", escape(n)))
+        .collect()
 }
 
 /// The plugin ids of the report (D176, review M3): those of the start

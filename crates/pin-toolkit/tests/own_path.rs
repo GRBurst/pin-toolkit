@@ -318,7 +318,7 @@ async fn trust_gitlab_registry_effects() {
     );
     let out = run(&reg, &[], &root, &["-v"], &vars).await;
     let want = format!(
-        "pin-toolkit: note: project .: trust-gitlab-registry has no effect on gitlab.com\n{}",
+        "{}pin-toolkit: note: project .: trust-gitlab-registry has no effect on gitlab.com\n",
         note(": registry.gitlab.com/group/app (from gitlab.com)")
     );
     assert_eq!(out.stderr, want);

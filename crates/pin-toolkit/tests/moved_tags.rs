@@ -328,7 +328,7 @@ async fn accept_moved_repairs_then_check_is_clean() {
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     assert_eq!(
         out.stderr,
-        [ACCEPT_WEAKENS, &warning(2, &r.l2), &warning(7, &r.l7)].concat()
+        [&warning(2, &r.l2), &warning(7, &r.l7), ACCEPT_WEAKENS].concat()
     );
     assert!(
         human_row(&out.stdout, 7).contains(&format!("  pinned ({})  ", r.l7)),
@@ -544,7 +544,7 @@ async fn update_blocks_when_every_tag_moved() {
         out.stdout
     );
     assert!(
-        out.stderr.ends_with(&format!(
+        out.stderr.starts_with(&format!(
             "pin-toolkit: warning: .gitlab-ci.yml:1: {reason}\n"
         )),
         "{}",
@@ -661,7 +661,7 @@ async fn weakening_env_or_cli_warns() {
             &["--accept-moved"],
             &[("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT", "warn")],
             None,
-            vec![git, ACCEPT_WEAKENS.to_string()],
+            vec![ACCEPT_WEAKENS.to_string(), git],
         ),
         (
             "repo-file",
@@ -700,8 +700,8 @@ async fn weakening_env_or_cli_warns() {
                 .collect();
             assert_eq!(got, want, "{name} json={json}: {}", out.stderr);
             assert!(
-                out.stderr.starts_with(&want.concat()),
-                "{name} json={json}: first on stderr: {}",
+                out.stderr.ends_with(&want.concat()),
+                "{name} json={json}: last on stderr: {}",
                 out.stderr
             );
             assert!(!out.stdout.contains("weakens"), "{name} json={json}");

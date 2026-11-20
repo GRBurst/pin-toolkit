@@ -260,9 +260,7 @@ async fn run_mode(
     // flag or variable bypassed (final review L1, D131), then the keys.
     // The start project's first; the other projects' follow the walk
     // (D169: every line once per run).
-    let mut once = projects::Once::default();
-    out.stderr
-        .push_str(&projects::config_warnings(p, cli, &start, &mut once));
+    projects::config_warnings(p, cli, &start, diag);
     // F3: the CA files are read now (never by `config show`, D50); an
     // unreadable or invalid one is fatal before any request.
     renv.tls.host_cas = host_cas(&run_eff)?;
@@ -271,10 +269,11 @@ async fn run_mode(
     let run_plan = enable(&run_eff, &mode)?;
     // Plan notices: the start project's first; a failing config has none
     // (`prepare` records its error).
+    let mut shown = BTreeSet::new();
     if let Ok(loaded) = &start.loaded
         && let Ok(plan) = enable(&loaded.eff, &mode)
     {
-        out.stderr.push_str(&projects::notices(&plan, &mut once));
+        out.stderr.push_str(&projects::notices(&plan, &mut shown));
     }
     let forced = if let Mode::Plugin(id) = mode {
         Some(id)
@@ -292,9 +291,8 @@ async fn run_mode(
         gitignore: eff.gitignore,
     };
     let found = walk::inputs_in(&p.cwd, &root, cli.paths(), opts, ceiling);
-    for w in &found.warnings {
-        out.stderr
-            .push_str(&format!("pin-toolkit: warning: {}\n", escape(w)));
+    for w in found.warnings {
+        diag.warn(WarnClass::Config, Some(w.file), w.line, w.message);
     }
     let projects = projects::collect(p, cli, &run_cfg, start, found.files);
     // D178: once per project, after the walk warnings.
@@ -303,11 +301,7 @@ async fn run_mode(
             foreign_warning(loaded, diag);
         }
     }
-    out.stderr.push_str(&projects::gitignore_warnings(
-        &projects,
-        &root,
-        opts.gitignore,
-    ));
+    projects::gitignore_warnings(&projects, &root, opts.gitignore, diag);
     // Every project's routes and moved-tag guard before any network
     // (P §5.8, D180).
     let projects::Preparation {
@@ -330,19 +324,13 @@ async fn run_mode(
     }
     // P §5.10: what the other projects add, after the start project's.
     for project in &projects {
-        out.stderr
-            .push_str(&projects::config_warnings(p, cli, project, &mut once));
+        projects::config_warnings(p, cli, project, diag);
     }
-    out.stderr.push_str(&projects::weaker_guards(
-        &projects, &prepared, &root, &run_eff, &mut once,
-    ));
-    out.stderr.push_str(&projects::gitlab_registry_warnings(
-        &prepared,
-        run_eff.level() >= Level::Verbose,
-        &mut once,
-    ));
+    projects::weaker_guards(&projects, &prepared, &root, &run_eff, diag);
+    projects::gitlab_registry_warnings(&prepared, diag);
     for pr in &prepared {
-        out.stderr.push_str(&projects::notices(&pr.plan, &mut once));
+        out.stderr
+            .push_str(&projects::notices(&pr.plan, &mut shown));
     }
     // P §5.9, D164: clients for the union of the projects' GitLab hosts;
     // each project resolves only its own (`set_project`).
