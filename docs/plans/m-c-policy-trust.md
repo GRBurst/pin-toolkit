@@ -268,3 +268,14 @@ L5 repo rules can weaken guards for a subset (e.g. `whose=third-party min-age-da
 L6 `remote-read-hosts` printed as a comment line (derived, not settable; P8.2-4) instead of P §9.11's value line → recommend comment.
 L7 `gitlab_server` without origin is None (V §6.5 primary fallback needs V's `gitlab_explicit`) → recommend accept; V1 adds the fallback.
 L8 helm (P predates helm plugins): what ids `gitlab-ci:helm-oci`, `helm:values-image`; chart/image locations are Registry; non-OCI chart repos have no rows → recommend accept (D205).
+
+### M. Orchestrator decisions on §L (2026-11-20)
+
+- L1 accepted: `--no-variables` (PT-C14) deferred to V1a; record in §14.1 at T41.
+- L2 accepted: `config show` prints `pin.rules` as one inline-array line, origin per element as a trailing comment list.
+- L3 accepted: follow K D125 — errors name key, index and expected form, never the value.
+- L4 accepted as written in §D.
+- L5 CHANGED: do it in M-C, not later. A rule from a repo (or loose-folder) layer that is weaker than the lower layers' base value for any guard in M-P `GUARD_CHECKS` (e.g. `{whose = "third-party", min-age-days = 0}`, `enabled = false`, `style = "off"`) yields the same per-project weaker-guard warning as M-P (text names key `pin.rules[i]` and the guard, no values beyond what M-P already prints). Add one task in the join section before the T38 security checkpoint; T38 covers it.
+- L6 accepted (comment line, derived).
+- L7 accepted.
+- L8 accepted.
