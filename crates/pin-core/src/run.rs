@@ -1329,6 +1329,20 @@ impl Ctx {
         &self.env.gitlab.primary
     }
 
+    /// D218 / §D.2 G1: the class of a failed GitLab lookup on `host` (`None`
+    /// = primary): `trust` iff `text` is the D45 text of that host, else
+    /// `error` (a `releases: ` or `tag list: ` prefix is not in `text`).
+    #[cfg(feature = "gitlab")]
+    pub fn lookup_failure(&self, host: Option<&str>, text: String) -> Skip {
+        let h = normalise_host(host.unwrap_or(&self.env.gitlab.primary));
+        let class = if self.not_trusted(&h).as_deref() == Some(text.as_str()) {
+            ReasonClass::Trust
+        } else {
+            ReasonClass::Error
+        };
+        Skip::new(class, text)
+    }
+
     /// D45 (spec §7.3): the reason of a failed lookup on `host` when it is
     /// not the primary and resolves anonymously (no credential bound to it).
     #[cfg(feature = "gitlab")]
@@ -2086,6 +2100,61 @@ mod resolver_tests {
         assert_eq!(
             ctx.gitlab_tags(None, "g/p").await,
             Err("gitlab api: 401 unauthorized (check GITLAB_TOKEN/CI_JOB_TOKEN)".to_string())
+        );
+    }
+
+    /// F.4 / D218: a failed lookup is `trust` iff its text is the D45 text of
+    /// that host; any other failure (no client, primary, a bound host) is
+    /// `error`.
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn lookup_failure_classes() {
+        use crate::report::ReasonClass;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, ResponseTemplate};
+        let (a, b) = (
+            wiremock::MockServer::start().await,
+            wiremock::MockServer::start().await,
+        );
+        for s in [&a, &b] {
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(401))
+                .mount(s)
+                .await;
+        }
+        let mut env = two_gitlabs(&a, &b);
+        env.gitlab.gitlab_token = Some("pt".into());
+        env.gitlab.global_config = Some("/xdg/pin-toolkit/config.toml".into());
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env.clone());
+        // anonymous non-primary host: its D45 text → trust
+        let d45 = ctx
+            .gitlab_tags(Some("other.example"), "g/p")
+            .await
+            .unwrap_err();
+        let got = ctx.lookup_failure(Some("other.example"), d45.clone());
+        assert_eq!(
+            (got.class, got.text.as_str()),
+            (ReasonClass::Trust, d45.as_str())
+        );
+        // any other text on that host → error
+        let other = ctx.lookup_failure(
+            Some("other.example"),
+            "gitlab: no client for other.example".into(),
+        );
+        assert_eq!(other.class, ReasonClass::Error);
+        // the primary host's failure → error (its text is the client's)
+        let primary = ctx.gitlab_tags(None, "g/p").await.unwrap_err();
+        assert_eq!(ctx.lookup_failure(None, primary).class, ReasonClass::Error);
+        // a bound non-primary host → error (its 401 text is not a D45 text)
+        env.gitlab.bound = BTreeMap::from([("other.example".to_string(), "bt".to_string())]);
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env);
+        let bound = ctx
+            .gitlab_tags(Some("other.example"), "g/p")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            ctx.lookup_failure(Some("other.example"), bound).class,
+            ReasonClass::Error
         );
     }
 
