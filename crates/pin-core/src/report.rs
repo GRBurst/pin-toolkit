@@ -321,6 +321,171 @@ fn summary_line(s: &Summary) -> String {
     )
 }
 
+/// Why a reference was skipped or left unresolved (P §10.6, PD43, VD56).
+/// Set where the skip is created, never from the text. Declaration order is
+/// the summary order (`ORDER`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReasonClass {
+    Moved,
+    Trust,
+    Follow,
+    Error,
+    Shared,
+    Outside,
+    UnknownValue,
+    Frozen,
+    Policy,
+    Off,
+}
+
+impl ReasonClass {
+    /// Every class, in summary order.
+    pub const ORDER: [ReasonClass; 10] = [
+        ReasonClass::Moved,
+        ReasonClass::Trust,
+        ReasonClass::Follow,
+        ReasonClass::Error,
+        ReasonClass::Shared,
+        ReasonClass::Outside,
+        ReasonClass::UnknownValue,
+        ReasonClass::Frozen,
+        ReasonClass::Policy,
+        ReasonClass::Off,
+    ];
+
+    /// The JSON value and the summary name (kebab-case).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReasonClass::Moved => "moved",
+            ReasonClass::Trust => "trust",
+            ReasonClass::Follow => "follow",
+            ReasonClass::Error => "error",
+            ReasonClass::Shared => "shared",
+            ReasonClass::Outside => "outside",
+            ReasonClass::UnknownValue => "unknown-value",
+            ReasonClass::Frozen => "frozen",
+            ReasonClass::Policy => "policy",
+            ReasonClass::Off => "off",
+        }
+    }
+
+    /// The fixed user-read explanation of the class (P §17, D222, D241).
+    pub fn explanation(self) -> &'static str {
+        match self {
+            ReasonClass::Moved => {
+                "a pinned tag now points to another digest or commit: possible supply-chain attack; verify the move, then re-run with --accept-moved"
+            }
+            ReasonClass::Trust => "a trust guard blocked it: untrusted host or registry",
+            ReasonClass::Follow => {
+                "an include could not be read, is not followed, or needs a remote read that is off"
+            }
+            ReasonClass::Error => "a lookup or internal step failed",
+            ReasonClass::Shared => "a variable is also read elsewhere",
+            ReasonClass::Outside => "the definition is not in this run's files",
+            ReasonClass::UnknownValue => "the value is not known before run time",
+            ReasonClass::Frozen => "the definition is in a place the tool must not edit",
+            ReasonClass::Policy => "the tool's rules leave this reference alone",
+            ReasonClass::Off => "pinning off by configuration",
+        }
+    }
+}
+
+/// A skip's class and its reason text, built together at the site that
+/// decides the skip (D217).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skip {
+    pub class: ReasonClass,
+    pub text: String,
+}
+
+impl Skip {
+    pub fn new(class: ReasonClass, text: impl Into<String>) -> Self {
+        Skip {
+            class,
+            text: text.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod reason_class_tests {
+    use super::*;
+
+    #[test]
+    fn reason_class_names() {
+        for c in ReasonClass::ORDER {
+            assert_eq!(
+                serde_json::to_string(&c).unwrap(),
+                format!("\"{}\"", c.as_str()),
+                "{c:?}"
+            );
+        }
+        let names: Vec<&str> = ReasonClass::ORDER.iter().map(|c| c.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "moved",
+                "trust",
+                "follow",
+                "error",
+                "shared",
+                "outside",
+                "unknown-value",
+                "frozen",
+                "policy",
+                "off"
+            ]
+        );
+        assert_eq!(ReasonClass::ORDER.len(), 10);
+        assert!(
+            ReasonClass::ORDER.windows(2).all(|w| w[0] < w[1]),
+            "summary order"
+        );
+        assert_eq!(ReasonClass::ORDER[0], ReasonClass::Moved);
+        assert_eq!(ReasonClass::ORDER[9], ReasonClass::Off);
+    }
+
+    #[test]
+    fn explanations_are_fixed() {
+        use ReasonClass::*;
+        let table = [
+            (
+                Moved,
+                "a pinned tag now points to another digest or commit: possible supply-chain attack; verify the move, then re-run with --accept-moved",
+            ),
+            (
+                Trust,
+                "a trust guard blocked it: untrusted host or registry",
+            ),
+            (
+                Follow,
+                "an include could not be read, is not followed, or needs a remote read that is off",
+            ),
+            (Error, "a lookup or internal step failed"),
+            (Shared, "a variable is also read elsewhere"),
+            (Outside, "the definition is not in this run's files"),
+            (UnknownValue, "the value is not known before run time"),
+            (
+                Frozen,
+                "the definition is in a place the tool must not edit",
+            ),
+            (Policy, "the tool's rules leave this reference alone"),
+            (Off, "pinning off by configuration"),
+        ];
+        for (class, text) in table {
+            assert_eq!(class.explanation(), text, "{class:?}");
+        }
+    }
+
+    #[test]
+    fn skip_new_keeps_class_and_text() {
+        let s = Skip::new(ReasonClass::Policy, "templated reference");
+        assert_eq!(s.class, ReasonClass::Policy);
+        assert_eq!(s.text, "templated reference");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
