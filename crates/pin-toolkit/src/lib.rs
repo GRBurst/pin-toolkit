@@ -295,6 +295,19 @@ async fn run_mode(
         diag.warn(WarnClass::Config, Some(w.file), w.line, w.message);
     }
     let projects = projects::collect(p, cli, &run_cfg, start, found.files);
+    // P §10.2, D233: each project and its repo file (group files: M-G).
+    for project in &projects {
+        let repo = match &project.loaded {
+            Ok(loaded) => loaded.repo_file.as_deref(),
+            Err(e) => Some(e.file.as_str()),
+        };
+        let text = format!(
+            "project {}: group none; repo {}",
+            project.display,
+            repo.unwrap_or("none")
+        );
+        diag.note(None, None, text);
+    }
     // D178: once per project, after the walk warnings.
     for project in &projects {
         if let Ok(loaded) = &project.loaded {

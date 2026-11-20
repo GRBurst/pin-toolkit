@@ -302,7 +302,10 @@ async fn verbose_prints_quiet_notes() {
         &[("PIN_TOOLKIT_VERBOSITY", "verbose")],
     )
     .await;
+    // M-O.T22 (D233, J1 R-ORDER): the project note, file-less, comes first.
+    let project = "pin-toolkit: note: project .: group none; repo none\n".to_string();
     let want = [
+        project,
         note(4, &r.l4),
         note(6, &r.l6),
         note(10, &r.l10),

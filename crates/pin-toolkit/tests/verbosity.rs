@@ -9,7 +9,7 @@ mod support;
 
 use common::*;
 use serde_json::Value;
-use support::{fakes, repo, run_tuned, write};
+use support::{fakes, group, repo, run_group, run_tuned, write};
 
 /// The ten classes of P §10.2 / D217, as JSON values.
 const CLASSES: [&str; 10] = [
@@ -110,4 +110,36 @@ async fn component_off_is_class_off() {
         "{rows:?}"
     );
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// PT-V3 (P §10.2, D233): `-v` notes each collected project and the repo
+/// file it reads (`none` without one); group files arrive with M-G. The
+/// notes are sorted, absent at default, and `verbosity = "verbose"` in the
+/// global file equals `-v`.
+#[tokio::test]
+async fn verbose_notes() {
+    let g = group("verbosity-project-notes");
+    std::fs::create_dir_all(g.join("sub/.git")).unwrap();
+    write(&g, ".pin-toolkit.toml", "version = 1\n");
+    write(&g, "sub/.gitlab-ci.yml", "image: $X\n");
+    let want = "pin-toolkit: note: project .: group none; repo .pin-toolkit.toml\n\
+                pin-toolkit: note: project sub: group none; repo none\n";
+    let argv = ["pin-toolkit", "--dry-run"];
+    let out = run_group(&g, &argv, &[], |_| {}).await;
+    assert_eq!(
+        (out.code, out.stderr.as_str()),
+        (0, ""),
+        "default: no notes"
+    );
+    let out = run_group(&g, &["pin-toolkit", "--dry-run", "-v"], &[], |_| {}).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, want), "-v");
+    let xdg = repo("verbosity-project-notes-xdg");
+    write(
+        &xdg,
+        "pin-toolkit/config.toml",
+        "version = 1\nverbosity = \"verbose\"\n",
+    );
+    let vars = [("XDG_CONFIG_HOME", xdg.to_str().unwrap())];
+    let out = run_group(&g, &argv, &vars, |_| {}).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, want), "global verbose");
 }

@@ -169,6 +169,10 @@ fn note(rest: &str) -> String {
     format!("pin-toolkit: note: own registry path of .{rest}\n")
 }
 
+/// M-O.T22 (D233, J1 R-ORDER): the `-v` note of the one project, whose repo
+/// file is the scratch config; sorted after the own-registry-path notes.
+const PROJECT_NOTE: &str = "pin-toolkit: note: project .: group none; repo .pin-toolkit.toml\n";
+
 fn warning(reason: &str) -> String {
     format!(
         "pin-toolkit: warning: own registry path of . unknown ({reason}); only \
@@ -189,7 +193,7 @@ async fn derived_own_path_run() {
     let out = run(&reg, &[("gitlab.example.com", &api)], &root, &["-v"], &vars).await;
     assert!(updated(&out.stdout, 1), "{}", out.stdout);
     let want = note(&format!(": {DERIVED} (from projects API)"));
-    assert_eq!(out.stderr, want);
+    assert_eq!(out.stderr, format!("{want}{PROJECT_NOTE}"));
     drop(api);
     let api = projects(PROJECT, ResponseTemplate::new(403), 1).await;
     let root = scratch("own-path-run-403", IMAGE, OWN_RULE, Some(ORIGIN));
@@ -209,7 +213,8 @@ async fn own_path_api_off_by_default() {
     let gitlab = [("gitlab.example.com", &api)];
     let root = scratch("own-path-off-v", IMAGE, OWN_RULE, Some(ORIGIN));
     let verbose = run(&reg, &gitlab, &root, &["-v"], &vars).await;
-    assert_eq!(verbose.stderr, note(" unknown (own-path-api = false)"));
+    let want = note(" unknown (own-path-api = false)");
+    assert_eq!(verbose.stderr, format!("{want}{PROJECT_NOTE}"));
     assert!(!updated(&verbose.stdout, 1));
     let root = scratch("own-path-off", IMAGE, OWN_RULE, Some(ORIGIN));
     let plain = run(&reg, &gitlab, &root, &[], &vars).await;
@@ -238,7 +243,8 @@ async fn remote_switch_layers_run() {
     ];
     let out = run(&reg, &[("gitlab.example.com", &api)], &root, &["-v"], &vars).await;
     assert!(!updated(&out.stdout, 1));
-    assert_eq!(out.stderr, note(" unknown (own-path-api = false)"));
+    let want = note(" unknown (own-path-api = false)");
+    assert_eq!(out.stderr, format!("{want}{PROJECT_NOTE}"));
 }
 
 /// Review L3: the trust lines and the moved-tag lines, in one run. M-O.T21
@@ -262,7 +268,7 @@ async fn trust_lines_after_moved_lines() {
         "{}",
         out.stderr
     );
-    assert_eq!(lines.len(), 2, "{}", out.stderr);
+    assert_eq!(lines.len(), 3, "{}", out.stderr);
 }
 
 /// D194 (review M6): no `whose` rule, no derivation: no request and no
@@ -320,7 +326,8 @@ async fn trust_gitlab_registry_effects() {
     );
     let out = run(&reg, &[], &root, &["-v"], &vars).await;
     let want = format!(
-        "{}pin-toolkit: note: project .: trust-gitlab-registry has no effect on gitlab.com\n",
+        "{}{PROJECT_NOTE}pin-toolkit: note: project .: trust-gitlab-registry has no effect \
+         on gitlab.com\n",
         note(": registry.gitlab.com/group/app (from gitlab.com)")
     );
     assert_eq!(out.stderr, want);
@@ -357,7 +364,7 @@ async fn derived_own_path_registry_key() {
         let out = run(&reg, &gitlab, &root, &["-v"], &vars).await;
         assert!(updated(&out.stdout, 1), "{}", out.stdout);
         let want = note(&format!(": {DERIVED} (from [hosts] registry)"));
-        assert_eq!(out.stderr, want);
+        assert_eq!(out.stderr, format!("{want}{PROJECT_NOTE}"));
     }
     let xdg = global("own-path-key-ci", &[PRIMARY, API_ON, &key].concat());
     let job = "registry.gitlab.example.com/group/app";
@@ -375,7 +382,10 @@ async fn derived_own_path_registry_key() {
     assert!(updated(&out.stdout, 1), "{}", out.stdout);
     assert_eq!(
         out.stderr,
-        note(&format!(": {job} (from CI_REGISTRY_IMAGE)"))
+        format!(
+            "{}{PROJECT_NOTE}",
+            note(&format!(": {job} (from CI_REGISTRY_IMAGE)"))
+        )
     );
 }
 
@@ -411,7 +421,7 @@ async fn remote_read_hosts() {
     let root = scratch("remote-read-off", IMAGE, OWN_RULE, Some(ORIGIN));
     let out = run(&reg, &[("gitlab.example.com", &api)], &root, &["-v"], &vars).await;
     let want = " unknown (remote reads to gitlab.example.com are not allowed)";
-    assert_eq!(out.stderr, note(want));
+    assert_eq!(out.stderr, format!("{}{PROJECT_NOTE}", note(want)));
     let evil = silent().await;
     let xdg = global("remote-read-evil", &[PRIMARY, API_ON].concat());
     let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
@@ -523,7 +533,7 @@ async fn remote_read_hosts_shared() {
         let out = run(&reg, &[("gitlab.example.com", &api)], &root, &["-v"], &vars).await;
         assert_eq!(
             out.stderr,
-            note(&format!(" unknown ({reason})")),
+            format!("{}{PROJECT_NOTE}", note(&format!(" unknown ({reason})"))),
             "{origin}"
         );
     }
@@ -552,6 +562,9 @@ async fn remote_read_hosts_shared() {
     let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
     let root = scratch("shared-moved", IMAGE, OWN_RULE, Some(&url("acme/app")));
     let out = run(&reg, &[("gitlab.example.com", &api)], &root, &["-v"], &vars).await;
-    assert_eq!(out.stderr, note(" unknown (project moved)"));
+    assert_eq!(
+        out.stderr,
+        format!("{}{PROJECT_NOTE}", note(" unknown (project moved)"))
+    );
     assert!(!updated(&out.stdout, 1));
 }

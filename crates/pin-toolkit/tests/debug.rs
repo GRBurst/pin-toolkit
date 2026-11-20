@@ -67,8 +67,17 @@ async fn debug_flag_prints_http_lines() {
         "{}",
         out.stderr
     );
+    // --debug also shows notes (PD26); M-O.T22 (D233, J1 R-ORDER): the
+    // project note is the second last line, before the warning.
     let mut lines = out.stderr.lines();
     lines.next_back();
+    let note = lines.next_back();
+    assert_eq!(
+        note,
+        Some("pin-toolkit: note: project .: group none; repo none"),
+        "{}",
+        out.stderr
+    );
     assert!(lines.all(|l| l.starts_with(PREFIX)), "{}", out.stderr);
 }
 

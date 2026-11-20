@@ -96,6 +96,7 @@ async fn own_path_api_not_built() {
     assert_eq!(
         verbose.stderr,
         "pin-toolkit: note: own registry path of . unknown (own-path-api: not built \
-         without the gitlab-ci plugin)\n"
+         without the gitlab-ci plugin)\n\
+         pin-toolkit: note: project .: group none; repo .pin-toolkit.toml\n"
     );
 }
