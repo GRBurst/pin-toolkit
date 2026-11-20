@@ -13,8 +13,9 @@ pub struct Trust {
     /// `trust-gitlab-registry`: the whole host of the derived own registry
     /// path is ours (never a public host, D192).
     pub gitlab_registry: bool,
-    /// The project's own GitLab server (host, port), D193: its project
-    /// locations are ours.
+    /// The project's own GitLab server (host, port) in the `host_key` form,
+    /// D193: its project locations are ours. The port compares exactly
+    /// (`None` = the default port, not any port; Lane A review L1).
     pub gitlab_server: Option<(String, Option<u16>)>,
     /// `pin.own`: own, but not trusted (PT-C20); registries and GitLab
     /// projects (P §8.3, D191 amended).
@@ -30,9 +31,10 @@ impl Trust {
                 self.registries.iter().any(|e| e.matches(l))
                     || derived.is_some_and(|d| d.matches(l) || self.derived_host_is_ours(d, l))
             }
-            LocationKind::GitLabProject => self.gitlab_server.as_ref().is_some_and(|(h, p)| {
-                h.eq_ignore_ascii_case(&l.host) && p.is_none_or(|p| l.port == Some(p))
-            }),
+            LocationKind::GitLabProject => self
+                .gitlab_server
+                .as_ref()
+                .is_some_and(|(h, p)| h.eq_ignore_ascii_case(&l.host) && *p == l.port),
         }
     }
 
@@ -158,6 +160,13 @@ mod tests {
         assert!(t.ours(&project("GitLab.Example.com", None, "a/b"), None));
         assert!(!t.ours(&project("gitlab.other.example", None, "a/b"), None));
         assert!(!t.ours(&registry("gitlab.example.com", None, "a/b"), None));
+        // The server's `host_key` form: no port = the default port only
+        // (Lane A review L1); `:443` is the default (D211).
+        assert!(
+            !t.ours(&project("gitlab.example.com", Some(8443), "a/b"), None),
+            "another port is another service"
+        );
+        assert!(t.ours(&Location::project("gitlab.example.com:443", "a/b"), None));
 
         let ported = Trust {
             gitlab_server: Some(("gitlab.example.com".into(), Some(8443))),
