@@ -157,3 +157,10 @@ pub fn lock(dir: &Path) -> Option<Locked> {
     }
     Some(locked)
 }
+
+/// Give the scratch repo `root` the `origin` remote `url`: a written
+/// `.git/config`, never a `git` call.
+pub fn origin(root: &Path, url: &str) {
+    let config = format!("[remote \"origin\"]\n\turl = {url}\n");
+    write(root, ".git/config", &config);
+}
