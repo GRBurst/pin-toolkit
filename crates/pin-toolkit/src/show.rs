@@ -21,6 +21,7 @@ use pin_core::keys::{self, name};
 use pin_core::moved::RuleSpec;
 use pin_core::plugin::DynPlugin;
 use pin_core::policy::Rule;
+use pin_core::policy::remote_gate::Entry;
 use pin_core::run::{AgePolicy, Undated};
 use pin_core::term::is_unsafe;
 
@@ -135,6 +136,31 @@ fn int(n: impl TryInto<i64>) -> toml::Value {
 /// A list as a TOML array of strings.
 fn list(items: &[String]) -> toml::Value {
     toml::Value::Array(items.iter().map(|s| s.as_str().into()).collect())
+}
+
+/// A `repo-remote-reads` list as inline tables (P §6.6, D272): `origin`,
+/// `reads` and `hosts` appear only when set (an omitted `origin` stays
+/// omitted).
+fn entries(entries: &[Entry]) -> toml::Value {
+    toml::Value::Array(
+        entries
+            .iter()
+            .map(|e| {
+                let mut t = toml::Table::new();
+                t.insert("root".into(), e.root.to_string_lossy().into_owned().into());
+                if let Some(origin) = &e.origin {
+                    t.insert("origin".into(), origin.as_str().into());
+                }
+                if let Some(reads) = &e.reads {
+                    t.insert("reads".into(), list(reads));
+                }
+                if let Some(hosts) = &e.hosts {
+                    t.insert("hosts".into(), list(hosts));
+                }
+                toml::Value::Table(t)
+            })
+            .collect(),
+    )
 }
 
 /// `[moved-tags] rules` as a TOML inline array of `{ action, match }`
@@ -269,6 +295,16 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     );
     let repo_origin = file_origin(&l.repo_file, Origin::Repo);
     out.meta(name::CONFIG_REPO_FILE, file(&l.repo_file), repo_origin);
+    // P §6.6, §9.10: the state file; "none" in CI (I-CI) or without a path.
+    match (&l.state_file, l.ci) {
+        (_, true) => out.meta(name::STATE_REMOTE_READS_FILE, "none", "not read in CI"),
+        (None, false) => out.meta(name::STATE_REMOTE_READS_FILE, "none", Origin::Default),
+        (Some((path, origin)), false) => out.meta(
+            name::STATE_REMOTE_READS_FILE,
+            path.to_string_lossy().into_owned(),
+            origin,
+        ),
+    }
     out.push(name::PIN_STYLE, e.style.as_str(), at(|x| x.style.is_some()));
     let u = &e.update;
     out.push(name::PIN_UPDATE, u.enabled, at(|x| x.update.is_some()));
@@ -334,6 +370,14 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
         e.repo_remote_reads.as_str(),
         repo_remote_reads,
     );
+    let allow = at(|x| x.remote_allow.is_some());
+    out.push(
+        name::REPO_REMOTE_READS_ALLOW,
+        entries(&e.remote_allow),
+        allow,
+    );
+    let deny = at(|x| x.remote_deny.is_some());
+    out.push(name::REPO_REMOTE_READS_DENY, entries(&e.remote_deny), deny);
     let (lim, n) = (&e.limits, &e.net);
     // `[limits]`: the caps and the network knobs (the same field names in
     // `Layer` and in `Limits`/`NetSettings`).
@@ -554,6 +598,8 @@ mod tests {
             env_primary: false,
             ignored_gitlab_host: None,
             ignored_repo_file: None,
+            state_file: None,
+            ci: false,
         }
     }
 
@@ -573,6 +619,7 @@ mod tests {
             [
                 "# config.global-file = \"none\"",
                 "# config.repo-file = \"none\"",
+                "# state.remote-reads-file = \"none\"",
                 "pin.style = \"digest\"",
                 "pin.update = false",
                 "pin.update-major = false",
@@ -596,6 +643,8 @@ mod tests {
                 "trust-gitlab-registry = false",
                 "own-path-api = false",
                 "repo-remote-reads.mode = \"allow\"",
+                "repo-remote-reads.allow = []",
+                "repo-remote-reads.deny = []",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
@@ -640,6 +689,7 @@ mod tests {
             [
                 "# config.global-file = \"xdg/pin-toolkit/config.toml\"",
                 "# config.repo-file = \".pin-toolkit.toml\"",
+                "# state.remote-reads-file = \"none\"",
                 "pin.style = \"digest\"",
                 "pin.update = true",
                 "pin.update-major = true",
@@ -663,6 +713,8 @@ mod tests {
                 "trust-gitlab-registry = false",
                 "own-path-api = false",
                 "repo-remote-reads.mode = \"allow\"",
+                "repo-remote-reads.allow = []",
+                "repo-remote-reads.deny = []",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
@@ -929,6 +981,7 @@ mod tests {
             [
                 "# config.global-file = \"none\"  # default",
                 "# config.repo-file = \"none\"  # default",
+                "# state.remote-reads-file = \"none\"  # default",
                 "pin.style = \"digest\"  # default",
                 "pin.update = false  # default",
                 "pin.update-major = false  # default",
@@ -952,6 +1005,8 @@ mod tests {
                 "trust-gitlab-registry = false  # default",
                 "own-path-api = false  # default",
                 "repo-remote-reads.mode = \"allow\"  # default",
+                "repo-remote-reads.allow = []  # default",
+                "repo-remote-reads.deny = []  # default",
                 "limits.tag-list-pages = 1000  # default",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 32  # default",
@@ -1104,6 +1159,7 @@ mod tests {
             [
                 "# config.global-file = \"g.toml\"  # global",
                 "# config.repo-file = \".pin-toolkit.toml\"  # repo",
+                "# state.remote-reads-file = \"none\"  # default",
                 "pin.style = \"digest\"  # default",
                 "pin.update = true  # repo",
                 "pin.update-major = true  # repo",
@@ -1127,6 +1183,8 @@ mod tests {
                 "trust-gitlab-registry = false  # default",
                 "own-path-api = false  # default",
                 "repo-remote-reads.mode = \"allow\"  # default",
+                "repo-remote-reads.allow = []  # default",
+                "repo-remote-reads.deny = []  # default",
                 "limits.tag-list-pages = 2000  # global",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 16  # env",
@@ -1653,6 +1711,55 @@ mod tests {
                 "hosts.\"gitlab.example.com\".kind = \"gitlab\"  # global",
                 "hosts.\"gitlab.example.com\".token-env = \"T\"  # global",
             ]
+        );
+    }
+
+    /// M-R.T12 (P §6.6, §9.10, F.12, PD57): the state-file line. An absolute
+    /// `XDG_STATE_HOME` is the env path; a relative one is ignored (HOME
+    /// based, default); CI and no home give `none`.
+    #[test]
+    fn renders_state_path() {
+        use crate::config::state_path;
+        use pin_core::ci::is_ci;
+        let line = |vars: &[(&str, &str)]| {
+            let env: std::collections::BTreeMap<String, String> = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let mut l = loaded(None, None, vec![]);
+            l.state_file = state_path(&env);
+            l.ci = is_ci(&env);
+            let text = render(&l, "gitlab.com", true);
+            let key = "# state.remote-reads-file = ";
+            text.lines()
+                .find(|x| x.starts_with(key))
+                .unwrap_or_else(|| panic!("no state line in:\n{text}"))
+                .to_string()
+        };
+        let file = "pin-toolkit/remote-reads.toml";
+        assert_eq!(
+            line(&[("XDG_STATE_HOME", "/xdg/state"), ("HOME", "/home/u")]),
+            format!("# state.remote-reads-file = \"/xdg/state/{file}\"  # env")
+        );
+        let home = "/home/u/.local/state/pin-toolkit/remote-reads.toml";
+        assert_eq!(
+            line(&[("XDG_STATE_HOME", "rel/state"), ("HOME", "/home/u")]),
+            format!("# state.remote-reads-file = \"{home}\"  # default"),
+            "a relative XDG_STATE_HOME is ignored"
+        );
+        assert_eq!(
+            line(&[("XDG_STATE_HOME", "/xdg/state"), ("CI", "true")]),
+            "# state.remote-reads-file = \"none\"  # not read in CI"
+        );
+        assert_eq!(
+            line(&[("XDG_STATE_HOME", "/xdg/state"), ("CI", "false")]),
+            format!("# state.remote-reads-file = \"/xdg/state/{file}\"  # env"),
+            "CI=false is not CI"
+        );
+        assert_eq!(
+            line(&[]),
+            "# state.remote-reads-file = \"none\"  # default",
+            "no HOME"
         );
     }
 }

@@ -2416,3 +2416,35 @@ async fn root_absent_dir_ok() {
     .await;
     assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
 }
+
+/// PT-C26/PT-C31 (M-R.T12, D272): `config show` prints the global `allow`
+/// entries as TOML that parses back to the file's entries; an entry without
+/// `origin` stays without it.
+#[tokio::test]
+async fn show_lists_entries() {
+    let root = repo("show-lists-entries");
+    let text = "version = 1\n\
+        [[repo-remote-reads.allow]]\n\
+        root = \"/home/u/a\"\n\
+        reads = [\"own-path-api\"]\n\
+        hosts = [\"gitlab.example.com\"]\n\
+        [[repo-remote-reads.allow]]\n\
+        root = \"/home/u/b\"\n\
+        origin = \"gitlab.example.com/g/b\"\n";
+    let xdg = global_file(&root, text);
+    let out = run_in(
+        &root,
+        &["pin-toolkit", "config", "show", "--origin"],
+        &[("XDG_CONFIG_HOME", xdg.as_str())],
+    )
+    .await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let shown: toml::Table = out.stdout.parse().expect("config show is TOML");
+    let allow = shown["repo-remote-reads"]["allow"].clone();
+    let file: toml::Table = text.parse().unwrap();
+    assert_eq!(allow, file["repo-remote-reads"]["allow"]);
+    let first = allow[0].as_table().unwrap();
+    assert!(!first.contains_key("origin"), "{first:?}");
+    let line = show_line(&out, "repo-remote-reads.allow").unwrap_or_default();
+    assert!(line.ends_with("  # global"), "{line}");
+}

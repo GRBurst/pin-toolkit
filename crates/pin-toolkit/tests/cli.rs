@@ -203,6 +203,7 @@ async fn config_show_prints_defaults() {
     let want = format!(
         "# config.global-file = \"none\"\n\
          # config.repo-file = \"none\"\n\
+         # state.remote-reads-file = \"none\"\n\
          pin.style = \"digest\"\n\
          pin.update = false\n\
          pin.update-major = false\n\
@@ -226,6 +227,8 @@ async fn config_show_prints_defaults() {
          trust-gitlab-registry = false\n\
          own-path-api = false\n\
          repo-remote-reads.mode = \"allow\"\n\
+         repo-remote-reads.allow = []\n\
+         repo-remote-reads.deny = []\n\
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
          limits.response-mib = 32\n\
@@ -278,6 +281,7 @@ async fn config_show_prints_global_and_repo_values() {
     let mut want = String::from(
         "# config.global-file = \"xdg/pin-toolkit/config.toml\"\n\
          # config.repo-file = \".pin-toolkit.toml\"\n\
+         # state.remote-reads-file = \"none\"\n\
          pin.style = \"digest\"\n\
          pin.update = true\n\
          pin.update-major = true\n\
@@ -301,6 +305,8 @@ async fn config_show_prints_global_and_repo_values() {
          trust-gitlab-registry = false\n\
          own-path-api = false\n\
          repo-remote-reads.mode = \"allow\"\n\
+         repo-remote-reads.allow = []\n\
+         repo-remote-reads.deny = []\n\
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
          limits.response-mib = 32\n\
@@ -585,10 +591,11 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..36],
+        lines[..39],
         [
             "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
             "# config.repo-file = \".pin-toolkit.toml\"  # repo",
+            "# state.remote-reads-file = \"none\"  # default",
             "pin.style = \"digest\"  # default",
             "pin.update = true  # repo",
             "pin.update-major = true  # cli",
@@ -612,6 +619,8 @@ async fn config_show_origin_global_repo_env_cli() {
             "trust-gitlab-registry = false  # default",
             "own-path-api = false  # default",
             "repo-remote-reads.mode = \"allow\"  # default",
+            "repo-remote-reads.allow = []  # default",
+            "repo-remote-reads.deny = []  # default",
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
             "limits.response-mib = 32  # default",
@@ -627,7 +636,7 @@ async fn config_show_origin_global_repo_env_cli() {
         "{}",
         out.stdout
     );
-    let plugin_lines: Vec<&str> = lines[18..]
+    let plugin_lines: Vec<&str> = lines[19..]
         .iter()
         .copied()
         .filter(|l| l.starts_with("plugins."))
@@ -687,7 +696,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[2..28],
+        lines[3..31],
         [
             "pin.style = \"digest\"  # default",
             "pin.update = true  # cli",
@@ -712,6 +721,8 @@ async fn config_show_origin_cli_over_env_repo_global() {
             "trust-gitlab-registry = false  # default",
             "own-path-api = false  # default",
             "repo-remote-reads.mode = \"allow\"  # default",
+            "repo-remote-reads.allow = []  # default",
+            "repo-remote-reads.deny = []  # default",
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
             "limits.response-mib = 32  # default",
@@ -723,7 +734,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     let out = run_config(&root, &["pin-toolkit", "config", "show", "--origin"], &vars).await;
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        (lines[3], lines[5], lines[16], lines[18]),
+        (lines[4], lines[6], lines[17], lines[19]),
         (
             "pin.update = false  # repo",
             "pin.min-age-days = 9  # env",

@@ -1209,6 +1209,7 @@ With no configuration file and no environment, `config show` prints every defaul
 ```toml
 # config.global-file = "none"
 # config.repo-file = "none"
+# state.remote-reads-file = "none"
 pin.style = "digest"
 pin.update = false
 pin.update-major = false
@@ -1232,6 +1233,8 @@ trusted-registries = []
 trust-gitlab-registry = false
 own-path-api = false
 repo-remote-reads.mode = "allow"
+repo-remote-reads.allow = []
+repo-remote-reads.deny = []
 limits.tag-list-pages = 1000
 limits.tag-list-mib = 64
 limits.response-mib = 32
@@ -1296,6 +1299,7 @@ R repo file, E environment, C command line.
 | `repo-remote-reads.mode` | allow\|ask\|ask-once\|deny | `allow` | G E C | `PIN_TOOLKIT_REPO_REMOTE_READS` | `--repo-remote-reads` | last | T |
 | `repo-remote-reads.allow` | entries | [] | G | — | — | — | T |
 | `repo-remote-reads.deny` | entries | [] | G | — | — | — | T |
+| `state.remote-reads-file` | path | $XDG_STATE_HOME/pin-toolkit/remote-reads.toml | — | — | — | — | T |
 | `pin.style` | digest\|off | `digest` | R C | — | — | last | - |
 | `pin.update` | bool | false | R E C | `PIN_TOOLKIT_UPDATE` | `--update`, `--no-update` | last | - |
 | `pin.update-major` | bool | false | R E C | `PIN_TOOLKIT_UPDATE_MAJOR` | `--update-major`, `--no-update-major` | last | - |
@@ -1572,6 +1576,7 @@ with a short version of this section.
 | `debug` | stderr: request URLs (hosts, repository and project paths; user info and fragment removed, query values outside a fixed list redacted), retries, local file paths, and which source each credential came from — never a request header, a body or a credential value | whoever reads the terminal or CI log | off by default; see [Debugging](#debugging---debug) | E C |
 | `config.repo-file` | nothing sent; the file decides which hosts, plugins and guards apply | — | the file is reviewed with the code; it cannot bind a credential or set the primary host | E C |
 | `config.global-file` | nothing sent; its `[hosts]` bindings and `ca-file` are trusted | — | read only from `$XDG_CONFIG_HOME/pin-toolkit/config.toml` or `$HOME/.config/pin-toolkit/config.toml` (absolute paths) | — |
+| `state.remote-reads-file` | nothing sent; the file lists the remote-read answers remembered for repositories and hosts | — | never read or written in CI; `XDG_STATE_HOME` is used only when absolute, else `$HOME/.local/state` (absolute); see [Remote reads](#remote-reads) | — |
 <!-- security:end -->
 
 ### Credentials

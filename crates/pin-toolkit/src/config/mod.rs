@@ -670,6 +670,22 @@ pub fn global_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     Some(dir.join("pin-toolkit").join("config.toml"))
 }
 
+/// The state file of remembered remote-read answers (P §9.10, F.12):
+/// `$XDG_STATE_HOME/pin-toolkit/remote-reads.toml` when `XDG_STATE_HOME` is
+/// absolute, else `$HOME/.local/state/…` when `HOME` is absolute, else none.
+/// Relative values are ignored. Pure: the env map is read by the caller.
+pub fn state_path(env: &BTreeMap<String, String>) -> Option<(PathBuf, Origin)> {
+    let absolute = |k: &str| env.get(k).map(Path::new).filter(|p| p.is_absolute());
+    absolute("XDG_STATE_HOME")
+        .map(|d| (d.join("pin-toolkit").join("remote-reads.toml"), Origin::Env))
+        .or_else(|| {
+            absolute("HOME").map(|h| {
+                let path = h.join(".local/state/pin-toolkit/remote-reads.toml");
+                (path, Origin::Default)
+            })
+        })
+}
+
 /// Where a configuration value comes from (`config show --origin`): the
 /// layer order of [`Effective::fold`], lowest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -717,6 +733,13 @@ pub struct Loaded {
     /// owns; the file not the current user's or root's), as shown in
     /// messages: ignored, no repo layer (D178, D182).
     pub ignored_repo_file: Option<String>,
+    /// The state file of remembered remote-read answers, with its origin
+    /// (`None`: no absolute `XDG_STATE_HOME` or `HOME`); shown by `config
+    /// show` (P §6.6, F.12).
+    pub state_file: Option<(PathBuf, Origin)>,
+    /// `pin_core::ci::is_ci` of the run's env: the state file is never read
+    /// or written in CI (PD57, I-CI).
+    pub ci: bool,
 }
 
 /// The highest layer in `layers` (lowest first) where `set` holds, or
@@ -1248,6 +1271,8 @@ pub fn load_project(
         env_primary: run.env_primary,
         ignored_gitlab_host: run.ignored_gitlab_host.clone(),
         ignored_repo_file,
+        state_file: state_path(&p.env),
+        ci: pin_core::ci::is_ci(&p.env),
     })
 }
 

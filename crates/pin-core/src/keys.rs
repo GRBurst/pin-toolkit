@@ -203,6 +203,7 @@ pub mod name {
     pub const REPO_REMOTE_READS_MODE: &str = "repo-remote-reads.mode";
     pub const REPO_REMOTE_READS_ALLOW: &str = "repo-remote-reads.allow";
     pub const REPO_REMOTE_READS_DENY: &str = "repo-remote-reads.deny";
+    pub const STATE_REMOTE_READS_FILE: &str = "state.remote-reads-file";
     pub const PIN_STYLE: &str = "pin.style";
     pub const PIN_UPDATE: &str = "pin.update";
     pub const PIN_UPDATE_MAJOR: &str = "pin.update-major";
@@ -612,6 +613,18 @@ pub static KEYS: &[Key] = &[
     )
     .class(Class::Trust)
     .merge(Merge::Never),
+    // P §6.6, §9.10: the file of remembered answers (never read in CI, PD57).
+    // Shown only; the state file is not a configuration layer.
+    Key::new(
+        name::STATE_REMOTE_READS_FILE,
+        Kind::Path,
+        Dflt::Doc("$XDG_STATE_HOME/pin-toolkit/remote-reads.toml"),
+        Layers::NONE,
+        "File of remembered remote-read answers (shown only; never read in CI)",
+    )
+    .class(Class::Trust)
+    .merge(Merge::Never)
+    .show(Show::Comment),
     Key::new(
         name::PIN_STYLE,
         Kind::Enum(&["digest", "off"]),
