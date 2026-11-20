@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
-use support::{repo, run_tuned, write};
+use support::{origin, repo, run_tuned, write};
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -288,4 +288,92 @@ async fn pin_flag_off() {
         flag_run.stdout
     );
     assert_eq!(flag_run.stdout, rule_run.stdout);
+}
+
+/// Rows of [`ours_gitlab_server_and_additions_run`]: `pin.rules[0]` turns
+/// literal third-party references off, `pin.rules[1]` literal own ones
+/// (no lookups; other `where`s stay on, so the kinds are still scanned).
+const WHOSE_OFF: &str = "[[pin.rules]]\nwhose = \"third-party\"\nwhere = \"literal\"\n\
+                         style = \"off\"\n[[pin.rules]]\nwhose = \"own\"\n\
+                         where = \"literal\"\nstyle = \"off\"\n";
+
+/// `"third-party"` or `"own"` by the rule that turned `line` off.
+fn whose(stdout: &str, line: u32) -> &'static str {
+    let r = row(stdout, line);
+    if r.contains("(pinning off by pin.rules[0] in repo)") {
+        "third-party"
+    } else {
+        assert!(r.contains("(pinning off by pin.rules[1] in repo)"), "{r}");
+        "own"
+    }
+}
+
+/// PT-C19 e2e (P §8.3, P5-5, P8.1-4): a component on the self-managed
+/// primary (the origin server) is own, one on gitlab.com third-party;
+/// `PIN_TOOLKIT_TRUSTED_REGISTRIES` and `--trusted-registry` add to the
+/// global list. A repository's `gitlab-hosts` does not make its origin
+/// server ours; a global `[hosts]` binding does.
+#[tokio::test]
+async fn ours_gitlab_server_and_additions_run() {
+    let f = start().await;
+    let gitlab = silent_gitlab().await;
+    let primary = "gitlab-host = \"gitlab.example.com\"\n";
+    let file = "trusted-registries = [\"t.example\"]\n";
+    let xdg = global("policy-ours-primary", &[primary, file].concat());
+    let vars = [
+        ("XDG_CONFIG_HOME", xdg.as_str()),
+        ("PIN_TOOLKIT_TRUSTED_REGISTRIES", "a.example,b.example"),
+    ];
+    let ci = "include:\n  - component: gitlab.example.com/g/p/c@1.0\n  \
+              - component: gitlab.com/g/p/c@1.0\n\
+              a:\n  image: a.example/x:1.0\nb:\n  image: b.example/x:1.0\n\
+              c:\n  image: c.example/x:1.0\nd:\n  image: d.example/x:1.0\n\
+              t:\n  image: t.example/x:1.0\n";
+    let root = scratch("policy-ours-primary", ci, Some(WHOSE_OFF));
+    origin(&root, "https://gitlab.example.com/g/app.git");
+    let argv = ["--trusted-registry", "c.example"];
+    let out = run_hosts(&f, &gitlab, &root, &argv, &vars).await;
+    let got: Vec<_> = [2, 3, 5, 7, 9, 11, 13]
+        .map(|l| whose(&out.stdout, l))
+        .into();
+    let (own, third) = ("own", "third-party");
+    assert_eq!(got, [own, third, own, own, own, third, own]);
+    let repo_hosts =
+        format!("[plugins.gitlab-ci]\ngitlab-hosts = [\"git.other.example\"]\n{WHOSE_OFF}");
+    let ci = "include:\n  - component: git.other.example/a/p/c@1.0\n";
+    let bound = "[hosts.\"git.other.example\"]\nkind = \"gitlab\"\ntoken-env = \"OTHER_TOKEN\"\n";
+    for (name, hosts, want) in [
+        ("policy-ours-other", "", third),
+        ("policy-ours-bound", bound, own),
+    ] {
+        let xdg = global(name, &[primary, hosts].concat());
+        let vars = [("XDG_CONFIG_HOME", xdg.as_str()), ("OTHER_TOKEN", "ot")];
+        let root = scratch(name, ci, Some(&repo_hosts));
+        origin(&root, "https://git.other.example/a/p.git");
+        let out = run_hosts(&f, &gitlab, &root, &[], &vars).await;
+        assert_eq!(whose(&out.stdout, 2), want, "{name}");
+    }
+}
+
+/// [`run`] with every GitLab host of [`ours_gitlab_server_and_additions_run`]
+/// at `gitlab`.
+async fn run_hosts(
+    f: &Fakes,
+    gitlab: &MockServer,
+    root: &Path,
+    argv: &[&str],
+    vars: &[(&str, &str)],
+) -> Output {
+    let (base, api) = (tune(f), gitlab.uri());
+    let mut args = vec!["pin-toolkit"];
+    args.extend_from_slice(argv);
+    let out = run_tuned(root, &args, vars, move |env| {
+        base(env);
+        for host in ["gitlab.example.com", "gitlab.com", "git.other.example"] {
+            env.base_urls.gitlab.insert(host.into(), api.clone());
+        }
+    })
+    .await;
+    assert!(out.code <= 1, "stderr: {}", out.stderr);
+    out
 }

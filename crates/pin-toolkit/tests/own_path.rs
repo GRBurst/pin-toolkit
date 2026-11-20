@@ -330,3 +330,226 @@ async fn trust_gitlab_registry_effects() {
     );
     assert_eq!(run(&reg, &[], &root, &[], &vars).await.stderr, "");
 }
+
+/// A global `[hosts."{host}"]` entry of kind `gitlab` with `body`.
+fn hosts(host: &str, body: &str) -> String {
+    format!("[hosts.\"{host}\"]\nkind = \"gitlab\"\n{body}")
+}
+
+/// PT-C24 e2e (P §11.2 step 2b, PD59): a global `[hosts]` registry names
+/// the own path without a request, with `own-path-api` off or on; in a
+/// GitLab CI job of the project, `CI_REGISTRY_IMAGE` (step 2) decides.
+#[tokio::test]
+async fn derived_own_path_registry_key() {
+    let reg = registry().await;
+    let api = silent().await;
+    let gitlab = [("gitlab.example.com", &api)];
+    let key = hosts(
+        "gitlab.example.com",
+        "registry = \"registry.example.com\"\n",
+    );
+    for (name, switch) in [("own-path-key", ""), ("own-path-key-api", API_ON)] {
+        let xdg = global(name, &[PRIMARY, switch, &key].concat());
+        let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+        let root = scratch(name, IMAGE, OWN_RULE, Some(ORIGIN));
+        let out = run(&reg, &gitlab, &root, &["-v"], &vars).await;
+        assert!(updated(&out.stdout, 1), "{}", out.stdout);
+        let want = note(&format!(": {DERIVED} (from [hosts] registry)"));
+        assert_eq!(out.stderr, want);
+    }
+    let xdg = global("own-path-key-ci", &[PRIMARY, API_ON, &key].concat());
+    let job = "registry.gitlab.example.com/group/app";
+    let vars = [
+        ("XDG_CONFIG_HOME", xdg.as_str()),
+        ("CI", "true"),
+        ("GITLAB_CI", "true"),
+        ("CI_PROJECT_PATH", "Group/App"),
+        ("CI_SERVER_HOST", "gitlab.example.com"),
+        ("CI_REGISTRY_IMAGE", job),
+    ];
+    let ci = format!("image: {job}/x:1.0\n");
+    let root = scratch("own-path-key-ci", &ci, OWN_RULE, Some(ORIGIN));
+    let out = run(&reg, &gitlab, &root, &["-v"], &vars).await;
+    assert!(updated(&out.stdout, 1), "{}", out.stdout);
+    assert_eq!(
+        out.stderr,
+        note(&format!(": {job} (from CI_REGISTRY_IMAGE)"))
+    );
+}
+
+/// Rows of [`remote_read_hosts`]: `pin.rules[0]` turns literal
+/// third-party references off, `pin.rules[1]` literal own ones (other
+/// `where`s stay on, so the kinds are still scanned).
+const WHOSE_OFF: &str = "[[pin.rules]]\nwhose = \"third-party\"\nwhere = \"literal\"\n\
+                         style = \"off\"\n[[pin.rules]]\nwhose = \"own\"\n\
+                         where = \"literal\"\nstyle = \"off\"\n";
+
+/// `"third-party"` or `"own"` by the rule that turned `line` off.
+fn whose(stdout: &str, line: u32) -> &'static str {
+    let r = row(stdout, line);
+    if r.contains("(pinning off by pin.rules[0] in repo)") {
+        "third-party"
+    } else {
+        assert!(r.contains("(pinning off by pin.rules[1] in repo)"), "{r}");
+        "own"
+    }
+}
+
+/// PT-C25 own-path part (PD58, P8.1-4, D211): the projects API is asked
+/// only on an allowed host that is the primary or bound in the global
+/// `[hosts]` (`token-env` or `registry`; `remote-reads` alone does not
+/// bind); a repository's `gitlab-hosts` never makes a host askable.
+#[tokio::test]
+async fn remote_read_hosts() {
+    let reg = registry().await;
+    let api = silent().await;
+    let off = hosts("gitlab.example.com", "remote-reads = false\n");
+    let xdg = global("remote-read-off", &[PRIMARY, API_ON, &off].concat());
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let root = scratch("remote-read-off", IMAGE, OWN_RULE, Some(ORIGIN));
+    let out = run(&reg, &[("gitlab.example.com", &api)], &root, &["-v"], &vars).await;
+    let want = " unknown (remote reads to gitlab.example.com are not allowed)";
+    assert_eq!(out.stderr, note(want));
+    let evil = silent().await;
+    let xdg = global("remote-read-evil", &[PRIMARY, API_ON].concat());
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let config = format!("[plugins.gitlab-ci]\ngitlab-hosts = [\"evil.example.com\"]\n{OWN_RULE}");
+    let url = Some("https://evil.example.com/Group/App.git");
+    let root = scratch("remote-read-evil", IMAGE, &config, url);
+    let fakes = [("evil.example.com", &evil), ("gitlab.example.com", &api)];
+    let out = run(&reg, &fakes, &root, &[], &vars).await;
+    let want = "evil.example.com is not the primary GitLab host or bound in the global [hosts]";
+    assert_eq!(out.stderr, warning(want));
+    let ci = "include:\n  - component: gitlab.gnome.org/a/p/c@1.0\n\
+              image: registry.example.com/a/p/x:1.0\n";
+    let url = Some("https://gitlab.gnome.org/a/p.git");
+    let reads = "remote-reads = true\n";
+    let gnome = silent().await;
+    let xdg = global(
+        "remote-read-gnome",
+        &[PRIMARY, API_ON, &hosts("gitlab.gnome.org", reads)].concat(),
+    );
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let root = scratch("remote-read-gnome", ci, WHOSE_OFF, url);
+    let out = run(&reg, &[("gitlab.gnome.org", &gnome)], &root, &[], &vars).await;
+    let want = "gitlab.gnome.org is not the primary GitLab host or bound in the global [hosts]";
+    assert_eq!(out.stderr, warning(want));
+    assert_eq!(
+        (whose(&out.stdout, 2), whose(&out.stdout, 3)),
+        ("third-party", "third-party")
+    );
+    drop(gnome);
+    let answer = prefix("registry.example.com/a/p");
+    for (name, bind, asks) in [
+        (
+            "remote-read-gnome-token",
+            "token-env = \"GNOME_TOKEN\"\n",
+            1,
+        ),
+        (
+            "remote-read-gnome-registry",
+            "registry = \"registry.example.com\"\n",
+            0,
+        ),
+    ] {
+        let gnome = projects("/api/v4/projects/a%2Fp", answer.clone(), asks).await;
+        let entry = hosts("gitlab.gnome.org", &[reads, bind].concat());
+        let xdg = global(name, &[PRIMARY, API_ON, &entry].concat());
+        let vars = [("XDG_CONFIG_HOME", xdg.as_str()), ("GNOME_TOKEN", "gt")];
+        let root = scratch(name, ci, WHOSE_OFF, url);
+        let out = run(&reg, &[("gitlab.gnome.org", &gnome)], &root, &[], &vars).await;
+        assert_eq!(out.stderr, "");
+        assert_eq!(
+            (whose(&out.stdout, 2), whose(&out.stdout, 3)),
+            ("own", "own")
+        );
+    }
+}
+
+/// PT-C34 c/g/h/k/l own-path part (P §9.11 rev 8.3.1, PD69–PD71): the
+/// projects API is asked only for an origin path below a
+/// `remote-read-paths` prefix (whole segments, ASCII case-insensitive),
+/// never follows a redirect, and never for a path that is not plain
+/// ASCII segments.
+#[tokio::test]
+async fn remote_read_hosts_shared() {
+    let reg = registry().await;
+    let paths = |p: &str| {
+        let entry = hosts(
+            "gitlab.example.com",
+            &format!("remote-read-paths = [\"{p}\"]\n"),
+        );
+        global(
+            &format!("shared-{}", p.replace('/', "-")),
+            &[PRIMARY, API_ON, &entry].concat(),
+        )
+    };
+    let url = |p: &str| format!("https://gitlab.example.com/{p}.git");
+    let refused = [
+        (
+            "acme/",
+            "other/x",
+            "remote reads to gitlab.example.com are not allowed for other/x",
+        ),
+        (
+            "acme",
+            "acme-evil/x",
+            "remote reads to gitlab.example.com are not allowed for acme-evil/x",
+        ),
+    ];
+    let invalid = [
+        "acme/../evil/x",
+        "acme/./x",
+        "acme//x",
+        "acme/%2E%2E/evil/x",
+        "acme/%2Fevil",
+        "acme/%61pp",
+    ];
+    let cases = refused
+        .into_iter()
+        .chain(invalid.map(|p| ("acme/", p, "invalid project path")));
+    let api = silent().await;
+    for (i, (list, origin, reason)) in cases.enumerate() {
+        let xdg = paths(list);
+        let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+        let root = scratch(
+            &format!("shared-refused-{i}"),
+            IMAGE,
+            OWN_RULE,
+            Some(&url(origin)),
+        );
+        let out = run(&reg, &[("gitlab.example.com", &api)], &root, &["-v"], &vars).await;
+        assert_eq!(
+            out.stderr,
+            note(&format!(" unknown ({reason})")),
+            "{origin}"
+        );
+    }
+    drop(api);
+    for list in ["acme/", "ACME/"] {
+        let api = projects("/api/v4/projects/acme%2Fapp", prefix(DERIVED), 1).await;
+        let xdg = paths(list);
+        let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+        let root = scratch(
+            &format!("shared-{}", list.len()),
+            IMAGE,
+            OWN_RULE,
+            Some(&url("acme/app")),
+        );
+        let out = run(&reg, &[("gitlab.example.com", &api)], &root, &[], &vars).await;
+        assert!(updated(&out.stdout, 1), "{list}: {}", out.stdout);
+    }
+    let moved = ResponseTemplate::new(301).insert_header("location", "/api/v4/projects/123");
+    let api = projects("/api/v4/projects/acme%2Fapp", moved, 1).await;
+    Mock::given(path("/api/v4/projects/123"))
+        .respond_with(prefix(DERIVED))
+        .expect(0)
+        .mount(&api)
+        .await;
+    let xdg = paths("acme/");
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let root = scratch("shared-moved", IMAGE, OWN_RULE, Some(&url("acme/app")));
+    let out = run(&reg, &[("gitlab.example.com", &api)], &root, &["-v"], &vars).await;
+    assert_eq!(out.stderr, note(" unknown (project moved)"));
+    assert!(!updated(&out.stdout, 1));
+}
