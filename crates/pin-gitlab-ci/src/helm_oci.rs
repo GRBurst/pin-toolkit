@@ -6,7 +6,7 @@ use pin_core::oci::chart::{is_helm_exact, tag_of, version_of};
 use pin_core::oci::{ChartDecision, ChartRef, decide_chart, decide_chart_pin};
 use pin_core::plugin::{Finding, Source};
 use pin_core::policy::{Location, Style, Where};
-use pin_core::report::{Notice, Status};
+use pin_core::report::{Notice, ReasonClass, Skip, Status};
 use pin_core::run::Ctx;
 use pin_core::yaml::{self, Node, ScalarRef, ScanOpts};
 
@@ -59,7 +59,10 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
         .decide(ID, HELM_OCI, Where::Literal, Some(&Location::chart(&c)))
         .await;
     if d.style == Style::Off {
-        return skipped(f, format!("pinning off by {}", d.rule));
+        return f.skipped(Skip::new(
+            ReasonClass::Off,
+            format!("pinning off by {}", d.rule),
+        ));
     }
     if let (Some(tag), Some(v)) = (c.tag.as_deref(), ver)
         && tag != v
@@ -85,9 +88,9 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
     };
     let stuck = d.update.enabled && unfixed;
     match decided {
-        Err(e) => with(f, Status::Unresolved, Some(e)),
+        Err(s) => f.unresolved(s),
         Ok(ChartDecision::Current) => with(f, Status::Ok, None),
-        Ok(ChartDecision::Skip(why)) => skipped(f, why),
+        Ok(ChartDecision::Skip(s)) => f.skipped(s),
         Ok(ChartDecision::Pin { tag, digest, note }) => {
             let new = ChartRef {
                 tag: tag.or(c.tag.clone()),

@@ -8,7 +8,7 @@ use crate::oci::ChartRef;
 use crate::oci::chart::{chart_versions, highest_stable, stable_versions, tag_of, version_of};
 use crate::oci::registry::RegError;
 use crate::policy::{Decision, Style};
-use crate::report::Notice;
+use crate::report::{Notice, ReasonClass, Skip};
 use crate::run::{AgePolicy, Ctx};
 use crate::ver::docker;
 
@@ -31,8 +31,8 @@ pub enum ChartDecision {
         digest: String,
         note: Option<(String, Notice)>,
     },
-    /// Leave unchanged, with a reason.
-    Skip(String),
+    /// Leave unchanged, with a reason and its class.
+    Skip(Skip),
 }
 
 /// The inner message of a registry error (no `unresolved:` prefix).
@@ -40,6 +40,11 @@ fn inner(e: RegError) -> String {
     match e {
         RegError::Unresolved(m) | RegError::Network(m) => m,
     }
+}
+
+/// A registry error as an `error`-class skip (C4).
+fn reg_error(e: RegError) -> Skip {
+    Skip::new(ReasonClass::Error, inner(e))
 }
 
 /// Decide the chart `c` under `d` (its update settings; `style = off` →
@@ -54,7 +59,7 @@ pub async fn decide_chart(
     c: &ChartRef,
     tag: Option<&str>,
     d: &Decision,
-) -> Result<ChartDecision, String> {
+) -> Result<ChartDecision, Skip> {
     decide_with(ctx, c, tag, d, true).await
 }
 
@@ -66,7 +71,7 @@ pub async fn decide_chart_pin(
     c: &ChartRef,
     tag: Option<&str>,
     d: &Decision,
-) -> Result<ChartDecision, String> {
+) -> Result<ChartDecision, Skip> {
     decide_with(ctx, c, tag, d, false).await
 }
 
@@ -76,14 +81,17 @@ async fn decide_with(
     tag: Option<&str>,
     d: &Decision,
     may_bump: bool,
-) -> Result<ChartDecision, String> {
+) -> Result<ChartDecision, Skip> {
     if d.style == Style::Off {
-        return Ok(ChartDecision::Skip(format!("pinning off by {}", d.rule)));
+        return Ok(ChartDecision::Skip(Skip::new(
+            ReasonClass::Off,
+            format!("pinning off by {}", d.rule),
+        )));
     }
     let Some(tag) = tag else {
         return tagless(ctx, c).await;
     };
-    let digest = ctx.oci_chart_digest(c, tag).await.map_err(inner)?;
+    let digest = ctx.oci_chart_digest(c, tag).await.map_err(reg_error)?;
     // A pinned digest that differs is a moved tag (M4b-3, D96): image
     // family, class from the version core before `+`, rules match the
     // canonical reference.
@@ -106,7 +114,7 @@ async fn decide_with(
         let tags = ctx
             .oci_tags(&c.image_ref(None))
             .await
-            .map_err(|e| format!("tag list: {e}"))?;
+            .map_err(|e| Skip::new(ReasonClass::Error, format!("tag list: {e}")))?;
         let cands = stable_versions(&chart_versions(&tags));
         if let Some(p) = docker::pick_latest_stable(&version, &cands, d.update.allow_major)
             && p != version
@@ -118,8 +126,15 @@ async fn decide_with(
             if !age_blocked {
                 // A bump away from a moved tag: blocked when its action is
                 // block (D82 as amended), else noted.
-                let note = mv.as_ref().map(|m| ctx.moved.bumped(m, &p)).transpose()?;
-                let digest = ctx.oci_chart_digest(c, &tag_of(&p)).await.map_err(inner)?;
+                let note = mv
+                    .as_ref()
+                    .map(|m| ctx.moved.bumped(m, &p))
+                    .transpose()
+                    .map_err(|e| Skip::new(ReasonClass::Moved, e))?;
+                let digest = ctx
+                    .oci_chart_digest(c, &tag_of(&p))
+                    .await
+                    .map_err(reg_error)?;
                 return Ok(ChartDecision::Update {
                     version: p,
                     digest,
@@ -127,10 +142,13 @@ async fn decide_with(
                 });
             }
             if mv.is_none() {
-                return Ok(ChartDecision::Skip(format!(
-                    "release age unknown ({}; {} = block)",
-                    c.host,
-                    crate::keys::name::PIN_RELEASE_AGE_UNKNOWN
+                return Ok(ChartDecision::Skip(Skip::new(
+                    ReasonClass::Policy,
+                    format!(
+                        "release age unknown ({}; {} = block)",
+                        c.host,
+                        crate::keys::name::PIN_RELEASE_AGE_UNKNOWN
+                    ),
                 )));
             }
         }
@@ -138,7 +156,7 @@ async fn decide_with(
     let note = match mv.as_ref().map(|m| ctx.moved.verdict(m)) {
         None if c.digest.is_some() => return Ok(ChartDecision::Current),
         None => None,
-        Some(Verdict::Block(t)) => return Err(t),
+        Some(Verdict::Block(t)) => return Err(Skip::new(ReasonClass::Moved, t)),
         Some(Verdict::Repin { reason, notice }) => Some((reason, notice)),
     };
     Ok(ChartDecision::Pin {
@@ -150,18 +168,22 @@ async fn decide_with(
 
 /// No version at all: a digest-only reference is current (nothing to verify,
 /// no request); otherwise pin the highest stable version of the tag list.
-async fn tagless(ctx: &Ctx, c: &ChartRef) -> Result<ChartDecision, String> {
+async fn tagless(ctx: &Ctx, c: &ChartRef) -> Result<ChartDecision, Skip> {
     if c.digest.is_some() {
         return Ok(ChartDecision::Current);
     }
     let tags = ctx
         .oci_tags(&c.image_ref(None))
         .await
-        .map_err(|e| format!("tag list: {e}"))?;
-    let version = highest_stable(&chart_versions(&tags))
-        .ok_or_else(|| format!("no stable version of {} in the tag list", c.repo))?;
+        .map_err(|e| Skip::new(ReasonClass::Error, format!("tag list: {e}")))?;
+    let version = highest_stable(&chart_versions(&tags)).ok_or_else(|| {
+        Skip::new(
+            ReasonClass::Error,
+            format!("no stable version of {} in the tag list", c.repo),
+        )
+    })?;
     let tag = tag_of(&version);
-    let digest = ctx.oci_chart_digest(c, &tag).await.map_err(inner)?;
+    let digest = ctx.oci_chart_digest(c, &tag).await.map_err(reg_error)?;
     Ok(ChartDecision::Pin {
         tag: Some(tag),
         digest,

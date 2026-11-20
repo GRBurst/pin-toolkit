@@ -8,7 +8,7 @@ use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec, short_id};
 use pin_core::oci::chart::{chart_versions, stable_versions, version_of};
 use pin_core::oci::{self, ChartDecision, ChartRef, RegistryClient, manifest_digest};
 use pin_core::policy::{Decision, Style, Subject, Where};
-use pin_core::report::Notice;
+use pin_core::report::{Notice, ReasonClass, Skip};
 use pin_core::run::{AgePolicy, Ctx, ResolverEnv, UpdatePolicy};
 use pin_core::ver::docker;
 use sha2::{Digest as _, Sha256};
@@ -116,7 +116,7 @@ fn ctx(s: &MockServer, update: UpdatePolicy) -> Ctx {
 
 /// `oci::decide_chart` under the decision of `ctx`'s policy for a
 /// gitlab-ci helm-oci reference (M-C.T13).
-async fn decide_chart(ctx: &Ctx, c: &ChartRef, tag: Option<&str>) -> Result<ChartDecision, String> {
+async fn decide_chart(ctx: &Ctx, c: &ChartRef, tag: Option<&str>) -> Result<ChartDecision, Skip> {
     let subject = Subject {
         plugin: "gitlab-ci",
         kind: "helm-oci",
@@ -158,9 +158,10 @@ async fn decide_chart_off_skips_without_request() {
         rule: "pin.rules[0] in repo".into(),
     };
     let ctx = ctx(&s, update(true));
-    let want = Ok(ChartDecision::Skip(
-        "pinning off by pin.rules[0] in repo".into(),
-    ));
+    let want = Ok(ChartDecision::Skip(Skip::new(
+        ReasonClass::Off,
+        "pinning off by pin.rules[0] in repo",
+    )));
     for tag in [Some("1.0.0"), None] {
         let c = chart("app", tag, None);
         assert_eq!(oci::decide_chart(&ctx, &c, tag, &d).await, want, "{tag:?}");
@@ -238,7 +239,10 @@ async fn tagless_without_stable_is_unresolved() {
     let got = decide_chart(&ctx(&s, pin_core::run::UpdatePolicy::for_tests()), &c, None).await;
     assert_eq!(
         got,
-        Err("no stable version of org/charts/nostable in the tag list".to_string())
+        Err(Skip::new(
+            ReasonClass::Error,
+            "no stable version of org/charts/nostable in the tag list"
+        ))
     );
 }
 
@@ -271,7 +275,13 @@ async fn not_found_is_the_inner_text() {
         Some("9.9.9"),
     )
     .await;
-    assert_eq!(got, Err("org/charts/app:9.9.9 not found".to_string()));
+    assert_eq!(
+        got,
+        Err(Skip::new(
+            ReasonClass::Error,
+            "org/charts/app:9.9.9 not found"
+        ))
+    );
 }
 
 #[tokio::test]
@@ -286,7 +296,8 @@ async fn tag_list_error_is_prefixed() {
     let err = decide_chart(&ctx(&s, pin_core::run::UpdatePolicy::for_tests()), &c, None)
         .await
         .unwrap_err();
-    assert!(err.starts_with("tag list: "), "{err}");
+    assert!(err.text.starts_with("tag list: "), "{err:?}");
+    assert_eq!(err.class, ReasonClass::Error);
 }
 
 #[tokio::test]
@@ -443,9 +454,10 @@ async fn update_age_unknown_block_skips() {
     let got = decide_chart(&ctx(&s, aged(AgePolicy::Block)), &c, Some("1.0.0")).await;
     assert_eq!(
         got,
-        Ok(ChartDecision::Skip(
-            "release age unknown (ghcr.io; pin.release-age-unknown = block)".to_string()
-        ))
+        Ok(ChartDecision::Skip(Skip::new(
+            ReasonClass::Policy,
+            "release age unknown (ghcr.io; pin.release-age-unknown = block)",
+        )))
     );
 }
 
@@ -529,7 +541,10 @@ async fn invalid_tag_is_refused_without_a_request() {
         .await;
         assert_eq!(
             got,
-            Err(format!("invalid chart tag {t:?}")),
+            Err(Skip::new(
+                ReasonClass::Error,
+                format!("invalid chart tag {t:?}")
+            )),
             "{t:?} must be refused"
         );
     }
@@ -558,10 +573,13 @@ fn moved_head(n: &str, tag: &str) -> String {
     )
 }
 
-fn moved_block(n: &str, tag: &str) -> Result<ChartDecision, String> {
-    Err(format!(
-        "{} — possible supply-chain attack; verify it, then re-run with --accept-moved",
-        moved_head(n, tag)
+fn moved_block(n: &str, tag: &str) -> Result<ChartDecision, Skip> {
+    Err(Skip::new(
+        ReasonClass::Moved,
+        format!(
+            "{} — possible supply-chain attack; verify it, then re-run with --accept-moved",
+            moved_head(n, tag)
+        ),
     ))
 }
 
@@ -716,4 +734,42 @@ async fn floating_chart_tag_is_quiet() {
             Notice::Quiet
         ))
     );
+}
+
+fn skip_class(d: Result<ChartDecision, Skip>) -> ReasonClass {
+    match d {
+        Ok(ChartDecision::Skip(s)) | Err(s) => s.class,
+        other => panic!("not a skip: {other:?}"),
+    }
+}
+
+/// VD56 / §D.2 C1–C4: each chart skip carries its class.
+#[tokio::test]
+async fn chart_reason_classes() {
+    let s = server().await;
+    // C1: `style = off` → off (no request).
+    let off = Decision {
+        style: Style::Off,
+        update: update(true),
+        rule: "pin.rules[0] in repo".into(),
+    };
+    let c = chart("app", Some("1.0.0"), None);
+    let got = oci::decide_chart(&ctx(&s, update(true)), &c, Some("1.0.0"), &off).await;
+    assert_eq!(skip_class(got), ReasonClass::Off);
+    // C4: a registry 404 on the chart digest → error.
+    let got = decide_chart(
+        &ctx(&s, UpdatePolicy::for_tests()),
+        &chart("app", Some("9.9.9"), None),
+        Some("9.9.9"),
+    )
+    .await;
+    assert_eq!(skip_class(got), ReasonClass::Error);
+    // C3: release age unknown under `block` → policy.
+    let got = decide_chart(&ctx(&s, aged(AgePolicy::Block)), &c, Some("1.0.0")).await;
+    assert_eq!(skip_class(got), ReasonClass::Policy);
+    // C5: a blocked moved chart tag → moved.
+    let c = chart("app", Some("1.0.0"), Some(&zeros()));
+    let ctx = ctx(&s, UpdatePolicy::for_tests()).with_moved(moved(blocking()));
+    let got = decide_chart(&ctx, &c, Some("1.0.0")).await;
+    assert_eq!(skip_class(got), ReasonClass::Moved);
 }
