@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use crate::registry_host::host_key;
 
-/// A validated project path: one or more `/`-separated segments, each
+/// A validated project path: two or more `/`-separated segments (a
+/// namespace and the project: GitLab's `/projects/:id` reads a single
+/// all-digit segment as a project ID, Lane A review L4, D203), each
 /// `[A-Za-z0-9_.-]+` and neither `.` nor `..` (so no `%`, no empty segment,
 /// no leading or trailing `/`). Case is kept as written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,7 +17,7 @@ pub struct ProjectPath(String);
 
 impl ProjectPath {
     pub fn parse(s: &str) -> Option<Self> {
-        s.split('/').all(segment_ok).then(|| Self(s.to_string()))
+        (s.contains('/') && s.split('/').all(segment_ok)).then(|| Self(s.to_string()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -108,11 +110,22 @@ mod tests {
     /// §G.4.
     #[test]
     fn project_path_parse() {
-        for ok in ["acme/app", "Group/Sub.x/App_1", "a", "a/b/c-d.e"] {
+        for ok in [
+            "acme/app",
+            "Group/Sub.x/App_1",
+            "a/b",
+            "a/b/c-d.e",
+            "2024/app",
+        ] {
             assert_eq!(path(ok).as_str(), ok);
         }
         for bad in [
             "",
+            // One segment: GitLab reads an all-digit one as a project ID;
+            // every project has a namespace (Lane A review L4, D203).
+            "a",
+            "2024",
+            "app",
             "/acme",
             "acme/",
             "acme//x",
@@ -134,7 +147,7 @@ mod tests {
     #[test]
     fn project_path_encoded() {
         assert_eq!(path("Group/Sub/App").encoded(), "Group%2FSub%2FApp");
-        assert_eq!(path("app").encoded(), "app");
+        assert_eq!(path("g/app").encoded(), "g%2Fapp");
     }
 
     /// §G.4.
@@ -169,7 +182,7 @@ mod tests {
         assert!(!prefix("acme").covers(&path("acme-evil/x")));
         assert!(prefix("acme/x").covers(&path("acme/x")));
         assert!(prefix("acme/x").covers(&path("acme/x/y")));
-        assert!(!prefix("acme/x").covers(&path("acme")));
+        assert!(!prefix("acme/x/y").covers(&path("acme/x")));
         assert!(!prefix("acme/x").covers(&path("acme/xy")));
     }
 
@@ -206,6 +219,6 @@ mod tests {
         );
         assert!(!r.allows("gitlab.example.com:8443", &path("acme/x")));
         assert!(!r.allows("https://gitlab.example.com", &path("acme/x")));
-        assert!(!RemoteReads::default().allows("any.example.com", &path("a")));
+        assert!(!RemoteReads::default().allows("any.example.com", &path("a/b")));
     }
 }

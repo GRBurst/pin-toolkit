@@ -344,6 +344,11 @@ mod tests {
             derive_own_path(&inputs("https://gitlab.com/acme/../evil/x")),
             unknown("invalid project path", false)
         );
+        assert_eq!(
+            derive_own_path(&inputs("https://gitlab.example.com/2024")),
+            unknown("invalid project path", false),
+            "one segment: a project ID to GitLab (Lane A review L4)"
+        );
     }
 
     /// PT-C24 core.
