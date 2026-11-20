@@ -13,6 +13,7 @@ use std::hash::Hash;
 use std::path::{Path, PathBuf};
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::edit::{Splice, apply, coalesce_comments};
 #[cfg(feature = "gitlab")]
@@ -25,6 +26,7 @@ use crate::oci::registry::{Creds, RegError, RegistryClient};
 #[cfg(feature = "oci")]
 use crate::oci::{ChartRef, ImageRef};
 use crate::plugin::{DynPlugin, Finding, Selection};
+use crate::policy::{Decision, Location, Policy, Subject, Where, Whose};
 use crate::report::{ErrorEntry, Notice, Report, Row, Status};
 use crate::secret::{Redacted, redact};
 
@@ -735,6 +737,8 @@ struct Memos {
 /// feature-gated resolvers (D36). Plugins resolve only through its entry
 /// points (D38).
 pub struct Ctx {
+    /// The run's update policy. `Ctx.update` is read-only legacy until T30;
+    /// mutate the policy through `with_policy`/`set_project`.
     pub update: UpdatePolicy,
     pub now_unix: i64,
     /// The moved-tag guard (M4b-3, D80/D81).
@@ -745,6 +749,8 @@ pub struct Ctx {
     /// The current project's GitLab hosts ([`Ctx::set_project`]); `None`:
     /// `env.gitlab.hosts` (a run without projects).
     project_hosts: Option<BTreeSet<String>>,
+    /// The current project's pinning policy (P §8.9; uniform until T30).
+    policy: Arc<Policy>,
     #[cfg(any(feature = "oci", feature = "gitlab"))]
     memo: Memos,
     /// The TLS trust of every client of the run (F3), built on first use.
@@ -760,6 +766,7 @@ impl Ctx {
     /// Builds nothing: resolvers are created on first use.
     pub fn new(update: UpdatePolicy, now_unix: i64, env: ResolverEnv) -> Self {
         Self {
+            policy: Arc::new(Policy::uniform(update.clone())),
             update,
             now_unix,
             moved: MovedPolicy::default(),
@@ -790,9 +797,56 @@ impl Ctx {
         moved: MovedPolicy,
         hosts: &BTreeSet<String>,
     ) {
+        self.policy = Arc::new(Policy::uniform(update.clone()));
         self.update = update;
         self.moved = moved;
         self.project_hosts = Some(hosts.iter().map(|h| normalise_host(h)).collect());
+    }
+
+    /// Replace the policy (rules and trust under test).
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn with_policy(self, p: Policy) -> Self {
+        Self {
+            policy: Arc::new(p),
+            ..self
+        }
+    }
+
+    /// The current project's pinning policy.
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    /// The decision for one reference of `plugin:kind` at `loc` (P §8.9):
+    /// its `whose` is judged only when a rule may need it (D194).
+    pub async fn decide(
+        &self,
+        plugin: &str,
+        kind: &str,
+        where_: Where,
+        loc: Option<&Location>,
+    ) -> Decision {
+        let whose = if self.policy.needs_whose(plugin, kind) {
+            Some(self.whose(loc).await)
+        } else {
+            None
+        };
+        self.policy.decide(&Subject {
+            plugin,
+            kind,
+            where_,
+            whose,
+        })
+    }
+
+    /// Whose the reference at `loc` is: own per the trust inputs (offline),
+    /// `ThirdParty` without a location.
+    pub async fn whose(&self, loc: Option<&Location>) -> Whose {
+        match loc {
+            Some(l) if self.policy.trust().own(l, None) => Whose::Own,
+            _ => Whose::ThirdParty,
+        }
     }
 
     /// GitLab `host` resolves (the primary or one of the current project's
@@ -2255,6 +2309,75 @@ mod resolver_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oci::image_ref::ImageRef;
+    use crate::policy::{BaseSettings, RegistryPrefix, Rule, Settings, Style, Trust};
+
+    /// A rule `style = off` with the given selectors.
+    fn off_rule(where_: Option<Where>, whose: Option<Whose>, label: &str) -> Rule {
+        Rule {
+            what: None,
+            where_,
+            whose,
+            set: Settings {
+                style: Some(Style::Off),
+                ..Settings::NONE
+            },
+            key: (0, 0, 0, 0),
+            label: label.into(),
+        }
+    }
+
+    fn policy_ctx(rules: Vec<Rule>, trust: Trust) -> Ctx {
+        let base = BaseSettings {
+            style: Style::Digest,
+            update: UpdatePolicy::default(),
+        };
+        Ctx::new(UpdatePolicy::default(), 0, ResolverEnv::default()).with_policy(Policy::new(
+            base,
+            rules,
+            Arc::new(trust),
+        ))
+    }
+
+    /// P §8.9: `Ctx::decide` asks the policy with the reference's `whose`
+    /// (trust registries make it own; no location is third-party).
+    #[tokio::test]
+    async fn decide_uses_policy() {
+        let label = "pin.rules[0] in repo";
+        let rules = || vec![off_rule(None, Some(Whose::ThirdParty), label)];
+        let docker = Location::image(&ImageRef::parse("alpine:3.20").expect("test image parses"));
+        let ctx = policy_ctx(rules(), Trust::default());
+        let d = ctx
+            .decide("gitlab-ci", "image", Where::Literal, Some(&docker))
+            .await;
+        assert_eq!((d.style, d.rule.as_str()), (Style::Off, label));
+
+        let trust = Trust {
+            registries: vec![RegistryPrefix::parse_entry("docker.io/library").expect("entry")],
+            ..Trust::default()
+        };
+        let ctx = policy_ctx(rules(), trust);
+        let d = ctx
+            .decide("gitlab-ci", "image", Where::Literal, Some(&docker))
+            .await;
+        assert_eq!(d.style, Style::Digest);
+        let d = ctx.decide("gitlab-ci", "image", Where::Literal, None).await;
+        assert_eq!((d.style, d.rule.as_str()), (Style::Off, label));
+    }
+
+    /// The caller's `where` reaches the policy.
+    #[tokio::test]
+    async fn decide_where_is_passed() {
+        let ctx = policy_ctx(
+            vec![off_rule(Some(Where::Literal), None, "r")],
+            Trust::default(),
+        );
+        let lit = ctx.decide("gitlab-ci", "image", Where::Literal, None).await;
+        let var = ctx
+            .decide("gitlab-ci", "image", Where::Variable, None)
+            .await;
+        assert_eq!((lit.style, var.style), (Style::Off, Style::Digest));
+    }
 
     /// Design §6.5 (H3): the helper child's environment is an allow-list
     /// (names and prefixes); PATH keeps its absolute entries only;
