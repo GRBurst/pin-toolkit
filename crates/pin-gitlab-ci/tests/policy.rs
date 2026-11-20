@@ -193,6 +193,30 @@ async fn component_pin_own_is_own() {
     );
 }
 
+/// PT-C19 (P §8.3, D193): gitlab.com is never "ours" by server, even when
+/// `gitlab_server` names it: a component there is third-party and skipped
+/// by a third-party off rule (Lane A review L1, orchestrator decision).
+#[tokio::test]
+async fn shared_saas_server_is_third_party() {
+    let fakes = start_fakes().await;
+    let trust = Trust {
+        gitlab_server: Some(("gitlab.com".into(), None)),
+        ..Trust::default()
+    };
+    let rule = off_rule(None, None, Some(Whose::ThirdParty));
+    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
+        .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)))
+        .with_policy(policy(vec![rule], trust));
+    let found = plan(&ctx, "include:\n  - component: gitlab.com/x/y/c@1.0.0\n").await;
+    let rows: Vec<_> = found
+        .iter()
+        .map(|f| (f.status, f.reason.as_deref()))
+        .collect();
+    assert_eq!(rows, [(Status::Skipped, Some(OFF_REASON))]);
+    let paths = gitlab_paths(&fakes).await;
+    assert!(paths.is_empty(), "{paths:?}");
+}
+
 /// PT-C19 (D193, D205): an include is a project on the primary GitLab host,
 /// ours by `gitlab_server`, so a third-party off rule leaves it pinned; a
 /// component on another host is third-party and skipped.

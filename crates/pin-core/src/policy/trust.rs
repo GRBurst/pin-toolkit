@@ -3,7 +3,7 @@
 //! Pure: the derived path is passed in (the memo lives in `Ctx`, D190).
 
 use super::{Location, LocationKind, RegistryPrefix};
-use crate::registry_host::public_match;
+use crate::registry_host::{is_shared_saas, public_match};
 
 /// One project's trust inputs (D190–D192).
 #[derive(Debug, Clone, Default)]
@@ -15,7 +15,9 @@ pub struct Trust {
     pub gitlab_registry: bool,
     /// The project's own GitLab server (host, port) in the `host_key` form,
     /// D193: its project locations are ours. The port compares exactly
-    /// (`None` = the default port, not any port; Lane A review L1).
+    /// (`None` = the default port, not any port; Lane A review L1). A
+    /// shared SaaS host (gitlab.com) never counts, whatever this says
+    /// (P §8.3, D193).
     pub gitlab_server: Option<(String, Option<u16>)>,
     /// `pin.own`: own, but not trusted (PT-C20); registries and GitLab
     /// projects (P §8.3, D191 amended).
@@ -31,10 +33,13 @@ impl Trust {
                 self.registries.iter().any(|e| e.matches(l))
                     || derived.is_some_and(|d| d.matches(l) || self.derived_host_is_ours(d, l))
             }
-            LocationKind::GitLabProject => self
-                .gitlab_server
-                .as_ref()
-                .is_some_and(|(h, p)| h.eq_ignore_ascii_case(&l.host) && *p == l.port),
+            LocationKind::GitLabProject => {
+                !is_shared_saas(&l.host)
+                    && self
+                        .gitlab_server
+                        .as_ref()
+                        .is_some_and(|(h, p)| h.eq_ignore_ascii_case(&l.host) && *p == l.port)
+            }
         }
     }
 
@@ -174,6 +179,28 @@ mod tests {
         };
         assert!(ported.ours(&project("gitlab.example.com", Some(8443), "a/b"), None));
         assert!(!ported.ours(&project("gitlab.example.com", None, "a/b"), None));
+
+        // P §8.3: the server counts only when it is not gitlab.com (shared
+        // SaaS, D193), whatever `gitlab_server` says (Lane A review L1,
+        // orchestrator decision); `pin.own` still makes it own.
+        let saas = Trust {
+            gitlab_server: Some(("gitlab.com".into(), None)),
+            ..Trust::default()
+        };
+        for l in [
+            project("gitlab.com", None, "x/y"),
+            project("GitLab.com", None, "x/y"),
+            Location::project("gitlab.com:443", "x/y"),
+        ] {
+            assert!(!saas.ours(&l, None), "{l:?}");
+            assert!(!saas.own(&l, None), "{l:?}: third-party");
+        }
+        let saas_own = Trust {
+            own_extra: vec![entry("gitlab.com/x")],
+            ..saas.clone()
+        };
+        let l = project("gitlab.com", None, "x/y");
+        assert!(saas_own.own(&l, None) && !saas_own.ours(&l, None));
 
         let none = Trust::default();
         assert!(!none.ours(&project("gitlab.example.com", None, "a/b"), None));
