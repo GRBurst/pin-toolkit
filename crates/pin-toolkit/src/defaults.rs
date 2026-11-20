@@ -58,6 +58,11 @@ pub const RULES: &[DefaultRule] = &[];
 /// valid `RegistryPrefix` (test).
 pub const PIN_OWN: &[&str] = &[];
 
+/// `trusted-registries` (P §11.2): none configured; the derived own
+/// registry path is added per project. Every entry is a valid
+/// `RegistryPrefix` (test).
+pub const TRUSTED_REGISTRIES: &[&str] = &[];
+
 /// `moved-tags.git-exact`.
 pub const MOVED_GIT_EXACT: MoveAction = MoveAction::Block;
 /// `moved-tags.image-exact`.
@@ -162,6 +167,7 @@ mod tests {
                 }),
             ),
             (name::PIN_OWN, empty_or_unset(PIN_OWN)),
+            (name::TRUSTED_REGISTRIES, empty_or_unset(TRUSTED_REGISTRIES)),
             (
                 name::MOVED_TAGS_GIT_EXACT,
                 Dflt::Str(MOVED_GIT_EXACT.as_str()),
@@ -199,10 +205,11 @@ mod tests {
         }
     }
 
-    /// Every built-in `pin.own` entry parses (the fold drops none).
+    /// Every built-in `pin.own` and `trusted-registries` entry parses
+    /// (the fold drops none).
     #[test]
     fn pin_own_entries_parse() {
-        for e in PIN_OWN {
+        for e in PIN_OWN.iter().chain(TRUSTED_REGISTRIES) {
             assert!(RegistryPrefix::parse_entry(e).is_ok(), "{e}");
         }
     }

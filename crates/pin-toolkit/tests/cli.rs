@@ -227,6 +227,7 @@ async fn config_show_prints_defaults() {
          walk.gitignore = true\n\
          json = false\n\
          # verbosity = \"default\"\n\
+         trusted-registries = []\n\
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
          limits.response-mib = 32\n\
@@ -296,6 +297,7 @@ async fn config_show_prints_global_and_repo_values() {
          walk.gitignore = true\n\
          json = true\n\
          # verbosity = \"default\"\n\
+         trusted-registries = []\n\
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
          limits.response-mib = 32\n\
@@ -579,7 +581,7 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..31],
+        lines[..32],
         [
             "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
             "# config.repo-file = \".pin-toolkit.toml\"  # repo",
@@ -601,6 +603,7 @@ async fn config_show_origin_global_repo_env_cli() {
             "walk.gitignore = true  # default",
             "json = true  # global",
             "# verbosity = \"default\"  # default",
+            "trusted-registries = []  # default",
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
             "limits.response-mib = 32  # default",
@@ -681,7 +684,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[2..23],
+        lines[2..24],
         [
             "pin.style = \"digest\"  # default",
             "pin.update = true  # cli",
@@ -701,6 +704,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
             "walk.gitignore = true  # default",
             "json = true  # cli",
             "# verbosity = \"default\"  # default",
+            "trusted-registries = []  # default",
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
             "limits.response-mib = 32  # default",

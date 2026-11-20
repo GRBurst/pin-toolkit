@@ -142,6 +142,9 @@ pub struct Opts {
     pub image_path: Vec<String>,
     #[arg(long, global = true, value_name = "H")]
     pub gitlab_host: Option<String>,
+    // Text, checked in [`layer`]: clap would quote a bad value (D199).
+    #[arg(long, global = true, value_name = "ENTRY")]
+    pub trusted_registry: Vec<String>,
     #[arg(long, global = true)]
     pub debug: bool,
 }
@@ -326,8 +329,8 @@ fn pair(on: bool, off: bool) -> Option<bool> {
 }
 
 /// The CLI layer: presence flags → `Some(true)`, absent → `None`;
-/// `--only`/`--skip` per [`id_list`]; `--pin`, `--kind` and
-/// `--gitlab-host` validated. `--config`/`--no-config` select
+/// `--only`/`--skip` per [`id_list`]; `--pin`, `--kind`,
+/// `--trusted-registry` and `--gitlab-host` validated. `--config`/`--no-config` select
 /// the repo file and are no layer fields.
 pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
     let o = &cli.opts;
@@ -358,6 +361,8 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
             .as_ref()
             .and_then(|v| id_list(v.iter().map(String::as_str))),
         gitlab_host: o.gitlab_host.clone(),
+        trusted_registries: value::registry_prefixes("--trusted-registry", &o.trusted_registry)
+            .map_err(Fatal)?,
         ..Layer::default()
     };
     if !o.image_path.is_empty() {

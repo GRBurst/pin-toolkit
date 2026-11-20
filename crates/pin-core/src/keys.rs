@@ -191,6 +191,7 @@ pub mod name {
     pub const HOSTS_USERNAME_ENV: &str = "hosts.<host>.username-env";
     pub const HOSTS_PASSWORD_ENV: &str = "hosts.<host>.password-env";
     pub const HOSTS_CA_FILE: &str = "hosts.<host>.ca-file";
+    pub const TRUSTED_REGISTRIES: &str = "trusted-registries";
     pub const PIN_STYLE: &str = "pin.style";
     pub const PIN_UPDATE: &str = "pin.update";
     pub const PIN_UPDATE_MAJOR: &str = "pin.update-major";
@@ -240,6 +241,7 @@ pub const FLAG_EXCEPTIONS: &[&str] = &[
     name::PLUGINS_KINDS,
     name::GITLAB_CI_IMAGE_PATHS,
     name::PIN_RULES,
+    name::TRUSTED_REGISTRIES,
 ];
 
 /// Keys whose env name is not built from the leaf (§D.2).
@@ -500,6 +502,17 @@ pub static KEYS: &[Key] = &[
     )
     .class(Class::Trust)
     .merge(Merge::Replace),
+    Key::new(
+        name::TRUSTED_REGISTRIES,
+        Kind::Strings,
+        Dflt::Empty,
+        GEC,
+        "Registry prefixes host[:port][/path] that are ours: they may receive text from followed files and count as own",
+    )
+    .env("PIN_TOOLKIT_TRUSTED_REGISTRIES")
+    .flags(&["--trusted-registry"])
+    .class(Class::Trust)
+    .merge(Merge::Concat),
     Key::new(
         name::PIN_STYLE,
         Kind::Enum(&["digest", "off"]),
@@ -878,6 +891,7 @@ mod tests {
         "hosts.<host>.username-env",
         "hosts.<host>.password-env",
         "hosts.<host>.ca-file",
+        "trusted-registries",
         "pin.style",
         "pin.update",
         "pin.update-major",
@@ -961,10 +975,11 @@ mod tests {
             "PIN_TOOLKIT_RETRY_CAP_MS",
             "PIN_TOOLKIT_RETRY_BUDGET_SECS",
             "PIN_TOOLKIT_RETRY_AFTER_MAX_SECS",
+            "PIN_TOOLKIT_TRUSTED_REGISTRIES",
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 28);
+        assert_eq!(want.len(), 29);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 

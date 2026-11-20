@@ -111,6 +111,8 @@ in
           concurrency = nullOpt (lib.types.ints.between 1 256) "Maximum parallel requests, 1..256 (default 4).";
           gitlab-host = nullOpt gitlabHost "The primary GitLab host `name[:port]` (default gitlab.com; ignored in a CI job, where CI_SERVER_HOST names it).";
           walk.gitignore = nullOpt lib.types.bool "Honour .gitignore while walking the repository (default true).";
+          # The binary's `config check` validates each entry (D204).
+          trusted-registries = nullOpt (lib.types.listOf lib.types.nonEmptyStr) "Registry prefixes `host[:port][/path]` that are ours: they may receive text from followed files and count as own (none by default; a whole public registry needs a path).";
           limits = lib.mapAttrs
             (n: b: nullOpt (lib.types.ints.between (lib.elemAt b 0) (lib.elemAt b 1))
               "Resource cap `limits.${n}`, ${toString (lib.elemAt b 0)}..${toString (lib.elemAt b 1)}.")
@@ -131,8 +133,9 @@ in
       '';
       description = ''
         The global configuration file `pin-toolkit/config.toml` (`version = 1`
-        is added): `json`, `concurrency`, `gitlab-host`, `walk`, `limits` (resource
-        caps) and `[hosts]`; the options are typed, unknown keys fail evaluation.
+        is added): `json`, `concurrency`, `gitlab-host`, `walk`,
+        `trusted-registries`, `limits` (resource caps) and `[hosts]`; the
+        options are typed, unknown keys fail evaluation.
         Environment-variable names only, never secret values (the Nix store is
         world-readable). Repository settings belong in `.pin-toolkit.toml`.
       '';

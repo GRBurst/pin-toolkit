@@ -96,6 +96,8 @@ struct GlobalFile {
     walk: Option<WalkTable>,
     hosts: Option<BTreeMap<String, HostBinding>>,
     limits: Option<LimitsTable>,
+    #[serde(rename = "trusted-registries")]
+    trusted_registries: Option<Vec<String>>,
 }
 
 /// The structure of the global file (`config schema --global`, D115).
@@ -196,6 +198,9 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         .map(|v| value::bounded(name::CONCURRENCY, v, 1, MAX_CONCURRENCY))
         .transpose()
         .map_err(fatal)?;
+    let trusted = file.trusted_registries.unwrap_or_default();
+    let trusted_registries =
+        value::registry_prefixes(name::TRUSTED_REGISTRIES, &trusted).map_err(fatal)?;
     // F3: a relative path would be read from the cwd (the scanned repo).
     for (host, binding) in file.hosts.iter().flatten() {
         if let Some(ca_file) = binding.ca_file()
@@ -219,6 +224,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         gitlab_host: file.gitlab_host,
         gitignore: file.walk.and_then(|w| w.gitignore),
         hosts,
+        trusted_registries,
         tag_list_pages: check("tag-list-pages", limits.tag_list_pages, MAX_TAG_LIST_PAGES)?,
         tag_list_mib: check("tag-list-mib", limits.tag_list_mib, MAX_LIMIT_MIB)?,
         response_mib: check("response-mib", limits.response_mib, MAX_LIMIT_MIB)?,

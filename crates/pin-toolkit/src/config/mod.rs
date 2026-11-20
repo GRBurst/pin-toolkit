@@ -117,6 +117,9 @@ pub struct Layer {
     pub gitignore: Option<bool>,
     pub json: Option<bool>,
     pub verbosity: Option<Verbosity>,
+    /// `trusted-registries` (global, env, CLI; P §11.2): concatenated in
+    /// layer order (empty = unset).
+    pub trusted_registries: Vec<RegistryPrefix>,
     pub dry_run: Option<bool>,
     pub check: Option<bool>,
     pub only: Option<Vec<String>>,
@@ -237,6 +240,9 @@ pub struct Effective {
     pub json: bool,
     /// `-v`: quiet moved-tag notices as stderr notes (stdout unchanged).
     pub verbose: bool,
+    /// `trusted-registries`: the built-in entries, then global ++ env ++
+    /// CLI (P §11.2; the derived own path is added per project).
+    pub trusted_registries: Vec<RegistryPrefix>,
     /// `dry_run ∨ check`.
     pub dry_run: bool,
     pub check: bool,
@@ -311,6 +317,11 @@ impl Effective {
             gitignore: acc.gitignore.unwrap_or(defaults::GITIGNORE),
             json: acc.json.unwrap_or(defaults::JSON),
             verbose: acc.verbosity.unwrap_or(defaults::VERBOSITY) == Verbosity::Verbose,
+            trusted_registries: {
+                let entry = |e: &&str| RegistryPrefix::parse_entry(e).ok();
+                let built_in = defaults::TRUSTED_REGISTRIES.iter().filter_map(entry);
+                built_in.chain(acc.trusted_registries).collect()
+            },
             dry_run: acc.dry_run.unwrap_or(false) || check,
             check,
             only: acc.only,
@@ -494,6 +505,8 @@ impl Layer {
         over(&mut self.gitignore, &h.gitignore);
         over(&mut self.json, &h.json);
         over(&mut self.verbosity, &h.verbosity);
+        self.trusted_registries
+            .extend(h.trusted_registries.iter().cloned());
         over(&mut self.dry_run, &h.dry_run);
         over(&mut self.check, &h.check);
         over(&mut self.only, &h.only);
@@ -1790,6 +1803,7 @@ mod tests {
             ("pin.release-age-unknown", Last),
             ("pin.release-age-releases", Last),
             ("pin.release-age-undated", Last),
+            ("trusted-registries", Concat),
             ("pin.own", Replace),
             ("pin.rules", Concat),
             ("moved-tags.git-exact", Last),
@@ -1923,6 +1937,17 @@ mod tests {
                     l.own = Some(items.iter().map(entry).collect());
                 },
                 get: |e| e.own.iter().map(ToString::to_string).collect(),
+            },
+            Coll {
+                name: keys::name::TRUSTED_REGISTRIES,
+                set: |l, items| {
+                    let entry = |e: &&str| RegistryPrefix::parse_entry(e).unwrap();
+                    l.trusted_registries = items.iter().map(entry).collect();
+                },
+                get: |e| {
+                    let entries = e.trusted_registries.iter();
+                    entries.map(ToString::to_string).collect()
+                },
             },
             Coll {
                 name: keys::name::PIN_RULES,

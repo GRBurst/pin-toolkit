@@ -449,6 +449,22 @@ mod gitlab {
         assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
     }
 
+    /// PT-C16 (P §11.2, M-C.T22): a repository cannot trust a registry;
+    /// `trusted-registries` in a's config is a's config error, b still runs.
+    #[tokio::test]
+    async fn repo_cannot_trust() {
+        let f = start_fakes().await;
+        let g = p1("proj-c16");
+        let trust = "version = 1\ntrusted-registries = [\"registry.example.com\"]\n";
+        write(&g, "a/.pin-toolkit.toml", trust);
+        let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
+        assert_eq!(out.code, 2, "{}", out.stderr);
+        assert_eq!(rows(&out.stdout), ["b/.gitlab-ci.yml:1"]);
+        let want = "pin-toolkit: a/.pin-toolkit.toml: `trusted-registries` is a global-only key; \
+                    it is not allowed in a repository config\n";
+        assert_eq!(out.stderr, want);
+    }
+
     /// P §5.8 (review L4, M3): the JSON error of a project's config file
     /// has no `line`; a lone repo whose config fails keeps the `plugins`
     /// keys of the run plan (D46).

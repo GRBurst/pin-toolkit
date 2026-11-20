@@ -71,6 +71,8 @@ pub const ONLY: &str = env_of(name::ONLY);
 pub const SKIP: &str = env_of(name::SKIP);
 pub const GITLAB_HOST: &str = env_of(name::GITLAB_HOST);
 pub const GITIGNORE: &str = env_of(name::WALK_GITIGNORE);
+/// `trusted-registries` as a comma list (P §11.2).
+pub const TRUSTED_REGISTRIES: &str = env_of(name::TRUSTED_REGISTRIES);
 /// `[moved-tags]` class settings (D81); `--accept-moved` has no env twin.
 pub const MOVED_TAGS_GIT_EXACT: &str = env_of(name::MOVED_TAGS_GIT_EXACT);
 pub const MOVED_TAGS_IMAGE_EXACT: &str = env_of(name::MOVED_TAGS_IMAGE_EXACT);
@@ -170,6 +172,9 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
     }
     // Not a field; checked here so a bad value fails like the others.
     debug(vars)?;
+    let trusted = list(vars, TRUSTED_REGISTRIES).unwrap_or_default();
+    let trusted_registries =
+        value::registry_prefixes(TRUSTED_REGISTRIES, &trusted).map_err(Fatal)?;
     Ok(Layer {
         update: boolean(vars, UPDATE)?,
         update_major: boolean(vars, UPDATE_MAJOR)?,
@@ -197,6 +202,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         only: list(vars, ONLY),
         skip: list(vars, SKIP),
         gitlab_host,
+        trusted_registries,
         ..Layer::default()
     })
 }

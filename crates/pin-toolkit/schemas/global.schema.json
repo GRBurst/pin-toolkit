@@ -466,6 +466,25 @@
     "limits": {
       "$ref": "#/$defs/LimitsTable"
     },
+    "trusted-registries": {
+      "default": [],
+      "description": "Registry prefixes host[:port][/path] that are ours: they may receive text from followed files and count as own",
+      "items": {
+        "type": "string"
+      },
+      "type": "array",
+      "x-pin-class": "trust",
+      "x-pin-env": "PIN_TOOLKIT_TRUSTED_REGISTRIES",
+      "x-pin-flags": [
+        "--trusted-registry"
+      ],
+      "x-pin-layers": [
+        "global",
+        "env",
+        "cli"
+      ],
+      "x-pin-merge": "concat"
+    },
     "version": {
       "const": 1,
       "default": 1,

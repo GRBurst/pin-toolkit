@@ -1397,3 +1397,89 @@ async fn pin_own_config() {
     assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
     assert!(out.stderr.contains("unknown field `pin`"), "{}", out.stderr);
 }
+
+/// PT-C19 (P §11.2, M-C.T22): `trusted-registries` concatenates global,
+/// env and CLI entries in layer order; the origin names every layer.
+#[tokio::test]
+async fn trusted_registries_add() {
+    let root = repo("trusted-registries-add");
+    let xdg = global_file(&root, "version = 1\ntrusted-registries = [\"a.example\"]\n");
+    let vars = [
+        ("XDG_CONFIG_HOME", xdg.as_str()),
+        ("PIN_TOOLKIT_TRUSTED_REGISTRIES", "a2.example,b.example"),
+    ];
+    let argv = [
+        "pin-toolkit",
+        "config",
+        "show",
+        "--origin",
+        "--trusted-registry",
+        "c.example",
+    ];
+    let out = run_in(&root, &argv, &vars).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        show_line(&out, "trusted-registries").as_deref(),
+        Some(
+            "trusted-registries = [\"a.example\", \"a2.example\", \"b.example\", \"c.example\"]  \
+             # global+env+cli"
+        )
+    );
+    let out = run_in(&repo("trusted-registries-none"), &argv[..4], &[]).await;
+    assert_eq!(
+        show_line(&out, "trusted-registries").as_deref(),
+        Some("trusted-registries = []  # default")
+    );
+}
+
+/// M-C.T22 (D199, D202): a bad `trusted-registries` entry is fatal in
+/// every layer; the message names the key or flag and the index, never
+/// the entry.
+#[tokio::test]
+async fn trusted_registries_errors() {
+    let root = repo("trusted-registries-errors");
+    let show = ["pin-toolkit", "config", "show"];
+    let public =
+        "would trust a whole public registry (docker.io); name a path (e.g. docker.io/myorg)";
+    let xdg = global_file(&root, "version = 1\ntrusted-registries = [\"docker.io\"]\n");
+    let out = run_in(&root, &show, &[("XDG_CONFIG_HOME", xdg.as_str())]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    let want = format!("/pin-toolkit/config.toml: trusted-registries[0] {public}\n");
+    assert!(out.stderr.ends_with(&want), "{}", out.stderr);
+    let bad = "https://x.example";
+    let vars = [("PIN_TOOLKIT_TRUSTED_REGISTRIES", bad)];
+    let out = run_in(&root, &show, &vars).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    assert_eq!(
+        out.stderr,
+        "pin-toolkit: PIN_TOOLKIT_TRUSTED_REGISTRIES[0]: invalid entry (expected host[:port][/path])\n"
+    );
+    for bad in [
+        "https://u:glpat-0123456789abcdefghij@h.example",
+        "ghp_0123456789abcdefghijklmnopqrstuvwxyz",
+    ] {
+        let argv = ["pin-toolkit", "config", "show", "--trusted-registry", bad];
+        let out = run_in(&root, &argv, &[]).await;
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+        assert_eq!(
+            out.stderr,
+            "pin-toolkit: --trusted-registry[0]: invalid entry (expected host[:port][/path])\n"
+        );
+        assert!(!out.stderr.contains(bad), "{}", out.stderr);
+    }
+    let argv = [
+        "pin-toolkit",
+        "config",
+        "show",
+        "--trusted-registry",
+        "registry.example.com/team",
+        "--trusted-registry",
+        "docker.io",
+    ];
+    let out = run_in(&root, &argv, &[]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    assert_eq!(
+        out.stderr,
+        format!("pin-toolkit: --trusted-registry[1] {public}\n")
+    );
+}

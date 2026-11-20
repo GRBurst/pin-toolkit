@@ -42,7 +42,7 @@ let
       extra
     ];
   }).config;
-  full = hmConfig { programs.pin-toolkit.settings = { concurrency = 4; hosts."gitlab.example.com" = { kind = "gitlab"; token-env = "GITLAB_EXAMPLE_TOKEN"; }; }; };
+  full = hmConfig { programs.pin-toolkit.settings = { concurrency = 4; trusted-registries = [ "registry.example.com/team" ]; hosts."gitlab.example.com" = { kind = "gitlab"; token-env = "GITLAB_EXAMPLE_TOKEN"; }; }; };
   trimmed = hmConfig { programs.pin-toolkit.plugins.gitlab-ci.enable = false; };
   noPlugins = hmConfig { programs.pin-toolkit.plugins = { gitlab-ci.enable = false; helm.enable = false; }; };
   # The bare module on stub options (HM's own evaluation only throws failed
@@ -192,12 +192,15 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
     assert lib.assertMsg (!settingsFail { programs.pin-toolkit.settings.gitlab-host = "GitLab.Example.com:8443"; }) "control: gitlab-host with upper case and a port evaluates";
     assert lib.assertMsg (settingsFail { programs.pin-toolkit.settings.gitlab-host = "https://gitlab.example.com"; }) "gitlab-host with a scheme must fail evaluation";
     assert lib.assertMsg (settingsFail { programs.pin-toolkit.settings.gitlab-host = "glpat-abc.example.com"; }) "gitlab-host that looks like a secret must fail evaluation";
+    assert lib.assertMsg (!settingsFail { programs.pin-toolkit.settings.trusted-registries = [ "registry.example.com/team" ]; }) "control: trusted-registries with a path evaluates";
+    assert lib.assertMsg (settingsFail { programs.pin-toolkit.settings.trusted-registries = [ "" ]; }) "an empty trusted-registries entry must fail evaluation";
     pkgs.runCommand "pin-toolkit-hm-module-check" { } ''
       f=${full.xdg.configFile."pin-toolkit/config.toml".source}
       grep -qx 'version = 1' $f
       mkdir -p xdg/pin-toolkit && cp $f xdg/pin-toolkit/config.toml
       XDG_CONFIG_HOME=$PWD/xdg ${pkg}/bin/pin-toolkit config show > show
       grep -qx 'concurrency = 4' show
+      grep -qxF 'trusted-registries = ["registry.example.com/team"]' show
       grep -qxF 'hosts."gitlab.example.com".token-env = "GITLAB_EXAMPLE_TOKEN"' show
       touch $out
     '';

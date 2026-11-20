@@ -1043,7 +1043,14 @@ rules = [
         let got: BTreeSet<&str> = global_only().into_iter().collect();
         assert_eq!(
             got,
-            BTreeSet::from(["concurrency", "gitlab-host", "hosts", "json", "limits"])
+            BTreeSet::from([
+                "concurrency",
+                "gitlab-host",
+                "hosts",
+                "json",
+                "limits",
+                "trusted-registries"
+            ])
         );
         let segments: BTreeSet<&str> = KEYS.iter().map(|k| first(k.name)).collect();
         assert!(segments.len() > 5, "{segments:?}");

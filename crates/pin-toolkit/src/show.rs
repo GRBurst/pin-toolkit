@@ -234,7 +234,8 @@ fn joined(highest_first: &[Origin]) -> String {
 }
 
 /// The `config show` text: `config.*`, `pin.*`, `moved-tags.*`,
-/// `concurrency`, `walk.gitignore`, `json`, `verbosity`, `limits.*`,
+/// `concurrency`, `walk.gitignore`, `json`, `verbosity`,
+/// `trusted-registries`, `limits.*`,
 /// `gitlab-host` (`primary`, the host the run would use: it may come from
 /// `GITLAB_URI`/`CI_SERVER_HOST`), `plugins.*`, then `hosts.*`; with
 /// `origin`, each line ends with its origin.
@@ -304,6 +305,14 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     }
     .as_str();
     out.meta(name::VERBOSITY, verbosity, at(|x| x.verbosity.is_some()));
+    // Trust (D201): concatenated across layers, like `ignore`.
+    let trusted: Vec<String> = e
+        .trusted_registries
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let layers = origins_of(&l.layers, |x| !x.trusted_registries.is_empty());
+    out.push(name::TRUSTED_REGISTRIES, list(&trusted), joined(&layers));
     let (lim, n) = (&e.limits, &e.net);
     // `[limits]`: the caps and the network knobs (the same field names in
     // `Layer` and in `Limits`/`NetSettings`).
@@ -539,6 +548,7 @@ mod tests {
                 "walk.gitignore = true",
                 "json = false",
                 "# verbosity = \"default\"",
+                "trusted-registries = []",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
@@ -600,6 +610,7 @@ mod tests {
                 "walk.gitignore = true",
                 "json = true",
                 "# verbosity = \"default\"",
+                "trusted-registries = []",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
@@ -895,6 +906,7 @@ mod tests {
                 "walk.gitignore = true  # default",
                 "json = false  # default",
                 "# verbosity = \"default\"  # default",
+                "trusted-registries = []  # default",
                 "limits.tag-list-pages = 1000  # default",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 32  # default",
@@ -1063,6 +1075,7 @@ mod tests {
                 "walk.gitignore = true  # default",
                 "json = true  # global",
                 "# verbosity = \"verbose\"  # env",
+                "trusted-registries = []  # default",
                 "limits.tag-list-pages = 2000  # global",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 16  # env",
