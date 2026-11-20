@@ -5,6 +5,7 @@
 pub mod decide;
 pub mod own_path;
 pub mod project_path;
+pub mod remote_gate;
 pub mod trust;
 
 use std::fmt;
@@ -16,6 +17,10 @@ use crate::run::{AgePolicy, Undated, UpdatePolicy};
 pub use decide::Policy;
 pub use own_path::{CiVars, OwnPath, OwnPathInputs, derive_own_path};
 pub use project_path::{PathPrefix, ProjectPath, RemoteReads};
+pub use remote_gate::{
+    Answer, Entry, GateMode, Identity, ModeSource, REMOTE_READ_SWITCHES, Remembered, RemoteRead,
+    Request, widened,
+};
 pub use trust::Trust;
 
 /// Where the edit site of a decision unit is, relative to the reference it
