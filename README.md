@@ -463,8 +463,12 @@ each by its own rules:
   `whose`, with the settings each project's own defaults, file and rules
   give that combination (closest layer first), so a start-project rule that
   is narrower than the nested one, or one the nested project lacks, does
-  not hide it. The start project's own rules never warn, and a project's
-  rules are not compared with its own `[pin]`.
+  not hide it. A start-project rule the nested project lacks shows up as
+  the `its config weakens …` line, not as a line for a rule. The combinations
+  include `where = "variable"` and `variable-part`, so a nested rule on
+  them can warn although every reference in this build is `literal`. The
+  start project's own rules never warn, and a project's rules are not
+  compared with its own `[pin]`.
 - **Who may configure a project (Unix).** A `.pin-toolkit.toml` is read only
   when you or root own it, or when you or root own the `.git` entry of its
   folder (git's `safe.directory` rule; a symlink another user made does not

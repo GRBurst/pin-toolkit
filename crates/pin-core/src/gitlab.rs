@@ -63,7 +63,6 @@ enum Lookup {
 }
 
 /// The answer of a remote-read projects API request (P §9.11, D196).
-#[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // Ctx asks from M-C.T31a
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectLookup {
     /// A non-empty `container_registry_image_prefix`, as sent.
@@ -289,7 +288,6 @@ impl GitLabClient {
     /// A one-off remote-read client (D196): the shared builder with
     /// [`Redirects::Never`](crate::net::http::Redirects::Never); its
     /// [`GitLabClient::project_registry_prefix`] caches nothing.
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // Ctx asks from M-C.T31a
     pub(crate) fn remote_read(
         base_url: String,
         token: Option<String>,
@@ -318,7 +316,6 @@ impl GitLabClient {
 
     /// `GET {base}/projects/{p.encoded()}` (base ends in `/api/v4`) with
     /// this client's token: the project's `container_registry_image_prefix`.
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))] // Ctx asks from M-C.T31a
     pub async fn project_registry_prefix(&self, p: &crate::policy::ProjectPath) -> ProjectLookup {
         let failed = |e: String| ProjectLookup::Failed(crate::term::escape(&e).into_owned());
         let url = format!("{}/projects/{}", self.base(), p.encoded());
