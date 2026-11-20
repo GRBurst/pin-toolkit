@@ -168,6 +168,76 @@ pub fn never_covers(m: &Remembered, id: &Identity) -> bool {
     m.answer == Answer::Never && m.id == *id
 }
 
+/// The personal settings the decision reads: the folded mode and its
+/// source (D250), the global `allow`/`deny` entries and whether the run
+/// is in CI.
+#[derive(Clone, Copy, Debug)]
+pub struct GateInputs<'a> {
+    pub mode: GateMode,
+    pub source: ModeSource,
+    pub allow: &'a [Entry],
+    pub deny: &'a [Entry],
+    pub ci: bool,
+}
+
+/// What decided: the mode, a global entry or a remembered answer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Why {
+    Mode,
+    Global,
+    State,
+}
+
+/// The outcome of [`decide`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    Allowed(Why),
+    Denied(Why),
+    /// `deny` from the env or the CLI: no entry applies.
+    DenyRun(ModeSource),
+    /// `deny` from the global config or the default.
+    DenyMode,
+    Ask {
+        once: bool,
+    },
+}
+
+/// P §9.10 Decision (rev 8.1), the first matching step: (1) a covering
+/// deny entry; (2) `deny` from the env or the CLI; (3) a covering allow
+/// entry; (4) outside CI, a remembered `never`, in every mode; (5) the
+/// mode, where ask-once takes a covering remembered `always` (outside CI).
+/// `state` is called at most once, only when step 4 is reached outside CI
+/// (D249).
+pub fn decide(
+    id: &Identity,
+    r: &Request,
+    g: &GateInputs,
+    state: impl FnOnce() -> Vec<Remembered>,
+) -> Step {
+    if g.deny.iter().any(|e| deny_covers(e, id, r)) {
+        return Step::Denied(Why::Global);
+    }
+    if g.mode == GateMode::Deny && matches!(g.source, ModeSource::Env | ModeSource::Cli) {
+        return Step::DenyRun(g.source);
+    }
+    if g.allow.iter().any(|e| allow_covers(e, id, r)) {
+        return Step::Allowed(Why::Global);
+    }
+    let remembered = if g.ci { Vec::new() } else { state() };
+    if remembered.iter().any(|m| never_covers(m, id)) {
+        return Step::Denied(Why::State);
+    }
+    match g.mode {
+        GateMode::Allow => Step::Allowed(Why::Mode),
+        GateMode::Deny => Step::DenyMode,
+        GateMode::Ask => Step::Ask { once: false },
+        GateMode::AskOnce if remembered.iter().any(|m| always_covers(m, id, r)) => {
+            Step::Allowed(Why::State)
+        }
+        GateMode::AskOnce => Step::Ask { once: true },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,5 +537,287 @@ mod tests {
             assert!(!deny_covers(e, &elsewhere, &r) && !allow_covers(e, &elsewhere, &r));
             assert!(!entry_matches(e, &elsewhere, true) && !entry_matches(e, &elsewhere, false));
         }
+    }
+
+    use GateMode::{Allow, Ask, AskOnce, Deny};
+    use ModeSource::{Cli, Default as Dflt, Env, Global};
+
+    /// The (mode, source) pairs a run can have (`deny` and `allow` by
+    /// default, global, env and CLI; `ask`/`ask-once` from the global config).
+    const MODES: [(GateMode, ModeSource); 9] = [
+        (Allow, Dflt),
+        (Allow, Global),
+        (Allow, Env),
+        (Allow, Cli),
+        (Ask, Global),
+        (AskOnce, Global),
+        (Deny, Global),
+        (Deny, Env),
+        (Deny, Cli),
+    ];
+
+    fn inputs<'a>(
+        (mode, source): (GateMode, ModeSource),
+        allow: &'a [Entry],
+        deny: &'a [Entry],
+        ci: bool,
+    ) -> GateInputs<'a> {
+        GateInputs {
+            mode,
+            source,
+            allow,
+            deny,
+            ci,
+        }
+    }
+
+    fn strings(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// One row per step, plus PT-C26's and PT-C28's rows.
+    #[test]
+    fn decide_order() {
+        let me = id(ROOT, ORIGIN);
+        let r = request(&[NAMES[0]], &[HOSTS[0]]);
+        let cov = vec![entry(Some(ORIGIN), None, None)];
+        let always = remembered(
+            Answer::Always,
+            &me,
+            &strings(&[NAMES[0]]),
+            &strings(&[HOSTS[0]]),
+        );
+        let narrow = remembered(
+            Answer::Always,
+            &me,
+            &strings(&[NAMES[0]]),
+            &strings(&[HOSTS[1]]),
+        );
+        let never = remembered(Answer::Never, &me, &[], &[]);
+        let none: Vec<Entry> = vec![];
+        type Row<'a> = (
+            &'a str,
+            (GateMode, ModeSource),
+            &'a [Entry],
+            &'a [Entry],
+            Vec<Remembered>,
+            bool,
+            Step,
+        );
+        #[rustfmt::skip]
+        let rows: Vec<Row> = vec![
+            ("1 deny + allow entries", (Allow, Global), &cov, &cov, vec![], false, Step::Denied(Why::Global)),
+            ("1 deny entry under allow", (Allow, Dflt), &none, &cov, vec![], false, Step::Denied(Why::Global)),
+            ("1 deny entry under env allow", (Allow, Env), &none, &cov, vec![], false, Step::Denied(Why::Global)),
+            ("2 env deny + allow entry", (Deny, Env), &cov, &none, vec![], false, Step::DenyRun(Env)),
+            ("2 cli deny + allow entry", (Deny, Cli), &cov, &none, vec![], false, Step::DenyRun(Cli)),
+            ("2 env deny + never", (Deny, Env), &none, &none, vec![never.clone()], false, Step::DenyRun(Env)),
+            ("3 global deny + allow entry", (Deny, Global), &cov, &none, vec![], false, Step::Allowed(Why::Global)),
+            ("3 never + allow entry", (AskOnce, Global), &cov, &none, vec![never.clone()], false, Step::Allowed(Why::Global)),
+            ("4 never, default allow", (Allow, Dflt), &none, &none, vec![never.clone()], false, Step::Denied(Why::State)),
+            ("4 never, global allow", (Allow, Global), &none, &none, vec![never.clone()], false, Step::Denied(Why::State)),
+            ("4 never, env allow", (Allow, Env), &none, &none, vec![never.clone()], false, Step::Denied(Why::State)),
+            ("4 never, ask", (Ask, Global), &none, &none, vec![never.clone()], false, Step::Denied(Why::State)),
+            ("4 never, ask-once", (AskOnce, Global), &none, &none, vec![always.clone(), never.clone()], false, Step::Denied(Why::State)),
+            ("4 never, global deny", (Deny, Global), &none, &none, vec![never.clone()], false, Step::Denied(Why::State)),
+            ("4 never in CI", (Allow, Global), &none, &none, vec![never.clone()], true, Step::Allowed(Why::Mode)),
+            ("5 allow", (Allow, Dflt), &none, &none, vec![], false, Step::Allowed(Why::Mode)),
+            ("5 cli allow", (Allow, Cli), &none, &none, vec![], false, Step::Allowed(Why::Mode)),
+            ("5 always under allow", (Allow, Global), &none, &none, vec![always.clone()], false, Step::Allowed(Why::Mode)),
+            ("5 global deny", (Deny, Global), &none, &none, vec![], false, Step::DenyMode),
+            ("5 always under global deny", (Deny, Global), &none, &none, vec![always.clone()], false, Step::DenyMode),
+            ("5 ask", (Ask, Global), &none, &none, vec![], false, Step::Ask { once: false }),
+            ("5 always under ask", (Ask, Global), &none, &none, vec![always.clone()], false, Step::Ask { once: false }),
+            ("5 ask-once", (AskOnce, Global), &none, &none, vec![], false, Step::Ask { once: true }),
+            ("5 ask-once + always", (AskOnce, Global), &none, &none, vec![always.clone()], false, Step::Allowed(Why::State)),
+            ("5 ask-once + narrower always", (AskOnce, Global), &none, &none, vec![narrow.clone()], false, Step::Ask { once: true }),
+            ("5 ask-once + always in CI", (AskOnce, Global), &none, &none, vec![always.clone()], true, Step::Ask { once: true }),
+        ];
+        for (label, mode, allow, deny, state, ci, want) in rows {
+            let got = decide(&me, &r, &inputs(mode, allow, deny, ci), || state);
+            assert_eq!(got, want, "{label}");
+        }
+    }
+
+    /// I-CI, D249: in CI the state is never read, in every mode (P12).
+    #[test]
+    fn decide_ci_never_reads_state() {
+        let me = id(ROOT, ORIGIN);
+        let r = request(&[NAMES[0]], &[HOSTS[0]]);
+        let other = [entry(Some("gitlab.example.com/g/b"), None, None)];
+        for mode in MODES {
+            for list in [&[][..], &other[..]] {
+                let g = inputs(mode, list, list, true);
+                let _ = decide(&me, &r, &g, || panic!("state read in CI under {mode:?}"));
+            }
+        }
+    }
+
+    /// D249: the state is read only when steps 1–3 do not decide, and once.
+    #[test]
+    fn decide_state_lazy() {
+        let me = id(ROOT, ORIGIN);
+        let r = request(&[NAMES[0]], &[HOSTS[0]]);
+        let cov = vec![entry(Some(ORIGIN), None, None)];
+        let count = |mode, allow: &[Entry], deny: &[Entry], ci| {
+            let reads = std::cell::Cell::new(0);
+            let _ = decide(&me, &r, &inputs(mode, allow, deny, ci), || {
+                reads.set(reads.get() + 1);
+                vec![]
+            });
+            reads.get()
+        };
+        for mode in MODES {
+            assert_eq!(count(mode, &[], &cov, false), 0, "deny entry, {mode:?}");
+            if mode.0 != Deny || mode.1 == Global {
+                assert_eq!(count(mode, &cov, &[], false), 0, "allow entry, {mode:?}");
+            }
+            let want = usize::from(!matches!(mode, (Deny, Env | Cli)));
+            assert_eq!(count(mode, &[], &[], false), want, "no entry, {mode:?}");
+            assert_eq!(count(mode, &[], &[], true), 0, "CI, {mode:?}");
+        }
+    }
+
+    /// §13.3 P-decide (plan review M6): brute force over identities,
+    /// requests, entry lists, remembered answers, modes and CI against an
+    /// oracle written from P §9.10's rules.
+    #[test]
+    fn decide_property() {
+        let (r1, r2, o1) = (ROOT, "/home/u/b", ORIGIN);
+        let (own, test) = (NAMES[0], NAMES[1]);
+        let (h1, h2) = (HOSTS[0], HOSTS[1]);
+        let ids = [id(r1, o1), id(r1, "")];
+        let requests = [
+            request(&[own], &[h1]),
+            request(&[own, test], &[h1]),
+            request(&[own], &[h1, h2]),
+        ];
+        let mut candidates = vec![];
+        for root in [r1, r2] {
+            for origin in [None, Some(o1)] {
+                for reads in [None, Some(strings(&[own]))] {
+                    for hosts in [None, Some(strings(&[h1]))] {
+                        candidates.push(Entry {
+                            root: root.into(),
+                            origin: origin.map(String::from),
+                            reads: reads.clone(),
+                            hosts: hosts.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        let lists: Vec<Vec<Entry>> = std::iter::once(vec![])
+            .chain(candidates.iter().map(|e| vec![e.clone()]))
+            .collect();
+        let answers = [
+            remembered(
+                Answer::Always,
+                &ids[0],
+                &strings(&[own, test]),
+                &strings(&[h1, h2]),
+            ),
+            remembered(Answer::Always, &ids[0], &strings(&[own]), &strings(&[h1])),
+            remembered(Answer::Never, &ids[0], &[], &[]),
+            remembered(Answer::Never, &ids[1], &[], &[]),
+        ];
+        let states: Vec<Vec<Remembered>> = (0..16u32)
+            .filter(|m| m.count_ones() <= 2)
+            .map(|m| {
+                (0..4)
+                    .filter(|i| m >> i & 1 == 1)
+                    .map(|i| answers[i].clone())
+                    .collect()
+            })
+            .collect();
+
+        // The oracle's own reading of P §9.10 Entries.
+        let names = |e: &Entry, i: &Identity, deny: bool| {
+            e.root == i.root
+                && e.origin
+                    .as_deref()
+                    .map_or(deny || i.origin.is_empty(), |o| o == i.origin)
+        };
+        fn as_set(l: &[String]) -> BTreeSet<&str> {
+            l.iter().map(String::as_str).collect()
+        }
+        let mut seen = BTreeSet::new();
+        for i in &ids {
+            for r in &requests {
+                let w: BTreeSet<&str> = r.reads.iter().copied().collect();
+                let h: BTreeSet<&str> = r.hosts.iter().map(String::as_str).collect();
+                let within = |l: &Option<Vec<String>>, x: &BTreeSet<&str>| {
+                    l.as_deref().is_none_or(|l| x.is_subset(&as_set(l)))
+                };
+                let touches = |l: &Option<Vec<String>>, x: &BTreeSet<&str>| {
+                    l.as_deref().is_none_or(|l| !x.is_disjoint(&as_set(l)))
+                };
+                for allow in &lists {
+                    let allow_cov = allow.iter().any(|e| {
+                        names(e, i, false) && within(&e.reads, &w) && within(&e.hosts, &h)
+                    });
+                    for deny in &lists {
+                        let deny_cov = deny.iter().any(|e| {
+                            names(e, i, true) && touches(&e.reads, &w) && touches(&e.hosts, &h)
+                        });
+                        for state in &states {
+                            let never_cov = state
+                                .iter()
+                                .any(|m| m.answer == Answer::Never && m.id == *i);
+                            let always_cov = state.iter().any(|m| {
+                                m.answer == Answer::Always
+                                    && m.id == *i
+                                    && w.is_subset(&as_set(&m.reads))
+                                    && h.is_subset(&as_set(&m.hosts))
+                            });
+                            for mode in MODES {
+                                for ci in [false, true] {
+                                    let g = inputs(mode, allow, deny, ci);
+                                    let step = decide(i, r, &g, || state.clone());
+                                    let ctx = || {
+                                        format!(
+                                            "{i:?} {r:?} allow {allow:?} deny {deny:?} state {state:?} {mode:?} ci {ci} -> {step:?}"
+                                        )
+                                    };
+                                    let allowed = matches!(step, Step::Allowed(_));
+                                    // (i) a covering deny entry wins.
+                                    if deny_cov {
+                                        assert_eq!(
+                                            step,
+                                            Step::Denied(Why::Global),
+                                            "(i) {}",
+                                            ctx()
+                                        );
+                                    }
+                                    // (ii) env/CLI deny never applies.
+                                    if matches!(mode, (Deny, Env | Cli)) {
+                                        assert!(!allowed, "(ii) {}", ctx());
+                                    }
+                                    // (iii) never without a covering allow entry, outside CI.
+                                    if !ci && never_cov && !allow_cov {
+                                        assert!(!allowed, "(iii) {}", ctx());
+                                    }
+                                    // (iv) always decides only under ask-once outside CI.
+                                    if step == Step::Allowed(Why::State) {
+                                        assert!(
+                                            mode.0 == AskOnce && !ci && always_cov,
+                                            "(iv) {}",
+                                            ctx()
+                                        );
+                                    }
+                                    // (v) a prompt only under ask or ask-once.
+                                    if matches!(step, Step::Ask { .. }) {
+                                        assert!(matches!(mode.0, Ask | AskOnce), "(v) {}", ctx());
+                                    }
+                                    seen.insert(format!("{step:?}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The universe reaches every outcome.
+        assert_eq!(seen.len(), 10, "{seen:?}");
     }
 }
