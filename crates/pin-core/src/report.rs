@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+use crate::diag::Diagnostic;
 use crate::term::escape;
 
 /// Outcome of one reference. Serialises lowercase (`"pinned"`, …).
@@ -106,6 +107,14 @@ pub struct Report {
     pub summary: Summary,
     pub plugins: BTreeMap<String, PluginReport>,
     pub follow_ups: Vec<String>,
+    /// The settled warnings (P §10.4, D220, D237); `None` (not serialised)
+    /// unless the toolkit sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Vec<Diagnostic>>,
+    /// Definitions pinned in files reached only from orphan roots (VD61):
+    /// `(file, line)`; filled by V1d, never serialised.
+    #[serde(skip)]
+    pub orphans: Vec<(String, usize)>,
     /// Plugins that had at least one routed file (review-2 L7): the
     /// human per-plugin summary lines appear when more than one ran. An
     /// entry in `plugins` holding only errors recorded outside the run
@@ -200,6 +209,8 @@ impl Report {
             summary,
             plugins,
             follow_ups,
+            warnings: None,
+            orphans: Vec::new(),
             ran: ran_set,
             projects: None,
         }
@@ -214,6 +225,7 @@ impl Report {
         self.results.extend(other.results);
         self.results.sort_by(|a, b| a.file.cmp(&b.file));
         self.ran.extend(other.ran);
+        self.orphans.extend(other.orphans);
         for (id, p) in other.plugins {
             self.plugins.entry(id).or_default().errors.extend(p.errors);
         }
@@ -265,8 +277,15 @@ impl Report {
     /// reason, follow-up) are [`escape`]d: no raw control or bidi
     /// character reaches the terminal (review M5 P1).
     pub fn render_human(&self) -> String {
+        self.render_human_rows(|_| true)
+    }
+
+    /// [`Report::render_human`] with only the rows `keep` accepts (PD27,
+    /// D224): the summary and every line after the rows are unchanged, so
+    /// the totals keep counting every row.
+    pub fn render_human_rows(&self, keep: impl Fn(&Row) -> bool) -> String {
         let mut out = String::new();
-        for r in &self.results {
+        for r in self.results.iter().filter(|r| keep(r)) {
             let status = match (&r.reason, r.notice) {
                 (Some(reason), n) if n != Notice::Quiet => {
                     format!("{} ({})", r.status, escape(reason))
@@ -492,6 +511,66 @@ mod reason_class_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PD27 (D224): quiet keeps the rows that are neither ok nor skipped;
+    /// the summary and the lines after the rows are those of the full text.
+    #[test]
+    fn quiet_rows_keep_totals() {
+        let r = Report::new(vec![
+            row_of("gitlab-ci", Status::Ok, None),
+            row_of("gitlab-ci", Status::Pinned, None),
+            row_of("gitlab-ci", Status::Skipped, None),
+            row_of("gitlab-ci", Status::Unresolved, None),
+        ]);
+        assert_eq!(r.render_human(), r.render_human_rows(|_| true));
+        let full: Vec<String> = r.render_human().lines().map(String::from).collect();
+        let quiet: Vec<String> = r
+            .render_human_rows(|row| !matches!(row.status, Status::Ok | Status::Skipped))
+            .lines()
+            .map(String::from)
+            .collect();
+        assert_eq!(full.len(), 5, "{full:?}");
+        assert_eq!(quiet.len(), 3, "{quiet:?}");
+        assert_eq!(quiet[0], full[1]);
+        assert_eq!(quiet[1], full[3]);
+        assert_eq!(quiet[2..], full[4..]);
+    }
+
+    /// P §10.4: `warnings` follows `follow_ups` and is absent when unset.
+    #[test]
+    fn warnings_key_order() {
+        let mut r = Report::new(vec![]);
+        assert_eq!(
+            keys(&r),
+            [
+                "schema_version",
+                "results",
+                "summary",
+                "plugins",
+                "follow_ups"
+            ]
+        );
+        r.warnings = Some(vec![Diagnostic {
+            severity: crate::diag::Severity::Warning,
+            class: crate::diag::WarnClass::Config,
+            file: None,
+            line: None,
+            message: "w".into(),
+        }]);
+        r.projects = Some(vec![]);
+        assert_eq!(
+            keys(&r),
+            [
+                "schema_version",
+                "results",
+                "summary",
+                "plugins",
+                "follow_ups",
+                "warnings",
+                "projects"
+            ]
+        );
+    }
 
     #[test]
     fn human_render_exact() {
