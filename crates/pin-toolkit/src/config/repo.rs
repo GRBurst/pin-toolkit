@@ -222,8 +222,6 @@ struct GitlabCiTable {
     files: Option<Vec<String>>,
     #[serde(default)]
     ignore: Vec<String>,
-    #[serde(default)]
-    kinds: BTreeMap<String, bool>,
     gitlab_hosts: Option<Vec<String>>,
     #[serde(default)]
     image_paths: Vec<String>,
@@ -236,8 +234,6 @@ struct HelmTable {
     files: Option<Vec<String>>,
     #[serde(default)]
     ignore: Vec<String>,
-    #[serde(default)]
-    kinds: BTreeMap<String, bool>,
     /// Kept in [`PluginLayer::options`] as `{aliases = …}` (O8).
     aliases: Option<BTreeMap<String, String>>,
     values: Option<HelmValues>,
@@ -257,8 +253,6 @@ struct GithubActionsTable {
     files: Option<Vec<String>>,
     #[serde(default)]
     ignore: Vec<String>,
-    #[serde(default)]
-    kinds: BTreeMap<String, bool>,
 }
 
 /// Parse the repo config `text` read from `path` (shown in messages).
@@ -347,7 +341,6 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             run: t.run,
             files: t.files,
             ignore: t.ignore,
-            kinds: t.kinds,
             gitlab_hosts: t.gitlab_hosts,
             image_paths: t.image_paths,
             image_paths_parsed,
@@ -371,7 +364,6 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             run: t.run,
             files: t.files,
             ignore: t.ignore,
-            kinds: t.kinds,
             gitlab_hosts: None,
             image_paths: Vec::new(),
             image_paths_parsed: ImagePaths::default(),
@@ -385,7 +377,6 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             run: t.run,
             files: t.files,
             ignore: t.ignore,
-            kinds: t.kinds,
             gitlab_hosts: None,
             image_paths: Vec::new(),
             image_paths_parsed: ImagePaths::default(),
@@ -395,14 +386,6 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         layer.plugins.insert("github-actions".into(), pl);
     }
     for (id, pl) in &layer.plugins {
-        let k = known(id).expect("plugin ids checked above");
-        if let Some(kind) = pl
-            .kinds
-            .keys()
-            .find(|kind| !k.kinds.contains(&kind.as_str()))
-        {
-            return Err(fatal(unknown_kind(id, kind)));
-        }
         for g in pl.files.iter().flatten() {
             file_glob(id, g).map_err(fatal)?;
         }
@@ -537,22 +520,15 @@ run = true                                    # bool
 files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]   # replaces defaults
 ignore = ["registry.example.com/legacy/*"]    # concatenates across layers
 gitlab-hosts = ["gitlab.com", "gitlab.example.com"]   # hosts to resolve; never credentials
-kinds = { image = true, service = true, component = true, include = true, helm-oci = true }
 [plugins.helm]                                # accepted (O1), unused until M7
 run = true
-kinds = { chart-dependency = true, values-image = true, helmfile-release = true }
 aliases = { stable = "https://charts.helm.sh/stable" }
 [plugins.github-actions]
 run = true
-kinds = { action = true, docker-action = true, container = true }
 "#;
 
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
-    }
-
-    fn kinds(v: &[&str]) -> BTreeMap<String, bool> {
-        v.iter().map(|k| (k.to_string(), true)).collect()
     }
 
     fn parse_text(text: &str) -> Result<Layer, Fatal> {
@@ -580,7 +556,6 @@ kinds = { action = true, docker-action = true, container = true }
                 ignore: strings(&["registry.example.com/legacy/*"]),
                 image_paths: Vec::new(),
                 image_paths_parsed: ImagePaths::default(),
-                kinds: kinds(&["image", "service", "component", "include", "helm-oci"]),
                 gitlab_hosts: Some(strings(&["gitlab.com", "gitlab.example.com"])),
                 tag_digest: None,
                 options: None,
@@ -592,7 +567,6 @@ kinds = { action = true, docker-action = true, container = true }
             "helm".into(),
             PluginLayer {
                 run: Some(true),
-                kinds: kinds(&["chart-dependency", "values-image", "helmfile-release"]),
                 options: Some(options),
                 ..PluginLayer::default()
             },
@@ -601,7 +575,6 @@ kinds = { action = true, docker-action = true, container = true }
             "github-actions".into(),
             PluginLayer {
                 run: Some(true),
-                kinds: kinds(&["action", "docker-action", "container"]),
                 ..PluginLayer::default()
             },
         );
@@ -728,7 +701,7 @@ rules = [
             ),
             (
                 "version = 1\n[plugins.gitlab-ci]\nkinds = { images = true }\n",
-                Exact("unknown kind `images` for plugin `gitlab-ci`"),
+                Contains("unknown field `kinds`"),
             ),
             (
                 "version = 1\n[pin]\nrelease-age-unknown = \"maybe\"\n",

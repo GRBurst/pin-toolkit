@@ -92,7 +92,6 @@ fn ids_kinds_and_files() {
         p.kinds().iter().map(|k| k.id).collect::<Vec<_>>(),
         ["image", "service", "component", "include", "helm-oci"]
     );
-    assert!(p.kinds().iter().all(|k| k.default_on));
     let ctx = Ctx::new(
         pin_core::run::UpdatePolicy::for_tests(),
         0,

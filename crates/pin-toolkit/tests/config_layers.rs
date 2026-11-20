@@ -223,7 +223,7 @@ async fn run_false_disables_but_subcommand_runs() {
 
     let out = run_in(
         &root,
-        &["pin-toolkit", "plugins", "--kind", "gitlab-ci:include=off"],
+        &["pin-toolkit", "plugins", "--pin", "gitlab-ci:include=off"],
         &[],
     )
     .await;
@@ -447,7 +447,10 @@ async fn not_built_plugin_in_config_is_a_notice() {
     let notice = "pin-toolkit: skipped (plugin github-actions not in this build)\n";
     for (table, count) in [
         ("run = true\n", 1),
-        ("kinds = { action = false }\n", 1),
+        (
+            "[[pin.rules]]\nwhat = \"github-actions:action\"\nstyle = \"off\"\n",
+            1,
+        ),
         ("run = false\n", 0),
     ] {
         write(
@@ -1231,6 +1234,39 @@ async fn old_keys_are_unknown() {
         "{}",
         out.stderr
     );
+}
+
+/// M-C.T33 (P §8.6, D159): the old kind switches are gone without a
+/// hint of ours: `plugins.<id>.kinds` is an unknown field, `--kind` an
+/// unexpected argument.
+#[tokio::test]
+async fn old_kind_keys_are_unknown() {
+    let root = repo("old-kind-keys");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[plugins.gitlab-ci]\nkinds = { include = false }\n",
+    );
+    let out = run_in(&root, &["pin-toolkit", "config", "show"], &[]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("unknown field `kinds`"),
+        "{}",
+        out.stderr
+    );
+    let clean = repo("old-kind-flag");
+    let flag = ["pin-toolkit", "--kind", "gitlab-ci:include=off"];
+    let cli = run_in(&clean, &flag, &[]).await;
+    assert_eq!((cli.code, cli.stdout.as_str()), (2, ""), "{}", cli.stderr);
+    assert!(cli.stderr.contains("unexpected argument"), "{}", cli.stderr);
+    // No rename hint of ours; clap's generic "similar argument" tip (for
+    // any unknown flag) may name `--pin` (orchestrator decision, T33).
+    assert!(
+        !out.stderr.contains("--pin") && !out.stderr.contains("renamed"),
+        "{}",
+        out.stderr
+    );
+    assert!(!cli.stderr.contains("renamed"), "{}", cli.stderr);
 }
 
 /// `config show` over a repo file `text`: (exit code, stdout, stderr).

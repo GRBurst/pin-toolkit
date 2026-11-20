@@ -1635,11 +1635,7 @@ mod resolver_tests {
     use crate::oci::registry::RegError;
     use crate::plugin::{KindSet, KindSpec, Plugin, PluginMeta, ScanError, Source};
 
-    static KINDS: [KindSpec; 1] = [KindSpec {
-        id: "x",
-        default_on: true,
-        help: "",
-    }];
+    static KINDS: [KindSpec; 1] = [KindSpec { id: "x", help: "" }];
 
     /// One target; `resolve` touches `ctx.oci()` iff `touch_oci` and
     /// `ctx.gitlab()` iff `touch_gitlab`.

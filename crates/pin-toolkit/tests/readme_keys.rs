@@ -75,7 +75,6 @@ fn merge(m: Merge) -> &'static str {
         Merge::Replace => "replace",
         Merge::Concat => "concat",
         Merge::ConcatDedup => "concat+dedup",
-        Merge::PerKey => "per key",
         Merge::Never => "—",
     }
 }

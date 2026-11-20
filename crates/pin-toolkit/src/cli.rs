@@ -10,9 +10,9 @@ use pin_core::keys::{self, Dflt, Kind};
 use pin_core::plugin::ImagePaths;
 use pin_core::policy::{Settings, Style, What, Where, Whose};
 
-use crate::config::repo::{self, unknown_kind, unknown_plugin};
+use crate::config::repo;
 use crate::config::{Fatal, Layer, PinRuleSpec, Verbosity, id_list, value};
-use crate::known::{ALIASES, KNOWN, known};
+use crate::known::{ALIASES, KNOWN};
 
 // No `args_conflicts_with_subcommands` (PR-H1): with it, clap stops
 // recognising a subcommand after any global flag. Without it a subcommand
@@ -127,8 +127,6 @@ pub struct Opts {
     pub only: Option<Vec<String>>,
     #[arg(long, global = true, value_delimiter = ',', value_name = "P,…")]
     pub skip: Option<Vec<String>>,
-    #[arg(long, global = true, value_name = "P:K=on|off")]
-    pub kind: Vec<String>,
     // Text, parsed in [`layer`]: clap would quote a bad value (D199).
     #[arg(long = "pin", global = true, value_name = "[SELECTOR=]STYLE")]
     pub pin: Vec<String>,
@@ -333,7 +331,7 @@ fn pair(on: bool, off: bool) -> Option<bool> {
 }
 
 /// The CLI layer: presence flags → `Some(true)`, absent → `None`;
-/// `--only`/`--skip` per [`id_list`]; `--pin`, `--kind`,
+/// `--only`/`--skip` per [`id_list`]; `--pin`,
 /// `--trusted-registry` and `--gitlab-host` validated. `--config`/`--no-config` select
 /// the repo file and are no layer fields.
 pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
@@ -378,15 +376,6 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         pl.image_paths_parsed = parsed;
     }
     pin_flags(&mut layer, &o.pin)?;
-    for v in &o.kind {
-        let (id, kind, on) = parse_kind(v)?;
-        layer
-            .plugins
-            .entry(id.to_string())
-            .or_default()
-            .kinds
-            .insert(kind.to_string(), on);
-    }
     Ok(layer)
 }
 
@@ -408,26 +397,6 @@ fn int_flag<T: TryFrom<u64>>(flag: &str, v: &Option<String>) -> Result<Option<T>
     T::try_from(n)
         .map(Some)
         .map_err(|_| Fatal(format!("{flag}: expected an integer from {min} to {max}")))
-}
-
-/// The `--kind` form error; never the value (decision 18).
-const KIND_FORM: &str = "--kind expects <plugin>:<kind>=on|off";
-
-/// `<plugin>:<kind>=on|off` with a known plugin and kind.
-fn parse_kind(v: &str) -> Result<(&str, &str, bool), Fatal> {
-    let bad = || Fatal(KIND_FORM.into());
-    let (pk, state) = v.split_once('=').ok_or_else(bad)?;
-    let (id, kind) = pk.split_once(':').ok_or_else(bad)?;
-    let on = match state {
-        "on" => true,
-        "off" => false,
-        _ => return Err(bad()),
-    };
-    let k = known(id).ok_or_else(|| Fatal(unknown_plugin(id)))?;
-    if !k.kinds.contains(&kind) {
-        return Err(Fatal(unknown_kind(id, kind)));
-    }
-    Ok((id, kind, on))
 }
 
 /// The `--pin` form error; never the value (D199, review H3).
@@ -1010,19 +979,6 @@ mod tests {
             assert_eq!(layer(&parsed(args).0), Ok(want), "{args:?}");
         }
 
-        let (cli, _) = parsed(&[
-            "--kind",
-            "gitlab-ci:image=off",
-            "--kind",
-            "gitlab-ci:include=on",
-        ]);
-        let l = layer(&cli).unwrap();
-        assert_eq!(
-            l.plugins["gitlab-ci"].kinds,
-            [("image".into(), false), ("include".into(), true)].into()
-        );
-        assert_eq!(l.plugins.len(), 1);
-
         let (cli, _) = parsed(&["--config", "x.toml", "--no-config"]);
         assert_eq!(cli.opts.config, Some(PathBuf::from("x.toml")));
         assert!(cli.opts.no_config);
@@ -1121,33 +1077,6 @@ mod tests {
         assert_eq!((mode, paths(&cli)), (Mode::Plugin("helm"), vec![]));
         let (_, mode) = parsed(&["github-actions"]);
         assert_eq!(mode, Mode::Plugin("github-actions"));
-
-        let (cli, _) = parsed(&["--kind", "gitlab-ci:image=off"]);
-        assert_eq!(
-            layer(&cli).unwrap().plugins["gitlab-ci"].kinds,
-            [("image".into(), false)].into()
-        );
-        for (v, want) in [
-            // Decision 18: the value is never echoed (a pasted token).
-            ("gitlab-ci:image", KIND_FORM),
-            ("gitlab-ci:image=yes", KIND_FORM),
-            ("image=on", KIND_FORM),
-            ("ghp_0123456789abcdefghijklmnopqrstuvwxyz", KIND_FORM),
-            ("helm:nope=on", "unknown kind `nope` for plugin `helm`"),
-            // Security review N2: not id-shaped, so not echoed.
-            ("helm:Tok_en=on", "unknown kind for plugin `helm`"),
-            (
-                "Tok_en:image=on",
-                "unknown plugin (known: gitlab-ci, helm, github-actions)",
-            ),
-            (
-                "gitlab:image=on",
-                "unknown plugin `gitlab` (known: gitlab-ci, helm, github-actions)",
-            ),
-        ] {
-            let (cli, _) = parsed(&["--kind", v]);
-            assert_eq!(layer(&cli), Err(Fatal(want.into())), "--kind {v}");
-        }
     }
 
     #[test]

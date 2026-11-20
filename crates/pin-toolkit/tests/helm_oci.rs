@@ -143,10 +143,11 @@ async fn check_reports_and_exits_1() {
     assert_eq!(std::fs::read_to_string(root.join(CI)).unwrap(), pinned);
 }
 
-/// Guard: the kind switch. `--kind gitlab-ci:image=off` → only helm rows,
-/// `--kind gitlab-ci:helm-oci=off` → none, config `kinds = { helm-oci =
-/// false }` → none, and `--kind gitlab-ci:helm-oci=on` overrides that (an
-/// image job in a second file keeps every run non-empty).
+/// Guard: the kind switch. `--pin gitlab-ci:image=off` → only helm rows,
+/// `--pin gitlab-ci:helm-oci=off` → none, a repo rule `{what =
+/// "gitlab-ci:helm-oci", style = "off"}` → none, and `--pin
+/// gitlab-ci:helm-oci=digest` overrides that (an image job in a second
+/// file keeps every run non-empty).
 #[tokio::test]
 async fn kind_switch_and_flag() {
     let f = start_fakes().await;
@@ -161,29 +162,23 @@ async fn kind_switch_and_flag() {
     let (v, _) = run_json(&f, &root, &["--check"], &[]).await;
     assert_eq!(kinds(&v), ["helm-oci", "image"]);
 
-    let (v, _) = run_json(
-        &f,
-        &root,
-        &["--check", "--kind", "gitlab-ci:image=off"],
-        &[],
-    )
-    .await;
+    let (v, _) = run_json(&f, &root, &["--check", "--pin", "gitlab-ci:image=off"], &[]).await;
     assert_eq!(kinds(&v), ["helm-oci"]);
     assert_eq!(helm_statuses(&v), pin_statuses());
 
-    let only_image = ["--check", "--kind", "gitlab-ci:helm-oci=off"];
+    let only_image = ["--check", "--pin", "gitlab-ci:helm-oci=off"];
     let (v, _) = run_json(&f, &root, &only_image, &[]).await;
     assert_eq!(kinds(&v), ["image"]);
 
     write(
         &root,
         ".pin-toolkit.toml",
-        "version = 1\n[plugins.gitlab-ci]\nkinds = { helm-oci = false }\n",
+        "version = 1\n[[pin.rules]]\nwhat = \"gitlab-ci:helm-oci\"\nstyle = \"off\"\n",
     );
     let (v, _) = run_json(&f, &root, &["--check"], &[]).await;
     assert_eq!(kinds(&v), ["image"]);
 
-    let on = ["--check", "--kind", "gitlab-ci:helm-oci=on"];
+    let on = ["--check", "--pin", "gitlab-ci:helm-oci=digest"];
     let (v, _) = run_json(&f, &root, &on, &[]).await;
     assert_eq!(kinds(&v), ["helm-oci", "image"]);
 }

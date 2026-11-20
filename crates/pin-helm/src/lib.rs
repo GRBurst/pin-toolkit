@@ -28,7 +28,6 @@ pub const VALUES_IMAGE: &str = "values-image";
 /// The kinds this plugin finds.
 pub const KINDS: [KindSpec; 1] = [KindSpec {
     id: VALUES_IMAGE,
-    default_on: true,
     help: "image references in Helm values files: image strings (H2) and image maps (H3)",
 }];
 
@@ -186,13 +185,12 @@ async fn resolve_map(ctx: &Ctx, m: &ImageMap) -> Finding {
 mod tests {
     use super::*;
 
-    /// D132/D133: one kind, on by default; the help names both forms.
+    /// D132/D133: one kind; the help names both forms.
     #[test]
     fn meta() {
         assert_eq!(Helm.id(), "helm");
         let ids: Vec<_> = Helm.kinds().iter().map(|k| k.id).collect();
         assert_eq!(ids, ["values-image"]);
-        assert!(Helm.kinds()[0].default_on);
         let help = Helm.kinds()[0].help;
         assert!(help.contains("H2") && help.contains("H3"), "{help}");
     }

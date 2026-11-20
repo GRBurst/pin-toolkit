@@ -28,31 +28,26 @@ pub const INCLUDE: &str = "include";
 /// Kind id of `oci://` Helm charts in script lines (C5, needs Helm >= 3.18).
 pub const HELM_OCI: &str = "helm-oci";
 
-/// The reference kinds this plugin finds (all on by default).
+/// The reference kinds this plugin finds (rules turn them off, P §8.5).
 pub const KINDS: [KindSpec; 5] = [
     KindSpec {
         id: IMAGE,
-        default_on: true,
         help: "image: references (C1)",
     },
     KindSpec {
         id: SERVICE,
-        default_on: true,
         help: "services: references (C2)",
     },
     KindSpec {
         id: COMPONENT,
-        default_on: true,
         help: "component: references, top-level and include: items (C3, C3b)",
     },
     KindSpec {
         id: INCLUDE,
-        default_on: true,
         help: "include: project/ref mappings (C4)",
     },
     KindSpec {
         id: HELM_OCI,
-        default_on: true,
         help: "oci:// Helm charts in script lines (C5, Helm >= 3.18)",
     },
 ];

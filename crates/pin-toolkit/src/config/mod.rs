@@ -162,8 +162,6 @@ pub struct PluginLayer {
     pub files: Option<Vec<String>>,
     /// Concatenated across layers.
     pub ignore: Vec<String>,
-    /// Per kind id; a higher layer wins per key.
-    pub kinds: BTreeMap<String, bool>,
     /// gitlab-ci: hosts to resolve (replaces lower layers' lists).
     pub gitlab_hosts: Option<Vec<String>>,
     /// gitlab-ci: `image-paths` (design §4), concatenated, de-duplicated;
@@ -269,8 +267,8 @@ pub struct Effective {
 impl Effective {
     /// Fold `layers`, lowest precedence first (T-D4, T-D5): scalars and the
     /// `files`/`gitlab-hosts`/`only`/`skip` lists and the `hosts` map take
-    /// the last layer that sets them, `ignore` concatenates in layer order, `kinds` merge per
-    /// key; unset fields get the built-in defaults. `check` implies
+    /// the last layer that sets them, `ignore` concatenates in layer order;
+    /// unset fields get the built-in defaults. `check` implies
     /// `dry_run`.
     pub fn fold(layers: &[Layer]) -> Self {
         let mut acc = Layer::default();
@@ -550,8 +548,6 @@ impl PluginLayer {
             }
         }
         self.image_paths_parsed.extend(&h.image_paths_parsed);
-        self.kinds
-            .extend(h.kinds.iter().map(|(k, on)| (k.clone(), *on)));
         over(&mut self.gitlab_hosts, &h.gitlab_hosts);
         over(&mut self.tag_digest, &h.tag_digest);
         over(&mut self.options, &h.options);
@@ -1637,19 +1633,6 @@ mod tests {
                 want: |k| format!("{:?}", k.map(b)),
             },
             Field {
-                name: keys::name::PLUGINS_KINDS,
-                set: |l, k| {
-                    plugin(l).kinds.insert("image".into(), b(k));
-                },
-                get: |e| {
-                    format!(
-                        "{:?}",
-                        e.plugins.get("x").map(|p| p.kinds.get("image").copied())
-                    )
-                },
-                want: |k| format!("{:?}", k.map(|k| Some(b(k)))),
-            },
-            Field {
                 name: "plugins.x.options",
                 set: |l, k| {
                     let mut t = toml::Table::new();
@@ -1773,17 +1756,15 @@ mod tests {
     }
 
     #[test]
-    fn fold_lists_and_kinds() {
+    fn fold_lists() {
         let mut l0 = Layer::default();
         let p0 = plugin(&mut l0);
         p0.files = Some(strings(&["a", "b"]));
         p0.gitlab_hosts = Some(strings(&["g1", "g2"]));
         p0.ignore = strings(&["i0"]);
-        p0.kinds = [("image".into(), false), ("include".into(), false)].into();
         let mut l1 = Layer::default();
         let p1 = plugin(&mut l1);
         p1.ignore = strings(&["i1a", "i1b"]);
-        p1.kinds = [("image".into(), true)].into();
         let mut l2 = Layer::default();
         let p2 = plugin(&mut l2);
         p2.files = Some(strings(&["c"]));
@@ -1805,11 +1786,6 @@ mod tests {
             x.ignore,
             strings(&["i0", "i1a", "i1b", "i3"]),
             "ignore concatenates"
-        );
-        assert_eq!(
-            x.kinds,
-            [("image".into(), true), ("include".into(), false)].into(),
-            "kinds per key"
         );
         assert!(e.check && e.dry_run, "check ⇒ dry_run");
 
@@ -1866,7 +1842,7 @@ mod tests {
     /// §D.5 (K.T15, M3): the merge rule of every file key, literally.
     #[test]
     fn merge_rule_matches_registry() {
-        use keys::Merge::{Concat, ConcatDedup, Last, Never, PerKey, Replace};
+        use keys::Merge::{Concat, ConcatDedup, Last, Never, Replace};
         let want: BTreeMap<&str, keys::Merge> = [
             ("json", Last),
             ("concurrency", Last),
@@ -1909,7 +1885,6 @@ mod tests {
             ("plugins.<id>.run", Last),
             ("plugins.<id>.files", Replace),
             ("plugins.<id>.ignore", Concat),
-            ("plugins.<id>.kinds.<kind>", PerKey),
             ("plugins.gitlab-ci.gitlab-hosts", Replace),
             ("plugins.gitlab-ci.image-paths", ConcatDedup),
             ("plugins.helm.aliases.<name>", Replace),
@@ -1979,7 +1954,7 @@ mod tests {
     }
 
     /// One list- or table-valued key (K.T15): `set` puts `items` into a
-    /// layer, `get` reads the folded items (per-key items as `kind=bool`).
+    /// layer, `get` reads the folded items.
     struct Coll {
         name: &'static str,
         set: fn(&mut Layer, &[&str]),
@@ -2084,20 +2059,6 @@ mod tests {
                 get: |e| e.plugins["x"].ignore.clone(),
             },
             Coll {
-                name: keys::name::PLUGINS_KINDS,
-                set: |l, items| {
-                    let kind = |i: &&str| {
-                        let (k, on) = i.split_once('=').unwrap();
-                        (k.to_string(), on == "true")
-                    };
-                    plugin(l).kinds = items.iter().map(kind).collect();
-                },
-                get: |e| {
-                    let kinds = &e.plugins["x"].kinds;
-                    kinds.iter().map(|(k, on)| format!("{k}={on}")).collect()
-                },
-            },
-            Coll {
                 name: keys::name::GITLAB_CI_GITLAB_HOSTS,
                 set: |l, items| pl(l, "gitlab-ci").gitlab_hosts = Some(strings(items)),
                 get: |e| {
@@ -2185,16 +2146,6 @@ mod tests {
         for c in rows_for(keys::Merge::ConcatDedup) {
             let got = fold2(&c, &["a", "b"], &["b", "c"]);
             assert_eq!(got, ["a", "b", "c"], "{}", c.name);
-        }
-    }
-
-    /// K.T15: ∀ `Merge::PerKey` key, the tables merge key by key, the
-    /// highest layer winning per key.
-    #[test]
-    fn merge_per_key() {
-        for c in rows_for(keys::Merge::PerKey) {
-            let got = fold2(&c, &["image=false", "include=false"], &["image=true"]);
-            assert_eq!(got, ["image=true", "include=false"], "{}", c.name);
         }
     }
 

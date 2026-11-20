@@ -925,16 +925,10 @@ plugins.gitlab-ci.run = true
 plugins.gitlab-ci.files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]
 plugins.gitlab-ci.ignore = []
 plugins.gitlab-ci.image-paths = []
-plugins.gitlab-ci.kinds.image = true
-plugins.gitlab-ci.kinds.service = true
-plugins.gitlab-ci.kinds.component = true
-plugins.gitlab-ci.kinds.include = true
-plugins.gitlab-ci.kinds.helm-oci = true
 plugins.gitlab-ci.gitlab-hosts = []
 plugins.helm.run = true
 plugins.helm.files = ["**/values.yaml", "**/values.yml", "**/values[-.]*.yaml", "**/values[-.]*.yml"]
 plugins.helm.ignore = []
-plugins.helm.kinds.values-image = true
 plugins.helm.values.tag-digest = true
 ```
 <!-- defaults:end -->
@@ -992,7 +986,6 @@ R repo file, E environment, C command line.
 | `plugins.<id>.run` | bool | per plugin | R | — | — | last | - |
 | `plugins.<id>.files` | globs | per plugin | R | — | — | replace | - |
 | `plugins.<id>.ignore` | globs | [] | R | — | — | concat | - |
-| `plugins.<id>.kinds.<kind>` | bool | per kind | R C | — | `--kind` | per key | - |
 | `plugins.gitlab-ci.gitlab-hosts` | hosts | [] | R | — | — | replace | L |
 | `plugins.gitlab-ci.image-paths` | strings | [] | R C | — | `--image-path` | concat+dedup | - |
 | `plugins.helm.aliases.<name>` | URL | — | R | — | — | replace | L |

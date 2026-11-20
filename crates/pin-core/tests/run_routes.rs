@@ -11,11 +11,7 @@ use pin_core::plugin::{
 use pin_core::report::{ErrorEntry, Notice, Status};
 use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, run};
 
-static KINDS: [KindSpec; 1] = [KindSpec {
-    id: "x",
-    default_on: true,
-    help: "",
-}];
+static KINDS: [KindSpec; 1] = [KindSpec { id: "x", help: "" }];
 
 /// Every file yields `findings` (one target each), or `scan_error`.
 struct Fake {

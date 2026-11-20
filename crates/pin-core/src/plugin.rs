@@ -23,7 +23,6 @@ pub type LocalBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KindSpec {
     pub id: &'static str,
-    pub default_on: bool,
     pub help: &'static str,
 }
 
@@ -32,15 +31,9 @@ pub struct KindSpec {
 pub struct KindSet(BTreeSet<&'static str>);
 
 impl KindSet {
-    /// Every kind whose `default_on` is set.
+    /// Every kind (rules turn kinds off, P §8.5).
     pub fn defaults(kinds: &[KindSpec]) -> Self {
-        Self(
-            kinds
-                .iter()
-                .filter(|k| k.default_on)
-                .map(|k| k.id)
-                .collect(),
-        )
+        Self(kinds.iter().map(|k| k.id).collect())
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -425,25 +418,17 @@ mod tests {
     #[test]
     fn kindset_defaults_contains_set() {
         let kinds = [
-            KindSpec {
-                id: "a",
-                default_on: true,
-                help: "",
-            },
-            KindSpec {
-                id: "b",
-                default_on: false,
-                help: "",
-            },
+            KindSpec { id: "a", help: "" },
+            KindSpec { id: "b", help: "" },
         ];
         let mut on = KindSet::defaults(&kinds);
         assert!(on.contains("a"));
-        assert!(!on.contains("b"));
+        assert!(on.contains("b"));
         assert!(!on.contains("unknown"));
         on.set("a", false);
         assert!(!on.contains("a"));
-        on.set("b", true);
-        assert!(on.contains("b"));
+        on.set("a", true);
+        assert!(on.contains("a"));
     }
 
     /// T-D17: `*` matches any run (incl. `/`, incl. empty), `?` one char,

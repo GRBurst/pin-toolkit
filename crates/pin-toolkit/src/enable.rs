@@ -116,9 +116,8 @@ fn runs(eff: &Effective, id: &str) -> bool {
     set.unwrap_or(defaults::plugin(id).run)
 }
 
-/// `p`'s kinds (its defaults minus those every rule combination turns off,
-/// P §8.5 `kind_off`, trust-free; then `plugins.<id>.kinds` for its
-/// compiled kinds; unknown kinds are ignored),
+/// `p`'s kinds (every kind minus those every rule combination turns off,
+/// P §8.5 `kind_off`, trust-free),
 /// its `ignore` patterns, its `image-paths` (M5b) and helm's
 /// [`pin_core::keys::name::HELM_VALUES_TAG_DIGEST`] (D142).
 pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
@@ -130,11 +129,6 @@ pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
         }
     }
     let pl = eff.plugins.get(p.id());
-    for (k, on) in pl.iter().flat_map(|pl| &pl.kinds) {
-        if let Some(spec) = p.kinds().iter().find(|s| s.id == k) {
-            kinds.set(spec.id, *on);
-        }
-    }
     Selection {
         kinds,
         ignore: RefPatterns::new(pl.iter().flat_map(|pl| pl.ignore.iter().cloned())),

@@ -134,7 +134,6 @@ fn metadata(k: &Key) -> Map<String, Value> {
         Merge::Replace => "replace",
         Merge::Concat => "concat",
         Merge::ConcatDedup => "concat-dedup",
-        Merge::PerKey => "per-key",
         Merge::Never => "never",
     };
     m.insert("x-pin-merge".into(), merge.into());
@@ -412,7 +411,6 @@ mod tests {
                         Merge::Replace => "replace",
                         Merge::Concat => "concat",
                         Merge::ConcatDedup => "concat-dedup",
-                        Merge::PerKey => "per-key",
                         Merge::Never => "never",
                     };
                     assert_eq!(s["x-pin-merge"], merge, "{at}");

@@ -430,24 +430,6 @@ fn plugin(
         });
         out.push(&k, list(&pl.image_paths), joined(&layers));
     }
-    // The compiled kinds (in the plugin's order), then the other kinds the
-    // config sets (known, not compiled in yet).
-    let mut kinds: Vec<(String, bool)> = built.map_or_else(Vec::new, |p| {
-        let on = selection(&l.eff, p).kinds;
-        p.kinds()
-            .iter()
-            .map(|k| (k.id.to_string(), on.contains(k.id)))
-            .collect()
-    });
-    for (kind, on) in &pl.kinds {
-        if !kinds.iter().any(|(k, _)| k == kind) {
-            kinds.push((kind.clone(), *on));
-        }
-    }
-    for (kind, on) in kinds {
-        let origin = set_in(&|x| x.kinds.contains_key(&kind));
-        out.push(&key(name::PLUGINS_KINDS, &[id, &kind]), on, origin);
-    }
     let (registered, k) = own("gitlab-hosts");
     if let Some(hosts) = pl
         .gitlab_hosts
@@ -785,11 +767,6 @@ mod tests {
                 r#"plugins.gitlab-ci.files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]"#,
                 "plugins.gitlab-ci.ignore = []",
                 "plugins.gitlab-ci.image-paths = []",
-                "plugins.gitlab-ci.kinds.image = true",
-                "plugins.gitlab-ci.kinds.service = true",
-                "plugins.gitlab-ci.kinds.component = true",
-                "plugins.gitlab-ci.kinds.include = true",
-                "plugins.gitlab-ci.kinds.helm-oci = true",
                 "plugins.gitlab-ci.gitlab-hosts = []",
             ]
         );
@@ -813,11 +790,6 @@ mod tests {
             run: Some(false),
             files: Some(strings(&["ci/*.yml", "q\"x"])),
             ignore: strings(&["b/*"]),
-            kinds: [
-                ("image".to_string(), false),
-                ("helm-oci".to_string(), false),
-            ]
-            .into(),
             gitlab_hosts: Some(strings(&["gitlab.example.com"])),
             ..PluginLayer::default()
         };
@@ -838,12 +810,6 @@ mod tests {
                 r#"plugins.gitlab-ci.files = ["ci/*.yml", 'q"x']"#,
                 r#"plugins.gitlab-ci.ignore = ["a/*", "b/*"]"#,
                 "plugins.gitlab-ci.image-paths = []",
-                "plugins.gitlab-ci.kinds.image = false",
-                "plugins.gitlab-ci.kinds.service = true",
-                "plugins.gitlab-ci.kinds.component = true",
-                "plugins.gitlab-ci.kinds.include = true",
-                // Set: listed in KINDS order.
-                "plugins.gitlab-ci.kinds.helm-oci = false",
                 r#"plugins.gitlab-ci.gitlab-hosts = ["gitlab.example.com"]"#,
             ]
         );
@@ -859,7 +825,6 @@ mod tests {
             PluginLayer {
                 run: Some(true),
                 ignore: strings(&["x"]),
-                kinds: [("action".to_string(), false)].into(),
                 options: Some(options),
                 ..PluginLayer::default()
             },
@@ -870,7 +835,6 @@ mod tests {
             [
                 "plugins.github-actions.run = true",
                 r#"plugins.github-actions.ignore = ["x"]"#,
-                "plugins.github-actions.kinds.action = false",
                 "plugins.github-actions.extra = [1, 2]",
                 "plugins.github-actions.x.y = true",
             ]
@@ -1285,17 +1249,10 @@ mod tests {
             PluginLayer {
                 run: Some(false),
                 ignore: strings(&["b"]),
-                kinds: [("action".to_string(), false)].into(),
                 ..PluginLayer::default()
             },
         );
-        let cli = plugin_layer(
-            "github-actions",
-            PluginLayer {
-                kinds: [("action".to_string(), true)].into(),
-                ..PluginLayer::default()
-            },
-        );
+        let cli = plugin_layer("github-actions", PluginLayer::default());
         let l = loaded(
             None,
             None,
@@ -1310,7 +1267,6 @@ mod tests {
             [
                 "plugins.github-actions.run = false  # repo",
                 r#"plugins.github-actions.ignore = ["a", "b"]  # global+repo"#,
-                "plugins.github-actions.kinds.action = true  # cli",
             ]
         );
         let only_repo = loaded(
@@ -1339,13 +1295,7 @@ mod tests {
                 ..PluginLayer::default()
             },
         );
-        let cli = plugin_layer(
-            "gitlab-ci",
-            PluginLayer {
-                kinds: [("image".to_string(), false)].into(),
-                ..PluginLayer::default()
-            },
-        );
+        let cli = plugin_layer("gitlab-ci", PluginLayer::default());
         let l = loaded(None, None, vec![(Origin::Repo, repo), (Origin::Cli, cli)]);
         assert_eq!(
             under(&render(&l, "gitlab.com", true), "plugins.gitlab-ci."),
@@ -1354,11 +1304,6 @@ mod tests {
                 r#"plugins.gitlab-ci.files = ["ci/*.yml"]  # repo"#,
                 r#"plugins.gitlab-ci.ignore = ["r/*"]  # repo"#,
                 "plugins.gitlab-ci.image-paths = []  # default",
-                "plugins.gitlab-ci.kinds.image = false  # cli",
-                "plugins.gitlab-ci.kinds.service = true  # default",
-                "plugins.gitlab-ci.kinds.component = true  # default",
-                "plugins.gitlab-ci.kinds.include = true  # default",
-                "plugins.gitlab-ci.kinds.helm-oci = true  # default",
                 r#"plugins.gitlab-ci.gitlab-hosts = ["gitlab.example.com"]  # repo"#,
             ]
         );
@@ -1434,7 +1379,7 @@ mod tests {
     }
 
     /// Every setting set somewhere: all scalars, every host kind (one host
-    /// with dots), helm aliases, two moved rules, plugin kinds and lists.
+    /// with dots), helm aliases, two moved rules and plugin lists.
     fn all_set() -> Loaded {
         let bind = |kind: usize| match kind {
             0 => HostBinding::Gitlab {
@@ -1503,7 +1448,6 @@ mod tests {
                     run: Some(true),
                     files: Some(strings(&["ci/*.yml"])),
                     ignore: strings(&["vendor/**"]),
-                    kinds: [("image".to_string(), false)].into(),
                     gitlab_hosts: Some(strings(&["gitlab.example.com"])),
                     image_paths: strings(&["spec.inputs.image.default"]),
                     image_paths_parsed: parsed(&["spec.inputs.image.default"]),
@@ -1515,7 +1459,6 @@ mod tests {
                 "helm".into(),
                 PluginLayer {
                     run: Some(false),
-                    kinds: [("values-image".to_string(), true)].into(),
                     options: Some(toml::from_str(aliases).unwrap()),
                     ..PluginLayer::default()
                 },

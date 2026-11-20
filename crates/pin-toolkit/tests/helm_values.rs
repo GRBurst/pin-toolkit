@@ -257,7 +257,7 @@ async fn pin_helm_alias_runs_helm() {
     assert_eq!(read(&root, "notes.yml"), pinned_string());
 }
 
-/// E6: `--kind helm:values-image=off` finds nothing in the values files;
+/// E6: `--pin helm:values-image=off` finds nothing in the values files;
 /// `[plugins.helm] run = false` leaves helm out of the report.
 #[tokio::test]
 async fn kind_off_and_run_false() {
@@ -266,7 +266,7 @@ async fn kind_off_and_run_false() {
     let out = run(
         &f,
         &root,
-        &["pin-toolkit", "--json", "--kind", "helm:values-image=off"],
+        &["pin-toolkit", "--json", "--pin", "helm:values-image=off"],
     )
     .await;
     assert_eq!(out.code, 0, "{}", out.stderr);

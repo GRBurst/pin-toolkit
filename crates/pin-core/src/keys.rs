@@ -117,8 +117,6 @@ pub enum Merge {
     Concat,
     /// Lists concatenate, duplicates dropped.
     ConcatDedup,
-    /// Merged key by key, last wins per key.
-    PerKey,
     /// Not merged (one source only).
     Never,
 }
@@ -217,7 +215,6 @@ pub mod name {
     pub const PLUGINS_RUN: &str = "plugins.<id>.run";
     pub const PLUGINS_FILES: &str = "plugins.<id>.files";
     pub const PLUGINS_IGNORE: &str = "plugins.<id>.ignore";
-    pub const PLUGINS_KINDS: &str = "plugins.<id>.kinds.<kind>";
     pub const GITLAB_CI_GITLAB_HOSTS: &str = "plugins.gitlab-ci.gitlab-hosts";
     pub const GITLAB_CI_IMAGE_PATHS: &str = "plugins.gitlab-ci.image-paths";
     pub const HELM_ALIASES: &str = "plugins.helm.aliases.<name>";
@@ -246,7 +243,6 @@ pub const FLAG_EXCEPTIONS: &[&str] = &[
     name::MOVED_TAGS_ACCEPT,
     name::VERBOSITY,
     name::CONFIG_REPO_FILE,
-    name::PLUGINS_KINDS,
     name::GITLAB_CI_IMAGE_PATHS,
     name::PIN_RULES,
     name::TRUSTED_REGISTRIES,
@@ -701,15 +697,6 @@ pub static KEYS: &[Key] = &[
     )
     .merge(Merge::Concat),
     Key::new(
-        name::PLUGINS_KINDS,
-        Kind::Bool,
-        Dflt::Doc("per kind"),
-        RC,
-        "Turn one reference kind on or off",
-    )
-    .flags(&["--kind"])
-    .merge(Merge::PerKey),
-    Key::new(
         name::GITLAB_CI_GITLAB_HOSTS,
         Kind::Hosts,
         Dflt::Empty,
@@ -978,7 +965,6 @@ mod tests {
         "plugins.<id>.run",
         "plugins.<id>.files",
         "plugins.<id>.ignore",
-        "plugins.<id>.kinds.<kind>",
         "plugins.gitlab-ci.gitlab-hosts",
         "plugins.gitlab-ci.image-paths",
         "plugins.helm.aliases.<name>",

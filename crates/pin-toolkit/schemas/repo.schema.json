@@ -45,22 +45,6 @@
           ],
           "x-pin-merge": "concat"
         },
-        "kinds": {
-          "additionalProperties": {
-            "description": "Turn one reference kind on or off",
-            "type": "boolean",
-            "x-pin-class": "none",
-            "x-pin-flags": [
-              "--kind"
-            ],
-            "x-pin-layers": [
-              "repo",
-              "cli"
-            ],
-            "x-pin-merge": "per-key"
-          },
-          "type": "object"
-        },
         "run": {
           "description": "Run this plugin",
           "type": "boolean",
@@ -135,22 +119,6 @@
           ],
           "x-pin-merge": "concat-dedup"
         },
-        "kinds": {
-          "additionalProperties": {
-            "description": "Turn one reference kind on or off",
-            "type": "boolean",
-            "x-pin-class": "none",
-            "x-pin-flags": [
-              "--kind"
-            ],
-            "x-pin-layers": [
-              "repo",
-              "cli"
-            ],
-            "x-pin-merge": "per-key"
-          },
-          "type": "object"
-        },
         "run": {
           "description": "Run this plugin",
           "type": "boolean",
@@ -206,22 +174,6 @@
             "repo"
           ],
           "x-pin-merge": "concat"
-        },
-        "kinds": {
-          "additionalProperties": {
-            "description": "Turn one reference kind on or off",
-            "type": "boolean",
-            "x-pin-class": "none",
-            "x-pin-flags": [
-              "--kind"
-            ],
-            "x-pin-layers": [
-              "repo",
-              "cli"
-            ],
-            "x-pin-merge": "per-key"
-          },
-          "type": "object"
         },
         "run": {
           "description": "Run this plugin",

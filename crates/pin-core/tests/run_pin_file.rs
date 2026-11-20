@@ -13,11 +13,7 @@ use pin_core::plugin::{
 use pin_core::report::{Notice, Status};
 use pin_core::run::{Ctx, FileError, ResolverEnv, RunOptions, pin_file};
 
-static KINDS: [KindSpec; 1] = [KindSpec {
-    id: "x",
-    default_on: true,
-    help: "",
-}];
+static KINDS: [KindSpec; 1] = [KindSpec { id: "x", help: "" }];
 
 struct Fake {
     findings: Vec<Finding>,

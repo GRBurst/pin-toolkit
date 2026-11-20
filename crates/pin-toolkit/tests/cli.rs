@@ -172,11 +172,6 @@ fn gitlab_ci_defaults() -> &'static str {
             "plugins.gitlab-ci.files = [\".gitlab-ci.yml\", \"**/*.gitlab-ci.yml\", \".gitlab/ci/**/*.yml\"]\n",
             "plugins.gitlab-ci.ignore = []\n",
             "plugins.gitlab-ci.image-paths = []\n",
-            "plugins.gitlab-ci.kinds.image = true\n",
-            "plugins.gitlab-ci.kinds.service = true\n",
-            "plugins.gitlab-ci.kinds.component = true\n",
-            "plugins.gitlab-ci.kinds.include = true\n",
-            "plugins.gitlab-ci.kinds.helm-oci = true\n",
             "plugins.gitlab-ci.gitlab-hosts = []\n",
         )
     } else {
@@ -192,7 +187,6 @@ fn helm_defaults() -> &'static str {
             "plugins.helm.run = true\n",
             "plugins.helm.files = [\"**/values.yaml\", \"**/values.yml\", \"**/values[-.]*.yaml\", \"**/values[-.]*.yml\"]\n",
             "plugins.helm.ignore = []\n",
-            "plugins.helm.kinds.values-image = true\n",
             "plugins.helm.values.tag-digest = true\n",
         )
     } else {
@@ -550,7 +544,7 @@ async fn config_show_origin_defaults() {
 
 /// Every layer end to end: json and `[hosts]` from the global file, update
 /// and `ignore` from the repo file, concurrency and the primary host
-/// (`GITLAB_URI`) from the env, `--update-major` and `--kind` from the CLI.
+/// (`GITLAB_URI`) from the env, `--update-major` and `--pin` from the CLI.
 /// (`ignore` cannot come from the global file; `global+repo` is pinned by
 /// `show::tests::origin_plugin_lists_and_kinds`.)
 #[tokio::test]
@@ -577,8 +571,8 @@ async fn config_show_origin_global_repo_env_cli() {
     let argv = [
         "pin-toolkit",
         "--update-major",
-        "--kind",
-        "gitlab-ci:image=off",
+        "--pin",
+        "gitlab-ci:include=off",
         "config",
         "show",
         "--origin",
@@ -599,7 +593,7 @@ async fn config_show_origin_global_repo_env_cli() {
             "pin.release-age-releases = true  # default",
             "pin.release-age-undated = \"unknown\"  # default",
             "pin.own = []  # default",
-            "pin.rules = []  # default",
+            "pin.rules = [{ what = \"gitlab-ci:include\", style = \"off\" }]  # cli",
             "moved-tags.git-exact = \"block\"  # default",
             "moved-tags.image-exact = \"warn\"  # default",
             "moved-tags.floating = \"quiet\"  # default",
@@ -632,16 +626,11 @@ async fn config_show_origin_global_repo_env_cli() {
         .copied()
         .filter(|l| l.starts_with("plugins."))
         .collect();
-    for want in [
-        r#"plugins.gitlab-ci.ignore = ["registry.example.com/legacy/*"]  # repo"#,
-        "plugins.gitlab-ci.kinds.image = false  # cli",
-    ] {
-        assert!(plugin_lines.contains(&want), "{want}\n{}", out.stdout);
-    }
+    let want = r#"plugins.gitlab-ci.ignore = ["registry.example.com/legacy/*"]  # repo"#;
+    assert!(plugin_lines.contains(&want), "{want}\n{}", out.stdout);
     #[cfg(feature = "gitlab-ci")]
     for want in [
         "plugins.gitlab-ci.run = true  # default",
-        "plugins.gitlab-ci.kinds.service = true  # default",
         "plugins.gitlab-ci.gitlab-hosts = []  # default",
     ] {
         assert!(plugin_lines.contains(&want), "{want}\n{}", out.stdout);
@@ -836,8 +825,8 @@ async fn config_show_origin_bad_config_exits_2() {
 
 // ---- `--pin [SELECTOR=]STYLE` (M-C.T20, P §8.8, D199) -----------------------
 
-/// D199 (review H3): every bad `--pin` form is one fixed fatal line in the
-/// `--kind` errors' format: exit 2, stdout empty, the value never echoed.
+/// D199 (review H3): every bad `--pin` form is one fixed fatal line: exit
+/// 2, stdout empty, the value never echoed.
 #[tokio::test]
 async fn pin_flag_usage_errors() {
     let root = repo("cli-pin-usage");
