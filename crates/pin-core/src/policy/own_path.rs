@@ -86,7 +86,10 @@ pub enum OwnPath {
     Unknown { reason: String, warn: bool },
 }
 
-/// The derived own registry path, in the order of D195.
+/// The derived own registry path, in the order of D195: no origin, invalid
+/// path, steps 1, 2, 2b, then the remote-read gates (switch, built, primary
+/// or bound, host allowed, path covered) and [`OwnPath::Ask`]. Every host
+/// comparison goes through `host_key` (D211).
 pub fn derive_own_path(i: &OwnPathInputs) -> OwnPath {
     let Some(origin) = &i.origin else {
         return unknown("no origin remote", true);
@@ -105,7 +108,41 @@ pub fn derive_own_path(i: &OwnPathInputs) -> OwnPath {
     if let Some(registry) = i.registry_of.get(&key) {
         return known(format!("{registry}/{lower}"), "[hosts] registry");
     }
-    unknown("own-path-api = false", false)
+    remote_read(i, &key, project)
+}
+
+/// Steps 3/4: the gates of a projects-API read, in the order of D195.
+fn remote_read(i: &OwnPathInputs, key: &str, project: ProjectPath) -> OwnPath {
+    if !i.own_path_api {
+        return unknown("own-path-api = false", false);
+    }
+    if !i.api_built {
+        return unknown(
+            "own-path-api: not built without the gitlab-ci plugin",
+            false,
+        );
+    }
+    let addr = if host_key(&i.primary).as_deref() == Some(key) {
+        i.primary.clone()
+    } else if let Some(stored) = i.bound.get(key) {
+        stored.clone()
+    } else {
+        return unknown(
+            format!("{key} is not the primary GitLab host or bound in the global [hosts]"),
+            true,
+        );
+    };
+    if !i.remote_reads.host_allowed(key) {
+        return unknown(format!("remote reads to {key} are not allowed"), false);
+    }
+    if !i.remote_reads.allows(key, &project) {
+        let path = project.as_str();
+        return unknown(
+            format!("remote reads to {key} are not allowed for {path}"),
+            false,
+        );
+    }
+    OwnPath::Ask { addr, project }
 }
 
 /// The origin's `host_key` form (`host[:port]`, `:443` already dropped).
@@ -326,5 +363,175 @@ mod tests {
             derive_own_path(&other_port),
             OwnPath::Known { .. }
         ));
+    }
+
+    fn ask(addr: &str, project: &str) -> OwnPath {
+        OwnPath::Ask {
+            addr: addr.into(),
+            project: ProjectPath::parse(project).unwrap(),
+        }
+    }
+
+    fn allow(hosts: &[(&str, Option<&[&str]>)]) -> RemoteReads {
+        RemoteReads {
+            hosts: hosts
+                .iter()
+                .map(|(h, paths)| {
+                    let paths = paths.map(|ps| {
+                        ps.iter()
+                            .map(|p| crate::policy::PathPrefix::parse(p).unwrap())
+                            .collect()
+                    });
+                    (h.to_string(), paths)
+                })
+                .collect(),
+        }
+    }
+
+    /// Step 3 inputs: own-path-api on, built, the primary allowed.
+    fn api(url: &str) -> OwnPathInputs {
+        OwnPathInputs {
+            own_path_api: true,
+            api_built: true,
+            remote_reads: allow(&[("gitlab.example.com", None)]),
+            ..inputs(url)
+        }
+    }
+
+    const NOT_BOUND: &str = "is not the primary GitLab host or bound in the global [hosts]";
+
+    /// §D rows D10–D17, D25.
+    #[test]
+    fn own_path_gates() {
+        let mismatching_ci = OwnPathInputs {
+            ci: ci(
+                "other/x",
+                "gitlab.example.com",
+                "registry.example.com/other/x",
+            ),
+            ..api("https://gitlab.example.com/Group/App.git")
+        };
+        assert_eq!(
+            derive_own_path(&mismatching_ci),
+            ask("gitlab.example.com", "Group/App")
+        );
+
+        let evil = OwnPathInputs {
+            remote_reads: allow(&[("gitlab.example.com", None), ("evil.example.com", None)]),
+            ..api("https://evil.example.com/g/a")
+        };
+        assert_eq!(
+            derive_own_path(&evil),
+            unknown(&format!("evil.example.com {NOT_BOUND}"), true)
+        );
+        let off = OwnPathInputs {
+            own_path_api: false,
+            ..evil.clone()
+        };
+        assert_eq!(
+            derive_own_path(&off),
+            unknown("own-path-api = false", false),
+            "the switch is first"
+        );
+        assert_eq!(
+            derive_own_path(&OwnPathInputs {
+                own_path_api: false,
+                ..api("https://gitlab.example.com/g/a")
+            }),
+            unknown("own-path-api = false", false)
+        );
+
+        let gnome = OwnPathInputs {
+            remote_reads: allow(&[("gitlab.example.com", None), ("gitlab.gnome.org", None)]),
+            ..api("https://gitlab.gnome.org/GNOME/gtk.git")
+        };
+        assert_eq!(
+            derive_own_path(&gnome),
+            unknown(&format!("gitlab.gnome.org {NOT_BOUND}"), true)
+        );
+        let bound = OwnPathInputs {
+            bound: BTreeMap::from([("gitlab.gnome.org".into(), "GitLab.GNOME.org".into())]),
+            ..gnome
+        };
+        assert_eq!(
+            derive_own_path(&bound),
+            ask("GitLab.GNOME.org", "GNOME/gtk")
+        );
+
+        let not_allowed = OwnPathInputs {
+            remote_reads: RemoteReads::default(),
+            ..api("https://gitlab.example.com/g/a")
+        };
+        assert_eq!(
+            derive_own_path(&not_allowed),
+            unknown("remote reads to gitlab.example.com are not allowed", false)
+        );
+
+        let not_covered = OwnPathInputs {
+            remote_reads: allow(&[("gitlab.example.com", Some(&["acme/"]))]),
+            ..api("https://gitlab.example.com/other/x")
+        };
+        assert_eq!(
+            derive_own_path(&not_covered),
+            unknown(
+                "remote reads to gitlab.example.com are not allowed for other/x",
+                false
+            )
+        );
+        let covered = OwnPathInputs {
+            remote_reads: allow(&[("gitlab.example.com", Some(&["acme/"]))]),
+            ..api("https://gitlab.example.com/Acme/x")
+        };
+        assert_eq!(
+            derive_own_path(&covered),
+            ask("gitlab.example.com", "Acme/x")
+        );
+
+        let not_built = OwnPathInputs {
+            api_built: false,
+            ..api("https://gitlab.example.com/g/a")
+        };
+        assert_eq!(
+            derive_own_path(&not_built),
+            unknown(
+                "own-path-api: not built without the gitlab-ci plugin",
+                false
+            )
+        );
+
+        assert_eq!(
+            derive_own_path(&api("https://gitlab.example.com:443/g/a")),
+            ask("gitlab.example.com", "g/a")
+        );
+        let primary_as_given = OwnPathInputs {
+            primary: "GitLab.Example.com:443".into(),
+            ..api("https://gitlab.example.com/g/a")
+        };
+        assert_eq!(
+            derive_own_path(&primary_as_given),
+            ask("GitLab.Example.com:443", "g/a")
+        );
+
+        let ported = OwnPathInputs {
+            bound: BTreeMap::from([(
+                "gitlab.example.com:8443".into(),
+                "gitlab.example.com:8443".into(),
+            )]),
+            remote_reads: allow(&[("gitlab.example.com:8443", None)]),
+            ..api("https://gitlab.example.com:8443/g/a")
+        };
+        assert_eq!(
+            derive_own_path(&ported),
+            ask("gitlab.example.com:8443", "g/a")
+        );
+        let ported_unbound = OwnPathInputs {
+            bound: BTreeMap::new(),
+            ..ported
+        };
+        assert_eq!(
+            derive_own_path(&ported_unbound),
+            unknown(&format!("gitlab.example.com:8443 {NOT_BOUND}"), true),
+            "the primary's port differs"
+        );
     }
 }
