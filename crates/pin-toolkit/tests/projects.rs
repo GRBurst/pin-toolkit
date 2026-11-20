@@ -1117,6 +1117,14 @@ mod gitlab {
         write(&a, "vendor/c/.gitlab/ci/b.yml", COMPONENT);
         let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
         assert_eq!(out.stderr, rule_weakens(0, "pin.min-age-days"));
+        // T40 M2: the file's index, not the precedence order's: the weaker
+        // rule is written first and, with two selectors, sorts after the
+        // one-selector rule written second.
+        let two = "[[pin.rules]]\nwhat = \"gitlab-ci:image\"\nwhose = \"third-party\"\nmin-age-days = 0\n\
+                   [[pin.rules]]\nwhose = \"own\"\nupdate = false\n";
+        let a = nested_rules("rules-file-index", &min_age(7), &aged_rules(two), true);
+        let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+        assert_eq!(out.stderr, rule_weakens(0, "pin.min-age-days"));
         // After the D177 base line, which stays as it was.
         let loose = format!("{}{major}", min_age(0));
         let a = nested_rules("rules-base", &min_age(7), &loose, true);

@@ -151,7 +151,7 @@ pub struct PinRuleSpec {
     pub set: Settings,
     pub index: u16,
     /// The rule's fixed label (`--pin {arg}`, D188); `None`: labelled
-    /// `pin.rules[{i}] in {origin}` by its `config show` position.
+    /// `pin.rules[{i}] in {origin}` by its file index (`index`).
     pub label: Option<String>,
 }
 
@@ -423,9 +423,9 @@ fn rule_of(
 /// The rules of `layers` (lowest first) in ascending precedence (F.13):
 /// [`defaults::RULES`], then per layer its base settings (when it sets
 /// any) and its `[[pin.rules]]`, sorted by key (layers of one rank by
-/// position); then each layer rule without a fixed label (`--pin {arg}`)
-/// is labelled with its position among the selector rules, the `config
-/// show` order (D188).
+/// position). Each layer rule without a fixed label (`--pin {arg}`) is
+/// labelled with its index in its file as written, whatever its place in
+/// the order (D188 amended: T40 M2).
 fn fold_rules(layers: &[Layer]) -> Vec<Rule> {
     let defaults = defaults::RULES.iter().enumerate().map(|(i, d)| {
         let what = d.what.map(|(plugin, kind)| What {
@@ -434,38 +434,27 @@ fn fold_rules(layers: &[Layer]) -> Vec<Rule> {
         });
         let at = (RANK_DEFAULTS, u16::try_from(i).unwrap_or(u16::MAX));
         let rule = rule_of(what, d.where_, d.whose, d.set, at, "defaults".into());
-        (0, None, rule)
+        (0, rule)
     });
-    let mut rules: Vec<(usize, Option<Origin>, Rule)> = defaults.collect();
+    let mut rules: Vec<(usize, Rule)> = defaults.collect();
     for (pos, l) in layers.iter().enumerate() {
         let (o, rank) = (l.origin, l.origin.rank());
         let base = l.base_settings();
         if !base.is_empty() {
             let label = l.style_label.clone().unwrap_or_else(|| o.base_label());
             let rule = rule_of(None, None, None, base, (rank, 0), label);
-            rules.push((pos + 1, None, rule));
+            rules.push((pos + 1, rule));
         }
         for s in l.rules.iter().flatten() {
             let at = (rank, s.index);
-            let label = s.label.clone().unwrap_or_default();
+            let label = (s.label.clone())
+                .unwrap_or_else(|| format!("{}[{}] in {o}", keys::name::PIN_RULES, s.index));
             let rule = rule_of(s.what.clone(), s.where_, s.whose, s.set, at, label);
-            rules.push((pos + 1, s.label.is_none().then_some(o), rule));
+            rules.push((pos + 1, rule));
         }
     }
-    rules.sort_by_key(|(pos, _, r)| (r.key.0, *pos, r.key.1, r.key.2, r.key.3));
-    let mut shown = 0;
-    rules
-        .into_iter()
-        .map(|(_, layer_rule, mut r)| {
-            if r.selectors() > 0 {
-                if let Some(o) = layer_rule {
-                    r.label = format!("{}[{shown}] in {o}", keys::name::PIN_RULES);
-                }
-                shown += 1;
-            }
-            r
-        })
-        .collect()
+    rules.sort_by_key(|(pos, r)| (r.key.0, *pos, r.key.1, r.key.2, r.key.3));
+    rules.into_iter().map(|(_, r)| r).collect()
 }
 
 /// The moved-tag classes, each set or [`defaults`]' value; no rules, not
@@ -810,7 +799,7 @@ pub fn guards_weaker(eff: &Effective, than: &Effective) -> Vec<&'static str> {
 pub enum Decider {
     /// Its base settings or the defaults: D177's `its config`.
     Config,
-    /// Its repository `pin.rules[{i}]` (the show index, D188).
+    /// Its repository `pin.rules[{i}]` (its index in the file, D188 amended).
     Rule(u16),
 }
 
@@ -846,24 +835,23 @@ fn cell_policy(eff: &Effective) -> Policy {
 /// specificity); a key of [`guards_weaker`], or `pin.style` for an `off`
 /// over a start style that is not off, where the nested value is weaker,
 /// is named under the nested source that decided the cell: its
-/// repository rule ([`Decider::Rule`], show index), else its config
+/// repository rule ([`Decider::Rule`], file index), else its config
 /// ([`Decider::Config`], which also takes the D177 base keys of
 /// [`guards_weaker`], moved-tags included). Each (source, key) once, the
 /// keys in registry order after `pin.update-major`, `pin.style` last;
-/// `Config` first, then the rules by index. A project's rules are never
+/// `Config` first, then the rules by file index. A project's rules are never
 /// judged against its own base. Names only, never values (D125).
 pub fn weaker_than_start(eff: &Effective, start: &Effective) -> Vec<(Decider, Vec<&'static str>)> {
     let (nested_policy, start_policy) = (cell_policy(eff), cell_policy(start));
-    // The show index counts every selector rule in precedence order, as
-    // `fold_rules` labels them; only the repository's are named.
-    let mut shown = 0u16;
+    // A repository rule is named by its index in the file, the last key of
+    // its sort key (`rule_of`, as `fold_rules` labels it); its base
+    // settings (no selector) are `Config`.
     let rules: Vec<(&Rule, Option<u16>)> = (eff.rules.iter())
         .map(|r| {
-            let index = (r.selectors() > 0).then(|| {
-                shown += 1;
-                shown - 1
-            });
-            (r, index.filter(|_| r.key.0 == RANK_REPO))
+            (
+                r,
+                (r.selectors() > 0 && r.key.0 == RANK_REPO).then_some(r.key.3),
+            )
         })
         .collect();
     let mut found: BTreeMap<Decider, Vec<&'static str>> = BTreeMap::new();
@@ -1926,10 +1914,11 @@ mod tests {
         assert_eq!(d.limits, Limits::default(), "the built-in caps");
     }
 
-    /// M-C.T19 (D187, D188, F.13): the rules sort by (rank, selectors,
-    /// kind, index); a file rule's label is its position among the
-    /// selector rules (the `config show` order), a layer's `[pin]`
-    /// settings are one selector-less rule at its rank.
+    /// M-C.T19 (D187, D188 amended: T40 M2, F.13): the rules sort by (rank,
+    /// selectors, kind, index); a file rule's label is its index in the
+    /// file as written (the one of its parse errors), whatever the sort
+    /// puts first; a layer's `[pin]` settings are one selector-less rule at
+    /// its rank.
     #[test]
     fn fold_orders_rules() {
         let text = "version = 1\n\
@@ -1954,8 +1943,8 @@ mod tests {
         assert_eq!(
             got,
             [
-                ((1, 1, 0, 1), "pin.rules[0] in repo"),
-                ((1, 2, 1, 0), "pin.rules[1] in repo"),
+                ((1, 1, 0, 1), "pin.rules[1] in repo"),
+                ((1, 2, 1, 0), "pin.rules[0] in repo"),
                 ((2, 0, 0, 0), "env"),
             ]
         );

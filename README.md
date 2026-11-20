@@ -455,7 +455,9 @@ each by its own rules:
   `[[pin.rules]]` that give a reference weaker settings than the start
   project gives it (one of the keys above, or `style = "off"` where the
   start project pins) add one warning per rule, naming the rule by its
-  position, the keys and the start project, never a value, e.g.
+  index in that project's file (`pin.rules[0]` is the first `[[pin.rules]]`
+  entry as written, counted from 0), the keys and the start project, never
+  a value, e.g.
   `pin-toolkit: warning: project vendor/c: its pin.rules[0] weakens pin.min-age-days compared with the start project .; its own config applies to its files`.
   The comparison is made for every combination of kind, `where` and
   `whose`, with the settings each project's own defaults, file and rules
@@ -993,9 +995,9 @@ style = "off"                       # never touch project includes
 
   The label is that of the last rule that set the style: `pin.rules[i] in
   repo`, `pin in repo` (the `[pin] style` of the file), `--pin {value}` as
-  you typed it, or `defaults`. `i` is the position in the `pin.rules` line of
-  `config show` (below), which lists the rules in the order above, not in
-  file order.
+  you typed it, or `defaults`. `i` counts the `[[pin.rules]]` entries of
+  that file as written, from 0, the same `i` as in an error such as
+  `pin.rules[0] sets nothing`, whatever order the rules apply in.
 - **`--pin`.** `--pin STYLE` sets `pin.style` for this run
   (`--pin off`). `--pin SELECTOR=STYLE` adds a rule that sets the style for
   the references the selector matches. A selector is one to three tokens
@@ -1007,15 +1009,17 @@ style = "off"                       # never touch project includes
   and never prints the value.
 - **`config show`.** It prints `pin.style`, the six scalars, `pin.own` and
   `pin.rules`. `pin.rules` is one line, a TOML inline array with the rules
-  in the order above (the weakest first) and the keys of each in the order
-  `what`, `where`, `whose`, then the settings. With `--origin` the comment
-  lists the layer of every element: for the file above and
+  in the order above (the weakest first, not file order) and the keys of
+  each in the order `what`, `where`, `whose`, then the settings. With
+  `--origin` the comment lists the origin of every element: the layer and,
+  for a rule of the file, its `pin.rules[i]` as in rows and errors, so the
+  line maps back to the file. For the file above and
   `--pin third-party=digest`:
 
   ```console
   $ pin-toolkit config show --origin --pin third-party=digest
   …
-  pin.rules = [{ whose = "third-party", style = "off" }, { whose = "third-party", style = "digest" }]  # repo, cli
+  pin.rules = [{ whose = "third-party", style = "off" }, { whose = "third-party", style = "digest" }]  # repo pin.rules[0], cli
   …
   ```
 - **Nested projects.** A nested project's rules that are weaker than the
@@ -1053,7 +1057,7 @@ pin.release-age-unknown = "allow"  # default
 pin.release-age-releases = true  # default
 pin.release-age-undated = "commit-date"  # repo
 pin.own = ["registry.example.com/acme"]  # repo
-pin.rules = [{ whose = "third-party", update = false }, { what = "gitlab-ci:include", style = "off" }]  # repo, repo
+pin.rules = [{ whose = "third-party", update = false }, { what = "gitlab-ci:include", style = "off" }]  # repo pin.rules[0], repo pin.rules[1]
 moved-tags.git-exact = "block"  # default
 moved-tags.image-exact = "warn"  # repo
 moved-tags.floating = "quiet"  # default

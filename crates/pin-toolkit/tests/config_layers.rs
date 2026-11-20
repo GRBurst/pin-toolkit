@@ -1277,6 +1277,34 @@ async fn show_with_repo(name: &str, text: &str) -> (u8, String, String) {
     (out.code, out.stdout, out.stderr)
 }
 
+/// T40 M2 (D188 amended): `pin.rules[i]` is the i-th `[[pin.rules]]` entry
+/// of the file wherever the precedence order puts it: `config show` lists
+/// the rules in precedence order but names each by its file index, in the
+/// origin comment; a rule written second that sorts first keeps index 1.
+#[tokio::test]
+async fn show_names_rules_by_file_index() {
+    let text = "version = 1\n\
+                [[pin.rules]]\nwhat = \"gitlab-ci:image\"\nwhose = \"third-party\"\nstyle = \"off\"\n\
+                [[pin.rules]]\nwhose = \"own\"\nupdate = false\n";
+    let root = repo("pin-rules-file-index");
+    write(&root, ".pin-toolkit.toml", text);
+    let args = [
+        "pin-toolkit",
+        "config",
+        "show",
+        "--origin",
+        "--pin",
+        "own=off",
+    ];
+    let out = run_in(&root, &args, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let line = out.stdout.lines().find(|l| l.starts_with("pin.rules = "));
+    let want = "pin.rules = [{ whose = \"own\", update = false }, \
+                { what = \"gitlab-ci:image\", whose = \"third-party\", style = \"off\" }, \
+                { whose = \"own\", style = \"off\" }]  # repo pin.rules[1], repo pin.rules[0], cli";
+    assert_eq!(line, Some(want), "{}", out.stdout);
+}
+
 /// M-C.T18 (P §8.1, F.12, D202): each invalid `[[pin.rules]]` entry is
 /// a repo-file error naming its index, never a value.
 #[tokio::test]

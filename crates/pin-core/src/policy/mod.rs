@@ -202,7 +202,8 @@ pub struct Rule {
     pub set: Settings,
     /// (layer rank, selector count, kind specificity, index) (D187).
     pub key: (u16, u8, u8, u16),
-    /// `pin.rules[1] in repo` (D188).
+    /// `pin.rules[1] in repo`: the rule's index in its file (D188 amended:
+    /// T40 M2).
     pub label: String,
 }
 

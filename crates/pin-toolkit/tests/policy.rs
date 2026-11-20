@@ -202,6 +202,23 @@ async fn off_rule_row_run() {
     );
 }
 
+/// T40 M2 (D188 amended): a row names the rule by its index in the file,
+/// not its place in the precedence order: the file's first rule (two
+/// selectors) sorts after its second (one), and the row still says `[0]`.
+#[tokio::test]
+async fn row_label_is_the_file_index() {
+    let f = start().await;
+    let rules = "[[pin.rules]]\nwhat = \"gitlab-ci:image\"\nwhose = \"third-party\"\nstyle = \"off\"\n\
+                 [[pin.rules]]\nwhose = \"own\"\nupdate = false\n";
+    let root = scratch("policy-file-index", "image: alpine:3.20\n", Some(rules));
+    let out = run(&f, &root, &[], &[]).await;
+    let alpine = row(&out.stdout, 1);
+    assert!(
+        alpine.contains("(pinning off by pin.rules[0] in repo)"),
+        "{alpine}"
+    );
+}
+
 /// PT-C20: `pin.own` makes an image own (a `whose = "own"` rule applies)
 /// without trusting it.
 #[tokio::test]

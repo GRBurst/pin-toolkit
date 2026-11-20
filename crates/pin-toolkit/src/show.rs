@@ -157,14 +157,12 @@ fn rules(rules: &[RuleSpec]) -> toml::Value {
 
 /// `pin.rules = [{ … }, …]` (D200, L2): the selector rules in ascending
 /// precedence as one inline array, each table's keys in P §8.1 order;
-/// with `--origin` one origin per element (`default` for none).
+/// with `--origin` one origin per element (`default` for none), a file
+/// rule's with its file index (`repo pin.rules[2]`).
 fn pin_rules(out: &mut Lines, rules: &[Rule]) {
     let selected: Vec<&Rule> = rules.iter().filter(|r| r.selectors() > 0).collect();
     let tables: Vec<String> = selected.iter().map(|r| pin_rule(r)).collect();
-    let origins: Vec<String> = selected
-        .iter()
-        .map(|r| rank_origin(r.key.0).to_string())
-        .collect();
+    let origins: Vec<String> = selected.iter().map(|r| rule_origin(r)).collect();
     let origin = match origins.is_empty() {
         true => Origin::Default.to_string(),
         false => origins.join(", "),
@@ -175,6 +173,16 @@ fn pin_rules(out: &mut Lines, rules: &[Rule]) {
         out.text.push_str(&format!("  # {origin}"));
     }
     out.text.push('\n');
+}
+
+/// A rule's origin comment: its layer, and for a file rule (the repository
+/// layer) its index in the file, as its row label and its errors say
+/// (D188 amended: T40 M2).
+fn rule_origin(r: &Rule) -> String {
+    match rank_origin(r.key.0) {
+        Origin::Repo => format!("{} {}[{}]", Origin::Repo, name::PIN_RULES, r.key.3),
+        o => o.to_string(),
+    }
 }
 
 /// The layer of rank `rank` (D187).
@@ -967,8 +975,9 @@ mod tests {
     }
 
     /// M-C.T19 (P §8.8, D200, L2): `pin.rules` is one inline array in
-    /// ascending precedence, keys in P §8.1 order, one origin per element;
-    /// the line reads back through `toml` as the specs.
+    /// ascending precedence, keys in P §8.1 order, one origin per element
+    /// (a file rule's with its index in the file, T40 M2); the line reads
+    /// back through `toml` as the specs.
     #[test]
     fn renders_pin_rules() {
         use crate::config::PinRuleSpec;
@@ -1001,7 +1010,7 @@ mod tests {
                 Some(Where::Literal),
                 Some(Whose::Own),
                 full,
-                0,
+                2,
             )]);
         });
         let cli = layer_of(|l| {
@@ -1015,7 +1024,7 @@ mod tests {
                     style = \"off\", update = true, update-major = true, min-age-days = 3, \
                     release-age-unknown = \"block\", release-age-releases = false, \
                     release-age-undated = \"commit-date\" }, \
-                    { whose = \"third-party\", style = \"off\" }]  # repo, cli";
+                    { whose = \"third-party\", style = \"off\" }]  # repo pin.rules[2], cli";
         assert_eq!(line, Some(want), "{text}");
         let doc: toml::Table = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
         let want: toml::Value = toml::from_str::<toml::Table>(
