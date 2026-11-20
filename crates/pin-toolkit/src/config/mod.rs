@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
+use pin_core::policy::Style;
 use pin_core::report::ErrorEntry;
 use pin_core::run::{AgePolicy, Limits, ResolverEnv, Undated, UpdatePolicy};
 use pin_core::term::escape;
@@ -69,6 +70,8 @@ impl Verbosity {
 /// One configuration source. `None` (or an empty list/map) = not set here.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Layer {
+    /// `[pin] style` (repo only, P §8.1).
+    pub style: Option<Style>,
     pub update: Option<bool>,
     pub update_major: Option<bool>,
     pub min_age_days: Option<u32>,
@@ -187,6 +190,8 @@ pub(crate) fn apply(eff: &Effective, renv: &mut ResolverEnv) {
 /// The folded configuration of one run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Effective {
+    /// `pin.style` of the base settings (P §8.1).
+    pub style: Style,
     pub update: UpdatePolicy,
     /// The moved-tag guard as configured (D81); lib.rs compiles it.
     pub moved: MovedSpec,
@@ -224,6 +229,7 @@ impl Effective {
         let check = acc.check.unwrap_or(false);
         let d = &defaults::PIN.update;
         Self {
+            style: acc.style.unwrap_or(defaults::PIN.style),
             update: UpdatePolicy {
                 enabled: acc.update.unwrap_or(d.enabled),
                 allow_major: acc.update_major.unwrap_or(d.allow_major),
@@ -305,6 +311,7 @@ fn over<T: Clone>(dst: &mut Option<T>, src: &Option<T>) {
 impl Layer {
     /// Apply the higher layer `h` on top of `self`.
     fn merge(&mut self, h: &Layer) {
+        over(&mut self.style, &h.style);
         over(&mut self.update, &h.update);
         over(&mut self.update_major, &h.update_major);
         over(&mut self.min_age_days, &h.min_age_days);
@@ -1134,6 +1141,12 @@ mod tests {
                 90
             ),
             Field {
+                name: keys::name::PIN_STYLE,
+                set: |l, k| l.style = Some(if b(k) { Style::Off } else { Style::Digest }),
+                get: |e| e.style.as_str().to_string(),
+                want: |k| if k.is_some_and(b) { "off" } else { "digest" }.to_string(),
+            },
+            Field {
                 name: keys::name::PIN_UPDATE,
                 set: |l, k| l.update = Some(b(k)),
                 get: |e| e.update.enabled.to_string(),
@@ -1572,6 +1585,7 @@ mod tests {
             ("hosts.<host>.username-env", Replace),
             ("hosts.<host>.password-env", Replace),
             ("hosts.<host>.ca-file", Replace),
+            ("pin.style", Last),
             ("pin.update", Last),
             ("pin.update-major", Last),
             ("pin.min-age-days", Last),

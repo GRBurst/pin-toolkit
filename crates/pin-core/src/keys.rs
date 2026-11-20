@@ -191,6 +191,7 @@ pub mod name {
     pub const HOSTS_USERNAME_ENV: &str = "hosts.<host>.username-env";
     pub const HOSTS_PASSWORD_ENV: &str = "hosts.<host>.password-env";
     pub const HOSTS_CA_FILE: &str = "hosts.<host>.ca-file";
+    pub const PIN_STYLE: &str = "pin.style";
     pub const PIN_UPDATE: &str = "pin.update";
     pub const PIN_UPDATE_MAJOR: &str = "pin.update-major";
     pub const PIN_MIN_AGE_DAYS: &str = "pin.min-age-days";
@@ -496,6 +497,13 @@ pub static KEYS: &[Key] = &[
     )
     .class(Class::Trust)
     .merge(Merge::Replace),
+    Key::new(
+        name::PIN_STYLE,
+        Kind::Enum(&["digest", "off"]),
+        Dflt::Str("digest"),
+        R,
+        "digest pins every reference; off leaves it alone",
+    ),
     Key::new(
         name::PIN_UPDATE,
         Kind::Bool,
@@ -849,6 +857,7 @@ mod tests {
         "hosts.<host>.username-env",
         "hosts.<host>.password-env",
         "hosts.<host>.ca-file",
+        "pin.style",
         "pin.update",
         "pin.update-major",
         "pin.min-age-days",

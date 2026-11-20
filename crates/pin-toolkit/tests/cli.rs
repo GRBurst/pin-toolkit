@@ -209,6 +209,7 @@ async fn config_show_prints_defaults() {
     let want = format!(
         "# config.global-file = \"none\"\n\
          # config.repo-file = \"none\"\n\
+         pin.style = \"digest\"\n\
          pin.update = false\n\
          pin.update-major = false\n\
          pin.min-age-days = 0\n\
@@ -275,6 +276,7 @@ async fn config_show_prints_global_and_repo_values() {
     let mut want = String::from(
         "# config.global-file = \"xdg/pin-toolkit/config.toml\"\n\
          # config.repo-file = \".pin-toolkit.toml\"\n\
+         pin.style = \"digest\"\n\
          pin.update = true\n\
          pin.update-major = true\n\
          pin.min-age-days = 7\n\
@@ -573,10 +575,11 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..28],
+        lines[..29],
         [
             "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
             "# config.repo-file = \".pin-toolkit.toml\"  # repo",
+            "pin.style = \"digest\"  # default",
             "pin.update = true  # repo",
             "pin.update-major = true  # cli",
             "pin.min-age-days = 7  # repo",
@@ -672,8 +675,9 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[2..20],
+        lines[2..21],
         [
+            "pin.style = \"digest\"  # default",
             "pin.update = true  # cli",
             "pin.update-major = false  # default",
             "pin.min-age-days = 30  # cli",
@@ -700,7 +704,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     let out = run_config(&root, &["pin-toolkit", "config", "show", "--origin"], &vars).await;
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        (lines[2], lines[4], lines[13], lines[15]),
+        (lines[3], lines[5], lines[14], lines[16]),
         (
             "pin.update = false  # repo",
             "pin.min-age-days = 9  # env",

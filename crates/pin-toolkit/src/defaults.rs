@@ -117,6 +117,7 @@ mod tests {
                 Dflt::Bool(HELM_VALUES_TAG_DIGEST),
             ),
             (name::VERBOSITY, Dflt::Str(VERBOSITY.as_str())),
+            (name::PIN_STYLE, Dflt::Str(PIN.style.as_str())),
             (name::PIN_UPDATE, Dflt::Bool(PIN.update.enabled)),
             (name::PIN_UPDATE_MAJOR, Dflt::Bool(PIN.update.allow_major)),
             (

@@ -9,6 +9,7 @@ use std::path::Path;
 use pin_core::keys::{self, Key, Layers, name};
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
+use pin_core::policy::Style;
 use pin_core::run::{AgePolicy, Undated};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -87,10 +88,12 @@ impl From<ActionValue> for MoveAction {
     }
 }
 
-/// `[pin]`: the update and release-age scalars (§D.1 rows 16-21; K).
+/// `[pin]`: the style, the update and release-age scalars (§D.1 rows
+/// 16-21; K; P §8.1).
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct PinTable {
+    style: Option<StyleValue>,
     update: Option<bool>,
     update_major: Option<bool>,
     min_age_days: Option<u32>,
@@ -104,6 +107,24 @@ struct PinTable {
 enum UndatedValue {
     Unknown,
     CommitDate,
+}
+
+/// `pin.style` (D185): pin-core's [`Style`] has no schemars; `version`
+/// (M-V) is an unknown variant until then.
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum StyleValue {
+    Digest,
+    Off,
+}
+
+impl From<StyleValue> for Style {
+    fn from(v: StyleValue) -> Self {
+        match v {
+            StyleValue::Digest => Style::Digest,
+            StyleValue::Off => Style::Off,
+        }
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -204,6 +225,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         ..Layer::default()
     };
     if let Some(p) = file.pin {
+        layer.style = p.style.map(Into::into);
         layer.update = p.update;
         layer.update_major = p.update_major;
         layer.min_age_days = p.min_age_days;
@@ -726,6 +748,25 @@ rules = [
         };
         assert_eq!(parse_text(text), Ok(want));
         assert_eq!(parse_text("version = 1\n[pin]\n"), Ok(Layer::default()));
+    }
+
+    /// M-C.T17 (P §8.1, D185): `pin.style` is `digest` or `off`; any other
+    /// value (`version` arrives with M-V) is serde's unknown variant,
+    /// without the value.
+    #[test]
+    fn pin_style_parses() {
+        for (value, style) in [("off", Style::Off), ("digest", Style::Digest)] {
+            let text = format!("version = 1\n[pin]\nstyle = \"{value}\"\n");
+            assert_eq!(parse_text(&text).map(|l| l.style), Ok(Some(style)));
+        }
+        for bad in ["version", "Digest"] {
+            let text = format!("version = 1\n[pin]\nstyle = \"{bad}\"\n");
+            let got = parse_text(&text).expect_err(&text).0;
+            assert_eq!(
+                got,
+                format!("{PATH}: unknown variant, expected `digest` or `off` at line 3, column 9")
+            );
+        }
     }
 
     #[test]

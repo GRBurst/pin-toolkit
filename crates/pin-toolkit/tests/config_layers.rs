@@ -1206,6 +1206,30 @@ async fn moved_and_release_age_layers() {
     }
 }
 
+/// PT-C10 (guard, M-C.T17): the old `[update]` table is an unknown field,
+/// with no hint.
+#[tokio::test]
+async fn old_keys_are_unknown() {
+    let root = repo("old-update-keys");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[update]\nenabled = true\n",
+    );
+    let out = run_in(&root, &["pin-toolkit", "config", "show"], &[]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("unknown field `update`"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("renamed") && !out.stderr.contains("[pin]"),
+        "{}",
+        out.stderr
+    );
+}
+
 /// PT-C23 (guard, M-C.T15): the old `[release_age]` table is an unknown
 /// field, with no rename hint.
 #[tokio::test]

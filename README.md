@@ -888,6 +888,7 @@ With no configuration file and no environment, `config show` prints every defaul
 ```toml
 # config.global-file = "none"
 # config.repo-file = "none"
+pin.style = "digest"
 pin.update = false
 pin.update-major = false
 pin.min-age-days = 0
@@ -963,6 +964,7 @@ R repo file, E environment, C command line.
 | `hosts.<host>.username-env` | env name | — | G | — | — | replace | C |
 | `hosts.<host>.password-env` | env name | — | G | — | — | replace | C |
 | `hosts.<host>.ca-file` | absolute path | — | G | — | — | replace | T |
+| `pin.style` | digest\|off | `digest` | R | — | — | last | - |
 | `pin.update` | bool | false | R E C | `PIN_TOOLKIT_UPDATE` | `--update`, `--no-update` | last | - |
 | `pin.update-major` | bool | false | R E C | `PIN_TOOLKIT_UPDATE_MAJOR` | `--update-major`, `--no-update-major` | last | - |
 | `pin.min-age-days` | 0..=4294967295 | 0 | R E C | `PIN_TOOLKIT_MIN_AGE_DAYS` | `--min-age-days` | last | P |

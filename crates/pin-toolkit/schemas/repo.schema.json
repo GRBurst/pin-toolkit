@@ -399,6 +399,21 @@
           ],
           "x-pin-merge": "last"
         },
+        "style": {
+          "$ref": "#/$defs/StyleValue",
+          "default": "digest",
+          "description": "digest pins every reference; off leaves it alone",
+          "enum": [
+            "digest",
+            "off"
+          ],
+          "x-pin-class": "none",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "repo"
+          ],
+          "x-pin-merge": "last"
+        },
         "update": {
           "default": false,
           "description": "Bump versioned references to the latest compatible stable tag",
@@ -466,6 +481,13 @@
         "action"
       ],
       "type": "object"
+    },
+    "StyleValue": {
+      "enum": [
+        "digest",
+        "off"
+      ],
+      "type": "string"
     },
     "UndatedValue": {
       "enum": [

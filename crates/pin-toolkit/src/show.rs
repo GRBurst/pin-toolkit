@@ -185,6 +185,7 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     );
     let repo_origin = file_origin(&l.repo_file, Origin::Repo);
     out.meta(name::CONFIG_REPO_FILE, file(&l.repo_file), repo_origin);
+    out.push(name::PIN_STYLE, e.style.as_str(), at(|x| x.style.is_some()));
     let u = &e.update;
     out.push(name::PIN_UPDATE, u.enabled, at(|x| x.update.is_some()));
     let major = at(|x| x.update_major.is_some());
@@ -445,6 +446,7 @@ mod tests {
             [
                 "# config.global-file = \"none\"",
                 "# config.repo-file = \"none\"",
+                "pin.style = \"digest\"",
                 "pin.update = false",
                 "pin.update-major = false",
                 "pin.min-age-days = 0",
@@ -503,6 +505,7 @@ mod tests {
             [
                 "# config.global-file = \"xdg/pin-toolkit/config.toml\"",
                 "# config.repo-file = \".pin-toolkit.toml\"",
+                "pin.style = \"digest\"",
                 "pin.update = true",
                 "pin.update-major = true",
                 "pin.min-age-days = 7",
@@ -795,6 +798,7 @@ mod tests {
             [
                 "# config.global-file = \"none\"  # default",
                 "# config.repo-file = \"none\"  # default",
+                "pin.style = \"digest\"  # default",
                 "pin.update = false  # default",
                 "pin.update-major = false  # default",
                 "pin.min-age-days = 0  # default",
@@ -824,6 +828,17 @@ mod tests {
             ]
         );
         assert!(text.lines().all(|l| l.ends_with("  # default")), "{text}");
+    }
+
+    /// M-C.T17 (P §8.8, D200): `pin.style` is the first `pin.` line and
+    /// names the layer that sets it.
+    #[test]
+    fn pin_style_origin() {
+        let repo = layer_of(|l| l.style = Some(pin_core::policy::Style::Off));
+        let l = loaded(None, Some("r.toml"), vec![(Origin::Repo, repo)]);
+        let text = render(&l, "gitlab.com", true);
+        let first = text.lines().find(|l| l.starts_with("pin."));
+        assert_eq!(first, Some("pin.style = \"off\"  # repo"), "{text}");
     }
 
     /// The suffix is the only difference from the plain output.
@@ -884,6 +899,7 @@ mod tests {
             [
                 "# config.global-file = \"g.toml\"  # global",
                 "# config.repo-file = \".pin-toolkit.toml\"  # repo",
+                "pin.style = \"digest\"  # default",
                 "pin.update = true  # repo",
                 "pin.update-major = true  # repo",
                 "pin.min-age-days = 30  # cli",
