@@ -58,16 +58,7 @@ pub(crate) enum Key {
     Repo(String),
 }
 
-/// A registry host as keys and lookups compare it: ASCII-lowercased (D99,
-/// [`crate::run::normalise_host`]), then the docker.io aliases fold to
-/// `docker.io`.
-pub(crate) fn canonical_host(h: &str) -> String {
-    let h = crate::run::normalise_host(h);
-    match h.as_str() {
-        "index.docker.io" | "registry-1.docker.io" => "docker.io".to_string(),
-        _ => h,
-    }
-}
+pub(crate) use crate::registry_host::canonical_host;
 
 /// One function for `auths` and `credHelpers` keys, after
 /// containers/image `normalizeAuthFileKey` (design §6.1); the host part
@@ -1340,16 +1331,6 @@ mod tests {
             file.cred_helpers.get("ghcr.io").map(String::as_str),
             Some("gh")
         );
-    }
-
-    #[test]
-    fn canonical_host_table() {
-        for h in ["index.docker.io", "registry-1.docker.io", "docker.io"] {
-            assert_eq!(canonical_host(h), "docker.io", "{h}");
-        }
-        for h in ["ghcr.io", "h:5000"] {
-            assert_eq!(canonical_host(h), h);
-        }
     }
 
     #[test]
