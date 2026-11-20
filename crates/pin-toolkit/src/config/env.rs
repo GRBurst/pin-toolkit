@@ -174,8 +174,6 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
     if let Some(h) = &gitlab_host {
         value::host(GITLAB_HOST, h).map_err(Fatal)?;
     }
-    // Not a field; checked here so a bad value fails like the others.
-    debug(vars)?;
     let trusted = list(vars, TRUSTED_REGISTRIES).unwrap_or_default();
     let trusted_registries =
         value::registry_prefixes(TRUSTED_REGISTRIES, &trusted).map_err(Fatal)?;
@@ -202,6 +200,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         retry_after_max_secs: int(vars, RETRY_AFTER_MAX_SECS)?,
         gitignore: boolean(vars, GITIGNORE)?,
         json: boolean(vars, JSON)?,
+        debug: boolean(vars, DEBUG)?,
         verbosity: choice(vars, VERBOSITY, VERBOSITY_VALUES)?,
         only: list(vars, ONLY),
         skip: list(vars, SKIP),
@@ -220,11 +219,6 @@ pub fn unknown_vars(vars: &BTreeMap<String, String>) -> Vec<String> {
         .filter(|k| k.starts_with(PREFIX) && !keys::env_names().any(|e| e == k.as_str()))
         .cloned()
         .collect()
-}
-
-/// `PIN_TOOLKIT_DEBUG` (design §5): unset is off; a bad value is fatal.
-pub fn debug(vars: &BTreeMap<String, String>) -> Result<bool, Fatal> {
-    Ok(boolean(vars, DEBUG)?.unwrap_or(false))
 }
 
 /// `PIN_TOOLKIT_CONFIG`, if set.
@@ -516,8 +510,22 @@ mod tests {
                 },
             ),
             (CONFIG, "x.toml", Layer::default()),
-            (DEBUG, "1", Layer::default()),
-            (DEBUG, "true", Layer::default()),
+            (
+                DEBUG,
+                "1",
+                Layer {
+                    debug: Some(true),
+                    ..Layer::default()
+                },
+            ),
+            (
+                DEBUG,
+                "true",
+                Layer {
+                    debug: Some(true),
+                    ..Layer::default()
+                },
+            ),
         ];
         for (name, v, want) in rows {
             assert_eq!(one(name, v), Ok(want), "{name}={v}");
@@ -808,16 +816,20 @@ mod tests {
         assert_eq!(layer(&accept), Ok(Layer::default()));
     }
 
-    /// M5a: `PIN_TOOLKIT_DEBUG` is known (no warning), a boolean, and no
-    /// layer field.
+    /// M5a, D231: `PIN_TOOLKIT_DEBUG` is known (no warning), a boolean
+    /// read once into `Layer.debug`; unset is no layer value.
     #[test]
     fn env_debug_is_known_and_boolean() {
         assert!(unknown_vars(&vars(&[(DEBUG, "1")])).is_empty());
         for (v, want) in [("1", true), ("true", true), ("0", false), ("", false)] {
-            assert_eq!(debug(&vars(&[(DEBUG, v)])), Ok(want), "{DEBUG}={v}");
+            assert_eq!(
+                layer(&vars(&[(DEBUG, v)])).map(|l| l.debug),
+                Ok(Some(want).filter(|_| !v.is_empty())),
+                "{DEBUG}={v}"
+            );
         }
-        assert_eq!(debug(&vars(&[])), Ok(false));
-        assert!(debug(&vars(&[(DEBUG, "maybe")])).is_err());
+        assert_eq!(layer(&vars(&[])).map(|l| l.debug), Ok(None));
+        assert!(layer(&vars(&[(DEBUG, "maybe")])).is_err());
     }
 
     #[test]

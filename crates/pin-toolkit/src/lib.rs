@@ -216,7 +216,7 @@ async fn run_mode(
     // `gitlab-hosts` is a repository key: every project's, added below
     // (review M6).
     let ignored = run_cfg.ignored_gitlab_host.as_deref();
-    let mut renv = resolver_env(p, cli, &run_eff, BTreeSet::new(), ignored, out, debug)?;
+    let mut renv = resolver_env(p, &run_eff, BTreeSet::new(), ignored, out, debug)?;
     renv.gitlab.bound = bound_tokens(&run_eff, &p.env);
     // The path D45 names in its hint (composed in pin-core). Set even with
     // `--no-config`, where the hint cannot occur: `gitlab-hosts` is a
@@ -410,7 +410,7 @@ fn config_mode(
     out.stderr.push_str(&foreign_warning(&loaded));
     let eff = &loaded.eff;
     let ignored = loaded.ignored_gitlab_host.as_deref();
-    let renv = resolver_env(p, cli, eff, gitlab_hosts(eff), ignored, out, debug)?;
+    let renv = resolver_env(p, eff, gitlab_hosts(eff), ignored, out, debug)?;
     if let Mode::Config { origin } = mode {
         out.stdout = show::render(&loaded, &renv.gitlab.primary, origin);
         return Ok(());
@@ -449,7 +449,6 @@ fn foreign_warning(loaded: &config::Loaded) -> String {
 /// decision 20); the network settings and the debug trace.
 fn resolver_env(
     p: &Process,
-    cli: &Cli,
     eff: &Effective,
     hosts: BTreeSet<String>,
     ignored: Option<&str>,
@@ -470,7 +469,7 @@ fn resolver_env(
     }
     config::apply(eff, &mut renv);
     // Before `tune`, so tests may replace it.
-    if cli.opts.debug || env::debug(&p.env)? {
+    if eff.debug {
         renv.net.trace = debug;
     }
     Ok(renv)

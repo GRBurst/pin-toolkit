@@ -120,6 +120,9 @@ pub struct Layer {
     /// `[walk] gitignore` / `PIN_TOOLKIT_GITIGNORE` / `--no-gitignore`.
     pub gitignore: Option<bool>,
     pub json: Option<bool>,
+    /// `--debug` / `PIN_TOOLKIT_DEBUG` (env and CLI only; D231): read once
+    /// here, the fold's [`Effective::debug`].
+    pub debug: Option<bool>,
     pub verbosity: Option<Verbosity>,
     /// `trusted-registries` (global, env, CLI; P §11.2): concatenated in
     /// layer order (empty = unset).
@@ -244,6 +247,9 @@ pub struct Effective {
     /// Honour `.gitignore` and git's excludes (default true).
     pub gitignore: bool,
     pub json: bool,
+    /// `--debug` / `PIN_TOOLKIT_DEBUG` (D231): the debug trace on stderr
+    /// (P §10.1); no file key.
+    pub debug: bool,
     /// `-v`: quiet moved-tag notices as stderr notes (stdout unchanged).
     pub verbose: bool,
     /// `trusted-registries`: the built-in entries, then global ++ env ++
@@ -328,6 +334,7 @@ impl Effective {
             },
             gitignore: acc.gitignore.unwrap_or(defaults::GITIGNORE),
             json: acc.json.unwrap_or(defaults::JSON),
+            debug: acc.debug.unwrap_or(false),
             verbose: acc.verbosity.unwrap_or(defaults::VERBOSITY) == Verbosity::Verbose,
             trusted_registries: {
                 let entry = |e: &&str| RegistryPrefix::parse_entry(e).ok();
@@ -509,6 +516,7 @@ impl Layer {
         over(&mut self.retry_after_max_secs, &h.retry_after_max_secs);
         over(&mut self.gitignore, &h.gitignore);
         over(&mut self.json, &h.json);
+        over(&mut self.debug, &h.debug);
         over(&mut self.verbosity, &h.verbosity);
         self.trusted_registries
             .extend(h.trusted_registries.iter().cloned());
@@ -1656,6 +1664,12 @@ mod tests {
                 want: |k| k.is_some_and(b).to_string(),
             },
             Field {
+                name: keys::name::DEBUG,
+                set: |l, k| l.debug = Some(b(k)),
+                get: |e| e.debug.to_string(),
+                want: |k| k.is_some_and(b).to_string(),
+            },
+            Field {
                 name: keys::name::VERBOSITY,
                 set: |l, k| {
                     l.verbosity = Some(if b(k) {
@@ -2020,10 +2034,9 @@ mod tests {
     }
 
     /// `Merge::Last` keys resolved before the fold, not by
-    /// `Effective::fold`: `debug` (lib.rs: `--debug` or
-    /// `PIN_TOOLKIT_DEBUG`; the flag only sets true) and `config.repo-file`
-    /// (`repo_layer`: `--config` over `PIN_TOOLKIT_CONFIG`).
-    const NOT_FOLDED: &[&str] = &[keys::name::DEBUG, keys::name::CONFIG_REPO_FILE];
+    /// `Effective::fold`: `config.repo-file` (`repo_layer`: `--config`
+    /// over `PIN_TOOLKIT_CONFIG`).
+    const NOT_FOLDED: &[&str] = &[keys::name::CONFIG_REPO_FILE];
 
     fn keys_with(m: keys::Merge) -> Vec<&'static keys::Key> {
         keys::KEYS.iter().filter(|k| k.merge == m).collect()

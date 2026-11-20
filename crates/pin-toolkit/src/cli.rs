@@ -352,6 +352,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         response_mib: int_flag("--response-mib", &o.response_mib)?,
         gitignore: pair(o.gitignore, o.no_gitignore),
         json: pair(o.json, o.no_json),
+        debug: flag(o.debug),
         verbosity: o.verbose.then_some(Verbosity::Verbose),
         dry_run: flag(o.dry_run),
         check: flag(o.check),
@@ -987,11 +988,19 @@ mod tests {
             Ok(Layer::default()),
             "meta options are no fields"
         );
-        // M5a: `--debug` is presence-only, global, and no layer field.
+        // M5a, D231: `--debug` is presence-only, global, and sets the
+        // `debug` layer value (`Some(true)`, never `Some(false)`).
         for argv in [&["--debug"][..], &["gitlab-ci", "--debug"]] {
             let (cli, _) = parsed(argv);
             assert!(cli.opts.debug, "{argv:?}");
-            assert_eq!(layer(&cli), Ok(Layer::default()), "{argv:?}");
+            assert_eq!(
+                layer(&cli),
+                Ok(Layer {
+                    debug: Some(true),
+                    ..Layer::default()
+                }),
+                "{argv:?}"
+            );
         }
         assert!(!parsed(&[]).0.opts.debug);
 
