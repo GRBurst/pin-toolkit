@@ -254,7 +254,7 @@ async fn remote_switch_layers_run() {
 /// (R-ORDER): the trust note (a note) now comes before the moved-tag
 /// warning: notes, errors, then warnings.
 #[tokio::test]
-async fn trust_lines_after_moved_lines() {
+async fn trust_lines_before_moved_lines() {
     let reg = registry().await;
     let api = silent().await;
     let xdg = global("own-path-order", PRIMARY);

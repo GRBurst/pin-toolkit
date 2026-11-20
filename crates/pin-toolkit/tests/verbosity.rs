@@ -531,3 +531,352 @@ async fn summary_quiet() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// One run of the acceptance grid (T27): `pin-toolkit [sub] --concurrency 1
+/// --dry-run [--json] {flags} [file]` in `dir` with the env `vars`.
+struct Case {
+    name: &'static str,
+    dir: std::path::PathBuf,
+    sub: Option<&'static str>,
+    file: Option<String>,
+    vars: Vec<(&'static str, &'static str)>,
+}
+
+/// The tune of the grid: Docker Hub and GHCR (the gitlab-ci fixtures) and
+/// quay.io (the helm maps fixture) at the registry fake, GitLab at its fake.
+fn grid_tune(f: &Fakes) -> impl FnOnce(&mut pin_core::run::ResolverEnv) {
+    let (registry, gitlab) = (f.registry.uri(), f.gitlab.uri());
+    move |env| {
+        let quay = registry.clone();
+        env.base_urls.registry.insert("quay.io".to_string(), quay);
+        fakes(registry, gitlab)(env)
+    }
+}
+
+impl Case {
+    async fn run(&self, f: &Fakes, flags: &[&str], json: bool) -> pin_toolkit::Output {
+        let mut argv = vec!["pin-toolkit"];
+        argv.extend(self.sub);
+        argv.extend(["--concurrency", "1", "--dry-run"]);
+        argv.extend(json.then_some("--json"));
+        argv.extend(flags);
+        argv.extend(self.file.as_deref());
+        run_tuned(&self.dir, &argv, &self.vars, grid_tune(f)).await
+    }
+}
+
+/// The grid cases: two gitlab-ci fixtures, a run with three warnings (an
+/// unknown variable, an unbuilt plugin table, a warn-level move) and, with
+/// the helm plugin, the maps fixture (moved warnings too).
+fn grid(tag: &str) -> Vec<Case> {
+    let mut cases = Vec::new();
+    for (name, stem) in [("pipeline", "ci-pipeline"), ("components", "ci-components")] {
+        let fx = fixtures().into_iter().find(|x| x.stem == stem).unwrap();
+        let file = scratch_copy(&fx, Mode::Pin, &format!("verbosity-grid-{tag}"));
+        std::fs::create_dir_all(file.parent().unwrap().join(".git")).unwrap();
+        cases.push(Case {
+            name,
+            dir: file.parent().unwrap().to_path_buf(),
+            sub: Some("gitlab-ci"),
+            file: Some(fx.name),
+            vars: vec![],
+        });
+    }
+    let warned = repo(&format!("verbosity-grid-{tag}-warned"));
+    write(&warned, ".gitlab-ci.yml", MOVED_TEXT);
+    write(
+        &warned,
+        ".pin-toolkit.toml",
+        "version = 1\n[plugins.github-actions]\nrun = true\n",
+    );
+    cases.push(Case {
+        name: "warned",
+        dir: warned,
+        sub: None,
+        file: None,
+        vars: NOPE.to_vec(),
+    });
+    #[cfg(feature = "helm")]
+    {
+        let maps = repo(&format!("verbosity-grid-{tag}-helm"));
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(src.join("../pin-helm/tests/fixtures/maps.yaml"));
+        write(&maps, "maps.yaml", &text.unwrap());
+        cases.push(Case {
+            name: "helm-maps",
+            dir: maps,
+            sub: Some("helm"),
+            file: Some("maps.yaml".into()),
+            vars: vec![],
+        });
+    }
+    cases
+}
+
+fn cleanup(cases: Vec<Case>) {
+    for c in cases {
+        std::fs::remove_dir_all(c.dir).unwrap();
+    }
+}
+
+/// The output levels of P §10.1 as flags.
+const LEVELS: [(&str, &[&str]); 4] = [
+    ("quiet", &["-q"]),
+    ("default", &[]),
+    ("verbose", &["-v"]),
+    ("debug", &["--debug"]),
+];
+
+/// The tune that maps `registry.example.com` to the registry fake.
+fn example_tune(f: &Fakes) -> impl FnOnce(&mut pin_core::run::ResolverEnv) {
+    let registry = f.registry.uri();
+    move |env| {
+        let host = "registry.example.com".to_string();
+        env.base_urls.registry.insert(host, registry);
+    }
+}
+
+/// PT-V1 (P §10.2, §10.4; D221, D227, D228): one run with an unknown env
+/// variable (config), a table for an unbuilt plugin (config) and a `whose`
+/// rule with no origin remote (trust): each warning once, `warning:` prefix,
+/// inside the summary block, in the JSON `warnings` with its class.
+#[tokio::test]
+async fn default_prints_warnings() {
+    let f = start_fakes().await;
+    let root = repo("verbosity-default-warnings");
+    let config = "version = 1\n[plugins.github-actions]\nrun = true\n\
+                  [[pin.rules]]\nwhose = \"own\"\nupdate = true\n";
+    write(&root, ".pin-toolkit.toml", config);
+    let ci = "image: registry.example.com/group/app/x:1.0\n";
+    write(&root, ".gitlab-ci.yml", ci);
+    let argv = ["pin-toolkit", "--dry-run"];
+    let out = run_tuned(&root, &argv, &NOPE, example_tune(&f)).await;
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let want = [
+        NOPE_WARNING,
+        "pin-toolkit: warning: own registry path of . unknown (no origin remote); \
+         only trusted-registries count\n",
+        "pin-toolkit: warning: skipped (plugin github-actions not in this build)\n",
+    ];
+    let header = "pin-toolkit: summary: 0 skipped, 0 unresolved, 3 warnings\n";
+    assert_eq!(out.stderr, format!("{header}{}", want.concat()));
+    for w in want {
+        assert_eq!(out.stderr.matches(w).count(), 1, "{w}");
+    }
+    let argv = ["pin-toolkit", "--dry-run", "--json"];
+    let out = run_tuned(&root, &argv, &NOPE, example_tune(&f)).await;
+    let json: Value = serde_json::from_str(&out.stdout).unwrap();
+    let got: Vec<(&str, &str)> = json["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["class"].as_str().unwrap(), w["message"].as_str().unwrap()))
+        .collect();
+    let text = |i: usize| {
+        want[i]
+            .strip_prefix("pin-toolkit: warning: ")
+            .unwrap()
+            .trim_end()
+    };
+    let expect = [("config", text(0)), ("trust", text(1)), ("config", text(2))];
+    assert_eq!(got, expect, "{json}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// PT-V4 (P §10.2, D232, D234): `--debug` prints one `policy` line per
+/// image, with the display path (never the scratch directory) and the
+/// decision; the stdout is the default run's.
+#[tokio::test]
+async fn debug_policy_lines() {
+    let f = start_fakes().await;
+    let root = repo("verbosity-debug-policy");
+    write(
+        &root,
+        ".gitlab-ci.yml",
+        "a:\n  image: alpine:3.20\nb:\n  image: ghcr.io/org/img:v1\n",
+    );
+    let argv = ["pin-toolkit", "--dry-run", "--concurrency", "1"];
+    let plain = run_tuned(&root, &argv, &[], grid_tune(&f)).await;
+    let debug = [&argv[..], &["--debug"]].concat();
+    let out = run_tuned(&root, &debug, &[], grid_tune(&f)).await;
+    assert_eq!(out.stdout, plain.stdout, "stdout is the default run's");
+    let policy: Vec<&str> = out
+        .stderr
+        .lines()
+        .filter(|l| l.starts_with("pin-toolkit: debug: policy "))
+        .collect();
+    let tail = "where=literal whose=- -> style=digest update=off major=off min-age-days=0 (";
+    let line = |n: usize, kind: &str| {
+        format!("pin-toolkit: debug: policy .gitlab-ci.yml:{n} gitlab-ci:{kind} {tail}")
+    };
+    assert_eq!(policy.len(), 2, "{}", out.stderr);
+    assert!(policy[0].starts_with(&line(2, "image")), "{}", policy[0]);
+    assert!(policy[1].starts_with(&line(4, "image")), "{}", policy[1]);
+    let dir = root.to_str().unwrap();
+    assert!(
+        !out.stderr.contains(dir),
+        "no absolute path: {}",
+        out.stderr
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// PT-V5, PT-V6 (PD30, PA4; D220): over every grid case, level and summary
+/// setting the exit code and the `--json` stdout are the default run's.
+#[tokio::test]
+async fn levels_keep_exit_and_json() {
+    let f = start_fakes().await;
+    let cases = grid("levels");
+    for c in &cases {
+        let base = c.run(&f, &[], true).await;
+        serde_json::from_str::<Value>(&base.stdout).unwrap();
+        for (level, flags) in LEVELS {
+            for summary in ["--summary", "--no-summary"] {
+                let args = [flags, &[summary]].concat();
+                let out = c.run(&f, &args, true).await;
+                let id = format!("{} {level} {summary}", c.name);
+                assert_eq!(out.code, base.code, "{id}");
+                assert_eq!(out.stdout, base.stdout, "{id}");
+            }
+        }
+    }
+    cleanup(cases);
+}
+
+/// The `pin-toolkit: warning: ` lines of `stderr`, summary lines dropped.
+fn warning_lines(stderr: &str) -> Vec<String> {
+    support::no_summary(stderr)
+        .split_inclusive('\n')
+        .filter(|l| l.starts_with("pin-toolkit: warning: "))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The JSON `warnings` of `stdout` rendered as the stderr lines they stand
+/// for (`diag::line`).
+fn json_warning_lines(stdout: &str) -> Vec<String> {
+    use pin_core::diag::{Diagnostic, Severity, WarnClass, line};
+    let v: Value = serde_json::from_str(stdout).unwrap();
+    v["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| {
+            line(&Diagnostic {
+                severity: Severity::Warning,
+                class: WarnClass::Config,
+                file: w["file"].as_str().map(str::to_string),
+                line: w["line"].as_u64().map(|l| l as usize),
+                message: w["message"].as_str().unwrap().to_string(),
+            })
+        })
+        .collect()
+}
+
+/// M3 / D237, a bijection: ∀ grid run with `--json` at level ≥ default the
+/// warning lines of stderr are the JSON `warnings` rendered by `diag::line`,
+/// as sequences (no stderr-only warning, no JSON-only one); at `-q` stderr
+/// has none, the JSON keeps them.
+#[tokio::test]
+async fn warnings_match_stderr() {
+    let f = start_fakes().await;
+    let cases = grid("match");
+    let mut total = 0;
+    for c in &cases {
+        for (level, flags) in LEVELS {
+            for summary in ["--summary", "--no-summary"] {
+                let args = [flags, &[summary]].concat();
+                let out = c.run(&f, &args, true).await;
+                let id = format!("{} {level} {summary}", c.name);
+                let json = json_warning_lines(&out.stdout);
+                if level == "quiet" {
+                    assert_eq!(warning_lines(&out.stderr), Vec::<String>::new(), "{id}");
+                } else {
+                    assert_eq!(warning_lines(&out.stderr), json, "{id}: {}", out.stderr);
+                    total += json.len();
+                }
+            }
+        }
+    }
+    assert!(total >= 12, "the grid has warnings to compare: {total}");
+    cleanup(cases);
+}
+
+/// `stderr` without the summary lines and the debug lines (their order is
+/// the requests', not the summary's).
+fn without_debug(stderr: &str) -> String {
+    support::no_summary(stderr)
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with("pin-toolkit: debug: "))
+        .collect()
+}
+
+/// D226, R-SUMMARY: ∀ grid run, the stderr with the summary on, minus its
+/// summary lines, is the stderr of the `--no-summary` run.
+#[tokio::test]
+async fn summary_off_equals_stripped() {
+    let f = start_fakes().await;
+    let cases = grid("off");
+    let mut blocks = 0;
+    for c in &cases {
+        for (level, flags) in LEVELS {
+            let off = [flags, &["--no-summary"]].concat();
+            let (on, off) = (c.run(&f, flags, false).await, c.run(&f, &off, false).await);
+            let id = format!("{} {level}", c.name);
+            assert_eq!(
+                without_debug(&on.stderr),
+                without_debug(&off.stderr),
+                "{id}"
+            );
+            assert!(!off.stderr.contains("pin-toolkit: summary: "), "{id}");
+            blocks += on.stderr.matches("pin-toolkit: summary: ").count();
+        }
+    }
+    assert!(blocks > 0, "some run prints a block");
+    cleanup(cases);
+}
+
+/// PD26 (plan review L3): `--debug` overrides a global `verbosity = "quiet"`:
+/// the warning and the `-v`-only note (the D209 gitlab.com note) are printed,
+/// the debug lines are there, and stdout keeps its skipped rows (not the
+/// quiet filter); without debug the same run prints neither.
+#[tokio::test]
+async fn debug_overrides_quiet() {
+    let root = repo("verbosity-debug-quiet");
+    support::origin(&root, "https://gitlab.com/Group/App.git");
+    let rule = "version = 1\n[[pin.rules]]\nwhose = \"own\"\nupdate = true\n";
+    write(&root, ".pin-toolkit.toml", rule);
+    write(&root, ".gitlab-ci.yml", "image: $X\n");
+    let xdg = repo("verbosity-debug-quiet-xdg");
+    write(
+        &xdg,
+        "pin-toolkit/config.toml",
+        "version = 1\nverbosity = \"quiet\"\n",
+    );
+    let vars = |debug: &'static str| {
+        let mut v = vec![("XDG_CONFIG_HOME", xdg.to_str().unwrap())];
+        v.extend([
+            ("PIN_TOOLKIT_NOPE", "1"),
+            ("PIN_TOOLKIT_TRUST_GITLAB_REGISTRY", "true"),
+        ]);
+        v.extend((!debug.is_empty()).then_some(("PIN_TOOLKIT_DEBUG", debug)));
+        v
+    };
+    let argv = ["pin-toolkit", "--dry-run"];
+    let quiet = support::run_in(&root, &argv, &vars("")).await;
+    assert_eq!(quiet.stderr, "", "quiet: nothing on stderr");
+    let skipped_row = "  skipped (";
+    assert!(!quiet.stdout.contains(skipped_row), "{}", quiet.stdout);
+    let out = support::run_in(&root, &argv, &vars("1")).await;
+    let note = "pin-toolkit: note: project .: trust-gitlab-registry has no effect on gitlab.com\n";
+    assert!(out.stderr.contains(note), "{}", out.stderr);
+    assert!(out.stderr.contains(NOPE_WARNING), "{}", out.stderr);
+    assert!(
+        out.stdout.contains(skipped_row),
+        "default rows: {}",
+        out.stdout
+    );
+    let default = support::run_in(&root, &argv, &[("XDG_CONFIG_HOME", "/nonexistent")]).await;
+    assert_eq!(out.stdout, default.stdout, "stdout as default");
+    std::fs::remove_dir_all(root).unwrap();
+}

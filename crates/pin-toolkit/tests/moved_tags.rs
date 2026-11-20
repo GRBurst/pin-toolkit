@@ -586,6 +586,116 @@ async fn update_blocks_when_every_tag_moved() {
     );
 }
 
+/// PT-V14 (P §10.6, VD56; D217, D228): the classes of a moved tag. A
+/// blocked move (git: the exact component; image under `image-exact =
+/// "block"`) is `unresolved (tag moved: …)` of `reason_class` `moved`, the
+/// first summary line with its hint, exit 1. A warned or accepted move is
+/// `pinned`, with no `reason_class`, and one `warnings[]` entry of class
+/// `moved`. JSON and exit code are the same at every level.
+#[tokio::test]
+async fn moved_tag_classes() {
+    let f = start_fakes().await;
+    let r = default_reasons();
+    // Default: git blocks (row 7), the image warns (row 2).
+    let out = run(&f, &scratch("moved-classes", None), &["--json"], &[]).await;
+    let v = json(&out);
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert_eq!(json_row(&v, 7)["status"], "unresolved");
+    assert_eq!(json_row(&v, 7)["reason_class"], "moved");
+    assert_eq!(json_row(&v, 2)["status"], "pinned");
+    assert!(json_row(&v, 2).get("reason_class").is_none(), "{v}");
+    let warned = serde_json::json!([{
+        "class": "moved", "file": ".gitlab-ci.yml", "line": 2, "message": r.l2,
+    }]);
+    assert_eq!(
+        v["warnings"], warned,
+        "one moved warning, the blocked row is none"
+    );
+    // The summary: the `moved` line first, with the hint and the site.
+    let root = scratch("moved-classes-human", None);
+    write(&root, ".gitlab-ci.yml", &(text() + "late:\n  image: $Z\n"));
+    let out = run(&f, &root, &[], &[]).await;
+    let lines: Vec<&str> = out.stderr.lines().collect();
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert_eq!(
+        lines[0],
+        "pin-toolkit: summary: 1 skipped, 1 unresolved, 1 warning"
+    );
+    let hint = "a pinned tag now points to another digest or commit: possible supply-chain \
+                attack; verify the move, then re-run with --accept-moved";
+    let moved = format!("pin-toolkit: summary: moved: 1 unresolved ({hint}): .gitlab-ci.yml:7");
+    assert_eq!(lines[1], moved, "{}", out.stderr);
+    assert!(
+        lines[2].starts_with("pin-toolkit: summary: policy: "),
+        "{}",
+        out.stderr
+    );
+    // The image under `image-exact = "block"` is blocked like git.
+    let config = "version = 1\n[moved-tags]\nimage-exact = \"block\"\n";
+    let out = run(
+        &f,
+        &scratch("moved-classes-image", Some(config)),
+        &["--json"],
+        &[],
+    )
+    .await;
+    let v = json(&out);
+    assert_eq!(json_row(&v, 2)["status"], "unresolved");
+    assert_eq!(json_row(&v, 2)["reason_class"], "moved");
+    assert_eq!(
+        v["warnings"],
+        serde_json::json!([]),
+        "blocked rows are no warnings"
+    );
+    // `--accept-moved`: the component is pinned, no class, one moved warning.
+    let tags = vec![("1.1.0", common::TAG_OLD)];
+    let (out, _) = tj_run(
+        "moved-classes-accept",
+        tags.clone(),
+        &["--accept-moved", "--json"],
+    )
+    .await;
+    let v = json(&out);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(json_row(&v, 1)["status"], "pinned");
+    assert!(json_row(&v, 1).get("reason_class").is_none(), "{v}");
+    let classes: Vec<&str> = v["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["class"].as_str().unwrap())
+        .collect();
+    assert_eq!(classes.iter().filter(|c| **c == "moved").count(), 1, "{v}");
+    assert!(
+        classes.iter().all(|c| matches!(*c, "moved" | "config")),
+        "{v}"
+    );
+    let (out, _) = tj_run("moved-classes-block", tags, &["--json"]).await;
+    let v = json(&out);
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert_eq!(json_row(&v, 1)["reason_class"], "moved");
+    // JSON and exit code do not depend on the level.
+    let mut seen: Vec<(u8, String)> = Vec::new();
+    for (i, flags) in [&["-q"][..], &[], &["-v"], &["--debug"]]
+        .into_iter()
+        .enumerate()
+    {
+        let root = scratch(&format!("moved-classes-level-{i}"), None);
+        let argv: Vec<&str> = ["--json", "--dry-run"]
+            .iter()
+            .chain(flags)
+            .copied()
+            .collect();
+        let out = run(&f, &root, &argv, &[]).await;
+        seen.push((out.code, out.stdout));
+    }
+    assert!(
+        seen.iter().all(|s| *s == seen[0]),
+        "levels differ: {:?}",
+        seen.iter().map(|s| s.0).collect::<Vec<_>>()
+    );
+}
+
 /// The new-tag variant: 1.1.0 re-pointed and a fresh 1.3.0 at `X` with a
 /// forged (old) tagger date and no release, so `--min-age-days 14` lets it
 /// pass: the bump is still blocked; `--accept-moved` updates to 1.3.0.

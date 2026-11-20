@@ -11,6 +11,10 @@ const WRITES: [&str; 3] = [
     "status: Status::Skipped",
 ];
 
+/// Any mention at all (mid review L1): a tuple or an indirect write such as
+/// `let (status, ..) = match .. { .. => (Status::Skipped, ..) }` shows here.
+const MENTIONS: [&str; 2] = ["Status::Skipped", "Status::Unresolved"];
+
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .unwrap()
@@ -26,8 +30,10 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The lines outside column-0 `#[cfg(test)]` items: such an item runs from
-/// its line to the next column-0 `}` (a block) or `;` line (`mod x;`).
+/// The lines outside column-0 `#[cfg(test)]` items: a following `mod x;`
+/// (or any one-line item ending in `;`) is that line alone, a block runs to
+/// the next line that is exactly `}`. (A column-0 `";` ending a multi-line
+/// string inside the block must not end the skip.)
 fn production(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut lines = text.lines();
@@ -36,19 +42,21 @@ fn production(text: &str) -> Vec<&str> {
             out.push(line);
             continue;
         }
-        for item in lines.by_ref() {
-            if item == "}"
-                || (item.starts_with(|c: char| !c.is_whitespace()) && item.ends_with(';'))
-            {
-                break;
+        if lines.next().is_some_and(|item| !item.ends_with(';')) {
+            for item in lines.by_ref() {
+                if item == "}" {
+                    break;
+                }
             }
         }
     }
     out
 }
 
-#[test]
-fn status_writes_use_constructors() {
+/// The production lines of every `crates/*/src/**/*.rs` containing one of
+/// `needles`, as (file relative to the workspace, trimmed line), and the
+/// number of crates scanned.
+fn scan(needles: &[&str]) -> (usize, Vec<(String, String)>) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -76,12 +84,18 @@ fn status_writes_use_constructors() {
                 .to_string_lossy()
                 .replace('\\', "/");
             for line in production(&text) {
-                if WRITES.iter().any(|w| line.contains(w)) {
+                if needles.iter().any(|w| line.contains(w)) {
                     hits.push((rel.clone(), line.trim().to_string()));
                 }
             }
         }
     }
+    (crates, hits)
+}
+
+#[test]
+fn status_writes_use_constructors() {
+    let (crates, hits) = scan(&WRITES);
     assert!(crates >= 3, "scanned {crates} crates");
     assert_eq!(
         hits.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(),
@@ -93,3 +107,89 @@ fn status_writes_use_constructors() {
         "{hits:?}"
     );
 }
+
+/// Mid review L1: the exact list of production lines that mention
+/// `Status::Skipped` or `Status::Unresolved` at all, so a write the literal
+/// patterns above miss (a tuple, a `match` arm, an alias) turns this red
+/// until the list is reviewed. Each entry is a reading, a class constructor
+/// or a skeleton placeholder (D238); a new mention must be one of those.
+#[test]
+fn status_mentions_are_the_known_ones() {
+    let (crates, hits) = scan(&MENTIONS);
+    assert!(crates >= 3, "scanned {crates} crates");
+    let got: Vec<(&str, &str)> = hits.iter().map(|(f, l)| (f.as_str(), l.as_str())).collect();
+    assert_eq!(got, KNOWN_MENTIONS, "{got:#?}");
+}
+
+const KNOWN_MENTIONS: [(&str, &str); 14] = [
+    // read: the summary counts
+    (
+        "crates/pin-core/src/diag.rs",
+        r#"Status::Skipped => (1, 0),"#,
+    ),
+    // read: the summary counts
+    (
+        "crates/pin-core/src/diag.rs",
+        r#"Status::Unresolved => (0, 1),"#,
+    ),
+    // skeleton placeholder
+    (
+        "crates/pin-core/src/oci/decide.rs",
+        r#"status: Status::Unresolved,"#,
+    ),
+    // Finding::skipped
+    (
+        "crates/pin-core/src/plugin.rs",
+        r#"self.status = Status::Skipped;"#,
+    ),
+    // Finding::unresolved
+    (
+        "crates/pin-core/src/plugin.rs",
+        r#"self.status = Status::Unresolved;"#,
+    ),
+    // read: Status::as_str
+    (
+        "crates/pin-core/src/report.rs",
+        r#"Status::Skipped => "skipped","#,
+    ),
+    // read: Status::as_str
+    (
+        "crates/pin-core/src/report.rs",
+        r#"Status::Unresolved => "unresolved","#,
+    ),
+    // read: the totals
+    (
+        "crates/pin-core/src/report.rs",
+        r#"Status::Skipped => self.skipped += 1,"#,
+    ),
+    // read: the totals
+    (
+        "crates/pin-core/src/report.rs",
+        r#"Status::Unresolved => self.unresolved += 1,"#,
+    ),
+    // read: the pin_file invariant
+    (
+        "crates/pin-core/src/run.rs",
+        r#"matches!(f.status, Status::Skipped | Status::Unresolved),"#,
+    ),
+    // unresolve
+    (
+        "crates/pin-core/src/run.rs",
+        r#"f.status = Status::Unresolved;"#,
+    ),
+    // skeleton placeholder
+    (
+        "crates/pin-gitlab-ci/src/policy.rs",
+        r#"status: Status::Unresolved,"#,
+    ),
+    // skeleton placeholder
+    (
+        "crates/pin-helm/src/lib.rs",
+        r#"status: Status::Unresolved,"#,
+    ),
+    // read: the quiet filter
+    (
+        "crates/pin-toolkit/src/lib.rs",
+        r#"report.render_human_rows(|r| !matches!(r.status, Status::Ok | Status::Skipped))"#,
+    ),
+];
