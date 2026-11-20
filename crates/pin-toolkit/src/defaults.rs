@@ -54,6 +54,10 @@ pub struct DefaultRule {
 /// The built-in rules (`pin.rules`): none.
 pub const RULES: &[DefaultRule] = &[];
 
+/// `pin.own` (P §8.1): no registry is own by default; every entry is a
+/// valid `RegistryPrefix` (test).
+pub const PIN_OWN: &[&str] = &[];
+
 /// `moved-tags.git-exact`.
 pub const MOVED_GIT_EXACT: MoveAction = MoveAction::Block;
 /// `moved-tags.image-exact`.
@@ -113,6 +117,8 @@ mod tests {
     use globset::{GlobSet, GlobSetBuilder};
     use pin_core::keys::{self, Dflt, name};
 
+    use pin_core::policy::RegistryPrefix;
+
     use super::*;
     use crate::enable::file_glob;
     use crate::known::KNOWN;
@@ -155,6 +161,7 @@ mod tests {
                     Undated::CommitDate => "commit-date",
                 }),
             ),
+            (name::PIN_OWN, empty_or_unset(PIN_OWN)),
             (
                 name::MOVED_TAGS_GIT_EXACT,
                 Dflt::Str(MOVED_GIT_EXACT.as_str()),
@@ -179,6 +186,24 @@ mod tests {
         for (key, view) in table {
             let row = keys::get(key).unwrap_or_else(|| panic!("{key} not in the registry"));
             assert_eq!(row.default, view, "{key}");
+        }
+    }
+
+    /// A list view's registry default: `Dflt::Empty` for an empty list
+    /// (the registry states no other list default).
+    fn empty_or_unset<T>(list: &[T]) -> Dflt {
+        if list.is_empty() {
+            Dflt::Empty
+        } else {
+            Dflt::Unset
+        }
+    }
+
+    /// Every built-in `pin.own` entry parses (the fold drops none).
+    #[test]
+    fn pin_own_entries_parse() {
+        for e in PIN_OWN {
+            assert!(RegistryPrefix::parse_entry(e).is_ok(), "{e}");
         }
     }
 

@@ -390,6 +390,20 @@
           ],
           "x-pin-merge": "last"
         },
+        "own": {
+          "default": [],
+          "description": "Registry prefixes host[:port][/path] whose references are own (whose = own), not trusted",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-pin-class": "trust",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "repo"
+          ],
+          "x-pin-merge": "replace"
+        },
         "release-age-releases": {
           "default": true,
           "description": "Ask the GitLab Releases API for release dates",

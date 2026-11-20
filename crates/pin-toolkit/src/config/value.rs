@@ -3,6 +3,8 @@
 //! expects, never the value (orchestrator decisions 14/16): a token pasted
 //! into the wrong place must not reach stderr or a CI log.
 
+use pin_core::policy::{EntryError, RegistryPrefix};
+
 /// Prefixes of well-known token formats (GitLab, GitHub, Docker Hub): a
 /// `*-env` value starting with one is a pasted secret, not a variable name
 /// (D106; Docker Hub: decision 20, security review L5).
@@ -149,6 +151,24 @@ pub fn repo_url(name: &str, v: &str) -> Result<(), String> {
         return fail("must use https, http or oci");
     }
     Ok(())
+}
+
+/// Registry prefix entries `host[:port][/path]` (P §11.2, D202), each
+/// through [`RegistryPrefix::parse_entry`]; a message names `{name}[{i}]`
+/// and the expected form or the matched public registry, never the entry.
+pub fn registry_prefixes(name: &str, entries: &[String]) -> Result<Vec<RegistryPrefix>, String> {
+    let entry = |(i, e): (usize, &String)| {
+        RegistryPrefix::parse_entry(e).map_err(|err| match err {
+            EntryError::Invalid => {
+                format!("{name}[{i}]: invalid entry (expected host[:port][/path])")
+            }
+            EntryError::WholePublic(p) => format!(
+                "{name}[{i}] would trust a whole public registry ({p}); \
+                 name a path (e.g. {p}/myorg)"
+            ),
+        })
+    };
+    entries.iter().enumerate().map(entry).collect()
 }
 
 #[cfg(test)]

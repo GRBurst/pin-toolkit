@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
-use pin_core::policy::{Rule, Settings, Style, What, Where, Whose};
+use pin_core::policy::{RegistryPrefix, Rule, Settings, Style, What, Where, Whose};
 use pin_core::report::ErrorEntry;
 use pin_core::run::{AgePolicy, Limits, ResolverEnv, Undated, UpdatePolicy};
 use pin_core::term::escape;
@@ -78,6 +78,9 @@ pub struct Layer {
     /// The label of this layer's base settings rule when `style` came
     /// from a flag (`--pin {arg}`, D188); else the origin's.
     pub style_label: Option<String>,
+    /// `pin.own` (repo only, P §8.1, PN4): own, not trusted; replaces
+    /// lower layers' list.
+    pub own: Option<Vec<RegistryPrefix>>,
     /// `[[pin.rules]]` (P §8.1, §8.2), validated, in file order.
     pub rules: Option<Vec<PinRuleSpec>>,
     pub update: Option<bool>,
@@ -214,6 +217,9 @@ pub(crate) fn apply(eff: &Effective, renv: &mut ResolverEnv) {
 pub struct Effective {
     /// `pin.style` of the base settings (P §8.1).
     pub style: Style,
+    /// `pin.own`: registry prefixes whose references are own, not ours
+    /// (P §8.1, PN4).
+    pub own: Vec<RegistryPrefix>,
     /// The `[pin]` rules in ascending precedence (D187): the built-in
     /// rules, then per layer its base settings as a selector-less rule and
     /// its `[[pin.rules]]`, sorted by `Rule::key`, labelled (D188).
@@ -256,6 +262,10 @@ impl Effective {
         let d = &defaults::PIN.update;
         Self {
             style: acc.style.unwrap_or(defaults::PIN.style),
+            own: acc.own.unwrap_or_else(|| {
+                let entry = |e: &&str| RegistryPrefix::parse_entry(e).ok();
+                defaults::PIN_OWN.iter().filter_map(entry).collect()
+            }),
             rules: fold_rules(layers),
             update: UpdatePolicy {
                 enabled: acc.update.unwrap_or(d.enabled),
@@ -458,6 +468,7 @@ impl Layer {
     /// Apply the higher layer `h` on top of `self`.
     fn merge(&mut self, h: &Layer) {
         over(&mut self.style, &h.style);
+        over(&mut self.own, &h.own);
         over(&mut self.update, &h.update);
         over(&mut self.update_major, &h.update_major);
         over(&mut self.min_age_days, &h.min_age_days);
@@ -1779,6 +1790,7 @@ mod tests {
             ("pin.release-age-unknown", Last),
             ("pin.release-age-releases", Last),
             ("pin.release-age-undated", Last),
+            ("pin.own", Replace),
             ("pin.rules", Concat),
             ("moved-tags.git-exact", Last),
             ("moved-tags.image-exact", Last),
@@ -1903,6 +1915,14 @@ mod tests {
                     l.moved_rules = Some(items.iter().map(rule).collect());
                 },
                 get: |e| e.moved.rules.iter().map(|r| r.pattern.clone()).collect(),
+            },
+            Coll {
+                name: keys::name::PIN_OWN,
+                set: |l, items| {
+                    let entry = |e: &&str| RegistryPrefix::parse_entry(e).unwrap();
+                    l.own = Some(items.iter().map(entry).collect());
+                },
+                get: |e| e.own.iter().map(ToString::to_string).collect(),
             },
             Coll {
                 name: keys::name::PIN_RULES,

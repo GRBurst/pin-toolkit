@@ -278,6 +278,8 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     };
     let undated_origin = at(|x| x.undated.is_some());
     out.push(name::PIN_RELEASE_AGE_UNDATED, undated, undated_origin);
+    let own: Vec<String> = e.own.iter().map(ToString::to_string).collect();
+    out.push(name::PIN_OWN, list(&own), at(|x| x.own.is_some()));
     pin_rules(&mut out, &e.rules);
     let m = &e.moved;
     let git = at(|x| x.moved_git_exact.is_some());
@@ -526,6 +528,7 @@ mod tests {
                 "pin.release-age-unknown = \"allow\"",
                 "pin.release-age-releases = true",
                 "pin.release-age-undated = \"unknown\"",
+                "pin.own = []",
                 "pin.rules = []",
                 "moved-tags.git-exact = \"block\"",
                 "moved-tags.image-exact = \"warn\"",
@@ -586,6 +589,7 @@ mod tests {
                 "pin.release-age-unknown = \"block\"",
                 "pin.release-age-releases = false",
                 "pin.release-age-undated = \"commit-date\"",
+                "pin.own = []",
                 "pin.rules = []",
                 "moved-tags.git-exact = \"warn\"",
                 "moved-tags.image-exact = \"block\"",
@@ -880,6 +884,7 @@ mod tests {
                 "pin.release-age-unknown = \"allow\"  # default",
                 "pin.release-age-releases = true  # default",
                 "pin.release-age-undated = \"unknown\"  # default",
+                "pin.own = []  # default",
                 "pin.rules = []  # default",
                 "moved-tags.git-exact = \"block\"  # default",
                 "moved-tags.image-exact = \"warn\"  # default",
@@ -1047,6 +1052,7 @@ mod tests {
                 "pin.release-age-unknown = \"block\"  # env",
                 "pin.release-age-releases = false  # repo",
                 "pin.release-age-undated = \"commit-date\"  # env",
+                "pin.own = []  # default",
                 "pin.rules = []  # default",
                 "moved-tags.git-exact = \"warn\"  # repo",
                 "moved-tags.image-exact = \"quiet\"  # env",

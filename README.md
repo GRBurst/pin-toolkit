@@ -895,6 +895,7 @@ pin.min-age-days = 0
 pin.release-age-unknown = "allow"
 pin.release-age-releases = true
 pin.release-age-undated = "unknown"
+pin.own = []
 pin.rules = []
 moved-tags.git-exact = "block"
 moved-tags.image-exact = "warn"
@@ -972,6 +973,7 @@ R repo file, E environment, C command line.
 | `pin.release-age-unknown` | allow\|block | `allow` | R E | `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN` | — | last | P |
 | `pin.release-age-releases` | bool | true | R E | `PIN_TOOLKIT_RELEASE_AGE_RELEASES` | — | last | L |
 | `pin.release-age-undated` | unknown\|commit-date | `unknown` | R E | `PIN_TOOLKIT_RELEASE_AGE_UNDATED` | — | last | P |
+| `pin.own` | strings | [] | R | — | — | replace | T |
 | `pin.rules` | rules | [] | R C | — | `--pin` | concat | - |
 | `moved-tags.git-exact` | block\|warn\|quiet | `block` | R E | `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT` | — | last | P |
 | `moved-tags.image-exact` | block\|warn\|quiet | `warn` | R E | `PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT` | — | last | P |
@@ -1216,6 +1218,7 @@ with a short version of this section.
 | `hosts.<host>.password-env` | the value of the named variable, for a helm repository (nothing is sent yet: no kind reads helm-repo hosts) | that host only | variable names only; a token-shaped value or a job-scoped CI secret exits `2`, as for `token-env` | G |
 | `hosts.<host>.ca-file` | nothing secret; the certificates in the file are trusted for that host | that host only | an absolute path; a relative path exits `2`; see [TLS trust](#tls-trust) | G |
 | `pin.release-age-releases` | a request to the GitLab Releases API for each project, with that host's token | the host of the tag list (same token) | `false` turns it off; only requested with `--update`, `--min-age-days` > 0 and a candidate tag | R E |
+| `pin.own` | nothing: it marks references on these registry prefixes as own for `whose` rules | — | own, not trusted: it never makes a registry a trusted destination; an entry naming a whole public registry (`docker.io`, `*.gcr.io`, …) without a path exits `2`; errors name the entry index, never its value | R |
 | `plugins.gitlab-ci.gitlab-hosts` | requests to each listed host, with the credential [Credentials](#credentials) gives that host (`CI_JOB_TOKEN` if it is `CI_SERVER_HOST`, else a `[hosts]` binding, else anonymous) | the listed hosts | a list carries no credential; a repository file can name a host but cannot bind one | R |
 | `plugins.helm.aliases.<name>` | nothing yet: unused in this build (no kind reads it yet) | — | no credentials, query or fragment in the URL; `https`, `http` or `oci` only | R |
 | `debug` | stderr: request URLs (hosts, repository and project paths; user info and fragment removed, query values outside a fixed list redacted), retries, local file paths, and which source each credential came from — never a request header, a body or a credential value | whoever reads the terminal or CI log | off by default; see [Debugging](#debugging---debug) | E C |

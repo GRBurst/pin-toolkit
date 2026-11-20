@@ -198,6 +198,7 @@ pub mod name {
     pub const PIN_RELEASE_AGE_UNKNOWN: &str = "pin.release-age-unknown";
     pub const PIN_RELEASE_AGE_RELEASES: &str = "pin.release-age-releases";
     pub const PIN_RELEASE_AGE_UNDATED: &str = "pin.release-age-undated";
+    pub const PIN_OWN: &str = "pin.own";
     pub const PIN_RULES: &str = "pin.rules";
     /// The table (a prefix, no trailing dot; plan-review N1).
     pub const MOVED_TAGS: &str = "moved-tags";
@@ -563,6 +564,15 @@ pub static KEYS: &[Key] = &[
     .env("PIN_TOOLKIT_RELEASE_AGE_UNDATED")
     .class(Class::Guard),
     Key::new(
+        name::PIN_OWN,
+        Kind::Strings,
+        Dflt::Empty,
+        R,
+        "Registry prefixes host[:port][/path] whose references are own (whose = own), not trusted",
+    )
+    .class(Class::Trust)
+    .merge(Merge::Replace),
+    Key::new(
         name::PIN_RULES,
         Kind::Rules,
         Dflt::Empty,
@@ -875,6 +885,7 @@ mod tests {
         "pin.release-age-unknown",
         "pin.release-age-releases",
         "pin.release-age-undated",
+        "pin.own",
         "pin.rules",
         "moved-tags.git-exact",
         "moved-tags.image-exact",

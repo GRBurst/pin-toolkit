@@ -94,6 +94,7 @@ impl From<ActionValue> for MoveAction {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct PinTable {
     style: Option<StyleValue>,
+    own: Option<Vec<String>>,
     rules: Option<Vec<PinRuleFile>>,
     update: Option<bool>,
     update_major: Option<bool>,
@@ -293,6 +294,10 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
     };
     if let Some(p) = file.pin {
         layer.style = p.style.map(Into::into);
+        layer.own = p
+            .own
+            .map(|own| value::registry_prefixes(name::PIN_OWN, &own).map_err(&fatal))
+            .transpose()?;
         layer.rules = p
             .rules
             .map(|rules| pin_rules(rules).map_err(&fatal))

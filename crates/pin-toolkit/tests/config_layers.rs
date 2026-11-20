@@ -1348,3 +1348,52 @@ async fn old_release_age_keys_are_unknown() {
         out.stderr
     );
 }
+
+/// PT-C20 (config, M-C.T21, D202): `pin.own` is a repo list of registry
+/// prefixes; a whole public registry or an invalid entry is a repo-file
+/// error naming the index (and the matched public constant), never the
+/// value; the global file has no `[pin]` (guard).
+#[tokio::test]
+async fn pin_own_config() {
+    let root = repo("pin-own-config");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[pin]\nown = [\"registry.example.com/team\"]\n",
+    );
+    let out = run_in(&root, &["pin-toolkit", "config", "show", "--origin"], &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        show_line(&out, "pin.own").as_deref(),
+        Some("pin.own = [\"registry.example.com/team\"]  # repo")
+    );
+    let public = "would trust a whole public registry";
+    let rows = [
+        (
+            "[\"docker.io\"]",
+            format!("pin.own[0] {public} (docker.io); name a path (e.g. docker.io/myorg)"),
+        ),
+        (
+            "[\"registry.example.com/team\", \"eu.gcr.io\"]",
+            format!("pin.own[1] {public} (*.gcr.io); name a path (e.g. *.gcr.io/myorg)"),
+        ),
+        (
+            "[\"https://x.example\"]",
+            "pin.own[0]: invalid entry (expected host[:port][/path])".to_string(),
+        ),
+    ];
+    for (i, (own, msg)) in rows.iter().enumerate() {
+        let text = format!("version = 1\n[pin]\nown = {own}\n");
+        let got = show_with_repo(&format!("pin-own-errors-{i}"), &text).await;
+        let want = format!("pin-toolkit: .pin-toolkit.toml: {msg}\n");
+        assert_eq!(got, (2, String::new(), want), "{text}");
+    }
+    let xdg = global_file(
+        &root,
+        "version = 1\n[pin]\nown = [\"registry.example.com/team\"]\n",
+    );
+    let show = ["pin-toolkit", "config", "show"];
+    let out = run_in(&root, &show, &[("XDG_CONFIG_HOME", xdg.as_str())]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    assert!(out.stderr.contains("unknown field `pin`"), "{}", out.stderr);
+}
