@@ -1,0 +1,9 @@
+---
+source: crates/pin-toolkit/tests/verbosity.rs
+expression: redact(&out.stderr)
+---
+pin-toolkit: summary: 2 skipped, 1 unresolved, 1 warning
+pin-toolkit: summary: error: 1 unresolved (a lookup or internal step failed): .gitlab-ci.yml:6
+pin-toolkit: summary: policy: 1 skipped (the tool's rules leave this reference alone): .gitlab-ci.yml:4
+pin-toolkit: summary: off: 1 skipped (pinning off by configuration)
+pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_NOPE

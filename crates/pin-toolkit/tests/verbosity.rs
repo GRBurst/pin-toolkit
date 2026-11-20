@@ -368,3 +368,166 @@ fn no_summary_drops_only_summary_lines() {
         assert_eq!(no_summary(plain), plain);
     }
 }
+
+/// §G.3 fixture: a skipped `off` component (rule), a skipped `policy`
+/// include (templated reference), an unresolved `error` image (the fake
+/// registry answers 404 for `mystery`) and a pinned image.
+fn summary_repo(name: &str) -> std::path::PathBuf {
+    let root = repo(name);
+    let rule =
+        "[[pin.rules]]\nwhat = \"gitlab-ci:component\"\nwhose = \"third-party\"\nstyle = \"off\"\n";
+    write(&root, ".pin-toolkit.toml", &format!("version = 1\n{rule}"));
+    let ci = "include:\n  - component: gitlab.com/g/p/name@1.0.0\n  - project: g/p\n    ref: $CI_COMMIT_REF_NAME\n\
+              broken:\n  image: mystery:1.0\nfine:\n  image: alpine:3.20\n";
+    write(&root, ".gitlab-ci.yml", ci);
+    root
+}
+
+/// `pin-toolkit --dry-run {extra}` in `dir` against the fakes.
+async fn dry_run(
+    f: &Fakes,
+    dir: &std::path::Path,
+    extra: &[&str],
+    vars: &[(&str, &str)],
+) -> pin_toolkit::Output {
+    let mut argv = vec!["pin-toolkit", "--dry-run"];
+    argv.extend(extra);
+    run_tuned(dir, &argv, vars, fakes(f.registry.uri(), f.gitlab.uri())).await
+}
+
+const NOPE: [(&str, &str); 1] = [("PIN_TOOLKIT_NOPE", "1")];
+const NOPE_WARNING: &str =
+    "pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_NOPE\n";
+
+/// PT-V9 end to end (P §10.6, D221–D223): the block on stderr after the
+/// error lines: header, one line per class in summary order (`error`,
+/// `policy`, `off`; `off` without sites), then the warning, last.
+#[tokio::test]
+async fn summary_e2e() {
+    let f = start_fakes().await;
+    let root = summary_repo("verbosity-summary-e2e");
+    let out = dry_run(&f, &root, &[], &NOPE).await;
+    assert_eq!(out.code, 1, "an unresolved row: {}", out.stdout);
+    let lines: Vec<&str> = out.stderr.lines().collect();
+    assert!(lines[0].starts_with("pin-toolkit: summary: 2 skipped, 1 unresolved, 1 warning"));
+    let classes: Vec<&str> = lines[1..4].iter().map(|l| &l[..30.min(l.len())]).collect();
+    assert!(
+        lines[1].starts_with("pin-toolkit: summary: error: "),
+        "{classes:?}"
+    );
+    assert!(
+        lines[2].starts_with("pin-toolkit: summary: policy: "),
+        "{classes:?}"
+    );
+    assert!(
+        lines[3].starts_with("pin-toolkit: summary: off: "),
+        "{classes:?}"
+    );
+    assert!(
+        !lines[3].contains(".gitlab-ci.yml:"),
+        "off has no sites: {}",
+        lines[3]
+    );
+    assert_eq!(out.stderr.lines().last(), NOPE_WARNING.lines().next());
+    insta::assert_snapshot!("summary_e2e", redact(&out.stderr));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// PT-V10 (D226, PD64): `--no-summary`, `PIN_TOOLKIT_SUMMARY=false` and a
+/// global `summary = false` print no `summary:` line; the warning is
+/// printed once, after the error lines, with the switch on or off.
+#[tokio::test]
+async fn summary_switch() {
+    let f = start_fakes().await;
+    let root = summary_repo("verbosity-summary-switch");
+    write(&root, "bad.gitlab-ci.yml", "a: b: c\n");
+    let error = "pin-toolkit: bad.gitlab-ci.yml:1: invalid YAML: mapping values are not \
+                 allowed in this context\n";
+    let xdg = repo("verbosity-summary-switch-xdg");
+    write(
+        &xdg,
+        "pin-toolkit/config.toml",
+        "version = 1\nsummary = false\n",
+    );
+    let xdg_dir = xdg.to_str().unwrap();
+    let env_off = [("PIN_TOOLKIT_NOPE", "1"), ("PIN_TOOLKIT_SUMMARY", "false")];
+    let global_off = [("PIN_TOOLKIT_NOPE", "1"), ("XDG_CONFIG_HOME", xdg_dir)];
+    let off = [
+        dry_run(&f, &root, &["--no-summary"], &NOPE).await,
+        dry_run(&f, &root, &[], &env_off).await,
+        dry_run(&f, &root, &[], &global_off).await,
+    ];
+    for out in off {
+        assert_eq!(out.code, 2, "{}", out.stderr);
+        assert_eq!(out.stderr, format!("{error}{NOPE_WARNING}"));
+    }
+    // On again (a flag over the global file): the block, the warning once,
+    // last, after the error line.
+    let on = dry_run(&f, &root, &["--summary"], &global_off).await;
+    assert!(on.stderr.starts_with(error), "{}", on.stderr);
+    assert!(
+        on.stderr.contains("pin-toolkit: summary: "),
+        "{}",
+        on.stderr
+    );
+    assert!(on.stderr.ends_with(NOPE_WARNING), "{}", on.stderr);
+    assert_eq!(on.stderr.matches(NOPE_WARNING).count(), 1, "{}", on.stderr);
+    assert_eq!(
+        support::no_summary(&on.stderr),
+        format!("{error}{NOPE_WARNING}")
+    );
+    for d in [root, xdg] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// PT-V12 (D19, D222): five sites of one class: three and `, … +2 more` at
+/// default, all five at `-v`; a run with only pinned/ok rows and no warning
+/// prints no block.
+#[tokio::test]
+async fn summary_verbose_and_empty() {
+    let f = start_fakes().await;
+    let root = repo("verbosity-summary-sites");
+    let ci: String = (1..=5)
+        .map(|i| format!("j{i}:\n  image: $X{i}\n"))
+        .collect();
+    write(&root, ".gitlab-ci.yml", &ci);
+    let class =
+        "pin-toolkit: summary: policy: 5 skipped (the tool's rules leave this reference alone): ";
+    let default = dry_run(&f, &root, &[], &[]).await;
+    let want = format!("{class}.gitlab-ci.yml:2, .gitlab-ci.yml:4, .gitlab-ci.yml:6, … +2 more\n");
+    assert!(default.stderr.contains(&want), "{}", default.stderr);
+    let verbose = dry_run(&f, &root, &["-v"], &[]).await;
+    let sites = (1..=5).map(|i| format!(".gitlab-ci.yml:{}", 2 * i));
+    let want = format!("{class}{}\n", sites.collect::<Vec<_>>().join(", "));
+    assert!(verbose.stderr.contains(&want), "{}", verbose.stderr);
+    assert!(!verbose.stderr.contains("more"), "{}", verbose.stderr);
+    let clean = repo("verbosity-summary-empty");
+    write(&clean, ".gitlab-ci.yml", "image: alpine:3.20\n");
+    let out = dry_run(&f, &clean, &[], &[]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    for d in [root, clean] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// PT-V2 part (PD27): `-q` prints no block, whatever the rows and warnings.
+#[tokio::test]
+async fn summary_quiet() {
+    let f = start_fakes().await;
+    let root = summary_repo("verbosity-summary-quiet");
+    let quiet = dry_run(&f, &root, &["-q"], &NOPE).await;
+    assert_eq!(
+        (quiet.code, quiet.stderr.as_str()),
+        (1, ""),
+        "{}",
+        quiet.stdout
+    );
+    let default = dry_run(&f, &root, &[], &NOPE).await;
+    assert!(
+        default.stderr.contains("pin-toolkit: summary: "),
+        "{}",
+        default.stderr
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

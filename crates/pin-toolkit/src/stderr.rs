@@ -2,7 +2,7 @@
 //! diagnostics settled once, filtered by the output level and rendered in
 //! one place.
 
-use pin_core::diag::{Diagnostic, Diagnostics, Level, Severity, WarnClass, line};
+use pin_core::diag::{Diagnostic, Diagnostics, Level, Severity, WarnClass, line, summary_block};
 use pin_core::report::{Notice, Report};
 use pin_core::run::TrustLine;
 
@@ -67,22 +67,33 @@ pub fn trust(display: &str, lines: Vec<TrustLine>, diag: &Diagnostics) {
 }
 
 /// The stderr text after the debug lines: notes (at `verbose` and above),
-/// the error lines `errors`, then the warnings (at `default` and above).
-/// `report` and `summary` are for the end-of-run block (T26b).
+/// the error lines `errors`, then (at `default` and above) the warnings.
+/// With the `summary` switch on and a `report` (a run), the warnings come
+/// inside the end-of-run block, after its class lines, or not at all when
+/// there is nothing to report (P §10.3, §10.6; D221–D223, D226).
 pub fn tail(
     settled: &[Diagnostic],
     errors: &str,
-    _report: Option<&Report>,
+    report: Option<&Report>,
     level: Level,
-    _summary: bool,
+    summary: bool,
 ) -> String {
     let shown = |severity| {
         let wanted = move |d: &&Diagnostic| d.severity == severity && level.shows(severity);
-        settled.iter().filter(wanted).map(line)
+        settled.iter().filter(wanted)
     };
-    let mut out: String = shown(Severity::Note).collect();
+    let mut out: String = shown(Severity::Note).map(line).collect();
     out.push_str(errors);
-    out.extend(shown(Severity::Warning));
+    let warnings: Vec<&Diagnostic> = shown(Severity::Warning).collect();
+    match report.filter(|_| summary && level >= Level::Default) {
+        Some(r) => out.push_str(&summary_block(
+            &r.results,
+            &warnings,
+            level.all_sites(),
+            &r.orphans,
+        )),
+        None => out.extend(warnings.into_iter().map(line)),
+    }
     out
 }
 

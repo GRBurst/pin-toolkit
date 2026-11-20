@@ -417,6 +417,9 @@ async fn run_mode(
     };
     end.errors = error_lines(&report);
     out.code = report.exit_code(run_eff.check);
+    // The one tail of `execute_with` prints the end-of-run block (D235).
+    end.summary = run_eff.summary;
+    end.report = Some(report);
     Ok(())
 }
 

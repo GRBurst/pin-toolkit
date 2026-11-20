@@ -135,21 +135,19 @@ pub fn summary_block(
     let mut by: BTreeMap<ReasonClass, Class> = BTreeMap::new();
     let (mut skipped, mut unresolved) = (0, 0);
     for r in rows {
+        // The header counts the status; a class line needs a class too
+        // (mid review L2).
+        let (k, m) = match r.status {
+            Status::Skipped => (1, 0),
+            Status::Unresolved => (0, 1),
+            _ => continue,
+        };
+        (skipped, unresolved) = (skipped + k, unresolved + m);
         let Some(class) = r.reason_class else {
             continue;
         };
         let entry = by.entry(class).or_default();
-        match r.status {
-            Status::Skipped => {
-                skipped += 1;
-                entry.0 += 1;
-            }
-            Status::Unresolved => {
-                unresolved += 1;
-                entry.1 += 1;
-            }
-            _ => continue,
-        }
+        (entry.0, entry.1) = (entry.0 + k, entry.1 + m);
         entry.2.insert((r.file.clone(), r.line));
     }
     if skipped + unresolved == 0 && warnings.is_empty() && orphans.is_empty() {
@@ -288,6 +286,29 @@ mod tests {
             follow_up: None,
             notice: crate::report::Notice::Plain,
         }
+    }
+
+    /// Mid review L2 (D222): the header counts the rows' status, and only a
+    /// skipped or unresolved row makes a class line. A classed ok/pinned row
+    /// is not a skip; a classless skipped row still counts in the header.
+    #[test]
+    fn summary_counts_come_from_the_status() {
+        use ReasonClass::{Moved, Policy};
+        let rows = vec![
+            row(Status::Pinned, Some(Moved), "a.yml", 1),
+            row(Status::Ok, Some(Policy), "a.yml", 2),
+        ];
+        assert_eq!(summary_block(&rows, &[], false, &[]), "");
+        let mut classless = rows.clone();
+        classless.push(row(Status::Skipped, None, "b.yml", 3));
+        let want = "pin-toolkit: summary: 1 skipped, 0 unresolved, 0 warnings\n";
+        assert_eq!(summary_block(&classless, &[], false, &[]), want);
+        let mut skipped = rows;
+        skipped.push(row(Status::Skipped, Some(Policy), "b.yml", 3));
+        let block = summary_block(&skipped, &[], false, &[]);
+        assert_eq!(block.lines().count(), 2, "no `moved:` line: {block}");
+        assert!(block.starts_with(want), "{block}");
+        assert!(block.contains("summary: policy: 1 skipped ("), "{block}");
     }
 
     /// The §G.2 data: 9 skipped, 2 unresolved, 2 warnings.
