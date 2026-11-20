@@ -40,7 +40,8 @@ pub struct Remote {
 
 /// The host, port and path of a remote URL: `http(s)://[userinfo@]host[:port]/path`,
 /// `ssh://[user@]host[:port]/path` (port dropped) or scp-like
-/// `[user@]host:path` (split at the first `:`, as git does). The URL is cut
+/// `[user@]host:path` (split at the first `:`, as git does; `None` when the
+/// path holds an `@`). The URL is cut
 /// at the first `?` or `#`; the userinfo ends at the last `@` before the
 /// host. `None` for local paths, other schemes and an empty host or path.
 pub fn parse_remote_url(url: &str) -> Option<Remote> {
@@ -57,9 +58,11 @@ pub fn parse_remote_url(url: &str) -> Option<Remote> {
         }
         // scp form like git: `[user@]host` before the first `:` (none when a
         // `/` comes first: a local path), the path after it (Lane A review L2).
+        // A path with `@` is refused: git reads `user:pass@host:path` as host
+        // `user`, so the path could carry a password.
         None => {
             let (authority, path) = url.split_once(':')?;
-            if authority.contains('/') {
+            if authority.contains('/') || path.contains('@') {
                 return None;
             }
             (authority, path, false)
@@ -200,29 +203,34 @@ mod tests {
             ("git://gitlab.example.com/g/a", None),
             ("/srv/u@gitlab.example.com:g/a", None),
             // scp form like git (Lane A review L2): split at the first `:`,
-            // the user ends at the last `@` before it; an `@` in the path
-            // stays in the path.
-            (
-                "git@gitlab.example.com:g/a@x.example:b",
-                remote("gitlab.example.com", None, "g/a@x.example:b"),
-            ),
+            // the user ends at the last `@` before it.
             (
                 "a@b@gitlab.example.com:g/a.git",
                 remote("gitlab.example.com", None, "g/a"),
             ),
-            (
-                "gitlab.example.com:g/a@1.0",
-                remote("gitlab.example.com", None, "g/a@1.0"),
-            ),
-            // git reads `user:pass@host:path` as host `user` (an scp URL has
-            // no password); the path is no valid project path (refused
-            // before use, `ProjectPath`).
-            (
-                "u:p@gitlab.example.com:g/a.git",
-                remote("u", None, "p@gitlab.example.com:g/a"),
-            ),
+            // An `@` in an scp path is refused (orchestrator decision): git
+            // reads `user:pass@host:path` as host `user`, path `pass@…`, so
+            // such a path could carry a password.
+            ("git@gitlab.example.com:g/a@x.example:b", None),
+            ("gitlab.example.com:g/a@1.0", None),
+            ("u:p@gitlab.example.com:g/a.git", None),
         ] {
             assert_eq!(parse_remote_url(url), want, "{url:?}");
+        }
+        // Property: no password (or other userinfo/query) text ends up in
+        // any field, whether the URL parses or not.
+        for url in [
+            "seekrituser:seekrittok@gitlab.example.com:g/a.git",
+            "git@gitlab.example.com:seekrituser:seekrittok@g/a.git",
+            "seekrituser:seekrittok@seekrituser@gitlab.example.com:g/a",
+            "ssh://seekrituser:seekrittok@gitlab.example.com/g/a",
+            "http://seekrituser:seekrittok@gitlab.example.com/g/a",
+        ] {
+            let shown = format!("{:?}", parse_remote_url(url));
+            assert!(
+                !shown.contains("seekrituser") && !shown.contains("seekrittok"),
+                "{url} -> {shown}"
+            );
         }
         // Property: userinfo and query values never reach the parsed remote.
         for url in [
