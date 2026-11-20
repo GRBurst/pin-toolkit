@@ -219,3 +219,73 @@ async fn pin_own_is_own_not_trusted() {
         "{own}"
     );
 }
+
+const INCLUDE_AND_ALPINE: &str =
+    "include:\n  - project: group/lib\n    ref: v1\n    file: /ci.yml\nimage: alpine:3.20\n";
+
+/// [`run`] with the GitLab API of `gitlab.com` at `gitlab`.
+async fn run_gitlab(f: &Fakes, gitlab: &MockServer, root: &Path, argv: &[&str]) -> Output {
+    let (base, api) = (tune(f), gitlab.uri());
+    let mut args = vec!["pin-toolkit"];
+    args.extend_from_slice(argv);
+    let out = run_tuned(root, &args, &[], move |env| {
+        base(env);
+        env.base_urls.gitlab.insert("gitlab.com".into(), api);
+    })
+    .await;
+    assert!(out.code <= 1, "stderr: {}", out.stderr);
+    out
+}
+
+/// A GitLab fake that must not be asked.
+async fn silent_gitlab() -> MockServer {
+    let gitlab = MockServer::start().await;
+    Mock::given(path_regex(".*"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&gitlab)
+        .await;
+    gitlab
+}
+
+/// PT-C2: a rule turning a whole kind off: the kind is not scanned (no
+/// rows, no GitLab request) and `plugins` lists it off.
+#[tokio::test]
+async fn kind_off_by_rule() {
+    let f = start().await;
+    let gitlab = silent_gitlab().await;
+    let rule = "[[pin.rules]]\nwhat = \"gitlab-ci:include\"\nstyle = \"off\"\n";
+    let root = scratch("policy-kind-off", INCLUDE_AND_ALPINE, Some(rule));
+    let out = run_gitlab(&f, &gitlab, &root, &[]).await;
+    assert!(!out.stdout.contains("gitlab-ci:include"), "{}", out.stdout);
+    assert!(
+        row(&out.stdout, 5).contains("gitlab-ci:image"),
+        "{}",
+        out.stdout
+    );
+    let listing = run_gitlab(&f, &gitlab, &root, &["plugins"]).await;
+    let include = pin_gitlab_ci::KINDS
+        .iter()
+        .find(|k| k.id == "include")
+        .unwrap();
+    let off = format!("\n  include: off — {}\n", include.help);
+    assert!(listing.stdout.contains(&off), "{}", listing.stdout);
+}
+
+/// PT-C7: `--pin gitlab-ci:include=off` gives the rows of PT-C2.
+#[tokio::test]
+async fn pin_flag_off() {
+    let f = start().await;
+    let gitlab = silent_gitlab().await;
+    let rule = "[[pin.rules]]\nwhat = \"gitlab-ci:include\"\nstyle = \"off\"\n";
+    let by_rule = scratch("policy-pin-off-rule", INCLUDE_AND_ALPINE, Some(rule));
+    let by_flag = scratch("policy-pin-off-flag", INCLUDE_AND_ALPINE, None);
+    let rule_run = run_gitlab(&f, &gitlab, &by_rule, &[]).await;
+    let flag_run = run_gitlab(&f, &gitlab, &by_flag, &["--pin", "gitlab-ci:include=off"]).await;
+    assert!(
+        !flag_run.stdout.contains("gitlab-ci:include"),
+        "{}",
+        flag_run.stdout
+    );
+    assert_eq!(flag_run.stdout, rule_run.stdout);
+}

@@ -2,9 +2,11 @@
 //! (spec §6.5, §6.6, §8.2/O1; T-D11, T-D28).
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use globset::{ErrorKind, Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use pin_core::plugin::{DynPlugin, KindSet, RefPatterns, Selection};
+use pin_core::policy::Policy;
 
 use crate::cli::Mode;
 use crate::config::repo::unknown_plugin;
@@ -114,12 +116,19 @@ fn runs(eff: &Effective, id: &str) -> bool {
     set.unwrap_or(defaults::plugin(id).run)
 }
 
-/// `p`'s kinds (its defaults, then `plugins.<id>.kinds` for its compiled
-/// kinds; unknown kinds are ignored),
+/// `p`'s kinds (its defaults minus those every rule combination turns off,
+/// P §8.5 `kind_off`, trust-free; then `plugins.<id>.kinds` for its
+/// compiled kinds; unknown kinds are ignored),
 /// its `ignore` patterns, its `image-paths` (M5b) and helm's
 /// [`pin_core::keys::name::HELM_VALUES_TAG_DIGEST`] (D142).
 pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
     let mut kinds = KindSet::defaults(p.kinds());
+    let policy = Policy::new(defaults::PIN, eff.rules.clone(), Arc::default());
+    for spec in p.kinds() {
+        if policy.kind_off(p.id(), spec.id) {
+            kinds.set(spec.id, false);
+        }
+    }
     let pl = eff.plugins.get(p.id());
     for (k, on) in pl.iter().flat_map(|pl| &pl.kinds) {
         if let Some(spec) = p.kinds().iter().find(|s| s.id == k) {
