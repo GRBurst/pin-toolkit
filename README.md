@@ -895,6 +895,7 @@ pin.min-age-days = 0
 pin.release-age-unknown = "allow"
 pin.release-age-releases = true
 pin.release-age-undated = "unknown"
+pin.rules = []
 moved-tags.git-exact = "block"
 moved-tags.image-exact = "warn"
 moved-tags.floating = "quiet"

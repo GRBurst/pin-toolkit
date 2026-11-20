@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
-use pin_core::policy::{Settings, Style, What, Where, Whose};
+use pin_core::policy::{Rule, Settings, Style, What, Where, Whose};
 use pin_core::report::ErrorEntry;
 use pin_core::run::{AgePolicy, Limits, ResolverEnv, Undated, UpdatePolicy};
 use pin_core::term::escape;
@@ -70,6 +70,9 @@ impl Verbosity {
 /// One configuration source. `None` (or an empty list/map) = not set here.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Layer {
+    /// The source this layer was read from: the rank and labels of its
+    /// `[pin]` rules (D187, D188); set where the run's layers are loaded.
+    pub origin: Origin,
     /// `[pin] style` (repo only, P §8.1).
     pub style: Option<Style>,
     /// `[[pin.rules]]` (P §8.1, §8.2), validated, in file order.
@@ -205,8 +208,10 @@ pub(crate) fn apply(eff: &Effective, renv: &mut ResolverEnv) {
 pub struct Effective {
     /// `pin.style` of the base settings (P §8.1).
     pub style: Style,
-    /// Every layer's `[[pin.rules]]`, concatenated in layer order.
-    pub rules: Vec<PinRuleSpec>,
+    /// The `[pin]` rules in ascending precedence (D187): the built-in
+    /// rules, then per layer its base settings as a selector-less rule and
+    /// its `[[pin.rules]]`, sorted by `Rule::key`, labelled (D188).
+    pub rules: Vec<Rule>,
     pub update: UpdatePolicy,
     /// The moved-tag guard as configured (D81); lib.rs compiles it.
     pub moved: MovedSpec,
@@ -245,7 +250,7 @@ impl Effective {
         let d = &defaults::PIN.update;
         Self {
             style: acc.style.unwrap_or(defaults::PIN.style),
-            rules: acc.rules.unwrap_or_default(),
+            rules: fold_rules(layers),
             update: UpdatePolicy {
                 enabled: acc.update.unwrap_or(d.enabled),
                 allow_major: acc.update_major.unwrap_or(d.allow_major),
@@ -301,6 +306,122 @@ impl Effective {
     }
 }
 
+/// The precedence rank of a layer's rules (D187): the built-in rules 0,
+/// repo 1, env 2, CLI 3 (the global file has no `[pin]`).
+pub const RANK_DEFAULTS: u16 = 0;
+pub const RANK_REPO: u16 = 1;
+pub const RANK_ENV: u16 = 2;
+pub const RANK_CLI: u16 = 3;
+
+impl Origin {
+    /// [`RANK_DEFAULTS`] … [`RANK_CLI`].
+    pub fn rank(self) -> u16 {
+        match self {
+            Origin::Default | Origin::Global => RANK_DEFAULTS,
+            Origin::Repo => RANK_REPO,
+            Origin::Env => RANK_ENV,
+            Origin::Cli => RANK_CLI,
+        }
+    }
+
+    /// The label of this layer's base settings rule (D188).
+    fn base_label(self) -> String {
+        match self {
+            Origin::Default => "defaults".into(),
+            Origin::Repo => "pin in repo".into(),
+            o => o.to_string(),
+        }
+    }
+}
+
+impl Layer {
+    /// This layer as read from `origin`.
+    fn tagged(self, origin: Origin) -> Self {
+        Self { origin, ..self }
+    }
+
+    /// The `[pin]` scalars and style this layer sets.
+    fn base_settings(&self) -> Settings {
+        Settings {
+            style: self.style,
+            update: self.update,
+            update_major: self.update_major,
+            min_age_days: self.min_age_days,
+            release_age_unknown: self.unknown_age,
+            release_age_releases: self.releases,
+            release_age_undated: self.undated,
+        }
+    }
+}
+
+/// A rule at `(rank, index)`; its key counts the selectors and whether
+/// `what` names a kind (D187).
+fn rule_of(
+    what: Option<What>,
+    where_: Option<Where>,
+    whose: Option<Whose>,
+    set: Settings,
+    (rank, index): (u16, u16),
+    label: String,
+) -> Rule {
+    let kind = u8::from(what.as_ref().is_some_and(|w| w.kind.is_some()));
+    let mut rule = Rule {
+        what,
+        where_,
+        whose,
+        set,
+        key: (rank, 0, kind, index),
+        label,
+    };
+    rule.key.1 = rule.selectors();
+    rule
+}
+
+/// The rules of `layers` (lowest first) in ascending precedence (F.13):
+/// [`defaults::RULES`], then per layer its base settings (when it sets
+/// any) and its `[[pin.rules]]`, sorted by key (layers of one rank by
+/// position); then each layer rule is labelled with its position among
+/// the selector rules, the `config show` order (D188).
+fn fold_rules(layers: &[Layer]) -> Vec<Rule> {
+    let defaults = defaults::RULES.iter().enumerate().map(|(i, d)| {
+        let what = d.what.map(|(plugin, kind)| What {
+            plugin: plugin.into(),
+            kind: kind.map(Into::into),
+        });
+        let at = (RANK_DEFAULTS, u16::try_from(i).unwrap_or(u16::MAX));
+        let rule = rule_of(what, d.where_, d.whose, d.set, at, "defaults".into());
+        (0, None, rule)
+    });
+    let mut rules: Vec<(usize, Option<Origin>, Rule)> = defaults.collect();
+    for (pos, l) in layers.iter().enumerate() {
+        let (o, rank) = (l.origin, l.origin.rank());
+        let base = l.base_settings();
+        if !base.is_empty() {
+            let rule = rule_of(None, None, None, base, (rank, 0), o.base_label());
+            rules.push((pos + 1, None, rule));
+        }
+        for s in l.rules.iter().flatten() {
+            let at = (rank, s.index);
+            let rule = rule_of(s.what.clone(), s.where_, s.whose, s.set, at, String::new());
+            rules.push((pos + 1, Some(o), rule));
+        }
+    }
+    rules.sort_by_key(|(pos, _, r)| (r.key.0, *pos, r.key.1, r.key.2, r.key.3));
+    let mut shown = 0;
+    rules
+        .into_iter()
+        .map(|(_, layer_rule, mut r)| {
+            if r.selectors() > 0 {
+                if let Some(o) = layer_rule {
+                    r.label = format!("{}[{shown}] in {o}", keys::name::PIN_RULES);
+                }
+                shown += 1;
+            }
+            r
+        })
+        .collect()
+}
+
 /// The moved-tag classes, each set or [`defaults`]' value; no rules, not
 /// accepted.
 pub(crate) fn moved_defaults(
@@ -328,10 +449,6 @@ impl Layer {
     /// Apply the higher layer `h` on top of `self`.
     fn merge(&mut self, h: &Layer) {
         over(&mut self.style, &h.style);
-        if let Some(rules) = &h.rules {
-            let all = self.rules.get_or_insert_with(Vec::new);
-            all.extend(rules.iter().cloned());
-        }
         over(&mut self.update, &h.update);
         over(&mut self.update_major, &h.update_major);
         over(&mut self.min_age_days, &h.min_age_days);
@@ -410,8 +527,9 @@ pub fn global_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
 
 /// Where a configuration value comes from (`config show --origin`): the
 /// layer order of [`Effective::fold`], lowest first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Origin {
+    #[default]
     Default,
     Global,
     Repo,
@@ -728,13 +846,13 @@ pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
         }
         layer
     });
-    let named = named_layer(p, cli)?;
+    let named = named_layer(p, cli)?.map(|(shown, l)| (shown, l.tagged(Origin::Repo)));
     Ok(RunConfig {
-        global,
+        global: global.map(|l| l.tagged(Origin::Global)),
         global_file,
         named,
-        env: env::layer(&p.env)?,
-        cli: cli::layer(cli)?,
+        env: env::layer(&p.env)?.tagged(Origin::Env),
+        cli: cli::layer(cli)?.tagged(Origin::Cli),
         env_primary: ["GITLAB_URI", "CI_SERVER_HOST"].into_iter().any(non_empty),
         ignored_gitlab_host,
     })
@@ -848,7 +966,7 @@ pub fn load_project(
     let repo_file = repo.as_ref().map(|(shown, _)| shown.clone());
     let mut layers = Vec::with_capacity(4);
     layers.extend(run.global.clone().map(|l| (Origin::Global, l)));
-    layers.extend(repo.map(|(_, l)| (Origin::Repo, l)));
+    layers.extend(repo.map(|(_, l)| (Origin::Repo, l.tagged(Origin::Repo))));
     layers.push((Origin::Env, run.env.clone()));
     layers.push((Origin::Cli, run.cli.clone()));
     let folded: Vec<Layer> = layers.iter().map(|(_, l)| l.clone()).collect();
@@ -1581,6 +1699,46 @@ mod tests {
         assert_eq!(d.limits, Limits::default(), "the built-in caps");
     }
 
+    /// M-C.T19 (D187, D188, F.13): the rules sort by (rank, selectors,
+    /// kind, index); a file rule's label is its position among the
+    /// selector rules (the `config show` order), a layer's `[pin]`
+    /// settings are one selector-less rule at its rank.
+    #[test]
+    fn fold_orders_rules() {
+        let text = "version = 1\n\
+                    [[pin.rules]]\nwhat = \"gitlab-ci:image\"\nwhose = \"third-party\"\nstyle = \"off\"\n\
+                    [[pin.rules]]\nwhat = \"gitlab-ci\"\nstyle = \"off\"\n";
+        let repo = Layer {
+            origin: Origin::Repo,
+            ..repo::parse(Path::new(REPO_FILE), text).expect("valid rules")
+        };
+        let env = Layer {
+            origin: Origin::Env,
+            ..env::layer(&[("PIN_TOOLKIT_UPDATE".to_string(), "true".to_string())].into())
+                .expect("valid env")
+        };
+        let eff = Effective::fold(&[repo, env]);
+        type Key = (u16, u8, u8, u16);
+        let got: Vec<(Key, &str)> = eff
+            .rules
+            .iter()
+            .map(|r| (r.key, r.label.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ((1, 1, 0, 1), "pin.rules[0] in repo"),
+                ((1, 2, 1, 0), "pin.rules[1] in repo"),
+                ((2, 0, 0, 0), "env"),
+            ]
+        );
+        let first = &eff.rules[0];
+        assert_eq!(first.what, What::parse("gitlab-ci"));
+        assert_eq!(first.set.style, Some(Style::Off));
+        let base = &eff.rules[2];
+        assert_eq!((base.selectors(), base.set.update), (0, Some(true)));
+    }
+
     /// §D.5 (K.T15, M3): the merge rule of every file key, literally.
     #[test]
     fn merge_rule_matches_registry() {
@@ -1755,6 +1913,7 @@ mod tests {
                 get: |e| {
                     e.rules
                         .iter()
+                        .filter(|r| r.selectors() > 0)
                         .flat_map(|r| r.what.as_ref())
                         .map(|w| w.to_string())
                         .collect()

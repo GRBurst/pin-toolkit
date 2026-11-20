@@ -20,6 +20,7 @@ use std::fmt::Display;
 use pin_core::keys::{self, name};
 use pin_core::moved::RuleSpec;
 use pin_core::plugin::DynPlugin;
+use pin_core::policy::Rule;
 use pin_core::run::{AgePolicy, Undated};
 
 use crate::config::global::HostBinding;
@@ -150,6 +151,77 @@ fn rules(rules: &[RuleSpec]) -> toml::Value {
     )
 }
 
+/// `pin.rules = [{ … }, …]` (D200, L2): the selector rules in ascending
+/// precedence as one inline array, each table's keys in P §8.1 order;
+/// with `--origin` one origin per element (`default` for none).
+fn pin_rules(out: &mut Lines, rules: &[Rule]) {
+    let selected: Vec<&Rule> = rules.iter().filter(|r| r.selectors() > 0).collect();
+    let tables: Vec<String> = selected.iter().map(|r| pin_rule(r)).collect();
+    let origins: Vec<String> = selected
+        .iter()
+        .map(|r| rank_origin(r.key.0).to_string())
+        .collect();
+    let origin = match origins.is_empty() {
+        true => Origin::Default.to_string(),
+        false => origins.join(", "),
+    };
+    let value = format!("[{}]", tables.join(", "));
+    out.text.push_str(&format!("{} = {value}", name::PIN_RULES));
+    if out.with_origin {
+        out.text.push_str(&format!("  # {origin}"));
+    }
+    out.text.push('\n');
+}
+
+/// The layer of rank `rank` (D187).
+fn rank_origin(rank: u16) -> Origin {
+    [Origin::Repo, Origin::Env, Origin::Cli]
+        .into_iter()
+        .find(|o| o.rank() == rank)
+        .unwrap_or(Origin::Default)
+}
+
+/// One rule as an inline table: `what`, `where`, `whose`, then the
+/// settings in `[pin]` order (P §8.1).
+fn pin_rule(r: &Rule) -> String {
+    let s = &r.set;
+    let age = |a: AgePolicy| match a {
+        AgePolicy::Allow => "allow",
+        AgePolicy::Block => "block",
+    };
+    let undated = |u: Undated| match u {
+        Undated::Unknown => "unknown",
+        Undated::CommitDate => "commit-date",
+    };
+    let str_value = |v: &str| toml::Value::String(v.into());
+    let pairs: [(&str, Option<toml::Value>); 10] = [
+        ("what", r.what.as_ref().map(|w| str_value(&w.to_string()))),
+        ("where", r.where_.map(|w| str_value(w.as_str()))),
+        ("whose", r.whose.map(|w| str_value(w.as_str()))),
+        ("style", s.style.map(|v| str_value(v.as_str()))),
+        ("update", s.update.map(Into::into)),
+        ("update-major", s.update_major.map(Into::into)),
+        ("min-age-days", s.min_age_days.map(int)),
+        (
+            "release-age-unknown",
+            s.release_age_unknown.map(|a| str_value(age(a))),
+        ),
+        (
+            "release-age-releases",
+            s.release_age_releases.map(Into::into),
+        ),
+        (
+            "release-age-undated",
+            s.release_age_undated.map(|u| str_value(undated(u))),
+        ),
+    ];
+    let set: Vec<String> = pairs
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|v| format!("{k} = {}", one_line(&v))))
+        .collect();
+    format!("{{ {} }}", set.join(", "))
+}
+
 /// The layers a concatenated value comes from (`highest_first`, as
 /// [`origins_of`] gives them) joined by `+` in layer order, the order the
 /// items concatenate in: `global+repo` (`default` for none).
@@ -206,6 +278,7 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     };
     let undated_origin = at(|x| x.undated.is_some());
     out.push(name::PIN_RELEASE_AGE_UNDATED, undated, undated_origin);
+    pin_rules(&mut out, &e.rules);
     let m = &e.moved;
     let git = at(|x| x.moved_git_exact.is_some());
     out.push(name::MOVED_TAGS_GIT_EXACT, m.git_exact.as_str(), git);
@@ -453,6 +526,7 @@ mod tests {
                 "pin.release-age-unknown = \"allow\"",
                 "pin.release-age-releases = true",
                 "pin.release-age-undated = \"unknown\"",
+                "pin.rules = []",
                 "moved-tags.git-exact = \"block\"",
                 "moved-tags.image-exact = \"warn\"",
                 "moved-tags.floating = \"quiet\"",
@@ -512,6 +586,7 @@ mod tests {
                 "pin.release-age-unknown = \"block\"",
                 "pin.release-age-releases = false",
                 "pin.release-age-undated = \"commit-date\"",
+                "pin.rules = []",
                 "moved-tags.git-exact = \"warn\"",
                 "moved-tags.image-exact = \"block\"",
                 "moved-tags.floating = \"quiet\"",
@@ -805,6 +880,7 @@ mod tests {
                 "pin.release-age-unknown = \"allow\"  # default",
                 "pin.release-age-releases = true  # default",
                 "pin.release-age-undated = \"unknown\"  # default",
+                "pin.rules = []  # default",
                 "moved-tags.git-exact = \"block\"  # default",
                 "moved-tags.image-exact = \"warn\"  # default",
                 "moved-tags.floating = \"quiet\"  # default",
@@ -839,6 +915,70 @@ mod tests {
         let text = render(&l, "gitlab.com", true);
         let first = text.lines().find(|l| l.starts_with("pin."));
         assert_eq!(first, Some("pin.style = \"off\"  # repo"), "{text}");
+    }
+
+    /// M-C.T19 (P §8.8, D200, L2): `pin.rules` is one inline array in
+    /// ascending precedence, keys in P §8.1 order, one origin per element;
+    /// the line reads back through `toml` as the specs.
+    #[test]
+    fn renders_pin_rules() {
+        use crate::config::PinRuleSpec;
+        use pin_core::policy::{Settings, Style, What, Where, Whose};
+        let spec = |what: &str, where_, whose, set, index| PinRuleSpec {
+            what: What::parse(what),
+            where_,
+            whose,
+            set,
+            index,
+        };
+        let full = Settings {
+            style: Some(Style::Off),
+            update: Some(true),
+            update_major: Some(true),
+            min_age_days: Some(3),
+            release_age_unknown: Some(AgePolicy::Block),
+            release_age_releases: Some(false),
+            release_age_undated: Some(Undated::CommitDate),
+        };
+        let off = Settings {
+            style: Some(Style::Off),
+            ..Settings::NONE
+        };
+        let repo = layer_of(|l| {
+            l.origin = Origin::Repo;
+            l.rules = Some(vec![spec(
+                "gitlab-ci",
+                Some(Where::Literal),
+                Some(Whose::Own),
+                full,
+                0,
+            )]);
+        });
+        let cli = layer_of(|l| {
+            l.origin = Origin::Cli;
+            l.rules = Some(vec![spec("", None, Some(Whose::ThirdParty), off, 0)]);
+        });
+        let l = loaded(None, None, vec![(Origin::Repo, repo), (Origin::Cli, cli)]);
+        let text = render(&l, "gitlab.com", true);
+        let line = text.lines().find(|l| l.starts_with("pin.rules = "));
+        let want = "pin.rules = [{ what = \"gitlab-ci\", where = \"literal\", whose = \"own\", \
+                    style = \"off\", update = true, update-major = true, min-age-days = 3, \
+                    release-age-unknown = \"block\", release-age-releases = false, \
+                    release-age-undated = \"commit-date\" }, \
+                    { whose = \"third-party\", style = \"off\" }]  # repo, cli";
+        assert_eq!(line, Some(want), "{text}");
+        let doc: toml::Table = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let want: toml::Value = toml::from_str::<toml::Table>(
+            "v = [{ what = \"gitlab-ci\", where = \"literal\", whose = \"own\", style = \"off\", \
+             update = true, update-major = true, min-age-days = 3, \
+             release-age-unknown = \"block\", release-age-releases = false, \
+             release-age-undated = \"commit-date\" }, { whose = \"third-party\", style = \"off\" }]",
+        )
+        .unwrap()["v"]
+            .clone();
+        assert_eq!(doc["pin"]["rules"], want, "{text}");
+        let plain = render(&l, "gitlab.com", false);
+        assert!(plain.contains("\npin.rules = [{ what"), "{plain}");
     }
 
     /// The suffix is the only difference from the plain output.
@@ -906,6 +1046,7 @@ mod tests {
                 "pin.release-age-unknown = \"block\"  # env",
                 "pin.release-age-releases = false  # repo",
                 "pin.release-age-undated = \"commit-date\"  # env",
+                "pin.rules = []  # default",
                 "moved-tags.git-exact = \"warn\"  # repo",
                 "moved-tags.image-exact = \"quiet\"  # env",
                 "moved-tags.floating = \"quiet\"  # default",

@@ -216,6 +216,7 @@ async fn config_show_prints_defaults() {
          pin.release-age-unknown = \"allow\"\n\
          pin.release-age-releases = true\n\
          pin.release-age-undated = \"unknown\"\n\
+         pin.rules = []\n\
          moved-tags.git-exact = \"block\"\n\
          moved-tags.image-exact = \"warn\"\n\
          moved-tags.floating = \"quiet\"\n\
@@ -283,6 +284,7 @@ async fn config_show_prints_global_and_repo_values() {
          pin.release-age-unknown = \"block\"\n\
          pin.release-age-releases = true\n\
          pin.release-age-undated = \"unknown\"\n\
+         pin.rules = []\n\
          moved-tags.git-exact = \"block\"\n\
          moved-tags.image-exact = \"warn\"\n\
          moved-tags.floating = \"quiet\"\n\
@@ -575,7 +577,7 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..29],
+        lines[..30],
         [
             "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
             "# config.repo-file = \".pin-toolkit.toml\"  # repo",
@@ -586,6 +588,7 @@ async fn config_show_origin_global_repo_env_cli() {
             "pin.release-age-unknown = \"allow\"  # default",
             "pin.release-age-releases = true  # default",
             "pin.release-age-undated = \"unknown\"  # default",
+            "pin.rules = []  # default",
             "moved-tags.git-exact = \"block\"  # default",
             "moved-tags.image-exact = \"warn\"  # default",
             "moved-tags.floating = \"quiet\"  # default",
@@ -675,7 +678,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[2..21],
+        lines[2..22],
         [
             "pin.style = \"digest\"  # default",
             "pin.update = true  # cli",
@@ -684,6 +687,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
             "pin.release-age-unknown = \"allow\"  # default",
             "pin.release-age-releases = true  # default",
             "pin.release-age-undated = \"unknown\"  # default",
+            "pin.rules = []  # default",
             "moved-tags.git-exact = \"block\"  # default",
             "moved-tags.image-exact = \"warn\"  # default",
             "moved-tags.floating = \"quiet\"  # default",
@@ -704,7 +708,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     let out = run_config(&root, &["pin-toolkit", "config", "show", "--origin"], &vars).await;
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        (lines[3], lines[5], lines[14], lines[16]),
+        (lines[3], lines[5], lines[15], lines[17]),
         (
             "pin.update = false  # repo",
             "pin.min-age-days = 9  # env",

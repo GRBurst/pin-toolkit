@@ -7,7 +7,7 @@
 
 use pin_core::keys;
 use pin_core::moved::{MoveAction, RuleSpec};
-use pin_core::policy::{BaseSettings, Style};
+use pin_core::policy::{BaseSettings, Settings, Style, Where, Whose};
 use pin_core::run::{AgePolicy, Undated, UpdatePolicy};
 
 use crate::config::Verbosity;
@@ -41,6 +41,19 @@ pub const PIN: BaseSettings = BaseSettings {
         undated: Undated::Unknown,
     },
 };
+/// A built-in `[[pin.rules]]` entry (P §7.1, D159): `what` as
+/// `(plugin, kind)`; folded below every layer, labelled `defaults`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefaultRule {
+    pub what: Option<(&'static str, Option<&'static str>)>,
+    pub where_: Option<Where>,
+    pub whose: Option<Whose>,
+    pub set: Settings,
+}
+
+/// The built-in rules (`pin.rules`): none.
+pub const RULES: &[DefaultRule] = &[];
+
 /// `moved-tags.git-exact`.
 pub const MOVED_GIT_EXACT: MoveAction = MoveAction::Block;
 /// `moved-tags.image-exact`.
