@@ -67,6 +67,8 @@ pub const RETRY_AFTER_MAX_SECS: &str = env_of(name::LIMITS_RETRY_AFTER_MAX_SECS)
 pub const JSON: &str = env_of(name::JSON);
 /// `quiet` | `default` | `verbose` (`-q`, `-v`; D81, PD62).
 pub const VERBOSITY: &str = env_of(name::VERBOSITY);
+/// `PIN_TOOLKIT_SUMMARY` (PD64): a boolean.
+pub const SUMMARY: &str = env_of(name::SUMMARY);
 pub const ONLY: &str = env_of(name::ONLY);
 pub const SKIP: &str = env_of(name::SKIP);
 pub const GITLAB_HOST: &str = env_of(name::GITLAB_HOST);
@@ -203,6 +205,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         json: boolean(vars, JSON)?,
         debug: boolean(vars, DEBUG)?,
         verbosity: choice(vars, VERBOSITY, VERBOSITY_VALUES)?,
+        summary: boolean(vars, SUMMARY)?,
         only: list(vars, ONLY),
         skip: list(vars, SKIP),
         gitlab_host,
@@ -644,6 +647,7 @@ mod tests {
                 "debug",
                 format!("{VERBOSITY}: expected quiet, default or verbose"),
             ),
+            (SUMMARY, "maybe", format!("{SUMMARY}: {boolean}")),
             (
                 RELEASE_AGE_RELEASES,
                 "maybe",
@@ -783,6 +787,7 @@ mod tests {
             RESPONSE_MIB,
             JSON,
             VERBOSITY,
+            SUMMARY,
             ONLY,
             SKIP,
             GITLAB_HOST,

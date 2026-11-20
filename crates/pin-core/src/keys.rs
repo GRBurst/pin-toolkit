@@ -222,6 +222,7 @@ pub mod name {
     pub const VERSION: &str = "version";
     pub const MOVED_TAGS_ACCEPT: &str = "moved-tags.accept";
     pub const VERBOSITY: &str = "verbosity";
+    pub const SUMMARY: &str = "summary";
     pub const DEBUG: &str = "debug";
     pub const CONFIG_REPO_FILE: &str = "config.repo-file";
     pub const CONFIG_GLOBAL_FILE: &str = "config.global-file";
@@ -762,6 +763,16 @@ pub static KEYS: &[Key] = &[
     .flags(&["--verbose", "--quiet"])
     .show(Show::Value),
     Key::new(
+        name::SUMMARY,
+        Kind::Bool,
+        Dflt::Bool(true),
+        G.or(E).or(C),
+        "Print the end-of-run summary on stderr",
+    )
+    .env("PIN_TOOLKIT_SUMMARY")
+    .flags(&["--summary", "--no-summary"])
+    .show(Show::Value),
+    Key::new(
         name::DEBUG,
         Kind::Bool,
         Dflt::Bool(false),
@@ -926,6 +937,7 @@ mod tests {
     const FILE_KEYS: &[&str] = &[
         "json",
         "verbosity",
+        "summary",
         "concurrency",
         "gitlab-host",
         "walk.gitignore",
@@ -1016,6 +1028,7 @@ mod tests {
             "PIN_TOOLKIT_RESPONSE_MIB",
             "PIN_TOOLKIT_JSON",
             "PIN_TOOLKIT_VERBOSITY",
+            "PIN_TOOLKIT_SUMMARY",
             "PIN_TOOLKIT_ONLY",
             "PIN_TOOLKIT_SKIP",
             "PIN_TOOLKIT_GITLAB_HOST",
@@ -1038,7 +1051,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 31);
+        assert_eq!(want.len(), 32);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 

@@ -120,6 +120,7 @@ in
         options = {
           json = nullOpt lib.types.bool "Print the report as JSON (default false).";
           verbosity = nullOpt (lib.types.enum [ "quiet" "default" "verbose" ]) "Output level: quiet, default or verbose (default default; -v, -q and PIN_TOOLKIT_VERBOSITY override it).";
+          summary = nullOpt lib.types.bool "Print the end-of-run summary on stderr (default true).";
           concurrency = nullOpt (lib.types.ints.between 1 256) "Maximum parallel requests, 1..256 (default 4).";
           gitlab-host = nullOpt gitlabHost "The primary GitLab host `name[:port]` (default gitlab.com; ignored in a CI job, where CI_SERVER_HOST names it).";
           walk.gitignore = nullOpt lib.types.bool "Honour .gitignore while walking the repository (default true).";

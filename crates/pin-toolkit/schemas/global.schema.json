@@ -540,6 +540,23 @@
       ],
       "x-pin-merge": "last"
     },
+    "summary": {
+      "default": true,
+      "description": "Print the end-of-run summary on stderr",
+      "type": "boolean",
+      "x-pin-class": "none",
+      "x-pin-env": "PIN_TOOLKIT_SUMMARY",
+      "x-pin-flags": [
+        "--summary",
+        "--no-summary"
+      ],
+      "x-pin-layers": [
+        "global",
+        "env",
+        "cli"
+      ],
+      "x-pin-merge": "last"
+    },
     "trust-gitlab-registry": {
       "default": false,
       "description": "Trust the whole container registry of a self-managed GitLab host (never gitlab.com)",

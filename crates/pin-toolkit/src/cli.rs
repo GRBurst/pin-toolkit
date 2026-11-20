@@ -115,6 +115,10 @@ pub struct Opts {
     pub verbose: bool,
     #[arg(short = 'q', long, global = true, conflicts_with = "verbose")]
     pub quiet: bool,
+    #[arg(long, global = true, overrides_with = "no_summary")]
+    pub summary: bool,
+    #[arg(long, global = true, overrides_with = "summary")]
+    pub no_summary: bool,
     #[arg(long, global = true)]
     pub accept_moved: bool,
     #[arg(long, global = true, value_name = "N")]
@@ -361,6 +365,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         gitignore: pair(o.gitignore, o.no_gitignore),
         json: pair(o.json, o.no_json),
         debug: flag(o.debug),
+        summary: pair(o.summary, o.no_summary),
         verbosity: if o.quiet {
             Some(Verbosity::Quiet)
         } else {
@@ -826,7 +831,8 @@ mod tests {
                 name::WALK_GITIGNORE,
                 name::OWN_PATH_API,
                 name::PIN_UPDATE,
-                name::PIN_UPDATE_MAJOR
+                name::PIN_UPDATE_MAJOR,
+                name::SUMMARY
             ]
         );
         for k in pairs {
@@ -838,6 +844,7 @@ mod tests {
                     name::OWN_PATH_API => l.own_path_api,
                     name::PIN_UPDATE => l.update,
                     name::PIN_UPDATE_MAJOR => l.update_major,
+                    name::SUMMARY => l.summary,
                     other => panic!("{other}: no layer field mapped"),
                 }
             };
@@ -987,6 +994,20 @@ mod tests {
                 &["--quiet"],
                 Layer {
                     verbosity: Some(Verbosity::Quiet),
+                    ..Layer::default()
+                },
+            ),
+            (
+                &["--no-summary"],
+                Layer {
+                    summary: Some(false),
+                    ..Layer::default()
+                },
+            ),
+            (
+                &["--no-summary", "--summary"],
+                Layer {
+                    summary: Some(true),
                     ..Layer::default()
                 },
             ),

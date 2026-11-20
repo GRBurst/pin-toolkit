@@ -311,6 +311,7 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     out.push(name::JSON, e.json, at(|x| x.json.is_some()));
     let verbosity = e.verbosity.as_str();
     out.push(name::VERBOSITY, verbosity, at(|x| x.verbosity.is_some()));
+    out.push(name::SUMMARY, e.summary, at(|x| x.summary.is_some()));
     // Trust (D201): concatenated across layers, like `ignore`.
     let trusted: Vec<String> = e
         .trusted_registries
@@ -584,6 +585,7 @@ mod tests {
                 "walk.gitignore = true",
                 "json = false",
                 "verbosity = \"default\"",
+                "summary = true",
                 "trusted-registries = []",
                 "trust-gitlab-registry = false",
                 "own-path-api = false",
@@ -649,6 +651,7 @@ mod tests {
                 "walk.gitignore = true",
                 "json = true",
                 "verbosity = \"default\"",
+                "summary = true",
                 "trusted-registries = []",
                 "trust-gitlab-registry = false",
                 "own-path-api = false",
@@ -936,6 +939,7 @@ mod tests {
                 "walk.gitignore = true  # default",
                 "json = false  # default",
                 "verbosity = \"default\"  # default",
+                "summary = true  # default",
                 "trusted-registries = []  # default",
                 "trust-gitlab-registry = false  # default",
                 "own-path-api = false  # default",
@@ -1109,6 +1113,7 @@ mod tests {
                 "walk.gitignore = true  # default",
                 "json = true  # global",
                 "verbosity = \"verbose\"  # env",
+                "summary = true  # default",
                 "trusted-registries = []  # default",
                 "trust-gitlab-registry = false  # default",
                 "own-path-api = false  # default",

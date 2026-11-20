@@ -1027,7 +1027,8 @@ rules = [
                 "limits",
                 "trust-gitlab-registry",
                 "trusted-registries",
-                "verbosity"
+                "verbosity",
+                "summary"
             ])
         );
         let segments: BTreeSet<&str> = KEYS.iter().map(|k| first(k.name)).collect();

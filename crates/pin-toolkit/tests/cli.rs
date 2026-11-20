@@ -221,6 +221,7 @@ async fn config_show_prints_defaults() {
          walk.gitignore = true\n\
          json = false\n\
          verbosity = \"default\"\n\
+         summary = true\n\
          trusted-registries = []\n\
          trust-gitlab-registry = false\n\
          own-path-api = false\n\
@@ -294,6 +295,7 @@ async fn config_show_prints_global_and_repo_values() {
          walk.gitignore = true\n\
          json = true\n\
          verbosity = \"default\"\n\
+         summary = true\n\
          trusted-registries = []\n\
          trust-gitlab-registry = false\n\
          own-path-api = false\n\
@@ -581,7 +583,7 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..34],
+        lines[..35],
         [
             "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
             "# config.repo-file = \".pin-toolkit.toml\"  # repo",
@@ -603,6 +605,7 @@ async fn config_show_origin_global_repo_env_cli() {
             "walk.gitignore = true  # default",
             "json = true  # global",
             "verbosity = \"default\"  # default",
+            "summary = true  # default",
             "trusted-registries = []  # default",
             "trust-gitlab-registry = false  # default",
             "own-path-api = false  # default",
@@ -681,7 +684,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[2..26],
+        lines[2..27],
         [
             "pin.style = \"digest\"  # default",
             "pin.update = true  # cli",
@@ -701,6 +704,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
             "walk.gitignore = true  # default",
             "json = true  # cli",
             "verbosity = \"default\"  # default",
+            "summary = true  # default",
             "trusted-registries = []  # default",
             "trust-gitlab-registry = false  # default",
             "own-path-api = false  # default",

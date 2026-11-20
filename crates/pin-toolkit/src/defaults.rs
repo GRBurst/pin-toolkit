@@ -26,6 +26,8 @@ pub const GITIGNORE: bool = true;
 pub const CONCURRENCY: usize = keys::DEFAULT_CONCURRENCY as usize;
 /// `verbosity`.
 pub const VERBOSITY: Verbosity = Verbosity::Default;
+/// `summary` (P §10.6): the end-of-run summary on stderr.
+pub const SUMMARY: bool = true;
 /// `plugins.helm.values.tag-digest` (O2).
 pub const HELM_VALUES_TAG_DIGEST: bool = true;
 
@@ -154,6 +156,7 @@ mod tests {
                 Dflt::Bool(HELM_VALUES_TAG_DIGEST),
             ),
             (name::VERBOSITY, Dflt::Str(VERBOSITY.as_str())),
+            (name::SUMMARY, Dflt::Bool(SUMMARY)),
             (name::PIN_STYLE, Dflt::Str(PIN.style.as_str())),
             (name::PIN_UPDATE, Dflt::Bool(PIN.update.enabled)),
             (name::PIN_UPDATE_MAJOR, Dflt::Bool(PIN.update.allow_major)),

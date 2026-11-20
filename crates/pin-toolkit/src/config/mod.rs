@@ -129,6 +129,8 @@ pub struct Layer {
     /// here, the fold's [`Effective::debug`].
     pub debug: Option<bool>,
     pub verbosity: Option<Verbosity>,
+    /// `summary` (global, env, CLI; PD41, PD64): the end-of-run summary.
+    pub summary: Option<bool>,
     /// `trusted-registries` (global, env, CLI; P §11.2): concatenated in
     /// layer order (empty = unset).
     pub trusted_registries: Vec<RegistryPrefix>,
@@ -258,6 +260,8 @@ pub struct Effective {
     /// `verbosity` (`-q`, `-v`, env, global; PD62): `quiet` hides the
     /// `ok`/`skipped` rows (PD27) and the notes/warnings below `default`.
     pub verbosity: Verbosity,
+    /// `summary` (P §10.6, PD41): the end-of-run summary on stderr.
+    pub summary: bool,
     /// `trusted-registries`: the built-in entries, then global ++ env ++
     /// CLI (P §11.2; the derived own path is added per project).
     pub trusted_registries: Vec<RegistryPrefix>,
@@ -342,6 +346,7 @@ impl Effective {
             json: acc.json.unwrap_or(defaults::JSON),
             debug: acc.debug.unwrap_or(false),
             verbosity: acc.verbosity.unwrap_or(defaults::VERBOSITY),
+            summary: acc.summary.unwrap_or(defaults::SUMMARY),
             trusted_registries: {
                 let entry = |e: &&str| RegistryPrefix::parse_entry(e).ok();
                 let built_in = defaults::TRUSTED_REGISTRIES.iter().filter_map(entry);
@@ -538,6 +543,7 @@ impl Layer {
         over(&mut self.json, &h.json);
         over(&mut self.debug, &h.debug);
         over(&mut self.verbosity, &h.verbosity);
+        over(&mut self.summary, &h.summary);
         self.trusted_registries
             .extend(h.trusted_registries.iter().cloned());
         over(&mut self.trust_gitlab_registry, &h.trust_gitlab_registry);
@@ -1684,6 +1690,12 @@ mod tests {
                 want: |k| k.is_some_and(b).to_string(),
             },
             Field {
+                name: keys::name::SUMMARY,
+                set: |l, k| l.summary = Some(b(k)),
+                get: |e| e.summary.to_string(),
+                want: |k| k.is_none_or(b).to_string(),
+            },
+            Field {
                 name: keys::name::DEBUG,
                 set: |l, k| l.debug = Some(b(k)),
                 get: |e| e.debug.to_string(),
@@ -2021,6 +2033,7 @@ mod tests {
         let want: BTreeMap<&str, keys::Merge> = [
             ("json", Last),
             ("verbosity", Last),
+            ("summary", Last),
             ("concurrency", Last),
             ("gitlab-host", Last),
             ("walk.gitignore", Last),

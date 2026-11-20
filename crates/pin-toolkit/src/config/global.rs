@@ -126,6 +126,7 @@ struct GlobalFile {
     json: Option<bool>,
     /// PD25: `quiet` | `default` | `verbose` (`unknown variant` names no value).
     verbosity: Option<Verbosity>,
+    summary: Option<bool>,
     concurrency: Option<u64>,
     #[serde(rename = "gitlab-host")]
     gitlab_host: Option<String>,
@@ -322,6 +323,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     Ok(Layer {
         json: file.json,
         verbosity: file.verbosity,
+        summary: file.summary,
         // Bounded by MAX_CONCURRENCY (256), so the cast is lossless.
         concurrency: concurrency.map(|v| v as usize),
         gitlab_host: file.gitlab_host,

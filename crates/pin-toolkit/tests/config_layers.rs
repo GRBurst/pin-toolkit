@@ -2078,3 +2078,103 @@ async fn verbosity_global_rejects_bad_values() {
         out.stderr
     );
 }
+
+/// PD41, PD64 (M-O.T17): `summary` is a global, env and CLI switch; the
+/// highest layer that sets it shows; `--summary` and `--no-summary` are a
+/// pair, the last one wins.
+#[tokio::test]
+async fn summary_layers() {
+    let root = repo("summary-layers");
+    let xdg = global_file(&root, "version = 1\nsummary = false\n");
+    write(&root, ".gitlab-ci.yml", "image: alpine:3.20\n");
+    let show = |argv: &'static [&'static str], extra: &'static [(&'static str, &'static str)]| {
+        let xdg = xdg.clone();
+        let root = root.clone();
+        async move {
+            let mut all = vec![("XDG_CONFIG_HOME", xdg.as_str())];
+            all.extend_from_slice(extra);
+            run_in(&root, argv, &all).await
+        }
+    };
+    let config_show = &["pin-toolkit", "config", "show", "--origin"];
+    let out = show(config_show, &[]).await;
+    assert_eq!(
+        show_line(&out, "summary").as_deref(),
+        Some("summary = false  # global")
+    );
+    let out = show(config_show, &[("PIN_TOOLKIT_SUMMARY", "1")]).await;
+    assert_eq!(
+        show_line(&out, "summary").as_deref(),
+        Some("summary = true  # env"),
+        "env over global"
+    );
+    let out = show(
+        &["pin-toolkit", "--no-summary", "config", "show", "--origin"],
+        &[("PIN_TOOLKIT_SUMMARY", "1")],
+    )
+    .await;
+    assert_eq!(
+        show_line(&out, "summary").as_deref(),
+        Some("summary = false  # cli"),
+        "CLI over env"
+    );
+    let out = show(
+        &[
+            "pin-toolkit",
+            "--no-summary",
+            "--summary",
+            "config",
+            "show",
+            "--origin",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(
+        show_line(&out, "summary").as_deref(),
+        Some("summary = true  # cli"),
+        "the last of the pair wins"
+    );
+    let root2 = repo("summary-default");
+    let out = run_in(&root2, config_show, &[]).await;
+    assert_eq!(
+        show_line(&out, "summary").as_deref(),
+        Some("summary = true  # default")
+    );
+}
+
+/// PD25 (M-O.T17): `summary` is global, env or CLI only: a repository file
+/// that names it is a config error (exit 2).
+#[tokio::test]
+async fn summary_not_in_repo() {
+    let root = repo("summary-not-in-repo");
+    write(&root, ".pin-toolkit.toml", "version = 1\nsummary = false\n");
+    let out = run_in(
+        &root,
+        &["pin-toolkit", "config", "check", ".pin-toolkit.toml"],
+        &[],
+    )
+    .await;
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("`summary` is a global-only key"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// M-O.T17: `PIN_TOOLKIT_SUMMARY` is a boolean; a bad value is fatal with
+/// the fixed text (exit 2, nothing on stdout, the value not echoed).
+#[tokio::test]
+async fn summary_env_rejects_bad_values() {
+    let root = repo("summary-env-bad");
+    let out = run_in(&root, &["pin-toolkit"], &[("PIN_TOOLKIT_SUMMARY", "maybe")]).await;
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert_eq!(out.stdout, "");
+    assert!(
+        out.stderr.starts_with("pin-toolkit: PIN_TOOLKIT_SUMMARY: ")
+            && !out.stderr.contains("maybe"),
+        "{}",
+        out.stderr
+    );
+}
