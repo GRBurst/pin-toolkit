@@ -4,6 +4,7 @@
 //! into the wrong place must not reach stderr or a CI log.
 
 use pin_core::policy::{EntryError, RegistryPrefix};
+use pin_core::registry_host::{HostName, canonical_host, public_match};
 
 /// Prefixes of well-known token formats (GitLab, GitHub, Docker Hub): a
 /// `*-env` value starting with one is a pasted secret, not a variable name
@@ -82,6 +83,32 @@ pub fn parse_int(name: &str, v: &str, min: u64, max: u64) -> Result<u64, String>
 pub const HOST_PATTERN: &str = "^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\
      (\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\
      (:0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$";
+
+/// `HostName::parse` as a regex (D212): a [`HOST_PATTERN`] name or a
+/// bracketed IPv6 literal, and an optional port 1..=65535.
+pub const REGISTRY_HOST_PATTERN: &str = "^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\
+     (\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])\
+     (:0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$";
+
+/// A registry host `host[:port]` (`[hosts.h] registry`, D212). A
+/// [`SECRET_PREFIXES`] prefix (any case) is refused first: `glpat-…` is a
+/// valid label. A whole public registry is named by its
+/// `PUBLIC_REGISTRIES` entry; the value is never echoed.
+pub fn registry_host(name: &str, v: &str) -> Result<HostName, String> {
+    let lower = v.to_ascii_lowercase();
+    if SECRET_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return Err(format!(
+            "{name}: this looks like a secret, not a registry host"
+        ));
+    }
+    let host = HostName::parse(v).ok_or_else(|| format!("{name} must be host[:port]"))?;
+    if let Some(public) = public_match(&canonical_host(host.host())) {
+        return Err(format!(
+            "{name} is a public registry ({public}); the own registry path must be on your own registry"
+        ));
+    }
+    Ok(host)
+}
 
 /// A GitLab host (`name[:port]`, `pin_core::run::valid_gitlab_host`) that
 /// does not start with a [`SECRET_PREFIXES`] prefix, any case (security

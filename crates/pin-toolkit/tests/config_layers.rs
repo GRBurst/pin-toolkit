@@ -528,6 +528,7 @@ fn global_precedence_global_repo_env_cli() {
             HostBinding::Gitlab {
                 token_env: Some("EXAMPLE_TOKEN".into()),
                 ca_file: None,
+                registry: None,
             }
         )])
     );
@@ -1571,54 +1572,7 @@ async fn gitlab_host_without_token() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let hosts: Vec<&str> = out.stdout.lines().filter(|l| l.contains(A)).collect();
     assert_eq!(hosts, [format!("hosts.\"{A}\".kind = \"gitlab\"")]);
-    #[cfg(feature = "gitlab-ci")]
-    {
-        use support::run_tuned;
-        use wiremock::matchers::{header_exists, method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(header_exists("PRIVATE-TOKEN"))
-            .respond_with(ResponseTemplate::new(500))
-            .expect(0)
-            .mount(&server)
-            .await;
-        let sha = "e3262fdd0914fa823210cdb79a8c421e2cef79d8";
-        Mock::given(method("GET"))
-            .and(path("/projects/g%2Fq/repository/branches/main"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"commit": {"id": sha}})),
-            )
-            .expect(1..)
-            .mount(&server)
-            .await;
-        write(
-            &root,
-            ".pin-toolkit.toml",
-            &format!("version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{A}\"]\n"),
-        );
-        write(
-            &root,
-            ".gitlab-ci.yml",
-            &format!("component: {A}/g/q/c@main\n"),
-        );
-        let bases = BTreeMap::from([(A.to_string(), server.uri())]);
-        let vars = [("XDG_CONFIG_HOME", xdg.as_str()), ("GITLAB_TOKEN", "pt")];
-        let out = run_tuned(&root, &["pin-toolkit"], &vars, |env| {
-            env.base_urls.gitlab = bases;
-        })
-        .await;
-        assert_eq!(
-            out.code, 0,
-            "stdout: {}\nstderr: {}",
-            out.stdout, out.stderr
-        );
-        assert!(
-            out.stdout
-                .ends_with("pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0\n")
-        );
-    }
+    sends_no_token(&root, &xdg, A).await;
 }
 
 /// M-C.T25a (D211, F.17): `[hosts]` keys `h` and `h:443` name one host
@@ -1660,3 +1614,155 @@ async fn hosts_default_port_duplicate() {
         );
     }
 }
+
+/// M-C.T25b (PT-C24 errors, D212): `[hosts.h] registry` is checked at
+/// load (exit 2, stdout empty); a syntax error or a secret is never
+/// echoed.
+#[tokio::test]
+async fn registry_key_rules() {
+    const G: &str = "gitlab.example.com";
+    let root = repo("registry-key-rules");
+    let key = |h: &str| format!("hosts.\"{h}\".registry");
+    let public = format!(
+        "{} is a public registry (docker.io); the own registry path must be on your own registry",
+        key(G)
+    );
+    let syntax = format!("{} must be host[:port]", key(G));
+    let no_effect = |h: &str| {
+        format!(
+            "{} has no effect on gitlab.com (its registry is registry.gitlab.com, step 1)",
+            key(h)
+        )
+    };
+    let secret = format!("{}: this looks like a secret, not a registry host", key(G));
+    let helm = "kind = \"helm-repo\"\nusername-env = \"U\"\npassword-env = \"P\"\n";
+    let only = format!("{} is only for kind = \"gitlab\"", key(G));
+    let rows = [
+        (G, "kind = \"gitlab\"\n", "docker.io", public.clone()),
+        (G, "kind = \"gitlab\"\n", "index.docker.io", public),
+        (G, "kind = \"gitlab\"\n", "r.example.com/x", syntax.clone()),
+        (G, "kind = \"gitlab\"\n", "https://r.example.com", syntax),
+        (
+            "GitLab.com",
+            "kind = \"gitlab\"\n",
+            "r.example.com",
+            no_effect("GitLab.com"),
+        ),
+        (
+            "gitlab.com:443",
+            "kind = \"gitlab\"\n",
+            "r.example.com",
+            no_effect("gitlab.com:443"),
+        ),
+        (
+            G,
+            "kind = \"gitlab\"\n",
+            "glpat-0123456789abcdefghij",
+            secret,
+        ),
+        (G, helm, "registry.example.com", only),
+    ];
+    for (host, body, value, msg) in rows {
+        let text = format!("version = 1\n[hosts.\"{host}\"]\n{body}registry = \"{value}\"\n");
+        let xdg = global_file(&root, &text);
+        let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+        let out = run_in(&root, &["pin-toolkit", "config", "show"], &vars).await;
+        let want = format!("pin-toolkit: xdg/pin-toolkit/config.toml: {msg}\n");
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{text}");
+        assert_eq!(out.stderr, want, "{text}");
+        if !msg.contains("public") && !msg.contains("only for") {
+            assert!(!out.stderr.contains(value), "{text}");
+        }
+    }
+    // Guard: a repository cannot bind hosts (K's global-only text).
+    let got = show_with_repo(
+        "registry-key-repo",
+        "version = 1\n[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\n\
+         registry = \"registry.example.com\"\n",
+    )
+    .await;
+    let want = "pin-toolkit: .pin-toolkit.toml: `hosts` is a global-only key; \
+                it is not allowed in a repository config\n";
+    assert_eq!(got, (2, String::new(), want.to_string()));
+}
+
+/// M-C.T25b (P §11.2 step 2b): a gitlab binding with `registry` and no
+/// token loads, shows the registry (no token-env line), sends no token.
+#[tokio::test]
+async fn gitlab_host_with_registry() {
+    const A: &str = "gitlab.example.com";
+    let root = repo("gitlab-host-with-registry");
+    let xdg = global_file(
+        &root,
+        &format!(
+            "version = 1\n[hosts.\"{A}\"]\nkind = \"gitlab\"\n\
+             registry = \"registry.example.com:5050\"\n"
+        ),
+    );
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let out = run_in(&root, &["pin-toolkit", "config", "show"], &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    let hosts: Vec<&str> = out.stdout.lines().filter(|l| l.contains(A)).collect();
+    assert_eq!(
+        hosts,
+        [
+            format!("hosts.\"{A}\".kind = \"gitlab\""),
+            format!("hosts.\"{A}\".registry = \"registry.example.com:5050\""),
+        ]
+    );
+    sends_no_token(&root, &xdg, A).await;
+}
+
+/// A run pins `component: {host}/g/q/c@main` (`gitlab-hosts = [host]`)
+/// against a GitLab fake that refuses any `PRIVATE-TOKEN`: the binding of
+/// `host` in `xdg` sends no token (`GITLAB_TOKEN` is the primary's).
+#[cfg(feature = "gitlab-ci")]
+async fn sends_no_token(root: &Path, xdg: &str, host: &str) {
+    use support::run_tuned;
+    use wiremock::matchers::{header_exists, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(header_exists("PRIVATE-TOKEN"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let sha = "e3262fdd0914fa823210cdb79a8c421e2cef79d8";
+    Mock::given(method("GET"))
+        .and(path("/projects/g%2Fq/repository/branches/main"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"commit": {"id": sha}})),
+        )
+        .expect(1..)
+        .mount(&server)
+        .await;
+    write(
+        root,
+        ".pin-toolkit.toml",
+        &format!("version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{host}\"]\n"),
+    );
+    write(
+        root,
+        ".gitlab-ci.yml",
+        &format!("component: {host}/g/q/c@main\n"),
+    );
+    let bases = BTreeMap::from([(host.to_string(), server.uri())]);
+    let vars = [("XDG_CONFIG_HOME", xdg), ("GITLAB_TOKEN", "pt")];
+    let out = run_tuned(root, &["pin-toolkit"], &vars, |env| {
+        env.base_urls.gitlab = bases;
+    })
+    .await;
+    assert_eq!(
+        out.code, 0,
+        "stdout: {}\nstderr: {}",
+        out.stdout, out.stderr
+    );
+    assert!(
+        out.stdout
+            .ends_with("pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0\n")
+    );
+}
+
+#[cfg(not(feature = "gitlab-ci"))]
+async fn sends_no_token(_: &Path, _: &str, _: &str) {}

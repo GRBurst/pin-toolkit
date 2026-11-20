@@ -26,6 +26,7 @@ fn values(kind: Kind) -> String {
         Kind::Int { min, max } => format!("{min}..={max}"),
         Kind::Enum(values) => values.join("\\|"),
         Kind::Host => "host".into(),
+        Kind::RegistryHost => "registry host".into(),
         Kind::Hosts => "hosts".into(),
         Kind::EnvName => "env name".into(),
         Kind::AbsPath => "absolute path".into(),

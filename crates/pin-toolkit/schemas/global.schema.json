@@ -32,6 +32,32 @@
               ],
               "x-pin-merge": "replace"
             },
+            "registry": {
+              "description": "The container registry host[:port] of this GitLab host (kind gitlab): a local run's own registry path is it plus the project path (never a public registry)",
+              "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])(:0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$",
+              "type": "string",
+              "x-pin-class": "trust",
+              "x-pin-flags": [],
+              "x-pin-layers": [
+                "global"
+              ],
+              "x-pin-merge": "replace",
+              "x-pin-secret-prefixes": [
+                "glpat-",
+                "gldt-",
+                "glptt-",
+                "glrt-",
+                "gloas-",
+                "ghp_",
+                "gho_",
+                "ghu_",
+                "ghs_",
+                "ghr_",
+                "github_pat_",
+                "dckr_pat_",
+                "dckr_oat_"
+              ]
+            },
             "token-env": {
               "description": "Env variable holding the GitLab token for this host (kind gitlab; optional: none sends no token)",
               "maxLength": 64,

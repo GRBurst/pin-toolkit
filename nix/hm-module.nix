@@ -34,6 +34,12 @@ let
   portRe = "0*([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])";
   gitlabHost = lib.types.addCheck (lib.types.strMatching "${labelRe}(\\.${labelRe})*(:${portRe})?")
     (v: !looksSecret lib.toLower v);
+  # `host[:port]` with an IPv6 literal allowed (pin_core HostName, D212):
+  # the schema's `hosts.<host>.registry` pattern (its `\]` is a plain `]`
+  # here: Nix's POSIX regex refuses the escape); no secret prefix.
+  registryHost = lib.types.addCheck
+    (lib.types.strMatching "(${labelRe}(\\.${labelRe})*|\\[[0-9A-Fa-f:.]+])(:${portRe})?")
+    (v: !looksSecret lib.toLower v);
   nullOpt = type: description: lib.mkOption { type = lib.types.nullOr type; default = null; inherit description; };
   # unset (null) keys and empty tables are not written
   prune = a:
@@ -62,6 +68,7 @@ let
       token-env = envOption "gitlab (optional; none: no token is sent): the NAME of the environment variable holding the PRIVATE-TOKEN.";
       username-env = envOption "helm-repo: the NAME of the environment variable holding the basic-auth user.";
       password-env = envOption "helm-repo: the NAME of the environment variable holding the basic-auth password.";
+      registry = nullOpt registryHost "gitlab (optional): its container registry `host[:port]`; a local run's own registry path is it plus the project path (never a public registry: `config check` refuses docker.io and the like).";
       ca-file = nullOpt (lib.types.strMatching "/.*") "oci (required) or gitlab (optional): absolute path of a PEM file of extra CA certificates, trusted for that host name only (a runtime path, not copied into the store).";
     };
   };

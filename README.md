@@ -969,6 +969,7 @@ R repo file, E environment, C command line.
 | `hosts.<host>.username-env` | env name | — | G | — | — | replace | C |
 | `hosts.<host>.password-env` | env name | — | G | — | — | replace | C |
 | `hosts.<host>.ca-file` | absolute path | — | G | — | — | replace | T |
+| `hosts.<host>.registry` | registry host | — | G | — | — | replace | T |
 | `trusted-registries` | strings | [] | G E C | `PIN_TOOLKIT_TRUSTED_REGISTRIES` | `--trusted-registry` | concat | T |
 | `trust-gitlab-registry` | bool | false | G E | `PIN_TOOLKIT_TRUST_GITLAB_REGISTRY` | — | last | T |
 | `own-path-api` | bool | false | G R E C | `PIN_TOOLKIT_OWN_PATH_API` | `--own-path-api`, `--no-own-path-api` | last | L |
@@ -1223,6 +1224,7 @@ with a short version of this section.
 | `hosts.<host>.username-env` | the values of the named variables, for a helm repository (nothing is sent yet: no kind reads helm-repo hosts) | that host only | variable names only; a token-shaped value or a job-scoped CI secret exits `2`, as for `token-env` | G |
 | `hosts.<host>.password-env` | the value of the named variable, for a helm repository (nothing is sent yet: no kind reads helm-repo hosts) | that host only | variable names only; a token-shaped value or a job-scoped CI secret exits `2`, as for `token-env` | G |
 | `hosts.<host>.ca-file` | nothing secret; the certificates in the file are trusted for that host | that host only | an absolute path; a relative path exits `2`; see [TLS trust](#tls-trust) | G |
+| `hosts.<host>.registry` | registry lookups whose text comes from followed files may go to `{registry}/{project path}` of a project on that GitLab host (its own registry path in a local run) | that registry path | `kind = "gitlab"` only; `host[:port]`; a public registry, a secret-looking value or a binding of gitlab.com exits `2`; errors name the key, never the value | G |
 | `trusted-registries` | registry lookups whose text comes from followed files (another project's files, possibly secrets) may go to these registry prefixes; their references count as own for `whose` rules | the listed registry prefixes | not settable in a repository file (exit `2`); an entry naming a whole public registry (`docker.io`, `*.gcr.io`, …) without a path exits `2`; errors name the key or flag and the entry index, never its value | G E C |
 | `trust-gitlab-registry` | the same as `trusted-registries`, for every path on the registry host of a self-managed GitLab's derived own path (other groups' images included) | that registry host | off by default; never adds a public registry (`registry.gitlab.com` stays per project); not settable in a repository file (exit `2`) | G E |
 | `own-path-api` | one request to the GitLab projects API of the project's origin host for its container registry path, with that host's credential ([Credentials](#credentials)) | the origin host, only when it is the primary GitLab host or bound in the global `[hosts]` and allowed for remote reads | off by default; asked only when gitlab.com, the CI job's `CI_REGISTRY_IMAGE` or `[hosts] registry` give no path; a redirect is not followed | G R E C |

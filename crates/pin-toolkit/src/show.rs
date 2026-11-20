@@ -479,13 +479,20 @@ fn hosts(out: &mut Lines, l: &Loaded) {
     for (host, binding) in &l.eff.hosts {
         let k = |template: &str| key(template, &[host]);
         match binding {
-            HostBinding::Gitlab { token_env, ca_file } => {
+            HostBinding::Gitlab {
+                token_env,
+                ca_file,
+                registry,
+            } => {
                 out.push(&k(name::HOSTS_KIND), "gitlab", origin);
                 if let Some(token_env) = token_env {
                     out.push(&k(name::HOSTS_TOKEN_ENV), token_env.as_str(), origin);
                 }
                 if let Some(ca_file) = ca_file {
                     out.push(&k(name::HOSTS_CA_FILE), path(ca_file), origin);
+                }
+                if let Some(registry) = registry {
+                    out.push(&k(name::HOSTS_REGISTRY), registry.to_string(), origin);
                 }
             }
             HostBinding::HelmRepo {
@@ -651,6 +658,7 @@ mod tests {
                         HostBinding::Gitlab {
                             token_env: Some("GITLAB_EXAMPLE_TOKEN".into()),
                             ca_file: None,
+                            registry: None,
                         },
                     ),
                     (
@@ -658,6 +666,7 @@ mod tests {
                         HostBinding::Gitlab {
                             token_env: Some("CORP_TOKEN".into()),
                             ca_file: Some("/etc/ssl/corp-gitlab.pem".into()),
+                            registry: None,
                         },
                     ),
                     (
@@ -1388,6 +1397,7 @@ mod tests {
             0 => HostBinding::Gitlab {
                 token_env: Some("GITLAB_EXAMPLE_TOKEN".into()),
                 ca_file: Some("/etc/ssl/gitlab.pem".into()),
+                registry: None,
             },
             1 => HostBinding::HelmRepo {
                 username_env: "CHARTS_USER".into(),
@@ -1587,6 +1597,7 @@ mod tests {
                     HostBinding::Gitlab {
                         token_env: Some("T".into()),
                         ca_file: None,
+                        registry: None,
                     },
                 )]
                 .into(),

@@ -1538,6 +1538,7 @@ mod tests {
                             HostBinding::Gitlab {
                                 token_env: Some(format!("T{k}")),
                                 ca_file: None,
+                                registry: None,
                             },
                         )]
                         .into(),
@@ -1553,6 +1554,7 @@ mod tests {
                                 HostBinding::Gitlab {
                                     token_env: Some(format!("T{k}")),
                                     ca_file: None,
+                                    registry: None,
                                 },
                             )
                         })
@@ -1824,6 +1826,7 @@ mod tests {
             ("hosts.<host>.username-env", Replace),
             ("hosts.<host>.password-env", Replace),
             ("hosts.<host>.ca-file", Replace),
+            ("hosts.<host>.registry", Replace),
             ("pin.style", Last),
             ("pin.update", Last),
             ("pin.update-major", Last),
@@ -1944,6 +1947,7 @@ mod tests {
             keys::name::HOSTS_USERNAME_ENV,
             keys::name::HOSTS_PASSWORD_ENV,
             keys::name::HOSTS_CA_FILE,
+            keys::name::HOSTS_REGISTRY,
         ]
         .into_iter()
         .map(hosts_row)

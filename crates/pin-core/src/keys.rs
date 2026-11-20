@@ -48,6 +48,8 @@ pub enum Kind {
     Enum(&'static [&'static str]),
     /// A host `name[:port]`.
     Host,
+    /// A registry host `host[:port]`, an IPv6 literal allowed (D212).
+    RegistryHost,
     /// A list of hosts.
     Hosts,
     /// The name of an environment variable (never its value).
@@ -191,6 +193,7 @@ pub mod name {
     pub const HOSTS_USERNAME_ENV: &str = "hosts.<host>.username-env";
     pub const HOSTS_PASSWORD_ENV: &str = "hosts.<host>.password-env";
     pub const HOSTS_CA_FILE: &str = "hosts.<host>.ca-file";
+    pub const HOSTS_REGISTRY: &str = "hosts.<host>.registry";
     pub const TRUSTED_REGISTRIES: &str = "trusted-registries";
     pub const TRUST_GITLAB_REGISTRY: &str = "trust-gitlab-registry";
     pub const OWN_PATH_API: &str = "own-path-api";
@@ -502,6 +505,15 @@ pub static KEYS: &[Key] = &[
         Dflt::Unset,
         G,
         "Absolute path of a PEM CA bundle trusted for this host",
+    )
+    .class(Class::Trust)
+    .merge(Merge::Replace),
+    Key::new(
+        name::HOSTS_REGISTRY,
+        Kind::RegistryHost,
+        Dflt::Unset,
+        G,
+        "The container registry host[:port] of this GitLab host (kind gitlab): a local run's own registry path is it plus the project path (never a public registry)",
     )
     .class(Class::Trust)
     .merge(Merge::Replace),
@@ -914,6 +926,7 @@ mod tests {
         "hosts.<host>.username-env",
         "hosts.<host>.password-env",
         "hosts.<host>.ca-file",
+        "hosts.<host>.registry",
         "trusted-registries",
         "trust-gitlab-registry",
         "own-path-api",

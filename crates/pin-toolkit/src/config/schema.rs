@@ -11,7 +11,7 @@ use schemars::transform::transform_subschemas;
 use schemars::{Schema, SchemaGenerator, json_schema};
 use serde_json::{Map, Value, json};
 
-use super::value::{ENV_NAME_MAX, HOST_PATTERN, SECRET_PREFIXES};
+use super::value::{ENV_NAME_MAX, HOST_PATTERN, REGISTRY_HOST_PATTERN, SECRET_PREFIXES};
 
 /// Which config file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +97,12 @@ fn metadata(k: &Key) -> Map<String, Value> {
         // value::host.
         Kind::Host => {
             m.insert("pattern".into(), HOST_PATTERN.into());
+            m.insert("x-pin-secret-prefixes".into(), json!(SECRET_PREFIXES));
+        }
+        // D212: `HostName::parse`'s grammar (IPv6 literals too) and the
+        // secret prefixes of value::registry_host.
+        Kind::RegistryHost => {
+            m.insert("pattern".into(), REGISTRY_HOST_PATTERN.into());
             m.insert("x-pin-secret-prefixes".into(), json!(SECRET_PREFIXES));
         }
         _ => {}
@@ -296,6 +302,19 @@ mod tests {
         }
     }
 
+    /// Registry hosts the `hosts.<host>.registry` pattern must judge as
+    /// `HostName::parse` does (D212).
+    const REGISTRY_HOST_SAMPLES: &[&str] = &[
+        "r.example.com",
+        "R.example.com:5050",
+        "[::1]:5000",
+        "r.example.com:0",
+        "-r.example.com",
+        "r..example.com",
+        "r.example.com/x",
+        "https://r.example.com",
+    ];
+
     /// Hosts the `gitlab-host` pattern must judge as `valid_gitlab_host`
     /// does (both outcomes, every port bound).
     const HOST_SAMPLES: &[&str] = &[
@@ -422,6 +441,14 @@ mod tests {
                         assert_eq!(s["x-pin-secret-prefixes"], json!(SECRET_PREFIXES), "{at}");
                         for v in HOST_SAMPLES {
                             let ok = pin_core::run::valid_gitlab_host(v);
+                            assert_eq!(pattern(v), ok, "{at}: {v:?}");
+                        }
+                    }
+                    // M-C.T25b (D212): `[hosts.h] registry` is `HostName`.
+                    if k.kind == Kind::RegistryHost {
+                        assert_eq!(s["x-pin-secret-prefixes"], json!(SECRET_PREFIXES), "{at}");
+                        for v in REGISTRY_HOST_SAMPLES {
+                            let ok = pin_core::registry_host::HostName::parse(v).is_some();
                             assert_eq!(pattern(v), ok, "{at}: {v:?}");
                         }
                     }

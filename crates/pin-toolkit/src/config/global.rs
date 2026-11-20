@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pin_core::keys::{self, Kind, MAX_CONCURRENCY, name};
-use pin_core::registry_host::host_key;
+use pin_core::registry_host::{HostName, PUBLIC_GITLAB, host_key};
 use pin_core::run::{normalise_host, valid_gitlab_host};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -36,6 +36,11 @@ pub enum HostBinding {
         token_env: Option<String>,
         #[serde(default)]
         ca_file: Option<PathBuf>,
+        /// The own registry host (P §11.2 step 2b); checked before serde
+        /// ([`host_tables`], D212).
+        #[serde(default, deserialize_with = "registry")]
+        #[schemars(with = "Option<String>")]
+        registry: Option<HostName>,
     },
     /// A Helm repository: the env vars holding its basic-auth pair.
     HelmRepo {
@@ -163,6 +168,43 @@ fn host_at(text: &str, h: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The `[hosts.h]` keys of `kind = "gitlab"` only (P §9.11).
+const GITLAB_ONLY: &[&str] = &["registry", "remote-reads", "remote-read-paths"];
+
+/// Before serde (D212): a gitlab-only key on another kind is named (serde
+/// would call it unknown), and `registry` is validated without echoing
+/// it. Invalid host names are left to the host check.
+fn host_tables(table: &toml::Table) -> Result<(), String> {
+    let Some(toml::Value::Table(hosts)) = table.get("hosts") else {
+        return Ok(());
+    };
+    for (h, b) in hosts.iter().filter(|(h, _)| valid_gitlab_host(h)) {
+        let Some(b) = b.as_table() else { continue };
+        let gitlab = b.get("kind").and_then(toml::Value::as_str) == Some("gitlab");
+        if let Some(k) = GITLAB_ONLY.iter().find(|k| !gitlab && b.contains_key(**k)) {
+            return Err(format!("hosts.\"{h}\".{k} is only for kind = \"gitlab\""));
+        }
+        if let Some(v) = b.get("registry").filter(|_| gitlab) {
+            let key = format!("hosts.\"{h}\".registry");
+            value::registry_host(&key, v.as_str().unwrap_or_default())?;
+            if host_key(h).as_deref() == Some(PUBLIC_GITLAB) {
+                return Err(format!(
+                    "{key} has no effect on gitlab.com (its registry is registry.gitlab.com, step 1)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `registry` after [`host_tables`] checked it.
+fn registry<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<HostName>, D::Error> {
+    let s = String::deserialize(d)?;
+    let host =
+        HostName::parse(&s).ok_or_else(|| serde::de::Error::custom("expected host[:port]"))?;
+    Ok(Some(host))
+}
+
 /// Parse the global config `text` read from `display` (shown in messages).
 pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     let p = display.display();
@@ -175,6 +217,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     }
     // Before any message that names a key (decision 20, review L2).
     control_free(&table).map_err(fatal)?;
+    host_tables(&table).map_err(fatal)?;
     let file: GlobalFile = toml::from_str(text).map_err(|e| fatal(toml_error(&e, text)))?;
     if let Some(h) = file
         .hosts
@@ -622,6 +665,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
                 HostBinding::Gitlab {
                     token_env: Some("GITLAB_EXAMPLE_TOKEN".into()),
                     ca_file: None,
+                    registry: None,
                 },
             ),
             (
@@ -722,6 +766,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
         let want = HostBinding::Gitlab {
             token_env: Some("T".into()),
             ca_file: Some("/ca.pem".into()),
+            registry: None,
         };
         assert_eq!(
             parse_text(&text).unwrap().hosts,
@@ -731,6 +776,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
         let without = HostBinding::Gitlab {
             token_env: Some("T".into()),
             ca_file: None,
+            registry: None,
         };
         assert_eq!(
             parse_text(&binding("gitlab", "token-env = \"T\"\n"))
@@ -743,6 +789,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
         let tokenless = HostBinding::Gitlab {
             token_env: None,
             ca_file: Some("/ca.pem".into()),
+            registry: None,
         };
         assert_eq!(
             parse_text(&binding("gitlab", "ca-file = \"/ca.pem\"\n"))
