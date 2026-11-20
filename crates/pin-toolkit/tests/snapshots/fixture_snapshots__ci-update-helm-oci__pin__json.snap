@@ -153,6 +153,14 @@ expression: redact(&stdout)
     }
   },
   "follow_ups": [],
+  "warnings": [
+    {
+      "class": "moved",
+      "file": "ci-update-helm-oci.yml",
+      "line": 21,
+      "message": "tag moved: 1.0.0 was sha256:000000000000, now sha256:57a769dd2da9; re-pinned (moved-tags.image-exact = warn)"
+    }
+  ],
   "projects": [
     {
       "root": ".",

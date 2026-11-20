@@ -231,6 +231,14 @@ expression: redact(&json)
     }
   },
   "follow_ups": [],
+  "warnings": [
+    {
+      "class": "moved",
+      "file": "strings.yaml",
+      "line": 15,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    }
+  ],
   "projects": [
     {
       "root": ".",

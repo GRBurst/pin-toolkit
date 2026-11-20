@@ -19,7 +19,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use pin_core::diag::{Diagnostic, Diagnostics, Level, WarnClass, settle};
+use pin_core::diag::{Diagnostic, Diagnostics, Level, Severity, WarnClass, settle};
 use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::plugin::{DynPlugin, Selection};
@@ -115,6 +115,7 @@ pub async fn execute_with(
     // that return before the run, and a fatal error.
     let level = end.level.unwrap_or_else(|| stderr::early_level(&cli));
     let settled = end.settled.take().unwrap_or_else(|| settle(diag.take()));
+    debug_assert!(diag.take().is_empty(), "diagnostic pushed after settle");
     match result {
         Ok(()) => out.stderr.push_str(&stderr::tail(
             &settled,
@@ -255,9 +256,10 @@ async fn run_mode(
     // repository key, so no non-primary host is enabled (decision A).
     renv.gitlab.global_config = config::global_path(&p.env).map(|g| g.display().to_string());
     // Final review L1, decision 21 (a): a run names every env/CLI value
-    // that weakens a guard below the files and defaults (stderr only;
-    // never stdout or JSON). First the committed repository file a
-    // flag or variable bypassed (final review L1, D131), then the keys.
+    // that weakens a guard below the files and defaults (stderr and the
+    // JSON `warnings`, D220; never a row or the human stdout). First the
+    // committed repository file a flag or variable bypassed (final review
+    // L1, D131), then the keys.
     // The start project's first; the other projects' follow the walk
     // (D169: every line once per run).
     projects::config_warnings(p, cli, &start, diag);
@@ -399,6 +401,12 @@ async fn run_mode(
     report.projects = Some(projects::reports(&projects, reported));
     // D237: every diagnostic is pushed before the output is rendered.
     stderr::moved(&report, diag);
+    // The run's one settle (D221, D237): the JSON `warnings` and the stderr
+    // tail come from this one vector, whatever the level (P §10.4).
+    let settled = settle(diag.take());
+    let warnings = settled.iter().filter(|d| d.severity == Severity::Warning);
+    report.warnings = Some(warnings.cloned().collect());
+    end.settled = Some(settled);
     // PD27, D224: quiet hides the ok and skipped rows, the totals still count.
     out.stdout = if run_eff.json {
         report.to_json() + "\n"
@@ -434,10 +442,11 @@ fn config_mode(
         return Ok(());
     }
     let (listing, notices) = plugins_listing(eff)?;
-    out.stdout = listing;
+    // D237: the notices are pushed before the output is set (mid review L3).
     for n in &notices {
         diag.warn(WarnClass::Config, None, None, n.message());
     }
+    out.stdout = listing;
     Ok(())
 }
 

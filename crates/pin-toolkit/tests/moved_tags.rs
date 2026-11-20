@@ -729,7 +729,14 @@ async fn weakening_env_or_cli_warns() {
                 "{name} json={json}: first on stderr: {}",
                 out.stderr
             );
-            assert!(!out.stdout.contains("weakens"), "{name} json={json}");
+            // T25 (D220): a `--json` run lists the warning in `warnings[]`,
+            // never in a row; the human stdout never names it.
+            let shown = if json {
+                self::json(&out)["results"].to_string()
+            } else {
+                out.stdout.clone()
+            };
+            assert!(!shown.contains("weakens"), "{name} json={json}");
         }
     }
 }

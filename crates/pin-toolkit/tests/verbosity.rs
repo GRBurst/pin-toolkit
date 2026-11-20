@@ -203,3 +203,141 @@ async fn quiet_filters() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `pin-toolkit --json --dry-run {extra}` in `dir` against the fakes: the
+/// run and its parsed stdout.
+async fn json_run(
+    f: &Fakes,
+    dir: &std::path::Path,
+    extra: &[&str],
+    vars: &[(&str, &str)],
+) -> (pin_toolkit::Output, Value) {
+    let mut argv = vec!["pin-toolkit", "--json", "--dry-run"];
+    argv.extend(extra);
+    let out = run_tuned(dir, &argv, vars, fakes(f.registry.uri(), f.gitlab.uri())).await;
+    let v = serde_json::from_str(&out.stdout)
+        .unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {out:?}"));
+    (out, v)
+}
+
+/// A CI file with one exact image whose pinned digest is not the registry's
+/// today (a warn-level move, D80: line 2) and no network need otherwise.
+const MOVED_TEXT: &str = "exact:\n  image: alpine:3.20.1@sha256:0000000000000000000000000000000000000000000000000000000000000000\n";
+
+/// PT-V5 (P §10.4, D220, D236, D237): `warnings` holds every settled
+/// warning and never a note, one entry per class of source: an unknown env
+/// variable (config), a warn-level move (moved, file and line), a plugin
+/// named by `--only` whose `run` is false (config, decided after the run),
+/// an invalid `.gitignore` pattern (config, structured file and line).
+#[tokio::test]
+async fn json_warnings() {
+    let f = start_fakes().await;
+    let root = repo("verbosity-warn-env");
+    write(&root, ".gitlab-ci.yml", "image: $X\n");
+    let (_, v) = json_run(&f, &root, &[], &[("PIN_TOOLKIT_NOPE", "1")]).await;
+    let want = serde_json::json!([{
+        "class": "config",
+        "message": "ignoring unknown environment variable PIN_TOOLKIT_NOPE",
+    }]);
+    assert_eq!(v["warnings"], want, "{v}");
+
+    let moved = repo("verbosity-warn-moved");
+    write(&moved, ".gitlab-ci.yml", MOVED_TEXT);
+    let (out, v) = json_run(&f, &moved, &[], &[]).await;
+    let w = v["warnings"].as_array().unwrap();
+    assert_eq!(w.len(), 1, "{v}");
+    assert_eq!(
+        (&w[0]["class"], &w[0]["file"], &w[0]["line"]),
+        (&"moved".into(), &".gitlab-ci.yml".into(), &2.into()),
+        "{v}"
+    );
+    let message = w[0]["message"].as_str().unwrap();
+    assert!(message.starts_with("tag moved: 3.20.1 was "), "{message}");
+    assert!(message.contains("re-pinned (moved-tags.image-exact = warn)"));
+    assert!(
+        out.stderr
+            .contains(&format!("warning: .gitlab-ci.yml:2: {message}"))
+    );
+
+    let off = group("verbosity-warn-named-off");
+    write(
+        &off,
+        ".pin-toolkit.toml",
+        "version = 1\n[plugins.gitlab-ci]\nrun = false\n",
+    );
+    let argv = ["pin-toolkit", "--json", "--dry-run", "--only", "gitlab-ci"];
+    let out = run_group(&off, &argv, &[], |_| {}).await;
+    let v: Value = serde_json::from_str(&out.stdout).unwrap();
+    let want = serde_json::json!([{
+        "class": "config",
+        "message": "plugin gitlab-ci is named by --only/PIN_TOOLKIT_ONLY but \
+                    plugins.gitlab-ci.run = false: nothing ran for it",
+    }]);
+    assert_eq!(v["warnings"], want, "{v}");
+
+    let ignore = repo("verbosity-warn-gitignore");
+    write(&ignore, ".gitlab-ci.yml", "image: $X\n");
+    write(&ignore, ".gitignore", "target/\n[z-a]\n");
+    let (_, v) = json_run(&f, &ignore, &[], &[]).await;
+    let w = v["warnings"].as_array().unwrap();
+    assert_eq!(w.len(), 1, "{v}");
+    assert_eq!(
+        (&w[0]["class"], &w[0]["file"], &w[0]["line"]),
+        (&"config".into(), &".gitignore".into(), &2.into()),
+        "{v}"
+    );
+    let message = w[0]["message"].as_str().unwrap();
+    assert!(message.contains("'[z-a]'"), "{message}");
+    assert!(
+        !message.starts_with(".gitignore"),
+        "no location prefix: {message}"
+    );
+
+    // Notes never reach the JSON: `-v` prints the project note, the
+    // `warnings` key stays an empty array.
+    let verbose = repo("verbosity-warn-notes");
+    write(&verbose, ".pin-toolkit.toml", "version = 1\n");
+    write(&verbose, ".gitlab-ci.yml", "image: $X\n");
+    let (out, v) = json_run(&f, &verbose, &["-v"], &[]).await;
+    assert!(
+        out.stderr.contains("pin-toolkit: note: project ."),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(v["warnings"], serde_json::json!([]), "{v}");
+    for d in [root, moved, off, ignore, verbose] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// PT-V5 (PA4, D220): the `--json` stdout is the same at every level and
+/// summary setting, over three fixtures, one of them with a warning.
+#[tokio::test]
+async fn json_ignores_level() {
+    let f = start_fakes().await;
+    let mut cases: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for stem in ["ci-pipeline", "ci-components"] {
+        let fx = fixtures().into_iter().find(|x| x.stem == stem).unwrap();
+        let file = scratch_copy(&fx, Mode::Pin, "verbosity-levels");
+        std::fs::create_dir_all(file.parent().unwrap().join(".git")).unwrap();
+        cases.push((fx.name.clone(), file.parent().unwrap().to_path_buf()));
+    }
+    let moved = repo("verbosity-levels-moved");
+    write(&moved, ".gitlab-ci.yml", MOVED_TEXT);
+    cases.push((".gitlab-ci.yml".into(), moved));
+    let flags: [&[&str]; 5] = [&[], &["-q"], &["-v"], &["--debug"], &["--no-summary"]];
+    for (name, dir) in &cases {
+        let (base, v) = json_run(&f, dir, &["gitlab-ci", name], &[]).await;
+        assert!(v["warnings"].is_array(), "{name}: {v}");
+        let warned = usize::from(name == ".gitlab-ci.yml");
+        assert_eq!(v["warnings"].as_array().unwrap().len(), warned, "{name}");
+        for extra in flags {
+            let mut args = extra.to_vec();
+            args.extend(["gitlab-ci", name]);
+            let (out, _) = json_run(&f, dir, &args, &[]).await;
+            let got = (out.code, &out.stdout);
+            assert_eq!(got, (base.code, &base.stdout), "{name} {extra:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

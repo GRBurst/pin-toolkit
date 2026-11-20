@@ -1151,7 +1151,9 @@ mod gitlab {
         let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
         assert_eq!(out.stderr, rule_weakens(0, "pin.min-age-days"));
         assert!(!out.stderr.contains("= 0") && !out.stderr.contains('7'));
-        assert!(!out.stdout.contains("weakens"), "{}", out.stdout);
+        // T25 (D220): `warnings[]` lists it, no row does.
+        let results = json(&out)["results"].to_string();
+        assert!(!results.contains("weakens"), "{results}");
         let nested = rows_of(&json(&out), "vendor/c/.gitlab-ci.yml");
         let inside = run_group(&a.join("vendor/c"), &UPDATE_JSON, &[], tune(&f)).await;
         assert_eq!(nested, rows_of(&json(&inside), ".gitlab-ci.yml"));

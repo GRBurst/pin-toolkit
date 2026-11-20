@@ -305,7 +305,17 @@ async fn only_a_run_false_plugin_notes_it() {
             (0, want),
             "{argv:?} {vars:?}"
         );
-        assert!(!out.stdout.contains("nothing ran"), "{argv:?}");
+        if argv.contains(&"--json") {
+            // T25 (D220): the notice is a JSON `warnings` entry, never a row.
+            let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+            assert_eq!(v["warnings"].as_array().map(Vec::len), Some(1), "{argv:?}");
+            assert!(
+                !v["results"].to_string().contains("nothing ran"),
+                "{argv:?}"
+            );
+        } else {
+            assert!(!out.stdout.contains("nothing ran"), "{argv:?}");
+        }
     }
     let eff = load_in(&root, &root, &["pin-toolkit", "--only", "gitlab-ci"], &[]).unwrap();
     let plan = enable(&eff, &Mode::All).unwrap();

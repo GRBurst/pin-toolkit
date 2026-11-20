@@ -577,6 +577,26 @@ expression: redact(&json)
     }
   },
   "follow_ups": [],
+  "warnings": [
+    {
+      "class": "moved",
+      "file": "maps.yaml",
+      "line": 39,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "maps.yaml",
+      "line": 112,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "maps.yaml",
+      "line": 146,
+      "message": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    }
+  ],
   "projects": [
     {
       "root": ".",

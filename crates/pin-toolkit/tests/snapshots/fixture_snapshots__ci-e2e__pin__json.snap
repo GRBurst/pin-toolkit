@@ -68,6 +68,7 @@ expression: redact(&stdout)
     }
   },
   "follow_ups": [],
+  "warnings": [],
   "projects": [
     {
       "root": ".",
