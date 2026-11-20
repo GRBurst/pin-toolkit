@@ -177,6 +177,60 @@ fn nix_entry(e: &ExportEntry) -> String {
     out + " }"
 }
 
+/// The hint after an `a` or `v` at the prompt (P §9.10 "Hint", P8-9,
+/// P8.1-8): the entry `state export` prints for `e`, each line prefixed
+/// `pin-toolkit: hint:   ` and escaped (D273). Unless `managed`, the
+/// TOML block to append to `global`; when managed (D255), the Home Manager
+/// module of `e` (the Nix export without its two comment lines).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn hint_lines(e: &ExportEntry, managed: bool, global: &str) -> String {
+    let (first, body, last) = if managed {
+        (
+            "to keep this answer, save this Home Manager module as a file and add it to `imports`:"
+                .to_string(),
+            nix_module(&[*e]),
+            "`pin-toolkit state export --format nix` prints every remembered answer as one module",
+        )
+    } else {
+        (
+            format!("to keep this answer in your configuration, append to {global}:"),
+            toml_blocks(&[*e]),
+            "`pin-toolkit state export` prints every remembered answer this way",
+        )
+    };
+    let line = |text: &str| format!("pin-toolkit: hint: {}\n", escape(text));
+    let mut out = line(&first);
+    for l in body.lines() {
+        out += &line(&format!("  {l}"));
+    }
+    out + &line(last)
+}
+
+/// What [`config_is_managed`] knows about the global config (D255),
+/// gathered without writing it.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+pub struct GlobalFacts<'a> {
+    /// `lstat` says it is a symbolic link.
+    pub symlink: bool,
+    /// Its canonical path, when it resolves.
+    pub canonical: Option<&'a std::path::Path>,
+    /// The store directory (`/nix/store` unless a test names another).
+    pub store: &'a std::path::Path,
+    /// An append-open did not fail with PermissionDenied or
+    /// ReadOnlyFilesystem; a missing file counts as writable.
+    pub writable: bool,
+}
+
+/// Whether Home Manager manages the global config (D255): a symbolic link
+/// whose canonical path lies under the store directory, or a file that
+/// cannot be written. Then the hint and `state export` print Nix.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn config_is_managed(f: GlobalFacts) -> bool {
+    let in_store = f.canonical.is_some_and(|c| c.starts_with(f.store));
+    (f.symlink && in_store) || !f.writable
+}
+
 /// `s` as a TOML basic string, quotes included: `\\ \" \b \t \n \f \r`, and
 /// `\uXXXX` for every other control character (D254).
 #[cfg_attr(not(test), allow(dead_code))]
@@ -376,6 +430,150 @@ pub(crate) mod tests {
     }
 
     pub(crate) const GOLDEN_GLOBAL: &str = "/home/u/.config/pin-toolkit/config.toml";
+
+    const HINT: &str = "pin-toolkit: hint:   ";
+
+    /// The hint's first line, its entry lines (prefix stripped, each with
+    /// its LF) and its last line.
+    fn hint_parts(hint: &str) -> (&str, String, &str) {
+        let lines: Vec<&str> = hint.lines().collect();
+        assert!(hint.ends_with('\n') && lines.len() >= 3, "{hint:?}");
+        let body = lines[1..lines.len() - 1].iter().map(|l| {
+            let entry = l.strip_prefix(HINT).unwrap_or_else(|| panic!("{l:?}"));
+            format!("{entry}\n")
+        });
+        (lines[0], body.collect(), lines[lines.len() - 1])
+    }
+
+    #[test]
+    fn hint_is_export_text() {
+        let o = golden_entries();
+        for e in view(&o) {
+            let hint = hint_lines(&e, false, GOLDEN_GLOBAL);
+            let (first, body, last) = hint_parts(&hint);
+            assert_eq!(
+                first,
+                format!(
+                    "pin-toolkit: hint: to keep this answer in your configuration, append to {GOLDEN_GLOBAL}:"
+                )
+            );
+            assert_eq!(body, toml_blocks(&[e]), "{:?}", e.answer);
+            assert_eq!(
+                last,
+                "pin-toolkit: hint: `pin-toolkit state export` prints every remembered answer this way"
+            );
+
+            let hint = hint_lines(&e, true, GOLDEN_GLOBAL);
+            let (first, body, last) = hint_parts(&hint);
+            assert_eq!(
+                first,
+                "pin-toolkit: hint: to keep this answer, save this Home Manager module as a file and add it to `imports`:"
+            );
+            let header = Header::NotInConfig {
+                n: 1,
+                global: GOLDEN_GLOBAL,
+            };
+            let export = export_text(&[e], Format::Nix, header);
+            let module: String = export.lines().skip(2).map(|l| format!("{l}\n")).collect();
+            assert_eq!(body, module, "{:?}", e.answer);
+            assert_eq!(
+                last,
+                "pin-toolkit: hint: `pin-toolkit state export --format nix` prints every remembered answer as one module"
+            );
+        }
+    }
+
+    /// P §9.10's hint goldens, with the one switch of the table.
+    #[test]
+    fn hint_golden() {
+        let o = golden_entries();
+        let app = view(&o)[1];
+        let toml = "\
+pin-toolkit: hint: to keep this answer in your configuration, append to /home/u/.config/pin-toolkit/config.toml:
+pin-toolkit: hint:   [[repo-remote-reads.allow]]
+pin-toolkit: hint:   root = \"/home/u/projects/app\"
+pin-toolkit: hint:   origin = \"gitlab.example.com/group/app\"
+pin-toolkit: hint:   reads = [\"own-path-api\"]
+pin-toolkit: hint:   hosts = [\"gitlab.example.com\"]
+pin-toolkit: hint: `pin-toolkit state export` prints every remembered answer this way
+";
+        assert_eq!(hint_lines(&app, false, GOLDEN_GLOBAL), toml);
+        let nix = "\
+pin-toolkit: hint: to keep this answer, save this Home Manager module as a file and add it to `imports`:
+pin-toolkit: hint:   {
+pin-toolkit: hint:     programs.pin-toolkit.settings.\"repo-remote-reads\".allow = [
+pin-toolkit: hint:       { root = \"/home/u/projects/app\"; origin = \"gitlab.example.com/group/app\"; reads = [ \"own-path-api\" ]; hosts = [ \"gitlab.example.com\" ]; }
+pin-toolkit: hint:     ];
+pin-toolkit: hint:   }
+pin-toolkit: hint: `pin-toolkit state export --format nix` prints every remembered answer as one module
+";
+        assert_eq!(hint_lines(&app, true, GOLDEN_GLOBAL), nix);
+
+        // The global path is escaped (D273); nothing raw reaches the terminal.
+        let hint = hint_lines(&app, false, "/home/u/\u{1b}[2J.toml");
+        assert!(
+            hint.contains("append to /home/u/\\u{1b}[2J.toml:"),
+            "{hint}"
+        );
+        assert!(!hint.contains('\u{1b}'), "{hint:?}");
+    }
+
+    #[test]
+    fn managed_table() {
+        use std::path::Path;
+        let store = Path::new("/nix/store");
+        let in_store = Path::new("/nix/store/abc-config.toml");
+        let dotfiles = Path::new("/home/u/dotfiles/config.toml");
+        let lookalike = Path::new("/nix/store-other/abc-config.toml");
+        let facts = |symlink, canonical, writable| GlobalFacts {
+            symlink,
+            canonical,
+            store,
+            writable,
+        };
+        let rows: &[(&str, GlobalFacts, bool)] = &[
+            ("missing (writable)", facts(false, None, true), false),
+            ("a plain file", facts(false, Some(dotfiles), true), false),
+            (
+                "a read-only file",
+                facts(false, Some(dotfiles), false),
+                true,
+            ),
+            (
+                "a link into the store",
+                facts(true, Some(in_store), true),
+                true,
+            ),
+            (
+                "a link into dotfiles",
+                facts(true, Some(dotfiles), true),
+                false,
+            ),
+            (
+                "a link to a lookalike dir",
+                facts(true, Some(lookalike), true),
+                false,
+            ),
+            ("a dangling link", facts(true, None, true), false),
+            (
+                "a store path, not a link",
+                facts(false, Some(in_store), true),
+                false,
+            ),
+            ("a read-only link", facts(true, Some(dotfiles), false), true),
+        ];
+        for (what, f, want) in rows {
+            assert_eq!(config_is_managed(*f), *want, "{what}");
+        }
+        let other = Path::new("/home/u/scratch/store");
+        let fake = GlobalFacts {
+            store: other,
+            canonical: Some(Path::new("/home/u/scratch/store/abc-config.toml")),
+            symlink: true,
+            writable: true,
+        };
+        assert!(config_is_managed(fake), "the store_dir seam");
+    }
 
     #[test]
     fn toml_golden() {
