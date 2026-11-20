@@ -13,7 +13,7 @@ use std::hash::Hash;
 use std::path::{Path, PathBuf};
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::edit::{Splice, apply, coalesce_comments};
 #[cfg(feature = "gitlab")]
@@ -27,7 +27,9 @@ use crate::oci::registry::{Creds, RegError, RegistryClient};
 use crate::oci::{ChartRef, ImageRef};
 use crate::plugin::{DynPlugin, Finding, Selection};
 use crate::policy::own_path::OwnPathInputs;
-use crate::policy::{Decision, Location, Policy, Subject, Where, Whose};
+use crate::policy::{
+    Decision, Location, OwnPath, Policy, ProjectPath, RegistryPrefix, Subject, Where, Whose,
+};
 use crate::report::{ErrorEntry, Notice, Report, Row, Status};
 use crate::secret::{Redacted, redact};
 
@@ -769,6 +771,19 @@ impl ProjectSettings {
     }
 }
 
+/// One line about a project's derived own registry path (P §11.2, D197),
+/// printed by the front end after the project's run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustLine {
+    /// The path (`host[:port]/path`) and the step it came from (`-v` note).
+    Known { path: String, from: &'static str },
+    /// No derived path: a warning when `warn`, else a `-v` note.
+    Unknown { reason: String, warn: bool },
+}
+
+/// A derivation's memo value and its trust line.
+type Derived = (Result<RegistryPrefix, String>, TrustLine);
+
 /// Per-run context: policy, clock, the per-run memo and lazily built,
 /// feature-gated resolvers (D36). Plugins resolve only through its entry
 /// points (D38).
@@ -784,6 +799,13 @@ pub struct Ctx {
     project_hosts: Option<BTreeSet<String>>,
     /// The current project's pinning policy (P §8.9).
     policy: Arc<Policy>,
+    /// The current project's own registry path inputs (P §11.2).
+    own: OwnPathInputs,
+    /// The derived own registry path or why it is unknown: derived once
+    /// per project (D190).
+    own_path: tokio::sync::OnceCell<Result<RegistryPrefix, String>>,
+    /// Trust lines not yet taken (D197).
+    trust_lines: Mutex<Vec<TrustLine>>,
     #[cfg(any(feature = "oci", feature = "gitlab"))]
     memo: Memos,
     /// The TLS trust of every client of the run (F3), built on first use.
@@ -813,6 +835,9 @@ impl Ctx {
             moved: s.moved,
             env,
             project_hosts: None,
+            own: s.own,
+            own_path: tokio::sync::OnceCell::new(),
+            trust_lines: Mutex::default(),
             #[cfg(any(feature = "oci", feature = "gitlab"))]
             memo: Memos::default(),
             #[cfg(any(feature = "oci", feature = "gitlab"))]
@@ -836,6 +861,98 @@ impl Ctx {
         self.policy = s.policy;
         self.moved = s.moved;
         self.project_hosts = Some(s.hosts.iter().map(|h| normalise_host(h)).collect());
+        self.own = s.own;
+        self.own_path = tokio::sync::OnceCell::new();
+    }
+
+    /// The current project's derived own registry path (P §11.2, D195).
+    #[allow(dead_code)] // `whose` reads it from M-C.T31b
+    async fn derived(&self) -> Option<&RegistryPrefix> {
+        self.derivation().await.as_ref().ok()
+    }
+
+    /// The memo of [`Ctx::derive`]: one derivation and one trust line per
+    /// project.
+    async fn derivation(&self) -> &Result<RegistryPrefix, String> {
+        self.own_path.get_or_init(|| self.derive()).await
+    }
+
+    /// [`derive_own_path`](crate::policy::derive_own_path) with step 3's
+    /// projects-API read; records the outcome's trust line.
+    async fn derive(&self) -> Result<RegistryPrefix, String> {
+        let (outcome, line) = match crate::policy::derive_own_path(&self.own) {
+            OwnPath::Known { prefix, from } => known_line(prefix, from),
+            OwnPath::Unknown { reason, warn } => unknown_line(reason, warn),
+            OwnPath::Ask { addr, project } => self.ask(&addr, &project).await,
+        };
+        self.trust_lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(line);
+        outcome
+    }
+
+    /// Step 3: one redirect-free projects-API read at the configured
+    /// address `addr` with the token bound to it (D196, D211), mapped per
+    /// §F.8; a returned prefix must be a registry path (L11).
+    #[cfg(feature = "gitlab")]
+    async fn ask(&self, addr: &str, project: &ProjectPath) -> Derived {
+        use crate::gitlab::ProjectLookup;
+        let (token, job) = self.env.gitlab.auth_for(addr).into_parts();
+        let client = self
+            .tls()
+            .and_then(|tls| GitLabClient::remote_read(self.gitlab_base(addr), token, job, tls));
+        let lookup = match client {
+            Ok(c) => {
+                let c = c
+                    .with_net(self.env.net.clone())
+                    .with_limits(self.env.limits);
+                c.project_registry_prefix(project).await
+            }
+            Err(e) => ProjectLookup::Failed(crate::term::escape(&e).into_owned()),
+        };
+        match lookup {
+            ProjectLookup::Prefix(s) => {
+                match RegistryPrefix::parse_entry(&s.to_ascii_lowercase()) {
+                    Ok(p) if p.path.is_some() => known_line(p, "projects API"),
+                    _ => unknown_line("the projects API returned an invalid path".into(), true),
+                }
+            }
+            ProjectLookup::NoRegistry => {
+                unknown_line("the project has no container registry".into(), true)
+            }
+            ProjectLookup::Moved => unknown_line("project moved".into(), false),
+            ProjectLookup::Status(c) => {
+                unknown_line(format!("projects API answered HTTP {c}"), true)
+            }
+            ProjectLookup::Failed(e) => unknown_line(format!("projects API failed: {e}"), true),
+        }
+    }
+
+    /// Without the `gitlab` feature a projects-API read counts as off (D213).
+    #[cfg(not(feature = "gitlab"))]
+    async fn ask(&self, _addr: &str, _project: &ProjectPath) -> Derived {
+        let reason = "own-path-api: not built without the gitlab-ci plugin";
+        unknown_line(reason.into(), false)
+    }
+
+    /// The current project's derived own registry path (`host[:port]/path`)
+    /// or why it is unknown: the public probe of the memo.
+    pub async fn own_registry_path(&self) -> Result<String, String> {
+        self.derivation()
+            .await
+            .as_ref()
+            .map(prefix_text)
+            .map_err(String::clone)
+    }
+
+    /// The trust lines recorded since the last call (D197).
+    pub fn take_trust_lines(&self) -> Vec<TrustLine> {
+        let mut lines = self
+            .trust_lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *lines)
     }
 
     /// Replace the policy (rules and trust under test).
@@ -1459,6 +1576,26 @@ fn mark_invalid(findings: &mut [Finding], text: &str) {
             unresolve(f, if invalid { INVALID } else { OVERLAP });
         }
     }
+}
+
+fn known_line(prefix: RegistryPrefix, from: &'static str) -> Derived {
+    let path = prefix_text(&prefix);
+    (Ok(prefix), TrustLine::Known { path, from })
+}
+
+fn unknown_line(reason: String, warn: bool) -> Derived {
+    (Err(reason.clone()), TrustLine::Unknown { reason, warn })
+}
+
+/// A registry prefix as `host[:port][/path]`.
+fn prefix_text(p: &RegistryPrefix) -> String {
+    let port = p.port.map(|n| format!(":{n}")).unwrap_or_default();
+    let path = p
+        .path
+        .as_deref()
+        .map(|s| format!("/{s}"))
+        .unwrap_or_default();
+    format!("{}{port}{path}", p.host)
 }
 
 /// `f` becomes `unresolved (reason)`: no new value, edits, follow-up or
@@ -3112,5 +3249,44 @@ mod tests {
             ResolverEnv::from_vars(&vars, None, BTreeSet::new()).map(|e| e.gitlab),
             want
         );
+    }
+}
+
+#[cfg(all(test, not(feature = "gitlab")))]
+mod own_path_tests {
+    use super::*;
+    use crate::git::Remote;
+    use crate::policy::RemoteReads;
+
+    /// D213, review M5: inputs that derive a projects-API read are a note
+    /// without the `gitlab` feature, never a request or a warning.
+    #[tokio::test]
+    async fn own_path_api_not_built() {
+        let own = OwnPathInputs {
+            origin: Some(Remote {
+                host: "gitlab.example.com".into(),
+                port: None,
+                path: "group/app".into(),
+            }),
+            primary: "gitlab.example.com".into(),
+            remote_reads: RemoteReads {
+                hosts: BTreeMap::from([("gitlab.example.com".into(), None)]),
+            },
+            own_path_api: true,
+            api_built: true,
+            ..OwnPathInputs::default()
+        };
+        let s = ProjectSettings {
+            own,
+            ..ProjectSettings::for_tests(UpdatePolicy::for_tests())
+        };
+        let ctx = Ctx::for_run(s, 0, ResolverEnv::default());
+        let reason = "own-path-api: not built without the gitlab-ci plugin";
+        assert_eq!(ctx.own_registry_path().await, Err(reason.to_string()));
+        let note = TrustLine::Unknown {
+            reason: reason.to_string(),
+            warn: false,
+        };
+        assert_eq!(ctx.take_trust_lines(), vec![note]);
     }
 }
