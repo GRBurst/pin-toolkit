@@ -63,7 +63,7 @@ impl Project {
     }
 }
 
-/// T38 M2: the warning of a project whose origin was not read (its
+/// T38 M2, L2: the warning of a project whose origin was not read (its
 /// display escaped; no value), or nothing.
 pub fn origin_warning(project: &Project) -> String {
     let Some(refused) = project.origin_refused else {
@@ -71,6 +71,8 @@ pub fn origin_warning(project: &Project) -> String {
     };
     let why = match refused {
         Refused::Untrusted => "its git directory is not owned by you or root",
+        Refused::NotRegular => "a git file (.git, commondir or config) is not a regular file",
+        Refused::TooLarge => "a git file (.git, commondir or config) is larger than 1 MiB",
     };
     format!(
         "pin-toolkit: warning: project {}: {why}; origin not read (no own registry path)\n",

@@ -85,7 +85,15 @@ pub fn parse_remote_url(url: &str) -> Option<Remote> {
 pub enum Refused {
     /// The caller's `trusted` refused a git directory it comes through.
     Untrusted,
+    /// A git file of it (`.git`, `commondir`, `config`) is not a regular
+    /// file (a FIFO, a device; T38 L2).
+    NotRegular,
+    /// A git file of it is larger than [`GIT_FILE_CAP`] (T38 L2).
+    TooLarge,
 }
+
+/// The most bytes a git file read for the origin may hold (T38 L2).
+pub const GIT_FILE_CAP: u64 = 1 << 20;
 
 /// The `origin` remote of the repository at `root` (V VD24), read from the
 /// git config files only (no `git` call): `.git/config`, or for a worktree
@@ -94,9 +102,10 @@ pub enum Refused {
 /// The config is read only when `trusted` accepts every git directory it
 /// comes through (the `.git` entry; behind a `.git` file also the gitdir
 /// and the common dir): else [`Refused::Untrusted`] (T38 M2, D182, like
-/// git's `safe.directory`). No config file: `Ok(None)`, nothing refused.
+/// git's `safe.directory`). Each git file is read capped (`read_capped`,
+/// T38 L2). No config file: `Ok(None)`, nothing refused.
 pub fn origin(root: &Path, trusted: impl Fn(&Path) -> bool) -> Result<Option<Remote>, Refused> {
-    let Some((dirs, config)) = config_path(root) else {
+    let Some((dirs, config)) = config_path(root)? else {
         return Ok(None);
     };
     if !config.exists() {
@@ -105,32 +114,73 @@ pub fn origin(root: &Path, trusted: impl Fn(&Path) -> bool) -> Result<Option<Rem
     if !dirs.iter().all(|d| trusted(d)) {
         return Err(Refused::Untrusted);
     }
-    let Ok(text) = std::fs::read_to_string(config) else {
-        return Ok(None);
-    };
-    Ok(origin_url(&text).and_then(|url| parse_remote_url(&url)))
+    let text = read_capped(&config)?;
+    Ok(text.and_then(|t| parse_remote_url(&origin_url(&t)?)))
 }
 
 /// The git directories the config comes through and the config file:
 /// `.git`; or the `.git` file, the `gitdir:` it names and that dir's
 /// `commondir` (the gitdir itself without one).
-fn config_path(root: &Path) -> Option<(Vec<PathBuf>, PathBuf)> {
+fn config_path(root: &Path) -> Result<Option<(Vec<PathBuf>, PathBuf)>, Refused> {
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
         let config = dot_git.join("config");
-        return Some((vec![dot_git], config));
+        return Ok(Some((vec![dot_git], config)));
     }
-    let text = std::fs::read_to_string(&dot_git).ok()?;
-    let gitdir = root.join(text.lines().next()?.strip_prefix("gitdir:")?.trim());
+    let Some(text) = read_capped(&dot_git)? else {
+        return Ok(None);
+    };
+    let first = text.lines().next().and_then(|l| l.strip_prefix("gitdir:"));
+    let Some(gitdir) = first.map(|g| root.join(g.trim())) else {
+        return Ok(None);
+    };
     if !gitdir.is_dir() {
-        return None;
+        return Ok(None);
     }
     let mut dirs = vec![dot_git, gitdir.clone()];
-    if let Ok(common) = std::fs::read_to_string(gitdir.join("commondir")) {
+    if let Some(common) = read_capped(&gitdir.join("commondir"))? {
         dirs.push(gitdir.join(common.trim()));
     }
-    let config = dirs.last()?.join("config");
-    Some((dirs, config))
+    let config = dirs.last().map(|d| d.join("config"));
+    Ok(config.map(|c| (dirs, c)))
+}
+
+/// The text of the git file `path` through one open handle whose own
+/// metadata (`fstat`) shows a regular file of at most [`GIT_FILE_CAP`]
+/// bytes, read through a cap (T38 L2). A path that is not a regular file
+/// (a FIFO, a device, also behind a symlink) is refused before the open,
+/// which would block on a FIFO. Missing, unreadable or not UTF-8:
+/// `Ok(None)`, as before.
+fn read_capped(path: &Path) -> Result<Option<String>, Refused> {
+    use std::io::Read;
+    let regular = |m: &std::fs::Metadata| {
+        if !m.is_file() {
+            Err(Refused::NotRegular)
+        } else if m.len() > GIT_FILE_CAP {
+            Err(Refused::TooLarge)
+        } else {
+            Ok(())
+        }
+    };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(None);
+    };
+    regular(&meta)?;
+    let Ok(file) = std::fs::File::open(path) else {
+        return Ok(None);
+    };
+    let Ok(meta) = file.metadata() else {
+        return Ok(None);
+    };
+    regular(&meta)?;
+    let mut bytes = Vec::new();
+    if file.take(GIT_FILE_CAP + 1).read_to_end(&mut bytes).is_err() {
+        return Ok(None);
+    }
+    if bytes.len() as u64 > GIT_FILE_CAP {
+        return Err(Refused::TooLarge);
+    }
+    Ok(String::from_utf8(bytes).ok())
 }
 
 /// The first `url` of the `[remote "origin"]` section (key case-insensitive,
@@ -417,6 +467,69 @@ mod tests {
         std::fs::create_dir_all(empty.join(".git")).unwrap();
         assert_eq!(super::origin(&empty, |_| false), Ok(None));
         for dir in [plain, wt, empty] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// T38 L2: every git file of the origin read (`.git` file, `commondir`,
+    /// `config`) is one regular file of at most [`GIT_FILE_CAP`] bytes; a
+    /// device or FIFO is refused without blocking, a larger file too; a
+    /// symlink to a regular file still reads.
+    #[cfg(unix)]
+    #[test]
+    fn origin_reads_capped_regular_files() {
+        let want = remote("gitlab.example.com", None, "Group/App");
+        let read = |root: &Path| super::origin(root, |_| true);
+        let big = format!("{ORIGIN}#{}\n", "x".repeat(GIT_FILE_CAP as usize));
+
+        let large = tmp("cap-config");
+        write(&large.join(".git/config"), &big);
+        assert_eq!(read(&large), Err(Refused::TooLarge));
+        write(&large.join(".git/config"), &big[..GIT_FILE_CAP as usize]);
+        assert_eq!(read(&large), Ok(want.clone()));
+
+        let device = tmp("cap-device");
+        std::fs::create_dir_all(device.join(".git")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", device.join(".git/config")).unwrap();
+        assert_eq!(read(&device), Err(Refused::NotRegular));
+
+        let linked = tmp("cap-linked");
+        write(&linked.join("real-config"), ORIGIN);
+        std::fs::create_dir_all(linked.join(".git")).unwrap();
+        std::os::unix::fs::symlink(linked.join("real-config"), linked.join(".git/config")).unwrap();
+        assert_eq!(read(&linked), Ok(want.clone()));
+
+        let wt = tmp("cap-worktree");
+        write(&wt.join("main/.git/config"), ORIGIN);
+        write(&wt.join("main/.git/worktrees/wt/commondir"), "../..\n");
+        let pointer = format!(
+            "gitdir: ../main/.git/worktrees/wt\n#{}",
+            "x".repeat(1 << 20)
+        );
+        write(&wt.join("wt/.git"), &pointer);
+        assert_eq!(read(&wt.join("wt")), Err(Refused::TooLarge));
+        write(&wt.join("wt/.git"), "gitdir: ../main/.git/worktrees/wt\n");
+        assert_eq!(read(&wt.join("wt")), Ok(want));
+
+        // A FIFO would block an open for reading until a writer comes.
+        let fifo = tmp("cap-fifo");
+        std::fs::create_dir_all(fifo.join(".git")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(fifo.join(".git/config"))
+            .status();
+        if made.is_ok_and(|s| s.success()) {
+            assert_eq!(read(&fifo), Err(Refused::NotRegular));
+            std::fs::remove_file(wt.join("main/.git/worktrees/wt/commondir")).unwrap();
+            let status = std::process::Command::new("mkfifo")
+                .arg(wt.join("main/.git/worktrees/wt/commondir"))
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(read(&wt.join("wt")), Err(Refused::NotRegular));
+        } else {
+            eprintln!("skipped: no mkfifo");
+        }
+        for dir in [large, device, linked, wt, fifo] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }

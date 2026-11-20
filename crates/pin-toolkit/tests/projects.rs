@@ -1250,6 +1250,36 @@ mod gitlab {
         assert_eq!(status(&out), "skipped", "{}", out.stdout);
     }
 
+    /// T38 L2: a git config over 1 MiB (or not a regular file) is not
+    /// read: no origin, one warning naming the project, never a value.
+    #[tokio::test]
+    async fn oversized_git_config_is_not_read() {
+        let f = start_fakes().await;
+        let image = "registry.gitlab.com/g/c/img:1.0";
+        let a = two_origins("proj-big-origin", "g/c", image, false);
+        let config = a.join("vendor/c/.git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!("#{}\n", "x".repeat(1 << 20)));
+        std::fs::write(&config, text).unwrap();
+        let out = run_group(&a, &OWN_OFF, &[], tune_gitlab_registry(&f)).await;
+        let want = "pin-toolkit: warning: project vendor/c: a git file (.git, commondir or \
+                    config) is larger than 1 MiB; origin not read (no own registry path)\n";
+        assert!(out.stderr.contains(want), "{}", out.stderr);
+        assert!(
+            !out.stderr.contains("registry.gitlab.com/g/c"),
+            "{}",
+            out.stderr
+        );
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&config).unwrap();
+            std::os::unix::fs::symlink("/dev/zero", &config).unwrap();
+            let out = run_group(&a, &OWN_OFF, &[], tune_gitlab_registry(&f)).await;
+            let want = want.replace("is larger than 1 MiB", "is not a regular file");
+            assert!(out.stderr.contains(&want), "{}", out.stderr);
+        }
+    }
+
     /// T38 M2: a worktree's `.git` file still yields its origin through
     /// the common dir; a common dir another user owns does not.
     #[tokio::test]
