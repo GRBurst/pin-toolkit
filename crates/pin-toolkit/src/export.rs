@@ -25,6 +25,7 @@ pub struct ExportEntry<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Format {
     Toml,
+    Nix,
 }
 
 /// The first header line: the entries not in the global config, or
@@ -115,6 +116,7 @@ fn header_lines(header: Header, format: Format) -> String {
     };
     let second = match format {
         Format::Toml => "# Append to that file.",
+        Format::Nix => "# A Home Manager module: save it as a file and add it to `imports`.",
     };
     format!("{first}\n{second}\n")
 }
@@ -125,8 +127,54 @@ fn header_lines(header: Header, format: Format) -> String {
 pub fn export_text(entries: &[ExportEntry], format: Format, header: Header) -> String {
     let body = match format {
         Format::Toml => toml_blocks(entries),
+        Format::Nix => nix_module(entries),
     };
     header_lines(header, format) + &body
+}
+
+/// `entries` as a Home Manager module (P §9.10 Nix golden, P8.1-8): the
+/// `allow` list, then the `deny` list (a list without entries is left
+/// out), one entry per line in [`toml_blocks`]' order, a stale entry's
+/// comment line above it. The module system concatenates the lists of
+/// several modules, so the file can sit next to a hand-written list.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn nix_module(entries: &[ExportEntry]) -> String {
+    let entries = sorted(entries);
+    let mut out = String::from("{\n");
+    for answer in [Answer::Always, Answer::Never] {
+        let group: Vec<_> = entries.iter().filter(|e| e.answer == answer).collect();
+        if group.is_empty() {
+            continue;
+        }
+        out.push_str(&format!(
+            "  programs.pin-toolkit.settings.\"repo-remote-reads\".{} = [\n",
+            list_name(answer)
+        ));
+        for e in group {
+            if e.stale {
+                out.push_str("    # root no longer exists\n");
+            }
+            out.push_str(&format!("    {}\n", nix_entry(e)));
+        }
+        out.push_str("  ];\n");
+    }
+    out.push_str("}\n");
+    out
+}
+
+/// `{ root = …; origin = …; reads = [ … ]; hosts = [ … ]; }`, empty lists
+/// left out.
+fn nix_entry(e: &ExportEntry) -> String {
+    let mut out = format!(
+        "{{ root = {}; origin = {};",
+        nix_str(&e.id.root.to_string_lossy()),
+        nix_str(&e.id.origin)
+    );
+    for (key, items) in lists(e) {
+        let items: Vec<String> = items.iter().map(|s| nix_str(s)).collect();
+        out.push_str(&format!(" {key} = [ {} ];", items.join(" ")));
+    }
+    out + " }"
 }
 
 /// `s` as a TOML basic string, quotes included: `\\ \" \b \t \n \f \r`, and
@@ -471,5 +519,184 @@ pub(crate) mod tests {
         assert_eq!(doc.lists.deny, want(Answer::Never), "{text}");
         assert!(text.contains("origin = \"\"\n"), "{text}");
         assert!(text.ends_with('\n') && !text.ends_with("\n\n"), "{text}");
+    }
+
+    #[test]
+    fn nix_golden() {
+        let o = golden_entries();
+        let header = Header::NotInConfig {
+            n: 2,
+            global: GOLDEN_GLOBAL,
+        };
+        assert_eq!(
+            export_text(&view(&o), Format::Nix, header),
+            include_str!("../tests/data/state-export.nix")
+        );
+    }
+
+    /// One `allow` entry per TRICKY root (G.4); T33 (g) imports the
+    /// fixture into Nix (plan review L7).
+    #[test]
+    fn nix_tricky_golden() {
+        let o: Vec<Owned> = TRICKY_ROOTS
+            .iter()
+            .map(|r| {
+                owned(
+                    Answer::Always,
+                    r,
+                    "gitlab.example.com/g/a",
+                    &["gitlab.example.com"],
+                )
+            })
+            .collect();
+        assert_eq!(
+            nix_module(&view(&o)),
+            include_str!("../tests/data/state-export-tricky.nix")
+        );
+    }
+
+    #[test]
+    fn nix_order_invariant() {
+        let mut o = vec![
+            owned(
+                Answer::Always,
+                "/home/u/b",
+                "gitlab.example.com/g/b",
+                &["h2.example", "h1.example"],
+            ),
+            owned(Answer::Never, "/home/u/a", "", &[]),
+            owned(
+                Answer::Always,
+                "/home/u/a",
+                "gitlab.example.com/g/a",
+                &["h1.example"],
+            ),
+        ];
+        o[1].stale = true;
+        let e = view(&o);
+        let perms = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let want = "{\n  programs.pin-toolkit.settings.\"repo-remote-reads\".allow = [\n    \
+            { root = \"/home/u/a\"; origin = \"gitlab.example.com/g/a\"; \
+            reads = [ \"own-path-api\" ]; hosts = [ \"h1.example\" ]; }\n    \
+            { root = \"/home/u/b\"; origin = \"gitlab.example.com/g/b\"; \
+            reads = [ \"own-path-api\" ]; hosts = [ \"h1.example\" \"h2.example\" ]; }\n  \
+            ];\n  programs.pin-toolkit.settings.\"repo-remote-reads\".deny = [\n    \
+            # root no longer exists\n    { root = \"/home/u/a\"; origin = \"\"; }\n  ];\n}\n";
+        for p in perms {
+            assert_eq!(nix_module(&p.map(|i| e[i])), want);
+        }
+    }
+
+    /// A Nix string at the start of `s` (test only): its value and the rest.
+    fn nix_string(s: &str) -> (String, &str) {
+        let body = s
+            .strip_prefix('"')
+            .unwrap_or_else(|| panic!("no string: {s:?}"));
+        let mut escaped = false;
+        for (i, c) in body.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => return (nix_unescape(&body[..i]), &body[i + 1..]),
+                _ => {}
+            }
+        }
+        panic!("unterminated string: {s:?}")
+    }
+
+    /// The entry line grammar `nix_module` emits (test only):
+    /// `{ root = "…"; origin = "…"; reads = [ "…" ]; hosts = [ "…" ]; }`.
+    fn nix_entry_line(line: &str) -> Parsed {
+        let mut rest = line
+            .strip_prefix("{ ")
+            .unwrap_or_else(|| panic!("{line:?}"));
+        let (mut root, mut origin, mut reads, mut hosts) = (None, None, None, None);
+        while rest != "}" {
+            let (key, after) = rest.split_once(" = ").unwrap_or_else(|| panic!("{line:?}"));
+            let value = if let Some(mut list) = after.strip_prefix("[ ") {
+                let mut items = Vec::new();
+                while !list.starts_with(']') {
+                    let (item, r) = nix_string(list);
+                    items.push(item);
+                    list = r.strip_prefix(' ').unwrap_or_else(|| panic!("{line:?}"));
+                }
+                rest = &list[1..];
+                Err(items)
+            } else {
+                let (v, r) = nix_string(after);
+                rest = r;
+                Ok(v)
+            };
+            rest = rest
+                .strip_prefix("; ")
+                .unwrap_or_else(|| panic!("{line:?}"));
+            match (key, value) {
+                ("root", Ok(v)) => root = Some(v),
+                ("origin", Ok(v)) => origin = Some(v),
+                ("reads", Err(v)) => reads = Some(v),
+                ("hosts", Err(v)) => hosts = Some(v),
+                _ => panic!("unexpected {key:?} in {line:?}"),
+            }
+        }
+        Parsed {
+            root: root.unwrap_or_else(|| panic!("no root: {line:?}")),
+            origin,
+            reads,
+            hosts,
+        }
+    }
+
+    /// `nix_module`'s output back to its lists (test only).
+    fn nix_parse(text: &str) -> Lists {
+        let mut lists = Lists::default();
+        let mut current: Option<&mut Vec<Parsed>> = None;
+        let prefix = "  programs.pin-toolkit.settings.\"repo-remote-reads\".";
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix(prefix) {
+                current = Some(match rest {
+                    "allow = [" => &mut lists.allow,
+                    "deny = [" => &mut lists.deny,
+                    _ => panic!("{line:?}"),
+                });
+            } else if let Some(entry) = line.strip_prefix("    {") {
+                let list = current.as_mut().unwrap_or_else(|| panic!("{line:?}"));
+                list.push(nix_entry_line(&format!("{{{entry}")));
+            } else {
+                let known = ["{", "}", "  ];", "    # root no longer exists"];
+                assert!(known.contains(&line) || line.starts_with("# "), "{line:?}");
+            }
+        }
+        lists
+    }
+
+    #[test]
+    fn nix_round_trip() {
+        let o = tricky_entries();
+        let e = view(&o);
+        let header = Header::All {
+            n: e.len(),
+            state: "/home/u/.local/state/pin-toolkit/remote-reads.toml",
+        };
+        let text = export_text(&e, Format::Nix, header);
+        let lists = nix_parse(&text);
+        let mut sorted = e.clone();
+        sorted.sort_by(|a, b| a.id.cmp(b.id));
+        let want = |answer: Answer| {
+            sorted
+                .iter()
+                .filter(|x| x.answer == answer)
+                .map(expected)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lists.allow, want(Answer::Always), "{text}");
+        assert_eq!(lists.deny, want(Answer::Never), "{text}");
+        assert!(text.contains("origin = \"\"; }"), "{text}");
     }
 }
