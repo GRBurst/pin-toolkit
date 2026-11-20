@@ -9,7 +9,7 @@ use pin_core::git::is_commit_sha;
 use pin_core::moved::{Move, MoveClass, MoveFamily, MovedPolicy, Verdict};
 use pin_core::plugin::{Finding, Source};
 use pin_core::policy::{Decision, Location, Style, Where};
-use pin_core::report::{Notice, Status};
+use pin_core::report::{Notice, ReasonClass, Skip, Status};
 use pin_core::run::{Ctx, Undated, UpdatePolicy};
 use pin_core::ver::age::{Pick, fill_dates, merge_release_dates, pick_dated, wants_release_dates};
 use pin_core::ver::docker;
@@ -119,7 +119,13 @@ enum RefDecision {
         note: Option<(String, Notice)>,
     },
     /// `--update` blocked (release age): `skipped (<reason>)`.
-    Skip(String),
+    Skip(Skip),
+}
+
+/// A lookup failure `e` with `prefix` in front of its text (the class is
+/// the lookup's, D218).
+fn prefixed(s: Skip, prefix: &str) -> Skip {
+    Skip::new(s.class, format!("{prefix}{}", s.text))
 }
 
 /// Q3 (D85): a comment-derived version that does not exist names the
@@ -158,11 +164,14 @@ async fn decide_ref(
     project: &str,
     full: &str,
     cur: &Current<'_>,
-) -> Result<RefDecision, String> {
+) -> Result<RefDecision, Skip> {
     let sha = ctx
         .gitlab_resolve(host, project, cur.version)
         .await
-        .map_err(|e| comment_hint(e, cur))?;
+        .map_err(|e| {
+            let s = ctx.lookup_failure(host, e);
+            Skip::new(s.class, comment_hint(s.text, cur))
+        })?;
     let full_ref = format!("{full}@{}", cur.version);
     let mv = cur.pinned.filter(|p| *p != sha).map(|old| Move {
         family: MoveFamily::Git,
@@ -176,7 +185,7 @@ async fn decide_ref(
         let tags = ctx
             .gitlab_tags(host, project)
             .await
-            .map_err(|e| format!("tag list: {e}"))?;
+            .map_err(|e| prefixed(ctx.lookup_failure(host, e), "tag list: "))?;
         let mut dated: Vec<(String, Option<i64>)> = tags
             .iter()
             .map(|t| (t.name.clone(), t.created_unix))
@@ -193,7 +202,7 @@ async fn decide_ref(
             let rel = ctx
                 .gitlab_releases(host, project)
                 .await
-                .map_err(|e| format!("releases: {e}"))?;
+                .map_err(|e| prefixed(ctx.lookup_failure(host, e), "releases: "))?;
             merge_release_dates(&mut dated, |n| rel.get(n).copied());
         }
         if update.min_age_days > 0 && update.undated == Undated::CommitDate {
@@ -210,12 +219,23 @@ async fn decide_ref(
                     .iter()
                     .find(|t| t.name == version)
                     .map(|t| t.commit.clone())
-                    .ok_or_else(|| format!("tag list: no commit for {version}"))?;
-                let note = mv.as_ref().map(|m| moved.bumped(m, &version)).transpose()?;
+                    .ok_or_else(|| {
+                        Skip::new(
+                            ReasonClass::Error,
+                            format!("tag list: no commit for {version}"),
+                        )
+                    })?;
+                let note = mv
+                    .as_ref()
+                    .map(|m| moved.bumped(m, &version))
+                    .transpose()
+                    .map_err(|e| Skip::new(ReasonClass::Moved, e))?;
                 return Ok(RefDecision::Update { version, sha, note });
             }
             // A moved current blocked by the release age: the move decides.
-            Pick::Blocked(r) if mv.is_none() => return Ok(RefDecision::Skip(r)),
+            Pick::Blocked(r) if mv.is_none() => {
+                return Ok(RefDecision::Skip(Skip::new(ReasonClass::Policy, r)));
+            }
             Pick::Blocked(_) | Pick::Keep => {}
         }
     }
@@ -223,7 +243,7 @@ async fn decide_ref(
         None if cur.pinned == Some(sha.as_str()) => RefDecision::Current,
         None => RefDecision::Pin { sha, note: None },
         Some(m) => match moved.verdict(&m) {
-            Verdict::Block(reason) => return Err(reason),
+            Verdict::Block(reason) => return Err(Skip::new(ReasonClass::Moved, reason)),
             Verdict::Repin { reason, notice } => RefDecision::Pin {
                 sha: m.new.to_string(),
                 note: Some((reason, notice)),
@@ -256,7 +276,7 @@ fn written(
         None => comment_insert(&src.lines, t.line(), t.end(), version),
     };
     if comment.is_some() && !t.comment_ok() {
-        return with(f, Status::Skipped, Some("no safe place for comment".into()));
+        return f.skipped(Skip::new(ReasonClass::Policy, "no safe place for comment"));
     }
     let new_token = requote(&src.text[t.start()..t.end()], new_value);
     f.status = status;
@@ -280,7 +300,7 @@ pub(crate) fn unsupported(
     kind: &'static str,
     reason: &'static str,
 ) -> Finding {
-    with(base(src, t, kind), Status::Skipped, Some(reason.into()))
+    base(src, t, kind).skipped(Skip::new(ReasonClass::Policy, reason))
 }
 
 /// The policy's decision for a `kind` reference to `project` on `host`
@@ -312,16 +332,17 @@ pub(crate) async fn resolve_component(
         } else {
             "unparseable reference"
         };
-        return with(f, Status::Skipped, Some(reason.into()));
+        return f.skipped(Skip::new(ReasonClass::Policy, reason));
     };
     // D208: the policy first, once host and project are known.
     let d = decide(ctx, COMPONENT, Some(&parts.host), &parts.project).await;
     if d.style == Style::Off {
-        return with(f, Status::Skipped, Some(off_reason(&d)));
+        return f.skipped(Skip::new(ReasonClass::Off, off_reason(&d)));
     }
     if !ctx.gitlab_enabled(&parts.host) {
+        // D219: the host allow-list is a trust gate.
         let reason = format!("host not enabled: {}", parts.host);
-        return with(f, Status::Skipped, Some(reason));
+        return f.skipped(Skip::new(ReasonClass::Trust, reason));
     }
     // A `$` after a literal host (`…@$CI_COMMIT_SHA`, `$[[ inputs.v ]]`):
     // no request, like `include: ref: $X` (G1 review M1).
@@ -329,13 +350,13 @@ pub(crate) async fn resolve_component(
         .iter()
         .any(|p| p.contains('$'))
     {
-        return with(f, Status::Skipped, Some("templated reference".into()));
+        return f.skipped(Skip::new(ReasonClass::Policy, "templated reference"));
     }
     let Some(cur) = current(src, t, &parts.version) else {
         return with(f, Status::Ok, None);
     };
     if cur.pinned.is_none() && is_catalog_managed(cur.version) {
-        return with(f, Status::Skipped, Some("catalog-managed version".into()));
+        return f.skipped(Skip::new(ReasonClass::Policy, "catalog-managed version"));
     }
     let full = format!("{}/{}/{}", parts.host, parts.project, parts.name);
     let at = |sha: &str| format!("{full}@{sha}");
@@ -349,9 +370,9 @@ pub(crate) async fn resolve_component(
         &cur,
     );
     match d.await {
-        Err(e) => with(f, Status::Unresolved, Some(e)),
+        Err(e) => f.unresolved(e),
         Ok(RefDecision::Current) => with(f, Status::Ok, None),
-        Ok(RefDecision::Skip(r)) => with(f, Status::Skipped, Some(r)),
+        Ok(RefDecision::Skip(s)) => f.skipped(s),
         Ok(RefDecision::Pin { sha, note }) => written(
             f,
             src,
@@ -381,19 +402,19 @@ pub(crate) async fn resolve_include(
     let f = base(src, t, INCLUDE);
     let d = decide(ctx, INCLUDE, None, project).await;
     if d.style == Style::Off {
-        return with(f, Status::Skipped, Some(off_reason(&d)));
+        return f.skipped(Skip::new(ReasonClass::Off, off_reason(&d)));
     }
     let Some(cur) = current(src, t, t.value()) else {
         return with(f, Status::Ok, None);
     };
     if cur.pinned.is_none() && cur.version.contains('$') {
-        return with(f, Status::Skipped, Some("templated reference".into()));
+        return f.skipped(Skip::new(ReasonClass::Policy, "templated reference"));
     }
     let full = format!("{}/{project}", ctx.gitlab_primary());
     match decide_ref(ctx, &d.update, &ctx.moved, None, project, &full, &cur).await {
-        Err(e) => with(f, Status::Unresolved, Some(e)),
+        Err(e) => f.unresolved(e),
         Ok(RefDecision::Current) => with(f, Status::Ok, None),
-        Ok(RefDecision::Skip(r)) => with(f, Status::Skipped, Some(r)),
+        Ok(RefDecision::Skip(s)) => f.skipped(s),
         Ok(RefDecision::Pin { sha, note }) => {
             written(f, src, t, &cur, &sha, Status::Pinned, cur.version, note)
         }

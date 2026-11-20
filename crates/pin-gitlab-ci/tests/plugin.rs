@@ -2970,3 +2970,123 @@ fn helm_kind_selects_targets() {
     assert_eq!(targets.len(), 1);
     assert!(matches!(targets[0], PinTarget::HelmOci { .. }));
 }
+
+/// VD56 / §D.2 G1–G3: each component and include row carries its class.
+#[tokio::test]
+async fn component_reason_classes() {
+    use pin_core::policy::{BaseSettings, Policy, Rule, Settings, Style, Trust};
+    use pin_core::report::ReasonClass;
+    let fakes = start_fakes().await;
+    // G-off: a catch-all `style = off` rule → off, no request.
+    let off = Rule {
+        what: None,
+        where_: None,
+        whose: None,
+        set: Settings {
+            style: Some(Style::Off),
+            ..Settings::NONE
+        },
+        key: (0, 0, 0, 0),
+        label: "pin.rules[0] in repo".into(),
+    };
+    let base = BaseSettings {
+        style: Style::Digest,
+        update: pin_core::run::UpdatePolicy::for_tests(),
+    };
+    let off_ctx = component_ctx(&fakes).with_policy(Policy::new(
+        base,
+        vec![off],
+        std::sync::Arc::new(Trust::default()),
+    ));
+    let f = resolve_one(&off_ctx, "component: gitlab.com/g/p/c@1.0.0\n").await;
+    assert_eq!(f.status, Status::Skipped, "{:?}", f.reason);
+    assert_eq!(f.reason_class, Some(ReasonClass::Off));
+
+    // G2: a `$` in the include's ref → policy.
+    let f = resolve_one(
+        &component_ctx(&fakes),
+        "include:\n  - project: g/p\n    ref: $CI_COMMIT_REF_NAME\n",
+    )
+    .await;
+    assert_eq!(f.status, Status::Skipped, "{:?}", f.reason);
+    assert_eq!(f.reason_class, Some(ReasonClass::Policy));
+
+    // G2: a component whose reference does not parse → policy.
+    let f = resolve_one(&component_ctx(&fakes), "component: gitlab.com/g/p/c\n").await;
+    assert_eq!(f.reason.as_deref(), Some("unparseable reference"));
+    assert_eq!(f.reason_class, Some(ReasonClass::Policy));
+
+    // G1: a tag that does not exist (404) → error.
+    let f = resolve_one(
+        &component_ctx(&fakes),
+        &format!("component: gitlab.com/g/missing/c@{SHA0}  # 1.0.0\n"),
+    )
+    .await;
+    assert_eq!(f.status, Status::Unresolved, "{:?}", f.reason);
+    assert_eq!(f.reason_class, Some(ReasonClass::Error));
+
+    // G1: `--update` with a failing tag list → error (`tag list: …`).
+    let f = resolve_one(
+        &update_ctx(&fakes, false),
+        "component: gitlab.com/g/broken/c@1.0.0\n",
+    )
+    .await;
+    assert_eq!(f.status, Status::Unresolved, "{:?}", f.reason);
+    assert_eq!(f.reason_class, Some(ReasonClass::Error));
+
+    // G1 (PT-V14): a blocked moved exact tag → moved.
+    let f = resolve_one(&update_ctx(&fakes, false), &moved_component()).await;
+    assert_eq!(f.status, Status::Unresolved, "{:?}", f.reason);
+    assert_eq!(f.reason_class, Some(ReasonClass::Moved));
+
+    // G2: the release age blocks the bump → policy.
+    let f = resolve_one(
+        &age_ctx(&fakes, 14, AgePolicy::Block, "gitlab.com"),
+        "component: gitlab.com/g/light/c@1.0.0\n",
+    )
+    .await;
+    assert_eq!(f.status, Status::Skipped, "{:?}", f.reason);
+    assert_eq!(f.reason_class, Some(ReasonClass::Policy));
+
+    // G3: a host the allow-list does not enable → trust (D219).
+    let f = resolve_one(
+        &component_ctx(&fakes),
+        "component: example.org/g/p/c@1.0.0\n",
+    )
+    .await;
+    assert_eq!(f.reason.as_deref(), Some("host not enabled: example.org"));
+    assert_eq!(f.reason_class, Some(ReasonClass::Trust));
+
+    // G1 + D45: an anonymous non-primary host's failed tag lookup keeps the
+    // D45 text and class trust.
+    let mut env = pin_core::run::ResolverEnv::default();
+    env.gitlab.primary = "gitlab.com".into();
+    env.gitlab.hosts = std::collections::BTreeSet::from(["other.example".to_string()]);
+    env.base_urls
+        .gitlab
+        .insert("other.example".into(), fakes.gitlab.uri());
+    let ctx = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, env);
+    let f = resolve_one(&ctx, "component: other.example/g/missing/c@9.9.9\n").await;
+    assert_eq!(f.status, Status::Unresolved, "{:?}", f.reason);
+    assert!(
+        f.reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("other.example: not trusted for credentials")),
+        "{:?}",
+        f.reason
+    );
+    assert_eq!(f.reason_class, Some(ReasonClass::Trust));
+
+    // G1: a failing release list under `--update` + release age → error.
+    let ctx = dates_ctx(&fakes, 14, AgePolicy::Allow, true, Undated::Unknown, true);
+    let f = resolve_one(&ctx, "component: gitlab.com/g/brokenrel/c@1.0.0\n").await;
+    assert_eq!(f.status, Status::Unresolved, "{:?}", f.reason);
+    assert!(
+        f.reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("releases: ")),
+        "{:?}",
+        f.reason
+    );
+    assert_eq!(f.reason_class, Some(ReasonClass::Error));
+}
