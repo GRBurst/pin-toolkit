@@ -1162,7 +1162,14 @@ fn owner(p: &Process, path: &Path, real: impl FnOnce() -> Owner) -> Owner {
 /// `safe.directory`, CVE-2022-24765).
 fn owner_checked(p: &Process, root: &Path) -> bool {
     let git = root.join(".git");
-    !(git.exists() && owner(p, &git, || entry_owner(&git)).trusted())
+    !(git.exists() && git_trusted(p, &git))
+}
+
+/// Whether the git directory entry `dir` (a `.git` entry, a worktree's
+/// gitdir or common dir) is the current user's or root's, through the
+/// owner seam (D182; T38 M2: the origin is read only then).
+pub fn git_trusted(p: &Process, dir: &Path) -> bool {
+    owner(p, dir, || entry_owner(dir)).trusted()
 }
 
 /// One project's configuration: the run-level layers of `run` with the

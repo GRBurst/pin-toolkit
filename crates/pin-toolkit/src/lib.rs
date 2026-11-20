@@ -206,7 +206,7 @@ async fn run_mode(
     let run_cfg = config::load_run(p, cli)?;
     let run_eff = run_cfg.eff();
     let start = Project::new(
-        &p.cwd,
+        p,
         root.clone(),
         config::load_project(p, &run_cfg, &root, cli),
     );
@@ -265,11 +265,13 @@ async fn run_mode(
             .push_str(&format!("pin-toolkit: warning: {}\n", escape(w)));
     }
     let projects = projects::collect(p, cli, &run_cfg, start, found.files);
-    // D178: once per project, after the walk warnings.
+    // D178: once per project, after the walk warnings; then an origin
+    // not read (T38 M2).
     for project in &projects {
         if let Ok(loaded) = &project.loaded {
             out.stderr.push_str(&foreign_warning(loaded));
         }
+        out.stderr.push_str(&projects::origin_warning(project));
     }
     out.stderr.push_str(&projects::gitignore_warnings(
         &projects,

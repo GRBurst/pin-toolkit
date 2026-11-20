@@ -1162,6 +1162,122 @@ mod gitlab {
         }
     }
 
+    /// `vendor/c` and everything below it another user's, the rest yours.
+    fn foreign_c(path: &Path) -> Owner {
+        if path.to_string_lossy().contains("vendor/c") {
+            Owner::Other
+        } else {
+            Owner::CurrentUser
+        }
+    }
+
+    /// The resolvers of a run at `f`, `registry.gitlab.com` included.
+    fn tune_gitlab_registry(f: &Fakes) -> impl FnOnce(&mut ResolverEnv) + use<> {
+        let (base, registry) = (tune(f), f.registry.uri());
+        move |env| {
+            base(env);
+            let hosts = &mut env.base_urls.registry;
+            hosts.insert("registry.gitlab.com".into(), registry);
+        }
+    }
+
+    const OWN_OFF: [&str; 6] = [
+        "pin-toolkit",
+        "--json",
+        "--dry-run",
+        "--pin",
+        "own=off",
+        "-v",
+    ];
+
+    /// The T38 M2 warning of project `display`.
+    fn origin_untrusted(display: &str) -> String {
+        format!(
+            "pin-toolkit: warning: project {display}: its git directory is not owned by you \
+             or root; origin not read (no own registry path)\n"
+        )
+    }
+
+    /// Repo a (origin `g/a`) with the nested repo `vendor/c` (origin
+    /// `gitlab.com/{c_path}`), whose CI file names `image`; `vendor/c/.git`
+    /// a directory, or a worktree's `.git` file when `worktree`.
+    fn two_origins(name: &str, c_path: &str, image: &str, worktree: bool) -> std::path::PathBuf {
+        let a = repo(name);
+        support::origin(&a, "https://gitlab.com/g/a.git");
+        let url = format!("https://gitlab.com/{c_path}.git");
+        if worktree {
+            let store = a.join("store");
+            support::origin(&store, &url);
+            write(&store, ".git/worktrees/c/commondir", "../..\n");
+            write(
+                &a,
+                "vendor/c/.git",
+                "gitdir: ../../store/.git/worktrees/c\n",
+            );
+        } else {
+            support::origin(&a.join("vendor/c"), &url);
+        }
+        write(&a, "vendor/c/.gitlab-ci.yml", &format!("image: {image}\n"));
+        a
+    }
+
+    /// T38 M2 (security review probe t38-foreign; D182, git's
+    /// `safe.directory`): the origin of a checkout whose `.git` another
+    /// user owns is not read: no own registry path comes from it, its image
+    /// stays third-party (pinned under `--pin own=off`), one warning names
+    /// the project, never the origin. Yours, the same tree derives it.
+    #[tokio::test]
+    async fn foreign_git_origin_is_not_read() {
+        let f = start_fakes().await;
+        let evil = "registry.gitlab.com/evil/x/img:1.0";
+        let a = two_origins("proj-foreign-origin", "evil/x", evil, false);
+        let note = "note: own registry path of vendor/c: registry.gitlab.com/evil/x";
+        let status = |out: &pin_toolkit::Output| {
+            let rows = rows_of(&json(out), "vendor/c/.gitlab-ci.yml");
+            rows[0][2].as_str().unwrap().to_string()
+        };
+        let out = run_group_seamed(&a, &OWN_OFF, &[], tune_gitlab_registry(&f), foreign_c).await;
+        assert!(
+            out.stderr.contains(&origin_untrusted("vendor/c")),
+            "{}",
+            out.stderr
+        );
+        assert!(!out.stderr.contains("evil"), "{}", out.stderr);
+        assert_ne!(status(&out), "skipped", "{}", out.stdout);
+        let out = run_group(&a, &OWN_OFF, &[], tune_gitlab_registry(&f)).await;
+        assert!(out.stderr.contains(note), "{}", out.stderr);
+        assert!(!out.stderr.contains("not owned"), "{}", out.stderr);
+        assert_eq!(status(&out), "skipped", "{}", out.stdout);
+    }
+
+    /// T38 M2: a worktree's `.git` file still yields its origin through
+    /// the common dir; a common dir another user owns does not.
+    #[tokio::test]
+    async fn worktree_origin_needs_a_trusted_common_dir() {
+        let f = start_fakes().await;
+        let image = "registry.gitlab.com/g/c/img:1.0";
+        let a = two_origins("proj-worktree-origin", "g/c", image, true);
+        let note = "pin-toolkit: note: own registry path of vendor/c: registry.gitlab.com/g/c \
+                    (from gitlab.com)\n";
+        let out = run_group(&a, &OWN_OFF, &[], tune_gitlab_registry(&f)).await;
+        assert!(out.stderr.contains(note), "{}", out.stderr);
+        let foreign_store = |path: &Path| {
+            if path.to_string_lossy().contains("store") {
+                Owner::Other
+            } else {
+                Owner::CurrentUser
+            }
+        };
+        let out =
+            run_group_seamed(&a, &OWN_OFF, &[], tune_gitlab_registry(&f), foreign_store).await;
+        assert!(
+            out.stderr.contains(&origin_untrusted("vendor/c")),
+            "{}",
+            out.stderr
+        );
+        assert!(!out.stderr.contains(note), "{}", out.stderr);
+    }
+
     /// PT-P4 (P §5.1, PD1): a `.git` FILE (`gitdir: …`, a worktree or
     /// submodule) makes its folder a project: its own `.gitlab/ci` glob
     /// matches relative to b.

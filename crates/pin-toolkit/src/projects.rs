@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use globset::GlobSet;
-use pin_core::git::{self, Remote};
+use pin_core::git::{self, Refused, Remote};
 use pin_core::keys;
 use pin_core::moved::MovedPolicy;
 use pin_core::policy::{CiVars, OwnPath, OwnPathInputs, Policy, Trust, derive_own_path};
@@ -39,19 +39,43 @@ pub struct Project {
     /// The `origin` remote of its repository, read from files before any
     /// network (P §11.2); `None` for a loose folder.
     pub origin: Option<Remote>,
+    /// Why its origin was not read (T38 M2): a warning, no origin.
+    pub origin_refused: Option<Refused>,
 }
 
 impl Project {
-    /// A project without inputs yet; `display` = [`walk::shown`] of `root`.
-    pub fn new(cwd: &Path, root: PathBuf, loaded: Result<Loaded, ErrorEntry>) -> Self {
+    /// A project without inputs yet; `display` = [`walk::shown`] of `root`
+    /// from the cwd. Its origin is read only through git directories the
+    /// current user or root owns ([`config::git_trusted`], D182).
+    pub fn new(p: &Process, root: PathBuf, loaded: Result<Loaded, ErrorEntry>) -> Self {
+        let (origin, origin_refused) = match git::origin(&root, |d| config::git_trusted(p, d)) {
+            Ok(origin) => (origin, None),
+            Err(refused) => (None, Some(refused)),
+        };
         Self {
-            display: walk::shown(cwd, &root),
-            origin: git::origin(&root),
+            display: walk::shown(&p.cwd, &root),
+            origin,
+            origin_refused,
             root,
             inputs: Vec::new(),
             loaded,
         }
     }
+}
+
+/// T38 M2: the warning of a project whose origin was not read (its
+/// display escaped; no value), or nothing.
+pub fn origin_warning(project: &Project) -> String {
+    let Some(refused) = project.origin_refused else {
+        return String::new();
+    };
+    let why = match refused {
+        Refused::Untrusted => "its git directory is not owned by you or root",
+    };
+    format!(
+        "pin-toolkit: warning: project {}: {why}; origin not read (no own registry path)\n",
+        escape(&project.display)
+    )
 }
 
 /// The run-level inputs of every project's trust (M-C.T34): the run's
@@ -147,7 +171,7 @@ pub fn collect(
         let i = *index.entry(input.project.clone()).or_insert_with(|| {
             let root = input.project.clone();
             let loaded = config::load_project(p, run, &root, cli);
-            projects.push(Project::new(&p.cwd, root, loaded));
+            projects.push(Project::new(p, root, loaded));
             projects.len() - 1
         });
         projects[i].inputs.push(input);
@@ -513,7 +537,7 @@ mod tests {
         let run = load_run(&p, &cli).unwrap();
         let below = walk::git_root_below(cwd, Some(g), |x| x.exists());
         let root = walk::normalize(&below.unwrap_or_else(|| cwd.to_path_buf()));
-        let start = Project::new(cwd, root.clone(), load_project(&p, &run, &root, &cli));
+        let start = Project::new(&p, root.clone(), load_project(&p, &run, &root, &cli));
         let found = walk::inputs_in(cwd, &root, cli.paths(), WalkOpts::default(), Some(g));
         let inputs = found.files.clone();
         (inputs, collect(&p, &cli, &run, start, found.files))

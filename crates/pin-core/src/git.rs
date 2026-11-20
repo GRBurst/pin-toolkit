@@ -80,27 +80,57 @@ pub fn parse_remote_url(url: &str) -> Option<Remote> {
     })
 }
 
+/// Why the origin of a repository was not read (T38 M2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The caller's `trusted` refused a git directory it comes through.
+    Untrusted,
+}
+
 /// The `origin` remote of the repository at `root` (V VD24), read from the
 /// git config files only (no `git` call): `.git/config`, or for a worktree
 /// the common dir behind the `.git` file's `gitdir:` (absolute or relative
 /// to `root`) and its `commondir`. No `include`/`insteadOf` handling.
-pub fn origin(root: &Path) -> Option<Remote> {
-    let config = std::fs::read_to_string(config_dir(root)?.join("config")).ok()?;
-    parse_remote_url(&origin_url(&config)?)
+/// The config is read only when `trusted` accepts every git directory it
+/// comes through (the `.git` entry; behind a `.git` file also the gitdir
+/// and the common dir): else [`Refused::Untrusted`] (T38 M2, D182, like
+/// git's `safe.directory`). No config file: `Ok(None)`, nothing refused.
+pub fn origin(root: &Path, trusted: impl Fn(&Path) -> bool) -> Result<Option<Remote>, Refused> {
+    let Some((dirs, config)) = config_path(root) else {
+        return Ok(None);
+    };
+    if !config.exists() {
+        return Ok(None);
+    }
+    if !dirs.iter().all(|d| trusted(d)) {
+        return Err(Refused::Untrusted);
+    }
+    let Ok(text) = std::fs::read_to_string(config) else {
+        return Ok(None);
+    };
+    Ok(origin_url(&text).and_then(|url| parse_remote_url(&url)))
 }
 
-/// `.git`, or the `gitdir:` of a `.git` file followed by its `commondir`.
-fn config_dir(root: &Path) -> Option<PathBuf> {
+/// The git directories the config comes through and the config file:
+/// `.git`; or the `.git` file, the `gitdir:` it names and that dir's
+/// `commondir` (the gitdir itself without one).
+fn config_path(root: &Path) -> Option<(Vec<PathBuf>, PathBuf)> {
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
-        return Some(dot_git);
+        let config = dot_git.join("config");
+        return Some((vec![dot_git], config));
     }
     let text = std::fs::read_to_string(&dot_git).ok()?;
     let gitdir = root.join(text.lines().next()?.strip_prefix("gitdir:")?.trim());
-    match std::fs::read_to_string(gitdir.join("commondir")) {
-        Ok(common) => Some(gitdir.join(common.trim())),
-        Err(_) => Some(gitdir),
+    if !gitdir.is_dir() {
+        return None;
     }
+    let mut dirs = vec![dot_git, gitdir.clone()];
+    if let Ok(common) = std::fs::read_to_string(gitdir.join("commondir")) {
+        dirs.push(gitdir.join(common.trim()));
+    }
+    let config = dirs.last()?.join("config");
+    Some((dirs, config))
 }
 
 /// The first `url` of the `[remote "origin"]` section (key case-insensitive,
@@ -270,6 +300,11 @@ mod tests {
 
     const ORIGIN: &str = "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://gitlab.example.com/Group/App.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
 
+    /// [`super::origin`] with every directory trusted.
+    fn origin(root: &Path) -> Option<Remote> {
+        super::origin(root, |_| true).ok().flatten()
+    }
+
     #[test]
     fn origin_reads_git_config() {
         let want = remote("gitlab.example.com", None, "Group/App");
@@ -337,6 +372,51 @@ mod tests {
         for dir in [
             plain, upstream, quoted, relative, absolute, submodule, cased, none,
         ] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// T38 M2 (D182, like git's `safe.directory`): the origin is read only
+    /// when `trusted` accepts the `.git` entry and, behind a `.git` file,
+    /// its gitdir and common dir; a `.git` without a config file has no
+    /// origin to refuse.
+    #[test]
+    fn origin_needs_trusted_git_dirs() {
+        use std::cell::RefCell;
+        let want = remote("gitlab.example.com", None, "Group/App");
+        let checked = |root: &Path| {
+            let seen = RefCell::new(vec![]);
+            let found = super::origin(root, |d| {
+                seen.borrow_mut().push(d.to_path_buf());
+                true
+            });
+            (found, seen.into_inner())
+        };
+        let plain = tmp("trust-plain");
+        write(&plain.join(".git/config"), ORIGIN);
+        assert_eq!(super::origin(&plain, |_| false), Err(Refused::Untrusted));
+        assert_eq!(
+            checked(&plain),
+            (Ok(want.clone()), vec![plain.join(".git")])
+        );
+
+        let wt = tmp("trust-worktree");
+        write(&wt.join("main/.git/config"), ORIGIN);
+        write(&wt.join("main/.git/worktrees/wt/commondir"), "../..\n");
+        write(&wt.join("wt/.git"), "gitdir: ../main/.git/worktrees/wt\n");
+        let root = wt.join("wt");
+        let gitdir = root.join("../main/.git/worktrees/wt");
+        let dirs = vec![root.join(".git"), gitdir.clone(), gitdir.join("../..")];
+        assert_eq!(checked(&root), (Ok(want), dirs.clone()));
+        for refused in &dirs {
+            let read = super::origin(&root, |d| d != refused);
+            assert_eq!(read, Err(Refused::Untrusted), "{}", refused.display());
+        }
+
+        let empty = tmp("trust-empty");
+        std::fs::create_dir_all(empty.join(".git")).unwrap();
+        assert_eq!(super::origin(&empty, |_| false), Ok(None));
+        for dir in [plain, wt, empty] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
