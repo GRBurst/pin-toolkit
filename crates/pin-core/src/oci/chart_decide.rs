@@ -7,6 +7,7 @@ use crate::moved::{Move, MoveClass, MoveFamily, Verdict};
 use crate::oci::ChartRef;
 use crate::oci::chart::{chart_versions, highest_stable, stable_versions, tag_of, version_of};
 use crate::oci::registry::RegError;
+use crate::policy::{Decision, Style};
 use crate::report::Notice;
 use crate::run::{AgePolicy, Ctx};
 use crate::ver::docker;
@@ -41,17 +42,20 @@ fn inner(e: RegError) -> String {
     }
 }
 
-/// Decide the chart `c`. `tag` = the OCI tag to resolve (the reference tag
-/// verbatim, or `tag_of(--version)`), `None` = tagless. Precondition (the
-/// caller): no `$`, no range, tag and `--version` agree. `Err` is the exact
+/// Decide the chart `c` under `d` (its update settings; `style = off` →
+/// `Skip("pinning off by {rule}")`, no request). `tag` = the OCI tag to
+/// resolve (the reference tag verbatim, or `tag_of(--version)`), `None` =
+/// tagless. Precondition (the caller): no `$`, no range, tag and `--version`
+/// agree. `Err` is the exact
 /// `unresolved` reason: digest errors report the inner message, tag-list
 /// errors read `tag list: {e}`.
 pub async fn decide_chart(
     ctx: &Ctx,
     c: &ChartRef,
     tag: Option<&str>,
+    d: &Decision,
 ) -> Result<ChartDecision, String> {
-    decide_with(ctx, c, tag, true).await
+    decide_with(ctx, c, tag, d, true).await
 }
 
 /// As `decide_chart`, but never a bump: the pin of the current version, with
@@ -61,16 +65,21 @@ pub async fn decide_chart_pin(
     ctx: &Ctx,
     c: &ChartRef,
     tag: Option<&str>,
+    d: &Decision,
 ) -> Result<ChartDecision, String> {
-    decide_with(ctx, c, tag, false).await
+    decide_with(ctx, c, tag, d, false).await
 }
 
 async fn decide_with(
     ctx: &Ctx,
     c: &ChartRef,
     tag: Option<&str>,
+    d: &Decision,
     may_bump: bool,
 ) -> Result<ChartDecision, String> {
+    if d.style == Style::Off {
+        return Ok(ChartDecision::Skip(format!("pinning off by {}", d.rule)));
+    }
     let Some(tag) = tag else {
         return tagless(ctx, c).await;
     };
@@ -93,20 +102,19 @@ async fn decide_with(
             old,
             new: &digest,
         });
-    if may_bump && ctx.update.enabled && docker::parse(&version).is_some() {
+    if may_bump && d.update.enabled && docker::parse(&version).is_some() {
         let tags = ctx
             .oci_tags(&c.image_ref(None))
             .await
             .map_err(|e| format!("tag list: {e}"))?;
         let cands = stable_versions(&chart_versions(&tags));
-        if let Some(p) = docker::pick_latest_stable(&version, &cands, ctx.update.allow_major)
+        if let Some(p) = docker::pick_latest_stable(&version, &cands, d.update.allow_major)
             && p != version
         {
             // Charts carry no dates: a guard that needs them blocks the bump
             // (the non-Hub image rule). An age block never hides a moved tag:
             // a stale digest falls through to the re-pin below.
-            let age_blocked =
-                ctx.update.min_age_days > 0 && ctx.update.unknown_age == AgePolicy::Block;
+            let age_blocked = d.update.min_age_days > 0 && d.update.unknown_age == AgePolicy::Block;
             if !age_blocked {
                 // A bump away from a moved tag: blocked when its action is
                 // block (D82 as amended), else noted.

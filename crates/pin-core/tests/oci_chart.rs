@@ -6,7 +6,8 @@ use std::collections::HashMap;
 
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec, short_id};
 use pin_core::oci::chart::{chart_versions, stable_versions, version_of};
-use pin_core::oci::{ChartDecision, ChartRef, RegistryClient, decide_chart, manifest_digest};
+use pin_core::oci::{self, ChartDecision, ChartRef, RegistryClient, manifest_digest};
+use pin_core::policy::{Subject, Where};
 use pin_core::report::Notice;
 use pin_core::run::{AgePolicy, Ctx, ResolverEnv, UpdatePolicy};
 use pin_core::ver::docker;
@@ -111,6 +112,18 @@ fn ctx(s: &MockServer, update: UpdatePolicy) -> Ctx {
         HashMap::from([("ghcr.io".to_string(), s.uri())]),
     );
     Ctx::new(update, 0, ResolverEnv::default()).with_oci(Ok(client))
+}
+
+/// `oci::decide_chart` under the decision of `ctx`'s policy for a
+/// gitlab-ci helm-oci reference (M-C.T13).
+async fn decide_chart(ctx: &Ctx, c: &ChartRef, tag: Option<&str>) -> Result<ChartDecision, String> {
+    let subject = Subject {
+        plugin: "gitlab-ci",
+        kind: "helm-oci",
+        where_: Where::Literal,
+        whose: None,
+    };
+    oci::decide_chart(ctx, c, tag, &ctx.policy().decide(&subject)).await
 }
 
 /// The chart `H/{n}` with an optional ref tag and digest.

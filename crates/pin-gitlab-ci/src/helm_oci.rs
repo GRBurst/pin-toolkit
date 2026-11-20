@@ -5,13 +5,14 @@ use pin_core::edit::{Splice, apply, requote};
 use pin_core::oci::chart::{is_helm_exact, tag_of, version_of};
 use pin_core::oci::{ChartDecision, ChartRef, decide_chart, decide_chart_pin};
 use pin_core::plugin::{Finding, Source};
+use pin_core::policy::{Location, Style, Where};
 use pin_core::report::{Notice, Status};
 use pin_core::run::Ctx;
 use pin_core::yaml::{self, Node, ScalarRef, ScanOpts};
 
-use crate::HELM_OCI;
 use crate::discover::PinTarget;
 use crate::policy::{base, with};
+use crate::{HELM_OCI, ID};
 
 /// The `reference` and `ignore` key of a chart: `oci://host/repo[:version]`
 /// with the version from `--version` or the ref tag (D95); the value as
@@ -53,6 +54,13 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
     let Ok(c) = ChartRef::parse(value) else {
         return skipped(f, "unparseable reference".into());
     };
+    // D208: the policy first, once the location is known.
+    let d = ctx
+        .decide(ID, HELM_OCI, Where::Literal, Some(&Location::chart(&c)))
+        .await;
+    if d.style == Style::Off {
+        return skipped(f, format!("pinning off by {}", d.rule));
+    }
     if let (Some(tag), Some(v)) = (c.tag.as_deref(), ver)
         && tag != v
     {
@@ -71,11 +79,11 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
     // applied.
     let unfixed = version.as_ref().is_some_and(|v| v.span.is_none());
     let decided = if unfixed {
-        decide_chart_pin(ctx, &c, tag.as_deref()).await
+        decide_chart_pin(ctx, &c, tag.as_deref(), &d).await
     } else {
-        decide_chart(ctx, &c, tag.as_deref()).await
+        decide_chart(ctx, &c, tag.as_deref(), &d).await
     };
-    let stuck = ctx.update.enabled && unfixed;
+    let stuck = d.update.enabled && unfixed;
     match decided {
         Err(e) => with(f, Status::Unresolved, Some(e)),
         Ok(ChartDecision::Current) => with(f, Status::Ok, None),
