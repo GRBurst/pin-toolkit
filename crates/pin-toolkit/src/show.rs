@@ -22,6 +22,7 @@ use pin_core::moved::RuleSpec;
 use pin_core::plugin::DynPlugin;
 use pin_core::policy::Rule;
 use pin_core::run::{AgePolicy, Undated};
+use pin_core::term::is_unsafe;
 
 use crate::config::global::HostBinding;
 use crate::config::{
@@ -70,15 +71,16 @@ fn seg(s: &str) -> Cow<'_, str> {
 
 /// `v` as TOML on one line (D117, security review L2): `toml`'s rendering,
 /// except that a string with a control character, which `toml` renders
-/// as a multi-line string, is a basic string with `\uXXXX` escapes.
+/// as a multi-line string, or an invisible format character (P §17 item
+/// 34, D207) is a basic string with `\uXXXX` escapes for both.
 fn one_line(v: &toml::Value) -> String {
     fn has_control(v: &toml::Value) -> bool {
         match v {
-            toml::Value::String(s) => s.chars().any(char::is_control),
+            toml::Value::String(s) => s.chars().any(is_unsafe),
             toml::Value::Array(a) => a.iter().any(has_control),
             toml::Value::Table(t) => t
                 .iter()
-                .any(|(k, v)| k.chars().any(char::is_control) || has_control(v)),
+                .any(|(k, v)| k.chars().any(is_unsafe) || has_control(v)),
             _ => false,
         }
     }
@@ -91,7 +93,7 @@ fn one_line(v: &toml::Value) -> String {
             for c in s.chars() {
                 match c {
                     '"' | '\\' => q.extend(['\\', c]),
-                    c if c.is_control() => q.push_str(&format!("\\u{:04X}", u32::from(c))),
+                    c if is_unsafe(c) => q.push_str(&format!("\\u{:04X}", u32::from(c))),
                     c => q.push(c),
                 }
             }
@@ -1560,6 +1562,33 @@ mod tests {
             );
         });
         loaded(Some(FORGED), Some(FORGED), vec![(Origin::Repo, repo)])
+    }
+
+    /// M-C.T28 (P §17 item 34, D207): invisible format characters (bidi
+    /// override, zero-width space) are escaped like control characters,
+    /// and the line reads back as the original string.
+    #[test]
+    fn show_escapes_invisible_format() {
+        const GLOB: &str = "ci/\u{202E}lmy.\u{200B}*";
+        let repo = plugin_layer(
+            "helm",
+            PluginLayer {
+                files: Some(strings(&[GLOB])),
+                ..PluginLayer::default()
+            },
+        );
+        let out = render(
+            &loaded(None, None, vec![(Origin::Repo, repo)]),
+            "gitlab.com",
+            false,
+        );
+        let line = out
+            .lines()
+            .find(|l| l.starts_with("plugins.helm.files = "))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert_eq!(line, r#"plugins.helm.files = ["ci/\u202Elmy.\u200B*"]"#);
+        let doc: toml::Table = toml::from_str(line).unwrap();
+        assert_eq!(doc["plugins"]["helm"]["files"][0].as_str(), Some(GLOB));
     }
 
     /// M2 (K.T16): ∀ fixture × origin, the output is a TOML document;
