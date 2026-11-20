@@ -9,7 +9,7 @@ use crate::oci::splice::has_escape;
 use crate::oci::{ImageRef, splice_update, splice_value};
 use crate::plugin::Finding;
 use crate::policy::{Decision, Location, Style, Where};
-use crate::report::{Notice, Status};
+use crate::report::{Notice, ReasonClass, Skip, Status};
 use crate::run::{AgePolicy, Ctx};
 use crate::ver::age::is_old_enough;
 use crate::ver::docker as versioning;
@@ -30,8 +30,8 @@ pub enum ImageDecision {
     },
     /// Bump to `tag` and pin its digest (`--update`).
     Update { tag: String, digest: String },
-    /// Leave unchanged, with a reason.
-    Skip(String),
+    /// Leave unchanged, with a reason and its class.
+    Skip(Skip),
 }
 
 /// The inner message of a registry error (no `unresolved:` prefix).
@@ -41,16 +41,24 @@ fn inner(e: RegError) -> String {
     }
 }
 
+/// A registry error as an `error`-class skip (I4).
+fn reg_error(e: RegError) -> Skip {
+    Skip::new(ReasonClass::Error, inner(e))
+}
+
 /// Decide `r` (M1 pin, M2 update, M4b-1 release-age guard) under the
 /// update settings of `d` (P §8.9; `style = off` → `Skip("pinning off by
 /// {rule}")`, no request — like `decide_chart`, Lane A review L3). `Err` is
 /// the exact `unresolved` reason: digest errors report the inner message,
 /// tag-list errors read `tag list: {e}`, Hub API errors start `hub api:`.
-pub async fn decide_image(ctx: &Ctx, r: &ImageRef, d: &Decision) -> Result<ImageDecision, String> {
+pub async fn decide_image(ctx: &Ctx, r: &ImageRef, d: &Decision) -> Result<ImageDecision, Skip> {
     if d.style == Style::Off {
-        return Ok(ImageDecision::Skip(format!("pinning off by {}", d.rule)));
+        return Ok(ImageDecision::Skip(Skip::new(
+            ReasonClass::Off,
+            format!("pinning off by {}", d.rule),
+        )));
     }
-    let digest = ctx.oci_digest(r).await.map_err(inner)?;
+    let digest = ctx.oci_digest(r).await.map_err(reg_error)?;
     if r.digest.as_deref() == Some(digest.as_str()) {
         return Ok(ImageDecision::Current);
     }
@@ -67,7 +75,7 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef, d: &Decision) -> Result<Image
             new: &digest,
         };
         return match ctx.moved.verdict(&m) {
-            Verdict::Block(reason) => Err(reason),
+            Verdict::Block(reason) => Err(Skip::new(ReasonClass::Moved, reason)),
             Verdict::Repin { reason, notice } => Ok(ImageDecision::Repin {
                 digest,
                 reason,
@@ -86,7 +94,7 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef, d: &Decision) -> Result<Image
             let tags = ctx
                 .oci_tags(r)
                 .await
-                .map_err(|e| format!("tag list: {e}"))?;
+                .map_err(|e| Skip::new(ReasonClass::Error, format!("tag list: {e}")))?;
             let allow_major = d.update.allow_major;
             let candidate = versioning::pick_latest_stable(tag, &tags, allow_major);
             // M4b-1 release-age guard (R3-R6): active iff `min_age_days > 0`
@@ -103,10 +111,13 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef, d: &Decision) -> Result<Image
                 // candidate → the M2 no-update path (pin).
                 match candidate {
                     Some(c) if c != tag => {
-                        return Ok(ImageDecision::Skip(format!(
-                            "release age unknown ({}; {} = block)",
-                            r.host_str(),
-                            crate::keys::name::PIN_RELEASE_AGE_UNKNOWN
+                        return Ok(ImageDecision::Skip(Skip::new(
+                            ReasonClass::Policy,
+                            format!(
+                                "release age unknown ({}; {} = block)",
+                                r.host_str(),
+                                crate::keys::name::PIN_RELEASE_AGE_UNKNOWN
+                            ),
                         )));
                     }
                     _ => None,
@@ -117,11 +128,12 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef, d: &Decision) -> Result<Image
                     // "hub api:"; the bare network message gets the prefix
                     // here (plan constraint 5).
                     let msg = inner(e);
-                    if msg.starts_with("hub api:") {
+                    let text = if msg.starts_with("hub api:") {
                         msg
                     } else {
                         format!("hub api: {msg}")
-                    }
+                    };
+                    Skip::new(ReasonClass::Error, text)
                 })?;
                 let now = ctx.now_unix;
                 let days = u64::from(d.update.min_age_days);
@@ -135,8 +147,12 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef, d: &Decision) -> Result<Image
                     .cloned()
                     .collect();
                 let age_candidate = versioning::pick_latest_stable(tag, &tags_age, allow_major);
-                let too_young =
-                    || ImageDecision::Skip(format!("release age: no candidate ≥ {days}d"));
+                let too_young = || {
+                    ImageDecision::Skip(Skip::new(
+                        ReasonClass::Policy,
+                        format!("release age: no candidate ≥ {days}d"),
+                    ))
+                };
                 match (candidate, age_candidate) {
                     // R5: unfiltered candidates existed but none is old
                     // enough → skip; the ref stays byte-identical, exit 0.
@@ -155,7 +171,7 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef, d: &Decision) -> Result<Image
             {
                 let mut bumped = r.clone();
                 bumped.tag = Some(new_tag.clone());
-                let digest = ctx.oci_digest(&bumped).await.map_err(inner)?;
+                let digest = ctx.oci_digest(&bumped).await.map_err(reg_error)?;
                 return Ok(ImageDecision::Update {
                     tag: new_tag,
                     digest,
@@ -203,9 +219,7 @@ pub async fn pin_inline_image(
     let r = match ImageRef::parse(value) {
         Ok(r) => r,
         Err(_) => {
-            f.status = Status::Skipped;
-            f.reason = Some("unparseable reference".to_string());
-            return f;
+            return f.skipped(Skip::new(ReasonClass::Policy, "unparseable reference"));
         }
     };
     // D208: the policy first, once the location is known.
@@ -213,14 +227,13 @@ pub async fn pin_inline_image(
         .decide(plugin, kind, Where::Literal, Some(&Location::image(&r)))
         .await;
     if d.style == Style::Off {
-        f.status = Status::Skipped;
-        f.reason = Some(format!("pinning off by {}", d.rule));
-        return f;
+        return f.skipped(Skip::new(
+            ReasonClass::Off,
+            format!("pinning off by {}", d.rule),
+        ));
     }
     if has_escape(token) {
-        f.status = Status::Skipped;
-        f.reason = Some("escaped characters".to_string());
-        return f;
+        return f.skipped(Skip::new(ReasonClass::Policy, "escaped characters"));
     }
     let (status, new_token) = match decide_image(ctx, &r, &d).await {
         Ok(ImageDecision::Current) => (Status::Ok, None),
@@ -239,14 +252,8 @@ pub async fn pin_inline_image(
         Ok(ImageDecision::Update { tag, digest }) => {
             (Status::Updated, Some(splice_update(token, &tag, &digest)))
         }
-        Ok(ImageDecision::Skip(reason)) => {
-            f.reason = Some(reason);
-            (Status::Skipped, None)
-        }
-        Err(msg) => {
-            f.reason = Some(msg);
-            (Status::Unresolved, None)
-        }
+        Ok(ImageDecision::Skip(s)) => return f.skipped(s),
+        Err(s) => return f.unresolved(s),
     };
     f.status = status;
     match new_token {

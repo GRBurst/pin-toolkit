@@ -12,7 +12,7 @@ use pin_core::policy::{
     BaseSettings, Decision, Location, Policy, RegistryPrefix, Rule, Settings, Style, Trust, Where,
     Whose,
 };
-use pin_core::report::{Notice, Status};
+use pin_core::report::{Notice, ReasonClass, Skip, Status};
 use pin_core::run::{AgePolicy, Ctx, ResolverEnv, UpdatePolicy};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -74,7 +74,7 @@ fn parse(s: &str) -> ImageRef {
 
 /// `oci::decide_image` under the decision `ctx` takes for `r` as a
 /// gitlab-ci image (M-C.T12: the policy's update settings, not `ctx.update`).
-async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, String> {
+async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, Skip> {
     let d = ctx
         .decide(
             "gitlab-ci",
@@ -129,9 +129,10 @@ async fn decide_image_off_skips_without_request() {
     let got = oci::decide_image(&ctx, &parse("alpine:3.20"), &d).await;
     assert_eq!(
         got,
-        Ok(ImageDecision::Skip(
-            "pinning off by pin.rules[0] in repo".into()
-        ))
+        Ok(ImageDecision::Skip(Skip::new(
+            ReasonClass::Off,
+            "pinning off by pin.rules[0] in repo",
+        )))
     );
     let reqs = s.received_requests().await.unwrap();
     assert!(reqs.is_empty(), "{reqs:?}");
@@ -185,7 +186,8 @@ async fn decide_tag_list_error_is_prefixed() {
         .await;
     let d = decide_image(&ctx(&s, update_on()), &parse("alpine:3.20")).await;
     let err = d.unwrap_err();
-    assert!(err.starts_with("tag list: "), "{err}");
+    assert!(err.text.starts_with("tag list: "), "{err:?}");
+    assert_eq!(err.class, ReasonClass::Error);
 }
 
 #[tokio::test]
@@ -196,7 +198,13 @@ async fn decide_digest_error_is_inner_message() {
         &parse("mystery:1.0"),
     )
     .await;
-    assert_eq!(d, Err("library/mystery:1.0 not found".to_string()));
+    assert_eq!(
+        d,
+        Err(Skip::new(
+            ReasonClass::Error,
+            "library/mystery:1.0 not found"
+        ))
+    );
 }
 
 #[tokio::test]
@@ -281,7 +289,7 @@ async fn inline_construction_error_is_unresolved() {
 async fn ghcr_update(
     unknown_age: AgePolicy,
     allow_major: bool,
-) -> (Result<ImageDecision, String>, MockServer) {
+) -> (Result<ImageDecision, Skip>, MockServer) {
     let s = MockServer::start().await;
     head("org/img:v1", 200, Some(D1)).mount(&s).await;
     head("org/img:v2", 200, Some(D2)).mount(&s).await;
@@ -317,9 +325,10 @@ async fn unknown_age_block_skips_non_hub_updates() {
     let (d, hub) = ghcr_update(AgePolicy::Block, true).await;
     assert_eq!(
         d,
-        Ok(ImageDecision::Skip(
-            "release age unknown (ghcr.io; pin.release-age-unknown = block)".to_string()
-        ))
+        Ok(ImageDecision::Skip(Skip::new(
+            ReasonClass::Policy,
+            "release age unknown (ghcr.io; pin.release-age-unknown = block)",
+        )))
     );
     hub.verify().await;
 }
@@ -374,7 +383,7 @@ fn policy(spec: MovedSpec) -> MovedPolicy {
     MovedPolicy::compile(spec).unwrap()
 }
 
-fn repin(reason: String, notice: Notice) -> Result<ImageDecision, String> {
+fn repin(reason: String, notice: Notice) -> Result<ImageDecision, Skip> {
     Ok(ImageDecision::Repin {
         digest: D1.to_string(),
         reason,
@@ -428,9 +437,12 @@ async fn moved_image_block_is_unresolved() {
     let d = decide_image(&ctx, &parse(&format!("alpine:3.20.1@{}", z()))).await;
     assert_eq!(
         d,
-        Err(format!(
-            "tag moved: 3.20.1 was sha256:000000000000, now {} — possible supply-chain attack; verify it, then re-run with --accept-moved",
-            short_id(D1)
+        Err(Skip::new(
+            ReasonClass::Moved,
+            format!(
+                "tag moved: 3.20.1 was sha256:000000000000, now {} — possible supply-chain attack; verify it, then re-run with --accept-moved",
+                short_id(D1)
+            ),
         ))
     );
 }
@@ -616,8 +628,55 @@ async fn whose_splits_update_policy_core() {
     );
     assert_eq!(
         decide_image(&ctx, &parse("alpine:3.20")).await,
-        Ok(ImageDecision::Skip(
-            "release age: no candidate ≥ 7d".to_string()
-        ))
+        Ok(ImageDecision::Skip(Skip::new(
+            ReasonClass::Policy,
+            "release age: no candidate ≥ 7d",
+        )))
     );
+}
+
+/// The class of an image decision's skip (`Err` or `Skip`).
+fn class_of(d: Result<ImageDecision, Skip>) -> ReasonClass {
+    match d {
+        Ok(ImageDecision::Skip(s)) | Err(s) => s.class,
+        other => panic!("not a skip: {other:?}"),
+    }
+}
+
+/// VD56 / §D.2 I1–I5: each image skip carries its class.
+#[tokio::test]
+async fn image_reason_classes() {
+    // I1: `style = off` → off (no request).
+    let s = mock_server().await;
+    let off = Decision {
+        style: Style::Off,
+        update: update_on(),
+        rule: "pin.rules[0] in repo".into(),
+    };
+    let got = oci::decide_image(&ctx(&s, update_on()), &parse("alpine:3.20"), &off).await;
+    assert_eq!(class_of(got), ReasonClass::Off);
+
+    // I2: an unparseable inline reference → policy.
+    let ctx0 = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
+    let text = "image: ${X}:${Y}\n";
+    let f = pin_inline_image(&ctx0, "gitlab-ci", text, 0, 7, 16, "${X}:${Y}", "image").await;
+    assert_eq!(f.status, Status::Skipped);
+    assert_eq!(f.reason_class, Some(ReasonClass::Policy));
+
+    // I4: a registry 404 on the digest → error.
+    let d = decide_image(&ctx(&s, UpdatePolicy::for_tests()), &parse("mystery:1.0")).await;
+    assert_eq!(class_of(d), ReasonClass::Error);
+
+    // I3: release age unknown under `block` (no Hub request) → policy.
+    let (d, _hub) = ghcr_update(AgePolicy::Block, true).await;
+    assert_eq!(class_of(d), ReasonClass::Policy);
+
+    // I5: a blocked moved exact tag → moved.
+    let s = moved_server().await;
+    let ctx = ctx(&s, UpdatePolicy::for_tests()).with_moved(policy(MovedSpec {
+        image_exact: MoveAction::Block,
+        ..MovedSpec::for_tests()
+    }));
+    let d = decide_image(&ctx, &parse(&format!("alpine:3.20.1@{}", z()))).await;
+    assert_eq!(class_of(d), ReasonClass::Moved);
 }

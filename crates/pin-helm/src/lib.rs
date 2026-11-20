@@ -13,7 +13,7 @@ use pin_core::plugin::{
     Finding, KindSet, KindSpec, Plugin, PluginMeta, ScanError, Selection, Source,
 };
 use pin_core::policy::{Location, Style, Where};
-use pin_core::report::{Notice, Status};
+use pin_core::report::{Notice, ReasonClass, Skip, Status};
 use pin_core::run::Ctx;
 
 use crate::edit::map_edit;
@@ -143,7 +143,10 @@ async fn resolve_map(ctx: &Ctx, m: &ImageMap) -> Finding {
         .decide(ID, VALUES_IMAGE, Where::Literal, Some(&Location::image(&r)))
         .await;
     if d.style == Style::Off {
-        return skipped(f, &format!("pinning off by {}", d.rule));
+        return f.skipped(Skip::new(
+            ReasonClass::Off,
+            format!("pinning off by {}", d.rule),
+        ));
     }
     let (status, tag, digest) = match decide_image(ctx, &r, &d).await {
         Ok(ImageDecision::Current) => {
@@ -161,11 +164,8 @@ async fn resolve_map(ctx: &Ctx, m: &ImageMap) -> Finding {
             (Status::Pinned, None, digest)
         }
         Ok(ImageDecision::Update { tag, digest }) => (Status::Updated, Some(tag), digest),
-        Ok(ImageDecision::Skip(reason)) => return skipped(f, &reason),
-        Err(msg) => {
-            f.reason = Some(msg);
-            return f;
-        }
+        Ok(ImageDecision::Skip(s)) => return f.skipped(s),
+        Err(s) => return f.unresolved(s),
     };
     match map_edit(m, tag.as_deref(), &digest) {
         Ok(e) => {
