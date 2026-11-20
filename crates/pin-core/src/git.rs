@@ -110,34 +110,46 @@ pub const GIT_FILE_CAP: u64 = 1 << 20;
 /// git config files only (no `git` call): `.git/config`, or for a worktree
 /// the common dir behind the `.git` file's `gitdir:` (absolute or relative
 /// to `root`) and its `commondir`. No `include`/`insteadOf` handling.
-/// The config is read only when `trusted` accepts every git directory it
-/// comes through (the `.git` entry; behind a `.git` file also the gitdir
-/// and the common dir): else [`Refused::Untrusted`] (T38 M2, D182, like
-/// git's `safe.directory`). Each git file is read capped (`read_capped`,
-/// T38 L2). No config file: `Ok(None)`, nothing refused.
+/// Every git directory it comes through (the `.git` entry; behind a `.git`
+/// file also the gitdir and the common dir) must be accepted by `trusted`,
+/// checked before any file of it is read: else [`Refused::Untrusted`]
+/// (T38 M2, T40 L1, D182, like git's `safe.directory`). Each git file is
+/// read capped (`read_capped`, T38 L2). No config file: `Ok(None)`, nothing
+/// refused.
 pub fn origin(root: &Path, trusted: impl Fn(&Path) -> bool) -> Result<Option<Remote>, Refused> {
-    let Some((dirs, config)) = config_path(root)? else {
+    let Some(config) = config_path(root, &trusted)? else {
         return Ok(None);
     };
     if !config.exists() {
         return Ok(None);
     }
-    if !dirs.iter().all(|d| trusted(d)) {
-        return Err(Refused::Untrusted);
-    }
     let text = read_capped(&config)?;
     Ok(text.and_then(|t| parse_remote_url(&origin_url(&t)?)))
 }
 
-/// The git directories the config comes through and the config file:
-/// `.git`; or the `.git` file, the `gitdir:` it names and that dir's
-/// `commondir` (the gitdir itself without one).
-fn config_path(root: &Path) -> Result<Option<(Vec<PathBuf>, PathBuf)>, Refused> {
+/// `Ok` when `trusted` accepts the git directory `dir`.
+fn accept(trusted: &impl Fn(&Path) -> bool, dir: &Path) -> Result<(), Refused> {
+    trusted(dir).then_some(()).ok_or(Refused::Untrusted)
+}
+
+/// The config file of the git directories `root` comes through: `.git`; or
+/// the `.git` file, the `gitdir:` it names and that dir's `commondir` (the
+/// gitdir itself without one). A directory is [`accept`]ed before its files
+/// are read (a `.git` directory without a config file is not asked about).
+fn config_path(root: &Path, trusted: &impl Fn(&Path) -> bool) -> Result<Option<PathBuf>, Refused> {
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
         let config = dot_git.join("config");
-        return Ok(Some((vec![dot_git], config)));
+        if !config.exists() {
+            return Ok(None);
+        }
+        accept(trusted, &dot_git)?;
+        return Ok(Some(config));
     }
+    if !dot_git.exists() {
+        return Ok(None);
+    }
+    accept(trusted, &dot_git)?;
     let Some(text) = read_capped(&dot_git)? else {
         return Ok(None);
     };
@@ -148,12 +160,13 @@ fn config_path(root: &Path) -> Result<Option<(Vec<PathBuf>, PathBuf)>, Refused> 
     if !gitdir.is_dir() {
         return Ok(None);
     }
-    let mut dirs = vec![dot_git, gitdir.clone()];
-    if let Some(common) = read_capped(&gitdir.join("commondir"))? {
-        dirs.push(gitdir.join(common.trim()));
-    }
-    let config = dirs.last().map(|d| d.join("config"));
-    Ok(config.map(|c| (dirs, c)))
+    accept(trusted, &gitdir)?;
+    let Some(common) = read_capped(&gitdir.join("commondir"))? else {
+        return Ok(Some(gitdir.join("config")));
+    };
+    let common = gitdir.join(common.trim());
+    accept(trusted, &common)?;
+    Ok(Some(common.join("config")))
 }
 
 /// The text of the git file `path` through one open handle whose own
@@ -478,6 +491,61 @@ mod tests {
         std::fs::create_dir_all(empty.join(".git")).unwrap();
         assert_eq!(super::origin(&empty, |_| false), Ok(None));
         for dir in [plain, wt, empty] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// T40 L1 (final review): a git directory `trusted` refuses has none of
+    /// its files read, not even to be refused for their kind or size: the
+    /// `.git` pointer file, then `commondir` of the gitdir. The seam sees
+    /// each directory once, in order, and the run stops at the refused one.
+    #[test]
+    fn untrusted_git_dirs_are_not_read() {
+        use std::cell::RefCell;
+        let big = "x".repeat(GIT_FILE_CAP as usize + 1);
+        let read_until_refused = |root: &Path, refused: &Path| {
+            let seen = RefCell::new(vec![]);
+            let found = super::origin(root, |d| {
+                seen.borrow_mut().push(d.to_path_buf());
+                d != refused
+            });
+            (found, seen.into_inner())
+        };
+
+        let pointer = tmp("untrusted-pointer");
+        write(&pointer.join(".git"), &big);
+        let dot_git = pointer.join(".git");
+        let (found, seen) = read_until_refused(&pointer, &dot_git);
+        assert_eq!(found, Err(Refused::Untrusted));
+        assert_eq!(seen, vec![dot_git]);
+
+        let wt = tmp("untrusted-gitdir");
+        write(&wt.join("main/.git/worktrees/wt/commondir"), &big);
+        write(&wt.join("wt/.git"), "gitdir: ../main/.git/worktrees/wt\n");
+        let root = wt.join("wt");
+        let gitdir = root.join("../main/.git/worktrees/wt");
+        let (found, seen) = read_until_refused(&root, &gitdir);
+        assert_eq!(found, Err(Refused::Untrusted));
+        assert_eq!(seen, vec![root.join(".git"), gitdir.clone()]);
+        // Trusted, the same oversized commondir is what stops the read.
+        assert_eq!(super::origin(&root, |_| true), Err(Refused::TooLarge));
+
+        // A FIFO under a refused directory would block an open.
+        #[cfg(unix)]
+        {
+            let commondir = gitdir.join("commondir");
+            std::fs::remove_file(&commondir).unwrap();
+            let made = std::process::Command::new("mkfifo")
+                .arg(&commondir)
+                .status();
+            if made.is_ok_and(|s| s.success()) {
+                let (found, _) = read_until_refused(&root, &gitdir);
+                assert_eq!(found, Err(Refused::Untrusted));
+            } else {
+                eprintln!("skipped: no mkfifo");
+            }
+        }
+        for dir in [pointer, wt] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
