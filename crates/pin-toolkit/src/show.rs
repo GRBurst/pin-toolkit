@@ -24,7 +24,9 @@ use pin_core::policy::Rule;
 use pin_core::run::{AgePolicy, Undated};
 
 use crate::config::global::HostBinding;
-use crate::config::{Layer, Loaded, Origin, PluginLayer, Verbosity, origin_of, origins_of};
+use crate::config::{
+    self, Effective, Layer, Loaded, Origin, PluginLayer, Verbosity, origin_of, origins_of,
+};
 use crate::defaults;
 use crate::enable::{files, selection};
 use crate::known::{KNOWN, compiled_plugin};
@@ -347,9 +349,26 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
         o => o,
     };
     out.push(name::GITLAB_HOST, primary, host_origin);
+    remote_read_hosts(&mut out, e, primary);
     plugins(&mut out, l);
     hosts(&mut out, l);
     out.text
+}
+
+/// `# remote-read-hosts` (derived, D201/D206): labelled by what allows
+/// the hosts, `primary`, `global` (`[hosts]` entries), both, or `default`
+/// when none is allowed.
+fn remote_read_hosts(out: &mut Lines, e: &Effective, primary: &str) {
+    let hosts: Vec<String> = config::remote_reads(e, primary).hosts.into_keys().collect();
+    let by_primary = config::primary_reads_by_default(e, primary);
+    let by_entry = config::reads_entries(e).next().is_some();
+    let label = match (by_primary, by_entry) {
+        (false, false) => "default",
+        (true, false) => "primary",
+        (false, true) => "global",
+        (true, true) => "primary+global",
+    };
+    out.meta(name::REMOTE_READ_HOSTS, list(&hosts), label);
 }
 
 /// `plugins.<id>.*` in [`KNOWN`] order: every key of a plugin compiled in
@@ -483,6 +502,7 @@ fn hosts(out: &mut Lines, l: &Loaded) {
                 token_env,
                 ca_file,
                 registry,
+                remote_reads,
             } => {
                 out.push(&k(name::HOSTS_KIND), "gitlab", origin);
                 if let Some(token_env) = token_env {
@@ -493,6 +513,9 @@ fn hosts(out: &mut Lines, l: &Loaded) {
                 }
                 if let Some(registry) = registry {
                     out.push(&k(name::HOSTS_REGISTRY), registry.to_string(), origin);
+                }
+                if let Some(reads) = remote_reads {
+                    out.push(&k(name::HOSTS_REMOTE_READS), *reads, origin);
                 }
             }
             HostBinding::HelmRepo {
@@ -580,6 +603,7 @@ mod tests {
                 "limits.retry-budget-secs = 60",
                 "limits.retry-after-max-secs = 30",
                 "gitlab-host = \"gitlab.com\"",
+                "# remote-read-hosts = []",
             ]
         );
     }
@@ -644,6 +668,7 @@ mod tests {
                 "limits.retry-budget-secs = 60",
                 "limits.retry-after-max-secs = 30",
                 "gitlab-host = \"gitlab.example.com:8443\"",
+                "# remote-read-hosts = [\"gitlab.example.com:8443\"]",
             ]
         );
     }
@@ -659,6 +684,7 @@ mod tests {
                             token_env: Some("GITLAB_EXAMPLE_TOKEN".into()),
                             ca_file: None,
                             registry: None,
+                            remote_reads: None,
                         },
                     ),
                     (
@@ -667,6 +693,7 @@ mod tests {
                             token_env: Some("CORP_TOKEN".into()),
                             ca_file: Some("/etc/ssl/corp-gitlab.pem".into()),
                             registry: None,
+                            remote_reads: None,
                         },
                     ),
                     (
@@ -755,8 +782,8 @@ mod tests {
         let all: Vec<&str> = text.lines().collect();
         let first = all.iter().position(|l| l.starts_with("plugins.")).unwrap();
         assert_eq!(
-            all[first - 1],
-            "gitlab-host = \"gitlab.com\"",
+            all[first - 2..first],
+            ["gitlab-host = \"gitlab.com\"", "# remote-read-hosts = []"],
             "after gitlab-host"
         );
     }
@@ -944,6 +971,7 @@ mod tests {
                 "limits.retry-budget-secs = 60  # default",
                 "limits.retry-after-max-secs = 30  # default",
                 "gitlab-host = \"gitlab.com\"  # default",
+                "# remote-read-hosts = []  # default",
             ]
         );
         assert!(text.lines().all(|l| l.ends_with("  # default")), "{text}");
@@ -1115,6 +1143,7 @@ mod tests {
                 "limits.retry-budget-secs = 60  # default",
                 "limits.retry-after-max-secs = 30  # default",
                 "gitlab-host = \"gitlab.com\"  # default",
+                "# remote-read-hosts = []  # default",
             ]
         );
     }
@@ -1398,6 +1427,7 @@ mod tests {
                 token_env: Some("GITLAB_EXAMPLE_TOKEN".into()),
                 ca_file: Some("/etc/ssl/gitlab.pem".into()),
                 registry: None,
+                remote_reads: None,
             },
             1 => HostBinding::HelmRepo {
                 username_env: "CHARTS_USER".into(),
@@ -1598,6 +1628,7 @@ mod tests {
                         token_env: Some("T".into()),
                         ca_file: None,
                         registry: None,
+                        remote_reads: None,
                     },
                 )]
                 .into(),

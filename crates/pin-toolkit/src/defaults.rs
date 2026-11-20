@@ -71,6 +71,11 @@ pub const TRUST_GITLAB_REGISTRY: bool = false;
 /// registry path only when switched on.
 pub const OWN_PATH_API: bool = false;
 
+/// `hosts.<host>.remote-reads` (P §9.11): the primary GitLab host may
+/// receive remote reads without an entry, unless it is a shared SaaS host
+/// ([`SHARED_SAAS_HOSTS`]).
+pub const REMOTE_READS_PRIMARY_ALLOWED: bool = true;
+
 /// `moved-tags.git-exact`.
 pub const MOVED_GIT_EXACT: MoveAction = MoveAction::Block;
 /// `moved-tags.image-exact`.

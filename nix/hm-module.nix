@@ -69,6 +69,7 @@ let
       username-env = envOption "helm-repo: the NAME of the environment variable holding the basic-auth user.";
       password-env = envOption "helm-repo: the NAME of the environment variable holding the basic-auth password.";
       registry = nullOpt registryHost "gitlab (optional): its container registry `host[:port]`; a local run's own registry path is it plus the project path (never a public registry: `config check` refuses docker.io and the like).";
+      remote-reads = nullOpt lib.types.bool "gitlab (optional): this host may receive remote reads (true) or not (false); unset: only the primary GitLab host may, unless it is a shared SaaS host (gitlab.com).";
       ca-file = nullOpt (lib.types.strMatching "/.*") "oci (required) or gitlab (optional): absolute path of a PEM file of extra CA certificates, trusted for that host name only (a runtime path, not copied into the store).";
     };
   };

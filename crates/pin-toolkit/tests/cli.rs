@@ -241,6 +241,7 @@ async fn config_show_prints_defaults() {
          limits.retry-budget-secs = 60\n\
          limits.retry-after-max-secs = 30\n\
          gitlab-host = \"gitlab.com\"\n\
+         # remote-read-hosts = []\n\
          {}{}",
         gitlab_ci_defaults(),
         helm_defaults()
@@ -312,7 +313,8 @@ async fn config_show_prints_global_and_repo_values() {
          limits.retry-cap-ms = 8000\n\
          limits.retry-budget-secs = 60\n\
          limits.retry-after-max-secs = 30\n\
-         gitlab-host = \"gitlab.com\"\n",
+         gitlab-host = \"gitlab.com\"\n\
+         # remote-read-hosts = []\n",
     );
     want.push_str(gitlab_ci_defaults());
     want.push_str(helm_defaults());

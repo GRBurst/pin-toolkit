@@ -41,6 +41,10 @@ pub enum HostBinding {
         #[serde(default, deserialize_with = "registry")]
         #[schemars(with = "Option<String>")]
         registry: Option<HostName>,
+        /// This host may receive remote reads (P §9.11); unset: the
+        /// primary's default ([`super::remote_reads`]).
+        #[serde(default)]
+        remote_reads: Option<bool>,
     },
     /// A Helm repository: the env vars holding its basic-auth pair.
     HelmRepo {
@@ -666,6 +670,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
                     token_env: Some("GITLAB_EXAMPLE_TOKEN".into()),
                     ca_file: None,
                     registry: None,
+                    remote_reads: None,
                 },
             ),
             (
@@ -767,6 +772,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
             token_env: Some("T".into()),
             ca_file: Some("/ca.pem".into()),
             registry: None,
+            remote_reads: None,
         };
         assert_eq!(
             parse_text(&text).unwrap().hosts,
@@ -777,6 +783,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
             token_env: Some("T".into()),
             ca_file: None,
             registry: None,
+            remote_reads: None,
         };
         assert_eq!(
             parse_text(&binding("gitlab", "token-env = \"T\"\n"))
@@ -790,6 +797,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
             token_env: None,
             ca_file: Some("/ca.pem".into()),
             registry: None,
+            remote_reads: None,
         };
         assert_eq!(
             parse_text(&binding("gitlab", "ca-file = \"/ca.pem\"\n"))

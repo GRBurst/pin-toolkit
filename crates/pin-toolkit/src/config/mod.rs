@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
-use pin_core::policy::{RegistryPrefix, Rule, Settings, Style, What, Where, Whose};
+use pin_core::policy::{RegistryPrefix, RemoteReads, Rule, Settings, Style, What, Where, Whose};
+use pin_core::registry_host::{host_key, is_shared_saas};
 use pin_core::report::ErrorEntry;
 use pin_core::run::{AgePolicy, Limits, ResolverEnv, Undated, UpdatePolicy};
 use pin_core::term::escape;
@@ -557,6 +558,51 @@ impl PluginLayer {
 
 /// The repo config file name at each project root.
 pub const REPO_FILE: &str = ".pin-toolkit.toml";
+
+/// The hosts allowed to receive remote reads (P §9.11 rev 8.3, D211): the
+/// primary by default ([`primary_reads_by_default`]) and every
+/// `kind = "gitlab"` entry with `remote-reads = true`, keyed by
+/// [`host_key`] (`h:443` is `h`); any project path.
+pub fn remote_reads(eff: &Effective, primary: &str) -> RemoteReads {
+    let mut hosts = BTreeMap::new();
+    if primary_reads_by_default(eff, primary) {
+        hosts.extend(host_key(primary).map(|k| (k, None)));
+    }
+    hosts.extend(reads_entries(eff).map(|k| (k, None)));
+    RemoteReads { hosts }
+}
+
+/// `primary` is allowed without an entry saying so: the default allows
+/// it, it is not a shared SaaS host and no entry for it says
+/// `remote-reads = false`.
+pub fn primary_reads_by_default(eff: &Effective, primary: &str) -> bool {
+    let Some(key) = host_key(primary) else {
+        return false;
+    };
+    let off = eff.hosts.iter().any(|(h, b)| {
+        host_key(h).as_ref() == Some(&key)
+            && matches!(
+                b,
+                HostBinding::Gitlab {
+                    remote_reads: Some(false),
+                    ..
+                }
+            )
+    });
+    defaults::REMOTE_READS_PRIMARY_ALLOWED && !is_shared_saas(&key) && !off
+}
+
+/// The [`host_key`]s of the `kind = "gitlab"` entries with
+/// `remote-reads = true`.
+pub fn reads_entries(eff: &Effective) -> impl Iterator<Item = String> + '_ {
+    eff.hosts.iter().filter_map(|(h, b)| match b {
+        HostBinding::Gitlab {
+            remote_reads: Some(true),
+            ..
+        } => host_key(h),
+        _ => None,
+    })
+}
 
 /// The global config file: `<config dir>/pin-toolkit/config.toml`, where
 /// the config dir is `$XDG_CONFIG_HOME` when it is non-empty and absolute
@@ -1539,6 +1585,7 @@ mod tests {
                                 token_env: Some(format!("T{k}")),
                                 ca_file: None,
                                 registry: None,
+                                remote_reads: None,
                             },
                         )]
                         .into(),
@@ -1555,6 +1602,7 @@ mod tests {
                                     token_env: Some(format!("T{k}")),
                                     ca_file: None,
                                     registry: None,
+                                    remote_reads: None,
                                 },
                             )
                         })
@@ -1827,6 +1875,7 @@ mod tests {
             ("hosts.<host>.password-env", Replace),
             ("hosts.<host>.ca-file", Replace),
             ("hosts.<host>.registry", Replace),
+            ("hosts.<host>.remote-reads", Replace),
             ("pin.style", Last),
             ("pin.update", Last),
             ("pin.update-major", Last),
@@ -1948,6 +1997,7 @@ mod tests {
             keys::name::HOSTS_PASSWORD_ENV,
             keys::name::HOSTS_CA_FILE,
             keys::name::HOSTS_REGISTRY,
+            keys::name::HOSTS_REMOTE_READS,
         ]
         .into_iter()
         .map(hosts_row)
@@ -3071,5 +3121,83 @@ mod tests {
         for (what, layers, want) in rows {
             assert_eq!(guard_weakened(&layers), want, "{what}");
         }
+    }
+
+    /// The effective config of global file `text`.
+    fn global_eff(text: &str) -> Effective {
+        let layer = global::parse(Path::new("g.toml"), text).expect("global file loads");
+        Effective::fold(&[layer])
+    }
+
+    /// The primary pin-core derives from `vars` (no flag/env layer host).
+    fn primary_of(vars: &[(&str, &str)]) -> String {
+        let vars = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        pin_core::run::GitlabEnv::from_vars(&vars, None, Default::default())
+            .unwrap()
+            .primary
+    }
+
+    /// M-C.T26, PT-C34 a/b/d/f (P §9.11 rev 8.3, D211): the primary is
+    /// allowed unless shared SaaS or its entry says `false`; entries with
+    /// `remote-reads = true` are allowed; keys are `host_key` forms.
+    #[test]
+    fn remote_read_hosts_shared_config() {
+        let gitlab = |h: &str, reads: bool| {
+            format!("[hosts.\"{h}\"]\nkind = \"gitlab\"\nremote-reads = {reads}\n")
+        };
+        let hosts = |text: &str, primary: &str| -> Vec<String> {
+            remote_reads(&global_eff(&format!("version = 1\n{text}")), primary)
+                .hosts
+                .into_iter()
+                .map(|(h, paths)| {
+                    assert_eq!(paths, None, "{h}: paths come with T27");
+                    h
+                })
+                .collect()
+        };
+        let none: Vec<String> = vec![];
+        // a: gitlab.com, in every spelling, is not allowed by default.
+        assert_eq!(hosts("", "gitlab.com"), none);
+        let uri_443 = primary_of(&[("GITLAB_URI", "https://gitlab.com:443")]);
+        assert_eq!(uri_443, "gitlab.com:443", "pin-core keeps the port");
+        assert_eq!(hosts("", &uri_443), none, "D211");
+        assert_eq!(
+            hosts(&gitlab("gitlab.example.com:443", true), "gitlab.com"),
+            ["gitlab.example.com"]
+        );
+        // b: an entry allows the shared host.
+        assert_eq!(
+            hosts(&gitlab("gitlab.com", true), "gitlab.com"),
+            ["gitlab.com"]
+        );
+        assert_eq!(
+            hosts(&gitlab("GitLab.com:443", true), &uri_443),
+            ["gitlab.com"]
+        );
+        // d: GitLab Dedicated is single-tenant: the primary default holds.
+        let dedicated = primary_of(&[("GITLAB_URI", "https://tenant.gitlab-dedicated.com")]);
+        assert_eq!(hosts("", &dedicated), ["tenant.gitlab-dedicated.com"]);
+        // A self-managed primary: allowed, unless its entry says false.
+        assert_eq!(hosts("", "gitlab.example.com"), ["gitlab.example.com"]);
+        let off = gitlab("gitlab.example.com", false);
+        assert_eq!(hosts(&off, "gitlab.example.com"), none);
+        assert_eq!(hosts(&off, "GitLab.Example.com:443"), none, "D211");
+        let tokenless = "[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\n";
+        assert_eq!(
+            hosts(tokenless, "gitlab.example.com"),
+            ["gitlab.example.com"],
+            "an entry without remote-reads keeps the default"
+        );
+        // Other multi-tenant hosts are allowed by their entry.
+        assert_eq!(
+            hosts(&gitlab("gitlab.gnome.org", true), "gitlab.com"),
+            ["gitlab.gnome.org"]
+        );
+        // f: a CI job on gitlab.com.
+        let ci = primary_of(&[("CI_SERVER_HOST", "gitlab.com")]);
+        assert_eq!(hosts("", &ci), none);
     }
 }

@@ -4,7 +4,7 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pin_toolkit::Process;
 #[cfg(feature = "gitlab-ci")]
@@ -529,6 +529,7 @@ fn global_precedence_global_repo_env_cli() {
                 token_env: Some("EXAMPLE_TOKEN".into()),
                 ca_file: None,
                 registry: None,
+                remote_reads: None,
             }
         )])
     );
@@ -1711,6 +1712,76 @@ async fn gitlab_host_with_registry() {
         ]
     );
     sends_no_token(&root, &xdg, A).await;
+}
+
+/// M-C.T26 (P §9.11, D206): `[hosts.h] remote-reads` is global-only and
+/// gitlab-only; `config show` prints it and the derived
+/// `# remote-read-hosts` line with its origin label.
+#[tokio::test]
+async fn remote_reads_config() {
+    const A: &str = "gitlab.example.com";
+    // Guard: a repository cannot bind hosts (K's global-only text).
+    let got = show_with_repo(
+        "remote-reads-repo",
+        &format!("version = 1\n[hosts.\"{A}\"]\nkind = \"gitlab\"\nremote-reads = true\n"),
+    )
+    .await;
+    let want = "pin-toolkit: .pin-toolkit.toml: `hosts` is a global-only key; \
+                it is not allowed in a repository config\n";
+    assert_eq!(got, (2, String::new(), want.to_string()));
+    let root = repo("remote-reads-config");
+    let show = |text: &str, vars: &[(&'static str, &'static str)]| {
+        show_origin(root.clone(), global_file(&root, text), vars.to_vec())
+    };
+    let oci = "version = 1\n[hosts.\"r.example.com\"]\nkind = \"oci\"\n\
+               ca-file = \"/etc/ca.pem\"\nremote-reads = true\n";
+    let out = show(oci, &[]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""));
+    assert_eq!(
+        out.stderr,
+        "pin-toolkit: xdg/pin-toolkit/config.toml: \
+         hosts.\"r.example.com\".remote-reads is only for kind = \"gitlab\"\n"
+    );
+    let reads = "# remote-read-hosts";
+    let none = show("version = 1\n", &[]).await;
+    assert_eq!(
+        show_line(&none, reads).as_deref(),
+        Some("# remote-read-hosts = []  # default"),
+        "primary gitlab.com: shared SaaS, not allowed"
+    );
+    let entry = format!("version = 1\n[hosts.\"{A}\"]\nkind = \"gitlab\"\nremote-reads = true\n");
+    let global = show(&entry, &[]).await;
+    assert_eq!((global.code, global.stderr.as_str()), (0, ""));
+    assert_eq!(
+        show_line(&global, &format!("hosts.\"{A}\".remote-reads")).as_deref(),
+        Some("hosts.\"gitlab.example.com\".remote-reads = true  # global")
+    );
+    assert_eq!(
+        show_line(&global, reads).as_deref(),
+        Some("# remote-read-hosts = [\"gitlab.example.com\"]  # global")
+    );
+    let own = [("GITLAB_URI", "https://gitlab.example.org/")];
+    assert_eq!(
+        show_line(&show("version = 1\n", &own).await, reads).as_deref(),
+        Some("# remote-read-hosts = [\"gitlab.example.org\"]  # primary")
+    );
+    assert_eq!(
+        show_line(&show(&entry, &own).await, reads).as_deref(),
+        Some(
+            "# remote-read-hosts = [\"gitlab.example.com\", \"gitlab.example.org\"]  # primary+global"
+        )
+    );
+}
+
+/// `config show --origin` in `root` with global config dir `xdg`.
+async fn show_origin(
+    root: PathBuf,
+    xdg: String,
+    vars: Vec<(&'static str, &'static str)>,
+) -> pin_toolkit::Output {
+    let mut all = vec![("XDG_CONFIG_HOME", xdg.as_str())];
+    all.extend(vars);
+    run_in(&root, &["pin-toolkit", "config", "show", "--origin"], &all).await
 }
 
 /// A run pins `component: {host}/g/q/c@main` (`gitlab-hosts = [host]`)

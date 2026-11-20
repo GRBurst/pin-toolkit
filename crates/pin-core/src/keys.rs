@@ -194,6 +194,7 @@ pub mod name {
     pub const HOSTS_PASSWORD_ENV: &str = "hosts.<host>.password-env";
     pub const HOSTS_CA_FILE: &str = "hosts.<host>.ca-file";
     pub const HOSTS_REGISTRY: &str = "hosts.<host>.registry";
+    pub const HOSTS_REMOTE_READS: &str = "hosts.<host>.remote-reads";
     pub const TRUSTED_REGISTRIES: &str = "trusted-registries";
     pub const TRUST_GITLAB_REGISTRY: &str = "trust-gitlab-registry";
     pub const OWN_PATH_API: &str = "own-path-api";
@@ -226,6 +227,7 @@ pub mod name {
     pub const DEBUG: &str = "debug";
     pub const CONFIG_REPO_FILE: &str = "config.repo-file";
     pub const CONFIG_GLOBAL_FILE: &str = "config.global-file";
+    pub const REMOTE_READ_HOSTS: &str = "remote-read-hosts";
     pub const NO_CONFIG: &str = "no-config";
     pub const ONLY: &str = "only";
     pub const SKIP: &str = "skip";
@@ -518,6 +520,15 @@ pub static KEYS: &[Key] = &[
     .class(Class::Trust)
     .merge(Merge::Replace),
     Key::new(
+        name::HOSTS_REMOTE_READS,
+        Kind::Bool,
+        Dflt::Doc("primary: true; others and shared SaaS: false"),
+        G,
+        "This GitLab host may receive remote reads (kind gitlab); without it only the primary may, unless it is a shared SaaS host (gitlab.com)",
+    )
+    .class(Class::Leak)
+    .merge(Merge::Replace),
+    Key::new(
         name::TRUSTED_REGISTRIES,
         Kind::Strings,
         Dflt::Empty,
@@ -786,6 +797,15 @@ pub static KEYS: &[Key] = &[
     .merge(Merge::Never)
     .show(Show::Comment),
     Key::new(
+        name::REMOTE_READ_HOSTS,
+        Kind::Hosts,
+        Dflt::Doc("the primary, unless a shared SaaS host"),
+        Layers::NONE,
+        "Hosts allowed to receive remote reads: the primary and [hosts] entries with remote-reads = true (shown only)",
+    )
+    .merge(Merge::Never)
+    .show(Show::Comment),
+    Key::new(
         name::NO_CONFIG,
         Kind::Bool,
         Dflt::Bool(false),
@@ -927,6 +947,7 @@ mod tests {
         "hosts.<host>.password-env",
         "hosts.<host>.ca-file",
         "hosts.<host>.registry",
+        "hosts.<host>.remote-reads",
         "trusted-registries",
         "trust-gitlab-registry",
         "own-path-api",

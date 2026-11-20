@@ -42,7 +42,7 @@ let
       extra
     ];
   }).config;
-  full = hmConfig { programs.pin-toolkit.settings = { concurrency = 4; trusted-registries = [ "registry.example.com/team" ]; trust-gitlab-registry = true; own-path-api = true; hosts."gitlab.example.com" = { kind = "gitlab"; token-env = "GITLAB_EXAMPLE_TOKEN"; }; hosts."gitlab.other.example" = { kind = "gitlab"; registry = "registry.example.com:5050"; }; }; };
+  full = hmConfig { programs.pin-toolkit.settings = { concurrency = 4; trusted-registries = [ "registry.example.com/team" ]; trust-gitlab-registry = true; own-path-api = true; hosts."gitlab.example.com" = { kind = "gitlab"; token-env = "GITLAB_EXAMPLE_TOKEN"; }; hosts."gitlab.other.example" = { kind = "gitlab"; registry = "registry.example.com:5050"; remote-reads = true; }; }; };
   trimmed = hmConfig { programs.pin-toolkit.plugins.gitlab-ci.enable = false; };
   noPlugins = hmConfig { programs.pin-toolkit.plugins = { gitlab-ci.enable = false; helm.enable = false; }; };
   # The bare module on stub options (HM's own evaluation only throws failed
@@ -203,6 +203,8 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
     assert lib.assertMsg (settingsFail (host { kind = "gitlab"; registry = "r.example.com/x"; })) "a registry with a path must fail evaluation";
     assert lib.assertMsg (settingsFail (host { kind = "gitlab"; registry = "u:p@r.example.com"; })) "a registry with userinfo must fail evaluation";
     assert lib.assertMsg (!settingsFail (host { kind = "gitlab"; registry = "docker.io"; })) "control: a public registry evaluates (the build's config check refuses it)";
+    assert lib.assertMsg (settingsFail (host { kind = "gitlab"; remote-reads = "yes"; })) "a non-boolean remote-reads must fail evaluation";
+    assert lib.assertMsg (!settingsFail (host { kind = "gitlab"; remote-reads = true; })) "control: remote-reads = true evaluates";
     pkgs.runCommand "pin-toolkit-hm-module-check" { } ''
       f=${full.xdg.configFile."pin-toolkit/config.toml".source}
       grep -qx 'version = 1' $f
@@ -216,6 +218,7 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
       grep -qxF 'hosts."gitlab.other.example".kind = "gitlab"' show
       ! grep -qF 'hosts."gitlab.other.example".token-env' show
       grep -qxF 'hosts."gitlab.other.example".registry = "registry.example.com:5050"' show
+      grep -qxF 'hosts."gitlab.other.example".remote-reads = true' show
       # a public registry evaluates but fails the build's `config check`
       printf 'version = 1\n[hosts."gitlab.example.com"]\nkind = "gitlab"\nregistry = "docker.io"\n' > public.toml
       ! ${pkg}/bin/pin-toolkit config check --global public.toml 2> err
