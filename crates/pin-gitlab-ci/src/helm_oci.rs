@@ -11,7 +11,7 @@ use pin_core::run::Ctx;
 use pin_core::yaml::{self, Node, ScalarRef, ScanOpts};
 
 use crate::discover::PinTarget;
-use crate::policy::{base, with};
+use crate::policy::{Done, base, with};
 use crate::{HELM_OCI, ID};
 
 /// The `reference` and `ignore` key of a chart: `oci://host/repo[:version]`
@@ -40,19 +40,18 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
         ..
     } = t
     else {
-        return with(f, Status::Unresolved, Some("not a helm target".into()));
+        return f.unresolved(Skip::new(ReasonClass::Error, "not a helm target"));
     };
     let ver = version.as_ref().map(|v| v.value.as_str());
     f.reference = reference(value, ver);
-    let skipped = |f: Finding, why: String| with(f, Status::Skipped, Some(why));
     if let Some(why) = skip {
-        return skipped(f, why.clone());
+        return f.skipped(Skip::new(ReasonClass::Policy, why.clone()));
     }
     if templated(value) || ver.is_some_and(templated) {
-        return skipped(f, "templated reference".into());
+        return f.skipped(Skip::new(ReasonClass::Policy, "templated reference"));
     }
     let Ok(c) = ChartRef::parse(value) else {
-        return skipped(f, "unparseable reference".into());
+        return f.skipped(Skip::new(ReasonClass::Policy, "unparseable reference"));
     };
     // D208: the policy first, once the location is known.
     let d = ctx
@@ -67,14 +66,17 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
     if let (Some(tag), Some(v)) = (c.tag.as_deref(), ver)
         && tag != v
     {
-        return skipped(f, format!("chart tag {tag} and --version {v} differ"));
+        return f.skipped(Skip::new(
+            ReasonClass::Policy,
+            format!("chart tag {tag} and --version {v} differ"),
+        ));
     }
     if *devel && c.tag.is_none() && ver.is_none() && c.digest.is_none() {
-        return skipped(f, "--devel without --version".into());
+        return f.skipped(Skip::new(ReasonClass::Policy, "--devel without --version"));
     }
     let wanted = ver.map(str::to_string).or(c.tag.as_deref().map(version_of));
     if let Some(v) = wanted.filter(|v| !is_helm_exact(v)) {
-        return skipped(f, format!("version range {v}"));
+        return f.skipped(Skip::new(ReasonClass::Policy, format!("version range {v}")));
     }
     let tag = c.tag.clone().or(ver.map(tag_of));
     // L1: an update needs the `--version` token; without a span the row is
@@ -89,7 +91,7 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
     let stuck = d.update.enabled && unfixed;
     match decided {
         Err(s) => f.unresolved(s),
-        Ok(ChartDecision::Current) => with(f, Status::Ok, None),
+        Ok(ChartDecision::Current) => with(f, Done::Ok, None),
         Ok(ChartDecision::Skip(s)) => f.skipped(s),
         Ok(ChartDecision::Pin { tag, digest, note }) => {
             let new = ChartRef {
@@ -98,7 +100,7 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
                 ..c
             };
             stuck_note(
-                noted(written(f, src, t, &new, Status::Pinned, None), note),
+                noted(written(f, src, t, &new, Done::Pinned, None), note),
                 stuck,
             )
         }
@@ -113,7 +115,7 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
                 ..c
             };
             let old = ver.unwrap_or_default().to_string();
-            let f = written(f, src, t, &new, Status::Updated, ver.map(|_| (old, p)));
+            let f = written(f, src, t, &new, Done::Updated, ver.map(|_| (old, p)));
             noted(f, note)
         }
     }
@@ -155,7 +157,7 @@ fn written(
     src: &Source<'_>,
     t: &PinTarget,
     new: &ChartRef,
-    status: Status,
+    status: Done,
     version: Option<(String, String)>,
 ) -> Finding {
     let PinTarget::HelmOci {
@@ -166,18 +168,17 @@ fn written(
         ..
     } = t
     else {
-        return with(f, Status::Unresolved, Some("not a helm target".into()));
+        return f.unresolved(Skip::new(ReasonClass::Error, "not a helm target"));
     };
     let chart = requote(&src.text[*start..*end], &new.to_string());
     let mut edits = vec![Splice::replace(*start, *end, chart.clone())];
     let mut words = vec![(*dec, new.to_string())];
     if let Some((old, p)) = version {
         let Some((vs, ve)) = tok.as_ref().and_then(|v| v.span) else {
-            return with(
-                f,
-                Status::Unresolved,
-                Some("internal: --version not editable".into()),
-            );
+            return f.unresolved(Skip::new(
+                ReasonClass::Error,
+                "internal: --version not editable",
+            ));
         };
         edits.push(Splice::replace(vs, ve, requote(&src.text[vs..ve], &p)));
         if let Some(v) = tok {
@@ -187,13 +188,9 @@ fn written(
     }
     edits.sort_by_key(|e| e.start);
     if guard_edits(src.text, t, &edits, &words).is_err() {
-        return with(
-            f,
-            Status::Unresolved,
-            Some("internal: unsafe chart edit".into()),
-        );
+        return f.unresolved(Skip::new(ReasonClass::Error, "internal: unsafe chart edit"));
     }
-    f.status = status;
+    f.status = status.into();
     f.edits = edits;
     f.new = Some(chart);
     f
@@ -373,14 +370,7 @@ mod tests {
         let src = Source::new(Path::new("a.yml"), text);
         let t = discover(text).unwrap().remove(0);
         let new = ChartRef::parse(&format!("oci://h.io/c@{SHA}")).unwrap();
-        let good = written(
-            base(&src, &t, HELM_OCI),
-            &src,
-            &t,
-            &new,
-            Status::Pinned,
-            None,
-        );
+        let good = written(base(&src, &t, HELM_OCI), &src, &t, &new, Done::Pinned, None);
         assert_eq!(good.status, Status::Pinned);
         assert_eq!(good.edits.len(), 1);
         let mut bad = t.clone();
@@ -393,7 +383,7 @@ mod tests {
             &src,
             &bad,
             &new,
-            Status::Pinned,
+            Done::Pinned,
             None,
         );
         assert_eq!(f.status, Status::Unresolved);
@@ -563,5 +553,68 @@ mod tests {
         let at = text.find("pull").unwrap();
         let stray = [Splice::replace(at, at + 4, "push")];
         assert!(guard_rescan(&text, &t, &stray, &words).is_err());
+    }
+
+    /// T8 (§D.2 H1–H6): the plugin-local rows name their class. Refusals
+    /// before any request (`--devel`, a version range) are policy; a
+    /// non-helm target and the internal edit refusals are errors.
+    #[tokio::test]
+    async fn helm_oci_reason_classes() {
+        use pin_core::plugin::Source;
+        use pin_core::report::ReasonClass;
+        use pin_core::run::{Ctx, ResolverEnv, UpdatePolicy};
+
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
+
+        // `--devel` without `--version`: policy.
+        let text = "j:\n  script:\n    - helm install r oci://h.io/c --devel\n";
+        let t = discover(text).unwrap().remove(0);
+        let src = Source::new(Path::new("a.yml"), text);
+        let f = resolve(&ctx, &src, &t).await;
+        assert_eq!(f.status, Status::Skipped, "{f:?}");
+        assert_eq!(f.reason_class, Some(ReasonClass::Policy), "{f:?}");
+
+        // a version range: policy.
+        let text = "j:\n  script:\n    - helm install r oci://h.io/c --version '>=1.0'\n";
+        let t = discover(text).unwrap().remove(0);
+        let src = Source::new(Path::new("a.yml"), text);
+        let f = resolve(&ctx, &src, &t).await;
+        assert_eq!(f.status, Status::Skipped, "{f:?}");
+        assert_eq!(f.reason_class, Some(ReasonClass::Policy), "{f:?}");
+
+        // not a helm target: error.
+        let text = "image: alpine:3.20\n";
+        let t = discover(text).unwrap().remove(0);
+        let src = Source::new(Path::new("a.yml"), text);
+        assert!(!matches!(t, PinTarget::HelmOci { .. }), "{t:?}");
+        let f = resolve(&ctx, &src, &t).await;
+        assert_eq!(f.status, Status::Unresolved, "{f:?}");
+        assert_eq!(f.reason_class, Some(ReasonClass::Error), "{f:?}");
+
+        // `internal: --version not editable`: error.
+        let text = "j:\n  script:\n    - helm install r oci://h.io/c --version 1.0.0\n";
+        let mut t = discover(text).unwrap().remove(0);
+        let src = Source::new(Path::new("a.yml"), text);
+        if let PinTarget::HelmOci {
+            version: Some(v), ..
+        } = &mut t
+        {
+            v.span = None;
+        }
+        let new = ChartRef::parse(&format!("oci://h.io/c@sha256:{}", "a".repeat(64))).unwrap();
+        let f = written(
+            base(&src, &t, HELM_OCI),
+            &src,
+            &t,
+            &new,
+            Done::Updated,
+            Some(("1.0.0".into(), "1.1.0".into())),
+        );
+        assert_eq!(f.status, Status::Unresolved, "{f:?}");
+        assert_eq!(
+            f.reason.as_deref(),
+            Some("internal: --version not editable")
+        );
+        assert_eq!(f.reason_class, Some(ReasonClass::Error), "{f:?}");
     }
 }

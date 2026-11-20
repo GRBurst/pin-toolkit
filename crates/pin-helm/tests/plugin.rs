@@ -4,11 +4,13 @@
 mod common;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use common::*;
 use pin_core::edit::{Splice, apply};
 use pin_core::plugin::{KindSet, Plugin, RefPatterns, Selection};
-use pin_core::report::Status;
+use pin_core::policy::{BaseSettings, Policy, Rule, Settings, Style, Trust, What};
+use pin_core::report::{ReasonClass, Status};
 use pin_helm::values::ValuesTarget;
 use pin_helm::{Helm, VALUES_IMAGE};
 
@@ -632,4 +634,49 @@ async fn map_findings_have_at_most_two_edits() {
         // each edit is applied against the original text without overlap
         let _ = edited(&text, &found);
     }
+}
+
+/// T8 (§D.2 H1–H6): every values row names its class: a templated image
+/// and an unparseable map reference are policy, an off rule is off.
+#[tokio::test]
+async fn values_reason_classes() {
+    let reg = Registry::start().await;
+    let text = "a:\n  image: \"{{ .Values.r }}/nginx:1.25\"\n\
+                b:\n  image:\n    repository: \"Not A Ref\"\n    tag: \"1.0\"\n";
+    let found = reg.plan(text, &selection()).await;
+    let got: Vec<_> = found.iter().map(|f| (f.status, f.reason_class)).collect();
+    assert_eq!(
+        got,
+        [
+            (Status::Skipped, Some(ReasonClass::Policy)),
+            (Status::Skipped, Some(ReasonClass::Policy)),
+        ],
+        "{found:?}"
+    );
+
+    let rule = Rule {
+        what: Some(What::parse("helm:values-image").unwrap()),
+        where_: None,
+        whose: None,
+        set: Settings {
+            style: Some(Style::Off),
+            ..Settings::NONE
+        },
+        key: (0, 1, 1, 0),
+        label: "pin.rules[0] in repo".into(),
+    };
+    let base = BaseSettings {
+        style: Style::Digest,
+        update: UpdatePolicy::for_tests(),
+    };
+    let ctx = reg.ctx(UpdatePolicy::for_tests()).with_policy(Policy::new(
+        base,
+        vec![rule],
+        Arc::new(Trust::default()),
+    ));
+    let found = reg
+        .plan_with(&ctx, "image: nginx:1.25\n", &selection())
+        .await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].reason_class, Some(ReasonClass::Off), "{found:?}");
 }

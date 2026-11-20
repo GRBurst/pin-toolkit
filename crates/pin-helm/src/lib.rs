@@ -103,7 +103,7 @@ impl Plugin for Helm {
                 old,
                 reason,
                 ..
-            } => skipped(finding(*line, reference, old), reason),
+            } => finding(*line, reference, old).skipped(Skip::new(ReasonClass::Policy, *reason)),
         }
     }
 }
@@ -125,19 +125,13 @@ fn finding(line: usize, reference: &str, old: &str) -> Finding {
     }
 }
 
-fn skipped(mut f: Finding, reason: &str) -> Finding {
-    f.status = Status::Skipped;
-    f.reason = Some(reason.to_string());
-    f
-}
-
 /// The finding of an image map: `skipped` under a `style = off` decision
 /// (D208), else the decision of `decide_image` on its composed reference,
 /// written by `map_edit` (§F.12).
 async fn resolve_map(ctx: &Ctx, m: &ImageMap) -> Finding {
     let mut f = finding(m.line, &m.reference, &m.reference);
     let Ok(r) = ImageRef::parse(&m.reference) else {
-        return skipped(f, "unparseable reference");
+        return f.skipped(Skip::new(ReasonClass::Policy, "unparseable reference"));
     };
     let d = ctx
         .decide(ID, VALUES_IMAGE, Where::Literal, Some(&Location::image(&r)))
@@ -175,7 +169,7 @@ async fn resolve_map(ctx: &Ctx, m: &ImageMap) -> Finding {
         }
         // no re-pin happened: no moved-tag notice (final review L4)
         Err(why) => {
-            f.reason = Some(why.to_string());
+            f = f.unresolved(Skip::new(ReasonClass::Error, why));
             f.notice = Notice::Plain;
         }
     }

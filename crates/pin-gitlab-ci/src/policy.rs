@@ -61,8 +61,28 @@ pub(crate) fn base(src: &Source<'_>, t: &PinTarget, kind: &'static str) -> Findi
     }
 }
 
-pub(crate) fn with(mut f: Finding, status: Status, reason: Option<String>) -> Finding {
-    f.status = status;
+/// The outcomes a `with` or `written` row can take (D238): a skip or an
+/// unresolved row is built by `Finding::skipped`/`unresolved` with its
+/// class, so the type checker keeps `Skipped`/`Unresolved` out of here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Done {
+    Ok,
+    Pinned,
+    Updated,
+}
+
+impl From<Done> for Status {
+    fn from(d: Done) -> Status {
+        match d {
+            Done::Ok => Status::Ok,
+            Done::Pinned => Status::Pinned,
+            Done::Updated => Status::Updated,
+        }
+    }
+}
+
+pub(crate) fn with(mut f: Finding, status: Done, reason: Option<String>) -> Finding {
+    f.status = status.into();
     f.reason = reason;
     f
 }
@@ -266,12 +286,12 @@ fn written(
     t: &PinTarget,
     cur: &Current<'_>,
     new_value: &str,
-    status: Status,
+    status: Done,
     version: &str,
     note: Option<(String, Notice)>,
 ) -> Finding {
     let comment = match &cur.comment {
-        Some(r) if status == Status::Updated => Some(Splice::replace(r.start, r.end, version)),
+        Some(r) if status == Done::Updated => Some(Splice::replace(r.start, r.end, version)),
         Some(_) => None,
         None => comment_insert(&src.lines, t.line(), t.end(), version),
     };
@@ -279,7 +299,7 @@ fn written(
         return f.skipped(Skip::new(ReasonClass::Policy, "no safe place for comment"));
     }
     let new_token = requote(&src.text[t.start()..t.end()], new_value);
-    f.status = status;
+    f.status = status.into();
     f.edits = std::iter::once(Splice::replace(t.start(), t.end(), new_token.clone()))
         .chain(comment)
         .collect();
@@ -353,7 +373,7 @@ pub(crate) async fn resolve_component(
         return f.skipped(Skip::new(ReasonClass::Policy, "templated reference"));
     }
     let Some(cur) = current(src, t, &parts.version) else {
-        return with(f, Status::Ok, None);
+        return with(f, Done::Ok, None);
     };
     if cur.pinned.is_none() && is_catalog_managed(cur.version) {
         return f.skipped(Skip::new(ReasonClass::Policy, "catalog-managed version"));
@@ -371,20 +391,13 @@ pub(crate) async fn resolve_component(
     );
     match d.await {
         Err(e) => f.unresolved(e),
-        Ok(RefDecision::Current) => with(f, Status::Ok, None),
+        Ok(RefDecision::Current) => with(f, Done::Ok, None),
         Ok(RefDecision::Skip(s)) => f.skipped(s),
-        Ok(RefDecision::Pin { sha, note }) => written(
-            f,
-            src,
-            t,
-            &cur,
-            &at(&sha),
-            Status::Pinned,
-            cur.version,
-            note,
-        ),
+        Ok(RefDecision::Pin { sha, note }) => {
+            written(f, src, t, &cur, &at(&sha), Done::Pinned, cur.version, note)
+        }
         Ok(RefDecision::Update { version, sha, note }) => {
-            written(f, src, t, &cur, &at(&sha), Status::Updated, &version, note)
+            written(f, src, t, &cur, &at(&sha), Done::Updated, &version, note)
         }
     }
 }
@@ -405,7 +418,7 @@ pub(crate) async fn resolve_include(
         return f.skipped(Skip::new(ReasonClass::Off, off_reason(&d)));
     }
     let Some(cur) = current(src, t, t.value()) else {
-        return with(f, Status::Ok, None);
+        return with(f, Done::Ok, None);
     };
     if cur.pinned.is_none() && cur.version.contains('$') {
         return f.skipped(Skip::new(ReasonClass::Policy, "templated reference"));
@@ -413,13 +426,13 @@ pub(crate) async fn resolve_include(
     let full = format!("{}/{project}", ctx.gitlab_primary());
     match decide_ref(ctx, &d.update, &ctx.moved, None, project, &full, &cur).await {
         Err(e) => f.unresolved(e),
-        Ok(RefDecision::Current) => with(f, Status::Ok, None),
+        Ok(RefDecision::Current) => with(f, Done::Ok, None),
         Ok(RefDecision::Skip(s)) => f.skipped(s),
         Ok(RefDecision::Pin { sha, note }) => {
-            written(f, src, t, &cur, &sha, Status::Pinned, cur.version, note)
+            written(f, src, t, &cur, &sha, Done::Pinned, cur.version, note)
         }
         Ok(RefDecision::Update { version, sha, note }) => {
-            written(f, src, t, &cur, &sha, Status::Updated, &version, note)
+            written(f, src, t, &cur, &sha, Done::Updated, &version, note)
         }
     }
 }
