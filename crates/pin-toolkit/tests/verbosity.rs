@@ -143,3 +143,63 @@ async fn verbose_notes() {
     let out = run_group(&g, &argv, &vars, |_| {}).await;
     assert_eq!((out.code, out.stderr.as_str()), (0, want), "global verbose");
 }
+
+/// PT-V2 (PD27, D224): `-q` hides the `ok` and `skipped` rows of the human
+/// report and nothing else: the totals line is the default run's, the
+/// stderr is the error lines only (no warning), the exit code and the JSON
+/// stdout are the default run's.
+#[tokio::test]
+async fn quiet_filters() {
+    let f = start_fakes().await;
+    let fx = fixtures().into_iter().find(|x| x.stem == "ci-components");
+    let file = scratch_copy(&fx.unwrap(), Mode::Pin, "verbosity-quiet");
+    let dir = file.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    let name = file.file_name().unwrap().to_str().unwrap();
+    let vars = [("PIN_TOOLKIT_NOPE", "1")];
+    let run = |extra: &'static [&'static str]| {
+        let mut argv = vec![
+            "pin-toolkit",
+            "gitlab-ci",
+            "--dry-run",
+            "--concurrency",
+            "4",
+        ];
+        argv.extend(extra);
+        argv.push(name);
+        let (dir, vars, tune) = (&dir, &vars, fakes(f.registry.uri(), f.gitlab.uri()));
+        async move { run_tuned(dir, &argv, vars, tune).await }
+    };
+    let (default, quiet) = (run(&[]).await, run(&["-q"]).await);
+    let hidden = |l: &&str| l.contains("  ok  ") || l.contains("  skipped (");
+    assert_eq!(
+        default.stdout.lines().filter(hidden).count(),
+        2,
+        "{default:?}"
+    );
+    let want: Vec<&str> = default.stdout.lines().filter(|l| !hidden(l)).collect();
+    assert_eq!(
+        want.len(),
+        6,
+        "4 pinned, 1 unresolved, the totals: {want:?}"
+    );
+    assert_eq!(quiet.stdout.lines().collect::<Vec<_>>(), want);
+    assert_eq!(quiet.stdout.lines().last(), default.stdout.lines().last());
+    assert_eq!(quiet.code, default.code);
+    assert_eq!(quiet.code, 1, "an unresolved row: exit 1");
+    assert_eq!(quiet.stderr, "", "quiet: error lines only");
+    assert!(
+        default
+            .stderr
+            .contains("warning: ignoring unknown environment variable"),
+        "{}",
+        default.stderr
+    );
+    let (json, json_quiet) = (run(&["--json"]).await, run(&["--json", "-q"]).await);
+    assert_eq!(json_quiet.stdout, json.stdout);
+    assert!(
+        json.stdout.contains("\"skipped\""),
+        "the JSON keeps every row"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -23,7 +23,7 @@ use pin_core::diag::{Diagnostic, Diagnostics, Level, WarnClass, settle};
 use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::plugin::{DynPlugin, Selection};
-use pin_core::report::{ErrorEntry, Report, Summary};
+use pin_core::report::{ErrorEntry, Report, Status, Summary};
 use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, now_unix, run};
 use pin_core::term::escape;
 
@@ -399,8 +399,11 @@ async fn run_mode(
     report.projects = Some(projects::reports(&projects, reported));
     // D237: every diagnostic is pushed before the output is rendered.
     stderr::moved(&report, diag);
+    // PD27, D224: quiet hides the ok and skipped rows, the totals still count.
     out.stdout = if run_eff.json {
         report.to_json() + "\n"
+    } else if run_eff.level() == Level::Quiet {
+        report.render_human_rows(|r| !matches!(r.status, Status::Ok | Status::Skipped))
     } else {
         report.render_human()
     };
