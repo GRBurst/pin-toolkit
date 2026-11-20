@@ -304,6 +304,11 @@ async fn run_mode(
     out.stderr.push_str(&projects::weaker_guards(
         &projects, &prepared, &root, &run_eff, &mut once,
     ));
+    out.stderr.push_str(&projects::gitlab_registry_warnings(
+        &prepared,
+        run_eff.verbose,
+        &mut once,
+    ));
     for pr in &prepared {
         out.stderr.push_str(&projects::notices(&pr.plan, &mut once));
     }

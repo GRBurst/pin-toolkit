@@ -277,3 +277,56 @@ async fn own_path_api_without_whose_rule() {
     assert!(!out.stderr.contains("own registry path"), "{}", out.stderr);
     assert!(row(&out.stdout, 1).contains("  pinned  "), "{}", out.stdout);
 }
+
+/// PT-C17 e2e + PT-C24 part (P §11.4, D209): `trust-gitlab-registry` on a
+/// self-managed origin without a known own path is one warning per
+/// project (two CI files); a global `[hosts]` registry gives it effect;
+/// on gitlab.com it never has one (`-v` note).
+#[tokio::test]
+async fn trust_gitlab_registry_effects() {
+    let reg = registry().await;
+    let api = silent().await;
+    let gitlab = [("gitlab.example.com", &api)];
+    let on = "trust-gitlab-registry = true\n";
+    let xdg = global("tgr-unknown", &[PRIMARY, on].concat());
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let root = scratch("tgr-unknown", IMAGE, OWN_RULE, Some(ORIGIN));
+    write(&root, ".gitlab/ci/b.yml", IMAGE);
+    let out = run(&reg, &gitlab, &root, &[], &vars).await;
+    let want = "pin-toolkit: warning: project .: trust-gitlab-registry has no effect: the \
+                own registry path is unknown (own-path-api = false; set registry in \
+                [hosts.\"gitlab.example.com\"] of the global config)\n";
+    assert_eq!(out.stderr, want);
+    let hosts = "[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\n\
+                 registry = \"registry.gitlab.example.com\"\n";
+    let xdg = global("tgr-registry", &[PRIMARY, on, hosts].concat());
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let ci = "image: registry.gitlab.example.com/other/x:1.0\n";
+    let root = scratch("tgr-registry", ci, OWN_RULE, Some(ORIGIN));
+    let out = run(&reg, &gitlab, &root, &[], &vars).await;
+    assert_eq!(out.stderr, "");
+    let r = row(&out.stdout, 1);
+    assert!(
+        r.contains("  updated  ") && r.contains("/other/x:1.1@sha256:"),
+        "{r}"
+    );
+    let root = scratch(
+        "tgr-com",
+        IMAGE,
+        OWN_RULE,
+        Some("https://gitlab.com/Group/App.git"),
+    );
+    let out = run(&reg, &[], &root, &["-v"], &vars).await;
+    let want = format!(
+        "pin-toolkit: note: project .: trust-gitlab-registry has no effect on gitlab.com\n{}",
+        note(": registry.gitlab.com/group/app (from gitlab.com)")
+    );
+    assert_eq!(out.stderr, want);
+    let root = scratch(
+        "tgr-com-plain",
+        IMAGE,
+        OWN_RULE,
+        Some("https://gitlab.com/Group/App.git"),
+    );
+    assert_eq!(run(&reg, &[], &root, &[], &vars).await.stderr, "");
+}

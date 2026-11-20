@@ -12,7 +12,7 @@ use globset::GlobSet;
 use pin_core::git::{self, Remote};
 use pin_core::keys;
 use pin_core::moved::MovedPolicy;
-use pin_core::policy::{CiVars, OwnPathInputs, Policy, Trust};
+use pin_core::policy::{CiVars, OwnPath, OwnPathInputs, Policy, Trust, derive_own_path};
 use pin_core::registry_host::{HostName, host_key, is_shared_saas};
 use pin_core::report::{ErrorEntry, ProjectReport, Summary};
 use pin_core::run::ProjectSettings;
@@ -374,6 +374,46 @@ pub fn weaker_guards(
         })
     };
     let lines = prepared.iter().filter_map(warning);
+    lines.map(|line| once.line(line)).collect()
+}
+
+/// P §11.4, D209: per project with `trust-gitlab-registry`, a warning when
+/// it has no effect because the own registry path stays unknown with
+/// `own-path-api = false` (decided offline, [`derive_own_path`]); on a
+/// gitlab.com origin a `-v` note. Displays escaped; each text once per run.
+pub fn gitlab_registry_warnings(prepared: &[Prepared], verbose: bool, once: &mut Once) -> String {
+    let line = |pr: &Prepared| {
+        let eff = &pr.project.loaded.as_ref().ok()?.eff;
+        let own = &pr.settings.own;
+        let key = own.origin.as_ref().and_then(remote_key)?;
+        if !eff.trust_gitlab_registry {
+            return None;
+        }
+        let display = escape(&pr.project.display);
+        if key == defaults::PUBLIC_GITLAB {
+            return verbose.then(|| {
+                format!(
+                    "pin-toolkit: note: project {display}: {} has no effect on gitlab.com",
+                    keys::name::TRUST_GITLAB_REGISTRY
+                )
+            });
+        }
+        let unknown = OwnPath::Unknown {
+            reason: format!("{} = false", keys::name::OWN_PATH_API),
+            warn: false,
+        };
+        (derive_own_path(own) == unknown).then(|| {
+            format!(
+                "pin-toolkit: warning: project {display}: {} has no effect: the own \
+                 registry path is unknown ({} = false; set registry in [hosts.\"{}\"] of \
+                 the global config)",
+                keys::name::TRUST_GITLAB_REGISTRY,
+                keys::name::OWN_PATH_API,
+                escape(&key)
+            )
+        })
+    };
+    let lines = prepared.iter().filter_map(line);
     lines.map(|line| once.line(line)).collect()
 }
 
