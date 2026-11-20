@@ -261,6 +261,25 @@ pub fn parse_reply(line: &str, once: bool) -> Option<Reply> {
     }
 }
 
+/// Whether a remembered answer is already in the configuration (P §9.10
+/// state export, PD60): an `always` when an allow entry names its identity
+/// (D272) and lists all its reads and hosts (omitted means every); a
+/// `never` when a deny entry names its identity and has neither `reads`
+/// nor `hosts`. An entry of the other answer never counts. The toolkit
+/// passes resolved roots (D267).
+pub fn in_config(m: &Remembered, allow: &[Entry], deny: &[Entry]) -> bool {
+    match m.answer {
+        Answer::Always => allow.iter().any(|e| {
+            entry_matches(e, &m.id, false)
+                && subset(m.reads.iter().map(String::as_str), e.reads.as_deref())
+                && subset(m.hosts.iter().map(String::as_str), e.hosts.as_deref())
+        }),
+        Answer::Never => deny
+            .iter()
+            .any(|e| entry_matches(e, &m.id, true) && e.reads.is_none() && e.hosts.is_none()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -863,6 +882,79 @@ mod tests {
         for (line, ask, ask_once) in rows {
             assert_eq!(parse_reply(line, false), ask, "ask {line:?}");
             assert_eq!(parse_reply(line, true), ask_once, "ask-once {line:?}");
+        }
+    }
+
+    /// PT-C30's rows (P21) and D272's omitted origin.
+    #[test]
+    fn in_config_same_answer() {
+        let own = strings(&[NAMES[0]]);
+        let gl = strings(&["gitlab.example.com"]);
+        let (ida, idb, idc) = (
+            id("/home/u/a", "gitlab.example.com/g/a"),
+            id("/home/u/b", "gitlab.example.com/g/b"),
+            id("/home/u/c", "gitlab.example.com/g/c"),
+        );
+        let a = remembered(Answer::Always, &ida, &own, &gl);
+        let b = remembered(Answer::Never, &idb, &[], &[]);
+        let c = remembered(Answer::Always, &idc, &own, &gl);
+        let at = |i: &Identity,
+                  origin: Option<&str>,
+                  reads: Option<&[&str]>,
+                  hosts: Option<&[&str]>| Entry {
+            root: i.root.clone(),
+            origin: origin.map(String::from),
+            reads: reads.map(strings),
+            hosts: hosts.map(strings),
+        };
+        let of = |i: &Identity| Some(i.origin.clone());
+        let c_allow = Entry {
+            origin: of(&idc),
+            ..at(&idc, None, None, None)
+        };
+        let b_narrow = Entry {
+            origin: of(&idb),
+            ..at(&idb, None, Some(&[NAMES[0]]), None)
+        };
+        let b_deny = Entry {
+            origin: of(&idb),
+            ..at(&idb, None, None, None)
+        };
+        let a_super = Entry {
+            origin: of(&ida),
+            ..at(
+                &ida,
+                None,
+                Some(&[NAMES[0], NAMES[1]]),
+                Some(&["gitlab.example.com", "other.example"]),
+            )
+        };
+        let a_narrow = Entry {
+            origin: of(&ida),
+            ..at(&ida, None, None, Some(&["other.example"]))
+        };
+        type Row<'a> = (&'a str, &'a Remembered, Vec<Entry>, Vec<Entry>, bool);
+        let a_deny = Entry {
+            origin: of(&ida),
+            ..at(&ida, None, None, None)
+        };
+        #[rustfmt::skip]
+        let rows: [Row; 12] = [
+            ("C covered by allow", &c, vec![c_allow.clone()], vec![b_narrow.clone()], true),
+            ("A not covered", &a, vec![c_allow.clone()], vec![b_narrow.clone()], false),
+            ("B under a narrower deny", &b, vec![c_allow.clone()], vec![b_narrow.clone()], false),
+            ("B under a whole deny", &b, vec![], vec![b_deny.clone()], true),
+            ("B under an allow entry", &b, vec![b_deny.clone()], vec![], false),
+            ("A under a superset allow", &a, vec![a_super], vec![], true),
+            ("A under a narrower allow", &a, vec![a_narrow], vec![], false),
+            ("always next to a deny", &a, vec![], vec![a_deny], false),
+            ("never, deny without origin", &b, vec![], vec![at(&idb, None, None, None)], true),
+            ("never, deny with another origin", &b, vec![], vec![at(&idb, Some("gitlab.example.com/g/x"), None, None)], false),
+            ("always, allow without origin", &a, vec![at(&ida, None, None, None)], vec![], false),
+            ("always, allow at another root", &a, vec![Entry { origin: of(&ida), ..at(&idc, None, None, None) }], vec![], false),
+        ];
+        for (label, m, allow, deny, want) in rows {
+            assert_eq!(in_config(m, &allow, &deny), want, "{label}");
         }
     }
 }
