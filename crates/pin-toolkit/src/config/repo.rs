@@ -299,11 +299,11 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         layer.style = p.style.map(Into::into);
         layer.own = p
             .own
-            .map(|own| value::registry_prefixes(name::PIN_OWN, &own).map_err(&fatal))
+            .map(|own| value::registry_prefixes(name::PIN_OWN, &own).map_err(fatal))
             .transpose()?;
         layer.rules = p
             .rules
-            .map(|rules| pin_rules(rules).map_err(&fatal))
+            .map(|rules| pin_rules(rules).map_err(fatal))
             .transpose()?;
         layer.update = p.update;
         layer.update_major = p.update_major;
