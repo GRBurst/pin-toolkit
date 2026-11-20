@@ -1761,9 +1761,10 @@ fn dates_ctx(
     unknown: AgePolicy,
     releases: bool,
     undated: Undated,
+    update: bool,
 ) -> Ctx {
     let update = UpdatePolicy {
-        enabled: true,
+        enabled: update,
         min_age_days: d,
         unknown_age: unknown,
         releases,
@@ -1826,7 +1827,7 @@ async fn release_dates_fill_undated_tags() {
     ];
     for (p, d, releases, undated, unknown, want) in rows {
         let fakes = start_fakes().await;
-        let ctx = dates_ctx(&fakes, d, unknown, releases, undated);
+        let ctx = dates_ctx(&fakes, d, unknown, releases, undated, true);
         let text = format!("component: gitlab.com/{p}/c@1.0.0\n");
         let f = resolve_one(&ctx, &text).await;
         let row = format!("{p} d={d} releases={releases} {undated:?} {unknown:?}");
@@ -1895,7 +1896,7 @@ async fn release_dates_match_oracle() {
         for undated in [Undated::Unknown, Undated::CommitDate] {
             for unknown in [AgePolicy::Allow, AgePolicy::Block] {
                 for d in [0, 14] {
-                    let ctx = dates_ctx(&fakes, d, unknown, releases, undated);
+                    let ctx = dates_ctx(&fakes, d, unknown, releases, undated, true);
                     for p in ["g/rel", "g/backdated", "g/p", "g/light"] {
                         let enc = p.replace('/', "%2F");
                         let tags = oracle_fill(&enc, d, releases, undated);
@@ -1952,8 +1953,14 @@ async fn releases_requested_only_when_needed() {
     ];
     for (text, d, releases, update, want) in rows {
         let fakes = start_fakes().await;
-        let mut ctx = dates_ctx(&fakes, d, AgePolicy::Allow, releases, Undated::Unknown);
-        ctx.update.enabled = update;
+        let ctx = dates_ctx(
+            &fakes,
+            d,
+            AgePolicy::Allow,
+            releases,
+            Undated::Unknown,
+            update,
+        );
         for f in resolve_all(&ctx, text).await {
             assert!(
                 matches!(f.status, Status::Pinned | Status::Updated),
@@ -1981,7 +1988,7 @@ async fn release_list_not_needed_at_the_newest_tag() {
         .with_priority(1)
         .mount(&fakes.gitlab)
         .await;
-    let ctx = dates_ctx(&fakes, 14, AgePolicy::Allow, true, Undated::Unknown);
+    let ctx = dates_ctx(&fakes, 14, AgePolicy::Allow, true, Undated::Unknown, true);
     let text = format!(
         "component: gitlab.com/g/p/c@{}  # 1.2.0\n",
         s("g%2Fp", "1.2.0")
@@ -1999,7 +2006,7 @@ async fn release_list_not_needed_at_the_newest_tag() {
 #[tokio::test]
 async fn release_list_error_is_unresolved() {
     let fakes = start_fakes().await;
-    let ctx = dates_ctx(&fakes, 14, AgePolicy::Allow, true, Undated::Unknown);
+    let ctx = dates_ctx(&fakes, 14, AgePolicy::Allow, true, Undated::Unknown, true);
     let f = resolve_one(&ctx, "component: gitlab.com/g/brokenrel/c@1.0.0\n").await;
     assert_eq!(f.status, Status::Unresolved);
     assert_eq!(

@@ -96,3 +96,66 @@ async fn helm_oci_off_rule_row() {
         "{paths:?}"
     );
 }
+
+/// The GitLab API paths the fake was asked for.
+async fn gitlab_paths(f: &Fakes) -> Vec<String> {
+    let reqs = f.gitlab.received_requests().await.unwrap_or_default();
+    reqs.iter().map(|r| r.url.path().to_string()).collect()
+}
+
+/// PT-C13 (components, D208): an off rule makes a component row `skipped`
+/// with the rule's label before any request, an already-SHA one too (not
+/// `ok`).
+#[tokio::test]
+async fn component_off_rule_row() {
+    let fakes = start_fakes().await;
+    let rule = off_rule(Some("gitlab-ci:component"), None, None);
+    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
+        .with_gitlab("gitlab.com", Ok(gitlab_client(&fakes)))
+        .with_policy(policy(vec![rule], Trust::default()));
+    let sha = "a".repeat(40);
+    let text = format!(
+        "include:\n  - component: gitlab.com/x/y@1.0.0\n  - component: gitlab.com/x/y@{sha}\n"
+    );
+    let found = plan(&ctx, &text).await;
+    assert_eq!(found.len(), 2, "{found:?}");
+    for f in &found {
+        assert_eq!(
+            (f.kind, f.status, f.reason.as_deref()),
+            ("component", Status::Skipped, Some(OFF_REASON)),
+            "{}",
+            f.reference
+        );
+        assert!(f.edits.is_empty() && f.new.is_none(), "{f:?}");
+    }
+    let paths = gitlab_paths(&fakes).await;
+    assert!(paths.is_empty(), "{paths:?}");
+}
+
+/// PT-C19 (D193, D205): an include is a project on the primary GitLab host,
+/// ours by `gitlab_server`, so a third-party off rule leaves it pinned; a
+/// component on another host is third-party and skipped.
+#[tokio::test]
+async fn include_whose_by_server() {
+    let fakes = start_fakes().await;
+    let trust = Trust {
+        gitlab_server: Some(("gitlab.example.com".into(), None)),
+        ..Trust::default()
+    };
+    let rule = off_rule(None, None, Some(Whose::ThirdParty));
+    let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default())
+        .with_gitlab("gitlab.example.com", Ok(gitlab_client(&fakes)))
+        .with_policy(policy(vec![rule], trust));
+    let text = "include:\n  - project: g/lib\n    ref: 1.0.0\n  - component: gitlab.com/x/y@1.0\n";
+    let found = plan(&ctx, text).await;
+    let row = |kind: &str| {
+        let f = found.iter().find(|f| f.kind == kind);
+        f.map(|f| (f.status, f.reason.as_deref()))
+    };
+    assert_eq!(row("include"), Some((Status::Pinned, None)), "{found:?}");
+    assert_eq!(
+        row("component"),
+        Some((Status::Skipped, Some(OFF_REASON))),
+        "{found:?}"
+    );
+}

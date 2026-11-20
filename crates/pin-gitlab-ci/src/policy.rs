@@ -8,13 +8,14 @@ use pin_core::edit::{Splice, comment_insert, requote, version_comment};
 use pin_core::git::is_commit_sha;
 use pin_core::moved::{Move, MoveClass, MoveFamily, MovedPolicy, Verdict};
 use pin_core::plugin::{Finding, Source};
+use pin_core::policy::{Decision, Location, Style, Where};
 use pin_core::report::{Notice, Status};
 use pin_core::run::{Ctx, Undated, UpdatePolicy};
 use pin_core::ver::age::{Pick, fill_dates, merge_release_dates, pick_dated, wants_release_dates};
 use pin_core::ver::docker;
 
 use crate::discover::{ComponentParts, PinTarget};
-use crate::{COMPONENT, INCLUDE};
+use crate::{COMPONENT, ID, INCLUDE};
 
 /// A component version GitLab resolves via the CI/CD Catalog at pipeline
 /// time (M3 constraint 8): starts with `~`, contains an `.x` wildcard, or
@@ -281,9 +282,21 @@ pub(crate) fn unsupported(
     with(base(src, t, kind), Status::Skipped, Some(reason.into()))
 }
 
-/// A component target → `@<sha>` (M3 Task 4 rules): unparseable, host not
-/// enabled ([`Ctx::gitlab_enabled`], review L9), already a SHA, or
-/// catalog-managed → no resolve. `parts` is the field of the `Component`
+/// The policy's decision for a `kind` reference to `project` on `host`
+/// (`None`: the primary GitLab host; a GitLab-project location, D205).
+async fn decide(ctx: &Ctx, kind: &str, host: Option<&str>, project: &str) -> Decision {
+    let loc = Location::project(host.unwrap_or(ctx.gitlab_primary()), project);
+    ctx.decide(ID, kind, Where::Literal, Some(&loc)).await
+}
+
+/// The reason of a row under a `style = off` decision (D208).
+fn off_reason(d: &Decision) -> String {
+    format!("pinning off by {}", d.rule)
+}
+
+/// A component target → `@<sha>` (M3 Task 4 rules): unparseable, off by
+/// the policy (D208), host not enabled ([`Ctx::gitlab_enabled`], review
+/// L9), already a SHA, or catalog-managed → no resolve. `parts` is the field of the `Component`
 /// target `t` (review N5).
 pub(crate) async fn resolve_component(
     ctx: &Ctx,
@@ -300,6 +313,11 @@ pub(crate) async fn resolve_component(
         };
         return with(f, Status::Skipped, Some(reason.into()));
     };
+    // D208: the policy first, once host and project are known.
+    let d = decide(ctx, COMPONENT, Some(&parts.host), &parts.project).await;
+    if d.style == Style::Off {
+        return with(f, Status::Skipped, Some(off_reason(&d)));
+    }
     if !ctx.gitlab_enabled(&parts.host) {
         let reason = format!("host not enabled: {}", parts.host);
         return with(f, Status::Skipped, Some(reason));
@@ -322,7 +340,7 @@ pub(crate) async fn resolve_component(
     let at = |sha: &str| format!("{full}@{sha}");
     let d = decide_ref(
         ctx,
-        &ctx.update,
+        &d.update,
         &ctx.moved,
         Some(&parts.host),
         &parts.project,
@@ -350,7 +368,8 @@ pub(crate) async fn resolve_component(
 }
 
 /// A classic-include `ref:` target → commit SHA on the primary GitLab host
-/// (M3 Task 4 rules): already a SHA or templated → no resolve. `project` is
+/// (M3 Task 4 rules): off by the policy (D208), already a SHA or templated
+/// → no resolve. `project` is
 /// the field of the `IncludeRef` target `t` (review N5).
 pub(crate) async fn resolve_include(
     ctx: &Ctx,
@@ -359,6 +378,10 @@ pub(crate) async fn resolve_include(
     project: &str,
 ) -> Finding {
     let f = base(src, t, INCLUDE);
+    let d = decide(ctx, INCLUDE, None, project).await;
+    if d.style == Style::Off {
+        return with(f, Status::Skipped, Some(off_reason(&d)));
+    }
     let Some(cur) = current(src, t, t.value()) else {
         return with(f, Status::Ok, None);
     };
@@ -366,7 +389,7 @@ pub(crate) async fn resolve_include(
         return with(f, Status::Skipped, Some("templated reference".into()));
     }
     let full = format!("{}/{project}", ctx.gitlab_primary());
-    match decide_ref(ctx, &ctx.update, &ctx.moved, None, project, &full, &cur).await {
+    match decide_ref(ctx, &d.update, &ctx.moved, None, project, &full, &cur).await {
         Err(e) => with(f, Status::Unresolved, Some(e)),
         Ok(RefDecision::Current) => with(f, Status::Ok, None),
         Ok(RefDecision::Skip(r)) => with(f, Status::Skipped, Some(r)),
