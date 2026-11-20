@@ -27,7 +27,7 @@ ignore = { workspace = true }
 globset = { workspace = true }
 schemars = { workspace = true }
 
-# D178: the loose-root config owner check (`config::owned_by_current_user`).
+# D178, D182: the config owner check (`config::owner_of`; the current user and root are trusted).
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
 
