@@ -1980,3 +1980,101 @@ async fn sends_no_token(root: &Path, xdg: &str, host: &str) {
 
 #[cfg(not(feature = "gitlab-ci"))]
 async fn sends_no_token(_: &Path, _: &str, _: &str) {}
+
+/// PD25, PD62 (M-O.T16): `verbosity` is a global key and an env and CLI
+/// key: the highest layer that sets it shows; `--debug` is never shown.
+#[tokio::test]
+async fn verbosity_layers() {
+    let root = repo("verbosity-layers");
+    let xdg = global_file(&root, "version = 1\nverbosity = \"quiet\"\n");
+    write(&root, ".gitlab-ci.yml", "image: alpine:3.20\n");
+    let show = |argv: &'static [&'static str], extra: &'static [(&'static str, &'static str)]| {
+        let xdg = xdg.clone();
+        let root = root.clone();
+        async move {
+            let mut all = vec![("XDG_CONFIG_HOME", xdg.as_str())];
+            all.extend_from_slice(extra);
+            run_in(&root, argv, &all).await
+        }
+    };
+    let out = show(&["pin-toolkit", "config", "show", "--origin"], &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        show_line(&out, "verbosity").as_deref(),
+        Some("verbosity = \"quiet\"  # global")
+    );
+    let out = show(
+        &["pin-toolkit", "config", "show", "--origin"],
+        &[("PIN_TOOLKIT_VERBOSITY", "verbose")],
+    )
+    .await;
+    assert_eq!(
+        show_line(&out, "verbosity").as_deref(),
+        Some("verbosity = \"verbose\"  # env")
+    );
+    let out = show(&["pin-toolkit", "-q", "config", "show", "--origin"], &[]).await;
+    assert_eq!(
+        show_line(&out, "verbosity").as_deref(),
+        Some("verbosity = \"quiet\"  # cli")
+    );
+    let out = show(
+        &["pin-toolkit", "--verbose", "config", "show", "--origin"],
+        &[("PIN_TOOLKIT_VERBOSITY", "quiet")],
+    )
+    .await;
+    assert_eq!(
+        show_line(&out, "verbosity").as_deref(),
+        Some("verbosity = \"verbose\"  # cli"),
+        "CLI over env over global"
+    );
+    let out = show(
+        &["pin-toolkit", "--debug", "config", "show", "--origin"],
+        &[],
+    )
+    .await;
+    assert!(!out.stdout.contains("debug"), "{}", out.stdout);
+}
+
+/// PD25: `verbosity` is global, env or CLI only: a repository file that
+/// names it is a config error (exit 2), like the other global keys.
+#[tokio::test]
+async fn verbosity_not_in_repo() {
+    let root = repo("verbosity-not-in-repo");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\nverbosity = \"verbose\"\n",
+    );
+    write(&root, ".gitlab-ci.yml", "image: alpine:3.20\n");
+    let out = run_in(
+        &root,
+        &["pin-toolkit", "config", "check", ".pin-toolkit.toml"],
+        &[],
+    )
+    .await;
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert_eq!(out.stdout, "");
+    assert!(
+        out.stderr.contains("`verbosity` is a global-only key"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// PD25, K D125: a bad global `verbosity` is fatal (exit 2), and the value
+/// is not echoed.
+#[tokio::test]
+async fn verbosity_global_rejects_bad_values() {
+    let root = repo("verbosity-global-bad");
+    let xdg = global_file(&root, "version = 1\nverbosity = \"sekrit-loud\"\n");
+    write(&root, ".gitlab-ci.yml", "image: alpine:3.20\n");
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let out = run_in(&root, &["pin-toolkit"], &vars).await;
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert_eq!(out.stdout, "");
+    assert!(
+        !out.stderr.contains("sekrit-loud"),
+        "value echoed: {}",
+        out.stderr
+    );
+}

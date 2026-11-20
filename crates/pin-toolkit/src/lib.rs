@@ -343,7 +343,11 @@ async fn run_mode(
         let routes = routes_of(&pr.plan, pr.routed.routes);
         let r = run(&routes, &ctx, options).await;
         let lines = ctx.take_trust_lines();
-        trust.push_str(&trust_lines(&pr.project.display, lines, run_eff.level() >= Level::Verbose));
+        trust.push_str(&trust_lines(
+            &pr.project.display,
+            lines,
+            run_eff.level() >= Level::Verbose,
+        ));
         if !routes.is_empty() {
             reported.insert(&pr.project.root, r.summary.clone());
         }

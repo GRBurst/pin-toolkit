@@ -755,12 +755,12 @@ pub static KEYS: &[Key] = &[
         name::VERBOSITY,
         Kind::Enum(&["quiet", "default", "verbose"]),
         Dflt::Str("default"),
-        E.or(C),
+        G.or(E).or(C),
         "Output level: quiet shows changes and errors only, verbose adds notes",
     )
     .env("PIN_TOOLKIT_VERBOSITY")
     .flags(&["--verbose", "--quiet"])
-    .show(Show::Comment),
+    .show(Show::Value),
     Key::new(
         name::DEBUG,
         Kind::Bool,
@@ -925,6 +925,7 @@ mod tests {
     /// §D.1 rows 1–31: every key a file can set (literal criterion).
     const FILE_KEYS: &[&str] = &[
         "json",
+        "verbosity",
         "concurrency",
         "gitlab-host",
         "walk.gitignore",

@@ -220,7 +220,7 @@ async fn config_show_prints_defaults() {
          concurrency = 4\n\
          walk.gitignore = true\n\
          json = false\n\
-         # verbosity = \"default\"\n\
+         verbosity = \"default\"\n\
          trusted-registries = []\n\
          trust-gitlab-registry = false\n\
          own-path-api = false\n\
@@ -293,7 +293,7 @@ async fn config_show_prints_global_and_repo_values() {
          concurrency = 3\n\
          walk.gitignore = true\n\
          json = true\n\
-         # verbosity = \"default\"\n\
+         verbosity = \"default\"\n\
          trusted-registries = []\n\
          trust-gitlab-registry = false\n\
          own-path-api = false\n\
@@ -602,7 +602,7 @@ async fn config_show_origin_global_repo_env_cli() {
             "concurrency = 3  # env",
             "walk.gitignore = true  # default",
             "json = true  # global",
-            "# verbosity = \"default\"  # default",
+            "verbosity = \"default\"  # default",
             "trusted-registries = []  # default",
             "trust-gitlab-registry = false  # default",
             "own-path-api = false  # default",
@@ -700,7 +700,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
             "concurrency = 4  # cli",
             "walk.gitignore = true  # default",
             "json = true  # cli",
-            "# verbosity = \"default\"  # default",
+            "verbosity = \"default\"  # default",
             "trusted-registries = []  # default",
             "trust-gitlab-registry = false  # default",
             "own-path-api = false  # default",
@@ -1102,8 +1102,7 @@ async fn verbosity_env_rejects_bad_values() {
         assert_eq!(out.code, 2, "{value}");
         assert_eq!(out.stdout, "", "{value}");
         assert_eq!(
-            out.stderr,
-            "pin-toolkit: PIN_TOOLKIT_VERBOSITY: expected quiet, default or verbose\n",
+            out.stderr, "pin-toolkit: PIN_TOOLKIT_VERBOSITY: expected quiet, default or verbose\n",
             "{value}"
         );
     }

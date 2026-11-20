@@ -409,6 +409,14 @@
       },
       "type": "object"
     },
+    "Verbosity": {
+      "enum": [
+        "quiet",
+        "default",
+        "verbose"
+      ],
+      "type": "string"
+    },
     "WalkTable": {
       "additionalProperties": false,
       "properties": {
@@ -563,6 +571,28 @@
         "cli"
       ],
       "x-pin-merge": "concat"
+    },
+    "verbosity": {
+      "$ref": "#/$defs/Verbosity",
+      "default": "default",
+      "description": "Output level: quiet shows changes and errors only, verbose adds notes",
+      "enum": [
+        "quiet",
+        "default",
+        "verbose"
+      ],
+      "x-pin-class": "none",
+      "x-pin-env": "PIN_TOOLKIT_VERBOSITY",
+      "x-pin-flags": [
+        "--verbose",
+        "--quiet"
+      ],
+      "x-pin-layers": [
+        "global",
+        "env",
+        "cli"
+      ],
+      "x-pin-merge": "last"
     },
     "version": {
       "const": 1,

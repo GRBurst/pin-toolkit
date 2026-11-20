@@ -830,10 +830,15 @@ mod tests {
     #[test]
     fn env_debug_is_known_and_boolean() {
         assert!(unknown_vars(&vars(&[(DEBUG, "1")])).is_empty());
-        for (v, want) in [("1", true), ("true", true), ("0", false), ("", false)] {
+        for (v, want) in [
+            ("1", Some(true)),
+            ("true", Some(true)),
+            ("0", Some(false)),
+            ("", None),
+        ] {
             assert_eq!(
                 layer(&vars(&[(DEBUG, v)])).map(|l| l.debug),
-                Ok(Some(want).filter(|_| !v.is_empty())),
+                Ok(want),
                 "{DEBUG}={v}"
             );
         }

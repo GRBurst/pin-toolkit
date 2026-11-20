@@ -1109,7 +1109,7 @@ moved-tags.rules = []
 concurrency = 4
 walk.gitignore = true
 json = false
-# verbosity = "default"
+verbosity = "default"
 trusted-registries = []
 trust-gitlab-registry = false
 own-path-api = false
@@ -1196,7 +1196,7 @@ R repo file, E environment, C command line.
 | `plugins.helm.values.tag-digest` | bool | true | R | — | — | last | - |
 | `version` | const 1 | 1 | G R | — | — | — | - |
 | `moved-tags.accept` | bool | false | C | — | `--accept-moved` | last | P |
-| `verbosity` | quiet\|default\|verbose | `default` | E C | `PIN_TOOLKIT_VERBOSITY` | `--verbose`, `--quiet` | last | - |
+| `verbosity` | quiet\|default\|verbose | `default` | G E C | `PIN_TOOLKIT_VERBOSITY` | `--verbose`, `--quiet` | last | - |
 | `debug` | bool | false | E C | `PIN_TOOLKIT_DEBUG` | `--debug` | last | L |
 | `config.repo-file` | path | .pin-toolkit.toml at each project root | E C | `PIN_TOOLKIT_CONFIG` | `--config` | last | T |
 | `config.global-file` | path | $XDG_CONFIG_HOME/pin-toolkit/config.toml | — | — | — | — | T |

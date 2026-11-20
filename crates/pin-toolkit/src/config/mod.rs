@@ -54,9 +54,11 @@ pub fn id_list<'a>(items: impl IntoIterator<Item = &'a str>) -> Option<Vec<Strin
     (!ids.is_empty()).then_some(ids)
 }
 
-/// `-q`/`--quiet`, `-v`/`--verbose`, `PIN_TOOLKIT_VERBOSITY` (M4b-3, D81;
-/// PD62): the output level without `debug` (see [`Effective::level`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `-q`/`--quiet`, `-v`/`--verbose`, `PIN_TOOLKIT_VERBOSITY` and the global
+/// `verbosity` (M4b-3, D81; PD25, PD62): the output level without `debug`
+/// (see [`Effective::level`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum Verbosity {
     Quiet,
     Default,
@@ -2018,6 +2020,7 @@ mod tests {
         use keys::Merge::{Concat, ConcatDedup, Last, Never, Replace};
         let want: BTreeMap<&str, keys::Merge> = [
             ("json", Last),
+            ("verbosity", Last),
             ("concurrency", Last),
             ("gitlab-host", Last),
             ("walk.gitignore", Last),

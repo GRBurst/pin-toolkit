@@ -15,7 +15,8 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 use super::{
-    Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, control_free, limit_opt, toml_error, value,
+    Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, Verbosity, control_free, limit_opt,
+    toml_error, value,
 };
 
 /// One `[hosts."<host>"]` binding (spec §7.3), exactly one shape per
@@ -123,6 +124,8 @@ struct GlobalFile {
     #[schemars(schema_with = "super::schema::version_schema")]
     _version: IgnoredAny,
     json: Option<bool>,
+    /// PD25: `quiet` | `default` | `verbose` (`unknown variant` names no value).
+    verbosity: Option<Verbosity>,
     concurrency: Option<u64>,
     #[serde(rename = "gitlab-host")]
     gitlab_host: Option<String>,
@@ -318,6 +321,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     let knob = |key: &str, v: Option<u64>| knob(key, v).map_err(fatal);
     Ok(Layer {
         json: file.json,
+        verbosity: file.verbosity,
         // Bounded by MAX_CONCURRENCY (256), so the cast is lossless.
         concurrency: concurrency.map(|v| v as usize),
         gitlab_host: file.gitlab_host,

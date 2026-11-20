@@ -3,8 +3,8 @@
 //! ([`pin_core::keys`]), one `key = value` per line; key segments are
 //! quoted unless bare (`hosts."gitlab.example.com".kind = "gitlab"`),
 //! values are `toml::Value`s. Meta keys that no file sets
-//! (`config.global-file`, `config.repo-file`, `moved-tags.accept`,
-//! `verbosity`; `Show::Comment`) print as `# key = value` comments. Pure
+//! (`config.global-file`, `config.repo-file`, `moved-tags.accept`;
+//! `Show::Comment`) print as `# key = value` comments. Pure
 //! over [`Loaded`]: no files, no env, no resolvers. Host bindings print
 //! env-var NAMES only, never values (§7.3).
 //!
@@ -25,9 +25,7 @@ use pin_core::run::{AgePolicy, Undated};
 use pin_core::term::is_unsafe;
 
 use crate::config::global::HostBinding;
-use crate::config::{
-    self, Effective, Layer, Loaded, Origin, PluginLayer, origin_of, origins_of,
-};
+use crate::config::{self, Effective, Layer, Loaded, Origin, PluginLayer, origin_of, origins_of};
 use crate::defaults;
 use crate::enable::{files, selection};
 use crate::known::{KNOWN, compiled_plugin};
@@ -312,7 +310,7 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     out.push(name::WALK_GITIGNORE, e.gitignore, gitignore);
     out.push(name::JSON, e.json, at(|x| x.json.is_some()));
     let verbosity = e.verbosity.as_str();
-    out.meta(name::VERBOSITY, verbosity, at(|x| x.verbosity.is_some()));
+    out.push(name::VERBOSITY, verbosity, at(|x| x.verbosity.is_some()));
     // Trust (D201): concatenated across layers, like `ignore`.
     let trusted: Vec<String> = e
         .trusted_registries
@@ -585,7 +583,7 @@ mod tests {
                 "concurrency = 4",
                 "walk.gitignore = true",
                 "json = false",
-                "# verbosity = \"default\"",
+                "verbosity = \"default\"",
                 "trusted-registries = []",
                 "trust-gitlab-registry = false",
                 "own-path-api = false",
@@ -650,7 +648,7 @@ mod tests {
                 "concurrency = 2",
                 "walk.gitignore = true",
                 "json = true",
-                "# verbosity = \"default\"",
+                "verbosity = \"default\"",
                 "trusted-registries = []",
                 "trust-gitlab-registry = false",
                 "own-path-api = false",
@@ -937,7 +935,7 @@ mod tests {
                 "concurrency = 4  # default",
                 "walk.gitignore = true  # default",
                 "json = false  # default",
-                "# verbosity = \"default\"  # default",
+                "verbosity = \"default\"  # default",
                 "trusted-registries = []  # default",
                 "trust-gitlab-registry = false  # default",
                 "own-path-api = false  # default",
@@ -1110,7 +1108,7 @@ mod tests {
                 "concurrency = 5  # env",
                 "walk.gitignore = true  # default",
                 "json = true  # global",
-                "# verbosity = \"verbose\"  # env",
+                "verbosity = \"verbose\"  # env",
                 "trusted-registries = []  # default",
                 "trust-gitlab-registry = false  # default",
                 "own-path-api = false  # default",
