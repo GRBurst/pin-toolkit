@@ -238,6 +238,29 @@ pub fn decide(
     }
 }
 
+/// An answer at the prompt (D261).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Yes,
+    Always,
+    No,
+    Never,
+}
+
+/// One reply line, trimmed and ASCII case-insensitive: `y`/`yes` and
+/// `n`/`no` in both modes, `a`/`always` and `v`/`never` only under
+/// ask-once (`once`), the empty line is `No`; anything else is `None` (the
+/// caller repeats the question).
+pub fn parse_reply(line: &str, once: bool) -> Option<Reply> {
+    match line.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => Some(Reply::Yes),
+        "n" | "no" | "" => Some(Reply::No),
+        "a" | "always" if once => Some(Reply::Always),
+        "v" | "never" if once => Some(Reply::Never),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -819,5 +842,27 @@ mod tests {
         }
         // The universe reaches every outcome.
         assert_eq!(seen.len(), 10, "{seen:?}");
+    }
+
+    #[test]
+    fn reply_table() {
+        use Reply::{Always, Never, No, Yes};
+        // (line, under ask, under ask-once)
+        let rows: [(&str, Option<Reply>, Option<Reply>); 10] = [
+            ("y", Some(Yes), Some(Yes)),
+            ("YES", Some(Yes), Some(Yes)),
+            (" a ", None, Some(Always)),
+            ("always", None, Some(Always)),
+            ("v", None, Some(Never)),
+            ("NEVER", None, Some(Never)),
+            ("n", Some(No), Some(No)),
+            ("", Some(No), Some(No)),
+            ("x", None, None),
+            ("yes please", None, None),
+        ];
+        for (line, ask, ask_once) in rows {
+            assert_eq!(parse_reply(line, false), ask, "ask {line:?}");
+            assert_eq!(parse_reply(line, true), ask_once, "ask-once {line:?}");
+        }
     }
 }
