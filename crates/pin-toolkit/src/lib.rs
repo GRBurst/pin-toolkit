@@ -18,6 +18,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use pin_core::diag::Level;
 use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::plugin::{DynPlugin, Selection};
@@ -306,7 +307,7 @@ async fn run_mode(
     ));
     out.stderr.push_str(&projects::gitlab_registry_warnings(
         &prepared,
-        run_eff.verbose,
+        run_eff.level() >= Level::Verbose,
         &mut once,
     ));
     for pr in &prepared {
@@ -342,7 +343,7 @@ async fn run_mode(
         let routes = routes_of(&pr.plan, pr.routed.routes);
         let r = run(&routes, &ctx, options).await;
         let lines = ctx.take_trust_lines();
-        trust.push_str(&trust_lines(&pr.project.display, lines, run_eff.verbose));
+        trust.push_str(&trust_lines(&pr.project.display, lines, run_eff.level() >= Level::Verbose));
         if !routes.is_empty() {
             reported.insert(&pr.project.root, r.summary.clone());
         }
@@ -366,7 +367,7 @@ async fn run_mode(
     } else {
         report.render_human()
     };
-    let (notes, warnings) = moved_lines(&report, run_eff.verbose);
+    let (notes, warnings) = moved_lines(&report, run_eff.level() >= Level::Verbose);
     out.stderr.push_str(&notes);
     out.stderr.push_str(&error_lines(&report));
     out.stderr.push_str(&warnings);

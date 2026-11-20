@@ -26,7 +26,7 @@ use pin_core::term::is_unsafe;
 
 use crate::config::global::HostBinding;
 use crate::config::{
-    self, Effective, Layer, Loaded, Origin, PluginLayer, Verbosity, origin_of, origins_of,
+    self, Effective, Layer, Loaded, Origin, PluginLayer, origin_of, origins_of,
 };
 use crate::defaults;
 use crate::enable::{files, selection};
@@ -311,12 +311,7 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     let gitignore = at(|x| x.gitignore.is_some());
     out.push(name::WALK_GITIGNORE, e.gitignore, gitignore);
     out.push(name::JSON, e.json, at(|x| x.json.is_some()));
-    let verbosity = if e.verbose {
-        Verbosity::Verbose
-    } else {
-        Verbosity::Default
-    }
-    .as_str();
+    let verbosity = e.verbosity.as_str();
     out.meta(name::VERBOSITY, verbosity, at(|x| x.verbosity.is_some()));
     // Trust (D201): concatenated across layers, like `ignore`.
     let trusted: Vec<String> = e

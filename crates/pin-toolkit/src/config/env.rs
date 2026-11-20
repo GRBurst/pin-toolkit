@@ -65,7 +65,7 @@ pub const RETRY_CAP_MS: &str = env_of(name::LIMITS_RETRY_CAP_MS);
 pub const RETRY_BUDGET_SECS: &str = env_of(name::LIMITS_RETRY_BUDGET_SECS);
 pub const RETRY_AFTER_MAX_SECS: &str = env_of(name::LIMITS_RETRY_AFTER_MAX_SECS);
 pub const JSON: &str = env_of(name::JSON);
-/// `default` | `verbose` (`-v`; D81).
+/// `quiet` | `default` | `verbose` (`-q`, `-v`; D81, PD62).
 pub const VERBOSITY: &str = env_of(name::VERBOSITY);
 pub const ONLY: &str = env_of(name::ONLY);
 pub const SKIP: &str = env_of(name::SKIP);
@@ -146,6 +146,7 @@ fn choice<T: Copy>(
 const AGE: &[(&str, AgePolicy)] = &[("allow", AgePolicy::Allow), ("block", AgePolicy::Block)];
 /// `PIN_TOOLKIT_VERBOSITY` (D81).
 const VERBOSITY_VALUES: &[(&str, Verbosity)] = &[
+    ("quiet", Verbosity::Quiet),
     ("default", Verbosity::Default),
     ("verbose", Verbosity::Verbose),
 ];
@@ -454,6 +455,14 @@ mod tests {
                 },
             ),
             (
+                VERBOSITY,
+                "quiet",
+                Layer {
+                    verbosity: Some(Verbosity::Quiet),
+                    ..Layer::default()
+                },
+            ),
+            (
                 RELEASE_AGE_RELEASES,
                 "false",
                 Layer {
@@ -633,7 +642,7 @@ mod tests {
             (
                 VERBOSITY,
                 "debug",
-                format!("{VERBOSITY}: expected default or verbose"),
+                format!("{VERBOSITY}: expected quiet, default or verbose"),
             ),
             (
                 RELEASE_AGE_RELEASES,

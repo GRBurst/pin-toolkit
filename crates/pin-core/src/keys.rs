@@ -753,13 +753,13 @@ pub static KEYS: &[Key] = &[
     .show(Show::Comment),
     Key::new(
         name::VERBOSITY,
-        Kind::Enum(&["default", "verbose"]),
+        Kind::Enum(&["quiet", "default", "verbose"]),
         Dflt::Str("default"),
         E.or(C),
-        "Also show quiet moved-tag notices (verbose)",
+        "Output level: quiet shows changes and errors only, verbose adds notes",
     )
     .env("PIN_TOOLKIT_VERBOSITY")
-    .flags(&["--verbose"])
+    .flags(&["--verbose", "--quiet"])
     .show(Show::Comment),
     Key::new(
         name::DEBUG,

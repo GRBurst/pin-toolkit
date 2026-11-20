@@ -113,6 +113,8 @@ pub struct Opts {
     pub min_age_days: Option<String>,
     #[arg(short = 'v', long, global = true)]
     pub verbose: bool,
+    #[arg(short = 'q', long, global = true, conflicts_with = "verbose")]
+    pub quiet: bool,
     #[arg(long, global = true)]
     pub accept_moved: bool,
     #[arg(long, global = true, value_name = "N")]
@@ -282,6 +284,12 @@ fn arg_id(flag: &str) -> String {
 /// A presence flag that sets one value of a non-bool key (`--verbose`)
 /// states no default (decision 18: not "default default").
 fn help_line(k: &keys::Key, i: usize, repeatable: bool, sets_one: bool) -> String {
+    if sets_one {
+        // D229: the value the flag sets is the flag's name.
+        let leaf = k.flags[i].trim_start_matches('-');
+        let env = k.env.unwrap_or_default();
+        return format!("{}. Set `{}` = \"{leaf}\" ({env})", k.doc, k.name);
+    }
     if i > 0 {
         return format!("Turn off {} (`{}` = false)", k.flags[0], k.name);
     }
@@ -353,7 +361,11 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         gitignore: pair(o.gitignore, o.no_gitignore),
         json: pair(o.json, o.no_json),
         debug: flag(o.debug),
-        verbosity: o.verbose.then_some(Verbosity::Verbose),
+        verbosity: if o.quiet {
+            Some(Verbosity::Quiet)
+        } else {
+            o.verbose.then_some(Verbosity::Verbose)
+        },
         dry_run: flag(o.dry_run),
         check: flag(o.check),
         only: o
@@ -523,6 +535,9 @@ mod tests {
             n += 1;
         }
         assert!(n >= 10, "vacuous: {n} args");
+        // T15: the `--quiet` arm names the value it sets.
+        let q = help_of(&c, "quiet");
+        assert!(q.contains("`verbosity`") && q.contains("\"quiet\""), "{q}");
     }
 
     /// Orchestrator T13 decision: the help states the registry bound of an
@@ -733,6 +748,20 @@ mod tests {
         ];
         assert_eq!(labels, want);
         assert_eq!(eff.rules[0].set.update, Some(true), "one base rule");
+    }
+
+    /// PD62, D229: `-q`/`--quiet` are presence-only and global; they
+    /// conflict with `-v`; the help names the value they set.
+    #[test]
+    fn quiet_flag_parses() {
+        for argv in [&["-q"][..], &["--quiet"], &["gitlab-ci", "-q", "a.yml"]] {
+            assert!(parsed(argv).0.opts.quiet, "{argv:?}");
+        }
+        assert!(!parsed(&[]).0.opts.quiet);
+        let c = command();
+        let h = help_of(&c, "quiet");
+        assert!(h.contains("`verbosity`") && h.contains("\"quiet\""), "{h}");
+        assert!(!h.contains("Turn off"), "{h}");
     }
 
     /// M4b-3: `-v`/`--verbose` are presence-only and global; `-V` is still
@@ -951,6 +980,13 @@ mod tests {
                 &["-v"],
                 Layer {
                     verbosity: Some(Verbosity::Verbose),
+                    ..Layer::default()
+                },
+            ),
+            (
+                &["--quiet"],
+                Layer {
+                    verbosity: Some(Verbosity::Quiet),
                     ..Layer::default()
                 },
             ),

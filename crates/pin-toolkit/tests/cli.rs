@@ -1069,6 +1069,46 @@ async fn unknown_env_warning_escapes_control_characters() {
     );
 }
 
+/// PT-V7 (PD62, D229): `-q` and `-v` conflict: a clap usage error naming
+/// both, exit 2, nothing on stdout.
+#[tokio::test]
+async fn quiet_verbose_conflict() {
+    let root = repo("cli-quiet-verbose");
+    for argv in [
+        &["pin-toolkit", "-q", "-v"][..],
+        &["pin-toolkit", "--verbose", "--quiet"],
+    ] {
+        let out = run_in(&root, argv, &[]).await;
+        assert_eq!(out.code, 2, "{argv:?}: {}", out.stderr);
+        assert_eq!(out.stdout, "", "{argv:?}");
+        assert!(out.stderr.starts_with("error:"), "{argv:?}: {}", out.stderr);
+        assert!(
+            out.stderr.contains("--quiet") && out.stderr.contains("--verbose"),
+            "{argv:?}: {}",
+            out.stderr
+        );
+    }
+}
+
+/// PT-V8 (PD62, K D125): `PIN_TOOLKIT_VERBOSITY` takes quiet, default or
+/// verbose; a bad value is fatal, exit 2, with the fixed text (the value is
+/// not echoed).
+#[tokio::test]
+async fn verbosity_env_rejects_bad_values() {
+    let root = repo("cli-verbosity-env");
+    for value in ["debug", "sekrit"] {
+        let vars = [("PIN_TOOLKIT_VERBOSITY", value)];
+        let out = run_in(&root, &["pin-toolkit"], &vars).await;
+        assert_eq!(out.code, 2, "{value}");
+        assert_eq!(out.stdout, "", "{value}");
+        assert_eq!(
+            out.stderr,
+            "pin-toolkit: PIN_TOOLKIT_VERBOSITY: expected quiet, default or verbose\n",
+            "{value}"
+        );
+    }
+}
+
 /// Decision 19 (security review N6): `config schema` rejects `--only`/
 /// `--skip` like `config check`.
 #[tokio::test]

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use pin_core::diag::Level;
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
@@ -53,10 +54,11 @@ pub fn id_list<'a>(items: impl IntoIterator<Item = &'a str>) -> Option<Vec<Strin
     (!ids.is_empty()).then_some(ids)
 }
 
-/// `-v`/`--verbose`, `PIN_TOOLKIT_VERBOSITY` (M4b-3, D81): two of the
-/// projects-policy design's levels; no file key.
+/// `-q`/`--quiet`, `-v`/`--verbose`, `PIN_TOOLKIT_VERBOSITY` (M4b-3, D81;
+/// PD62): the output level without `debug` (see [`Effective::level`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verbosity {
+    Quiet,
     Default,
     Verbose,
 }
@@ -65,6 +67,7 @@ impl Verbosity {
     /// The value as `config show` prints it.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Quiet => "quiet",
             Self::Default => "default",
             Self::Verbose => "verbose",
         }
@@ -250,8 +253,9 @@ pub struct Effective {
     /// `--debug` / `PIN_TOOLKIT_DEBUG` (D231): the debug trace on stderr
     /// (P §10.1); no file key.
     pub debug: bool,
-    /// `-v`: quiet moved-tag notices as stderr notes (stdout unchanged).
-    pub verbose: bool,
+    /// `verbosity` (`-q`, `-v`, env, global; PD62): `quiet` hides the
+    /// `ok`/`skipped` rows (PD27) and the notes/warnings below `default`.
+    pub verbosity: Verbosity,
     /// `trusted-registries`: the built-in entries, then global ++ env ++
     /// CLI (P §11.2; the derived own path is added per project).
     pub trusted_registries: Vec<RegistryPrefix>,
@@ -335,7 +339,7 @@ impl Effective {
             gitignore: acc.gitignore.unwrap_or(defaults::GITIGNORE),
             json: acc.json.unwrap_or(defaults::JSON),
             debug: acc.debug.unwrap_or(false),
-            verbose: acc.verbosity.unwrap_or(defaults::VERBOSITY) == Verbosity::Verbose,
+            verbosity: acc.verbosity.unwrap_or(defaults::VERBOSITY),
             trusted_registries: {
                 let entry = |e: &&str| RegistryPrefix::parse_entry(e).ok();
                 let built_in = defaults::TRUSTED_REGISTRIES.iter().filter_map(entry);
@@ -352,6 +356,20 @@ impl Effective {
             gitlab_host: acc.gitlab_host,
             hosts: acc.hosts.unwrap_or_default(),
             plugins: acc.plugins,
+        }
+    }
+}
+
+impl Effective {
+    /// The output level (P §10.1, PD26): `debug` overrides `verbosity`.
+    pub fn level(&self) -> Level {
+        if self.debug {
+            return Level::Debug;
+        }
+        match self.verbosity {
+            Verbosity::Quiet => Level::Quiet,
+            Verbosity::Default => Level::Default,
+            Verbosity::Verbose => Level::Verbose,
         }
     }
 }
@@ -1672,14 +1690,21 @@ mod tests {
             Field {
                 name: keys::name::VERBOSITY,
                 set: |l, k| {
-                    l.verbosity = Some(if b(k) {
-                        Verbosity::Verbose
-                    } else {
-                        Verbosity::Default
+                    l.verbosity = Some(match k % 3 {
+                        0 => Verbosity::Quiet,
+                        1 => Verbosity::Default,
+                        _ => Verbosity::Verbose,
                     })
                 },
-                get: |e| e.verbose.to_string(),
-                want: |k| k.is_some_and(b).to_string(),
+                get: |e| e.verbosity.as_str().to_string(),
+                want: |k| {
+                    match k.map(|k| k % 3) {
+                        None | Some(1) => "default",
+                        Some(0) => "quiet",
+                        Some(_) => "verbose",
+                    }
+                    .to_string()
+                },
             },
             Field {
                 name: keys::name::DRY_RUN,
@@ -1967,6 +1992,24 @@ mod tests {
         assert_eq!(first.set.style, Some(Style::Off));
         let base = &eff.rules[2];
         assert_eq!((base.selectors(), base.set.update), (0, Some(true)));
+    }
+
+    /// PD26, PD62 (T15): `debug` overrides the three settings; otherwise
+    /// each verbosity is its own level.
+    #[test]
+    fn level_debug_overrides() {
+        let mut e = Effective::fold(&[]);
+        for (v, want) in [
+            (Verbosity::Quiet, Level::Quiet),
+            (Verbosity::Default, Level::Default),
+            (Verbosity::Verbose, Level::Verbose),
+        ] {
+            e.verbosity = v;
+            e.debug = false;
+            assert_eq!(e.level(), want, "{v:?}");
+            e.debug = true;
+            assert_eq!(e.level(), Level::Debug, "{v:?} with debug");
+        }
     }
 
     /// §D.5 (K.T15, M3): the merge rule of every file key, literally.
