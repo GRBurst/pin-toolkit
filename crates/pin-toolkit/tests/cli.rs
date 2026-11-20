@@ -50,7 +50,7 @@ async fn plugins_notes_an_unbuilt_only_plugin() {
     }
     expected.push_str(&helm_listing("disabled"));
     expected.push_str("github-actions: not in this build\n");
-    let note = "pin-toolkit: note: plugin github-actions not in this build (named by --only/PIN_TOOLKIT_ONLY; a run exits 2)\n";
+    let note = "pin-toolkit: warning: plugin github-actions not in this build (named by --only/PIN_TOOLKIT_ONLY; a run exits 2)\n";
     type Row<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
     let rows: [Row; 3] = [
         (&["pin-toolkit", "--only", "github-actions", "plugins"], &[]),

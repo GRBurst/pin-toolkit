@@ -18,7 +18,37 @@ use crate::known::{compiled, compiled_plugin, known};
 /// (stderr, exit code unaffected).
 pub struct Plan {
     pub plugins: Vec<(&'static dyn DynPlugin, Selection, GlobSet)>,
-    pub notices: Vec<String>,
+    pub notices: Vec<PlanNotice>,
+}
+
+/// What a plan tells besides its plugins (main spec §14.1 M-P T15, P §10.2,
+/// D227): each is a warning of class config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanNotice {
+    /// `--only`/`PIN_TOOLKIT_ONLY` names a plugin not in this build (the
+    /// `plugins` listing; a run exits 2).
+    NamedNotBuilt(String),
+    /// `--only` names a plugin whose `plugins.{id}.run` is `false`. Only
+    /// true when no project ran it: decided after the run.
+    NamedButOff(String),
+    /// A config table asks a plugin to run that is not in this build.
+    TableNotBuilt(String),
+}
+
+impl PlanNotice {
+    /// The warning text (no prefix, no escaping).
+    pub fn message(&self) -> String {
+        match self {
+            Self::NamedNotBuilt(id) => format!(
+                "plugin {id} not in this build (named by --only/PIN_TOOLKIT_ONLY; a run exits 2)"
+            ),
+            Self::NamedButOff(id) => format!(
+                "plugin {id} is named by --only/PIN_TOOLKIT_ONLY but plugins.{id}.run = false: \
+                 nothing ran for it"
+            ),
+            Self::TableNotBuilt(id) => format!("skipped (plugin {id} not in this build)"),
+        }
+    }
 }
 
 impl Plan {
@@ -71,25 +101,21 @@ pub fn enable(eff: &Effective, mode: &Mode) -> Result<Plan, Fatal> {
                 if *mode == Mode::All {
                     return Err(not_in_build(id));
                 }
-                notices.push(format!(
-                    "note: plugin {id} not in this build (named by --only/PIN_TOOLKIT_ONLY; a run exits 2)"
-                ));
+                notices.push(PlanNotice::NamedNotBuilt(id.clone()));
             }
             if *mode == Mode::All {
                 // Decision 21 (c): `only` cannot override `run = false`;
-                // one note per plugin, however often it is named (final
+                // one notice per plugin, however often it is named (final
                 // review L4).
                 let named: BTreeSet<&String> = only.into_iter().flatten().collect();
                 for id in named {
                     if !runs(eff, id) {
-                        notices.push(format!(
-                            "note: plugin {id} is named by --only/PIN_TOOLKIT_ONLY but plugins.{id}.run = false: nothing ran for it"
-                        ));
+                        notices.push(PlanNotice::NamedButOff(id.clone()));
                     }
                 }
                 for (id, pl) in &eff.plugins {
                     if compiled_plugin(id).is_none() && pl.run.unwrap_or(defaults::plugin(id).run) {
-                        notices.push(format!("skipped (plugin {id} not in this build)"));
+                        notices.push(PlanNotice::TableNotBuilt(id.clone()));
                     }
                 }
             }

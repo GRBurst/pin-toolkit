@@ -282,7 +282,7 @@ async fn only_a_run_false_plugin_notes_it() {
         ".pin-toolkit.toml",
         "version = 1\n[plugins.gitlab-ci]\nrun = false\n",
     );
-    let note = "pin-toolkit: note: plugin gitlab-ci is named by --only/PIN_TOOLKIT_ONLY \
+    let note = "pin-toolkit: warning: plugin gitlab-ci is named by --only/PIN_TOOLKIT_ONLY \
                 but plugins.gitlab-ci.run = false: nothing ran for it\n";
     type Row<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a str);
     let rows: [Row; 6] = [
@@ -444,7 +444,7 @@ async fn only_and_subcommand_rules() {
 #[tokio::test]
 async fn not_built_plugin_in_config_is_a_notice() {
     let root = repo("enable-notice");
-    let notice = "pin-toolkit: skipped (plugin github-actions not in this build)\n";
+    let notice = "pin-toolkit: warning: skipped (plugin github-actions not in this build)\n";
     for (table, count) in [
         ("run = true\n", 1),
         (

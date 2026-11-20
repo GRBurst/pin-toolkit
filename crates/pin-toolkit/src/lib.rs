@@ -30,7 +30,7 @@ use pin_core::term::escape;
 use crate::cli::{Cli, Mode};
 use crate::config::global::HostBinding;
 use crate::config::{Effective, Fatal, env};
-use crate::enable::{Plan, enable, selection};
+use crate::enable::{Plan, PlanNotice, enable, selection};
 use crate::known::{KNOWN, compiled_plugin};
 use crate::projects::Project;
 
@@ -269,11 +269,11 @@ async fn run_mode(
     let run_plan = enable(&run_eff, &mode)?;
     // Plan notices: the start project's first; a failing config has none
     // (`prepare` records its error).
-    let mut shown = BTreeSet::new();
+    let mut named_off = BTreeSet::new();
     if let Ok(loaded) = &start.loaded
         && let Ok(plan) = enable(&loaded.eff, &mode)
     {
-        out.stderr.push_str(&projects::notices(&plan, &mut shown));
+        projects::notices(&plan, diag, &mut named_off);
     }
     let forced = if let Mode::Plugin(id) = mode {
         Some(id)
@@ -329,8 +329,7 @@ async fn run_mode(
     projects::weaker_guards(&projects, &prepared, &root, &run_eff, diag);
     projects::gitlab_registry_warnings(&prepared, diag);
     for pr in &prepared {
-        out.stderr
-            .push_str(&projects::notices(&pr.plan, &mut shown));
+        projects::notices(&pr.plan, diag, &mut named_off);
     }
     // P §5.9, D164: clients for the union of the projects' GitLab hosts;
     // each project resolves only its own (`set_project`).
@@ -384,6 +383,12 @@ async fn run_mode(
         record_file_errors(&mut report, errors.map(|e| (*first, e)).collect());
     }
     finish_report(&mut report, &ids);
+    // D227: a plugin `--only` names whose `run` is false in some project,
+    // when no project ran it. Before the output is rendered (D237).
+    for id in named_off.iter().filter(|id| !report.ran.contains(*id)) {
+        let notice = PlanNotice::NamedButOff(id.clone());
+        diag.warn(WarnClass::Config, None, None, notice.message());
+    }
     report.projects = Some(projects::reports(&projects, reported));
     out.stdout = if run_eff.json {
         report.to_json() + "\n"
@@ -443,8 +448,7 @@ fn config_mode(
     let (listing, notices) = plugins_listing(eff)?;
     out.stdout = listing;
     for n in &notices {
-        out.stderr
-            .push_str(&format!("pin-toolkit: {}\n", escape(n)));
+        diag.warn(WarnClass::Config, None, None, n.message());
     }
     Ok(())
 }
@@ -667,7 +671,7 @@ fn usage(e: &clap::Error) -> Output {
 /// disabled | not in this build}` (the state a run without a subcommand
 /// would have), then per compiled kind `  {kind}: {on|off} — {help}`; and
 /// the notices for stderr (an `only` id not in this build, L3).
-fn plugins_listing(eff: &Effective) -> Result<(String, Vec<String>), Fatal> {
+fn plugins_listing(eff: &Effective) -> Result<(String, Vec<PlanNotice>), Fatal> {
     let plan = enable(eff, &Mode::Plugins)?;
     let enabled = plan.ids();
     let mut out = String::new();

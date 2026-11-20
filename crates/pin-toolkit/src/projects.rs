@@ -17,14 +17,13 @@ use pin_core::policy::{CiVars, OwnPath, OwnPathInputs, Policy, Trust, derive_own
 use pin_core::registry_host::{HostName, host_key, is_shared_saas};
 use pin_core::report::{ErrorEntry, ProjectReport, Summary};
 use pin_core::run::ProjectSettings;
-use pin_core::term::escape;
 
 use crate::Process;
 use crate::cli::{Cli, Mode};
 use crate::config::global::HostBinding;
 use crate::config::{self, Decider, Effective, Fatal, Loaded, RunConfig};
 use crate::defaults;
-use crate::enable::{Plan, enable};
+use crate::enable::{Plan, PlanNotice, enable};
 use crate::known::compiled;
 use crate::walk::{self, Input, Routed};
 
@@ -423,14 +422,19 @@ pub fn gitlab_registry_warnings(prepared: &[Prepared], diag: &Diagnostics) {
     }
 }
 
-/// A plan's notices (escaped), each once per run: `shown` holds those
-/// already printed. Still plain lines until the notices are structured
-/// (T20).
-pub fn notices(plan: &Plan, shown: &mut BTreeSet<String>) -> String {
-    let fresh = plan.notices.iter().filter(|n| shown.insert((*n).clone()));
-    fresh
-        .map(|n| format!("pin-toolkit: {}\n", escape(n)))
-        .collect()
+/// A plan's notices as warnings (class config; the same text from several
+/// projects is one line, D169). `NamedButOff` is true only when no project
+/// ran the plugin, which is known after the run: its id is added to
+/// `named_off` for [`crate::run_mode`] (D227).
+pub fn notices(plan: &Plan, diag: &Diagnostics, named_off: &mut BTreeSet<String>) {
+    for n in &plan.notices {
+        match n {
+            PlanNotice::NamedButOff(id) => {
+                named_off.insert(id.clone());
+            }
+            _ => diag.warn(WarnClass::Config, None, None, n.message()),
+        }
+    }
 }
 
 /// The plugin ids of the report (D176, review M3): those of the start

@@ -115,7 +115,7 @@ fn git(g: &std::path::Path, dirs: &[&str]) {
 }
 
 /// The plan notice of a not built plugin that a config file asks to run.
-const NOT_BUILT: &str = "pin-toolkit: skipped (plugin github-actions not in this build)\n";
+const NOT_BUILT: &str = "pin-toolkit: warning: skipped (plugin github-actions not in this build)\n";
 
 /// D169, P §5.10 (M-P.T15): the same plan notice from several projects
 /// prints once per run.
@@ -968,6 +968,28 @@ mod gitlab {
              not apply in a run started in .; run inside it\n",
         ];
         assert_eq!(out.stderr, want.concat());
+    }
+
+    /// T20 (D227, main spec §14.1 M-P T15): `--only gitlab-ci` with the start
+    /// project's `plugins.gitlab-ci.run = false` says "nothing ran for it"
+    /// only when no project ran the plugin: not when a nested project did.
+    #[tokio::test]
+    async fn named_but_off_only_when_nothing_ran() {
+        let off = "version = 1\n[plugins.gitlab-ci]\nrun = false\n";
+        let line = "pin-toolkit: warning: plugin gitlab-ci is named by --only/PIN_TOOLKIT_ONLY \
+                    but plugins.gitlab-ci.run = false: nothing ran for it\n";
+        let argv = ["pin-toolkit", "--only", "gitlab-ci", "--dry-run"];
+        let alone = group("proj-named-off-alone");
+        write(&alone, ".pin-toolkit.toml", off);
+        let out = run_group(&alone, &argv, &[], |_| {}).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, line), "nothing ran");
+        let nested = group("proj-named-off-nested");
+        write(&nested, ".pin-toolkit.toml", off);
+        git(&nested, &["a"]);
+        write(&nested, "a/.gitlab-ci.yml", "image: $X\n");
+        let out = run_group(&nested, &argv, &[], |_| {}).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "a project ran it");
+        assert!(out.stdout.contains("a/.gitlab-ci.yml:1"), "{}", out.stdout);
     }
 
     /// P §5.10 (M-P.T15): `--config shared.toml` replaces every project's
