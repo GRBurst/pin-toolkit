@@ -9,13 +9,13 @@ use std::path::Path;
 use pin_core::keys::{self, Key, Layers, name};
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
-use pin_core::policy::Style;
+use pin_core::policy::{Settings, Style, What, Where, Whose};
 use pin_core::run::{AgePolicy, Undated};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::{Fatal, Layer, PluginLayer, control_free, toml_error, value};
+use super::{Fatal, Layer, PinRuleSpec, PluginLayer, control_free, toml_error, value};
 use crate::enable::file_glob;
 use crate::known::{KNOWN, known};
 
@@ -94,6 +94,7 @@ impl From<ActionValue> for MoveAction {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct PinTable {
     style: Option<StyleValue>,
+    rules: Option<Vec<PinRuleFile>>,
     update: Option<bool>,
     update_major: Option<bool>,
     min_age_days: Option<u32>,
@@ -107,6 +108,72 @@ struct PinTable {
 enum UndatedValue {
     Unknown,
     CommitDate,
+}
+
+/// One `[[pin.rules]]` entry as written (P §8.1, F.12): the selectors and
+/// the `[pin]` settings.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct PinRuleFile {
+    what: Option<String>,
+    #[serde(rename = "where")]
+    where_: Option<WhereValue>,
+    whose: Option<WhoseValue>,
+    style: Option<StyleValue>,
+    update: Option<bool>,
+    update_major: Option<bool>,
+    min_age_days: Option<u32>,
+    release_age_unknown: Option<AgeValue>,
+    release_age_releases: Option<bool>,
+    release_age_undated: Option<UndatedValue>,
+}
+
+/// `where` (D186): the reserved `input-default` and `recipe` parse, to be
+/// refused by name; the schema lists only the accepted values.
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+enum WhereValue {
+    Literal,
+    Variable,
+    VariablePart,
+    #[schemars(skip)]
+    InputDefault,
+    #[schemars(skip)]
+    Recipe,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+enum WhoseValue {
+    Own,
+    ThirdParty,
+}
+
+impl From<AgeValue> for AgePolicy {
+    fn from(v: AgeValue) -> Self {
+        match v {
+            AgeValue::Allow => AgePolicy::Allow,
+            AgeValue::Block => AgePolicy::Block,
+        }
+    }
+}
+
+impl From<UndatedValue> for Undated {
+    fn from(v: UndatedValue) -> Self {
+        match v {
+            UndatedValue::Unknown => Undated::Unknown,
+            UndatedValue::CommitDate => Undated::CommitDate,
+        }
+    }
+}
+
+impl From<WhoseValue> for Whose {
+    fn from(v: WhoseValue) -> Self {
+        match v {
+            WhoseValue::Own => Whose::Own,
+            WhoseValue::ThirdParty => Whose::ThirdParty,
+        }
+    }
 }
 
 /// `pin.style` (D185): pin-core's [`Style`] has no schemars; `version`
@@ -226,18 +293,16 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
     };
     if let Some(p) = file.pin {
         layer.style = p.style.map(Into::into);
+        layer.rules = p
+            .rules
+            .map(|rules| pin_rules(rules).map_err(&fatal))
+            .transpose()?;
         layer.update = p.update;
         layer.update_major = p.update_major;
         layer.min_age_days = p.min_age_days;
-        layer.unknown_age = p.release_age_unknown.map(|u| match u {
-            AgeValue::Allow => AgePolicy::Allow,
-            AgeValue::Block => AgePolicy::Block,
-        });
+        layer.unknown_age = p.release_age_unknown.map(Into::into);
         layer.releases = p.release_age_releases;
-        layer.undated = p.release_age_undated.map(|u| match u {
-            UndatedValue::Unknown => Undated::Unknown,
-            UndatedValue::CommitDate => Undated::CommitDate,
-        });
+        layer.undated = p.release_age_undated.map(Into::into);
     }
     if let Some(m) = file.moved {
         layer.moved_git_exact = m.git_exact.map(Into::into);
@@ -335,6 +400,81 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         }
     }
     Ok(layer)
+}
+
+/// Validate `[[pin.rules]]` (F.12), each entry in turn: a reserved `where`,
+/// then a known `what`, then at least one selector and one setting. The
+/// messages name `pin.rules[{i}]`, never a value (D202).
+fn pin_rules(rules: Vec<PinRuleFile>) -> Result<Vec<PinRuleSpec>, String> {
+    let key = name::PIN_RULES;
+    rules
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let index =
+                u16::try_from(i).map_err(|_| format!("{key}: more than {} entries", u16::MAX))?;
+            let where_ = match r.where_ {
+                None => None,
+                Some(WhereValue::Literal) => Some(Where::Literal),
+                Some(WhereValue::Variable) => Some(Where::Variable),
+                Some(WhereValue::VariablePart) => Some(Where::VariablePart),
+                Some(WhereValue::InputDefault) => return Err(reserved(i, "input-default")),
+                Some(WhereValue::Recipe) => return Err(reserved(i, "recipe")),
+            };
+            let what = r
+                .what
+                .as_deref()
+                .map(|w| what(w).map_err(|e| format!("{key}[{i}].what: {e}")))
+                .transpose()?;
+            let set = Settings {
+                style: r.style.map(Into::into),
+                update: r.update,
+                update_major: r.update_major,
+                min_age_days: r.min_age_days,
+                release_age_unknown: r.release_age_unknown.map(Into::into),
+                release_age_releases: r.release_age_releases,
+                release_age_undated: r.release_age_undated.map(Into::into),
+            };
+            let spec = PinRuleSpec {
+                what,
+                where_,
+                whose: r.whose.map(Into::into),
+                set,
+                index,
+            };
+            if spec.what.is_none() && spec.where_.is_none() && spec.whose.is_none() {
+                return Err(format!(
+                    "{key}[{i}] has no selector; settings for every reference go in [pin]"
+                ));
+            }
+            if spec.set.is_empty() {
+                return Err(format!("{key}[{i}] sets nothing"));
+            }
+            Ok(spec)
+        })
+        .collect()
+}
+
+/// `pin.rules[{i}].where: `{word}` is reserved for a later version` (D186).
+fn reserved(i: usize, word: &str) -> String {
+    format!(
+        "{}[{i}].where: `{word}` is reserved for a later version",
+        name::PIN_RULES
+    )
+}
+
+/// A `what` selector naming a known plugin and, after `:`, one of its
+/// kinds; the error is [`unknown_plugin`]/[`unknown_kind`]'s text.
+fn what(w: &str) -> Result<What, String> {
+    let (id, kind) = match w.split_once(':') {
+        Some((id, kind)) => (id, Some(kind)),
+        None => (w, None),
+    };
+    let k = known(id).ok_or_else(|| unknown_plugin(id))?;
+    if let Some(kind) = kind.filter(|kind| !k.kinds.contains(kind)) {
+        return Err(unknown_kind(id, kind));
+    }
+    What::parse(w).ok_or_else(|| unknown_plugin(id))
 }
 
 /// `` `{name}` `` when `name` is id-shaped (`[a-z0-9-]{1,32}`) and does
@@ -767,6 +907,46 @@ rules = [
                 format!("{PATH}: unknown variant, expected `digest` or `off` at line 3, column 9")
             );
         }
+    }
+
+    /// M-C.T18 (P §8.1, F.12): `[[pin.rules]]` entries become validated
+    /// specs carrying their file index.
+    #[test]
+    fn pin_rules_parse() {
+        let text = "version = 1\n[pin]\nupdate = true\n\
+                    [[pin.rules]]\nwhat = \"gitlab-ci:image\"\nwhose = \"third-party\"\nstyle = \"off\"\n\
+                    [[pin.rules]]\nwhere = \"variable-part\"\nwhat = \"helm\"\nupdate = true\n\
+                    update-major = false\nmin-age-days = 3\nrelease-age-unknown = \"block\"\n\
+                    release-age-releases = false\nrelease-age-undated = \"commit-date\"\n";
+        let want = vec![
+            PinRuleSpec {
+                what: What::parse("gitlab-ci:image"),
+                where_: None,
+                whose: Some(Whose::ThirdParty),
+                set: Settings {
+                    style: Some(Style::Off),
+                    ..Settings::NONE
+                },
+                index: 0,
+            },
+            PinRuleSpec {
+                what: What::parse("helm"),
+                where_: Some(Where::VariablePart),
+                whose: None,
+                set: Settings {
+                    update: Some(true),
+                    update_major: Some(false),
+                    min_age_days: Some(3),
+                    release_age_unknown: Some(AgePolicy::Block),
+                    release_age_releases: Some(false),
+                    release_age_undated: Some(Undated::CommitDate),
+                    ..Settings::NONE
+                },
+                index: 1,
+            },
+        ];
+        let got = parse_text(text).expect("valid rules");
+        assert_eq!((got.update, got.rules), (Some(true), Some(want)));
     }
 
     #[test]

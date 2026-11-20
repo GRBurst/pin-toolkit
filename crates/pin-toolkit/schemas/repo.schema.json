@@ -330,6 +330,44 @@
       },
       "type": "object"
     },
+    "PinRuleFile": {
+      "additionalProperties": false,
+      "properties": {
+        "min-age-days": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "release-age-releases": {
+          "type": "boolean"
+        },
+        "release-age-undated": {
+          "$ref": "#/$defs/UndatedValue"
+        },
+        "release-age-unknown": {
+          "$ref": "#/$defs/AgeValue"
+        },
+        "style": {
+          "$ref": "#/$defs/StyleValue"
+        },
+        "update": {
+          "type": "boolean"
+        },
+        "update-major": {
+          "type": "boolean"
+        },
+        "what": {
+          "type": "string"
+        },
+        "where": {
+          "$ref": "#/$defs/WhereValue"
+        },
+        "whose": {
+          "$ref": "#/$defs/WhoseValue"
+        }
+      },
+      "type": "object"
+    },
     "PinTable": {
       "additionalProperties": false,
       "properties": {
@@ -398,6 +436,20 @@
             "env"
           ],
           "x-pin-merge": "last"
+        },
+        "rules": {
+          "default": [],
+          "description": "{ what, where, whose } selectors with [pin] settings; the closest layer, then the most specific rule wins",
+          "items": {
+            "$ref": "#/$defs/PinRuleFile"
+          },
+          "type": "array",
+          "x-pin-class": "none",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "repo"
+          ],
+          "x-pin-merge": "concat"
         },
         "style": {
           "$ref": "#/$defs/StyleValue",
@@ -519,6 +571,21 @@
         }
       },
       "type": "object"
+    },
+    "WhereValue": {
+      "enum": [
+        "literal",
+        "variable",
+        "variable-part"
+      ],
+      "type": "string"
+    },
+    "WhoseValue": {
+      "enum": [
+        "own",
+        "third-party"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

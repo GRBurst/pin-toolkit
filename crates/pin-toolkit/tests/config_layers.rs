@@ -1230,6 +1230,101 @@ async fn old_keys_are_unknown() {
     );
 }
 
+/// `config show` over a repo file `text`: (exit code, stdout, stderr).
+async fn show_with_repo(name: &str, text: &str) -> (u8, String, String) {
+    let root = repo(name);
+    write(&root, ".pin-toolkit.toml", text);
+    let out = run_in(&root, &["pin-toolkit", "config", "show"], &[]).await;
+    (out.code, out.stdout, out.stderr)
+}
+
+/// M-C.T18 (P §8.1, F.12, D202): each invalid `[[pin.rules]]` entry is
+/// a repo-file error naming its index, never a value.
+#[tokio::test]
+async fn pin_rules_errors() {
+    const KNOWN: &str = "(known: gitlab-ci, helm, github-actions)";
+    let rows = [
+        (
+            "[[pin.rules]]\nwhat = \"helm\"\nstyle = \"off\"\n\
+             [[pin.rules]]\nwhere = \"input-default\"\nstyle = \"off\"\n",
+            "pin.rules[1].where: `input-default` is reserved for a later version".to_string(),
+        ),
+        (
+            "[[pin.rules]]\nwhere = \"recipe\"\nstyle = \"off\"\n",
+            "pin.rules[0].where: `recipe` is reserved for a later version".to_string(),
+        ),
+        (
+            "[[pin.rules]]\nstyle = \"off\"\n",
+            "pin.rules[0] has no selector; settings for every reference go in [pin]".to_string(),
+        ),
+        (
+            "[[pin.rules]]\nwhat = \"gitlab-ci\"\n",
+            "pin.rules[0] sets nothing".to_string(),
+        ),
+        (
+            "[[pin.rules]]\nwhat = \"nope\"\nstyle = \"off\"\n",
+            format!("pin.rules[0].what: unknown plugin `nope` {KNOWN}"),
+        ),
+        (
+            "[[pin.rules]]\nwhat = \"glpat-0123456789abcdefghij\"\nstyle = \"off\"\n",
+            format!("pin.rules[0].what: unknown plugin {KNOWN}"),
+        ),
+        (
+            "[[pin.rules]]\nwhat = \"gitlab-ci:nokind\"\nstyle = \"off\"\n",
+            "pin.rules[0].what: unknown kind `nokind` for plugin `gitlab-ci`".to_string(),
+        ),
+    ];
+    for (i, (rules, msg)) in rows.iter().enumerate() {
+        let text = format!("version = 1\n{rules}");
+        let got = show_with_repo(&format!("pin-rules-errors-{i}"), &text).await;
+        let want = format!("pin-toolkit: .pin-toolkit.toml: {msg}\n");
+        assert_eq!(got, (2, String::new(), want), "{text}");
+    }
+    // Unknown values and fields: serde's strict error, without the value.
+    for (rules, msg) in [
+        (
+            "where = \"nowhere\"\nstyle = \"off\"\n",
+            "unknown variant, expected",
+        ),
+        (
+            "whose = \"mine\"\nstyle = \"off\"\n",
+            "unknown variant, expected",
+        ),
+        (
+            "what = \"helm\"\nstyle = \"version\"\n",
+            "unknown variant, expected",
+        ),
+        (
+            "what = \"helm\"\nenabled = true\n",
+            "unknown field `enabled`",
+        ),
+    ] {
+        let text = format!("version = 1\n[[pin.rules]]\n{rules}");
+        let (code, stdout, stderr) = show_with_repo("pin-rules-serde", &text).await;
+        assert_eq!((code, stdout.as_str()), (2, ""), "{text}");
+        assert!(stderr.contains(msg), "{text}: {stderr}");
+        for value in ["nowhere", "mine", "version"] {
+            assert!(!stderr.contains(value), "{text}: {stderr}");
+        }
+    }
+}
+
+/// PT-C11 (D186): `where = "input-default"` and `"recipe"` are reserved
+/// for a later version: a repo-file error, not a silent no-match.
+#[tokio::test]
+async fn reserved_where() {
+    for word in ["input-default", "recipe"] {
+        let text = format!(
+            "version = 1\n[[pin.rules]]\nwhat = \"gitlab-ci\"\nwhere = \"{word}\"\nstyle = \"off\"\n"
+        );
+        let got = show_with_repo(&format!("reserved-where-{word}"), &text).await;
+        let want = format!(
+            "pin-toolkit: .pin-toolkit.toml: pin.rules[0].where: `{word}` is reserved for a later version\n"
+        );
+        assert_eq!(got, (2, String::new(), want));
+    }
+}
+
 /// PT-C23 (guard, M-C.T15): the old `[release_age]` table is an unknown
 /// field, with no rename hint.
 #[tokio::test]

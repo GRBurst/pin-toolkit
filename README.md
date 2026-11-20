@@ -971,6 +971,7 @@ R repo file, E environment, C command line.
 | `pin.release-age-unknown` | allow\|block | `allow` | R E | `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN` | — | last | P |
 | `pin.release-age-releases` | bool | true | R E | `PIN_TOOLKIT_RELEASE_AGE_RELEASES` | — | last | L |
 | `pin.release-age-undated` | unknown\|commit-date | `unknown` | R E | `PIN_TOOLKIT_RELEASE_AGE_UNDATED` | — | last | P |
+| `pin.rules` | rules | [] | R | — | — | concat | - |
 | `moved-tags.git-exact` | block\|warn\|quiet | `block` | R E | `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT` | — | last | P |
 | `moved-tags.image-exact` | block\|warn\|quiet | `warn` | R E | `PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT` | — | last | P |
 | `moved-tags.floating` | block\|warn\|quiet | `quiet` | R E | `PIN_TOOLKIT_MOVED_TAGS_FLOATING` | — | last | P |

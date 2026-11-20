@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
-use pin_core::policy::Style;
+use pin_core::policy::{Settings, Style, What, Where, Whose};
 use pin_core::report::ErrorEntry;
 use pin_core::run::{AgePolicy, Limits, ResolverEnv, Undated, UpdatePolicy};
 use pin_core::term::escape;
@@ -72,6 +72,8 @@ impl Verbosity {
 pub struct Layer {
     /// `[pin] style` (repo only, P §8.1).
     pub style: Option<Style>,
+    /// `[[pin.rules]]` (P §8.1, §8.2), validated, in file order.
+    pub rules: Option<Vec<PinRuleSpec>>,
     pub update: Option<bool>,
     pub update_major: Option<bool>,
     pub min_age_days: Option<u32>,
@@ -117,6 +119,17 @@ pub struct Layer {
     pub hosts: Option<BTreeMap<String, HostBinding>>,
     /// `[plugins.<id>]` by plugin id.
     pub plugins: BTreeMap<String, PluginLayer>,
+}
+
+/// One validated `[[pin.rules]]` entry (P §8.2; D186): at least one
+/// selector, at least one setting; `index` is its position in the file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinRuleSpec {
+    pub what: Option<What>,
+    pub where_: Option<Where>,
+    pub whose: Option<Whose>,
+    pub set: Settings,
+    pub index: u16,
 }
 
 /// One plugin's settings in one layer.
@@ -192,6 +205,8 @@ pub(crate) fn apply(eff: &Effective, renv: &mut ResolverEnv) {
 pub struct Effective {
     /// `pin.style` of the base settings (P §8.1).
     pub style: Style,
+    /// Every layer's `[[pin.rules]]`, concatenated in layer order.
+    pub rules: Vec<PinRuleSpec>,
     pub update: UpdatePolicy,
     /// The moved-tag guard as configured (D81); lib.rs compiles it.
     pub moved: MovedSpec,
@@ -230,6 +245,7 @@ impl Effective {
         let d = &defaults::PIN.update;
         Self {
             style: acc.style.unwrap_or(defaults::PIN.style),
+            rules: acc.rules.unwrap_or_default(),
             update: UpdatePolicy {
                 enabled: acc.update.unwrap_or(d.enabled),
                 allow_major: acc.update_major.unwrap_or(d.allow_major),
@@ -312,6 +328,10 @@ impl Layer {
     /// Apply the higher layer `h` on top of `self`.
     fn merge(&mut self, h: &Layer) {
         over(&mut self.style, &h.style);
+        if let Some(rules) = &h.rules {
+            let all = self.rules.get_or_insert_with(Vec::new);
+            all.extend(rules.iter().cloned());
+        }
         over(&mut self.update, &h.update);
         over(&mut self.update_major, &h.update_major);
         over(&mut self.min_age_days, &h.min_age_days);
@@ -1592,6 +1612,7 @@ mod tests {
             ("pin.release-age-unknown", Last),
             ("pin.release-age-releases", Last),
             ("pin.release-age-undated", Last),
+            ("pin.rules", Concat),
             ("moved-tags.git-exact", Last),
             ("moved-tags.image-exact", Last),
             ("moved-tags.floating", Last),
@@ -1715,6 +1736,29 @@ mod tests {
                     l.moved_rules = Some(items.iter().map(rule).collect());
                 },
                 get: |e| e.moved.rules.iter().map(|r| r.pattern.clone()).collect(),
+            },
+            Coll {
+                name: keys::name::PIN_RULES,
+                set: |l, items| {
+                    let rule = |(i, p): (usize, &&str)| PinRuleSpec {
+                        what: What::parse(p),
+                        where_: None,
+                        whose: None,
+                        set: Settings {
+                            style: Some(Style::Off),
+                            ..Settings::NONE
+                        },
+                        index: i as u16,
+                    };
+                    l.rules = Some(items.iter().enumerate().map(rule).collect());
+                },
+                get: |e| {
+                    e.rules
+                        .iter()
+                        .flat_map(|r| r.what.as_ref())
+                        .map(|w| w.to_string())
+                        .collect()
+                },
             },
             Coll {
                 name: keys::name::PLUGINS_FILES,

@@ -198,6 +198,7 @@ pub mod name {
     pub const PIN_RELEASE_AGE_UNKNOWN: &str = "pin.release-age-unknown";
     pub const PIN_RELEASE_AGE_RELEASES: &str = "pin.release-age-releases";
     pub const PIN_RELEASE_AGE_UNDATED: &str = "pin.release-age-undated";
+    pub const PIN_RULES: &str = "pin.rules";
     /// The table (a prefix, no trailing dot; plan-review N1).
     pub const MOVED_TAGS: &str = "moved-tags";
     pub const MOVED_TAGS_GIT_EXACT: &str = "moved-tags.git-exact";
@@ -560,6 +561,14 @@ pub static KEYS: &[Key] = &[
     )
     .env("PIN_TOOLKIT_RELEASE_AGE_UNDATED")
     .class(Class::Guard),
+    Key::new(
+        name::PIN_RULES,
+        Kind::Rules,
+        Dflt::Empty,
+        R,
+        "{ what, where, whose } selectors with [pin] settings; the closest layer, then the most specific rule wins",
+    )
+    .merge(Merge::Concat),
     moved(
         name::MOVED_TAGS_GIT_EXACT,
         "PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT",
@@ -864,6 +873,7 @@ mod tests {
         "pin.release-age-unknown",
         "pin.release-age-releases",
         "pin.release-age-undated",
+        "pin.rules",
         "moved-tags.git-exact",
         "moved-tags.image-exact",
         "moved-tags.floating",
