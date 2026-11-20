@@ -10,6 +10,7 @@ pub mod enable;
 pub mod known;
 mod projects;
 pub mod show;
+mod stderr;
 pub mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +19,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use pin_core::diag::Level;
+use pin_core::diag::{Diagnostic, Diagnostics, Level, WarnClass, settle};
 use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::plugin::{DynPlugin, Selection};
@@ -101,23 +102,52 @@ pub async fn execute_with(
         Err(e) => return usage(&e),
     };
     let mut out = Output::default();
+    let diag = Diagnostics::default();
+    let mut end = End::default();
     for var in env::unknown_vars(&p.env) {
-        out.stderr.push_str(&format!(
-            "pin-toolkit: ignoring unknown environment variable {}\n",
-            escape(&var)
-        ));
+        let text = format!("ignoring unknown environment variable {var}");
+        diag.warn(WarnClass::Config, None, None, text);
     }
     let collected = Arc::new(Mutex::new(String::new()));
     let sink = debug_sink(debug, &collected);
-    if let Err(fatal) = run_mode(&p, &cli, mode, &mut out, tune, sink).await {
-        out.stdout.clear();
-        out.stderr
-            .push_str(&format!("{}\n", escape_lines(&fatal.to_string())));
-        out.code = 2;
+    let result = run_mode(&p, &cli, mode, (&mut out, &diag, &mut end), tune, sink).await;
+    // The one render point of the diagnostics (D235): every mode, also those
+    // that return before the run, and a fatal error.
+    let level = end.level.unwrap_or_else(|| stderr::early_level(&cli));
+    let settled = end.settled.take().unwrap_or_else(|| settle(diag.take()));
+    match result {
+        Ok(()) => out.stderr.push_str(&stderr::tail(
+            &settled,
+            &end.errors,
+            end.report.as_ref(),
+            level,
+            end.summary,
+        )),
+        Err(fatal) => {
+            out.stdout.clear();
+            out.stderr
+                .push_str(&stderr::tail(&settled, "", None, level, false));
+            out.stderr
+                .push_str(&format!("{}\n", escape_lines(&fatal.to_string())));
+            out.code = 2;
+        }
     }
     let lines = std::mem::take(&mut *collected.lock().unwrap_or_else(PoisonError::into_inner));
     out.stderr.insert_str(0, &lines);
     out
+}
+
+/// What a mode tells [`execute_with`] for the one tail of stderr, when it
+/// learns it (D235): the folded output level (the early level otherwise,
+/// D225), the settled diagnostics, the file error lines and the report
+/// with the summary switch (the end-of-run block).
+#[derive(Default)]
+struct End {
+    level: Option<Level>,
+    settled: Option<Vec<Diagnostic>>,
+    errors: String,
+    report: Option<Report>,
+    summary: bool,
 }
 
 /// The debug trace of a run: each line prefixed, then appended to
@@ -150,7 +180,7 @@ async fn run_mode(
     p: &Process,
     cli: &Cli,
     mode: Mode,
-    out: &mut Output,
+    (out, diag, end): (&mut Output, &Diagnostics, &mut End),
     tune: impl FnOnce(&mut ResolverEnv),
     debug: Trace,
 ) -> Result<(), Fatal> {
@@ -200,12 +230,13 @@ async fn run_mode(
         &walk::git_root_below(&p.cwd, ceiling, |x| x.exists()).unwrap_or_else(|| p.cwd.clone()),
     );
     if let Mode::Config { .. } | Mode::Plugins = mode {
-        return config_mode(p, cli, mode, &root, out, debug);
+        return config_mode(p, cli, mode, &root, (out, diag, end), debug);
     }
     // P §5.8, D163: the run-level sources (every error fatal), then the
     // start project (the cwd's) with its repository file.
     let run_cfg = config::load_run(p, cli)?;
     let run_eff = run_cfg.eff();
+    end.level = Some(run_eff.level());
     let start = Project::new(
         p,
         root.clone(),
@@ -217,7 +248,7 @@ async fn run_mode(
     // `gitlab-hosts` is a repository key: every project's, added below
     // (review M6).
     let ignored = run_cfg.ignored_gitlab_host.as_deref();
-    let mut renv = resolver_env(p, &run_eff, BTreeSet::new(), ignored, out, debug)?;
+    let mut renv = resolver_env(p, &run_eff, BTreeSet::new(), ignored, diag, debug)?;
     renv.gitlab.bound = bound_tokens(&run_eff, &p.env);
     // The path D45 names in its hint (composed in pin-core). Set even with
     // `--no-config`, where the hint cannot occur: `gitlab-hosts` is a
@@ -269,7 +300,7 @@ async fn run_mode(
     // D178: once per project, after the walk warnings.
     for project in &projects {
         if let Ok(loaded) = &project.loaded {
-            out.stderr.push_str(&foreign_warning(loaded));
+            foreign_warning(loaded, diag);
         }
     }
     out.stderr.push_str(&projects::gitignore_warnings(
@@ -408,14 +439,15 @@ fn config_mode(
     cli: &Cli,
     mode: Mode,
     root: &std::path::Path,
-    out: &mut Output,
+    (out, diag, end): (&mut Output, &Diagnostics, &mut End),
     debug: Trace,
 ) -> Result<(), Fatal> {
     let loaded = config::load_sources(p, root, cli)?;
-    out.stderr.push_str(&foreign_warning(&loaded));
+    end.level = Some(loaded.eff.level());
+    foreign_warning(&loaded, diag);
     let eff = &loaded.eff;
     let ignored = loaded.ignored_gitlab_host.as_deref();
-    let renv = resolver_env(p, eff, gitlab_hosts(eff), ignored, out, debug)?;
+    let renv = resolver_env(p, eff, gitlab_hosts(eff), ignored, diag, debug)?;
     if let Mode::Config { origin } = mode {
         out.stdout = show::render(&loaded, &renv.gitlab.primary, origin);
         return Ok(());
@@ -429,22 +461,21 @@ fn config_mode(
     Ok(())
 }
 
-/// D178, D182: the warning for a project's config file that neither the
-/// current user nor root owns while its folder has no `.git` entry of
-/// theirs (ignored), [`escape`]d; empty without one. One text for a loose
-/// folder and for a folder whose `.git` another user owns.
-fn foreign_warning(loaded: &config::Loaded) -> String {
-    loaded
-        .ignored_repo_file
-        .as_deref()
-        .map_or_else(String::new, |file| {
-            format!(
-                "pin-toolkit: warning: {}: not owned by you or root; ignored (a config \
-                 file is read only if you or root own it, or own the .git entry of its \
-                 folder)\n",
-                escape(file)
-            )
-        })
+/// D178, D182: the warning (class trust, file the config file) for a
+/// project's config file that neither the current user nor root owns while
+/// its folder has no `.git` entry of theirs (ignored); nothing without one.
+/// One text for a loose folder and for a folder whose `.git` another user
+/// owns.
+fn foreign_warning(loaded: &config::Loaded, diag: &Diagnostics) {
+    if let Some(file) = loaded.ignored_repo_file.as_deref() {
+        diag.warn(
+            WarnClass::Trust,
+            Some(file.to_string()),
+            None,
+            "not owned by you or root; ignored (a config file is read only if you or \
+             root own it, or own the .git entry of its folder)",
+        );
+    }
 }
 
 /// The resolver env of every mode, from the run-level settings in `eff`
@@ -457,7 +488,7 @@ fn resolver_env(
     eff: &Effective,
     hosts: BTreeSet<String>,
     ignored: Option<&str>,
-    out: &mut Output,
+    diag: &Diagnostics,
     debug: Trace,
 ) -> Result<ResolverEnv, Fatal> {
     let mut renv = ResolverEnv::from_vars(&p.env, eff.gitlab_host.clone(), hosts).map_err(Fatal)?;
@@ -465,12 +496,12 @@ fn resolver_env(
     if let Some(h) = ignored
         && pin_core::run::normalise_host(h) != renv.gitlab.primary
     {
-        out.stderr.push_str(&format!(
-            "pin-toolkit: warning: CI_SERVER_HOST is set: ignoring gitlab-host {} from the \
-             global config; the primary GitLab host is {}\n",
-            escape(h),
-            escape(&renv.gitlab.primary)
-        ));
+        let text = format!(
+            "CI_SERVER_HOST is set: ignoring gitlab-host {h} from the global config; \
+             the primary GitLab host is {}",
+            renv.gitlab.primary
+        );
+        diag.warn(WarnClass::Config, None, None, text);
     }
     config::apply(eff, &mut renv);
     // Before `tune`, so tests may replace it.

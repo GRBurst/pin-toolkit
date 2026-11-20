@@ -295,7 +295,8 @@ async fn exit_code_table() {
         "row 16: file changed"
     );
     assert_eq!(
-        out.stderr, "pin-toolkit: ignoring unknown environment variable PIN_TOOLKIT_VERSION\n",
+        out.stderr,
+        "pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_VERSION\n",
         "row 16"
     );
 }

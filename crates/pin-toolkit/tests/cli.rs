@@ -1018,7 +1018,7 @@ async fn config_check_ignores_env() {
 async fn config_check_rejects_only_skip_warns_once() {
     let root = repo("cli-config-check-only");
     write(&root, "ok.toml", "version = 1\n");
-    let warn = "pin-toolkit: ignoring unknown environment variable PIN_TOOLKIT_NOPE\n";
+    let warn = "pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_NOPE\n";
     let vars = [("PIN_TOOLKIT_NOPE", "1")];
     for flag in ["--only", "--skip"] {
         for argv in [
@@ -1068,9 +1068,74 @@ async fn unknown_env_warning_escapes_control_characters() {
     let out = run_in(&root, &["pin-toolkit", "config", "check", "ok.toml"], &vars).await;
     assert_eq!(
         out.stderr,
-        "pin-toolkit: ignoring unknown environment variable \
+        "pin-toolkit: warning: ignoring unknown environment variable \
          PIN_TOOLKIT_X\\u{a}pin-toolkit: forged\\u{1b}[2J\n"
     );
+}
+
+/// M-O.T18 (PD28, D235): an unknown environment variable is a warning:
+/// `pin-toolkit: warning: …`, hidden at `-q`, printed before a fatal line,
+/// and exactly once in every mode, also those that return before the run
+/// (`config check`, `config schema`, `config show`).
+#[tokio::test]
+async fn unknown_env_is_a_warning() {
+    let root = repo("cli-unknown-env-warning");
+    write(&root, "ok.toml", "version = 1\n");
+    let warn = "pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_NOPE\n";
+    let vars = [("PIN_TOOLKIT_NOPE", "1")];
+    let out = run_in(&root, &["pin-toolkit"], &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, warn));
+    assert!(out.stderr.ends_with(warn), "ends with the warning");
+    let out = run_in(&root, &["pin-toolkit", "-q"], &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "-q hides it");
+    let fatal = [("PIN_TOOLKIT_NOPE", "1"), ("PIN_TOOLKIT_CONCURRENCY", "0")];
+    let out = run_in(&root, &["pin-toolkit"], &fatal).await;
+    assert_eq!(out.code, 2, "stderr: {}", out.stderr);
+    assert_eq!(out.stdout, "");
+    let (first, rest) = out.stderr.split_once('\n').expect("two lines");
+    assert_eq!(
+        format!("{first}\n"),
+        warn,
+        "the warning before the fatal line"
+    );
+    assert!(
+        rest.starts_with("pin-toolkit: ") && rest.ends_with('\n') && !rest.contains(warn),
+        "{rest:?}"
+    );
+    for argv in [
+        &["pin-toolkit", "config", "check", "ok.toml"][..],
+        &["pin-toolkit", "config", "schema"],
+        &["pin-toolkit", "config", "show"],
+    ] {
+        let out = run_in(&root, argv, &vars).await;
+        assert_eq!(out.code, 0, "{argv:?}: {}", out.stderr);
+        assert_eq!(out.stderr, warn, "{argv:?}: printed exactly once");
+    }
+}
+
+/// D225 as amended by D235 (plan review L7): a fatal after the config fold
+/// renders the diagnostics at the folded level (here quiet: the fatal line
+/// only), a fatal before it at the command line's level.
+#[tokio::test]
+async fn fatal_after_fold_uses_folded_level() {
+    let root = repo("cli-fatal-folded-level");
+    write(&root, "a.yml", "x: 1\n");
+    let fatal = "pin-toolkit: --repo-root takes no paths (it chooses where the walk starts)\n";
+    let warn = "pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_NOPE\n";
+    let argv = ["pin-toolkit", "--repo-root", "a.yml"];
+    let quiet = [
+        ("PIN_TOOLKIT_VERBOSITY", "quiet"),
+        ("PIN_TOOLKIT_NOPE", "1"),
+    ];
+    let out = run_in(&root, &argv, &quiet).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""));
+    assert_eq!(
+        out.stderr, fatal,
+        "the folded level (quiet) hides the warning"
+    );
+    let out = run_in(&root, &argv, &[("PIN_TOOLKIT_NOPE", "1")]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""));
+    assert_eq!(out.stderr, format!("{warn}{fatal}"));
 }
 
 /// PT-V7 (PD62, D229): `-q` and `-v` conflict: a clap usage error naming

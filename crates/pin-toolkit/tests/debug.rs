@@ -61,8 +61,9 @@ async fn debug_flag_prints_http_lines() {
     // Collected lines come first, before the other stderr lines.
     assert!(out.stderr.starts_with(PREFIX), "{}", out.stderr);
     assert!(
-        out.stderr
-            .ends_with("pin-toolkit: ignoring unknown environment variable PIN_TOOLKIT_FOO\n"),
+        out.stderr.ends_with(
+            "pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_FOO\n"
+        ),
         "{}",
         out.stderr
     );
