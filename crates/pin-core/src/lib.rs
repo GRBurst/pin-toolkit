@@ -1,3 +1,4 @@
+pub mod ci;
 pub mod diag;
 pub mod edit;
 pub mod git;
