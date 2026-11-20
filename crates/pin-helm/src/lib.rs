@@ -12,11 +12,15 @@ use pin_core::oci::{ImageDecision, ImageRef, decide_image, pin_inline_image};
 use pin_core::plugin::{
     Finding, KindSet, KindSpec, Plugin, PluginMeta, ScanError, Selection, Source,
 };
+use pin_core::policy::{Location, Style, Where};
 use pin_core::report::{Notice, Status};
 use pin_core::run::Ctx;
 
 use crate::edit::map_edit;
 use crate::values::{ImageMap, ValuesTarget, discover};
+
+/// The plugin id (the `what` of its rules, P §8.4).
+pub const ID: &str = "helm";
 
 /// Kind id of the images in values files.
 pub const VALUES_IMAGE: &str = "values-image";
@@ -34,7 +38,7 @@ pub struct Helm;
 
 impl PluginMeta for Helm {
     fn id(&self) -> &'static str {
-        "helm"
+        ID
     }
 
     fn kinds(&self) -> &'static [KindSpec] {
@@ -90,7 +94,9 @@ impl Plugin for Helm {
                 start,
                 end,
                 value,
-            } => pin_inline_image(ctx, src.text, *line, *start, *end, value, VALUES_IMAGE).await,
+            } => {
+                pin_inline_image(ctx, ID, src.text, *line, *start, *end, value, VALUES_IMAGE).await
+            }
             ValuesTarget::Map(m) => resolve_map(ctx, m).await,
             ValuesTarget::Skip {
                 line,
@@ -125,14 +131,21 @@ fn skipped(mut f: Finding, reason: &str) -> Finding {
     f
 }
 
-/// The finding of an image map: the decision of `decide_image` on its
-/// composed reference, written by `map_edit` (§F.12).
+/// The finding of an image map: `skipped` under a `style = off` decision
+/// (D208), else the decision of `decide_image` on its composed reference,
+/// written by `map_edit` (§F.12).
 async fn resolve_map(ctx: &Ctx, m: &ImageMap) -> Finding {
     let mut f = finding(m.line, &m.reference, &m.reference);
     let Ok(r) = ImageRef::parse(&m.reference) else {
         return skipped(f, "unparseable reference");
     };
-    let (status, tag, digest) = match decide_image(ctx, &r).await {
+    let d = ctx
+        .decide(ID, VALUES_IMAGE, Where::Literal, Some(&Location::image(&r)))
+        .await;
+    if d.style == Style::Off {
+        return skipped(f, &format!("pinning off by {}", d.rule));
+    }
+    let (status, tag, digest) = match decide_image(ctx, &r, &d).await {
         Ok(ImageDecision::Current) => {
             f.status = Status::Ok;
             return f;

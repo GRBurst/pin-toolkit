@@ -5,7 +5,12 @@ use std::collections::HashMap;
 
 use pin_core::edit::Splice;
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec, short_id};
-use pin_core::oci::{ImageDecision, ImageRef, RegistryClient, decide_image, pin_inline_image};
+use std::sync::Arc;
+
+use pin_core::oci::{self, ImageDecision, ImageRef, RegistryClient, pin_inline_image};
+use pin_core::policy::{
+    BaseSettings, Location, Policy, RegistryPrefix, Rule, Settings, Style, Trust, Where, Whose,
+};
 use pin_core::report::{Notice, Status};
 use pin_core::run::{AgePolicy, Ctx, ResolverEnv, UpdatePolicy};
 use wiremock::matchers::{method, path, query_param};
@@ -66,6 +71,48 @@ fn parse(s: &str) -> ImageRef {
     ImageRef::parse(s).unwrap()
 }
 
+/// `oci::decide_image` under the decision `ctx` takes for `r` as a
+/// gitlab-ci image (M-C.T12: the policy's update settings, not `ctx.update`).
+async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, String> {
+    let d = ctx
+        .decide(
+            "gitlab-ci",
+            "image",
+            Where::Literal,
+            Some(&Location::image(r)),
+        )
+        .await;
+    oci::decide_image(ctx, r, &d).await
+}
+
+/// A rule `whose = third-party` setting `set`.
+fn third_party_rule(set: Settings, label: &str) -> Rule {
+    Rule {
+        what: None,
+        where_: None,
+        whose: Some(Whose::ThirdParty),
+        set,
+        key: (0, 1, 0, 0),
+        label: label.into(),
+    }
+}
+
+/// `base.update = update`, `rules`, trust registries `registries`.
+fn pin_policy(update: UpdatePolicy, rules: Vec<Rule>, registries: &[&str]) -> Policy {
+    let trust = Trust {
+        registries: registries
+            .iter()
+            .map(|e| RegistryPrefix::parse_entry(e).unwrap())
+            .collect(),
+        ..Trust::default()
+    };
+    let base = BaseSettings {
+        style: Style::Digest,
+        update,
+    };
+    Policy::new(base, rules, Arc::new(trust))
+}
+
 #[tokio::test]
 async fn decide_pin_unpinned() {
     let s = mock_server().await;
@@ -124,7 +171,7 @@ async fn decide_digest_error_is_inner_message() {
 async fn inline_unparseable_builds_no_client() {
     let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default());
     let text = "image: ${X}:${Y}\n";
-    let f = pin_inline_image(&ctx, text, 0, 7, 16, "${X}:${Y}", "image").await;
+    let f = pin_inline_image(&ctx, "gitlab-ci", text, 0, 7, 16, "${X}:${Y}", "image").await;
     assert_eq!(f.status, Status::Skipped);
     assert_eq!(f.reason.as_deref(), Some("unparseable reference"));
     assert!(f.edits.is_empty());
@@ -138,7 +185,7 @@ async fn inline_unparseable_builds_no_client() {
 async fn inline_escaped_token_is_skipped() {
     let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default());
     let text = "image: \"alpine\\x3a3.20\"\n";
-    let f = pin_inline_image(&ctx, text, 0, 7, 23, "alpine:3.20", "image").await;
+    let f = pin_inline_image(&ctx, "gitlab-ci", text, 0, 7, 23, "alpine:3.20", "image").await;
     assert_eq!(f.status, Status::Skipped);
     assert_eq!(f.reason.as_deref(), Some("escaped characters"));
     assert_eq!(f.old, "\"alpine\\x3a3.20\"");
@@ -152,6 +199,7 @@ async fn inline_pin_single_splice_keeps_quotes() {
     let text = "image: \"alpine:3.20\"\n";
     let f = pin_inline_image(
         &ctx(&s, Default::default()),
+        "gitlab-ci",
         text,
         0,
         7,
@@ -174,7 +222,7 @@ async fn inline_pin_single_splice_keeps_quotes() {
 async fn inline_construction_error_is_unresolved() {
     let ctx = Ctx::new(Default::default(), 0, ResolverEnv::default()).with_oci(Err("ca: x".into()));
     let text = "image: alpine:3.20\n";
-    let f = pin_inline_image(&ctx, text, 0, 7, 18, "alpine:3.20", "image").await;
+    let f = pin_inline_image(&ctx, "gitlab-ci", text, 0, 7, 18, "alpine:3.20", "image").await;
     assert_eq!(f.status, Status::Unresolved);
     assert_eq!(f.reason.as_deref(), Some("ca: x"));
     assert!(f.edits.is_empty());
@@ -412,6 +460,7 @@ async fn inline_moved_quiet_finding() {
     let end = 7 + value.len();
     let f = pin_inline_image(
         &ctx(&s, Default::default()),
+        "gitlab-ci",
         &text,
         0,
         7,
@@ -430,6 +479,92 @@ async fn inline_moved_quiet_finding() {
         Some(format!(
             "tag moved: 3.20 was sha256:000000000000, now {}; re-pinned (moved-tags.floating = quiet)",
             short_id(D1)
+        ))
+    );
+}
+
+/// PT-C13 (core, D208): a `style = off` rule makes the row `skipped` with
+/// the rule's label before any lookup, an already pinned reference too.
+#[tokio::test]
+async fn off_rule_row() {
+    let s = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&s)
+        .await;
+    let off = Settings {
+        style: Some(Style::Off),
+        ..Settings::NONE
+    };
+    let rules = vec![third_party_rule(off, "pin.rules[0] in repo")];
+    let ctx = ctx(&s, Default::default()).with_policy(pin_policy(Default::default(), rules, &[]));
+    let pinned = format!("alpine:3.20@{D1}");
+    for value in ["alpine:3.20", pinned.as_str()] {
+        let text = format!("image: {value}\n");
+        let end = 7 + value.len();
+        let f = pin_inline_image(&ctx, "gitlab-ci", &text, 0, 7, end, value, "image").await;
+        assert_eq!(f.status, Status::Skipped, "{value}: {:?}", f.reason);
+        assert_eq!(
+            f.reason.as_deref(),
+            Some("pinning off by pin.rules[0] in repo")
+        );
+        assert!(f.edits.is_empty() && f.new.is_none(), "{value}");
+    }
+    s.verify().await;
+}
+
+/// PT-C4 (core): the update settings follow `whose` — an own image (trust
+/// registries) updates to the newest tag, a third-party one under
+/// `min-age-days = 7` is held exactly as today's age guard reports it.
+#[tokio::test]
+async fn whose_splits_update_policy_core() {
+    let s = mock_server().await;
+    head("app:1.0", 200, Some(D1)).mount(&s).await;
+    head("app:1.1", 200, Some(D2)).mount(&s).await;
+    tag_list("app", &["1.0", "1.1"]).mount(&s).await;
+    let hub = MockServer::start().await;
+    let results = serde_json::json!([
+        {"name": "3.20", "tag_last_pushed": "2020-01-01T00:00:00Z"},
+        {"name": "3.24", "tag_last_pushed": "2999-01-01T00:00:00Z"},
+    ]);
+    Mock::given(method("GET"))
+        .and(path("/v2/repositories/library/alpine/tags"))
+        .and(query_param("page_size", "100"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"count": 2, "next": null, "results": results})),
+        )
+        .mount(&hub)
+        .await;
+    let client = RegistryClient::new(
+        Default::default(),
+        HashMap::from([
+            ("docker.io".to_string(), s.uri()),
+            ("registry.example.com".to_string(), s.uri()),
+        ]),
+    )
+    .with_hub_base(&hub.uri());
+    let min_age = Settings {
+        min_age_days: Some(7),
+        ..Settings::NONE
+    };
+    let rules = vec![third_party_rule(min_age, "pin.rules[0] in repo")];
+    let p = pin_policy(update_on(), rules, &["registry.example.com"]);
+    let ctx = Ctx::new(Default::default(), 1_800_000_000, ResolverEnv::default())
+        .with_oci(Ok(client))
+        .with_policy(p);
+    assert_eq!(
+        decide_image(&ctx, &parse("registry.example.com/app:1.0")).await,
+        Ok(ImageDecision::Update {
+            tag: "1.1".to_string(),
+            digest: D2.to_string()
+        })
+    );
+    assert_eq!(
+        decide_image(&ctx, &parse("alpine:3.20")).await,
+        Ok(ImageDecision::Skip(
+            "release age: no candidate ≥ 7d".to_string()
         ))
     );
 }

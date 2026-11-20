@@ -14,6 +14,8 @@ use pin_core::plugin::{
 };
 use pin_core::run::Ctx;
 
+/// The plugin id (the `what` of its rules, P §8.4).
+pub const ID: &str = "gitlab-ci";
 /// Kind id of `image:` references (review L10).
 pub const IMAGE: &str = "image";
 /// Kind id of `services:` references (§4 C2, T-D26).
@@ -64,7 +66,7 @@ pub struct GitlabCi;
 
 impl PluginMeta for GitlabCi {
     fn id(&self) -> &'static str {
-        "gitlab-ci"
+        ID
     }
 
     fn kinds(&self) -> &'static [KindSpec] {
@@ -119,7 +121,7 @@ impl Plugin for GitlabCi {
                 start,
                 end,
                 value,
-            } => pin_inline_image(ctx, src.text, *line, *start, *end, value, kind).await,
+            } => pin_inline_image(ctx, ID, src.text, *line, *start, *end, value, kind).await,
             PinTarget::Component { parts, .. } => {
                 policy::resolve_component(ctx, src, t, parts.as_ref()).await
             }

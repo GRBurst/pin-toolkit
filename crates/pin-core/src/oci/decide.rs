@@ -8,6 +8,7 @@ use crate::oci::registry::RegError;
 use crate::oci::splice::has_escape;
 use crate::oci::{ImageRef, splice_update, splice_value};
 use crate::plugin::Finding;
+use crate::policy::{Decision, Location, Style, Where};
 use crate::report::{Notice, Status};
 use crate::run::{AgePolicy, Ctx};
 use crate::ver::age::is_old_enough;
@@ -40,10 +41,11 @@ fn inner(e: RegError) -> String {
     }
 }
 
-/// Decide `r` (M1 pin, M2 update, M4b-1 release-age guard). `Err` is the
+/// Decide `r` (M1 pin, M2 update, M4b-1 release-age guard) under the
+/// update settings of `d` (P §8.9; its style is the caller's). `Err` is the
 /// exact `unresolved` reason: digest errors report the inner message,
 /// tag-list errors read `tag list: {e}`, Hub API errors start `hub api:`.
-pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, String> {
+pub async fn decide_image(ctx: &Ctx, r: &ImageRef, d: &Decision) -> Result<ImageDecision, String> {
     let digest = ctx.oci_digest(r).await.map_err(inner)?;
     if r.digest.as_deref() == Some(digest.as_str()) {
         return Ok(ImageDecision::Current);
@@ -69,7 +71,7 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, Stri
             }),
         };
     }
-    if ctx.update.enabled && r.digest.is_none() {
+    if d.update.enabled && r.digest.is_none() {
         // Pinned refs never reach here (re-pin only); only non-empty,
         // versioned tags bump — tagless and non-semver tags fall through to
         // the M1 pin path.
@@ -81,7 +83,7 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, Stri
                 .oci_tags(r)
                 .await
                 .map_err(|e| format!("tag list: {e}"))?;
-            let allow_major = ctx.update.allow_major;
+            let allow_major = d.update.allow_major;
             let candidate = versioning::pick_latest_stable(tag, &tags, allow_major);
             // M4b-1 release-age guard (R3-R6): active iff `min_age_days > 0`
             // AND (the ref is docker.io OR `pin.release-age-unknown = block`,
@@ -89,8 +91,8 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, Stri
             // Double-pick: the unfiltered M2 candidate vs the candidate
             // picked from the tags old enough; a tag missing from the Hub
             // timestamp map is NOT old enough (timestamp-required parity).
-            let guard = ctx.update.min_age_days > 0
-                && (r.is_docker_hub() || ctx.update.unknown_age == AgePolicy::Block);
+            let guard = d.update.min_age_days > 0
+                && (r.is_docker_hub() || d.update.unknown_age == AgePolicy::Block);
             let new_tag = if guard && !r.is_docker_hub() {
                 // No timestamps outside docker.io (no request): the age of
                 // an update candidate is unknown, so `block` skips it; no
@@ -118,7 +120,7 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, Stri
                     }
                 })?;
                 let now = ctx.now_unix;
-                let days = u64::from(ctx.update.min_age_days);
+                let days = u64::from(d.update.min_age_days);
                 let tags_age: Vec<String> = tags
                     .iter()
                     .filter(|t| {
@@ -161,15 +163,18 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef) -> Result<ImageDecision, Stri
     Ok(ImageDecision::Pin { digest })
 }
 
-/// The finding for an inline image reference `value` whose token (as
-/// written, quotes included) is `text[start..end]` on 0-based `line`:
-/// unparseable, or a double-quoted token with a `\` escape (`escaped
+/// The finding for an inline image reference `value` of `plugin`'s `kind`
+/// whose token (as written, quotes included) is `text[start..end]` on
+/// 0-based `line`: unparseable, under a `style = off` decision (`pinning off
+/// by {rule}`, D208), or a double-quoted token with a `\` escape (`escaped
 /// characters`: the splice edits the bytes, the decision is about the
 /// decoded value; T20 review M3) → skipped without touching a resolver;
 /// otherwise [`decide_image`] mapped to one quote-preserving replacement
 /// (a splice error → `unresolved (internal: …)`).
+#[allow(clippy::too_many_arguments)]
 pub async fn pin_inline_image(
     ctx: &Ctx,
+    plugin: &str,
     text: &str,
     line: usize,
     start: usize,
@@ -198,12 +203,21 @@ pub async fn pin_inline_image(
             return f;
         }
     };
+    // D208: the policy first, once the location is known.
+    let d = ctx
+        .decide(plugin, kind, Where::Literal, Some(&Location::image(&r)))
+        .await;
+    if d.style == Style::Off {
+        f.status = Status::Skipped;
+        f.reason = Some(format!("pinning off by {}", d.rule));
+        return f;
+    }
     if has_escape(token) {
         f.status = Status::Skipped;
         f.reason = Some("escaped characters".to_string());
         return f;
     }
-    let (status, new_token) = match decide_image(ctx, &r).await {
+    let (status, new_token) = match decide_image(ctx, &r, &d).await {
         Ok(ImageDecision::Current) => (Status::Ok, None),
         Ok(ImageDecision::Pin { digest }) => {
             (Status::Pinned, Some(splice_value(token, &r, &digest)))
