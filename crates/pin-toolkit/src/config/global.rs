@@ -38,7 +38,7 @@ pub enum HostBinding {
         #[serde(default)]
         ca_file: Option<PathBuf>,
         /// The own registry host (P §11.2 step 2b); checked before serde
-        /// ([`host_tables`], D212).
+        /// (`host_tables`, D212).
         #[serde(default, deserialize_with = "registry")]
         #[schemars(with = "Option<String>")]
         registry: Option<HostName>,
@@ -48,7 +48,7 @@ pub enum HostBinding {
         remote_reads: Option<bool>,
         /// The project-path prefixes remote reads are narrowed to, as
         /// written (shown so); each a `PathPrefix`, the list non-empty
-        /// ([`host_tables`]). Set, they imply `remote-reads = true`.
+        /// (`host_tables`). Set, they imply `remote-reads = true`.
         #[serde(default)]
         remote_read_paths: Option<Vec<String>>,
     },
