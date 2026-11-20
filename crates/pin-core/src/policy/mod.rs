@@ -2,6 +2,7 @@
 //! decision for one reference and the location `whose` is judged by. Pure
 //! data: no I/O, no environment.
 
+pub mod decide;
 pub mod project_path;
 pub mod trust;
 
@@ -11,6 +12,7 @@ use crate::oci::{ChartRef, ImageRef};
 use crate::registry_host::{HostName, canonical_host, public_match};
 use crate::run::{AgePolicy, Undated, UpdatePolicy};
 
+pub use decide::Policy;
 pub use project_path::{PathPrefix, ProjectPath, RemoteReads};
 pub use trust::Trust;
 
@@ -154,6 +156,29 @@ impl Settings {
 
     pub fn is_empty(&self) -> bool {
         *self == Self::NONE
+    }
+
+    /// Each set field overrides its counterpart in `u` (`style` is not part
+    /// of the update policy).
+    pub fn apply(&self, u: &mut UpdatePolicy) {
+        if let Some(v) = self.update {
+            u.enabled = v;
+        }
+        if let Some(v) = self.update_major {
+            u.allow_major = v;
+        }
+        if let Some(v) = self.min_age_days {
+            u.min_age_days = v;
+        }
+        if let Some(v) = self.release_age_unknown {
+            u.unknown_age = v;
+        }
+        if let Some(v) = self.release_age_releases {
+            u.releases = v;
+        }
+        if let Some(v) = self.release_age_undated {
+            u.undated = v;
+        }
     }
 }
 
