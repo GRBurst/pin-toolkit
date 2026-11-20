@@ -296,14 +296,22 @@ pub struct ScanError {
 #[derive(Debug, Clone)]
 pub struct Source<'a> {
     pub path: &'a Path,
+    /// The path as the report shows it (`Source::new`: `path.display()`).
+    pub display: String,
     pub text: &'a str,
     pub lines: LineIndex,
 }
 
 impl<'a> Source<'a> {
     pub fn new(path: &'a Path, text: &'a str) -> Self {
+        Self::shown(path, &path.display().to_string(), text)
+    }
+
+    /// `display` is the path the report shows (D234).
+    pub fn shown(path: &'a Path, display: &str, text: &'a str) -> Self {
         Self {
             path,
+            display: display.to_string(),
             text,
             lines: LineIndex::new(text),
         }
@@ -347,17 +355,18 @@ pub trait Plugin: PluginMeta {
 /// targets `sel.ignore` matches (never resolved), then resolve every target
 /// with at most `concurrency` (min 1) in flight; findings in target order.
 pub trait DynPlugin: PluginMeta {
-    fn plan<'a>(
+    /// `display` is the path findings and the policy line show (D234).
+    fn plan_shown<'a>(
         &'a self,
         ctx: &'a Ctx,
         path: &'a Path,
+        display: &'a str,
         text: &'a str,
         sel: &'a Selection,
         concurrency: usize,
     ) -> LocalBoxFuture<'a, Result<Vec<Finding>, ScanError>>;
-}
 
-impl<P: Plugin> DynPlugin for P {
+    /// [`DynPlugin::plan_shown`] with `path.display()` as the display path.
     fn plan<'a>(
         &'a self,
         ctx: &'a Ctx,
@@ -367,11 +376,29 @@ impl<P: Plugin> DynPlugin for P {
         concurrency: usize,
     ) -> LocalBoxFuture<'a, Result<Vec<Finding>, ScanError>> {
         Box::pin(async move {
+            let display = path.display().to_string();
+            self.plan_shown(ctx, path, &display, text, sel, concurrency)
+                .await
+        })
+    }
+}
+
+impl<P: Plugin> DynPlugin for P {
+    fn plan_shown<'a>(
+        &'a self,
+        ctx: &'a Ctx,
+        path: &'a Path,
+        display: &'a str,
+        text: &'a str,
+        sel: &'a Selection,
+        concurrency: usize,
+    ) -> LocalBoxFuture<'a, Result<Vec<Finding>, ScanError>> {
+        Box::pin(async move {
             let mut targets = self.scan_selected(path, text, sel)?;
             if !sel.ignore.is_empty() {
                 targets.retain(|t| !self.ignore_key(t).is_some_and(|k| sel.ignore.matches(&k)));
             }
-            let src = Source::new(path, text);
+            let src = Source::shown(path, display, text);
             let src = &src;
             let sem = Semaphore::new(concurrency.max(1));
             let sem = &sem;
@@ -428,6 +455,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// H2 (D234): `Source::new` shows the path; `Source::shown` the display.
+    #[test]
+    fn source_display() {
+        let a = Source::new(Path::new("/a/b.yml"), "x");
+        assert_eq!(a.display, "/a/b.yml");
+        let b = Source::shown(Path::new("/a/b.yml"), "b.yml", "x");
+        assert_eq!(b.display, "b.yml");
+    }
 
     /// D143: `tag_digest` is on unless a plugin's options turn it off.
     #[test]

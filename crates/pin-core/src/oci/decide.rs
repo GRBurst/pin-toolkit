@@ -7,7 +7,7 @@ use crate::moved::{Move, MoveClass, MoveFamily, Verdict};
 use crate::oci::registry::RegError;
 use crate::oci::splice::has_escape;
 use crate::oci::{ImageRef, splice_update, splice_value};
-use crate::plugin::Finding;
+use crate::plugin::{Finding, Source};
 use crate::policy::{Decision, Location, Style, Where};
 use crate::report::{Notice, ReasonClass, Skip, Status};
 use crate::run::{AgePolicy, Ctx};
@@ -195,14 +195,14 @@ pub async fn decide_image(ctx: &Ctx, r: &ImageRef, d: &Decision) -> Result<Image
 pub async fn pin_inline_image(
     ctx: &Ctx,
     plugin: &str,
-    text: &str,
+    src: &Source<'_>,
     line: usize,
     start: usize,
     end: usize,
     value: &str,
     kind: &'static str,
 ) -> Finding {
-    let token = &text[start..end];
+    let token = &src.text[start..end];
     let mut f = Finding {
         line,
         kind,

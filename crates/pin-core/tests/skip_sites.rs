@@ -37,7 +37,8 @@ fn production(text: &str) -> Vec<&str> {
             continue;
         }
         for item in lines.by_ref() {
-            if item == "}" || (item.starts_with(|c: char| !c.is_whitespace()) && item.ends_with(';'))
+            if item == "}"
+                || (item.starts_with(|c: char| !c.is_whitespace()) && item.ends_with(';'))
             {
                 break;
             }

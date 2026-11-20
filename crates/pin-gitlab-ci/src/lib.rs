@@ -116,7 +116,7 @@ impl Plugin for GitlabCi {
                 start,
                 end,
                 value,
-            } => pin_inline_image(ctx, ID, src.text, *line, *start, *end, value, kind).await,
+            } => pin_inline_image(ctx, ID, src, *line, *start, *end, value, kind).await,
             PinTarget::Component { parts, .. } => {
                 policy::resolve_component(ctx, src, t, parts.as_ref()).await
             }

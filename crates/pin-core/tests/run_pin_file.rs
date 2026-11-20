@@ -200,7 +200,9 @@ async fn rows_sorted_one_based_with_plugin_and_kind() {
         finding(3, Status::Ok, vec![]),
         finding(0, Status::Ok, vec![]),
     ]);
-    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     assert_eq!(rows.iter().map(|r| r.line).collect::<Vec<_>>(), [1, 4]);
     assert_eq!(rows[0].reference, "ref0");
     assert!(rows.iter().all(|r| r.plugin == "fake" && r.kind == "x"));
@@ -221,13 +223,17 @@ async fn writes_only_when_edits() {
     let mtime = |p: &Path| -> SystemTime { std::fs::metadata(p).unwrap().modified().unwrap() };
 
     let none = Fake::new(vec![finding(0, Status::Ok, vec![])]);
-    pin_file(&none, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    pin_file(&none, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     assert_eq!(std::fs::read_to_string(&p).unwrap(), TEXT);
     assert_eq!(mtime(&p), stamp);
 
     let edits = vec![Splice::replace(7, 15, "pinned")];
     let one = Fake::new(vec![finding(0, Status::Pinned, edits.clone())]);
-    pin_file(&one, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    pin_file(&one, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     assert_eq!(std::fs::read_to_string(&p).unwrap(), apply(TEXT, &edits));
     cleanup(&p);
 }
@@ -246,7 +252,9 @@ async fn dry_run_and_check_never_write() {
             check,
             concurrency: 4,
         };
-        let rows = pin_file(&fake, &ctx(), &p, &on(), &o).await.unwrap();
+        let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &o)
+            .await
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(&p).unwrap(),
             TEXT,
@@ -257,6 +265,23 @@ async fn dry_run_and_check_never_write() {
     }
 }
 
+/// H2 (D234): the rows carry the display path the caller gives, not the
+/// path that was read.
+#[tokio::test]
+async fn pin_file_rows_use_display() {
+    let p = scratch("display", TEXT);
+    let fake = Fake::new(vec![
+        finding(0, Status::Pinned, vec![Splice::replace(7, 15, "pinned")]),
+        finding(1, Status::Ok, vec![]),
+    ]);
+    let rows = pin_file(&fake, &ctx(), &p, "x.yml", &on(), &opts(4))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r.file == "x.yml"), "{rows:?}");
+    cleanup(&p);
+}
+
 #[tokio::test]
 async fn partial_write_keeps_other_edits() {
     let p = scratch("partial", TEXT);
@@ -264,7 +289,9 @@ async fn partial_write_keeps_other_edits() {
     bad.reason = Some("not found".into());
     let edits = vec![Splice::replace(7, 15, "pinned")];
     let fake = Fake::new(vec![finding(0, Status::Pinned, edits.clone()), bad]);
-    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     assert_eq!(std::fs::read_to_string(&p).unwrap(), apply(TEXT, &edits));
     assert_eq!(rows[1].status, Status::Unresolved);
     cleanup(&p);
@@ -277,7 +304,9 @@ async fn overlapping_edits_mark_both_unresolved() {
         finding(0, Status::Pinned, vec![Splice::replace(5, 10, "aaaaa")]),
         finding(0, Status::Pinned, vec![Splice::replace(8, 12, "bbbb")]),
     ]);
-    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     for r in &rows {
         assert_eq!(r.status, Status::Unresolved);
         assert_eq!(r.reason.as_deref(), Some("internal: overlapping edits"));
@@ -293,7 +322,9 @@ async fn overlapping_edits_mark_both_unresolved() {
         finding(0, Status::Pinned, vec![edits[0].clone()]),
         finding(0, Status::Pinned, vec![edits[1].clone()]),
     ]);
-    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     assert!(rows.iter().all(|r| r.status == Status::Pinned));
     assert_eq!(std::fs::read_to_string(&p).unwrap(), apply(TEXT, &edits));
     cleanup(&p);
@@ -307,7 +338,9 @@ async fn internal_rows_are_error_class() {
         finding(0, Status::Pinned, vec![Splice::replace(5, 10, "aaaaa")]),
         finding(0, Status::Pinned, vec![Splice::replace(8, 12, "bbbb")]),
     ]);
-    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 2);
     for r in &rows {
         assert_eq!(r.status, Status::Unresolved);
@@ -324,9 +357,16 @@ async fn overlap_drops_follow_up() {
     let mut a = finding(0, Status::Pinned, vec![Splice::replace(5, 10, "aaaaa")]);
     a.follow_up = Some("helm dependency update".into());
     let b = finding(0, Status::Pinned, vec![Splice::replace(8, 12, "bbbb")]);
-    let rows = pin_file(&Fake::new(vec![a, b]), &ctx(), &p, &on(), &opts(4))
-        .await
-        .unwrap();
+    let rows = pin_file(
+        &Fake::new(vec![a, b]),
+        &ctx(),
+        &p,
+        &p.display().to_string(),
+        &on(),
+        &opts(4),
+    )
+    .await
+    .unwrap();
     for r in &rows {
         assert_eq!(r.status, Status::Unresolved);
         assert_eq!(r.follow_up, None);
@@ -345,9 +385,16 @@ async fn pin_file_keeps_notice() {
     let mut quiet = finding(1, Status::Ok, vec![]);
     quiet.reason = Some("tag moved: y".into());
     quiet.notice = Notice::Quiet;
-    let rows = pin_file(&Fake::new(vec![warn, quiet]), &ctx(), &p, &on(), &opts(4))
-        .await
-        .unwrap();
+    let rows = pin_file(
+        &Fake::new(vec![warn, quiet]),
+        &ctx(),
+        &p,
+        &p.display().to_string(),
+        &on(),
+        &opts(4),
+    )
+    .await
+    .unwrap();
     assert_eq!(rows[0].notice, Notice::Warn);
     assert_eq!(rows[1].notice, Notice::Quiet);
     cleanup(&p);
@@ -356,9 +403,16 @@ async fn pin_file_keeps_notice() {
     let mut a = finding(0, Status::Pinned, vec![Splice::replace(5, 10, "aaaaa")]);
     a.notice = Notice::Quiet;
     let b = finding(0, Status::Pinned, vec![Splice::replace(8, 12, "bbbb")]);
-    let rows = pin_file(&Fake::new(vec![a, b]), &ctx(), &p, &on(), &opts(4))
-        .await
-        .unwrap();
+    let rows = pin_file(
+        &Fake::new(vec![a, b]),
+        &ctx(),
+        &p,
+        &p.display().to_string(),
+        &on(),
+        &opts(4),
+    )
+    .await
+    .unwrap();
     assert!(rows.iter().all(|r| r.notice == Notice::Plain), "{rows:?}");
     cleanup(&p);
 }
@@ -370,7 +424,7 @@ async fn read_error_is_file_error_with_path() {
         std::process::id()
     ));
     let fake = Fake::new(vec![]);
-    let err = pin_file(&fake, &ctx(), &p, &on(), &opts(4))
+    let err = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
         .await
         .unwrap_err();
     let path = p.display().to_string();
@@ -385,7 +439,9 @@ async fn read_error_is_file_error_with_path() {
 async fn plan_bounds_concurrency() {
     let p = scratch("bound", TEXT);
     let fake = Fake::new((0..5).map(|_| finding(0, Status::Ok, vec![])).collect());
-    pin_file(&fake, &ctx(), &p, &on(), &opts(2)).await.unwrap();
+    pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(2))
+        .await
+        .unwrap();
     assert_eq!(fake.max_in_flight.get(), 2);
     cleanup(&p);
 }
@@ -394,7 +450,9 @@ async fn plan_bounds_concurrency() {
 async fn plan_concurrency_zero_is_one() {
     let p = scratch("zero", TEXT);
     let fake = Fake::new((0..3).map(|_| finding(0, Status::Ok, vec![])).collect());
-    pin_file(&fake, &ctx(), &p, &on(), &opts(0)).await.unwrap();
+    pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(0))
+        .await
+        .unwrap();
     assert_eq!(fake.max_in_flight.get(), 1);
     cleanup(&p);
 }
@@ -411,7 +469,7 @@ async fn scan_error_is_file_error_and_no_write() {
         line: Some(3),
         msg: "bad yaml".into(),
     });
-    let err = pin_file(&fake, &ctx(), &p, &on(), &opts(4))
+    let err = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
         .await
         .unwrap_err();
     let path = p.display().to_string();
@@ -452,7 +510,9 @@ async fn combined_comment_in_byte_order() {
             vec![Splice::replace(4, 5, "P"), Splice::insert(9, "  # p")],
         ),
     ]);
-    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "k: [P, Q]  # p, q\n");
     assert_eq!(rows[0].reference, "q");
     assert_eq!(rows[1].reference, "p");
@@ -478,7 +538,9 @@ async fn insertion_inside_other_replacement_marks_both_unresolved() {
                 .map(|s| finding(0, Status::Pinned, vec![s.clone()]))
                 .collect(),
         );
-        let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+        let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+            .await
+            .unwrap();
         for r in &rows {
             assert_eq!(r.status, Status::Unresolved, "order {n}");
             assert_eq!(r.reason.as_deref(), Some("internal: overlapping edits"));
@@ -499,7 +561,9 @@ async fn independent_finding_written_next_to_overlap() {
         finding(0, Status::Pinned, vec![Splice::replace(2, 5, "B")]),
         finding(0, Status::Pinned, vec![Splice::replace(7, 9, "C")]),
     ]);
-    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     let statuses: Vec<_> = rows.iter().map(|r| r.status).collect();
     assert_eq!(
         statuses,
@@ -521,7 +585,9 @@ async fn non_pinned_edits_are_not_written() {
         finding(0, Status::Skipped, vec![Splice::replace(8, 10, "Z")]),
         finding(1, Status::Pinned, pin.clone()),
     ]);
-    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     assert_eq!(std::fs::read_to_string(&p).unwrap(), apply(TEXT, &pin));
     assert_eq!(rows[0].status, Status::Skipped);
     assert_eq!(rows[0].old, "old");
@@ -540,7 +606,7 @@ async fn ignored_targets_have_no_row_and_no_resolve() {
         finding(2, Status::Ok, vec![]),
     ];
     let all = Fake::new(findings.clone());
-    let want: Vec<_> = pin_file(&all, &ctx(), &p, &on(), &opts(4))
+    let want: Vec<_> = pin_file(&all, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
         .await
         .unwrap()
         .into_iter()
@@ -554,7 +620,9 @@ async fn ignored_targets_have_no_row_and_no_resolve() {
         image_paths: ImagePaths::default(),
         tag_digest: true,
     };
-    let rows = pin_file(&fake, &ctx(), &p, &sel, &opts(4)).await.unwrap();
+    let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &sel, &opts(4))
+        .await
+        .unwrap();
     assert_eq!(rows, want);
     assert_eq!(rows.iter().map(|r| r.line).collect::<Vec<_>>(), [1, 3]);
     assert_eq!(fake.resolved.get(), 3 - 1);
@@ -634,7 +702,9 @@ async fn invalid_edit_bounds_unresolved() {
     for (n, (what, edit)) in rows.into_iter().enumerate() {
         let p = scratch(&format!("invalid-{n}"), text);
         let fake = Fake::new(vec![loaded_finding(0, vec![edit])]);
-        let out = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+        let out = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+            .await
+            .unwrap();
         assert_eq!(out.len(), 1, "{what}");
         assert_rejected(&out[0], INVALID, what);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), text, "{what}");
@@ -651,7 +721,9 @@ async fn self_overlap_unresolved() {
         0,
         vec![Splice::replace(0, 4, "aaaa"), Splice::replace(2, 6, "bbbb")],
     )]);
-    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     assert_rejected(&rows[0], OVERLAP, "0..4 and 2..6");
     assert_eq!(std::fs::read_to_string(&p).unwrap(), TEXT);
     cleanup(&p);
@@ -662,7 +734,9 @@ async fn self_overlap_unresolved() {
         0,
         vec![Splice::replace(0, 6, "aaaa"), Splice::insert(3, "  # c")],
     )]);
-    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     assert_rejected(&rows[0], OVERLAP, "insert inside own replacement");
     cleanup(&p);
 }
@@ -711,7 +785,9 @@ async fn valid_neighbours_still_written() {
             finding(bad_line, Status::Pinned, vec![invalid.clone()]),
             finding(good_line, Status::Pinned, vec![valid.clone()]),
         ]);
-        let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+        let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+            .await
+            .unwrap();
         let by_line = |l: usize| rows.iter().find(|r| r.line == l + 1).unwrap();
         assert_rejected(
             by_line(bad_line),
@@ -736,7 +812,9 @@ async fn two_inserts_same_offset_allowed() {
     let p = scratch("two-inserts", TEXT);
     let edits = vec![Splice::insert(7, "A"), Splice::insert(7, "B")];
     let fake = Fake::new(vec![loaded_finding(0, edits.clone())]);
-    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    let rows = pin_file(&fake, &ctx(), &p, &p.display().to_string(), &on(), &opts(4))
+        .await
+        .unwrap();
     assert_eq!(rows[0].status, Status::Pinned);
     assert_eq!(std::fs::read_to_string(&p).unwrap(), apply(TEXT, &edits));
     assert_eq!(

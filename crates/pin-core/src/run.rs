@@ -1449,11 +1449,8 @@ pub async fn run(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
         if !ran.contains(&id) {
             ran.push(id);
         }
-        match pin_file(r.plugin, ctx, &r.path, r.sel, &o).await {
-            Ok(file_rows) => rows.extend(file_rows.into_iter().map(|row| Row {
-                file: r.display.clone(),
-                ..row
-            })),
+        match pin_file(r.plugin, ctx, &r.path, &r.display, r.sel, &o).await {
+            Ok(file_rows) => rows.extend(file_rows),
             Err(e) => errors.push((id, e.entry(&r.display))),
         }
     }
@@ -1474,10 +1471,12 @@ const INVALID: &str = "internal: invalid edit";
 /// other findings' edits are still written. Edits of findings that are
 /// neither pinned nor updated are dropped (review L2).
 /// Trailing comments at one offset merge into one (R1, `coalesce_comments`).
+/// Rows carry `display` as their `file` (D234); `path` is read and written.
 pub async fn pin_file(
     p: &dyn DynPlugin,
     ctx: &Ctx,
     path: &Path,
+    display: &str,
     sel: &Selection,
     o: &RunOptions,
 ) -> Result<Vec<Row>, FileError> {
@@ -1487,7 +1486,7 @@ pub async fn pin_file(
         msg: e.to_string(),
     })?;
     let mut findings = p
-        .plan(ctx, path, &text, sel, o.concurrency)
+        .plan_shown(ctx, path, display, &text, sel, o.concurrency)
         .await
         .map_err(|e| FileError::Parse {
             path: file.clone(),
@@ -1526,7 +1525,7 @@ pub async fn pin_file(
         .map(|f| Row {
             plugin: p.id(),
             kind: f.kind,
-            file: file.clone(),
+            file: display.to_string(),
             line: f.line + 1,
             reference: f.reference,
             old: f.old,
@@ -1902,9 +1901,16 @@ mod resolver_tests {
             check: false,
             concurrency: 4,
         };
-        pin_file(fake, ctx, &p, &KindSet::defaults(&KINDS).into(), &o)
-            .await
-            .unwrap();
+        pin_file(
+            fake,
+            ctx,
+            &p,
+            &p.display().to_string(),
+            &KindSet::defaults(&KINDS).into(),
+            &o,
+        )
+        .await
+        .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

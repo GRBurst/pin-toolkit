@@ -2,12 +2,14 @@
 //! core, reached only through the `Ctx` entry points (D38).
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use pin_core::edit::Splice;
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec, short_id};
 use std::sync::Arc;
 
 use pin_core::oci::{self, ImageDecision, ImageRef, RegistryClient, pin_inline_image};
+use pin_core::plugin::Source;
 use pin_core::policy::{
     BaseSettings, Decision, Location, Policy, RegistryPrefix, Rule, Settings, Style, Trust, Where,
     Whose,
@@ -215,7 +217,17 @@ async fn inline_unparseable_builds_no_client() {
         ResolverEnv::default(),
     );
     let text = "image: ${X}:${Y}\n";
-    let f = pin_inline_image(&ctx, "gitlab-ci", text, 0, 7, 16, "${X}:${Y}", "image").await;
+    let f = pin_inline_image(
+        &ctx,
+        "gitlab-ci",
+        &Source::new(Path::new("a.yml"), text),
+        0,
+        7,
+        16,
+        "${X}:${Y}",
+        "image",
+    )
+    .await;
     assert_eq!(f.status, Status::Skipped);
     assert_eq!(f.reason.as_deref(), Some("unparseable reference"));
     assert!(f.edits.is_empty());
@@ -233,7 +245,17 @@ async fn inline_escaped_token_is_skipped() {
         ResolverEnv::default(),
     );
     let text = "image: \"alpine\\x3a3.20\"\n";
-    let f = pin_inline_image(&ctx, "gitlab-ci", text, 0, 7, 23, "alpine:3.20", "image").await;
+    let f = pin_inline_image(
+        &ctx,
+        "gitlab-ci",
+        &Source::new(Path::new("a.yml"), text),
+        0,
+        7,
+        23,
+        "alpine:3.20",
+        "image",
+    )
+    .await;
     assert_eq!(f.status, Status::Skipped);
     assert_eq!(f.reason.as_deref(), Some("escaped characters"));
     assert_eq!(f.old, "\"alpine\\x3a3.20\"");
@@ -248,7 +270,7 @@ async fn inline_pin_single_splice_keeps_quotes() {
     let f = pin_inline_image(
         &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
         "gitlab-ci",
-        text,
+        &Source::new(Path::new("a.yml"), text),
         0,
         7,
         20,
@@ -275,7 +297,17 @@ async fn inline_construction_error_is_unresolved() {
     )
     .with_oci(Err("ca: x".into()));
     let text = "image: alpine:3.20\n";
-    let f = pin_inline_image(&ctx, "gitlab-ci", text, 0, 7, 18, "alpine:3.20", "image").await;
+    let f = pin_inline_image(
+        &ctx,
+        "gitlab-ci",
+        &Source::new(Path::new("a.yml"), text),
+        0,
+        7,
+        18,
+        "alpine:3.20",
+        "image",
+    )
+    .await;
     assert_eq!(f.status, Status::Unresolved);
     assert_eq!(f.reason.as_deref(), Some("ca: x"));
     assert!(f.edits.is_empty());
@@ -518,7 +550,7 @@ async fn inline_moved_quiet_finding() {
     let f = pin_inline_image(
         &ctx(&s, pin_core::run::UpdatePolicy::for_tests()),
         "gitlab-ci",
-        &text,
+        &Source::new(Path::new("a.yml"), &text),
         0,
         7,
         end,
@@ -564,7 +596,17 @@ async fn off_rule_row() {
     for value in ["alpine:3.20", pinned.as_str()] {
         let text = format!("image: {value}\n");
         let end = 7 + value.len();
-        let f = pin_inline_image(&ctx, "gitlab-ci", &text, 0, 7, end, value, "image").await;
+        let f = pin_inline_image(
+            &ctx,
+            "gitlab-ci",
+            &Source::new(Path::new("a.yml"), &text),
+            0,
+            7,
+            end,
+            value,
+            "image",
+        )
+        .await;
         assert_eq!(f.status, Status::Skipped, "{value}: {:?}", f.reason);
         assert_eq!(
             f.reason.as_deref(),
@@ -659,7 +701,17 @@ async fn image_reason_classes() {
     // I2: an unparseable inline reference → policy.
     let ctx0 = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
     let text = "image: ${X}:${Y}\n";
-    let f = pin_inline_image(&ctx0, "gitlab-ci", text, 0, 7, 16, "${X}:${Y}", "image").await;
+    let f = pin_inline_image(
+        &ctx0,
+        "gitlab-ci",
+        &Source::new(Path::new("a.yml"), text),
+        0,
+        7,
+        16,
+        "${X}:${Y}",
+        "image",
+    )
+    .await;
     assert_eq!(f.status, Status::Skipped);
     assert_eq!(f.reason_class, Some(ReasonClass::Policy));
 

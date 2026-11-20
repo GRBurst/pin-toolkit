@@ -93,9 +93,7 @@ impl Plugin for Helm {
                 start,
                 end,
                 value,
-            } => {
-                pin_inline_image(ctx, ID, src.text, *line, *start, *end, value, VALUES_IMAGE).await
-            }
+            } => pin_inline_image(ctx, ID, src, *line, *start, *end, value, VALUES_IMAGE).await,
             ValuesTarget::Map(m) => resolve_map(ctx, m).await,
             ValuesTarget::Skip {
                 line,

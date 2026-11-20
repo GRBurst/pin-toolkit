@@ -311,6 +311,7 @@ async fn include_without_a_safe_comment_place_is_skipped() {
             &GitlabCi,
             &ctx,
             &path,
+            &path.display().to_string(),
             &KindSet::defaults(&KINDS).into(),
             &opts,
         )
@@ -424,6 +425,7 @@ async fn invalid_yaml_file_is_parse_error_and_untouched() {
         &GitlabCi,
         &ctx,
         &path,
+        &path.display().to_string(),
         &KindSet::defaults(&KINDS).into(),
         &opts,
     )

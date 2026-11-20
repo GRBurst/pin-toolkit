@@ -128,7 +128,7 @@ pub async fn pin_files(
     };
     let mut rows = Vec::new();
     for path in paths {
-        match pin_file(&plugin, &ctx, path, &sel, &run).await {
+        match pin_file(&plugin, &ctx, path, &path.display().to_string(), &sel, &run).await {
             Ok(file_rows) => rows.extend(file_rows),
             Err(e) => {
                 return Err(PinFilesError {

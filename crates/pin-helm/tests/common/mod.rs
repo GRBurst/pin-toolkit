@@ -256,9 +256,16 @@ impl Registry {
             check: false,
             concurrency: 4,
         };
-        let rows = pin_file(&Helm, &self.ctx(mode.policy()), &path, &sel, &options)
-            .await
-            .expect("pin_file runs");
+        let rows = pin_file(
+            &Helm,
+            &self.ctx(mode.policy()),
+            &path,
+            &path.display().to_string(),
+            &sel,
+            &options,
+        )
+        .await
+        .expect("pin_file runs");
         let after = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         Run {
