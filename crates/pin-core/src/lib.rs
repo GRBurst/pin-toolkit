@@ -1,3 +1,4 @@
+pub mod diag;
 pub mod edit;
 pub mod git;
 // D38 (review M3): the raw GitLab client only under `test-support`.
