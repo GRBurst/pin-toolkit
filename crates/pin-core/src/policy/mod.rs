@@ -270,16 +270,18 @@ impl Location {
     /// none), the API repository (a single segment on `docker.io` gets
     /// `library/`, also behind an alias host, D205).
     pub fn image(r: &ImageRef) -> Location {
+        let (host, port) = registry_host(r.host_str());
         let mut path = r.api_repo();
-        if canonical_host(r.host_str()) == "docker.io" && !path.contains('/') {
+        if host == "docker.io" && !path.contains('/') {
             path = format!("library/{path}");
         }
-        Self::registry(r.host_str(), path)
+        Self::registry(host, port, path)
     }
 
     /// The registry location of an `oci://` chart.
     pub fn chart(c: &ChartRef) -> Location {
-        Self::registry(&c.host, c.repo.clone())
+        let (host, port) = registry_host(&c.host);
+        Self::registry(host, port, c.repo.clone())
     }
 
     /// The GitLab project `path` on `host[:port]`.
@@ -293,8 +295,7 @@ impl Location {
         }
     }
 
-    fn registry(host: &str, path: String) -> Location {
-        let (host, port) = split_host(&canonical_host(host));
+    fn registry(host: String, port: Option<u16>, path: String) -> Location {
         Location {
             host,
             port,
@@ -302,6 +303,14 @@ impl Location {
             kind: LocationKind::Registry,
         }
     }
+}
+
+/// A registry `host[:port]` in the order entries use ([`RegistryPrefix::
+/// parse_entry`]): [`HostName`] first (`:443` dropped), then
+/// [`canonical_host`], so `index.docker.io:443` is `docker.io` (review N1).
+fn registry_host(h: &str) -> (String, Option<u16>) {
+    let (host, port) = split_host(h);
+    (canonical_host(&host), port)
 }
 
 /// `host[:port]` as a location keeps it: through [`HostName`] when valid,
@@ -581,6 +590,17 @@ mod tests {
             image("registry-1.docker.io/alpine:1"),
             registry("docker.io", None, "library/alpine")
         );
+        // `:443` is dropped before the alias is canonicalised, as for
+        // entries (one order, review N1).
+        assert_eq!(
+            image("index.docker.io:443/myorg/app:1"),
+            registry("docker.io", None, "myorg/app")
+        );
+        assert_eq!(
+            image("docker.io:443/alpine:1"),
+            registry("docker.io", None, "library/alpine")
+        );
+        assert!(entry("docker.io/myorg").matches(&image("index.docker.io:443/myorg/app:1")));
     }
 
     #[test]
