@@ -25,6 +25,7 @@ fn row(line: usize, old: &str, new: &str) -> Row {
         new: Some(new.into()),
         status: Status::Pinned,
         reason: None,
+        reason_class: None,
         follow_up: None,
         notice: Notice::Plain,
     }
@@ -202,6 +203,7 @@ fn finding(line: usize, old: &str, edits: Vec<Splice>) -> Finding {
         new: Some("new".into()),
         status: Status::Pinned,
         reason: None,
+        reason_class: None,
         edits,
         follow_up: None,
         notice: Notice::Plain,

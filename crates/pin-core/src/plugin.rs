@@ -12,7 +12,7 @@ use std::task::Poll;
 use tokio::sync::Semaphore;
 
 use crate::edit::Splice;
-use crate::report::{Notice, Status};
+use crate::report::{Notice, ReasonClass, Skip, Status};
 use crate::run::Ctx;
 use crate::text::LineIndex;
 
@@ -255,12 +255,32 @@ pub struct Finding {
     pub new: Option<String>,
     pub status: Status,
     pub reason: Option<String>,
+    /// Set with `reason` by [`Finding::skipped`]/[`Finding::unresolved`]; `None` on ok/pinned/updated rows, also when they carry a moved-tag or `--version` reason.
+    pub reason_class: Option<ReasonClass>,
     /// Empty unless pinned/updated.
     pub edits: Vec<Splice>,
     /// E.g. `helm dependency update charts/app` (M8b; dropped by `pin_file`).
     pub follow_up: Option<String>,
     /// How `reason` reaches a human (M4b-3 moved-tag notices).
     pub notice: Notice,
+}
+
+impl Finding {
+    /// `status = Skipped` with the skip's reason text and class (D217).
+    pub fn skipped(mut self, s: Skip) -> Self {
+        self.status = Status::Skipped;
+        self.reason = Some(s.text);
+        self.reason_class = Some(s.class);
+        self
+    }
+
+    /// `status = Unresolved` with the skip's reason text and class (D217).
+    pub fn unresolved(mut self, s: Skip) -> Self {
+        self.status = Status::Unresolved;
+        self.reason = Some(s.text);
+        self.reason_class = Some(s.class);
+        self
+    }
 }
 
 /// The file does not parse (§6.9): no partial targets.
@@ -564,5 +584,40 @@ mod tests {
         );
         assert!(!m("a.0", &[k("a"), Index(0)]), "literal 0 is not an index");
         assert!(m("a.0", &[k("a"), k("0")]));
+    }
+}
+
+#[cfg(test)]
+mod skip_helper_tests {
+    use super::*;
+
+    fn bare() -> Finding {
+        Finding {
+            line: 0,
+            kind: "x",
+            reference: "r".into(),
+            old: "r".into(),
+            new: None,
+            status: Status::Ok,
+            reason: None,
+            reason_class: None,
+            edits: vec![],
+            follow_up: None,
+            notice: Notice::Plain,
+        }
+    }
+
+    #[test]
+    fn skip_helpers_set_class() {
+        let f = bare().skipped(Skip::new(ReasonClass::Policy, "why"));
+        assert_eq!(f.status, Status::Skipped);
+        assert_eq!(f.reason.as_deref(), Some("why"));
+        assert_eq!(f.reason_class, Some(ReasonClass::Policy));
+        let u = bare().unresolved(Skip::new(ReasonClass::Error, "boom"));
+        assert_eq!(u.status, Status::Unresolved);
+        assert_eq!(u.reason.as_deref(), Some("boom"));
+        assert_eq!(u.reason_class, Some(ReasonClass::Error));
+        let b = bare();
+        assert_eq!((b.status, b.reason_class), (Status::Ok, None));
     }
 }

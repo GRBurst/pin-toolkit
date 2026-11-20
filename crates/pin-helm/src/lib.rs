@@ -118,6 +118,7 @@ fn finding(line: usize, reference: &str, old: &str) -> Finding {
         new: None,
         status: Status::Unresolved,
         reason: None,
+        reason_class: None,
         edits: Vec::new(),
         follow_up: None,
         notice: Notice::Plain,

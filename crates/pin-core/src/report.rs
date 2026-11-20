@@ -65,6 +65,9 @@ pub struct Row {
     /// pinned/updated rows (M4b-3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The skip's class (VD56); set with `reason` on skipped/unresolved rows.
+    #[serde(skip)]
+    pub reason_class: Option<ReasonClass>,
     /// How `reason` reaches a human (not in JSON): `Quiet` hides it in
     /// [`Report::render_human`].
     #[serde(skip)]
@@ -503,6 +506,7 @@ mod tests {
                 new: Some("alpine:3.20@sha256:abc".into()),
                 status: Status::Pinned,
                 reason: None,
+                reason_class: None,
                 follow_up: None,
                 notice: Notice::Plain,
             },
@@ -516,6 +520,7 @@ mod tests {
                 new: Some("alpine:3.24@sha256:def".into()),
                 status: Status::Updated,
                 reason: None,
+                reason_class: None,
                 follow_up: None,
                 notice: Notice::Plain,
             },
@@ -529,6 +534,7 @@ mod tests {
                 new: None,
                 status: Status::Skipped,
                 reason: Some("registry not enabled: ghcr.io".into()),
+                reason_class: None,
                 follow_up: None,
                 notice: Notice::Plain,
             },
@@ -556,6 +562,7 @@ mod tests {
             new: Some("x\u{9b}2J".into()),
             status: Status::Unresolved,
             reason: Some("bad \u{202e}ref".into()),
+            reason_class: None,
             follow_up: None,
             notice: Notice::Plain,
         }]);
@@ -605,6 +612,7 @@ mod tests {
             new: None,
             status: Status::Unresolved,
             reason: Some("boom".into()),
+            reason_class: None,
             follow_up: None,
             notice: Notice::Plain,
         }]);
@@ -623,6 +631,7 @@ mod tests {
     fn human_hides_quiet_reason_json_keeps_it() {
         let pinned = |notice| Row {
             reason: Some("tag moved: why".into()),
+            reason_class: None,
             new: Some("new".into()),
             old: "old".into(),
             reference: "ref".into(),
@@ -668,6 +677,7 @@ mod tests {
             row_of("a", Status::Pinned, Some("x")),
             Row {
                 reason: Some("why".into()),
+                reason_class: None,
                 ..row_of("a", Status::Skipped, None)
             },
         ];
@@ -761,6 +771,7 @@ mod tests {
             new: None,
             status,
             reason: None,
+            reason_class: None,
             follow_up: follow_up.map(String::from),
             notice: Notice::Plain,
         }

@@ -54,6 +54,7 @@ fn pinned(follow_up: Option<&str>) -> Finding {
         new: Some("pinned".into()),
         status: Status::Pinned,
         reason: None,
+        reason_class: None,
         edits: vec![Splice::replace(7, 15, "pinned")],
         follow_up: follow_up.map(String::from),
         notice: Notice::Plain,

@@ -30,7 +30,7 @@ use crate::policy::own_path::OwnPathInputs;
 use crate::policy::{
     Decision, Location, OwnPath, Policy, ProjectPath, RegistryPrefix, Subject, Where, Whose,
 };
-use crate::report::{ErrorEntry, Notice, Report, Row, Status};
+use crate::report::{ErrorEntry, Notice, ReasonClass, Report, Row, Skip, Status};
 use crate::secret::{Redacted, redact};
 
 /// `pin.release-age-unknown` (spec §6.8): what the release-age guard does when
@@ -1510,6 +1510,7 @@ pub async fn pin_file(
             new: f.new,
             status: f.status,
             reason: f.reason,
+            reason_class: f.reason_class,
             notice: f.notice,
             follow_up: f.follow_up,
         })
@@ -1564,7 +1565,7 @@ fn mark_overlaps(findings: &mut [Finding]) {
     }
     for (f, hit) in findings.iter_mut().zip(hit) {
         if hit {
-            unresolve(f, OVERLAP);
+            unresolve(f, Skip::new(ReasonClass::Error, OVERLAP));
         }
     }
 }
@@ -1588,7 +1589,8 @@ fn mark_invalid(findings: &mut [Finding], text: &str) {
             .enumerate()
             .any(|(i, a)| f.edits[i + 1..].iter().any(|b| overlaps(a, b)));
         if invalid || self_overlap {
-            unresolve(f, if invalid { INVALID } else { OVERLAP });
+            let why = if invalid { INVALID } else { OVERLAP };
+            unresolve(f, Skip::new(ReasonClass::Error, why));
         }
     }
 }
@@ -1620,9 +1622,10 @@ fn prefix_text(p: &RegistryPrefix) -> String {
 
 /// `f` becomes `unresolved (reason)`: no new value, edits, follow-up or
 /// notice.
-fn unresolve(f: &mut Finding, reason: &str) {
+fn unresolve(f: &mut Finding, s: Skip) {
     f.status = Status::Unresolved;
-    f.reason = Some(reason.to_string());
+    f.reason = Some(s.text);
+    f.reason_class = Some(s.class);
     f.new = None;
     f.edits.clear();
     f.follow_up = None;
@@ -1678,6 +1681,7 @@ mod resolver_tests {
                 new: None,
                 status: Status::Ok,
                 reason: None,
+                reason_class: None,
                 edits: vec![],
                 follow_up: None,
                 notice: Notice::Plain,

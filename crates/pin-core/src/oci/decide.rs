@@ -195,6 +195,7 @@ pub async fn pin_inline_image(
         new: None,
         status: Status::Unresolved,
         reason: None,
+        reason_class: None,
         edits: Vec::new(),
         follow_up: None,
         notice: Notice::Plain,

@@ -10,7 +10,7 @@ use pin_core::plugin::{
     Finding, ImagePaths, KindSet, KindSpec, Plugin, PluginMeta, RefPatterns, ScanError, Selection,
     Source,
 };
-use pin_core::report::{Notice, Status};
+use pin_core::report::{Notice, ReasonClass, Status};
 use pin_core::run::{Ctx, FileError, ResolverEnv, RunOptions, pin_file};
 
 static KINDS: [KindSpec; 1] = [KindSpec { id: "x", help: "" }];
@@ -120,6 +120,7 @@ fn finding(line: usize, status: Status, edits: Vec<Splice>) -> Finding {
         new: (!edits.is_empty()).then(|| "new".to_string()),
         status,
         reason: None,
+        reason_class: None,
         edits,
         follow_up: None,
         notice: Notice::Plain,
@@ -294,6 +295,23 @@ async fn overlapping_edits_mark_both_unresolved() {
     let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
     assert!(rows.iter().all(|r| r.status == Status::Pinned));
     assert_eq!(std::fs::read_to_string(&p).unwrap(), apply(TEXT, &edits));
+    cleanup(&p);
+}
+
+/// VD56: the internal overlap rows carry the `error` class.
+#[tokio::test]
+async fn internal_rows_are_error_class() {
+    let p = scratch("overlap-class", TEXT);
+    let fake = Fake::new(vec![
+        finding(0, Status::Pinned, vec![Splice::replace(5, 10, "aaaaa")]),
+        finding(0, Status::Pinned, vec![Splice::replace(8, 12, "bbbb")]),
+    ]);
+    let rows = pin_file(&fake, &ctx(), &p, &on(), &opts(4)).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    for r in &rows {
+        assert_eq!(r.status, Status::Unresolved);
+        assert_eq!(r.reason_class, Some(ReasonClass::Error));
+    }
     cleanup(&p);
 }
 

@@ -54,6 +54,7 @@ pub(crate) fn base(src: &Source<'_>, t: &PinTarget, kind: &'static str) -> Findi
         // Placeholder: every policy path sets the real status.
         status: Status::Unresolved,
         reason: None,
+        reason_class: None,
         edits: Vec::new(),
         follow_up: None,
         notice: Notice::Plain,
