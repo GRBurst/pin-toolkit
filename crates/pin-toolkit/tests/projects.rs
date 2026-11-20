@@ -1038,6 +1038,96 @@ mod gitlab {
         );
     }
 
+    /// `min_age(7)` + `rules` (`[[pin.rules]]` tables).
+    fn aged_rules(rules: &str) -> String {
+        format!("{}{rules}", min_age(7))
+    }
+
+    const THIRD_ZERO: &str = "[[pin.rules]]\nwhose = \"third-party\"\nmin-age-days = 0\n";
+
+    /// [`nested_guard`] with the gitlab.com origin of both repos (the
+    /// derived own path is known offline: no trust line).
+    fn nested_rules(name: &str, a_cfg: &str, c_cfg: &str, ci: bool) -> std::path::PathBuf {
+        let a = nested_guard(name, a_cfg, c_cfg, ci);
+        support::origin(&a, "https://gitlab.com/g/a.git");
+        support::origin(&a.join("vendor/c"), "https://gitlab.com/g/c.git");
+        a
+    }
+
+    /// The D210 warning for rule `i` of project `vendor/c` naming `keys`.
+    fn rule_weakens(i: u16, keys: &str) -> String {
+        format!(
+            "pin-toolkit: warning: project vendor/c: its pin.rules[{i}] weakens {keys} \
+             compared with the start project .; its own config applies to its files\n"
+        )
+    }
+
+    /// D210 (T36a, D177 extended): a nested project's rule weaker than the
+    /// start project's value for its subset warns, naming the rule and the
+    /// keys, never a value; the start project's rules never warn; an equal
+    /// or covering start rule silences it.
+    #[tokio::test]
+    async fn rules_weaker_than_start() {
+        let f = start_fakes().await;
+        let quiet = async |name: &str, a_cfg: &str, c_cfg: &str, ci: bool| {
+            let a = nested_rules(name, a_cfg, c_cfg, ci);
+            let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+            assert_eq!(out.stderr, "", "{name}: {}", out.stderr);
+        };
+        // The start project's own rule: silent.
+        quiet("rules-start", &aged_rules(THIRD_ZERO), &min_age(7), true).await;
+        // A nested rule weaker than the start's base.
+        let a = nested_rules("rules-nested", &min_age(7), &aged_rules(THIRD_ZERO), true);
+        let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+        assert_eq!(out.stderr, rule_weakens(0, "pin.min-age-days"));
+        assert!(!out.stderr.contains("= 0") && !out.stderr.contains('7'));
+        assert!(!out.stdout.contains("weakens"), "{}", out.stdout);
+        let nested = rows_of(&json(&out), "vendor/c/.gitlab-ci.yml");
+        let inside = run_group(&a.join("vendor/c"), &UPDATE_JSON, &[], tune(&f)).await;
+        assert_eq!(nested, rows_of(&json(&inside), ".gitlab-ci.yml"));
+        // An equal start rule covers it.
+        let both = aged_rules(THIRD_ZERO);
+        quiet("rules-equal", &both, &both, true).await;
+        // `update-major` counts.
+        let major = "[[pin.rules]]\nwhose = \"own\"\nupdate-major = true\n";
+        let a = nested_rules("rules-major", &min_age(7), &aged_rules(major), true);
+        let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+        assert_eq!(out.stderr, rule_weakens(0, "pin.update-major"));
+        // `style = "off"` over a digest start; silent under a covering rule.
+        let off = "[[pin.rules]]\nwhat = \"gitlab-ci:include\"\nstyle = \"off\"\n";
+        let a = nested_rules("rules-off", &min_age(7), &aged_rules(off), true);
+        let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+        assert_eq!(out.stderr, rule_weakens(0, "pin.style"));
+        let wide = aged_rules("[[pin.rules]]\nwhat = \"gitlab-ci\"\nstyle = \"off\"\n");
+        quiet("rules-off-covered", &wide, &aged_rules(off), true).await;
+        // Stronger values and `update` never count.
+        let strong = "[[pin.rules]]\nwhose = \"third-party\"\nmin-age-days = 14\n\
+                      [[pin.rules]]\nwhose = \"own\"\nupdate = false\n";
+        quiet("rules-strong", &min_age(7), &aged_rules(strong), true).await;
+        // Nothing of c runs.
+        quiet(
+            "rules-no-routes",
+            &min_age(7),
+            &aged_rules(THIRD_ZERO),
+            false,
+        )
+        .await;
+        // Two CI files: one line.
+        let a = nested_rules("rules-two", &min_age(7), &aged_rules(THIRD_ZERO), true);
+        write(&a, "vendor/c/.gitlab/ci/b.yml", COMPONENT);
+        let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+        assert_eq!(out.stderr, rule_weakens(0, "pin.min-age-days"));
+        // After the D177 base line, which stays as it was.
+        let loose = format!("{}{major}", min_age(0));
+        let a = nested_rules("rules-base", &min_age(7), &loose, true);
+        let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+        let want = [
+            weakens("pin.min-age-days"),
+            rule_weakens(0, "pin.update-major"),
+        ];
+        assert_eq!(out.stderr, want.concat());
+    }
+
     /// PT-P4 (P §5.1, PD1): a `.git` FILE (`gitdir: …`, a worktree or
     /// submodule) makes its folder a project: its own `.gitlab/ci` glob
     /// matches relative to b.

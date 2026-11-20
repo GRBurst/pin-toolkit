@@ -803,6 +803,49 @@ pub fn guards_weaker(eff: &Effective, than: &Effective) -> Vec<&'static str> {
         .collect()
 }
 
+/// D210 (P §5.10, §F.18): `s` applies to every reference `r` selects:
+/// each selector `s` sets, `r` sets to the same value (`what = p` covers
+/// `p:k`).
+fn covers(s: &Rule, r: &Rule) -> bool {
+    let what = s.what.as_ref().is_none_or(|w| {
+        (r.what.as_ref())
+            .is_some_and(|x| x.plugin == w.plugin && (w.kind.is_none() || x.kind == w.kind))
+    });
+    let where_ = s.where_.is_none_or(|w| r.where_ == Some(w));
+    let whose = s.whose.is_none_or(|w| r.whose == Some(w));
+    what && where_ && whose
+}
+
+/// D210 (T36a): the repo-layer rules of `eff` (a nested project) weaker
+/// than the `start` project's effective value for their subset (its
+/// defaults and every rule of any layer covering that subset): per rule
+/// its show index (`pin.rules[{i}]`, D188) and the keys of
+/// [`guards_weaker`], then `pin.style` for a `style = "off"` over a start
+/// style that is not off. Names only, never values (D125).
+pub fn rules_weaker(eff: &Effective, start: &Effective) -> Vec<(u16, Vec<&'static str>)> {
+    // The show index counts every selector rule in precedence order, as
+    // `fold_rules` labels them.
+    let shown = eff.rules.iter().filter(|r| r.selectors() > 0).zip(0u16..);
+    let repo = shown.filter(|(r, _)| r.key.0 == RANK_REPO);
+    let judge = |(r, i): (&Rule, u16)| {
+        let mut l = start.clone();
+        (l.style, l.update) = (defaults::PIN.style, defaults::PIN.update);
+        for s in start.rules.iter().filter(|s| covers(s, r)) {
+            s.set.apply(&mut l.update);
+            l.style = s.set.style.unwrap_or(l.style);
+        }
+        let mut e = l.clone();
+        r.set.apply(&mut e.update);
+        e.style = r.set.style.unwrap_or(e.style);
+        let mut keys = guards_weaker(&e, &l);
+        if r.set.style == Some(Style::Off) && l.style != Style::Off {
+            keys.push(keys::name::PIN_STYLE);
+        }
+        (!keys.is_empty()).then_some((i, keys))
+    };
+    repo.filter_map(judge).collect()
+}
+
 /// The stderr warnings for env and CLI values that weaken a supply-chain
 /// guard (final review L1, decision 21 a): one per security-relevant key
 /// (`GUARD_CHECKS`, registry order) whose effective value is weaker than
@@ -2727,6 +2770,132 @@ mod tests {
         assert_eq!(guards_weaker(&loose, &strict), want);
         assert_eq!(guards_weaker(&strict, &loose), Vec::<&str>::new());
         assert_eq!(guards_weaker(&strict, &strict), Vec::<&str>::new());
+    }
+
+    /// A rule with these selectors (key and label left to the fold).
+    fn selected(what: Option<&str>, where_: Option<Where>, whose: Option<Whose>) -> Rule {
+        let what = what.map(|w| What::parse(w).unwrap());
+        rule_of(
+            what,
+            where_,
+            whose,
+            Settings::NONE,
+            (RANK_REPO, 0),
+            String::new(),
+        )
+    }
+
+    /// A layer from `origin` with `base` settings and one `rule`.
+    fn ruled(origin: Origin, base: Settings, rule: Option<(Rule, Settings)>) -> Layer {
+        let spec = |(r, set): (Rule, Settings)| PinRuleSpec {
+            what: r.what,
+            where_: r.where_,
+            whose: r.whose,
+            set,
+            index: 0,
+            label: None,
+        };
+        Layer {
+            origin,
+            style: base.style,
+            update: base.update,
+            update_major: base.update_major,
+            min_age_days: base.min_age_days,
+            unknown_age: base.release_age_unknown,
+            releases: base.release_age_releases,
+            undated: base.release_age_undated,
+            rules: rule.map(|r| vec![spec(r)]),
+            ..Layer::default()
+        }
+    }
+
+    /// D210 (T36a, §F.18): `covers` is the subset test over the T3 grid; a
+    /// nested rule names the keys weaker than the start's value for its
+    /// subset; a rule setting exactly that value never weakens.
+    #[test]
+    fn rules_weaker_keys() {
+        let whats = [
+            None,
+            Some("gitlab-ci"),
+            Some("helm"),
+            Some("gitlab-ci:image"),
+            Some("gitlab-ci:include"),
+            Some("helm:image"),
+            Some("helm:include"),
+        ];
+        let wheres = std::iter::once(None).chain(Where::ALL.map(Some));
+        let whoses = [None, Some(Whose::Own), Some(Whose::ThirdParty)];
+        let mut grid = vec![];
+        for what in whats {
+            for where_ in wheres.clone() {
+                for whose in whoses {
+                    grid.push(selected(what, where_, whose));
+                }
+            }
+        }
+        let mut subjects = vec![];
+        for (plugin, kind) in ["gitlab-ci", "helm"]
+            .iter()
+            .flat_map(|p| ["image", "include"].map(|k| (*p, k)))
+        {
+            for where_ in Where::ALL {
+                for whose in whoses {
+                    subjects.push(pin_core::policy::Subject {
+                        plugin,
+                        kind,
+                        where_,
+                        whose,
+                    });
+                }
+            }
+        }
+        for s in &grid {
+            for r in &grid {
+                let subset = subjects.iter().all(|x| !r.matches(x) || s.matches(x));
+                assert_eq!(covers(s, r), subset, "{s:?} {r:?}");
+            }
+        }
+        // `release-age-unknown = "allow"` under a `block` start.
+        let block = Settings {
+            release_age_unknown: Some(AgePolicy::Block),
+            ..Settings::NONE
+        };
+        let allow = Settings {
+            release_age_unknown: Some(AgePolicy::Allow),
+            ..Settings::NONE
+        };
+        let third = selected(None, None, Some(Whose::ThirdParty));
+        let start = Effective::fold(&[ruled(Origin::Repo, block, None)]);
+        let nested = Effective::fold(&[ruled(Origin::Repo, block, Some((third, allow)))]);
+        let want = vec![(0, vec![keys::name::PIN_RELEASE_AGE_UNKNOWN])];
+        assert_eq!(rules_weaker(&nested, &start), want);
+        assert_eq!(rules_weaker(&start, &nested), vec![]);
+        // Property: a rule setting the start's value for its subset.
+        for bits in 0u8..128 {
+            let b = |i: u8| bits & (1 << i) != 0;
+            let value = Settings {
+                style: Some(if b(0) { Style::Off } else { Style::Digest }),
+                update: Some(b(1)),
+                update_major: Some(b(2)),
+                min_age_days: Some(if b(3) { 7 } else { 0 }),
+                release_age_unknown: Some(if b(4) {
+                    AgePolicy::Block
+                } else {
+                    AgePolicy::Allow
+                }),
+                release_age_releases: Some(b(5)),
+                release_age_undated: Some(if b(6) {
+                    Undated::CommitDate
+                } else {
+                    Undated::Unknown
+                }),
+            };
+            let own = selected(Some("helm"), None, Some(Whose::Own));
+            let start = Effective::fold(&[ruled(Origin::Repo, value, None)]);
+            let nested =
+                Effective::fold(&[ruled(Origin::Repo, Settings::NONE, Some((own, value)))]);
+            assert_eq!(rules_weaker(&nested, &start), vec![], "{value:?}");
+        }
     }
 
     /// Decision 21 (a): one warning per guard key whose env or CLI value
