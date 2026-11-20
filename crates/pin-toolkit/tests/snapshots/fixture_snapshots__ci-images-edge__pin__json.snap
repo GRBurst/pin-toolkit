@@ -35,7 +35,8 @@ expression: redact(&stdout)
       "old": "${APP_IMAGE}:${CI_COMMIT_SHORT_SHA}",
       "new": null,
       "status": "skipped",
-      "reason": "unparseable reference"
+      "reason": "unparseable reference",
+      "reason_class": "policy"
     },
     {
       "plugin": "gitlab-ci",

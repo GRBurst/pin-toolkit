@@ -34,7 +34,8 @@ expression: redact(&stdout)
       "old": "mystery:1.0",
       "new": null,
       "status": "unresolved",
-      "reason": "library/mystery:1.0 not found"
+      "reason": "library/mystery:1.0 not found",
+      "reason_class": "error"
     },
     {
       "plugin": "gitlab-ci",

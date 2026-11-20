@@ -44,7 +44,8 @@ expression: redact(&stdout)
       "old": "gitlab.com/g/p/moved@e3262fdd0914fa823210cdb79a8c421e2cef79d8",
       "new": null,
       "status": "unresolved",
-      "reason": "tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43 — possible supply-chain attack; verify it, then re-run with --accept-moved"
+      "reason": "tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43 — possible supply-chain attack; verify it, then re-run with --accept-moved",
+      "reason_class": "moved"
     },
     {
       "plugin": "gitlab-ci",
@@ -95,7 +96,8 @@ expression: redact(&stdout)
       "old": "gitlab.com/g/p/cat@~latest",
       "new": null,
       "status": "skipped",
-      "reason": "catalog-managed version"
+      "reason": "catalog-managed version",
+      "reason_class": "policy"
     },
     {
       "plugin": "gitlab-ci",

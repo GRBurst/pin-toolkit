@@ -66,8 +66,9 @@ pub struct Row {
     /// pinned/updated rows (M4b-3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// The skip's class (VD56); set with `reason` on skipped/unresolved rows.
-    #[serde(skip)]
+    /// The skip's class (VD56, P §10.4); set with `reason` on skipped and
+    /// unresolved rows only.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason_class: Option<ReasonClass>,
     /// How `reason` reaches a human (not in JSON): `Quiet` hides it in
     /// [`Report::render_human`].

@@ -145,7 +145,8 @@ expression: redact(&json)
       "old": "nginx",
       "new": null,
       "status": "skipped",
-      "reason": "no tag; the chart may supply it"
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -156,7 +157,8 @@ expression: redact(&json)
       "old": "nginx",
       "new": null,
       "status": "skipped",
-      "reason": "no tag; the chart may supply it"
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -167,7 +169,8 @@ expression: redact(&json)
       "old": "nginx:{{ .Chart.AppVersion }}",
       "new": null,
       "status": "skipped",
-      "reason": "templated"
+      "reason": "templated",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -178,7 +181,8 @@ expression: redact(&json)
       "old": "nginx:{{ .Chart.AppVersion }}",
       "new": null,
       "status": "skipped",
-      "reason": "templated"
+      "reason": "templated",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -189,7 +193,8 @@ expression: redact(&json)
       "old": "{{ .Values.global.repo }}/x:1",
       "new": null,
       "status": "skipped",
-      "reason": "templated"
+      "reason": "templated",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -200,7 +205,8 @@ expression: redact(&json)
       "old": "nginx:1.25",
       "new": null,
       "status": "skipped",
-      "reason": "unsupported digest key: imageDigest"
+      "reason": "unsupported digest key: imageDigest",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -211,7 +217,8 @@ expression: redact(&json)
       "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
       "new": null,
       "status": "skipped",
-      "reason": "digest in tag and digest key"
+      "reason": "digest in tag and digest key",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -222,7 +229,8 @@ expression: redact(&json)
       "old": "nginx:1.25",
       "new": null,
       "status": "skipped",
-      "reason": "several digest keys"
+      "reason": "several digest keys",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -315,7 +323,8 @@ expression: redact(&json)
       "old": "nginx:1.25",
       "new": null,
       "status": "skipped",
-      "reason": "sha is not 64 lowercase hex"
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -326,7 +335,8 @@ expression: redact(&json)
       "old": "nginx:1.25",
       "new": null,
       "status": "skipped",
-      "reason": "sha is not 64 lowercase hex"
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -337,7 +347,8 @@ expression: redact(&json)
       "old": "nginx:1.25",
       "new": null,
       "status": "skipped",
-      "reason": "sha is not 64 lowercase hex"
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -358,7 +369,8 @@ expression: redact(&json)
       "old": "nginx:1.25",
       "new": null,
       "status": "skipped",
-      "reason": "empty digest key in flow mapping"
+      "reason": "empty digest key in flow mapping",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -389,7 +401,8 @@ expression: redact(&json)
       "old": "nginx:1.25",
       "new": null,
       "status": "skipped",
-      "reason": "block scalar"
+      "reason": "block scalar",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -400,7 +413,8 @@ expression: redact(&json)
       "old": "nginx:1. 25",
       "new": null,
       "status": "skipped",
-      "reason": "multi-line scalar"
+      "reason": "multi-line scalar",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -411,7 +425,8 @@ expression: redact(&json)
       "old": "nginx:!custom",
       "new": null,
       "status": "skipped",
-      "reason": "alias or tag"
+      "reason": "alias or tag",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -422,7 +437,8 @@ expression: redact(&json)
       "old": "org/app:1.4.2",
       "new": null,
       "status": "skipped",
-      "reason": "anchored value"
+      "reason": "anchored value",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -433,7 +449,8 @@ expression: redact(&json)
       "old": "org/worker:*v",
       "new": null,
       "status": "skipped",
-      "reason": "alias or tag"
+      "reason": "alias or tag",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -444,7 +461,8 @@ expression: redact(&json)
       "old": "x:1",
       "new": null,
       "status": "skipped",
-      "reason": "merge key"
+      "reason": "merge key",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -455,7 +473,8 @@ expression: redact(&json)
       "old": "x:1",
       "new": null,
       "status": "skipped",
-      "reason": "merge key"
+      "reason": "merge key",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -466,7 +485,8 @@ expression: redact(&json)
       "old": "org/app:1",
       "new": null,
       "status": "skipped",
-      "reason": "anchored value"
+      "reason": "anchored value",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -477,7 +497,8 @@ expression: redact(&json)
       "old": "org/worker",
       "new": null,
       "status": "skipped",
-      "reason": "merge key"
+      "reason": "merge key",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -498,7 +519,8 @@ expression: redact(&json)
       "old": "Not A Ref:1",
       "new": null,
       "status": "skipped",
-      "reason": "unparseable reference"
+      "reason": "unparseable reference",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -519,7 +541,8 @@ expression: redact(&json)
       "old": "ingress-nginx/controller",
       "new": null,
       "status": "skipped",
-      "reason": "image map without repository key"
+      "reason": "image map without repository key",
+      "reason_class": "policy"
     },
     {
       "plugin": "helm",
@@ -530,7 +553,8 @@ expression: redact(&json)
       "old": "ingress-nginx/default",
       "new": null,
       "status": "skipped",
-      "reason": "image map without repository key"
+      "reason": "image map without repository key",
+      "reason_class": "policy"
     }
   ],
   "summary": {

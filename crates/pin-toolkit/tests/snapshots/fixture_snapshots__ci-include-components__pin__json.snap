@@ -54,7 +54,8 @@ expression: redact(&stdout)
       "old": "gitlab.com/g/p/cat@~latest",
       "new": null,
       "status": "skipped",
-      "reason": "catalog-managed version"
+      "reason": "catalog-managed version",
+      "reason_class": "policy"
     },
     {
       "plugin": "gitlab-ci",
@@ -65,7 +66,8 @@ expression: redact(&stdout)
       "old": "gitlab.com/g/p/partial@1.0",
       "new": null,
       "status": "skipped",
-      "reason": "catalog-managed version"
+      "reason": "catalog-managed version",
+      "reason_class": "policy"
     },
     {
       "plugin": "gitlab-ci",
@@ -76,7 +78,8 @@ expression: redact(&stdout)
       "old": "$CI_SERVER_FQDN/g/p/self@1.0.0",
       "new": null,
       "status": "skipped",
-      "reason": "templated host"
+      "reason": "templated host",
+      "reason_class": "policy"
     },
     {
       "plugin": "gitlab-ci",
@@ -87,7 +90,8 @@ expression: redact(&stdout)
       "old": "other.example.com/g/p/foreign@1.0.0",
       "new": null,
       "status": "skipped",
-      "reason": "host not enabled: other.example.com"
+      "reason": "host not enabled: other.example.com",
+      "reason_class": "trust"
     },
     {
       "plugin": "gitlab-ci",
@@ -108,7 +112,8 @@ expression: redact(&stdout)
       "old": "gitlab.com/g/missing/x@1.0.0",
       "new": null,
       "status": "unresolved",
-      "reason": "g/missing:1.0.0 not found (no tag or branch)"
+      "reason": "g/missing:1.0.0 not found (no tag or branch)",
+      "reason_class": "error"
     },
     {
       "plugin": "gitlab-ci",

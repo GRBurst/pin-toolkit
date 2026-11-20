@@ -44,7 +44,8 @@ expression: redact(&stdout)
       "old": "main",
       "new": null,
       "status": "unresolved",
-      "reason": "g/missing:main not found (no tag or branch)"
+      "reason": "g/missing:main not found (no tag or branch)",
+      "reason_class": "error"
     },
     {
       "plugin": "gitlab-ci",
@@ -55,7 +56,8 @@ expression: redact(&stdout)
       "old": "$CI_COMMIT_REF_NAME",
       "new": null,
       "status": "skipped",
-      "reason": "templated reference"
+      "reason": "templated reference",
+      "reason_class": "policy"
     },
     {
       "plugin": "gitlab-ci",

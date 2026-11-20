@@ -88,7 +88,8 @@ expression: redact(&stdout)
       "old": "oci://ghcr.io/org/charts/app",
       "new": null,
       "status": "skipped",
-      "reason": "version range ~1.2"
+      "reason": "version range ~1.2",
+      "reason_class": "policy"
     },
     {
       "plugin": "gitlab-ci",
@@ -99,7 +100,8 @@ expression: redact(&stdout)
       "old": "oci://ghcr.io/$ORG/charts/app",
       "new": null,
       "status": "skipped",
-      "reason": "templated reference"
+      "reason": "templated reference",
+      "reason_class": "policy"
     },
     {
       "plugin": "gitlab-ci",
@@ -120,7 +122,8 @@ expression: redact(&stdout)
       "old": "oci://ghcr.io/org/built/app",
       "new": null,
       "status": "skipped",
-      "reason": "pushed in this pipeline"
+      "reason": "pushed in this pipeline",
+      "reason_class": "policy"
     },
     {
       "plugin": "gitlab-ci",

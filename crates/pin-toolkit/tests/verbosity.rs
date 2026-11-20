@@ -1,0 +1,113 @@
+//! M-O (PT-V5, PT-C13): the JSON rows carry `reason_class` on skipped and
+//! unresolved rows only. The stdout, the rows' other keys and the exit code
+//! of a run are not changed by the class (D217, D220).
+#![cfg(feature = "gitlab-ci")]
+
+#[path = "../../pin-gitlab-ci/tests/common/mod.rs"]
+mod common;
+mod support;
+
+use common::*;
+use serde_json::Value;
+use support::{fakes, repo, run_tuned, write};
+
+/// The ten classes of P §10.2 / D217, as JSON values.
+const CLASSES: [&str; 10] = [
+    "moved",
+    "trust",
+    "follow",
+    "error",
+    "shared",
+    "outside",
+    "unknown-value",
+    "frozen",
+    "policy",
+    "off",
+];
+
+/// The row keys of the JSON report (P §10.4; `reason_class` after `reason`).
+const ROW_KEYS: [&str; 10] = [
+    "plugin",
+    "kind",
+    "file",
+    "line",
+    "reference",
+    "old",
+    "new",
+    "status",
+    "reason",
+    "reason_class",
+];
+
+/// `pin-toolkit gitlab-ci --json [--update] {name}` in `dir`: the parsed
+/// stdout.
+async fn json_of(f: &Fakes, dir: &std::path::Path, name: &str, update: bool) -> Value {
+    let mut argv = vec!["pin-toolkit", "gitlab-ci", "--concurrency", "4", "--json"];
+    if update {
+        argv.push("--update");
+    }
+    argv.push(name);
+    let out = run_tuned(dir, &argv, &[], fakes(f.registry.uri(), f.gitlab.uri())).await;
+    serde_json::from_str(&out.stdout)
+        .unwrap_or_else(|e| panic!("{name}: stdout is not JSON ({e}): {:?}", out.stdout))
+}
+
+/// PT-V5 (D217, D220): every fixture, pin and update: `reason_class` is
+/// present iff the row is skipped or unresolved, its value is one of the
+/// ten classes, and no other row key appears.
+#[tokio::test]
+async fn json_reason_class() {
+    let f = start_fakes().await;
+    for fx in fixtures() {
+        for m in modes(&fx.name) {
+            let file = scratch_copy(&fx, m, "verbosity-json");
+            let dir = file.parent().unwrap().to_path_buf();
+            std::fs::create_dir_all(dir.join(".git")).unwrap();
+            let name = file.file_name().unwrap().to_str().unwrap();
+            let json = json_of(&f, &dir, name, matches!(m, Mode::Update)).await;
+            for row in json["results"].as_array().unwrap() {
+                let id = format!("{}/{}: {row}", fx.stem, m.tag());
+                let skip = matches!(row["status"].as_str(), Some("skipped" | "unresolved"));
+                match row.get("reason_class") {
+                    Some(c) => {
+                        assert!(skip, "{id}");
+                        let c = c.as_str().unwrap();
+                        assert!(CLASSES.contains(&c), "{id}");
+                    }
+                    None => assert!(!skip, "{id}"),
+                }
+                for k in row.as_object().unwrap().keys() {
+                    assert!(ROW_KEYS.contains(&k.as_str()), "{id}: key {k}");
+                }
+            }
+            std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        }
+    }
+}
+
+/// PT-C13 (D217): a third-party component under a `style = "off"` rule is a
+/// skipped row of class `off`.
+#[tokio::test]
+async fn component_off_is_class_off() {
+    let f = start_fakes().await;
+    let root = repo("verbosity-component-off");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[[pin.rules]]\nwhat = \"gitlab-ci:component\"\nwhose = \"third-party\"\nstyle = \"off\"\n",
+    );
+    write(
+        &root,
+        ".gitlab-ci.yml",
+        "include:\n  - component: gitlab.com/g/p/name@1.0.0\n",
+    );
+    let json = json_of(&f, &root, ".gitlab-ci.yml", false).await;
+    let rows = json["results"].as_array().unwrap();
+    assert!(
+        rows.iter().any(|r| r["kind"] == "component"
+            && r["status"] == "skipped"
+            && r["reason_class"] == "off"),
+        "{rows:?}"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
