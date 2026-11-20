@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
-use pin_core::policy::{RegistryPrefix, RemoteReads, Rule, Settings, Style, What, Where, Whose};
+use pin_core::policy::{
+    PathPrefix, RegistryPrefix, RemoteReads, Rule, Settings, Style, What, Where, Whose,
+};
 use pin_core::registry_host::{host_key, is_shared_saas};
 use pin_core::report::ErrorEntry;
 use pin_core::run::{AgePolicy, Limits, ResolverEnv, Undated, UpdatePolicy};
@@ -561,15 +563,33 @@ pub const REPO_FILE: &str = ".pin-toolkit.toml";
 
 /// The hosts allowed to receive remote reads (P §9.11 rev 8.3, D211): the
 /// primary by default ([`primary_reads_by_default`]) and every
-/// `kind = "gitlab"` entry with `remote-reads = true`, keyed by
-/// [`host_key`] (`h:443` is `h`); any project path.
+/// `kind = "gitlab"` entry with `remote-reads = true` (or implied by
+/// `remote-read-paths`), keyed by [`host_key`] (`h:443` is `h`); an
+/// entry's `remote-read-paths` narrow its host, else any project path.
 pub fn remote_reads(eff: &Effective, primary: &str) -> RemoteReads {
     let mut hosts = BTreeMap::new();
     if primary_reads_by_default(eff, primary) {
         hosts.extend(host_key(primary).map(|k| (k, None)));
     }
-    hosts.extend(reads_entries(eff).map(|k| (k, None)));
+    for (h, b) in &eff.hosts {
+        if let (Some(k), Some(true)) = (host_key(h), b.remote_reads()) {
+            hosts.insert(k, read_prefixes(b));
+        }
+    }
     RemoteReads { hosts }
+}
+
+/// A gitlab binding's `remote-read-paths` as `PathPrefix`es (checked at
+/// load).
+fn read_prefixes(b: &HostBinding) -> Option<Vec<PathPrefix>> {
+    let HostBinding::Gitlab {
+        remote_read_paths: Some(paths),
+        ..
+    } = b
+    else {
+        return None;
+    };
+    Some(paths.iter().filter_map(|p| PathPrefix::parse(p)).collect())
 }
 
 /// `primary` is allowed without an entry saying so: the default allows
@@ -579,29 +599,20 @@ pub fn primary_reads_by_default(eff: &Effective, primary: &str) -> bool {
     let Some(key) = host_key(primary) else {
         return false;
     };
-    let off = eff.hosts.iter().any(|(h, b)| {
-        host_key(h).as_ref() == Some(&key)
-            && matches!(
-                b,
-                HostBinding::Gitlab {
-                    remote_reads: Some(false),
-                    ..
-                }
-            )
-    });
+    let off = eff
+        .hosts
+        .iter()
+        .any(|(h, b)| host_key(h).as_ref() == Some(&key) && b.remote_reads() == Some(false));
     defaults::REMOTE_READS_PRIMARY_ALLOWED && !is_shared_saas(&key) && !off
 }
 
 /// The [`host_key`]s of the `kind = "gitlab"` entries with
-/// `remote-reads = true`.
+/// `remote-reads = true` (or implied by `remote-read-paths`).
 pub fn reads_entries(eff: &Effective) -> impl Iterator<Item = String> + '_ {
-    eff.hosts.iter().filter_map(|(h, b)| match b {
-        HostBinding::Gitlab {
-            remote_reads: Some(true),
-            ..
-        } => host_key(h),
-        _ => None,
-    })
+    eff.hosts
+        .iter()
+        .filter(|(_, b)| b.remote_reads() == Some(true))
+        .filter_map(|(h, _)| host_key(h))
 }
 
 /// The global config file: `<config dir>/pin-toolkit/config.toml`, where
@@ -1586,6 +1597,7 @@ mod tests {
                                 ca_file: None,
                                 registry: None,
                                 remote_reads: None,
+                                remote_read_paths: None,
                             },
                         )]
                         .into(),
@@ -1603,6 +1615,7 @@ mod tests {
                                     ca_file: None,
                                     registry: None,
                                     remote_reads: None,
+                                    remote_read_paths: None,
                                 },
                             )
                         })
@@ -1876,6 +1889,7 @@ mod tests {
             ("hosts.<host>.ca-file", Replace),
             ("hosts.<host>.registry", Replace),
             ("hosts.<host>.remote-reads", Replace),
+            ("hosts.<host>.remote-read-paths", Replace),
             ("pin.style", Last),
             ("pin.update", Last),
             ("pin.update-major", Last),
@@ -1998,6 +2012,7 @@ mod tests {
             keys::name::HOSTS_CA_FILE,
             keys::name::HOSTS_REGISTRY,
             keys::name::HOSTS_REMOTE_READS,
+            keys::name::HOSTS_REMOTE_READ_PATHS,
         ]
         .into_iter()
         .map(hosts_row)
@@ -3153,7 +3168,7 @@ mod tests {
                 .hosts
                 .into_iter()
                 .map(|(h, paths)| {
-                    assert_eq!(paths, None, "{h}: paths come with T27");
+                    assert_eq!(paths, None, "{h}: no remote-read-paths");
                     h
                 })
                 .collect()
@@ -3199,5 +3214,32 @@ mod tests {
         // f: a CI job on gitlab.com.
         let ci = primary_of(&[("CI_SERVER_HOST", "gitlab.com")]);
         assert_eq!(hosts("", &ci), none);
+    }
+
+    /// M-C.T27, PT-C34 c (P §9.11 rev 8.3): `remote-read-paths` narrows
+    /// a host's reads to the projects below one of its prefixes, and
+    /// implies `remote-reads = true`.
+    #[test]
+    fn remote_reads_carry_paths() {
+        let path = |s: &str| pin_core::policy::ProjectPath::parse(s).unwrap();
+        let com = global_eff(
+            "version = 1\n[hosts.\"gitlab.com\"]\nkind = \"gitlab\"\n\
+             remote-read-paths = [\"Acme/\"]\n",
+        );
+        let reads = remote_reads(&com, "gitlab.com");
+        assert!(reads.allows("gitlab.com", &path("acme/x")));
+        assert!(!reads.allows("gitlab.com", &path("other/x")));
+        let own = global_eff(
+            "version = 1\n[hosts.\"gitlab.example.com:443\"]\nkind = \"gitlab\"\n\
+             remote-reads = true\nremote-read-paths = [\"acme\", \"tools/ci\"]\n",
+        );
+        let reads = remote_reads(&own, "gitlab.example.com");
+        assert!(reads.allows("gitlab.example.com", &path("acme/x")));
+        assert!(reads.allows("gitlab.example.com", &path("tools/ci/x")));
+        assert!(!reads.allows("gitlab.example.com", &path("tools/other")));
+        assert!(
+            !reads.allows("gitlab.example.com", &path("other/x")),
+            "entry narrows the primary"
+        );
     }
 }

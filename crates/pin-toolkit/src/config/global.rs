@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pin_core::keys::{self, Kind, MAX_CONCURRENCY, name};
+use pin_core::policy::PathPrefix;
 use pin_core::registry_host::{HostName, PUBLIC_GITLAB, host_key};
 use pin_core::run::{normalise_host, valid_gitlab_host};
 use schemars::JsonSchema;
@@ -45,6 +46,11 @@ pub enum HostBinding {
         /// primary's default ([`super::remote_reads`]).
         #[serde(default)]
         remote_reads: Option<bool>,
+        /// The project-path prefixes remote reads are narrowed to, as
+        /// written (shown so); each a `PathPrefix`, the list non-empty
+        /// ([`host_tables`]). Set, they imply `remote-reads = true`.
+        #[serde(default)]
+        remote_read_paths: Option<Vec<String>>,
     },
     /// A Helm repository: the env vars holding its basic-auth pair.
     HelmRepo {
@@ -64,6 +70,19 @@ impl HostBinding {
             Self::Gitlab { ca_file, .. } => ca_file.as_deref(),
             Self::Oci { ca_file } => Some(ca_file),
             Self::HelmRepo { .. } => None,
+        }
+    }
+
+    /// `remote-reads` as it applies: set, else `true` when
+    /// `remote-read-paths` is set (P §9.11 rev 8.3.1), else unset.
+    pub fn remote_reads(&self) -> Option<bool> {
+        match self {
+            Self::Gitlab {
+                remote_reads,
+                remote_read_paths,
+                ..
+            } => remote_reads.or(remote_read_paths.as_ref().map(|_| true)),
+            _ => None,
         }
     }
 
@@ -197,6 +216,30 @@ fn host_tables(table: &toml::Table) -> Result<(), String> {
                 ));
             }
         }
+        if let Some(v) = b.get("remote-read-paths").filter(|_| gitlab) {
+            read_paths(h, v, b.get("remote-reads"))?;
+        }
+    }
+    Ok(())
+}
+
+/// `remote-read-paths` (P §9.11 rev 8.3, D203): a non-empty list of
+/// `PathPrefix`es, never with `remote-reads = false`. No entry is echoed;
+/// a value of another type is left to serde.
+fn read_paths(h: &str, v: &toml::Value, reads: Option<&toml::Value>) -> Result<(), String> {
+    let key = format!("hosts.\"{h}\".remote-read-paths");
+    let Some(items) = v.as_array() else {
+        return Ok(());
+    };
+    if items.is_empty() {
+        return Err(format!("{key} must not be empty"));
+    }
+    let invalid = |p: &toml::Value| p.as_str().and_then(PathPrefix::parse).is_none();
+    if let Some(i) = items.iter().position(invalid) {
+        return Err(format!("{key}[{i}]: invalid path prefix"));
+    }
+    if reads.and_then(toml::Value::as_bool) == Some(false) {
+        return Err(format!("{key} needs remote-reads = true"));
     }
     Ok(())
 }
@@ -671,6 +714,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
                     ca_file: None,
                     registry: None,
                     remote_reads: None,
+                    remote_read_paths: None,
                 },
             ),
             (
@@ -773,6 +817,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
             ca_file: Some("/ca.pem".into()),
             registry: None,
             remote_reads: None,
+            remote_read_paths: None,
         };
         assert_eq!(
             parse_text(&text).unwrap().hosts,
@@ -784,6 +829,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
             ca_file: None,
             registry: None,
             remote_reads: None,
+            remote_read_paths: None,
         };
         assert_eq!(
             parse_text(&binding("gitlab", "token-env = \"T\"\n"))
@@ -798,6 +844,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
             ca_file: Some("/ca.pem".into()),
             registry: None,
             remote_reads: None,
+            remote_read_paths: None,
         };
         assert_eq!(
             parse_text(&binding("gitlab", "ca-file = \"/ca.pem\"\n"))

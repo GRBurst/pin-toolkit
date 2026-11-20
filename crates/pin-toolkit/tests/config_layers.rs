@@ -530,6 +530,7 @@ fn global_precedence_global_repo_env_cli() {
                 ca_file: None,
                 registry: None,
                 remote_reads: None,
+                remote_read_paths: None,
             }
         )])
     );
@@ -1770,6 +1771,84 @@ async fn remote_reads_config() {
         Some(
             "# remote-read-hosts = [\"gitlab.example.com\", \"gitlab.example.org\"]  # primary+global"
         )
+    );
+}
+
+/// M-C.T27 (P §9.11 rev 8.3, D203): `[hosts.h] remote-read-paths` is
+/// validated at load without echoing a value, is global-only and
+/// gitlab-only, and implies `remote-reads = true`.
+#[tokio::test]
+async fn remote_read_paths_config() {
+    const G: &str = "gitlab.example.com";
+    let root = repo("remote-read-paths-config");
+    let key = format!("hosts.\"{G}\".remote-read-paths");
+    let rows = [
+        (
+            "remote-read-paths = []\n",
+            "[]",
+            format!("{key} must not be empty"),
+        ),
+        (
+            "remote-read-paths = [\"../x\"]\n",
+            "../x",
+            format!("{key}[0]: invalid path prefix"),
+        ),
+        (
+            "remote-read-paths = [\"acme/\", \"https://gitlab.com/acme\"]\n",
+            "https://gitlab.com/acme",
+            format!("{key}[1]: invalid path prefix"),
+        ),
+        (
+            "remote-reads = false\nremote-read-paths = [\"acme-team/\"]\n",
+            "acme-team",
+            format!("{key} needs remote-reads = true"),
+        ),
+    ];
+    for (body, value, msg) in rows {
+        let text = format!("version = 1\n[hosts.\"{G}\"]\nkind = \"gitlab\"\n{body}");
+        let out = show_origin(root.clone(), global_file(&root, &text), vec![]).await;
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{text}");
+        let want = format!("pin-toolkit: xdg/pin-toolkit/config.toml: {msg}\n");
+        assert_eq!(out.stderr, want, "{text}");
+        assert!(!out.stderr.contains(value), "{text}");
+    }
+    // j: a repository cannot bind hosts (K's global-only text).
+    let got = show_with_repo(
+        "remote-read-paths-repo",
+        "version = 1\n[hosts.\"gitlab.com\"]\nkind = \"gitlab\"\n\
+         remote-read-paths = [\"acme/\"]\n",
+    )
+    .await;
+    let want = "pin-toolkit: .pin-toolkit.toml: `hosts` is a global-only key; \
+                it is not allowed in a repository config\n";
+    assert_eq!(got, (2, String::new(), want.to_string()));
+    let oci = "version = 1\n[hosts.\"r.example.com\"]\nkind = \"oci\"\n\
+               ca-file = \"/etc/ca.pem\"\nremote-read-paths = [\"acme/\"]\n";
+    let out = show_origin(root.clone(), global_file(&root, oci), vec![]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""));
+    assert_eq!(
+        out.stderr,
+        "pin-toolkit: xdg/pin-toolkit/config.toml: \
+         hosts.\"r.example.com\".remote-read-paths is only for kind = \"gitlab\"\n"
+    );
+    // m: the paths imply remote-reads = true, and config show says why.
+    let com = "version = 1\n[hosts.\"gitlab.com\"]\nkind = \"gitlab\"\n\
+               remote-read-paths = [\"acme/\"]\n";
+    let out = show_origin(root.clone(), global_file(&root, com), vec![]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    let hosts: Vec<&str> = out
+        .stdout
+        .lines()
+        .filter(|l| l.starts_with("hosts.") || l.starts_with("# remote-read-hosts"))
+        .collect();
+    assert_eq!(
+        hosts,
+        [
+            "# remote-read-hosts = [\"gitlab.com\"]  # global",
+            "hosts.\"gitlab.com\".kind = \"gitlab\"  # global",
+            "hosts.\"gitlab.com\".remote-reads = true  # global (remote-read-paths)",
+            "hosts.\"gitlab.com\".remote-read-paths = [\"acme/\"]  # global",
+        ]
     );
 }
 

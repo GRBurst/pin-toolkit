@@ -195,6 +195,7 @@ pub mod name {
     pub const HOSTS_CA_FILE: &str = "hosts.<host>.ca-file";
     pub const HOSTS_REGISTRY: &str = "hosts.<host>.registry";
     pub const HOSTS_REMOTE_READS: &str = "hosts.<host>.remote-reads";
+    pub const HOSTS_REMOTE_READ_PATHS: &str = "hosts.<host>.remote-read-paths";
     pub const TRUSTED_REGISTRIES: &str = "trusted-registries";
     pub const TRUST_GITLAB_REGISTRY: &str = "trust-gitlab-registry";
     pub const OWN_PATH_API: &str = "own-path-api";
@@ -525,6 +526,15 @@ pub static KEYS: &[Key] = &[
         Dflt::Doc("primary: true; others and shared SaaS: false"),
         G,
         "This GitLab host may receive remote reads (kind gitlab); without it only the primary may, unless it is a shared SaaS host (gitlab.com)",
+    )
+    .class(Class::Leak)
+    .merge(Merge::Replace),
+    Key::new(
+        name::HOSTS_REMOTE_READ_PATHS,
+        Kind::Strings,
+        Dflt::Unset,
+        G,
+        "Project-path prefixes this GitLab host's remote reads are narrowed to (kind gitlab, whole segments); set, they imply remote-reads = true",
     )
     .class(Class::Leak)
     .merge(Merge::Replace),
@@ -948,6 +958,7 @@ mod tests {
         "hosts.<host>.ca-file",
         "hosts.<host>.registry",
         "hosts.<host>.remote-reads",
+        "hosts.<host>.remote-read-paths",
         "trusted-registries",
         "trust-gitlab-registry",
         "own-path-api",

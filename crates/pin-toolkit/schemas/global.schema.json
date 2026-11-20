@@ -58,6 +58,19 @@
                 "dckr_oat_"
               ]
             },
+            "remote-read-paths": {
+              "description": "Project-path prefixes this GitLab host's remote reads are narrowed to (kind gitlab, whole segments); set, they imply remote-reads = true",
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "x-pin-class": "leak",
+              "x-pin-flags": [],
+              "x-pin-layers": [
+                "global"
+              ],
+              "x-pin-merge": "replace"
+            },
             "remote-reads": {
               "description": "This GitLab host may receive remote reads (kind gitlab); without it only the primary may, unless it is a shared SaaS host (gitlab.com)",
               "type": "boolean",

@@ -503,6 +503,7 @@ fn hosts(out: &mut Lines, l: &Loaded) {
                 ca_file,
                 registry,
                 remote_reads,
+                remote_read_paths,
             } => {
                 out.push(&k(name::HOSTS_KIND), "gitlab", origin);
                 if let Some(token_env) = token_env {
@@ -514,8 +515,17 @@ fn hosts(out: &mut Lines, l: &Loaded) {
                 if let Some(registry) = registry {
                     out.push(&k(name::HOSTS_REGISTRY), registry.to_string(), origin);
                 }
-                if let Some(reads) = remote_reads {
-                    out.push(&k(name::HOSTS_REMOTE_READS), *reads, origin);
+                let reads = k(name::HOSTS_REMOTE_READS);
+                match (remote_reads, remote_read_paths) {
+                    (Some(set), _) => out.push(&reads, *set, origin),
+                    // Implied by the paths (P §9.11 rev 8.3.1, r83 L4).
+                    (None, Some(_)) => {
+                        out.push(&reads, true, format!("{origin} (remote-read-paths)"))
+                    }
+                    (None, None) => {}
+                }
+                if let Some(paths) = remote_read_paths {
+                    out.push(&k(name::HOSTS_REMOTE_READ_PATHS), list(paths), origin);
                 }
             }
             HostBinding::HelmRepo {
@@ -685,6 +695,7 @@ mod tests {
                             ca_file: None,
                             registry: None,
                             remote_reads: None,
+                            remote_read_paths: None,
                         },
                     ),
                     (
@@ -694,6 +705,7 @@ mod tests {
                             ca_file: Some("/etc/ssl/corp-gitlab.pem".into()),
                             registry: None,
                             remote_reads: None,
+                            remote_read_paths: None,
                         },
                     ),
                     (
@@ -1428,6 +1440,7 @@ mod tests {
                 ca_file: Some("/etc/ssl/gitlab.pem".into()),
                 registry: None,
                 remote_reads: None,
+                remote_read_paths: None,
             },
             1 => HostBinding::HelmRepo {
                 username_env: "CHARTS_USER".into(),
@@ -1629,6 +1642,7 @@ mod tests {
                         ca_file: None,
                         registry: None,
                         remote_reads: None,
+                        remote_read_paths: None,
                     },
                 )]
                 .into(),

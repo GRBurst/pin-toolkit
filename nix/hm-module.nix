@@ -70,6 +70,9 @@ let
       password-env = envOption "helm-repo: the NAME of the environment variable holding the basic-auth password.";
       registry = nullOpt registryHost "gitlab (optional): its container registry `host[:port]`; a local run's own registry path is it plus the project path (never a public registry: `config check` refuses docker.io and the like).";
       remote-reads = nullOpt lib.types.bool "gitlab (optional): this host may receive remote reads (true) or not (false); unset: only the primary GitLab host may, unless it is a shared SaaS host (gitlab.com).";
+      # P §17 (rev. 8.3.1, L5): whole segments, never `.`, `..` or empty;
+      # no scheme, leading `/`, `*` or `%` (the binary's PathPrefix rule).
+      remote-read-paths = nullOpt (lib.types.nonEmptyListOf (lib.types.strMatching "([A-Za-z0-9_-][A-Za-z0-9._-]*|[.][A-Za-z0-9_-][A-Za-z0-9._-]*|[.][.][A-Za-z0-9._-]+)(/([A-Za-z0-9_-][A-Za-z0-9._-]*|[.][A-Za-z0-9_-][A-Za-z0-9._-]*|[.][.][A-Za-z0-9._-]+))*/?")) "gitlab (optional): project-path prefixes (`acme/`, `tools/ci`) this host's remote reads are narrowed to, on whole path segments; set, they imply remote-reads = true (recommended on gitlab.com).";
       ca-file = nullOpt (lib.types.strMatching "/.*") "oci (required) or gitlab (optional): absolute path of a PEM file of extra CA certificates, trusted for that host name only (a runtime path, not copied into the store).";
     };
   };
