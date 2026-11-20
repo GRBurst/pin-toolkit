@@ -59,7 +59,7 @@ let
         type = lib.types.enum [ "gitlab" "helm-repo" "oci" ];
         description = "What the host is; decides which of the other keys are required.";
       };
-      token-env = envOption "gitlab: the NAME of the environment variable holding the PRIVATE-TOKEN.";
+      token-env = envOption "gitlab (optional; none: no token is sent): the NAME of the environment variable holding the PRIVATE-TOKEN.";
       username-env = envOption "helm-repo: the NAME of the environment variable holding the basic-auth user.";
       password-env = envOption "helm-repo: the NAME of the environment variable holding the basic-auth password.";
       ca-file = nullOpt (lib.types.strMatching "/.*") "oci (required) or gitlab (optional): absolute path of a PEM file of extra CA certificates, trusted for that host name only (a runtime path, not copied into the store).";

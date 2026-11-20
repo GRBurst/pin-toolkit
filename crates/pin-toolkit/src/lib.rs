@@ -494,7 +494,10 @@ fn bound_tokens(eff: &Effective, env: &BTreeMap<String, String>) -> BTreeMap<Str
     eff.hosts
         .iter()
         .filter_map(|(host, binding)| match binding {
-            HostBinding::Gitlab { token_env, .. } => env
+            HostBinding::Gitlab {
+                token_env: Some(token_env),
+                ..
+            } => env
                 .get(token_env)
                 .filter(|t| !t.is_empty())
                 .map(|t| (host.clone(), t.clone())),

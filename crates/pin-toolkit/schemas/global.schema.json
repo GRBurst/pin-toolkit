@@ -33,7 +33,7 @@
               "x-pin-merge": "replace"
             },
             "token-env": {
-              "description": "Env variable holding the GitLab token for this host (kind gitlab)",
+              "description": "Env variable holding the GitLab token for this host (kind gitlab; optional: none sends no token)",
               "maxLength": 64,
               "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
               "type": "string",
@@ -61,8 +61,7 @@
             }
           },
           "required": [
-            "kind",
-            "token-env"
+            "kind"
           ],
           "type": "object"
         },

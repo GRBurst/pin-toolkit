@@ -474,7 +474,7 @@ pub static KEYS: &[Key] = &[
         Kind::EnvName,
         Dflt::Unset,
         G,
-        "Env variable holding the GitLab token for this host (kind gitlab)",
+        "Env variable holding the GitLab token for this host (kind gitlab; optional: none sends no token)",
     )
     .class(Class::Credential)
     .merge(Merge::Replace),

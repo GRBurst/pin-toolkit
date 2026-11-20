@@ -526,7 +526,7 @@ fn global_precedence_global_repo_env_cli() {
         BTreeMap::from([(
             "gitlab.example.com".to_string(),
             HostBinding::Gitlab {
-                token_env: "EXAMPLE_TOKEN".into(),
+                token_env: Some("EXAMPLE_TOKEN".into()),
                 ca_file: None,
             }
         )])
@@ -1554,4 +1554,109 @@ async fn remote_switch_layers() {
     let no = [&show[..], &["--no-own-path-api"]].concat();
     let out = run_in(&root, &no, &[on]).await;
     assert_eq!(line(&out).as_deref(), Some("own-path-api = false  # cli"));
+}
+
+/// M-C.T25a (P §9.11, D204): a `kind = "gitlab"` binding without
+/// `token-env` loads, shows no token-env line and sends no token.
+#[tokio::test]
+async fn gitlab_host_without_token() {
+    const A: &str = "gitlab.example.com";
+    let root = repo("gitlab-host-without-token");
+    let xdg = global_file(
+        &root,
+        &format!("version = 1\n[hosts.\"{A}\"]\nkind = \"gitlab\"\n"),
+    );
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let out = run_in(&root, &["pin-toolkit", "config", "show"], &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    let hosts: Vec<&str> = out.stdout.lines().filter(|l| l.contains(A)).collect();
+    assert_eq!(hosts, [format!("hosts.\"{A}\".kind = \"gitlab\"")]);
+    #[cfg(feature = "gitlab-ci")]
+    {
+        use support::run_tuned;
+        use wiremock::matchers::{header_exists, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(header_exists("PRIVATE-TOKEN"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let sha = "e3262fdd0914fa823210cdb79a8c421e2cef79d8";
+        Mock::given(method("GET"))
+            .and(path("/projects/g%2Fq/repository/branches/main"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"commit": {"id": sha}})),
+            )
+            .expect(1..)
+            .mount(&server)
+            .await;
+        write(
+            &root,
+            ".pin-toolkit.toml",
+            &format!("version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{A}\"]\n"),
+        );
+        write(
+            &root,
+            ".gitlab-ci.yml",
+            &format!("component: {A}/g/q/c@main\n"),
+        );
+        let bases = BTreeMap::from([(A.to_string(), server.uri())]);
+        let vars = [("XDG_CONFIG_HOME", xdg.as_str()), ("GITLAB_TOKEN", "pt")];
+        let out = run_tuned(&root, &["pin-toolkit"], &vars, |env| {
+            env.base_urls.gitlab = bases;
+        })
+        .await;
+        assert_eq!(
+            out.code, 0,
+            "stdout: {}\nstderr: {}",
+            out.stdout, out.stderr
+        );
+        assert!(
+            out.stdout
+                .ends_with("pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 0\n")
+        );
+    }
+}
+
+/// M-C.T25a (D211, F.17): `[hosts]` keys `h` and `h:443` name one host
+/// (port 443 is the default), in any case; another port is another host.
+#[tokio::test]
+async fn hosts_default_port_duplicate() {
+    let root = repo("hosts-default-port-duplicate");
+    let xdg = global_file(
+        &root,
+        "version = 1\n[hosts.\"r.example.com\"]\nkind = \"oci\"\nca-file = \"/ca.pem\"\n\
+         [hosts.\"R.example.com:443\"]\nkind = \"oci\"\nca-file = \"/ca.pem\"\n",
+    );
+    let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+    let out = run_in(&root, &["pin-toolkit", "config", "show"], &vars).await;
+    let want = "pin-toolkit: xdg/pin-toolkit/config.toml: duplicate host in hosts: \
+                `R.example.com:443` and `r.example.com` (port 443 is the default)\n";
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (2, "", want)
+    );
+    let xdg = global_file(
+        &root,
+        "version = 1\n[hosts.\"r.example.com\"]\nkind = \"oci\"\nca-file = \"/ca.pem\"\n\
+         [hosts.\"r.example.com:8443\"]\nkind = \"oci\"\nca-file = \"/ca.pem\"\n",
+    );
+    let out = run_in(
+        &root,
+        &["pin-toolkit", "config", "show"],
+        &[("XDG_CONFIG_HOME", xdg.as_str())],
+    )
+    .await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    for host in ["r.example.com", "r.example.com:8443"] {
+        let line = format!("hosts.\"{host}\".kind = \"oci\"");
+        assert!(
+            out.stdout.lines().any(|l| l == line),
+            "{host}: {}",
+            out.stdout
+        );
+    }
 }

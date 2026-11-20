@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pin_core::keys::{self, Kind, MAX_CONCURRENCY, name};
+use pin_core::registry_host::host_key;
 use pin_core::run::{normalise_host, valid_gitlab_host};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -27,11 +28,12 @@ use super::{
     deny_unknown_fields
 )]
 pub enum HostBinding {
-    /// A GitLab host: the env var holding its `PRIVATE-TOKEN`, and
-    /// optionally a PEM file of extra CA certificates for that host name
-    /// (as `Oci`'s `ca_file`; F3 review M).
+    /// A GitLab host: optionally the env var holding its `PRIVATE-TOKEN`
+    /// (none: anonymous, P §9.11) and a PEM file of extra CA certificates
+    /// for that host name (as `Oci`'s `ca_file`; F3 review M).
     Gitlab {
-        token_env: String,
+        #[serde(default)]
+        token_env: Option<String>,
         #[serde(default)]
         ca_file: Option<PathBuf>,
     },
@@ -59,7 +61,10 @@ impl HostBinding {
     /// The binding's env-var names with their key (`token-env`, …).
     fn env_names(&self) -> Vec<(&'static str, &str)> {
         match self {
-            Self::Gitlab { token_env, .. } => vec![("token-env", token_env)],
+            Self::Gitlab { token_env, .. } => token_env
+                .iter()
+                .map(|t| ("token-env", t.as_str()))
+                .collect(),
             Self::HelmRepo {
                 username_env,
                 password_env,
@@ -250,18 +255,27 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
 
 /// D99: the `[hosts]` keys as every lookup sees them, ASCII-lowercased
 /// ([`normalise_host`]; the port kept). Two keys that differ only in case
-/// bind one host twice: an error naming both.
+/// bind one host twice: an error naming both. So do `h` and `h:443`
+/// (one [`host_key`], D211); the stored key keeps its port.
 fn lowercase_keys(
     hosts: BTreeMap<String, HostBinding>,
 ) -> Result<BTreeMap<String, HostBinding>, String> {
     let mut out: BTreeMap<String, (String, HostBinding)> = BTreeMap::new();
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
     for (key, binding) in hosts {
-        if let Some((first, _)) = out.get(&normalise_host(&key)) {
+        let norm = normalise_host(&key);
+        if let Some((first, _)) = out.get(&norm) {
             return Err(format!(
                 "duplicate host in hosts: `{first}` and `{key}` (host names are case-insensitive)"
             ));
         }
-        out.insert(normalise_host(&key), (key, binding));
+        let id = host_key(&key).unwrap_or_else(|| norm.clone());
+        if let Some(first) = seen.insert(id, key.clone()) {
+            return Err(format!(
+                "duplicate host in hosts: `{first}` and `{key}` (port 443 is the default)"
+            ));
+        }
+        out.insert(norm, (key, binding));
     }
     Ok(out.into_iter().map(|(k, (_, b))| (k, b)).collect())
 }
@@ -606,7 +620,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
             (
                 "gitlab.example.com".to_string(),
                 HostBinding::Gitlab {
-                    token_env: "GITLAB_EXAMPLE_TOKEN".into(),
+                    token_env: Some("GITLAB_EXAMPLE_TOKEN".into()),
                     ca_file: None,
                 },
             ),
@@ -654,7 +668,6 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
     #[test]
     fn hosts_missing_field() {
         let rows = [
-            ("gitlab", "", "token-env"),
             ("helm-repo", "username-env = \"U\"\n", "password-env"),
             ("helm-repo", "password-env = \"P\"\n", "username-env"),
             ("oci", "", "ca-file"),
@@ -707,7 +720,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
     fn hosts_gitlab_ca_file() {
         let text = binding("gitlab", "token-env = \"T\"\nca-file = \"/ca.pem\"\n");
         let want = HostBinding::Gitlab {
-            token_env: "T".into(),
+            token_env: Some("T".into()),
             ca_file: Some("/ca.pem".into()),
         };
         assert_eq!(
@@ -716,7 +729,7 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
         );
         assert_eq!(want.ca_file(), Some(Path::new("/ca.pem")));
         let without = HostBinding::Gitlab {
-            token_env: "T".into(),
+            token_env: Some("T".into()),
             ca_file: None,
         };
         assert_eq!(
@@ -726,10 +739,17 @@ ca-file = "/etc/ssl/certs/corp-ca.pem"
             Some([("h.example".to_string(), without.clone())].into())
         );
         assert_eq!(without.ca_file(), None);
-        let got = parse_text(&binding("gitlab", "ca-file = \"/ca.pem\"\n"))
-            .expect_err("token-env stays required")
-            .0;
-        assert!(got.contains("missing field `token-env`"), "{got}");
+        // M-C.T25a: token-env is optional (P §9.11).
+        let tokenless = HostBinding::Gitlab {
+            token_env: None,
+            ca_file: Some("/ca.pem".into()),
+        };
+        assert_eq!(
+            parse_text(&binding("gitlab", "ca-file = \"/ca.pem\"\n"))
+                .unwrap()
+                .hosts,
+            Some([("h.example".to_string(), tokenless)].into())
+        );
     }
 
     /// F3: a relative `ca-file` would be read relative to the current

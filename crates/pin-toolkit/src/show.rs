@@ -481,7 +481,9 @@ fn hosts(out: &mut Lines, l: &Loaded) {
         match binding {
             HostBinding::Gitlab { token_env, ca_file } => {
                 out.push(&k(name::HOSTS_KIND), "gitlab", origin);
-                out.push(&k(name::HOSTS_TOKEN_ENV), token_env.as_str(), origin);
+                if let Some(token_env) = token_env {
+                    out.push(&k(name::HOSTS_TOKEN_ENV), token_env.as_str(), origin);
+                }
                 if let Some(ca_file) = ca_file {
                     out.push(&k(name::HOSTS_CA_FILE), path(ca_file), origin);
                 }
@@ -647,14 +649,14 @@ mod tests {
                     (
                         "gitlab.example.com".to_string(),
                         HostBinding::Gitlab {
-                            token_env: "GITLAB_EXAMPLE_TOKEN".into(),
+                            token_env: Some("GITLAB_EXAMPLE_TOKEN".into()),
                             ca_file: None,
                         },
                     ),
                     (
                         "gitlab.corp".to_string(),
                         HostBinding::Gitlab {
-                            token_env: "CORP_TOKEN".into(),
+                            token_env: Some("CORP_TOKEN".into()),
                             ca_file: Some("/etc/ssl/corp-gitlab.pem".into()),
                         },
                     ),
@@ -1384,7 +1386,7 @@ mod tests {
     fn all_set() -> Loaded {
         let bind = |kind: usize| match kind {
             0 => HostBinding::Gitlab {
-                token_env: "GITLAB_EXAMPLE_TOKEN".into(),
+                token_env: Some("GITLAB_EXAMPLE_TOKEN".into()),
                 ca_file: Some("/etc/ssl/gitlab.pem".into()),
             },
             1 => HostBinding::HelmRepo {
@@ -1583,7 +1585,7 @@ mod tests {
                 [(
                     "gitlab.example.com".to_string(),
                     HostBinding::Gitlab {
-                        token_env: "T".into(),
+                        token_env: Some("T".into()),
                         ca_file: None,
                     },
                 )]

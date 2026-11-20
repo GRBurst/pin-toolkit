@@ -42,7 +42,7 @@ let
       extra
     ];
   }).config;
-  full = hmConfig { programs.pin-toolkit.settings = { concurrency = 4; trusted-registries = [ "registry.example.com/team" ]; trust-gitlab-registry = true; own-path-api = true; hosts."gitlab.example.com" = { kind = "gitlab"; token-env = "GITLAB_EXAMPLE_TOKEN"; }; }; };
+  full = hmConfig { programs.pin-toolkit.settings = { concurrency = 4; trusted-registries = [ "registry.example.com/team" ]; trust-gitlab-registry = true; own-path-api = true; hosts."gitlab.example.com" = { kind = "gitlab"; token-env = "GITLAB_EXAMPLE_TOKEN"; }; hosts."gitlab.other.example" = { kind = "gitlab"; }; }; };
   trimmed = hmConfig { programs.pin-toolkit.plugins.gitlab-ci.enable = false; };
   noPlugins = hmConfig { programs.pin-toolkit.plugins = { gitlab-ci.enable = false; helm.enable = false; }; };
   # The bare module on stub options (HM's own evaluation only throws failed
@@ -206,6 +206,8 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
       grep -qx 'trust-gitlab-registry = true' show
       grep -qx 'own-path-api = true' show
       grep -qxF 'hosts."gitlab.example.com".token-env = "GITLAB_EXAMPLE_TOKEN"' show
+      grep -qxF 'hosts."gitlab.other.example".kind = "gitlab"' show
+      ! grep -qF 'hosts."gitlab.other.example".token-env' show
       touch $out
     '';
   workflows = pkgs.runCommand "pin-toolkit-workflows-check" {
