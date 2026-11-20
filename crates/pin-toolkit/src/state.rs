@@ -4,10 +4,12 @@
 //! config. Its entries are validated with the global lists' rules
 //! (pin-core `parse_remembered`, D270).
 
+use std::path::Path;
+
 use pin_core::policy::remote_gate::{Answer, EntryErr, Remembered, parse_remembered};
 use serde::Deserialize;
 
-use crate::config::toml_error;
+use crate::config::{Owner, toml_error};
 use crate::export::toml_str;
 
 /// The parsed state file: its entries, one per identity, in file order.
@@ -138,6 +140,114 @@ impl StateFile {
             None => self.entries.push(m),
         }
     }
+}
+
+/// The largest state file read (P §9.10 Read).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const MAX_STATE_BYTES: u64 = 1 << 20;
+
+/// What reading the state file gave (D252).
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub enum StateLoad {
+    /// No file: no entries.
+    Missing,
+    Read(StateFile),
+    /// Not read: no entries, one `config` warning with the reason, and the
+    /// file is not overwritten in this run.
+    Ignored(String),
+}
+
+/// What the read rules look at, from `symlink_metadata` (the entry itself).
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+pub struct FileFacts {
+    pub symlink: bool,
+    pub regular: bool,
+    pub owner: Owner,
+    pub len: u64,
+}
+
+/// The read rules (P §9.10 Read, §6.4, D252): not a symbolic link, a
+/// regular file, owned by the current user (root's file too is refused,
+/// O7), at most [`MAX_STATE_BYTES`].
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn acceptable(f: FileFacts) -> Result<(), &'static str> {
+    if f.symlink {
+        Err("a symbolic link")
+    } else if !f.regular {
+        Err("not a regular file")
+    } else if f.owner != Owner::CurrentUser {
+        Err("not owned by the current user")
+    } else if f.len > MAX_STATE_BYTES {
+        Err("larger than 1 MiB")
+    } else {
+        Ok(())
+    }
+}
+
+/// [`FileFacts`] of the directory entry's own metadata (`lstat`).
+fn facts(m: &std::fs::Metadata) -> FileFacts {
+    #[cfg(unix)]
+    let owner = {
+        use std::os::unix::fs::MetadataExt;
+        Owner::of_uid(m.uid(), rustix::process::geteuid().as_raw())
+    };
+    #[cfg(not(unix))]
+    let owner = Owner::CurrentUser;
+    FileFacts {
+        symlink: m.file_type().is_symlink(),
+        regular: m.is_file(),
+        owner,
+        len: m.len(),
+    }
+}
+
+/// The state file at `path` under the read rules: lstat, [`acceptable`],
+/// open, the handle's dev/ino equal to the lstat's (no swap in between),
+/// its owner, at most [`MAX_STATE_BYTES`] read, [`parse`]. Never follows
+/// a symbolic link; never writes.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn read(path: &Path) -> StateLoad {
+    match read_text(path) {
+        Ok(None) => StateLoad::Missing,
+        Ok(Some(text)) => parse(&text).map_or_else(StateLoad::Ignored, StateLoad::Read),
+        Err(reason) => StateLoad::Ignored(reason),
+    }
+}
+
+/// The file's text under the read rules; `None` when it is missing.
+fn read_text(path: &Path) -> Result<Option<String>, String> {
+    use std::io::{ErrorKind, Read};
+    let lst = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.kind().to_string()),
+    };
+    acceptable(facts(&lst))?;
+    let file = std::fs::File::open(path).map_err(|e| e.kind().to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = file.metadata().map_err(|e| e.kind().to_string())?;
+        if (m.dev(), m.ino()) != (lst.dev(), lst.ino()) {
+            return Err("replaced while reading".to_string());
+        }
+    }
+    if crate::config::owner_of(&file) != Owner::CurrentUser {
+        return Err("not owned by the current user".to_string());
+    }
+    let mut text = String::new();
+    file.take(MAX_STATE_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| match e.kind() {
+            ErrorKind::InvalidData => "not UTF-8 text".to_string(),
+            k => k.to_string(),
+        })?;
+    if text.len() as u64 > MAX_STATE_BYTES {
+        return Err("larger than 1 MiB".to_string());
+    }
+    Ok(Some(text))
 }
 
 #[cfg(test)]
@@ -369,5 +479,137 @@ mod tests {
         let never = remembered(Answer::Never, "/home/u/a", "gitlab.example.com/g/a", &[]);
         f.upsert(never.clone());
         assert_eq!(f.entries, [never, other_origin, other_root]);
+    }
+
+    #[test]
+    fn acceptable_table() {
+        let ok = FileFacts {
+            symlink: false,
+            regular: true,
+            owner: Owner::CurrentUser,
+            len: 10,
+        };
+        let rows: &[(&str, FileFacts, Result<(), &str>)] = &[
+            ("regular", ok, Ok(())),
+            ("empty", FileFacts { len: 0, ..ok }, Ok(())),
+            (
+                "1 MiB",
+                FileFacts {
+                    len: MAX_STATE_BYTES,
+                    ..ok
+                },
+                Ok(()),
+            ),
+            (
+                "1 MiB + 1",
+                FileFacts {
+                    len: MAX_STATE_BYTES + 1,
+                    ..ok
+                },
+                Err("larger than 1 MiB"),
+            ),
+            (
+                "symlink",
+                FileFacts {
+                    symlink: true,
+                    regular: false,
+                    ..ok
+                },
+                Err("a symbolic link"),
+            ),
+            (
+                "symlink, foreign",
+                FileFacts {
+                    symlink: true,
+                    regular: false,
+                    owner: Owner::Other,
+                    ..ok
+                },
+                Err("a symbolic link"),
+            ),
+            (
+                "directory",
+                FileFacts {
+                    regular: false,
+                    ..ok
+                },
+                Err("not a regular file"),
+            ),
+            (
+                "another user's",
+                FileFacts {
+                    owner: Owner::Other,
+                    ..ok
+                },
+                Err("not owned by the current user"),
+            ),
+            (
+                "root's (O7)",
+                FileFacts {
+                    owner: Owner::Root,
+                    ..ok
+                },
+                Err("not owned by the current user"),
+            ),
+        ];
+        for (what, facts, want) in rows {
+            assert_eq!(acceptable(*facts), *want, "{what}");
+        }
+    }
+
+    /// A fresh `$CARGO_MANIFEST_DIR/.tmp/<name>-<pid>/` (never /tmp).
+    pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp")
+            .join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn read_rules() {
+        let dir = scratch("state-read-rules");
+        let valid = format!("{HEAD}{ALWAYS}");
+        let want = parse(&valid).unwrap();
+        let file = dir.join("remote-reads.toml");
+
+        assert_eq!(read(&file), StateLoad::Missing, "missing");
+
+        std::fs::write(&file, &valid).unwrap();
+        assert_eq!(read(&file), StateLoad::Read(want.clone()), "regular");
+
+        // Exactly 1 MiB (a comment pads it) is read; one byte more is not.
+        let pad = MAX_STATE_BYTES as usize - valid.len() - 2;
+        let full = format!("{valid}#{}\n", "x".repeat(pad));
+        assert_eq!(full.len() as u64, MAX_STATE_BYTES);
+        std::fs::write(&file, &full).unwrap();
+        assert_eq!(read(&file), StateLoad::Read(want.clone()), "1 MiB");
+        std::fs::write(&file, format!("{full}#")).unwrap();
+        let large = StateLoad::Ignored("larger than 1 MiB".to_string());
+        assert_eq!(read(&file), large, "1 MiB + 1");
+
+        std::fs::write(&file, "version = 1\n[[repository]]\nroot = \n").unwrap();
+        match read(&file) {
+            StateLoad::Ignored(r) => assert!(r.contains("line 3"), "{r}"),
+            other => panic!("unparsable: {other:?}"),
+        }
+
+        let sub = dir.join("a-directory");
+        std::fs::create_dir(&sub).unwrap();
+        let not_regular = StateLoad::Ignored("not a regular file".to_string());
+        assert_eq!(read(&sub), not_regular, "directory");
+
+        #[cfg(unix)]
+        {
+            let real = dir.join("real.toml");
+            std::fs::write(&real, &valid).unwrap();
+            let link = dir.join("link.toml");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let symlink = StateLoad::Ignored("a symbolic link".to_string());
+            assert_eq!(read(&link), symlink, "symlink to a valid file");
+            assert_eq!(read(&real), StateLoad::Read(want), "its target");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
