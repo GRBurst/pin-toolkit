@@ -102,33 +102,38 @@ async fn projects_api_sends_the_job_token_header() {
     );
 }
 
-/// PT-C34 k: a same-origin 301 is the answer, not followed.
+/// PT-C34 k: a same-origin redirect (every 3xx with a location, review N2)
+/// is the answer, not followed.
 #[tokio::test]
 async fn remote_read_redirect_is_moved() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path(PROJECT))
-        .respond_with(ResponseTemplate::new(301).insert_header(
-            "location",
-            format!("{}/api/v4/projects/Other%2FApp", server.uri()),
-        ))
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(any())
-        .and(path("/api/v4/projects/Other%2FApp"))
-        .respond_with(body(
-            serde_json::json!({"container_registry_image_prefix": "evil.example/x"}),
-        ))
-        .expect(0)
-        .mount(&server)
-        .await;
-    assert_eq!(
-        remote(&server, false)
-            .project_registry_prefix(&group_app())
-            .await,
-        ProjectLookup::Moved
-    );
+    for status in [301, 302, 307, 308] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(PROJECT))
+            .respond_with(ResponseTemplate::new(status).insert_header(
+                "location",
+                format!("{}/api/v4/projects/Other%2FApp", server.uri()),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(any())
+            .and(path("/api/v4/projects/Other%2FApp"))
+            .respond_with(body(
+                serde_json::json!({"container_registry_image_prefix": "evil.example/x"}),
+            ))
+            .expect(0)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            remote(&server, false)
+                .project_registry_prefix(&group_app())
+                .await,
+            ProjectLookup::Moved,
+            "{status}"
+        );
+        server.verify().await;
+    }
 }
 
 /// Guard (D71): the core client still follows a same-origin redirect.

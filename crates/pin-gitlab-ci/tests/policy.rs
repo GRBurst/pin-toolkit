@@ -105,7 +105,8 @@ async fn gitlab_paths(f: &Fakes) -> Vec<String> {
 
 /// PT-C13 (components, D208): an off rule makes a component row `skipped`
 /// with the rule's label before any request, an already-SHA one too (not
-/// `ok`).
+/// `ok`), and one on a host that is not enabled (the off check comes before
+/// `host not enabled`, review L5).
 #[tokio::test]
 async fn component_off_rule_row() {
     let fakes = start_fakes().await;
@@ -115,10 +116,11 @@ async fn component_off_rule_row() {
         .with_policy(policy(vec![rule], Trust::default()));
     let sha = "a".repeat(40);
     let text = format!(
-        "include:\n  - component: gitlab.com/x/y@1.0.0\n  - component: gitlab.com/x/y@{sha}\n"
+        "include:\n  - component: gitlab.com/x/y@1.0.0\n  - component: gitlab.com/x/y@{sha}\n\
+         \x20 - component: gitlab.other.example/x/y@1.0\n"
     );
     let found = plan(&ctx, &text).await;
-    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found.len(), 3, "{found:?}");
     for f in &found {
         assert_eq!(
             (f.kind, f.status, f.reason.as_deref()),
