@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use pin_core::keys::{self, Kind, name};
 use pin_core::moved::MoveAction;
+use pin_core::policy::remote_gate::GateMode;
 use pin_core::run::{AgePolicy, Undated};
 
 use super::{Fatal, Layer, Verbosity, id_list, value};
@@ -79,6 +80,8 @@ pub const TRUSTED_REGISTRIES: &str = env_of(name::TRUSTED_REGISTRIES);
 pub const TRUST_GITLAB_REGISTRY: &str = env_of(name::TRUST_GITLAB_REGISTRY);
 /// `own-path-api` (P §9.9).
 pub const OWN_PATH_API: &str = env_of(name::OWN_PATH_API);
+/// `repo-remote-reads.mode` (P §9.10): an ENV_EXCEPTIONS name.
+pub const REPO_REMOTE_READS: &str = "PIN_TOOLKIT_REPO_REMOTE_READS";
 /// `[moved-tags]` class settings (D81); `--accept-moved` has no env twin.
 pub const MOVED_TAGS_GIT_EXACT: &str = env_of(name::MOVED_TAGS_GIT_EXACT);
 pub const MOVED_TAGS_IMAGE_EXACT: &str = env_of(name::MOVED_TAGS_IMAGE_EXACT);
@@ -152,6 +155,13 @@ const VERBOSITY_VALUES: &[(&str, Verbosity)] = &[
     ("default", Verbosity::Default),
     ("verbose", Verbosity::Verbose),
 ];
+/// `repo-remote-reads.mode` (P §9.10, D250): the four modes.
+const GATE_VALUES: &[(&str, GateMode)] = &[
+    ("allow", GateMode::Allow),
+    ("ask", GateMode::Ask),
+    ("ask-once", GateMode::AskOnce),
+    ("deny", GateMode::Deny),
+];
 /// `pin.release-age-undated` (D84).
 const UNDATED: &[(&str, Undated)] = &[
     ("unknown", Undated::Unknown),
@@ -212,6 +222,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         trusted_registries,
         trust_gitlab_registry: boolean(vars, TRUST_GITLAB_REGISTRY)?,
         own_path_api: boolean(vars, OWN_PATH_API)?,
+        repo_remote_reads: choice(vars, REPO_REMOTE_READS, GATE_VALUES)?,
         ..Layer::default()
     })
 }
@@ -721,6 +732,7 @@ mod tests {
         let rows = [
             (RELEASE_AGE_UNKNOWN, names(AGE)),
             (VERBOSITY, names(VERBOSITY_VALUES)),
+            (REPO_REMOTE_READS, names(GATE_VALUES)),
             (RELEASE_AGE_UNDATED, names(UNDATED)),
             (MOVED_TAGS_GIT_EXACT, names(ACTION)),
             (MOVED_TAGS_IMAGE_EXACT, names(ACTION)),

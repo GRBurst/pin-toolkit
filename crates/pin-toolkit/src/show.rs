@@ -328,6 +328,12 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
     );
     let own_path_api = at(|x| x.own_path_api.is_some());
     out.push(name::OWN_PATH_API, e.own_path_api, own_path_api);
+    let repo_remote_reads = at(|x| x.repo_remote_reads.is_some());
+    out.push(
+        name::REPO_REMOTE_READS_MODE,
+        e.repo_remote_reads.as_str(),
+        repo_remote_reads,
+    );
     let (lim, n) = (&e.limits, &e.net);
     // `[limits]`: the caps and the network knobs (the same field names in
     // `Layer` and in `Limits`/`NetSettings`).
@@ -589,6 +595,7 @@ mod tests {
                 "trusted-registries = []",
                 "trust-gitlab-registry = false",
                 "own-path-api = false",
+                "repo-remote-reads.mode = \"allow\"",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
@@ -655,6 +662,7 @@ mod tests {
                 "trusted-registries = []",
                 "trust-gitlab-registry = false",
                 "own-path-api = false",
+                "repo-remote-reads.mode = \"allow\"",
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
@@ -943,6 +951,7 @@ mod tests {
                 "trusted-registries = []  # default",
                 "trust-gitlab-registry = false  # default",
                 "own-path-api = false  # default",
+                "repo-remote-reads.mode = \"allow\"  # default",
                 "limits.tag-list-pages = 1000  # default",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 32  # default",
@@ -1117,6 +1126,7 @@ mod tests {
                 "trusted-registries = []  # default",
                 "trust-gitlab-registry = false  # default",
                 "own-path-api = false  # default",
+                "repo-remote-reads.mode = \"allow\"  # default",
                 "limits.tag-list-pages = 2000  # global",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 16  # env",

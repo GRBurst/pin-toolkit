@@ -197,6 +197,7 @@ pub mod name {
     pub const TRUSTED_REGISTRIES: &str = "trusted-registries";
     pub const TRUST_GITLAB_REGISTRY: &str = "trust-gitlab-registry";
     pub const OWN_PATH_API: &str = "own-path-api";
+    pub const REPO_REMOTE_READS_MODE: &str = "repo-remote-reads.mode";
     pub const PIN_STYLE: &str = "pin.style";
     pub const PIN_UPDATE: &str = "pin.update";
     pub const PIN_UPDATE_MAJOR: &str = "pin.update-major";
@@ -242,6 +243,7 @@ pub const PREFIXED_TABLES: &[&str] = &["moved-tags"];
 /// Keys whose first flag is not `--{leaf}` (§D.2).
 pub const FLAG_EXCEPTIONS: &[&str] = &[
     name::MOVED_TAGS_ACCEPT,
+    name::REPO_REMOTE_READS_MODE,
     name::VERBOSITY,
     name::CONFIG_REPO_FILE,
     name::GITLAB_CI_IMAGE_PATHS,
@@ -250,7 +252,13 @@ pub const FLAG_EXCEPTIONS: &[&str] = &[
 ];
 
 /// Keys whose env name is not built from the leaf (§D.2).
-pub const ENV_EXCEPTIONS: &[(&str, &str)] = &[(name::CONFIG_REPO_FILE, "PIN_TOOLKIT_CONFIG")];
+pub const ENV_EXCEPTIONS: &[(&str, &str)] = &[
+    (name::CONFIG_REPO_FILE, "PIN_TOOLKIT_CONFIG"),
+    (
+        name::REPO_REMOTE_READS_MODE,
+        "PIN_TOOLKIT_REPO_REMOTE_READS",
+    ),
+];
 
 impl Key {
     /// A row with class none, merge `Last`, shown as a value, no env, no
@@ -566,6 +574,18 @@ pub static KEYS: &[Key] = &[
     .env("PIN_TOOLKIT_OWN_PATH_API")
     .flags(&["--own-path-api", "--no-own-path-api"])
     .class(Class::Leak),
+    // P §9.10: the mode of a repository's own remote-read switches (D250).
+    // The doc names README "Remote reads" (P §12.1).
+    Key::new(
+        name::REPO_REMOTE_READS_MODE,
+        Kind::Enum(crate::policy::remote_gate::GateMode::NAMES),
+        Dflt::Str("allow"),
+        GEC,
+        "What a repository's own config may switch on (remote reads): allow (default), ask, ask-once or deny; see README \"Remote reads\"",
+    )
+    .env("PIN_TOOLKIT_REPO_REMOTE_READS")
+    .flags(&["--repo-remote-reads"])
+    .class(Class::Trust),
     Key::new(
         name::PIN_STYLE,
         Kind::Enum(&["digest", "off"]),
@@ -962,6 +982,7 @@ mod tests {
         "trusted-registries",
         "trust-gitlab-registry",
         "own-path-api",
+        "repo-remote-reads.mode",
         "pin.style",
         "pin.update",
         "pin.update-major",
@@ -1048,10 +1069,11 @@ mod tests {
             "PIN_TOOLKIT_TRUSTED_REGISTRIES",
             "PIN_TOOLKIT_TRUST_GITLAB_REGISTRY",
             "PIN_TOOLKIT_OWN_PATH_API",
+            "PIN_TOOLKIT_REPO_REMOTE_READS",
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 32);
+        assert_eq!(want.len(), 33);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 

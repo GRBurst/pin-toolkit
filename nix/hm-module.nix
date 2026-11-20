@@ -128,6 +128,9 @@ in
           trusted-registries = nullOpt (lib.types.listOf lib.types.nonEmptyStr) "Registry prefixes `host[:port][/path]` that are ours: they may receive text from followed files and count as own (none by default; a whole public registry needs a path).";
           own-path-api = nullOpt lib.types.bool "Ask the GitLab projects API for a project's own registry path when no offline step finds it (default false).";
           trust-gitlab-registry = nullOpt lib.types.bool "Trust the whole container registry host of a self-managed GitLab's derived own path, never a public one (default false).";
+          "repo-remote-reads" = {
+            mode = nullOpt (lib.types.enum [ "allow" "ask" "ask-once" "deny" ]) "What a repository's own config may switch on (remote reads): allow (default), ask, ask-once or deny.";
+          };
           limits = lib.mapAttrs
             (n: b: nullOpt (lib.types.ints.between (lib.elemAt b 0) (lib.elemAt b 1))
               "Resource cap `limits.${n}`, ${toString (lib.elemAt b 0)}..${toString (lib.elemAt b 1)}.")

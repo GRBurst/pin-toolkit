@@ -7,6 +7,7 @@
 
 use pin_core::keys;
 use pin_core::moved::{MoveAction, RuleSpec};
+use pin_core::policy::remote_gate::GateMode;
 use pin_core::policy::{BaseSettings, Settings, Style, Where, Whose};
 use pin_core::run::{AgePolicy, Undated, UpdatePolicy};
 
@@ -72,6 +73,10 @@ pub const TRUST_GITLAB_REGISTRY: bool = false;
 /// `own-path-api` (P §9.9): off; the projects API is asked for the own
 /// registry path only when switched on.
 pub const OWN_PATH_API: bool = false;
+
+/// `repo-remote-reads.mode` (P §9.10, D250): what a repository's own
+/// remote-read switches get when no entry decides.
+pub const REPO_REMOTE_READS: GateMode = GateMode::Allow;
 
 /// `hosts.<host>.remote-reads` (P §9.11): the primary GitLab host may
 /// receive remote reads without an entry, unless it is a shared SaaS host
@@ -189,6 +194,10 @@ mod tests {
                 Dflt::Bool(TRUST_GITLAB_REGISTRY),
             ),
             (name::OWN_PATH_API, Dflt::Bool(OWN_PATH_API)),
+            (
+                name::REPO_REMOTE_READS_MODE,
+                Dflt::Str(REPO_REMOTE_READS.as_str()),
+            ),
             (
                 name::MOVED_TAGS_GIT_EXACT,
                 Dflt::Str(MOVED_GIT_EXACT.as_str()),

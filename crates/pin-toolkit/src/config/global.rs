@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use pin_core::keys::{self, Kind, MAX_CONCURRENCY, name};
 use pin_core::policy::PathPrefix;
+use pin_core::policy::remote_gate::GateMode;
 use pin_core::registry_host::{HostName, PUBLIC_GITLAB, host_key};
 use pin_core::run::{normalise_host, valid_gitlab_host};
 use schemars::JsonSchema;
@@ -139,6 +140,16 @@ struct GlobalFile {
     trust_gitlab_registry: Option<bool>,
     #[serde(rename = "own-path-api")]
     own_path_api: Option<bool>,
+    #[serde(rename = "repo-remote-reads")]
+    repo_remote_reads: Option<RepoRemoteReadsTable>,
+}
+
+/// `[repo-remote-reads]` (P §9.10, global file only): `mode`, checked in
+/// [`parse`] (the four words of `GateMode::NAMES`).
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RepoRemoteReadsTable {
+    mode: Option<String>,
 }
 
 /// The structure of the global file (`config schema --global`, D115).
@@ -332,6 +343,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         trusted_registries,
         trust_gitlab_registry: file.trust_gitlab_registry,
         own_path_api: file.own_path_api,
+        repo_remote_reads: repo_remote_reads(file.repo_remote_reads.as_ref()).map_err(fatal)?,
         tag_list_pages: check("tag-list-pages", limits.tag_list_pages, MAX_TAG_LIST_PAGES)?,
         tag_list_mib: check("tag-list-mib", limits.tag_list_mib, MAX_LIMIT_MIB)?,
         response_mib: check("response-mib", limits.response_mib, MAX_LIMIT_MIB)?,
@@ -346,6 +358,20 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
             limits.retry_after_max_secs,
         )?,
         ..Layer::default()
+    })
+}
+
+/// `repo-remote-reads.mode`: one of [`GateMode::NAMES`]; the message names
+/// the key and the words, never the value.
+fn repo_remote_reads(t: Option<&RepoRemoteReadsTable>) -> Result<Option<GateMode>, String> {
+    let Some(mode) = t.and_then(|t| t.mode.as_deref()) else {
+        return Ok(None);
+    };
+    GateMode::parse(mode).map(Some).ok_or_else(|| {
+        format!(
+            "{}: expected allow, ask, ask-once or deny",
+            name::REPO_REMOTE_READS_MODE
+        )
     })
 }
 

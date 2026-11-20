@@ -409,6 +409,34 @@
       },
       "type": "object"
     },
+    "RepoRemoteReadsTable": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "default": "allow",
+          "description": "What a repository's own config may switch on (remote reads): allow (default), ask, ask-once or deny; see README \"Remote reads\"",
+          "enum": [
+            "allow",
+            "ask",
+            "ask-once",
+            "deny"
+          ],
+          "type": "string",
+          "x-pin-class": "trust",
+          "x-pin-env": "PIN_TOOLKIT_REPO_REMOTE_READS",
+          "x-pin-flags": [
+            "--repo-remote-reads"
+          ],
+          "x-pin-layers": [
+            "global",
+            "env",
+            "cli"
+          ],
+          "x-pin-merge": "last"
+        }
+      },
+      "type": "object"
+    },
     "Verbosity": {
       "enum": [
         "quiet",
@@ -539,6 +567,9 @@
         "cli"
       ],
       "x-pin-merge": "last"
+    },
+    "repo-remote-reads": {
+      "$ref": "#/$defs/RepoRemoteReadsTable"
     },
     "summary": {
       "default": true,

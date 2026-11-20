@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use clap::{ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use pin_core::keys::{self, Dflt, Kind};
 use pin_core::plugin::ImagePaths;
+use pin_core::policy::remote_gate::GateMode;
 use pin_core::policy::{Settings, Style, What, Where, Whose};
 
 use crate::config::repo;
@@ -107,6 +108,15 @@ pub struct Opts {
     pub own_path_api: bool,
     #[arg(long, global = true, overrides_with = "own_path_api")]
     pub no_own_path_api: bool,
+    /// `repo-remote-reads.mode` (P §9.10): the value is checked by clap
+    /// against the four words.
+    #[arg(
+        long,
+        global = true,
+        value_name = "MODE",
+        value_parser = clap::builder::PossibleValuesParser::new(GateMode::NAMES)
+    )]
+    pub repo_remote_reads: Option<String>,
     // The numeric flags are text, parsed in [`layer`]: clap would quote
     // a bad value in its error (decision 20, security review L1).
     #[arg(long, global = true, value_name = "N")]
@@ -356,6 +366,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         update: pair(o.update, o.no_update),
         update_major: pair(o.update_major, o.no_update_major),
         own_path_api: pair(o.own_path_api, o.no_own_path_api),
+        repo_remote_reads: o.repo_remote_reads.as_deref().and_then(GateMode::parse),
         min_age_days: int_flag("--min-age-days", &o.min_age_days)?,
         accept_moved: flag(o.accept_moved),
         concurrency: int_flag("--concurrency", &o.concurrency)?,

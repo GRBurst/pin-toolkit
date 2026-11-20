@@ -10,6 +10,7 @@ use pin_core::diag::Level;
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
+use pin_core::policy::remote_gate::GateMode;
 use pin_core::policy::{
     PathPrefix, Policy, RegistryPrefix, RemoteReads, Rule, Settings, Style, Subject, What, Where,
     Whose,
@@ -138,6 +139,8 @@ pub struct Layer {
     pub trust_gitlab_registry: Option<bool>,
     /// `own-path-api` (every layer; P §9.9).
     pub own_path_api: Option<bool>,
+    /// `repo-remote-reads.mode` (global, env, CLI; P §9.10, D250).
+    pub repo_remote_reads: Option<GateMode>,
     pub dry_run: Option<bool>,
     pub check: Option<bool>,
     pub only: Option<Vec<String>>,
@@ -271,6 +274,9 @@ pub struct Effective {
     /// `own-path-api`: ask the projects API for the derived own registry
     /// path (P §9.9, §11.2 step 3).
     pub own_path_api: bool,
+    /// `repo-remote-reads.mode`: what a repository's own remote-read
+    /// switches get (P §9.10, D250).
+    pub repo_remote_reads: GateMode,
     /// `dry_run ∨ check`.
     pub dry_run: bool,
     pub check: bool,
@@ -356,6 +362,7 @@ impl Effective {
                 .trust_gitlab_registry
                 .unwrap_or(defaults::TRUST_GITLAB_REGISTRY),
             own_path_api: acc.own_path_api.unwrap_or(defaults::OWN_PATH_API),
+            repo_remote_reads: acc.repo_remote_reads.unwrap_or(defaults::REPO_REMOTE_READS),
             dry_run: acc.dry_run.unwrap_or(false) || check,
             check,
             only: acc.only,
@@ -548,6 +555,7 @@ impl Layer {
             .extend(h.trusted_registries.iter().cloned());
         over(&mut self.trust_gitlab_registry, &h.trust_gitlab_registry);
         over(&mut self.own_path_api, &h.own_path_api);
+        over(&mut self.repo_remote_reads, &h.repo_remote_reads);
         over(&mut self.dry_run, &h.dry_run);
         over(&mut self.check, &h.check);
         over(&mut self.only, &h.only);
@@ -1684,6 +1692,18 @@ mod tests {
                 want: |k| k.is_some_and(b).to_string(),
             },
             Field {
+                name: keys::name::REPO_REMOTE_READS_MODE,
+                set: |l, k| {
+                    l.repo_remote_reads =
+                        Some([GateMode::Ask, GateMode::AskOnce, GateMode::Deny][k % 3])
+                },
+                get: |e| e.repo_remote_reads.as_str().to_string(),
+                want: |k| {
+                    k.map_or("allow", |k| ["ask", "ask-once", "deny"][k % 3])
+                        .to_string()
+                },
+            },
+            Field {
                 name: keys::name::JSON,
                 set: |l, k| l.json = Some(b(k)),
                 get: |e| e.json.to_string(),
@@ -2065,6 +2085,7 @@ mod tests {
             ("trusted-registries", Concat),
             ("trust-gitlab-registry", Last),
             ("own-path-api", Last),
+            ("repo-remote-reads.mode", Last),
             ("pin.own", Replace),
             ("pin.rules", Concat),
             ("moved-tags.git-exact", Last),

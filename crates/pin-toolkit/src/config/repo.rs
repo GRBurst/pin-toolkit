@@ -1025,6 +1025,7 @@ rules = [
                 "hosts",
                 "json",
                 "limits",
+                "repo-remote-reads",
                 "trust-gitlab-registry",
                 "trusted-registries",
                 "verbosity",

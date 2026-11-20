@@ -48,7 +48,7 @@ Acceptance: every row of §D runs under the check §E names, and every §E plant
 
 ### Lane A — config surface (∥ Lane B; worktree `.worktrees/mr-a`)
 
-- [ ] M-R.T9: key `repo-remote-reads.mode` end to end (P §9.10 table, §12.1, P §17 exception rows; §F.9; D250, D260): adds
+- [x] M-R.T9: key `repo-remote-reads.mode` end to end (P §9.10 table, §12.1, P §17 exception rows; §F.9; D250, D260): adds
   - keys.rs: `name::REPO_REMOTE_READS_MODE = "repo-remote-reads.mode"`. The row is `Kind::Enum(GateMode::NAMES)`, `Dflt::Str("allow")`, layers GEC, `Class::Trust`, env `PIN_TOOLKIT_REPO_REMOTE_READS` (an `ENV_EXCEPTIONS` row), flags `["--repo-remote-reads"]` (a `FLAG_EXCEPTIONS` row). Its doc lists the four modes, says a repository's config may turn remote reads on and that `allow` is the default, and names README "Remote reads" (§12.1).
   - defaults.rs: `REPO_REMOTE_READS: GateMode = GateMode::Allow` and the `Dflt` row.
   - config/mod.rs: `Layer.repo_remote_reads: Option<GateMode>`, `Effective.repo_remote_reads: GateMode`, fold with `over`.

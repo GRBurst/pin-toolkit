@@ -2188,3 +2188,71 @@ async fn summary_env_rejects_bad_values() {
         out.stderr
     );
 }
+
+/// PT-C26 (M-R.T9, P §9.10, D250): `repo-remote-reads.mode` folds default <
+/// global < env < CLI, shown with its origin; a bad env value is exit 2
+/// and does not echo the value.
+#[tokio::test]
+async fn repo_remote_reads_mode_layers() {
+    let show = ["pin-toolkit", "config", "show", "--origin"];
+    let line = |out: &pin_toolkit::Output| show_line(out, "repo-remote-reads.mode");
+    let root = repo("repo-remote-reads-mode");
+    let out = run_in(&root, &show, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let want = "repo-remote-reads.mode = \"allow\"  # default";
+    assert_eq!(line(&out).as_deref(), Some(want));
+    let xdg = global_file(&root, "version = 1\n[repo-remote-reads]\nmode = \"ask\"\n");
+    let out = run_in(&root, &show, &[("XDG_CONFIG_HOME", xdg.as_str())]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let want = "repo-remote-reads.mode = \"ask\"  # global";
+    assert_eq!(line(&out).as_deref(), Some(want));
+    let deny = ("PIN_TOOLKIT_REPO_REMOTE_READS", "deny");
+    let out = run_in(&root, &show, &[("XDG_CONFIG_HOME", xdg.as_str()), deny]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        line(&out).as_deref(),
+        Some("repo-remote-reads.mode = \"deny\"  # env"),
+        "env over global"
+    );
+    let flag = [&show[..], &["--repo-remote-reads", "ask-once"]].concat();
+    let out = run_in(&root, &flag, &[("XDG_CONFIG_HOME", xdg.as_str()), deny]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        line(&out).as_deref(),
+        Some("repo-remote-reads.mode = \"ask-once\"  # cli"),
+        "CLI over env"
+    );
+    let bad = ("PIN_TOOLKIT_REPO_REMOTE_READS", "maybe");
+    let out = run_in(&root, &show, &[bad]).await;
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    assert!(
+        out.stderr.contains("PIN_TOOLKIT_REPO_REMOTE_READS"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("maybe"), "{}", out.stderr);
+}
+
+/// PT-C26 (M-R.T9, guard): `[repo-remote-reads]` in the repository file
+/// is a global-only key: exit 2, the repository file named, in the
+/// repository file and in `--config F`.
+#[tokio::test]
+async fn repo_file_refuses_repo_remote_reads() {
+    let text = "version = 1\n[repo-remote-reads]\nmode = \"allow\"\n";
+    let want = "`repo-remote-reads` is a global-only key; it is not allowed in a repository config";
+    let root = repo("repo-remote-reads-refused");
+    write(&root, ".pin-toolkit.toml", text);
+    let out = run_in(&root, &["pin-toolkit", "config", "show"], &[]).await;
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    assert!(out.stderr.contains(want), "{}", out.stderr);
+    assert!(out.stderr.contains(".pin-toolkit.toml"), "{}", out.stderr);
+    write(&root, "other.toml", text);
+    let out = run_in(
+        &root,
+        &["pin-toolkit", "--config", "other.toml", "config", "show"],
+        &[],
+    )
+    .await;
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    assert!(out.stderr.contains(want), "{}", out.stderr);
+}
