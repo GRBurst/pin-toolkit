@@ -174,7 +174,8 @@ cargo install --locked --git https://github.com/GRBurst/pin-toolkit pin-toolkit
 2. Write the pins with `pin-toolkit`, then review them with `git diff`.
 3. In CI, fail while anything would still change: `pin-toolkit --check`
    (exit `1`; see [CI image](#ci-image)).
-4. Optional: a `.pin-toolkit.toml` at the project root (the git root) narrows
+4. Optional: a `.pin-toolkit.toml` at the project root (the git root, or the
+   loose folder; see [Projects](#projects)) narrows
    or extends what is pinned (see [Configuration](#configuration)):
 
    ```toml
@@ -190,8 +191,8 @@ cargo install --locked --git https://github.com/GRBurst/pin-toolkit pin-toolkit
    [Debugging](#debugging---debug)).
 
 Report paths are relative to the current directory. `files` globs and
-`.pin-toolkit.toml` itself are relative to the project root (the git root of
-the repository that holds the file, see [Projects](#projects)), wherever you
+`.pin-toolkit.toml` itself are relative to the project root (the project that
+holds the file, see [Projects](#projects)), wherever you
 run pin-toolkit; `ignore` patterns match references, not paths, so they do
 not depend on where you run it either.
 
@@ -420,10 +421,15 @@ each by its own rules:
 - **Config errors are per project.** A project's own `.pin-toolkit.toml`
   that cannot be read, parsed or validated skips that project only: stderr
   names the file once (`pin-toolkit: b/.pin-toolkit.toml: …`, never a
-  value), the other projects run, their rows are printed (the empty report
-  when there are none) and the run exits `2`. In `--json` the error is listed
+  value), the other projects run, their rows are printed and the run exits `2`
+  (with no rows, the empty report is printed). In `--json` the error is listed
   under the first reported plugin's `errors` (no `line`) and the project
-  appears in `projects` with a zero summary. This holds for a nested clone or
+  appears in `projects` with a zero summary. Exception: when no plugin is
+  enabled in the reported projects (the start project's plugins, or the
+  run's when the start project's own config is broken, and no project with a
+  routed file adds one), the error has no plugin to be listed under; then
+  stderr names the file, the run stops with exit `2`, and stdout is empty,
+  as for a fatal error. This holds for a nested clone or
   submodule that holds no CI file too: a vendored repository whose
   `.pin-toolkit.toml` is broken or newer than this pin-toolkit (a `version`
   other than `1`) makes the run exit `2`. To skip the folder, list it in
@@ -652,10 +658,19 @@ now its own project too: its files follow its config (its guards, its
 errors), not the superproject's, and an explicit file uses its own project's
 config instead of the current repository's. Compare with
 `pin-toolkit --dry-run` before writing. Consequences (see
-[Projects](#projects)): a nested project's weaker guards warn, a broken
+[Projects](#projects)): a nested project's weaker guards warn, and a broken
 nested config exits `2` even when the clone holds no CI file (hide the
-folder with `.ignore`), and a config file you do not own outside a git
-repository is ignored.
+folder with `.ignore`).
+
+A `.pin-toolkit.toml` that neither you nor root own is ignored, with a
+warning (Unix). This holds in a loose folder and also inside a git
+repository whose `.git` entry neither you nor root own (a checkout another
+user made). A broken
+`.pin-toolkit.toml` of your own is no longer fatal: the run prints its
+report on stdout (with `--json` the full report, the error under
+`plugins.<id>.errors`) and exits `2`; before, stdout was empty. JSON gains
+`projects`, and with more than one project the human report gains one
+`project {root}: {summary}` line per project.
 
 ## Configuration
 
@@ -970,7 +985,7 @@ R repo file, E environment, C command line.
 | `moved-tags.accept` | bool | false | C | — | `--accept-moved` | last | P |
 | `verbosity` | default\|verbose | `default` | E C | `PIN_TOOLKIT_VERBOSITY` | `--verbose` | last | - |
 | `debug` | bool | false | E C | `PIN_TOOLKIT_DEBUG` | `--debug` | last | L |
-| `config.repo-file` | path | .pin-toolkit.toml at the git root | E C | `PIN_TOOLKIT_CONFIG` | `--config` | last | T |
+| `config.repo-file` | path | .pin-toolkit.toml at each project root | E C | `PIN_TOOLKIT_CONFIG` | `--config` | last | T |
 | `config.global-file` | path | $XDG_CONFIG_HOME/pin-toolkit/config.toml | — | — | — | — | T |
 | `no-config` | bool | false | C | — | `--no-config` | — | - |
 | `only` | plugin ids | — | E C | `PIN_TOOLKIT_ONLY` | `--only` | last | - |

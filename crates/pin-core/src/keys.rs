@@ -690,7 +690,7 @@ pub static KEYS: &[Key] = &[
     Key::new(
         name::CONFIG_REPO_FILE,
         Kind::Path,
-        Dflt::Doc(".pin-toolkit.toml at the git root"),
+        Dflt::Doc(".pin-toolkit.toml at each project root"),
         E.or(C),
         "Repository config file",
     )
