@@ -600,6 +600,11 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    /// `v` parsed as `image-paths` (valid by construction).
+    fn parsed(v: &[&str]) -> pin_core::plugin::ImagePaths {
+        pin_core::plugin::ImagePaths::parse_all(v.iter().copied()).unwrap()
+    }
+
     fn with_plugin(id: &str, pl: PluginLayer) -> Loaded {
         let layer = Layer {
             plugins: [(id.to_string(), pl)].into(),
@@ -1125,6 +1130,7 @@ mod tests {
             "gitlab-ci",
             PluginLayer {
                 image_paths: strings(&["spec.inputs.image.default"]),
+                image_paths_parsed: parsed(&["spec.inputs.image.default"]),
                 ..PluginLayer::default()
             },
         );
@@ -1132,6 +1138,7 @@ mod tests {
             "gitlab-ci",
             PluginLayer {
                 image_paths: strings(&["include.*.inputs.image"]),
+                image_paths_parsed: parsed(&["include.*.inputs.image"]),
                 ..PluginLayer::default()
             },
         );
@@ -1248,6 +1255,7 @@ mod tests {
                     kinds: [("image".to_string(), false)].into(),
                     gitlab_hosts: Some(strings(&["gitlab.example.com"])),
                     image_paths: strings(&["spec.inputs.image.default"]),
+                    image_paths_parsed: parsed(&["spec.inputs.image.default"]),
                     tag_digest: None,
                     options: None,
                 },

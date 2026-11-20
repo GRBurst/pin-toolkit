@@ -190,6 +190,38 @@ impl ImagePaths {
     }
 }
 
+// M-C.T16: folding the parsed `image-paths` of the config layers.
+impl ImagePaths {
+    /// Append `other`'s entries not already here, in order (the
+    /// concatenate-and-deduplicate rule of the `image-paths` strings).
+    pub fn extend(&mut self, other: &ImagePaths) {
+        for p in &other.0 {
+            if !self.0.contains(p) {
+                self.0.push(p.clone());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod image_paths_extend_tests {
+    use super::ImagePaths;
+
+    fn paths(p: &[&str]) -> ImagePaths {
+        ImagePaths::parse_all(p.iter().copied()).unwrap()
+    }
+
+    #[test]
+    fn image_paths_extend_dedups_in_order() {
+        let mut a = paths(&["a.b", "c.*"]);
+        a.extend(&paths(&["c.*", "d", "a.b", "e"]));
+        assert_eq!(a, paths(&["a.b", "c.*", "d", "e"]));
+        let mut empty = ImagePaths::default();
+        empty.extend(&paths(&["x", "x"]));
+        assert_eq!(empty, paths(&["x"]));
+    }
+}
+
 /// What one plugin plans in a file: the enabled kinds, the `ignore`
 /// patterns, the `image-paths` (M2) and the helm tag digest option (D143).
 /// No `Default` (review-1 N1): the default would be an empty

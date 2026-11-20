@@ -357,13 +357,11 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         ..Layer::default()
     };
     if !o.image_path.is_empty() {
-        ImagePaths::parse_all(o.image_path.iter().map(String::as_str))
+        let parsed = ImagePaths::parse_all(o.image_path.iter().map(String::as_str))
             .map_err(|e| Fatal(format!("--image-path: {e}")))?;
-        layer
-            .plugins
-            .entry("gitlab-ci".into())
-            .or_default()
-            .image_paths = o.image_path.clone();
+        let pl = layer.plugins.entry("gitlab-ci".into()).or_default();
+        pl.image_paths = o.image_path.clone();
+        pl.image_paths_parsed = parsed;
     }
     for v in &o.kind {
         let (id, kind, on) = parse_kind(v)?;
@@ -671,6 +669,7 @@ mod tests {
                         "gitlab-ci".to_string(),
                         PluginLayer {
                             image_paths: vec!["c.*".to_string()],
+                            image_paths_parsed: ImagePaths::parse_all(["c.*"]).unwrap(),
                             ..PluginLayer::default()
                         },
                     )]

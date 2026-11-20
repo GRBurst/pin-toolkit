@@ -246,7 +246,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         for (i, h) in t.gitlab_hosts.iter().flatten().enumerate() {
             value::host(&format!("plugins.gitlab-ci.gitlab-hosts[{i}]"), h).map_err(fatal)?;
         }
-        ImagePaths::parse_all(t.image_paths.iter().map(String::as_str))
+        let image_paths_parsed = ImagePaths::parse_all(t.image_paths.iter().map(String::as_str))
             .map_err(|e| fatal(format!("plugins.gitlab-ci.image-paths: {e}")))?;
         let pl = PluginLayer {
             run: t.run,
@@ -255,6 +255,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             kinds: t.kinds,
             gitlab_hosts: t.gitlab_hosts,
             image_paths: t.image_paths,
+            image_paths_parsed,
             tag_digest: None,
             options: None,
         };
@@ -278,6 +279,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             kinds: t.kinds,
             gitlab_hosts: None,
             image_paths: Vec::new(),
+            image_paths_parsed: ImagePaths::default(),
             tag_digest: t.values.and_then(|v| v.tag_digest),
             options,
         };
@@ -291,6 +293,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             kinds: t.kinds,
             gitlab_hosts: None,
             image_paths: Vec::new(),
+            image_paths_parsed: ImagePaths::default(),
             tag_digest: None,
             options: None,
         };
@@ -405,6 +408,7 @@ kinds = { action = true, docker-action = true, container = true }
                 ])),
                 ignore: strings(&["registry.example.com/legacy/*"]),
                 image_paths: Vec::new(),
+                image_paths_parsed: ImagePaths::default(),
                 kinds: kinds(&["image", "service", "component", "include", "helm-oci"]),
                 gitlab_hosts: Some(strings(&["gitlab.com", "gitlab.example.com"])),
                 tag_digest: None,

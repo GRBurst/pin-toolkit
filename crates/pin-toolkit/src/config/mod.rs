@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
+use pin_core::plugin::ImagePaths;
 use pin_core::report::ErrorEntry;
 use pin_core::run::{AgePolicy, Limits, ResolverEnv, Undated, UpdatePolicy};
 use pin_core::term::escape;
@@ -127,8 +128,12 @@ pub struct PluginLayer {
     pub kinds: BTreeMap<String, bool>,
     /// gitlab-ci: hosts to resolve (replaces lower layers' lists).
     pub gitlab_hosts: Option<Vec<String>>,
-    /// gitlab-ci: `image-paths` (design §4), concatenated, de-duplicated.
+    /// gitlab-ci: `image-paths` (design §4), concatenated, de-duplicated;
+    /// the text `config show` prints.
     pub image_paths: Vec<String>,
+    /// `image_paths` parsed where the layer is built (P §17 item 33):
+    /// an invalid path never reaches a selection.
+    pub image_paths_parsed: ImagePaths,
     /// helm: [`keys::name::HELM_VALUES_TAG_DIGEST`] (D142); a higher layer wins.
     pub tag_digest: Option<bool>,
     /// Plugin options without a toolkit field (helm `aliases`): validated,
@@ -348,6 +353,7 @@ impl PluginLayer {
                 self.image_paths.push(p.clone());
             }
         }
+        self.image_paths_parsed.extend(&h.image_paths_parsed);
         self.kinds
             .extend(h.kinds.iter().map(|(k, on)| (k.clone(), *on)));
         over(&mut self.gitlab_hosts, &h.gitlab_hosts);
@@ -1732,7 +1738,11 @@ mod tests {
             },
             Coll {
                 name: keys::name::GITLAB_CI_IMAGE_PATHS,
-                set: |l, items| pl(l, "gitlab-ci").image_paths = strings(items),
+                set: |l, items| {
+                    let p = pl(l, "gitlab-ci");
+                    p.image_paths = strings(items);
+                    p.image_paths_parsed = ImagePaths::parse_all(items.iter().copied()).unwrap();
+                },
                 get: |e| e.plugins["gitlab-ci"].image_paths.clone(),
             },
             Coll {
