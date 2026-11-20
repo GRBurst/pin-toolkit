@@ -11,6 +11,7 @@ mod export;
 pub mod known;
 mod projects;
 pub mod show;
+mod state;
 mod stderr;
 pub mod walk;
 

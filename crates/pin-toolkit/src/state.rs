@@ -1,0 +1,373 @@
+//! The remembered remote-read answers (P §9.10 "State file", D252, D253):
+//! `$XDG_STATE_HOME/pin-toolkit/remote-reads.toml`, written by the tool
+//! after a prompt's `a`/`v` and by `state prune`, never in the global
+//! config. Its entries are validated with the global lists' rules
+//! (pin-core `parse_remembered`, D270).
+
+use pin_core::policy::remote_gate::{Answer, EntryErr, Remembered, parse_remembered};
+use serde::Deserialize;
+
+use crate::config::toml_error;
+use crate::export::toml_str;
+
+/// The parsed state file: its entries, one per identity, in file order.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StateFile {
+    pub entries: Vec<Remembered>,
+}
+
+/// `text` as a state file: `version = 1` and `[[repository]]` tables
+/// (`root`, `origin`, `answer`, `reads`, `hosts`, `date`; no other key),
+/// each entry valid (D270) and no identity twice. The reason names the
+/// entry and field, never a value (K D125); TOML errors are redacted
+/// (`config::toml_error`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn parse(text: &str) -> Result<StateFile, String> {
+    // The version first, so another version's layout is reported as such.
+    let table: toml::Table = toml::from_str(text).map_err(|e| toml_error(&e, text))?;
+    if table.get("version").and_then(toml::Value::as_integer) != Some(1) {
+        return Err("expected version = 1".to_string());
+    }
+    let raw: StateToml = toml::from_str(text).map_err(|e| toml_error(&e, text))?;
+    let mut entries: Vec<Remembered> = Vec::with_capacity(raw.repository.len());
+    for (i, r) in raw.repository.iter().enumerate() {
+        let answer = match r.answer {
+            AnswerToml::Always => Answer::Always,
+            AnswerToml::Never => Answer::Never,
+        };
+        let (reads, hosts) = (r.reads.as_deref(), r.hosts.as_deref());
+        let m = parse_remembered(&r.root, &r.origin, answer, reads, hosts, &r.date)
+            .map_err(|e| format!("invalid entry {i} ({})", field(e)))?;
+        if entries.iter().any(|x| x.id == m.id) {
+            return Err(format!("invalid entry {i} (duplicate root and origin)"));
+        }
+        entries.push(m);
+    }
+    Ok(StateFile { entries })
+}
+
+/// The file's layout (F.16).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateToml {
+    #[serde(rename = "version")]
+    _version: i64,
+    #[serde(default)]
+    repository: Vec<RepoToml>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepoToml {
+    root: String,
+    origin: String,
+    answer: AnswerToml,
+    reads: Option<Vec<String>>,
+    hosts: Option<Vec<String>>,
+    date: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum AnswerToml {
+    Always,
+    Never,
+}
+
+/// The field an [`EntryErr`] names, without its value; indices count
+/// from 0 like every `[i]` in a config error.
+fn field(e: EntryErr) -> String {
+    match e {
+        EntryErr::Root => "root".to_string(),
+        EntryErr::Origin => "origin".to_string(),
+        EntryErr::ReadsEmpty => "reads: empty".to_string(),
+        EntryErr::Read(j) => format!("reads[{j}]"),
+        EntryErr::ReadsDuplicate => "reads: duplicate".to_string(),
+        EntryErr::HostsEmpty => "hosts: empty".to_string(),
+        EntryErr::Host(j) => format!("hosts[{j}]"),
+        EntryErr::NeverLists => "reads or hosts on a never answer".to_string(),
+        EntryErr::Date => "date".to_string(),
+    }
+}
+
+/// The file text: two header comments, `version = 1`, the entries sorted
+/// by (root, origin), every string through `export::toml_str`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn render(file: &StateFile) -> String {
+    let mut entries: Vec<&Remembered> = file.entries.iter().collect();
+    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut out = String::from(
+        "# Written by pin-toolkit (repo-remote-reads mode = \"ask-once\").\n\
+         # Delete an entry, or this file, to be asked again.\n\
+         version = 1\n",
+    );
+    for m in entries {
+        out.push_str("\n[[repository]]\n");
+        out.push_str(&format!(
+            "root = {}\n",
+            toml_str(&m.id.root.to_string_lossy())
+        ));
+        out.push_str(&format!("origin = {}\n", toml_str(&m.id.origin)));
+        let answer = match m.answer {
+            Answer::Always => "always",
+            Answer::Never => "never",
+        };
+        out.push_str(&format!("answer = \"{answer}\"\n"));
+        if m.answer == Answer::Always {
+            out.push_str(&format!("reads = {}\n", toml_list(&m.reads)));
+            out.push_str(&format!("hosts = {}\n", toml_list(&m.hosts)));
+        }
+        out.push_str(&format!("date = {}\n", toml_str(&m.date)));
+    }
+    out
+}
+
+/// `["a", "b"]`.
+fn toml_list(items: &[String]) -> String {
+    let items: Vec<String> = items.iter().map(|s| toml_str(s)).collect();
+    format!("[{}]", items.join(", "))
+}
+
+impl StateFile {
+    /// Replace the entry of `m`'s identity, or add `m`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn upsert(&mut self, m: Remembered) {
+        match self.entries.iter_mut().find(|x| x.id == m.id) {
+            Some(x) => *x = m,
+            None => self.entries.push(m),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::tests::TRICKY_ROOTS;
+    use pin_core::policy::remote_gate::{Answer, Identity};
+
+    fn remembered(answer: Answer, root: &str, origin: &str, hosts: &[&str]) -> Remembered {
+        let always = answer == Answer::Always;
+        let list = |v: Vec<String>| if always { v } else { vec![] };
+        Remembered {
+            id: Identity::new(root.into(), origin.to_string()).unwrap(),
+            answer,
+            reads: list(vec!["own-path-api".to_string()]),
+            hosts: list(hosts.iter().map(|h| h.to_string()).collect()),
+            date: "2026-11-21".to_string(),
+        }
+    }
+
+    /// TRICKY roots, alternately `always` and `never`, a `never` without
+    /// origin; not sorted.
+    fn tricky_file() -> StateFile {
+        let mut entries: Vec<Remembered> = TRICKY_ROOTS
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let answer = if i % 2 == 0 {
+                    Answer::Always
+                } else {
+                    Answer::Never
+                };
+                let hosts = ["gitlab.example.com", "h2.example:8443"];
+                remembered(answer, r, "gitlab.example.com/g/a", &hosts)
+            })
+            .collect();
+        entries.push(remembered(Answer::Never, "/home/u/loose", "", &[]));
+        entries.push(remembered(
+            Answer::Always,
+            "/home/u/b",
+            "gitlab.example.com:8443/g/b",
+            &["gitlab.example.com:8443"],
+        ));
+        StateFile { entries }
+    }
+
+    #[test]
+    fn state_round_trip() {
+        let f = tricky_file();
+        let mut want = f.clone();
+        want.entries.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_ne!(f, want, "the fixture must start unsorted");
+        let text = render(&f);
+        let back = parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(back, want, "{text}");
+        assert_eq!(render(&back), text);
+        // Subsets of the fixture too (one entry, none).
+        for n in [0, 1, 2] {
+            let part = StateFile {
+                entries: want.entries[..n].to_vec(),
+            };
+            assert_eq!(parse(&render(&part)), Ok(part.clone()), "{n}");
+        }
+    }
+
+    #[test]
+    fn state_render_format() {
+        let f = StateFile {
+            entries: vec![
+                remembered(
+                    Answer::Never,
+                    "/home/u/projects/stranger",
+                    "gitlab.com/someone/stranger",
+                    &[],
+                ),
+                remembered(
+                    Answer::Always,
+                    "/home/u/projects/app",
+                    "gitlab.example.com/group/app",
+                    &["gitlab.example.com"],
+                ),
+            ],
+        };
+        let want = "# Written by pin-toolkit (repo-remote-reads mode = \"ask-once\").\n\
+            # Delete an entry, or this file, to be asked again.\n\
+            version = 1\n\
+            \n\
+            [[repository]]\n\
+            root = \"/home/u/projects/app\"\n\
+            origin = \"gitlab.example.com/group/app\"\n\
+            answer = \"always\"\n\
+            reads = [\"own-path-api\"]\n\
+            hosts = [\"gitlab.example.com\"]\n\
+            date = \"2026-11-21\"\n\
+            \n\
+            [[repository]]\n\
+            root = \"/home/u/projects/stranger\"\n\
+            origin = \"gitlab.com/someone/stranger\"\n\
+            answer = \"never\"\n\
+            date = \"2026-11-21\"\n";
+        assert_eq!(render(&f), want);
+    }
+
+    const HEAD: &str = "version = 1\n[[repository]]\n";
+    const ALWAYS: &str = "root = \"/home/u/a\"\norigin = \"gitlab.example.com/g/a\"\n\
+        answer = \"always\"\nreads = [\"own-path-api\"]\nhosts = [\"gitlab.example.com\"]\n\
+        date = \"2026-11-21\"\n";
+
+    #[test]
+    fn state_rejects() {
+        let valid = format!("{HEAD}{ALWAYS}");
+        assert!(parse(&valid).is_ok(), "the base row must parse");
+        let rows: &[(&str, String, &str)] = &[
+            (
+                "version 2",
+                valid.replace("version = 1", "version = 2"),
+                "version",
+            ),
+            ("no version", valid.replace("version = 1\n", ""), "version"),
+            (
+                "answer maybe",
+                valid.replace("\"always\"", "\"maybe\""),
+                "unknown variant",
+            ),
+            (
+                "unknown key",
+                format!("{valid}colour = \"red\"\n"),
+                "colour",
+            ),
+            ("unknown top key", format!("extra = 1\n{valid}"), "extra"),
+            (
+                "origin with @",
+                valid.replace(
+                    "\"gitlab.example.com/g/a\"",
+                    "\"u:tok@gitlab.example.com/g/a\"",
+                ),
+                "invalid entry 0 (origin)",
+            ),
+            (
+                "relative root",
+                valid.replace("/home/u/a", "home/u/a"),
+                "invalid entry 0 (root)",
+            ),
+            (
+                "duplicate identity",
+                format!("{valid}[[repository]]\n{ALWAYS}"),
+                "invalid entry 1 (duplicate root and origin)",
+            ),
+            (
+                "never with reads",
+                valid.replace("\"always\"", "\"never\""),
+                "invalid entry 0 (reads or hosts on a never answer)",
+            ),
+            (
+                "unknown read",
+                valid.replace("[\"own-path-api\"]", "[\"own-path-ap\"]"),
+                "invalid entry 0 (reads[0])",
+            ),
+            (
+                "control character in a host",
+                valid.replace("[\"gitlab.example.com\"]", "[\"h\\u001b.example\"]"),
+                "invalid entry 0 (hosts[0])",
+            ),
+            (
+                "invalid host",
+                valid.replace("[\"gitlab.example.com\"]", "[\"a b\"]"),
+                "invalid entry 0 (hosts[0])",
+            ),
+            (
+                "always with hosts = []",
+                valid.replace("[\"gitlab.example.com\"]", "[]"),
+                "invalid entry 0 (hosts: empty)",
+            ),
+            (
+                "always without reads",
+                valid.replace("reads = [\"own-path-api\"]\n", ""),
+                "invalid entry 0 (reads: empty)",
+            ),
+            (
+                "bad date",
+                valid.replace("2026-11-21", "2026-1-1"),
+                "invalid entry 0 (date)",
+            ),
+            ("not TOML", format!("{valid}root = \n"), "line 9"),
+            (
+                "raw control character",
+                valid.replace("/home/u/a", "/home/u/\u{1b}a"),
+                "line 3",
+            ),
+        ];
+        for (what, text, want) in rows {
+            let reason = parse(text).expect_err(what);
+            assert!(reason.contains(want), "{what}: {reason:?} lacks {want:?}");
+            for secret in ["maybe", "own-path-ap", "tok", "\u{1b}", "red"] {
+                assert!(
+                    !reason.contains(secret),
+                    "{what}: {reason:?} holds {secret:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn upsert_replaces() {
+        let mut f = StateFile::default();
+        let a = remembered(
+            Answer::Always,
+            "/home/u/a",
+            "gitlab.example.com/g/a",
+            &["h1.example"],
+        );
+        f.upsert(a.clone());
+        assert_eq!(f.entries, std::slice::from_ref(&a));
+        // The same identity: replaced (growth, or always -> never).
+        let grown = remembered(
+            Answer::Always,
+            "/home/u/a",
+            "gitlab.example.com/g/a",
+            &["h1.example", "h2.example"],
+        );
+        f.upsert(grown.clone());
+        assert_eq!(f.entries, std::slice::from_ref(&grown));
+        // Another origin at the same root, and another root: added.
+        let other_origin = remembered(Answer::Never, "/home/u/a", "", &[]);
+        let other_root = remembered(Answer::Never, "/home/u/b", "gitlab.example.com/g/a", &[]);
+        f.upsert(other_origin.clone());
+        f.upsert(other_root.clone());
+        assert_eq!(f.entries, [grown, other_origin.clone(), other_root.clone()]);
+        let never = remembered(Answer::Never, "/home/u/a", "gitlab.example.com/g/a", &[]);
+        f.upsert(never.clone());
+        assert_eq!(f.entries, [never, other_origin, other_root]);
+    }
+}
