@@ -180,6 +180,16 @@ pub fn repo_url(name: &str, v: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A concrete host of the [`PUBLIC_REGISTRIES`](pin_core::registry_host::PUBLIC_REGISTRIES)
+/// entry `p` for a hint: a wildcard entry names one of its hosts (T38 N2).
+fn example_host(p: &str) -> String {
+    match p {
+        "*.gcr.io" => "eu.gcr.io".into(),
+        "*.pkg.dev" => "europe-docker.pkg.dev".into(),
+        _ => p.replace('*', "registry"),
+    }
+}
+
 /// Registry prefix entries `host[:port][/path]` (P §11.2, D202), each
 /// through [`RegistryPrefix::parse_entry`]; a message names `{name}[{i}]`
 /// and the expected form or the matched public registry, never the entry.
@@ -191,7 +201,8 @@ pub fn registry_prefixes(name: &str, entries: &[String]) -> Result<Vec<RegistryP
             }
             EntryError::WholePublic(p) => format!(
                 "{name}[{i}] would trust a whole public registry ({p}); \
-                 name a path (e.g. {p}/myorg)"
+                 name a path (e.g. {}/myorg)",
+                example_host(p)
             ),
         })
     };
@@ -202,6 +213,22 @@ pub fn registry_prefixes(name: &str, entries: &[String]) -> Result<Vec<RegistryP
 mod tests {
     use super::*;
     use pin_core::keys::{KEYS, Kind};
+
+    /// T38 N2: the whole-public hint names a concrete host of the matched
+    /// constant, never a wildcard.
+    #[test]
+    fn whole_public_hint_is_concrete() {
+        use pin_core::registry_host::PUBLIC_REGISTRIES;
+        for c in PUBLIC_REGISTRIES {
+            let host = example_host(c);
+            assert!(!host.contains('*'), "{c}: {host}");
+            assert_eq!(public_match(&host), Some(*c), "{c}: {host}");
+        }
+        let msg = registry_prefixes("x", &["us-docker.pkg.dev".into()]).unwrap_err();
+        let want = "x[0] would trust a whole public registry (*.pkg.dev); name a path \
+                    (e.g. europe-docker.pkg.dev/myorg)";
+        assert_eq!(msg, want);
+    }
 
     const N: &str = "PIN_TOOLKIT_X";
 

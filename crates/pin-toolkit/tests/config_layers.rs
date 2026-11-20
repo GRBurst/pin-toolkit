@@ -1414,7 +1414,7 @@ async fn pin_own_config() {
         ),
         (
             "[\"registry.example.com/team\", \"eu.gcr.io\"]",
-            format!("pin.own[1] {public} (*.gcr.io); name a path (e.g. *.gcr.io/myorg)"),
+            format!("pin.own[1] {public} (*.gcr.io); name a path (e.g. eu.gcr.io/myorg)"),
         ),
         (
             "[\"https://x.example\"]",

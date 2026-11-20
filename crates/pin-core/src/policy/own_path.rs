@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use super::{ProjectPath, RegistryPrefix, RemoteReads};
 use crate::git::Remote;
-use crate::registry_host::{HostName, PUBLIC_GITLAB, PUBLIC_GITLAB_REGISTRY, host_key};
+use crate::registry_host::{
+    HostName, PUBLIC_GITLAB, PUBLIC_GITLAB_REGISTRY, host_key, public_match,
+};
 
 /// The GitLab CI variables the derivation reads (step 2), from the
 /// toolkit's env map: pin-core reads no environment. `CI_REGISTRY` is not
@@ -153,12 +155,24 @@ fn origin_key(origin: &Remote) -> String {
     }
 }
 
-/// A derived prefix is known only as a valid registry path (L11).
+/// A derived prefix is known only as a valid registry path (L11) on a
+/// registry that is not public ([`is_public_prefix`]; step 1's
+/// `registry.gitlab.com` is the one exception).
 fn known(prefix: String, from: &'static str) -> OwnPath {
     match RegistryPrefix::parse_entry(&prefix) {
+        Ok(p) if p.path.is_some() && from != PUBLIC_GITLAB && is_public_prefix(&p) => {
+            unknown(format!("{from} is a public registry"), true)
+        }
         Ok(prefix) if prefix.path.is_some() => OwnPath::Known { prefix, from },
         _ => unknown(format!("{from} is not a registry path"), true),
     }
+}
+
+/// `p` lies on a public registry host ([`public_match`]): never a derived
+/// own registry path, from CI variables, `[hosts] registry` or the
+/// projects API (T38 N1).
+pub fn is_public_prefix(p: &RegistryPrefix) -> bool {
+    public_match(&p.host).is_some()
 }
 
 fn unknown(reason: impl Into<String>, warn: bool) -> OwnPath {
@@ -316,6 +330,19 @@ mod tests {
             derive_own_path(&public_image),
             unknown("CI_REGISTRY_IMAGE is not a registry path", true)
         );
+
+        // T38 N1: a public registry with a path is not own either.
+        for public in ["docker.io/library/x", "ghcr.io/group/app", "eu.gcr.io/g/a"] {
+            let public_path = OwnPathInputs {
+                ci: ci("group/app", "gitlab.example.com", public),
+                ..inputs("https://gitlab.example.com/Group/App.git")
+            };
+            assert_eq!(
+                derive_own_path(&public_path),
+                unknown("CI_REGISTRY_IMAGE is a public registry", true),
+                "{public}"
+            );
+        }
 
         // L11: a non-public registry host without a path is no derived prefix
         // (it would make the whole host "ours").

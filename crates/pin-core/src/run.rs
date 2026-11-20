@@ -920,6 +920,9 @@ impl Ctx {
         match lookup {
             ProjectLookup::Prefix(s) => {
                 match RegistryPrefix::parse_entry(&s.to_ascii_lowercase()) {
+                    Ok(p) if p.path.is_some() && crate::policy::own_path::is_public_prefix(&p) => {
+                        unknown_line("the projects API returned a public registry".into(), true)
+                    }
                     Ok(p) if p.path.is_some() => known_line(p, "projects API"),
                     _ => unknown_line("the projects API returned an invalid path".into(), true),
                 }

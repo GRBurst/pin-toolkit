@@ -255,6 +255,21 @@ async fn derived_path_validated() {
         );
         assert_eq!(c.take_trust_lines(), warning(reason), "{answer}");
     }
+    // T38 N1: a path on a public registry is no own registry path.
+    for answer in ["docker.io/library/x", "registry.gitlab.com/g/p"] {
+        let server = fake(prefix(answer), 1).await;
+        let c = ctx(
+            inputs(ORIGIN, PRIMARY, &none),
+            PRIMARY,
+            &none,
+            &[(PRIMARY, &server)],
+            &[],
+        );
+        let reason = "the projects API returned a public registry";
+        let got = c.own_registry_path().await;
+        assert_eq!(got, Err(reason.to_string()), "{answer}");
+        assert_eq!(c.take_trust_lines(), warning(reason), "{answer}");
+    }
 }
 
 #[tokio::test]
