@@ -1222,6 +1222,18 @@ mod tests {
         }
     }
 
+    /// Final review N6 (VD61 hook): `absorb` appends the other report's
+    /// `orphans` in call order.
+    #[test]
+    fn absorb_merges_orphans() {
+        let mut a = Report::assemble(vec![], &[], vec![]);
+        a.orphans.push(("x.yml".into(), 1));
+        let mut b = Report::assemble(vec![], &[], vec![]);
+        b.orphans.push(("y.yml".into(), 2));
+        a.absorb(b);
+        assert_eq!(a.orphans, vec![("x.yml".into(), 1), ("y.yml".into(), 2)]);
+    }
+
     #[test]
     fn absorb_of_one_is_identity() {
         let files = g3();

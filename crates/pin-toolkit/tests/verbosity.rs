@@ -147,6 +147,8 @@ async fn verbose_notes() {
     let out = run_group(&g, &argv, &vars, |_| {}).await;
     let stderr = no_summary(&out.stderr);
     assert_eq!((out.code, stderr.as_str()), (0, want), "global verbose");
+    std::fs::remove_dir_all(g).unwrap();
+    std::fs::remove_dir_all(xdg).unwrap();
 }
 
 /// PT-V2 (PD27, D224): `-q` hides the `ok` and `skipped` rows of the human
@@ -838,8 +840,9 @@ async fn summary_off_equals_stripped() {
 
 /// PD26 (plan review L3): `--debug` overrides a global `verbosity = "quiet"`:
 /// the warning and the `-v`-only note (the D209 gitlab.com note) are printed,
-/// the debug lines are there, and stdout keeps its skipped rows (not the
-/// quiet filter); without debug the same run prints neither.
+/// and stdout keeps its skipped rows (not the quiet filter); without debug
+/// the same run prints neither. The fixture reaches no policy decision, so
+/// no `debug:` line is asserted (`debug_policy_lines` covers those).
 #[tokio::test]
 async fn debug_overrides_quiet() {
     let root = repo("verbosity-debug-quiet");
@@ -879,4 +882,5 @@ async fn debug_overrides_quiet() {
     let default = support::run_in(&root, &argv, &[("XDG_CONFIG_HOME", "/nonexistent")]).await;
     assert_eq!(out.stdout, default.stdout, "stdout as default");
     std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(xdg).unwrap();
 }

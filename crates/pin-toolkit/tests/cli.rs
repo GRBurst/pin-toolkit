@@ -1113,6 +1113,48 @@ async fn unknown_env_is_a_warning() {
     }
 }
 
+/// D225/D226 (final review L3): on the paths with no folded level
+/// (`config check`, `config schema`, a fatal before the fold) the command
+/// line alone sets the level: `-q` hides the warning, `--debug` wins over
+/// `-q`.
+#[tokio::test]
+async fn early_level_filters_prefold_output() {
+    let root = repo("cli-early-level");
+    write(&root, "ok.toml", "version = 1\n");
+    let warn = "pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_NOPE\n";
+    let vars = [("PIN_TOOLKIT_NOPE", "1")];
+    let out = run_in(
+        &root,
+        &["pin-toolkit", "-q", "config", "check", "ok.toml"],
+        &vars,
+    )
+    .await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "-q config check");
+    let fatal = [("PIN_TOOLKIT_NOPE", "1"), ("PIN_TOOLKIT_CONCURRENCY", "0")];
+    let out = run_in(&root, &["pin-toolkit", "-q"], &fatal).await;
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert_eq!(
+        out.stderr.lines().count(),
+        1,
+        "the fatal line only: {}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains(warn), "{}", out.stderr);
+    let out = run_in(
+        &root,
+        &["pin-toolkit", "--debug", "-q", "config", "schema"],
+        &vars,
+    )
+    .await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains(warn),
+        "debug wins over -q: {}",
+        out.stderr
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// D225 as amended by D235 (plan review L7): a fatal after the config fold
 /// renders the diagnostics at the folded level (here quiet: the fatal line
 /// only), a fatal before it at the command line's level.

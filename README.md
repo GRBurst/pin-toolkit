@@ -330,8 +330,10 @@ pinned: 0, ok: 0, updated: 2, skipped: 0, unresolved: 0
 
 Two streams carry output. **stdout** is the report (rows and totals, or
 `--json`); **stderr** carries notes, error lines, warnings and, with
-`--debug`, debug lines. The level only changes stderr: stdout and the exit
-code are the same at every level, and warnings never change the exit code.
+`--debug`, debug lines. The level changes stderr and, at `quiet`, which human
+rows stdout prints (`ok` and `skipped` rows are hidden). The `--json` stdout
+and the exit code are the same at every level, and warnings never change the
+exit code.
 
 | Level | Set by | stdout | stderr |
 |---|---|---|---|
@@ -392,7 +394,9 @@ Turn the block off with `--no-summary`, `PIN_TOOLKIT_SUMMARY=false` or
 `summary = false` (global file). Then the warnings alone are printed, after the
 error lines and once. `--summary` turns it on again (the last flag wins). The
 block is not printed by `config show`, `config check`, `config schema` or
-`plugins`, which print their warnings at the same level rules.
+`plugins`. `config show` and `plugins` filter their warnings by the level;
+`config check` and `config schema` read no configuration, so only `-q`, `-v`
+and `--debug` apply to them (not the environment or the global file).
 
 ### Aliases
 
@@ -638,8 +642,10 @@ JSON (`--json`, stdout), schema version 1:
   files exist. `projects` is always present, `[]` when nothing was found.
 - `warnings` is always present, `[]` when there is nothing to report. Each
   entry is `{"class", "file", "line", "message"}` with `file` and `line` only
-  when known; `class` is `config`, `trust`, `moved`, `follow` or `other`, and
-  `message` is the text without the `warning:` prefix. It lists the warnings
+  when known; `class` is `config`, `trust`, `moved` or `follow` (`other` is reserved and
+  not emitted today), and `message` is the text without the `warning:`
+  prefix. `message` is human-readable text, not a stable API (some texts come
+  from a library): match on `class`, `file` and `line`. It lists the warnings
   of stderr (same order, each once) and never notes or the summary. Quiet and
   `--no-summary` do not change it.
 - A `skipped` or `unresolved` row has `reason_class`, one of the ten classes
@@ -647,6 +653,10 @@ JSON (`--json`, stdout), schema version 1:
   `follow`, `error`, `shared`, `outside`, `unknown-value`, `frozen`, `policy`,
   `off`). Other rows have no `reason_class`. `reason` keeps its text. These
   keys are additive, so `schema_version` stays `1`.
+- The sets of `reason_class` and `warnings[].class` values are open: later
+  versions may add values. An existing value is never renamed or removed
+  without a bump of the report version. A consumer must treat a value it does
+  not know like `other`.
 - Per-file errors also go to **stderr**, in both modes:
   `pin-toolkit: {file}:{line}: {message}` or `pin-toolkit: {file}: {message}`.
 - Moved-tag warnings and (with `-v`) notes go to stderr too, in both
@@ -835,7 +845,7 @@ and [Report](#report)). What changes for an existing setup:
   with a warning, ends with the summary block on stderr. A script that reads
   stderr line by line can set `summary = false` or pass `--no-summary`.
 - **Prefixes.** The unknown-environment-variable line and the `plugin … not in
-  this build` lines are `warning:` lines (`note:` before). The notice that a
+  this build` lines are `warning:` lines (they had no prefix before). The notice that a
   plugin named by `--only` has `run = false` is a `warning:` line, printed
   only when no project ran that plugin.
 - **`--debug` shows the verbose notes** (the `debug` level is above `verbose`).
