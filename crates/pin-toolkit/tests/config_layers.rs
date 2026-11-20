@@ -1514,3 +1514,44 @@ async fn trust_gitlab_registry_layers() {
                 it is not allowed in a repository config\n";
     assert_eq!(got, (2, String::new(), want.to_string()));
 }
+
+/// M-C.T24 (PT-C22 config, P §9.9): `own-path-api` is off by default, in
+/// a CI job too; global < repo < env < CLI.
+#[tokio::test]
+async fn remote_switch_layers() {
+    let show = ["pin-toolkit", "config", "show", "--origin"];
+    let line = |out: &pin_toolkit::Output| show_line(out, "own-path-api");
+    let root = repo("own-path-api-default");
+    for vars in [&[][..], &[("CI", "true"), ("GITLAB_CI", "true")][..]] {
+        let out = run_in(&root, &show, vars).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let want = "own-path-api = false  # default";
+        assert_eq!(line(&out).as_deref(), Some(want), "{vars:?}");
+    }
+    let xdg = global_file(&root, "version = 1\nown-path-api = true\n");
+    let out = run_in(&root, &show, &[("XDG_CONFIG_HOME", xdg.as_str())]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let want = "own-path-api = true  # global";
+    assert_eq!(line(&out).as_deref(), Some(want));
+    let flag = [&show[..], &["--own-path-api"]].concat();
+    let out = run_in(&root, &flag, &[]).await;
+    assert_eq!(line(&out).as_deref(), Some("own-path-api = true  # cli"));
+    let on = ("PIN_TOOLKIT_OWN_PATH_API", "true");
+    let off = ("PIN_TOOLKIT_OWN_PATH_API", "false");
+    let out = run_in(&root, &show, &[on]).await;
+    assert_eq!(line(&out).as_deref(), Some("own-path-api = true  # env"));
+    let root = repo("own-path-api-repo");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\nown-path-api = true\n",
+    );
+    let out = run_in(&root, &show, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(line(&out).as_deref(), Some("own-path-api = true  # repo"));
+    let out = run_in(&root, &show, &[off]).await;
+    assert_eq!(line(&out).as_deref(), Some("own-path-api = false  # env"));
+    let no = [&show[..], &["--no-own-path-api"]].concat();
+    let out = run_in(&root, &no, &[on]).await;
+    assert_eq!(line(&out).as_deref(), Some("own-path-api = false  # cli"));
+}

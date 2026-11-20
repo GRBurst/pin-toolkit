@@ -103,6 +103,10 @@ pub struct Opts {
     pub update_major: bool,
     #[arg(long, global = true, overrides_with = "update_major")]
     pub no_update_major: bool,
+    #[arg(long, global = true, overrides_with = "no_own_path_api")]
+    pub own_path_api: bool,
+    #[arg(long, global = true, overrides_with = "own_path_api")]
+    pub no_own_path_api: bool,
     // The numeric flags are text, parsed in [`layer`]: clap would quote
     // a bad value in its error (decision 20, security review L1).
     #[arg(long, global = true, value_name = "N")]
@@ -341,6 +345,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
     let mut layer = Layer {
         update: pair(o.update, o.no_update),
         update_major: pair(o.update_major, o.no_update_major),
+        own_path_api: pair(o.own_path_api, o.no_own_path_api),
         min_age_days: int_flag("--min-age-days", &o.min_age_days)?,
         accept_moved: flag(o.accept_moved),
         concurrency: int_flag("--concurrency", &o.concurrency)?,
@@ -820,6 +825,7 @@ mod tests {
             [
                 name::JSON,
                 name::WALK_GITIGNORE,
+                name::OWN_PATH_API,
                 name::PIN_UPDATE,
                 name::PIN_UPDATE_MAJOR
             ]
@@ -830,6 +836,7 @@ mod tests {
                 match k.name {
                     name::JSON => l.json,
                     name::WALK_GITIGNORE => l.gitignore,
+                    name::OWN_PATH_API => l.own_path_api,
                     name::PIN_UPDATE => l.update,
                     name::PIN_UPDATE_MAJOR => l.update_major,
                     other => panic!("{other}: no layer field mapped"),

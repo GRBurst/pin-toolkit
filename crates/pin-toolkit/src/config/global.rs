@@ -100,6 +100,8 @@ struct GlobalFile {
     trusted_registries: Option<Vec<String>>,
     #[serde(rename = "trust-gitlab-registry")]
     trust_gitlab_registry: Option<bool>,
+    #[serde(rename = "own-path-api")]
+    own_path_api: Option<bool>,
 }
 
 /// The structure of the global file (`config schema --global`, D115).
@@ -228,6 +230,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         hosts,
         trusted_registries,
         trust_gitlab_registry: file.trust_gitlab_registry,
+        own_path_api: file.own_path_api,
         tag_list_pages: check("tag-list-pages", limits.tag_list_pages, MAX_TAG_LIST_PAGES)?,
         tag_list_mib: check("tag-list-mib", limits.tag_list_mib, MAX_LIMIT_MIB)?,
         response_mib: check("response-mib", limits.response_mib, MAX_LIMIT_MIB)?,

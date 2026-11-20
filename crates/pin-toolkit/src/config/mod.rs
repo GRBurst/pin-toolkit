@@ -122,6 +122,8 @@ pub struct Layer {
     pub trusted_registries: Vec<RegistryPrefix>,
     /// `trust-gitlab-registry` (global, env; P §11.4).
     pub trust_gitlab_registry: Option<bool>,
+    /// `own-path-api` (every layer; P §9.9).
+    pub own_path_api: Option<bool>,
     pub dry_run: Option<bool>,
     pub check: Option<bool>,
     pub only: Option<Vec<String>>,
@@ -248,6 +250,9 @@ pub struct Effective {
     /// `trust-gitlab-registry`: a self-managed GitLab's whole registry
     /// host is ours (P §11.4; never a public host).
     pub trust_gitlab_registry: bool,
+    /// `own-path-api`: ask the projects API for the derived own registry
+    /// path (P §9.9, §11.2 step 3).
+    pub own_path_api: bool,
     /// `dry_run ∨ check`.
     pub dry_run: bool,
     pub check: bool,
@@ -330,6 +335,7 @@ impl Effective {
             trust_gitlab_registry: acc
                 .trust_gitlab_registry
                 .unwrap_or(defaults::TRUST_GITLAB_REGISTRY),
+            own_path_api: acc.own_path_api.unwrap_or(defaults::OWN_PATH_API),
             dry_run: acc.dry_run.unwrap_or(false) || check,
             check,
             only: acc.only,
@@ -516,6 +522,7 @@ impl Layer {
         self.trusted_registries
             .extend(h.trusted_registries.iter().cloned());
         over(&mut self.trust_gitlab_registry, &h.trust_gitlab_registry);
+        over(&mut self.own_path_api, &h.own_path_api);
         over(&mut self.dry_run, &h.dry_run);
         over(&mut self.check, &h.check);
         over(&mut self.only, &h.only);
@@ -1469,6 +1476,12 @@ mod tests {
                 want: |k| k.is_some_and(b).to_string(),
             },
             Field {
+                name: keys::name::OWN_PATH_API,
+                set: |l, k| l.own_path_api = Some(b(k)),
+                get: |e| e.own_path_api.to_string(),
+                want: |k| k.is_some_and(b).to_string(),
+            },
+            Field {
                 name: keys::name::JSON,
                 set: |l, k| l.json = Some(b(k)),
                 get: |e| e.json.to_string(),
@@ -1820,6 +1833,7 @@ mod tests {
             ("pin.release-age-undated", Last),
             ("trusted-registries", Concat),
             ("trust-gitlab-registry", Last),
+            ("own-path-api", Last),
             ("pin.own", Replace),
             ("pin.rules", Concat),
             ("moved-tags.git-exact", Last),

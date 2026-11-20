@@ -113,6 +113,7 @@ in
           walk.gitignore = nullOpt lib.types.bool "Honour .gitignore while walking the repository (default true).";
           # The binary's `config check` validates each entry (D204).
           trusted-registries = nullOpt (lib.types.listOf lib.types.nonEmptyStr) "Registry prefixes `host[:port][/path]` that are ours: they may receive text from followed files and count as own (none by default; a whole public registry needs a path).";
+          own-path-api = nullOpt lib.types.bool "Ask the GitLab projects API for a project's own registry path when no offline step finds it (default false).";
           trust-gitlab-registry = nullOpt lib.types.bool "Trust the whole container registry host of a self-managed GitLab's derived own path, never a public one (default false).";
           limits = lib.mapAttrs
             (n: b: nullOpt (lib.types.ints.between (lib.elemAt b 0) (lib.elemAt b 1))
@@ -135,9 +136,9 @@ in
       description = ''
         The global configuration file `pin-toolkit/config.toml` (`version = 1`
         is added): `json`, `concurrency`, `gitlab-host`, `walk`,
-        `trusted-registries`, `trust-gitlab-registry`, `limits` (resource
-        caps) and `[hosts]`; the options are typed, unknown keys fail
-        evaluation.
+        `trusted-registries`, `trust-gitlab-registry`, `own-path-api`,
+        `limits` (resource caps) and `[hosts]`; the options are typed,
+        unknown keys fail evaluation.
         Environment-variable names only, never secret values (the Nix store is
         world-readable). Repository settings belong in `.pin-toolkit.toml`.
       '';

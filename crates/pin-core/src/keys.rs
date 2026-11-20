@@ -193,6 +193,7 @@ pub mod name {
     pub const HOSTS_CA_FILE: &str = "hosts.<host>.ca-file";
     pub const TRUSTED_REGISTRIES: &str = "trusted-registries";
     pub const TRUST_GITLAB_REGISTRY: &str = "trust-gitlab-registry";
+    pub const OWN_PATH_API: &str = "own-path-api";
     pub const PIN_STYLE: &str = "pin.style";
     pub const PIN_UPDATE: &str = "pin.update";
     pub const PIN_UPDATE_MAJOR: &str = "pin.update-major";
@@ -308,6 +309,7 @@ const C: Layers = Layers::CLI;
 const GEC: Layers = G.or(E).or(C);
 const GE: Layers = G.or(E);
 const REC: Layers = R.or(E).or(C);
+const GREC: Layers = G.or(R).or(E).or(C);
 const RE: Layers = R.or(E);
 const RC: Layers = R.or(C);
 
@@ -523,6 +525,17 @@ pub static KEYS: &[Key] = &[
     )
     .env("PIN_TOOLKIT_TRUST_GITLAB_REGISTRY")
     .class(Class::Trust),
+    // The doc is the flags' help; it names README "Remote reads" (P §9.9).
+    Key::new(
+        name::OWN_PATH_API,
+        Kind::Bool,
+        Dflt::Bool(false),
+        GREC,
+        "Ask the GitLab projects API for this project's own registry path when no offline step finds it (see README \"Remote reads\")",
+    )
+    .env("PIN_TOOLKIT_OWN_PATH_API")
+    .flags(&["--own-path-api", "--no-own-path-api"])
+    .class(Class::Leak),
     Key::new(
         name::PIN_STYLE,
         Kind::Enum(&["digest", "off"]),
@@ -903,6 +916,7 @@ mod tests {
         "hosts.<host>.ca-file",
         "trusted-registries",
         "trust-gitlab-registry",
+        "own-path-api",
         "pin.style",
         "pin.update",
         "pin.update-major",
@@ -988,10 +1002,11 @@ mod tests {
             "PIN_TOOLKIT_RETRY_AFTER_MAX_SECS",
             "PIN_TOOLKIT_TRUSTED_REGISTRIES",
             "PIN_TOOLKIT_TRUST_GITLAB_REGISTRY",
+            "PIN_TOOLKIT_OWN_PATH_API",
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 30);
+        assert_eq!(want.len(), 31);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 

@@ -75,6 +75,8 @@ pub const GITIGNORE: &str = env_of(name::WALK_GITIGNORE);
 pub const TRUSTED_REGISTRIES: &str = env_of(name::TRUSTED_REGISTRIES);
 /// `trust-gitlab-registry` (P §11.4).
 pub const TRUST_GITLAB_REGISTRY: &str = env_of(name::TRUST_GITLAB_REGISTRY);
+/// `own-path-api` (P §9.9).
+pub const OWN_PATH_API: &str = env_of(name::OWN_PATH_API);
 /// `[moved-tags]` class settings (D81); `--accept-moved` has no env twin.
 pub const MOVED_TAGS_GIT_EXACT: &str = env_of(name::MOVED_TAGS_GIT_EXACT);
 pub const MOVED_TAGS_IMAGE_EXACT: &str = env_of(name::MOVED_TAGS_IMAGE_EXACT);
@@ -206,6 +208,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         gitlab_host,
         trusted_registries,
         trust_gitlab_registry: boolean(vars, TRUST_GITLAB_REGISTRY)?,
+        own_path_api: boolean(vars, OWN_PATH_API)?,
         ..Layer::default()
     })
 }

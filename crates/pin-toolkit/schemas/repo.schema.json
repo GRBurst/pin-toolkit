@@ -612,6 +612,24 @@
     "moved-tags": {
       "$ref": "#/$defs/MovedTagsTable"
     },
+    "own-path-api": {
+      "default": false,
+      "description": "Ask the GitLab projects API for this project's own registry path when no offline step finds it (see README \"Remote reads\")",
+      "type": "boolean",
+      "x-pin-class": "leak",
+      "x-pin-env": "PIN_TOOLKIT_OWN_PATH_API",
+      "x-pin-flags": [
+        "--own-path-api",
+        "--no-own-path-api"
+      ],
+      "x-pin-layers": [
+        "global",
+        "repo",
+        "env",
+        "cli"
+      ],
+      "x-pin-merge": "last"
+    },
     "pin": {
       "$ref": "#/$defs/PinTable"
     },

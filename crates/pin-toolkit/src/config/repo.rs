@@ -45,6 +45,8 @@ struct RepoFile {
     #[serde(rename = "moved-tags")]
     moved: Option<MovedTagsTable>,
     plugins: Option<PluginsTable>,
+    #[serde(rename = "own-path-api")]
+    own_path_api: Option<bool>,
 }
 
 /// The structure of the repository file (`config schema --repo`, D115).
@@ -290,6 +292,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
 
     let mut layer = Layer {
         gitignore: file.walk.and_then(|w| w.gitignore),
+        own_path_api: file.own_path_api,
         ..Layer::default()
     };
     if let Some(p) = file.pin {

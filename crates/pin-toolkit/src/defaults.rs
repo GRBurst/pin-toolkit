@@ -67,6 +67,10 @@ pub const TRUSTED_REGISTRIES: &[&str] = &[];
 /// host of a self-managed GitLab's derived own path is ours.
 pub const TRUST_GITLAB_REGISTRY: bool = false;
 
+/// `own-path-api` (P §9.9): off; the projects API is asked for the own
+/// registry path only when switched on.
+pub const OWN_PATH_API: bool = false;
+
 /// `moved-tags.git-exact`.
 pub const MOVED_GIT_EXACT: MoveAction = MoveAction::Block;
 /// `moved-tags.image-exact`.
@@ -176,6 +180,7 @@ mod tests {
                 name::TRUST_GITLAB_REGISTRY,
                 Dflt::Bool(TRUST_GITLAB_REGISTRY),
             ),
+            (name::OWN_PATH_API, Dflt::Bool(OWN_PATH_API)),
             (
                 name::MOVED_TAGS_GIT_EXACT,
                 Dflt::Str(MOVED_GIT_EXACT.as_str()),
