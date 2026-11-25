@@ -9,7 +9,6 @@ use pin_core::term::escape;
 
 /// One remembered answer to print: `always` as an `allow` entry, `never` as
 /// a `deny` entry (root and origin only); `date` is dropped (P §9.10).
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 pub struct ExportEntry<'a> {
     pub answer: Answer,
@@ -21,7 +20,6 @@ pub struct ExportEntry<'a> {
 }
 
 /// The output format of `state export`.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Format {
     Toml,
@@ -30,7 +28,6 @@ pub enum Format {
 
 /// The first header line: the entries not in the global config, or
 /// (`--all`) every entry of the state file.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 pub enum Header<'a> {
     NotInConfig { n: usize, global: &'a str },
@@ -42,7 +39,6 @@ pub enum Header<'a> {
 /// sorted, empty lists omitted, `origin` always printed (`""` included:
 /// an omitted origin would widen a `deny`, D272), a stale entry preceded by
 /// its comment, a blank line between blocks, one trailing LF.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn toml_blocks(entries: &[ExportEntry]) -> String {
     let blocks: Vec<String> = sorted(entries).into_iter().map(toml_block).collect();
     blocks.join("\n")
@@ -123,7 +119,6 @@ fn header_lines(header: Header, format: Format) -> String {
 
 /// `state export`'s stdout: the two header comment lines, then the entries
 /// in `format`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn export_text(entries: &[ExportEntry], format: Format, header: Header) -> String {
     let body = match format {
         Format::Toml => toml_blocks(entries),
@@ -137,7 +132,6 @@ pub fn export_text(entries: &[ExportEntry], format: Format, header: Header) -> S
 /// out), one entry per line in [`toml_blocks`]' order, a stale entry's
 /// comment line above it. The module system concatenates the lists of
 /// several modules, so the file can sit next to a hand-written list.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn nix_module(entries: &[ExportEntry]) -> String {
     let entries = sorted(entries);
     let mut out = String::from("{\n");
@@ -182,7 +176,6 @@ fn nix_entry(e: &ExportEntry) -> String {
 /// `pin-toolkit: hint:   ` and escaped (D273). Unless `managed`, the
 /// TOML block to append to `global`; when managed (D255), the Home Manager
 /// module of `e` (the Nix export without its two comment lines).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn hint_lines(e: &ExportEntry, managed: bool, global: &str) -> String {
     let (first, body, last) = if managed {
         (
@@ -208,7 +201,6 @@ pub fn hint_lines(e: &ExportEntry, managed: bool, global: &str) -> String {
 
 /// What [`config_is_managed`] knows about the global config (D255),
 /// gathered without writing it.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 pub struct GlobalFacts<'a> {
     /// `lstat` says it is a symbolic link.
@@ -225,7 +217,6 @@ pub struct GlobalFacts<'a> {
 /// Whether Home Manager manages the global config (D255): a symbolic link
 /// whose canonical path lies under the store directory, or a file that
 /// cannot be written. Then the hint and `state export` print Nix.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn config_is_managed(f: GlobalFacts) -> bool {
     let in_store = f.canonical.is_some_and(|c| c.starts_with(f.store));
     (f.symlink && in_store) || !f.writable
@@ -233,7 +224,6 @@ pub fn config_is_managed(f: GlobalFacts) -> bool {
 
 /// `s` as a TOML basic string, quotes included: `\\ \" \b \t \n \f \r`, and
 /// `\uXXXX` for every other control character (D254).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn toml_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -257,7 +247,6 @@ pub fn toml_str(s: &str) -> String {
 /// `s` as a Nix double-quoted string, quotes included: `\\ \" \${ \n \r \t`
 /// (D254). Nix has no code-point escape, so other control characters must
 /// not reach it: identities are printable (D251).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn nix_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');

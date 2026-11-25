@@ -13,7 +13,6 @@ use crate::config::{Owner, toml_error};
 use crate::export::toml_str;
 
 /// The parsed state file: its entries, one per identity, in file order.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StateFile {
     pub entries: Vec<Remembered>,
@@ -24,7 +23,6 @@ pub struct StateFile {
 /// each entry valid (D270) and no identity twice. The reason names the
 /// entry and field, never a value (K D125); TOML errors are redacted
 /// (`config::toml_error`).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse(text: &str) -> Result<StateFile, String> {
     // The version first, so another version's layout is reported as such.
     let table: toml::Table = toml::from_str(text).map_err(|e| toml_error(&e, text))?;
@@ -95,7 +93,6 @@ fn field(e: EntryErr) -> String {
 
 /// The file text: two header comments, `version = 1`, the entries sorted
 /// by (root, origin), every string through `export::toml_str`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn render(file: &StateFile) -> String {
     let mut entries: Vec<&Remembered> = file.entries.iter().collect();
     entries.sort_by(|a, b| a.id.cmp(&b.id));
@@ -133,7 +130,6 @@ fn toml_list(items: &[String]) -> String {
 
 impl StateFile {
     /// Replace the entry of `m`'s identity, or add `m`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn upsert(&mut self, m: Remembered) {
         match self.entries.iter_mut().find(|x| x.id == m.id) {
             Some(x) => *x = m,
@@ -143,11 +139,9 @@ impl StateFile {
 }
 
 /// The largest state file read (P §9.10 Read).
-#[cfg_attr(not(test), allow(dead_code))]
 pub const MAX_STATE_BYTES: u64 = 1 << 20;
 
 /// What reading the state file gave (D252).
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub enum StateLoad {
     /// No file: no entries.
@@ -159,7 +153,6 @@ pub enum StateLoad {
 }
 
 /// What the read rules look at, from `symlink_metadata` (the entry itself).
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 pub struct FileFacts {
     pub symlink: bool,
@@ -173,7 +166,6 @@ pub struct FileFacts {
 /// The read rules (P §9.10 Read, §6.4, D252, D276): not a symbolic link,
 /// a regular file, owned by the current user (root's file too is refused,
 /// O7), writable by no one else, at most [`MAX_STATE_BYTES`].
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn acceptable(f: FileFacts) -> Result<(), &'static str> {
     if f.symlink {
         Err("a symbolic link")
@@ -223,7 +215,6 @@ fn facts(m: &std::fs::Metadata) -> FileFacts {
 /// equal to the lstat's (no swap in between), its owner, at most
 /// [`MAX_STATE_BYTES`] read, [`parse`]. Never follows a symbolic link;
 /// never writes.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn read(path: &Path) -> StateLoad {
     match read_text(path) {
         Ok(None) => StateLoad::Missing,
@@ -275,7 +266,6 @@ fn read_text(path: &Path) -> Result<Option<String>, String> {
 }
 
 /// The point of [`write_staged`] its hook sees (a test seam for faults).
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     /// The temp file is written and synced; the rename comes next.
@@ -283,7 +273,6 @@ pub enum Stage {
 }
 
 /// Write `file` to `path` atomically (D253): see [`write_staged`].
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn write(path: &Path, file: &StateFile) -> std::io::Result<()> {
     write_staged(path, &render(file), |_| Ok(()))
 }
@@ -293,7 +282,6 @@ pub fn write(path: &Path, file: &StateFile) -> std::io::Result<()> {
 /// 0600, written, synced, `hook(Stage::BeforeRename)` runs, and the temp
 /// file is renamed over `path`. On any error the temp file is removed and
 /// `path` keeps its old bytes. No lock: the last rename wins.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn write_staged(
     path: &Path,
     text: &str,
@@ -331,7 +319,6 @@ pub fn write_staged(
 }
 
 /// Delete the state file (`state prune` when no entry is left).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn remove_file(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path)
 }
