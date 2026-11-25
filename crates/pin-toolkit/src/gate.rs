@@ -6,6 +6,7 @@
 //! request is the widened switches whose reads would be made, with the
 //! hosts they may contact (P §9.10 Request).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use pin_core::registry_host::host_key;
 
 use crate::config::{Effective, Layer, Loaded, Origin};
 use crate::projects::Project;
+use crate::state::{self, StateLoad};
 use crate::terminal::Terminal;
 
 /// One remote-read switch of the configuration (D268): its key, its
@@ -182,7 +184,6 @@ pub fn resolve_entries(es: &[Entry]) -> Vec<Entry> {
 }
 
 /// `ms` with [`resolve_root`] identity roots, for comparison only (D267).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn resolve_remembered(ms: &[Remembered]) -> Vec<Remembered> {
     (ms.iter())
         .map(|m| {
@@ -209,6 +210,15 @@ pub struct RunGate<'a> {
     pub state_path: Option<PathBuf>,
     /// The global config path as the lines show it.
     pub global: String,
+    /// The state file, read at most once per run (D249).
+    pub state: RefCell<Lazy>,
+}
+
+/// The state file of a run: not read yet, or what reading it gave and
+/// whether it may be written in this run (not after `Ignored`, D252).
+pub enum Lazy {
+    Unread,
+    Loaded(StateLoad, #[allow(dead_code)] bool),
 }
 
 impl<'a> RunGate<'a> {
@@ -232,6 +242,33 @@ impl<'a> RunGate<'a> {
             term,
             state_path,
             global,
+            state: RefCell::new(Lazy::Unread),
+        }
+    }
+
+    /// The remembered answers with resolved roots (D267): the state file
+    /// read on the first call, never in CI; an ignored file gives one
+    /// `config` warning and no answers.
+    fn remembered(&self, diag: &Diagnostics) -> Vec<Remembered> {
+        let Some(path) = self.state_path.as_deref().filter(|_| !self.ci) else {
+            return Vec::new();
+        };
+        let mut lazy = self.state.borrow_mut();
+        if let Lazy::Unread = *lazy {
+            let load = state::read(path);
+            if let StateLoad::Ignored(reason) = &load {
+                let text = format!(
+                    "{}: remembered remote-read answers ignored ({reason})",
+                    path.display()
+                );
+                diag.warn(WarnClass::Config, None, None, text);
+            }
+            let writable = !matches!(load, StateLoad::Ignored(_));
+            *lazy = Lazy::Loaded(load, writable);
+        }
+        match &*lazy {
+            Lazy::Loaded(StateLoad::Read(f), _) => resolve_remembered(&f.entries),
+            _ => Vec::new(),
         }
     }
 
@@ -265,7 +302,7 @@ pub fn apply(
             continue;
         };
         let step = match identity(pr) {
-            Some(id) => decide(&id, &req, &g.inputs(), Vec::new),
+            Some(id) => decide(&id, &req, &g.inputs(), || g.remembered(diag)),
             // D274: no identity, so no entry and no state can name it.
             None => {
                 let empty = GateInputs {

@@ -414,3 +414,278 @@ async fn gate_step_2b() {
     assert_eq!(gate_lines(&out.stderr), Vec::<String>::new());
     assert_eq!(hits, 0);
 }
+
+/// The scene's state file (`$XDG_STATE_HOME/pin-toolkit/remote-reads.toml`).
+fn state_path(s: &Scene) -> PathBuf {
+    s.dir.join("state/pin-toolkit/remote-reads.toml")
+}
+
+/// The state file `version = 1` + `entries`.
+fn state(s: &Scene, entries: &str) {
+    write(
+        &s.dir,
+        "state/pin-toolkit/remote-reads.toml",
+        &format!("version = 1\n{entries}"),
+    );
+}
+
+/// A remembered `never` for (`root`, `origin`).
+fn never(root: &Path, origin: &str) -> String {
+    format!(
+        "[[repository]]\nroot = '{}'\norigin = '{origin}'\nanswer = \"never\"\n\
+         date = \"2026-11-21\"\n",
+        root.display()
+    )
+}
+
+/// A remembered `always` covering the §G.1 request.
+fn always(root: &Path) -> String {
+    format!(
+        "[[repository]]\nroot = '{}'\norigin = '{ID_ORIGIN}'\nanswer = \"always\"\n\
+         reads = [\"own-path-api\"]\nhosts = [\"gitlab.example.com\"]\n\
+         date = \"2026-11-21\"\n",
+        root.display()
+    )
+}
+
+/// The bytes and mtime of `p`.
+fn snapshot(p: &Path) -> (Vec<u8>, std::time::SystemTime) {
+    let m = std::fs::symlink_metadata(p).unwrap();
+    (std::fs::read(p).unwrap(), m.modified().unwrap())
+}
+
+/// The `config` warnings about the state file in `stderr`.
+fn state_warnings(stderr: &str) -> Vec<String> {
+    no_summary(stderr)
+        .lines()
+        .filter(|l| l.contains("remembered remote-read answers"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// PT-C28 (§D 8; rev 8.1 M1; plan review L10): a remembered `never`
+/// holds in every mode outside CI (a `-v` note naming the file, no
+/// warning); a covering global `allow` entry still wins over it.
+#[tokio::test]
+async fn state_file_never_modes() {
+    let s = Scene::new("never-modes");
+    let app = s.app();
+    state(&s, &never(&app, ID_ORIGIN));
+    let denied = note(
+        ".",
+        &format!("not applied (denied in {})", state_path(&s).display()),
+    );
+    let mode = |m: &str| format!("[repo-remote-reads]\nmode = \"{m}\"\n");
+    let env_allow = [("PIN_TOOLKIT_REPO_REMOTE_READS", "allow")];
+    type Case<'a> = (String, &'a [&'a str], &'a [(&'a str, &'a str)]);
+    let cases: [Case; 6] = [
+        (String::new(), &["-v"], &[]),
+        (String::new(), &["-v"], &env_allow),
+        (mode("deny"), &["-v", "--repo-remote-reads", "allow"], &[]),
+        (mode("ask"), &["-v"], &[]),
+        (mode("ask-once"), &["-v"], &[]),
+        (mode("deny"), &["-v"], &[]),
+    ];
+    for (global, argv, extra) in cases {
+        s.global(&global);
+        let (out, hits) = run(&s, &app, argv, extra).await;
+        let case = format!("{global:?} {argv:?} {extra:?}");
+        assert_eq!(gate_lines(&out.stderr), [denied.as_str()], "{case}");
+        assert_eq!(hits, 0, "{case}");
+    }
+    s.global(&entry("allow", &app, Some(ID_ORIGIN)));
+    let (out, hits) = run(&s, &app, &["-v"], &[]).await;
+    let want = note(".", &format!("applied (allowed in {})", s.global_path()));
+    assert_eq!(gate_lines(&out.stderr), [want]);
+    assert_eq!(hits, 1);
+}
+
+/// PT-C28 (§D 9; plan review L10): a covering `always` decides under
+/// ask-once only; a global `deny` mode and a deny entry still win.
+#[tokio::test]
+async fn state_file_always() {
+    let s = Scene::new("always");
+    let app = s.app();
+    state(&s, &always(&app));
+    let g = s.global_path();
+    s.global("[repo-remote-reads]\nmode = \"ask-once\"\n");
+    let (out, hits) = run(&s, &app, &["-v"], &[]).await;
+    let rest = format!("applied (allowed in {})", state_path(&s).display());
+    assert_eq!(gate_lines(&out.stderr), [note(".", &rest)]);
+    assert_eq!(hits, 1);
+    s.global("[repo-remote-reads]\nmode = \"ask\"\n");
+    let (out, hits) = run(&s, &app, &["-v"], &[]).await;
+    let lines = gate_lines(&out.stderr);
+    assert_eq!(lines.len(), 1, "{}", out.stderr);
+    let ask = "; not applied: no terminal to ask (repo-remote-reads = ask);";
+    assert!(lines[0].starts_with("pin-toolkit: warning: ") && lines[0].contains(ask));
+    assert_eq!(hits, 0);
+    s.global(DENY);
+    let (out, hits) = run(&s, &app, &["-v"], &[]).await;
+    assert_eq!(gate_lines(&out.stderr), [warning(".", &deny_rest(&g))]);
+    assert_eq!(hits, 0);
+    s.global(&format!(
+        "[repo-remote-reads]\nmode = \"ask-once\"\n{}",
+        entry("deny", &app, Some(ID_ORIGIN))
+    ));
+    let (out, hits) = run(&s, &app, &["-v"], &[]).await;
+    let want = note(".", &format!("not applied (denied in {g})"));
+    assert_eq!(gate_lines(&out.stderr), [want]);
+    assert_eq!(hits, 0);
+}
+
+/// D267 (plan review H1): a hand-written `never` whose root names the
+/// project through `link -> real` decides.
+#[cfg(unix)]
+#[tokio::test]
+async fn state_file_symlinked_root() {
+    let s = Scene::new("state-symlinked");
+    let app = s.app_with("real/app", REPO);
+    std::os::unix::fs::symlink(s.dir.join("real"), s.dir.join("link")).unwrap();
+    state(&s, &never(&s.dir.join("link/app"), ID_ORIGIN));
+    s.global("");
+    let (out, hits) = run(&s, &app, &["-v"], &[]).await;
+    let rest = format!("not applied (denied in {})", state_path(&s).display());
+    assert_eq!(gate_lines(&out.stderr), [note(".", &rest)]);
+    assert_eq!(hits, 0);
+}
+
+/// PT-C28 (plan review L10): a relative `XDG_STATE_HOME` is ignored; the
+/// state file is the one below `$HOME`.
+#[tokio::test]
+async fn state_file_relative_xdg() {
+    let s = Scene::new("relative-xdg");
+    let app = s.app();
+    s.global("");
+    write(
+        &s.dir,
+        "home/.local/state/pin-toolkit/remote-reads.toml",
+        &format!("version = 1\n{}", never(&app, ID_ORIGIN)),
+    );
+    let extra = [("XDG_STATE_HOME", "rel/state")];
+    let (out, hits) = run(&s, &app, &["-v"], &extra).await;
+    let home = s
+        .dir
+        .join("home/.local/state/pin-toolkit/remote-reads.toml");
+    let rest = format!("not applied (denied in {})", home.display());
+    assert_eq!(gate_lines(&out.stderr), [note(".", &rest)]);
+    assert_eq!(hits, 0);
+}
+
+/// PT-C28: an entry for another root or another origin does not decide.
+#[tokio::test]
+async fn state_file_other_identity() {
+    let s = Scene::new("other-identity");
+    let app = s.app();
+    s.global("");
+    let other = format!(
+        "{}{}",
+        never(&s.dir.join("other"), ID_ORIGIN),
+        never(&app, "gitlab.example.com/group/other")
+    );
+    state(&s, &other);
+    let (out, hits) = run(&s, &app, &["-v"], &[]).await;
+    let want = note(".", "applied (repo-remote-reads = allow)");
+    assert_eq!(gate_lines(&out.stderr), [want]);
+    assert_eq!(hits, 1);
+}
+
+/// §D 12 (D252): an unparsable file is ignored with one `config` warning
+/// per run (read at most once, also with two projects), and is left as
+/// it was.
+#[tokio::test]
+async fn state_file_unparsable() {
+    let s = Scene::new("unparsable");
+    let app = s.app();
+    s.global("");
+    write(
+        &s.dir,
+        "state/pin-toolkit/remote-reads.toml",
+        "version = [\n",
+    );
+    let path = state_path(&s);
+    let before = snapshot(&path);
+    let prefix = format!(
+        "pin-toolkit: warning: {}: remembered remote-read answers ignored (",
+        path.display()
+    );
+    let (out, hits) = run(&s, &app, &["-v"], &[]).await;
+    let warned = state_warnings(&out.stderr);
+    assert_eq!(warned.len(), 1, "{}", out.stderr);
+    assert!(warned[0].starts_with(&prefix), "{}", warned[0]);
+    assert_eq!(hits, 1);
+    let (out, _) = run(&s, &app, &["--json"], &[]).await;
+    let v = json(&out);
+    let config: Vec<&serde_json::Value> = (v["warnings"].as_array().unwrap().iter())
+        .filter(|w| w["class"] == "config")
+        .collect();
+    assert_eq!(config.len(), 1, "{v}");
+    s.app_with("b", REPO);
+    let (out, _) = run(&s, &s.dir, &[], &[]).await;
+    assert_eq!(state_warnings(&out.stderr).len(), 1, "{}", out.stderr);
+    assert_eq!(snapshot(&path), before);
+}
+
+/// §D 12: a symbolic link is not followed: ignored with one warning.
+#[cfg(unix)]
+#[tokio::test]
+async fn state_file_symlink() {
+    let s = Scene::new("state-link");
+    let app = s.app();
+    s.global("");
+    write(
+        &s.dir,
+        "elsewhere.toml",
+        &format!("version = 1\n{}", never(&app, ID_ORIGIN)),
+    );
+    std::fs::create_dir_all(s.dir.join("state/pin-toolkit")).unwrap();
+    std::os::unix::fs::symlink(s.dir.join("elsewhere.toml"), state_path(&s)).unwrap();
+    let (out, hits) = run(&s, &app, &["-v"], &[]).await;
+    let want = format!(
+        "pin-toolkit: warning: {}: remembered remote-read answers ignored (a symbolic link)",
+        state_path(&s).display()
+    );
+    assert_eq!(state_warnings(&out.stderr), [want]);
+    let applied = note(".", "applied (repo-remote-reads = allow)");
+    assert_eq!(gate_lines(&out.stderr), [applied]);
+    assert_eq!(hits, 1);
+}
+
+/// §D 14 (D243, D249): in CI the state file is not opened: no warning
+/// on an unparsable one, which stays as it was.
+#[tokio::test]
+async fn state_file_ci() {
+    let s = Scene::new("state-ci");
+    let app = s.app();
+    s.global("");
+    write(
+        &s.dir,
+        "state/pin-toolkit/remote-reads.toml",
+        "version = [\n",
+    );
+    let path = state_path(&s);
+    let before = snapshot(&path);
+    let (out, hits) = run(&s, &app, &["-v"], &[("CI", "true")]).await;
+    assert_eq!(state_warnings(&out.stderr), Vec::<String>::new());
+    let applied = note(".", "applied (repo-remote-reads = allow)");
+    assert_eq!(gate_lines(&out.stderr), [applied]);
+    assert_eq!(hits, 1);
+    assert_eq!(snapshot(&path), before);
+}
+
+/// D249: the state file is read only when a decision needs it: a run
+/// that widens nothing gives no warning on an unparsable one.
+#[tokio::test]
+async fn state_file_lazy() {
+    let s = Scene::new("state-lazy");
+    let app = s.app_with("app", "version = 1\n");
+    s.global("");
+    write(
+        &s.dir,
+        "state/pin-toolkit/remote-reads.toml",
+        "version = [\n",
+    );
+    let (out, _) = run(&s, &app, &["-v"], &[]).await;
+    assert_eq!(state_warnings(&out.stderr), Vec::<String>::new());
+    assert_eq!(gate_lines(&out.stderr), Vec::<String>::new());
+}
