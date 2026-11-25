@@ -10,10 +10,11 @@ mod common;
 mod support;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
-use support::{no_summary, origin, repo, run_tuned, write};
+use support::{ScriptedTerminal, no_summary, origin, repo, run_term, run_tuned, write};
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -28,6 +29,9 @@ const REPO: &str =
 /// §G.2: the global file's first lines.
 const GLOBAL: &str = "version = 1\ngitlab-host = \"gitlab.example.com\"\n";
 const DENY: &str = "[repo-remote-reads]\nmode = \"deny\"\n";
+
+/// Extra env pairs of a run.
+type Vars<'a> = &'a [(&'a str, &'a str)];
 
 /// Manifests: a digest derived from `repo:ref`; tag lists: `1.0`, `1.1`.
 fn registry_answer(req: &Request) -> ResponseTemplate {
@@ -157,13 +161,27 @@ fn entry(list: &str, root: &Path, origin: Option<&str>) -> String {
 /// The run of `argv` in `cwd` with the scene's env and `extra`; the
 /// GitLab fake's request count.
 async fn run(s: &Scene, cwd: &Path, argv: &[&str], extra: &[(&str, &str)]) -> (Output, usize) {
+    run_with(s, cwd, argv, extra, None).await
+}
+
+/// [`run`] with the terminal `term` (`None`: not interactive).
+async fn run_with(
+    s: &Scene,
+    cwd: &Path,
+    argv: &[&str],
+    extra: &[(&str, &str)],
+    term: Option<&Arc<ScriptedTerminal>>,
+) -> (Output, usize) {
     let fakes = Fakes::start().await;
     let mut vars = s.vars();
     vars.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let mut args = vec!["pin-toolkit"];
     args.extend_from_slice(argv);
-    let out = run_tuned(cwd, &args, &vars, fakes.tune()).await;
+    let out = match term {
+        Some(term) => run_term(cwd, &args, &vars, term, fakes.tune()).await,
+        None => run_tuned(cwd, &args, &vars, fakes.tune()).await,
+    };
     assert!(out.code <= 1, "stderr: {}", out.stderr);
     let hits = fakes.hits().await;
     (out, hits)
@@ -477,8 +495,7 @@ async fn state_file_never_modes() {
     );
     let mode = |m: &str| format!("[repo-remote-reads]\nmode = \"{m}\"\n");
     let env_allow = [("PIN_TOOLKIT_REPO_REMOTE_READS", "allow")];
-    type Case<'a> = (String, &'a [&'a str], &'a [(&'a str, &'a str)]);
-    let cases: [Case; 6] = [
+    let cases: [(String, &[&str], Vars); 6] = [
         (String::new(), &["-v"], &[]),
         (String::new(), &["-v"], &env_allow),
         (mode("deny"), &["-v", "--repo-remote-reads", "allow"], &[]),
@@ -688,4 +705,63 @@ async fn state_file_lazy() {
     let (out, _) = run(&s, &app, &["-v"], &[]).await;
     assert_eq!(state_warnings(&out.stderr), Vec::<String>::new());
     assert_eq!(gate_lines(&out.stderr), Vec::<String>::new());
+}
+
+/// The no-terminal warning (rev 8.1) of the scene's project under `mode`.
+fn no_terminal(s: &Scene, mode: &str) -> String {
+    line(
+        ".",
+        &format!(
+            "not applied: no terminal to ask (repo-remote-reads = {mode}); to allow this \
+             repository, add a [[repo-remote-reads.allow]] entry for it to {}; to allow every \
+             project for this run, set PIN_TOOLKIT_REPO_REMOTE_READS=allow or pass \
+             --repo-remote-reads allow",
+            s.global_path()
+        ),
+    )
+}
+
+/// PT-C27 non-interactive part (P §9.10 Interactive, R19; §D 10; D243,
+/// D246): ask and ask-once with stdin not a terminal, stderr not a
+/// terminal, both terminals in CI, neither: no prompt, one `trust`
+/// warning (on stderr, in JSON `warnings[]`, also under `-q`, where only
+/// JSON shows it: P §10.2 hides stderr warnings at `quiet`), no
+/// request.
+#[tokio::test]
+async fn no_terminal_variants() {
+    let s = Scene::new("no-terminal");
+    let app = s.app();
+    let ci = [("CI", "true")];
+    let variants: [(&str, bool, bool, Vars); 4] = [
+        ("stdin not a tty", false, true, &[]),
+        ("stderr not a tty", true, false, &[]),
+        ("both ttys in CI", true, true, &ci),
+        ("neither a tty", false, false, &[]),
+    ];
+    for mode in ["ask", "ask-once"] {
+        s.global(&format!("[repo-remote-reads]\nmode = \"{mode}\"\n"));
+        let want = no_terminal(&s, mode);
+        for (what, tty_in, tty_err, extra) in variants {
+            for argv in [&[][..], &["--json"], &["-q"], &["-q", "--json"]] {
+                let case = format!("{mode} {what} {argv:?}");
+                let term = ScriptedTerminal::with(tty_in, tty_err, &["y", "a"]);
+                let (out, hits) = run_with(&s, &app, argv, extra, Some(&term)).await;
+                assert_eq!(term.transcript(), "", "{case}");
+                assert_eq!(term.unread(), 2, "{case}");
+                // P §10.2: `-q` hides stderr warnings; JSON is the same
+                // at every level.
+                let warned = format!("pin-toolkit: warning: {want}");
+                let shown: &[&str] = if argv.contains(&"-q") {
+                    &[]
+                } else {
+                    &[&warned]
+                };
+                assert_eq!(gate_lines(&out.stderr), shown, "{case}");
+                if argv.contains(&"--json") {
+                    assert_eq!(trust_warnings(&out), [want.as_str()], "{case}");
+                }
+                assert_eq!(hits, 0, "{case}");
+            }
+        }
+    }
 }

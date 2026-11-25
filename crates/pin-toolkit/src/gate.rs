@@ -204,8 +204,6 @@ pub struct RunGate<'a> {
     pub allow: Vec<Entry>,
     pub deny: Vec<Entry>,
     pub env: &'a BTreeMap<String, String>,
-    /// Read once the gate asks (T24, T25); D269.
-    #[allow(dead_code)]
     pub term: Arc<dyn Terminal>,
     pub state_path: Option<PathBuf>,
     /// The global config path as the lines show it.
@@ -270,6 +268,12 @@ impl<'a> RunGate<'a> {
             Lazy::Loaded(StateLoad::Read(f), _) => resolve_remembered(&f.entries),
             _ => Vec::new(),
         }
+    }
+
+    /// Whether the gate may ask (P §9.10 Interactive, D243, D246): stdin
+    /// and stderr are terminals and the run is not in CI.
+    fn interactive(&self) -> bool {
+        self.term.stdin_is_terminal() && self.term.stderr_is_terminal() && !is_ci(self.env)
     }
 
     fn inputs(&self) -> GateInputs<'_> {
@@ -375,6 +379,9 @@ fn outcome(step: &Step, head: &str, g: &RunGate, diag: &Diagnostics) -> bool {
              [repo-remote-reads] allow in {} to allow it)",
             g.global
         )),
+        // T25: the prompt. Until then an interactive run answers No
+        // without asking.
+        Step::Ask { .. } if g.interactive() => {}
         Step::Ask { .. } => warn(format!(
             "not applied: no terminal to ask (repo-remote-reads = {}); to allow this \
              repository, add a [[repo-remote-reads.allow]] entry for it to {}; to allow \
