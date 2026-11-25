@@ -7,14 +7,19 @@
 //! hosts they may contact (P §9.10 Request).
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use pin_core::git::Remote;
 use pin_core::keys::name;
-use pin_core::policy::remote_gate::{REMOTE_READ_SWITCHES, RemoteRead, Request, widened};
+use pin_core::policy::remote_gate::{
+    Entry, Identity, REMOTE_READ_SWITCHES, Remembered, RemoteRead, Request, identity_origin,
+    widened,
+};
 use pin_core::policy::{OwnPath, OwnPathInputs, derive_own_path};
 use pin_core::registry_host::host_key;
 
 use crate::config::{Effective, Layer, Loaded, Origin};
+use crate::projects::Project;
 
 /// One remote-read switch of the configuration (D268): its key, its
 /// folded value, how to turn it off, and the hosts its reads may contact.
@@ -130,6 +135,49 @@ pub fn request(
     Some((used, Request { reads, hosts }))
 }
 
+/// The project's identity (P §9.10 Entries, PD61, D259): its root after
+/// canonicalisation (else as normalised) and its origin `{host}/{path}`,
+/// `""` without one (a loose folder, no origin remote, a refused one).
+/// `None` when the root is not printable or the origin is outside the
+/// identity form (D274).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn identity(pr: &Project) -> Option<Identity> {
+    let root = std::fs::canonicalize(&pr.root).unwrap_or_else(|_| pr.root.clone());
+    let origin = pr.origin.as_ref().map(identity_origin).unwrap_or_default();
+    Identity::new(root, origin)
+}
+
+/// An entry root as compared with a project identity (D267): canonical
+/// when the directory exists, else as written (lexical).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn resolve_root(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// `es` with [`resolve_root`] roots, for comparison only: output keeps
+/// the stored root (D267).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn resolve_entries(es: &[Entry]) -> Vec<Entry> {
+    (es.iter())
+        .map(|e| Entry {
+            root: resolve_root(&e.root),
+            ..e.clone()
+        })
+        .collect()
+}
+
+/// `ms` with [`resolve_root`] identity roots, for comparison only (D267).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn resolve_remembered(ms: &[Remembered]) -> Vec<Remembered> {
+    (ms.iter())
+        .map(|m| {
+            let mut m = m.clone();
+            m.id.root = resolve_root(&m.id.root);
+            m
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -194,6 +242,94 @@ mod tests {
 
     fn hosts(hs: &[&str]) -> SwitchHosts {
         SwitchHosts::Hosts(hs.iter().map(|h| h.to_string()).collect())
+    }
+
+    /// A fresh `$CARGO_MANIFEST_DIR/.tmp/<name>-<pid>/` (never /tmp).
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp")
+            .join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A project at `root` with `origin`, nothing else read.
+    fn project(root: &Path, origin: Option<Remote>) -> Project {
+        Project {
+            root: root.to_path_buf(),
+            display: ".".into(),
+            inputs: vec![],
+            loaded: Err(pin_core::report::ErrorEntry {
+                file: ".pin-toolkit.toml".into(),
+                line: None,
+                message: "unused".into(),
+            }),
+            origin,
+            origin_refused: None,
+        }
+    }
+
+    /// D267: `link/app` (`link -> real`) resolves to `real/app`'s
+    /// canonical form, an absent root stays as written, and the other
+    /// fields are kept.
+    #[cfg(unix)]
+    #[test]
+    fn resolve_roots_cases() {
+        let dir = scratch("gate-resolve-roots");
+        std::fs::create_dir_all(dir.join("real/app")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        let canonical = std::fs::canonicalize(dir.join("real/app")).unwrap();
+        assert_eq!(resolve_root(&dir.join("link/app")), canonical);
+        assert_eq!(resolve_root(&dir.join("real/app")), canonical);
+        assert_eq!(resolve_root(&dir.join("nope/app")), dir.join("nope/app"));
+        let entry = |root: PathBuf| Entry {
+            root,
+            origin: Some("gitlab.example.com/group/app".into()),
+            reads: Some(vec![name::OWN_PATH_API.into()]),
+            hosts: Some(vec![PRIMARY.into()]),
+        };
+        let got = resolve_entries(&[entry(dir.join("link/app")), entry(dir.join("nope/app"))]);
+        assert_eq!(got, [entry(canonical.clone()), entry(dir.join("nope/app"))]);
+        let remembered = |root: PathBuf| Remembered {
+            id: Identity::new(root, "gitlab.example.com/group/app".into()).unwrap(),
+            answer: pin_core::policy::Answer::Always,
+            reads: vec![name::OWN_PATH_API.into()],
+            hosts: vec![PRIMARY.into()],
+            date: "2026-11-21".into(),
+        };
+        let got = resolve_remembered(&[remembered(dir.join("link/app"))]);
+        assert_eq!(got, [remembered(canonical)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// PD61, D259, D274: the canonical root with the origin (`""` for a
+    /// loose folder); none for a root holding ESC or an origin outside the
+    /// identity form.
+    #[test]
+    fn identity_cases() {
+        let dir = scratch("gate-identity");
+        let app = dir.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let canonical = std::fs::canonicalize(&app).unwrap();
+        let origin = parse_remote_url(ORIGIN);
+        let id = identity(&project(&app, origin.clone())).unwrap();
+        assert_eq!(
+            (id.root, id.origin.as_str()),
+            (canonical.clone(), "gitlab.example.com/group/app")
+        );
+        let id = identity(&project(&app, None)).unwrap();
+        assert_eq!((id.root, id.origin.as_str()), (canonical, ""));
+        let esc = dir.join("a\u{1b}b");
+        std::fs::create_dir_all(&esc).unwrap();
+        assert_eq!(identity(&project(&esc, origin)), None);
+        let odd = Remote {
+            host: PRIMARY.into(),
+            port: None,
+            path: "group/a b".into(),
+        };
+        assert_eq!(identity(&project(&app, Some(odd))), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
