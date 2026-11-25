@@ -350,6 +350,12 @@ async fn run_mode(
             || pin_core::run::DEFAULT_GLOBAL_CONFIG.to_string(),
             |g| g.display().to_string(),
         ),
+        // D255: probed only where a hint can follow (an `ask-once` run
+        // outside CI), not on every run.
+        run_eff.repo_remote_reads == pin_core::policy::remote_gate::GateMode::AskOnce
+            && !pin_core::ci::is_ci(&p.env)
+            && config::global_path(&p.env)
+                .is_some_and(|g| gate::config_is_managed(&g, p.store_dir.as_deref())),
         &renv.gitlab,
     );
     gate::apply(

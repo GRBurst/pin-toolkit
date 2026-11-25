@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
-use support::{ScriptedTerminal, no_summary, origin, repo, run_term, run_tuned, write};
+use support::{
+    ScriptedTerminal, no_summary, origin, repo, run_term, run_term_store, run_tuned, write,
+};
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -186,15 +188,30 @@ async fn run_with(
     extra: &[(&str, &str)],
     term: Option<&Arc<ScriptedTerminal>>,
 ) -> (Output, usize) {
+    run_full(s, cwd, argv, extra, term, None).await
+}
+
+/// [`run_with`] with the store directory `store` (D255 seam, §G.6).
+async fn run_full(
+    s: &Scene,
+    cwd: &Path,
+    argv: &[&str],
+    extra: &[(&str, &str)],
+    term: Option<&Arc<ScriptedTerminal>>,
+    store: Option<&Path>,
+) -> (Output, usize) {
     let fakes = Fakes::start().await;
     let mut vars = s.vars();
     vars.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let mut args = vec!["pin-toolkit"];
     args.extend_from_slice(argv);
-    let out = match term {
-        Some(term) => run_term(cwd, &args, &vars, term, fakes.tune()).await,
-        None => run_tuned(cwd, &args, &vars, fakes.tune()).await,
+    let out = match (term, store) {
+        (Some(term), Some(store)) => {
+            run_term_store(cwd, &args, &vars, term, fakes.tune(), store).await
+        }
+        (Some(term), None) => run_term(cwd, &args, &vars, term, fakes.tune()).await,
+        (None, _) => run_tuned(cwd, &args, &vars, fakes.tune()).await,
     };
     assert!(out.code <= 1, "stderr: {}", out.stderr);
     let hits = fakes.hits().await;
@@ -905,6 +922,8 @@ const EQUAL_ROWS: &[(&str, &str, &str)] = &[
     ("ask", "n", "deny"),
     ("ask-once", "y", "allow"),
     ("ask-once", "n", "deny"),
+    ("ask-once", "a", "allow"),
+    ("ask-once", "v", "deny"),
 ];
 
 /// §13.3 stdout property (PT-C27): a prompted run's stdout and exit code
@@ -958,4 +977,212 @@ async fn prompt_before_any_request() {
     assert!(out.code <= 1, "stderr: {}", out.stderr);
     assert_eq!(term.reads_seen(), [0, 0], "{}", term.transcript());
     assert!(hits.load(SeqCst) >= 1);
+}
+
+/// The terminal text after the prompt's last line (once): the hint.
+fn after_prompt(transcript: &str) -> &str {
+    transcript.split_once(ONCE).map_or("", |(_, rest)| rest)
+}
+
+/// The TOML hint of an answer for the scene's app at `root`: `block` is
+/// the entry `state export` prints, without its root and origin lines.
+fn toml_hint(s: &Scene, list: &str, root: &Path, lists: &str) -> String {
+    let hint = "pin-toolkit: hint:";
+    let mut out = format!(
+        "{hint} to keep this answer in your configuration, append to {}:\n\
+         {hint}   [[repo-remote-reads.{list}]]\n\
+         {hint}   root = \"{}\"\n\
+         {hint}   origin = \"{ID_ORIGIN}\"\n",
+        s.global_path(),
+        root.display()
+    );
+    for l in lists.lines() {
+        out += &format!("{hint}   {l}\n");
+    }
+    out + &format!("{hint} `pin-toolkit state export` prints every remembered answer this way\n")
+}
+
+/// The `always` lists of the §G.1 request.
+const ALWAYS_LISTS: &str = "reads = [\"own-path-api\"]\nhosts = [\"gitlab.example.com\"]\n";
+
+/// The state file's `date` value, checked to be `YYYY-MM-DD`.
+fn state_date(text: &str) -> String {
+    let date = (text.lines())
+        .find_map(|l| l.strip_prefix("date = \""))
+        .and_then(|d| d.strip_suffix('"'))
+        .unwrap_or_else(|| panic!("no date: {text}"));
+    let shape = date.char_indices().all(|(i, c)| match i {
+        4 | 7 => c == '-',
+        _ => c.is_ascii_digit(),
+    });
+    assert!(date.len() == 10 && shape, "{date}");
+    date.to_string()
+}
+
+/// The state file of one remembered answer for the scene's app at `root`.
+fn state_text(root: &Path, answer: &str, lists: &str, date: &str) -> String {
+    format!(
+        "# Written by pin-toolkit (repo-remote-reads mode = \"ask-once\").\n\
+         # Delete an entry, or this file, to be asked again.\n\
+         version = 1\n\n\
+         [[repository]]\n\
+         root = \"{}\"\n\
+         origin = \"{ID_ORIGIN}\"\n\
+         answer = \"{answer}\"\n\
+         {lists}date = \"{date}\"\n",
+        root.display()
+    )
+}
+
+/// The state file's mode bits, its directory's, and the directory's
+/// names (no temp file left).
+#[cfg(unix)]
+fn state_modes(s: &Scene) -> (u32, u32, Vec<String>) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = state_path(s);
+    let dir = path.parent().unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let mut names: Vec<String> = (std::fs::read_dir(dir).unwrap())
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    (mode(&path), mode(dir), names)
+}
+
+/// PT-C27 `a` (P §9.10 Write, Hint; D253, D254): an `always` entry
+/// with the request's reads and hosts and today's date, mode 0600 in a
+/// 0700 directory, no temp file; the hint names the global path; the
+/// global config is untouched; the next run is not asked and applies.
+#[tokio::test]
+async fn prompt_always_writes() {
+    let s = Scene::new("prompt-always");
+    let app = s.app();
+    let root = std::fs::canonicalize(&app).unwrap();
+    s.global(&mode("ask-once"));
+    let global = PathBuf::from(s.global_path());
+    let before = snapshot(&global);
+    let term = ScriptedTerminal::tty(&["a"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    let yes = note(".", "applied (answered yes)");
+    assert_eq!(gate_lines(&out.stderr), [yes], "{}", out.stderr);
+    assert_eq!(hits, 1);
+    let text = std::fs::read_to_string(state_path(&s)).unwrap();
+    let date = state_date(&text);
+    assert_eq!(text, state_text(&root, "always", ALWAYS_LISTS, &date));
+    #[cfg(unix)]
+    assert_eq!(
+        state_modes(&s),
+        (0o600, 0o700, vec!["remote-reads.toml".to_string()])
+    );
+    let hint = toml_hint(&s, "allow", &root, ALWAYS_LISTS);
+    assert_eq!(after_prompt(&term.transcript()), hint);
+    assert_eq!(snapshot(&global), before);
+    let term = ScriptedTerminal::tty(&[]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    assert_eq!(term.transcript(), "");
+    let rest = format!("applied (allowed in {})", state_path(&s).display());
+    assert_eq!(gate_lines(&out.stderr), [note(".", &rest)]);
+    assert_eq!(hits, 1);
+}
+
+/// PT-C27 `v` (P §9.10 Write, Hint): a `never` entry (no lists) and
+/// the deny hint; the next run is not asked and not applied, also under
+/// an env `allow`.
+#[tokio::test]
+async fn prompt_never_writes() {
+    let s = Scene::new("prompt-never");
+    let app = s.app();
+    let root = std::fs::canonicalize(&app).unwrap();
+    s.global(&mode("ask-once"));
+    let global = PathBuf::from(s.global_path());
+    let before = snapshot(&global);
+    let term = ScriptedTerminal::tty(&["v"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    let declined = note(".", "not applied (declined at the prompt)");
+    assert_eq!(gate_lines(&out.stderr), [declined], "{}", out.stderr);
+    assert_eq!(hits, 0);
+    let text = std::fs::read_to_string(state_path(&s)).unwrap();
+    let date = state_date(&text);
+    assert_eq!(text, state_text(&root, "never", "", &date));
+    #[cfg(unix)]
+    assert_eq!(state_modes(&s).0, 0o600);
+    let hint = toml_hint(&s, "deny", &root, "");
+    assert_eq!(after_prompt(&term.transcript()), hint);
+    assert_eq!(snapshot(&global), before);
+    let denied = note(
+        ".",
+        &format!("not applied (denied in {})", state_path(&s).display()),
+    );
+    let env_allow = [("PIN_TOOLKIT_REPO_REMOTE_READS", "allow")];
+    for extra in [&[][..], &env_allow] {
+        let term = ScriptedTerminal::tty(&["y"]);
+        let (out, hits) = run_with(&s, &app, &["-v"], extra, Some(&term)).await;
+        assert_eq!(term.transcript(), "", "{extra:?}");
+        assert_eq!(gate_lines(&out.stderr), [denied.as_str()], "{extra:?}");
+        assert_eq!(hits, 0, "{extra:?}");
+    }
+}
+
+/// PT-C27, PT-C31 hint (P8-9, P8.1-8, PD60; D254, D255): the hint's
+/// block is the entry `state export` prints, TOML that the global config
+/// accepts as it is (appended, it allows the repository); with the
+/// global config a link into the (fake) store, the hint is the Home
+/// Manager module `state export --format nix` prints for the entry.
+#[cfg(unix)]
+#[tokio::test]
+async fn prompt_hint_matches_export() {
+    let s = Scene::new("prompt-hint");
+    let app = s.app();
+    let root = std::fs::canonicalize(&app).unwrap();
+    s.global(&mode("ask-once"));
+    let term = ScriptedTerminal::tty(&["a"]);
+    run_with(&s, &app, &[], &[], Some(&term)).await;
+    let transcript = term.transcript();
+    let hint = after_prompt(&transcript);
+    assert_eq!(hint, toml_hint(&s, "allow", &root, ALWAYS_LISTS));
+    let block: String = (hint.lines())
+        .filter_map(|l| l.strip_prefix("pin-toolkit: hint:   "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::remove_file(state_path(&s)).unwrap();
+    s.global(&format!("{}{block}", mode("deny")));
+    let (out, hits) = run(&s, &app, &["-v"], &[]).await;
+    let rest = format!("applied (allowed in {})", s.global_path());
+    assert_eq!(
+        gate_lines(&out.stderr),
+        [note(".", &rest)],
+        "{}",
+        out.stderr
+    );
+    assert_eq!(hits, 1);
+    // §G.6: the global config a link into a fake store.
+    let store = s.dir.join("store");
+    write(
+        &store,
+        "abc-config.toml",
+        &format!("{GLOBAL}{}", mode("ask-once")),
+    );
+    let global = PathBuf::from(s.global_path());
+    std::fs::remove_file(&global).unwrap();
+    std::os::unix::fs::symlink(store.join("abc-config.toml"), &global).unwrap();
+    std::fs::remove_file(state_path(&s)).ok();
+    let before = snapshot(&store.join("abc-config.toml"));
+    let term = ScriptedTerminal::tty(&["a"]);
+    run_full(&s, &app, &[], &[], Some(&term), Some(&store)).await;
+    let h = "pin-toolkit: hint:";
+    let nix = format!(
+        "{h} to keep this answer, save this Home Manager module as a file and add it to \
+         `imports`:\n\
+         {h}   {{\n\
+         {h}     programs.pin-toolkit.settings.\"repo-remote-reads\".allow = [\n\
+         {h}       {{ root = \"{}\"; origin = \"{ID_ORIGIN}\"; reads = [ \"own-path-api\" ]; \
+         hosts = [ \"gitlab.example.com\" ]; }}\n\
+         {h}     ];\n\
+         {h}   }}\n\
+         {h} `pin-toolkit state export --format nix` prints every remembered answer as one \
+         module\n",
+        root.display()
+    );
+    assert_eq!(after_prompt(&term.transcript()), nix);
+    assert_eq!(snapshot(&store.join("abc-config.toml")), before);
 }

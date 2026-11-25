@@ -16,7 +16,7 @@ use pin_core::diag::{Diagnostics, WarnClass};
 use pin_core::git::Remote;
 use pin_core::keys::name;
 use pin_core::policy::remote_gate::{
-    Entry, GateInputs, GateMode, Identity, ModeSource, REMOTE_READ_SWITCHES, Remembered,
+    Answer, Entry, GateInputs, GateMode, Identity, ModeSource, REMOTE_READ_SWITCHES, Remembered,
     RemoteRead, Reply, Request, Step, Why, decide, identity_origin, widened,
 };
 use pin_core::policy::{OwnPath, OwnPathInputs, derive_own_path};
@@ -24,8 +24,9 @@ use pin_core::registry_host::host_key;
 use pin_core::run::{GitlabAuth, GitlabEnv};
 
 use crate::config::{Effective, Layer, Loaded, Origin};
+use crate::export::{ExportEntry, GlobalFacts, hint_lines};
 use crate::projects::Project;
-use crate::state::{self, StateLoad};
+use crate::state::{self, StateFile, StateLoad};
 use crate::terminal::{PromptView, Terminal, ask};
 
 /// One remote-read switch of the configuration (D268): its key, its
@@ -216,6 +217,9 @@ pub struct RunGate<'a> {
     pub state_path: Option<PathBuf>,
     /// The global config path as the lines show it.
     pub global: String,
+    /// Home Manager manages the global config: the hint prints the Nix
+    /// module (D255).
+    pub managed: bool,
     /// The credentials, for the prompt's token marker (D248).
     pub auth: &'a GitlabEnv,
     /// The state file, read at most once per run (D249).
@@ -232,6 +236,8 @@ pub enum Lazy {
 impl<'a> RunGate<'a> {
     /// The gate of a run with the run-level settings `eff` whose mode
     /// comes from `source`.
+    // F.22's inputs, each a different run fact (J1: `source` added).
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         eff: &Effective,
         source: ModeSource,
@@ -239,6 +245,7 @@ impl<'a> RunGate<'a> {
         term: Arc<dyn Terminal>,
         state_path: Option<PathBuf>,
         global: String,
+        managed: bool,
         auth: &'a GitlabEnv,
     ) -> Self {
         Self {
@@ -251,6 +258,7 @@ impl<'a> RunGate<'a> {
             term,
             state_path,
             global,
+            managed,
             auth,
             state: RefCell::new(Lazy::Unread),
         }
@@ -263,6 +271,16 @@ impl<'a> RunGate<'a> {
         let Some(path) = self.state_path.as_deref().filter(|_| !self.ci) else {
             return Vec::new();
         };
+        self.load(path, diag);
+        match &*self.state.borrow() {
+            Lazy::Loaded(StateLoad::Read(f), _) => resolve_remembered(&f.entries),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Read the state file at `path` unless this run did (D249); an
+    /// ignored file gives one `config` warning and is not writable.
+    fn load(&self, path: &Path, diag: &Diagnostics) {
         let mut lazy = self.state.borrow_mut();
         if let Lazy::Unread = *lazy {
             let load = state::read(path);
@@ -275,10 +293,6 @@ impl<'a> RunGate<'a> {
             }
             let writable = !matches!(load, StateLoad::Ignored(_));
             *lazy = Lazy::Loaded(load, writable);
-        }
-        match &*lazy {
-            Lazy::Loaded(StateLoad::Read(f), _) => resolve_remembered(&f.entries),
-            _ => Vec::new(),
         }
     }
 
@@ -335,6 +349,7 @@ pub fn apply(
             None => raw_identity(pr),
         };
         let shown = Shown {
+            id: id.as_ref(),
             head: head(pr, l, &w, &req),
             display: &pr.display,
             file: l.repo_file.as_deref().unwrap_or_default(),
@@ -379,6 +394,8 @@ fn head(pr: &Project, l: &Loaded, w: &[&RemoteRead], req: &Request) -> String {
 
 /// One project's request as its line and its prompt show it.
 struct Shown<'p> {
+    /// The project's identity, `None` when it has none (D274).
+    id: Option<&'p Identity>,
     /// The line's start ([`head`]).
     head: String,
     display: &'p str,
@@ -437,7 +454,16 @@ fn outcome(step: &Step, s: &Shown, g: &RunGate, diag: &Diagnostics) -> bool {
             g.global
         )),
         Step::Ask { once } if g.interactive() => {
-            return match prompt(g, s, *once) {
+            let reply = prompt(g, s, *once);
+            let answer = match reply {
+                Reply::Always => Some(Answer::Always),
+                Reply::Never => Some(Answer::Never),
+                Reply::Yes | Reply::No => None,
+            };
+            if let Some(answer) = answer {
+                remember(g, s, answer, diag);
+            }
+            return match reply {
                 Reply::Yes | Reply::Always => {
                     note("applied (answered yes)");
                     true
@@ -458,6 +484,77 @@ fn outcome(step: &Step, s: &Shown, g: &RunGate, diag: &Diagnostics) -> bool {
         )),
     }
     matches!(step, Step::Allowed(_))
+}
+
+/// Remember `answer` to `s`'s request in the state file, then show the
+/// hint (P §9.10 Write, Hint; D253, D254, D255): the entry of the
+/// identity (its root compared resolved, D267) is replaced or added,
+/// `always` with the request's (W, H), `never` without lists, dated
+/// today (D262), and the file written atomically. The hint is the entry
+/// `state export` prints, on the terminal (escaped by `hint_lines`).
+fn remember(g: &RunGate, s: &Shown, answer: Answer, diag: &Diagnostics) {
+    let Some(id) = s.id else { return };
+    let always = answer == Answer::Always;
+    let m = Remembered {
+        id: id.clone(),
+        answer,
+        reads: (s.w.iter())
+            .filter(|_| always)
+            .map(|r| r.name.to_string())
+            .collect(),
+        hosts: (s.req.hosts.iter()).filter(|_| always).cloned().collect(),
+        date: pin_core::ver::age::iso_date(pin_core::run::now_unix()),
+    };
+    if let Some(path) = g.state_path.as_deref() {
+        g.load(path, diag);
+        let mut lazy = g.state.borrow_mut();
+        let mut file = match &*lazy {
+            Lazy::Loaded(StateLoad::Read(f), _) => f.clone(),
+            _ => StateFile::default(),
+        };
+        let same = |x: &Remembered| x.id.origin == id.origin && resolve_root(&x.id.root) == id.root;
+        file.entries.retain(|x| !same(x));
+        file.upsert(m.clone());
+        let _ = state::write(path, &file);
+        *lazy = Lazy::Loaded(StateLoad::Read(file), true);
+    }
+    let e = ExportEntry {
+        answer,
+        id,
+        reads: &m.reads,
+        hosts: &m.hosts,
+        stale: false,
+    };
+    g.term.write(&hint_lines(&e, g.managed, &g.global));
+}
+
+/// Whether Home Manager manages the global config at `global` (D255):
+/// the facts of [`crate::export::config_is_managed`] from the file
+/// system, `store_dir` (`None`: `/nix/store`) the store. Never writes:
+/// the probe is an append-open of a regular file that writes nothing; a
+/// missing file is writable.
+pub fn config_is_managed(global: &Path, store_dir: Option<&Path>) -> bool {
+    use std::io::ErrorKind;
+    let symlink = std::fs::symlink_metadata(global).is_ok_and(|m| m.file_type().is_symlink());
+    let canonical = std::fs::canonicalize(global).ok();
+    let store = resolve_root(store_dir.unwrap_or(Path::new("/nix/store")));
+    // Only a regular file is probed (a FIFO would block the open).
+    let regular = std::fs::metadata(global).is_ok_and(|m| m.is_file());
+    let probe = || std::fs::OpenOptions::new().append(true).open(global);
+    let writable = !regular
+        || match probe() {
+            Ok(_) => true,
+            Err(e) => !matches!(
+                e.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+            ),
+        };
+    crate::export::config_is_managed(GlobalFacts {
+        symlink,
+        canonical: canonical.as_deref(),
+        store: &store,
+        writable,
+    })
 }
 
 /// How a step-2 line names the source of a run-wide `deny`.
@@ -621,6 +718,46 @@ mod tests {
             path: "group/a b".into(),
         };
         assert_eq!(identity(&project(&app, Some(odd))), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// D255 (Lane B deviation 3): the facts come from the file system: a
+    /// link into the store, a file that cannot be written; a writable
+    /// file, a missing one and a link outside the store are not managed.
+    /// Nothing is written.
+    #[cfg(unix)]
+    #[test]
+    fn config_is_managed_fs() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = scratch("gate-managed");
+        let store = dir.join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join("abc-config.toml"), "version = 1\n").unwrap();
+        symlink(store.join("abc-config.toml"), dir.join("linked.toml")).unwrap();
+        let linked = dir.join("linked.toml");
+        assert!(config_is_managed(&linked, Some(&store)));
+        assert!(!config_is_managed(&linked, Some(&dir.join("other"))));
+        std::fs::write(dir.join("plain.toml"), "version = 1\n").unwrap();
+        let plain = dir.join("plain.toml");
+        let before = std::fs::metadata(&plain).unwrap().modified().unwrap();
+        assert!(!config_is_managed(&plain, Some(&store)));
+        assert!(!config_is_managed(&plain, None));
+        assert_eq!(
+            std::fs::metadata(&plain).unwrap().modified().unwrap(),
+            before
+        );
+        assert_eq!(std::fs::read(&plain).unwrap(), b"version = 1\n");
+        assert!(!config_is_managed(&dir.join("missing.toml"), Some(&store)));
+        symlink(&plain, dir.join("outside.toml")).unwrap();
+        assert!(!config_is_managed(&dir.join("outside.toml"), Some(&store)));
+        let ro = dir.join("ro.toml");
+        std::fs::write(&ro, "version = 1\n").unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped the read-only case: running as root");
+        } else {
+            assert!(config_is_managed(&ro, Some(&store)));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
