@@ -1186,3 +1186,176 @@ async fn prompt_hint_matches_export() {
     assert_eq!(after_prompt(&term.transcript()), nix);
     assert_eq!(snapshot(&store.join("abc-config.toml")), before);
 }
+
+/// The `could not remember` warning (P §9.10 Write) for the scene's
+/// state file with `error`.
+fn not_remembered(s: &Scene, error: &str) -> String {
+    format!(
+        "pin-toolkit: warning: could not remember the answer in {} ({error}); it holds for \
+         this run only",
+        state_path(s).display()
+    )
+}
+
+/// The `could not remember` warnings of `stderr`.
+fn not_remembered_lines(stderr: &str) -> Vec<String> {
+    no_summary(stderr)
+        .lines()
+        .filter(|l| l.contains("could not remember"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// PT-C28 growth and shrink (§G.5; P11): an `always` whose hosts do not
+/// hold the request's is asked again, and `a` replaces it; one whose
+/// hosts hold more covers the request.
+#[tokio::test]
+async fn state_file_growth() {
+    let s = Scene::new("growth");
+    let app = s.app();
+    let root = std::fs::canonicalize(&app).unwrap();
+    s.global(&mode("ask-once"));
+    let entry = |hosts: &str| {
+        format!(
+            "[[repository]]\nroot = '{}'\norigin = '{ID_ORIGIN}'\nanswer = \"always\"\n\
+             reads = [\"own-path-api\"]\nhosts = [{hosts}]\ndate = \"2026-11-21\"\n",
+            root.display()
+        )
+    };
+    state(&s, &entry("\"other.example\""));
+    let term = ScriptedTerminal::tty(&["a"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    let body = prompt_body(&root, "anonymous");
+    assert!(term.transcript().starts_with(&format!("{body}{ONCE}")));
+    let yes = note(".", "applied (answered yes)");
+    assert_eq!(gate_lines(&out.stderr), [yes], "{}", out.stderr);
+    assert_eq!(hits, 1);
+    let text = std::fs::read_to_string(state_path(&s)).unwrap();
+    let date = state_date(&text);
+    assert_eq!(text, state_text(&root, "always", ALWAYS_LISTS, &date));
+    state(&s, &entry("\"gitlab.example.com\", \"other.example\""));
+    let term = ScriptedTerminal::tty(&["n"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    assert_eq!(term.transcript(), "");
+    let rest = format!("applied (allowed in {})", state_path(&s).display());
+    assert_eq!(gate_lines(&out.stderr), [note(".", &rest)]);
+    assert_eq!(hits, 1);
+}
+
+/// Restores a directory's mode 0o755 when dropped (also on a panic).
+#[cfg(unix)]
+struct Writable(PathBuf);
+
+#[cfg(unix)]
+impl Drop for Writable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::Permissions::from_mode(0o755);
+        let _ = std::fs::set_permissions(&self.0, mode);
+    }
+}
+
+/// PT-C28 read-only (§D 13; D253): the state directory cannot be
+/// written: the `could not remember` warning, applied this run, the hint
+/// still shown, no file; the next run asks again.
+#[cfg(unix)]
+#[tokio::test]
+async fn state_file_readonly() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scene::new("readonly");
+    let app = s.app();
+    let root = std::fs::canonicalize(&app).unwrap();
+    s.global(&mode("ask-once"));
+    let dir = state_path(&s).parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore = Writable(dir.clone());
+    if std::fs::File::create(dir.join("probe")).is_ok() {
+        eprintln!("skipped: permissions do not apply (running as root?)");
+        return;
+    }
+    let term = ScriptedTerminal::tty(&["a"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    let yes = note(".", "applied (answered yes)");
+    assert_eq!(gate_lines(&out.stderr), [yes], "{}", out.stderr);
+    assert_eq!(hits, 1);
+    let want = not_remembered(&s, "permission denied");
+    assert_eq!(not_remembered_lines(&out.stderr), [want], "{}", out.stderr);
+    assert!(!state_path(&s).exists());
+    let hint = toml_hint(&s, "allow", &root, ALWAYS_LISTS);
+    assert_eq!(after_prompt(&term.transcript()), hint);
+    let term = ScriptedTerminal::tty(&["n"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    assert!(term.transcript().contains("turns on remote reads"));
+    let declined = note(".", "not applied (declined at the prompt)");
+    assert_eq!(gate_lines(&out.stderr), [declined]);
+    assert_eq!(hits, 0);
+}
+
+/// PT-C28 unparsable + `a` (plan review M7; P13): the `ignored`
+/// warning, the prompt, `a` applies this run with the `could not
+/// remember` warning, and the file's bytes and mtime are unchanged.
+#[tokio::test]
+async fn state_file_unparsable_answer_a() {
+    let s = Scene::new("unparsable-a");
+    let app = s.app();
+    s.global(&mode("ask-once"));
+    write(
+        &s.dir,
+        "state/pin-toolkit/remote-reads.toml",
+        "version = [\n",
+    );
+    let path = state_path(&s);
+    let before = snapshot(&path);
+    let term = ScriptedTerminal::tty(&["a"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    assert!(term.transcript().contains("turns on remote reads"));
+    let yes = note(".", "applied (answered yes)");
+    assert_eq!(gate_lines(&out.stderr), [yes], "{}", out.stderr);
+    assert_eq!(hits, 1);
+    let ignored = format!(
+        "pin-toolkit: warning: {}: remembered remote-read answers ignored (",
+        path.display()
+    );
+    let warned = state_warnings(&out.stderr);
+    assert_eq!(warned.len(), 1, "{}", out.stderr);
+    assert!(warned[0].starts_with(&ignored), "{}", warned[0]);
+    let want = not_remembered(&s, "ignored in this run");
+    assert_eq!(not_remembered_lines(&out.stderr), [want], "{}", out.stderr);
+    assert_eq!(snapshot(&path), before);
+}
+
+/// D274 (plan review L11; P42): a checkout whose root holds ESC has no
+/// identity: the prompt shows the root escaped, `a` applies this run
+/// with the `could not remember` warning, no state file, no hint.
+#[tokio::test]
+async fn prompt_no_identity() {
+    let s = Scene::new("no-identity");
+    s.global(&mode("ask-once"));
+    let app = s.app_with("e\u{1b}sc", REPO);
+    let root = std::fs::canonicalize(&app).unwrap();
+    let term = ScriptedTerminal::tty(&["a"]);
+    let (out, hits) = run_with(&s, &s.dir, &["-v"], &[], Some(&term)).await;
+    let shown = |t: &str| t.replace('\u{1b}', r"\u{1b}");
+    let d = shown("e\u{1b}sc");
+    let body = format!(
+        "pin-toolkit: repository {d} ({ID_ORIGIN} at {}) turns on remote reads in \
+         {d}/.pin-toolkit.toml:\n\
+         pin-toolkit:   own-path-api   ask the GitLab projects API for this project's \
+         registry path\n\
+         pin-toolkit: they may contact: gitlab.example.com (anonymous)\n",
+        shown(&root.display().to_string())
+    );
+    assert_eq!(term.transcript(), format!("{body}{ONCE}"));
+    let lines = gate_lines(&out.stderr);
+    assert_eq!(lines.len(), 1, "{}", out.stderr);
+    assert!(
+        lines[0].ends_with("; applied (answered yes)"),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(hits, 1);
+    let want = not_remembered(&s, "the root or origin cannot be stored");
+    assert_eq!(not_remembered_lines(&out.stderr), [want], "{}", out.stderr);
+    assert!(!state_path(&s).exists());
+}

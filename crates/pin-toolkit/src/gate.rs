@@ -230,7 +230,7 @@ pub struct RunGate<'a> {
 /// whether it may be written in this run (not after `Ignored`, D252).
 pub enum Lazy {
     Unread,
-    Loaded(StateLoad, #[allow(dead_code)] bool),
+    Loaded(StateLoad, bool),
 }
 
 impl<'a> RunGate<'a> {
@@ -487,13 +487,22 @@ fn outcome(step: &Step, s: &Shown, g: &RunGate, diag: &Diagnostics) -> bool {
 }
 
 /// Remember `answer` to `s`'s request in the state file, then show the
-/// hint (P §9.10 Write, Hint; D253, D254, D255): the entry of the
-/// identity (its root compared resolved, D267) is replaced or added,
-/// `always` with the request's (W, H), `never` without lists, dated
-/// today (D262), and the file written atomically. The hint is the entry
-/// `state export` prints, on the terminal (escaped by `hint_lines`).
+/// hint (P §9.10 Write, Hint; D253, D254, D255, D262, D274). An answer
+/// that cannot be written (no identity, CI, no state directory, the file
+/// ignored in this run, a write error) holds for this run only, with one
+/// `config` warning; without an identity no hint either.
 fn remember(g: &RunGate, s: &Shown, answer: Answer, diag: &Diagnostics) {
-    let Some(id) = s.id else { return };
+    let path = g.state_path.as_deref();
+    let refused = |error: &str| {
+        let file = path.map_or_else(|| "the state file".into(), |p| p.display().to_string());
+        let text = format!(
+            "could not remember the answer in {file} ({error}); it holds for this run only"
+        );
+        diag.warn(WarnClass::Config, None, None, text);
+    };
+    let Some(id) = s.id else {
+        return refused("the root or origin cannot be stored");
+    };
     let always = answer == Answer::Always;
     let m = Remembered {
         id: id.clone(),
@@ -505,18 +514,8 @@ fn remember(g: &RunGate, s: &Shown, answer: Answer, diag: &Diagnostics) {
         hosts: (s.req.hosts.iter()).filter(|_| always).cloned().collect(),
         date: pin_core::ver::age::iso_date(pin_core::run::now_unix()),
     };
-    if let Some(path) = g.state_path.as_deref() {
-        g.load(path, diag);
-        let mut lazy = g.state.borrow_mut();
-        let mut file = match &*lazy {
-            Lazy::Loaded(StateLoad::Read(f), _) => f.clone(),
-            _ => StateFile::default(),
-        };
-        let same = |x: &Remembered| x.id.origin == id.origin && resolve_root(&x.id.root) == id.root;
-        file.entries.retain(|x| !same(x));
-        file.upsert(m.clone());
-        let _ = state::write(path, &file);
-        *lazy = Lazy::Loaded(StateLoad::Read(file), true);
+    if let Err(error) = store(g, path, &m, diag) {
+        refused(&error);
     }
     let e = ExportEntry {
         answer,
@@ -526,6 +525,38 @@ fn remember(g: &RunGate, s: &Shown, answer: Answer, diag: &Diagnostics) {
         stale: false,
     };
     g.term.write(&hint_lines(&e, g.managed, &g.global));
+}
+
+/// Write `m` into the state file at `path`: the entry of its identity
+/// (the root compared resolved, D267) replaced or added, the file written
+/// atomically (D253). Never in CI (plan review L15), never over a file
+/// this run ignored (D252); the reason otherwise, naming no value.
+fn store(
+    g: &RunGate,
+    path: Option<&Path>,
+    m: &Remembered,
+    diag: &Diagnostics,
+) -> Result<(), String> {
+    if g.ci {
+        return Err("not written in CI".into());
+    }
+    let Some(path) = path else {
+        return Err("no state directory: no absolute XDG_STATE_HOME or HOME".into());
+    };
+    g.load(path, diag);
+    let mut lazy = g.state.borrow_mut();
+    let mut file = match &*lazy {
+        Lazy::Loaded(_, false) => return Err("ignored in this run".into()),
+        Lazy::Loaded(StateLoad::Read(f), true) => f.clone(),
+        _ => StateFile::default(),
+    };
+    let id = &m.id;
+    let same = |x: &Remembered| x.id.origin == id.origin && resolve_root(&x.id.root) == id.root;
+    file.entries.retain(|x| !same(x));
+    file.upsert(m.clone());
+    state::write(path, &file).map_err(|e| e.kind().to_string())?;
+    *lazy = Lazy::Loaded(StateLoad::Read(file), true);
+    Ok(())
 }
 
 /// Whether Home Manager manages the global config at `global` (D255):
@@ -573,7 +604,10 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::Process;
+    use crate::cli::Cli;
     use crate::config::global;
+    use crate::terminal::Scripted;
     use pin_core::git::parse_remote_url;
 
     const PRIMARY: &str = "gitlab.example.com";
@@ -758,6 +792,160 @@ mod tests {
         } else {
             assert!(config_is_managed(&ro, Some(&store)));
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A process in `cwd` with `env`, `.git` lookups stopped at `ceiling`,
+    /// and its parsed command line (no arguments).
+    fn process(cwd: &Path, env: &BTreeMap<String, String>, ceiling: &Path) -> (Process, Cli) {
+        let args = vec![std::ffi::OsString::from("pin-toolkit")];
+        let (cli, _) = crate::cli::parse(&args).unwrap();
+        let p = Process {
+            args,
+            env: env.clone(),
+            cwd: cwd.to_path_buf(),
+            git_ceiling: Some(ceiling.to_path_buf()),
+            owner_check: None,
+            terminal: None,
+            store_dir: None,
+        };
+        (p, cli)
+    }
+
+    /// The scratch env of `dir`: HOME, XDG_CONFIG_HOME and XDG_STATE_HOME
+    /// below it, and `extra`.
+    fn scratch_env(dir: &Path, extra: &[(&str, &str)]) -> BTreeMap<String, String> {
+        let at = |k: &str, rel: &str| (k.to_string(), dir.join(rel).display().to_string());
+        let mut env: BTreeMap<String, String> = [
+            at("HOME", "home"),
+            at("XDG_CONFIG_HOME", "xdg"),
+            at("XDG_STATE_HOME", "state"),
+        ]
+        .into();
+        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        env
+    }
+
+    /// D268 (plan review H2; P41): a loose folder (no `.git`, no origin)
+    /// whose own file turns on a switch whose hosts need no origin is
+    /// asked about as `({root}, no origin)`, and `a` remembers it as
+    /// `origin = ""` at the canonical root.
+    #[test]
+    fn loose_project_always_writes_empty_origin() {
+        let dir = scratch("gate-loose");
+        let root = dir.join("loose");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join(".pin-toolkit.toml"),
+            "version = 1\nown-path-api = true\n",
+        )
+        .unwrap();
+        let env = scratch_env(&dir, &[]);
+        let (p, cli) = process(&root, &env, &dir);
+        let run = crate::config::load_run(&p, &cli).unwrap();
+        let loaded = crate::config::load_project(&p, &run, &root, &cli).unwrap();
+        let mut projects = [Project {
+            root: root.clone(),
+            display: ".".into(),
+            inputs: vec![],
+            loaded: Ok(loaded),
+            origin: None,
+            origin_refused: None,
+        }];
+        let mut eff = run.eff();
+        eff.repo_remote_reads = GateMode::AskOnce;
+        let term = Arc::new(Scripted::new(&["a"]));
+        let state_path = dir.join("state/pin-toolkit/remote-reads.toml");
+        let auth = GitlabEnv::default();
+        let g = RunGate::new(
+            &eff,
+            ModeSource::Global,
+            &env,
+            term.clone(),
+            Some(state_path.clone()),
+            "g.toml".into(),
+            false,
+            &auth,
+        );
+        let diag = Diagnostics::default();
+        apply(&mut projects, &g, FIXED, &eff, PRIMARY, &diag);
+        let canonical = std::fs::canonicalize(&root).unwrap();
+        let shown = format!("({}, no origin)", canonical.display());
+        assert!(term.written().contains(&shown), "{}", term.written());
+        let StateLoad::Read(f) = state::read(&state_path) else {
+            panic!("no state file")
+        };
+        assert_eq!(f.entries.len(), 1);
+        let m = &f.entries[0];
+        assert_eq!(
+            (m.answer, &m.id.root, m.id.origin.as_str()),
+            (Answer::Always, &canonical, "")
+        );
+        assert_eq!(
+            (&m.reads[..], &m.hosts[..]),
+            (
+                &[name::OWN_PATH_API.to_string()][..],
+                &[PRIMARY.to_string()][..]
+            )
+        );
+        assert!(projects[0].loaded.as_ref().unwrap().eff.own_path_api);
+        let lines: Vec<String> = diag.take().into_iter().map(|d| d.message).collect();
+        let note = ".pin-toolkit.toml turns on own-path-api for gitlab.example.com; \
+                    applied (answered yes)";
+        assert_eq!(lines, [format!("project .: {note}")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// I-CI defence in depth (plan review L15; P40): in CI `remember`
+    /// neither opens nor writes the state file; it warns once.
+    #[test]
+    fn remember_never_in_ci() {
+        let dir = scratch("gate-remember-ci");
+        let env = scratch_env(&dir, &[("CI", "true")]);
+        let mut eff = Effective::fold(&[]);
+        eff.repo_remote_reads = GateMode::AskOnce;
+        let state_path = dir.join("state/pin-toolkit/remote-reads.toml");
+        let auth = GitlabEnv::default();
+        let g = RunGate::new(
+            &eff,
+            ModeSource::Global,
+            &env,
+            Arc::new(Scripted::new(&[])),
+            Some(state_path.clone()),
+            "g.toml".into(),
+            false,
+            &auth,
+        );
+        assert!(g.ci);
+        let id = Identity::new(dir.join("app"), String::new()).unwrap();
+        let req = Request {
+            reads: vec![name::OWN_PATH_API],
+            hosts: [PRIMARY.to_string()].into(),
+        };
+        let w = [&REMOTE_READ_SWITCHES[0]];
+        let shown = Shown {
+            id: Some(&id),
+            head: String::new(),
+            display: ".",
+            file: ".pin-toolkit.toml",
+            root: id.root.display().to_string(),
+            origin: String::new(),
+            w: &w,
+            req: &req,
+        };
+        let diag = Diagnostics::default();
+        remember(&g, &shown, Answer::Always, &diag);
+        assert!(!dir.join("state").exists());
+        let warned: Vec<(WarnClass, String)> = diag
+            .take()
+            .into_iter()
+            .map(|d| (d.class, d.message))
+            .collect();
+        let text = format!(
+            "could not remember the answer in {} (not written in CI); it holds for this run only",
+            state_path.display()
+        );
+        assert_eq!(warned, [(WarnClass::Config, text)]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
