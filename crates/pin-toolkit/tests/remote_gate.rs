@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
 use support::{
-    ScriptedTerminal, no_summary, origin, repo, run_term, run_term_store, run_tuned, write,
+    ScriptedTerminal, no_summary, origin, repo, run_term, run_term_store, run_tuned, state_file,
+    write,
 };
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -471,7 +472,7 @@ fn state_path(s: &Scene) -> PathBuf {
 
 /// The state file `version = 1` + `entries`.
 fn state(s: &Scene, entries: &str) {
-    write(
+    state_file(
         &s.dir,
         "state/pin-toolkit/remote-reads.toml",
         &format!("version = 1\n{entries}"),
@@ -605,7 +606,7 @@ async fn state_file_relative_xdg() {
     let s = Scene::new("relative-xdg");
     let app = s.app();
     s.global("");
-    write(
+    state_file(
         &s.dir,
         "home/.local/state/pin-toolkit/remote-reads.toml",
         &format!("version = 1\n{}", never(&app, ID_ORIGIN)),
@@ -646,7 +647,7 @@ async fn state_file_unparsable() {
     let s = Scene::new("unparsable");
     let app = s.app();
     s.global("");
-    write(
+    state_file(
         &s.dir,
         "state/pin-toolkit/remote-reads.toml",
         "version = [\n",
@@ -687,6 +688,11 @@ async fn state_file_symlink() {
         &format!("version = 1\n{}", never(&app, ID_ORIGIN)),
     );
     std::fs::create_dir_all(s.dir.join("state/pin-toolkit")).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = state_path(&s).parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     std::os::unix::fs::symlink(s.dir.join("elsewhere.toml"), state_path(&s)).unwrap();
     let (out, hits) = run(&s, &app, &["-v"], &[]).await;
     let want = format!(
@@ -706,7 +712,7 @@ async fn state_file_ci() {
     let s = Scene::new("state-ci");
     let app = s.app();
     s.global("");
-    write(
+    state_file(
         &s.dir,
         "state/pin-toolkit/remote-reads.toml",
         "version = [\n",
@@ -728,7 +734,7 @@ async fn state_file_lazy() {
     let s = Scene::new("state-lazy");
     let app = s.app_with("app", "version = 1\n");
     s.global("");
-    write(
+    state_file(
         &s.dir,
         "state/pin-toolkit/remote-reads.toml",
         "version = [\n",
@@ -1318,7 +1324,7 @@ async fn state_file_unparsable_answer_a() {
     let s = Scene::new("unparsable-a");
     let app = s.app();
     s.global(&mode("ask-once"));
-    write(
+    state_file(
         &s.dir,
         "state/pin-toolkit/remote-reads.toml",
         "version = [\n",

@@ -653,7 +653,23 @@ mod tests {
             .join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         dir
+    }
+
+    /// A file with mode 0600, whatever the umask is: the read rules refuse
+    /// a group- or other-writable file (D276).
+    fn private_write(path: &Path, text: impl AsRef<[u8]>) {
+        std::fs::write(path, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
     }
 
     #[test]
@@ -665,20 +681,20 @@ mod tests {
 
         assert_eq!(read(&file), StateLoad::Missing, "missing");
 
-        std::fs::write(&file, &valid).unwrap();
+        private_write(&file, &valid);
         assert_eq!(read(&file), StateLoad::Read(want.clone()), "regular");
 
         // Exactly 1 MiB (a comment pads it) is read; one byte more is not.
         let pad = MAX_STATE_BYTES as usize - valid.len() - 2;
         let full = format!("{valid}#{}\n", "x".repeat(pad));
         assert_eq!(full.len() as u64, MAX_STATE_BYTES);
-        std::fs::write(&file, &full).unwrap();
+        private_write(&file, &full);
         assert_eq!(read(&file), StateLoad::Read(want.clone()), "1 MiB");
-        std::fs::write(&file, format!("{full}#")).unwrap();
+        private_write(&file, format!("{full}#"));
         let large = StateLoad::Ignored("larger than 1 MiB".to_string());
         assert_eq!(read(&file), large, "1 MiB + 1");
 
-        std::fs::write(&file, "version = 1\n[[repository]]\nroot = \n").unwrap();
+        private_write(&file, "version = 1\n[[repository]]\nroot = \n");
         match read(&file) {
             StateLoad::Ignored(r) => assert!(r.contains("line 3"), "{r}"),
             other => panic!("unparsable: {other:?}"),
@@ -692,7 +708,7 @@ mod tests {
         #[cfg(unix)]
         {
             let real = dir.join("real.toml");
-            std::fs::write(&real, &valid).unwrap();
+            private_write(&real, &valid);
             let link = dir.join("link.toml");
             std::os::unix::fs::symlink(&real, &link).unwrap();
             let symlink = StateLoad::Ignored("a symbolic link".to_string());

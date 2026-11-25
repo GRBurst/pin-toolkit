@@ -14,7 +14,7 @@ use pin_toolkit::config::global::HostBinding;
 use pin_toolkit::config::{Effective, Fatal, load};
 #[cfg(feature = "gitlab-ci")]
 use pin_toolkit::enable::enable;
-use support::{args, env, no_summary, repo, run_in, write};
+use support::{args, env, no_summary, repo, run_in, state_file, write};
 
 /// The ids `helm` adds to a run without a subcommand (M8a.T16: none
 /// unless it is built).
@@ -2662,7 +2662,7 @@ async fn show_gate_annotation() {
             "pin-toolkit/config.toml",
             &format!("version = 1\ngitlab-host = \"gitlab.example.com\"\n{text}"),
         );
-        write(
+        state_file(
             &dir,
             "state/pin-toolkit/remote-reads.toml",
             &format!("version = 1\n{entries}"),

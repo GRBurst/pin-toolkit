@@ -48,6 +48,26 @@ pub fn write(root: &Path, rel: &str, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
+/// Write a hand-made state file `root/rel` with a fixed mode: the file
+/// 0600 and each directory below `root` on its path 0700, whatever the
+/// process umask is (the state file is ignored when another user can
+/// write it, so the fixture must not depend on umask 022).
+pub fn state_file(root: &Path, rel: &str, text: &str) {
+    write(root, rel, text);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let set = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let path = root.join(rel);
+        for dir in path.ancestors().skip(1).take_while(|d| *d != root) {
+            set(dir, 0o700);
+        }
+        set(&path, 0o600);
+    }
+}
+
 /// `argv` as `OsString`s.
 pub fn args(argv: &[&str]) -> Vec<OsString> {
     argv.iter().map(OsString::from).collect()

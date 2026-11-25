@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pin_toolkit::Output;
-use support::{ScriptedTerminal, repo, run_in, run_term_store, write};
+use support::{ScriptedTerminal, repo, run_in, run_term_store, state_file, write};
 
 const A: &str = "gitlab.example.com/group/app";
 const B: &str = "gitlab.com/someone/stranger";
@@ -55,7 +55,7 @@ impl Scene {
 
     /// The state file `version = 1` + `entries`.
     fn state(&self, entries: &str) {
-        write(
+        state_file(
             &self.dir,
             "state/pin-toolkit/remote-reads.toml",
             &format!("version = 1\n{entries}"),
@@ -249,7 +249,7 @@ async fn config_show_notice() {
     assert!(notices.is_empty(), "CI: {notices:?}");
     assert!(!next.unwrap_or_default().contains("remembered"));
     assert_eq!(snapshot(&s.state_path()), state, "CI: state untouched");
-    write(
+    state_file(
         &s.dir,
         "state/pin-toolkit/remote-reads.toml",
         "not toml [\n",
@@ -497,7 +497,7 @@ async fn export_errors() {
     for (label, entries, flags, set, want) in rows {
         match entries {
             Some(e) => s.state(&e),
-            None => write(
+            None => state_file(
                 &s.dir,
                 "state/pin-toolkit/remote-reads.toml",
                 "not toml [\n",
@@ -623,7 +623,7 @@ async fn export_never_writes() {
     ];
     for state in [s.abc(), String::new(), "not toml [\n".to_string()] {
         if state.starts_with("not toml") {
-            write(&s.dir, "state/pin-toolkit/remote-reads.toml", &state);
+            state_file(&s.dir, "state/pin-toolkit/remote-reads.toml", &state);
         } else {
             s.state(&state);
         }
@@ -845,7 +845,7 @@ async fn prune_ci() {
     for state in [None, Some(s.abc())] {
         match &state {
             Some(e) => s.state(e),
-            None => write(
+            None => state_file(
                 &s.dir,
                 "state/pin-toolkit/remote-reads.toml",
                 "not toml [\n",

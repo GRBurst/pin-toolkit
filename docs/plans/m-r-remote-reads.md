@@ -672,7 +672,7 @@ assert!(term.reads_seen().iter().all(|&n| n == 0)); assert!(hits.load(SeqCst) >=
 
 ### H. Type checking and testing strategy
 
-- The typechecker rejects: a switch without a `SwitchField` (`field()` panics, caught by `switch_fields_match_table`), a non-exhaustive `Step`/`Reply` match, `Process` literals missing `terminal`/`store_dir` (T22a updates support's `process()` and every literal of §A.2's list; a forgotten one still means `NoTerminal`, D246), `GateMode` strings outside `NAMES` (clap `value_parser`).
+- The typechecker rejects: a switch without a `SwitchField` (`field()` panics, caught by `switch_fields_match_table`), a non-exhaustive `Step`/`Reply` match, `Process` literals missing `terminal`/`store_dir` (T22a updates support's `process()` and every literal of §A.2's list; a forgotten one still means `NoTerminal`, D246), `GateMode` strings outside `NAMES` (`GateMode::parse` in `cli::layer` with the flag's text error, D275; no clap `value_parser`).
 - Unit (pin-core): fold, cover (with D272's omitted origin), decide (table + the brute-force decision property), reply, in_config, identity and entry validation (one validator, D270), iso_date; exhaustive tables, no I/O.
 - Unit (toolkit, gate.rs): request + the gating property over 81 layer assignments, identity, root resolution (scratch symlinks), the loose-project write through a test-only switch field (D268), `remember` in CI.
 - Unit (toolkit): escapes, renderers, goldens, state parse, read rules, write, prompt, hint, request, show lines; scratch dirs under `.tmp`.
