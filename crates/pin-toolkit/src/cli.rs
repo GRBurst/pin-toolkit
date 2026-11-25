@@ -1,5 +1,6 @@
 //! Command line (spec §6.6): `pin-toolkit [OPTIONS] [PATHS]…`, one
-//! subcommand per known plugin, `plugins`, `config show`; `argv[0]` aliases
+//! subcommand per known plugin, `plugins`, `config show`, `state export`
+//! and `state prune` (P §9.10); `argv[0]` aliases
 //! `pin-<plugin>` and `pin-ci` (D33) insert the subcommand.
 
 use std::ffi::OsString;
@@ -13,6 +14,7 @@ use pin_core::policy::{Settings, Style, What, Where, Whose};
 
 use crate::config::repo;
 use crate::config::{Fatal, Layer, PinRuleSpec, Verbosity, id_list, value};
+use crate::export::Format;
 use crate::known::{ALIASES, KNOWN};
 
 // No `args_conflicts_with_subcommands` (PR-H1): with it, clap stops
@@ -49,6 +51,33 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: ConfigCmd,
     },
+    /// Move remembered remote-read answers into the configuration (see
+    /// README "Remote reads")
+    State {
+        #[command(subcommand)]
+        cmd: StateCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StateCmd {
+    /// Print the remembered answers not in the global config as config
+    /// entries (see README "Remote reads")
+    Export {
+        /// toml (blocks to append to the global config) or nix (a Home
+        /// Manager module); default nix when Home Manager manages the
+        /// global config, else toml (see README "Remote reads")
+        // Text, checked in `parse`: clap would quote a bad value (D275).
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+        /// Print every remembered answer, also those already in the
+        /// configuration (see README "Remote reads")
+        #[arg(long)]
+        all: bool,
+    },
+    /// Remove the remembered answers the global config already holds (see
+    /// README "Remote reads")
+    Prune,
 }
 
 #[derive(Debug, Subcommand)]
@@ -180,6 +209,14 @@ pub enum Mode {
     ConfigSchema {
         global: bool,
     },
+    /// `state export` (`format`: `--format`, `None` = by the global
+    /// config; `all`: `--all`).
+    StateExport {
+        format: Option<Format>,
+        all: bool,
+    },
+    /// `state prune`.
+    StatePrune,
 }
 
 impl Cli {
@@ -189,12 +226,14 @@ impl Cli {
             Some(Cmd::GitlabCi { paths })
             | Some(Cmd::Helm { paths })
             | Some(Cmd::GithubActions { paths }) => paths,
-            Some(Cmd::Plugins) | Some(Cmd::Config { .. }) | None => &self.paths,
+            Some(Cmd::Plugins) | Some(Cmd::Config { .. }) | Some(Cmd::State { .. }) | None => {
+                &self.paths
+            }
         }
     }
 
-    fn mode(&self) -> Mode {
-        match self.cmd {
+    fn mode(&self) -> Result<Mode, clap::Error> {
+        Ok(match &self.cmd {
             None => Mode::All,
             Some(Cmd::GitlabCi { .. }) => Mode::Plugin("gitlab-ci"),
             Some(Cmd::Helm { .. }) => Mode::Plugin("helm"),
@@ -202,14 +241,23 @@ impl Cli {
             Some(Cmd::Plugins) => Mode::Plugins,
             Some(Cmd::Config {
                 cmd: ConfigCmd::Show { origin },
-            }) => Mode::Config { origin },
+            }) => Mode::Config { origin: *origin },
             Some(Cmd::Config {
                 cmd: ConfigCmd::Check { global, .. },
-            }) => Mode::ConfigCheck { global },
+            }) => Mode::ConfigCheck { global: *global },
             Some(Cmd::Config {
                 cmd: ConfigCmd::Schema { global, .. },
-            }) => Mode::ConfigSchema { global },
-        }
+            }) => Mode::ConfigSchema { global: *global },
+            Some(Cmd::State {
+                cmd: StateCmd::Export { format, all },
+            }) => Mode::StateExport {
+                format: export_format(format.as_deref())?,
+                all: *all,
+            },
+            Some(Cmd::State {
+                cmd: StateCmd::Prune,
+            }) => Mode::StatePrune,
+        })
     }
 
     /// The FILE of `config check`.
@@ -337,8 +385,22 @@ fn shown_default(d: Dflt) -> Option<String> {
 pub fn parse(args: &[OsString]) -> Result<(Cli, Mode), clap::Error> {
     let matches = command().try_get_matches_from(args)?;
     let cli = Cli::from_arg_matches(&matches)?;
-    let mode = cli.mode();
+    let mode = cli.mode()?;
     Ok((cli, mode))
+}
+
+/// `state export --format` as a [`Format`]; a usage error that names the
+/// flag and the two words, never the value (D275).
+fn export_format(v: Option<&str>) -> Result<Option<Format>, clap::Error> {
+    match v {
+        None => Ok(None),
+        Some("toml") => Ok(Some(Format::Toml)),
+        Some("nix") => Ok(Some(Format::Nix)),
+        Some(_) => Err(clap::Error::raw(
+            clap::error::ErrorKind::InvalidValue,
+            "--format: expected toml or nix\n",
+        )),
+    }
 }
 
 /// A `--x`/`--no-x` pair (D113; clap's `overrides_with` keeps only the

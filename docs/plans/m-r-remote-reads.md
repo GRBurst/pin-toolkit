@@ -156,7 +156,7 @@ Acceptance: every row of §D runs under the check §E names, and every §E plant
   files: crates/pin-toolkit/src/{gate.rs, show.rs, lib.rs (config_mode)}, crates/pin-toolkit/tests/config_layers.rs · verify: LEGS && SNAP0 · check: `grep -q 'pub fn preview' crates/pin-toolkit/src/gate.rs && grep -q 'fn show_gate_annotation' crates/pin-toolkit/tests/config_layers.rs` · depends: M-R.T28
 - [x] M-R.T30: the `config show` notice (P §6.6, §9.10 notice, PD60; PT-C31 notice; §F.30): `gate::not_in_config(f: &StateFile, allow: &[Entry], deny: &[Entry]) -> Vec<usize>` gives the indices of the entries that are not in the configuration, comparing through `resolve_remembered` and `resolve_entries` (D267). It is the one function the notice, `state export` and `state prune` use. Outside CI, when the state file reads as `Read(f)`, n = |not_in_config(f, allow, deny)|. For n > 0, print right after the `# state.remote-reads-file` line `# {n} remembered answers are not in your configuration; run pin-toolkit state export` (n = 1: `# 1 remembered answer is not …`). Missing, Ignored, CI → no line (Ignored keeps the run's `config` warning). RED (new tests/state_cmd.rs): `config_show_notice` checks PT-C30's state and configuration → `2`, then one entry → `1 … is not`, then none → no line, `CI=true` → `none  # not read in CI` and no line, `HOME=/homeless-shelter` with `XDG_STATE_HOME` unset → no line, exit 0; C's `allow` entry naming its root through `link -> real` → C still counts as in the configuration (D267); the state file bytes and mtime are unchanged throughout. Existing test changed (plan review L2): show.rs `show_is_toml` maps every `# ` line to a `Show::Comment` key; its all-set fixture now carries `notice = 2`, and a comment line that is not `# {key} = …` must equal the notice line. Stub: n = 0. Planted: (a) count every entry → red (`3 remembered answers`); (b) compare without resolution → the symlink row red (P30). Size ≈ 30.
   files: crates/pin-toolkit/src/{gate.rs, show.rs, lib.rs (config_mode)}, crates/pin-toolkit/tests/state_cmd.rs (new) · verify: LEGS && SNAP0 · check: `grep -q 'fn config_show_notice' crates/pin-toolkit/tests/state_cmd.rs && grep -q 'remembered answer' crates/pin-toolkit/src/show.rs` · depends: M-R.T29
-- [ ] M-R.T31: `state export` (P §9.10 state export, P8-9, PD60; PT-C29; §F.31; D254, D255, D257):
+- [x] M-R.T31: `state export` (P §9.10 state export, P8-9, PD60; PT-C29; §F.31; D254, D255, D257):
   - cli.rs: `Cmd::State { cmd: StateCmd }`, `StateCmd::Export { #[arg(long, value_enum)] format: Option<Format>, #[arg(long)] all: bool }` and `StateCmd::Prune` (wired in T32). Help text names README "Remote reads" (§12.1). `Mode::StateExport { format, all }`, `Mode::StatePrune`. `--only`/`--skip` → Fatal like `config`.
   - lib.rs `run_mode` handles the state modes before the run, as `config check` is handled. It loads only the global file: `config::global_layer(p, cli)` (made `pub(crate)`; `--no-config` → none), not `load_run`, which would also read `--config`/`PIN_TOOLKIT_CONFIG` (fatal when missing) and the env layer (P: "the global config … no project, group or repository file"; plan review L3). The entries come from that layer; "not in the configuration" is `gate::not_in_config` (T30).
   - CI → Fatal `error: the remote-read state is not used in CI`, without opening the file. `Ignored` → Fatal `{path}: remembered remote-read answers cannot be read ({reason})`. Missing / every entry in config → stderr line, stdout empty, exit 0.
@@ -408,11 +408,11 @@ Lane B reads `config::owner_of` and `config::toml_error` (both exist at BASE) an
 | P13 | overwrite an unparsable state file (after `a`) | `state_file_unparsable_answer_a` (T26b; plan review M7: T23's run never writes) | [x] |
 | P14 | write in place | `write_fault_keeps_old` | [x] |
 | P15 | read state only under ask-once (rev 8) | `state_file_never_modes` | [x] |
-| P16 | export prints entries already in the config | `export_default` | [ ] |
-| P17 | export keeps file order | `export_order`, `toml_order_invariant` | [ ] |
+| P16 | export prints entries already in the config | `export_default` | [x] |
+| P17 | export keeps file order | `export_order`, `toml_order_invariant` | [x] |
 | P18 | skip the Nix `${` escape | `nix_str_escapes`, `nix_tricky_golden`, checks.nix (g) | [ ] |
-| P19 | print an origin with `@` | `export_errors`, `origin_shape` | [ ] |
-| P20 | omit the stale-root comment | `export_stale_root` | [ ] |
+| P19 | print an origin with `@` | `export_errors`, `origin_shape` | [x] |
+| P20 | omit the stale-root comment | `export_stale_root` | [x] |
 | P21 | prune on identity alone | `prune_narrow_deny`, `in_config_same_answer` | [ ] |
 | P22 | prune in CI | `prune_ci` | [ ] |
 | P23 | notice counts every entry | `config_show_notice` | [x] |
@@ -429,7 +429,7 @@ Lane B reads `config::owner_of` and `config::toml_error` (both exist at BASE) an
 | P34 | v₋ keeps the repository layer (M6) | `widening_property` (T21a) | [x] |
 | P35 | drop step 4 (a covering `never` loses to the mode) (M6) | `decide_property` (T4), `state_file_never_modes` (T23) | [x] |
 | P36 | accept a root-owned state file (O7/L4) | `acceptable_table` (T17) | [x] |
-| P37 | state entries skip the shared validator (M2) | `state_rejects` (T16), `export_errors` (T31) | [ ] |
+| P37 | state entries skip the shared validator (M2) | `state_rejects` (T16), `export_errors` (T31) | [x] |
 | P38 | escape gate lines before `Diagnostics` (L6) | `gate_line_escaped_once` (T22b) | [x] |
 | P39 | leave a dead-code allowance (M1) | T32a check | [ ] |
 | P40 | write the state file in CI (L15) | `remember_never_in_ci` (T26b) | [x] |

@@ -1320,7 +1320,7 @@ pub fn load_sources(p: &Process, root: &Path, cli: &Cli) -> Result<Loaded, Fatal
 /// applies: not with `--no-config`, and only when [`global_path`] names a
 /// file that exists. An unreadable file or one that does not parse is
 /// fatal, named relative to the cwd.
-fn global_layer(p: &Process, cli: &Cli) -> Result<Option<(Layer, String)>, Fatal> {
+pub(crate) fn global_layer(p: &Process, cli: &Cli) -> Result<Option<(Layer, String)>, Fatal> {
     if cli.opts.no_config {
         return Ok(None);
     }

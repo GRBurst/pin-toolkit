@@ -1128,6 +1128,8 @@ async fn prompt_never_writes() {
 /// accepts as it is (appended, it allows the repository); with the
 /// global config a link into the (fake) store, the hint is the Home
 /// Manager module `state export --format nix` prints for the entry.
+/// M-R.T31 (security review N6, D279): both compared with the real
+/// `state export` output, without its two comment lines.
 #[cfg(unix)]
 #[tokio::test]
 async fn prompt_hint_matches_export() {
@@ -1144,6 +1146,7 @@ async fn prompt_hint_matches_export() {
         .filter_map(|l| l.strip_prefix("pin-toolkit: hint:   "))
         .map(|l| format!("{l}\n"))
         .collect();
+    assert_eq!(block, export_body(&s, &app, "toml").await);
     std::fs::remove_file(state_path(&s)).unwrap();
     s.global(&format!("{}{block}", mode("deny")));
     let (out, hits) = run(&s, &app, &["-v"], &[]).await;
@@ -1184,7 +1187,22 @@ async fn prompt_hint_matches_export() {
         root.display()
     );
     assert_eq!(after_prompt(&term.transcript()), nix);
+    let module: String = (after_prompt(&term.transcript()).lines())
+        .filter_map(|l| l.strip_prefix("pin-toolkit: hint:   "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(module, export_body(&s, &app, "nix").await);
     assert_eq!(snapshot(&store.join("abc-config.toml")), before);
+}
+
+/// `state export --format {format}` in `cwd` without its two comment
+/// lines: the entries as the hint prints them.
+async fn export_body(s: &Scene, cwd: &Path, format: &str) -> String {
+    let (out, _) = run(s, cwd, &["state", "export", "--format", format], &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    (out.stdout.lines().skip(2))
+        .map(|l| format!("{l}\n"))
+        .collect()
 }
 
 /// The `could not remember` warning (P §9.10 Write) for the scene's

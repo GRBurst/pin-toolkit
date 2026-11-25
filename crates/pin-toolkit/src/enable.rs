@@ -80,13 +80,16 @@ pub fn enable(eff: &Effective, mode: &Mode) -> Result<Plan, Fatal> {
             compiled_plugin(id).ok_or_else(|| not_in_build(id))?;
             vec![id]
         }
-        // `config show`/`check`/`schema` never enable plugins (`run_mode`
-        // returns before): they would explain a run like `Mode::Plugins`.
+        // `config show`/`check`/`schema` and the state commands never
+        // enable plugins (`run_mode` returns before): they would explain a
+        // run like `Mode::Plugins`.
         Mode::All
         | Mode::Plugins
         | Mode::Config { .. }
         | Mode::ConfigCheck { .. }
-        | Mode::ConfigSchema { .. } => {
+        | Mode::ConfigSchema { .. }
+        | Mode::StateExport { .. }
+        | Mode::StatePrune => {
             let only = eff.only.as_deref();
             for id in only.into_iter().flatten().chain(&eff.skip) {
                 if known(id).is_none() {

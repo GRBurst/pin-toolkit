@@ -11,11 +11,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pin_toolkit::Output;
-use support::{repo, run_in, write};
+use support::{ScriptedTerminal, repo, run_in, run_term_store, write};
 
 const A: &str = "gitlab.example.com/group/app";
 const B: &str = "gitlab.com/someone/stranger";
 const C: &str = "gitlab.example.com/group/c";
+
+/// Env changes of a run: a value sets the variable, `None` removes it.
+type Set<'a> = &'a [(&'a str, Option<&'a str>)];
 
 /// A scratch folder (with `.git`) holding the projects `a`, `b`, `c`
 /// (and `c-link -> c`), the global config, the state and home folders.
@@ -75,7 +78,7 @@ impl Scene {
 
     /// The scene's env (`HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`) with
     /// `set` applied (`None` removes the variable).
-    fn env(&self, set: &[(&str, Option<&str>)]) -> BTreeMap<String, String> {
+    fn env(&self, set: Set) -> BTreeMap<String, String> {
         let at = |rel: &str| self.dir.join(rel).display().to_string();
         let mut env = BTreeMap::from([
             ("HOME".to_string(), at("home")),
@@ -92,11 +95,28 @@ impl Scene {
     }
 
     /// `pin-toolkit {argv}` in the scene folder with [`Self::env`]`(set)`.
-    async fn run(&self, argv: &[&str], set: &[(&str, Option<&str>)]) -> Output {
+    async fn run(&self, argv: &[&str], set: Set<'_>) -> Output {
         let env = self.env(set);
         let vars: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let argv = [&["pin-toolkit"][..], argv].concat();
         run_in(&self.dir, &argv, &vars).await
+    }
+
+    /// [`Self::run`] with the store directory `store` (D255 seam) and no
+    /// terminal.
+    async fn run_store(&self, argv: &[&str], store: &Path) -> Output {
+        let env = self.env(&[]);
+        let vars: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let argv = [&["pin-toolkit"][..], argv].concat();
+        let term = ScriptedTerminal::with(false, false, &[]);
+        run_term_store(&self.dir, &argv, &vars, &term, |_| {}, store).await
+    }
+
+    /// The state file and the global config, bytes and mtimes (`None`
+    /// for a file that does not exist).
+    fn files(&self) -> [Option<(Vec<u8>, std::time::SystemTime)>; 2] {
+        let at = |p: PathBuf| p.exists().then(|| snapshot(&p));
+        [at(self.state_path()), at(self.global_path())]
     }
 }
 
@@ -248,4 +268,394 @@ async fn config_show_notice() {
     let out = s.run(&show(true), &homeless).await;
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(after_state_line(&out).1.is_empty(), "missing home");
+}
+
+/// The goldens of P §9.10 (PT-C29).
+const TOML_GOLDEN: &str = include_str!("data/state-export.toml");
+const NIX_GOLDEN: &str = include_str!("data/state-export.nix");
+
+/// A golden with the scene's paths: A's and B's roots and the global
+/// config.
+fn golden(s: &Scene, text: &str) -> String {
+    let at = |p: PathBuf| p.display().to_string();
+    text.replace("/home/u/projects/app", &at(s.root("a")))
+        .replace("/home/u/projects/stranger", &at(s.root("b")))
+        .replace(
+            "/home/u/.config/pin-toolkit/config.toml",
+            &at(s.global_path()),
+        )
+}
+
+/// `state export --all` of PT-C29's state: A, C, then B.
+fn all_text(s: &Scene) -> String {
+    let allow = |root: &str, origin: &str| {
+        format!(
+            "[[repo-remote-reads.allow]]\nroot = \"{}\"\norigin = \"{origin}\"\n\
+             reads = [\"own-path-api\"]\nhosts = [\"gitlab.example.com\"]\n",
+            s.root(root).display()
+        )
+    };
+    format!(
+        "# pin-toolkit state export --all: 3 remembered answers in {}\n\
+         # Append to that file.\n{}\n{}\n[[repo-remote-reads.deny]]\nroot = \"{}\"\n\
+         origin = \"{B}\"\n",
+        s.state_path().display(),
+        allow("a", A),
+        allow("c", C),
+        s.root("b").display()
+    )
+}
+
+/// PT-C29 (M-R.T31, P §9.10 state export; D254, D267, F.31): the
+/// answers not in the global config, A and B, as the golden TOML and Nix
+/// texts; `--all` adds C. C's `allow` naming its root through `c-link ->
+/// c` still holds C.
+#[tokio::test]
+async fn export_default() {
+    let s = Scene::new("export-default");
+    s.state(&s.abc());
+    for c_root in ["c", "c-link"] {
+        s.global(&entry("allow", &s.root(c_root), C, ""));
+        let out = s.run(&["state", "export"], &[]).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{c_root}");
+        assert_eq!(out.stdout, golden(&s, TOML_GOLDEN), "{c_root}");
+        let out = s.run(&["state", "export", "--format", "nix"], &[]).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{c_root}");
+        assert_eq!(out.stdout, golden(&s, NIX_GOLDEN), "{c_root}");
+    }
+    let out = s.run(&["state", "export", "--all"], &[]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    assert_eq!(out.stdout, all_text(&s));
+}
+
+/// PT-C29 (M-R.T31, §13.3 order): the file's order does not matter.
+#[tokio::test]
+async fn export_order() {
+    let s = Scene::new("export-order");
+    s.global(&entry("allow", &s.root("c"), C, ""));
+    let mut seen = Vec::new();
+    let a = always(&s.root("a"), A);
+    let b = never(&s.root("b"), B);
+    let c = always(&s.root("c"), C);
+    for order in [[&a, &b, &c], [&c, &b, &a], [&b, &c, &a]] {
+        s.state(&order.map(String::as_str).concat());
+        let mut outs = Vec::new();
+        for flags in [&[][..], &["--all"], &["--format", "nix"]] {
+            let out = s
+                .run(&[&["state", "export"][..], flags].concat(), &[])
+                .await;
+            assert_eq!(out.code, 0, "{}", out.stderr);
+            outs.push(out.stdout);
+        }
+        seen.push(outs);
+    }
+    assert_eq!(seen[0][0], golden(&s, TOML_GOLDEN));
+    assert_eq!(seen[1], seen[0]);
+    assert_eq!(seen[2], seen[0]);
+}
+
+/// PT-C29 (M-R.T31, D255, P8.1-11): without `--format`, Nix when the
+/// global config is a link into the (fake) store or cannot be written,
+/// else TOML, also without a global config.
+#[tokio::test]
+async fn export_format_default() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scene::new("export-format-default");
+    s.state(&s.abc());
+    let config = format!("version = 1\n{}", entry("allow", &s.root("c"), C, ""));
+    s.global(&entry("allow", &s.root("c"), C, ""));
+    let store = s.dir.join("store");
+    let out = s.run_store(&["state", "export"], &store).await;
+    assert_eq!(out.stdout, golden(&s, TOML_GOLDEN), "plain file");
+    write(&store, "abc-config.toml", &config);
+    std::fs::remove_file(s.global_path()).unwrap();
+    std::os::unix::fs::symlink(store.join("abc-config.toml"), s.global_path()).unwrap();
+    let out = s.run_store(&["state", "export"], &store).await;
+    assert_eq!(out.stdout, golden(&s, NIX_GOLDEN), "store link");
+    let out = s
+        .run_store(&["state", "export", "--format", "toml"], &store)
+        .await;
+    assert_eq!(out.stdout, golden(&s, TOML_GOLDEN), "--format wins");
+    std::fs::remove_file(s.global_path()).unwrap();
+    s.global(&entry("allow", &s.root("c"), C, ""));
+    let read_only = std::fs::Permissions::from_mode(0o444);
+    std::fs::set_permissions(s.global_path(), read_only).unwrap();
+    let probe = std::fs::OpenOptions::new()
+        .append(true)
+        .open(s.global_path());
+    if probe.is_err() {
+        let out = s.run_store(&["state", "export"], &store).await;
+        assert_eq!(out.stdout, golden(&s, NIX_GOLDEN), "read-only file");
+    } else {
+        eprintln!("skipped: permissions do not apply (running as root?)");
+    }
+    std::fs::remove_file(s.global_path()).unwrap();
+    let out = s.run_store(&["state", "export"], &store).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let first = format!(
+        "# pin-toolkit state export: 3 remembered answers not in {}\n# Append to that file.\n",
+        s.global_path().display()
+    );
+    assert!(
+        out.stdout.starts_with(&first),
+        "no global config:\n{}",
+        out.stdout
+    );
+}
+
+/// PT-C29 (M-R.T31, §13.3 round trip): the TOML output appended to the
+/// global config holds every answer: `config show` exits 0 without the
+/// notice, and `state export` has nothing left.
+#[tokio::test]
+async fn export_round_trip() {
+    let s = Scene::new("export-round-trip");
+    s.state(&s.abc());
+    let config = entry("allow", &s.root("c"), C, "");
+    s.global(&config);
+    let out = s.run(&["state", "export"], &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let back: toml::Table = out.stdout.parse().unwrap();
+    let rr = &back["repo-remote-reads"];
+    let root = |list: &str| rr[list][0]["root"].as_str().map(String::from);
+    assert_eq!(root("allow"), Some(s.root("a").display().to_string()));
+    assert_eq!(root("deny"), Some(s.root("b").display().to_string()));
+    s.global(&format!("{config}{}", out.stdout));
+    let out = s.run(&["config", "show"], &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(after_state_line(&out).1.is_empty(), "{}", out.stdout);
+    let out = s.run(&["state", "export"], &[]).await;
+    let line = format!(
+        "pin-toolkit: every remembered answer in {} is in your configuration\n",
+        s.state_path().display()
+    );
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "", line.as_str())
+    );
+}
+
+/// PT-C29 errors (M-R.T31, P §9.10 Errors; I-CI, D257, D270, D275; plan
+/// review M2): exit 2, stdout empty, nothing written; CI refused before
+/// the file is opened; a file a run would ignore names the path and the
+/// reason, never `tok` or the unknown read; a bad `--format` names the
+/// flag and the two words, never the value.
+#[tokio::test]
+async fn export_errors() {
+    let s = Scene::new("export-errors");
+    s.global(&entry("allow", &s.root("c"), C, ""));
+    let cannot = format!(
+        "pin-toolkit: {}: remembered remote-read answers cannot be read (",
+        s.state_path().display()
+    );
+    let token = format!(
+        "[[repository]]\nroot = '{}'\norigin = 'https://u:tok@gitlab.example.com/g/a'\n\
+         answer = \"never\"\ndate = \"2026-11-21\"\n",
+        s.root("a").display()
+    );
+    let typo = format!(
+        "[[repository]]\nroot = '{}'\norigin = '{A}'\nanswer = \"always\"\n\
+         reads = [\"own-path-ap\"]\nhosts = [\"gitlab.example.com\"]\ndate = \"2026-11-21\"\n",
+        s.root("a").display()
+    );
+    let ci = [("CI", Some("true"))];
+    let format_error = "--format: expected toml or nix";
+    // (label, the state entries (`None`: unparsable), flags, env, error)
+    type Row<'a> = (&'a str, Option<String>, &'a [&'a str], Set<'a>, &'a str);
+    let rows: [Row; 7] = [
+        (
+            "CI",
+            None,
+            &[],
+            &ci,
+            "pin-toolkit: error: the remote-read state is not used in CI",
+        ),
+        ("unparsable", None, &[], &[], &cannot),
+        ("origin with a token", Some(token), &[], &[], &cannot),
+        ("unknown read", Some(typo), &[], &[], &cannot),
+        (
+            "--format yaml",
+            Some(s.abc()),
+            &["--format", "yaml"],
+            &[],
+            format_error,
+        ),
+        (
+            "--format secret",
+            Some(s.abc()),
+            &["--format", "glpat-tok\u{1b}[2J"],
+            &[],
+            format_error,
+        ),
+        (
+            "--only",
+            Some(s.abc()),
+            &["--only", "gitlab-ci"],
+            &[],
+            "cannot be combined with `state export`",
+        ),
+    ];
+    for (label, entries, flags, set, want) in rows {
+        match entries {
+            Some(e) => s.state(&e),
+            None => write(
+                &s.dir,
+                "state/pin-toolkit/remote-reads.toml",
+                "not toml [\n",
+            ),
+        }
+        let before = s.files();
+        let out = s
+            .run(&[&["state", "export"][..], flags].concat(), set)
+            .await;
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (2, ""),
+            "{label}: {}",
+            out.stderr
+        );
+        assert!(out.stderr.contains(want), "{label}: {}", out.stderr);
+        let leaked = out.stderr.replace("own-path-api", "");
+        assert!(!leaked.contains("tok"), "{label}: {}", out.stderr);
+        assert!(!leaked.contains("own-path-ap"), "{label}: {}", out.stderr);
+        assert!(!out.stderr.contains("yaml"), "{label}: {}", out.stderr);
+        assert!(!out.stderr.contains('\u{1b}'), "{label}: {}", out.stderr);
+        if label == "CI" {
+            assert!(!out.stderr.contains("cannot be read"), "{}", out.stderr);
+        }
+        assert_eq!(s.files(), before, "{label}: nothing written");
+    }
+}
+
+/// PT-C29 stale roots (M-R.T31, P8.1-9, rev 8.1 L7): an entry whose root
+/// does not exist is preceded by `# root no longer exists` in both
+/// formats; the TOML still parses back to the same roots.
+#[tokio::test]
+async fn export_stale_root() {
+    let s = Scene::new("export-stale-root");
+    let gone = s.root("gone");
+    s.state(&[always(&gone, A), never(&s.root("b"), B)].concat());
+    s.global("");
+    let out = s.run(&["state", "export"], &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    let at = |prefix: &str| lines.iter().position(|l| l.starts_with(prefix)).unwrap();
+    let allow = at("[[repo-remote-reads.allow]]");
+    assert_eq!(
+        lines[allow - 1],
+        "# root no longer exists",
+        "{}",
+        out.stdout
+    );
+    assert_eq!(lines[allow + 1], format!("root = \"{}\"", gone.display()));
+    let deny = at("[[repo-remote-reads.deny]]");
+    assert_ne!(lines[deny - 1], "# root no longer exists", "{}", out.stdout);
+    assert_eq!(out.stdout.matches("# root no longer exists").count(), 1);
+    let back: toml::Table = out.stdout.parse().unwrap();
+    let root = back["repo-remote-reads"]["allow"][0]["root"].as_str();
+    assert_eq!(root, Some(gone.display().to_string().as_str()));
+    let out = s.run(&["state", "export", "--format", "nix"], &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    let entry = format!("    {{ root = \"{}\";", gone.display());
+    let at = lines.iter().position(|l| l.starts_with(&entry)).unwrap();
+    assert_eq!(
+        lines[at - 1],
+        "    # root no longer exists",
+        "{}",
+        out.stdout
+    );
+    assert_eq!(out.stdout.matches("# root no longer exists").count(), 1);
+}
+
+/// PT-C29 nothing to export (M-R.T31, P §9.10): no file, a file without
+/// entries, every entry in the configuration → stdout empty, the stderr
+/// line, exit 0; `--all` still prints every entry.
+#[tokio::test]
+async fn export_nothing() {
+    let s = Scene::new("export-nothing");
+    s.global(
+        &[
+            entry("allow", &s.root("a"), A, ""),
+            entry("deny", &s.root("b"), B, ""),
+            entry("allow", &s.root("c"), C, ""),
+        ]
+        .concat(),
+    );
+    let path = s.state_path().display().to_string();
+    let none = format!("pin-toolkit: no remembered answers in {path}\n");
+    let out = s.run(&["state", "export"], &[]).await;
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "", none.as_str())
+    );
+    assert!(!s.state_path().exists(), "export never creates the file");
+    s.state("");
+    let out = s.run(&["state", "export", "--all"], &[]).await;
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "", none.as_str())
+    );
+    s.state(&s.abc());
+    let every =
+        format!("pin-toolkit: every remembered answer in {path} is in your configuration\n");
+    let out = s.run(&["state", "export"], &[]).await;
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "", every.as_str())
+    );
+    let out = s.run(&["state", "export", "--all"], &[]).await;
+    assert_eq!((out.code, out.stdout), (0, all_text(&s)));
+}
+
+/// I-NOCONFIGWRITE (M-R.T31): `state export` never writes the state file
+/// or the global config, in any variant.
+#[tokio::test]
+async fn export_never_writes() {
+    let s = Scene::new("export-never-writes");
+    s.global(&entry("allow", &s.root("c"), C, ""));
+    let variants: [(&[&str], Set); 6] = [
+        (&[], &[]),
+        (&["--all"], &[]),
+        (&["--format", "nix"], &[]),
+        (&["--format", "toml", "--all"], &[]),
+        (&["--format", "yaml"], &[]),
+        (&[], &[("CI", Some("1"))]),
+    ];
+    for state in [s.abc(), String::new(), "not toml [\n".to_string()] {
+        if state.starts_with("not toml") {
+            write(&s.dir, "state/pin-toolkit/remote-reads.toml", &state);
+        } else {
+            s.state(&state);
+        }
+        for (flags, set) in variants {
+            let before = s.files();
+            let out = s
+                .run(&[&["state", "export"][..], flags].concat(), set)
+                .await;
+            assert!(out.code == 0 || out.code == 2, "{flags:?}: {}", out.stderr);
+            assert_eq!(s.files(), before, "{flags:?} {set:?}");
+        }
+    }
+}
+
+/// P §12.1 (M-R.T31): the `state` help names README "Remote reads".
+#[tokio::test]
+async fn state_help_names_readme() {
+    let s = Scene::new("state-help");
+    for argv in [
+        &["state", "--help"][..],
+        &["state", "export", "--help"],
+        &["state", "prune", "--help"],
+    ] {
+        let out = s.run(argv, &[]).await;
+        assert_eq!(out.code, 0, "{argv:?}: {}", out.stderr);
+        assert!(
+            out.stdout.contains("README \"Remote reads\""),
+            "{argv:?}: {}",
+            out.stdout
+        );
+    }
+    let out = s.run(&["state", "export", "--help"], &[]).await;
+    assert!(out.stdout.contains("--format"), "{}", out.stdout);
+    assert!(out.stdout.contains("--all"), "{}", out.stdout);
 }

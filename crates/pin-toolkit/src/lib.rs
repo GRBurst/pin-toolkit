@@ -35,6 +35,7 @@ use crate::cli::{Cli, Mode};
 use crate::config::global::HostBinding;
 use crate::config::{Effective, Fatal, env};
 use crate::enable::{Plan, PlanNotice, enable, selection};
+use crate::export::{ExportEntry, Format, Header};
 use crate::known::{KNOWN, compiled_plugin};
 use crate::projects::Project;
 use crate::terminal::{NoTerminal, StdTerminal, Terminal};
@@ -231,6 +232,17 @@ async fn run_mode(
                     "--only/--skip cannot be combined with `config schema`".into(),
                 ));
             }
+            // P §9.10: the state commands run no plugin either.
+            Mode::StateExport { .. } => {
+                return Err(Fatal(
+                    "--only/--skip cannot be combined with `state export`".into(),
+                ));
+            }
+            Mode::StatePrune => {
+                return Err(Fatal(
+                    "--only/--skip cannot be combined with `state prune`".into(),
+                ));
+            }
             Mode::All | Mode::Plugins => {}
         }
     }
@@ -243,6 +255,12 @@ async fn run_mode(
     if let Mode::ConfigSchema { global } = mode {
         use config::schema::{Scope, render};
         out.stdout = render(if global { Scope::Global } else { Scope::Repo });
+        return Ok(());
+    }
+    // The state commands read the global config and the state file only
+    // (P §9.10 Inputs; F.31/F.32).
+    if let Mode::StateExport { .. } | Mode::StatePrune = mode {
+        out.stdout = state_cmd(p, cli, mode, &mut out.stderr)?;
         return Ok(());
     }
     let ceiling = p.git_ceiling.as_deref();
@@ -534,6 +552,93 @@ fn show_extras(
         annotation: gate::preview(loaded, &ctx, &g, id.as_ref(), diag),
         notice: gate::notice_count(&g, &run_eff.remote_allow, &run_eff.remote_deny, diag),
     }
+}
+
+/// `state export` (P §9.10 "Moving answers into the configuration",
+/// PD60; F.31): stdout the remembered answers not in the global config
+/// (`all`: every one) as TOML blocks or a Home Manager module; the
+/// "nothing to export" line on `stderr`. Inputs: the global config as a
+/// run finds it (no named file, no env layer, plan review L3) and the
+/// state file. Refused in CI before anything is opened (I-CI); a state
+/// file a run would ignore is an error. Never writes.
+fn state_cmd(p: &Process, cli: &Cli, mode: Mode, stderr: &mut String) -> Result<String, Fatal> {
+    if pin_core::ci::is_ci(&p.env) {
+        return Err(Fatal(
+            "error: the remote-read state is not used in CI".into(),
+        ));
+    }
+    let global = config::global_layer(p, cli)?;
+    let (allow, deny) = global.map_or_else(Default::default, |(l, _)| {
+        (
+            l.remote_allow.unwrap_or_default(),
+            l.remote_deny.unwrap_or_default(),
+        )
+    });
+    let Some((path, _)) = config::state_path(&p.env) else {
+        stderr
+            .push_str("pin-toolkit: no remembered answers (no absolute XDG_STATE_HOME or HOME)\n");
+        return Ok(String::new());
+    };
+    let shown = path.display().to_string();
+    let f = match state::read(&path) {
+        state::StateLoad::Missing => state::StateFile::default(),
+        state::StateLoad::Ignored(reason) => {
+            return Err(Fatal(format!(
+                "{shown}: remembered remote-read answers cannot be read ({reason})"
+            )));
+        }
+        state::StateLoad::Read(f) => f,
+    };
+    if f.entries.is_empty() {
+        stderr.push_str(&format!(
+            "pin-toolkit: no remembered answers in {}\n",
+            escape(&shown)
+        ));
+        return Ok(String::new());
+    }
+    let Mode::StateExport { format, all } = mode else {
+        return Ok(String::new());
+    };
+    let picked: Vec<usize> = if all {
+        (0..f.entries.len()).collect()
+    } else {
+        gate::not_in_config(&f, &allow, &deny)
+    };
+    if picked.is_empty() {
+        stderr.push_str(&format!(
+            "pin-toolkit: every remembered answer in {} is in your configuration\n",
+            escape(&shown)
+        ));
+        return Ok(String::new());
+    }
+    let global_path = config::global_path(&p.env);
+    let format = format.unwrap_or_else(|| {
+        let managed = (global_path.as_deref())
+            .is_some_and(|g| gate::config_is_managed(g, p.store_dir.as_deref()));
+        if managed { Format::Nix } else { Format::Toml }
+    });
+    let entries: Vec<ExportEntry> = (picked.iter().map(|&i| &f.entries[i]))
+        .map(|m| ExportEntry {
+            answer: m.answer,
+            id: &m.id,
+            reads: &m.reads,
+            hosts: &m.hosts,
+            stale: !m.id.root.exists(),
+        })
+        .collect();
+    let global = global_shown(p);
+    let header = if all {
+        Header::All {
+            n: entries.len(),
+            state: &shown,
+        }
+    } else {
+        Header::NotInConfig {
+            n: entries.len(),
+            global: &global,
+        }
+    };
+    Ok(export::export_text(&entries, format, header))
 }
 
 /// The global config path as the gate's lines show it: the default path's
