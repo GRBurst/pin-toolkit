@@ -22,6 +22,7 @@ use pin_core::policy::remote_gate::{
 use pin_core::policy::{OwnPath, OwnPathInputs, derive_own_path};
 use pin_core::registry_host::host_key;
 use pin_core::run::{GitlabAuth, GitlabEnv};
+use pin_core::term::escape;
 
 use crate::config::{Effective, Layer, Loaded, Origin};
 use crate::export::{ExportEntry, GlobalFacts, hint_lines};
@@ -382,6 +383,59 @@ fn placeholder(pr: &Project) -> Identity {
     }
 }
 
+/// What the gate would decide for the project of `l` (`ctx` its host
+/// context, `id` its identity, [`identity`]), as `config show` annotates
+/// the widened switch (P §6.6, §9.10; D256, D265, F.29): the same
+/// [`request`] and `decide` as [`apply`] on `g`, which `config show`
+/// builds with [`crate::terminal::NoTerminal`]. Never prompts or writes;
+/// the state file is read through `g`'s lazy loader, never in CI. `None`
+/// when nothing is gated. Every path through `term::escape` (N4).
+pub fn preview(
+    l: &Loaded,
+    ctx: &HostCtx,
+    g: &RunGate,
+    id: Option<&Identity>,
+    diag: &Diagnostics,
+) -> Option<String> {
+    let (_, req) = request(l, ctx, SWITCH_FIELDS)?;
+    let step = match id {
+        Some(id) => decide(id, &req, &g.inputs(), || g.remembered(diag)),
+        // D274: no identity, so no entry and no state can name it.
+        None => {
+            let empty = GateInputs {
+                allow: &[],
+                deny: &[],
+                ..g.inputs()
+            };
+            let nobody = Identity {
+                root: PathBuf::new(),
+                origin: String::new(),
+            };
+            decide(&nobody, &req, &empty, Vec::new)
+        }
+    };
+    let path = |why: &Why| escape(&why_path(g, why)).into_owned();
+    Some(match step {
+        Step::Allowed(Why::Mode) => "repo-remote-reads: allow".into(),
+        Step::Allowed(why) => format!("allowed in {}", path(&why)),
+        Step::Denied(why) => format!("not applied: denied in {}", path(&why)),
+        Step::DenyMode => "not applied: deny".into(),
+        Step::DenyRun(source) => format!("not applied: deny from {}", source_name(source)),
+        Step::Ask { once: false } => "repo-remote-reads: ask, asked each run".into(),
+        Step::Ask { once: true } => "repo-remote-reads: ask-once, no answer yet".into(),
+    })
+}
+
+/// The file a step's reason names: the state file, else the global config.
+fn why_path(g: &RunGate, why: &Why) -> String {
+    match why {
+        Why::State => (g.state_path.as_deref())
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        Why::Global | Why::Mode => g.global.clone(),
+    }
+}
+
 /// `project {display}: {file} turns on {W} for {H}`: `{W}` in table order,
 /// `{H}` sorted, each comma-separated. Raw: the renderers escape (D273).
 fn head(pr: &Project, l: &Loaded, w: &[&RemoteRead], req: &Request) -> String {
@@ -433,15 +487,7 @@ fn prompt(g: &RunGate, s: &Shown, once: bool) -> Reply {
 /// applies.
 fn outcome(step: &Step, s: &Shown, g: &RunGate, diag: &Diagnostics) -> bool {
     let head = &s.head;
-    let state = || {
-        (g.state_path.as_deref())
-            .map(|p| p.display().to_string())
-            .unwrap_or_default()
-    };
-    let path = |why: &Why| match why {
-        Why::State => state(),
-        Why::Global | Why::Mode => g.global.clone(),
-    };
+    let path = |why: &Why| why_path(g, why);
     let note = |rest: &str| diag.note(None, None, format!("{head}; {rest}"));
     let warn = |rest: String| diag.warn(WarnClass::Trust, None, None, format!("{head}; {rest}"));
     match step {

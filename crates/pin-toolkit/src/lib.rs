@@ -346,10 +346,7 @@ async fn run_mode(
         &p.env,
         p.terminal(),
         config::state_path(&p.env).map(|(path, _)| path),
-        config::global_path(&p.env).map_or_else(
-            || pin_core::run::DEFAULT_GLOBAL_CONFIG.to_string(),
-            |g| g.display().to_string(),
-        ),
+        global_shown(p),
         // D255: probed only where a hint can follow (an `ask-once` run
         // outside CI), not on every run.
         run_eff.repo_remote_reads == pin_core::policy::remote_gate::GateMode::AskOnce
@@ -483,14 +480,18 @@ fn config_mode(
     (out, diag, end): (&mut Output, &Diagnostics, &mut End),
     debug: Trace,
 ) -> Result<(), Fatal> {
-    let loaded = config::load_sources(p, root, cli)?;
+    // `load_sources`, with the run-level settings kept for the gate.
+    let run_cfg = config::load_run(p, cli)?;
+    let loaded = config::load_project(p, &run_cfg, root, cli)
+        .map_err(|e| Fatal(format!("{}: {}", e.file, e.message)))?;
     end.level = Some(loaded.eff.level());
     foreign_warning(&loaded, diag);
     let eff = &loaded.eff;
     let ignored = loaded.ignored_gitlab_host.as_deref();
     let renv = resolver_env(p, eff, gitlab_hosts(eff), ignored, diag, debug)?;
     if let Mode::Config { origin } = mode {
-        out.stdout = show::render(&loaded, &renv.gitlab.primary, origin);
+        let extras = show_extras(p, &run_cfg, root, &loaded, &renv.gitlab, diag);
+        out.stdout = show::render_with(&loaded, &renv.gitlab.primary, origin, &extras);
         return Ok(());
     }
     let (listing, notices) = plugins_listing(eff)?;
@@ -500,6 +501,47 @@ fn config_mode(
     }
     out.stdout = listing;
     Ok(())
+}
+
+/// The gate's lines of `config show` for the cwd project at `root`
+/// (P §6.6, §9.10; D256, D265): its widened switch's annotation, from
+/// the run's request and decision on a gate that cannot prompt
+/// (`NoTerminal`) and never writes.
+fn show_extras(
+    p: &Process,
+    run_cfg: &config::RunConfig,
+    root: &Path,
+    loaded: &config::Loaded,
+    auth: &pin_core::run::GitlabEnv,
+    diag: &Diagnostics,
+) -> show::Extras {
+    let run_eff = run_cfg.eff();
+    let g = gate::RunGate::new(
+        &run_eff,
+        run_cfg.mode_source(),
+        &p.env,
+        Arc::new(NoTerminal),
+        config::state_path(&p.env).map(|(path, _)| path),
+        global_shown(p),
+        false,
+        auth,
+    );
+    let pr = Project::new(p, root.to_path_buf(), Ok(loaded.clone()));
+    let ctx = gate::HostCtx::of(loaded, &run_eff, &pr, &auth.primary, &p.env);
+    let id = gate::identity(&pr);
+    show::Extras {
+        annotation: gate::preview(loaded, &ctx, &g, id.as_ref(), diag),
+        notice: 0,
+    }
+}
+
+/// The global config path as the gate's lines show it: the default path's
+/// text when no absolute `XDG_CONFIG_HOME` or `HOME` names one.
+fn global_shown(p: &Process) -> String {
+    config::global_path(&p.env).map_or_else(
+        || pin_core::run::DEFAULT_GLOBAL_CONFIG.to_string(),
+        |g| g.display().to_string(),
+    )
 }
 
 /// D178, D182: the warning (class trust, file the config file) for a

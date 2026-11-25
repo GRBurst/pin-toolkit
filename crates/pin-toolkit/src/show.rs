@@ -56,6 +56,28 @@ impl Lines {
     fn meta(&mut self, key: &str, value: impl Into<toml::Value>, origin: impl Display) {
         self.line("# ", key, value.into(), origin);
     }
+
+    /// `{key} = {value}  # {note}`, with the origin `  # {origin} ({note})`:
+    /// a widened switch and the gate's annotation (D256).
+    fn annotated(&mut self, key: &str, value: impl Into<toml::Value>, origin: Origin, note: &str) {
+        let comment = if self.with_origin {
+            format!("{origin} ({note})")
+        } else {
+            note.to_string()
+        };
+        let value = one_line(&value.into());
+        self.text
+            .push_str(&format!("{key} = {value}  # {comment}\n"));
+    }
+}
+
+/// What `config show` adds to [`Loaded`] (P §6.6, §9.10; D256, PD60): the
+/// gate's annotation of the widened switch (already escaped) and the count
+/// of remembered answers not in the configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Extras {
+    pub annotation: Option<String>,
+    pub notice: usize,
 }
 
 /// A key segment: bare when TOML allows it, else a quoted string.
@@ -277,6 +299,12 @@ fn joined(highest_first: &[Origin]) -> String {
 /// `GITLAB_URI`/`CI_SERVER_HOST`), `plugins.*`, then `hosts.*`; with
 /// `origin`, each line ends with its origin.
 pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
+    render_with(l, primary, origin, &Extras::default())
+}
+
+/// [`render`] with the gate's lines `extras` (D256): the annotation on the
+/// `own-path-api` line, the notice after the state-file line.
+pub fn render_with(l: &Loaded, primary: &str, origin: bool, extras: &Extras) -> String {
     let e = &l.eff;
     let mut out = Lines {
         text: String::new(),
@@ -363,7 +391,10 @@ pub fn render(l: &Loaded, primary: &str, origin: bool) -> String {
         trust_gitlab,
     );
     let own_path_api = at(|x| x.own_path_api.is_some());
-    out.push(name::OWN_PATH_API, e.own_path_api, own_path_api);
+    match &extras.annotation {
+        Some(note) => out.annotated(name::OWN_PATH_API, e.own_path_api, own_path_api, note),
+        None => out.push(name::OWN_PATH_API, e.own_path_api, own_path_api),
+    }
     let repo_remote_reads = at(|x| x.repo_remote_reads.is_some());
     out.push(
         name::REPO_REMOTE_READS_MODE,

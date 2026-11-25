@@ -2485,3 +2485,233 @@ async fn show_lists_entries() {
     let line = show_line(&out, "repo-remote-reads.allow").unwrap_or_default();
     assert!(line.ends_with("  # global"), "{line}");
 }
+
+/// PT-C31 (M-R.T29, P §6.6, §9.10 "config show"; D256, D265, D267, F.29):
+/// the widened `own-path-api` line carries the gate's decision, with and
+/// without `--origin`, through the run's request and decision: the mode,
+/// the state file, the global entries (a root named through `link ->
+/// real` included), a run-wide `deny`. Every path is escaped (N4), so the
+/// output stays TOML; `config show` never prompts and never writes the
+/// state file. The API read exists only with `gitlab-ci` built.
+#[cfg(all(unix, feature = "gitlab-ci"))]
+#[tokio::test]
+async fn show_gate_annotation() {
+    use pin_core::term::escape;
+    use support::{ScriptedTerminal, origin, run_term};
+    let dir = repo("show-gate-annotation");
+    let real = dir.join("real");
+    std::fs::create_dir_all(real.join(".git")).unwrap();
+    write(
+        &real,
+        ".pin-toolkit.toml",
+        "version = 1\nown-path-api = true\n",
+    );
+    origin(&real, "https://gitlab.example.com/group/app.git");
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let other = dir.join("other");
+    let id = "gitlab.example.com/group/app";
+    let state = dir.join("state/pin-toolkit/remote-reads.toml");
+    let global = |xdg: &str| format!("{}/pin-toolkit/config.toml", dir.join(xdg).display());
+    let always = |root: &Path| {
+        format!(
+            "[[repository]]\nroot = '{}'\norigin = '{id}'\nanswer = \"always\"\n\
+             reads = [\"own-path-api\"]\nhosts = [\"gitlab.example.com\"]\n\
+             date = \"2026-11-21\"\n",
+            root.display()
+        )
+    };
+    let never = format!(
+        "[[repository]]\nroot = '{}'\norigin = '{id}'\nanswer = \"never\"\n\
+         date = \"2026-11-21\"\n",
+        real.display()
+    );
+    let entry = |list: &str, root: &Path| {
+        format!(
+            "[[repo-remote-reads.{list}]]\nroot = '{}'\norigin = '{id}'\n",
+            root.display()
+        )
+    };
+    let mode = |m: &str| format!("[repo-remote-reads]\nmode = \"{m}\"\n");
+    let shown_state = escape(&state.display().to_string()).into_owned();
+    let esc = "x\u{1b}y";
+    // (label, XDG_CONFIG_HOME below `dir`, global text, state entries,
+    // extra env, extra argv, annotation)
+    type Row<'a> = (
+        &'a str,
+        &'a str,
+        String,
+        String,
+        Vec<(&'a str, &'a str)>,
+        Vec<&'a str>,
+        String,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "allow",
+            "xdg",
+            String::new(),
+            always(&other),
+            vec![],
+            vec![],
+            "repo-remote-reads: allow".into(),
+        ),
+        (
+            "ask",
+            "xdg",
+            mode("ask"),
+            always(&real),
+            vec![],
+            vec![],
+            "repo-remote-reads: ask, asked each run".into(),
+        ),
+        (
+            "ask-once, no entry",
+            "xdg",
+            mode("ask-once"),
+            always(&other),
+            vec![],
+            vec![],
+            "repo-remote-reads: ask-once, no answer yet".into(),
+        ),
+        (
+            "ask-once, always",
+            "xdg",
+            mode("ask-once"),
+            always(&real),
+            vec![],
+            vec![],
+            format!("allowed in {shown_state}"),
+        ),
+        (
+            "never",
+            "xdg",
+            String::new(),
+            never.clone(),
+            vec![],
+            vec![],
+            format!("not applied: denied in {shown_state}"),
+        ),
+        (
+            "global deny",
+            "xdg",
+            mode("deny"),
+            always(&real),
+            vec![],
+            vec![],
+            "not applied: deny".into(),
+        ),
+        (
+            "env deny",
+            "xdg",
+            String::new(),
+            always(&real),
+            vec![("PIN_TOOLKIT_REPO_REMOTE_READS", "deny")],
+            vec![],
+            "not applied: deny from PIN_TOOLKIT_REPO_REMOTE_READS".into(),
+        ),
+        (
+            "cli deny",
+            "xdg",
+            String::new(),
+            always(&real),
+            vec![],
+            vec!["--repo-remote-reads", "deny"],
+            "not applied: deny from --repo-remote-reads".into(),
+        ),
+        (
+            "deny entry",
+            "xdg",
+            entry("deny", &real),
+            always(&real),
+            vec![],
+            vec![],
+            format!("not applied: denied in {}", global("xdg")),
+        ),
+        (
+            "deny entry via link",
+            "xdg",
+            entry("deny", &link),
+            always(&real),
+            vec![],
+            vec![],
+            format!("not applied: denied in {}", global("xdg")),
+        ),
+        (
+            "allow entry",
+            "xdg",
+            format!("{}{}", entry("allow", &real), mode("deny")),
+            always(&other),
+            vec![],
+            vec![],
+            format!("allowed in {}", global("xdg")),
+        ),
+        (
+            "ESC in XDG_CONFIG_HOME",
+            esc,
+            format!("{}{}", entry("allow", &real), mode("deny")),
+            always(&other),
+            vec![],
+            vec![],
+            format!("allowed in {}", escape(&global(esc))),
+        ),
+    ];
+    for (label, xdg, text, entries, extra, flags, want) in rows {
+        write(
+            &dir.join(xdg),
+            "pin-toolkit/config.toml",
+            &format!("version = 1\ngitlab-host = \"gitlab.example.com\"\n{text}"),
+        );
+        write(
+            &dir,
+            "state/pin-toolkit/remote-reads.toml",
+            &format!("version = 1\n{entries}"),
+        );
+        let before = (
+            std::fs::read(&state).unwrap(),
+            std::fs::metadata(&state).unwrap().modified().unwrap(),
+        );
+        let paths = [
+            ("HOME", dir.join("home")),
+            ("XDG_CONFIG_HOME", dir.join(xdg)),
+            ("XDG_STATE_HOME", dir.join("state")),
+        ];
+        let paths: Vec<(&str, String)> = (paths.iter())
+            .map(|(k, v)| (*k, v.display().to_string()))
+            .collect();
+        let vars: Vec<(&str, &str)> = (paths.iter())
+            .map(|(k, v)| (*k, v.as_str()))
+            .chain(extra.iter().copied())
+            .collect();
+        for with_origin in [true, false] {
+            let mut argv = vec!["pin-toolkit"];
+            argv.extend(&flags);
+            argv.extend(["config", "show"]);
+            if with_origin {
+                argv.push("--origin");
+            }
+            let term = ScriptedTerminal::tty(&["a", "a"]);
+            let out = run_term(&real, &argv, &vars, &term, |_| {}).await;
+            assert_eq!(out.code, 0, "{label}: {}", out.stderr);
+            let line = if with_origin {
+                format!("own-path-api = true  # repo ({want})")
+            } else {
+                format!("own-path-api = true  # {want}")
+            };
+            assert!(
+                out.stdout.parse::<toml::Table>().is_ok(),
+                "{label}: config show is TOML:\n{}",
+                out.stdout
+            );
+            let got = show_line(&out, "own-path-api");
+            assert_eq!(got.as_deref(), Some(line.as_str()), "{label} {argv:?}");
+            assert_eq!(term.transcript(), "", "{label}: no prompt");
+            assert_eq!(term.unread(), 2, "{label}: nothing read");
+            let after = (
+                std::fs::read(&state).unwrap(),
+                std::fs::metadata(&state).unwrap().modified().unwrap(),
+            );
+            assert_eq!(after, before, "{label}: the state file is untouched");
+        }
+    }
+}
