@@ -1325,6 +1325,72 @@ async fn state_file_unparsable_answer_a() {
     assert_eq!(snapshot(&path), before);
 }
 
+/// T28a (security review L2, D276): a state file another user could
+/// edit is ignored like a foreign-owned one: a group- or other-writable
+/// file, or any file in a group- or other-writable directory, gives one
+/// warning naming the file and is left as it was; `a` in such a
+/// directory holds for this run only and writes no file.
+#[cfg(unix)]
+#[tokio::test]
+async fn state_file_writable_by_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let chmod = |p: &Path, m: u32| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    let s = Scene::new("writable-by-others");
+    let app = s.app();
+    s.global("");
+    state(&s, &never(&app, ID_ORIGIN));
+    let path = state_path(&s);
+    let dir = path.parent().unwrap().to_path_buf();
+    let _restore = Writable(dir.clone());
+    let ignored = |reason: &str| {
+        format!(
+            "pin-toolkit: warning: {}: remembered remote-read answers ignored ({reason})",
+            path.display()
+        )
+    };
+    let applied = note(".", "applied (repo-remote-reads = allow)");
+    let cases = [
+        (0o700, 0o666, "writable by group or others"),
+        (0o700, 0o620, "writable by group or others"),
+        (0o777, 0o600, "in a directory writable by group or others"),
+        (0o775, 0o600, "in a directory writable by group or others"),
+    ];
+    for (d, f, reason) in cases {
+        chmod(&dir, d);
+        chmod(&path, f);
+        let before = snapshot(&path);
+        let (out, hits) = run(&s, &app, &["-v"], &[]).await;
+        let case = format!("dir {d:o}, file {f:o}");
+        assert_eq!(state_warnings(&out.stderr), [ignored(reason)], "{case}");
+        assert_eq!(gate_lines(&out.stderr), [applied.as_str()], "{case}");
+        assert_eq!(hits, 1, "{case}");
+        assert_eq!(snapshot(&path), before, "{case}");
+    }
+    // The guard's own control: a 0o700 directory and a 0o600 file decide.
+    chmod(&dir, 0o700);
+    let (out, hits) = run(&s, &app, &["-v"], &[]).await;
+    let denied = format!("not applied (denied in {})", path.display());
+    assert_eq!(gate_lines(&out.stderr), [note(".", &denied)]);
+    assert_eq!(hits, 0);
+    // No file in a loose directory: `a` holds for this run only.
+    std::fs::remove_file(&path).unwrap();
+    chmod(&dir, 0o777);
+    s.global(&mode("ask-once"));
+    let term = ScriptedTerminal::tty(&["a"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    assert!(term.transcript().contains("turns on remote reads"));
+    let yes = note(".", "applied (answered yes)");
+    assert_eq!(gate_lines(&out.stderr), [yes], "{}", out.stderr);
+    assert_eq!(hits, 1);
+    let loose = ignored("in a directory writable by group or others");
+    assert_eq!(state_warnings(&out.stderr), [loose], "{}", out.stderr);
+    let want = not_remembered(&s, "ignored in this run");
+    assert_eq!(not_remembered_lines(&out.stderr), [want], "{}", out.stderr);
+    assert!(!path.exists());
+}
+
 /// D274 (plan review L11; P42): a checkout whose root holds ESC has no
 /// identity: the prompt shows the root escaped, `a` applies this run
 /// with the `could not remember` warning, no state file, no hint.

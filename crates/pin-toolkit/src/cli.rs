@@ -108,14 +108,9 @@ pub struct Opts {
     pub own_path_api: bool,
     #[arg(long, global = true, overrides_with = "own_path_api")]
     pub no_own_path_api: bool,
-    /// `repo-remote-reads.mode` (P §9.10): the value is checked by clap
-    /// against the four words.
-    #[arg(
-        long,
-        global = true,
-        value_name = "MODE",
-        value_parser = clap::builder::PossibleValuesParser::new(GateMode::NAMES)
-    )]
+    // `repo-remote-reads.mode` (P §9.10): text, checked in [`layer`]: clap
+    // would quote a bad value in its error (D275, security review L1).
+    #[arg(long, global = true, value_name = "MODE")]
     pub repo_remote_reads: Option<String>,
     // The numeric flags are text, parsed in [`layer`]: clap would quote
     // a bad value in its error (decision 20, security review L1).
@@ -366,7 +361,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         update: pair(o.update, o.no_update),
         update_major: pair(o.update_major, o.no_update_major),
         own_path_api: pair(o.own_path_api, o.no_own_path_api),
-        repo_remote_reads: o.repo_remote_reads.as_deref().and_then(GateMode::parse),
+        repo_remote_reads: gate_mode(&o.repo_remote_reads)?,
         min_age_days: int_flag("--min-age-days", &o.min_age_days)?,
         accept_moved: flag(o.accept_moved),
         concurrency: int_flag("--concurrency", &o.concurrency)?,
@@ -426,6 +421,17 @@ fn int_flag<T: TryFrom<u64>>(flag: &str, v: &Option<String>) -> Result<Option<T>
     T::try_from(n)
         .map(Some)
         .map_err(|_| Fatal(format!("{flag}: expected an integer from {min} to {max}")))
+}
+
+/// `--repo-remote-reads` as one of [`GateMode::NAMES`], with the env
+/// twin's message: the flag and the words, never the value (D275).
+fn gate_mode(v: &Option<String>) -> Result<Option<GateMode>, Fatal> {
+    let Some(v) = v else {
+        return Ok(None);
+    };
+    GateMode::parse(v).map(Some).ok_or_else(|| {
+        Fatal("--repo-remote-reads: expected allow, ask, ask-once or deny".to_string())
+    })
 }
 
 /// The `--pin` form error; never the value (D199, review H3).

@@ -265,10 +265,10 @@ impl<'a> RunGate<'a> {
     }
 
     /// The remembered answers with resolved roots (D267): the state file
-    /// read on the first call, never in CI; an ignored file gives one
-    /// `config` warning and no answers.
+    /// read on the first call, never in CI ([`Self::load`]); an ignored
+    /// file gives one `config` warning and no answers.
     fn remembered(&self, diag: &Diagnostics) -> Vec<Remembered> {
-        let Some(path) = self.state_path.as_deref().filter(|_| !self.ci) else {
+        let Some(path) = self.state_path.as_deref() else {
             return Vec::new();
         };
         self.load(path, diag);
@@ -278,9 +278,13 @@ impl<'a> RunGate<'a> {
         }
     }
 
-    /// Read the state file at `path` unless this run did (D249); an
-    /// ignored file gives one `config` warning and is not writable.
+    /// Read the state file at `path` unless this run did (D249) or runs
+    /// in CI (I-CI: the one guard of every reader, D277); an ignored file
+    /// gives one `config` warning and is not writable.
     fn load(&self, path: &Path, diag: &Diagnostics) {
+        if self.ci {
+            return;
+        }
         let mut lazy = self.state.borrow_mut();
         if let Lazy::Unread = *lazy {
             let load = state::read(path);
@@ -946,6 +950,47 @@ mod tests {
             state_path.display()
         );
         assert_eq!(warned, [(WarnClass::Config, text)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// T28a (L3, D277; P12b): the CI guard sits in `load`, the one
+    /// reader: in CI it leaves the state unread and warns about nothing,
+    /// even for an unparsable file.
+    #[test]
+    fn load_in_ci_reads_nothing() {
+        let dir = scratch("gate-load-ci");
+        let env = scratch_env(&dir, &[("CI", "true")]);
+        let state_path = dir.join("state/pin-toolkit/remote-reads.toml");
+        std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        std::fs::write(&state_path, "version = [\n").unwrap();
+        let auth = GitlabEnv::default();
+        let g = RunGate::new(
+            &Effective::fold(&[]),
+            ModeSource::Global,
+            &env,
+            Arc::new(Scripted::new(&[])),
+            Some(state_path.clone()),
+            "g.toml".into(),
+            false,
+            &auth,
+        );
+        let diag = Diagnostics::default();
+        g.load(&state_path, &diag);
+        assert!(matches!(*g.state.borrow(), Lazy::Unread));
+        assert_eq!(diag.take().len(), 0);
+        // Outside CI the same file is read, ignored and warned about.
+        let env = scratch_env(&dir, &[]);
+        let g = RunGate {
+            env: &env,
+            ci: false,
+            ..g
+        };
+        g.load(&state_path, &diag);
+        assert!(matches!(
+            *g.state.borrow(),
+            Lazy::Loaded(StateLoad::Ignored(_), false)
+        ));
+        assert_eq!(diag.take().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

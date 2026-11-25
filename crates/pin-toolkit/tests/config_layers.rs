@@ -2235,6 +2235,41 @@ async fn repo_remote_reads_mode_layers() {
     assert!(!out.stderr.contains("maybe"), "{}", out.stderr);
 }
 
+/// M-R.T28a (security review L1, D275): a bad `--repo-remote-reads`
+/// value is exit 2 with the flag and the four words, never the value
+/// (K D125, decision 20), in a run and in `config show`.
+#[tokio::test]
+async fn repo_remote_reads_flag_redacted() {
+    let root = repo("repo-remote-reads-flag-redacted");
+    let secret = "glpat-SECRET123";
+    let runs: [&[&str]; 3] = [
+        &["pin-toolkit", "--repo-remote-reads", secret],
+        &[
+            "pin-toolkit",
+            "--repo-remote-reads",
+            secret,
+            "config",
+            "show",
+        ],
+        &[
+            "pin-toolkit",
+            "config",
+            "show",
+            "--repo-remote-reads",
+            "e\u{1b}[31m",
+        ],
+    ];
+    for argv in runs {
+        let out = run_in(&root, argv, &[]).await;
+        assert_eq!(out.code, 2, "{argv:?}: {}", out.stderr);
+        assert_eq!(out.stdout, "", "{argv:?}");
+        let want = "--repo-remote-reads: expected allow, ask, ask-once or deny";
+        assert!(out.stderr.contains(want), "{argv:?}: {}", out.stderr);
+        assert!(!out.stderr.contains(secret), "{argv:?}: {}", out.stderr);
+        assert!(!out.stderr.contains('\u{1b}'), "{argv:?}: {}", out.stderr);
+    }
+}
+
 /// PT-C26 (M-R.T9, guard): `[repo-remote-reads]` in the repository file
 /// is a global-only key: exit 2, the repository file named, in the
 /// repository file and in `--config F`.

@@ -166,11 +166,13 @@ pub struct FileFacts {
     pub regular: bool,
     pub owner: Owner,
     pub len: u64,
+    /// The permission bits (unix; elsewhere 0o600).
+    pub mode: u32,
 }
 
-/// The read rules (P §9.10 Read, §6.4, D252): not a symbolic link, a
-/// regular file, owned by the current user (root's file too is refused,
-/// O7), at most [`MAX_STATE_BYTES`].
+/// The read rules (P §9.10 Read, §6.4, D252, D276): not a symbolic link,
+/// a regular file, owned by the current user (root's file too is refused,
+/// O7), writable by no one else, at most [`MAX_STATE_BYTES`].
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn acceptable(f: FileFacts) -> Result<(), &'static str> {
     if f.symlink {
@@ -179,11 +181,18 @@ pub fn acceptable(f: FileFacts) -> Result<(), &'static str> {
         Err("not a regular file")
     } else if f.owner != Owner::CurrentUser {
         Err("not owned by the current user")
+    } else if loose(f.mode) {
+        Err("writable by group or others")
     } else if f.len > MAX_STATE_BYTES {
         Err("larger than 1 MiB")
     } else {
         Ok(())
     }
+}
+
+/// A group- or other-write bit (D276).
+fn loose(mode: u32) -> bool {
+    mode & 0o022 != 0
 }
 
 /// [`FileFacts`] of the directory entry's own metadata (`lstat`).
@@ -195,18 +204,25 @@ fn facts(m: &std::fs::Metadata) -> FileFacts {
     };
     #[cfg(not(unix))]
     let owner = Owner::CurrentUser;
+    #[cfg(unix)]
+    let mode = std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o7777;
+    #[cfg(not(unix))]
+    let mode = 0o600;
     FileFacts {
         symlink: m.file_type().is_symlink(),
         regular: m.is_file(),
         owner,
         len: m.len(),
+        mode,
     }
 }
 
-/// The state file at `path` under the read rules: lstat, [`acceptable`],
-/// open, the handle's dev/ino equal to the lstat's (no swap in between),
-/// its owner, at most [`MAX_STATE_BYTES`] read, [`parse`]. Never follows
-/// a symbolic link; never writes.
+/// The state file at `path` under the read rules: its directory writable
+/// by no one else (D276; also when the file is missing, so that no answer
+/// is written there), lstat, [`acceptable`], open, the handle's dev/ino
+/// equal to the lstat's (no swap in between), its owner, at most
+/// [`MAX_STATE_BYTES`] read, [`parse`]. Never follows a symbolic link;
+/// never writes.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn read(path: &Path) -> StateLoad {
     match read_text(path) {
@@ -219,6 +235,14 @@ pub fn read(path: &Path) -> StateLoad {
 /// The file's text under the read rules; `None` when it is missing.
 fn read_text(path: &Path) -> Result<Option<String>, String> {
     use std::io::{ErrorKind, Read};
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir).map(|m| m.permissions().mode());
+        if mode.is_ok_and(loose) {
+            return Err("in a directory writable by group or others".to_string());
+        }
+    }
     let lst = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -550,6 +574,7 @@ mod tests {
             regular: true,
             owner: Owner::CurrentUser,
             len: 10,
+            mode: 0o600,
         };
         let rows: &[(&str, FileFacts, Result<(), &str>)] = &[
             ("regular", ok, Ok(())),
@@ -617,6 +642,21 @@ mod tests {
         for (what, facts, want) in rows {
             assert_eq!(acceptable(*facts), *want, "{what}");
         }
+        // T28a (L2, D276): a group- or other-write bit refuses the file.
+        let loose = Err("writable by group or others");
+        let modes = [
+            (0o666, loose),
+            (0o664, loose),
+            (0o646, loose),
+            (0o620, loose),
+            (0o644, Ok(())),
+            (0o640, Ok(())),
+            (0o400, Ok(())),
+        ];
+        for (mode, want) in modes {
+            let facts = FileFacts { mode, ..ok };
+            assert_eq!(acceptable(facts), want, "mode {mode:o}");
+        }
     }
 
     /// A fresh `$CARGO_MANIFEST_DIR/.tmp/<name>-<pid>/` (never /tmp).
@@ -672,6 +712,73 @@ mod tests {
             assert_eq!(read(&link), symlink, "symlink to a valid file");
             assert_eq!(read(&real), StateLoad::Read(want), "its target");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T28a (L2, D276): a file or a directory with a group- or
+    /// other-write bit is ignored, the directory also when the file is
+    /// missing; 0o700 and 0o755 directories are read.
+    #[cfg(unix)]
+    #[test]
+    fn read_rules_loose_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let chmod = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let dir = scratch("state-read-loose");
+        let sub = dir.join("pin-toolkit");
+        std::fs::create_dir(&sub).unwrap();
+        let file = sub.join("remote-reads.toml");
+        let valid = format!("{HEAD}{ALWAYS}");
+        let want = StateLoad::Read(parse(&valid).unwrap());
+        std::fs::write(&file, &valid).unwrap();
+        let loose_file = StateLoad::Ignored("writable by group or others".to_string());
+        let loose_dir = || StateLoad::Ignored("in a directory writable by group or others".into());
+        for d in [0o700, 0o755] {
+            chmod(&sub, d);
+            chmod(&file, 0o600);
+            assert_eq!(read(&file), want, "dir {d:o}, file 0600");
+            chmod(&file, 0o644);
+            assert_eq!(read(&file), want, "dir {d:o}, file 0644");
+            for m in [0o666, 0o664] {
+                chmod(&file, m);
+                assert_eq!(read(&file), loose_file, "dir {d:o}, file {m:o}");
+            }
+        }
+        chmod(&file, 0o600);
+        for d in [0o777, 0o775] {
+            chmod(&sub, d);
+            assert_eq!(read(&file), loose_dir(), "dir {d:o}, file 0600");
+        }
+        std::fs::remove_file(&file).unwrap();
+        for d in [0o777, 0o775] {
+            chmod(&sub, d);
+            assert_eq!(read(&file), loose_dir(), "dir {d:o}, no file");
+        }
+        chmod(&sub, 0o700);
+        assert_eq!(read(&file), StateLoad::Missing, "dir 0700, no file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// T28a (L4, D278; guard): the temp file is created new: a planted
+    /// `{file}.tmp-{pid}` symlink is not followed, the write errs, and
+    /// the link, its target and the state file keep their bytes.
+    #[cfg(unix)]
+    #[test]
+    fn write_refuses_existing_temp() {
+        let dir = scratch("state-write-temp");
+        let path = dir.join("remote-reads.toml");
+        std::fs::write(&path, "old bytes\n").unwrap();
+        let sentinel = dir.join("sentinel");
+        std::fs::write(&sentinel, "sentinel\n").unwrap();
+        let temp = dir.join(format!("remote-reads.toml.tmp-{}", std::process::id()));
+        std::os::unix::fs::symlink(&sentinel, &temp).unwrap();
+        assert!(write(&path, &tricky_file()).is_err());
+        assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "sentinel\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old bytes\n");
+        let link = std::fs::symlink_metadata(&temp).unwrap();
+        assert!(link.file_type().is_symlink(), "the planted link stays");
+        assert_eq!(std::fs::read_link(&temp).unwrap(), sentinel);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
