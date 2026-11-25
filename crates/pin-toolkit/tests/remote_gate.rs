@@ -11,6 +11,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
@@ -57,16 +58,29 @@ struct Fakes {
 
 impl Fakes {
     async fn start() -> Self {
+        Self::counted(Arc::default()).await
+    }
+
+    /// The fakes, each counting every request it answers in `count` as
+    /// it arrives (I-PROMPT, F.25).
+    async fn counted(count: Arc<AtomicUsize>) -> Self {
         let registry = MockServer::start().await;
+        let seen = count.clone();
         Mock::given(path_regex(r"^/v2/.+$"))
-            .respond_with(registry_answer)
+            .respond_with(move |r: &Request| {
+                seen.fetch_add(1, SeqCst);
+                registry_answer(r)
+            })
             .mount(&registry)
             .await;
         let gitlab = MockServer::start().await;
         let answer = serde_json::json!({ "container_registry_image_prefix": DERIVED });
         Mock::given(method("GET"))
             .and(path(PROJECT))
-            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .respond_with(move |_: &Request| {
+                count.fetch_add(1, SeqCst);
+                ResponseTemplate::new(200).set_body_json(answer.clone())
+            })
             .mount(&gitlab)
             .await;
         Self { registry, gitlab }
@@ -764,4 +778,184 @@ async fn no_terminal_variants() {
             }
         }
     }
+}
+
+/// `[repo-remote-reads] mode = "{m}"`.
+fn mode(m: &str) -> String {
+    format!("[repo-remote-reads]\nmode = \"{m}\"\n")
+}
+
+/// The prompt's last line under ask-once and under ask (P §9.10 Prompt).
+const ONCE: &str = "pin-toolkit: allow? [y]es this run, [a]lways, [n]o this run, ne[v]er \
+                    (default: no): ";
+const EACH: &str = "pin-toolkit: allow for this run? [y/N]: ";
+
+/// The prompt's body for the scene's app at the canonical `root`, its host
+/// marked `marker`.
+fn prompt_body(root: &Path, marker: &str) -> String {
+    format!(
+        "pin-toolkit: repository . ({ID_ORIGIN} at {}) turns on remote reads in \
+         .pin-toolkit.toml:\n\
+         pin-toolkit:   own-path-api   ask the GitLab projects API for this project's \
+         registry path\n\
+         pin-toolkit: they may contact: gitlab.example.com ({marker})\n",
+        root.display()
+    )
+}
+
+/// PT-C27 y, n, x x x, end of input, ask (P §9.10 Prompt; D258, D261;
+/// plan review L10): the prompt on the terminal, the answer's `-v` note,
+/// the request only after `y`, and no state file after `y` or `n`.
+#[tokio::test]
+async fn prompt_answers() {
+    let s = Scene::new("prompt-answers");
+    let app = s.app();
+    let root = std::fs::canonicalize(&app).unwrap();
+    s.global(&mode("ask-once"));
+    let yes = note(".", "applied (answered yes)");
+    let declined = note(".", "not applied (declined at the prompt)");
+    let token = [("GITLAB_TOKEN", "t0k")];
+    let term = ScriptedTerminal::tty(&["y"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &token, Some(&term)).await;
+    let body = prompt_body(&root, "with your token");
+    assert_eq!(term.transcript(), format!("{body}{ONCE}"));
+    assert_eq!(gate_lines(&out.stderr), [yes.as_str()], "{}", out.stderr);
+    assert_eq!(hits, 1);
+    assert!(!state_path(&s).exists());
+    let body = prompt_body(&root, "anonymous");
+    let term = ScriptedTerminal::tty(&["n"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    assert_eq!(term.transcript(), format!("{body}{ONCE}"));
+    assert_eq!(gate_lines(&out.stderr), [declined.as_str()]);
+    assert_eq!(hits, 0);
+    assert!(!state_path(&s).exists());
+    // `x x x x`: the last line three times more, then no.
+    let term = ScriptedTerminal::tty(&["x", "x", "x", "x"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    assert_eq!(term.transcript(), format!("{body}{}", ONCE.repeat(4)));
+    assert_eq!(term.unread(), 0);
+    assert_eq!(gate_lines(&out.stderr), [declined.as_str()]);
+    assert_eq!(hits, 0);
+    // End of input: no (the line ended).
+    let term = ScriptedTerminal::tty(&[]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    assert_eq!(term.transcript(), format!("{body}{ONCE}\n"));
+    assert_eq!(gate_lines(&out.stderr), [declined.as_str()]);
+    assert_eq!(hits, 0);
+    // ask: `[y/N]`; `a` is no answer there and repeats the line.
+    s.global(&mode("ask"));
+    let term = ScriptedTerminal::tty(&["a", "y"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    assert_eq!(term.transcript(), format!("{body}{EACH}{EACH}"));
+    assert_eq!(gate_lines(&out.stderr), [yes.as_str()]);
+    assert_eq!(hits, 1);
+    assert!(!state_path(&s).exists());
+    // ask: a covering `always` does not decide; the prompt appears.
+    state(&s, &always(&root));
+    let before = snapshot(&state_path(&s));
+    let term = ScriptedTerminal::tty(&["n"]);
+    let (out, hits) = run_with(&s, &app, &["-v"], &[], Some(&term)).await;
+    assert_eq!(term.transcript(), format!("{body}{EACH}"));
+    assert_eq!(gate_lines(&out.stderr), [declined]);
+    assert_eq!(hits, 0);
+    assert_eq!(snapshot(&state_path(&s)), before);
+}
+
+/// P §9.10 Prompt, Layering (P8): the prompt goes to the terminal only;
+/// no line of it reaches the run's stdout or stderr, at any level.
+#[tokio::test]
+async fn prompt_never_on_stdout() {
+    let s = Scene::new("prompt-stdout");
+    let app = s.app();
+    s.global(&mode("ask-once"));
+    for argv in [&["-v"][..], &["--json"], &["-q"], &["-v", "--json"]] {
+        for answer in ["y", "n"] {
+            let case = format!("{argv:?} {answer}");
+            let term = ScriptedTerminal::tty(&[answer]);
+            let (out, _) = run_with(&s, &app, argv, &[], Some(&term)).await;
+            let transcript = term.transcript();
+            assert!(transcript.contains("turns on remote reads"), "{case}");
+            for l in transcript.lines().map(str::trim_end) {
+                assert!(!out.stdout.contains(l), "{case}: {l}");
+                assert!(!out.stderr.contains(l), "{case}: {l}");
+            }
+        }
+    }
+}
+
+/// `v` without the gate's own `trust` warning (the one difference a
+/// `deny` decision makes in JSON, §13.3).
+fn without_gate_warning(mut v: serde_json::Value) -> serde_json::Value {
+    let gate = |w: &serde_json::Value| {
+        w["class"] == "trust"
+            && w["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(" turns on "))
+    };
+    if let Some(ws) = v["warnings"].as_array_mut() {
+        ws.retain(|w| !gate(w));
+    }
+    v
+}
+
+/// The answers of `prompt_stdout_equals_decision` and the decision each
+/// stands for, per mode.
+const EQUAL_ROWS: &[(&str, &str, &str)] = &[
+    ("ask", "y", "allow"),
+    ("ask", "n", "deny"),
+    ("ask-once", "y", "allow"),
+    ("ask-once", "n", "deny"),
+];
+
+/// §13.3 stdout property (PT-C27): a prompted run's stdout and exit code
+/// equal those of the run with the equivalent `--repo-remote-reads`,
+/// human and JSON, but for the `deny` run's own warning in `warnings[]`.
+#[tokio::test]
+async fn prompt_stdout_equals_decision() {
+    let s = Scene::new("prompt-equals");
+    let app = s.app();
+    for &(m, answer, decision) in EQUAL_ROWS {
+        for json_on in [false, true] {
+            let case = format!("{m} {answer} json={json_on}");
+            let argv: &[&str] = if json_on { &["--json"] } else { &[] };
+            s.global(&mode(m));
+            let mut flag = vec!["--repo-remote-reads", decision];
+            flag.extend_from_slice(argv);
+            // Each run starts from the same CI file (a run updates it).
+            write(&app, ".gitlab-ci.yml", IMAGE);
+            let (decided, _) = run(&s, &app, &flag, &[]).await;
+            write(&app, ".gitlab-ci.yml", IMAGE);
+            let _ = std::fs::remove_file(state_path(&s));
+            let term = ScriptedTerminal::tty(&[answer]);
+            let (prompted, _) = run_with(&s, &app, argv, &[], Some(&term)).await;
+            assert!(!term.transcript().is_empty(), "{case}");
+            assert_eq!(prompted.code, decided.code, "{case}");
+            if json_on {
+                let want = without_gate_warning(json(&decided));
+                assert_eq!(json(&prompted), want, "{case}");
+            } else {
+                assert_eq!(prompted.stdout, decided.stdout, "{case}");
+            }
+        }
+    }
+}
+
+/// I-PROMPT (D245; F.25): with two projects both prompted, no request of
+/// the run (to either fake) precedes any prompt's answer.
+#[tokio::test]
+async fn prompt_before_any_request() {
+    let s = Scene::new("prompt-first");
+    s.app_with("a", REPO);
+    s.app_with("b", REPO);
+    s.global(&mode("ask"));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let fakes = Fakes::counted(hits.clone()).await;
+    let seen = hits.clone();
+    let term = ScriptedTerminal::tty(&["y", "y"]).on_read(move || seen.load(SeqCst));
+    let vars = s.vars();
+    let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let out = run_term(&s.dir, &["pin-toolkit"], &vars, &term, fakes.tune()).await;
+    assert!(out.code <= 1, "stderr: {}", out.stderr);
+    assert_eq!(term.reads_seen(), [0, 0], "{}", term.transcript());
+    assert!(hits.load(SeqCst) >= 1);
 }

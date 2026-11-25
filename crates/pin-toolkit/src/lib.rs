@@ -350,6 +350,7 @@ async fn run_mode(
             || pin_core::run::DEFAULT_GLOBAL_CONFIG.to_string(),
             |g| g.display().to_string(),
         ),
+        &renv.gitlab,
     );
     gate::apply(
         &mut projects,

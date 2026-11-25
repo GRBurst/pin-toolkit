@@ -116,6 +116,18 @@ pub struct ScriptedTerminal {
     pub tty_err: bool,
     pub lines: Mutex<VecDeque<String>>,
     pub transcript: Mutex<String>,
+    /// Sampled at each `read_line` (I-PROMPT: a request counter).
+    probe: Mutex<Option<Probe>>,
+    seen: Mutex<Vec<usize>>,
+}
+
+/// A counter read at each `read_line` of a [`ScriptedTerminal`].
+struct Probe(Box<dyn Fn() -> usize + Send + Sync>);
+
+impl std::fmt::Debug for Probe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Probe")
+    }
 }
 
 impl ScriptedTerminal {
@@ -131,8 +143,22 @@ impl ScriptedTerminal {
             tty_in,
             tty_err,
             lines: Mutex::new(lines.iter().map(|l| format!("{l}\n")).collect()),
-            transcript: Mutex::default(),
+            ..Self::default()
         })
+    }
+
+    /// This terminal, recording `probe()` at each `read_line` (F.25).
+    pub fn on_read(
+        self: Arc<Self>,
+        probe: impl Fn() -> usize + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        *self.probe.lock().unwrap() = Some(Probe(Box::new(probe)));
+        self
+    }
+
+    /// The probe's value at each `read_line`, in order.
+    pub fn reads_seen(&self) -> Vec<usize> {
+        self.seen.lock().unwrap().clone()
     }
 
     /// Everything written so far.
@@ -156,6 +182,9 @@ impl Terminal for ScriptedTerminal {
     }
 
     fn read_line(&self) -> Option<String> {
+        if let Some(Probe(probe)) = &*self.probe.lock().unwrap() {
+            self.seen.lock().unwrap().push(probe());
+        }
         self.lines.lock().unwrap().pop_front()
     }
 

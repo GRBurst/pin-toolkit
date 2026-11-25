@@ -17,15 +17,16 @@ use pin_core::git::Remote;
 use pin_core::keys::name;
 use pin_core::policy::remote_gate::{
     Entry, GateInputs, GateMode, Identity, ModeSource, REMOTE_READ_SWITCHES, Remembered,
-    RemoteRead, Request, Step, Why, decide, identity_origin, widened,
+    RemoteRead, Reply, Request, Step, Why, decide, identity_origin, widened,
 };
 use pin_core::policy::{OwnPath, OwnPathInputs, derive_own_path};
 use pin_core::registry_host::host_key;
+use pin_core::run::{GitlabAuth, GitlabEnv};
 
 use crate::config::{Effective, Layer, Loaded, Origin};
 use crate::projects::Project;
 use crate::state::{self, StateLoad};
-use crate::terminal::Terminal;
+use crate::terminal::{PromptView, Terminal, ask};
 
 /// One remote-read switch of the configuration (D268): its key, its
 /// folded value, how to turn it off, and the hosts its reads may contact.
@@ -161,9 +162,16 @@ pub fn request(
 /// `None` when the root is not printable or the origin is outside the
 /// identity form (D274).
 pub fn identity(pr: &Project) -> Option<Identity> {
+    let (root, origin) = raw_identity(pr);
+    Identity::new(root, origin)
+}
+
+/// The project's root and origin as its identity would hold them, not
+/// checked: what the prompt shows when there is no identity (D274).
+fn raw_identity(pr: &Project) -> (PathBuf, String) {
     let root = std::fs::canonicalize(&pr.root).unwrap_or_else(|_| pr.root.clone());
     let origin = pr.origin.as_ref().map(identity_origin).unwrap_or_default();
-    Identity::new(root, origin)
+    (root, origin)
 }
 
 /// An entry root as compared with a project identity (D267): canonical
@@ -208,6 +216,8 @@ pub struct RunGate<'a> {
     pub state_path: Option<PathBuf>,
     /// The global config path as the lines show it.
     pub global: String,
+    /// The credentials, for the prompt's token marker (D248).
+    pub auth: &'a GitlabEnv,
     /// The state file, read at most once per run (D249).
     pub state: RefCell<Lazy>,
 }
@@ -229,6 +239,7 @@ impl<'a> RunGate<'a> {
         term: Arc<dyn Terminal>,
         state_path: Option<PathBuf>,
         global: String,
+        auth: &'a GitlabEnv,
     ) -> Self {
         Self {
             mode: eff.repo_remote_reads,
@@ -240,6 +251,7 @@ impl<'a> RunGate<'a> {
             term,
             state_path,
             global,
+            auth,
             state: RefCell::new(Lazy::Unread),
         }
     }
@@ -305,8 +317,9 @@ pub fn apply(
         let Some((w, req)) = request(l, &ctx, fields) else {
             continue;
         };
-        let step = match identity(pr) {
-            Some(id) => decide(&id, &req, &g.inputs(), || g.remembered(diag)),
+        let id = identity(pr);
+        let step = match &id {
+            Some(id) => decide(id, &req, &g.inputs(), || g.remembered(diag)),
             // D274: no identity, so no entry and no state can name it.
             None => {
                 let empty = GateInputs {
@@ -317,8 +330,20 @@ pub fn apply(
                 decide(&placeholder(pr), &req, &empty, Vec::new)
             }
         };
-        let head = head(pr, l, &w, &req);
-        if !outcome(&step, &head, g, diag) {
+        let (root, origin) = match &id {
+            Some(id) => (id.root.clone(), id.origin.clone()),
+            None => raw_identity(pr),
+        };
+        let shown = Shown {
+            head: head(pr, l, &w, &req),
+            display: &pr.display,
+            file: l.repo_file.as_deref().unwrap_or_default(),
+            root: root.display().to_string(),
+            origin,
+            w: &w,
+            req: &req,
+        };
+        if !outcome(&step, &shown, g, diag) {
             let Ok(l) = &mut pr.loaded else { continue };
             for k in &w {
                 if let Some(f) = fields.iter().find(|f| f.name == k.name) {
@@ -352,9 +377,41 @@ fn head(pr: &Project, l: &Loaded, w: &[&RemoteRead], req: &Request) -> String {
     )
 }
 
-/// The line of `step` (P §9.10 Lines) pushed to `diag`; whether the
-/// widening applies.
-fn outcome(step: &Step, head: &str, g: &RunGate, diag: &Diagnostics) -> bool {
+/// One project's request as its line and its prompt show it.
+struct Shown<'p> {
+    /// The line's start ([`head`]).
+    head: String,
+    display: &'p str,
+    file: &'p str,
+    /// The identity's root and origin (unchecked without one, D274).
+    root: String,
+    origin: String,
+    w: &'p [&'static RemoteRead],
+    req: &'p Request,
+}
+
+/// Ask the user about `s` (P §9.10 Prompt): each host marked when a
+/// credential is bound to it (D248).
+fn prompt(g: &RunGate, s: &Shown, once: bool) -> Reply {
+    let hosts: Vec<(String, bool)> = (s.req.hosts.iter())
+        .map(|h| (h.clone(), g.auth.auth_for(h) != GitlabAuth::Anonymous))
+        .collect();
+    let view = PromptView {
+        display: s.display,
+        origin: &s.origin,
+        root: &s.root,
+        file: s.file,
+        reads: s.w,
+        hosts: &hosts,
+    };
+    ask(g.term.as_ref(), &view, once)
+}
+
+/// The line of `step` (P §9.10 Lines) pushed to `diag`, after the prompt
+/// when the step asks and the run is interactive; whether the widening
+/// applies.
+fn outcome(step: &Step, s: &Shown, g: &RunGate, diag: &Diagnostics) -> bool {
+    let head = &s.head;
     let state = || {
         (g.state_path.as_deref())
             .map(|p| p.display().to_string())
@@ -364,12 +421,12 @@ fn outcome(step: &Step, head: &str, g: &RunGate, diag: &Diagnostics) -> bool {
         Why::State => state(),
         Why::Global | Why::Mode => g.global.clone(),
     };
-    let note = |rest: String| diag.note(None, None, format!("{head}; {rest}"));
+    let note = |rest: &str| diag.note(None, None, format!("{head}; {rest}"));
     let warn = |rest: String| diag.warn(WarnClass::Trust, None, None, format!("{head}; {rest}"));
     match step {
-        Step::Allowed(Why::Mode) => note("applied (repo-remote-reads = allow)".into()),
-        Step::Allowed(why) => note(format!("applied (allowed in {})", path(why))),
-        Step::Denied(why) => note(format!("not applied (denied in {})", path(why))),
+        Step::Allowed(Why::Mode) => note("applied (repo-remote-reads = allow)"),
+        Step::Allowed(why) => note(&format!("applied (allowed in {})", path(why))),
+        Step::Denied(why) => note(&format!("not applied (denied in {})", path(why))),
         Step::DenyRun(source) => warn(format!(
             "not applied (repo-remote-reads = deny from {})",
             source_name(*source)
@@ -379,9 +436,18 @@ fn outcome(step: &Step, head: &str, g: &RunGate, diag: &Diagnostics) -> bool {
              [repo-remote-reads] allow in {} to allow it)",
             g.global
         )),
-        // T25: the prompt. Until then an interactive run answers No
-        // without asking.
-        Step::Ask { .. } if g.interactive() => {}
+        Step::Ask { once } if g.interactive() => {
+            return match prompt(g, s, *once) {
+                Reply::Yes | Reply::Always => {
+                    note("applied (answered yes)");
+                    true
+                }
+                Reply::No | Reply::Never => {
+                    note("not applied (declined at the prompt)");
+                    false
+                }
+            };
+        }
         Step::Ask { .. } => warn(format!(
             "not applied: no terminal to ask (repo-remote-reads = {}); to allow this \
              repository, add a [[repo-remote-reads.allow]] entry for it to {}; to allow \
