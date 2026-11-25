@@ -8,6 +8,7 @@ pub mod config;
 pub mod defaults;
 pub mod enable;
 mod export;
+mod gate;
 pub mod known;
 mod projects;
 pub mod show;

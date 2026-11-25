@@ -594,6 +594,7 @@ mod tests {
             eff: Effective::fold(&plain),
             global_file: global.map(String::from),
             repo_file: repo.map(String::from),
+            repo_named: false,
             layers,
             env_primary: false,
             ignored_gitlab_host: None,

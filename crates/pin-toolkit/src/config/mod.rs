@@ -718,6 +718,10 @@ pub struct Loaded {
     pub global_file: Option<String>,
     /// The repo file that was read, as shown in messages (`None` = none).
     pub repo_file: Option<String>,
+    /// The repository layer is the file `--config`/`PIN_TOOLKIT_CONFIG`
+    /// names (PD12: argv and env are trusted), not a discovered one: the
+    /// remote-read gate never gates it (P §9.10 What is gated, D244).
+    pub repo_named: bool,
     /// The layers that were folded, lowest precedence first (global and
     /// repo only when their file applies; env and CLI always).
     pub layers: Vec<(Origin, Layer)>,
@@ -1267,6 +1271,7 @@ pub fn load_project(
         eff: Effective::fold(&folded),
         global_file: run.global_file.clone(),
         repo_file,
+        repo_named: run.named.is_some(),
         layers,
         env_primary: run.env_primary,
         ignored_gitlab_host: run.ignored_gitlab_host.clone(),

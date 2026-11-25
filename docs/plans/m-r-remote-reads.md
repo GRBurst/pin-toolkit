@@ -98,7 +98,7 @@ Acceptance: every row of §D runs under the check §E names, and every §E plant
 
 ### Join — the gate in the run (after merging mr-a, mr-b)
 
-- [ ] M-R.T21a: the request (P §9.10 What is gated, Request, P8.1-6, §13.3 gating property; §F.21; D244, D247, D248, D268): `Loaded.repo_named: bool` (true when the repository layer came from `--config`/`PIN_TOOLKIT_CONFIG`; `load_project` sets it). New `crates/pin-toolkit/src/gate.rs` (`mod gate;`; its items carry the D269 attribute until a caller lands) with:
+- [x] M-R.T21a: the request (P §9.10 What is gated, Request, P8.1-6, §13.3 gating property; §F.21; D244, D247, D248, D268): `Loaded.repo_named: bool` (true when the repository layer came from `--config`/`PIN_TOOLKIT_CONFIG`; `load_project` sets it). New `crates/pin-toolkit/src/gate.rs` (`mod gate;`; its items carry the D269 attribute until a caller lands) with:
   - `SWITCH_FIELDS: &[SwitchField]` (`name`, `get: fn(&Effective) -> bool`, `off: fn(&mut Effective)`, `hosts: fn(&HostCtx) -> SwitchHosts`) with the one row `own-path-api`.
   - `fn v_minus(l: &Loaded) -> Effective`: fold of `l.layers` without `Origin::Repo`.
   - `fn request(project, loaded, ctx: &HostCtx, fields: &[SwitchField]) -> Option<(Vec<&'static RemoteRead>, Request)>`: W = `widened(REMOTE_READ_SWITCHES, v, v₋)` with v and v₋ read through the `fields` row of each name (a name without a row is not widened). The field slice is a parameter (production: `SWITCH_FIELDS`) so a test can inject a test-only `hosts` (D268; plan review H2, orchestrator). It returns None when `repo_named`, when there is no `repo_file`, when W = ∅, or when H = ∅ after dropping `SwitchHosts::Unused`.

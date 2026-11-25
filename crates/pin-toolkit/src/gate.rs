@@ -1,0 +1,301 @@
+//! The remote-read gate (P §9.10): which remote reads a project's own
+//! repository file turns on (the request), and whether they apply.
+//!
+//! A repository file widens a switch K when K is on with every layer and
+//! off without the repository's file (P §9.10 What is gated, §13.3). The
+//! request is the widened switches whose reads would be made, with the
+//! hosts they may contact (P §9.10 Request).
+
+use std::collections::BTreeSet;
+
+use pin_core::git::Remote;
+use pin_core::keys::name;
+use pin_core::policy::remote_gate::{REMOTE_READ_SWITCHES, RemoteRead, Request, widened};
+use pin_core::policy::{OwnPath, OwnPathInputs, derive_own_path};
+use pin_core::registry_host::host_key;
+
+use crate::config::{Effective, Layer, Loaded, Origin};
+
+/// One remote-read switch of the configuration (D268): its key, its
+/// folded value, how to turn it off, and the hosts its reads may contact.
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct SwitchField {
+    pub name: &'static str,
+    pub get: fn(&Effective) -> bool,
+    pub off: fn(&mut Effective),
+    pub hosts: fn(&HostCtx) -> SwitchHosts,
+}
+
+/// The hosts a switch's reads may contact.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SwitchHosts {
+    /// The reads would not be made: the switch stays on and unused, and
+    /// is not asked about (P §9.10 What is gated, rev 8.1 L5).
+    Unused,
+    /// The hosts (in [`host_key`] form) the reads may contact.
+    Hosts(BTreeSet<String>),
+}
+
+/// What a switch's hosts depend on: the project's own-path inputs
+/// ([`crate::projects::trust_inputs`] with the project's origin and the
+/// reason it was refused).
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Debug)]
+pub struct HostCtx {
+    pub own: OwnPathInputs,
+}
+
+/// The switches of [`REMOTE_READ_SWITCHES`], in its order (P8.1-5).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SWITCH_FIELDS: &[SwitchField] = &[SwitchField {
+    name: name::OWN_PATH_API,
+    get: |e| e.own_path_api,
+    off: |e| e.own_path_api = false,
+    hosts: own_path_hosts,
+}];
+
+/// `own-path-api`'s hosts: none used when P §11.2 step 1, 2 or 2b gives
+/// the path; the origin's host when step 3 would ask it; else none.
+fn own_path_hosts(c: &HostCtx) -> SwitchHosts {
+    let on = OwnPathInputs {
+        own_path_api: true,
+        ..c.own.clone()
+    };
+    match derive_own_path(&on) {
+        OwnPath::Known { .. } => SwitchHosts::Unused,
+        OwnPath::Ask { .. } => SwitchHosts::Hosts(
+            on.origin
+                .as_ref()
+                .and_then(origin_host)
+                .into_iter()
+                .collect(),
+        ),
+        OwnPath::Unknown { .. } => SwitchHosts::Hosts(BTreeSet::new()),
+    }
+}
+
+/// A remote's `host[:port]` in the [`host_key`] form.
+#[cfg_attr(not(test), allow(dead_code))]
+fn origin_host(o: &Remote) -> Option<String> {
+    match o.port {
+        Some(p) => host_key(&format!("{}:{p}", o.host)),
+        None => host_key(&o.host),
+    }
+}
+
+/// The fold of `l`'s layers without the repository's file: v₋.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn v_minus(l: &Loaded) -> Effective {
+    let below: Vec<Layer> = (l.layers.iter())
+        .filter(|(o, _)| *o != Origin::Repo)
+        .map(|(_, layer)| layer.clone())
+        .collect();
+    Effective::fold(&below)
+}
+
+/// The project's request (W, H) and W's table rows, or `None` when
+/// nothing is gated: the repository layer is a named file, there is no
+/// repository file, it widens nothing, or no widened read would contact
+/// a host (P §9.10 What is gated, Request; D244, D247, D248).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn request(
+    l: &Loaded,
+    ctx: &HostCtx,
+    fields: &[SwitchField],
+) -> Option<(Vec<&'static RemoteRead>, Request)> {
+    if l.repo_named || l.repo_file.is_none() {
+        return None;
+    }
+    let row = |n: &str| fields.iter().find(|f| f.name == n);
+    let minus = v_minus(l);
+    let w = widened(
+        REMOTE_READ_SWITCHES,
+        |n| row(n).is_some_and(|f| (f.get)(&l.eff)),
+        |n| row(n).is_none_or(|f| (f.get)(&minus)),
+    );
+    let mut used = Vec::new();
+    let mut hosts = BTreeSet::new();
+    for r in w {
+        let Some(f) = row(r.name) else { continue };
+        if let SwitchHosts::Hosts(hs) = (f.hosts)(ctx) {
+            used.push(r);
+            hosts.extend(hs);
+        }
+    }
+    if hosts.is_empty() {
+        return None;
+    }
+    let reads = used.iter().map(|r| r.name).collect();
+    Some((used, Request { reads, hosts }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use super::*;
+    use crate::config::global;
+    use pin_core::git::parse_remote_url;
+
+    const PRIMARY: &str = "gitlab.example.com";
+    const ORIGIN: &str = "https://gitlab.example.com/group/app.git";
+
+    /// The host context of a project with origin `url` under the global
+    /// config `version = 1` + `text`, the API built (step 3 reachable).
+    fn ctx(text: &str, url: &str, primary: &str) -> HostCtx {
+        let layer = global::parse(Path::new("g.toml"), &format!("version = 1\n{text}")).unwrap();
+        let run = Effective::fold(&[layer]);
+        let origin = parse_remote_url(url).unwrap();
+        let (_, own) =
+            crate::projects::trust_inputs(&run, &run, Some(&origin), primary, &BTreeMap::new());
+        HostCtx {
+            own: OwnPathInputs {
+                api_built: true,
+                ..own
+            },
+        }
+    }
+
+    fn layer(origin: Origin, v: Option<bool>) -> (Origin, Layer) {
+        let l = Layer {
+            origin,
+            own_path_api: v,
+            ..Layer::default()
+        };
+        (origin, l)
+    }
+
+    /// A `Loaded` of `layers` whose repository file is `.pin-toolkit.toml`.
+    fn loaded(layers: Vec<(Origin, Layer)>) -> Loaded {
+        let plain: Vec<Layer> = layers.iter().map(|(_, l)| l.clone()).collect();
+        Loaded {
+            eff: Effective::fold(&plain),
+            global_file: None,
+            repo_file: Some(".pin-toolkit.toml".into()),
+            repo_named: false,
+            layers,
+            env_primary: false,
+            ignored_gitlab_host: None,
+            ignored_repo_file: None,
+            state_file: None,
+            ci: false,
+        }
+    }
+
+    /// `own-path-api` with its hosts fixed to {gitlab.example.com}.
+    const FIXED: &[SwitchField] = &[SwitchField {
+        name: name::OWN_PATH_API,
+        get: |e| e.own_path_api,
+        off: |e| e.own_path_api = false,
+        hosts: |_| SwitchHosts::Hosts([PRIMARY.to_string()].into()),
+    }];
+
+    fn hosts(hs: &[&str]) -> SwitchHosts {
+        SwitchHosts::Hosts(hs.iter().map(|h| h.to_string()).collect())
+    }
+
+    #[test]
+    fn switch_fields_match_table() {
+        let fields: Vec<&str> = SWITCH_FIELDS.iter().map(|f| f.name).collect();
+        let table: Vec<&str> = REMOTE_READ_SWITCHES.iter().map(|r| r.name).collect();
+        assert_eq!(fields, table);
+        let on = loaded(vec![layer(Origin::Repo, Some(true))]).eff;
+        for f in SWITCH_FIELDS {
+            let mut eff = on.clone();
+            assert!((f.get)(&eff), "{}", f.name);
+            (f.off)(&mut eff);
+            assert!(!(f.get)(&eff), "{}", f.name);
+        }
+    }
+
+    /// P §9.10 What is gated: a `--config`/`PIN_TOOLKIT_CONFIG` file is
+    /// never gated (PD12); the same layers from a discovered file are.
+    #[test]
+    fn named_file_not_gated() {
+        let ctx = ctx("", ORIGIN, PRIMARY);
+        let mut l = loaded(vec![layer(Origin::Repo, Some(true))]);
+        assert!(request(&l, &ctx, FIXED).is_some());
+        l.repo_named = true;
+        assert_eq!(request(&l, &ctx, FIXED), None);
+        l.repo_named = false;
+        l.repo_file = None;
+        assert_eq!(request(&l, &ctx, FIXED), None);
+    }
+
+    /// P §9.10 Request, rev 8.1 L5: `own-path-api` is not asked about
+    /// when step 1, 2 or 2b gives the path; step 3 asks the origin host;
+    /// a host remote reads may not reach gives no host.
+    #[test]
+    fn own_path_hosts_cases() {
+        let saas = ctx("", "https://gitlab.com/g/p.git", "gitlab.com");
+        assert_eq!(own_path_hosts(&saas), SwitchHosts::Unused);
+        let registry = format!(
+            "[hosts.\"{PRIMARY}\"]\nkind = \"gitlab\"\nregistry = \"registry.example.com\"\n"
+        );
+        let step_2b = ctx(&registry, ORIGIN, PRIMARY);
+        assert_eq!(own_path_hosts(&step_2b), SwitchHosts::Unused);
+        let ask = ctx("", ORIGIN, PRIMARY);
+        assert_eq!(own_path_hosts(&ask), hosts(&[PRIMARY]));
+        let port = ctx("", "https://GitLab.example.com:443/group/app.git", PRIMARY);
+        assert_eq!(own_path_hosts(&port), hosts(&[PRIMARY]));
+        let off = format!("[hosts.\"{PRIMARY}\"]\nkind = \"gitlab\"\nremote-reads = false\n");
+        let not_allowed = ctx(&off, ORIGIN, PRIMARY);
+        assert_eq!(own_path_hosts(&not_allowed), hosts(&[]));
+        let other = ctx("", "https://other.example/g/p.git", PRIMARY);
+        assert_eq!(own_path_hosts(&other), hosts(&[]));
+    }
+
+    /// P §9.10 What is gated: a `true` the global file already gives is
+    /// not widened by the repository repeating it.
+    #[test]
+    fn global_true_not_gated() {
+        let ctx = ctx("", ORIGIN, PRIMARY);
+        let l = loaded(vec![
+            layer(Origin::Global, Some(true)),
+            layer(Origin::Repo, Some(true)),
+        ]);
+        assert_eq!(request(&l, &ctx, FIXED), None);
+    }
+
+    /// P §13.3 gating property (plan review M6): over every own-path-api
+    /// assignment of (global, repo, env, cli), the request widens
+    /// own-path-api iff v ∧ ¬v₋, v and v₋ by this test's own rule.
+    #[test]
+    fn widening_property() {
+        let ctx = ctx("", ORIGIN, PRIMARY);
+        let values = [None, Some(false), Some(true)];
+        let origins = [Origin::Global, Origin::Repo, Origin::Env, Origin::Cli];
+        let mut cases = 0;
+        for g in values {
+            for r in values {
+                for e in values {
+                    for c in values {
+                        let set = [g, r, e, c];
+                        let last = |skip_repo: bool| {
+                            (set.iter().enumerate().rev())
+                                .filter(|(i, _)| !(skip_repo && *i == 1))
+                                .find_map(|(_, v)| *v)
+                                .unwrap_or(false)
+                        };
+                        let (v, v_minus) = (last(false), last(true));
+                        let layers = origins.iter().zip(set).map(|(o, x)| layer(*o, x));
+                        let l = loaded(layers.collect());
+                        let got = request(&l, &ctx, FIXED);
+                        let want = (v && !v_minus).then(|| {
+                            let req = Request {
+                                reads: vec![name::OWN_PATH_API],
+                                hosts: [PRIMARY.to_string()].into(),
+                            };
+                            (vec![&REMOTE_READ_SWITCHES[0]], req)
+                        });
+                        assert_eq!(got, want, "{set:?}");
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 81);
+    }
+}
