@@ -6,11 +6,14 @@
 #![allow(dead_code)] // every test binary uses a different subset
 
 use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use pin_core::run::ResolverEnv;
 use pin_toolkit::config::Owner;
+use pin_toolkit::terminal::Terminal;
 use pin_toolkit::{Output, Process, execute};
 
 /// A fresh scratch repo `.tmp/{name}-{pid}/` with an empty `.git/`.
@@ -104,6 +107,95 @@ pub async fn run_group_seamed(
     execute(p, tune).await
 }
 
+/// A scripted terminal (M-R G.6): whether stdin and stderr are
+/// terminals, the lines the user types (then end of input), and every
+/// text the run wrote to it.
+#[derive(Debug, Default)]
+pub struct ScriptedTerminal {
+    pub tty_in: bool,
+    pub tty_err: bool,
+    pub lines: Mutex<VecDeque<String>>,
+    pub transcript: Mutex<String>,
+}
+
+impl ScriptedTerminal {
+    /// Both streams terminals; the user types `lines`.
+    pub fn tty(lines: &[&str]) -> Arc<Self> {
+        Self::with(true, true, lines)
+    }
+
+    /// stdin a terminal or not (`tty_in`), stderr likewise (`tty_err`);
+    /// the user types `lines`.
+    pub fn with(tty_in: bool, tty_err: bool, lines: &[&str]) -> Arc<Self> {
+        Arc::new(Self {
+            tty_in,
+            tty_err,
+            lines: Mutex::new(lines.iter().map(|l| format!("{l}\n")).collect()),
+            transcript: Mutex::default(),
+        })
+    }
+
+    /// Everything written so far.
+    pub fn transcript(&self) -> String {
+        self.transcript.lock().unwrap().clone()
+    }
+
+    /// The lines not read yet.
+    pub fn unread(&self) -> usize {
+        self.lines.lock().unwrap().len()
+    }
+}
+
+impl Terminal for ScriptedTerminal {
+    fn stdin_is_terminal(&self) -> bool {
+        self.tty_in
+    }
+
+    fn stderr_is_terminal(&self) -> bool {
+        self.tty_err
+    }
+
+    fn read_line(&self) -> Option<String> {
+        self.lines.lock().unwrap().pop_front()
+    }
+
+    fn write(&self, text: &str) {
+        self.transcript.lock().unwrap().push_str(text);
+    }
+}
+
+/// [`run_tuned`] with the terminal `term` (M-R G.6).
+pub async fn run_term(
+    cwd: &Path,
+    argv: &[&str],
+    vars: &[(&str, &str)],
+    term: &Arc<ScriptedTerminal>,
+    tune: impl FnOnce(&mut ResolverEnv),
+) -> Output {
+    let p = Process {
+        terminal: Some(term.clone()),
+        ..process(cwd, argv, vars)
+    };
+    execute(p, tune).await
+}
+
+/// [`run_term`] with the store directory `store` (D255 seam, G.6).
+pub async fn run_term_store(
+    cwd: &Path,
+    argv: &[&str],
+    vars: &[(&str, &str)],
+    term: &Arc<ScriptedTerminal>,
+    tune: impl FnOnce(&mut ResolverEnv),
+    store: &Path,
+) -> Output {
+    let p = Process {
+        terminal: Some(term.clone()),
+        store_dir: Some(store.to_path_buf()),
+        ..process(cwd, argv, vars)
+    };
+    execute(p, tune).await
+}
+
 /// The process of `argv` in `cwd` with the env map `vars`, no seams.
 fn process(cwd: &Path, argv: &[&str], vars: &[(&str, &str)]) -> Process {
     Process {
@@ -112,6 +204,8 @@ fn process(cwd: &Path, argv: &[&str], vars: &[(&str, &str)]) -> Process {
         cwd: cwd.to_path_buf(),
         git_ceiling: None,
         owner_check: None,
+        terminal: None,
+        store_dir: None,
     }
 }
 

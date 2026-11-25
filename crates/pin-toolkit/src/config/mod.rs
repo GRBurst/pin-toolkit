@@ -2539,6 +2539,8 @@ mod tests {
             cwd: root.to_path_buf(),
             git_ceiling: None,
             owner_check: None,
+            terminal: None,
+            store_dir: None,
         };
         load_sources(&p, root, &cli)
     }
@@ -2560,6 +2562,8 @@ mod tests {
             cwd: cwd.to_path_buf(),
             git_ceiling: None,
             owner_check: None,
+            terminal: None,
+            store_dir: None,
         };
         (p, cli)
     }
@@ -2634,6 +2638,8 @@ mod tests {
             cwd: root.to_path_buf(),
             git_ceiling: None,
             owner_check: None,
+            terminal: None,
+            store_dir: None,
         };
         let loaded = load_sources(&p, root, &cli).unwrap();
         repo_bypassed(&p, root, &cli, &loaded.layers)
@@ -2763,6 +2769,8 @@ mod tests {
             cwd: root.clone(),
             git_ceiling: None,
             owner_check: None,
+            terminal: None,
+            store_dir: None,
         };
         let loaded = load_sources(&p, &root, &cli).unwrap();
         assert_eq!(load(&p, &root, &cli), Ok(loaded.eff));

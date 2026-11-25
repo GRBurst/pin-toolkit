@@ -506,6 +506,8 @@ mod tests {
             cwd: cwd.to_path_buf(),
             git_ceiling: None,
             owner_check: None,
+            terminal: None,
+            store_dir: None,
         };
         (p, cli)
     }

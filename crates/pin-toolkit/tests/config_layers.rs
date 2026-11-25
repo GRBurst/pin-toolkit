@@ -40,6 +40,8 @@ fn load_in(
         cwd: cwd.to_path_buf(),
         git_ceiling: None,
         owner_check: None,
+        terminal: None,
+        store_dir: None,
     };
     let (cli, _) = parse(&p.args).unwrap();
     load(&p, root, &cli)

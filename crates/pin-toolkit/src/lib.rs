@@ -37,6 +37,7 @@ use crate::config::{Effective, Fatal, env};
 use crate::enable::{Plan, PlanNotice, enable, selection};
 use crate::known::{KNOWN, compiled_plugin};
 use crate::projects::Project;
+use crate::terminal::{NoTerminal, StdTerminal, Terminal};
 
 /// What one invocation sees of the process: read once, at the edge.
 #[derive(Debug, Clone)]
@@ -54,6 +55,14 @@ pub struct Process {
     /// real check ([`config::owner_of`] on the open file); no flag or
     /// environment variable reaches it.
     pub owner_check: Option<fn(&Path) -> config::Owner>,
+    /// The user's terminal, for the remote-read gate's prompt (P §9.10
+    /// Interactive; D246). `None` = [`NoTerminal`]: not interactive, so
+    /// the gate fails closed. Only [`Process::from_os`] sets it.
+    pub terminal: Option<Arc<dyn Terminal>>,
+    /// Where a symbolic link of a managed global config may point (D255;
+    /// the hint). `None` = `/nix/store`; a test seam, no flag or
+    /// environment variable reaches it.
+    pub store_dir: Option<PathBuf>,
 }
 
 impl Process {
@@ -68,7 +77,15 @@ impl Process {
             cwd: std::env::current_dir()?,
             git_ceiling: None,
             owner_check: None,
+            terminal: Some(Arc::new(StdTerminal)),
+            store_dir: None,
         })
+    }
+
+    /// The terminal of the gate's prompt: [`Process::terminal`]'s, else
+    /// [`NoTerminal`].
+    pub fn terminal(&self) -> Arc<dyn Terminal> {
+        (self.terminal.clone()).unwrap_or_else(|| Arc::new(NoTerminal))
     }
 }
 
@@ -706,6 +723,26 @@ mod tests {
             line,
             message: message.into(),
         }
+    }
+
+    /// D246: no terminal object = [`NoTerminal`] (fail closed); only the
+    /// real process has the real terminal.
+    #[test]
+    fn terminal_none_is_no_terminal() {
+        let p = Process {
+            args: vec![],
+            env: BTreeMap::new(),
+            cwd: PathBuf::from("/"),
+            git_ceiling: None,
+            owner_check: None,
+            terminal: None,
+            store_dir: None,
+        };
+        assert_eq!(format!("{:?}", p.terminal()), "NoTerminal");
+        let real = Process::from_os().unwrap();
+        let term = real.terminal.as_ref().map(|t| format!("{t:?}"));
+        assert_eq!(term.as_deref(), Some("StdTerminal"));
+        assert_eq!(format!("{:?}", real.terminal()), "StdTerminal");
     }
 
     #[test]
