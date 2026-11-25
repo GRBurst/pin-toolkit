@@ -659,3 +659,324 @@ async fn state_help_names_readme() {
     assert!(out.stdout.contains("--format"), "{}", out.stdout);
     assert!(out.stdout.contains("--all"), "{}", out.stdout);
 }
+
+/// `state prune`'s last line for `n` of `m` removed.
+fn pruned(s: &Scene, n: usize, m: usize) -> String {
+    let noun = if m == 1 { "answer" } else { "answers" };
+    format!(
+        "{n} of {m} remembered {noun} removed; {} remain in {}\n",
+        m - n,
+        s.state_path().display()
+    )
+}
+
+/// `removed {answer}: {origin} at {root}` for the scene's `root`.
+fn removed(s: &Scene, answer: &str, origin: &str, root: &str) -> String {
+    format!("removed {answer}: {origin} at {}\n", s.root(root).display())
+}
+
+/// The (root, origin) pairs of the state file, sorted.
+fn kept(s: &Scene) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(s.state_path()).unwrap();
+    let t: toml::Table = text.parse().unwrap();
+    let mut out: Vec<(String, String)> = (t["repository"].as_array().unwrap().iter())
+        .map(|e| {
+            let field = |k: &str| e[k].as_str().unwrap().to_string();
+            (field("root"), field("origin"))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// `state prune` in `s` with the global config `config`: exit 0, empty
+/// stderr, the global config unchanged; its stdout.
+async fn prune(s: &Scene, config: &str) -> String {
+    s.global(config);
+    let global = snapshot(&s.global_path());
+    let out = s.run(&["state", "prune"], &[]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    assert_eq!(
+        snapshot(&s.global_path()),
+        global,
+        "the global config is never written"
+    );
+    out.stdout
+}
+
+/// PT-C30 (M-R.T32, P §9.10 state prune; D253, F.32): only C is in the
+/// configuration, so only C is removed; A and B stay.
+#[tokio::test]
+async fn prune_basic() {
+    let s = Scene::new("prune-basic");
+    s.state(&s.abc());
+    let out = prune(&s, &pt_c30(&s, "c")).await;
+    assert_eq!(out, removed(&s, "always", C, "c") + &pruned(&s, 1, 3));
+    let at = |r: &str, o: &str| (s.root(r).display().to_string(), o.to_string());
+    assert_eq!(kept(&s), [at("a", A), at("b", B)]);
+}
+
+/// PT-C30 (M-R.T32, P21): a `deny` with `reads` or `hosts` does not hold
+/// a `never` (it covers fewer requests); a plain `deny` does.
+#[tokio::test]
+async fn prune_narrow_deny() {
+    let s = Scene::new("prune-narrow-deny");
+    for more in [
+        "reads = [\"own-path-api\"]\n",
+        "hosts = [\"gitlab.example.com\"]\n",
+    ] {
+        s.state(&s.abc());
+        let out = prune(&s, &entry("deny", &s.root("b"), B, more)).await;
+        assert_eq!(out, pruned(&s, 0, 3), "{more}");
+    }
+    let out = prune(&s, &entry("deny", &s.root("b"), B, "")).await;
+    assert_eq!(out, removed(&s, "never", B, "b") + &pruned(&s, 1, 3));
+}
+
+/// PT-C30 (M-R.T32): an `allow` that lists more reads and hosts than A's
+/// answer holds A: A and C removed.
+#[tokio::test]
+async fn prune_superset() {
+    let s = Scene::new("prune-superset");
+    s.state(&s.abc());
+    let wide =
+        "reads = [\"own-path-api\"]\nhosts = [\"gitlab.example.com\", \"other.example.com\"]\n";
+    let config = pt_c30(&s, "c") + &entry("allow", &s.root("a"), A, wide);
+    let out = prune(&s, &config).await;
+    let want = removed(&s, "always", A, "a") + &removed(&s, "always", C, "c");
+    assert_eq!(out, want + &pruned(&s, 2, 3));
+    assert_eq!(
+        kept(&s),
+        [(s.root("b").display().to_string(), B.to_string())]
+    );
+    // A narrower allow (another host only) does not hold A.
+    s.state(&s.abc());
+    let other = "hosts = [\"other.example.com\"]\n";
+    let config = pt_c30(&s, "c") + &entry("allow", &s.root("a"), A, other);
+    assert_eq!(
+        prune(&s, &config).await,
+        removed(&s, "always", C, "c") + &pruned(&s, 1, 3)
+    );
+}
+
+/// PT-C30 (M-R.T32): every entry in the configuration → the file is
+/// deleted.
+#[tokio::test]
+async fn prune_all() {
+    let s = Scene::new("prune-all");
+    s.state(&s.abc());
+    let config = [
+        entry("allow", &s.root("a"), A, ""),
+        entry("deny", &s.root("b"), B, ""),
+        entry("allow", &s.root("c"), C, ""),
+    ]
+    .concat();
+    let out = prune(&s, &config).await;
+    let want = removed(&s, "always", A, "a")
+        + &removed(&s, "never", B, "b")
+        + &removed(&s, "always", C, "c")
+        + &pruned(&s, 3, 3);
+    assert_eq!(out, want);
+    assert!(!s.state_path().exists(), "the file is gone");
+    assert!(
+        s.state_path().parent().unwrap().is_dir(),
+        "the directory stays"
+    );
+}
+
+/// PT-C30 (M-R.T32): nothing in the configuration → `0 of 3`, the file
+/// not rewritten (bytes and mtime); no file → the stderr line.
+#[tokio::test]
+async fn prune_nothing() {
+    let s = Scene::new("prune-nothing");
+    s.state(&s.abc());
+    let before = snapshot(&s.state_path());
+    assert_eq!(prune(&s, "").await, pruned(&s, 0, 3));
+    assert_eq!(snapshot(&s.state_path()), before, "not rewritten");
+    std::fs::remove_file(s.state_path()).unwrap();
+    let out = s.run(&["state", "prune"], &[]).await;
+    let none = format!(
+        "pin-toolkit: no remembered answers in {}\n",
+        s.state_path().display()
+    );
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "", none.as_str())
+    );
+    assert!(!s.state_path().exists(), "prune never creates the file");
+}
+
+/// PT-C30 (M-R.T32, P §9.10 Errors): a state directory that cannot be
+/// written → exit 2, stdout empty, the file unchanged.
+#[tokio::test]
+async fn prune_readonly() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scene::new("prune-readonly");
+    s.state(&s.abc());
+    s.global(&pt_c30(&s, "c"));
+    let dir = s.state_path().parent().unwrap().to_path_buf();
+    let mode = |m: u32| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m));
+    mode(0o500).unwrap();
+    if std::fs::File::create(dir.join("probe")).is_ok() {
+        mode(0o755).unwrap();
+        eprintln!("skipped: permissions do not apply (running as root?)");
+        return;
+    }
+    let before = s.files();
+    let out = s.run(&["state", "prune"], &[]).await;
+    let after = s.files();
+    mode(0o700).unwrap();
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    let want = format!(
+        "pin-toolkit: {}: remembered remote-read answers cannot be written (",
+        s.state_path().display()
+    );
+    assert!(out.stderr.contains(&want), "{}", out.stderr);
+    assert_eq!(after, before, "the file unchanged");
+}
+
+/// PT-C30 CI (M-R.T32, I-CI, PD67): exit 2 without opening the state
+/// file: an unparsable fixture gives no "cannot be read", a prunable one
+/// stays as it is.
+#[tokio::test]
+async fn prune_ci() {
+    let s = Scene::new("prune-ci");
+    s.global(&pt_c30(&s, "c"));
+    for state in [None, Some(s.abc())] {
+        match &state {
+            Some(e) => s.state(e),
+            None => write(
+                &s.dir,
+                "state/pin-toolkit/remote-reads.toml",
+                "not toml [\n",
+            ),
+        }
+        let before = s.files();
+        let out = s.run(&["state", "prune"], &[("CI", Some("true"))]).await;
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+        let want = "pin-toolkit: error: the remote-read state is not used in CI";
+        assert!(out.stderr.contains(want), "{}", out.stderr);
+        assert!(!out.stderr.contains("cannot be read"), "{}", out.stderr);
+        assert_eq!(s.files(), before, "{state:?}: untouched");
+    }
+}
+
+/// D267 (M-R.T32, plan review H1, P30): C's `allow` naming its root
+/// through `c-link -> c` holds C, so C is removed.
+#[tokio::test]
+async fn prune_symlinked_root() {
+    let s = Scene::new("prune-symlinked-root");
+    s.state(&s.abc());
+    let out = prune(&s, &pt_c30(&s, "c-link")).await;
+    assert_eq!(out, removed(&s, "always", C, "c") + &pruned(&s, 1, 3));
+}
+
+/// §13.3 (M-R.T32): ∀ configuration C over a state S with quotes,
+/// backslashes, `${`, non-ASCII and a stale root: `state prune` keeps
+/// every entry not in C; then, after appending `state export`'s TOML to
+/// the global config, the notice count is 0 and `state prune` removes
+/// exactly the exported entries; no `state` command writes the global
+/// config.
+#[tokio::test]
+async fn prune_property() {
+    let s = Scene::new("prune-property");
+    let odd = s.root("q\"b\\s${x}ü");
+    std::fs::create_dir_all(&odd).unwrap();
+    let gone = s.root("gone");
+    let state = [
+        s.abc(),
+        always(&odd, "gitlab.example.com/g/odd"),
+        never(&gone, ""),
+    ]
+    .concat();
+    let all = [
+        (s.root("a"), A),
+        (s.root("b"), B),
+        (s.root("c"), C),
+        (odd.clone(), "gitlab.example.com/g/odd"),
+        (gone.clone(), ""),
+    ];
+    let configs = [
+        String::new(),
+        pt_c30(&s, "c"),
+        pt_c30(&s, "c-link") + &entry("allow", &s.root("a"), A, ""),
+        entry("deny", &gone, "", "") + &entry("allow", &odd, "gitlab.example.com/g/odd", ""),
+    ];
+    let pair = |root: &Path, origin: &str| (root.display().to_string(), origin.to_string());
+    for config in configs {
+        s.state(&state);
+        // What `config show` counts before any prune: the entries not in C.
+        s.global(&config);
+        let out = s.run(&["state", "export", "--format", "toml"], &[]).await;
+        let outside = exported(&out.stdout);
+        let first = prune(&s, &config).await;
+        let mut kept_now = if s.state_path().exists() {
+            kept(&s)
+        } else {
+            vec![]
+        };
+        kept_now.sort();
+        assert_eq!(
+            kept_now, outside,
+            "prune keeps exactly what is not in C:\n{first}"
+        );
+        let removed_first = removed_pairs(&first);
+        let mut union: Vec<_> = removed_first.iter().chain(&outside).cloned().collect();
+        union.sort();
+        let mut every: Vec<_> = all.iter().map(|(r, o)| pair(r, o)).collect();
+        every.sort();
+        assert_eq!(union, every, "{config}");
+        if outside.is_empty() {
+            continue;
+        }
+        let out = s.run(&["state", "export", "--format", "toml"], &[]).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let appended = format!("{config}{}", out.stdout);
+        s.global(&appended);
+        let shown = s.run(&["config", "show"], &[]).await;
+        assert_eq!(shown.code, 0, "{}", shown.stderr);
+        assert!(
+            after_state_line(&shown).1.is_empty(),
+            "notice: {}",
+            shown.stdout
+        );
+        let second = prune(&s, &appended).await;
+        assert_eq!(removed_pairs(&second), outside, "{config}\n{second}");
+        assert!(
+            !s.state_path().exists(),
+            "{config}: every entry is in C now"
+        );
+    }
+}
+
+/// The sorted (root, origin) pairs of `state export --format toml`.
+fn exported(stdout: &str) -> Vec<(String, String)> {
+    if stdout.is_empty() {
+        return vec![];
+    }
+    let t: toml::Table = stdout.parse().unwrap();
+    let rr = t["repo-remote-reads"].as_table().unwrap();
+    let mut out: Vec<(String, String)> = (rr.values())
+        .flat_map(|list| list.as_array().unwrap().iter())
+        .map(|e| {
+            let field = |k: &str| e[k].as_str().unwrap().to_string();
+            (field("root"), field("origin"))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The sorted (root, origin) pairs of `state prune`'s `removed` lines.
+fn removed_pairs(stdout: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = (stdout.lines())
+        .filter_map(|l| l.strip_prefix("removed "))
+        .map(|l| {
+            let (_, rest) = l.split_once(": ").unwrap();
+            let (origin, root) = rest.split_once(" at ").unwrap();
+            (root.to_string(), origin.to_string())
+        })
+        .collect();
+    out.sort();
+    out
+}

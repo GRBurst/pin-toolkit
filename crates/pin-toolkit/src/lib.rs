@@ -554,13 +554,12 @@ fn show_extras(
     }
 }
 
-/// `state export` (P §9.10 "Moving answers into the configuration",
-/// PD60; F.31): stdout the remembered answers not in the global config
-/// (`all`: every one) as TOML blocks or a Home Manager module; the
-/// "nothing to export" line on `stderr`. Inputs: the global config as a
-/// run finds it (no named file, no env layer, plan review L3) and the
-/// state file. Refused in CI before anything is opened (I-CI); a state
-/// file a run would ignore is an error. Never writes.
+/// `state export` and `state prune` (P §9.10 "Moving answers into the
+/// configuration", PD60; F.31, F.32). Inputs: the global config as a run
+/// finds it (no named file, no env layer, plan review L3) and the state
+/// file. Refused in CI before anything is opened (I-CI); a state file a
+/// run would ignore is an error; "no remembered answers" on `stderr`.
+/// Only `state prune` writes, and only the state file.
 fn state_cmd(p: &Process, cli: &Cli, mode: Mode, stderr: &mut String) -> Result<String, Fatal> {
     if pin_core::ci::is_ci(&p.env) {
         return Err(Fatal(
@@ -596,25 +595,42 @@ fn state_cmd(p: &Process, cli: &Cli, mode: Mode, stderr: &mut String) -> Result<
         ));
         return Ok(String::new());
     }
-    let Mode::StateExport { format, all } = mode else {
-        return Ok(String::new());
-    };
-    let picked: Vec<usize> = if all {
-        (0..f.entries.len()).collect()
-    } else {
-        gate::not_in_config(&f, &allow, &deny)
-    };
+    let outside = gate::not_in_config(&f, &allow, &deny);
+    match mode {
+        Mode::StateExport { format, all } => {
+            let picked = if all {
+                (0..f.entries.len()).collect()
+            } else {
+                outside
+            };
+            Ok(state_export(p, &f, &picked, (format, all), &shown, stderr))
+        }
+        _ => state_prune(&path, f, &outside),
+    }
+}
+
+/// `state export`'s stdout (F.31): `f.entries[i]` for each `picked` i
+/// (stored roots; stale = the root does not exist now) as TOML blocks or
+/// a Home Manager module, `format` defaulting to Nix iff Home Manager
+/// manages the global config (D255); nothing picked: the stderr line.
+fn state_export(
+    p: &Process,
+    f: &state::StateFile,
+    picked: &[usize],
+    (format, all): (Option<Format>, bool),
+    shown: &str,
+    stderr: &mut String,
+) -> String {
     if picked.is_empty() {
         stderr.push_str(&format!(
             "pin-toolkit: every remembered answer in {} is in your configuration\n",
-            escape(&shown)
+            escape(shown)
         ));
-        return Ok(String::new());
+        return String::new();
     }
-    let global_path = config::global_path(&p.env);
     let format = format.unwrap_or_else(|| {
-        let managed = (global_path.as_deref())
-            .is_some_and(|g| gate::config_is_managed(g, p.store_dir.as_deref()));
+        let managed = config::global_path(&p.env)
+            .is_some_and(|g| gate::config_is_managed(&g, p.store_dir.as_deref()));
         if managed { Format::Nix } else { Format::Toml }
     });
     let entries: Vec<ExportEntry> = (picked.iter().map(|&i| &f.entries[i]))
@@ -627,18 +643,57 @@ fn state_cmd(p: &Process, cli: &Cli, mode: Mode, stderr: &mut String) -> Result<
         })
         .collect();
     let global = global_shown(p);
+    let n = entries.len();
     let header = if all {
-        Header::All {
-            n: entries.len(),
-            state: &shown,
-        }
+        Header::All { n, state: shown }
     } else {
-        Header::NotInConfig {
-            n: entries.len(),
-            global: &global,
-        }
+        Header::NotInConfig { n, global: &global }
     };
-    Ok(export::export_text(&entries, format, header))
+    export::export_text(&entries, format, header)
+}
+
+/// `state prune` (P §9.10, PD60; F.32): keep exactly the entries of
+/// `keep` (not in the configuration); nothing removed → the file is not
+/// rewritten, nothing kept → it is deleted, else written atomically
+/// (D253). Stdout: `removed {answer}: {origin} at {root}` per removed
+/// entry, sorted by (root, origin), then the count line. A failed write
+/// is fatal and leaves the file as it was.
+fn state_prune(path: &Path, f: state::StateFile, keep: &[usize]) -> Result<String, Fatal> {
+    use pin_core::policy::remote_gate::Answer;
+    let shown = path.display().to_string();
+    let m = f.entries.len();
+    let (kept, mut removed): (Vec<_>, Vec<_>) =
+        (f.entries.into_iter().enumerate()).partition(|(i, _)| keep.contains(i));
+    let failed = |e: std::io::Error| {
+        Fatal(format!(
+            "{shown}: remembered remote-read answers cannot be written ({})",
+            e.kind()
+        ))
+    };
+    if kept.is_empty() {
+        state::remove_file(path).map_err(failed)?;
+    } else if !removed.is_empty() {
+        let entries = kept.into_iter().map(|(_, e)| e).collect();
+        state::write(path, &state::StateFile { entries }).map_err(failed)?;
+    }
+    removed.sort_by(|(_, a), (_, b)| a.id.cmp(&b.id));
+    let mut out = String::new();
+    for (_, r) in &removed {
+        let answer = match r.answer {
+            Answer::Always => "always",
+            Answer::Never => "never",
+        };
+        let root = r.id.root.display().to_string();
+        out += &format!("removed {answer}: {} at {}\n", r.id.origin, escape(&root));
+    }
+    let n = removed.len();
+    let noun = if m == 1 { "answer" } else { "answers" };
+    out += &format!(
+        "{n} of {m} remembered {noun} removed; {} remain in {}\n",
+        m - n,
+        escape(&shown)
+    );
+    Ok(out)
 }
 
 /// The global config path as the gate's lines show it: the default path's
