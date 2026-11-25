@@ -142,7 +142,7 @@ Acceptance: every row of §D runs under the check §E names, and every §E plant
   files: crates/pin-toolkit/src/gate.rs, crates/pin-toolkit/tests/remote_gate.rs · forbidden: writing the global config · verify: LEGS && SNAP0 · check: `grep -q 'fn prompt_always_writes' crates/pin-toolkit/tests/remote_gate.rs && grep -q 'fn prompt_never_writes' crates/pin-toolkit/tests/remote_gate.rs && grep -q 'fn prompt_hint_matches_export' crates/pin-toolkit/tests/remote_gate.rs` · depends: M-R.T25
 - [x] M-R.T26b: answers that cannot be remembered, growth, the loose project (P §9.10 Write; PT-C27 loose project (M-R part), PT-C28 growth, read-only, unparsable + `a`; §F.26; D253, D268, D274; plan review H2, M7, L11, L15, orchestrator): `remember` does not write when the file was Ignored, when there is no identity (D274), or when `g.inputs.ci` (defence in depth: no prompt runs in CI, but the write is the dangerous step; plan review L15). In those cases, and on a write Err, it emits one `config` warning `could not remember the answer in {path} ({error}); it holds for this run only`; without an identity no hint is written. RED: (remote_gate.rs) `state_file_growth` checks that `always` for {own-path-api} with H = {a} and a request with H = {a, b} (§G.5) → prompt; `a` replaces the entry (guard, green at RED: T3's rule). `state_file_readonly` checks a read-only state dir → the warning, applied this run, the next run asks again. `state_file_unparsable_answer_a` (PT-C28; plan review M7): an unparsable state file, ask-once, ScriptedTerminal `a` → applied, the `ignored` warning and the `could not remember` warning, the file's bytes and mtime unchanged. `prompt_no_identity` (D274; plan review L11): a checkout whose directory name holds ESC, ask-once, `a` → the prompt shows the root escaped, applied this run, the `could not remember` warning, no state file, no hint in the transcript. (gate.rs unit) `loose_project_always_writes_empty_origin` (D268; plan review H2; guard, green at RED): a scratch loose folder (no `.git`) whose `.pin-toolkit.toml` sets `own-path-api = true`, a `Project { origin: None, origin_refused: None, .. }` with its `Loaded` from `config::load_project`, `apply` with a test-only `SwitchField` whose `hosts` returns {gitlab.example.com} without an origin, ask-once, `Scripted` answering `a` → the transcript holds `({root}, no origin)`, and the state file holds one `always` with `origin = ""` and the canonical root. `remember_never_in_ci`: `remember` with `ci = true` writes nothing and warns. Stubs: T26a's `remember`. Planted: (a) overwrite an unparsable file → `state_file_unparsable_answer_a` red (P13); (b) match `always` on identity alone → `state_file_growth` red (P11); (c) write in CI → `remember_never_in_ci` red (P40); (d) give a loose project no identity → `loose_project_always_writes_empty_origin` red (P41); (e) write and hint without an identity → `prompt_no_identity` red (P42). Size ≈ 20.
   files: crates/pin-toolkit/src/gate.rs, crates/pin-toolkit/tests/remote_gate.rs · forbidden: writing the global config · verify: LEGS && SNAP0 · check: `grep -q 'fn state_file_growth' crates/pin-toolkit/tests/remote_gate.rs && grep -q 'fn state_file_unparsable_answer_a' crates/pin-toolkit/tests/remote_gate.rs && grep -q 'fn prompt_no_identity' crates/pin-toolkit/tests/remote_gate.rs && grep -q 'fn loose_project_always_writes_empty_origin' crates/pin-toolkit/src/gate.rs && grep -q 'fn remember_never_in_ci' crates/pin-toolkit/src/gate.rs` · depends: M-R.T26a
-- [ ] M-R.T27: a planted-violation sweep of the gate core (REFACTOR-free guard task, §E.P): re-plant every §13.4 PT-C26–PT-C28 violation one by one on a scratch branch and record each red. No production change. If a plant stays green, add the missing assertion to the named test (test-only change, reason in the commit). Output: the commit body lists `planted: … -> red seen: <test>` for each §E.P row whose tests exist by T26b: P1–P15, P24, P26–P38, P40–P42. Size 0.
+- [x] M-R.T27: a planted-violation sweep of the gate core (REFACTOR-free guard task, §E.P): re-plant every §13.4 PT-C26–PT-C28 violation one by one on a scratch branch and record each red. No production change. If a plant stays green, add the missing assertion to the named test (test-only change, reason in the commit). Output: the commit body lists `planted: … -> red seen: <test>` for each §E.P row whose tests exist by T26b: P1–P15, P24, P26–P38, P40–P42. Size 0.
   files: crates/pin-toolkit/tests/remote_gate.rs (only if an assertion is missing) · verify: LEGS · check: `grep -q 'fn gate_entries' crates/pin-toolkit/tests/remote_gate.rs` · depends: M-R.T26b
 - [ ] M-R.T28: SECURITY CHECKPOINT (review card `review`; no production change unless a finding): the reviewer confirms with evidence over `git diff "$BASE"..HEAD`: the switch the gate decides (only a discovered repository file; never global, env, CLI or the named file); I-PROMPT; I-CI; the state file's read rules (no symlink, dev/ino check, owner, 1 MiB cap, no overwrite of an ignored file), write rules (0700 dir, 0600 temp `create_new`, fsync, rename, cleanup), and no secret in state/export/hint (origin validation, printable rule); the K echo rule in every new error; the escaping of every runtime line and of the prompt; config errors for `[repo-remote-reads]` in repository and named files; the non-interactive rule (stdin ∧ stderr ∧ ¬CI); that the prompt cannot be answered from stdout or the repository; `Process.terminal` None = `NoTerminal` (D246); entry roots resolved at every comparison so far (D267: `RunGate::new`, `remembered`); the omitted-origin rule (D272); one validator for global and state entries, empty lists refused (D270, D271); the state file's owner rule (current user only, D252); no identity → no write, no hint (D274); no write in CI (L15); no new crate. Runs GATE and re-plants the T27 set. Output: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-21-mr/security-review.md` (not committed). A finding becomes a fix task (amend_plan) before T29.
   files: none · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-21-mr/security-review.md` · depends: M-R.T27
@@ -388,21 +388,21 @@ Lane B reads `config::owner_of` and `config::toml_error` (both exist at BASE) an
 
 | # | Plant | Must fail | Seen |
 |---|---|---|---|
-| P1 | apply the repository's `true` under deny | `gate_global_deny` (fake receives a request) | [ ] |
-| P2 | gate on v(K) alone | `repo_gate_widening`, `gate_not_gated` | [ ] |
-| P3 | accept `[repo-remote-reads]` in a repository file (row layer R) | `repo_file_refuses_repo_remote_reads` | [ ] |
-| P4 | mode wins over a declarative entry | `gate_entries`, `decide_order` | [ ] |
-| P5 | allow entry wins over env/CLI deny | `gate_entries`, `decide_order` | [ ] |
-| P6 | fold over a literal switch list | `repo_gate_widening` | [ ] |
-| P7 | keep own-path-api in W under step 2b | `own_path_hosts_cases`, `gate_step_2b` | [ ] |
-| P8 | prompt on stdout | `prompt_never_on_stdout` | [ ] |
-| P9 | stdin alone counts as interactive | `no_terminal_variants` | [ ] |
-| P10 | `always` decides under ask | `decide_order`, `state_file_always` | [ ] |
-| P11 | `always` matched on identity alone | `grown_request_not_covered`, `state_file_growth` | [ ] |
-| P12 | state read in CI | `decide_ci_never_reads_state`, `state_file_ci` | [ ] |
-| P13 | overwrite an unparsable state file (after `a`) | `state_file_unparsable_answer_a` (T26b; plan review M7: T23's run never writes) | [ ] |
-| P14 | write in place | `write_fault_keeps_old` | [ ] |
-| P15 | read state only under ask-once (rev 8) | `state_file_never_modes` | [ ] |
+| P1 | apply the repository's `true` under deny | `gate_global_deny` (fake receives a request) | [x] |
+| P2 | gate on v(K) alone | `repo_gate_widening`, `gate_not_gated` | [x] |
+| P3 | accept `[repo-remote-reads]` in a repository file (row layer R) | `repo_file_refuses_repo_remote_reads` | [x] |
+| P4 | mode wins over a declarative entry | `gate_entries`, `decide_order` | [x] |
+| P5 | allow entry wins over env/CLI deny | `gate_entries`, `decide_order` | [x] |
+| P6 | fold over a literal switch list | `repo_gate_widening` | [x] |
+| P7 | keep own-path-api in W under step 2b | `own_path_hosts_cases`, `gate_step_2b` | [x] |
+| P8 | prompt on stdout | `prompt_never_on_stdout` | [x] |
+| P9 | stdin alone counts as interactive | `no_terminal_variants` | [x] |
+| P10 | `always` decides under ask | `decide_order`, `state_file_always` | [x] |
+| P11 | `always` matched on identity alone | `grown_request_not_covered`, `state_file_growth` | [x] |
+| P12 | state read in CI | `decide_ci_never_reads_state`, `state_file_ci` | [x] |
+| P13 | overwrite an unparsable state file (after `a`) | `state_file_unparsable_answer_a` (T26b; plan review M7: T23's run never writes) | [x] |
+| P14 | write in place | `write_fault_keeps_old` | [x] |
+| P15 | read state only under ask-once (rev 8) | `state_file_never_modes` | [x] |
 | P16 | export prints entries already in the config | `export_default` | [ ] |
 | P17 | export keeps file order | `export_order`, `toml_order_invariant` | [ ] |
 | P18 | skip the Nix `${` escape | `nix_str_escapes`, `nix_tricky_golden`, checks.nix (g) | [ ] |
@@ -411,25 +411,25 @@ Lane B reads `config::owner_of` and `config::toml_error` (both exist at BASE) an
 | P21 | prune on identity alone | `prune_narrow_deny`, `in_config_same_answer` | [ ] |
 | P22 | prune in CI | `prune_ci` | [ ] |
 | P23 | notice counts every entry | `config_show_notice` | [ ] |
-| P24 | hint with its own formatter / rev 8 fragment | `hint_is_export_text`, `prompt_hint_matches_export` | [ ] |
+| P24 | hint with its own formatter / rev 8 fragment | `hint_is_export_text`, `prompt_hint_matches_export` | [x] |
 | P25 | free-form `reads` in HM; `listOf` instead of `nonEmptyListOf` | checks.nix (b); checks.nix (h) | [ ] |
-| P26 | prompt inside the async per-project loop | `prompt_before_any_request` | [ ] |
-| P27 | `is_ci` counts `CI_SERVER_HOST` | `is_ci_table` | [ ] |
-| P28 | echo an entry value in a config error | `global_entries_invalid` | [ ] |
-| P29 | follow a symlinked state file | `read_rules`, `state_file_symlink` | [ ] |
+| P26 | prompt inside the async per-project loop | `prompt_before_any_request` | [x] |
+| P27 | `is_ci` counts `CI_SERVER_HOST` | `is_ci_table` | [x] |
+| P28 | echo an entry value in a config error | `global_entries_invalid` | [x] |
+| P29 | follow a symlinked state file | `read_rules`, `state_file_symlink` | [x] |
 | P30 | compare entry roots lexically (H1) | `resolve_roots_cases` (T21b), `gate_entries_symlinked_root` (T22b), `state_file_symlinked_root` (T23), `show_gate_annotation` (T29), `config_show_notice` (T30), `prune_symlinked_root` (T32) | [ ] |
-| P31 | accept an empty `reads`/`hosts` list (M3) | `entry_validation` (T8b), `global_entries_invalid` (T11) | [ ] |
-| P32 | omitted `origin` ≡ `""` in a deny entry (M4) | `omitted_origin` (T3), `gate_entries` (T22b) | [ ] |
-| P33 | `Process.terminal` None = `StdTerminal` (M5) | `terminal_none_is_no_terminal` (T22a) | [ ] |
-| P34 | v₋ keeps the repository layer (M6) | `widening_property` (T21a) | [ ] |
-| P35 | drop step 4 (a covering `never` loses to the mode) (M6) | `decide_property` (T4), `state_file_never_modes` (T23) | [ ] |
-| P36 | accept a root-owned state file (O7/L4) | `acceptable_table` (T17) | [ ] |
+| P31 | accept an empty `reads`/`hosts` list (M3) | `entry_validation` (T8b), `global_entries_invalid` (T11) | [x] |
+| P32 | omitted `origin` ≡ `""` in a deny entry (M4) | `omitted_origin` (T3), `gate_entries` (T22b) | [x] |
+| P33 | `Process.terminal` None = `StdTerminal` (M5) | `terminal_none_is_no_terminal` (T22a) | [x] |
+| P34 | v₋ keeps the repository layer (M6) | `widening_property` (T21a) | [x] |
+| P35 | drop step 4 (a covering `never` loses to the mode) (M6) | `decide_property` (T4), `state_file_never_modes` (T23) | [x] |
+| P36 | accept a root-owned state file (O7/L4) | `acceptable_table` (T17) | [x] |
 | P37 | state entries skip the shared validator (M2) | `state_rejects` (T16), `export_errors` (T31) | [ ] |
-| P38 | escape gate lines before `Diagnostics` (L6) | `gate_line_escaped_once` (T22b) | [ ] |
+| P38 | escape gate lines before `Diagnostics` (L6) | `gate_line_escaped_once` (T22b) | [x] |
 | P39 | leave a dead-code allowance (M1) | T32a check | [ ] |
-| P40 | write the state file in CI (L15) | `remember_never_in_ci` (T26b) | [ ] |
-| P41 | a loose project gets no identity (H2) | `loose_project_always_writes_empty_origin` (T26b) | [ ] |
-| P42 | remember or hint without an identity (L11) | `prompt_no_identity` (T26b) | [ ] |
+| P40 | write the state file in CI (L15) | `remember_never_in_ci` (T26b) | [x] |
+| P41 | a loose project gets no identity (H2) | `loose_project_always_writes_empty_origin` (T26b) | [x] |
+| P42 | remember or hint without an identity (L11) | `prompt_no_identity` (T26b) | [x] |
 | P43 | an unescaped path in the `config show` annotation (N4) | `show_gate_annotation` (T29) | [ ] |
 
 ### F. Snippets
