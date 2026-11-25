@@ -6,24 +6,27 @@
 //! request is the widened switches whose reads would be made, with the
 //! hosts they may contact (P §9.10 Request).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use pin_core::ci::is_ci;
+use pin_core::diag::{Diagnostics, WarnClass};
 use pin_core::git::Remote;
 use pin_core::keys::name;
 use pin_core::policy::remote_gate::{
-    Entry, Identity, REMOTE_READ_SWITCHES, Remembered, RemoteRead, Request, identity_origin,
-    widened,
+    Entry, GateInputs, GateMode, Identity, ModeSource, REMOTE_READ_SWITCHES, Remembered,
+    RemoteRead, Request, Step, Why, decide, identity_origin, widened,
 };
 use pin_core::policy::{OwnPath, OwnPathInputs, derive_own_path};
 use pin_core::registry_host::host_key;
 
 use crate::config::{Effective, Layer, Loaded, Origin};
 use crate::projects::Project;
+use crate::terminal::Terminal;
 
 /// One remote-read switch of the configuration (D268): its key, its
 /// folded value, how to turn it off, and the hosts its reads may contact.
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct SwitchField {
     pub name: &'static str,
     pub get: fn(&Effective) -> bool,
@@ -32,7 +35,6 @@ pub struct SwitchField {
 }
 
 /// The hosts a switch's reads may contact.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SwitchHosts {
     /// The reads would not be made: the switch stays on and unused, and
@@ -45,14 +47,33 @@ pub enum SwitchHosts {
 /// What a switch's hosts depend on: the project's own-path inputs
 /// ([`crate::projects::trust_inputs`] with the project's origin and the
 /// reason it was refused).
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub struct HostCtx {
     pub own: OwnPathInputs,
 }
 
+impl HostCtx {
+    /// The context of project `pr` (its loaded config `l`) in a run with
+    /// the run-level settings `run`, the primary host and the env map:
+    /// the inputs `projects::prepare` derives its own path from.
+    pub fn of(
+        l: &Loaded,
+        run: &Effective,
+        pr: &Project,
+        primary: &str,
+        vars: &BTreeMap<String, String>,
+    ) -> Self {
+        let origin = pr.origin.as_ref();
+        let (_, own) = crate::projects::trust_inputs(&l.eff, run, origin, primary, vars);
+        let own = OwnPathInputs {
+            origin_refused: pr.origin_refused,
+            ..own
+        };
+        Self { own }
+    }
+}
+
 /// The switches of [`REMOTE_READ_SWITCHES`], in its order (P8.1-5).
-#[cfg_attr(not(test), allow(dead_code))]
 pub const SWITCH_FIELDS: &[SwitchField] = &[SwitchField {
     name: name::OWN_PATH_API,
     get: |e| e.own_path_api,
@@ -81,7 +102,6 @@ fn own_path_hosts(c: &HostCtx) -> SwitchHosts {
 }
 
 /// A remote's `host[:port]` in the [`host_key`] form.
-#[cfg_attr(not(test), allow(dead_code))]
 fn origin_host(o: &Remote) -> Option<String> {
     match o.port {
         Some(p) => host_key(&format!("{}:{p}", o.host)),
@@ -90,7 +110,6 @@ fn origin_host(o: &Remote) -> Option<String> {
 }
 
 /// The fold of `l`'s layers without the repository's file: v₋.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn v_minus(l: &Loaded) -> Effective {
     let below: Vec<Layer> = (l.layers.iter())
         .filter(|(o, _)| *o != Origin::Repo)
@@ -103,7 +122,6 @@ pub fn v_minus(l: &Loaded) -> Effective {
 /// nothing is gated: the repository layer is a named file, there is no
 /// repository file, it widens nothing, or no widened read would contact
 /// a host (P §9.10 What is gated, Request; D244, D247, D248).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn request(
     l: &Loaded,
     ctx: &HostCtx,
@@ -140,7 +158,6 @@ pub fn request(
 /// `""` without one (a loose folder, no origin remote, a refused one).
 /// `None` when the root is not printable or the origin is outside the
 /// identity form (D274).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn identity(pr: &Project) -> Option<Identity> {
     let root = std::fs::canonicalize(&pr.root).unwrap_or_else(|_| pr.root.clone());
     let origin = pr.origin.as_ref().map(identity_origin).unwrap_or_default();
@@ -149,14 +166,12 @@ pub fn identity(pr: &Project) -> Option<Identity> {
 
 /// An entry root as compared with a project identity (D267): canonical
 /// when the directory exists, else as written (lexical).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn resolve_root(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// `es` with [`resolve_root`] roots, for comparison only: output keeps
 /// the stored root (D267).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn resolve_entries(es: &[Entry]) -> Vec<Entry> {
     (es.iter())
         .map(|e| Entry {
@@ -176,6 +191,173 @@ pub fn resolve_remembered(ms: &[Remembered]) -> Vec<Remembered> {
             m
         })
         .collect()
+}
+
+/// The run's gate (P §9.10 Decision): the mode and its source, the
+/// global entries with resolved roots (D267), and the paths its lines
+/// name.
+pub struct RunGate<'a> {
+    pub mode: GateMode,
+    pub source: ModeSource,
+    pub ci: bool,
+    pub allow: Vec<Entry>,
+    pub deny: Vec<Entry>,
+    pub env: &'a BTreeMap<String, String>,
+    /// Read once the gate asks (T24, T25); D269.
+    #[allow(dead_code)]
+    pub term: Arc<dyn Terminal>,
+    pub state_path: Option<PathBuf>,
+    /// The global config path as the lines show it.
+    pub global: String,
+}
+
+impl<'a> RunGate<'a> {
+    /// The gate of a run with the run-level settings `eff` whose mode
+    /// comes from `source`.
+    pub fn new(
+        eff: &Effective,
+        source: ModeSource,
+        env: &'a BTreeMap<String, String>,
+        term: Arc<dyn Terminal>,
+        state_path: Option<PathBuf>,
+        global: String,
+    ) -> Self {
+        Self {
+            mode: eff.repo_remote_reads,
+            source,
+            ci: is_ci(env),
+            allow: resolve_entries(&eff.remote_allow),
+            deny: resolve_entries(&eff.remote_deny),
+            env,
+            term,
+            state_path,
+            global,
+        }
+    }
+
+    fn inputs(&self) -> GateInputs<'_> {
+        GateInputs {
+            mode: self.mode,
+            source: self.source,
+            allow: &self.allow,
+            deny: &self.deny,
+            ci: self.ci,
+        }
+    }
+}
+
+/// The gate phase (P §9.10, D245): for each project in display order whose
+/// configuration loaded, its request, identity, decision and line; a
+/// request not applied turns each widened switch off in the project's
+/// settings. Runs before any request of the run (I-PROMPT).
+pub fn apply(
+    projects: &mut [Project],
+    g: &RunGate,
+    fields: &[SwitchField],
+    run: &Effective,
+    primary: &str,
+    diag: &Diagnostics,
+) {
+    for pr in projects.iter_mut() {
+        let Ok(l) = &pr.loaded else { continue };
+        let ctx = HostCtx::of(l, run, pr, primary, g.env);
+        let Some((w, req)) = request(l, &ctx, fields) else {
+            continue;
+        };
+        let step = match identity(pr) {
+            Some(id) => decide(&id, &req, &g.inputs(), Vec::new),
+            // D274: no identity, so no entry and no state can name it.
+            None => {
+                let empty = GateInputs {
+                    allow: &[],
+                    deny: &[],
+                    ..g.inputs()
+                };
+                decide(&placeholder(pr), &req, &empty, Vec::new)
+            }
+        };
+        let head = head(pr, l, &w, &req);
+        if !outcome(&step, &head, g, diag) {
+            let Ok(l) = &mut pr.loaded else { continue };
+            for k in &w {
+                if let Some(f) = fields.iter().find(|f| f.name == k.name) {
+                    (f.off)(&mut l.eff);
+                }
+            }
+        }
+    }
+}
+
+/// The identity `decide` gets when the project has none (D274): its root
+/// and no origin; it matches no entry, as the entry lists are empty.
+fn placeholder(pr: &Project) -> Identity {
+    Identity {
+        root: pr.root.clone(),
+        origin: String::new(),
+    }
+}
+
+/// `project {display}: {file} turns on {W} for {H}`: `{W}` in table order,
+/// `{H}` sorted, each comma-separated. Raw: the renderers escape (D273).
+fn head(pr: &Project, l: &Loaded, w: &[&RemoteRead], req: &Request) -> String {
+    let names: Vec<&str> = w.iter().map(|r| r.name).collect();
+    let hosts: Vec<&str> = req.hosts.iter().map(String::as_str).collect();
+    format!(
+        "project {}: {} turns on {} for {}",
+        pr.display,
+        l.repo_file.as_deref().unwrap_or_default(),
+        names.join(", "),
+        hosts.join(", "),
+    )
+}
+
+/// The line of `step` (P §9.10 Lines) pushed to `diag`; whether the
+/// widening applies.
+fn outcome(step: &Step, head: &str, g: &RunGate, diag: &Diagnostics) -> bool {
+    let state = || {
+        (g.state_path.as_deref())
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    };
+    let path = |why: &Why| match why {
+        Why::State => state(),
+        Why::Global | Why::Mode => g.global.clone(),
+    };
+    let note = |rest: String| diag.note(None, None, format!("{head}; {rest}"));
+    let warn = |rest: String| diag.warn(WarnClass::Trust, None, None, format!("{head}; {rest}"));
+    match step {
+        Step::Allowed(Why::Mode) => note("applied (repo-remote-reads = allow)".into()),
+        Step::Allowed(why) => note(format!("applied (allowed in {})", path(why))),
+        Step::Denied(why) => note(format!("not applied (denied in {})", path(why))),
+        Step::DenyRun(source) => warn(format!(
+            "not applied (repo-remote-reads = deny from {})",
+            source_name(*source)
+        )),
+        Step::DenyMode => warn(format!(
+            "not applied (repo-remote-reads = deny; add the repository to \
+             [repo-remote-reads] allow in {} to allow it)",
+            g.global
+        )),
+        Step::Ask { .. } => warn(format!(
+            "not applied: no terminal to ask (repo-remote-reads = {}); to allow this \
+             repository, add a [[repo-remote-reads.allow]] entry for it to {}; to allow \
+             every project for this run, set PIN_TOOLKIT_REPO_REMOTE_READS=allow or pass \
+             --repo-remote-reads allow",
+            g.mode.as_str(),
+            g.global
+        )),
+    }
+    matches!(step, Step::Allowed(_))
+}
+
+/// How a step-2 line names the source of a run-wide `deny`.
+fn source_name(s: ModeSource) -> &'static str {
+    match s {
+        ModeSource::Cli => "--repo-remote-reads",
+        ModeSource::Env | ModeSource::Global | ModeSource::Default => {
+            "PIN_TOOLKIT_REPO_REMOTE_READS"
+        }
+    }
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use pin_core::diag::Level;
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
-use pin_core::policy::remote_gate::{Entry, GateMode};
+use pin_core::policy::remote_gate::{Entry, GateMode, ModeSource};
 use pin_core::policy::{
     PathPrefix, Policy, RegistryPrefix, RemoteReads, Rule, Settings, Style, Subject, What, Where,
     Whose,
@@ -1120,6 +1120,19 @@ impl RunConfig {
             .cloned()
             .collect();
         Effective::fold(&layers)
+    }
+
+    /// Where the run's `repo-remote-reads.mode` comes from (D250: CLI >
+    /// env > global > default), for the gate's step 2.
+    pub fn mode_source(&self) -> ModeSource {
+        let layers = [
+            (self.global.as_ref(), ModeSource::Global),
+            (Some(&self.env), ModeSource::Env),
+            (Some(&self.cli), ModeSource::Cli),
+        ];
+        (layers.into_iter().rev())
+            .find(|(l, _)| l.is_some_and(|l| l.repo_remote_reads.is_some()))
+            .map_or(ModeSource::Default, |(_, s)| s)
     }
 }
 

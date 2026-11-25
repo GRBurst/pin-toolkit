@@ -317,7 +317,7 @@ async fn run_mode(
     for w in found.warnings {
         diag.warn(WarnClass::Config, Some(w.file), w.line, w.message);
     }
-    let projects = projects::collect(p, cli, &run_cfg, start, found.files);
+    let mut projects = projects::collect(p, cli, &run_cfg, start, found.files);
     // P §10.2, D233: each project and its repo file (group files: M-G).
     for project in &projects {
         let repo = match &project.loaded {
@@ -338,6 +338,27 @@ async fn run_mode(
         }
     }
     projects::gitignore_warnings(&projects, &root, opts.gitignore, diag);
+    // I-PROMPT (D245): the remote-read gate decides every project before
+    // `prepare` and before any request of the run.
+    let gate = gate::RunGate::new(
+        &run_eff,
+        run_cfg.mode_source(),
+        &p.env,
+        p.terminal(),
+        config::state_path(&p.env).map(|(path, _)| path),
+        config::global_path(&p.env).map_or_else(
+            || pin_core::run::DEFAULT_GLOBAL_CONFIG.to_string(),
+            |g| g.display().to_string(),
+        ),
+    );
+    gate::apply(
+        &mut projects,
+        &gate,
+        gate::SWITCH_FIELDS,
+        &run_eff,
+        &renv.gitlab.primary,
+        diag,
+    );
     // Every project's routes and moved-tag guard before any network
     // (P §5.8, D180).
     let projects::Preparation {
