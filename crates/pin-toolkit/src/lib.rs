@@ -504,9 +504,10 @@ fn config_mode(
 }
 
 /// The gate's lines of `config show` for the cwd project at `root`
-/// (P §6.6, §9.10; D256, D265): its widened switch's annotation, from
-/// the run's request and decision on a gate that cannot prompt
-/// (`NoTerminal`) and never writes.
+/// (P §6.6, §9.10; D256, D265, PD60): its widened switch's annotation,
+/// from the run's request and decision on a gate that cannot prompt
+/// (`NoTerminal`) and never writes, and the count of remembered answers
+/// not in the configuration (the state file read once, never in CI).
 fn show_extras(
     p: &Process,
     run_cfg: &config::RunConfig,
@@ -531,7 +532,7 @@ fn show_extras(
     let id = gate::identity(&pr);
     show::Extras {
         annotation: gate::preview(loaded, &ctx, &g, id.as_ref(), diag),
-        notice: 0,
+        notice: gate::notice_count(&g, &run_eff.remote_allow, &run_eff.remote_deny, diag),
     }
 }
 

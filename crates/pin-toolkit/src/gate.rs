@@ -17,7 +17,7 @@ use pin_core::git::Remote;
 use pin_core::keys::name;
 use pin_core::policy::remote_gate::{
     Answer, Entry, GateInputs, GateMode, Identity, ModeSource, REMOTE_READ_SWITCHES, Remembered,
-    RemoteRead, Reply, Request, Step, Why, decide, identity_origin, widened,
+    RemoteRead, Reply, Request, Step, Why, decide, identity_origin, in_config, widened,
 };
 use pin_core::policy::{OwnPath, OwnPathInputs, derive_own_path};
 use pin_core::registry_host::host_key;
@@ -424,6 +424,33 @@ pub fn preview(
         Step::Ask { once: false } => "repo-remote-reads: ask, asked each run".into(),
         Step::Ask { once: true } => "repo-remote-reads: ask-once, no answer yet".into(),
     })
+}
+
+/// The indices of `f`'s entries that are not in the configuration
+/// `allow`/`deny` (P §9.10 "In the configuration", PD60; F.30), compared
+/// with resolved roots on both sides (D267). The one test of the notice,
+/// `state export` and `state prune`.
+pub fn not_in_config(f: &StateFile, allow: &[Entry], deny: &[Entry]) -> Vec<usize> {
+    let (a, d) = (resolve_entries(allow), resolve_entries(deny));
+    let ms = resolve_remembered(&f.entries);
+    (0..ms.len())
+        .filter(|&i| !in_config(&ms[i], &a, &d))
+        .collect()
+}
+
+/// The `config show` notice's count (P §6.6, PD60): the remembered answers
+/// of `g`'s state file not in the configuration `allow`/`deny` (as
+/// written). 0 in CI or without a state path (nothing read), and when the
+/// file is missing or ignored (the lazy loader then warns once).
+pub fn notice_count(g: &RunGate, allow: &[Entry], deny: &[Entry], diag: &Diagnostics) -> usize {
+    let Some(path) = g.state_path.as_deref() else {
+        return 0;
+    };
+    g.load(path, diag);
+    match &*g.state.borrow() {
+        Lazy::Loaded(StateLoad::Read(f), _) => not_in_config(f, allow, deny).len(),
+        _ => 0,
+    }
 }
 
 /// The file a step's reason names: the state file, else the global config.

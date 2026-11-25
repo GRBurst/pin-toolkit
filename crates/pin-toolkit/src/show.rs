@@ -333,6 +333,10 @@ pub fn render_with(l: &Loaded, primary: &str, origin: bool, extras: &Extras) -> 
             origin,
         ),
     }
+    // PD60: a comment line, so the output stays TOML; none in CI (I-CI).
+    if extras.notice > 0 && !l.ci {
+        out.text.push_str(&notice_line(extras.notice));
+    }
     out.push(name::PIN_STYLE, e.style.as_str(), at(|x| x.style.is_some()));
     let u = &e.update;
     out.push(name::PIN_UPDATE, u.enabled, at(|x| x.update.is_some()));
@@ -438,6 +442,17 @@ pub fn render_with(l: &Loaded, primary: &str, origin: bool, extras: &Extras) -> 
     plugins(&mut out, l);
     hosts(&mut out, l);
     out.text
+}
+
+/// `# {n} remembered answers are not in your configuration; …` (P §6.6;
+/// `n` = 1: `answer is`), LF-terminated.
+fn notice_line(n: usize) -> String {
+    let what = if n == 1 {
+        "1 remembered answer is".to_string()
+    } else {
+        format!("{n} remembered answers are")
+    };
+    format!("# {what} not in your configuration; run pin-toolkit state export\n")
 }
 
 /// `# remote-read-hosts` (derived, D201/D206): labelled by what allows
@@ -1645,7 +1660,10 @@ mod tests {
     /// every value line's key is a registry key shown as a value, every
     /// `#` line is a meta key shown as a comment (`# key = value`).
     /// Review L2: one key per line even for strings with control
-    /// characters, which read back unchanged.
+    /// characters, which read back unchanged. M-R.T30 (plan review L2):
+    /// the all-set fixture carries the notice (`notice = 2`); a comment
+    /// line that is not `# {key} = …` must be that notice, right after the
+    /// state-file line.
     #[test]
     fn show_is_toml() {
         use pin_core::keys::Show;
@@ -1669,13 +1687,30 @@ mod tests {
             ("all-set", all_set()),
             ("controls", controls),
         ] {
+            let notice = usize::from(fixture == "all-set") * 2;
+            let extras = Extras {
+                notice,
+                ..Extras::default()
+            };
+            const NOTICE: &str = "# 2 remembered answers are not in your configuration; \
+                                  run pin-toolkit state export";
             for origin in [false, true] {
-                let out = render(&l, "gitlab.com", origin);
+                let out = render_with(&l, "gitlab.com", origin, &extras);
                 let doc = toml::from_str::<toml::Table>(&out);
                 assert!(doc.is_ok(), "{fixture} {origin}: {doc:?}\n{out}");
                 let mut values = 0;
+                let mut notices = 0;
+                let mut previous = "";
                 for line in out.lines() {
                     if let Some(meta) = line.strip_prefix("# ") {
+                        if toml::from_str::<toml::Table>(meta).is_err() {
+                            assert_eq!(line, NOTICE, "{fixture}: {line}");
+                            let state = "# state.remote-reads-file = ";
+                            assert!(previous.starts_with(state), "{fixture}: {previous}");
+                            notices += 1;
+                            previous = line;
+                            continue;
+                        }
                         let k = key_of(meta);
                         assert_eq!(k.show, Show::Comment, "{fixture}: {line}");
                     } else {
@@ -1683,7 +1718,9 @@ mod tests {
                         assert_eq!(k.show, Show::Value, "{fixture}: {line}");
                         values += 1;
                     }
+                    previous = line;
                 }
+                assert_eq!(notices, usize::from(notice > 0), "{fixture}: {out}");
                 for k in pin_core::keys::KEYS
                     .iter()
                     .filter(|k| k.show == Show::Comment)
