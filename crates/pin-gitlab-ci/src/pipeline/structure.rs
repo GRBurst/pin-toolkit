@@ -1,6 +1,4 @@
 //! Jobs, `extends`, `!reference` and `default:` (V §6.2; D304-D306, D315).
-// D314 build-up allowance for test builds (as value.rs; T25 removes it).
-#![cfg_attr(test, allow(dead_code))]
 
 /// The top-level keys that are not jobs ([G4]; §F.7). Shared with `vars`
 /// (D309 scope strings), so it lands before the lanes that use it.
@@ -25,7 +23,7 @@ use pin_core::origin::Skip;
 use pin_core::report::ReasonClass;
 use pin_core::yaml::Style;
 
-use super::value::{Map, Value, deep_merge};
+use super::value::{Inherit, Map, Value, deep_merge, inherit};
 
 /// The merged configuration after `extends`, and one error per failing
 /// top-level key, in key order (D315).
@@ -317,6 +315,82 @@ impl Refs<'_> {
     }
 }
 
+/// Whether a value is null (GitLab reads it as unspecified, L3).
+fn is_null(v: &Value) -> bool {
+    matches!(v, Value::Scalar(s) if s.null)
+}
+
+/// `default:` for `image` and `services` (D306): a job that is not a trigger
+/// job and has no such key (or a null one) takes `default.<key>`, else the
+/// top-level `<key>`, when `inherit:default` allows it.
+pub(crate) fn apply_default(config: &mut Map) {
+    let default = match config.get("default") {
+        Some(Value::Map(d)) => Some(Rc::clone(d)),
+        _ => None,
+    };
+    let names: Vec<String> = jobs(config).iter().map(|(k, _)| k.to_string()).collect();
+    for name in names {
+        let Some(Value::Map(job)) = config.get(&name) else {
+            continue;
+        };
+        if job.get("trigger").is_some() {
+            continue;
+        }
+        let mut job = Map::clone(job);
+        for key in ["image", "services"] {
+            if job.get(key).is_some_and(|v| !is_null(v)) {
+                continue;
+            }
+            let allowed = match inherit(&job, "default") {
+                Inherit::All => true,
+                Inherit::Nothing => false,
+                Inherit::Only(names) => names.contains(key),
+            };
+            if !allowed {
+                continue;
+            }
+            let src = default
+                .as_deref()
+                .and_then(|d| d.get(key))
+                .or_else(|| config.get(key))
+                .filter(|v| !is_null(v))
+                .cloned();
+            if let Some(v) = src {
+                job.insert(key.to_string(), v);
+            }
+        }
+        config.insert(name, Value::Map(Rc::new(job)));
+    }
+}
+
+/// The local targets of `trigger: include:` of a job, as written.
+fn trigger_includes(job: &Map) -> Vec<String> {
+    let Some(Value::Map(t)) = job.get("trigger") else {
+        return Vec::new();
+    };
+    match t.get("include") {
+        Some(Value::Seq(xs)) => xs.iter().filter_map(include_local).collect(),
+        Some(other) => include_local(other).into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
+/// One `include:` item: a string, or a map with `local`.
+fn include_local(v: &Value) -> Option<String> {
+    match v {
+        Value::Map(m) => text_of(m.get("local")?).map(String::from),
+        other => text_of(other).map(String::from),
+    }
+}
+
+/// The local targets of every job's `trigger: include:` (child pipelines).
+pub(crate) fn children(config: &Map) -> Vec<String> {
+    jobs(config)
+        .into_iter()
+        .flat_map(|(_, job)| trigger_includes(job))
+        .collect()
+}
+
 /// The jobs: keys that are not keywords and not hidden, with a map value, in
 /// config order.
 pub(crate) fn jobs(config: &Map) -> Vec<(&str, &Map)> {
@@ -589,5 +663,69 @@ mod tests {
             "{:?}",
             at(&r, &["j", "image", "X"])
         );
+    }
+
+    fn defaulted(text: &str) -> Map {
+        let mut m = extend_all(&cfg(text)).config;
+        apply_default(&mut m);
+        m
+    }
+
+    #[test]
+    fn default_fills_missing_image() {
+        let m = defaulted("default:\n  image: base:1\nj:\n  script: x\n");
+        assert_eq!(text(&m, &["j", "image"]), "base:1");
+    }
+
+    #[test]
+    fn trigger_job_takes_no_default() {
+        let m = defaulted("image: top:1\ndeploy:\n  trigger:\n    include: x.yml\n");
+        assert!(at(&m, &["deploy", "image"]).is_none());
+    }
+
+    #[test]
+    fn default_null_image_takes_default() {
+        let m = defaulted("default:\n  image: base:1\nj:\n  image:\n  script: x\n");
+        assert_eq!(text(&m, &["j", "image"]), "base:1");
+    }
+
+    #[test]
+    fn default_not_over_job_or_extends_key() {
+        let m = defaulted(
+            "default:\n  image: base:1\n.b:\n  image: b:1\nj:\n  extends: .b\n  script: x\nk:\n  image: own:1\n",
+        );
+        assert_eq!(text(&m, &["j", "image"]), "b:1");
+        assert_eq!(text(&m, &["k", "image"]), "own:1");
+    }
+
+    #[test]
+    fn inherit_default_false_and_list() {
+        let m = defaulted(
+            "default:\n  image: base:1\n  services: [s:1]\na:\n  inherit:\n    default: false\n  script: x\nb:\n  inherit:\n    default: [services]\n  script: x\n",
+        );
+        assert!(at(&m, &["a", "image"]).is_none());
+        assert!(at(&m, &["a", "services"]).is_none());
+        assert!(at(&m, &["b", "image"]).is_none());
+        assert!(at(&m, &["b", "services"]).is_some());
+    }
+
+    #[test]
+    fn top_level_image_is_default() {
+        let m = defaulted("image: top:1\nj:\n  script: x\n");
+        assert_eq!(text(&m, &["j", "image"]), "top:1");
+    }
+
+    #[test]
+    fn default_wins_over_top_level() {
+        let m = defaulted("image: top:1\ndefault:\n  image: base:1\nj:\n  script: x\n");
+        assert_eq!(text(&m, &["j", "image"]), "base:1");
+    }
+
+    #[test]
+    fn children_forms() {
+        let m = cfg(
+            "a:\n  trigger:\n    include: x.yml\nb:\n  trigger:\n    include:\n      - y.yml\n      - local: z.yml\nc:\n  trigger:\n    include:\n      local: w.yml\nd:\n  trigger:\n    project: group/p\n",
+        );
+        assert_eq!(children(&m), ["x.yml", "y.yml", "z.yml", "w.yml"]);
     }
 }
