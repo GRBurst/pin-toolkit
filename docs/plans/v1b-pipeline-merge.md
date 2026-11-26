@@ -277,7 +277,7 @@ Acceptance:
 
   Stub: `vec![]`, `Some(0)`. Planted: `conditional` always `false` → `include_rules_conditional` red. Size ≈ 45.
   files: crates/pin-gitlab-ci/src/pipeline/include.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn config_doc(docs: &\[Doc\]) -> Option<usize>' crates/pin-gitlab-ci/src/pipeline/include.rs && grep -q 'pub(crate) fn includes(config: &Map) -> Vec<Include>' crates/pin-gitlab-ci/src/pipeline/include.rs && grep -q 'fn include_rules_conditional' crates/pin-gitlab-ci/src/pipeline/include.rs` · depends: Join 1
-- [ ] V1b.T11: `Loader` (V §5.3 "read once, cached", VD43; D300; §F.4). In `pipeline/load.rs`:
+- [x] V1b.T11: `Loader` (V §5.3 "read once, cached", VD43; D300; §F.4). In `pipeline/load.rs`:
   - `pub(crate) struct FileModel { id, rel, display, in_run, text: Arc<str>, docs: Vec<Doc>, config_index: Option<usize>, config: Option<Value> }`.
   - `pub(crate) struct Loader<'f>` with `load(&mut self, rel) -> Result<Rc<FileModel>, LoadError>`, memoised per rel. `LoadError::{NotFound, Read(String), Parse(String)}`: `get` → `None` is NotFound, `text: Err(m)` is Read(m), and a `yaml::tree` error is Parse(its `msg`, `ScanError` at plugin.rs l.288). `config` = `file_value(…, config_doc)`.
 
