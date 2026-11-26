@@ -6,7 +6,7 @@ use pin_core::report::ReasonClass;
 use pin_core::yaml::{Doc, Tree};
 
 use super::value::{Map, Value};
-use crate::vars::{Computed, Tok, lex};
+use crate::vars::{Computed, Tok, include_var, lex, unsupported_text};
 
 /// Where an include entry points (D300, D301; VD42 labels).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,21 +244,12 @@ pub(crate) fn render(u: &Unfollowable, merged: &Map) -> Skip {
         Cause::NotMapping => "not a mapping".to_owned(),
         Cause::Outside => "outside the repository".to_owned(),
         Cause::Unknown(s) => s.text.clone(),
-        Cause::Unsupported(t) => format!("unsupported expansion {t}"),
+        Cause::Unsupported(t) => unsupported_text(t).text,
         Cause::Cycle => "include cycle".to_owned(),
         Cause::Budget => "more than 150 includes".to_owned(),
         Cause::NoMatch => "no file matches".to_owned(),
         Cause::Invalid => "not a valid include entry".to_owned(),
-        Cause::Var(x) => {
-            let ci_file =
-                matches!(merged.get("variables"), Some(Value::Map(v)) if v.get(x).is_some());
-            let why = if ci_file {
-                "CI-file variables do not apply here; GitLab reads it as empty"
-            } else {
-                "a settings or trigger variable"
-            };
-            format!("${x} in include: ({why})")
-        }
+        Cause::Var(x) => include_var(x, merged).text,
     };
     Skip::new(
         ReasonClass::Follow,
@@ -511,6 +502,24 @@ mod tests {
             Ok(vec!["ci/all.yml".into()]),
             "kept: the DFS reports the cycle"
         );
+    }
+
+    #[test]
+    fn render_unsupported_uses_shared_texts() {
+        // final L2, D329: rows 31-32 inside the follow wrapper.
+        let u = |t: &str| Unfollowable {
+            label: "a.yml".into(),
+            cause: Cause::Unsupported(t.into()),
+        };
+        let none = parse_map("job: {}\n");
+        for (tok, text) in [
+            ("$$", "$$ escape (not modelled)"),
+            ("$[[ inputs.a ]]", "$[[ inputs.a ]] interpolation (step 2)"),
+        ] {
+            let s = render(&u(tok), &none);
+            assert_eq!(s.class, ReasonClass::Follow);
+            assert_eq!(s.text, format!("include a.yml cannot be followed ({text})"));
+        }
     }
 
     #[test]
