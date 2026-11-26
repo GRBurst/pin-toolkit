@@ -25,7 +25,7 @@ pub struct ProjectFile {
 ///
 /// Contract: `get` refuses `..` segments and absolute paths (`None`);
 /// `glob` returns the sorted, non-ignored repository files matching
-/// [`include_glob`].
+/// [`include_glob`]; a pattern it refuses matches nothing.
 pub trait ProjectFiles {
     fn run_files(&self) -> &[ProjectFile];
     /// A repository file by `rel`. `None` = no such file, or refused.
@@ -36,13 +36,15 @@ pub trait ProjectFiles {
 
 /// GitLab's include-glob conversion (spec §C.1 G2): `**/` matches zero or more
 /// directories, `**` any run of characters, `*` any run within one directory.
-/// Every other character is literal.
-pub fn include_glob(pattern: &str) -> Regex {
+/// Every other character is literal. `None` when the regex cannot be built
+/// (a hostile pattern past the regex size limit, M1): such a pattern matches
+/// nothing.
+pub fn include_glob(pattern: &str) -> Option<Regex> {
     let s = regex::escape(pattern)
         .replace(r"\*\*/", "(?:.*/)?")
         .replace(r"\*\*", ".*")
         .replace(r"\*", "[^/]*");
-    Regex::new(&format!("^{s}$")).expect("escaped pattern")
+    Regex::new(&format!("^{s}$")).ok()
 }
 
 /// The in-memory [`ProjectFiles`] for tests and test-support: walked run files,
@@ -118,7 +120,9 @@ impl ProjectFiles for MemFiles {
     }
 
     fn glob(&self, pattern: &str) -> Vec<String> {
-        let re = include_glob(pattern);
+        let Some(re) = include_glob(pattern) else {
+            return Vec::new();
+        };
         let mut rels: Vec<String> = self
             .files
             .iter()
@@ -184,29 +188,40 @@ mod tests {
 
     #[test]
     fn glob_star_stays_in_dir() {
-        let re = include_glob("configs/*.yml");
+        let re = include_glob("configs/*.yml").unwrap();
         assert!(re.is_match("configs/a.yml"));
         assert!(!re.is_match("configs/s/b.yml"));
     }
 
     #[test]
     fn glob_double_star() {
-        let re = include_glob("configs/**.yml");
+        let re = include_glob("configs/**.yml").unwrap();
         assert!(re.is_match("configs/a.yml"));
         assert!(re.is_match("configs/s/b.yml"));
-        let re = include_glob("configs/**/*.yml");
+        let re = include_glob("configs/**/*.yml").unwrap();
         assert!(re.is_match("configs/s/b.yml"));
         assert!(re.is_match("configs/a.yml"));
     }
 
     #[test]
     fn glob_double_star_root_level() {
-        assert!(include_glob("**/*.yml").is_match("a.yml"));
+        assert!(include_glob("**/*.yml").unwrap().is_match("a.yml"));
+    }
+
+    #[test]
+    fn huge_glob_matches_nothing() {
+        // M1: a 40 KB pattern exceeds the regex size limit; it matches nothing
+        // instead of panicking.
+        let pattern = "a*".repeat(20_000);
+        assert!(include_glob(&pattern).is_none());
+        let m = MemFiles::new().run("a.yml", "").repo("aa", "");
+        assert!(m.glob(&pattern).is_empty());
     }
 
     #[test]
     fn glob_escapes() {
-        assert!(include_glob("a.b+c/*.yml").is_match("a.b+c/x.yml"));
-        assert!(!include_glob("a.b+c/*.yml").is_match("aXb+c/x.yml"));
+        let re = include_glob("a.b+c/*.yml").unwrap();
+        assert!(re.is_match("a.b+c/x.yml"));
+        assert!(!re.is_match("aXb+c/x.yml"));
     }
 }

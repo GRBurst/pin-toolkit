@@ -437,6 +437,16 @@ mod tests {
     }
 
     #[test]
+    fn local_targets_huge_glob_no_match() {
+        // M1: a pattern too large for a regex matches nothing.
+        let files = MemFiles::new().repo("ci/a.yml", "");
+        assert_eq!(
+            targets(&"a*".repeat(20_000), &files, &Computed::new()),
+            Err(Cause::NoMatch)
+        );
+    }
+
+    #[test]
     fn glob_skips_its_includer() {
         let files = MemFiles::new()
             .repo("ci/all.yml", "")
