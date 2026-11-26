@@ -2,8 +2,6 @@
 //! files form which pipeline, how they merge, and how `extends`, `!reference`
 //! and `default:` shape each job. Reads go through `ProjectFiles`; nothing
 //! here does I/O or is wired into a run (D295).
-// D314: the lane pieces are `pub(crate)` and stay unused until `evaluate` calls
-// them (T25 removes this line).
 
 pub(crate) mod include;
 pub(crate) mod load;
@@ -59,6 +57,14 @@ pub struct Root {
 #[derive(Clone, Debug, Default)]
 pub struct Inputs {
     pub computed: Computed,
+}
+
+impl Inputs {
+    /// The run-time values of `computed`, every later field at its default, so
+    /// that V1c adds fields without changing callers (D294).
+    pub fn new(computed: Computed) -> Self {
+        Self { computed }
+    }
 }
 
 /// What a use's value is for: the image of a job (V1b).
@@ -241,8 +247,8 @@ fn uses_of(
     let global = global_bindings(&built.cfg, defs, &ctx);
     let orphan = (kind == RootKind::Orphan).then(|| root.display.clone());
     let env = Env {
-        computed: &inputs.computed,
         orphan: orphan.as_deref(),
+        ..Env::new(&inputs.computed)
     };
     let mut covered: BTreeSet<(FileId, usize)> = BTreeSet::new();
     for (name, job) in jobs(&built.cfg) {

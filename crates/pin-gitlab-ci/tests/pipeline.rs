@@ -72,7 +72,7 @@ fn roots(files: &MemFiles, e: &Evaluated) -> Vec<String> {
 
 /// `check` with the run-time values of `Computed` (row 40).
 fn check_with(files: MemFiles, computed: Computed, expected: &[String]) {
-    let e = evaluate(&files, &Inputs { computed });
+    let e = evaluate(&files, &Inputs::new(computed));
     assert_eq!(render(&files, &e), expected);
 }
 

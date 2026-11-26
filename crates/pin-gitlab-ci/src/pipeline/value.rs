@@ -1,8 +1,4 @@
 //! The merged-tree value, aliases and merge keys (V §6.1, §15; D298, D299).
-//! The pure GitLab pipeline model (V §6.1 local part, §6.2; D294-D317): which
-//! files form which pipeline, how they merge, and how `extends`, `!reference`
-//! and `default:` shape each job. Reads go through `ProjectFiles`; nothing
-//! here does I/O or is wired into a run (D295).
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
