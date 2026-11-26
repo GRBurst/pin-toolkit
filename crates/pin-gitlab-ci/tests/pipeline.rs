@@ -1040,3 +1040,100 @@ fn row90_ci_registry_unknown() {
         ]),
     );
 }
+
+/// `check` and `frozen` with `Computed::new()` (§G.2 group B).
+fn check_frozen(files: MemFiles, expected: &[&str], frozen_lines: &[&str]) {
+    let e = eval(&files);
+    assert_eq!(render(&files, &e), lines(expected));
+    assert_eq!(frozen(&files, &e), lines(frozen_lines));
+}
+
+#[test]
+fn row21_expand_false_dollar() {
+    check(
+        one("variables:\n  X:\n    value: \"r/a$Y\"\n    expand: false\nbuild:\n  image: $X:1\n"),
+        &lines(&[
+            ".gitlab-ci.yml:6 job build image: skip (policy) $X has expand: false and contains $",
+        ]),
+    );
+}
+
+#[test]
+fn row22_expand_false_literal() {
+    // The `value:` scalar (line 3) is the tail site.
+    check(
+        one(
+            "variables:\n  X:\n    value: \"r.example.com/app:1.2\"\n    expand: false\nbuild:\n  image: $X\n",
+        ),
+        &lines(&[".gitlab-ci.yml:6 job build image: ok r.example.com/app:1.2 @ .gitlab-ci.yml:3"]),
+    );
+}
+
+#[test]
+fn row23_options_frozen() {
+    check_frozen(
+        one(
+            "variables:\n  X:\n    value: \"r.example.com/app:1.2\"\n    options: [\"r.example.com/app:1.2\", \"r.example.com/app:1.3\"]\nbuild:\n  image: $X\n",
+        ),
+        &[".gitlab-ci.yml:6 job build image: ok r.example.com/app:1.2 @ .gitlab-ci.yml:3"],
+        &["X .gitlab-ci.yml:3 (frozen) $X has options: (the value must stay one of them)"],
+    );
+}
+
+#[test]
+fn row33_typed_scalar() {
+    let file = |v: &str| {
+        one(&format!(
+            "variables:\n  GO_VERSION: {v}\nbuild:\n  image: golang:$GO_VERSION\n"
+        ))
+    };
+    check(
+        file("1.20"),
+        &lines(&[
+            ".gitlab-ci.yml:4 job build image: skip (policy) unquoted 1.20 is read by GitLab as 1.2 (quote it)",
+        ]),
+    );
+    check(
+        file("\"1.20\""),
+        &lines(&[".gitlab-ci.yml:4 job build image: ok golang:1.20 @ .gitlab-ci.yml:2"]),
+    );
+    check(
+        file("1.26"),
+        &lines(&[".gitlab-ci.yml:4 job build image: ok golang:1.26 @ .gitlab-ci.yml:2"]),
+    );
+}
+
+#[test]
+fn row34_block_frozen() {
+    let frozen_text = "(frozen) $IMG is defined by a block or multi-line scalar";
+    // A `>-` block (site: its content line): ok and frozen; its one-line
+    // content is verbatim (W dev2).
+    check_frozen(
+        one("variables:\n  IMG: >-\n    r.example.com/app:1.2\nbuild:\n  image: $IMG\n"),
+        &[".gitlab-ci.yml:5 job build image: ok r.example.com/app:1.2 @ .gitlab-ci.yml:3"],
+        &[&format!("IMG .gitlab-ci.yml:3 {frozen_text}")],
+    );
+    // T28 L2: a multi-line double-quoted value with an escaped line break is
+    // frozen and not verbatim, so only the frozen exemption keeps it ok.
+    check_frozen(
+        one("variables:\n  IMG: \"r.example.com/app:\\\n    1.2\"\nbuild:\n  image: $IMG\n"),
+        &[".gitlab-ci.yml:5 job build image: ok r.example.com/app:1.2 @ .gitlab-ci.yml:2"],
+        &[&format!("IMG .gitlab-ci.yml:2 {frozen_text}")],
+    );
+}
+
+#[test]
+fn row35_no_string_value() {
+    check(
+        one("variables:\n  X: [a]\nbuild:\n  image: $X\n"),
+        &lines(&[".gitlab-ci.yml:4 job build image: skip (unknown-value) $X has no string value"]),
+    );
+}
+
+#[test]
+fn row36_escapes() {
+    check(
+        one("variables:\n  X: \"r.example.com/a\\u0070p:1.2\"\nbuild:\n  image: $X\n"),
+        &lines(&[".gitlab-ci.yml:4 job build image: skip (policy) edit site has escapes"]),
+    );
+}

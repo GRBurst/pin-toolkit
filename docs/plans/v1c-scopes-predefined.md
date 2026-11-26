@@ -374,9 +374,9 @@ Each task adds row tests with inline `MemFiles` (D310) and the `render`/`frozen`
   Planted: `CI_REGISTRY_IMAGE` built from the server host and the origin path (`gitlab.example.com/Group/Proj`) instead of `registry_image` → `row89_hosts_registry` red (expects `registry.example.com/group/proj`); the run-time switch off in `computed` → `row14_run_time` red (`$CI_COMMIT_TAG is set at run time`). Size ≈ 0.
   files: crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && ZERO · check: `for t in row13_ row14_ row15_ row67_ row85_ row89_ row90_; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T28
 
-- [ ] V1c.T30: Rows 21, 22, 23, 33, 34, 35, 36 (definition forms; §G.2 group B).
+- [x] V1c.T30: Rows 21, 22, 23, 33, 34, 35, 36 (definition forms; §G.2 group B).
   RED (pipeline unit): `row21_expand_false_dollar`, `row22_expand_false_literal` (the `value:` scalar is the tail site), `row23_options_frozen` (render ok + frozen line), `row33_typed_scalar` (`GO_VERSION: 1.20` skip; `"1.20"` ok; `1.26` ok), `row34_block_frozen`, `row35_no_string_value`, `row36_escapes`.
-  Planted: `typed` returns `None` → `row33_typed_scalar` red; the frozen exemption of `tail_check` removed → `row34_block_frozen` red (`edit site has escapes`). Size ≈ 0.
+  Planted: `typed` returns `None` → `row33_typed_scalar` red; the frozen exemption of `tail_check` removed → `row34_block_frozen` red (`edit site has escapes`) on its non-verbatim frozen case (T28 L2: a `>-` one-line block is verbatim, so the plant needs a multi-line double-quoted value with an escaped line break). Size ≈ 0.
   files: crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && ZERO · check: `for t in row21_ row22_ row23_ row33_ row34_ row35_ row36_; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T29
 
 - [ ] V1c.T31: Rows 24, 25 and GitLab's precedence (VD17, VD18, N4; D324; §G.2 group C).
@@ -1142,7 +1142,7 @@ Group B (T30), `Computed::new()`:
 - row 22: `X: {value: "r.example.com/app:1.2", expand: false}`, `image: $X` → `ok r.example.com/app:1.2 @ .gitlab-ci.yml:<line of the value: scalar>`.
 - row 23: `X: {value: "r.example.com/app:1.2", options: ["r.example.com/app:1.2", "r.example.com/app:1.3"]}`, `image: $X` → ok, and `frozen()` = `X .gitlab-ci.yml:<l> (frozen) $X has options: (the value must stay one of them)`.
 - row 33: `GO_VERSION: 1.20`, `image: golang:$GO_VERSION` → `skip (policy) unquoted 1.20 is read by GitLab as 1.2 (quote it)`; `GO_VERSION: "1.20"` → `ok golang:1.20`; `GO_VERSION: 1.26` → `ok golang:1.26`.
-- row 34: `IMG: >-\n    r.example.com/app:1.2`, `image: $IMG` → ok; `frozen()` = `IMG .gitlab-ci.yml:<l> (frozen) $IMG is defined by a block or multi-line scalar`.
+- row 34: `IMG: >-\n    r.example.com/app:1.2`, `image: $IMG` → ok; `frozen()` = `IMG .gitlab-ci.yml:<l> (frozen) $IMG is defined by a block or multi-line scalar`. T28 L2: also `IMG: "r.example.com/app:\\\n    1.2"` (escaped line break: frozen and not verbatim) → ok and the same frozen line; the planted check goes red on this case.
 - row 35: `X: [a]`, `image: $X` → `skip (unknown-value) $X has no string value`.
 - row 36: `X: "r.example.com/a\u0070p:1.2"`, `image: $X` → `skip (policy) edit site has escapes`.
 
