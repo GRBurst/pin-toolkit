@@ -1231,3 +1231,111 @@ fn n4_rules_reference_flattened() {
         &build_image(11, &rules_text(7)),
     );
 }
+
+#[test]
+fn row30_unsupported() {
+    check(
+        one("build:\n  image: r.example.com/app:${X:-y}\n"),
+        &lines(&[".gitlab-ci.yml:2 job build image: skip (policy) unsupported expansion ${X:-y}"]),
+    );
+}
+
+#[test]
+fn row31_dollar_dollar() {
+    check(
+        one("build:\n  image: r.example.com/app:$$X\n"),
+        &lines(&[".gitlab-ci.yml:2 job build image: skip (policy) $$ escape (not modelled)"]),
+    );
+}
+
+#[test]
+fn row32_interpolation() {
+    check(
+        one("build:\n  image: r.example.com/app:$[[ inputs.v ]]\n"),
+        &lines(&[
+            ".gitlab-ci.yml:2 job build image: skip (policy) $[[ inputs.v ]] interpolation (step 2)",
+        ]),
+    );
+}
+
+/// A pipeline whose include `entry` is not followed, with two image uses.
+fn include_then_uses(entry: &str) -> MemFiles {
+    one(&format!(
+        "include: {entry}\nvariables:\n  V: \"1.2\"\nbuild:\n  image: r.example.com/app:$V\ntest:\n  image: r.example.com/test:$V\n"
+    ))
+}
+
+#[test]
+fn row31_include_path() {
+    // Final L2: the include path gets row 31's text inside the follow wrapper.
+    let text = "skip (follow) include ci/$$x.yml cannot be followed ($$ escape (not modelled))";
+    check(
+        include_then_uses("'ci/$$x.yml'"),
+        &[
+            format!(".gitlab-ci.yml:5 job build image: {text}"),
+            format!(".gitlab-ci.yml:7 job test image: {text}"),
+        ],
+    );
+}
+
+#[test]
+fn include_path_run_time() {
+    let text = "skip (follow) include ci/$CI_COMMIT_REF_NAME.yml cannot be followed ($CI_COMMIT_REF_NAME is set at run time)";
+    check_with(
+        include_then_uses("'ci/$CI_COMMIT_REF_NAME.yml'"),
+        with_facts(&facts()),
+        &[
+            format!(".gitlab-ci.yml:5 job build image: {text}"),
+            format!(".gitlab-ci.yml:7 job test image: {text}"),
+        ],
+    );
+}
+
+const L5_A: &str = "a:\n  image: r.example.com/a:$V\n";
+
+/// L5: `.gitlab-ci.yml` includes `ci/$CI_PROJECT_NAME/*.yml` in `form`.
+fn l5_main(form: &str) -> String {
+    format!("variables:\n  V: \"1.2\"\ninclude: {form}\nbuild:\n  image: r.example.com/app:$V\n")
+}
+
+fn l5_computed() -> Computed {
+    Computed::new().with("CI_PROJECT_NAME", Ok("proj".into()))
+}
+
+#[test]
+fn l5_map_local_glob_literal() {
+    // M2, D345: the map form takes the glob literally, so it matches nothing.
+    let main = l5_main("[{local: 'ci/$CI_PROJECT_NAME/*.yml'}]");
+    let skip = ".gitlab-ci.yml:5 job build image: skip (follow) include ci/$CI_PROJECT_NAME/*.yml cannot be followed (no file matches)";
+    check_with(
+        MemFiles::new()
+            .run(".gitlab-ci.yml", &main)
+            .repo("ci/proj/a.yml", L5_A),
+        l5_computed(),
+        &lines(&[skip]),
+    );
+    // With `ci/proj/a.yml` also a run file, it stays its own root (T19).
+    let files = MemFiles::new()
+        .run(".gitlab-ci.yml", &main)
+        .run("ci/proj/a.yml", L5_A);
+    let e = evaluate(&files, &Inputs::new(l5_computed()));
+    assert_eq!(
+        roots(&files, &e),
+        lines(&["(.gitlab-ci.yml, Main)", "(ci/proj/a.yml, Orphan)"])
+    );
+}
+
+#[test]
+fn l5_string_local_glob_expands() {
+    // Guard: the string form expands first, so `a.yml`'s use is present.
+    check_with(
+        MemFiles::new()
+            .run(".gitlab-ci.yml", &l5_main("'ci/$CI_PROJECT_NAME/*.yml'"))
+            .repo("ci/proj/a.yml", L5_A),
+        l5_computed(),
+        &lines(&[
+            "ci/proj/a.yml:2 job a image: ok r.example.com/a:1.2 @ .gitlab-ci.yml:2",
+            ".gitlab-ci.yml:5 job build image: ok r.example.com/app:1.2 @ .gitlab-ci.yml:2",
+        ]),
+    );
+}

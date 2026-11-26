@@ -384,7 +384,7 @@ Each task adds row tests with inline `MemFiles` (D310) and the `render`/`frozen`
   Planted: workflow names layered above job variables → `n4_job_variables_beat_workflow` red; `inherit:` filter skipped for workflow names → `n4_inherit_false_drops_workflow` red; rules not flattened through nested sequences → `n4_rules_reference_flattened` red. Size ≈ 0.
   files: crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && ZERO · check: `for t in row24_ row25_rules row25_workflow n4_job_ n4_rules_ n4_inherit_ n4_matrix_; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T30
 
-- [ ] V1c.T32: Rows 30, 31, 32, checkpoint L5 and run-time names in include paths (§G.2 group D).
+- [x] V1c.T32: Rows 30, 31, 32, checkpoint L5 and run-time names in include paths (§G.2 group D).
   RED (pipeline unit): `row30_unsupported`, `row31_dollar_dollar`, `row32_interpolation`, `row31_include_path` (final L2: the include path gets the row-31 text inside the follow wrapper), `l5_map_local_glob_literal`, `l5_string_local_glob_expands` (guard), `include_path_run_time`.
   Planted: `render` back to `format!("unsupported expansion {t}")` → `row31_include_path` red; `Glob` expanded → `l5_map_local_glob_literal` red; `roots.rs` expanding `Glob` → `l5_map_local_glob_literal` red (its a.yml root check, M2). Size ≈ 0.
   files: crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && ZERO · check: `for t in row30_ row31_dollar row32_ row31_include l5_map l5_string include_path_run; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T31
