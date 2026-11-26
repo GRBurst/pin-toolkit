@@ -147,7 +147,7 @@ All eight tasks (T3a–T6b, the L6 split) build `psych.rs` (§F.4) and test it w
   Stub: `integer` returns `None`. Planted: octal parsed as decimal → `psych_integers` (`010`) red; the sign dropped for non-decimal bases → `psych_integers` (`-010`) red. Size ≈ 40.
   files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_integers' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn integer(t: &str)' crates/pin-gitlab-ci/src/psych.rs` · depends: T4b
 
-- [ ] V1c.T5b: Base 60 (VD28; D327; §F.4 `sexagesimal_int`). The sexagesimal integer (sign, `:`-separated parts, first part is hours); the value is the sum of `to_i(part) * 60^k`.
+- [x] V1c.T5b: Base 60 (VD28; D327; §F.4 `sexagesimal_int`). The sexagesimal integer (sign, `:`-separated parts, first part is hours); the value is the sum of `to_i(part) * 60^k`.
   RED (unit, psych.rs):
   - `psych_base60`: `1:20` → `4800`; `1:20:30` → `4830`; `12:30` → `45000`; `-1:30` → `-1800`; `10:00:00` → `36000`; `1:60`, `1:2:3:4` → Same.
   Stub: returns `None`. Planted: the first part taken as minutes (`1:20` → `1200`) → `psych_base60` red. Size ≈ 25.

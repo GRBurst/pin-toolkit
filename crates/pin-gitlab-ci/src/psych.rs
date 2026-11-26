@@ -48,6 +48,9 @@ fn ruby(t: &str) -> Ruby {
     if t.len() > 1 && t.starts_with(':') {
         return Ruby::Text(symbol(t));
     }
+    if let Some(i) = sexagesimal_int(t) {
+        return Ruby::Text(i.to_string());
+    }
     if let Some(i) = integer(t) {
         return Ruby::Text(i);
     }
@@ -174,6 +177,51 @@ fn eat_digits(s: &str, min: usize, max: usize) -> Option<&str> {
 /// Ruby's `\s` (ASCII).
 fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
+}
+
+/// /^[-+]?[0-9][0-9_]*(:[0-5]?[0-9]){1,2}$/; Σ to_i(part)·60^|e−2| (first part is hours: `1:20` = 4800).
+/// Ruby to_i: optional sign, digits with single '_' separators, stops elsewhere.
+fn sexagesimal_int(t: &str) -> Option<i128> {
+    let mut parts = t.split(':');
+    let first = parts.next()?;
+    let digits = first.strip_prefix(['-', '+']).unwrap_or(first);
+    if !digits.starts_with(|c: char| c.is_ascii_digit())
+        || !digits.chars().all(|c| c.is_ascii_digit() || c == '_')
+    {
+        return None;
+    }
+    let rest: Vec<&str> = parts.collect();
+    if !(1..=2).contains(&rest.len()) || !rest.iter().all(|p| minute_part(p)) {
+        return None;
+    }
+    let sign = if first.starts_with('-') { -1 } else { 1 };
+    let weights: &[i128] = if rest.len() == 1 { &[60] } else { &[60, 1] };
+    let mut total = sign * ruby_to_i(digits).saturating_mul(3600);
+    for (p, w) in rest.iter().zip(weights) {
+        total += p.parse::<i128>().ok()? * w;
+    }
+    Some(total)
+}
+
+/// `[0-5]?[0-9]`
+fn minute_part(p: &str) -> bool {
+    matches!(p.as_bytes(), [b'0'..=b'9'] | [b'0'..=b'5', b'0'..=b'9'])
+}
+
+/// Ruby's String#to_i on unsigned text: digits, single '_' between digits, stops elsewhere (saturating).
+fn ruby_to_i(s: &str) -> i128 {
+    let mut acc: i128 = 0;
+    let mut cs = s.chars().peekable();
+    let mut prev_digit = false;
+    while let Some(c) = cs.next() {
+        match c.to_digit(10) {
+            Some(d) => acc = acc.saturating_mul(10).saturating_add(d.into()),
+            None if c == '_' && prev_digit && cs.peek().is_some_and(char::is_ascii_digit) => {}
+            None => break,
+        }
+        prev_digit = c.is_ascii_digit();
+    }
+    acc
 }
 
 /// Legacy integer: [-+]?0b[_,]*[01][01_,]* | [-+]?0[_,]*[0-7][0-7_,]* | [-+]?(0|[1-9]([0-9]|,[0-9]|_[0-9])*)
@@ -363,5 +411,21 @@ mod tests {
         }
         let huge = format!("0x{}", "f".repeat(40));
         assert_eq!(read(&huge), as_("a different integer"));
+    }
+
+    #[test]
+    fn psych_base60() {
+        for (t, r) in [
+            ("1:20", "4800"),
+            ("1:20:30", "4830"),
+            ("12:30", "45000"),
+            ("-1:30", "-1800"),
+            ("10:00:00", "36000"),
+        ] {
+            assert_eq!(read(t), as_(r), "{t}");
+        }
+        for t in ["1:60", "1:2:3:4"] {
+            assert_eq!(read(t), Reading::Same, "{t}");
+        }
     }
 }
