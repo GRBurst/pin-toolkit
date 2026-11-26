@@ -492,7 +492,7 @@ Acceptance:
 
   Stub: `vec![]`. Planted: skip `services[i].name` → `services_forms` red. Size ≈ 25.
   files: crates/pin-gitlab-ci/src/pipeline/uses.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn job_targets(job: &Map)' crates/pin-gitlab-ci/src/pipeline/uses.rs && grep -q 'fn services_forms' crates/pin-gitlab-ci/src/pipeline/uses.rs` · depends: T21
-- [ ] V1b.T23: `evaluate` for `.gitlab-ci.yml` and its includes: §6.8 rows 1–12, 20, 26–29 (D295, D307, D309; §F.8; §G.2). In `pipeline/mod.rs`:
+- [x] V1b.T23: `evaluate` for `.gitlab-ci.yml` and its includes: §6.8 rows 1–12, 20, 26–29 (D295, D307, D309; §F.8; §G.2). In `pipeline/mod.rs`:
   - `pub struct Inputs { pub computed: Computed }` (Default) and `pub enum Target { Image }`;
   - `pub struct Evaluated { pub roots: Vec<Root>, pub project: Project<Target> }` (Default);
   - `pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated` runs §F.8 steps 1–6 for the Main root only: merge, `extend_all`, `resolve_refs`, `apply_default`, global bindings, then per job its scope and `job_targets` → `Use { kind, at, context: "job <name>", value: finish(compose, [broken, pipeline error (D315), scope.failed]), explicit: false, target: Target::Image }`;
@@ -933,7 +933,7 @@ pub(crate) struct Extended { pub config: Map, pub errors: Vec<(String, Skip)> }
 //   ancestors.len() + hops(key) > 11 → "extends: nesting too deep (more than 11 levels)"
 //   key ∈ ancestors → "extends: circular dependency ({ancestors[i..] + key joined ' -> '})"
 //   merged = fold(bases, {}, |m, b| deep_merge(m, extend(b, ancestors + [key])?)); Ok(deep_merge(merged, v))
-// resolve_refs: walk with memo HashMap<*const (), (Value, hops)> (M2), chain: Vec<Vec<String>>; returns (Map, first Broken reason) (D315); Reference(p):
+// resolve_refs: walk with memo HashMap<*const (), (Value, hops)> (M2), chain: Vec<Vec<String>>; returns Map; `first_broken(&Map) -> Option<Skip>` (M3, D315) walks that output in preorder, before `apply_default`; Reference(p):
 //   invalid → Broken("!reference: {p} is not valid"); p ∈ chain → Broken("… is part of a circular chain")
 //   chain.len() == 10 → Broken("… nests more than 10 levels")
 //   ext.dig(p) ∈ {None, null scalar} → Broken("!reference: {p} not found"); else resolve(target, chain + [p])
@@ -955,7 +955,7 @@ pub(crate) struct Extended { pub config: Map, pub errors: Vec<(String, Skip)> }
 // 2  g = edges(..); primary = VecDeque(primary_roots(..)); children = VecDeque::new(); seen = {}
 // 3  while let Some((rel, kind)) = children.pop_front().or_else(|| primary.pop_front()):
 //      skip if seen; root = loader.load(rel) else continue; out.roots.push(Root { .. })
-// 4    p = merge_pipeline(..); pre = p.config; ext = extend_all(&pre); (cfg, ref_err) = resolve_refs(&ext.config); pipeline_error = ext.errors.first().map(|e| e.1.clone()).or(ref_err) (D315); apply_default(&mut cfg)
+// 4    p = merge_pipeline(..); pre = p.config; ext = extend_all(&pre); cfg = resolve_refs(&ext.config); ref_err = first_broken(&cfg) (M3); pipeline_error = ext.errors.first().map(|e| e.1.clone()).or(ref_err) (D315); apply_default(&mut cfg)
 //      children.extend(children(&cfg).filter_map(normalize).map(|r| (r, Child)))
 // 5    broken = p.broken.first().map(|u| render(u, cfg.variables)); frozen = |s, x| p.conditional ∋ s.site.file → Skip(Frozen, ..)
 //      global = global_bindings(&cfg, &mut defs, &frozen); env = Env { computed, orphan: (kind == Orphan).then(root.display) }

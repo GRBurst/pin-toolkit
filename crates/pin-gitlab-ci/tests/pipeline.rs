@@ -1,0 +1,344 @@
+//! Pipeline-unit cases of V1b (V §6.8, §G.2): inline `MemFiles`, rendered to
+//! lines (D310, §F.10). Each use is `ok <text> @ <tail>` or `skip (<class>) <reason>`.
+
+use pin_core::files::MemFiles;
+use pin_core::origin::Leaf;
+use pin_gitlab_ci::pipeline::{Evaluated, Inputs, evaluate};
+
+/// One line per use, in project order (§F.10).
+fn render(files: &MemFiles, e: &Evaluated) -> Vec<String> {
+    e.project
+        .uses
+        .iter()
+        .map(|u| {
+            // §G.2 writes the kind in lower case (`job build image:`).
+            let kind = u.kind.to_lowercase();
+            let at = format!("{}:{}", files.rel(u.at.file).unwrap(), u.at.line + 1);
+            match &u.value {
+                Ok(c) => {
+                    let tail = match c.tail() {
+                        Some(Leaf::Literal { at, .. }) => {
+                            format!("{}:{}", files.rel(at.file).unwrap(), at.line + 1)
+                        }
+                        Some(Leaf::Computed { name, .. }) => format!("computed {name}"),
+                        None => "none".to_string(),
+                    };
+                    format!("{at} {} {kind}: ok {} @ {tail}", u.context, c.text())
+                }
+                Err(f) => format!(
+                    "{at} {} {kind}: skip ({}) {}",
+                    u.context,
+                    f.reason.class.as_str(),
+                    f.reason.text
+                ),
+            }
+        })
+        .collect()
+}
+
+fn eval(files: &MemFiles) -> Evaluated {
+    evaluate(files, &Inputs::default())
+}
+
+/// Renders the uses of `files` and compares them with `expected`.
+fn check(files: MemFiles, expected: &[String]) {
+    assert_eq!(render(&files, &eval(&files)), expected);
+}
+
+fn lines(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// The text of R15 (rows 7, 26): an undefined name in the CI files.
+fn r15(name: &str) -> String {
+    format!(
+        "${name} is not defined in the CI files (a settings, group, instance or run-time variable)"
+    )
+}
+
+/// A single-file pipeline `.gitlab-ci.yml`.
+fn one(text: &str) -> MemFiles {
+    MemFiles::new().run(".gitlab-ci.yml", text)
+}
+
+#[test]
+fn row01_top_level_definition_job_use() {
+    check(
+        one("variables:\n  GO_IMAGE: golang:1.22\nbuild:\n  image: $GO_IMAGE\n"),
+        &lines(&[".gitlab-ci.yml:4 job build image: ok golang:1.22 @ .gitlab-ci.yml:2"]),
+    );
+}
+
+#[test]
+fn row02_already_pinned_variable() {
+    let digest = "a".repeat(64);
+    let text = format!(
+        "variables:\n  E2E_IMAGE: \"reg.example.com/e2e:1.0@sha256:{digest}\"\ne2e:\n  image: ${{E2E_IMAGE}}\n"
+    );
+    check(
+        one(&text),
+        &lines(&[&format!(
+            ".gitlab-ci.yml:4 job e2e image: ok reg.example.com/e2e:1.0@sha256:{digest} @ .gitlab-ci.yml:2"
+        )]),
+    );
+}
+
+#[test]
+fn row03_job_shadows_top_level() {
+    check(
+        one(
+            "variables:\n  TAG: \"1\"\na:\n  image: app:$TAG\nb:\n  variables:\n    TAG: \"2\"\n  image: app:$TAG\n",
+        ),
+        &lines(&[
+            ".gitlab-ci.yml:4 job a image: ok app:1 @ .gitlab-ci.yml:2",
+            ".gitlab-ci.yml:8 job b image: ok app:2 @ .gitlab-ci.yml:7",
+        ]),
+    );
+}
+
+#[test]
+fn row04_definition_in_local_include() {
+    let a = MemFiles::new()
+        .run(
+            ".gitlab-ci.yml",
+            "include: .gitlab/ci/vars.yml\nbuild:\n  image: $IMG\n",
+        )
+        .run(".gitlab/ci/vars.yml", "variables:\n  IMG: alpine:3.20\n");
+    check(
+        a,
+        &lines(&[".gitlab-ci.yml:3 job build image: ok alpine:3.20 @ .gitlab/ci/vars.yml:2"]),
+    );
+    let b = MemFiles::new()
+        .run(
+            ".gitlab-ci.yml",
+            "include:\n  - local: /.gitlab/ci/jobs.yml\nvariables:\n  IMG: alpine:3.20\n",
+        )
+        .run(".gitlab/ci/jobs.yml", "build:\n  image: $IMG\n");
+    check(
+        b,
+        &lines(&[".gitlab/ci/jobs.yml:2 job build image: ok alpine:3.20 @ .gitlab-ci.yml:4"]),
+    );
+}
+
+#[test]
+fn row05_later_include_and_root_win() {
+    let files = || {
+        MemFiles::new()
+            .repo("a.yml", "variables:\n  X: a:1\n")
+            .repo("b.yml", "variables:\n  X: b:1\n")
+    };
+    check(
+        files().run(
+            ".gitlab-ci.yml",
+            "include: [a.yml, b.yml]\nj:\n  image: $X\n",
+        ),
+        &lines(&[".gitlab-ci.yml:3 job j image: ok b:1 @ b.yml:2"]),
+    );
+    check(
+        files().run(
+            ".gitlab-ci.yml",
+            "include: [a.yml, b.yml]\nj:\n  image: $X\nvariables:\n  X: root:1\n",
+        ),
+        &lines(&[".gitlab-ci.yml:3 job j image: ok root:1 @ .gitlab-ci.yml:5"]),
+    );
+}
+
+#[test]
+fn row06_extends_chain() {
+    check(
+        one(".base:\n  variables:\n    IMG: alpine:3\nbuild:\n  extends: .base\n  image: $IMG\n"),
+        &lines(&[".gitlab-ci.yml:6 job build image: ok alpine:3 @ .gitlab-ci.yml:3"]),
+    );
+}
+
+#[test]
+fn row07_variables_null_drops_base() {
+    let job = ".base:\n  variables:\n    IMG: base:1\nbuild:\n  extends: .base\n  variables: null\n  image: $IMG\n";
+    check(
+        one(&format!("variables:\n  IMG: global:1\n{job}")),
+        &lines(&[".gitlab-ci.yml:9 job build image: ok global:1 @ .gitlab-ci.yml:2"]),
+    );
+    check(
+        one(job),
+        &[format!(
+            ".gitlab-ci.yml:7 job build image: skip (unknown-value) {}",
+            r15("IMG")
+        )],
+    );
+}
+
+#[test]
+fn row08_reference_variable() {
+    check(
+        one(
+            ".vars:\n  variables:\n    IMG: alpine:3\nbuild:\n  variables:\n    IMG: !reference [.vars, variables, IMG]\n  image: $IMG\n",
+        ),
+        &lines(&[".gitlab-ci.yml:7 job build image: ok alpine:3 @ .gitlab-ci.yml:3"]),
+    );
+}
+
+#[test]
+fn row09_anchor_merge_key() {
+    check(
+        one(".defaults: &d\n  variables:\n    IMG: alpine:3\nbuild:\n  <<: *d\n  image: $IMG\n"),
+        &lines(&[".gitlab-ci.yml:6 job build image: ok alpine:3 @ .gitlab-ci.yml:3"]),
+    );
+}
+
+#[test]
+fn row10_default_image() {
+    check(
+        one(
+            "default:\n  image: $IMG\nvariables:\n  IMG: base:1\na:\n  script: [x]\nb:\n  variables:\n    IMG: other:2\n  script: [x]\nc:\n  image: own:1\n  script: [x]\nd:\n  inherit:\n    default: false\n  script: [x]\n",
+        ),
+        &lines(&[
+            ".gitlab-ci.yml:2 job a image: ok base:1 @ .gitlab-ci.yml:4",
+            ".gitlab-ci.yml:2 job b image: ok other:2 @ .gitlab-ci.yml:9",
+        ]),
+    );
+}
+
+#[test]
+fn row11_chain_tail() {
+    check(
+        one(
+            "variables:\n  REG: reg.example.com\n  TAG: \"1.2\"\n  IMG: \"$REG/app:$TAG\"\nbuild:\n  image: $IMG\n",
+        ),
+        &lines(&[
+            ".gitlab-ci.yml:6 job build image: ok reg.example.com/app:1.2 @ .gitlab-ci.yml:3",
+        ]),
+    );
+}
+
+#[test]
+fn row12_use_site_literal() {
+    check(
+        one("variables:\n  REG: reg.example.com\nbuild:\n  image: $REG/app:1.2\n"),
+        &lines(&[
+            ".gitlab-ci.yml:4 job build image: ok reg.example.com/app:1.2 @ .gitlab-ci.yml:4",
+        ]),
+    );
+}
+
+#[test]
+fn row20_cycle() {
+    check(
+        one("variables:\n  A: $B\n  B: $A\nbuild:\n  image: $A\n"),
+        &lines(&[".gitlab-ci.yml:5 job build image: skip (policy) variable cycle: $A -> $B -> $A"]),
+    );
+}
+
+#[test]
+fn row26_inherit_variables() {
+    check(
+        one(
+            "variables:\n  IMG: g:1\na:\n  inherit:\n    variables: false\n  image: $IMG\nb:\n  inherit:\n    variables: [TAG]\n  image: $IMG\nc:\n  inherit:\n    variables: [IMG]\n  image: $IMG\n",
+        ),
+        &[
+            format!(
+                ".gitlab-ci.yml:6 job a image: skip (unknown-value) {}",
+                r15("IMG")
+            ),
+            format!(
+                ".gitlab-ci.yml:10 job b image: skip (unknown-value) {}",
+                r15("IMG")
+            ),
+            ".gitlab-ci.yml:14 job c image: ok g:1 @ .gitlab-ci.yml:2".to_string(),
+        ],
+    );
+}
+
+#[test]
+fn row27_empty_job_variables() {
+    check(
+        one("variables:\n  IMG: g:1\nbuild:\n  variables: {}\n  image: $IMG\n"),
+        &lines(&[
+            ".gitlab-ci.yml:5 job build image: skip (unknown-value) job build has variables: {} (GitLab's docs and source disagree)",
+        ]),
+    );
+}
+
+#[test]
+fn row28_extends_errors() {
+    // (a) an unknown base
+    check(
+        one("variables:\n  X: x:1\nj1:\n  extends: .nope\n  image: $X\n"),
+        &lines(&[".gitlab-ci.yml:5 job j1 image: skip (policy) extends: .nope is not defined"]),
+    );
+    // (b) a circular chain, found in the job's own bases
+    check(
+        one(
+            "variables:\n  X: x:1\n.a:\n  extends: .b\n.b:\n  extends: .a\nj2:\n  extends: .a\n  image: $X\n",
+        ),
+        &lines(&[
+            ".gitlab-ci.yml:9 job j2 image: skip (policy) extends: circular dependency (.a -> .b -> .a)",
+        ]),
+    );
+    // (c) a base that is not a mapping
+    check(
+        one("variables:\n  X: x:1\n.s: plain\nj3:\n  extends: .s\n  image: $X\n"),
+        &lines(&[".gitlab-ci.yml:6 job j3 image: skip (policy) extends: .s is not a mapping"]),
+    );
+    // (e) the whole pipeline: an error in an unused hidden template (D315)
+    check(
+        one("variables:\n  X: x:1\n.bad:\n  extends: .none\nbuild:\n  image: $X\n"),
+        &lines(&[".gitlab-ci.yml:6 job build image: skip (policy) extends: .none is not defined"]),
+    );
+}
+
+/// (d) M2, bases first: `.l1` extends `.l2` … up to `.l{n}`, which defines
+/// the variable; `j` extends `.l1`. Eleven hops are fine, twelve are too deep.
+#[test]
+fn row28_nesting_eleven_ok_twelve_too_deep() {
+    let chain = |n: usize| {
+        let mut text = String::from("variables:\n  X: x:1\n");
+        for k in 1..=n {
+            if k == n {
+                text.push_str(&format!(".l{k}:\n  variables:\n    Y: y:1\n"));
+            } else {
+                text.push_str(&format!(".l{k}:\n  extends: .l{}\n", k + 1));
+            }
+        }
+        text.push_str("j:\n  extends: .l1\n  image: $X\n");
+        one(&text)
+    };
+    let ok = render(&chain(11), &eval(&chain(11)));
+    assert_eq!(ok.len(), 1);
+    assert!(
+        ok[0].ends_with(" job j image: ok x:1 @ .gitlab-ci.yml:2"),
+        "{ok:?}"
+    );
+    let deep = render(&chain(12), &eval(&chain(12)));
+    assert_eq!(deep.len(), 1);
+    assert!(
+        deep[0].ends_with(
+            " job j image: skip (policy) extends: nesting too deep (more than 11 levels)"
+        ),
+        "{deep:?}"
+    );
+}
+
+#[test]
+fn row29_unknown_reference() {
+    check(
+        one(
+            "variables:\n  X: x:1\nbuild:\n  variables:\n    IMG: !reference [.nope, variables, IMG]\n  image: $IMG\nother:\n  image: $X\n",
+        ),
+        &lines(&[
+            ".gitlab-ci.yml:6 job build image: skip (policy) !reference: [.nope, variables, IMG] not found",
+            ".gitlab-ci.yml:8 job other image: skip (policy) !reference: [.nope, variables, IMG] not found",
+        ]),
+    );
+}
+
+/// M3: the first `!reference` failure is found before `default:` is copied
+/// into jobs. `job1` gets the broken default image; GitLab reports `.nope`.
+#[test]
+fn default_failure_does_not_precede_job_failure() {
+    check(
+        one(
+            "variables:\n  X: x:1\njob1:\n  script: [x]\njob2:\n  image: !reference [.nope]\n  script: [x]\njob3:\n  image: $X\n  script: [x]\ndefault:\n  image: !reference [.missing]\n",
+        ),
+        &lines(&[".gitlab-ci.yml:9 job job3 image: skip (policy) !reference: [.nope] not found"]),
+    );
+}

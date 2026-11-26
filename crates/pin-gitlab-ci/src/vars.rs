@@ -198,6 +198,11 @@ impl Defs {
     pub(crate) fn value(&self, id: DefId) -> &Scalar {
         &self.values[id.0 as usize]
     }
+
+    /// Every definition, in id order (D309).
+    pub(crate) fn into_list(self) -> Vec<Definition> {
+        self.list
+    }
 }
 
 /// Reads one `variables:` entry (D294 (2)).

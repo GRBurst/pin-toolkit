@@ -14,6 +14,18 @@ use pin_core::report::ReasonClass;
 use pin_core::text::LineIndex;
 use pin_core::yaml::{Doc, PathSeg, ScalarRef, Style, Tree};
 
+impl Scalar {
+    /// A plain `false`, `no` or `off` in any case: YAML 1.1 false, as Psych
+    /// reads it (L2, [G6]).
+    pub(crate) fn is_false(&self) -> bool {
+        self.style == Style::Plain
+            && matches!(
+                self.value.to_ascii_lowercase().as_str(),
+                "false" | "no" | "off"
+            )
+    }
+}
+
 /// A value of the merged tree. Every scalar keeps its [`Site`] (D297).
 #[derive(Clone, Debug)]
 pub(crate) enum Value {
@@ -112,7 +124,7 @@ pub(crate) fn inherit(job: &Map, key: &str) -> Inherit {
         return Inherit::All;
     };
     match inh.get(key) {
-        Some(Value::Scalar(s)) if s.style == Style::Plain && s.value == "false" => Inherit::Nothing,
+        Some(Value::Scalar(s)) if s.is_false() => Inherit::Nothing,
         Some(Value::Seq(xs)) => Inherit::Only(
             xs.iter()
                 .filter_map(|x| match x {
@@ -194,6 +206,11 @@ impl Ctx<'_> {
                     .split_once(tag.as_str())
                     .map_or(text, |(_, r)| r)
                     .trim();
+                // L6: comment lines between the tag and the sequence are skipped.
+                let mut after = after;
+                while after.starts_with('#') {
+                    after = after.split_once('\n').map_or("", |(_, r)| r).trim_start();
+                }
                 if after.starts_with(['[', '-']) {
                     let names = args.iter().map(|w| w.value.clone()).collect();
                     Value::Reference(Rc::new(names))
@@ -441,6 +458,31 @@ mod tests {
             inherit(&job("[A, B]"), "variables"),
             Inherit::Only(["A", "B"].map(String::from).into())
         );
+    }
+
+    #[test]
+    fn yaml11_false_spellings() {
+        // L2: Psych reads a plain no/off/false in any case as false (G6).
+        let job = |t: &str| parse_map(&format!("inherit:\n  variables: {t}\n"));
+        for t in ["no", "off", "False", "FALSE", "NO"] {
+            assert_eq!(inherit(&job(t), "variables"), Inherit::Nothing, "{t}");
+        }
+        assert_eq!(inherit(&job("\"no\""), "variables"), Inherit::All);
+    }
+
+    #[test]
+    fn reference_block_sequence_with_comment() {
+        // L6: a comment between the tag and the sequence keeps the form.
+        let m = parse_map(
+            "a: !reference # x\n  - .a\n  - b\nb: !reference # y\n  [.a, b]\nc: !reference\n  # z\n  - .c\n",
+        );
+        for k in ["a", "b", "c"] {
+            assert!(
+                matches!(m.get(k), Some(Value::Reference(_))),
+                "{k}: {:?}",
+                m.get(k)
+            );
+        }
     }
 
     #[test]

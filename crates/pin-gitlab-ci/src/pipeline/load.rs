@@ -57,6 +57,14 @@ impl<'f> Loader<'f> {
         loaded
     }
 
+    /// The rel of a file this loader has loaded (`None` otherwise).
+    pub(crate) fn rel_of(&self, id: FileId) -> Option<String> {
+        self.cache.values().find_map(|r| match r {
+            Ok(f) if f.id == id => Some(f.rel.clone()),
+            _ => None,
+        })
+    }
+
     fn read(&self, rel: &str) -> Result<Rc<FileModel>, LoadError> {
         let file = self.files.get(rel).ok_or(LoadError::NotFound)?;
         let text = file.text.clone().map_err(LoadError::Read)?;

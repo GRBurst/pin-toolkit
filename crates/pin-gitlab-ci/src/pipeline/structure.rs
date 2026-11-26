@@ -21,7 +21,6 @@ use std::rc::Rc;
 
 use pin_core::origin::Skip;
 use pin_core::report::ReasonClass;
-use pin_core::yaml::Style;
 
 use super::value::{Inherit, Map, Value, deep_merge, inherit};
 
@@ -283,9 +282,7 @@ impl Refs<'_> {
         }
         let ext = self.ext;
         let target = match dig(ext, p) {
-            Some(Value::Scalar(s)) if s.null || (s.style == Style::Plain && s.value == "false") => {
-                None
-            }
+            Some(Value::Scalar(s)) if s.null || s.is_false() => None,
             t => t,
         };
         let Some(target) = target else {
@@ -312,6 +309,23 @@ impl Refs<'_> {
         self.broke = true;
         let skip = policy(format!("!reference: {path} {why}"));
         (Value::Broken(Rc::new(skip)), 0)
+    }
+}
+
+/// The first `Broken` of a resolved configuration, in GitLab's order: maps in
+/// key order, sequences in order, depth first (M3). Call it on `resolve_refs`
+/// output, before `apply_default` (which would copy a `default:` failure into
+/// every job).
+pub(crate) fn first_broken(cfg: &Map) -> Option<Skip> {
+    cfg.iter().find_map(|(_, v)| first_in(v))
+}
+
+fn first_in(v: &Value) -> Option<Skip> {
+    match v {
+        Value::Broken(s) => Some((**s).clone()),
+        Value::Map(m) => m.iter().find_map(|(_, w)| first_in(w)),
+        Value::Seq(xs) => xs.iter().find_map(first_in),
+        _ => None,
     }
 }
 
@@ -575,6 +589,48 @@ mod tests {
         );
         let r = resolve_refs(&extend_all(&m).config);
         assert_eq!(text(&r, &["j", "image"]), "a:1");
+    }
+
+    #[test]
+    fn reference_yaml11_false_is_not_found() {
+        // L2: Psych reads a plain `no` as false, so the target is not found.
+        let m = cfg(".v:\n  F: no\nj:\n  image: !reference [.v, F]\n");
+        assert_eq!(
+            broken_text(&resolve_refs(&m), &["j", "image"]),
+            Some("!reference: [.v, F] not found".to_string())
+        );
+    }
+
+    #[test]
+    fn first_broken_is_preorder() {
+        // GitLab's resolver walks maps in insertion order, sequences in order:
+        // the first failure is `z`'s first item, not `a`.
+        let m = cfg("z:\n  - !reference [.n1]\n  - !reference [.n2]\na: !reference [.n3]\n");
+        let r = resolve_refs(&m);
+        assert_eq!(
+            first_broken(&r).map(|s| s.text),
+            Some("!reference: [.n1] not found".to_string())
+        );
+    }
+
+    #[test]
+    fn first_broken_before_default() {
+        // Walk before `apply_default`: job1 would copy `default`'s broken image
+        // and report `.missing` first, but GitLab reports `.nope` (job2).
+        let m = cfg(
+            "job1:\n  script: [x]\njob2:\n  image: !reference [.nope]\n  script: [x]\ndefault:\n  image: !reference [.missing]\n",
+        );
+        let mut r = resolve_refs(&m);
+        assert_eq!(
+            first_broken(&r).map(|s| s.text),
+            Some("!reference: [.nope] not found".to_string())
+        );
+        apply_default(&mut r);
+        assert_eq!(
+            first_broken(&r).map(|s| s.text),
+            Some("!reference: [.missing] not found".to_string()),
+            "after apply_default the walk would see the wrong failure"
+        );
     }
 
     #[test]
