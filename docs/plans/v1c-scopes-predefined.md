@@ -129,7 +129,7 @@ All eight tasks (T3a–T6b, the L6 split) build `psych.rs` (§F.4) and test it w
   Stub: `special` returns `None`, `symbol` returns the text. Planted: `special` without the `+` sign → `psych_specials` (`+.inf`) red; the newline rule dropped → `psych_newline_unsure` red. Size ≈ 30.
   files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_specials' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn psych_newline_unsure' crates/pin-gitlab-ci/src/psych.rs` · depends: T3a
 
-- [ ] V1c.T4a: Dates are rejected (VD28; D327; §F.4 `date`). Psych's date pattern is hand-matched (a byte cursor, no regex crate: CARGO0); a match gives `Rejected("date")` (safe_load raises `Psych::DisallowedClass`, so GitLab rejects the file, [W8]).
+- [x] V1c.T4a: Dates are rejected (VD28; D327; §F.4 `date`). Psych's date pattern is hand-matched (a byte cursor, no regex crate: CARGO0); a match gives `Rejected("date")` (safe_load raises `Psych::DisallowedClass`, so GitLab rejects the file, [W8]).
   RED (unit, psych.rs):
   - `psych_dates`: `2024-01-01`, `2024-1-1`, `2024-02-30`, `2024-00-00` (`0\d` matches `00`, L2) → Rejected `date`; `2024-13-01`, `2024-01-32`, `24-01-01` → Same.
   Stub: `date` returns `false`. Planted: month `0\d` replaced by `0[1-9]` → `psych_dates` (`2024-00-00`) red. Size ≈ 30.

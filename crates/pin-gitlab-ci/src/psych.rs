@@ -36,6 +36,9 @@ fn ruby(t: &str) -> Ruby {
     if alpha_start(t) {
         return word(t);
     }
+    if date(t) {
+        return Ruby::Rejected("date");
+    }
     if let Some(s) = special(t) {
         return Ruby::Text(s.into());
     }
@@ -90,6 +93,29 @@ fn symbol(t: &str) -> String {
     inner
         .map_or(sym, |i| i.strip_prefix(':').unwrap_or(i))
         .into()
+}
+
+/// /^\d{4}-(?:1[012]|0\d|\d)-(?:[12]\d|3[01]|0\d|\d)$/: month 2 digits ≤ 12 or 1 digit (`00` matches `0\d`, L2); day 2 digits ≤ 31 or 1 digit.
+fn date(t: &str) -> bool {
+    let b = t.as_bytes();
+    if b.len() < 8 || !b[..4].iter().all(u8::is_ascii_digit) || b[4] != b'-' {
+        return false;
+    }
+    let Some((month, day)) = t[5..].split_once('-') else {
+        return false;
+    };
+    let digits = |p: &str| p.bytes().all(|c| c.is_ascii_digit());
+    let month_ok = match month.as_bytes() {
+        [_] => digits(month),
+        [b'1', b'0'..=b'2'] | [b'0', b'0'..=b'9'] => true,
+        _ => false,
+    };
+    let day_ok = match day.as_bytes() {
+        [_] => digits(day),
+        [b'1'..=b'2', b'0'..=b'9'] | [b'3', b'0'..=b'1'] | [b'0', b'0'..=b'9'] => true,
+        _ => false,
+    };
+    month_ok && day_ok
 }
 
 #[cfg(test)]
@@ -157,5 +183,15 @@ mod tests {
         assert_eq!(read("1\n2"), Reading::Unsure);
         assert_eq!(read("on\n\non"), Reading::Same);
         assert_eq!(read("a long line\nwith text"), Reading::Same);
+    }
+
+    #[test]
+    fn psych_dates() {
+        for t in ["2024-01-01", "2024-1-1", "2024-02-30", "2024-00-00"] {
+            assert_eq!(read(t), Reading::Rejected("date"), "{t}");
+        }
+        for t in ["2024-13-01", "2024-01-32", "24-01-01"] {
+            assert_eq!(read(t), Reading::Same, "{t}");
+        }
     }
 }
