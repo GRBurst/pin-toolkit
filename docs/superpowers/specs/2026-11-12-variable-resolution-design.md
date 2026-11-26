@@ -1551,11 +1551,17 @@ expansion, predefined). Both are pure.
   files (research §1).
 - **`extends`** (single or list): after the merge, bases are deep-merged in order and the job
   wins (research §1). `variables: null` in the extending job drops the inherited variables.
-  An unknown base, a cycle, or depth > 11 → every variable use in that job is skipped with
-  `extends: <msg>`.
+  An unknown base, a cycle, or depth > 11 in **any** top-level entry → every variable use **of
+  the pipeline** is skipped with `extends: <msg>`. This is the whole-pipeline gate of plan D315
+  (owner-approved 2026-11-26): GitLab rejects the whole pipeline for such an error,
+  and an unseen entry can hide what a job reads (as VD5 does for includes). It replaces the
+  per-job rule of the first draft. The depth is counted per job: `ancestors + hops > 11`, where
+  `hops` is the longest chain of `extends` from the entry (plan M2).
 - **`!reference [.job, key, …]`**: after `extends`, against the merged tree, nesting ≤ 10.
   The value keeps the referenced scalar's site. An unknown path → `!reference: <path> not
-  found` for uses that need it.
+  found`. An error of `!reference` in any entry (an unknown path, a form that is not a flow or
+  block sequence, a circular chain, or nesting more than 10) → every variable use **of the
+  pipeline** is skipped with its `!reference:` text (plan D315, as above).
 - **`default:`** (and top-level `image:`/`services:`, which are deprecated globals): the
   default is effective in every job that lacks the key and does not exclude it with
   `inherit:default`. `default:` cannot hold `variables` (research §1).

@@ -33,6 +33,8 @@ Invariants:
     - SCAN0 = `git diff --quiet "$B" -- crates/pin-core/src/yaml.rs crates/pin-core/src/yaml/tree.rs`. scan and tree are untouched.
     - DISC0 = `test -z "$(git diff -U0 "$B" -- crates/pin-gitlab-ci/src/discover.rs | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' | grep -vE '^[-+](pub\(crate\) )?fn image_kind\(p: &\[PathSeg\]\) -> Option<&.static str> \{$')"`. The only change is `image_kind` becoming `pub(crate)` (T25).
     - WIRE0 = `git diff --quiet "$B" -- crates/pin-core/src/run.rs crates/pin-toolkit/src crates/pin-helm/src && test -z "$(git diff -U0 "$B" -- crates/pin-core/src/plugin.rs | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' | grep -vE '^\+pub use crate::files::\{ProjectFile, ProjectFiles\};$')"`. Nothing is wired (D295): run_project, the toolkit and helm are untouched, and plugin.rs gains only the re-export.
+    - LIB0 = `git diff --quiet "$B" -- crates/pin-gitlab-ci/src/policy.rs crates/pin-gitlab-ci/src/script.rs crates/pin-gitlab-ci/src/shell.rs 'crates/pin-gitlab-ci/src/helm_*.rs' && test -z "$(git diff -U0 "$B" -- crates/pin-gitlab-ci/src/lib.rs | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' | grep -vE '^\+pub mod (pipeline|vars);$')"`. Only the two `pub mod` lines may change in pin-gitlab-ci's lib.rs (L12).
+    - Greps (H1): a `check:` greps a prefix that survives rustfmt (≤ 100 columns with indentation), never a whole multi-parameter signature.
     - GATE = `bash scripts/gate.sh`. NIX = `bash scripts/nix-check.sh`.
   - One commit per task, `git -c commit.gpgsign=false commit`, message `V1b.Tn: <summary>`.
   - Lanes (§B.3). Lane 0 (T0–T2) is serial and first, on `v1b`. Fork 1 runs two lanes in parallel, each in its own worktree with a branch off `v1b` after T2:
@@ -46,12 +48,50 @@ Invariants:
 
     Join 2 is the same as Join 1. Then come T21 (checkpoint) and the serial wiring T22–T25 on `v1b`, then T26–T28.
   - RED first. Add each new symbol as a stub that is free of `todo!()` (`Value::Opaque`, `Vec::new()`, `None`, `Map::default()`, `Err(Cause::NotFound)`, `Evaluated::default()`) so that the new tests compile and fail on an assertion. A test marked "guard (green at RED)" pins behaviour that already exists, and its planted violation is its red. The commit body carries "red seen: <test>: <failure>" and "planted: <what> -> red seen". A refactor task carries before/after evidence instead: the same test names and counts pass before and after, plus SNAP0.
-  - **Zero drift (A2, D295).** V1b changes no existing insta snapshot and no existing test. The exceptions are T1 (the drift harness, D311) and T5 (the two `tree_parity.rs` files shrink to calls of the shared helper, D312), and each names its reason. Every task from T2 on runs SNAP0, CARGO0 and WIRE0. Every pin-core task, both Joins and T26 run DRIFT and DRIFT0. Nothing reaches the binary: run_project, the toolkit and helm are byte-identical to `$B` (WIRE0).
+  - **Zero drift (A2, D295).** V1b changes no existing insta snapshot and no existing test. The exceptions are T1 (the drift harness, D311) and T5 (the two `tree_parity.rs` files shrink to calls of the shared helper, D312), and each names its reason. Every task from T2 on runs SNAP0, CARGO0, WIRE0 and LIB0 (L12). Every pin-core task, both Joins and T26 run DRIFT and DRIFT0. Nothing reaches the binary: run_project, the toolkit and helm are byte-identical to `$B` (WIRE0).
   - **Re-baselining** (D311). A drift snapshot is never re-accepted at a V1b code state. If a T1 snapshot or drift.rs needs a fix, the lane stops and the orchestrator decides. The fix is recorded at BASE in a temporary worktree by the §B.4 procedure and committed as `V1b.T1: re-record <reason>`, which moves B1. The fix is cherry-picked into every live lane before its next task.
   - Tests write only under `$CARGO_MANIFEST_DIR/.tmp/` (T1's corpus, via `support::group`), never /tmp. The T1 base worktree lives under `.worktrees/`. The pipeline unit is pure (in-memory `MemFiles`): no I/O, no network, no sleeps.
   - Layering: `origin` and `files` are pure and ungated. `MemFiles` and `test_support` build only under `test-support` (`test_support` also needs `yaml`). `pipeline` and `vars` are pure (no I/O; reads go through `ProjectFiles`). pin-core never prints. No `unsafe`. No new crate dependency (CARGO0; `regex` is already a pin-core dependency).
   - Build-up allowance (D314). From T2 to T24, `pipeline/mod.rs` and `vars.rs` carry `#![cfg_attr(not(test), allow(dead_code))]`, because the lane pieces are `pub(crate)` and stay unused until `evaluate` calls them. T25 removes both lines.
   - Size: each task estimates its production code lines (doc comments not counted), and no task exceeds 50.
+
+### Plan review fixes (T0)
+
+Applied from the review `.superpowers/sdd/2026-11-26-v1b/plan-review.md` (not committed; path as in T0). Every finding has an edit or a decision. §6-L2 is the whole-pipeline rule (D315, owner-approved 2026-11-26). Section names below refer to the review.
+
+| Id | Where in this plan | Change |
+|---|---|---|
+| H1 | Invariants; T2, T19, T24 checks | rustfmt-stable greps (`pub fn new($`, `pub(crate) fn compose($`, `) -> Result<Composed, Failed> {`); T24 greps `include.rs`; a `check:` greps a prefix ≤ 100 columns |
+| M1 | D294; T9, T18, T19, T23; F.6, F.8; D.3 | `Computed::get` returns an owned `Option<Result<String, Skip>>`; named hooks (a) `unsupported_text`, (b) `Binding::Raw` (V1c), (c) `ScopeCtx { frozen, display }` in `read_binding`/`global_bindings`/`job_scope`, (d) `Env::new`, (e) the row-13 check after `finish` |
+| M2 | T15, T16; F.7; G.2 row28; §E | memo `(value, hops)`; checks `ancestors + hops > 11` (references: `chain + hops > 10`) on every visit; bases-first and job-first planted cases |
+| M3 | T12, T13, T14; D300; §C.1 [G8] | a glob drops its local includer (`location_expander.rb`); `local_targets(…, includer)`; tests `glob_skips_its_includer`, `explicit_self_include_is_cycle` |
+| M4 | G.2 `child_pipeline_is_root`; T24; D.3 | the parent defines no name the child reads (VD19: the forwarded value wins); V1d owns the forwarding rule |
+| M5 | T17, T22; D306 | trigger jobs take no `default:` and have no uses; `trigger_job_takes_no_default`, `trigger_job_has_no_uses` |
+| M6 | T20; D316; §K R4 | expansion budget, 10 000 parts or 64 KiB, class unknown-value; `compose_budget` (2^16 and 2^40 chains) |
+| M7 | T12; T24; §E | `render` (every §F.4 text) owned by T12 with `render_every_cause`; T24 greps `include.rs` |
+| L1 | T10; D317; V §6.1 (T28) | header = document 0 is a map with `spec` and ≥ 2 documents; config = last piece; tests for sibling keys, single spec-only doc, `ci-multidoc.yml` |
+| L2 | T12 | include paths lex `%NAME%` (`lex(path, true)`); `local_targets_percent_name` |
+| L3 | T17 | `image:` null takes the default; `default_null_image_takes_default` |
+| L4 | T8, T16; D305 | `!reference` form check (flow or block sequence); `false` is not found; item types are a §J residual; `reference_tag_forms` |
+| L5 | T18; §C.1 [G2]; T3 | a `Broken` or non-map global `variables:`; `repository_spec.rb` l.1689 cited; `glob_double_star_root_level` |
+| L6 | T25 | blanket `allow(dead_code)` replaced by targeted allows with reasons; the grep checks the blanket line only |
+| L7 | D308; D.3 | a walked file that no pipeline merges has no uses; V1d must not assume coverage there |
+| L8 | T6; B.3 | `#[cfg(test)] parse_map` in value.rs; lanes D–F never edit value.rs |
+| L9 | T24; D303 | pre-pass of trigger children before classifying; `child_of_orphan_is_child` |
+| L10 | §L L7, L10; D305; D306; §J | wording and citations (§L L7 budget rule; D306 `InheritError`; D305 no GitLab resolver limit) |
+| L11 | §L L11; T28 | a new item for main or the owner; T28's row-9 wording waits for it |
+| L12 | Invariants (LIB0) | LIB0 runs in every task from T2 on |
+| §6-L2 | §L L2; D304, D305, D307, D315; F.8; T15, T23; V §6.2 | `extends` and `!reference` errors skip the whole pipeline (owner-approved 2026-11-26) |
+| N1 | T1; B.4 R3 | five corpus fixtures and `Cargo.lock` in the equality list; "R6" → "R3" |
+| N2 | T1 | line counts compared first; messages name the failing record |
+| N3 | T5 | the moved test lines are accepted explicitly (the budget counts new lines) |
+| N4 | D299 | merge-key edge cases documented as residuals (§J) |
+| N5 | D300 | `.`/empty segments followed (lenient); residual |
+| N6 | D307; T20; G.2 row20 | `variable cycle` is class `policy`, as `extends` circularity |
+| N7 | B.4 | weighed and rejected (A4 stays) |
+| N8 | T25 | the inline case `hidden_template_own_scope` is the required RED |
+| extra | D308; D.3; D300 | no dedup of uses by `(at, context)`; `two location keys` → Invalid; `inherit:` other values → All |
+| §8 | T24 | `vd3_main_not_run` pipeline case (VD3) |
 
 ## V1b: pipeline files, roots, local includes, merge, structure (V §15.1 row 8) (≈ 800 production lines, ≈ 1600 test lines; 29 tasks T0–T28). (branch: v1b; depends: V1a)
 Acceptance:
@@ -91,6 +131,8 @@ Acceptance:
   - `drift_over_composite_corpus`: modes run in the order pin, update, dry-run, check. The v0 text of each (pin|update|dry-run, format) is snapshotted as `{mode}__{format}__v0`, with both variants as today. The v1 text is snapshotted as `{mode}__{format}__v1_diff = line_diff(v0, v1)`, with `assert_eq!(apply_diff(&v0, &d), v1)`. For check, `assert_eq!(text(check, f, v), text(dry-run, f, v))` for both formats and both verbosities replaces its 4 snapshots. That equality held byte for byte in all 4 V1a snapshots (measured).
   - Snapshot set after T1: the 6 `__v0`, the 6 `__v1_diff` and `drift__debug_policy`, 13 files. The 4 `drift__check__*` and the 6 old `__v1` files are `git rm`ed.
 
+  - N2: the test compares the old and new line counts before it computes any diff, and every assertion message names the record that failed.
+
   RED (unit, in drift.rs):
   - `line_diff_roundtrip`: for each pair (a, b) of `("","")`, `("a\nb","a\nb")`, `("a\nb\nc","a\nc")`, `("a","a\nb")`, `("x\ny","y\nz")`, `("a\n","a")`, `("","x")`, `apply_diff(a, &line_diff(a, b)) == b`, and the diff of equal texts is `""`.
   - `line_diff_format`: `line_diff("a\nb\nc", "a\nB\nc") == "-2: b\n+2: B\n"`.
@@ -100,7 +142,7 @@ Acceptance:
   - append `x` to check's stdout record → the check ≡ dry-run assertion red;
   - off-by-one in `apply_diff` → `line_diff_roundtrip` red, and so is a record self-check.
 
-  The commit body carries the BASE run output (always once, then no twice), DRIFT at HEAD twice, the old and new snapshot line counts (`wc -l`), and the R6 equality of the support files. Size: 0 production lines, ≈ 110 test lines.
+  The commit body carries the BASE run output (always once, then no twice), DRIFT at HEAD twice, the old and new snapshot line counts (`wc -l`), and the R3 equality of the support files, the five corpus fixtures and `Cargo.lock` (N1). Size: 0 production lines, ≈ 110 test lines.
   files: crates/pin-toolkit/tests/drift.rs, crates/pin-toolkit/tests/snapshots/drift__*.snap · forbidden: any `src/`, every other test and snapshot · verify: DRIFT (at HEAD) && `test -z "$(git diff --no-renames --name-only --diff-filter=MD "$B" -- '*.snap' | grep -v '^crates/pin-toolkit/tests/snapshots/drift__')"` && CARGO0 · check: `grep -q 'fn line_diff' crates/pin-toolkit/tests/drift.rs && grep -q 'fn apply_diff' crates/pin-toolkit/tests/drift.rs && grep -q 'fn line_diff_roundtrip' crates/pin-toolkit/tests/drift.rs && test ! -e crates/pin-toolkit/tests/snapshots/drift__check__human__v0.snap && test -e crates/pin-toolkit/tests/snapshots/drift__pin__json__v1_diff.snap && test "$(ls crates/pin-toolkit/tests/snapshots/drift__*.snap | wc -l)" -eq 13` · depends: T0
 - [ ] V1b.T2: `Site::new` and the module skeleton (V §5.2; D297, D314; §F.1). It adds `impl Site { pub fn new(file: FileId, text: &str, line: usize, span: Range<usize>, value: &str, comment_ok: bool) -> Site }` to origin.rs:
   - `verbatim` = the inner range (without the quotes of a `'…'`/`"…"` token) when the token is one line (no `\n` or `\r`), non-empty, and `text[inner] == value`; else `None`.
@@ -118,7 +160,7 @@ Acceptance:
   - `site_new_implicit_null`: empty span → `None`.
 
   Stub: `verbatim: None`. Planted: keep the quotes in `verbatim` → `site_new_quoted` red. Size ≈ 25 (12 `Site::new` + 13 skeleton).
-  files: crates/pin-core/src/origin.rs, crates/pin-gitlab-ci/src/{lib.rs, vars.rs}, crates/pin-gitlab-ci/src/pipeline/{mod,include,load,merge,roots,structure,uses,value}.rs · verify: V_CORE && V_GL && DRIFT && DRIFT0 && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub fn new(file: FileId, text: &str' crates/pin-core/src/origin.rs && grep -q 'fn site_new_quoted' crates/pin-core/src/origin.rs && grep -q 'pub mod pipeline;' crates/pin-gitlab-ci/src/lib.rs && grep -q 'pub enum RootKind' crates/pin-gitlab-ci/src/pipeline/mod.rs` · depends: T1
+  files: crates/pin-core/src/origin.rs, crates/pin-gitlab-ci/src/{lib.rs, vars.rs}, crates/pin-gitlab-ci/src/pipeline/{mod,include,load,merge,roots,structure,uses,value}.rs · verify: V_CORE && V_GL && DRIFT && DRIFT0 && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub fn new($' crates/pin-core/src/origin.rs && grep -q 'fn site_new_quoted' crates/pin-core/src/origin.rs && grep -q 'pub mod pipeline;' crates/pin-gitlab-ci/src/lib.rs && grep -q 'pub enum RootKind' crates/pin-gitlab-ci/src/pipeline/mod.rs` · depends: T1
 
 ### Lane A — pin-core `files`, `MemFiles`, parity helper (`.worktrees/v1b-a`; ∥ B)
 
@@ -129,7 +171,7 @@ Acceptance:
 
   RED (unit, files.rs):
   - `glob_star_stays_in_dir`: `configs/*.yml` matches `configs/a.yml`, not `configs/s/b.yml`.
-  - `glob_double_star`: `configs/**.yml` matches both. `configs/**/*.yml` matches `configs/s/b.yml` and also `configs/a.yml`, by GitLab's source, against its docs (D300, §L L5).
+  - `glob_double_star`: `configs/**.yml` matches both. `configs/**/*.yml` matches `configs/s/b.yml` and also `configs/a.yml`, by GitLab's source, against its docs (D300, §L L5). `glob_double_star_root_level`: `**/*.yml` matches `a.yml` (L5: `repository_spec.rb` l.1689).
   - `glob_escapes`: `a.b+c/*.yml` does not match `aXb+c/x.yml`.
 
   Stub: `Regex::new("$^")`. Planted: `\*` → `.*` → `glob_star_stays_in_dir` red. Size ≈ 30.
@@ -147,7 +189,7 @@ Acceptance:
 
   Stub: empty vectors. Planted: `glob` includes ignored files → `mem_glob_sorted_and_skips_ignored` red. Size ≈ 40.
   files: crates/pin-core/src/files.rs · verify: V_CORE && DRIFT && DRIFT0 && SNAP0 && CARGO0 && WIRE0 · check: `grep -q 'pub struct MemFiles' crates/pin-core/src/files.rs && grep -q 'fn mem_glob_sorted_and_skips_ignored' crates/pin-core/src/files.rs` · depends: T3
-- [ ] V1b.T5: REFACTOR: one tree-parity helper (§14.1 V1a N2; D312). Move `collection_ids`, `plain_keys_match_tokens`, `fixture_files` and the body of `tree_matches_scan_over_fixtures` from `crates/pin-gitlab-ci/tests/tree_parity.rs` into a new `crates/pin-core/src/test_support.rs` as `pub fn tree_matches_scan(dir: &Path, min_files: usize, min_ok: usize)`. lib.rs gains `#[cfg(all(feature = "test-support", feature = "yaml"))] #[doc(hidden)] pub mod test_support;`. Both `tree_parity.rs` files keep their test name `tree_matches_scan_over_fixtures` and become one call each: (fixtures dir, 20, 21) for gitlab-ci and (8, 3) for helm (their l.53–54 constants). Existing tests are changed (the two files) for N2 only; the assertions move unchanged. Before/after evidence: `cargo test -p pin-gitlab-ci --test tree_parity` and `-p pin-helm --test tree_parity` list the same test and pass. Planted: `min_ok + 1` in the gitlab call → red, then reverted. Size ≈ 75 moved test-support lines, 0 new behaviour.
+- [ ] V1b.T5: REFACTOR: one tree-parity helper (§14.1 V1a N2; D312). Move `collection_ids`, `plain_keys_match_tokens`, `fixture_files` and the body of `tree_matches_scan_over_fixtures` from `crates/pin-gitlab-ci/tests/tree_parity.rs` into a new `crates/pin-core/src/test_support.rs` as `pub fn tree_matches_scan(dir: &Path, min_files: usize, min_ok: usize)`. lib.rs gains `#[cfg(all(feature = "test-support", feature = "yaml"))] #[doc(hidden)] pub mod test_support;`. Both `tree_parity.rs` files keep their test name `tree_matches_scan_over_fixtures` and become one call each: (fixtures dir, 20, 21) for gitlab-ci and (8, 3) for helm (their l.53–54 constants). Existing tests are changed (the two files) for N2 only; the assertions move unchanged. Before/after evidence: `cargo test -p pin-gitlab-ci --test tree_parity` and `-p pin-helm --test tree_parity` list the same test and pass. Planted: `min_ok + 1` in the gitlab call → red, then reverted. Size: 0 production lines; ≈ 75 moved test lines, accepted explicitly as moved test code (N3: the 50-line budget counts new lines); 0 new behaviour.
   files: crates/pin-core/src/{test_support.rs, lib.rs}, crates/pin-gitlab-ci/tests/tree_parity.rs, crates/pin-helm/tests/tree_parity.rs · verify: V_CORE && V_GL && V_HELM && DRIFT && DRIFT0 && SNAP0 && CARGO0 && WIRE0 · check: `grep -q 'pub fn tree_matches_scan(dir: &Path, min_files: usize, min_ok: usize)' crates/pin-core/src/test_support.rs && grep -q 'tree_matches_scan(' crates/pin-gitlab-ci/tests/tree_parity.rs && grep -q 'tree_matches_scan(' crates/pin-helm/tests/tree_parity.rs && ! grep -q 'fn collection_ids' crates/pin-helm/tests/tree_parity.rs` · depends: T4
 
 ### Lane B — the merged-tree value, the lexer (`.worktrees/v1b-b`; ∥ A)
@@ -157,6 +199,7 @@ Acceptance:
   - `pub(crate) fn file_value(file: FileId, text: &str, docs: &[Doc], index: usize) -> Option<Value>` converts `docs[index].root`.
   - `pub(crate) fn scalar(file: FileId, text: &str, s: &ScalarRef, comment_ok: bool) -> Rc<Scalar>`. `comment_ok(line)` = `LineIndex::line_end(line)` is `None` or lies in no scalar or alias span of any document (discover's rule, discover.rs l.274, via `Tree::scalars`/`Tree::aliases`). `null` = `Style::Plain` and the value is one of `""`, `~`, `null`, `Null`, `NULL`. `top` = the first `PathSeg::Key` of `s.path`.
   - A complex key (`Key.text == None`) is dropped.
+  - `#[cfg(test)] pub(crate) fn parse_map(text: &str) -> Map` (L8): the one YAML→`Map` test helper; lanes D–F use it and never edit value.rs.
 
   RED (unit, value.rs):
   - `scalar_keeps_site`: `a:\n  b: "x"\n` → the `b` scalar has `line 1`, the span of `"x"`, verbatim inner, `top == Some("a")`.
@@ -179,9 +222,9 @@ Acceptance:
   Stub: aliases → `Opaque`. Planted: explicit keys always win (the YAML-spec rule) → `merge_key_positional` red. Size ≈ 30.
   files: crates/pin-gitlab-ci/src/pipeline/value.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'fn merge_key_positional' crates/pin-gitlab-ci/src/pipeline/value.rs && grep -q 'fn alias_keeps_anchor_site' crates/pin-gitlab-ci/src/pipeline/value.rs` · depends: T6
 - [ ] V1b.T8: tags, `deep_merge`, `inherit` ([G1] deep merge, [G3], [G5]; D298, D306; §F.3).
-  - `Tree::Tagged` with tag `!reference` → `Value::Reference(args' values)`. Any other tagged node → `Opaque`.
+  - `Tree::Tagged` with tag `!reference` → `Value::Reference(args' values)` when the text after the tag starts with `[` or is a block sequence (L4). Any other form (`!reference .a`, `!reference {a: b}`) → `Broken` with `!reference: <value text> is not valid`. The item types of a flow sequence are not recoverable from `args` (`[.a, [b]]` reads as its depth-1 scalars; §J residual). Any other tagged node → `Opaque`.
   - `pub(crate) fn deep_merge(a: &Value, b: &Value) -> Value`: both maps → key by key (a's order, b's new keys appended, recursive on shared keys); otherwise `b` ([G1]: "one of the values is not a hash map, use the value from B").
-  - `pub(crate) fn inherit(job: &Map, key: &str) -> Inherit { All, Nothing, Only(BTreeSet<String>) }` reads `inherit.<key>`: `false` → Nothing, `true` or absent → All, a list → Only.
+  - `pub(crate) fn inherit(job: &Map, key: &str) -> Inherit { All, Nothing, Only(BTreeSet<String>) }` reads `inherit.<key>`: `false` → Nothing, `true` or absent → All, a list → Only, any other value → All.
 
   RED (unit, value.rs):
   - `reference_tag_kept`: `IMG: !reference [.v, variables, IMG]` → `Reference([".v","variables","IMG"])`.
@@ -189,6 +232,7 @@ Acceptance:
   - `deep_merge_replaces_seq_and_scalar`.
   - `deep_merge_null_replaces_map` (row 7's mechanism).
   - `inherit_forms`.
+  - `reference_tag_forms` (L4): `IMG: !reference .a` and `!reference {a: b}` → `Broken` (not valid); `!reference [.a]` → `Reference`.
 
   Stub: `b.clone()`. Planted: `deep_merge` replaces maps → `deep_merge_maps_recursive` red. Size ≈ 30.
   files: crates/pin-gitlab-ci/src/pipeline/value.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn deep_merge(a: &Value, b: &Value) -> Value' crates/pin-gitlab-ci/src/pipeline/value.rs && grep -q 'pub(crate) fn inherit(job: &Map, key: &str) -> Inherit' crates/pin-gitlab-ci/src/pipeline/value.rs && grep -q 'fn deep_merge_maps_recursive' crates/pin-gitlab-ci/src/pipeline/value.rs` · depends: T7
@@ -199,7 +243,7 @@ Acceptance:
     - `${` that does not close as `${NAME}` → `Unsupported` up to and including the first `}` (or the end).
     - `$[[` → `Unsupported` up to and including the first `]]` (or the end).
     - Any other `$` → `Unsupported` of `$` plus the next char (or just `$` at the end).
-  - `pub struct Computed(BTreeMap<String, Result<String, Skip>>)` with `new`, `with(name, value) -> Self` and `get(name) -> Option<&Result<String, Skip>>` (D294: V1c fills it).
+  - `pub struct Computed(BTreeMap<String, Result<String, Skip>>)` with `new`, `with(name, value) -> Self` and `get(name) -> Option<Result<String, Skip>>` (owned, M1; D294: V1c fills it and adds a `run_time` switch).
 
   RED (unit, vars.rs):
   - `lex_dollar_forms`: `a$X-${Y}b` → `[Lit 0..1, Var X, Lit "-", Var Y, Lit "b"]`.
@@ -215,18 +259,18 @@ Acceptance:
 ### Lane D — includes, loading, merge, roots (`.worktrees/v1b-d`; ∥ E, F)
 
 - [ ] V1b.T10: header and include entries (V §6.1 Header, Local includes, Conditional include, VD42, VD51; [G1]; D300, D301; §F.4). In `pipeline/include.rs`:
-  - `pub(crate) fn config_doc(docs: &[Doc]) -> Option<usize>`: index 1 when doc 0's root is a map with the only key `spec`, else 0; `None` without documents.
+  - `pub(crate) fn config_doc(docs: &[Doc]) -> Option<usize>`: over the non-empty documents (D317): when doc 0 is a map with the key `spec` (other keys may sit beside it) and there are ≥ 2 documents, the config is the last document (`docs.len() - 1`, at most 3 pieces); otherwise doc 0. `None` without documents.
   - `pub(crate) fn includes(config: &Map) -> Vec<Include>`. `include:` may be a scalar, a sequence or one map. Each entry becomes `Include { target, conditional, written }` with `target ∈ { Local(path), External(label), Invalid }`:
     - a string is `Local`, unless it starts with `http://` or `https://` (then `remote:<url>`);
     - `{local}` is `Local`;
     - `{remote}` → `remote:<url>`; `{template}` → `template:<name>`;
     - `{project, ref?, file}` gives one External per file, `<project>[@<ref>]:<file>`;
     - `{component}` → the address as written;
-    - anything else is `Invalid`;
+    - anything else is `Invalid`; a map with two location keys (`local` + `project`) is `Invalid` (N, §5);
     - `conditional` = the entry is a map with `rules`.
 
   RED (unit, include.rs):
-  - `header_spec_selects_second_doc`;
+  - `header_spec_selects_second_doc`, `header_spec_with_siblings` (`spec` + `stages` is a header), `spec_only_single_doc_no_header` (one document: `Some(0)`), `header_then_two_docs_reads_last` (`ci-multidoc.yml`: the config is the third piece; L1);
   - `include_forms`: the string, the list of strings, a single map and a list of maps, each giving the expected `Local`/`External` labels;
   - `include_project_file_list_labels`: `{project: g/p, ref: v1, file: [a.yml, b.yml]}` → `g/p@v1:a.yml`, `g/p@v1:b.yml`;
   - `include_rules_conditional`.
@@ -246,20 +290,26 @@ Acceptance:
   files: crates/pin-gitlab-ci/src/pipeline/load.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) struct Loader' crates/pin-gitlab-ci/src/pipeline/load.rs && grep -q 'fn load_memoises' crates/pin-gitlab-ci/src/pipeline/load.rs` · depends: T10
 - [ ] V1b.T12: local include targets (V §6.1 Local includes, §6.6, §7 "leaves the git root → unfollowable", VD29; [G1], [G2]; D300, D313; §F.4). In include.rs:
   - `pub(crate) fn normalize(path: &str) -> Result<String, Cause>`: strip one leading `/`, drop empty and `.` segments; `..` → `Cause::Outside`; an empty result → `Cause::NotFound`.
-  - `pub(crate) fn local_targets(path: &str, files: &dyn ProjectFiles, computed: &Computed) -> Result<Vec<String>, Cause>`. It expands `$NAME`/`${NAME}` through `lex(path, false)` against `computed` only (§6.6): a missing name → `Cause::Var(name)`, `Err(skip)` → `Cause::Unknown(skip)`, and `Unsupported` → `Cause::Unsupported(tok)`. It then normalises. A path with `*` → `files.glob` (empty → `Cause::NoMatch`); otherwise `[rel]`.
+  - `pub(crate) fn local_targets(path: &str, files: &dyn ProjectFiles, computed: &Computed, includer: Option<&str>) -> Result<Vec<String>, Cause>`. It expands `$NAME`/`${NAME}` through `lex(path, true)` (L2: GitLab's `VARIABLES_REGEXP` also reads `%NAME%` in include strings) against `computed` only (§6.6): a missing name → `Cause::Var(name)`, `Err(skip)` → `Cause::Unknown(skip)`, and `Unsupported` → `Cause::Unsupported(tok)`. It then normalises. A path with `*` → `files.glob` (empty → `Cause::NoMatch`); the matches drop `includer` when it is a local file (M3, [G8]: "Prevent self-inclusion"; the root `.gitlab-ci.yml` passes `None`); an explicit self-include stays a cycle. Otherwise `[rel]`.
   - `Cause` is the enum of §F.4.
+
+  - `render(u: &Unfollowable, merged: &Map) -> Skip` (M7; class `follow`; the §F.4 texts; the `Var` branch by D313). No other module renders include texts.
 
   RED (unit, include.rs, with `MemFiles`):
   - `normalize_forms`: `/a/b.yml`, `a/./b.yml`, `a//b.yml` → `a/b.yml`; `../x.yml` → `Outside`;
   - `local_targets_computed`: `$P.yml` with `P=proj` → `["proj.yml"]`, and without it → `Var("P")`;
   - `local_targets_glob_sorted_and_ignored`: `ci/*.yml` over `ci/b.yml`, `ci/a.yml` and an ignored `ci/c.yml` → `["ci/a.yml","ci/b.yml"]`;
-  - `local_targets_no_match`.
+  - `local_targets_no_match`;
+  - `glob_skips_its_includer` (M3: `ci/all.yml` with `include: 'ci/*.yml'` drops itself and keeps `ci/build.yml`); `explicit_self_include_is_cycle` (M3);
+  - `local_targets_percent_name` (L2: `%P%.yml` with `P=proj` → `proj.yml`);
+  - `render_every_cause` (M7): every text of §F.4 is asserted, both D313 branches of `Var` included.
 
-  Stub: `Err(Cause::NotFound)`. Planted: an unknown name expands to `""` (GitLab's run-time reading) instead of failing → `local_targets_computed` red. CI-file variables cannot reach the expansion: the signature passes no scope (§6.6). Size ≈ 35.
-  files: crates/pin-gitlab-ci/src/pipeline/include.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn normalize(path: &str) -> Result<String, Cause>' crates/pin-gitlab-ci/src/pipeline/include.rs && grep -q 'pub(crate) fn local_targets(' crates/pin-gitlab-ci/src/pipeline/include.rs && grep -q 'fn local_targets_glob_sorted_and_ignored' crates/pin-gitlab-ci/src/pipeline/include.rs` · depends: T11
+  Stub: `Err(Cause::NotFound)`. Planted: an unknown name expands to `""` (GitLab's run-time reading) instead of failing → `local_targets_computed` red. CI-file variables cannot reach the expansion: the signature passes no scope (§6.6). Size ≈ 50 (render ≈ 12, includer ≈ 4).
+  files: crates/pin-gitlab-ci/src/pipeline/include.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn normalize(path: &str) -> Result<String, Cause>' crates/pin-gitlab-ci/src/pipeline/include.rs && grep -q 'pub(crate) fn local_targets(' crates/pin-gitlab-ci/src/pipeline/include.rs && grep -q 'fn local_targets_glob_sorted_and_ignored' crates/pin-gitlab-ci/src/pipeline/include.rs && grep -q 'fn render_every_cause' crates/pin-gitlab-ci/src/pipeline/include.rs` · depends: T11
 - [ ] V1b.T13: `merge_pipeline` (V §6.1 Merge order, Unreadable include, Conditional include, VD5, VD6; [G1]; D300, D301, D302; §F.5). In `pipeline/merge.rs`: `pub(crate) fn merge_pipeline(loader: &mut Loader, files: &dyn ProjectFiles, root: &Rc<FileModel>, computed: &Computed) -> Pipeline`, a DFS (§F.5):
   - each include's file is merged after its own includes; includes merge in order; the root's own config is merged last;
   - every occurrence of a twice-included file is merged (the last wins, [G1]);
+  - `local_targets` receives `includer` = the including file's rel (M3);
   - a file already on the DFS stack → `Cause::Cycle`;
   - more than 150 include occurrences → `Cause::Budget`, and the DFS stops expanding;
   - a load error, an empty config or a non-map config → its cause;
@@ -280,7 +330,7 @@ Acceptance:
   Stub: root config only. Planted: the root merged first (V §10 planted violation) → `nested_first_then_later_wins_then_root` red. Size ≈ 45.
   files: crates/pin-gitlab-ci/src/pipeline/merge.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn merge_pipeline(' crates/pin-gitlab-ci/src/pipeline/merge.rs && grep -q 'fn nested_first_then_later_wins_then_root' crates/pin-gitlab-ci/src/pipeline/merge.rs && grep -q 'fn budget_150' crates/pin-gitlab-ci/src/pipeline/merge.rs && grep -q 'fn conditional_is_transitive' crates/pin-gitlab-ci/src/pipeline/merge.rs` · depends: T12
 - [ ] V1b.T14: roots graph (V §6.1 Roots, VD3, VD4, §7; D303; §F.7). In `pipeline/roots.rs`:
-  - `pub(crate) fn edges(loader, files, walked: &[String], main: Option<&str>, computed) -> BTreeMap<String, Vec<String>>`: the G of V §6.1. BFS from walked ∪ main over the `Local` includes whose `local_targets` are `Ok`.
+  - `pub(crate) fn edges(loader, files, walked: &[String], main: Option<&str>, computed) -> BTreeMap<String, Vec<String>>`: the G of V §6.1. BFS from walked ∪ main over the `Local` includes whose `local_targets` (with `includer` = the including file, M3) are `Ok`.
   - `pub(crate) fn primary_roots(walked: &[String], main: Option<&str>, g: &BTreeMap<String, Vec<String>>) -> Vec<(String, RootKind)>`, in this order:
     - `main` → Main;
     - the walked files with in-degree 0 in G, sorted, not main → Orphan;
@@ -300,7 +350,7 @@ Acceptance:
 
 - [ ] V1b.T15: jobs and `extends` (V §6.2 extends, Jobs; [G3], [G4]; D304; §F.7). In `pipeline/structure.rs`:
   - `pub(crate) const KEYWORDS` (§F.7); `pub(crate) fn jobs(config: &Map) -> Vec<(&str, &Map)>`: keys not in KEYWORDS, not starting with `.`, with a map value, in config order.
-  - `pub(crate) fn extend_all(config: &Map) -> Extended { config: Map, errors: BTreeMap<String, Skip> }`: every non-keyword top-level map with `extends` (a string or a list) gets `bases deep-merged in order, then itself` ([G4] `merged.deep_merge!(value)`). Memo per key on success. The check order of [G4], with the D304 texts, class `policy`:
+  - `pub(crate) fn extend_all(config: &Map) -> Extended { config: Map, errors: Vec<(String, Skip)> }` (in top-level key order, D315)`: every non-keyword top-level map with `extends` (a string or a list) gets `bases deep-merged in order, then itself` ([G4] `merged.deep_merge!(value)`). Memo `(value, hops)` per key on success, where `hops(k)` is the number of `extends` hops on k's longest chain (M2). On every visit, memo hit or not, the nesting check is `ancestors.len() + hops(k) > 11` for an entry with `extends`; this equals [G4]'s per-entry `ancestors.count > 10` for every entry of the chain, so the outcome does not depend on key order. The check order of [G4], with the D304 texts, class `policy`:
     - an unknown base → `extends: <b> is not defined`;
     - a base that is not a map → `extends: <b> is not a mapping`;
     - an entry with its own `extends` and more than 10 ancestors → `extends: nesting too deep (more than 11 levels)`;
@@ -314,17 +364,18 @@ Acceptance:
   - `extends_recursive`;
   - `extends_unknown_and_not_mapping`;
   - `extends_circular`;
-  - `extends_eleven_levels_ok_twelve_not`: a chain of 11 `extends` hops is fine, 12 → nesting too deep.
+  - `extends_eleven_levels_ok_twelve_not`: a chain of 11 `extends` hops is fine, 12 → nesting too deep;
+  - `extends_nesting_order_independent` (M2): the 12-hop chain (`j` → `.l1` … `.l12`) written bases-first and job-first gives `nesting too deep` for `j`; the 11-hop chain gives ok in both orders. Planted: no `hops` in the memo → red (a memo hit skips the check).
 
   Stub: `Extended { config: config.clone(), errors: empty }`. Planted: the job merged first (bases win) → `extends_bases_in_order_job_wins` red; `> 11` instead of `> 10` ancestors → `extends_eleven_levels_ok_twelve_not` red. Size ≈ 45.
   files: crates/pin-gitlab-ci/src/pipeline/structure.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn extend_all(config: &Map) -> Extended' crates/pin-gitlab-ci/src/pipeline/structure.rs && grep -q 'pub(crate) fn jobs(config: &Map)' crates/pin-gitlab-ci/src/pipeline/structure.rs && grep -q 'fn extends_eleven_levels_ok_twelve_not' crates/pin-gitlab-ci/src/pipeline/structure.rs` · depends: Join 1
 - [ ] V1b.T16: `!reference` after `extends` (V §6.2 !reference; [G3], [G5]; D305; §F.7). `pub(crate) fn resolve_refs(config: &Map) -> Map`:
   - every `Value::Reference(path)` is replaced by `config.dig(path)` of the **extended** config, resolved recursively;
-  - an invalid path (empty, or not all strings) → `Broken(!reference: [<p>] is not valid)`;
-  - a dig that misses, meets a non-map or ends at null → `Broken(!reference: [<p>] not found)`;
+  - an invalid path (empty, or not a flow or block sequence, L4; the item types are not checked, §J) → `Broken(!reference: [<p>] is not valid)`;
+  - a dig that misses, meets a non-map or ends at null or `false` → `Broken(!reference: [<p>] not found)`;
   - a path already on the chain → `Broken(… is part of a circular chain)`;
   - more than 10 nested → `Broken(… nests more than 10 levels)`;
-  - the walk is memoised by `Rc` pointer, so shared subtrees are resolved once and stay shared (§K R4);
+  - the walk is memoised by `Rc` pointer, so shared subtrees are resolved once and stay shared (§K R4); the memo holds `(value, hops)` (M2): a hit re-checks `chain.len() + hops > 10` with the same text;
   - the path prints as `[.vars, variables, IMG]`; class `policy`.
 
   RED (unit, structure.rs):
@@ -333,16 +384,19 @@ Acceptance:
   - `reference_not_found_and_null`;
   - `reference_circular`;
   - `reference_nesting_ten_ok_eleven_broken`;
-  - `reference_memo_keeps_sharing`: two aliases of one anchored map holding a reference → `Rc::ptr_eq` after resolution.
+  - `reference_memo_keeps_sharing`: two aliases of one anchored map holding a reference → `Rc::ptr_eq` after resolution;
+  - `reference_nesting_order_independent` (M2): a chain one longer than the limit, written bases-first and job-first, gives the same `nests more than 10 levels` for the job.
 
   Stub: `config.clone()`. Planted: resolve against the unextended config → `reference_after_extends` red. Size ≈ 40.
   files: crates/pin-gitlab-ci/src/pipeline/structure.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn resolve_refs(config: &Map) -> Map' crates/pin-gitlab-ci/src/pipeline/structure.rs && grep -q 'fn reference_after_extends' crates/pin-gitlab-ci/src/pipeline/structure.rs && grep -q 'fn reference_memo_keeps_sharing' crates/pin-gitlab-ci/src/pipeline/structure.rs` · depends: T15
 - [ ] V1b.T17: `default:`, deprecated globals, trigger children (V §6.2 default, §6.1 Roots trigger children; [G7]; D303, D306; §F.7).
-  - `pub(crate) fn apply_default(config: &mut Map)`: for each job and each key of `image` and `services`, when the job has no such key and `inherit(job, "default")` allows it, the job takes `default.<key>` if present, else the top-level `<key>` (`default:` wins per key, §L L10). It runs after `extend_all` and `resolve_refs`, so a key a job got through `extends` is kept.
+  - `pub(crate) fn apply_default(config: &mut Map)`: for each job that is not a trigger job (a map with `trigger`, M5; GitLab's bridges take no `image`/`services`) and each key of `image` and `services`, when the job has no such key or its value is null (L3: GitLab reads a null as unspecified) and `inherit(job, "default")` allows it, the job takes `default.<key>` if present, else the top-level `<key>` (`default:` wins per key, §L L10). It runs after `extend_all` and `resolve_refs`, so a key a job got through `extends` is kept.
   - `pub(crate) fn children(config: &Map) -> Vec<String>`: for each job, `trigger.include` given as a string, a list of strings or `{local}`, or a map `{local}`, as written.
 
   RED (unit, structure.rs):
   - `default_fills_missing_image`;
+  - `trigger_job_takes_no_default` (M5: a `deploy: {trigger: {include: x.yml}}` job with a top-level default image gets none; Planted: apply to trigger jobs → red);
+  - `default_null_image_takes_default` (L3: `image:` null takes the default);
   - `default_not_over_job_or_extends_key`;
   - `inherit_default_false_and_list`;
   - `top_level_image_is_default`;
@@ -357,9 +411,10 @@ Acceptance:
 - [ ] V1b.T18: definitions and job scopes (V §6.3 steps 2–3, VD27; D294, D307, D309; §F.6). In `vars.rs`:
   - `Binding::{Def(DefId), Unreadable(Skip)}`.
   - `Defs` (one `DefId` per (file, span.start, name); `Definition.scope` from `top` by D309; `frozen` upgraded to `Some` if any pipeline freezes it; the value `Rc<Scalar>` is kept).
-  - `pub(crate) fn read_binding(name: &str, v: &Value, defs: &mut Defs, frozen: &dyn Fn(&Scalar, &str) -> Option<Skip>) -> Binding` (D294 extension point): a non-null scalar → Def; `Broken(s)` → Unreadable(s); anything else → `Unreadable($X has no string value)` (unknown-value).
-  - `pub(crate) fn global_bindings(config: &Map, …) -> BTreeMap<String, Binding>`.
-  - `pub(crate) fn job_scope(name: &str, written: Option<&Map>, job: &Map, global: &BTreeMap<String, Binding>, defs: &mut Defs, frozen) -> Scope { vars, failed }`:
+  - `pub(crate) fn read_binding(name: &str, v: &Value, defs: &mut Defs, ctx: &ScopeCtx) -> Binding` (D294 extension point): a non-null scalar → Def; `Broken(s)` → Unreadable(s); anything else → `Unreadable($X has no string value)` (unknown-value).
+  - `pub(crate) fn global_bindings(config: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> Globals`, with `pub(crate) struct Globals { vars: BTreeMap<String, Binding>, failed: Option<Skip> }`. L5: a `Broken` top-level `variables:` sets `failed` (every job scope then fails with it); a non-map one gives no bindings and no failure.
+- `pub(crate) struct ScopeCtx<'a> { pub frozen: &'a dyn Fn(&Scalar, &str) -> Option<Skip>, pub display: &'a dyn Fn(FileId) -> String }` (M1c, D294 (c)): the one argument that carries the conditional freeze (row 42) and the `f:l` display of row 25 (`$X is set by rules:variables (f:l)`), so V1c adds fields, not parameters.
+  - `pub(crate) fn job_scope(name: &str, written: Option<&Map>, job: &Map, global: &Globals, defs: &mut Defs, ctx: &ScopeCtx) -> Scope { vars, failed }` (`failed` starts as `global.failed`):
     - `inherit(job, "variables")` filters `global`;
     - a `job.variables` map overrides by key;
     - null or absent → nothing;
@@ -373,17 +428,18 @@ Acceptance:
   - `empty_job_variables_fails_scope`;
   - `non_string_value_unreadable`;
   - `def_ids_per_site_and_name`;
-  - `def_scope_strings` (D309).
+  - `def_scope_strings` (D309);
+  - `global_variables_broken_fails_every_scope` and `global_variables_non_map_no_bindings` (L5).
 
   Stub: empty scope. Planted: global wins over job → `job_overrides_global` red (V §10 planted "top-level wins over job"). Size ≈ 45.
   files: crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn job_scope(' crates/pin-gitlab-ci/src/vars.rs && grep -q 'pub(crate) fn read_binding(' crates/pin-gitlab-ci/src/vars.rs && grep -q 'fn empty_job_variables_fails_scope' crates/pin-gitlab-ci/src/vars.rs` · depends: Join 1
-- [ ] V1b.T19: `compose` (V §5.1 parts, §6.4 recursion, row 15/47 texts; D294, D313; §F.6). `pub struct Env<'a> { pub computed: &'a Computed, pub orphan: Option<&'a str> }` and `pub(crate) fn compose(at: &Scalar, scope: &Scope, defs: &Defs, env: &Env) -> Result<Composed, Failed>`, with the use site lexed with `percent = false` and definitions with `true`:
+- [ ] V1b.T19: `compose` (V §5.1 parts, §6.4 recursion, row 15/47 texts; D294, D313; §F.6). `pub struct Env<'a> { pub computed: &'a Computed, pub orphan: Option<&'a str> }` with `Env::new(computed)` (M1d; tests never use a struct literal), and `pub(crate) fn compose(at: &Scalar, scope: &Scope, defs: &Defs, env: &Env) -> Result<Composed, Failed>`, with the use site lexed with `percent = false` and definitions with `true`:
   - Lit → `Part::Literal { at: site, range, text }` (the range indexes the decoded value);
   - Var → a `Def` gives `Part::Var { def, parts }` (recursive);
   - `Unreadable(s)` → fail with `s`;
   - not in the scope → `computed`: `Ok(v)` gives `Part::Computed`, `Err(s)` fails;
   - otherwise undefined: with `env.orphan == Some(f)` → `$X is not defined in <f> or its includes (no file in this repository includes <f>)`, else `$X is not defined in the CI files (a settings, group, instance or run-time variable)` (unknown-value);
-  - `Unsupported(r)` → `unsupported expansion <tok>` (policy);
+  - `Unsupported(r)` → `unsupported_text(tok)` (policy; M1a: one `fn unsupported_text(tok: &str) -> Skip` holds the texts, and rows 30–32 extend it);
   - composition continues after the first failure, so `Failed.defs` holds every definition read before and after it (VD37); the first reason wins; `as_seen: None`.
 
   RED (unit, vars.rs):
@@ -397,17 +453,19 @@ Acceptance:
   Stub: `Ok(Composed::default())`. Planted: stop at the first failure → `compose_failed_collects_all_defs` red. Size ≈ 40.
   files: crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn compose(at: &Scalar, scope: &Scope, defs: &Defs, env: &Env) -> Result<Composed, Failed>' crates/pin-gitlab-ci/src/vars.rs && grep -q 'fn compose_failed_collects_all_defs' crates/pin-gitlab-ci/src/vars.rs` · depends: T18
 - [ ] V1b.T20: cycles and gate precedence (row 20; VD5, VD37; D307; §F.6).
-  - `compose` keeps a name stack: a name already on it → `variable cycle: $A -> $B -> $A` (the path from the name's first position; unknown-value), and no recursion.
+  - `compose` keeps a name stack: a name already on it → `variable cycle: $A -> $B -> $A` (the path from the name's first position; policy, N6), and no recursion.
+  - M6 (D316): `expand` counts the parts and text bytes it builds in its state; past 10 000 parts or 64 KiB it fails with `variable expansion too large` (unknown-value) and stops recursing.
   - `pub(crate) fn finish(value: Result<Composed, Failed>, gates: [Option<&Skip>; 3]) -> Result<Composed, Failed>`: the first `Some` gate (pipeline incomplete, then `extends`, then scope) replaces the outcome with `Failed { reason: gate, defs: composed.defs() or failed.defs, as_seen: None }`.
 
   RED (unit, vars.rs):
-  - `cycle_two`: `A: $B`, `B: $A`, `$A` → `variable cycle: $A -> $B -> $A`;
+  - `cycle_two`: `A: $B`, `B: $A`, `$A` → `variable cycle: $A -> $B -> $A` (class `policy`, N6);
   - `cycle_self`;
   - `cycle_deep_path`: `$X` with `X: $A`, A→B→A → `$A -> $B -> $A`;
-  - `finish_precedence_keeps_defs`.
+  - `finish_precedence_keeps_defs`;
+  - `compose_budget` (M6): a 16-level doubling chain (65 536 leaves) → `variable expansion too large`; a 40-level chain returns at once. Planted: no budget → the 16-level case composes `Ok` (red, no hang).
 
-  Stub: T19's `compose` already keeps the name stack and stops on a repeated name with an empty-text skip, so a cycle never overflows; T20's RED fails on the text and the path. Planted: a reversed cycle path → `cycle_two` red. Size ≈ 20.
-  files: crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'variable cycle: ' crates/pin-gitlab-ci/src/vars.rs && grep -q 'pub(crate) fn finish(' crates/pin-gitlab-ci/src/vars.rs && grep -q 'fn cycle_deep_path' crates/pin-gitlab-ci/src/vars.rs` · depends: T19
+  Stub: T19's `compose` already keeps the name stack and stops on a repeated name with an empty-text skip, so a cycle never overflows; T20's RED fails on the text and the path. Planted: a reversed cycle path → `cycle_two` red. Size ≈ 35.
+  files: crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'variable cycle: ' crates/pin-gitlab-ci/src/vars.rs && grep -q 'pub(crate) fn finish(' crates/pin-gitlab-ci/src/vars.rs && grep -q 'fn cycle_deep_path' crates/pin-gitlab-ci/src/vars.rs && grep -q 'fn compose_budget' crates/pin-gitlab-ci/src/vars.rs` · depends: T19
 
 **Join 2** (orchestrator): merge `v1b-d`, `v1b-e` and `v1b-f` into `v1b`, run GATE and DRIFT, then remove the lane worktrees and branches.
 
@@ -421,7 +479,7 @@ Acceptance:
 
   Output: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/checkpoint-review.md` (not committed). Findings are fixed or routed to T22–T28 before T22, and the commit is `--allow-empty` with the verdict.
   files: none · verify: GATE && DRIFT · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/checkpoint-review.md` · depends: Join 2
-- [ ] V1b.T22: job targets (V §5.1 Use, §6.2; D298; §F.8). In `pipeline/uses.rs`: `pub(crate) fn job_targets(job: &Map) -> Vec<(&'static str, Rc<Scalar>)>` returns the job's scalars whose value contains `$`:
+- [ ] V1b.T22: job targets (V §5.1 Use, §6.2; D298; §F.8). In `pipeline/uses.rs`: `pub(crate) fn job_targets(job: &Map) -> Vec<(&'static str, Rc<Scalar>)>` returns the job's scalars whose value contains `$` (none for a map with a `trigger` key, M5):
   - `image` as a scalar, or `image.name` → `IMAGE`;
   - `services[i]` as a scalar, or `services[i].name` → `SERVICE`;
   - in that order.
@@ -429,14 +487,15 @@ Acceptance:
   RED (unit, uses.rs):
   - `image_forms`;
   - `services_forms`;
-  - `literal_images_are_not_uses` (no `$` → none, VD14).
+  - `literal_images_are_not_uses` (no `$` → none, VD14);
+  - `trigger_job_has_no_uses` (M5: `deploy: {trigger: {include: x.yml}, image: $X}` → none).
 
   Stub: `vec![]`. Planted: skip `services[i].name` → `services_forms` red. Size ≈ 25.
   files: crates/pin-gitlab-ci/src/pipeline/uses.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn job_targets(job: &Map)' crates/pin-gitlab-ci/src/pipeline/uses.rs && grep -q 'fn services_forms' crates/pin-gitlab-ci/src/pipeline/uses.rs` · depends: T21
 - [ ] V1b.T23: `evaluate` for `.gitlab-ci.yml` and its includes: §6.8 rows 1–12, 20, 26–29 (D295, D307, D309; §F.8; §G.2). In `pipeline/mod.rs`:
   - `pub struct Inputs { pub computed: Computed }` (Default) and `pub enum Target { Image }`;
   - `pub struct Evaluated { pub roots: Vec<Root>, pub project: Project<Target> }` (Default);
-  - `pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated` runs §F.8 steps 1–6 for the Main root only: merge, `extend_all`, `resolve_refs`, `apply_default`, global bindings, then per job its scope and `job_targets` → `Use { kind, at, context: "job <name>", value: finish(compose, [broken, extends error, scope.failed]), explicit: false, target: Target::Image }`;
+  - `pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated` runs §F.8 steps 1–6 for the Main root only: merge, `extend_all`, `resolve_refs`, `apply_default`, global bindings, then per job its scope and `job_targets` → `Use { kind, at, context: "job <name>", value: finish(compose, [broken, pipeline error (D315), scope.failed]), explicit: false, target: Target::Image }`;
   - `project.defs` = `Defs` in id order; `occurrences` and `claimed` stay empty (V1d).
 
   New test file `crates/pin-gitlab-ci/tests/pipeline.rs` with `render`/`frozen` (§F.10). RED (pipeline unit): `row01_top_level_definition_job_use`, `row02_already_pinned_variable`, `row03_job_shadows_top_level`, `row04_definition_in_local_include` (both directions), `row05_later_include_and_root_win`, `row06_extends_chain`, `row07_variables_null_drops_base`, `row08_reference_variable`, `row09_anchor_merge_key`, `row10_default_image`, `row11_chain_tail`, `row12_use_site_literal`, `row20_cycle`, `row26_inherit_variables`, `row27_empty_job_variables`, `row28_extends_errors`, `row29_unknown_reference`, each with exactly §G.2's input and expected lines.
@@ -449,8 +508,8 @@ Acceptance:
   Size ≈ 45.
   files: crates/pin-gitlab-ci/src/pipeline/mod.rs, crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated' crates/pin-gitlab-ci/src/pipeline/mod.rs && for t in row01_ row02_ row03_ row04_ row05_ row06_ row07_ row08_ row09_ row10_ row11_ row12_ row20_ row26_ row27_ row28_ row29_; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T22
 - [ ] V1b.T24: all roots, unreadable includes, conditional freezing: rows 40, 41, 42, 46, 47 (V §6.1, §6.6, §7, VD3–VD6, VD42, VD51; D300–D303, D313; §F.8).
-  - `evaluate` runs every root: `edges` and `primary_roots` (T14), then the children queue before the primary queue (D303). A root's `children` are normalised and queued as Child, and each rel is evaluated once (first kind wins).
-  - `broken` = the first `Unfollowable` rendered by §F.4: local `include <label> cannot be followed (<msg>)`, external `include <label> is not followed in this version` (follow). `Cause::Var(x)` takes the §6.6 text by D313, chosen after the merge.
+  - `evaluate` runs every root: `edges` and `primary_roots` (T14), then the children queue before the primary queue (D303). Pre-pass (L9, D303): before classifying, the trigger children of every primary root are computed transitively (uses discarded); a walked file so triggered is a Child, never an Orphan, whatever the sort order. A root's `children` are normalised and queued as Child, and each rel is evaluated once (first kind wins).
+  - `broken` = `render` (T12) of the first `Unfollowable`: local `include <label> cannot be followed (<msg>)`, external `include <label> is not followed in this version` (follow). `Cause::Var(x)` takes the §6.6 text by D313, chosen after the merge.
   - `frozen` = `$X is defined in a conditionally included file (<f>)` (frozen) when the def's file is in `Pipeline::conditional`.
   - `Env::orphan` = the display of an Orphan root.
 
@@ -461,22 +520,22 @@ Acceptance:
   - `row46_orphan_defined`;
   - `row47_orphan_undefined`;
   - `external_include_not_followed` (`template:` and `component`);
-  - `child_pipeline_is_root` (`trigger: include: child.yml` → a Child root, its own scope);
-  - `roots_order_and_kinds`.
+  - `child_pipeline_is_root` (`trigger: include: child.yml` → a Child root, its own scope; the fixture per G.2: the parent defines no name the child reads, M4);
+  - `roots_order_and_kinds`, `child_of_orphan_is_child` (L9: `a-child.yml` triggered by the Orphan `z-parent.yml` is a Child), `vd3_main_not_run` (§8: `.gitlab-ci.yml` as a `repo` file still gives its job a use).
 
   Stub: Main only (as T23). Planted:
   - orphan text replaced by the row 15 text → `row47_orphan_undefined` red;
   - conditional not transitive → `row42_conditional_include_frozen` red (its nested variant).
 
   Size ≈ 45.
-  files: crates/pin-gitlab-ci/src/pipeline/mod.rs, crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `for t in row40_ row41_ row42_ row46_ row47_ external_include_not_followed child_pipeline_is_root roots_order_and_kinds; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done && grep -q 'is not followed in this version' crates/pin-gitlab-ci/src/pipeline/mod.rs` · depends: T23
+  files: crates/pin-gitlab-ci/src/pipeline/mod.rs, crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `for t in row40_ row41_ row42_ row46_ row47_ external_include_not_followed child_pipeline_is_root roots_order_and_kinds; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done && grep -q 'is not followed in this version' crates/pin-gitlab-ci/src/pipeline/include.rs` · depends: T23
 - [ ] V1b.T25: uses in their own scope (VD12) and the claim property (V §6.2 last bullet, §5.4 claim invariant; D308, D314; §E P-claim, P-site). The per-file target shapes count once per pipeline:
   - `discover::image_kind` becomes `pub(crate)` (DISC0's one line).
   - `pub(crate) fn file_targets(m: &FileModel) -> Vec<(&'static str, Rc<Scalar>)>`: every scalar of every document with a non-empty span, `image_kind(&s.path)` set and `$` in the value.
   - Each target that no job use of the pipeline has at the same (file, span.start) becomes one use:
-    - in the config document: context = the written scope of `top` (D309); scope = `job_scope` of the top-level key when it is a job-like key of the extended config (with its `extends` error), else the global bindings;
+    - in the config document: context = the written scope of `top` (D309); scope = `job_scope` of the top-level key when it is a job-like key of the extended config (gated like the job uses, D315), else the global bindings;
     - in another document: `Err(document <n> of <f> is not read by GitLab)` (policy), context `document <n>`.
-  - Remove both build-up `allow(dead_code)` lines (D314).
+  - Remove both build-up `allow(dead_code)` lines (D314). L6: fields kept for V1c/V1d that no V1b code reads (for example `Scalar.style`, `FileModel.in_run`) get a targeted `#[allow(dead_code)] // V1c/V1d: <reason>` in value.rs, load.rs, include.rs or vars.rs, each listed in the commit body.
 
   RED:
   - `hidden_template_own_scope` (pipeline unit: `.tpl: image: $IMG` with a top-level IMG → `hidden job .tpl image: ok`; with its own `variables` → its own);
@@ -485,8 +544,8 @@ Acceptance:
   - `claim_covers_every_dollar_target` (P-claim, over every `crates/pin-gitlab-ci/tests/fixtures/*.yml` as its own walked file: ∀ `PinTarget::Image` from `discover` with `$` in the value ∃ a use with the same file, line and `span.start`);
   - `literal_leaves_are_verbatim` (P-site: ∀ uses, ∀ `Part::Literal` leaves with `verbatim = Some(v)`, `&text[v][range] == text`).
 
-  Stub: no own-scope uses. Planted: skip hidden keys → `claim_covers_every_dollar_target` red (needs a `$` target in a hidden template among the fixtures; if none exists, the test adds an inline case and says so). Size ≈ 40.
-  files: crates/pin-gitlab-ci/src/pipeline/{mod.rs, uses.rs}, crates/pin-gitlab-ci/src/vars.rs (the allow line only), crates/pin-gitlab-ci/src/discover.rs (one line), crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 && DISC0 · check: `grep -q 'pub(crate) fn file_targets(' crates/pin-gitlab-ci/src/pipeline/uses.rs && grep -q 'fn claim_covers_every_dollar_target' crates/pin-gitlab-ci/tests/pipeline.rs && grep -q 'fn literal_leaves_are_verbatim' crates/pin-gitlab-ci/tests/pipeline.rs && ! grep -q 'allow(dead_code)' crates/pin-gitlab-ci/src/pipeline/mod.rs crates/pin-gitlab-ci/src/vars.rs` · depends: T24
+  Stub: no own-scope uses. Planted: skip hidden keys → `hidden_template_own_scope` red. N8: measured, no fixture has a `$` target under a hidden key, so the inline case `hidden_template_own_scope` is the required RED here, not a fallback; `claim_covers_every_dollar_target` stays the fixture-wide property. Size ≈ 40.
+  files: crates/pin-gitlab-ci/src/pipeline/{mod.rs, uses.rs}, crates/pin-gitlab-ci/src/vars.rs (the allow line only), crates/pin-gitlab-ci/src/{value.rs, load.rs, include.rs} (targeted allows only, L6), crates/pin-gitlab-ci/src/discover.rs (one line), crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 && DISC0 · check: `grep -q 'pub(crate) fn file_targets(' crates/pin-gitlab-ci/src/pipeline/uses.rs && grep -q 'fn claim_covers_every_dollar_target' crates/pin-gitlab-ci/tests/pipeline.rs && grep -q 'fn literal_leaves_are_verbatim' crates/pin-gitlab-ci/tests/pipeline.rs && ! grep -q 'cfg_attr(not(test), allow(dead_code))' crates/pin-gitlab-ci/src/pipeline/mod.rs crates/pin-gitlab-ci/src/vars.rs` · depends: T24
 
 ### Join — acceptance, final review, close-out (on `v1b`)
 
@@ -501,9 +560,9 @@ Acceptance:
   - the V1a close-out's L5 and N2 bullets get "(closed by V1b.T1 / V1b.T5)".
 
   V spec `docs/superpowers/specs/2026-11-12-variable-resolution-design.md`:
-  - §6.1 and §6.2 get "As built (V1b, D29x…)" paragraphs (Psych merge keys, include cycle and budget, glob per [G2], extends and `!reference` texts, unread documents, external includes until V1e-1);
+  - §6.1 and §6.2 get "As built (V1b, D29x…)" paragraphs (Psych merge keys, include cycle and budget, glob per [G2], extends and `!reference` texts, unread documents, external includes until V1e-1, the header rule of D317, the whole-pipeline gate of D315 and the expansion budget of D316);
   - §10's pipeline-unit row gets "(as built: inline `MemFiles`, D310)";
-  - §15.1 row 8 gets **Built** (branch `v1b`, D294–D314) and the core list of D294; row 9 gets "extends V1b's `vars` core (D294): …".
+  - §15.1 row 8 gets **Built** (branch `v1b`, D294–D314) and the core list of D294; row 9 gets "extends V1b's `vars` core (D294): …" (its S-scenario wording waits for L11: main or owner decides).
 
   Docs only.
   files: the two spec files · verify: `git diff --stat` shows only the two spec files · check: `grep -q '^| D294 ' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md && grep -q '^| D314 ' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md && grep -q 'V1b close-out' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md && grep -q '| 8 | V1b .*\*\*Built\*\*' docs/superpowers/specs/2026-11-12-variable-resolution-design.md && grep -q 'As built (V1b' docs/superpowers/specs/2026-11-12-variable-resolution-design.md` · depends: T27
@@ -577,17 +636,17 @@ No `Cargo.toml` changes.
 | F | T18–T20 | vars.rs |
 | serial | T22–T25 | pipeline/uses.rs, mod.rs; tests/pipeline.rs; discover.rs (1 line); vars.rs (the allow line) |
 
-Lanes B and F both write vars.rs, but in different forks (B is merged at Join 1, before F starts). The skeleton of T2 declares every submodule, so no lane touches `mod.rs` or `lib.rs`.
+Lanes B and F both write vars.rs, but in different forks (B is merged at Join 1, before F starts). The skeleton of T2 declares every submodule, so no lane touches `mod.rs` or `lib.rs`. Lanes D–F never edit value.rs (L8; the test helper `parse_map` is T6's).
 
 #### B.4 T1: compact drift re-record at BASE (procedure; D311)
 
 - **R1.** On `v1b`, write the new drift.rs (§F.9; `line_diff_roundtrip` and `line_diff_format` red first, then green).
 - **R2.** `git worktree add --detach .worktrees/v1b-base "$B0"` (B0 = `159097a`).
-- **R3.** Copy `crates/pin-toolkit/tests/drift.rs` into the BASE worktree. The helpers it uses (`crates/pin-toolkit/tests/support/mod.rs`, `crates/pin-gitlab-ci/tests/common/`) are unchanged since BASE. Prove it with `git diff --quiet "$B0" HEAD -- crates/pin-toolkit/tests/support crates/pin-gitlab-ci/tests/common` (measured: only new test files were added since BASE). If that fails, stop and report.
+- **R3.** Copy `crates/pin-toolkit/tests/drift.rs` into the BASE worktree. The helpers it uses (`crates/pin-toolkit/tests/support/mod.rs`, `crates/pin-gitlab-ci/tests/common/`) are unchanged since BASE. Prove it with `git diff --quiet "$B0" HEAD -- crates/pin-toolkit/tests/support crates/pin-gitlab-ci/tests/common crates/pin-gitlab-ci/tests/fixtures/ci-e2e.yml crates/pin-gitlab-ci/tests/fixtures/ci-anchors.yml crates/pin-gitlab-ci/tests/fixtures/ci-update.yml crates/pin-helm/tests/fixtures/maps.yaml crates/pin-helm/tests/fixtures/strings.yaml Cargo.lock` (measured: only new test files were added since BASE). If that fails, stop and report.
 - **R4.** In the BASE worktree (its own `target/`, Cargo env as above): `INSTA_UPDATE=always cargo test -p pin-toolkit --test drift` once, then `INSTA_UPDATE=no` twice, green, with no `.snap.new`. **If it does not compile at BASE, stop and report to the orchestrator** (main's condition). Do not adapt the BASE code.
 - **R5.** Copy the 13 recorded `crates/pin-toolkit/tests/snapshots/drift__*.snap` into `v1b`. `git rm` the 4 `drift__check__*` and the 6 `drift__*__v1.snap`.
 - **R6.** `git worktree remove --force .worktrees/v1b-base`.
-- **R7.** At `v1b` HEAD (V1a's code), DRIFT is green twice with no `.snap.new`. That proves V1a's tip ≡ BASE under the compact harness. Commit drift.rs and the snapshots only, as `V1b.T1: compact drift harness recorded at BASE`.
+- **R7.** At `v1b` HEAD (V1a's code), DRIFT is green twice with no `.snap.new`. That proves V1a's tip ≡ BASE under the compact harness. Commit drift.rs and the snapshots only, as `V1b.T1: compact drift harness recorded at BASE`. N7: recording at `$B` in the same commit was weighed and rejected; A4 keeps BASE.
 
 **Zero coverage loss.** The old record held, per (mode, format, verbosity): `exit`, the redacted stdout, the redacted stderr, and per file `unchanged`, or `changed` with the full new text. The new record holds the same `exit`, stdout and stderr verbatim. Per changed file it holds `line_diff(visible(before), visible(now))`, and the test asserts that `apply_diff` reconstructs `visible(now)` from the corpus input. So the old files section is a function of the new record. check is not snapshotted, but the test asserts it byte-equal to dry-run, which is snapshotted. The v1 record is snapshotted as a diff over v0, and the test asserts that it reconstructs v1. `drift__debug_policy` is unchanged. Every byte the old snapshots constrained is still constrained, and a regression in any of them still fails DRIFT. Expected size: ≈ 12 000 lines instead of 50 329 (pin/update json ≈ 2 900 each, dry-run json ≈ 4 259, human ≤ 700, v1 diffs ≤ 40 each).
 
@@ -595,37 +654,42 @@ Lanes B and F both write vars.rs, but in different forks (B is merged at Join 1,
 
 | # | Choice | Rationale | Rejected alternative, why |
 |---|---|---|---|
-| D294 | **V1b/V1c boundary (`vars` core).** V1b builds: (1) §6.3 step 2 (top-level `variables:` after the include merge; `inherit:variables` false or list) and step 3 (job `variables:` after `extends` and `!reference`, job wins by key; `variables: null` drops; `variables: {}` → the VD27 scope skip); (2) a binding reader `read_binding` that turns a non-null scalar into a `Definition` and anything else into `Unreadable($X has no string value)`; (3) the lexer: `$NAME` and `${NAME}` in every sink, `%NAME%` in definition values, NAME = `[A-Za-z0-9_]+`, every other `$` form one `Unsupported` token reported as `unsupported expansion <tok>`; (4) `compose`: recursive `Part::Var`, cycles, a name missing from the scope looked up in `Computed`, then the undefined texts of rows 15 and 47; (5) include-path expansion against `Computed` only (§6.6 texts). **V1c only adds:** entries in `Computed` and its fallback for run-time `CI_*`/`GITLAB_*` names (§6.5, VD60, VD72), built from `ProjectEnv`; `Unreadable` bindings for §6.3 steps 4–5 (rules:variables, matrix); `read_binding` arms for the hash form (`value:`, `expand: false`, `options:`), typed plain scalars (VD28) and block or multi-line values (frozen); `Unsupported` texts of rows 31–32 (row 30's text is already the generic one); include-entry uses (rows 37–39) and image-paths uses (row 48) as new `Target` variants and `Inputs` fields. Signatures that V1c keeps: `Computed::get -> Option<&Result<String, Skip>>`, `Inputs` (a struct with `Default`), `Target` (an enum), `read_binding`, `compose` | rows 1, 3, 11, 12, 20, 26 and 27 are V1b's (V §15.1 row 8) and need compositions. Extension points with the final shapes mean V1c adds arms and fields and rewrites nothing (main A1) | Building all of §6.3–§6.6 now (pulls V1c's rows and `ProjectEnv` into V1b); stubbing compositions (rows 1–12 could not be tested) |
+| D294 | **V1b/V1c boundary (`vars` core).** V1b builds: (1) §6.3 step 2 (top-level `variables:` after the include merge; `inherit:variables` false or list) and step 3 (job `variables:` after `extends` and `!reference`, job wins by key; `variables: null` drops; `variables: {}` → the VD27 scope skip); (2) a binding reader `read_binding` that turns a non-null scalar into a `Definition` and anything else into `Unreadable($X has no string value)`; (3) the lexer: `$NAME` and `${NAME}` in every sink, `%NAME%` in definition values, NAME = `[A-Za-z0-9_]+`, every other `$` form one `Unsupported` token reported as `unsupported expansion <tok>`; (4) `compose`: recursive `Part::Var`, cycles, a name missing from the scope looked up in `Computed`, then the undefined texts of rows 15 and 47; (5) include-path expansion against `Computed` only (§6.6 texts). **V1c only adds:** entries in `Computed` and its fallback for run-time `CI_*`/`GITLAB_*` names (§6.5, VD60, VD72), built from `ProjectEnv`; `Unreadable` bindings for §6.3 steps 4–5 (rules:variables, matrix); `read_binding` arms for the hash form (`value:`, `expand: false`, `options:`), typed plain scalars (VD28) and block or multi-line values (frozen); `Unsupported` texts of rows 31–32 (row 30's text is already the generic one); include-entry uses (rows 37–39) and image-paths uses (row 48) as new `Target` variants and `Inputs` fields. Signatures that V1c keeps: `Computed::get(&self, name) -> Option<Result<String, Skip>>` (owned, M1; V1c adds a `run_time` switch), `Inputs` (a struct with `Default`), `Target` (an enum), `read_binding(…, ctx: &ScopeCtx)`, `compose(…, env: &Env)`, `Env::new`. Named hooks, none built here: (a) `unsupported_text(tok) -> Skip` (rows 30–32); (b) a `Binding::Raw(DefId)` arm, or a flag on `Def`, that `compose` honours without lexing (row 22, `expand: false`); (c) `ScopeCtx { frozen, display }` (rows 25, 42); (d) `Env::new(&Computed)` with the fields V1c extends (the include sink for rows 37–38: `percent` and the §6.6 texts); (e) the row-13 tail check runs after `finish`, in `evaluate` | rows 1, 3, 11, 12, 20, 26 and 27 are V1b's (V §15.1 row 8) and need compositions. Extension points with the final shapes mean V1c adds arms and fields and rewrites nothing (main A1) | Building all of §6.3–§6.6 now (pulls V1c's rows and `ProjectEnv` into V1b); stubbing compositions (rows 1–12 could not be tested) |
 | D295 | **Nothing is wired.** No `Plugin::project`, no `ProjectEnv`, no FS-backed `ProjectFiles`. `run_project`, the toolkit and helm are untouched (WIRE0). V1b is not user-visible: zero drift, DRIFT and SNAP0 stay gates, no README task | D290 leaves the pass hooks and `DynPlugin` to V1d. The model has no consumer before V1d's grouping and rows (main A2) | Calling `evaluate` from `run_project` and discarding the result (cost and risk for no output) |
 | D296 | `pin_core::files`: `ProjectFile { id, rel, display, in_run, text }` (§5.3 without `external`) and `ProjectFiles { run_files, get, glob }`, re-exported from `plugin`. `include_glob(pattern) -> Regex` implements GitLab's conversion ([G2]) once for every implementation. `MemFiles` (test-support) is the in-memory implementation, with ignored and unreadable files. V1e-1 adds `external` (a field and a trait method with a default); V1d builds the FS implementation (§L L1) | the model needs on-demand reads and globs, and the trait is §5.3's. One glob function keeps the test double and the future FS implementation equal | Defining the trait in pin-gitlab-ci (§5.3 puts it in pin-core, and helm will need it); globset (other `*` semantics, and a new dependency for pin-core) |
 | D297 | `Site::new(file, text, line, span, value, comment_ok)` in origin: `verbatim` = the inner range (without quotes) when the token is one line, non-empty and `text[inner] == value`. `comment_ok` = discover's line rule (discover.rs l.274), computed from the tree's scalar and alias spans | §5.2's definition of `verbatim`, applied once in a pure place. The same comment rule as today's per-file targets | A constructor taking `&ScalarRef` (would make the ungated origin depend on `yaml`) |
 | D298 | Merged-tree representation (V §15 leaves it to the builder): `Value::{Scalar(Rc<Scalar>), Map(Rc<Map>), Seq(Rc<Vec<Value>>), Reference(Rc<Vec<String>>), Broken(Rc<Skip>), Opaque}`. `Scalar { site, value, style, null, top, doc }`. `Map` is ordered, with unique keys (first position, last value). Aliases share `Rc`s, so every scalar keeps its `Site` | V §6.1's requirement that the merged tree keep every scalar's `Site`. `Rc` sharing keeps aliases linear (§K R4). `Broken` carries a `!reference` failure to exactly the uses that read it | Re-using `yaml::Tree` with an overlay (merge and extends need owned, re-combinable values); `IndexMap` (a new dependency) |
 | D299 | YAML merge keys and duplicate keys follow Psych ([G6]): `<<` with a map or alias overwrites earlier keys and is overwritten by later ones (positional); `<<` with a sequence lets earlier items win; any other `<<` value is a literal key; a duplicate key keeps its first position and takes the last value | GitLab loads CI YAML with Psych, so GitLab's semantics are Psych's, not the YAML spec's "explicit keys win" | The YAML 1.1 merge-key spec (differs from what GitLab does) |
-| D300 | **Includes** ([G1], [G2]): the forms of §F.4. Nested includes are merged first and later includes win; the root is merged last; maps deep-merge and the rest is replaced. Every occurrence of a twice-included file is merged (the last wins). A file already on the DFS stack is `include cycle`, because GitLab rejects loops ([G1]). More than 150 include occurrences is `more than 150 includes`. A local path is stripped of one leading `/`, `.` and empty segments are dropped, and `..` is `outside the repository`. A glob uses `include_glob`, results sorted, and no match is `no file matches`. A load failure gives `not found`, the read message or the parse message. An empty config is `empty file`, a non-map config is `not a mapping`, and an unknown entry is `not a valid include entry`. All of these render as `include <label> cannot be followed (<msg>)` with class `follow`; `<label>` is the path as written (a glob's matched rel) | V §6.1's merge order and unreadable-include rule (VD5), with GitLab's documented behaviour for duplicates and loops. The budget bounds diamond-shaped include graphs | Deduplicating includes (same values but different positions); following a cycle once (GitLab rejects the pipeline) |
+| D300 | **Includes** ([G1], [G2]): the forms of §F.4. Nested includes are merged first and later includes win; the root is merged last; maps deep-merge and the rest is replaced. Every occurrence of a twice-included file is merged (the last wins). A file already on the DFS stack is `include cycle`, because GitLab rejects loops ([G1]). More than 150 include occurrences is `more than 150 includes`. A local path is stripped of one leading `/`, `.` and empty segments are dropped, and `..` is `outside the repository`. A glob's matches drop the including local file (M3, [G8]). `.` and empty segments are followed (N5: lenient; GitLab looks them up verbatim and fails, so the pipeline is rejected either way). A glob uses `include_glob`, results sorted, and no match is `no file matches`. A load failure gives `not found`, the read message or the parse message. An empty config is `empty file`, a non-map config is `not a mapping`, and an unknown entry is `not a valid include entry`. All of these render as `include <label> cannot be followed (<msg>)` with class `follow`; `<label>` is the path as written (a glob's matched rel) | V §6.1's merge order and unreadable-include rule (VD5), with GitLab's documented behaviour for duplicates and loops. The budget bounds diamond-shaped include graphs | Deduplicating includes (same values but different positions); following a cycle once (GitLab rejects the pipeline) |
 | D301 | External includes (`project`, `component`, `remote`, `template`, a URL string) make the pipeline incomplete with `include <label> is not followed in this version` (class `follow`; VD42 labels). V1e-1 replaces this for `project` and `component` with following | an unseen file may define or read any name (VD5). The skip is the safe outcome until V1e-1 (main A3) | Ignoring them until V1e-1 (unsafe compositions in the model V1d will consume) |
 | D302 | A file reached through a conditional entry (`rules:`) is conditional, and so is everything it includes, transitively. A file that is conditional in any pipeline freezes its definitions: `$X is defined in a conditionally included file (<f>)` (class `frozen`) | VD6: presence depends on run-time rules, and a nested include is present only if its includer is | Freezing only direct entries (a nested definition would look certain) |
-| D303 | **Roots** (V §6.1, VD3, VD4). G = include edges from walked ∪ `.gitlab-ci.yml` ∪ files reached from them. Primary roots, in order: `.gitlab-ci.yml` (Main, also when not walked); walked files with in-degree 0, sorted (Orphan); then, repeatedly, the lowest unreached walked file (Cycle). Trigger children (`trigger: include:` local targets of the extended jobs) are queued as Child and processed before the next primary root; each rel is evaluated once and the first kind wins | the spec's definition, made deterministic. Children first, so a walked child pipeline is a Child, not an Orphan | Children as separate graph nodes (the spec keeps `trigger` edges out of G) |
-| D304 | **`extends`** ([G3], [G4]): after the include merge; bases deep-merged in order, then the job. The checks, in [G4]'s order: `extends: <b> is not defined`, `extends: <b> is not a mapping`, `extends: nesting too deep (more than 11 levels)` (an entry with its own `extends` and more than 10 ancestors, so at most 11 hops), `extends: circular dependency (<k> -> … -> <k>)`. Every use of the job (or hidden key) is skipped with that text (class `policy`) | GitLab's own algorithm and limits, scoped per job as V §6.2 says (§L L2) | GitLab's whole-pipeline rejection (V §6.2 scopes it per job) |
-| D305 | **`!reference`** ([G3], [G5]): after `extends`, `dig` on the extended config, resolved recursively. `!reference: <p> not found` (a miss, a non-map step or a null value), `… is not valid`, `… is part of a circular chain`, `… nests more than 10 levels` (V §6.2's limit; [G5] itself has only the circular check). The failure becomes `Value::Broken` in place, so only uses that read it fail. The walk is memoised by `Rc` pointer (class `policy`; `<p>` printed `[.a, b, C]`) | GitLab's resolver order and miss rules; V §6.2's "for uses that need it" | Resolving before `extends` (GitLab resolves after) |
-| D306 | **`default:`** ([G7]): after `extends` and `!reference`, a job without `image`/`services` takes `default.<key>`, else the deprecated top-level `<key>`, unless `inherit:default` is `false` or a list without the key. `default:` wins per key when both exist (§L L10). `inherit(job, key)` is shared with `inherit:variables` | V §6.2. GitLab applies defaults when composing job entries, after the config is expanded | Applying defaults before `extends` (a key from a base must win over the default) |
-| D307 | **Uses and reasons.** Job uses come from `image`, `image.name`, `services[i]` and `services[i].name` whose value contains `$` (literal-only references stay per-file, VD14). Each use is composed in its job's scope. `finish` then applies the gates in order: pipeline incomplete (D300/D301), the `extends` error, the scope failure (VD27, a broken `variables`). A gated use keeps the definitions its composition read (VD37). Classes: `follow` (includes), `policy` (`extends`, `!reference`, unsupported expansion, unread document), `unknown-value` (undefined, cycle, `variables: {}`, no string value, `Computed` errors), `frozen` (conditional) | VD56 wants classes set at creation from P §10.6's closed set; the precedence reports the broadest cause first | Classing `extends`/`!reference` as `error` (P §10.6 reserves it for failed lookups and internal steps) |
-| D308 | **Own scope (VD12).** Each per-file target shape (discover's `image_kind`: `image`/`services` at the root or one key down) with `$` that no job use of the pipeline covers becomes one use. In the config document, its scope is that of its top-level key when that key is a job-like key of the extended config (else the global bindings), and its context is the written scope. In any other document, it is `document <n> of <f> is not read by GitLab` (policy) | VD12 for library templates and shadowed sites. Matching discover's shapes gives V1d's claim invariant by construction (P-claim) | No use for unread documents (would break V1d's "every `$` target is claimed" invariant) |
+| D303 | **Roots** (V §6.1, VD3, VD4). G = include edges from walked ∪ `.gitlab-ci.yml` ∪ files reached from them. Primary roots, in order: `.gitlab-ci.yml` (Main, also when not walked); walked files with in-degree 0, sorted (Orphan); then, repeatedly, the lowest unreached walked file (Cycle). Trigger children (`trigger: include:` local targets of the extended jobs) are queued as Child and processed before the next primary root; each rel is evaluated once and the first kind wins (L9: the kind is fixed by the pre-pass in T24, before the Orphan pass) | the spec's definition, made deterministic. Children first, so a walked child pipeline is a Child, not an Orphan | Children as separate graph nodes (the spec keeps `trigger` edges out of G) |
+| D304 | **`extends`** ([G3], [G4]): after the include merge; bases deep-merged in order, then the job. The checks, in [G4]'s order: `extends: <b> is not defined`, `extends: <b> is not a mapping`, `extends: nesting too deep (more than 11 levels)` (an entry with its own `extends` and more than 10 ancestors, so at most 11 hops), `extends: circular dependency (<k> -> … -> <k>)`. The error skips every use of the pipeline with that text (class `policy`; D315, owner-approved 2026-11-26; the first draft skipped per job) | GitLab's own algorithm and limits, scoped per job as V §6.2 says (§L L2) | GitLab's whole-pipeline rejection (V §6.2 scopes it per job) |
+| D305 | **`!reference`** ([G3], [G5]): after `extends`, `dig` on the extended config, resolved recursively. `!reference: <p> not found` (a miss, a non-map step, a null or `false` value), `… is not valid`, `… is part of a circular chain`, `… nests more than 10 levels` (V §6.2's bound; GitLab's resolver has no nesting limit: the docs' ten levels are for `script` arrays, [G5]). The failure becomes `Value::Broken` in place, and since D315 the first failure gates every use of the pipeline. Validity is the T8 form check (flow or block sequence); the item types are not checked (L4 residual, §J). The walk is memoised by `Rc` pointer (class `policy`; `<p>` printed `[.a, b, C]`) | GitLab's resolver order and miss rules; V §6.2's "for uses that need it" | Resolving before `extends` (GitLab resolves after) |
+| D306 | **`default:`** ([G7]): after `extends` and `!reference`, a job without `image`/`services` takes `default.<key>`, else the deprecated top-level `<key>`, unless `inherit:default` is `false` or a list without the key. `default:` wins per key when both exist (§L L10); GitLab rejects such a config (`InheritError`, `default.rb` `overwrite_entry`: "<key> is defined in top-level and `default:` entry"), so the choice is harmless. Trigger jobs take no default (M5: GitLab's `bridge.rb` has no `image`/`services` entry). A null `image:` counts as unspecified (L3). `inherit(job, key)` is shared with `inherit:variables` | V §6.2. GitLab applies defaults when composing job entries, after the config is expanded | Applying defaults before `extends` (a key from a base must win over the default) |
+| D307 | **Uses and reasons.** Job uses come from `image`, `image.name`, `services[i]` and `services[i].name` whose value contains `$` (literal-only references stay per-file, VD14). Each use is composed in its job's scope. `finish` then applies the gates in order: pipeline incomplete (D300/D301), the pipeline's first `extends` or `!reference` error (D315, whole pipeline), the scope failure (VD27, a broken `variables`). A gated use keeps the definitions its composition read (VD37). Classes: `follow` (includes), `policy` (`extends`, `!reference`, unsupported expansion, unread document, variable cycle; N6), `unknown-value` (undefined, `variables: {}`, no string value, `Computed` errors, the expansion budget of D316), `frozen` (conditional) | VD56 wants classes set at creation from P §10.6's closed set; the precedence reports the broadest cause first | Classing `extends`/`!reference` as `error` (P §10.6 reserves it for failed lookups and internal steps) |
+| D308 | **Own scope (VD12).** Each per-file target shape (discover's `image_kind`: `image`/`services` at the root or one key down) with `$` that no job use of the pipeline covers becomes one use. In the config document, its scope is that of its top-level key when that key is a job-like key of the extended config (else the global bindings), and its context is the written scope. In any other document, it is `document <n> of <f> is not read by GitLab` (policy) | VD12 for library templates and shadowed sites. Matching discover's shapes gives V1d's claim invariant by construction (P-claim). L7: a walked file that no evaluated pipeline merges (budget cut-off) has no uses, so V1d must not assume claim coverage there (D.3) | No use for unread documents (would break V1d's "every `$` target is claimed" invariant) |
 | D309 | Context and scope strings from the top-level key: `job <k>`; `hidden job <k>` (`.k`); `top-level` (`variables`, `image`, `services`, root-level scalars); `default`; `key <k>` (other keywords). Job uses: `job <name>`. One `DefId` per (file, `span.start`, name); `Project.defs` is in id order. `occurrences` and `claimed` stay empty (V1d) | V §5.2's examples ("job build", "top-level", "hidden job .tpl"); a stable identity across jobs and pipelines | Per-job definitions (one site would get many ids) |
 | D310 | **Test layer:** the pipeline unit uses inline `MemFiles` cases in `tests/pipeline.rs`, rendered to lines (§F.10), with exact expected vectors. It deviates from V §10's `tests/fixtures/vars/<case>/` wording (main A6) | each case is a few lines of YAML; input and expectation side by side; no insta, so SNAP0 stays clean and nothing is accepted blindly | Fixture directories (inputs far from their expectations); insta snapshots (blind acceptance) |
 | D311 | **Compact drift harness (T1):** per-file Myers line diffs with an apply self-check; check asserted byte-equal to dry-run (4 snapshots dropped); `-v` stored as a diff over v0 with an apply self-check. 17 files → 13, ≈ 50 k → ≈ 12 k lines. Recorded at BASE in a temporary worktree (§B.4) | V1a follow-up L5. Zero coverage loss is proven in the test itself (main A4) | sha256 plus changed lines (a hash hides what changed); a diff crate (CARGO0) |
 | D312 | N2: `pin_core::test_support::tree_matches_scan(dir, min_files, min_ok)` (test-support and yaml); both `tree_parity.rs` files call it with their constants | one implementation of the parity check (V1a N2) | Leaving both copies (they drift) |
 | D313 | **Texts.** An undefined name gives row 15's text, except in an Orphan root's pipeline, which gives row 47's (with the root's display). V1c splits off the computed and run-time names. For an include path with `$X` that `Computed` cannot answer, the §6.6 text is chosen after the merge: `X` is a key of the merged top-level `variables:` → `(CI-file variables do not apply here; GitLab reads it as empty)`, else `(a settings or trigger variable)` | V §6.8's fixed texts (§15: verbatim). §6.6 distinguishes the two cases, and only the merged view knows whether `X` is a CI-file variable | Choosing before the merge (an include could define `X` later in merge order) |
 | D314 | A build-up allowance: `#![cfg_attr(not(test), allow(dead_code))]` in pipeline/mod.rs and vars.rs from T2 to T25, removed in T25 (grep-checked) | the lane pieces are `pub(crate)` and unused until `evaluate` calls them, and clippy runs with `-D warnings` | Making the internals `pub` (an accidental public API) |
+| D315 | **Whole-pipeline gate for `extends` and `!reference` errors** (owner-approved 2026-11-26; orchestrator's proposal, L2). Any `extends` error (unknown base, not a mapping, nesting, circular) or `!reference` error anywhere in the merged configuration, in any top-level entry (hidden or unused included), gives every variable use of the pipeline the first such error: top-level key order, and per key the `extends` error before its references. Class `policy`. It is a gate like VD5's for includes, applied after the include gate and before the scope failures (D307). Amends V §6.2 (done in the T0 fix commit) and D304, D305, D307; supersedes the per-job rule of the first draft | (a) GitLab rejects the whole pipeline for any such error, even in an unused hidden template (`Extendable` walks every key; `RESCUE_ERRORS` ⊇ `ExtensionError`, `TagError`, [G3]); (b) a job whose configuration cannot be built hides what it would read: a typo base (`extends: .bse`) next to `image: $IMG-alpine` would let V1d pin the base's `IMG` for another job, which the user's fix then contradicts (VD5's "an unseen file may read any name", applied to an unseen base); (c) it is simpler: no per-job error map decides which uses fail (M2's memo fix still makes the error set independent of key order); (d) the cost is nil: such a pipeline does not run, so the user must fix it before any pin matters | Per-job skipping (V §6.2's first draft): reads of an unseen base can be wrong |
+| D316 | **Expansion budget (M6).** `compose`'s `expand` counts the parts it builds and the text bytes it produces; past 10 000 parts or 64 KiB of text the composition fails with `variable expansion too large` (class `unknown-value`) and stops recursing. The reason is a hostile-input cap: a 42-line file with doubling definitions makes 2^40 leaves, so one use could hang or exhaust memory. GitLab bounds its own expansion the same way (`Collection.check_expanded_size!`, which falls back to the unexpanded value; [G9]). Both numbers are far above any honest image reference | Hostile-input bound (the blow-up of §K R4). An unbounded expansion; an error without a reason class |
+| D317 | **Header and config document (L1), as GitLab reads them.** Document 0 is a header when it is a map with the key `spec` (other keys may sit beside it) and the file has at least two non-empty documents (`multi_doc_yaml.rb` splits into at most three pieces; `result.rb` `has_header?`). Then GitLab's config is the last piece (`content`), which the plan returns as `docs.len() - 1`. A single spec-only document is no header, it is the config. Without a header the config is document 0, as before; a non-header file with several documents is not re-verified here (§J residual). Amends V §6.1 (done at T28) | L1: the T0 reviewer read GitLab's `result.rb` and `multi_doc_yaml.rb`; the fixture `ci-multidoc.yml` is a header with two more documents, whose config is the third piece | V §6.1's "document 1 is the config": a single spec-only document would index a missing document, and a header with siblings or a third piece reads differently in GitLab |
 
 #### C.1 GitLab sources (A7)
 
 - **[G1]** https://docs.gitlab.com/ci/yaml/includes/ — "Merge method for `include`" (nested includes first, the last included file wins, the main file is merged last, deep merge of hash maps, everything else replaced); "Use nested includes with duplicate `include` entries" (the last time a file is included overrides the earlier ones); "Use `include:local` with wildcard file paths"; "`Maximum of 150 nested includes are allowed!`" (a loop such as include1 → include2 → include1 is an error); "Use variables with `include`" (global and job variables cannot be used).
-- **[G2]** https://gitlab.com/gitlab-org/gitlab/-/raw/master/app/models/repository.rb `search_files_by_wildcard_path`: `RE2::Regexp.escape(path)`, then `\*\*\/` → `(.*?\/)?`, `\*\*` → `.*?`, `\*` → `([^\/])*?`, matched as `^…$`. It differs from [G1]'s text for `configs/**/*.yml`, which the docs say matches subfolders only; the source matches `configs/a.yml` too (§L L5).
+- **[G2]** https://gitlab.com/gitlab-org/gitlab/-/raw/master/app/models/repository.rb `search_files_by_wildcard_path`: `RE2::Regexp.escape(path)`, then `\*\*\/` → `(.*?\/)?`, `\*\*` → `.*?`, `\*` → `([^\/])*?`, matched as `^…$`. It differs from [G1]'s text for `configs/**/*.yml`, which the docs say matches subfolders only; the source matches `configs/a.yml` too (§L L5). GitLab's own `spec/models/repository_spec.rb` (l.1689, "when specifying a wildcard path with `**/` that should match root level files") pins `**/*.md` → `README.md`, so the source is the tested behaviour.
 - **[G3]** https://gitlab.com/gitlab-org/gitlab/-/raw/master/lib/gitlab/ci/config.rb `build_config`: YAML load, then `External::Processor` (includes), then `Extendable` (extends), then `Yaml::Tags::Resolver` (`!reference`). Errors of each step are a `ConfigError` for the whole pipeline (`RESCUE_ERRORS`).
 - **[G4]** https://gitlab.com/gitlab-org/gitlab/-/raw/master/lib/gitlab/ci/config/extendable/entry.rb: `MAX_NESTING_LEVELS = 10`. `extend!` returns the value when it has no `extends`; it checks unknown keys, then invalid base hashes, then nesting too deep (`ancestors.count > 10`), then circular (`ancestors.include?(key)`); then `merged = {}; base_hashes!.each { |h| merged.deep_merge!(h) }; merged.deep_merge!(value)`.
 - **[G5]** https://gitlab.com/gitlab-org/gitlab/-/raw/master/lib/gitlab/ci/config/yaml/tags/reference.rb and `…/tags/base.rb`: `resolver.config.dig(*location)` (the config after `extends`, [G3]); `nil` or `TypeError` → "could not be found"; valid = a non-empty sequence of strings; "is part of a circular chain".
 - **[G6]** https://raw.githubusercontent.com/ruby/psych/master/lib/psych/visitors/to_ruby.rb `revive_hash`: `<<` with an alias or mapping → `hash.merge! val`; with a sequence → `h = {}; val.reverse_each { |v| h.merge! v }; hash.merge! h`; otherwise a literal key; other keys `hash[key] = val`.
 - **[G7]** https://docs.gitlab.com/ci/yaml/#default, https://docs.gitlab.com/ci/yaml/#inherit, https://docs.gitlab.com/ci/yaml/#extends, https://docs.gitlab.com/ci/yaml/yaml_optimization/. Their content (default keywords, `inherit:default`/`inherit:variables`, 11 levels of `extends`, anchors per file, `!reference` nesting) comes as summarised in V research `.superpowers/sdd/2026-11-12-variables/research-gitlab-variables.md` §1. These pages were not re-fetched for this plan; T0 checks them.
+- **[G8]** https://gitlab.com/gitlab-org/gitlab/-/raw/master/lib/gitlab/ci/config/external/mapper/location_expander.rb `expand_wildcard_paths`: leading slashes are stripped before the glob and the read (`remove_leading_slashes`, also in `file/local.rb`); a glob match equal to the parent file of a `File::Local` parent is skipped ("Prevent self-inclusion"; a `.gitlab-ci.yml` parent is not covered). Read by the T0 reviewer; M3 and §J.
+- **[G9]** https://gitlab.com/gitlab-org/gitlab/-/raw/master/lib/expand_variables.rb `VARIABLES_REGEXP` (also used for include strings) and `Collection.check_expanded_size!` (the size bound, D316); read by the T0 reviewer.
 
 ### D. Behaviour
 
@@ -645,12 +709,15 @@ DRIFT still runs at every pin-core task, at both Joins and at T26.
 #### D.3 Carry-overs
 
 For the T28 §14.1 entry:
-- **V1c**: D294's extension list, plus the `Computed` built from `ProjectEnv`.
+- **V1c**: D294's extension list, plus the `Computed` built from `ProjectEnv` (the named hooks (a)–(e) and the owned `Computed::get`, M1).
 - **V1d**:
   - the FS `ProjectFiles` (stable `&ProjectFile` from `&self`, for example `std::cell::OnceCell` per listed repository path; `glob` = an ignore-aware listing filtered by `include_glob`; symlinks leaving the root refused), with its contract tests mirroring `MemFiles`' tests;
   - `Plugin::project` and `DynPlugin`;
   - claiming (P-claim gives the invariant), occurrences (§6.7), rows;
-  - the decision whether to skip pipelines without run files.
+  - the decision whether to skip pipelines without run files;
+  - no deduplication of uses by `(at, context)`: one site can have different values in two pipelines (N);
+  - a walked file that no evaluated pipeline merges (budget cut-off) has no uses, so its `$` targets are unclaimed (L7, D308);
+  - a Child root's uses that read a name its trigger forwards are skipped (VD19, row 44); the Child queue entry carries the forwarding parent's names (M4).
 - **V1e-1**: `ProjectFile.external` and `ProjectFiles::external`; following `project`/`component` replaces D301; the VD54 budget for followed files.
 - **V2**: helm readers must mask templates before `yaml::tree` (V1a carry-over, unchanged).
 
@@ -692,6 +759,20 @@ For the T28 §14.1 entry:
 | P-zero | output of `$B` ≡ BASE (compact harness) and V1b changes no binary path | DRIFT (T1 R7, every pin-core task, Joins, T26); WIRE0, SNAP0 | edit a `__v0` snapshot line → DRIFT red |
 | P-parity | both parity tests keep name and count | T5 before/after | `min_ok + 1` → red |
 | P-share | aliased subtrees stay `Rc`-shared through `!reference` resolution | `alias_shares_rc` (T7), `reference_memo_keeps_sharing` (T16) | no memo → red |
+| M2 | the memo keeps the hops | `extends_nesting_order_independent` (T15), `reference_nesting_order_independent` (T16), row28 bases-first (T23) | no `hops` in the memo → red |
+| M3 | glob drops its includer | `glob_skips_its_includer`, `explicit_self_include_is_cycle` (T12) | no drop → red |
+| M4 | forwarded names | `child_pipeline_is_root` (T24; the fixture reads no forwarded name) | VD19 precedence is V1d's test (D.3) |
+| M5 | trigger jobs | `trigger_job_takes_no_default` (T17), `trigger_job_has_no_uses` (T22) | apply to triggers → red |
+| M6 | expansion budget | `compose_budget` (T20) | no budget → the 16-level case composes (red, no hang) |
+| M7 | `render` texts | `render_every_cause` (T12) | a text changed → red |
+| L1 | header | `header_spec_with_siblings`, `spec_only_single_doc_no_header`, `header_then_two_docs_reads_last` (T10) | doc 0 always → red |
+| L2 | `%NAME%` in includes | `local_targets_percent_name` (T12) | `lex(path, false)` → red |
+| L3 | null image | `default_null_image_takes_default` (T17) | null as set → red |
+| L4 | `!reference` form | `reference_tag_forms` (T8) | no form check → red |
+| L5 | global `variables` | `global_variables_broken_fails_every_scope` (T18) | Broken ignored → red |
+| L9 | Child before Orphan | `child_of_orphan_is_child` (T24) | no pre-pass → red |
+| §8 | VD3 pipeline case | `vd3_main_not_run` (T24) | main not rooted → red |
+| L12 | pin-gitlab-ci lib.rs | LIB0 (Invariants) | an extra `pub mod` → red |
 
 - [ ] every planted violation above seen red (T26 re-plants all of them).
 
@@ -826,9 +907,9 @@ pub struct Env<'a> { pub computed: &'a Computed, pub orphan: Option<&'a str> }
 //   st.first.map_or(Ok(Composed { parts }), |r| Err(Failed { reason: r, defs: st.read, as_seen: None }))
 // expand(s, percent, st) -> Vec<Part>: for tok in lex(&s.value, percent):
 //   Lit(r)          → Part::Literal { at: s.site.clone(), range: r.clone(), text: s.value[r].into() }
-//   Unsupported(r)  → fail(Policy, "unsupported expansion {s.value[r]}")
+//   Unsupported(r)  → fail(unsupported_text(&s.value[r])) (M1a)
 //   Var{name}       → if let Some(i) = st.stack.iter().position(|n| n == name) {
-//                        fail(UnknownValue, "variable cycle: " + (stack[i..] + [name]).map("${}").join(" -> ")); continue }
+//                        fail(Policy, "variable cycle: " + (stack[i..] + [name]).map("${}").join(" -> ")); continue }
 //                     match scope.vars.get(name) {
 //                       Some(Def(id)) → st.read.insert(id); stack.push(name); inner = expand(defs.value(id), true, st); stack.pop();
 //                                       Part::Var { def: id, parts: inner }
@@ -844,15 +925,15 @@ pub struct Env<'a> { pub computed: &'a Computed, pub orphan: Option<&'a str> }
 
 ```rust
 pub(crate) const KEYWORDS: [&str; 11] = ["default", "include", "stages", "variables", "workflow", "image", "services", "cache", "before_script", "after_script", "spec"];
-pub(crate) struct Extended { pub config: Map, pub errors: BTreeMap<String, Skip> }
+pub(crate) struct Extended { pub config: Map, pub errors: Vec<(String, Skip)> }
 
 // extend(key, ancestors) -> Result<Value, Skip>   ([G4])
 //   v = config[key]; bases = v.extends (string | list) else return Ok(v)
 //   ∃ b ∉ config → "extends: {b} is not defined"; ∃ config[b] not Map → "extends: {b} is not a mapping"
-//   ancestors.len() > 10 → "extends: nesting too deep (more than 11 levels)"
+//   ancestors.len() + hops(key) > 11 → "extends: nesting too deep (more than 11 levels)"
 //   key ∈ ancestors → "extends: circular dependency ({ancestors[i..] + key joined ' -> '})"
 //   merged = fold(bases, {}, |m, b| deep_merge(m, extend(b, ancestors + [key])?)); Ok(deep_merge(merged, v))
-// resolve_refs: walk with memo HashMap<*const (), Value>, chain: Vec<Vec<String>>; Reference(p):
+// resolve_refs: walk with memo HashMap<*const (), (Value, hops)> (M2), chain: Vec<Vec<String>>; returns (Map, first Broken reason) (D315); Reference(p):
 //   invalid → Broken("!reference: {p} is not valid"); p ∈ chain → Broken("… is part of a circular chain")
 //   chain.len() == 10 → Broken("… nests more than 10 levels")
 //   ext.dig(p) ∈ {None, null scalar} → Broken("!reference: {p} not found"); else resolve(target, chain + [p])
@@ -874,15 +955,15 @@ pub(crate) struct Extended { pub config: Map, pub errors: BTreeMap<String, Skip>
 // 2  g = edges(..); primary = VecDeque(primary_roots(..)); children = VecDeque::new(); seen = {}
 // 3  while let Some((rel, kind)) = children.pop_front().or_else(|| primary.pop_front()):
 //      skip if seen; root = loader.load(rel) else continue; out.roots.push(Root { .. })
-// 4    p = merge_pipeline(..); pre = p.config; ext = extend_all(&pre); cfg = resolve_refs(&ext.config); apply_default(&mut cfg)
+// 4    p = merge_pipeline(..); pre = p.config; ext = extend_all(&pre); (cfg, ref_err) = resolve_refs(&ext.config); pipeline_error = ext.errors.first().map(|e| e.1.clone()).or(ref_err) (D315); apply_default(&mut cfg)
 //      children.extend(children(&cfg).filter_map(normalize).map(|r| (r, Child)))
 // 5    broken = p.broken.first().map(|u| render(u, cfg.variables)); frozen = |s, x| p.conditional ∋ s.site.file → Skip(Frozen, ..)
 //      global = global_bindings(&cfg, &mut defs, &frozen); env = Env { computed, orphan: (kind == Orphan).then(root.display) }
 // 6    for (name, job) in jobs(&cfg): scope = job_scope(name, pre.get(name).as_map(), job, &global, ..)
 //        for (kind, s) in job_targets(job): push Use { kind, at: s.site.clone(), context: "job {name}",
-//          value: finish(compose(&s, &scope, &defs, &env), [broken, ext.errors.get(name), scope.failed]), explicit: false, target: Target::Image }
+//          value: finish(compose(&s, &scope, &defs, &env), [broken, pipeline_error, scope.failed]), explicit: false, target: Target::Image }
 // 7    (T25) covered = {(u.at.file, u.at.span.start)} of step 6; ∀ f ∈ p.files, ∀ (kind, s) ∈ file_targets(f) ∖ covered:
-//        s.doc == f.config_index → scope of s.top (job-like key of cfg → job_scope + ext.errors.get(top); else global), context = written scope (D309)
+//        s.doc == f.config_index → scope of s.top (job-like key of cfg → job_scope (its uses gated by pipeline_error, D315); else global), context = written scope (D309)
 //        else → Err(document {s.doc + 1} of {f.display} is not read by GitLab), context "document {s.doc + 1}"
 // 8  out.project.defs = defs.into_list()
 ```
@@ -966,11 +1047,11 @@ Lines are 1-based, and `R15(X)` = `$X is not defined in the CI files (a settings
 - **row10**: `default:\n  image: $IMG\nvariables:\n  IMG: base:1\na:\n  script: [x]\nb:\n  variables:\n    IMG: other:2\n  script: [x]\nc:\n  image: own:1\n  script: [x]\nd:\n  inherit:\n    default: false\n  script: [x]\n` → `.gitlab-ci.yml:2 job a image: ok base:1 @ .gitlab-ci.yml:4`, `.gitlab-ci.yml:2 job b image: ok other:2 @ .gitlab-ci.yml:9`.
 - **row11**: `variables:\n  REG: reg.example.com\n  TAG: "1.2"\n  IMG: "$REG/app:$TAG"\nbuild:\n  image: $IMG\n` → `.gitlab-ci.yml:6 job build image: ok reg.example.com/app:1.2 @ .gitlab-ci.yml:3`.
 - **row12**: `variables:\n  REG: reg.example.com\nbuild:\n  image: $REG/app:1.2\n` → `.gitlab-ci.yml:4 job build image: ok reg.example.com/app:1.2 @ .gitlab-ci.yml:4`.
-- **row20**: `variables:\n  A: $B\n  B: $A\nbuild:\n  image: $A\n` → `.gitlab-ci.yml:5 job build image: skip (unknown-value) variable cycle: $A -> $B -> $A`.
+- **row20**: `variables:\n  A: $B\n  B: $A\nbuild:\n  image: $A\n` → `.gitlab-ci.yml:5 job build image: skip (policy) variable cycle: $A -> $B -> $A` (N6).
 - **row26**: `variables:\n  IMG: g:1\na:\n  inherit:\n    variables: false\n  image: $IMG\nb:\n  inherit:\n    variables: [TAG]\n  image: $IMG\nc:\n  inherit:\n    variables: [IMG]\n  image: $IMG\n` → `…:6 job a image: skip (unknown-value) R15(IMG)`, `…:10 job b image: skip (unknown-value) R15(IMG)`, `.gitlab-ci.yml:14 job c image: ok g:1 @ .gitlab-ci.yml:2`.
 - **row27**: `variables:\n  IMG: g:1\nbuild:\n  variables: {}\n  image: $IMG\n` → `.gitlab-ci.yml:5 job build image: skip (unknown-value) job build has variables: {} (GitLab's docs and source disagree)`.
-- **row28**: `variables:\n  X: x:1\nj1:\n  extends: .nope\n  image: $X\n.a:\n  extends: .b\n.b:\n  extends: .a\nj2:\n  extends: .a\n  image: $X\n.s: plain\nj3:\n  extends: .s\n  image: $X\n` → `…:5 job j1 image: skip (policy) extends: .nope is not defined`, `…:12 job j2 image: skip (policy) extends: circular dependency (.a -> .b -> .a)`, `…:16 job j3 image: skip (policy) extends: .s is not a mapping`. Plus a generated chain `j → .l1 → … → .l12` (12 hops) → `skip (policy) extends: nesting too deep (more than 11 levels)`, and the same with 11 hops → `ok x:1`.
-- **row29**: `build:\n  variables:\n    IMG: !reference [.nope, variables, IMG]\n  image: $IMG\n` → `.gitlab-ci.yml:4 job build image: skip (policy) !reference: [.nope, variables, IMG] not found`.
+- **row28** (one error per fixture; every use of the pipeline gets that error, D315, the first error in top-level key order): (a) `variables:\n  X: x:1\nj1:\n  extends: .nope\n  image: $X\n` → `.gitlab-ci.yml:5 job j1 image: skip (policy) extends: .nope is not defined`. (b) `variables:\n  X: x:1\n.a:\n  extends: .b\n.b:\n  extends: .a\nj2:\n  extends: .a\n  image: $X\n` → `.gitlab-ci.yml:9 job j2 image: skip (policy) extends: circular dependency (.a -> .b -> .a)`. (c) `variables:\n  X: x:1\n.s: plain\nj3:\n  extends: .s\n  image: $X\n` → `.gitlab-ci.yml:6 job j3 image: skip (policy) extends: .s is not a mapping`. (d) M2, bases-first: `variables:\n  X: x:1\n` then `.l12: {variables: {Y: y:1}}`, then `.l11` … `.l1` (each `extends` the next), then `j: {extends: .l1, image: $X}`, in that order, 12 hops → `skip (policy) extends: nesting too deep (more than 11 levels)` for `j`; the same chain with `.l11` as the leaf (11 hops) → `ok x:1`. (e) whole pipeline (D315): `variables:\n  X: x:1\n.bad:\n  extends: .none\nbuild:\n  image: $X\n` → `.gitlab-ci.yml:6 job build image: skip (policy) extends: .none is not defined`.
+- **row29**: `variables:\n  X: x:1\nbuild:\n  variables:\n    IMG: !reference [.nope, variables, IMG]\n  image: $IMG\nother:\n  image: $X\n` → `.gitlab-ci.yml:6 job build image: skip (policy) !reference: [.nope, variables, IMG] not found`, and `.gitlab-ci.yml:8 job other image:` the same skip (D315: the first error gates every use of the pipeline).
 - **row40**: `include:\n  - local: $CI_PROJECT_NAME.yml\nbuild:\n  image: $X\n`, repo `proj.yml` = `variables:\n  X: x:1\n`.
   - With `Computed::new().with("CI_PROJECT_NAME", Ok("proj"))` → `.gitlab-ci.yml:4 job build image: ok x:1 @ proj.yml:2`.
   - Without it → `… skip (follow) include $CI_PROJECT_NAME.yml cannot be followed ($CI_PROJECT_NAME in include: (a settings or trigger variable))`.
@@ -983,7 +1064,7 @@ Lines are 1-based, and `R15(X)` = `$X is not defined in the CI files (a settings
 - **row46**: `.gitlab-ci.yml` = `build:\n  script: [x]\n`, run `templates/t.yml` = `variables:\n  IMG: alpine:3\nlint:\n  image: $IMG\n` → roots `[(.gitlab-ci.yml, Main), (templates/t.yml, Orphan)]`; `templates/t.yml:4 job lint image: ok alpine:3 @ templates/t.yml:2`.
 - **row47**: run `templates/u.yml` = `lint:\n  image: $NOPE\n` (no `.gitlab-ci.yml`) → `templates/u.yml:2 job lint image: skip (unknown-value) $NOPE is not defined in templates/u.yml or its includes (no file in this repository includes templates/u.yml)`.
 - **external_include_not_followed**: `include:\n  - template: Auto-DevOps.gitlab-ci.yml\nvariables:\n  X: a:1\nbuild:\n  image: $X\n` → `… skip (follow) include template:Auto-DevOps.gitlab-ci.yml is not followed in this version`; the `- component: gitlab.com/g/p/c@1.0` variant → `include gitlab.com/g/p/c@1.0 is not followed in this version`.
-- **child_pipeline_is_root**: `variables:\n  IMG: parent:1\ntrigger-child:\n  trigger:\n    include: child.yml\n`, run `child.yml` = `variables:\n  IMG: child:1\nbuild:\n  image: $IMG\n` → roots `[(.gitlab-ci.yml, Main), (child.yml, Child)]`; `child.yml:4 job build image: ok child:1 @ child.yml:2`.
+- **child_pipeline_is_root** (M4: the parent defines no name the child reads, since a forwarded `IMG` would win by VD19): `variables:\n  OTHER: x:1\ntrigger-child:\n  trigger:\n    include: child.yml\n`, run `child.yml` = `variables:\n  IMG: child:1\nbuild:\n  image: $IMG\n` → roots `[(.gitlab-ci.yml, Main), (child.yml, Child)]`; `child.yml:4 job build image: ok child:1 @ child.yml:2`.
 - **roots_order_and_kinds**: run `.gitlab-ci.yml` (no includes), run `b.yml`, run `a.yml`, run `c.yml` = `include: d.yml`, run `d.yml` = `include: c.yml` → `[Main .gitlab-ci.yml, Orphan a.yml, Orphan b.yml, Cycle c.yml]`.
 - **hidden_template_own_scope** (T25): `variables:\n  IMG: g:1\n.tpl:\n  image: $IMG\n.own:\n  variables:\n    IMG: own:1\n  image: $IMG\n` → `.gitlab-ci.yml:4 hidden job .tpl image: ok g:1 @ .gitlab-ci.yml:2`, `.gitlab-ci.yml:8 hidden job .own image: ok own:1 @ .gitlab-ci.yml:7`.
 - **shadowed_include_site_own_scope** (T25): `include: a.yml\nvariables:\n  IMG: g:1\nbuild:\n  image: other:1\n`, run `a.yml` = `build:\n  image: $IMG\n` → `a.yml:2 job build image: ok g:1 @ .gitlab-ci.yml:3`.
@@ -1006,7 +1087,8 @@ T25 re-runs every earlier row test unchanged: none of their fixtures has an unco
 ### J. Coverage gap (manual, owner-run)
 
 - **GitLab ground truth.** The model encodes [G1]–[G7], but no automated check asks a real GitLab. The owner (or V1d's opt-in oracle) compares the merged view of 2–3 real pipelines with CI Lint's `merged_yaml`: anchors with `<<` after explicit keys, `configs/**/*.yml` with a top-level match (D300, §L L5), a duplicate include, and `extends` at 11 and 12 hops.
-- **Leading `/` in a glob.** We strip it; whether GitLab matches `/configs/*.yml` is untested (GitLab's code passes the location as written, [G2]).
+- **Leading `/` in a glob.** Answered by [G8]: GitLab strips leading slashes before the glob and the read, as V1b does. The manual oracle check remains for the owner's repos.
+- **Residuals from the T0 review** (documented, not built): N4 merge-key edge cases (Psych treats `<<: *alias_to_seq` and a `<<` sequence with a non-map item as literal keys, V1b merges them); L4 item types of `!reference` lists (`[.a, [b]]` reads as its depth-1 scalars); non-header multi-document files (D317, not re-verified). Each differs only for files GitLab reads with a literal key or an unverified document rule.
 - **The FS `ProjectFiles`** (symlinks leaving the root, `.gitignore` honouring, read failures) is V1d's and untested here (D296). `MemFiles` models its contract only.
 - **Performance** on very large configs (Vec-based `Map`, O(n²) inserts) is unmeasured. The owner's real repos are small. V1d's e2e timing run covers it.
 
@@ -1015,7 +1097,7 @@ T25 re-runs every earlier row test unchanged: none of their fixtures has an unco
 - **R1 V1c rework.** The core is shaped wrongly for V1c. Mitigations: D294 lists the extension points with their final signatures; T0, T21 and T27 check them; V1c's plan must cite D294.
 - **R2 T1 cannot compile at BASE.** The test helpers are unchanged since BASE (measured), and V1a.T1 recorded the same way. If it still fails, T1 stops and reports (main A4).
 - **R3 GitLab semantics misread.** Merge keys, globs, the `extends` depth and the `!reference` order are each cited (§C.1) and pinned by a planted test. The [G2]/[G1] glob disagreement follows the source (§L L5). §J has the manual oracle.
-- **R4 Blow-ups.** Billion-laughs aliases, diamond include graphs and deep `extends`. Mitigations: `Rc`-shared aliases (T7), a pointer memo in `resolve_refs` (T16, `reference_memo_keeps_sharing`), the 150-include budget (T13), the `extends` and `!reference` depth limits, and per-file targets taken from written scalars (no expansion). Residual: `deep_merge` of two huge independent maps is linear in their size (acceptable).
+- **R4 Blow-ups.** Billion-laughs aliases, diamond include graphs and deep `extends`. Mitigations: `Rc`-shared aliases (T7), a pointer memo in `resolve_refs` (T16, `reference_memo_keeps_sharing`), the 150-include budget (T13), the expansion budget (T20, D316), the `extends` and `!reference` depth limits, and per-file targets taken from written scalars (no expansion). Residual: `deep_merge` of two huge independent maps is linear in their size (acceptable).
 - **R5 Scope creep into V1d/V1e.** The WIRE0 gate, `forbidden:` lists, T0 and T21.
 - **R6 Lane conflicts.** The skeleton in T2 declares every module. Lanes own disjoint files (§B.3), and vars.rs is touched by B and F in different forks.
 - **R7 `MemFiles` and the future FS implementation diverge.** The trait docs carry the contract, `include_glob` is shared, and V1d mirrors `MemFiles`' tests for the FS implementation (§D.3).
@@ -1025,19 +1107,20 @@ T25 re-runs every earlier row test unchanged: none of their fixtures has an unco
 #### L.1 Recommendations
 
 - **L1** The FS-backed `ProjectFiles` and the wiring are V1d's (D295, D296). V1d's plan must budget `RepoFiles` (§D.3). *Recommend accept.*
-- **L2** `extends`/`!reference` errors skip only that job's uses (V §6.2), although GitLab rejects the whole pipeline ([G3]). A rejected pipeline does not run, so pinning its other jobs is harmless; the owner may still prefer a whole-pipeline skip. *Recommend accept as specified.*
+- **L2** (owner-approved 2026-11-26) `extends` and `!reference` errors skip the WHOLE pipeline, like VD5 for includes: D315, and V §6.2 is amended to match. Reasons (the reviewer's): GitLab rejects the whole pipeline; a job whose configuration cannot be built hides what it would read; the rule is simpler. M2's memo fix stays either way.
 - **L3** An include cycle is unfollowable, because GitLab errors ([G1]). Cycle roots therefore always skip their variable uses. *Recommend accept.*
 - **L4** These texts are new, not in V §6.8, and are the builder's texts under V §15: `document <n> of <f> is not read by GitLab`, `not a valid include entry`, `include cycle`, `more than 150 includes`, `no file matches`, `empty file`, `not a mapping`, `outside the repository`, the `extends:` and `!reference:` messages (D300, D304, D305, D308). V1g's README lists them. *Recommend accept.*
-- **L5** For `configs/**/*.yml`, GitLab's docs and source disagree. We follow the source, which also matches top-level files ([G2]); §J has a manual oracle check. *Recommend accept.*
+- **L5** For `configs/**/*.yml`, GitLab's docs and source disagree. We follow the source, which also matches top-level files ([G2]; GitLab's `repository_spec.rb` l.1689 pins `**/*.md` → `README.md`); §J has a manual oracle check. *Recommend accept.*
 - **L6** The drift harness goes from 17 files to 13, and the check snapshots are replaced by an equality assertion (D311). *Recommend accept.*
-- **L7** The 150 budget counts duplicate include occurrences, which is stricter than a count of distinct files and so the safe direction (D300). *Recommend accept.*
+- **L7** GitLab counts duplicate occurrences too (`verifier.rb`, `expandset` is an Array); it also counts external entries, does not count rules-filtered ones, and `ci_max_includes` is instance-configurable. Both differences are in the safe direction (D300). *Recommend accept.*
 - **L8** Reason classes per D307 (`policy` for `extends`/`!reference`). *Recommend accept.*
 - **L9** Until V1e-1, any `component:` or `project:` include skips every variable use of its pipeline (D301, VD5). This follows the spec's order, but V1d's first user-visible release would then skip most of the owner's pipelines, which use components. *Recommend: schedule V1e-1 directly after V1d, before a release that advertises variable pinning; no V1b change.*
-- **L10** When both `default:` and a deprecated top-level `image`/`services` exist, `default:` wins per key (D306); GitLab may reject such a config. *Recommend accept.*
+- **L10** When both `default:` and a deprecated top-level `image`/`services` exist, `default:` wins per key (D306); GitLab rejects such a config (`InheritError`, `default.rb`), so the choice is harmless. *Recommend accept.*
+- **L11** V §15.1 row 9 accepts V1c by S6, S8, S9, S13, S26, S50, S65, S67 (E2E scenarios through the binary), which V1c cannot run under D295. Choose: (a) accept V1c at pipeline-unit level and move those scenarios to V1d, or (b) V1c wires. T28's row-9 wording waits for this. *Main or owner decides.*
 
 #### L.2 Plan review resolution
 
-(Filled after T0: finding → edit or decision.)
+Filled by the T0 fix commit: the "Plan review fixes (T0)" table at the top maps every finding (H1, M1–M7, L1–L12, N1–N8, the §8 gap, and the §6 L2 decision) to its edit or decision (D294 amended; D315–D317; V §6.2 amended).
 
 ### M. Suggested batches (≤ 6 tasks each)
 
