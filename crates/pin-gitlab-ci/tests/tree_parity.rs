@@ -93,7 +93,12 @@ fn tree_matches_scan_over_fixtures() {
         let mut ids = Vec::new();
         roots.iter().for_each(|t| collection_ids(t, &mut ids));
         for s in &got_scalars {
-            assert!(s.parent == 0 || ids.contains(&s.parent), "{name}: parent {} of {:?}", s.parent, s.path);
+            assert!(
+                s.parent == 0 || ids.contains(&s.parent),
+                "{name}: parent {} of {:?}",
+                s.parent,
+                s.path
+            );
         }
         roots.iter().for_each(|t| plain_keys_match_tokens(t, &text));
     }

@@ -208,7 +208,10 @@ impl Builder<'_> {
                     self.set_key(self.key(&value, style, props, span)?)?;
                 } else if let Some(tag) = opaque_tag(&tag) {
                     let arg = self.word(&value, style, props, span)?;
-                    self.attach(Tree::Tagged { tag, args: vec![arg] })?;
+                    self.attach(Tree::Tagged {
+                        tag,
+                        args: vec![arg],
+                    })?;
                 } else {
                     debug_assert_eq!(self.w.nodes.len(), before + 1);
                     let Some(Node::Scalar(s)) = self.w.nodes.last() else {
@@ -324,18 +327,32 @@ impl Builder<'_> {
 
     /// The span of a scalar token as scan reads it (an empty plain value
     /// is empty at its start).
-    fn token(&self, value: &str, style: Style, props: bool, span: &Span) -> Result<Range<usize>, ScanError> {
+    fn token(
+        &self,
+        value: &str,
+        style: Style,
+        props: bool,
+        span: &Span,
+    ) -> Result<Range<usize>, ScanError> {
         let (s, e) = self.w.bytes(span)?;
         if style == Style::Plain && value.is_empty() {
             return Ok(s..s);
         }
         token_span(self.w.src, s, e, style, props)
-            .filter(|r| self.w.text.is_char_boundary(r.start) && self.w.text.is_char_boundary(r.end))
+            .filter(|r| {
+                self.w.text.is_char_boundary(r.start) && self.w.text.is_char_boundary(r.end)
+            })
             .ok_or_else(|| internal("bad token span"))
     }
 
     /// A scalar key: its text, and its span as scan reads the token.
-    fn key(&self, value: &str, style: ScalarStyle, props: bool, span: &Span) -> Result<Key, ScanError> {
+    fn key(
+        &self,
+        value: &str,
+        style: ScalarStyle,
+        props: bool,
+        span: &Span,
+    ) -> Result<Key, ScanError> {
         Ok(Key {
             text: Some(value.to_string()),
             span: self.token(value, style_of(style), props, span)?,
@@ -343,7 +360,13 @@ impl Builder<'_> {
     }
 
     /// A word of a local tag's arguments.
-    fn word(&self, value: &str, style: ScalarStyle, props: bool, span: &Span) -> Result<Word, ScanError> {
+    fn word(
+        &self,
+        value: &str,
+        style: ScalarStyle,
+        props: bool,
+        span: &Span,
+    ) -> Result<Word, ScanError> {
         let style = style_of(style);
         Ok(Word {
             value: value.to_string(),
@@ -367,7 +390,10 @@ impl Builder<'_> {
     fn attach(&mut self, t: Tree) -> Result<(), ScanError> {
         match self.open.last_mut() {
             None => {
-                let d = self.docs.last_mut().ok_or_else(|| internal("no document"))?;
+                let d = self
+                    .docs
+                    .last_mut()
+                    .ok_or_else(|| internal("no document"))?;
                 d.root = Some(t);
                 Ok(())
             }
@@ -420,8 +446,20 @@ mod tests {
         let Tree::Map { entries, .. } = root("a: 1\nb: {c: x}\n") else {
             panic!("root is not a map")
         };
-        assert_eq!(entries[0].key, Key { text: Some("a".into()), span: 0..1 });
-        assert_eq!(entries[1].key, Key { text: Some("b".into()), span: 5..6 });
+        assert_eq!(
+            entries[0].key,
+            Key {
+                text: Some("a".into()),
+                span: 0..1
+            }
+        );
+        assert_eq!(
+            entries[1].key,
+            Key {
+                text: Some("b".into()),
+                span: 5..6
+            }
+        );
         let Tree::Map { entries: inner, .. } = &entries[1].value else {
             panic!("b is not a map")
         };
@@ -455,7 +493,13 @@ mod tests {
         let Tree::Map { entries, .. } = root("\"k\": v\n") else {
             panic!("root is not a map")
         };
-        assert_eq!(entries[0].key, Key { text: Some("k".into()), span: 0..3 });
+        assert_eq!(
+            entries[0].key,
+            Key {
+                text: Some("k".into()),
+                span: 0..3
+            }
+        );
     }
 
     #[test]
@@ -463,17 +507,24 @@ mod tests {
         let Tree::Map { entries, .. } = root("b: [x, y]\nc:\n  - z\n  - [w]\n") else {
             panic!("root is not a map")
         };
-        let Tree::Seq { id: b_id, items: b, .. } = &entries[0].value else {
+        let Tree::Seq {
+            id: b_id, items: b, ..
+        } = &entries[0].value
+        else {
             panic!("b is not a seq")
         };
         assert_eq!(b.len(), 2);
-        let Tree::Scalar(x) = &b[0] else { panic!("x is not a scalar") };
+        let Tree::Scalar(x) = &b[0] else {
+            panic!("x is not a scalar")
+        };
         assert_eq!(x.parent, *b_id);
         let Tree::Seq { items: c, .. } = &entries[1].value else {
             panic!("c is not a seq")
         };
         assert!(matches!(&c[0], Tree::Scalar(z) if z.value == "z"));
-        let Tree::Seq { items: w, .. } = &c[1] else { panic!("[w] is not a seq") };
+        let Tree::Seq { items: w, .. } = &c[1] else {
+            panic!("[w] is not a seq")
+        };
         assert!(matches!(&w[0], Tree::Scalar(s) if s.value == "w"));
     }
 
@@ -490,7 +541,10 @@ mod tests {
         };
         assert_eq!(
             entries[0].value,
-            Tree::Tagged { tag: "!reference".into(), args: vec![arg] }
+            Tree::Tagged {
+                tag: "!reference".into(),
+                args: vec![arg]
+            }
         );
         assert!(matches!(&entries[1].value, Tree::Scalar(s) if s.value == "v"));
         assert_eq!(scalars_of(&docs(t)), scan_scalars(t));
@@ -507,7 +561,13 @@ mod tests {
             panic!("base is not a map")
         };
         let i = anchor.expect("anchor id");
-        assert_eq!(entries[1].value, Tree::Alias { id: i, span: 21..23 });
+        assert_eq!(
+            entries[1].value,
+            Tree::Alias {
+                id: i,
+                span: 21..23
+            }
+        );
         assert_eq!(ds[0].root.as_ref().unwrap().aliases(), vec![(i, 21..23)]);
     }
 
