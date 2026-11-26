@@ -17,3 +17,297 @@ pub(crate) const KEYWORDS: [&str; 11] = [
     "after_script",
     "spec",
 ];
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use pin_core::origin::Skip;
+use pin_core::report::ReasonClass;
+
+use super::value::{Map, Value, deep_merge};
+
+/// The merged configuration after `extends`, and one error per failing
+/// top-level key, in key order (D315).
+pub(crate) struct Extended {
+    pub config: Map,
+    pub errors: Vec<(String, Skip)>,
+}
+
+/// Longest `extends` chain allowed, counting the entry itself ([G4]: more than
+/// 10 ancestors is an error, so at most 11 entries).
+const EXTENDS_MAX: usize = 11;
+
+fn policy(text: String) -> Skip {
+    Skip::new(ReasonClass::Policy, text)
+}
+
+/// The text of a non-null scalar.
+fn text_of(v: &Value) -> Option<&str> {
+    match v {
+        Value::Scalar(s) if !s.null => Some(&s.value),
+        _ => None,
+    }
+}
+
+/// The bases of an entry (`extends:` a string or a list); `None` without one.
+fn bases(m: &Map) -> Option<Vec<String>> {
+    match m.get("extends")? {
+        Value::Seq(xs) => Some(
+            xs.iter()
+                .filter_map(|x| text_of(x).map(String::from))
+                .collect(),
+        ),
+        v => text_of(v).map(|s| vec![s.to_string()]),
+    }
+}
+
+/// Deep merge of two maps, `b` winning (G1).
+fn merge(a: &Map, b: &Map) -> Map {
+    match deep_merge(
+        &Value::Map(Rc::new(a.clone())),
+        &Value::Map(Rc::new(b.clone())),
+    ) {
+        Value::Map(m) => Rc::unwrap_or_clone(m),
+        _ => Map::default(),
+    }
+}
+
+/// The `extends` resolver: [G4]'s checks, with the chain length of each entry
+/// computed up front (`hops`, M2) so that a memo hit checks the same limit.
+struct Extender<'a> {
+    config: &'a Map,
+    hops: HashMap<String, usize>,
+    memo: HashMap<String, (Map, usize)>,
+}
+
+impl Extender<'_> {
+    /// The `extends` entries on the longest chain from `key`, `key` included,
+    /// capped above the limit. A key already on `stack` stops the count.
+    fn hops(&mut self, key: &str, stack: &mut Vec<String>) -> usize {
+        if let Some(h) = self.hops.get(key) {
+            return *h;
+        }
+        let config = self.config;
+        let Some(Value::Map(m)) = config.get(key) else {
+            return 0;
+        };
+        let Some(bs) = bases(m) else { return 0 };
+        if stack.iter().any(|s| s == key) {
+            return 0;
+        }
+        stack.push(key.to_string());
+        let deepest = bs.iter().map(|b| self.hops(b, stack)).max().unwrap_or(0);
+        stack.pop();
+        let h = (deepest + 1).min(EXTENDS_MAX + 1);
+        self.hops.insert(key.to_string(), h);
+        h
+    }
+
+    /// `key`, the map `v`, with its bases merged in order and then itself.
+    /// `ancestors` are the keys above it on the chain. Returns the merged map
+    /// and its hop count (0 without `extends`).
+    fn resolve(&mut self, key: &str, v: &Map, ancestors: &[String]) -> Result<(Map, usize), Skip> {
+        let Some(bs) = bases(v) else {
+            return Ok((v.clone(), 0));
+        };
+        let config = self.config;
+        if let Some((m, h)) = self.memo.get(key) {
+            let (m, h) = (m.clone(), *h);
+            if ancestors.len() + h > EXTENDS_MAX {
+                return Err(policy("extends: nesting too deep (more than 11 levels)".into()));
+            }
+            return Ok((m, h));
+        }
+        for b in &bs {
+            if config.get(b).is_none() {
+                return Err(policy(format!("extends: {b} is not defined")));
+            }
+        }
+        for b in &bs {
+            if !matches!(config.get(b), Some(Value::Map(_))) {
+                return Err(policy(format!("extends: {b} is not a mapping")));
+            }
+        }
+        let h = self.hops(key, &mut Vec::new());
+        if ancestors.len() + h > EXTENDS_MAX {
+            return Err(policy("extends: nesting too deep (more than 11 levels)".into()));
+        }
+        if let Some(i) = ancestors.iter().position(|a| a == key) {
+            let mut path: Vec<&str> = ancestors[i..].iter().map(String::as_str).collect();
+            path.push(key);
+            return Err(policy(format!(
+                "extends: circular dependency ({})",
+                path.join(" -> ")
+            )));
+        }
+        let mut next = ancestors.to_vec();
+        next.push(key.to_string());
+        let mut merged = Map::default();
+        for b in &bs {
+            if let Some(Value::Map(bm)) = config.get(b) {
+                let (bv, _) = self.resolve(b, bm, &next)?;
+                merged = merge(&merged, &bv);
+            }
+        }
+        merged = merge(&merged, v);
+        self.memo.insert(key.to_string(), (merged.clone(), h));
+        Ok((merged, h))
+    }
+}
+
+/// `extends` applied to every top-level map that has one, in key order (D315).
+pub(crate) fn extend_all(config: &Map) -> Extended {
+    let mut ext = Extender {
+        config,
+        hops: HashMap::new(),
+        memo: HashMap::new(),
+    };
+    let mut out = config.clone();
+    let mut errors = Vec::new();
+    for (k, v) in config.iter() {
+        let Value::Map(m) = v else { continue };
+        if KEYWORDS.contains(&k) || bases(m).is_none() {
+            continue;
+        }
+        match ext.resolve(k, m, &[]) {
+            Ok((merged, _)) => out.insert(k.to_string(), Value::Map(Rc::new(merged))),
+            Err(e) => errors.push((k.to_string(), e)),
+        }
+    }
+    Extended {
+        config: out,
+        errors,
+    }
+}
+
+/// The jobs: keys that are not keywords and not hidden, with a map value, in
+/// config order.
+pub(crate) fn jobs(config: &Map) -> Vec<(&str, &Map)> {
+    config
+        .iter()
+        .filter_map(|(k, v)| match v {
+            Value::Map(m) if !KEYWORDS.contains(&k) && !k.starts_with('.') => Some((k, &**m)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::value::parse_map;
+
+    const NEST: &str = "extends: nesting too deep (more than 11 levels)";
+
+    fn cfg(text: &str) -> Map {
+        parse_map(text)
+    }
+
+    /// The value at `path`, `None` when missing.
+    fn at<'a>(m: &'a Map, path: &[&str]) -> Option<&'a Value> {
+        let (first, rest) = path.split_first()?;
+        let mut cur = m.get(first)?;
+        for k in rest {
+            let Value::Map(x) = cur else { return None };
+            cur = x.get(k)?;
+        }
+        Some(cur)
+    }
+
+    /// A scalar's text, or the debug form of another value.
+    fn text(m: &Map, path: &[&str]) -> String {
+        match at(m, path) {
+            Some(Value::Scalar(s)) => s.value.clone(),
+            Some(other) => format!("{other:?}"),
+            None => "<missing>".into(),
+        }
+    }
+
+    fn error_of<'a>(ext: &'a Extended, key: &str) -> Option<&'a str> {
+        ext.errors
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, e)| e.text.as_str())
+    }
+
+    /// `j` extends a chain of `n` hops (`n` entries with `extends`); the leaf
+    /// is `.l<n>` with `X: leaf`. `bases_first` writes the bases before the job.
+    fn chain(n: usize, bases_first: bool) -> String {
+        let mut hidden: Vec<String> = (1..n)
+            .map(|i| format!(".l{i}:\n  extends: .l{}\n", i + 1))
+            .collect();
+        hidden.push(format!(".l{n}:\n  X: leaf\n"));
+        let job = "j:\n  extends: .l1\n".to_string();
+        if bases_first {
+            hidden.reverse();
+            hidden.push(job);
+            hidden.concat()
+        } else {
+            let mut all = vec![job];
+            all.extend(hidden);
+            all.concat()
+        }
+    }
+
+    #[test]
+    fn jobs_skip_keywords_and_hidden() {
+        let m = cfg("z:\n  script: x\n.h:\n  script: x\nstages: [s]\nj: {script: y}\nimage: alpine\nk: plain\n");
+        let names: Vec<&str> = jobs(&m).iter().map(|(k, _)| *k).collect();
+        assert_eq!(names, ["z", "j"]);
+    }
+
+    #[test]
+    fn extends_bases_in_order_job_wins() {
+        let m = cfg(".a: {K: a}\n.b: {K: b, L: b}\nj: {extends: [.a, .b], K: job}\nk: {extends: [.a, .b]}\n");
+        let ext = extend_all(&m);
+        assert_eq!(text(&ext.config, &["j", "K"]), "job");
+        assert_eq!(text(&ext.config, &["k", "K"]), "b");
+        assert_eq!(text(&ext.config, &["k", "L"]), "b");
+    }
+
+    #[test]
+    fn extends_recursive() {
+        let m = cfg(".a: {extends: .b, A: a}\n.b: {B: b}\nj: {extends: .a}\n");
+        let ext = extend_all(&m);
+        assert!(ext.errors.is_empty(), "{:?}", ext.errors);
+        assert_eq!(text(&ext.config, &["j", "A"]), "a");
+        assert_eq!(text(&ext.config, &["j", "B"]), "b");
+    }
+
+    #[test]
+    fn extends_unknown_and_not_mapping() {
+        let m = cfg("j1: {extends: .nope}\n.s: plain\nj2: {extends: .s}\n");
+        let ext = extend_all(&m);
+        assert_eq!(error_of(&ext, "j1"), Some("extends: .nope is not defined"));
+        assert_eq!(error_of(&ext, "j2"), Some("extends: .s is not a mapping"));
+    }
+
+    #[test]
+    fn extends_circular() {
+        let m = cfg(".a: {extends: .b}\n.b: {extends: .a}\nj2: {extends: .a}\n");
+        let ext = extend_all(&m);
+        assert_eq!(
+            error_of(&ext, "j2"),
+            Some("extends: circular dependency (.a -> .b -> .a)")
+        );
+    }
+
+    #[test]
+    fn extends_eleven_levels_ok_twelve_not() {
+        let ok = extend_all(&cfg(&chain(11, false)));
+        assert!(ok.errors.is_empty(), "{:?}", ok.errors);
+        assert_eq!(text(&ok.config, &["j", "X"]), "leaf");
+        let bad = extend_all(&cfg(&chain(12, false)));
+        assert_eq!(error_of(&bad, "j"), Some(NEST));
+    }
+
+    #[test]
+    fn extends_nesting_order_independent() {
+        for first in [true, false] {
+            let ok = extend_all(&cfg(&chain(11, first)));
+            assert!(ok.errors.is_empty(), "bases_first={first}: {:?}", ok.errors);
+            let bad = extend_all(&cfg(&chain(12, first)));
+            assert_eq!(error_of(&bad, "j"), Some(NEST), "bases_first={first}");
+        }
+    }
+}
