@@ -14,17 +14,21 @@ pub(crate) mod structure;
 pub(crate) mod uses;
 pub(crate) mod value;
 
+use std::collections::{BTreeSet, VecDeque};
+use std::rc::Rc;
+
 use pin_core::files::ProjectFiles;
 use pin_core::origin::{FileId, Project, Use};
 use pin_core::report::{ReasonClass, Skip};
 
 use crate::vars::{Computed, Defs, Env, ScopeCtx, compose, finish, global_bindings, job_scope};
-use include::render;
-use load::Loader;
+use include::{normalize, render};
+use load::{FileModel, Loader};
 use merge::merge_pipeline;
-use structure::{apply_default, extend_all, first_broken, jobs, resolve_refs};
+use roots::{edges, primary_roots};
+use structure::{apply_default, children, extend_all, first_broken, jobs, resolve_refs};
 use uses::job_targets;
-use value::{Scalar, Value};
+use value::{Map, Scalar, Value};
 
 /// The repository's CI file (V §6.1).
 const MAIN: &str = ".gitlab-ci.yml";
@@ -69,32 +73,142 @@ pub struct Evaluated {
     pub project: Project<Target>,
 }
 
-/// Evaluates the project's pipelines (V1b, §F.8). T23: the Main root only.
-pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
-    let mut out = Evaluated::default();
-    let mut loader = Loader::new(files);
-    let Ok(root) = loader.load(MAIN) else {
-        return out;
-    };
-    out.roots.push(Root {
-        file: root.id,
-        rel: root.rel.clone(),
-        kind: RootKind::Main,
-    });
-    let p = merge_pipeline(&mut loader, files, &root, &inputs.computed);
+/// One pipeline built from its root: the merged, extended and defaulted
+/// configuration, and what gates its uses (D300-D302, D315).
+struct Built {
+    /// The merged configuration, as written (for the written scope, D309).
+    pre: Map,
+    /// After `extends`, `!reference` and `default:`.
+    cfg: Map,
+    /// The first include that could not be followed (D300, D301).
+    broken: Option<Skip>,
+    /// The first `extends` or `!reference` error of the pipeline (D315).
+    pipeline_error: Option<Skip>,
+    /// Files reached through a `rules:` entry, transitively (D302).
+    conditional: BTreeSet<FileId>,
+}
+
+fn build(
+    loader: &mut Loader,
+    files: &dyn ProjectFiles,
+    computed: &Computed,
+    root: &Rc<FileModel>,
+) -> Built {
+    let p = merge_pipeline(loader, files, root, computed);
     let pre = p.config;
     let broken = p.broken.first().map(|u| render(u, &pre));
-    let conditional = p.conditional;
-
     // extends, then !reference (the first failure is found before defaults
     // are copied into jobs), then default: (D306, D315).
     let ext = extend_all(&pre);
     let mut cfg = resolve_refs(&ext.config);
     let ref_err = first_broken(&cfg);
-    let pipeline_error: Option<Skip> = ext.errors.first().map(|e| e.1.clone()).or(ref_err);
+    let pipeline_error = ext.errors.first().map(|e| e.1.clone()).or(ref_err);
     apply_default(&mut cfg);
+    Built {
+        pre,
+        cfg,
+        broken,
+        pipeline_error,
+        conditional: p.conditional,
+    }
+}
 
+/// The normalised local targets of the `trigger: include:` jobs of `cfg`.
+fn child_rels(cfg: &Map) -> Vec<String> {
+    children(cfg)
+        .iter()
+        .filter_map(|c| normalize(c).ok())
+        .collect()
+}
+
+/// Evaluates the project's pipelines (V1b, §F.8): every root, children
+/// before the next primary root (D303), each rel once.
+pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
+    let mut out = Evaluated::default();
+    let mut loader = Loader::new(files);
+    let walked: Vec<String> = files.run_files().iter().map(|f| f.rel.clone()).collect();
+    let main = files.get(MAIN).map(|f| f.rel.clone());
+    let g = edges(
+        &mut loader,
+        files,
+        &walked,
+        main.as_deref(),
+        &inputs.computed,
+    );
+    let primary = primary_roots(&walked, main.as_deref(), &g);
+
+    // L9 (D303): the trigger children of every primary pipeline, transitively,
+    // are Children, whatever the sort order; their pipelines are read once
+    // more here, uses discarded.
+    let mut triggered: BTreeSet<String> = BTreeSet::new();
+    let mut todo: Vec<String> = primary.iter().map(|(r, _)| r.clone()).collect();
+    while let Some(rel) = todo.pop() {
+        let Ok(root) = loader.load(&rel) else {
+            continue;
+        };
+        let built = build(&mut loader, files, &inputs.computed, &root);
+        for c in child_rels(&built.cfg) {
+            if triggered.insert(c.clone()) {
+                todo.push(c);
+            }
+        }
+    }
+    let mut primary: VecDeque<(String, RootKind)> = primary
+        .into_iter()
+        .filter(|(r, k)| *k == RootKind::Main || !triggered.contains(r))
+        .collect();
+
+    let mut children: VecDeque<String> = VecDeque::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut defs = Defs::default();
+    loop {
+        let (rel, kind) = match children.pop_front() {
+            Some(c) => (c, RootKind::Child),
+            None => match primary.pop_front() {
+                Some(p) => p,
+                None => break,
+            },
+        };
+        if !seen.insert(rel.clone()) {
+            continue;
+        }
+        let Ok(root) = loader.load(&rel) else {
+            continue;
+        };
+        out.roots.push(Root {
+            file: root.id,
+            rel: root.rel.clone(),
+            kind,
+        });
+        let built = build(&mut loader, files, &inputs.computed, &root);
+        children.extend(child_rels(&built.cfg));
+        uses_of(
+            &loader,
+            &built,
+            &root,
+            kind,
+            inputs,
+            &mut defs,
+            &mut out.project,
+        );
+    }
+    out.project.defs = defs.into_list();
+    out
+}
+
+/// The uses of one pipeline (F.8 step 6): every job's image and services
+/// targets, composed in the job's scope and gated (D307).
+fn uses_of(
+    loader: &Loader,
+    built: &Built,
+    root: &FileModel,
+    kind: RootKind,
+    inputs: &Inputs,
+    defs: &mut Defs,
+    project: &mut Project<Target>,
+) {
     let display = |id: FileId| loader.rel_of(id).unwrap_or_default();
+    let conditional = &built.conditional;
     let frozen = |s: &Scalar, name: &str| -> Option<Skip> {
         conditional.contains(&s.site.file).then(|| {
             Skip::new(
@@ -110,24 +224,27 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
         frozen: &frozen,
         display: &display,
     };
-    let mut defs = Defs::default();
-    let global = global_bindings(&cfg, &mut defs, &ctx);
-    let env = Env::new(&inputs.computed);
-    for (name, job) in jobs(&cfg) {
-        let written = match pre.get(name) {
+    let global = global_bindings(&built.cfg, defs, &ctx);
+    let orphan = (kind == RootKind::Orphan).then(|| root.display.clone());
+    let env = Env {
+        computed: &inputs.computed,
+        orphan: orphan.as_deref(),
+    };
+    for (name, job) in jobs(&built.cfg) {
+        let written = match built.pre.get(name) {
             Some(Value::Map(m)) => Some(m.as_ref()),
             _ => None,
         };
-        let scope = job_scope(name, written, job, &global, &mut defs, &ctx);
-        for (kind, s) in job_targets(job) {
-            let value = compose(&s, &scope, &defs, &env);
+        let scope = job_scope(name, written, job, &global, defs, &ctx);
+        for (target_kind, s) in job_targets(job) {
+            let value = compose(&s, &scope, defs, &env);
             let gates = [
-                broken.as_ref(),
-                pipeline_error.as_ref(),
+                built.broken.as_ref(),
+                built.pipeline_error.as_ref(),
                 scope.failed.as_ref(),
             ];
-            out.project.uses.push(Use {
-                kind,
+            project.uses.push(Use {
+                kind: target_kind,
                 at: s.site.clone(),
                 context: format!("job {name}"),
                 value: finish(value, gates),
@@ -136,6 +253,4 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
             });
         }
     }
-    out.project.defs = defs.into_list();
-    out
 }

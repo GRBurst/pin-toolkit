@@ -507,7 +507,7 @@ Acceptance:
 
   Size ≈ 45.
   files: crates/pin-gitlab-ci/src/pipeline/mod.rs, crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated' crates/pin-gitlab-ci/src/pipeline/mod.rs && for t in row01_ row02_ row03_ row04_ row05_ row06_ row07_ row08_ row09_ row10_ row11_ row12_ row20_ row26_ row27_ row28_ row29_; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T22
-- [ ] V1b.T24: all roots, unreadable includes, conditional freezing: rows 40, 41, 42, 46, 47 (V §6.1, §6.6, §7, VD3–VD6, VD42, VD51; D300–D303, D313; §F.8).
+- [x] V1b.T24: all roots, unreadable includes, conditional freezing: rows 40, 41, 42, 46, 47 (V §6.1, §6.6, §7, VD3–VD6, VD42, VD51; D300–D303, D313; §F.8).
   - `evaluate` runs every root: `edges` and `primary_roots` (T14), then the children queue before the primary queue (D303). Pre-pass (L9, D303): before classifying, the trigger children of every primary root are computed transitively (uses discarded); a walked file so triggered is a Child, never an Orphan, whatever the sort order. A root's `children` are normalised and queued as Child, and each rel is evaluated once (first kind wins).
   - `broken` = `render` (T12) of the first `Unfollowable`: local `include <label> cannot be followed (<msg>)`, external `include <label> is not followed in this version` (follow). `Cause::Var(x)` takes the §6.6 text by D313, chosen after the merge.
   - `frozen` = `$X is defined in a conditionally included file (<f>)` (frozen) when the def's file is in `Pipeline::conditional`.

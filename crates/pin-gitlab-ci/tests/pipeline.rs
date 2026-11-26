@@ -4,6 +4,7 @@
 use pin_core::files::MemFiles;
 use pin_core::origin::Leaf;
 use pin_gitlab_ci::pipeline::{Evaluated, Inputs, evaluate};
+use pin_gitlab_ci::vars::Computed;
 
 /// One line per use, in project order (§F.10).
 fn render(files: &MemFiles, e: &Evaluated) -> Vec<String> {
@@ -38,6 +39,40 @@ fn render(files: &MemFiles, e: &Evaluated) -> Vec<String> {
 
 fn eval(files: &MemFiles) -> Evaluated {
     evaluate(files, &Inputs::default())
+}
+
+/// One line per definition that is frozen (§F.10): `name rel:line (class) text`.
+fn frozen(files: &MemFiles, e: &Evaluated) -> Vec<String> {
+    e.project
+        .defs
+        .iter()
+        .filter_map(|d| {
+            d.frozen.as_ref().map(|f| {
+                format!(
+                    "{} {}:{} ({}) {}",
+                    d.name,
+                    files.rel(d.at.file).unwrap(),
+                    d.at.line + 1,
+                    f.class.as_str(),
+                    f.text
+                )
+            })
+        })
+        .collect()
+}
+
+/// The roots in order, as `(rel, Kind)`.
+fn roots(files: &MemFiles, e: &Evaluated) -> Vec<String> {
+    e.roots
+        .iter()
+        .map(|r| format!("({}, {:?})", files.rel(r.file).unwrap(), r.kind))
+        .collect()
+}
+
+/// `check` with the run-time values of `Computed` (row 40).
+fn check_with(files: MemFiles, computed: Computed, expected: &[String]) {
+    let e = evaluate(&files, &Inputs { computed });
+    assert_eq!(render(&files, &e), expected);
 }
 
 /// Renders the uses of `files` and compares them with `expected`.
@@ -340,5 +375,227 @@ fn default_failure_does_not_precede_job_failure() {
             "variables:\n  X: x:1\njob1:\n  script: [x]\njob2:\n  image: !reference [.nope]\n  script: [x]\njob3:\n  image: $X\n  script: [x]\ndefault:\n  image: !reference [.missing]\n",
         ),
         &lines(&[".gitlab-ci.yml:9 job job3 image: skip (policy) !reference: [.nope] not found"]),
+    );
+}
+
+#[test]
+fn row40_include_path_variable() {
+    let files = || {
+        MemFiles::new()
+            .run(
+                ".gitlab-ci.yml",
+                "include:\n  - local: $CI_PROJECT_NAME.yml\nbuild:\n  image: $X\n",
+            )
+            .repo("proj.yml", "variables:\n  X: x:1\n")
+    };
+    check_with(
+        files(),
+        Computed::new().with("CI_PROJECT_NAME", Ok("proj".into())),
+        &lines(&[".gitlab-ci.yml:4 job build image: ok x:1 @ proj.yml:2"]),
+    );
+    check_with(
+        files(),
+        Computed::new(),
+        &lines(&[
+            ".gitlab-ci.yml:4 job build image: skip (follow) include $CI_PROJECT_NAME.yml cannot be followed ($CI_PROJECT_NAME in include: (a settings or trigger variable))",
+        ]),
+    );
+    check(
+        MemFiles::new()
+            .repo("proj.yml", "variables:\n  X: x:1\n")
+            .run(".gitlab-ci.yml", "include:\n  - local: $CI_PROJECT_NAME.yml\nbuild:\n  image: $X\nvariables:\n  CI_PROJECT_NAME: proj\n"),
+        &lines(&[".gitlab-ci.yml:4 job build image: skip (follow) include $CI_PROJECT_NAME.yml cannot be followed ($CI_PROJECT_NAME in include: (CI-file variables do not apply here; GitLab reads it as empty))"]),
+    );
+}
+
+#[test]
+fn row41_unfollowable_include() {
+    let skip = |why: &str| {
+        lines(&[&format!(
+            ".gitlab-ci.yml:5 job build image: skip (follow) {why}"
+        )])
+    };
+    check(
+        one("include: missing.yml\nvariables:\n  X: a:1\nbuild:\n  image: $X\n"),
+        &skip("include missing.yml cannot be followed (not found)"),
+    );
+    check(
+        one("include: ../x.yml\nvariables:\n  X: a:1\nbuild:\n  image: $X\n"),
+        &skip("include ../x.yml cannot be followed (outside the repository)"),
+    );
+    let files = MemFiles::new()
+        .run(
+            ".gitlab-ci.yml",
+            "include: bad.yml\nvariables:\n  X: a:1\nbuild:\n  image: $X\n",
+        )
+        .repo("bad.yml", "a: [\n");
+    let got = render(&files, &eval(&files));
+    assert_eq!(got.len(), 1);
+    assert!(
+        got[0].starts_with(
+            ".gitlab-ci.yml:5 job build image: skip (follow) include bad.yml cannot be followed ("
+        ),
+        "{got:?}"
+    );
+    let files = MemFiles::new()
+        .run(
+            ".gitlab-ci.yml",
+            "include: a.yml\nvariables:\n  X: a:1\nbuild:\n  image: $X\n",
+        )
+        .repo("a.yml", "include: .gitlab-ci.yml\n");
+    check(
+        files,
+        &skip("include .gitlab-ci.yml cannot be followed (include cycle)"),
+    );
+}
+
+#[test]
+fn row42_conditional_include_frozen() {
+    let files = MemFiles::new()
+        .run(
+            ".gitlab-ci.yml",
+            "include:\n  - local: c.yml\n    rules:\n      - if: $CI_COMMIT_BRANCH == \"main\"\nbuild:\n  image: $X\n",
+        )
+        .repo("c.yml", "variables:\n  X: a:1\n");
+    let e = eval(&files);
+    assert_eq!(
+        render(&files, &e),
+        lines(&[".gitlab-ci.yml:6 job build image: ok a:1 @ c.yml:2"])
+    );
+    assert_eq!(
+        frozen(&files, &e),
+        lines(&["X c.yml:2 (frozen) $X is defined in a conditionally included file (c.yml)"])
+    );
+    // nested: the conditional entry reaches d.yml through c.yml (D302)
+    let files = MemFiles::new()
+        .run(
+            ".gitlab-ci.yml",
+            "include:\n  - local: c.yml\n    rules:\n      - if: $CI_COMMIT_BRANCH == \"main\"\nbuild:\n  image: $X\n",
+        )
+        .repo("c.yml", "include: d.yml\n")
+        .repo("d.yml", "variables:\n  X: a:1\n");
+    let e = eval(&files);
+    assert_eq!(
+        frozen(&files, &e),
+        lines(&["X d.yml:2 (frozen) $X is defined in a conditionally included file (d.yml)"])
+    );
+}
+
+#[test]
+fn row46_orphan_defined() {
+    let files = MemFiles::new()
+        .run(".gitlab-ci.yml", "build:\n  script: [x]\n")
+        .run(
+            "templates/t.yml",
+            "variables:\n  IMG: alpine:3\nlint:\n  image: $IMG\n",
+        );
+    let e = eval(&files);
+    assert_eq!(
+        roots(&files, &e),
+        lines(&["(.gitlab-ci.yml, Main)", "(templates/t.yml, Orphan)"])
+    );
+    assert_eq!(
+        render(&files, &e),
+        lines(&["templates/t.yml:4 job lint image: ok alpine:3 @ templates/t.yml:2"])
+    );
+}
+
+#[test]
+fn row47_orphan_undefined() {
+    let files = MemFiles::new().run("templates/u.yml", "lint:\n  image: $NOPE\n");
+    assert_eq!(
+        render(&files, &eval(&files)),
+        lines(&[
+            "templates/u.yml:2 job lint image: skip (unknown-value) $NOPE is not defined in templates/u.yml or its includes (no file in this repository includes templates/u.yml)"
+        ])
+    );
+}
+
+#[test]
+fn external_include_not_followed() {
+    check(
+        one(
+            "include:\n  - template: Auto-DevOps.gitlab-ci.yml\nvariables:\n  X: a:1\nbuild:\n  image: $X\n",
+        ),
+        &lines(&[
+            ".gitlab-ci.yml:6 job build image: skip (follow) include template:Auto-DevOps.gitlab-ci.yml is not followed in this version",
+        ]),
+    );
+    check(
+        one(
+            "include:\n  - component: gitlab.com/g/p/c@1.0\nvariables:\n  X: a:1\nbuild:\n  image: $X\n",
+        ),
+        &lines(&[
+            ".gitlab-ci.yml:6 job build image: skip (follow) include gitlab.com/g/p/c@1.0 is not followed in this version",
+        ]),
+    );
+}
+
+#[test]
+fn child_pipeline_is_root() {
+    let files = MemFiles::new()
+        .run(
+            ".gitlab-ci.yml",
+            "variables:\n  OTHER: x:1\ntrigger-child:\n  trigger:\n    include: child.yml\n",
+        )
+        .run(
+            "child.yml",
+            "variables:\n  IMG: child:1\nbuild:\n  image: $IMG\n",
+        );
+    let e = eval(&files);
+    assert_eq!(
+        roots(&files, &e),
+        lines(&["(.gitlab-ci.yml, Main)", "(child.yml, Child)"])
+    );
+    assert_eq!(
+        render(&files, &e),
+        lines(&["child.yml:4 job build image: ok child:1 @ child.yml:2"])
+    );
+}
+
+#[test]
+fn roots_order_and_kinds() {
+    let files = MemFiles::new()
+        .run(".gitlab-ci.yml", "build:\n  script: [x]\n")
+        .run("b.yml", "b:\n  script: [x]\n")
+        .run("a.yml", "a:\n  script: [x]\n")
+        .run("c.yml", "include: d.yml\n")
+        .run("d.yml", "include: c.yml\n");
+    assert_eq!(
+        roots(&files, &eval(&files)),
+        lines(&[
+            "(.gitlab-ci.yml, Main)",
+            "(a.yml, Orphan)",
+            "(b.yml, Orphan)",
+            "(c.yml, Cycle)",
+        ])
+    );
+}
+
+#[test]
+fn child_of_orphan_is_child() {
+    // L9: `a-child.yml` sorts before the Orphan `z-parent.yml` that triggers it.
+    let files = MemFiles::new()
+        .run(
+            "z-parent.yml",
+            "build:\n  trigger:\n    include: a-child.yml\n",
+        )
+        .run("a-child.yml", "job:\n  script: [x]\n");
+    assert_eq!(
+        roots(&files, &eval(&files)),
+        lines(&["(z-parent.yml, Orphan)", "(a-child.yml, Child)"])
+    );
+}
+
+#[test]
+fn vd3_main_not_run() {
+    // §8 (VD3): a `.gitlab-ci.yml` that is not a run file still gives its job a use.
+    let files = MemFiles::new().repo(
+        ".gitlab-ci.yml",
+        "variables:\n  X: a:1\nbuild:\n  image: $X\n",
+    );
+    check(
+        files,
+        &lines(&[".gitlab-ci.yml:4 job build image: ok a:1 @ .gitlab-ci.yml:2"]),
     );
 }
