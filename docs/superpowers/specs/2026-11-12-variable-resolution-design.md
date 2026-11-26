@@ -1584,13 +1584,40 @@ For each job, the effective map name → binding is built from lowest to highest
    a list keeps only the listed names;
 3. job `variables:` after `extends`/`!reference` (job wins by key);
 4. names set by `workflow:rules:variables` or by any `rules:variables` of the job are
-   **conditional**: a use that reads them is skipped (VD17);
+   **conditional**: a use that reads them is skipped (VD17). (V1c, D324, as built: GitLab's
+   order, not the first draft's.) `workflow:rules:variables` names rank **between** step 2
+   and step 3, so the job's own `variables:` beat them; `rules:variables` of the job rank
+   **above** step 5. `inherit:variables` filters the top-level names and the workflow names
+   together. Low to high the whole order is: computed (1), top-level (2),
+   `workflow:rules:variables`, job `variables:` (3), `parallel:matrix` (5), job
+   `rules:variables`. Source: GitLab's variable precedence page ("1. `rules:variables` in
+   the job, 2. `variables` in the job, 3. `workflow:rules:variables`, 4. default variables at
+   the top level") and `chain/seed.rb` and `seed/build.rb`; the first draft put the workflow
+   names above step 3, which skips uses that GitLab resolves from the job's own definition;
 5. `parallel:matrix` names: a use that reads one is skipped, because one site would need
-   several values (VD18).
+   several values (VD18). Their place is above step 3 and below the job's `rules:variables`
+   (step 4's order; matrix values deep-merge over the job's variables).
 
 A definition whose value cannot be read as GitLab reads it (a typed plain scalar, VD28; a
 null, list or map; `expand: false` with `$`) skips every use that reads it, not only the
 uses that would edit it.
+
+- **As built (V1c, D322–D328, D338, D341).** The skip texts and classes (D338): `$X is set by
+  rules:variables (f:l)` (unknown-value; the first rule's value position, omitted for a
+  non-scalar value; for a `!reference`d rule the referenced file and line); `$GO comes from
+  parallel:matrix` (policy); `$X has expand: false and contains $` (policy; without `$` the
+  definition is read as one literal leaf); `$X has options: (the value must stay one of them)`
+  (frozen); `$X is defined by a block or multi-line scalar` (frozen; decided in `uses_of`, not
+  by a `read_binding` arm: D328, recorded deviation); a hash without a string `value:` reads
+  `$X has no string value`. `rules:` is read through nested sequences at any depth, because
+  GitLab flattens it (D341). Typed plain scalars follow Psych 5.2.2's reading (D327, the table
+  frozen from Ruby 3.4.11): a reading that differs gives `unquoted <t> is read by GitLab as
+  <r> (quote it)`; a date, time or null gives `unquoted <t> is a YAML <what>, which GitLab
+  rejects (quote it)` (GitLab loads with `safe_load` and permits only `Symbol`); a plain
+  value with a line break of at most five characters gives `unquoted <t> has a line break;
+  GitLab may read it differently (quote it)` (D344). Walks are bounded (D342, D346): every
+  token of a composition is charged (D316), and a chain of more than 64 definitions fails
+  with `variable expansion too deep: more than 64 nested definitions (at $X)`.
 
 Settings, pipeline, trigger and dotenv variables rank above all of these, and the tool cannot
 see them. This is a standing caveat (§12 R2). A YAML definition of a predefined name (for
@@ -1667,7 +1694,9 @@ VD76, VD75) `project moved` or `invalid project path` in the host reason's place
 
 Not modelled, so the use is skipped: `${NAME:-x}`, `${NAME#…}` and anything else in `${…}`
 that is not a bare name (`unsupported expansion ${…}`); `$$` (`$$ escape (not modelled)`);
-`$[[ … ]]` (`$[[ … ]] interpolation (step 2)`). A `%NAME%` inside an `image` is plain text for
+`$[[ … ]]` (the text carries the token as written, like `${…}`: `$[[ inputs.x ]]
+interpolation (step 2)`; V1c, D329). The same texts serve the include paths (`include <label>
+cannot be followed (…)`, §6.6). A `%NAME%` inside an `image` is plain text for
 the Runner, so the reference stays `unparseable reference`, as today.
 
 ### 6.5 Predefined variables computed offline (VD21–VD23)
@@ -1747,6 +1776,20 @@ path and `$CI_REGISTRY` are known offline, with no request (VD72, S67). The deri
 trusted destination (P §11.2), so the leak guard is stricter in such a local run; that is the
 safe direction. Other values in the table need no request and are unchanged.
 
+- **As built (V1c, D319–D323, D339; plan §F.3).** The table is the `predefined` unit
+  (`pin_gitlab_ci::predefined`): `Facts { origin, gitlab_primary, gitlab_explicit,
+  gitlab_hosts, registry_image }`, named after §5.3's `ProjectEnv` fields (V1d maps one to the
+  other), and `computed(&Facts) -> Computed`, a pure function with no env input. The server
+  entry is the `gitlab_hosts` entry whose host equals the origin host (an entry with an
+  explicit port beats a bare host, then config order, D339), else the primary only when
+  explicit. `CI_REGISTRY` is unknown whenever the server is unknown, even when
+  `registry_image` is known (the safe side; final review N4). `CI_PROJECT_PATH`,
+  `CI_PROJECT_NAME` and `CI_PROJECT_URL` take the origin path's case; GitLab uses the
+  canonical `full_path` (plan §J). `Computed::with_run_time` turns on the run-time fallback
+  (`$X is set at run time` for any `CI_*`/`GITLAB_*` name not in the table; D321). The
+  pre-scan of step 2b is the pure function `pin_core::files::names_registry_vars`, whole
+  names only (VD72, L6; D320); V1c calls it from nowhere, V1d does.
+
 ### 6.6 Include entries (*owner*; research §3; propagation)
 
 - Every string of an include entry (`local`, `project`, `ref`, `file`, `component`,
@@ -1775,6 +1818,19 @@ safe direction. Other values in the table need no request and are unchanged.
   (`remote`/`template` are not followed in this version, VD51.) (rev. 4, VD59) Their
   addresses are sent only to the followed file's host; a nested `component:` naming another
   host is unreadable (§6.1, S47).
+- **As built (V1c, D329, D332–D335, D345).** Entry uses are built only for entries that contain
+  `$` (literal entries stay with G1 until V1d), by an own reader over each merged file's
+  config document: the root `component:` and `include:` items' `component:` (composed in the
+  include sink: `%NAME%` lexed, the empty scope, computed values only, CI-file names give the
+  row-38 text, other missing names the settings text), and a `project:` plus `ref:` pair
+  (`{project}@{ref}`, with `@` a computed leaf, so the edit lands in `ref`; a missing or empty
+  `ref:` gives no use). The context is `key include` (or `key component` for the root form);
+  the use is gated by nothing but `Computed` (D301 gates the pipeline's other uses, not
+  these). A map-form `local:` with `*` and `$` is globbed literally, before the variables are
+  expanded, as GitLab's mapper does (D335, D345); the string form expands first. `$$` in an
+  include path reads `include <label> cannot be followed ($$ escape (not modelled))`: GitLab's
+  include expansion has no `$$` escape, so the reason names the wrong mechanism; the entry is
+  skipped either way (residual, V1g).
 
 ### 6.7 Occurrences
 
@@ -1828,12 +1884,12 @@ R = resolved (pinned/ok/updated as decided); S = skipped (reason); E = `unresolv
 | 29 | unknown `!reference` | — | S `!reference: <path> not found` |
 | 30 | `${X:-y}`, `${X#…}` | — | S `unsupported expansion ${X:-y}` |
 | 31 | `$$` | — | S `$$ escape (not modelled)` |
-| 32 | `$[[ inputs.x ]]` | this repo's `.gitlab-ci.yml` | S `$[[ … ]] interpolation (step 2)` |
-| 33 | typed plain scalar | `GO_VERSION: 1.20` (GitLab reads `1.2`) | S `unquoted 1.20 is read by GitLab as 1.2 (quote it)` for every use that reads it (VD28) |
+| 32 | `$[[ inputs.x ]]` | this repo's `.gitlab-ci.yml` | S `$[[ inputs.x ]] interpolation (step 2)` (V1c, D329: the token as written, like row 30) |
+| 33 | typed plain scalar | `GO_VERSION: 1.20` (GitLab reads `1.2`) | S `unquoted 1.20 is read by GitLab as 1.2 (quote it)` for every use that reads it (VD28). (V1c, D327) A date, time or null reading: S `unquoted <t> is a YAML <what>, which GitLab rejects (quote it)`; (D344) a line break in at most five characters: S `unquoted <t> has a line break; GitLab may read it differently (quote it)` |
 | 34 | block / multi-line definition | `IMG: >-` | S `$X is defined by a block or multi-line scalar` (frozen) |
 | 35 | null / list / map value | `IMG:` | S `$X has no string value` (every use that reads it) |
 | 35b | one use site, several jobs, different artifacts at a use-site edit site | `.tpl: image: …/app:$TAG-alpine` | E at the use site (rule 4) |
-| 36 | definition scalar has escapes | `"a\u0041"` | S `edit site has escapes` |
+| 36 | definition scalar has escapes | `"a\u0041"` | S `edit site has escapes` (V1c, D331: the tail check's use-level skip, before any splice; `origin.rs`'s `NOT_VERBATIM` stays an internal guard) |
 | 37 | include component, computed host | S8 | R at use site, variable text kept (rev. 4: replaces G1's `skipped (templated host)`, root and include forms) |
 | 38 | include component `@$VAR` (YAML-defined) | S9 | S `$VAR in include: (CI-file variables do not apply here; GitLab reads it as empty)` |
 | 39 | include `{project: $CI_PROJECT_NAMESPACE/x, ref: v1}` | — | R at `ref` |
@@ -2170,6 +2226,8 @@ impossible to express wrongly (`Composed::splice` is the only way from text to b
 | Properties | ∀ fixture: bytes outside ⋃ edits identical, **per file, across the project**; idempotent: second run has 0 edits; ∀ group: after its edits, every use composes to the planned text and every other use is unchanged (the post-check, asserted independently of the code path); VG4: ∀ existing fixture: output equals the frozen baseline (§15.1) snapshot for every reference without a variable (rev. 4: G1's `skipped (templated host)` rows hold a variable and change with S8 in V1c). Rev. 2: ∀ fixture without a group folder and without a self-managed host: output with the CI job env set (`CI=true` included) equals output without it (VD22; rev. 3: the group layer and the CI-derived own registry path are the two stated exceptions, P §6.1, §11.2); ∀ followed file and ∀ checkout read as a source: bytes unchanged after the run, **working tree included** (rev. 3); ∀ group-folder fixture: output is the same for every order of its repositories (VD43). Rev. 3: ∀ fixture ∀ request in the wiremock logs: if the request carries followed text, its host is trusted or the opt-in is on (VG6); P5 over `group-follow` and `group-dirs-sibling`: rows of `app` from the group folder = rows from inside `app` (M1). Rev. 4: the CI-twin property gains three stated exceptions, each held equal in its fixtures: `$CI_REGISTRY_IMAGE` (VD60; the job value equals the API stub's answer), the `check-upstream` default (VD58; fixtures set it), the global config (P PD44; fixtures name it or have none); ∀ fixture ∀ request made for an address written in a followed file: its host = that file's file host (VD59); (rev. 5, r4 M1: that property passed in both r4 M1 attacks, so two more) ∀ such request: no repository-layer `sources` entry chose its host or project; ∀ file read from a local copy: its file host = the checkout's origin host; ∀ fixture: no output (human stdout, JSON, stderr at `debug`) contains a fixture's followed-text marker (`glpat-secret`, …) unless its group was looked up (VD62); ∀ fixture: no projects API request to a host that is neither the primary nor bound in the global `[hosts]` (P PD36). Rev. 6: ∀ fixture in its default variant: the wiremock GitLab log holds no Files API and no projects API request (only the core lookups: the ref resolution of pinned include and component references, which existed before, and, under `--update` with `min-age-days > 0`, the M4b-3 Releases API list, which uses the tag list's host, client and credentials; rev. 7, M4c), VD66; ∀ switch s ∀ fixture: turning s on adds only requests of s's kind; ∀ resolve-anyway pin: the definition's bytes are unchanged, every occurrence's composed text is unchanged, the new use-site text expanded by a Runner model (`os.Expand` semantics: name `[A-Za-z0-9_]+` or `{…}`, one pass) equals the composed reference + `@sha256:<d>`, and the line's trailing comment names the composed tag (rev. 7, H1); ∀ resolve-anyway pin ∀ bump of the variable's tag: the next run re-pins without a moved verdict (`pinned`, no reason) under every moved-tag setting, and ∀ unchanged tag with another registry digest: the moved verdict (rev. 7, H1); ∀ dissolved group: every site holds at most one edit, however many jobs share it (rev. 7, M1); ∀ fixture with every resolve-anyway key off and every regex empty: rows equal the rows of the same fixture without the `[pin.resolve-anyway]` table (the default is today's behaviour); ∀ run at `verbose`: ∀ variable a run-file target use reads whose use was not looked up, at least one `not resolved` note names it, and stdout and JSON equal the default run's (VD68). The CI-twin exception for the `check-upstream` default is gone (rev. 6; rev. 7, L9: the group layer and the global config remain the stated exceptions, P PD33, PD44). Rev. 8: ∀ fixture ∀ request in the wiremock GitLab logs made for resolution (Files API, projects API): its host ∈ the hosts allowed for remote reads (P §9.11), so a host that only a repository names is never asked (VD71); ∀ fixture ∀ switch only a repository file turns on: the rows (human stdout, JSON `rows`) under a gate outcome equal the rows with the switch set to that outcome by env or CLI (rev. 8.1, review r8 nit: the flags are presence-only, T-D8, so `false` comes from the env; rev. 8: "on the command line"), and are the same whether the outcome came from the mode, an entry, a remembered answer or a prompt (VD71; P's stdout property covers the prompt's channel); ∀ fixture whose derived own registry path is known: `$CI_REGISTRY` composes to that path's `host[:port]` part, and with the `registry` key no projects API request is made (VD72); ∀ fixture with every resolve-anyway key off and every regex empty: no row has `resolved_anyway` and no use site gains a `$NAME@sha256:` pin (VD73) | existing harness |
 | Oracle (live, **opt-in, not gating**, rev. 2 *orchestrator*: run by hand per release candidate; `PIN_CI_LIVE=1` + `PIN_CI_LIVE_GITLAB_PROJECT` (new) naming a scratch project, API token from env; results go to the release notes) | for each fixture directory pushed to a branch of a scratch project: `GET /projects/:id/ci/lint?content_ref=<branch>&dry_run=true&include_jobs=true&include_merged_yaml=true` → `merged_yaml` job keys `image`/`services`/`variables` must equal the model's merged view as written; per job, the dry-run job variables (if the response carries them; else record the gap) must equal the model's effective map for the names the model reads; settles `variables: {}` (VD27) | scratch project + token (human prerequisite) |
 | Runner expansion | `image:` expansion by the Runner (`$$`, undefined → empty; rev. 6: a resolve-anyway use site `…:$TAG@sha256:<d>` and `${TAG}@sha256:<d>` in `image:` and `services:` run the pinned digest) | **coverage gap**: one manual pipeline per release candidate on the owner's GitLab with jobs that `echo` the image they run (propagation's method) |
+
+- **As built (V1c).** The `predefined` unit (`crates/pin-gitlab-ci/src/predefined.rs`) has the §6.5 table with every unknown case and the properties `table_is_total`, `url_consistency`, `slug_property`, `registry_prefix_property`. The Psych typing table (`psych.rs`) is frozen from Ruby 3.4.11 / Psych 5.2.2 (the plan's §G.3, one test per group) and was run once against Ruby over 438 264 generated plain texts: 13 mismatches, all in base-60 floats with `_` in the fraction (the number in the message only), and 13 `.e+5`-shaped texts where Ruby's `Float()` raises and GitLab rejects the file (pin reads `Same`; harmless). The pipeline unit covers rows 13–15, 21–25, 30–39, 48, 67, 85, 89 and 90 (`tests/pipeline.rs`, inline `MemFiles`, D310), the N4 precedence cases, checkpoint L5, and the claim properties (`claim_covers_include_targets`, `claim_matches_image_paths`). Every walk has a `steps::budget` test; the S-scenarios are V1d's.
 
 Planted violations (each check is seen red once; tick when observed):
 
@@ -2593,7 +2651,7 @@ and the default `allow` is the behaviour before the gate, so no milestone opens 
 | 6 | M-G | P §6 group config: `trusted-groups`, CI rule, `group-config-in-ci`, list replacement, owner check; trust keys from the group layer (P §11.6). Rev. 4: global config in CI only when named (PD44, `--global-config`), a loose project's root file in a trusted folder as group layer (PD46), `pin.own` from the group layer. V1a–V1e-1 do not need it; it may move to just before V1e-2. Rev. 8: refuses `[repo-remote-reads]` in group files; PT-C26's trusted-group variants (rev. 8.1, M2: with the loose-project variant: a loose root file is gated as that project's repository file, P §9.10) | M-O | PT-G1–PT-G16 |
 | 7 | V1a | `yaml::tree`, `origin` types (with `Skip`, VD56), `run_project` per project then plugin, zero drift against the commit V1a starts from (rev. 5, r4 M2) **Built** (branch `v1a`, D280–D293). | M-O (rev. 4, review nit: M-G may move later) | S14, S15, VG4 property |
 | 8 | V1b | pipeline files, roots, local includes, merge, structure (§6.1 local part, §6.2) **Built** (branch `v1b`, D294–D318). Core of D294: §6.3 steps 2–3, `read_binding`, the lexer for `$NAME`, `${NAME}` and (in definitions and include paths) `%NAME%`, `compose` with cycles and the budget, include paths against `Computed`; hooks (a)–(e) for V1c | V1a | §6.8 rows 1–12, 20, 26–29, 40–42, 46, 47 (pipeline unit) |
-| 9 | V1c | scopes, expansion, predefined values (no env), `$CI_REGISTRY_IMAGE` through `Ctx::own_registry_path` (VD60; rev. 6: with M-C's `own-path-api`, VD67), include entries with the computed component host, which replaces G1's `skipped (templated host)` in both forms; (rev. 8) `$CI_REGISTRY` from the derived path and the pre-scan for `CI_REGISTRY` (VD72; step 2b from M-C; rev. 8.1, L6: both names as whole names) | V1b (extends V1b's `vars` core, D294: the hooks (a)–(e) and the kept signatures; V1b L11, orchestrator 2026-11-26: V1c is accepted at pipeline-unit level, since nothing is wired before V1d (D295); its end-to-end scenarios move to V1d) | pipeline unit: rows 13–15, 21–25, 30–39, 48, 67, 85, 89, 90; the scenarios S6, S8, S9, S13, S26, S50 (with `--own-path-api`), S65, S67 (a), (c), (d) are accepted through the binary in V1d |
+| 9 | V1c | scopes, expansion, predefined values (no env), `$CI_REGISTRY_IMAGE` through `Ctx::own_registry_path` (VD60; rev. 6: with M-C's `own-path-api`, VD67), include entries with the computed component host, which replaces G1's `skipped (templated host)` in both forms; (rev. 8) `$CI_REGISTRY` from the derived path and the pre-scan for `CI_REGISTRY` (VD72; step 2b from M-C; rev. 8.1, L6: both names as whole names) **Built** (branch `v1c`, D319–D346; pipeline unit; the S-scenarios move to V1d; nothing is wired, D295) | V1b (extends V1b's `vars` core, D294: the hooks (a)–(e) and the kept signatures; V1b L11, orchestrator 2026-11-26: V1c is accepted at pipeline-unit level, since nothing is wired before V1d (D295); its end-to-end scenarios move to V1d) | pipeline unit: rows 13–15, 21–25, 30–39, 48, 67, 85, 89, 90; the scenarios S6, S8, S9, S13, S26, S50 (with `--own-path-api`), S65, S67 (a), (c), (d) are accepted through the binary in V1d |
 | 10 | V1d | grouping, classes, per-group decisions (VD35), sharing (VD36–VD38), routing, one parse per group (VD63), post-check, rows, `variable`/`uses` keys, orphan-root note (VD61); (rev. 6) step 4a resolve anyway, cases A–C (§5.9, VD64, VD65; P §8.10 keys, `regex`), `Use::splice_end`, `resolved_anyway`, the A3 notes (VD68); (rev. 7) per-site groups (M1), the recorded tag and its comment (H1, S62), `Use::recorded_tag`, the `splice_end` skip (L5) | V1c, M4b-3 | S1–S5, S7, S10–S12, S16–S20, S25, S35, S51, S55, S56, S58, S61 (a, b, d, e, f), S62, S66; rows 16–19, 35b, 44, 45, 49–57, 65, 66, 72, 76–78, 81, 86; PT-C21, PT-V13; plus V1c's scenarios S6, S8, S9, S13, S26, S50, S65, S67 (a), (c), (d) (V1b L11) |
 | 11 | V1e-1 | follow over the GitLab API: `externals`, Files API (`file_raw`; rev. 8.3.1: redirects off, a 3xx is `project moved`, VD76; the project path parsed once, matched and sent, VD75), `sources` URL entries (rev. 5: repository-layer URLs only for wants without `in_followed_file`), file host (VD59), budget, warnings, VD55 (rev. 4), leak guard (VD47), `send-followed-text` with its warnings (L5), report rule (VD62, rev. 5 with L9). (rev. 5, r4 L8) No local path is read: a repository-layer local path is already S27's config error; a global or group local path is ignored with a `verbose` note until V1e-2. (rev. 6) `api-includes` and `api-sources` (VD66; default off, so every API scenario names its switch), the `is not read`/`is not used` notes, `Failed.as_seen`, resolve-anyway cases D and E (rev. 7, M2: E as one more outcome of the use's group; `<local>` reasons, L2) | V1d, M-C, M-O, (rev. 8) M-R | S22–S24 (with their default variants), S27, S28 (with its rev. 5 variant), S29, S30, S34, S39, S40, S42 (default variant), S43, S44, S46, S47 (with variant (a)), S52, S59, S60 (with its rev. 7 variants), S61 (c), S63; rows 43–43c, 45b, 61–64, 68, 70, 71, 73, 79, 80, 82, 83; the H1 planted violations (rev. 3 and S46), rev. 5's M1 a and L9, rev. 6's A2 ones for `api-includes` and case E; PT-C22 (its two switches); (rev. 8) `api-includes` and `api-sources` through M-R's gate and the host test (VD71): S68, S69 (a)–(c); rows 91, 92; rev. 8's O-3 and host-test planted violations; PT-C25 (its reads) |
 | 12 | V1e-2 | local sources: `sources` paths (VD48; rev. 5: file host = the checkout's origin host), run repositories, `group_dirs`, `git::read_at` with `gix` (VD40, VD50), ownership (VD49), check-upstream (VD58; rev. 8.3.1: its API reads with redirects off, VD76; rev. 5 with L3's note; rev. 6: default off everywhere, settable in the global config); `cargo deny check`; `nix build .#pin-toolkit-static` | V1e-1, M-G | S21, S31–S33, S41, S42, S48, S49, S53, S64; row 74; the H2 planted violations, rev. 5's M1 b, rev. 6's `ByCi` and `api-sources` ones; PT-C22 (`check-upstream`); (rev. 8) `check-upstream` through the gate and the host test: S69 (d) |
