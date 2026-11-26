@@ -18,6 +18,7 @@ use std::rc::Rc;
 use pin_core::files::ProjectFiles;
 use pin_core::origin::{Composed, Failed, FileId, Project, Use};
 use pin_core::report::{ReasonClass, Skip};
+use pin_core::yaml::Style;
 
 use crate::vars::{
     Computed, Defs, Env, Scope, ScopeCtx, compose, def_scope, finish, global_bindings, job_scope,
@@ -231,15 +232,25 @@ fn uses_of(
     let display = |id: FileId| loader.rel_of(id).unwrap_or_default();
     let conditional = &built.conditional;
     let frozen = |s: &Scalar, name: &str| -> Option<Skip> {
-        conditional.contains(&s.site.file).then(|| {
-            Skip::new(
-                ReasonClass::Frozen,
-                format!(
-                    "${name} is defined in a conditionally included file ({})",
-                    display(s.site.file)
-                ),
-            )
-        })
+        conditional
+            .contains(&s.site.file)
+            .then(|| {
+                Skip::new(
+                    ReasonClass::Frozen,
+                    format!(
+                        "${name} is defined in a conditionally included file ({})",
+                        display(s.site.file)
+                    ),
+                )
+            })
+            .or_else(|| {
+                block_or_multi_line(built, s).then(|| {
+                    Skip::new(
+                        ReasonClass::Frozen,
+                        format!("${name} is defined by a block or multi-line scalar"),
+                    )
+                })
+            })
     };
     let ctx = ScopeCtx {
         frozen: &frozen,
@@ -332,6 +343,17 @@ fn uses_of(
     }
 }
 
+/// Row 34 (D328): a block scalar, or a scalar whose source token spans lines.
+fn block_or_multi_line(built: &Built, s: &Scalar) -> bool {
+    s.style == Style::Block
+        || built
+            .models
+            .iter()
+            .find(|m| m.id == s.site.file)
+            .and_then(|m| m.text.get(s.site.span.clone()))
+            .is_some_and(|t| t.contains('\n'))
+}
+
 /// The gates of a use (D307): the include gate, the pipeline's error, the scope.
 fn gates<'a>(built: &'a Built, scope: &'a Scope) -> [Option<&'a Skip>; 3] {
     [
@@ -367,5 +389,52 @@ fn written_of<'a>(built: &'a Built, name: &str) -> Option<&'a Map> {
     match built.pre.get(name) {
         Some(Value::Map(m)) => Some(m.as_ref()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pin_core::files::MemFiles;
+
+    fn evaluated(text: &str) -> Evaluated {
+        let files = MemFiles::new().run(MAIN, text);
+        evaluate(&files, &Inputs::default())
+    }
+
+    /// The frozen reason of the definition `name`, if it is frozen.
+    fn frozen_of(text: &str, name: &str) -> Option<String> {
+        evaluated(text)
+            .project
+            .defs
+            .iter()
+            .find(|d| d.name == name)
+            .and_then(|d| d.frozen.as_ref().map(|s| s.text.clone()))
+    }
+
+    #[test]
+    fn block_definition_frozen() {
+        let defs = [
+            "variables:\n  IMG: >-\n    r/a:1\n",
+            "variables:\n  IMG: |\n    r/a:1\n",
+            "variables:\n  IMG: r/a\n    :1\n",
+            "variables:\n  IMG: \"r/a\n    :1\"\n",
+        ];
+        for def in defs {
+            let text = format!("{def}job:\n  image: $IMG\n  script: [x]\n");
+            assert_eq!(
+                frozen_of(&text, "IMG").as_deref(),
+                Some("$IMG is defined by a block or multi-line scalar"),
+                "{text}"
+            );
+            let ev = evaluated(&text);
+            assert!(ev.project.uses.iter().all(|u| u.value.is_ok()), "{text}");
+        }
+    }
+
+    #[test]
+    fn one_line_definition_not_frozen() {
+        let text = "variables:\n  IMG: \"r/a:1\"\njob:\n  image: $IMG\n  script: [x]\n";
+        assert_eq!(frozen_of(text, "IMG"), None);
     }
 }
