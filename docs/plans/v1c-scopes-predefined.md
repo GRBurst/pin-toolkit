@@ -89,7 +89,7 @@ Acceptance:
 
 ### Lane 0 — plan review, scaffold, run-time switch (serial, first, on `v1c`)
 
-- [ ] V1c.T0: PLAN REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). A fresh reviewer reads this plan against V §5.3–§5.5, §6.3–§6.6, §6.8 rows, §15.1 row 9, D294 and the V1b close-out (carry-overs, N3, N4, residuals), and the GitLab sources in §C.1. It checks:
+- [x] V1c.T0: PLAN REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). A fresh reviewer reads this plan against V §5.3–§5.5, §6.3–§6.6, §6.8 rows, §15.1 row 9, D294 and the V1b close-out (carry-overs, N3, N4, residuals), and the GitLab sources in §C.1. It checks:
   - every row of the scope maps to one check in §E with a planted violation;
   - D294 holds: V1c only adds (Computed entries and fallback, `Unreadable` bindings, `read_binding` arms, `Unsupported` texts, new `Target` variants and `Inputs` fields); the only rewrites are the named ones: T2, T12, T16 and T17 (hooks (a)–(d)), T19 (L5 residual), T21 and T25 (refactors);
   - lane disjointness (§B.3) and the dependency order; ≤ 50 production lines per task;
