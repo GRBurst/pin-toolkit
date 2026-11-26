@@ -28,7 +28,7 @@ use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::plugin::{DynPlugin, Selection};
 use pin_core::report::{ErrorEntry, Report, Status, Summary};
-use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, now_unix, run};
+use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, now_unix, run_project};
 use pin_core::term::escape;
 
 use crate::cli::{Cli, Mode};
@@ -437,7 +437,7 @@ async fn run_mode(
     for pr in prepared {
         ctx.set_project(pr.settings);
         let routes = routes_of(&pr.plan, pr.routed.routes);
-        let r = run(&routes, &ctx, options).await;
+        let r = run_project(&routes, &ctx, options).await;
         stderr::trust(&pr.project.display, ctx.take_trust_lines(), diag);
         if !routes.is_empty() {
             reported.insert(&pr.project.root, r.summary.clone());
