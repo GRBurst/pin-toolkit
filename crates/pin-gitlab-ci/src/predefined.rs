@@ -182,6 +182,27 @@ pub fn computed(f: &Facts) -> Computed {
         "CI_DEPENDENCY_PROXY_DIRECT_GROUP_IMAGE_PREFIX",
         dp(|p| namespace(p).to_lowercase()),
     );
+    let registry = match &s {
+        Err(e) => Err(e.clone()),
+        Ok(s) if s.host == "gitlab.com" => Ok("registry.gitlab.com".to_owned()),
+        Ok(_) => match &f.registry_image {
+            Some(Ok(p)) => Ok(p.split('/').next().unwrap_or(p).to_owned()),
+            _ => Err("self-managed registry host".to_owned()),
+        },
+    };
+    let image = match &f.registry_image {
+        Some(Ok(p)) => Ok(p.clone()),
+        Some(Err(r)) => Err(format!("own registry path unknown ({r})")),
+        None => Err("own registry path unknown (not looked up)".to_owned()),
+    };
+    c = put(c, "CI_REGISTRY", registry);
+    c = put(c, "CI_REGISTRY_IMAGE", image);
+    c = put(
+        c,
+        "CI_TEMPLATE_REGISTRY_HOST",
+        Ok("registry.gitlab.com".to_owned()),
+    );
+    c = put(c, "CI_DEFAULT_BRANCH", Err("a project setting".to_owned()));
     c.with_run_time()
 }
 
@@ -421,5 +442,145 @@ mod tests {
             err(&c, "CI_PROJECT_URL"),
             "$CI_PROJECT_URL cannot be computed here (origin is not on gitlab.example.com)"
         );
+    }
+
+    const TABLE: [&str; 19] = [
+        "CI_SERVER_HOST",
+        "CI_SERVER_PORT",
+        "CI_SERVER_PROTOCOL",
+        "CI_SERVER_URL",
+        "CI_SERVER_FQDN",
+        "CI_API_V4_URL",
+        "CI_DEPENDENCY_PROXY_SERVER",
+        "CI_TEMPLATE_REGISTRY_HOST",
+        "CI_PROJECT_PATH",
+        "CI_PROJECT_NAME",
+        "CI_PROJECT_NAMESPACE",
+        "CI_PROJECT_ROOT_NAMESPACE",
+        "CI_PROJECT_PATH_SLUG",
+        "CI_PROJECT_URL",
+        "CI_DEPENDENCY_PROXY_GROUP_IMAGE_PREFIX",
+        "CI_DEPENDENCY_PROXY_DIRECT_GROUP_IMAGE_PREFIX",
+        "CI_REGISTRY",
+        "CI_REGISTRY_IMAGE",
+        "CI_DEFAULT_BRANCH",
+    ];
+
+    fn with_registry(r: Option<Result<&str, &str>>) -> Facts {
+        Facts {
+            registry_image: r.map(|r| r.map(str::to_owned).map_err(str::to_owned)),
+            ..facts()
+        }
+    }
+
+    #[test]
+    fn registry_known_self_managed() {
+        let c = computed(&with_registry(Some(Ok(
+            "registry.example.com:5050/group/proj",
+        ))));
+        assert_eq!(ok(&c, "CI_REGISTRY"), "registry.example.com:5050");
+        assert_eq!(
+            ok(&c, "CI_REGISTRY_IMAGE"),
+            "registry.example.com:5050/group/proj"
+        );
+
+        let c = computed(&facts());
+        assert_eq!(ok(&c, "CI_REGISTRY"), "registry.example.com");
+        assert_eq!(
+            ok(&c, "CI_REGISTRY_IMAGE"),
+            "registry.example.com/group/proj"
+        );
+    }
+
+    #[test]
+    fn registry_gitlab_com() {
+        let f = Facts {
+            origin: Some(Remote {
+                host: "gitlab.com".into(),
+                port: None,
+                path: "g/p".into(),
+            }),
+            gitlab_primary: "gitlab.com".into(),
+            gitlab_hosts: vec!["gitlab.com".into()],
+            registry_image: None,
+            ..facts()
+        };
+        let c = computed(&f);
+        assert_eq!(ok(&c, "CI_REGISTRY"), "registry.gitlab.com");
+        assert_eq!(
+            err(&c, "CI_REGISTRY_IMAGE"),
+            "$CI_REGISTRY_IMAGE cannot be computed here (own registry path unknown (not looked up))"
+        );
+    }
+
+    #[test]
+    fn registry_unknown() {
+        let c = computed(&with_registry(Some(Err("own-path-api = false"))));
+        assert_eq!(
+            err(&c, "CI_REGISTRY_IMAGE"),
+            "$CI_REGISTRY_IMAGE cannot be computed here (own registry path unknown (own-path-api = false))"
+        );
+        assert_eq!(
+            err(&c, "CI_REGISTRY"),
+            "$CI_REGISTRY cannot be computed here (self-managed registry host)"
+        );
+
+        let c = computed(&with_registry(None));
+        assert_eq!(
+            err(&c, "CI_REGISTRY_IMAGE"),
+            "$CI_REGISTRY_IMAGE cannot be computed here (own registry path unknown (not looked up))"
+        );
+    }
+
+    #[test]
+    fn registry_prefix_property() {
+        for p in [
+            "registry.example.com/group/proj",
+            "registry.example.com:5050/group/proj",
+            "r.example.com/a",
+        ] {
+            let c = computed(&with_registry(Some(Ok(p))));
+            let host = ok(&c, "CI_REGISTRY");
+            assert!(
+                ok(&c, "CI_REGISTRY_IMAGE").starts_with(&format!("{host}/")),
+                "{p}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_and_setting() {
+        let c = computed(&Facts::default());
+        assert_eq!(ok(&c, "CI_TEMPLATE_REGISTRY_HOST"), "registry.gitlab.com");
+        assert_eq!(
+            err(&c, "CI_DEFAULT_BRANCH"),
+            "$CI_DEFAULT_BRANCH cannot be computed here (a project setting)"
+        );
+        let c = computed(&facts());
+        assert_eq!(
+            err(&c, "CI_DEFAULT_BRANCH"),
+            "$CI_DEFAULT_BRANCH cannot be computed here (a project setting)"
+        );
+    }
+
+    #[test]
+    fn table_is_total() {
+        for f in [facts(), Facts::default()] {
+            let c = computed(&f);
+            for name in TABLE {
+                let v = c.get(name);
+                let run_time = format!("${name} is set at run time");
+                assert!(
+                    matches!(&v, Some(Ok(_))) || matches!(&v, Some(Err(s)) if s.text != run_time),
+                    "{name}: {v:?}"
+                );
+            }
+            for name in ["CI_COMMIT_SHA", "CI_JOB_ID", "CI_PIPELINE_SOURCE"] {
+                assert!(
+                    matches!(c.get(name), Some(Err(s)) if s.text == format!("${name} is set at run time")),
+                    "{name}"
+                );
+            }
+        }
     }
 }
