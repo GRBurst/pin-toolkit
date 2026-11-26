@@ -121,7 +121,7 @@ fn status_mentions_are_the_known_ones() {
     assert_eq!(got, KNOWN_MENTIONS, "{got:#?}");
 }
 
-const KNOWN_MENTIONS: [(&str, &str); 14] = [
+const KNOWN_MENTIONS: [(&str, &str); 15] = [
     // read: the summary counts
     (
         "crates/pin-core/src/diag.rs",
@@ -146,6 +146,11 @@ const KNOWN_MENTIONS: [(&str, &str); 14] = [
     (
         "crates/pin-core/src/plugin.rs",
         r#"self.status = Status::Unresolved;"#,
+    ),
+    // skeleton placeholder: the `Plugin::resolve_use` default (D350, a `Plan`)
+    (
+        "crates/pin-core/src/plugin.rs",
+        r#"status: Status::Unresolved,"#,
     ),
     // read: Status::as_str
     (
