@@ -162,10 +162,11 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
             }
         }
     }
-    let mut primary: VecDeque<(String, RootKind)> = primary
+    // A triggered root waits for its trigger; one that no evaluated pipeline
+    // reached (a trigger cycle among them, L1) is evaluated last, as a Child.
+    let (mut primary, mut waiting): (VecDeque<_>, VecDeque<_>) = primary
         .into_iter()
-        .filter(|(r, k)| *k == RootKind::Main || !triggered.contains(r))
-        .collect();
+        .partition(|(r, k)| *k == RootKind::Main || !triggered.contains(r));
 
     let mut children: VecDeque<String> = VecDeque::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -175,7 +176,10 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
             Some(c) => (c, RootKind::Child),
             None => match primary.pop_front() {
                 Some(p) => p,
-                None => break,
+                None => match waiting.pop_front() {
+                    Some((r, _)) => (r, RootKind::Child),
+                    None => break,
+                },
             },
         };
         if !seen.insert(rel.clone()) {

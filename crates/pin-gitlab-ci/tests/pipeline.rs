@@ -589,6 +589,44 @@ fn child_of_orphan_is_child() {
 }
 
 #[test]
+fn trigger_cycle_still_evaluated() {
+    // L1 (final review): roots whose only triggers come from each other (or
+    // from themselves) are still evaluated, as Children (D303), after the rest.
+    let own = MemFiles::new().run(
+        "a.yml",
+        "variables:\n  X: a:1\nt:\n  trigger:\n    include: a.yml\nbuild:\n  image: $X\n",
+    );
+    let e = eval(&own);
+    assert_eq!(roots(&own, &e), lines(&["(a.yml, Child)"]));
+    assert_eq!(
+        render(&own, &e),
+        lines(&["a.yml:7 job build image: ok a:1 @ a.yml:2"])
+    );
+    let mutual = MemFiles::new()
+        .run(".gitlab-ci.yml", "main:\n  script: [x]\n")
+        .run(
+            "a.yml",
+            "t:\n  trigger:\n    include: b.yml\nvariables:\n  X: a:1\nbuild:\n  image: $X\n",
+        )
+        .run(
+            "b.yml",
+            "t:\n  trigger:\n    include: a.yml\nlint:\n  image: $Y\n",
+        );
+    let e = eval(&mutual);
+    assert_eq!(
+        roots(&mutual, &e),
+        lines(&["(.gitlab-ci.yml, Main)", "(a.yml, Child)", "(b.yml, Child)"])
+    );
+    assert_eq!(
+        render(&mutual, &e),
+        lines(&[
+            "a.yml:7 job build image: ok a:1 @ a.yml:5",
+            &format!("b.yml:5 job lint image: skip (unknown-value) {}", r15("Y")),
+        ])
+    );
+}
+
+#[test]
 fn vd3_main_not_run() {
     // §8 (VD3): a `.gitlab-ci.yml` that is not a run file still gives its job a use.
     let files = MemFiles::new().repo(
