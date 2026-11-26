@@ -248,7 +248,7 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
 
 ### Lane C — run_project (`.worktrees/v1a-c`; ∥ A, B)
 
-- [ ] V1a.T14: split `pin_file` (refactor; §F.3; D290): in run.rs, extract three private functions. `pin_file` becomes `read_text` → `plan_file` → `finish_file` and keeps its signature and doc. The code moves verbatim; no logic changes, apart from `finish_file` also returning the bytes it wrote (`apply` result bound once, then written; D290, D291).
+- [x] V1a.T14: split `pin_file` (refactor; §F.3; D290): in run.rs, extract three private functions. `pin_file` becomes `read_text` → `plan_file` → `finish_file` and keeps its signature and doc. The code moves verbatim; no logic changes, apart from `finish_file` also returning the bytes it wrote (`apply` result bound once, then written; D290, D291).
   - `read_text(path: &Path) -> Result<String, FileError>` (the `Read` error).
   - `async fn plan_file(p, ctx, path, display, text, sel, o) -> Result<Vec<Finding>, FileError>`: `plan_shown` → `Parse`, sort by line, clear non-pinned/updated edits, `mark_invalid`, `mark_overlaps`, the `debug_assert`.
   - `fn finish_file(p, path, display, text, findings, o) -> Result<(Vec<Row>, Option<String>), FileError>`: `ordered_splices`, the write unless dry-run/check/no splices → `Write`, rows. It also returns the bytes it wrote (`None` when it wrote nothing); `pin_file` drops them, and T16a's table keeps them (D291).

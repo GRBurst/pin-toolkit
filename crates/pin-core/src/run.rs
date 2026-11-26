@@ -1522,13 +1522,34 @@ pub async fn pin_file(
     sel: &Selection,
     o: &RunOptions,
 ) -> Result<Vec<Row>, FileError> {
-    let file = path.display().to_string();
-    let text = std::fs::read_to_string(path).map_err(|e| FileError::Read {
-        path: file.clone(),
+    let text = read_text(path)?;
+    let findings = plan_file(p, ctx, path, display, &text, sel, o).await?;
+    finish_file(p, path, display, &text, findings, o).map(|(rows, _)| rows)
+}
+
+/// The text of `path`; a failure is the `Read` error.
+fn read_text(path: &Path) -> Result<String, FileError> {
+    std::fs::read_to_string(path).map_err(|e| FileError::Read {
+        path: path.display().to_string(),
         msg: e.to_string(),
-    })?;
+    })
+}
+
+/// What `p` plans for `text`: the findings sorted by line, with the edits of
+/// non-pinned/updated ones cleared and the invalid or overlapping ones
+/// unresolved (see [`pin_file`]); a failed scan is the `Parse` error.
+async fn plan_file(
+    p: &dyn DynPlugin,
+    ctx: &Ctx,
+    path: &Path,
+    display: &str,
+    text: &str,
+    sel: &Selection,
+    o: &RunOptions,
+) -> Result<Vec<Finding>, FileError> {
+    let file = path.display().to_string();
     let mut findings = p
-        .plan_shown(ctx, path, display, &text, sel, o.concurrency)
+        .plan_shown(ctx, path, display, text, sel, o.concurrency)
         .await
         .map_err(|e| FileError::Parse {
             path: file.clone(),
@@ -1543,7 +1564,7 @@ pub async fn pin_file(
             f.edits.clear();
         }
     }
-    mark_invalid(&mut findings, &text);
+    mark_invalid(&mut findings, text);
     mark_overlaps(&mut findings);
     // Mid review N1: checked before the write, so a violating plugin panics
     // (debug builds) without leaving a modified file behind.
@@ -1556,15 +1577,31 @@ pub async fn pin_file(
             f.reason
         );
     }
+    Ok(findings)
+}
 
+/// Apply the planned edits to `text` unless `o.dry_run`/`o.check`, writing
+/// only if there is at least one splice, and turn the findings into rows.
+/// Also returns the bytes written (`None`: nothing written; D290, D291).
+fn finish_file(
+    p: &dyn DynPlugin,
+    path: &Path,
+    display: &str,
+    text: &str,
+    findings: Vec<Finding>,
+    o: &RunOptions,
+) -> Result<(Vec<Row>, Option<String>), FileError> {
     let splices = ordered_splices(&findings);
+    let mut written = None;
     if !o.dry_run && !o.check && !splices.is_empty() {
-        std::fs::write(path, apply(&text, &splices)).map_err(|e| FileError::Write {
-            path: file.clone(),
+        let new = apply(text, &splices);
+        std::fs::write(path, &new).map_err(|e| FileError::Write {
+            path: path.display().to_string(),
             msg: e.to_string(),
         })?;
+        written = Some(new);
     }
-    Ok(findings
+    let rows = findings
         .into_iter()
         .map(|f| Row {
             plugin: p.id(),
@@ -1580,7 +1617,8 @@ pub async fn pin_file(
             notice: f.notice,
             follow_up: f.follow_up,
         })
-        .collect())
+        .collect();
+    Ok((rows, written))
 }
 
 /// Every finding's splices, findings stably ordered by `(line, first edit
