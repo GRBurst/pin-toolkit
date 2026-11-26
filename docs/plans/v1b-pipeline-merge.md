@@ -1118,7 +1118,7 @@ T25 re-runs every earlier row test unchanged: none of their fixtures has an unco
 - **L8** Reason classes per D307 (`policy` for `extends`/`!reference`). *Recommend accept.*
 - **L9** Until V1e-1, any `component:` or `project:` include skips every variable use of its pipeline (D301, VD5). This follows the spec's order, but V1d's first user-visible release would then skip most of the owner's pipelines, which use components. *Recommend: schedule V1e-1 directly after V1d, before a release that advertises variable pinning; no V1b change.*
 - **L10** When both `default:` and a deprecated top-level `image`/`services` exist, `default:` wins per key (D306); GitLab rejects such a config (`InheritError`, `default.rb`), so the choice is harmless. *Recommend accept.*
-- **L11** V §15.1 row 9 accepts V1c by S6, S8, S9, S13, S26, S50, S65, S67 (E2E scenarios through the binary), which V1c cannot run under D295. Choose: (a) accept V1c at pipeline-unit level and move those scenarios to V1d, or (b) V1c wires. T28's row-9 wording waits for this. *Main or owner decides.*
+- **L11** V §15.1 row 9 accepts V1c by S6, S8, S9, S13, S26, S50, S65, S67 (E2E scenarios through the binary), which V1c cannot run under D295. Choose: (a) accept V1c at pipeline-unit level and move those scenarios to V1d, or (b) V1c wires. T28's row-9 wording waits for this. *Main or owner decides.* **Decided (orchestrator, 2026-11-26): (a)**, matching D295/D290; V §15.1 row 9 updated.
 
 #### L.2 Plan review resolution
 
