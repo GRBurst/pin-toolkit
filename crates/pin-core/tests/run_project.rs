@@ -609,3 +609,149 @@ async fn concurrency_stays_per_file() {
     assert!(last("done fa:p") < at("fa:q"), "q waits for p: {log:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `link.yml` as a second name of `a.yml` (D291): an explicit symlink, or a
+/// hard link.
+#[cfg(unix)]
+fn alias_of(dir: &Path, target: &str, hard: bool) {
+    let link = dir.join("link.yml");
+    if hard {
+        std::fs::hard_link(dir.join(target), link).unwrap();
+    } else {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+}
+
+/// `(plugin, file, status)` per row.
+#[cfg(unix)]
+fn row_states(report: &pin_core::report::Report) -> Vec<(&str, &str, Status)> {
+    report
+        .results
+        .iter()
+        .map(|r| (r.plugin, r.file.as_str(), r.status))
+        .collect()
+}
+
+/// D291: one file under two names of one plugin. BASE reads the second name
+/// after the first name's write, so it reports `ok`; the resolve log holds
+/// both names.
+#[cfg(unix)]
+async fn alias_rows_match_base(test: &str, hard: bool) {
+    let dir = scratch(test, &[("a.yml", "image: a\n")]);
+    alias_of(&dir, "a.yml", hard);
+    let log = log();
+    let fa = lines("fa", "image", &log);
+    let sel: Selection = KindSet::defaults(&KINDS).into();
+    let routes = [
+        route(&fa, &sel, dir.join("a.yml"), "a.yml"),
+        route(&fa, &sel, dir.join("link.yml"), "link.yml"),
+    ];
+    let report = run_project(&routes, &ctx(), opts()).await;
+
+    assert_eq!(
+        row_states(&report),
+        [
+            ("fa", "a.yml", Status::Pinned),
+            ("fa", "link.yml", Status::Ok)
+        ]
+    );
+    assert_eq!(read(&dir, "a.yml"), "image: a@pinned\n");
+    assert_eq!(entries(&log), ["fa:a.yml", "fa:link.yml"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn alias_symlink_rows_match_base() {
+    alias_rows_match_base("alias-symlink", false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn alias_hard_link_rows_match_base() {
+    alias_rows_match_base("alias-hard", true).await;
+}
+
+/// D292: one file under two names of two plugins. Both plugins' pins land,
+/// whether the pass order equals the route order (`[fa:x, fb:link]`) or not
+/// (`[fa:w, fb:x, fa:link]`: fa plans `link` before fb plans `x`); each
+/// plugin's rows are BASE's, since fa edits the `image` line and fb the
+/// `chart` line.
+#[cfg(unix)]
+#[tokio::test]
+async fn alias_cross_plugin_keeps_both_pins() {
+    let both = "image: a\nchart: b\n";
+    let sel: Selection = KindSet::defaults(&KINDS).into();
+    for (test, order) in [("alias-cross-1", 1), ("alias-cross-2", 2)] {
+        let dir = scratch(test, &[("x.yml", both), ("w.yml", "image: w\n")]);
+        alias_of(&dir, "x.yml", false);
+        let log = log();
+        let (fa, fb) = (lines("fa", "image", &log), lines("fb", "chart", &log));
+        let (x, w, link) = (dir.join("x.yml"), dir.join("w.yml"), dir.join("link.yml"));
+        let (routes, want) = if order == 1 {
+            (
+                vec![
+                    route(&fa, &sel, x, "x.yml"),
+                    route(&fb, &sel, link, "link.yml"),
+                ],
+                vec![
+                    ("fa", "x.yml", Status::Pinned),
+                    ("fb", "link.yml", Status::Pinned),
+                ],
+            )
+        } else {
+            (
+                vec![
+                    route(&fa, &sel, w, "w.yml"),
+                    route(&fb, &sel, x, "x.yml"),
+                    route(&fa, &sel, link, "link.yml"),
+                ],
+                vec![
+                    ("fa", "w.yml", Status::Pinned),
+                    ("fb", "x.yml", Status::Pinned),
+                    ("fa", "link.yml", Status::Pinned),
+                ],
+            )
+        };
+        let report = run_project(&routes, &ctx(), opts()).await;
+
+        assert_eq!(row_states(&report), want, "{test}");
+        assert_eq!(
+            read(&dir, "x.yml"),
+            "image: a@pinned\nchart: b@pinned\n",
+            "{test}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// D291: a dry run writes nothing, so the second name plans on the same
+/// bytes as the first (BASE re-read the unchanged file): both rows `pinned`.
+#[cfg(unix)]
+#[tokio::test]
+async fn alias_dry_run_plans_on_disk_bytes() {
+    let dir = scratch("alias-dry", &[("a.yml", "image: a\n")]);
+    alias_of(&dir, "a.yml", false);
+    let log = log();
+    let fa = lines("fa", "image", &log);
+    let sel: Selection = KindSet::defaults(&KINDS).into();
+    let routes = [
+        route(&fa, &sel, dir.join("a.yml"), "a.yml"),
+        route(&fa, &sel, dir.join("link.yml"), "link.yml"),
+    ];
+    let o = RunOptions {
+        dry_run: true,
+        ..opts()
+    };
+    let report = run_project(&routes, &ctx(), o).await;
+
+    assert_eq!(
+        row_states(&report),
+        [
+            ("fa", "a.yml", Status::Pinned),
+            ("fa", "link.yml", Status::Pinned)
+        ]
+    );
+    assert_eq!(read(&dir, "a.yml"), "image: a\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -4,7 +4,6 @@
 
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use std::cell::{OnceCell, RefCell};
-#[cfg(any(feature = "oci", feature = "gitlab", feature = "test-support"))]
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1500,28 +1499,71 @@ pub async fn run(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
     Report::assemble(rows, &ran, errors)
 }
 
-/// One routed file's text, read once before any pass (VD43). The table
-/// index is its [`FileId`].
+/// One physical file of a project (VD43, D291): read once; after each write
+/// it holds the written bytes, so a later name of the file (a later round
+/// or pass) plans on them. The table index is its [`FileId`].
 struct RunFile {
     text: Result<String, FileError>,
 }
 
-/// The file table and each route's entry (one entry per route; D291).
-fn file_table(routes: &[Route<'_>]) -> (Vec<RunFile>, Vec<FileId>) {
-    let files = routes
-        .iter()
-        .map(|r| RunFile {
-            text: read_text(&r.path),
-        })
-        .collect();
-    (files, (0..routes.len() as u32).map(FileId).collect())
+/// The file behind `path` (D291): symlinks followed, so an explicit symlink
+/// and its target, or two hard links, are one file. `None`: the route gets
+/// its own entry (and BASE's read error, if any).
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
-/// One project (V §5.4; D284–D286): every routed file read once, then one
-/// pass per plugin (first-route order) that plans its files and then writes
-/// each once; rows and errors come back in route order.
+#[cfg(not(unix))]
+fn identity(_: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// The file table and each route's entry: routes with one identity share an
+/// entry and its read.
+fn file_table(routes: &[Route<'_>]) -> (Vec<RunFile>, Vec<FileId>) {
+    let (mut files, mut seen) = (Vec::new(), HashMap::new());
+    let file_of = routes
+        .iter()
+        .map(|r| {
+            let key = identity(&r.path);
+            if let Some(id) = key.and_then(|k| seen.get(&k).copied()) {
+                return id;
+            }
+            let id = FileId(files.len() as u32);
+            files.push(RunFile {
+                text: read_text(&r.path),
+            });
+            if let Some(k) = key {
+                seen.insert(k, id);
+            }
+            id
+        })
+        .collect();
+    (files, file_of)
+}
+
+/// Plugin `id`'s routes in rounds (D291): round k holds the k-th route of
+/// each file, in route order. Without aliases there is one round.
+fn rounds(routes: &[Route<'_>], file_of: &[FileId], id: &str) -> Vec<Vec<usize>> {
+    let (mut rounds, mut seen): (Vec<Vec<usize>>, HashMap<FileId, usize>) = Default::default();
+    for i in (0..routes.len()).filter(|&i| routes[i].plugin.id() == id) {
+        let k = seen.entry(file_of[i]).or_insert(0);
+        if *k == rounds.len() {
+            rounds.push(Vec::new());
+        }
+        rounds[*k].push(i);
+        *k += 1;
+    }
+    rounds
+}
+
+/// One project (V §5.4; D284–D286, D291): every routed file read once, then
+/// one pass per plugin (first-route order) that plans its files and then
+/// writes each once (per round); rows and errors come back in route order.
 pub async fn run_project(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
-    let (files, file_of) = file_table(routes);
+    let (mut files, file_of) = file_table(routes);
     let mut ran: Vec<&'static str> = Vec::new();
     for r in routes {
         if !ran.contains(&r.plugin.id()) {
@@ -1530,24 +1572,27 @@ pub async fn run_project(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Repo
     }
     let mut slots: Vec<Option<Result<Vec<Row>, FileError>>> = routes.iter().map(|_| None).collect();
     for id in &ran {
-        let pass = (0..routes.len()).filter(|&i| routes[i].plugin.id() == *id);
-        let mut planned = Vec::new();
-        for i in pass {
-            let r = &routes[i];
-            let f = match &files[file_of[i].0 as usize].text {
-                Ok(t) => plan_file(r.plugin, ctx, &r.path, &r.display, t, r.sel, &o).await,
-                Err(e) => Err(e.clone()),
-            };
-            planned.push((i, f));
-        }
-        for (i, f) in planned {
-            let r = &routes[i];
-            let text = files[file_of[i].0 as usize]
-                .text
-                .as_deref()
-                .unwrap_or_default();
-            let out = f.and_then(|f| finish_file(r.plugin, &r.path, &r.display, text, f, &o));
-            slots[i] = Some(out.map(|(rows, _written)| rows));
+        for round in rounds(routes, &file_of, id) {
+            let mut planned = Vec::new();
+            for i in round {
+                let r = &routes[i];
+                let f = match &files[file_of[i].0 as usize].text {
+                    Ok(t) => plan_file(r.plugin, ctx, &r.path, &r.display, t, r.sel, &o).await,
+                    Err(e) => Err(e.clone()),
+                };
+                planned.push((i, f));
+            }
+            for (i, f) in planned {
+                let (r, k) = (&routes[i], file_of[i].0 as usize);
+                let text = files[k].text.as_deref().unwrap_or_default();
+                let out = f.and_then(|f| finish_file(r.plugin, &r.path, &r.display, text, f, &o));
+                slots[i] = Some(out.map(|(rows, written)| {
+                    if let Some(w) = written {
+                        files[k].text = Ok(w); // D291: a later name plans on the written bytes
+                    }
+                    rows
+                }));
+            }
         }
     }
     let (mut rows, mut errors) = (Vec::new(), Vec::new());
