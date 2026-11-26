@@ -2,9 +2,14 @@
 
 use std::rc::Rc;
 
+use pin_core::plugin::ImagePaths;
+use pin_core::text::LineIndex;
+use pin_core::yaml::PathSeg;
+
 use super::load::FileModel;
 use super::value::{Map, Scalar, Value, file_scalars};
-use crate::discover::image_kind;
+use crate::discover::{image_kind, is_component_path, is_include_mapping};
+use crate::script;
 
 /// The job's scalars whose value contains `$` (V §5.1 Use, D298): `image` or
 /// `image.name`, then `services[i]` or `services[i].name`. A `trigger` job
@@ -26,12 +31,31 @@ pub(crate) fn job_targets(job: &Map) -> Vec<(&'static str, Rc<Scalar>)> {
     out
 }
 
-/// The image and services targets of a file, in every document (V §5.1, D308):
-/// the scalars that discover's `image_kind` shapes and that contain `$`.
-pub(crate) fn file_targets(m: &FileModel) -> Vec<(&'static str, Rc<Scalar>)> {
+/// The image and services targets of a file, in every document (V §5.1, D308),
+/// and its image-paths targets (V1c, D334), as `(kind, explicit, scalar)`.
+/// A scalar that discover claims is never an image-paths target: discover's
+/// order (`image_kind`, component, include mapping, helm, image-paths; M1,
+/// D340) is kept by reusing its predicates.
+pub(crate) fn file_targets(
+    m: &FileModel,
+    extra: &ImagePaths,
+) -> Vec<(&'static str, bool, Rc<Scalar>)> {
+    let lines = LineIndex::new(&m.text);
     file_scalars(m.id, &m.text, &m.docs, |s| {
-        image_kind(&s.path).filter(|_| s.value.contains('$'))
+        if let Some(kind) = image_kind(&s.path) {
+            return Some((kind, false)).filter(|_| s.value.contains('$'));
+        }
+        if !s.value.contains('$') || !extra.matches(&s.path) {
+            return None;
+        }
+        let claimed = is_component_path(&s.path)
+            || matches!(&s.path[..], [pre @ .., PathSeg::Key(_)] if is_include_mapping(pre))
+            || !script::helm_targets(&m.text, &lines, s).is_empty();
+        (!claimed).then_some(("IMAGE", true))
     })
+    .into_iter()
+    .map(|((kind, explicit), s)| (kind, explicit, s))
+    .collect()
 }
 
 /// `v` as a scalar, or its `name` key when it is a map.

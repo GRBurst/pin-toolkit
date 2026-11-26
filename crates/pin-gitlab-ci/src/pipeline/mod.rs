@@ -17,6 +17,7 @@ use std::rc::Rc;
 
 use pin_core::files::ProjectFiles;
 use pin_core::origin::{Composed, Failed, FileId, Project, Use};
+use pin_core::plugin::ImagePaths;
 use pin_core::report::{ReasonClass, Skip};
 use pin_core::yaml::Style;
 
@@ -59,13 +60,18 @@ pub struct Root {
 #[derive(Clone, Debug, Default)]
 pub struct Inputs {
     pub computed: Computed,
+    /// The plugin's `image-paths` (V1c, D334): the own-scope targets they match.
+    pub image_paths: ImagePaths,
 }
 
 impl Inputs {
     /// The run-time values of `computed`, every later field at its default, so
     /// that V1c adds fields without changing callers (D294).
     pub fn new(computed: Computed) -> Self {
-        Self { computed }
+        Self {
+            computed,
+            image_paths: ImagePaths::default(),
+        }
     }
 }
 
@@ -284,7 +290,7 @@ fn uses_of(
     }
     let empty = Map::default();
     for m in &built.models {
-        for (target_kind, s) in file_targets(m) {
+        for (target_kind, explicit, s) in file_targets(m, &inputs.image_paths) {
             if covered.contains(&(s.site.file, s.site.span.start)) {
                 continue;
             }
@@ -336,7 +342,7 @@ fn uses_of(
                 at: s.site.clone(),
                 context,
                 value,
-                explicit: false,
+                explicit,
                 target: Target::Image,
             });
         }
@@ -436,5 +442,72 @@ mod tests {
     fn one_line_definition_not_frozen() {
         let text = "variables:\n  IMG: \"r/a:1\"\njob:\n  image: $IMG\n  script: [x]\n";
         assert_eq!(frozen_of(text, "IMG"), None);
+    }
+
+    /// The explicit (image-paths) uses of the `.gitlab-ci.yml` pipeline, as
+    /// `(line, value)`.
+    fn explicit_uses(files: MemFiles, image_paths: &[&str]) -> Vec<(usize, String)> {
+        let inputs = Inputs {
+            image_paths: ImagePaths::parse_all(image_paths.iter().copied()).unwrap(),
+            ..Inputs::default()
+        };
+        evaluate(&files, &inputs)
+            .project
+            .uses
+            .iter()
+            .filter(|u| u.explicit)
+            .map(|u| {
+                let text = u.value.as_ref().map(|c| c.text()).unwrap_or_default();
+                (u.at.line, text)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn image_paths_use_global_scope() {
+        let text = "variables:\n  REG: r.example.com\n\
+            include:\n  - local: a.yml\n    inputs:\n      image: \"$REG/app:1.2\"\n";
+        let files = MemFiles::new().run(MAIN, text).repo("a.yml", "job: {}\n");
+        assert_eq!(
+            explicit_uses(files, &["include.*.inputs.image"]),
+            [(5, "r.example.com/app:1.2".to_string())]
+        );
+    }
+
+    #[test]
+    fn image_paths_in_job_scope() {
+        let text = "variables:\n  REG: global.example.com\n\
+            build:\n  variables:\n    REG: job.example.com\n  script: [x]\n  \
+            inputs:\n    image: \"$REG/app:1\"\n";
+        let files = MemFiles::new().run(MAIN, text);
+        assert_eq!(
+            explicit_uses(files, &["*.inputs.image"]),
+            [(7, "job.example.com/app:1".to_string())]
+        );
+    }
+
+    #[test]
+    fn image_paths_claimed_by_discover_order() {
+        // M1: discover's component and include-mapping targets, and its helm
+        // script target, are claimed first, so image-paths gives no use there.
+        let include =
+            "include:\n  - component: \"$S/g/p/n@1\"\n    project: g/p\n    ref: \"$V\"\n";
+        let files = MemFiles::new().run(MAIN, include);
+        assert!(explicit_uses(files, &["include.*.*"]).is_empty());
+        let helm = "job:\n  script:\n    - helm install r oci://$R/app --version 1.0.0\n";
+        let files = MemFiles::new().run(MAIN, helm);
+        assert!(explicit_uses(files, &["*.script.*"]).is_empty());
+        let plain =
+            "include:\n  - component: \"$S/g/p/n@1\"\n    inputs:\n      image: \"$X/y:1\"\n";
+        let files = MemFiles::new().run(MAIN, plain);
+        assert_eq!(explicit_uses(files, &["include.*.inputs.image"]).len(), 1);
+    }
+
+    #[test]
+    fn no_image_paths_no_extra_use() {
+        let text = "job:\n  inputs:\n    image: \"$X:1\"\n  script: [x]\n";
+        let files = MemFiles::new().run(MAIN, text);
+        let ev = evaluate(&files, &Inputs::new(Computed::default()));
+        assert!(ev.project.uses.iter().all(|u| !u.explicit));
     }
 }
