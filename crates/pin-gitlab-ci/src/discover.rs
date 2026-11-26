@@ -441,7 +441,7 @@ pub(crate) fn image_kind(p: &[PathSeg]) -> Option<&'static str> {
 
 /// The mapping of a classic include: the root key `include` itself, or one
 /// item of its sequence.
-fn is_include_mapping(p: &[PathSeg]) -> bool {
+pub(crate) fn is_include_mapping(p: &[PathSeg]) -> bool {
     match p {
         [PathSeg::Key(k)] | [PathSeg::Key(k), PathSeg::Index(_)] => k == "include",
         _ => false,
@@ -449,7 +449,7 @@ fn is_include_mapping(p: &[PathSeg]) -> bool {
 }
 
 /// Exactly the root key `component`.
-fn is_component_path(p: &[PathSeg]) -> bool {
+pub(crate) fn is_component_path(p: &[PathSeg]) -> bool {
     matches!(p, [PathSeg::Key(k)] if k == "component")
 }
 
