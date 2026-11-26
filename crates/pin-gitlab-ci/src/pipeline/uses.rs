@@ -43,7 +43,7 @@ pub(crate) fn file_targets(
     let lines = LineIndex::new(&m.text);
     file_scalars(m.id, &m.text, &m.docs, |s| {
         if let Some(kind) = image_kind(&s.path) {
-            return Some((kind, false)).filter(|_| s.value.contains('$'));
+            return s.value.contains('$').then_some((kind, false));
         }
         if !s.value.contains('$') || !extra.matches(&s.path) {
             return None;
@@ -51,7 +51,7 @@ pub(crate) fn file_targets(
         let claimed = is_component_path(&s.path)
             || matches!(&s.path[..], [pre @ .., PathSeg::Key(_)] if is_include_mapping(pre))
             || !script::helm_targets(&m.text, &lines, s).is_empty();
-        (!claimed).then_some(("IMAGE", true))
+        (!claimed).then_some((crate::IMAGE, true))
     })
     .into_iter()
     .map(|((kind, explicit), s)| (kind, explicit, s))

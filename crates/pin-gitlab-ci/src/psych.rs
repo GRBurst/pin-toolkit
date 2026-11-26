@@ -309,10 +309,8 @@ fn integer(t: &str) -> Option<String> {
         (8, r)
     } else if decimal(body) {
         (10, body)
-    } else if let Some(r) = prefixed("0x", "0123456789abcdefABCDEF") {
-        (16, r)
     } else {
-        return None;
+        (16, prefixed("0x", "0123456789abcdefABCDEF")?)
     };
     let clean: String = digits.chars().filter(|c| !",_".contains(*c)).collect();
     if radix == 10 {

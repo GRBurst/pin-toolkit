@@ -480,6 +480,9 @@ pub(crate) fn job_scope(
     ctx: &ScopeCtx,
     lists: &mut ListMemo,
 ) -> Scope {
+    // Test-only: each name a job copies from the global scope is one step (L2).
+    #[cfg(test)]
+    global.vars.keys().for_each(|_| steps::tick());
     let mut scope = Scope {
         vars: match inherit(job, "variables") {
             Inherit::All => global.vars.clone(),
@@ -606,6 +609,13 @@ impl State {
         self.first.get_or_insert(skip);
     }
 
+    /// `fail` with a reason built only when it is the first failure (L1).
+    fn fail_with(&mut self, skip: impl FnOnce() -> Skip) {
+        if self.first.is_none() {
+            self.first = Some(skip());
+        }
+    }
+
     /// Adds a part to `out`, its text bytes counted against the budget (D316;
     /// the parts are counted per token in `expand`).
     fn push(&mut self, out: &mut Vec<Part>, part: Part) {
@@ -622,6 +632,9 @@ impl State {
 /// may read, a hostile-input cap (GitLab's `check_expanded_size!`).
 const MAX_PARTS: usize = 10_000;
 const MAX_BYTES: usize = 64 * 1024;
+/// The nesting cap (M1, T35): a definition may name definitions this deep, so
+/// the recursion and the `Part` tree stay bounded whatever the input.
+const MAX_DEPTH: usize = 64;
 
 /// The parts of `s` (a use or a definition value, `percent` by D294 (3)).
 fn expand(
@@ -674,6 +687,15 @@ fn expand(
                 }
                 match scope.vars.get(name) {
                     Some(Binding::Def(id)) => {
+                        if st.stack.len() >= MAX_DEPTH {
+                            st.fail(Skip::new(
+                                ReasonClass::UnknownValue,
+                                format!(
+                                    "variable expansion too deep: more than {MAX_DEPTH} nested definitions (at ${name})"
+                                ),
+                            ));
+                            continue;
+                        }
                         st.read.insert(*id);
                         st.stack.push(name.to_string());
                         let parts = expand(defs.value(*id), true, scope, defs, env, st);
@@ -704,10 +726,11 @@ fn expand(
                             },
                         ),
                         Some(Err(k)) => st.fail(k),
-                        None => st.fail(match env.include {
-                            Some(merged) => include_var(name, merged),
-                            None => undefined(name, env.orphan),
-                        }),
+                        // L1 (T35): the reason is built only for the first failure.
+                        None => match env.include {
+                            Some(merged) => st.fail_with(|| include_var(name, merged)),
+                            None => st.fail(undefined(name, env.orphan)),
+                        },
                     },
                 }
             }
@@ -719,6 +742,9 @@ fn expand(
 /// A name the include sink does not know (rows 37–38, D333): a CI-file
 /// variable (policy) or a settings or trigger one (unknown-value).
 pub(crate) fn include_var(name: &str, merged: &Map) -> Skip {
+    // Test-only step: the reason is built once per failing token (L1).
+    #[cfg(test)]
+    steps::tick();
     let ci_file = matches!(merged.get("variables"), Some(Value::Map(v)) if v.get(name).is_some());
     if ci_file {
         let text = format!(
@@ -1321,6 +1347,33 @@ mod tests {
         steps::budget(20 * (k + v));
         let got = rule_bindings(job.get("rules"), &cx);
         assert_eq!(got.len(), v);
+    }
+
+    #[test]
+    fn rule_bindings_nested_alias_linear() {
+        // H2 (T35; D342): a list aliased inside lists is walked once, not once per
+        // alias: k rules, each an alias of a list of k aliases of a list of k
+        // aliases of one rule (an unread walk would cost k³ steps).
+        let k = 30;
+        let text = format!(
+            "a: &a [{{if: x, variables: {{A: '1'}}}}]\nb: &b [{}]\nc: &c [{}]\nbuild:\n  rules: [{}]\n",
+            vec!["*a"; k].join(", "),
+            vec!["*b"; k].join(", "),
+            vec!["*c"; k].join(", ")
+        );
+        let config = parse_map(&text);
+        let job = match config.get("build") {
+            Some(Value::Map(m)) => m.clone(),
+            other => panic!("{other:?}"),
+        };
+        let (frozen, display) = ctx_none();
+        let cx = ScopeCtx {
+            frozen: &frozen,
+            display: &display,
+        };
+        steps::budget(20 * (k + 1));
+        let got = rule_bindings(job.get("rules"), &cx);
+        assert_eq!(got.len(), 1);
     }
 
     #[test]
@@ -1953,6 +2006,49 @@ mod tests {
         assert_eq!(reason_of(&doubling(16)), too_large);
         assert_eq!(reason_of(&doubling(40)), too_large);
         assert!(use_of(&doubling(11), &Computed::new(), None).0.is_ok());
+    }
+
+    #[test]
+    fn compose_chain_depth_capped() {
+        // M1 (T35): each link nests one definition; the depth is capped
+        // (MAX_DEPTH) before the stack can overflow, checked on a 512 KiB thread.
+        let chain = |n: usize| {
+            let mut text = String::from("variables:\n");
+            for i in 0..n {
+                text.push_str(&format!("  X{i}: \"$X{}\"\n", i + 1));
+            }
+            text.push_str(&format!("  X{n}: end\nbuild:\n  image: $X0:1\n"));
+            text
+        };
+        assert!(use_of(&chain(40), &Computed::new(), None).0.is_ok());
+        let long = chain(10_000);
+        let reason = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || reason_of(&long))
+            .expect("spawn")
+            .join()
+            .expect("no panic");
+        assert_eq!(
+            reason.text,
+            "variable expansion too deep: more than 64 nested definitions (at $X64)".to_string()
+        );
+    }
+
+    #[test]
+    fn include_var_once_per_composition() {
+        // L1 (T35): a failing name in an include sink builds its reason once per
+        // composition (the first failure wins), so n tokens cost about n steps.
+        let merged = parse_map("variables:\n  V: \"1\"\n");
+        let n = 1000;
+        steps::budget(n + n / 2);
+        let reason = match include_use(&"$Z".repeat(n), &merged, &Computed::new()) {
+            Err(f) => f.reason,
+            Ok(_) => panic!("the include sink fails"),
+        };
+        assert_eq!(
+            reason.text,
+            "$Z in include: (a settings or trigger variable)"
+        );
     }
 
     #[test]

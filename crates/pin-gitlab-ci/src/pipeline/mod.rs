@@ -300,6 +300,8 @@ fn uses_of(
         }
     }
     let empty = Map::default();
+    // L2 (T35): the global scope of the non-job targets is built once.
+    let mut global_scope: Option<Scope> = None;
     for m in &built.models {
         for (target_kind, explicit, s) in file_targets(m, &inputs.image_paths) {
             if covered.contains(&(s.site.file, s.site.span.start)) {
@@ -309,7 +311,6 @@ fn uses_of(
                 // D308: the scope of the top-level key when it is a job-like key
                 // of the extended configuration, else the global bindings.
                 let top = s.top.as_deref();
-                let owned;
                 let scope: &Scope = match top {
                     Some(k)
                         if !KEYWORDS.contains(&k)
@@ -324,10 +325,9 @@ fn uses_of(
                             job_scope(k, written, job, &global, defs, &ctx, &mut lists)
                         })
                     }
-                    _ => {
-                        owned = job_scope("", None, &empty, &global, defs, &ctx, &mut lists);
-                        &owned
-                    }
+                    _ => global_scope.get_or_insert_with(|| {
+                        job_scope("", None, &empty, &global, defs, &ctx, &mut lists)
+                    }),
                 };
                 outcome(&s, scope, built, defs, &env)
             } else {
@@ -521,6 +521,63 @@ mod tests {
         value::steps::budget(20 * (n + n));
         let ev = evaluate(&files, &inputs);
         assert_eq!(ev.project.uses.iter().filter(|u| u.explicit).count(), n);
+    }
+
+    #[test]
+    fn global_scope_once_per_pipeline() {
+        // L2 (T35): image-paths targets outside a job share one global scope.
+        let n = 500;
+        let vars: String = (0..n).map(|i| format!("  V{i}: x{i}\n")).collect();
+        let targets: String = (0..n)
+            .map(|i| format!("  - local: a.yml\n    inputs:\n      image: \"$V{i}/a:1\"\n"))
+            .collect();
+        let text = format!("variables:\n{vars}include:\n{targets}");
+        let files = MemFiles::new().run(MAIN, &text).repo("a.yml", "job: {}\n");
+        let inputs = Inputs {
+            image_paths: ImagePaths::parse_all(["include.*.inputs.image"]).unwrap(),
+            ..Inputs::default()
+        };
+        value::steps::budget(20 * 2 * n);
+        let ev = evaluate(&files, &inputs);
+        assert_eq!(ev.project.uses.iter().filter(|u| u.explicit).count(), n);
+    }
+
+    #[test]
+    fn image_paths_kind_is_image_const() {
+        // L3 (T35): the image-paths kind is the crate's IMAGE, as discover's is.
+        let text = "include:\n  - local: a.yml\n    inputs:\n      image: \"$REG/app:1.2\"\n";
+        let files = MemFiles::new().run(MAIN, text).repo("a.yml", "job: {}\n");
+        let inputs = Inputs {
+            image_paths: ImagePaths::parse_all(["include.*.inputs.image"]).unwrap(),
+            ..Inputs::default()
+        };
+        let ev = evaluate(&files, &inputs);
+        let kinds: Vec<&str> = ev
+            .project
+            .uses
+            .iter()
+            .filter(|u| u.explicit)
+            .map(|u| u.kind)
+            .collect();
+        assert_eq!(kinds, [crate::IMAGE]);
+    }
+
+    #[test]
+    fn shared_variables_budget_linear() {
+        // H2 (T35): k jobs read one `variables:` map through an alias; each read is
+        // one step (typed) and one frozen check. Measured: about 24 500 steps
+        // (k·v = 10 000 reads); a frozen check per read adds about 10 000 more,
+        // so a budget of 29 000 passes the code and fails the plant.
+        let (k, v) = (200, 50);
+        let names: Vec<String> = (0..v).map(|i| format!("A{i}: x{i}")).collect();
+        let jobs: String = (0..k)
+            .map(|i| format!("j{i}:\n  variables: *v\n  image: $A0\n  script: [x]\n"))
+            .collect();
+        let text = format!(".v: &v {{{}}}\n{jobs}", names.join(", "));
+        let files = MemFiles::new().run(MAIN, &text);
+        value::steps::budget(29_000);
+        let ev = evaluate(&files, &Inputs::default());
+        assert_eq!(ev.project.uses.len(), k);
     }
 
     #[test]
