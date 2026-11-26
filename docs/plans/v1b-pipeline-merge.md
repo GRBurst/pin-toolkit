@@ -329,7 +329,7 @@ Acceptance:
 
   Stub: root config only. Planted: the root merged first (V §10 planted violation) → `nested_first_then_later_wins_then_root` red. Size ≈ 45.
   files: crates/pin-gitlab-ci/src/pipeline/merge.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn merge_pipeline(' crates/pin-gitlab-ci/src/pipeline/merge.rs && grep -q 'fn nested_first_then_later_wins_then_root' crates/pin-gitlab-ci/src/pipeline/merge.rs && grep -q 'fn budget_150' crates/pin-gitlab-ci/src/pipeline/merge.rs && grep -q 'fn conditional_is_transitive' crates/pin-gitlab-ci/src/pipeline/merge.rs` · depends: T12
-- [ ] V1b.T14: roots graph (V §6.1 Roots, VD3, VD4, §7; D303; §F.7). In `pipeline/roots.rs`:
+- [x] V1b.T14: roots graph (V §6.1 Roots, VD3, VD4, §7; D303; §F.7). In `pipeline/roots.rs`:
   - `pub(crate) fn edges(loader, files, walked: &[String], main: Option<&str>, computed) -> BTreeMap<String, Vec<String>>`: the G of V §6.1. BFS from walked ∪ main over the `Local` includes whose `local_targets` (with `includer` = the including file, M3) are `Ok`.
   - `pub(crate) fn primary_roots(walked: &[String], main: Option<&str>, g: &BTreeMap<String, Vec<String>>) -> Vec<(String, RootKind)>`, in this order:
     - `main` → Main;
