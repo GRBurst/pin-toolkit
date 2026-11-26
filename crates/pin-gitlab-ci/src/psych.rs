@@ -6,7 +6,6 @@ pub(crate) enum Reading {
     Same,
     As(String),
     Rejected(&'static str),
-    #[cfg_attr(test, allow(dead_code))] // constructed by V1c.T3b
     Unsure,
 }
 
@@ -18,6 +17,9 @@ enum Ruby {
 }
 
 pub(crate) fn read(text: &str) -> Reading {
+    if text.contains('\n') && text.chars().count() <= 5 {
+        return Reading::Unsure; // N1, D344
+    }
     match ruby(text) {
         Ruby::Str => Reading::Same,
         Ruby::Text(t) if t == text => Reading::Same,
@@ -33,6 +35,12 @@ fn ruby(t: &str) -> Ruby {
     }
     if alpha_start(t) {
         return word(t);
+    }
+    if let Some(s) = special(t) {
+        return Ruby::Text(s.into());
+    }
+    if t.len() > 1 && t.starts_with(':') {
+        return Ruby::Text(symbol(t));
     }
     Ruby::Str
 }
@@ -61,6 +69,27 @@ fn word(t: &str) -> Ruby {
         "no" | "false" | "off" => Ruby::Text("false".into()),
         _ => Ruby::Str,
     }
+}
+
+/// /^\+?\.inf$/i, /^-\.inf$/i, /^\.nan$/i.
+fn special(t: &str) -> Option<&'static str> {
+    match t.to_ascii_lowercase().as_str() {
+        ".inf" | "+.inf" => Some("Infinity"),
+        "-.inf" => Some("-Infinity"),
+        ".nan" => Some("NaN"),
+        _ => None,
+    }
+}
+
+/// `:"x"` / `:'x'` → inner up to the last matching quote; else drop the first ':' only (`:a:b` → `a:b`).
+fn symbol(t: &str) -> String {
+    let rest = &t[1..];
+    let quote = rest.chars().next().filter(|q| matches!(q, '"' | '\''));
+    let inner = quote.and_then(|q| rest[1..].rfind(q).map(|end| &rest[1..1 + end]));
+    let sym = inner.unwrap_or(rest);
+    inner
+        .map_or(sym, |i| i.strip_prefix(':').unwrap_or(i))
+        .into()
 }
 
 #[cfg(test)]
@@ -99,5 +128,34 @@ mod tests {
             assert_eq!(read(t), as_("false"), "{t}");
         }
         assert_eq!(read("nUlL"), Reading::Rejected("null"));
+    }
+
+    #[test]
+    fn psych_specials() {
+        for t in [".inf", "+.inf", ".Inf", ".INF"] {
+            assert_eq!(read(t), as_("Infinity"), "{t}");
+        }
+        assert_eq!(read("-.inf"), as_("-Infinity"));
+        for t in [".nan", ".NaN", ".NAN"] {
+            assert_eq!(read(t), as_("NaN"), "{t}");
+        }
+    }
+
+    #[test]
+    fn psych_symbols() {
+        assert_eq!(read(":sym"), as_("sym"));
+        assert_eq!(read(":1"), as_("1"));
+        assert_eq!(read(":a:b"), as_("a:b"));
+        assert_eq!(read(":\"x y\""), as_("x y"));
+        assert_eq!(read(":"), Reading::Same);
+    }
+
+    #[test]
+    fn psych_newline_unsure() {
+        // plan T3b writes "on\n\non", which has 6 characters: the rule (<= 5) gives Same there
+        assert_eq!(read("on\non"), Reading::Unsure);
+        assert_eq!(read("1\n2"), Reading::Unsure);
+        assert_eq!(read("on\n\non"), Reading::Same);
+        assert_eq!(read("a long line\nwith text"), Reading::Same);
     }
 }

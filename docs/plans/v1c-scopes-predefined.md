@@ -121,7 +121,7 @@ All eight tasks (T3a–T6b, the L6 split) build `psych.rs` (§F.4) and test it w
   Stub: `read` returns `Reading::Same`. Planted: `word` matches case-sensitively → `psych_words` (`Yes`) red; `word` without the `len > 5` cut-off and with a prefix match → `psych_words` (`yesno1`) red. Size ≈ 45.
   files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'pub(crate) fn read(text: &str) -> Reading' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn psych_words' crates/pin-gitlab-ci/src/psych.rs` · depends: Fork 1
 
-- [ ] V1c.T3b: Specials, symbols and newline values (VD28; D327, D344; §F.4 `special`, `symbol`, `read`). `special` and `symbol` as in §F.4; `read` returns `Reading::Unsure` for a value containing `\n` with at most 5 characters before `ruby` runs (N1).
+- [x] V1c.T3b: Specials, symbols and newline values (VD28; D327, D344; §F.4 `special`, `symbol`, `read`). `special` and `symbol` as in §F.4; `read` returns `Reading::Unsure` for a value containing `\n` with at most 5 characters before `ruby` runs (N1).
   RED (unit, psych.rs):
   - `psych_specials`: `.inf`, `+.inf`, `.Inf`, `.INF` → As `Infinity`; `-.inf` → As `-Infinity`; `.nan`, `.NaN`, `.NAN` → As `NaN`.
   - `psych_symbols`: `:sym` → As `sym`; `:1` → As `1`; `:a:b` → As `a:b`; `:"x y"` → As `x y`; `:` → Same.
