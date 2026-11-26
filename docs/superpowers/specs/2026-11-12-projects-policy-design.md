@@ -2849,7 +2849,7 @@ runner itself may run in CI).
   file's bytes and mtime are unchanged). (rev. 8, PD60) The same for `config show`, and
   `state export`/`state prune` exit 2 without opening it.
 - (rev. 8, PD60) ∀ generated state entries S (strings with quotes, backslashes, `${`, newlines,
-  non-ASCII) and declarative entries C: parsing `state export --format toml` and `--format
+  non-ASCII; M-R, D251: S holds only entries that `parse_remembered` accepts, so a control or invisible character, a newline included, is not drawn) and declarative entries C: parsing `state export --format toml` and `--format
   nix` of (S, C) gives {e ∈ S | e not in C} as entries, the same bytes for every order of S
   and C; after appending the TOML output to the configuration the notice count is 0 and
   `state prune` removes exactly the exported entries; ∀ e ∈ S not in C: `state prune` keeps
@@ -3155,7 +3155,7 @@ marked parts of PD56–PD61.
 - `pin_core::git::origin` (§5.1; V VD24, no `gix`) lands with M-C, which needs the origin for
   the derived path (§11.2); V1e-1 reuses it. `gix` stays a V1e-2 dependency (rev. 4).
 - (rev. 8) The `Terminal` seam of §9.10 (two `is_terminal` answers, a line reader, a stderr
-  writer) and its injection through `run_tuned`; the state file's TOML serialiser (the
+  writer) and its injection through `run_tuned` (M-R, D246: built as `Process.terminal`; `run_tuned` is unchanged); the state file's TOML serialiser (the
   `toml` crate already in the tree); the exact wording of the switch lines and the hint,
   within the texts fixed in §9.10.
 - (rev. 8) Extending the global `[hosts]` schema (`HostBinding::Gitlab`): `token_env` becomes
@@ -3186,9 +3186,9 @@ marked parts of PD56–PD61.
     `pkgs.formats.toml`'s `listOf` merge concatenates the lists of several modules, which
     the exported module relies on). No typed option (designer's call: no secret in it, one
     schema in the binary, validated at build time); the repo-only assertion list is
-    unchanged; the `settings` description and example name it. Check cases: PT-C32's M-R part. **Built** (branch `mr`, D243–D279; see §9.10 "As built").
+    unchanged; the `settings` description and example name it. Check cases: PT-C32's M-R part.
     The build-time `config show` runs without a home directory, so it finds no state file
-    and prints no notice, and loads `root` lexically (§9.10).
+    and prints no notice, and loads `root` lexically (§9.10). **Built** (branch `mr`, D243–D279; see §9.10 "As built").
 
 (rev. 8.3, report items 1, 3–7, 32–36) milestone notes:
 - **M-C**: `trusted-registries` gets `FLAG_EXCEPTIONS` `--trusted-registry` (PD64); `image-paths` parsed once at load and carried as `ImagePaths` in `PluginLayer`/`Effective`, no behaviour change (item 33); `config show` escapes a character with `c.is_control() || pin_core::term::is_invisible_format(c)` as `\uXXXX` (item 34; TOML still round-trips, K D117); `HostName` newtype (lowercased, validated, `:443` dropped) for `[hosts]` `registry` and `remote-reads`, `trusted-registries` and `canonical_host` (item 36).
