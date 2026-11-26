@@ -36,6 +36,9 @@ fn ruby(t: &str) -> Ruby {
     if alpha_start(t) {
         return word(t);
     }
+    if time(t) {
+        return Ruby::Rejected("time");
+    }
     if date(t) {
         return Ruby::Rejected("date");
     }
@@ -118,6 +121,58 @@ fn date(t: &str) -> bool {
     month_ok && day_ok
 }
 
+/// /^-?\d{4}-\d{1,2}-\d{1,2}(?:[Tt]|\s+)\d{1,2}:\d\d:\d\d(?:\.\d*)?(?:\s*(?:Z|[-+]\d{1,2}:?(?:\d\d)?))?$/;
+/// the zone tries 2 then 1 hour digits (regex backtracking).
+fn time(t: &str) -> bool {
+    time_match(t).is_some()
+}
+
+fn time_match(t: &str) -> Option<()> {
+    let s = t.strip_prefix('-').unwrap_or(t);
+    let s = eat_digits(s, 4, 4)?.strip_prefix('-')?;
+    let s = eat_digits(s, 1, 2)?;
+    let s = s.strip_prefix('-').and_then(|s| eat_digits(s, 1, 2))?;
+    let s = if let Some(r) = s.strip_prefix(['T', 't']) {
+        r
+    } else {
+        let r = s.trim_start_matches(is_space);
+        (r.len() < s.len()).then_some(r)?
+    };
+    let s = eat_digits(s, 1, 2)?.strip_prefix(':')?;
+    let s = eat_digits(s, 2, 2)?.strip_prefix(':')?;
+    let s = eat_digits(s, 2, 2)?;
+    let s = s
+        .strip_prefix('.')
+        .map_or(s, |r| r.trim_start_matches(|c: char| c.is_ascii_digit()));
+    let zone = s.trim_start_matches(is_space);
+    if s.is_empty() || zone == "Z" {
+        return Some(());
+    }
+    let hours = zone.strip_prefix(['+', '-'])?;
+    // hour digits: 2 first, then 1 (regex backtracking)
+    [2, 1]
+        .into_iter()
+        .any(|h| eat_digits(hours, h, h).is_some_and(zone_tail))
+        .then_some(())
+}
+
+/// After the hour digits: `:?(\d\d)?` to the end.
+fn zone_tail(r: &str) -> bool {
+    let r = r.strip_prefix(':').unwrap_or(r);
+    r.is_empty() || (r.len() == 2 && r.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// `\d{min,max}`, greedy and without backtracking (a following literal fails on a leftover digit).
+fn eat_digits(s: &str, min: usize, max: usize) -> Option<&str> {
+    let lead = s.bytes().take_while(u8::is_ascii_digit).count();
+    (lead >= min).then(|| &s[lead.min(max)..])
+}
+
+/// Ruby's `\s` (ASCII).
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +248,19 @@ mod tests {
         for t in ["2024-13-01", "2024-01-32", "24-01-01"] {
             assert_eq!(read(t), Reading::Same, "{t}");
         }
+    }
+
+    #[test]
+    fn psych_times() {
+        for t in [
+            "2024-01-01T10:00:00Z",
+            "2024-01-01t10:00:00",
+            "-2024-01-01T10:00:00",
+            "2024-01-01 10:00:00.5 +05:30",
+            "2024-01-01 10:00:00 +530",
+        ] {
+            assert_eq!(read(t), Reading::Rejected("time"), "{t}");
+        }
+        assert_eq!(read("2024-01-01T10:00"), Reading::Same);
     }
 }

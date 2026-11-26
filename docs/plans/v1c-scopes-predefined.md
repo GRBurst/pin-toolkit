@@ -135,7 +135,7 @@ All eight tasks (T3a–T6b, the L6 split) build `psych.rs` (§F.4) and test it w
   Stub: `date` returns `false`. Planted: month `0\d` replaced by `0[1-9]` → `psych_dates` (`2024-00-00`) red. Size ≈ 30.
   files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_dates' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn date(t: &str) -> bool' crates/pin-gitlab-ci/src/psych.rs` · depends: T3b
 
-- [ ] V1c.T4b: Times are rejected (VD28; D327; §F.4 `time`). The time pattern is hand-matched (a byte cursor with the time-zone retry); a match gives `Rejected("time")`.
+- [x] V1c.T4b: Times are rejected (VD28; D327; §F.4 `time`). The time pattern is hand-matched (a byte cursor with the time-zone retry); a match gives `Rejected("time")`.
   RED (unit, psych.rs):
   - `psych_times`: `2024-01-01T10:00:00Z`, `2024-01-01t10:00:00`, `-2024-01-01T10:00:00`, `2024-01-01 10:00:00.5 +05:30`, `2024-01-01 10:00:00 +530` → Rejected `time`; `2024-01-01T10:00` → Same.
   Stub: `time` returns `false`. Planted: the time-zone matcher without the 1-digit retry → `psych_times` (`+530`) red. Size ≈ 40.
