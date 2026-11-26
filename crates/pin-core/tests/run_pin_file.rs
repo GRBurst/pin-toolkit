@@ -46,6 +46,7 @@ impl PluginMeta for Fake {
 
 impl Plugin for Fake {
     type Target = usize;
+    type Parsed = ();
 
     fn scan(&self, _path: &Path, _text: &str, on: &KindSet) -> Result<Vec<usize>, ScanError> {
         if let Some(e) = &self.scan_error {
@@ -91,6 +92,7 @@ impl PluginMeta for Spy {
 
 impl Plugin for Spy {
     type Target = usize;
+    type Parsed = ();
 
     fn scan(&self, _path: &Path, _text: &str, _on: &KindSet) -> Result<Vec<usize>, ScanError> {
         Ok(vec![])

@@ -33,6 +33,7 @@ impl PluginMeta for Fake {
 
 impl Plugin for Fake {
     type Target = usize;
+    type Parsed = ();
 
     fn scan(&self, _path: &Path, _text: &str, _on: &KindSet) -> Result<Vec<usize>, ScanError> {
         match &self.scan_error {
@@ -433,6 +434,7 @@ impl PluginMeta for Lines {
 impl Plugin for Lines {
     /// (line, value start, value end).
     type Target = (usize, usize, usize);
+    type Parsed = ();
 
     fn scan(&self, path: &Path, text: &str, _on: &KindSet) -> Result<Vec<Self::Target>, ScanError> {
         let key = match (self.named, path.file_stem().and_then(|s| s.to_str())) {

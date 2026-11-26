@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::future::{Future, poll_fn};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::Poll;
 
@@ -13,6 +13,9 @@ use tokio::sync::Semaphore;
 
 use crate::edit::Splice;
 pub use crate::files::{ProjectFile, ProjectFiles};
+use crate::git::Remote;
+use crate::origin::{Plan, Project, Use};
+use crate::policy::Location;
 use crate::report::{Notice, ReasonClass, Skip, Status};
 use crate::run::Ctx;
 use crate::text::LineIndex;
@@ -327,10 +330,29 @@ pub trait PluginMeta {
     fn kinds(&self) -> &'static [KindSpec];
 }
 
+/// What a project's model needs besides its files (V §5.3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectEnv {
+    pub git_root: PathBuf,
+    pub gitlab_primary: String,
+    pub gitlab_explicit: bool,
+    /// Config order (D339).
+    pub gitlab_hosts: Vec<String>,
+    pub origin: Option<Remote>,
+    /// `Ctx::own_registry_path()` when a run file names the registry (VD60).
+    pub registry_image: Option<Result<String, String>>,
+}
+
+/// The reason of every project default (D350): a plugin without a
+/// project model has no policy for uses.
+pub const NO_POLICY: &str = "internal: no project policy";
+
 /// A plugin: a pure scan plus per-target policy.
 #[allow(async_fn_in_trait)] // no Send bound by design (§6.2): futures are joined, never spawned
 pub trait Plugin: PluginMeta {
     type Target;
+    /// What `parse_use` makes of a use's value (V §5.3).
+    type Parsed;
     /// Pure; targets sorted by (line, start); `Err` = the file does not parse.
     fn scan(&self, path: &Path, text: &str, on: &KindSet) -> Result<Vec<Self::Target>, ScanError>;
     /// Scan with the whole selection (M2). The default ignores
@@ -350,6 +372,43 @@ pub trait Plugin: PluginMeta {
     }
     /// `src` is the scanned file (one [`LineIndex`] per file).
     async fn resolve(&self, ctx: &Ctx, src: &Source<'_>, t: &Self::Target) -> Finding;
+    /// The project model (V §5.3); `None`: the plugin has none and every
+    /// file stays per-file.
+    fn project(
+        &self,
+        _files: &dyn ProjectFiles,
+        _env: &ProjectEnv,
+        _sel: &Selection,
+    ) -> Option<Project<Self::Target>> {
+        None
+    }
+    /// One parse per use (VD63); `text` is the use's composed value.
+    fn parse_use(
+        &self,
+        _u: &Use<Self::Target>,
+        _text: &str,
+        _env: &ProjectEnv,
+    ) -> Result<Self::Parsed, Skip> {
+        Err(Skip::new(ReasonClass::Error, NO_POLICY))
+    }
+    /// Where a parsed use is looked up (the request host, VD63).
+    fn location(&self, _p: &Self::Parsed) -> Option<Location> {
+        None
+    }
+    /// The artifact identity of rule 1 (D352); `None` compares the
+    /// composed text.
+    fn artifact(&self, _p: &Self::Parsed) -> Option<String> {
+        None
+    }
+    /// The plan for one use (V §5.3); called by the pass (V1d-2, D353).
+    async fn resolve_use(&self, _ctx: &Ctx, _u: &Use<Self::Target>, _p: &Self::Parsed) -> Plan {
+        Plan {
+            status: Status::Unresolved,
+            reason: Some(Skip::new(ReasonClass::Error, NO_POLICY)),
+            edits: Vec::new(),
+            comment: None,
+        }
+    }
 }
 
 /// Object-safe face of [`Plugin`]: scan the selected kinds, drop the
@@ -621,6 +680,91 @@ mod tests {
         );
         assert!(!m("a.0", &[k("a"), Index(0)]), "literal 0 is not an index");
         assert!(m("a.0", &[k("a"), k("0")]));
+    }
+}
+
+/// The project defaults of [`Plugin`] (D350): a plugin that overrides
+/// none of them has no project model and no policy for uses.
+#[cfg(test)]
+mod project_default_tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::files::MemFiles;
+    use crate::origin::{Failed, FileId, Site};
+    use crate::run::{Ctx, ResolverEnv, UpdatePolicy};
+
+    struct Bare;
+
+    const BARE_KINDS: [KindSpec; 1] = [KindSpec { id: "x", help: "x" }];
+
+    impl PluginMeta for Bare {
+        fn id(&self) -> &'static str {
+            "bare"
+        }
+        fn kinds(&self) -> &'static [KindSpec] {
+            &BARE_KINDS
+        }
+    }
+
+    impl Plugin for Bare {
+        type Target = ();
+        type Parsed = ();
+
+        fn scan(&self, _: &Path, _: &str, _: &KindSet) -> Result<Vec<()>, ScanError> {
+            Ok(Vec::new())
+        }
+
+        async fn resolve(&self, _: &Ctx, _: &Source<'_>, _: &()) -> Finding {
+            unreachable!("the project defaults never resolve a target")
+        }
+    }
+
+    fn a_use() -> Use<()> {
+        Use {
+            kind: "x",
+            at: Site::new(FileId(0), "x", 0, 0..1, "x", true),
+            context: "job".to_string(),
+            value: Err(Failed {
+                reason: Skip::new(ReasonClass::Policy, "why"),
+                defs: BTreeSet::new(),
+                as_seen: None,
+            }),
+            explicit: false,
+            target: (),
+        }
+    }
+
+    #[test]
+    fn project_default_is_none() {
+        let sel = Selection::from(KindSet::defaults(&BARE_KINDS));
+        let p = Bare.project(&MemFiles::new(), &ProjectEnv::default(), &sel);
+        assert!(p.is_none());
+    }
+
+    #[test]
+    fn parse_use_default_no_policy() {
+        let Err(skip) = Bare.parse_use(&a_use(), "x", &ProjectEnv::default()) else {
+            panic!("the default parse fails");
+        };
+        assert_eq!(skip.text, NO_POLICY);
+        assert_eq!(skip.class, ReasonClass::Error);
+    }
+
+    #[test]
+    fn location_and_artifact_default_none() {
+        assert_eq!(Bare.location(&()), None);
+        assert_eq!(Bare.artifact(&()), None);
+    }
+
+    #[tokio::test]
+    async fn resolve_use_default_unresolved() {
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
+        let plan = Bare.resolve_use(&ctx, &a_use(), &()).await;
+        assert_eq!(plan.status, Status::Unresolved);
+        assert_eq!(plan.reason, Some(Skip::new(ReasonClass::Error, NO_POLICY)));
+        assert!(plan.edits.is_empty());
+        assert_eq!(plan.comment, None);
     }
 }
 

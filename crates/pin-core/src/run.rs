@@ -1943,6 +1943,7 @@ mod resolver_tests {
 
     impl Plugin for Fake {
         type Target = ();
+        type Parsed = ();
 
         fn scan(&self, _: &Path, _: &str, _: &KindSet) -> Result<Vec<()>, ScanError> {
             Ok(vec![()])

@@ -58,6 +58,7 @@ impl Helm {
 
 impl Plugin for Helm {
     type Target = ValuesTarget;
+    type Parsed = ();
 
     /// `discover` with the O2 default (`tag_digest` on), when `values-image`
     /// is on. `Err` = the file is not valid YAML (§6.9).

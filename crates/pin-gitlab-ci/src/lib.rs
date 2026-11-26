@@ -76,6 +76,7 @@ impl PluginMeta for GitlabCi {
 
 impl Plugin for GitlabCi {
     type Target = PinTarget;
+    type Parsed = ();
 
     /// `discover(text)` filtered by kind. `Err` = the file is not valid YAML
     /// (§6.9): no partial targets.

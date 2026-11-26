@@ -162,6 +162,8 @@ pub struct Project<T> {
     pub uses: Vec<Use<T>>,
     pub occurrences: Vec<Occurrence>,
     pub claimed: BTreeSet<(FileId, usize)>,
+    /// The files reached only from Orphan roots (VD61, D375).
+    pub orphans: BTreeSet<FileId>,
 }
 
 impl<T> Default for Project<T> {
@@ -171,6 +173,7 @@ impl<T> Default for Project<T> {
             uses: Vec::new(),
             occurrences: Vec::new(),
             claimed: BTreeSet::new(),
+            orphans: BTreeSet::new(),
         }
     }
 }
@@ -689,6 +692,7 @@ mod tests {
                 what: "$IMG".to_string(),
             }],
             claimed: BTreeSet::from([(FileId(0), 3)]),
+            orphans: BTreeSet::new(),
         };
         assert_eq!(p.defs[0].name, "IMG");
         assert_eq!(p.uses[0].target, 7);
