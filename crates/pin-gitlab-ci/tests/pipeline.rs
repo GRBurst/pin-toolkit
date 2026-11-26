@@ -721,3 +721,52 @@ fn literal_leaves_are_verbatim() {
     }
     assert!(n > 0);
 }
+
+/// A YAML alias DAG of `depth` levels: `.l0` holds the `leaf` line and `.l<k>`
+/// is `{a: *l<k-1>, b: *l<k-1>}`, so `.l<depth>` has 2^depth paths.
+fn alias_dag(depth: usize, leaf: &str) -> String {
+    let mut s = format!(".l0: &l0\n  {leaf}\n");
+    for k in 1..=depth {
+        s += &format!(".l{k}: &l{k}\n  a: *l{}\n  b: *l{}\n", k - 1, k - 1);
+    }
+    s
+}
+
+/// §K R4 (H1): a 40-level alias DAG (2^40 paths) is evaluated in linear time,
+/// unused, merged by `extends`, merged across two includes, and with a failing
+/// `!reference` under every path. Without the memos this test does not finish.
+#[test]
+fn hostile_alias_dag_is_linear() {
+    let dag = alias_dag(40, "x: y");
+    let job = "variables:\n  X: a:1\nbuild:\n  image: $X\n";
+    let unused = one(&format!("{dag}{job}"));
+    let extends = one(&format!(
+        "{dag}.base:\n  v: *l40\n{job}  extends: .base\n  v: *l40\n"
+    ));
+    let includes = MemFiles::new()
+        .run(".gitlab-ci.yml", &format!("include: [a.yml, b.yml]\n{job}"))
+        .repo("a.yml", &dag)
+        .repo("b.yml", &dag);
+    for (case, files) in [
+        ("unused", unused),
+        ("extends", extends),
+        ("includes", includes),
+    ] {
+        let text = text_of(&files, ".gitlab-ci.yml");
+        let line = |s: &str| text.lines().position(|l| l.ends_with(s)).unwrap() + 1;
+        assert_eq!(
+            render(&files, &eval(&files)),
+            lines(&[&format!(
+                ".gitlab-ci.yml:{} job build image: ok a:1 @ .gitlab-ci.yml:{}",
+                line("image: $X"),
+                line("X: a:1")
+            )]),
+            "{case}"
+        );
+    }
+    let failing = one(&format!("{}{job}", alias_dag(40, "x: !reference [.nope]")));
+    assert_eq!(
+        render(&failing, &eval(&failing)),
+        lines(&[".gitlab-ci.yml:126 job build image: skip (policy) !reference: [.nope] not found"])
+    );
+}

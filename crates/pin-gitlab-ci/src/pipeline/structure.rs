@@ -16,7 +16,7 @@ pub(crate) const KEYWORDS: [&str; 11] = [
     "spec",
 ];
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use pin_core::origin::Skip;
@@ -192,6 +192,7 @@ pub(crate) fn resolve_refs(config: &Map) -> Map {
     let mut refs = Refs {
         ext: config,
         memo: HashMap::new(),
+        failed: HashMap::new(),
         chain: Vec::new(),
         broke: false,
     };
@@ -213,22 +214,31 @@ fn dig<'a>(config: &'a Map, path: &[String]) -> Option<&'a Value> {
     Some(cur)
 }
 
+/// The references being resolved, outermost first.
+type Chain = Vec<Vec<String>>;
+
 /// The reference resolver. `memo` is keyed by the address of a map or
 /// sequence of the input (aliases share it, so they share the output), and
 /// holds `(value, depth)`: `depth` counts the references nested in the value.
-/// `broke` is set when a failure was produced under the current node.
+/// `failed` holds the values with a failure, keyed by address and chain (the
+/// only state they depend on), so a shared subtree that fails is also walked
+/// once per chain (§K R4). `broke` is set when a failure was produced under
+/// the current node.
 struct Refs<'a> {
     ext: &'a Map,
     memo: HashMap<*const (), (Value, usize)>,
-    chain: Vec<Vec<String>>,
+    failed: HashMap<(*const (), Chain), (Value, usize)>,
+    chain: Chain,
     broke: bool,
 }
 
 impl Refs<'_> {
     /// `v` with its references resolved, and its depth. A memo hit is used
     /// only when `chain + depth` stays within the limit (M2); a value with a
-    /// failure is not memoised.
+    /// failure goes to `failed`, and a hit there sets `broke`.
     fn walk(&mut self, v: &Value) -> (Value, usize) {
+        #[cfg(test)]
+        super::value::steps::tick();
         let key = match v {
             Value::Map(m) => Rc::as_ptr(m) as *const (),
             Value::Seq(xs) => Rc::as_ptr(xs) as *const (),
@@ -237,6 +247,11 @@ impl Refs<'_> {
         };
         let c = self.chain.len();
         if let Some((out, d)) = self.memo.get(&key).filter(|(_, d)| c + d <= REFERENCE_MAX) {
+            return (out.clone(), *d);
+        }
+        let fkey = (key, self.chain.clone());
+        if let Some((out, d)) = self.failed.get(&fkey) {
+            self.broke = true;
             return (out.clone(), *d);
         }
         let before = std::mem::replace(&mut self.broke, false);
@@ -264,7 +279,9 @@ impl Refs<'_> {
         };
         let failed = self.broke;
         self.broke = before || failed;
-        if !failed {
+        if failed {
+            self.failed.insert(fkey, (out.clone(), d));
+        } else {
             self.memo.insert(key, (out.clone(), d));
         }
         (out, d)
@@ -315,16 +332,24 @@ impl Refs<'_> {
 /// The first `Broken` of a resolved configuration, in GitLab's order: maps in
 /// key order, sequences in order, depth first (M3). Call it on `resolve_refs`
 /// output, before `apply_default` (which would copy a `default:` failure into
-/// every job).
+/// every job). A map or sequence shared by aliases is walked once (§K R4): a
+/// first visit that found nothing finds nothing later, so the order holds.
 pub(crate) fn first_broken(cfg: &Map) -> Option<Skip> {
-    cfg.iter().find_map(|(_, v)| first_in(v))
+    let mut seen = HashSet::new();
+    cfg.iter().find_map(|(_, v)| first_in(v, &mut seen))
 }
 
-fn first_in(v: &Value) -> Option<Skip> {
+fn first_in(v: &Value, seen: &mut HashSet<*const ()>) -> Option<Skip> {
+    #[cfg(test)]
+    super::value::steps::tick();
     match v {
         Value::Broken(s) => Some((**s).clone()),
-        Value::Map(m) => m.iter().find_map(|(_, w)| first_in(w)),
-        Value::Seq(xs) => xs.iter().find_map(first_in),
+        Value::Map(m) if seen.insert(Rc::as_ptr(m) as *const ()) => {
+            m.iter().find_map(|(_, w)| first_in(w, seen))
+        }
+        Value::Seq(xs) if seen.insert(Rc::as_ptr(xs) as *const ()) => {
+            xs.iter().find_map(|w| first_in(w, seen))
+        }
         _ => None,
     }
 }
@@ -420,7 +445,7 @@ pub(crate) fn jobs(config: &Map) -> Vec<(&str, &Map)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipeline::value::parse_map;
+    use crate::pipeline::value::{alias_dag, parse_map, steps};
     use std::rc::Rc;
 
     const NEST: &str = "extends: nesting too deep (more than 11 levels)";
@@ -718,6 +743,32 @@ mod tests {
                 .is_some_and(|t| t.ends_with("nests more than 10 levels")),
             "{:?}",
             at(&r, &["j", "image", "X"])
+        );
+    }
+
+    #[test]
+    fn first_broken_alias_dag_is_linear() {
+        // §K R4: an unused 40-level alias DAG (2^40 paths) and no failure.
+        let r = resolve_refs(&cfg(&(alias_dag(40, "x: y") + "j:\n  script: [x]\n")));
+        steps::budget(10_000);
+        assert!(first_broken(&r).is_none());
+    }
+
+    #[test]
+    fn failing_reference_in_alias_dag_is_linear() {
+        // §K R4: the failure sits under every one of the 2^40 paths.
+        steps::budget(10_000);
+        let r = resolve_refs(&cfg(&alias_dag(40, "x: !reference [.nope]")));
+        let mut path = vec![".l40"];
+        path.extend(["a", "b"].repeat(20));
+        path.push("x");
+        assert_eq!(
+            broken_text(&r, &path),
+            Some("!reference: [.nope] not found".to_string())
+        );
+        assert_eq!(
+            first_broken(&r).map(|s| s.text),
+            Some("!reference: [.nope] not found".to_string())
         );
     }
 

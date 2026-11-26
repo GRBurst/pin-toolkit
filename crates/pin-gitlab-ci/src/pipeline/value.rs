@@ -107,6 +107,41 @@ pub(crate) fn parse_map(text: &str) -> Map {
     }
 }
 
+/// A YAML alias DAG of `depth` levels (§K R4): `.l0` holds the `leaf` line and
+/// `.l<k>` is `{a: *l<k-1>, b: *l<k-1>}`, so `.l<depth>` has 2^depth paths.
+#[cfg(test)]
+pub(crate) fn alias_dag(depth: usize, leaf: &str) -> String {
+    let mut s = format!(".l0: &l0\n  {leaf}\n");
+    for k in 1..=depth {
+        s += &format!(".l{k}: &l{k}\n  a: *l{}\n  b: *l{}\n", k - 1, k - 1);
+    }
+    s
+}
+
+/// Test-only step budget of the whole-tree walks (§K R4): every walk ticks once
+/// per call, and a walk that ticks more often than the budget allows panics,
+/// so a walk that is not linear in the alias DAG fails fast instead of hanging.
+#[cfg(test)]
+pub(crate) mod steps {
+    use std::cell::Cell;
+
+    thread_local!(static LEFT: Cell<usize> = const { Cell::new(usize::MAX) });
+
+    /// Allows `n` more steps on this thread.
+    pub(crate) fn budget(n: usize) {
+        LEFT.with(|c| c.set(n));
+    }
+
+    /// One step of a walk.
+    pub(crate) fn tick() {
+        LEFT.with(|c| {
+            let n = c.get();
+            assert!(n > 0, "step budget exhausted: the walk is not linear");
+            c.set(n - 1);
+        });
+    }
+}
+
 /// What `inherit:<key>` lets through (V §6.2, D306).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Inherit {
@@ -137,17 +172,31 @@ pub(crate) fn inherit(job: &Map, key: &str) -> Inherit {
 
 /// Deep merge (G1): maps merge key by key, anything else takes `b`.
 pub(crate) fn deep_merge(a: &Value, b: &Value) -> Value {
+    merge_memo(a, b, &mut HashMap::new())
+}
+
+/// `deep_merge` with a memo by the addresses of the two maps: a pair shared
+/// by aliases is merged once and its result stays shared (§K R4).
+fn merge_memo(a: &Value, b: &Value, memo: &mut HashMap<(*const Map, *const Map), Value>) -> Value {
+    #[cfg(test)]
+    steps::tick();
     match (a, b) {
         (Value::Map(x), Value::Map(y)) => {
+            let key = (Rc::as_ptr(x), Rc::as_ptr(y));
+            if let Some(v) = memo.get(&key) {
+                return v.clone();
+            }
             let mut m = (**x).clone();
             for (k, w) in y.iter() {
                 let merged = match m.get(k) {
-                    Some(v) => deep_merge(v, w),
+                    Some(v) => merge_memo(v, w, memo),
                     None => w.clone(),
                 };
                 m.insert(k.to_string(), merged);
             }
-            Value::Map(Rc::new(m))
+            let v = Value::Map(Rc::new(m));
+            memo.insert(key, v.clone());
+            v
         }
         _ => b.clone(),
     }
@@ -464,6 +513,28 @@ mod tests {
     fn deep_merge_replaces_seq_and_scalar() {
         let got = merged("s: [1, 2]\nt: x\n", "s: [3]\nt: y\n");
         assert_eq!(got, [".s[0]=3", ".t=y"]);
+    }
+
+    #[test]
+    fn deep_merge_alias_dag_is_linear() {
+        // §K R4: both sides hold a 40-level alias DAG (2^40 paths), as the same
+        // `Rc`s (`extends` in one file) or as copies (two included files).
+        let text = alias_dag(40, "x: y");
+        let one = Value::Map(Rc::new(parse_map(&text)));
+        let copy = Value::Map(Rc::new(parse_map(&text)));
+        for (a, b) in [(&one, &one), (&one, &copy)] {
+            steps::budget(10_000);
+            let Value::Map(m) = deep_merge(a, b) else {
+                panic!("not a map");
+            };
+            match m.get(".l40") {
+                Some(Value::Map(top)) => match (top.get("a"), top.get("b")) {
+                    (Some(Value::Map(x)), Some(Value::Map(y))) => assert!(Rc::ptr_eq(x, y)),
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]
