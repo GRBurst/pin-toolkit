@@ -94,11 +94,59 @@ fn put(c: Computed, name: &str, v: Result<String, String>) -> Computed {
     c.with(name, v.map_err(|why| unknown(name, &why)))
 }
 
+/// lowercase; every byte outside [0-9a-z] → '-'; first 63 bytes; trim '-' ([W1]).
+fn slug(path: &str) -> String {
+    let s: String = path
+        .to_lowercase()
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_lowercase() || b.is_ascii_digit() {
+                char::from(b)
+            } else {
+                '-'
+            }
+        })
+        .take(63)
+        .collect();
+    s.trim_matches('-').to_owned()
+}
+
+/// The origin's path, when the origin is on the server's host.
+fn project<'a>(f: &'a Facts, s: &Server) -> Result<&'a str, String> {
+    match &f.origin {
+        None => Err("no origin remote".into()),
+        Some(o) if o.host == s.host => Ok(&o.path),
+        Some(_) => Err(format!("origin is not on {}", s.host)),
+    }
+}
+
+fn project_name(p: &str) -> &str {
+    p.rsplit('/').next().unwrap_or(p)
+}
+
+fn namespace(p: &str) -> &str {
+    p.rsplit_once('/').map_or("", |(ns, _)| ns)
+}
+
+fn root_namespace(p: &str) -> &str {
+    p.split('/').next().unwrap_or(p)
+}
+
 /// The §6.5 values derived from `f`. Each unknown is a skip with its reason;
 /// the run-time switch is on (D321).
 pub fn computed(f: &Facts) -> Computed {
     let s = server(f);
     let srv = |v: fn(&Server) -> String| s.as_ref().map(v).map_err(Clone::clone);
+    let p = s
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|s| project(f, s).map(|p| p.to_owned()));
+    let proj = |v: fn(&str) -> String| p.as_ref().map(|p| v(p)).map_err(Clone::clone);
+    let dp = |seg: fn(&str) -> String| {
+        p.as_ref().map_err(Clone::clone).and_then(|p| {
+            srv(Server::host_port).map(|hp| format!("{hp}/{}/dependency_proxy/containers", seg(p)))
+        })
+    };
     let mut c = Computed::new();
     c = put(c, "CI_SERVER_HOST", srv(|s| s.host.clone()));
     c = put(
@@ -111,6 +159,29 @@ pub fn computed(f: &Facts) -> Computed {
     c = put(c, "CI_SERVER_FQDN", srv(Server::fqdn));
     c = put(c, "CI_API_V4_URL", srv(|s| format!("{}/api/v4", s.url())));
     c = put(c, "CI_DEPENDENCY_PROXY_SERVER", srv(Server::host_port));
+    c = put(c, "CI_PROJECT_PATH", proj(|p| p.to_owned()));
+    c = put(c, "CI_PROJECT_NAME", proj(|p| project_name(p).to_owned()));
+    c = put(c, "CI_PROJECT_NAMESPACE", proj(|p| namespace(p).to_owned()));
+    c = put(
+        c,
+        "CI_PROJECT_ROOT_NAMESPACE",
+        proj(|p| root_namespace(p).to_owned()),
+    );
+    c = put(c, "CI_PROJECT_PATH_SLUG", proj(slug));
+    let url = p
+        .clone()
+        .and_then(|p| srv(Server::url).map(|u| format!("{u}/{p}")));
+    c = put(c, "CI_PROJECT_URL", url);
+    c = put(
+        c,
+        "CI_DEPENDENCY_PROXY_GROUP_IMAGE_PREFIX",
+        dp(|p| root_namespace(p).to_lowercase()),
+    );
+    c = put(
+        c,
+        "CI_DEPENDENCY_PROXY_DIRECT_GROUP_IMAGE_PREFIX",
+        dp(|p| namespace(p).to_lowercase()),
+    );
     c.with_run_time()
 }
 
@@ -234,6 +305,121 @@ mod tests {
         assert_eq!(
             ok(&computed(&other), "CI_SERVER_HOST"),
             "gitlab.example.com"
+        );
+    }
+
+    fn nested() -> Facts {
+        Facts {
+            origin: Some(Remote {
+                host: "gitlab.example.com".into(),
+                port: None,
+                path: "Top/Sub/Proj".into(),
+            }),
+            ..facts()
+        }
+    }
+
+    #[test]
+    fn project_values_nested() {
+        let c = computed(&nested());
+        assert_eq!(ok(&c, "CI_PROJECT_PATH"), "Top/Sub/Proj");
+        assert_eq!(ok(&c, "CI_PROJECT_NAMESPACE"), "Top/Sub");
+        assert_eq!(ok(&c, "CI_PROJECT_ROOT_NAMESPACE"), "Top");
+        assert_eq!(ok(&c, "CI_PROJECT_NAME"), "Proj");
+        assert_eq!(ok(&c, "CI_PROJECT_PATH_SLUG"), "top-sub-proj");
+        assert_eq!(
+            ok(&c, "CI_DEPENDENCY_PROXY_GROUP_IMAGE_PREFIX"),
+            "gitlab.example.com:443/top/dependency_proxy/containers"
+        );
+        assert_eq!(
+            ok(&c, "CI_DEPENDENCY_PROXY_DIRECT_GROUP_IMAGE_PREFIX"),
+            "gitlab.example.com:443/top/sub/dependency_proxy/containers"
+        );
+    }
+
+    #[test]
+    fn slug_property() {
+        for path in [
+            "Group/Proj",
+            "A.B/C_D",
+            "-x-/y-",
+            &format!("{}/b", "a".repeat(70)),
+        ] {
+            let s = slug(path);
+            assert!(s.len() <= 63, "{path}: {s}");
+            assert!(
+                s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                "{path}: {s}"
+            );
+            assert!(!s.starts_with('-') && !s.ends_with('-'), "{path}: {s}");
+        }
+        assert_eq!(slug("Group/Proj"), "group-proj");
+        assert_eq!(slug("A.B/C_D"), "a-b-c-d");
+        assert_eq!(slug("-x-/y-"), "x--y");
+        let long = format!("{}/b", "a".repeat(70));
+        assert_eq!(slug(&long), "a".repeat(63));
+    }
+
+    #[test]
+    fn url_consistency() {
+        for hosts in [vec!["gitlab.example.com"], vec!["gitlab.example.com:8443"]] {
+            let f = Facts {
+                gitlab_hosts: hosts.iter().map(|h| h.to_string()).collect(),
+                ..facts()
+            };
+            let c = computed(&f);
+            let url = ok(&c, "CI_SERVER_URL");
+            assert_eq!(url, format!("https://{}", ok(&c, "CI_SERVER_FQDN")));
+            assert_eq!(ok(&c, "CI_API_V4_URL"), format!("{url}/api/v4"));
+            assert_eq!(
+                ok(&c, "CI_PROJECT_URL"),
+                format!("{url}/{}", ok(&c, "CI_PROJECT_PATH"))
+            );
+            assert_eq!(
+                ok(&c, "CI_PROJECT_PATH"),
+                format!(
+                    "{}/{}",
+                    ok(&c, "CI_PROJECT_NAMESPACE"),
+                    ok(&c, "CI_PROJECT_NAME")
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_project() {
+        let no_origin = Facts {
+            origin: None,
+            ..facts()
+        };
+        let c = computed(&no_origin);
+        assert_eq!(
+            err(&c, "CI_PROJECT_PATH"),
+            "$CI_PROJECT_PATH cannot be computed here (no origin remote)"
+        );
+        assert_eq!(
+            err(&c, "CI_PROJECT_URL"),
+            "$CI_PROJECT_URL cannot be computed here (no origin remote)"
+        );
+        assert_eq!(ok(&c, "CI_SERVER_HOST"), "gitlab.example.com");
+
+        let other = Facts {
+            origin: Some(Remote {
+                host: "github.com".into(),
+                port: None,
+                path: "x/y".into(),
+            }),
+            ..facts()
+        };
+        let c = computed(&other);
+        assert_eq!(
+            err(&c, "CI_PROJECT_PATH"),
+            "$CI_PROJECT_PATH cannot be computed here (origin is not on gitlab.example.com)"
+        );
+        assert_eq!(
+            err(&c, "CI_PROJECT_URL"),
+            "$CI_PROJECT_URL cannot be computed here (origin is not on gitlab.example.com)"
         );
     }
 }
