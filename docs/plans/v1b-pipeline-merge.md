@@ -236,7 +236,7 @@ Acceptance:
 
   Stub: `b.clone()`. Planted: `deep_merge` replaces maps → `deep_merge_maps_recursive` red. Size ≈ 30.
   files: crates/pin-gitlab-ci/src/pipeline/value.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn deep_merge(a: &Value, b: &Value) -> Value' crates/pin-gitlab-ci/src/pipeline/value.rs && grep -q 'pub(crate) fn inherit(job: &Map, key: &str) -> Inherit' crates/pin-gitlab-ci/src/pipeline/value.rs && grep -q 'fn deep_merge_maps_recursive' crates/pin-gitlab-ci/src/pipeline/value.rs` · depends: T7
-- [ ] V1b.T9: the lexer and `Computed` (V §6.4; D294; §F.6). In `vars.rs`:
+- [x] V1b.T9: the lexer and `Computed` (V §6.4; D294; §F.6). In `vars.rs`:
   - `pub(crate) enum Tok { Lit(Range<usize>), Var { name: Range<usize>, all: Range<usize> }, Unsupported(Range<usize>) }` and `pub(crate) fn lex(s: &str, percent: bool) -> Vec<Tok>`. NAME = `[A-Za-z0-9_]+`.
     - `$NAME` and `${NAME}` are vars.
     - `%NAME%` is a var only with `percent` (definition values).
