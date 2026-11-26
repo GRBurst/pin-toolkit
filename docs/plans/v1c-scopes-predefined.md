@@ -115,7 +115,7 @@ Acceptance:
 
 All eight tasks (T3a–T6b, the L6 split) build `psych.rs` (§F.4) and test it with the table of §G.3, one test per group; every expectation is the Ruby 3.4.11 / Psych 5.2.2 output recorded there. The module carries `#![cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T24` from T3a on.
 
-- [ ] V1c.T3a: Words and the Ruby branch order (VD28; D327; §F.4 `read`, `ruby`, `alpha_start`, `word`). `read(text) -> Reading` with `Reading { Same, As(String), Rejected(&'static str), Unsure }` (`Unsure` is added here, filled by T3b); `ruby` runs Psych's branch order (§F.4); the special, symbol, numeric, float and date/time branches return `Ruby::Str` until T3b–T6b wire them in.
+- [x] V1c.T3a: Words and the Ruby branch order (VD28; D327; §F.4 `read`, `ruby`, `alpha_start`, `word`). `read(text) -> Reading` with `Reading { Same, As(String), Rejected(&'static str), Unsure }` (`Unsure` is added here, filled by T3b); `ruby` runs Psych's branch order (§F.4); the special, symbol, numeric, float and date/time branches return `Ruby::Str` until T3b–T6b wire them in.
   RED (unit, psych.rs):
   - `psych_words`: every §G.3 row of group W (`true` Same; `True`, `yes`, `on`, `ON` → As `true`; `no`, `off`, `False` → As `false`; `y`, `n`, `Y`, `N`, `abc`, `latest`, `v1.2`, `1.2-alpine`, `a1b2c3`, `yesno1` → Same; `nUlL` → Rejected `null`).
   Stub: `read` returns `Reading::Same`. Planted: `word` matches case-sensitively → `psych_words` (`Yes`) red; `word` without the `len > 5` cut-off and with a prefix match → `psych_words` (`yesno1`) red. Size ≈ 45.

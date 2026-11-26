@@ -1,1 +1,103 @@
 //! Psych 5.2.2's reading of a plain YAML scalar, as GitLab's YAML.safe_load sees it (VD28, D327).
+#![cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T24
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reading {
+    Same,
+    As(String),
+    Rejected(&'static str),
+    #[cfg_attr(test, allow(dead_code))] // constructed by V1c.T3b
+    Unsure,
+}
+
+/// The Ruby side: a String, the `to_s` of a non-String, or a class safe_load refuses.
+enum Ruby {
+    Str,
+    Text(String),
+    Rejected(&'static str),
+}
+
+pub(crate) fn read(text: &str) -> Reading {
+    match ruby(text) {
+        Ruby::Str => Reading::Same,
+        Ruby::Text(t) if t == text => Reading::Same,
+        Ruby::Text(t) => Reading::As(t),
+        Ruby::Rejected(w) => Reading::Rejected(w),
+    }
+}
+
+/// Psych's branch order (tokenize, strict_integer false).
+fn ruby(t: &str) -> Ruby {
+    if t.is_empty() {
+        return Ruby::Rejected("null"); // unreachable: null scalars never get here
+    }
+    if alpha_start(t) {
+        return word(t);
+    }
+    Ruby::Str
+}
+
+/// /^[^\d.:-]?[[:alpha:]_\s!@#$%\^&*(){}<>|\/\\~;=]+/ (prefix match). \s is ASCII.
+fn alpha_start(t: &str) -> bool {
+    let class = |c: char| c.is_alphabetic() || " \t\r\n\x0b\x0c_!@#$%^&*(){}<>|/\\~;=".contains(c);
+    let mut cs = t.chars();
+    match (cs.next(), cs.next()) {
+        (Some(a), _) if class(a) => true,
+        (Some(a), Some(b)) => !(a.is_ascii_digit() || ".:-".contains(a)) && class(b),
+        _ => false,
+    }
+}
+
+/// > 5 chars or not [ytonf~]-initial → String; ~/null → nil (rejected); yes|true|on, no|false|off.
+fn word(t: &str) -> Ruby {
+    if t.chars().count() > 5
+        || !t.starts_with(['y', 'Y', 't', 'T', 'o', 'O', 'n', 'N', 'f', 'F', '~'])
+    {
+        return Ruby::Str;
+    }
+    match t.to_ascii_lowercase().as_str() {
+        "~" | "null" => Ruby::Rejected("null"),
+        "yes" | "true" | "on" => Ruby::Text("true".into()),
+        "no" | "false" | "off" => Ruby::Text("false".into()),
+        _ => Ruby::Str,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn as_(s: &str) -> Reading {
+        Reading::As(s.into())
+    }
+
+    #[test]
+    fn psych_words() {
+        for t in [
+            "true",
+            "false",
+            "y",
+            "n",
+            "Y",
+            "N",
+            "abc",
+            "latest",
+            "v1.2",
+            "1.2-alpine",
+            "a1b2c3",
+            "yesno1",
+            "1 2",
+        ] {
+            assert_eq!(read(t), Reading::Same, "{t}");
+        }
+        for t in [
+            "True", "TRUE", "tRuE", "yes", "Yes", "YES", "on", "On", "ON",
+        ] {
+            assert_eq!(read(t), as_("true"), "{t}");
+        }
+        for t in ["False", "FALSE", "no", "No", "off", "Off"] {
+            assert_eq!(read(t), as_("false"), "{t}");
+        }
+        assert_eq!(read("nUlL"), Reading::Rejected("null"));
+    }
+}
