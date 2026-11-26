@@ -471,7 +471,7 @@ Acceptance:
 
 ### Serial — checkpoint and wiring of `evaluate` (on `v1b`)
 
-- [ ] V1b.T21: CHECKPOINT (review card, Sonnet high or Opus, read-only). Read the diff `$B..HEAD` against this plan, §C.1's sources and V §6.1, §6.2, §6.4. The focus:
+- [x] V1b.T21: CHECKPOINT (review card, Sonnet high or Opus, read-only). Read the diff `$B..HEAD` against this plan, §C.1's sources and V §6.1, §6.2, §6.4. The focus:
   - (a) D294: every V1c item has its extension point, and nothing of V1c is built;
   - (b) the merge, `extends`, `!reference` and merge-key semantics match [G1]–[G6];
   - (c) the lanes respected their files;
