@@ -61,7 +61,30 @@ pub struct Word {
     pub style: Style,
 }
 
+impl Entry {
+    /// A merge key `<<`, kept as written.
+    pub fn is_merge(&self) -> bool {
+        self.key.text.as_deref() == Some("<<")
+    }
+}
+
 impl Tree {
+    /// Aliases (`*name`) in pre-order: `(anchor id, span)`.
+    pub fn aliases(&self) -> Vec<(usize, Range<usize>)> {
+        let mut out = Vec::new();
+        self.collect_aliases(&mut out);
+        out
+    }
+
+    fn collect_aliases(&self, out: &mut Vec<(usize, Range<usize>)>) {
+        match self {
+            Tree::Alias { id, span } => out.push((*id, span.clone())),
+            Tree::Map { entries, .. } => entries.iter().for_each(|e| e.value.collect_aliases(out)),
+            Tree::Seq { items, .. } => items.iter().for_each(|t| t.collect_aliases(out)),
+            Tree::Scalar(_) | Tree::Tagged { .. } => {}
+        }
+    }
+
     /// Value scalars in pre-order (keys and Tagged args excluded): scan's order.
     pub fn scalars(&self) -> Vec<&ScalarRef> {
         let mut out = Vec::new();
@@ -203,7 +226,7 @@ impl Builder<'_> {
                     self.attach(t)?;
                 }
             }
-            Event::MappingStart(_, tag) | Event::SequenceStart(_, tag) => {
+            Event::MappingStart(anchor, tag) | Event::SequenceStart(anchor, tag) => {
                 if at_key {
                     return Err(internal("unsupported event"));
                 }
@@ -212,17 +235,18 @@ impl Builder<'_> {
                     return Ok(());
                 }
                 let id = self.w.stack.last().map_or(0, Frame::id);
+                let anchor = (anchor > 0).then_some(anchor);
                 self.open.push(if is_map {
                     Open::Map {
                         id,
-                        anchor: None,
+                        anchor,
                         entries: Vec::new(),
                         key: None,
                     }
                 } else {
                     Open::Seq {
                         id,
-                        anchor: None,
+                        anchor,
                         items: Vec::new(),
                     }
                 });
@@ -246,7 +270,18 @@ impl Builder<'_> {
                 }
                 _ => return Err(internal("unbalanced end")),
             },
-            Event::Alias(_) => return Err(internal("unsupported event")),
+            Event::Alias(_) if at_key => return Err(internal("unsupported event")),
+            Event::Alias(_) => {
+                debug_assert_eq!(self.w.nodes.len(), before + 1);
+                let Some(Node::Alias { id, span, .. }) = self.w.nodes.last() else {
+                    return Err(internal("no alias node"));
+                };
+                let t = Tree::Alias {
+                    id: *id,
+                    span: span.clone(),
+                };
+                self.attach(t)?;
+            }
             _ => {}
         }
         Ok(())
@@ -405,6 +440,64 @@ mod tests {
             Tree::Tagged { tag: "!reference".into(), args: vec![] }
         );
         assert!(matches!(&entries[1].value, Tree::Scalar(s) if s.value == "v"));
+        assert_eq!(scalars_of(&docs(t)), scan_scalars(t));
+    }
+
+    #[test]
+    fn tree_collection_anchor_and_alias() {
+        let t = "base: &b {x: 1}\njob: *b\n";
+        let ds = docs(t);
+        let Tree::Map { entries, .. } = ds[0].root.clone().unwrap() else {
+            panic!("root is not a map")
+        };
+        let Tree::Map { anchor, .. } = &entries[0].value else {
+            panic!("base is not a map")
+        };
+        let i = anchor.expect("anchor id");
+        assert_eq!(entries[1].value, Tree::Alias { id: i, span: 21..23 });
+        assert_eq!(ds[0].root.as_ref().unwrap().aliases(), vec![(i, 21..23)]);
+    }
+
+    #[test]
+    fn tree_merge_keys_kept() {
+        let t = "base: &a {x: 1}\nother: &b {y: 2}\nm1:\n  <<: *a\nm2:\n  <<: [*a, *b]\n";
+        let Tree::Map { entries, .. } = root(t) else {
+            panic!("root is not a map")
+        };
+        let Tree::Map { entries: m1, .. } = &entries[2].value else {
+            panic!("m1 is not a map")
+        };
+        assert!(m1[0].is_merge());
+        assert!(matches!(m1[0].value, Tree::Alias { .. }));
+        let Tree::Map { entries: m2, .. } = &entries[3].value else {
+            panic!("m2 is not a map")
+        };
+        assert!(m2[0].is_merge());
+        let Tree::Seq { items, .. } = &m2[0].value else {
+            panic!("merge list is not a seq")
+        };
+        assert!(items.iter().all(|t| matches!(t, Tree::Alias { .. })));
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn tree_scalar_anchor_matches_alias() {
+        let t = "a: &x v\nb: *x\n";
+        let Tree::Map { entries, .. } = root(t) else {
+            panic!("root is not a map")
+        };
+        let Tree::Scalar(v) = &entries[0].value else {
+            panic!("a is not a scalar")
+        };
+        let Tree::Alias { id, .. } = entries[1].value else {
+            panic!("b is not an alias")
+        };
+        assert_eq!(v.anchor, Some(id));
+    }
+
+    #[test]
+    fn tree_alias_content_keeps_anchor_sites() {
+        let t = "base: &b {x: 1}\njob: *b\n";
         assert_eq!(scalars_of(&docs(t)), scan_scalars(t));
     }
 

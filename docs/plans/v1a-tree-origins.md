@@ -147,7 +147,7 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
 
   Size ≈ 30.
   files: crates/pin-core/src/yaml/tree.rs · forbidden: yaml.rs · verify: V_CORE && SCAN0 && SNAP0 && CARGO0 · check: `grep -q 'fn tree_sequences' crates/pin-core/src/yaml/tree.rs && grep -q 'fn tree_tagged_collection_is_skipped' crates/pin-core/src/yaml/tree.rs` · depends: T4a
-- [ ] V1a.T5: collection anchors, aliases, merge keys (§5.8, VD25; §F.2; D282):
+- [x] V1a.T5: collection anchors, aliases, merge keys (§5.8, VD25; §F.2; D282):
   - `Map`/`Seq` carry `anchor` (the parser's anchor id, as `ScalarRef::anchor`).
   - An alias value is `Tree::Alias { id, span }`, with the span taken from the walker's `Node::Alias`.
   - Merge keys stay as written: an `Entry` whose key text is `<<` (`Entry::is_merge`), with value `Alias` or `Seq` of `Alias`.
