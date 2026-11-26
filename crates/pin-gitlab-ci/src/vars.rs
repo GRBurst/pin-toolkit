@@ -119,7 +119,6 @@ fn percent_var(s: &str, i: usize) -> Option<(Tok, usize)> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Binding {
     Def(DefId),
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T13
     Raw(DefId),
     Unreadable(Skip),
 }
@@ -175,7 +174,6 @@ impl Defs {
     /// The definition of `name` written at scalar `s` with an own frozen
     /// reason (rows 23, 34; D326). The index is looked up first (H2), so the
     /// frozen closure runs for a new definition, or for one still unfrozen.
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T13
     fn add_with(&mut self, name: &str, s: &Rc<Scalar>, ctx: &ScopeCtx, own: Option<Skip>) -> DefId {
         let key = (s.site.file, s.site.span.start, name.to_string());
         let id = match self.index.get(&key) {
@@ -227,11 +225,43 @@ impl Defs {
 pub(crate) fn read_binding(name: &str, v: &Value, defs: &mut Defs, ctx: &ScopeCtx) -> Binding {
     match v {
         Value::Scalar(s) if !s.null => Binding::Def(defs.add(name, s, ctx)),
+        Value::Map(m) => read_hash(name, m, defs, ctx),
         Value::Broken(k) => Binding::Unreadable((**k).clone()),
-        _ => Binding::Unreadable(Skip::new(
-            ReasonClass::UnknownValue,
-            format!("${name} has no string value"),
-        )),
+        _ => no_string(name),
+    }
+}
+
+/// The reading of a variable without a string value (V §6.3).
+fn no_string(name: &str) -> Binding {
+    Binding::Unreadable(Skip::new(
+        ReasonClass::UnknownValue,
+        format!("${name} has no string value"),
+    ))
+}
+
+/// The hash form `{value, expand, options}` (V §6.3 note, [W7]; D326): the
+/// `value:` scalar is the definition site.
+fn read_hash(name: &str, m: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> Binding {
+    let Some(Value::Scalar(s)) = m.get("value") else {
+        return no_string(name);
+    };
+    if s.null {
+        return no_string(name);
+    }
+    let raw = matches!(m.get("expand"), Some(Value::Scalar(e)) if e.is_false());
+    if raw && s.value.contains('$') {
+        let text = format!("${name} has expand: false and contains $");
+        return Binding::Unreadable(Skip::new(ReasonClass::Policy, text));
+    }
+    let own = m.get("options").map(|_| {
+        let text = format!("${name} has options: (the value must stay one of them)");
+        Skip::new(ReasonClass::Frozen, text)
+    });
+    let id = defs.add_with(name, s, ctx, own);
+    if raw {
+        Binding::Raw(id)
+    } else {
+        Binding::Def(id)
     }
 }
 
@@ -763,6 +793,76 @@ mod tests {
         let mut plain = Defs::default();
         let id = plain.add("A", s, &cx);
         assert_eq!(plain.list[id.0 as usize].frozen.as_ref().map(|k| k.text.as_str()), Some("c"));
+    }
+
+    fn read_one(text: &str) -> (Binding, Defs) {
+        let config = parse_map(text);
+        let v = config.get("X").expect("X").clone();
+        let (frozen, display) = ctx_none();
+        let cx = ScopeCtx {
+            frozen: &frozen,
+            display: &display,
+        };
+        let mut defs = Defs::default();
+        let b = read_binding("X", &v, &mut defs, &cx);
+        (b, defs)
+    }
+
+    fn policy(text: &str) -> Binding {
+        Binding::Unreadable(Skip::new(ReasonClass::Policy, text))
+    }
+
+    #[test]
+    fn hash_expand_false_dollar() {
+        for e in ["false", "False"] {
+            let (b, _) = read_one(&format!("X:\n  value: a$Y\n  expand: {e}\n"));
+            assert_eq!(b, policy("$X has expand: false and contains $"));
+        }
+    }
+
+    #[test]
+    fn hash_expand_false_literal() {
+        let (b, defs) = read_one("X:\n  value: r/a:1\n  expand: false\n");
+        let Binding::Raw(id) = b else {
+            panic!("raw: {b:?}");
+        };
+        assert_eq!(defs.value(id).value, "r/a:1");
+        assert_eq!(defs.list[id.0 as usize].at.line, 1);
+    }
+
+    #[test]
+    fn hash_expand_true() {
+        let (b, _) = read_one("X:\n  value: a$Y\n  expand: true\n");
+        assert!(matches!(b, Binding::Def(_)), "{b:?}");
+    }
+
+    #[test]
+    fn hash_options_frozen() {
+        let (b, defs) = read_one("X:\n  value: a\n  options: [a, b]\n");
+        let Binding::Def(id) = b else {
+            panic!("def: {b:?}");
+        };
+        assert_eq!(
+            defs.list[id.0 as usize].frozen,
+            Some(Skip::new(
+                ReasonClass::Frozen,
+                "$X has options: (the value must stay one of them)"
+            ))
+        );
+    }
+
+    #[test]
+    fn hash_plain_value() {
+        let (b, _) = read_one("X:\n  value: r/$Y\n  description: d\n");
+        assert!(matches!(b, Binding::Def(_)), "{b:?}");
+        for text in [
+            "X:\n  description: d\n",
+            "X:\n  value:\n",
+            "X:\n  value: [a]\n",
+        ] {
+            let (b, _) = read_one(text);
+            assert_eq!(b, no_string("X"), "{text}");
+        }
     }
 
     #[test]
