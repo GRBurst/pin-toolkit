@@ -827,3 +827,35 @@ fn hostile_alias_dag_is_linear() {
         lines(&[".gitlab-ci.yml:126 job build image: skip (policy) !reference: [.nope] not found"])
     );
 }
+
+/// D318: `b` hidden keys on each of 10 levels, each referencing all `b` keys
+/// of the next level, which does not exist on level 10: b^10 failing chains.
+fn reference_fan_out(b: usize) -> String {
+    let mut t = String::new();
+    for i in 0..10 {
+        for j in 0..b {
+            t += &format!(".n{i}x{j}:\n");
+            for k in 0..b {
+                t += &format!("  r{k}: !reference [.n{}x{k}]\n", i + 1);
+            }
+        }
+    }
+    t
+}
+
+/// D318: 6^10 failing `!reference` chains in 420 lines stop at the step cap;
+/// the pipeline is skipped with its first failure in GitLab's order (D315).
+/// Without the cap this test does not finish.
+#[test]
+fn hostile_reference_fan_out_is_bounded() {
+    let files = one(&format!(
+        "{}variables:\n  X: a:1\nbuild:\n  image: $X\n",
+        reference_fan_out(6)
+    ));
+    assert_eq!(
+        render(&files, &eval(&files)),
+        lines(&[
+            ".gitlab-ci.yml:424 job build image: skip (policy) !reference: [.n10x0] not found"
+        ])
+    );
+}

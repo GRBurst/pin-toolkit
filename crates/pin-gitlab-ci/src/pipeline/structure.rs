@@ -185,22 +185,35 @@ pub(crate) fn extend_all(config: &Map) -> Extended {
 /// Longest chain of nested `!reference`s (V §6.2).
 const REFERENCE_MAX: usize = 10;
 
+/// Resolution steps per pipeline (D318): every reference resolved and every
+/// node visited below a reference, memo hits included. A hostile-input cap:
+/// references that fan out over distinct paths make b^10 chains that fail
+/// (6^10 in 420 lines), and a failure is memoised only per chain. Honest
+/// configurations stay far below it (`reference_steps_realistic`).
+const REFERENCE_STEPS: usize = 100_000;
+
 /// `!reference` resolved in the extended configuration `ext`: every
 /// reference becomes its target, resolved in turn. A failure is a `Broken`
 /// value in place of the reference (D305).
 pub(crate) fn resolve_refs(config: &Map) -> Map {
+    resolve_counted(config).0
+}
+
+/// `resolve_refs`, and the resolution steps it took (D318).
+fn resolve_counted(config: &Map) -> (Map, usize) {
     let mut refs = Refs {
         ext: config,
         memo: HashMap::new(),
         failed: HashMap::new(),
         chain: Vec::new(),
         broke: false,
+        steps: 0,
     };
     let mut out = Map::default();
     for (k, v) in config.iter() {
         out.insert(k.to_string(), refs.walk(v).0);
     }
-    out
+    (out, refs.steps)
 }
 
 /// The value at `path` in `config`: every step a map key, `None` on a miss.
@@ -223,13 +236,14 @@ type Chain = Vec<Vec<String>>;
 /// `failed` holds the values with a failure, keyed by address and chain (the
 /// only state they depend on), so a shared subtree that fails is also walked
 /// once per chain (§K R4). `broke` is set when a failure was produced under
-/// the current node.
+/// the current node. `steps` counts against `REFERENCE_STEPS` (D318).
 struct Refs<'a> {
     ext: &'a Map,
     memo: HashMap<*const (), (Value, usize)>,
     failed: HashMap<(*const (), Chain), (Value, usize)>,
     chain: Chain,
     broke: bool,
+    steps: usize,
 }
 
 impl Refs<'_> {
@@ -245,6 +259,9 @@ impl Refs<'_> {
             Value::Reference(p) => return self.reference(p),
             _ => return (v.clone(), 0),
         };
+        if !self.chain.is_empty() && self.over_budget() {
+            return self.too_large();
+        }
         let c = self.chain.len();
         if let Some((out, d)) = self.memo.get(&key).filter(|(_, d)| c + d <= REFERENCE_MAX) {
             return (out.clone(), *d);
@@ -290,6 +307,9 @@ impl Refs<'_> {
     /// The target of a reference, resolved with the reference on the chain.
     /// A failure inside the target is reported where it happens (innermost).
     fn reference(&mut self, p: &[String]) -> (Value, usize) {
+        if self.over_budget() {
+            return self.too_large();
+        }
         let text = format!("[{}]", p.join(", "));
         if p.is_empty() {
             return self.broken(&text, "is not valid");
@@ -325,6 +345,20 @@ impl Refs<'_> {
     fn broken(&mut self, path: &str, why: &str) -> (Value, usize) {
         self.broke = true;
         let skip = policy(format!("!reference: {path} {why}"));
+        (Value::Broken(Rc::new(skip)), 0)
+    }
+
+    /// Counts one resolution step; `true` past the cap (D318).
+    fn over_budget(&mut self) -> bool {
+        self.steps += 1;
+        self.steps > REFERENCE_STEPS
+    }
+
+    /// The failure past the cap: returned at once, nothing more is walked, so
+    /// the work after the cap stays bounded (D318).
+    fn too_large(&mut self) -> (Value, usize) {
+        self.broke = true;
+        let skip = policy("!reference resolution too large".into());
         (Value::Broken(Rc::new(skip)), 0)
     }
 }
@@ -446,6 +480,7 @@ pub(crate) fn jobs(config: &Map) -> Vec<(&str, &Map)> {
 mod tests {
     use super::*;
     use crate::pipeline::value::{alias_dag, parse_map, steps};
+    use std::collections::BTreeSet;
     use std::rc::Rc;
 
     const NEST: &str = "extends: nesting too deep (more than 11 levels)";
@@ -752,6 +787,74 @@ mod tests {
         let r = resolve_refs(&cfg(&(alias_dag(40, "x: y") + "j:\n  script: [x]\n")));
         steps::budget(10_000);
         assert!(first_broken(&r).is_none());
+    }
+
+    /// `b` hidden keys on each of 10 levels; every key of level `i` references
+    /// all `b` keys of level `i + 1`, and level 10 does not exist. Every chain
+    /// of references is a distinct path: b^10 chains, all failing.
+    fn reference_fan_out(b: usize) -> String {
+        let mut t = String::new();
+        for i in 0..10 {
+            for j in 0..b {
+                t += &format!(".n{i}x{j}:\n");
+                for k in 0..b {
+                    t += &format!("  r{k}: !reference [.n{}x{k}]\n", i + 1);
+                }
+            }
+        }
+        t
+    }
+
+    /// The texts of every `Broken` in `m`, each shared node visited once.
+    fn broken_texts(m: &Map) -> BTreeSet<String> {
+        fn go(v: &Value, seen: &mut HashSet<*const ()>, out: &mut BTreeSet<String>) {
+            match v {
+                Value::Broken(s) => {
+                    out.insert(s.text.clone());
+                }
+                Value::Map(m) if seen.insert(Rc::as_ptr(m) as *const ()) => {
+                    m.iter().for_each(|(_, w)| go(w, seen, out))
+                }
+                Value::Seq(xs) if seen.insert(Rc::as_ptr(xs) as *const ()) => {
+                    xs.iter().for_each(|w| go(w, seen, out))
+                }
+                _ => {}
+            }
+        }
+        let (mut seen, mut out) = (HashSet::new(), BTreeSet::new());
+        m.iter().for_each(|(_, v)| go(v, &mut seen, &mut out));
+        out
+    }
+
+    #[test]
+    fn reference_fan_out_is_bounded() {
+        // D318: 6^10 failing chains in 420 lines. The resolution stops at the
+        // step cap; the reported failure is still the first one in order.
+        steps::budget(150_000);
+        let r = resolve_refs(&cfg(&reference_fan_out(6)));
+        assert!(broken_texts(&r).contains("!reference resolution too large"));
+        assert_eq!(
+            first_broken(&r).map(|s| s.text),
+            Some("!reference: [.n10x0] not found".to_string())
+        );
+    }
+
+    #[test]
+    fn reference_steps_realistic() {
+        // D318: 200 jobs with 3 references each (a script list, a variable, a
+        // rules list) take about 1 000 steps, 100 times below the cap.
+        let mut t = String::from(
+            ".setup:\n  script: [a, b, c]\n.vars:\n  variables:\n    A: \"1\"\n.rules:\n  rules:\n    - if: $X\n    - when: never\n",
+        );
+        for i in 0..200 {
+            t += &format!(
+                "job{i}:\n  before_script: !reference [.setup, script]\n  variables:\n    A: !reference [.vars, variables, A]\n  rules: !reference [.rules, rules]\n  script: [x]\n"
+            );
+        }
+        let (r, steps) = resolve_counted(&cfg(&t));
+        assert!(first_broken(&r).is_none());
+        assert_eq!(text(&r, &["job199", "variables", "A"]), "1");
+        assert!(steps < REFERENCE_STEPS / 50, "{steps} steps");
     }
 
     #[test]
