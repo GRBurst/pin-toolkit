@@ -9,6 +9,8 @@ use pin_core::origin::{Composed, DefId, Definition, Failed, FileId, Part, Skip};
 use pin_core::report::ReasonClass;
 
 use crate::pipeline::structure::KEYWORDS;
+#[cfg(test)]
+use crate::pipeline::value::steps;
 use crate::pipeline::value::{Inherit, Map, Scalar, Value, inherit};
 
 /// One token of a value: literal text, a variable (`name` is the NAME, `all`
@@ -139,8 +141,7 @@ pub(crate) struct Defs {
 /// definition (row 42) and the `f:l` display of a file (row 25).
 pub(crate) struct ScopeCtx<'a> {
     pub frozen: &'a dyn Fn(&Scalar, &str) -> Option<Skip>,
-    // L6: read by V1c's row 25 text (`f:l`), not by V1b.
-    #[allow(dead_code)] // V1c: the `f:l` display of row 25
+    /// The `f:l` display of a file (row 25).
     pub display: &'a dyn Fn(FileId) -> String,
 }
 
@@ -185,7 +186,8 @@ impl Defs {
                 id
             }
             None => {
-                let id = DefId(u32::try_from(self.list.len()).expect("fewer than 2^32 definitions"));
+                let id =
+                    DefId(u32::try_from(self.list.len()).expect("fewer than 2^32 definitions"));
                 self.list.push(Definition {
                     id,
                     name: name.to_string(),
@@ -272,9 +274,70 @@ fn bindings_of(m: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> BTreeMap<String, Bin
         .collect()
 }
 
+/// The maps of a `rules:` list, nested lists flattened at any depth (D341),
+/// each map and list read once (H2, D342).
+#[derive(Default)]
+struct RuleWalk<'a> {
+    maps: Vec<&'a Map>,
+    seen_maps: HashSet<*const Map>,
+    seen_lists: HashSet<*const Vec<Value>>,
+}
+
+impl<'a> RuleWalk<'a> {
+    fn list(&mut self, items: &'a Rc<Vec<Value>>) {
+        if !self.seen_lists.insert(Rc::as_ptr(items)) {
+            return;
+        }
+        for item in items.iter() {
+            #[cfg(test)]
+            steps::tick();
+            match item {
+                Value::Map(m) if self.seen_maps.insert(Rc::as_ptr(m)) => self.maps.push(m),
+                Value::Seq(inner) => self.list(inner),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The names a `rules:` list sets through `variables:` (row 25; D325; D341),
+/// the first rule's value first, one entry per name (D342).
+fn rule_bindings(rules: Option<&Value>, ctx: &ScopeCtx) -> Vec<(String, Binding)> {
+    let mut walk = RuleWalk::default();
+    if let Some(Value::Seq(items)) = rules {
+        walk.list(items);
+    }
+    let mut names = BTreeSet::new();
+    let mut out = Vec::new();
+    for rule in walk.maps {
+        let Some(Value::Map(vars)) = rule.get("variables") else {
+            continue;
+        };
+        for (name, v) in vars.iter() {
+            #[cfg(test)]
+            steps::tick();
+            if !names.insert(name) {
+                continue;
+            }
+            let at = match v {
+                Value::Scalar(s) => {
+                    format!(" ({}:{})", (ctx.display)(s.site.file), s.site.line + 1)
+                }
+                _ => String::new(),
+            };
+            let text = format!("${name} is set by rules:variables{at}");
+            out.push((
+                name.to_owned(),
+                Binding::Unreadable(Skip::new(ReasonClass::UnknownValue, text)),
+            ));
+        }
+    }
+    out
+}
+
 /// The top-level `variables:` of `config` (§6.3 step 2, L5).
 pub(crate) fn global_bindings(config: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> Globals {
-    match config.get("variables") {
+    let mut globals = match config.get("variables") {
         Some(Value::Map(m)) => Globals {
             vars: bindings_of(m, defs, ctx),
             failed: None,
@@ -284,7 +347,14 @@ pub(crate) fn global_bindings(config: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> 
             failed: Some((**s).clone()),
         },
         _ => Globals::default(),
-    }
+    };
+    // `workflow:rules:variables` sits above the top-level ones (D324).
+    let workflow = match config.get("workflow") {
+        Some(Value::Map(w)) => w.get("rules"),
+        _ => None,
+    };
+    globals.vars.extend(rule_bindings(workflow, ctx));
+    globals
 }
 
 /// The scope of one job (§6.3 step 3, VD27): `written` is the job as
@@ -315,6 +385,8 @@ pub(crate) fn job_scope(
         Some(Value::Broken(s)) => scope.failed = Some((**s).clone()),
         _ => {}
     }
+    // The job's `rules:variables` win over everything (D324).
+    scope.vars.extend(rule_bindings(job.get("rules"), ctx));
     let written_empty = matches!(
         written.and_then(|w| w.get("variables")),
         Some(Value::Map(m)) if m.iter().next().is_none()
@@ -626,7 +698,15 @@ mod tests {
         impl Fn(&Scalar, &str) -> Option<Skip>,
         impl Fn(FileId) -> String,
     ) {
-        (|_: &Scalar, _: &str| None, |_: FileId| String::new())
+        (|_: &Scalar, _: &str| None, |_: FileId| "c.yml".to_string())
+    }
+
+    /// The 1-based line of the first `needle` in `text`.
+    fn line_of(text: &str, needle: &str) -> usize {
+        text[..text.find(needle).expect("needle")]
+            .matches('\n')
+            .count()
+            + 1
     }
 
     fn scope_of(text: &str, job: &str) -> (Globals, Scope, Defs) {
@@ -789,10 +869,22 @@ mod tests {
         let Value::Scalar(s) = &a else { unreachable!() };
         let mut defs = Defs::default();
         let id = defs.add_with("A", s, &cx, Some(Skip::new(ReasonClass::Frozen, "o")));
-        assert_eq!(defs.list[id.0 as usize].frozen.as_ref().map(|k| k.text.as_str()), Some("o"));
+        assert_eq!(
+            defs.list[id.0 as usize]
+                .frozen
+                .as_ref()
+                .map(|k| k.text.as_str()),
+            Some("o")
+        );
         let mut plain = Defs::default();
         let id = plain.add("A", s, &cx);
-        assert_eq!(plain.list[id.0 as usize].frozen.as_ref().map(|k| k.text.as_str()), Some("c"));
+        assert_eq!(
+            plain.list[id.0 as usize]
+                .frozen
+                .as_ref()
+                .map(|k| k.text.as_str()),
+            Some("c")
+        );
     }
 
     fn read_one(text: &str) -> (Binding, Defs) {
@@ -863,6 +955,117 @@ mod tests {
             let (b, _) = read_one(text);
             assert_eq!(b, no_string("X"), "{text}");
         }
+    }
+
+    fn rules_text(name: &str, line: usize) -> Binding {
+        Binding::Unreadable(Skip::new(
+            ReasonClass::UnknownValue,
+            format!("${name} is set by rules:variables (c.yml:{line})"),
+        ))
+    }
+
+    #[test]
+    fn rules_variables_conditional() {
+        let text =
+            "build:\n  rules:\n    - if: x\n      variables:\n        T: \"2\"\n  image: $T\n";
+        let (got, _) = use_of(text, &Computed::new(), None);
+        assert_eq!(
+            got.unwrap_err().reason,
+            Skip::new(
+                ReasonClass::UnknownValue,
+                format!(
+                    "$T is set by rules:variables (c.yml:{})",
+                    line_of(text, "\"2\"")
+                )
+            )
+        );
+    }
+
+    #[test]
+    fn rules_variables_nested_reference() {
+        // H1 (D341): a nested list is a rule list, its `variables:` still runs.
+        let text = "build:\n  rules: [[{if: x, variables: {T: \"2\"}}], {if: y}]\n  image: $T\n";
+        let (got, _) = use_of(text, &Computed::new(), None);
+        assert_eq!(
+            got.unwrap_err().reason,
+            Skip::new(
+                ReasonClass::UnknownValue,
+                format!(
+                    "$T is set by rules:variables (c.yml:{})",
+                    line_of(text, "\"2\"")
+                )
+            )
+        );
+    }
+
+    #[test]
+    fn rule_bindings_alias_fanout_linear() {
+        // H2 (D342): k aliases of one rule with V variables: each map once.
+        let (k, v) = (50, 50);
+        let names: Vec<String> = (0..v).map(|i| format!("A{i}: \"1\"")).collect();
+        let text = format!(
+            "r: &r {{if: x, variables: {{{}}}}}\nbuild:\n  rules: [{}]\n",
+            names.join(", ").replace("\"", "'"),
+            vec!["*r"; k].join(", ")
+        );
+        let config = parse_map(&text);
+        let job = match config.get("build") {
+            Some(Value::Map(m)) => m.clone(),
+            other => panic!("{other:?}"),
+        };
+        let (frozen, display) = ctx_none();
+        let cx = ScopeCtx {
+            frozen: &frozen,
+            display: &display,
+        };
+        steps::budget(20 * (k + v));
+        let got = rule_bindings(job.get("rules"), &cx);
+        assert_eq!(got.len(), v);
+    }
+
+    #[test]
+    fn precedence_order() {
+        // D324: computed < top-level < workflow rules < job variables < job rules.
+        let top_vs_workflow = "variables:\n  T: low\nworkflow:\n  rules:\n    - if: x\n      variables: {T: \"2\"}\nbuild:\n  image: $T\n";
+        let (globals, scope, _) = scope_of(top_vs_workflow, "build");
+        assert!(globals.failed.is_none());
+        assert_eq!(
+            scope.vars["T"],
+            rules_text("T", line_of(top_vs_workflow, "\"2\""))
+        );
+        let workflow_vs_job = "workflow:\n  rules: [{if: x, variables: {T: \"2\"}}]\nbuild:\n  variables:\n    T: mine\n  image: $T\n";
+        let (_, scope, defs) = scope_of(workflow_vs_job, "build");
+        assert_eq!(def_value(&defs, &scope.vars["T"]), "mine");
+        let job_vs_rules = "build:\n  variables:\n    T: mine\n  rules: [{if: x, variables: {T: \"2\"}}]\n  image: $T\n";
+        let (_, scope, _) = scope_of(job_vs_rules, "build");
+        assert_eq!(
+            scope.vars["T"],
+            rules_text("T", line_of(job_vs_rules, "\"2\""))
+        );
+    }
+
+    #[test]
+    fn inherit_false_drops_workflow() {
+        let text = "workflow:\n  rules: [{if: x, variables: {T: \"2\"}}]\nbuild:\n  inherit:\n    variables: false\n  image: x\n";
+        let (globals, scope, _) = scope_of(text, "build");
+        assert!(globals.vars.contains_key("T"));
+        assert!(!scope.vars.contains_key("T"));
+    }
+
+    #[test]
+    fn rules_first_rule_wins() {
+        let text = "build:\n  rules:\n    - if: x\n      variables: {T: \"1\"}\n    - if: y\n      variables: {T: \"2\"}\n  image: $T\n";
+        let (got, _) = use_of(text, &Computed::new(), None);
+        assert_eq!(
+            got.unwrap_err().reason,
+            Skip::new(
+                ReasonClass::UnknownValue,
+                format!(
+                    "$T is set by rules:variables (c.yml:{})",
+                    line_of(text, "\"1\"")
+                )
+            )
+        );
     }
 
     #[test]
@@ -1106,7 +1309,13 @@ mod tests {
             range: 0..6,
             text: "a%B%$C".to_string(),
         };
-        assert_eq!(c.parts[1], Part::Var { def: id, parts: vec![whole] });
+        assert_eq!(
+            c.parts[1],
+            Part::Var {
+                def: id,
+                parts: vec![whole]
+            }
+        );
         assert_eq!(c.defs(), BTreeSet::from([id]));
     }
 
