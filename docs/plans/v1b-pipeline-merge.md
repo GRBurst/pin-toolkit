@@ -258,7 +258,7 @@ Acceptance:
 
 ### Lane D — includes, loading, merge, roots (`.worktrees/v1b-d`; ∥ E, F)
 
-- [ ] V1b.T10: header and include entries (V §6.1 Header, Local includes, Conditional include, VD42, VD51; [G1]; D300, D301; §F.4). In `pipeline/include.rs`:
+- [x] V1b.T10: header and include entries (V §6.1 Header, Local includes, Conditional include, VD42, VD51; [G1]; D300, D301; §F.4). In `pipeline/include.rs`:
   - `pub(crate) fn config_doc(docs: &[Doc]) -> Option<usize>`: over the non-empty documents (D317): when doc 0 is a map with the key `spec` (other keys may sit beside it) and there are ≥ 2 documents, the config is the last document (`docs.len() - 1`, at most 3 pieces); otherwise doc 0. `None` without documents.
   - `pub(crate) fn includes(config: &Map) -> Vec<Include>`. `include:` may be a scalar, a sequence or one map. Each entry becomes `Include { target, conditional, written }` with `target ∈ { Local(path), External(label), Invalid }`:
     - a string is `Local`, unless it starts with `http://` or `https://` (then `remote:<url>`);
