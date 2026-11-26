@@ -450,9 +450,15 @@ pub(crate) fn finish(
     })
 }
 
-/// The text of an unsupported `$` form (D294 (3), class `policy`).
+/// The text of an unsupported `$` form (D294 (3), class `policy`; rows 30–32,
+/// D329): `$$` and `$[[ … ]]` name their own reason.
 pub(crate) fn unsupported_text(tok: &str) -> Skip {
-    Skip::new(ReasonClass::Policy, format!("unsupported expansion {tok}"))
+    let text = match tok {
+        "$$" => "$$ escape (not modelled)".to_owned(),
+        t if t.starts_with("$[[") => format!("{t} interpolation (step 2)"),
+        t => format!("unsupported expansion {t}"),
+    };
+    Skip::new(ReasonClass::Policy, text)
 }
 
 /// The values the run computes (`CI_*`, D294 (5)): a name maps to its text
@@ -861,6 +867,29 @@ mod tests {
             got.unwrap_err().reason,
             Skip::new(ReasonClass::Policy, "unsupported expansion ${X:-y}")
         );
+    }
+
+    #[test]
+    fn compose_dollar_dollar() {
+        let (got, _) = use_of("build:\n  image: a:$$X\n", &Computed::new(), None);
+        assert_eq!(
+            got.unwrap_err().reason,
+            Skip::new(ReasonClass::Policy, "$$ escape (not modelled)")
+        );
+    }
+
+    #[test]
+    fn unsupported_texts() {
+        let text = |t: &str| unsupported_text(t).text;
+        assert_eq!(text("$$"), "$$ escape (not modelled)");
+        assert_eq!(
+            text("$[[ inputs.x ]]"),
+            "$[[ inputs.x ]] interpolation (step 2)"
+        );
+        assert_eq!(text("${X:-y}"), "unsupported expansion ${X:-y}");
+        assert_eq!(text("$-"), "unsupported expansion $-");
+        assert_eq!(text("$[x]"), "unsupported expansion $[x]");
+        assert_eq!(unsupported_text("$$").class, ReasonClass::Policy);
     }
 
     #[test]
