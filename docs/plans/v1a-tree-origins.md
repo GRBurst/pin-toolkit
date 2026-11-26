@@ -87,7 +87,7 @@ Acceptance:
 
   Size ≈ 0 (test ≈ 220).
   files: crates/pin-toolkit/tests/drift.rs, crates/pin-toolkit/tests/snapshots/drift__*.snap (17 new) · forbidden: any file under crates/*/src, any existing test or snapshot · verify: DRIFT (three times, see above) && `! grep -l "$PWD" crates/pin-toolkit/tests/snapshots/drift__*.snap` && V_TK && SNAPB && CARGO0 · check: `grep -q 'async fn drift_over_composite_corpus' crates/pin-toolkit/tests/drift.rs && grep -q 'async fn drift_debug_policy_lines' crates/pin-toolkit/tests/drift.rs && grep -q 'fn plugins_interleave' crates/pin-toolkit/tests/drift.rs && grep -q 'fn corpus_resolves' crates/pin-toolkit/tests/drift.rs && test "$(ls crates/pin-toolkit/tests/snapshots | grep -c '^drift__')" -eq 17` · depends: T0
-- [ ] V1a.T2: S15 fixpoint (S15; §D.4): in drift.rs, add `second_run_is_a_fixpoint`. For each of pin and `--update`, take the `clean` variant:
+- [x] V1a.T2: S15 fixpoint (S15; §D.4): in drift.rs, add `second_run_is_a_fixpoint`. For each of pin and `--update`, take the `clean` variant:
   1. Run 1 `--json`.
   2. Run 2, the same flags, on the same copy.
 

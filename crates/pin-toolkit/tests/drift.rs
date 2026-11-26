@@ -14,6 +14,8 @@
 mod common;
 mod support;
 
+use std::collections::BTreeSet;
+
 use common::{Fakes, redact, start_fakes, visible};
 use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
@@ -252,6 +254,62 @@ async fn corpus_resolves() {
             assert!(
                 seen.contains(&(plugin.to_string(), status.to_string())),
                 "no {plugin} row is {status}"
+            );
+        }
+    }
+}
+
+/// The `(file, line, reference)` of every `unresolved` row of a JSON report.
+fn unresolved(v: &Value) -> BTreeSet<(String, u64, String)> {
+    rows(v)
+        .iter()
+        .filter(|r| r["status"] == "unresolved")
+        .map(|r| {
+            let text = |k: &str| r[k].as_str().unwrap().to_string();
+            (text("file"), r["line"].as_u64().unwrap(), text("reference"))
+        })
+        .collect()
+}
+
+/// S15 (D293): a second run of the same flags over the pinned clean corpus
+/// edits nothing. Every file keeps its bytes, no row is `pinned` or
+/// `updated`, and each row is `ok` or `skipped`, or `unresolved` with the
+/// same `(file, line, reference)` unresolved in run 1 (run 1 decides what
+/// the fakes can resolve).
+#[tokio::test]
+async fn second_run_is_a_fixpoint() {
+    let f = start_fakes().await;
+    for (tag, flags) in [
+        ("pin", vec!["--json"]),
+        ("update", vec!["--update", "--json"]),
+    ] {
+        let c = Corpus::new(&format!("fixpoint-{tag}"), true);
+        let first = json(&c.run(&f, &flags).await);
+        assert!(
+            rows(&first).iter().any(|r| r["status"] == "pinned"),
+            "{tag}: run 1 pinned nothing, so run 2 proves nothing"
+        );
+        let after_first: Vec<Vec<u8>> = c.files.iter().map(|(rel, _)| c.read(rel)).collect();
+        let second = json(&c.run(&f, &flags).await);
+        for ((rel, _), bytes) in c.files.iter().zip(&after_first) {
+            assert!(&c.read(rel) == bytes, "{tag}: the second run changed {rel}");
+        }
+        let before = unresolved(&first);
+        for r in rows(&second) {
+            let status = r["status"].as_str().unwrap();
+            assert!(
+                !matches!(status, "pinned" | "updated"),
+                "{tag}: the second run {status}: {r}"
+            );
+            let key = (
+                r["file"].as_str().unwrap().to_string(),
+                r["line"].as_u64().unwrap(),
+                r["reference"].as_str().unwrap().to_string(),
+            );
+            assert!(
+                matches!(status, "ok" | "skipped")
+                    || status == "unresolved" && before.contains(&key),
+                "{tag}: the second run's row is neither settled nor unresolved before: {r}"
             );
         }
     }
