@@ -677,8 +677,34 @@ mod tests {
         }
     }
 
-    /// A fresh `$CARGO_MANIFEST_DIR/.tmp/<name>-<pid>/` (never /tmp).
-    pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
+    /// A fresh `$CARGO_MANIFEST_DIR/.tmp/<name>-<pid>/` (never /tmp),
+    /// removed when dropped (M-R.T36, N9).
+    pub(crate) struct Scratch(std::path::PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for Scratch {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(0o700);
+            let _ = std::fs::set_permissions(&self.0, mode);
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub(crate) fn scratch(name: &str) -> Scratch {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(".tmp")
             .join(format!("{name}-{}", std::process::id()));
@@ -689,7 +715,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        dir
+        Scratch(dir)
     }
 
     /// A file with mode 0600, whatever the umask is: the read rules refuse
@@ -913,7 +939,7 @@ mod tests {
         let path = dir.join("remote-reads.toml");
         std::fs::write(&path, "old bytes\n").unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let locked = Locked(dir.clone());
+        let locked = Locked(dir.to_path_buf());
         if std::fs::File::create(dir.join("probe")).is_ok() {
             eprintln!("skipped: permissions do not apply (running as root?)");
         } else {

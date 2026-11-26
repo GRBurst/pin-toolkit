@@ -117,6 +117,24 @@ struct Scene {
     dir: PathBuf,
 }
 
+impl Drop for Scene {
+    /// M-R.T36 (N9): the folder goes when the test ends.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// M-R.T36 (N9): a scene's folder is removed when the test ends.
+#[test]
+fn scene_folder_is_removed() {
+    let dir = {
+        let s = Scene::new("scene-cleanup");
+        assert!(s.dir.is_dir());
+        s.dir.clone()
+    };
+    assert!(!dir.exists(), "{}", dir.display());
+}
+
 impl Scene {
     fn new(name: &str) -> Self {
         Self {

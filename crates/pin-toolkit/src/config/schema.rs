@@ -165,7 +165,7 @@ fn entry_items() -> Value {
             "hosts": {
                 "type": "array",
                 "minItems": 1,
-                "items": { "type": "string", "pattern": HOST_PATTERN }
+                "items": { "type": "string", "pattern": REGISTRY_HOST_PATTERN }
             }
         }
     })
@@ -483,6 +483,14 @@ mod tests {
                         assert_eq!(item["reads"]["items"]["enum"], json!(switches), "{at}");
                         assert_eq!(item["reads"]["minItems"], 1, "{at}");
                         assert_eq!(item["hosts"]["minItems"], 1, "{at}");
+                        // M-R.T36 (N7, D212): `hosts` takes `host_key`'s
+                        // form, bracketed IPv6 literals included.
+                        let hosts = item["hosts"]["items"]["pattern"].as_str().unwrap();
+                        let hosts = regex::Regex::new(hosts).unwrap();
+                        for v in REGISTRY_HOST_SAMPLES {
+                            let ok = pin_core::registry_host::HostName::parse(v).is_some();
+                            assert_eq!(hosts.is_match(v), ok, "{at}: {v:?}");
+                        }
                         assert_eq!(s["items"]["required"], json!(["root"]), "{at}");
                     }
                     if k.kind == Kind::RegistryHost {

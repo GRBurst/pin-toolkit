@@ -3588,6 +3588,48 @@ mod tests {
         assert_eq!(hosts("", &ci), none);
     }
 
+    /// M-R.T36 (N3, D250): `mode_source` names the highest layer that
+    /// sets the mode, the CLI over the env over the global file.
+    #[test]
+    fn mode_source_takes_the_highest_layer() {
+        use pin_core::policy::remote_gate::{GateMode, ModeSource};
+        let layer = |m: Option<GateMode>| Layer {
+            repo_remote_reads: m,
+            ..Layer::default()
+        };
+        let cases = [
+            (None, None, None, ModeSource::Default),
+            (Some(GateMode::Allow), None, None, ModeSource::Global),
+            (
+                Some(GateMode::Allow),
+                Some(GateMode::Deny),
+                None,
+                ModeSource::Env,
+            ),
+            (
+                Some(GateMode::Ask),
+                Some(GateMode::Deny),
+                Some(GateMode::AskOnce),
+                ModeSource::Cli,
+            ),
+            (
+                None,
+                Some(GateMode::Ask),
+                Some(GateMode::Ask),
+                ModeSource::Cli,
+            ),
+        ];
+        for (global, env, cli, want) in cases {
+            let run = RunConfig {
+                global: global.map(|_| layer(global)),
+                env: layer(env),
+                cli: layer(cli),
+                ..RunConfig::default()
+            };
+            assert_eq!(run.mode_source(), want, "{global:?} {env:?} {cli:?}");
+        }
+    }
+
     /// M-C.T27, PT-C34 c (P §9.11 rev 8.3): `remote-read-paths` narrows
     /// a host's reads to the projects below one of its prefixes, and
     /// implies `remote-reads = true`.

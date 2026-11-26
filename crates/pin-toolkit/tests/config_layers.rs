@@ -14,7 +14,7 @@ use pin_toolkit::config::global::HostBinding;
 use pin_toolkit::config::{Effective, Fatal, load};
 #[cfg(feature = "gitlab-ci")]
 use pin_toolkit::enable::enable;
-use support::{args, env, no_summary, repo, run_in, write};
+use support::{args, env, no_summary, repo, run_in, scratch_repo, write};
 
 /// The ids `helm` adds to a run without a subcommand (M8a.T16: none
 /// unless it is built).
@@ -2198,7 +2198,7 @@ async fn summary_env_rejects_bad_values() {
 async fn repo_remote_reads_mode_layers() {
     let show = ["pin-toolkit", "config", "show", "--origin"];
     let line = |out: &pin_toolkit::Output| show_line(out, "repo-remote-reads.mode");
-    let root = repo("repo-remote-reads-mode");
+    let root = scratch_repo("repo-remote-reads-mode");
     let out = run_in(&root, &show, &[]).await;
     assert_eq!(out.code, 0, "{}", out.stderr);
     let want = "repo-remote-reads.mode = \"allow\"  # default";
@@ -2240,7 +2240,7 @@ async fn repo_remote_reads_mode_layers() {
 /// (K D125, decision 20), in a run and in `config show`.
 #[tokio::test]
 async fn repo_remote_reads_flag_redacted() {
-    let root = repo("repo-remote-reads-flag-redacted");
+    let root = scratch_repo("repo-remote-reads-flag-redacted");
     let secret = "glpat-SECRET123";
     let runs: [&[&str]; 3] = [
         &["pin-toolkit", "--repo-remote-reads", secret],
@@ -2277,7 +2277,7 @@ async fn repo_remote_reads_flag_redacted() {
 async fn repo_file_refuses_repo_remote_reads() {
     let text = "version = 1\n[repo-remote-reads]\nmode = \"allow\"\n";
     let want = "`repo-remote-reads` is a global-only key; it is not allowed in a repository config";
-    let root = repo("repo-remote-reads-refused");
+    let root = scratch_repo("repo-remote-reads-refused");
     write(&root, ".pin-toolkit.toml", text);
     let out = run_in(&root, &["pin-toolkit", "config", "show"], &[]).await;
     assert_eq!(out.code, 2, "{}", out.stdout);
@@ -2301,7 +2301,7 @@ async fn repo_file_refuses_repo_remote_reads() {
 #[test]
 fn global_entries_parse() {
     use pin_core::policy::remote_gate::Entry;
-    let root = repo("global-entries-parse");
+    let root = scratch_repo("global-entries-parse");
     let text = "version = 1\n\
         [repo-remote-reads]\n\
         deny = [ { root = \"/home/u/c\", origin = \"gitlab.example.com/g/c\" } ]\n\
@@ -2346,7 +2346,7 @@ fn global_entries_parse() {
             None
         )]
     );
-    let bad = repo("global-entries-typo");
+    let bad = scratch_repo("global-entries-typo");
     let text = "version = 1\n[[repo-remote-reads.allow]]\nroot = \"/home/u/a\"\nrot = \"x\"\n";
     let xdg = global_file(&bad, text);
     let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
@@ -2409,7 +2409,7 @@ async fn global_entries_invalid() {
             "repo-remote-reads.allow[1].hosts[0]: invalid GitLab host (expected name[:port])",
         ),
     ];
-    let root = repo("global-entries-invalid");
+    let root = scratch_repo("global-entries-invalid");
     for (label, entry, want) in rows {
         let text = format!("version = 1\n[[repo-remote-reads.allow]]\n{ok}{entry}");
         let xdg = global_file(&root, &text);
@@ -2436,7 +2436,7 @@ async fn global_entries_invalid() {
 /// checked lexically, the directory is not read.
 #[tokio::test]
 async fn root_absent_dir_ok() {
-    let root = repo("global-entries-absent-root");
+    let root = scratch_repo("global-entries-absent-root");
     let text = "version = 1\n[[repo-remote-reads.allow]]\nroot = \"/home/u/no-such-dir\"\n";
     write(&root, "xdg/pin-toolkit/config.toml", text);
     let out = run_in(
@@ -2459,7 +2459,7 @@ async fn root_absent_dir_ok() {
 /// `origin` stays without it.
 #[tokio::test]
 async fn show_lists_entries() {
-    let root = repo("show-lists-entries");
+    let root = scratch_repo("show-lists-entries");
     let text = "version = 1\n\
         [[repo-remote-reads.allow]]\n\
         root = \"/home/u/a\"\n\
@@ -2498,7 +2498,7 @@ async fn show_lists_entries() {
 async fn show_gate_annotation() {
     use pin_core::term::escape;
     use support::{ScriptedTerminal, origin, run_term};
-    let dir = repo("show-gate-annotation");
+    let dir = scratch_repo("show-gate-annotation");
     let real = dir.join("real");
     std::fs::create_dir_all(real.join(".git")).unwrap();
     write(

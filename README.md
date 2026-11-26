@@ -1891,9 +1891,9 @@ is not CI. Stdout and `--json` never change because of it: the run's stdout is
 the one the same decision gives without a prompt. Under `ask-once`:
 
 ```text
-pin-toolkit: repository app (gitlab.example.com/group/app at /home/u/projects/app) turns on remote reads in /home/u/projects/app/.pin-toolkit.toml:
+pin-toolkit: repository . (gitlab.example.com/group/app at /home/u/projects/app) turns on remote reads in .pin-toolkit.toml:
 pin-toolkit:   own-path-api   ask the GitLab projects API for this project's registry path
-pin-toolkit: they may contact: gitlab.example.com (with your token), gitlab.com (anonymous)
+pin-toolkit: they may contact: gitlab.example.com (with your token)
 pin-toolkit: allow? [y]es this run, [a]lways, [n]o this run, ne[v]er (default: no): 
 ```
 
@@ -1918,7 +1918,7 @@ entry still hold under the second.
 `$XDG_STATE_HOME/pin-toolkit/remote-reads.toml` (`$HOME/.local/state/pin-toolkit/remote-reads.toml`
 when `XDG_STATE_HOME` is unset or not absolute). It holds the root, origin,
 switches, hosts and date of each `a` or `v` answer, and it is not your
-configuration: pin-toolkit writes it with mode 0600 in a 0700 directory, and
+configuration: pin-toolkit writes it with mode 0600 (a directory it creates gets mode 0700), and
 only after a prompt answer (or `state prune`, below). It is read only when you
 own it and no one else can write it: a file or directory that is group- or
 other-writable is ignored with one warning, and answers then hold for that run
@@ -1977,7 +1977,8 @@ into the global file, which is never written by pin-toolkit:
 - `config show` adds a notice when some remembered answers are not in your
   configuration: `# 2 remembered answers are not in your configuration; run pin-toolkit state export`.
 - `pin-toolkit state export` prints the answers not in the global file as
-  configuration entries, with a header naming that file, then the entries.
+  configuration entries, with a header naming that file (under `--no-config`
+  the file is not read, and the header says so), then the entries.
   `--all` prints every remembered answer. `--format toml` or `--format nix`
   chooses the text; by default it is Nix when Home Manager manages the global
   file (a link into the Nix store, or an unwritable file), else TOML. You append

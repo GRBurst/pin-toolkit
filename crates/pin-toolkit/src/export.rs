@@ -20,7 +20,7 @@ pub struct ExportEntry<'a> {
 }
 
 /// The output format of `state export`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Toml,
     Nix,
@@ -30,8 +30,24 @@ pub enum Format {
 /// (`--all`) every entry of the state file.
 #[derive(Clone, Copy, Debug)]
 pub enum Header<'a> {
-    NotInConfig { n: usize, global: &'a str },
-    All { n: usize, state: &'a str },
+    /// `global`: the global config the entries are not in; `None` under
+    /// `--no-config`, where that file is not read (M-R.T36, N5).
+    NotInConfig {
+        n: usize,
+        global: Option<&'a str>,
+    },
+    All {
+        n: usize,
+        state: &'a str,
+    },
+}
+
+/// `1 remembered answer`, `2 remembered answers` (M-R.T36, N4).
+fn answers(n: usize) -> String {
+    match n {
+        1 => "1 remembered answer".to_string(),
+        n => format!("{n} remembered answers"),
+    }
 }
 
 /// `entries` as `[[repo-remote-reads.allow]]`/`deny` blocks: sorted by
@@ -101,18 +117,36 @@ fn lists<'a>(e: &ExportEntry<'a>) -> Vec<(&'static str, Vec<&'a str>)> {
 /// control character cannot end the comment.
 fn header_lines(header: Header, format: Format) -> String {
     let first = match header {
-        Header::NotInConfig { n, global } => format!(
-            "# pin-toolkit state export: {n} remembered answers not in {}",
+        Header::NotInConfig {
+            n,
+            global: Some(global),
+        } => format!(
+            "# pin-toolkit state export: {} not in {}",
+            answers(n),
             escape(global)
         ),
+        Header::NotInConfig { n, global: None } => format!(
+            "# pin-toolkit state export: {} (--no-config: the global config is not read)",
+            answers(n)
+        ),
         Header::All { n, state } => format!(
-            "# pin-toolkit state export --all: {n} remembered answers in {}",
+            "# pin-toolkit state export --all: {} in {}",
+            answers(n),
             escape(state)
         ),
     };
-    let second = match format {
-        Format::Toml => "# Append to that file.",
-        Format::Nix => "# A Home Manager module: save it as a file and add it to `imports`.",
+    let second = match (format, header) {
+        (
+            Format::Toml,
+            Header::NotInConfig {
+                global: Some(_), ..
+            },
+        ) => "# Append to that file.",
+        (Format::Toml, Header::NotInConfig { global: None, .. }) => {
+            "# Append to your global config (not read under --no-config)."
+        }
+        (Format::Toml, Header::All { .. }) => "# Append to your global config.",
+        (Format::Nix, _) => "# A Home Manager module: save it as a file and add it to `imports`.",
     };
     format!("{first}\n{second}\n")
 }
@@ -460,7 +494,7 @@ pub(crate) mod tests {
             );
             let header = Header::NotInConfig {
                 n: 1,
-                global: GOLDEN_GLOBAL,
+                global: Some(GOLDEN_GLOBAL),
             };
             let export = export_text(&[e], Format::Nix, header);
             let module: String = export.lines().skip(2).map(|l| format!("{l}\n")).collect();
@@ -569,7 +603,7 @@ pin-toolkit: hint: `pin-toolkit state export --format nix` prints every remember
         let o = golden_entries();
         let header = Header::NotInConfig {
             n: 2,
-            global: GOLDEN_GLOBAL,
+            global: Some(GOLDEN_GLOBAL),
         };
         assert_eq!(
             export_text(&view(&o), Format::Toml, header),
@@ -713,7 +747,7 @@ pin-toolkit: hint: `pin-toolkit state export --format nix` prints every remember
         let o = golden_entries();
         let header = Header::NotInConfig {
             n: 2,
-            global: GOLDEN_GLOBAL,
+            global: Some(GOLDEN_GLOBAL),
         };
         assert_eq!(
             export_text(&view(&o), Format::Nix, header),

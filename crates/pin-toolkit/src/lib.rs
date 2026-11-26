@@ -603,7 +603,15 @@ fn state_cmd(p: &Process, cli: &Cli, mode: Mode, stderr: &mut String) -> Result<
             } else {
                 outside
             };
-            Ok(state_export(p, &f, &picked, (format, all), &shown, stderr))
+            let global = (!cli.opts.no_config).then(|| global_shown(p));
+            Ok(state_export(
+                p,
+                &f,
+                &picked,
+                (format, all),
+                (&shown, global.as_deref()),
+                stderr,
+            ))
         }
         _ => state_prune(&path, f, &outside),
     }
@@ -618,7 +626,7 @@ fn state_export(
     f: &state::StateFile,
     picked: &[usize],
     (format, all): (Option<Format>, bool),
-    shown: &str,
+    (shown, global): (&str, Option<&str>),
     stderr: &mut String,
 ) -> String {
     if picked.is_empty() {
@@ -642,12 +650,11 @@ fn state_export(
             stale: !m.id.root.exists(),
         })
         .collect();
-    let global = global_shown(p);
     let n = entries.len();
     let header = if all {
         Header::All { n, state: shown }
     } else {
-        Header::NotInConfig { n, global: &global }
+        Header::NotInConfig { n, global }
     };
     export::export_text(&entries, format, header)
 }

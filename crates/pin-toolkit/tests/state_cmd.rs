@@ -120,23 +120,50 @@ impl Scene {
     }
 }
 
+impl Drop for Scene {
+    /// M-R.T36 (N9): the folder goes when the test ends.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// `root` as a TOML string of the fixtures: a literal string, or, for a
+/// path with a control character (which TOML literals reject), a basic
+/// string with `\u` escapes (M-R.T36, L2).
+fn lit(root: &Path) -> String {
+    let text = root.display().to_string();
+    if !text.chars().any(char::is_control) {
+        return format!("'{text}'");
+    }
+    let escaped: String = (text.chars())
+        .map(|c| {
+            if c.is_control() {
+                format!("\\u{:04X}", u32::from(c))
+            } else {
+                c.to_string()
+            }
+        })
+        .collect();
+    format!("\"{escaped}\"")
+}
+
 /// A remembered `always` for (`root`, `origin`): `own-path-api` on
 /// `gitlab.example.com`.
 fn always(root: &Path, origin: &str) -> String {
     format!(
-        "[[repository]]\nroot = '{}'\norigin = '{origin}'\nanswer = \"always\"\n\
+        "[[repository]]\nroot = {}\norigin = '{origin}'\nanswer = \"always\"\n\
          reads = [\"own-path-api\"]\nhosts = [\"gitlab.example.com\"]\n\
          date = \"2026-11-21\"\n",
-        root.display()
+        lit(root)
     )
 }
 
 /// A remembered `never` for (`root`, `origin`).
 fn never(root: &Path, origin: &str) -> String {
     format!(
-        "[[repository]]\nroot = '{}'\norigin = '{origin}'\nanswer = \"never\"\n\
+        "[[repository]]\nroot = {}\norigin = '{origin}'\nanswer = \"never\"\n\
          date = \"2026-11-21\"\n",
-        root.display()
+        lit(root)
     )
 }
 
@@ -144,8 +171,8 @@ fn never(root: &Path, origin: &str) -> String {
 /// with the extra lines `more`.
 fn entry(list: &str, root: &Path, origin: &str, more: &str) -> String {
     format!(
-        "[[repo-remote-reads.{list}]]\nroot = '{}'\norigin = '{origin}'\n{more}",
-        root.display()
+        "[[repo-remote-reads.{list}]]\nroot = {}\norigin = '{origin}'\n{more}",
+        lit(root)
     )
 }
 
@@ -297,7 +324,7 @@ fn all_text(s: &Scene) -> String {
     };
     format!(
         "# pin-toolkit state export --all: 3 remembered answers in {}\n\
-         # Append to that file.\n{}\n{}\n[[repo-remote-reads.deny]]\nroot = \"{}\"\n\
+         # Append to your global config.\n{}\n{}\n[[repo-remote-reads.deny]]\nroot = \"{}\"\n\
          origin = \"{B}\"\n",
         s.state_path().display(),
         allow("a", A),
@@ -979,4 +1006,221 @@ fn removed_pairs(stdout: &str) -> Vec<(String, String)> {
         .collect();
     out.sort();
     out
+}
+
+/// M-R.T36 (N9): a scene's folder is removed when the test ends.
+#[test]
+fn scene_folder_is_removed() {
+    let dir = {
+        let s = Scene::new("scene-cleanup");
+        assert!(s.dir.is_dir());
+        s.dir.clone()
+    };
+    assert!(!dir.exists(), "{}", dir.display());
+}
+
+/// M-R.T36 (N4, N5, D255): the header counts the answers in the singular
+/// for one; `--no-config` names no global file it did not read.
+#[tokio::test]
+async fn export_header_wording() {
+    let s = Scene::new("export-header-wording");
+    s.state(&s.abc());
+    s.global(
+        &[
+            entry("allow", &s.root("a"), A, ""),
+            entry("allow", &s.root("c"), C, ""),
+        ]
+        .concat(),
+    );
+    let out = s.run(&["state", "export"], &[]).await;
+    let first = format!(
+        "# pin-toolkit state export: 1 remembered answer not in {}",
+        s.global_path().display()
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        out.stdout.lines().next(),
+        Some(first.as_str()),
+        "{}",
+        out.stdout
+    );
+    s.state(&never(&s.root("b"), B));
+    let out = s.run(&["state", "export", "--all"], &[]).await;
+    let first = format!(
+        "# pin-toolkit state export --all: 1 remembered answer in {}",
+        s.state_path().display()
+    );
+    assert_eq!(
+        out.stdout.lines().next(),
+        Some(first.as_str()),
+        "{}",
+        out.stdout
+    );
+    s.state(&s.abc());
+    s.global(&[entry("allow", &s.root("c"), C, "")].concat());
+    let out = s.run(&["--no-config", "state", "export"], &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(
+        lines.first(),
+        Some(
+            &"# pin-toolkit state export: 3 remembered answers (--no-config: the global config is not read)"
+        ),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        !out.stdout.contains(&s.global_path().display().to_string()),
+        "names the unread file: {}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains(&format!("origin = \"{C}\"")),
+        "{}",
+        out.stdout
+    );
+}
+
+/// M-R.T36 (L3, D257): the `state` commands read only the global file: a
+/// missing named file (`--config`, `PIN_TOOLKIT_CONFIG`) and a bad env
+/// mode change nothing; `--no-config` leaves every answer outside.
+#[tokio::test]
+async fn state_cmds_read_only_the_global_file() {
+    let s = Scene::new("state-global-only");
+    s.state(&s.abc());
+    s.global(&entry("allow", &s.root("c"), C, ""));
+    let base = s.run(&["state", "export"], &[]).await;
+    assert_eq!(
+        (base.code, base.stderr.as_str()),
+        (0, ""),
+        "{}",
+        base.stderr
+    );
+    let missing = s.dir.join("missing.toml").display().to_string();
+    let outs = [
+        s.run(&["--config", missing.as_str(), "state", "export"], &[])
+            .await,
+        s.run(
+            &["state", "export"],
+            &[("PIN_TOOLKIT_CONFIG", Some(missing.as_str()))],
+        )
+        .await,
+        s.run(
+            &["state", "export"],
+            &[("PIN_TOOLKIT_REPO_REMOTE_READS", Some("bogus"))],
+        )
+        .await,
+    ];
+    for out in outs {
+        assert_eq!(
+            (out.code, &out.stdout, &out.stderr),
+            (base.code, &base.stdout, &base.stderr)
+        );
+    }
+    let out = s.run(&["--no-config", "state", "export"], &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    for origin in [A, B, C] {
+        assert!(
+            out.stdout.contains(&format!("origin = \"{origin}\"")),
+            "{origin}: {}",
+            out.stdout
+        );
+    }
+}
+
+/// M-R.T36 (L2, P §9.10): every path `state export` and `state prune` print
+/// goes through `escape`. The roots and the config entries cannot hold a
+/// control character (D251), so the XDG folders carry it.
+#[tokio::test]
+async fn state_output_escapes_paths() {
+    let s = Scene::new("state-escape");
+    let cfg = s.dir.join("xdg\u{1b}[2J");
+    let state = s.dir.join("state\u{1b}[2J");
+    let set = [
+        ("XDG_CONFIG_HOME", Some(cfg.to_str().unwrap())),
+        ("XDG_STATE_HOME", Some(state.to_str().unwrap())),
+    ];
+    let global = cfg.join("pin-toolkit/config.toml");
+    let file = state.join("pin-toolkit/remote-reads.toml");
+    let put_global = |text: &str| {
+        write(
+            &cfg,
+            "pin-toolkit/config.toml",
+            &format!("version = 1\n{text}"),
+        )
+    };
+    let put_state = |text: &str| {
+        state_file(
+            &state,
+            "pin-toolkit/remote-reads.toml",
+            &format!("version = 1\n{text}"),
+        )
+    };
+    let raw = '\u{1b}';
+    let e = |p: &Path| pin_core::term::escape(&p.display().to_string()).into_owned();
+    put_state(&s.abc());
+    put_global(&entry("allow", &s.root("c"), C, ""));
+    let out = s.run(&["state", "export"], &set).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains(&e(&global)), "{}", out.stdout);
+    assert!(!out.stdout.contains(raw), "{:?}", out.stdout);
+    let out = s.run(&["state", "export", "--all"], &set).await;
+    assert!(out.stdout.contains(&e(&file)), "{}", out.stdout);
+    assert!(!out.stdout.contains(raw), "{:?}", out.stdout);
+    let out = s.run(&["state", "prune"], &set).await;
+    assert!(
+        out.stdout.starts_with(&removed(&s, "always", C, "c")),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains(&format!("remain in {}\n", e(&file))),
+        "{}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains(raw), "{:?}", out.stdout);
+    put_state(&s.abc());
+    put_global(
+        &[
+            entry("allow", &s.root("a"), A, ""),
+            entry("deny", &s.root("b"), B, ""),
+            entry("allow", &s.root("c"), C, ""),
+        ]
+        .concat(),
+    );
+    let out = s.run(&["state", "export"], &set).await;
+    let every = format!(
+        "every remembered answer in {} is in your configuration\n",
+        e(&file)
+    );
+    assert!(out.stderr.ends_with(&every), "{}", out.stderr);
+    assert!(!out.stderr.contains(raw), "{:?}", out.stderr);
+    std::fs::remove_file(&file).unwrap();
+    let out = s.run(&["state", "export"], &set).await;
+    let none = format!("pin-toolkit: no remembered answers in {}\n", e(&file));
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "", none.as_str())
+    );
+    assert!(!out.stderr.contains(raw), "{:?}", out.stderr);
+}
+
+/// M-R.T36 (N1, P §9.10): `state prune` lists the removed answers sorted by
+/// (root, origin), whatever the order of the file.
+#[tokio::test]
+async fn prune_lists_in_order() {
+    let s = Scene::new("prune-order");
+    let state = [
+        always(&s.root("c"), C),
+        always(&s.root("a"), A),
+        never(&s.root("b"), B),
+    ];
+    s.state(&state.concat());
+    let config = [
+        entry("allow", &s.root("a"), A, ""),
+        entry("allow", &s.root("c"), C, ""),
+    ];
+    let out = prune(&s, &config.concat()).await;
+    let want = removed(&s, "always", A, "a") + &removed(&s, "always", C, "c") + &pruned(&s, 2, 3);
+    assert_eq!(out, want);
 }

@@ -370,3 +370,27 @@ fn readme_names_gate() {
         assert!(text.contains(name), "README does not name `{name}`");
     }
 }
+
+/// M-R.T36 (L1, P §9.10 Prompt, D272): the README's prompt example is what
+/// the prompt prints for `own-path-api`: the origin's host only, the
+/// checkout's display `.` with the cwd-relative file; the state directory's
+/// 0700 applies to a directory the tool creates (planted: restore the old
+/// example → red).
+#[test]
+fn readme_prompt_example() {
+    let text = readme();
+    for line in [
+        "pin-toolkit: repository . (gitlab.example.com/group/app at /home/u/projects/app) turns on remote reads in .pin-toolkit.toml:",
+        "pin-toolkit: they may contact: gitlab.example.com (with your token)",
+    ] {
+        assert!(text.lines().any(|l| l == line), "README lacks `{line}`");
+    }
+    assert!(
+        !text.contains("they may contact: gitlab.example.com (with your token), gitlab.com"),
+        "README names gitlab.com for own-path-api"
+    );
+    assert!(
+        text.contains("a directory it creates gets mode 0700"),
+        "README: the 0700 rule"
+    );
+}

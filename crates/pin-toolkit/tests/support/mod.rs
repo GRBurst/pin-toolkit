@@ -36,6 +36,35 @@ pub fn group(name: &str) -> PathBuf {
     dir
 }
 
+/// A scratch folder that is removed when it is dropped, also after a panic
+/// (M-R.T36, N9; the older tests keep [`repo`] and leave theirs behind).
+pub struct Scratch(pub PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(0o700);
+            let _ = std::fs::set_permissions(&self.0, mode);
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// [`repo`], removed when the returned guard is dropped (M-R.T36, N9).
+pub fn scratch_repo(name: &str) -> Scratch {
+    Scratch(repo(name))
+}
+
 /// `$CARGO_MANIFEST_DIR/.tmp`: the `git_ceiling` of [`run_group`].
 pub fn ceiling() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(".tmp")
