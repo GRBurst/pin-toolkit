@@ -347,7 +347,7 @@ Every task adds through a D294 extension point; the unit tests live in `vars.rs`
   Existing test that changes: `render_every_cause` (include.rs l.470), only if its `Unsupported` case is `$$` or `$[[…]]`: it now expects the row-31/32 text (spec rows 31–32, final L2). Evidence: test-result lines before/after; `grep -c` of both phrases in `include.rs` outside `mod tests` = 0. Size ≈ 10.
   files: crates/pin-gitlab-ci/src/pipeline/include.rs · verify: V_GL && DRIFT && ZERO · check: `grep -q 'unsupported_text(t).text' crates/pin-gitlab-ci/src/pipeline/include.rs && grep -q 'include_var(x, merged).text' crates/pin-gitlab-ci/src/pipeline/include.rs` · depends: T24
 
-- [ ] V1c.T26: The tail check goes live (hook (e) at every use; rows 13, 36; D331). `settle` calls `tail_check(finish(value, gates), defs)`; removes `tail_check`'s build-up marker.
+- [x] V1c.T26: The tail check goes live (hook (e) at every use; rows 13, 36; D331). `settle` calls `tail_check(finish(value, gates), defs)`; removes `tail_check`'s build-up marker.
   RED (unit, mod.rs `tests`):
   - `settle_applies_tail_check`: `evaluate` with `CI_REGISTRY_IMAGE` computed, `image: $CI_REGISTRY_IMAGE` → `Err` with the row-13 text and `as_seen` set; `image: $CI_REGISTRY_IMAGE/app:1.2` → `Ok`.
   - Every existing pipeline test passes unchanged (V1b fixtures have no computed tails and no escaped definitions; a change → stop, §K R1).

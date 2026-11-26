@@ -136,7 +136,6 @@ pub(crate) struct Defs {
     values: Vec<Rc<Scalar>>,
     index: HashMap<(FileId, usize, String), DefId>,
     /// N6: the sites (file, `span.start`) of frozen definitions (`add_with`).
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T26
     frozen_sites: HashSet<(FileId, usize)>,
 }
 
@@ -176,7 +175,6 @@ pub(crate) fn def_scope(top: Option<&str>) -> String {
 
 impl Defs {
     /// Whether the definition written at `at` carries a frozen reason (N6).
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T26
     fn frozen_at(&self, at: &Site) -> bool {
         self.frozen_sites.contains(&(at.file, at.span.start))
     }
@@ -727,7 +725,6 @@ pub(crate) fn unsupported_text(tok: &str) -> Skip {
 /// The tail check (hook (e), rows 13 and 36; V §5.4 step 3; D331): a computed
 /// tail and an unfrozen literal tail that is not written verbatim are use-level
 /// skips (policy). A frozen tail is left to V1d.
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T26
 pub(crate) fn tail_check(value: Result<Composed, Failed>, defs: &Defs) -> Result<Composed, Failed> {
     let Ok(c) = value else { return value };
     let text = match c.tail() {

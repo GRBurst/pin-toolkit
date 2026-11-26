@@ -23,6 +23,7 @@ use pin_core::yaml::Style;
 
 use crate::vars::{
     Computed, Defs, Env, Scope, ScopeCtx, compose, def_scope, finish, global_bindings, job_scope,
+    tail_check,
 };
 use include::{normalize, render};
 use load::{FileModel, Loader};
@@ -383,13 +384,13 @@ fn outcome(
     settle(value, gates(built, scope), defs)
 }
 
-/// The settle step of every use; `_defs` is read by the tail check (V1c.T26).
+/// The settle step of every use (hook (e), D331): the gates, then the tail check.
 fn settle(
     value: Result<Composed, Failed>,
     gates: [Option<&Skip>; 3],
-    _defs: &Defs,
+    defs: &Defs,
 ) -> Result<Composed, Failed> {
-    finish(value, gates)
+    tail_check(finish(value, gates), defs)
 }
 
 /// The job (or top-level key) as written, before `extends` and defaults (D309).
@@ -457,6 +458,33 @@ mod tests {
         value::steps::budget(20 * (n + n));
         let ev = evaluate(&files, &inputs);
         assert_eq!(ev.project.uses.iter().filter(|u| u.explicit).count(), n);
+    }
+
+    #[test]
+    fn settle_applies_tail_check() {
+        let computed = Computed::new().with("CI_REGISTRY_IMAGE", Ok("r.example.com/g/p".into()));
+        let uses = |text: &str| {
+            let files = MemFiles::new().run(MAIN, text);
+            evaluate(&files, &Inputs::new(computed.clone()))
+                .project
+                .uses
+        };
+        let bad = uses("job:\n  image: $CI_REGISTRY_IMAGE\n  script: [x]\n");
+        let f = bad[0].value.as_ref().unwrap_err();
+        assert_eq!(
+            f.reason.text,
+            "the reference ends in $CI_REGISTRY_IMAGE (computed; nothing to edit)"
+        );
+        assert!(f.as_seen.is_some());
+        let ok = uses("job:\n  image: $CI_REGISTRY_IMAGE/app:1.2\n  script: [x]\n");
+        assert!(ok[0].value.is_ok(), "{:?}", ok[0].value);
+        // the frozen exemption sees the real defs: a block scalar and a
+        // multi-line one (not verbatim) are frozen, so their use is Ok (D331).
+        for def in ["IMG: >-\n    r/a:1\n", "IMG: r/a\n    :1\n"] {
+            let text = format!("variables:\n  {def}job:\n  image: $IMG\n  script: [x]\n");
+            let uses = uses(&text);
+            assert!(uses[0].value.is_ok(), "{text}: {:?}", uses[0].value);
+        }
     }
 
     #[test]
