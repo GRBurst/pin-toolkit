@@ -7,6 +7,7 @@ mod entries;
 pub(crate) mod include;
 pub(crate) mod load;
 pub(crate) mod merge;
+mod occur;
 pub(crate) mod roots;
 pub(crate) mod structure;
 pub(crate) mod uses;
@@ -115,10 +116,10 @@ struct Built {
 fn build(
     loader: &mut Loader,
     files: &dyn ProjectFiles,
-    computed: &Computed,
+    inputs: &Inputs,
     root: &Rc<FileModel>,
 ) -> Built {
-    let p = merge_pipeline(loader, files, root, computed);
+    let p = merge_pipeline(loader, files, root, &inputs.computed);
     let pre = p.config;
     let broken = p.broken.first().map(|u| render(u, &pre));
     // extends, then !reference (the first failure is found before defaults
@@ -176,7 +177,7 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
         let Ok(root) = loader.load(&rel) else {
             continue;
         };
-        let built = build(&mut loader, files, &inputs.computed, &root);
+        let built = build(&mut loader, files, inputs, &root);
         for c in child_rels(&built.cfg) {
             if triggered.insert(c.clone()) {
                 todo.push(c);
@@ -214,7 +215,7 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
             rel: root.rel.clone(),
             kind,
         });
-        let built = build(&mut loader, files, &inputs.computed, &root);
+        let built = build(&mut loader, files, inputs, &root);
         children.extend(child_rels(&built.cfg));
         uses_of(
             &loader,

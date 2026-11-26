@@ -4,6 +4,7 @@ mod helm_oci;
 pub mod pipeline;
 mod policy;
 pub mod predefined;
+mod project;
 mod psych;
 mod script;
 mod shell;

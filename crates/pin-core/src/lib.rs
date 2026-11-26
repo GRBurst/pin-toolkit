@@ -20,6 +20,7 @@ pub mod registry_host;
 pub mod report;
 pub mod run;
 pub(crate) mod secret;
+pub mod share;
 pub mod term;
 #[cfg(all(feature = "test-support", feature = "yaml"))]
 #[doc(hidden)]

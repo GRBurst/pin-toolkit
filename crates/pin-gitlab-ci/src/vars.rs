@@ -152,6 +152,9 @@ pub(crate) struct ScopeCtx<'a> {
 pub(crate) struct Globals {
     pub vars: BTreeMap<String, Binding>,
     pub failed: Option<Skip>,
+    /// The definition a conditional binding shadows, D377.
+    #[allow(dead_code)] // build-up: V1d1.T32a (no test reads it before T22b/T32a)
+    pub fallback: BTreeMap<String, DefId>,
 }
 
 /// The variables a job sees, with the failure that makes every use of it
@@ -160,6 +163,9 @@ pub(crate) struct Globals {
 pub(crate) struct Scope {
     pub vars: BTreeMap<String, Binding>,
     pub failed: Option<Skip>,
+    /// The definition a conditional binding shadows, D377.
+    #[allow(dead_code)] // build-up: V1d1.T32a (no test reads it before T22b/T32a)
+    pub fallback: BTreeMap<String, DefId>,
 }
 
 /// The D309 scope string of a definition, from its top-level key.
@@ -453,10 +459,12 @@ pub(crate) fn global_bindings(config: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> 
         Some(Value::Map(m)) => Globals {
             vars: bindings_of(m, defs, ctx),
             failed: None,
+            fallback: BTreeMap::new(),
         },
         Some(Value::Broken(s)) => Globals {
             vars: BTreeMap::new(),
             failed: Some((**s).clone()),
+            fallback: BTreeMap::new(),
         },
         _ => Globals::default(),
     };
@@ -495,6 +503,7 @@ pub(crate) fn job_scope(
                 .collect(),
         },
         failed: global.failed.clone(),
+        fallback: BTreeMap::new(),
     };
     match job.get("variables") {
         Some(Value::Map(m)) => scope.vars.extend(bindings_of(m, defs, ctx)),
@@ -1907,6 +1916,7 @@ mod tests {
         let scope = Scope {
             vars: BTreeMap::from([("X".to_string(), Binding::Raw(id))]),
             failed: None,
+            fallback: BTreeMap::new(),
         };
         let computed = Computed::new();
         let env = Env::new(&computed);

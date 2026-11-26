@@ -10,6 +10,7 @@ pub mod enable;
 mod export;
 mod gate;
 pub mod known;
+mod project_files;
 mod projects;
 pub mod show;
 mod state;
