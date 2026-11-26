@@ -51,6 +51,9 @@ fn ruby(t: &str) -> Ruby {
     if let Some(i) = sexagesimal_int(t) {
         return Ruby::Text(i.to_string());
     }
+    if let Some(f) = sexagesimal_float(t).or_else(|| float(t)) {
+        return Ruby::Text(ruby_float(f));
+    }
     if let Some(i) = integer(t) {
         return Ruby::Text(i);
     }
@@ -341,6 +344,48 @@ fn decimal(b: &str) -> bool {
     true
 }
 
+/// Ruby's Float#to_s (numeric.c flo_to_s, L1): shortest digits and decpt = exponent + 1; fixed iff
+/// 0 < decpt <= 15, or decpt < digits, or -4 < decpt <= 0; otherwise `d.de±XX`.
+fn ruby_float(f: f64) -> String {
+    if f.is_nan() {
+        return "NaN".into();
+    }
+    if f.is_infinite() {
+        return if f > 0.0 { "Infinity" } else { "-Infinity" }.into();
+    }
+    if f == 0.0 {
+        return if f.is_sign_negative() { "-0.0" } else { "0.0" }.into();
+    }
+    let sci = format!("{:e}", f.abs());
+    let (mantissa, exp) = sci.split_once('e').expect("{:e} has an exponent");
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let decpt = exp.parse::<i32>().expect("exponent") + 1;
+    let digs = digits.len() as i32;
+    let body = if (0 < decpt && (decpt <= 15 || decpt < digs)) || (-4 < decpt && decpt <= 0) {
+        if decpt <= 0 {
+            format!("0.{}{digits}", "0".repeat((-decpt) as usize))
+        } else if decpt >= digs {
+            format!("{digits}{}.0", "0".repeat((decpt - digs) as usize))
+        } else {
+            format!(
+                "{}.{}",
+                &digits[..decpt as usize],
+                &digits[decpt as usize..]
+            )
+        }
+    } else {
+        let x = decpt - 1;
+        let rest = if digits.len() > 1 { &digits[1..] } else { "0" };
+        format!(
+            "{}.{rest}e{}{:02}",
+            &digits[..1],
+            if x < 0 { '-' } else { '+' },
+            x.abs()
+        )
+    };
+    if f < 0.0 { format!("-{body}") } else { body }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,5 +561,83 @@ mod tests {
     fn psych_base60_float_value() {
         assert_eq!(sexagesimal_float("1:20.5"), Some(4830.0));
         assert_eq!(sexagesimal_float("1:2.5.5"), None);
+    }
+
+    #[test]
+    fn psych_floats() {
+        for t in [
+            "1.2",
+            "1.0",
+            "0.0",
+            "-0.0",
+            "1.26",
+            "20.04",
+            "22.04",
+            "0.0001",
+            "0.30000000000000004",
+            "1000000000000000.5",
+            "1.5e+20",
+            "1.e5",
+            "1e5",
+            "1E5",
+            "1.0e3",
+            "0.1_0",
+            ".",
+            "+.",
+            "-.",
+            "1.2.0",
+            "0.1.2",
+            "3.20.3",
+            "1.2a",
+            "1e",
+            "12e",
+        ] {
+            assert_eq!(read(t), Reading::Same, "{t}");
+        }
+        for (t, r) in [
+            ("1.20", "1.2"),
+            ("0.10", "0.1"),
+            ("3.20", "3.2"),
+            (".5", "0.5"),
+            ("+.5", "0.5"),
+            ("-.5", "-0.5"),
+            ("1.", "1.0"),
+            ("1.0e+3", "1000.0"),
+            ("1.0e-3", "0.001"),
+            ("1_2.5", "12.5"),
+            ("1,2.5", "12.5"),
+            ("0.00001", "1.0e-05"),
+            ("1000000000000000.0", "1.0e+15"),
+            ("10000000000000000.0", "1.0e+16"),
+            ("123456789.123456789", "123456789.12345679"),
+        ] {
+            assert_eq!(read(t), as_(r), "{t}");
+        }
+    }
+
+    #[test]
+    fn psych_base60_float() {
+        assert_eq!(read("1:20.5"), as_("4830.0"));
+    }
+
+    #[test]
+    fn ruby_float_format() {
+        for (x, r) in [
+            (1e14, "100000000000000.0"),
+            (1234567890123456.0, "1.234567890123456e+15"),
+            (0.00012, "0.00012"),
+            (0.000099, "9.9e-05"),
+            (100.0, "100.0"),
+            (1.5e20, "1.5e+20"),
+            (5e-324, "5.0e-324"),
+            (1000000000000000.5, "1000000000000000.5"),
+            (1e15, "1.0e+15"),
+            (-2.5, "-2.5"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+            (f64::NAN, "NaN"),
+        ] {
+            assert_eq!(ruby_float(x), r, "{x:e}");
+        }
     }
 }
