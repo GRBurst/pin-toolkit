@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use pin_core::files::{MemFiles, ProjectFiles};
 use pin_core::git::Remote;
 use pin_core::origin::{Leaf, Part};
+use pin_core::plugin::ImagePaths;
 use pin_core::policy::{OwnPath, OwnPathInputs, derive_own_path};
 use pin_core::registry_host::HostName;
-use pin_gitlab_ci::discover::{PinTarget, discover};
+use pin_gitlab_ci::discover::{PinTarget, discover, discover_with};
 use pin_gitlab_ci::pipeline::{Evaluated, Inputs, evaluate};
 use pin_gitlab_ci::predefined::{self, Facts};
 use pin_gitlab_ci::vars::Computed;
@@ -1337,5 +1338,252 @@ fn l5_string_local_glob_expands() {
             "ci/proj/a.yml:2 job a image: ok r.example.com/a:1.2 @ .gitlab-ci.yml:2",
             ".gitlab-ci.yml:5 job build image: ok r.example.com/app:1.2 @ .gitlab-ci.yml:2",
         ]),
+    );
+}
+
+const COMPONENT_AT_FQDN: &str = "$CI_SERVER_FQDN/g/p/name@1.2.0";
+
+#[test]
+fn row37_component_computed_host() {
+    let ok = "ok gitlab.example.com/g/p/name@1.2.0";
+    check_with(
+        one(&format!("include:\n  - component: {COMPONENT_AT_FQDN}\n")),
+        with_facts(&facts()),
+        &[format!(
+            ".gitlab-ci.yml:2 key include component: {ok} @ .gitlab-ci.yml:2"
+        )],
+    );
+    check_with(
+        one(&format!("component: {COMPONENT_AT_FQDN}\n")),
+        with_facts(&facts()),
+        &[format!(
+            ".gitlab-ci.yml:1 key component component: {ok} @ .gitlab-ci.yml:1"
+        )],
+    );
+    // The host's port is part of the FQDN.
+    let f = Facts {
+        gitlab_hosts: vec!["gitlab.example.com:8443".into()],
+        ..facts()
+    };
+    check_with(
+        one(&format!("include:\n  - component: {COMPONENT_AT_FQDN}\n")),
+        with_facts(&f),
+        &lines(&[
+            ".gitlab-ci.yml:2 key include component: ok gitlab.example.com:8443/g/p/name@1.2.0 @ .gitlab-ci.yml:2",
+        ]),
+    );
+}
+
+#[test]
+fn row37_component_host_unknown() {
+    let f = Facts {
+        gitlab_explicit: false,
+        gitlab_hosts: Vec::new(),
+        ..facts()
+    };
+    check_with(
+        one(&format!("include:\n  - component: {COMPONENT_AT_FQDN}\n")),
+        with_facts(&f),
+        &lines(&[
+            ".gitlab-ci.yml:2 key include component: skip (unknown-value) $CI_SERVER_FQDN cannot be computed here (GitLab host not configured)",
+        ]),
+    );
+}
+
+#[test]
+fn row38_component_ci_file_variable() {
+    check_with(
+        one(
+            "variables:\n  V: \"1.2.0\"\ninclude:\n  - component: gitlab.example.com/g/p/name@$V\n",
+        ),
+        with_facts(&facts()),
+        &lines(&[
+            ".gitlab-ci.yml:4 key include component: skip (policy) $V in include: (CI-file variables do not apply here; GitLab reads it as empty)",
+        ]),
+    );
+}
+
+#[test]
+fn row38_component_settings_variable() {
+    check_with(
+        one(
+            "variables:\n  V: \"1.2.0\"\ninclude:\n  - component: gitlab.example.com/g/p/name@$W\n",
+        ),
+        with_facts(&facts()),
+        &lines(&[
+            ".gitlab-ci.yml:4 key include component: skip (unknown-value) $W in include: (a settings or trigger variable)",
+        ]),
+    );
+}
+
+#[test]
+fn row39_project_ref() {
+    check_with(
+        one(
+            "include:\n  - project: $CI_PROJECT_NAMESPACE/shared\n    ref: v1.2.3\n    file: ci.yml\n",
+        ),
+        with_facts(&facts()),
+        &lines(&[
+            ".gitlab-ci.yml:3 key include include: ok Group/shared@v1.2.3 @ .gitlab-ci.yml:3",
+        ]),
+    );
+}
+
+#[test]
+fn row48_image_paths_inputs() {
+    let files = MemFiles::new()
+        .run(
+            ".gitlab-ci.yml",
+            "variables:\n  REG: r.example.com\ninclude:\n  - local: a.yml\n    inputs:\n      image: \"$REG/app:1.2\"\n",
+        )
+        .repo("a.yml", "x:\n  script: [true]\n");
+    let inputs = Inputs {
+        image_paths: ImagePaths::parse_all(["include.*.inputs.image"]).unwrap(),
+        ..Inputs::new(with_facts(&facts()))
+    };
+    let e = evaluate(&files, &inputs);
+    assert_eq!(
+        render(&files, &e),
+        lines(&[".gitlab-ci.yml:6 key include image: ok r.example.com/app:1.2 @ .gitlab-ci.yml:6"])
+    );
+}
+
+/// The fixtures and `inline` inputs, as `(rel, text)`.
+fn claim_inputs(inline: &[(&str, &str)]) -> Vec<(String, String)> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    let mut inputs: Vec<(String, String)> = inline
+        .iter()
+        .map(|(r, t)| (r.to_string(), t.to_string()))
+        .collect();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let rel = path.file_name().unwrap().to_str().unwrap().to_string();
+        inputs.push((rel, std::fs::read_to_string(&path).unwrap()));
+    }
+    inputs
+}
+
+/// P-claim for include entries (M3): every `$`-bearing component and
+/// project/ref target of `discover` has a use at the same file and line.
+#[test]
+fn claim_covers_include_targets() {
+    let inline = [
+        (
+            "inline-root-component.yml",
+            "component: $CI_SERVER_FQDN/g/p/c@1.0\n",
+        ),
+        (
+            "inline-include-entries.yml",
+            "include:\n  - component: $CI_SERVER_FQDN/g/p/d@1.0\n  - project: $CI_PROJECT_NAMESPACE/shared\n    ref: v1\n    file: ci.yml\n  - project: g/other\n    ref: v$V\n    file: ci.yml\n",
+        ),
+    ];
+    let mut checked = 0;
+    for (rel, text) in claim_inputs(&inline) {
+        let Ok(targets) = discover(&text) else {
+            continue;
+        };
+        let files = MemFiles::new().run(&rel, &text);
+        let e = eval(&files);
+        for t in targets {
+            let (line, value) = match t {
+                PinTarget::Component { line, value, .. } if value.contains('$') => (line, value),
+                PinTarget::IncludeRef {
+                    line,
+                    value,
+                    project,
+                    ..
+                } if value.contains('$') || project.contains('$') => (line, value),
+                _ => continue,
+            };
+            checked += 1;
+            let covered = e
+                .project
+                .uses
+                .iter()
+                .any(|u| files.rel(u.at.file) == Some(rel.as_str()) && u.at.line == line);
+            assert!(covered, "{rel}:{} ({value}) has no use", line + 1);
+        }
+    }
+    assert!(
+        checked >= 4,
+        "the inputs have $ include targets ({checked})"
+    );
+}
+
+/// P-claim for `image-paths` (M1, D340): the explicit uses are exactly the
+/// `$`-bearing image-paths targets of `discover_with`.
+#[test]
+fn claim_matches_image_paths() {
+    let extra = ImagePaths::parse_all([
+        "include.*.*",
+        "include.*.inputs.image",
+        "component",
+        "*.image",
+        "*.script.*",
+        "spec.inputs.*.default",
+    ])
+    .unwrap();
+    let inline = [
+        (
+            "inline-image-paths.yml",
+            "variables:\n  REG: r.example.com\ninclude:\n  - local: a.yml\n    inputs:\n      image: \"$REG/app:1.2\"\n  - component: $CI_SERVER_FQDN/g/p/c@1.0\n  - project: $CI_PROJECT_NAMESPACE/shared\n    ref: v1\n    file: ci.yml\nbuild:\n  image: $REG/b:1\n  script:\n    - helm install x oci://$REG/chart --version 1.0\n    - echo $REG/c:1\n",
+        ),
+        (
+            "inline-spec.yml",
+            "spec:\n  inputs:\n    image:\n      default: $REG/d:1\n---\ncomponent: $CI_SERVER_FQDN/g/p/c@1.0\n",
+        ),
+    ];
+    let inputs = Inputs {
+        image_paths: extra.clone(),
+        ..Inputs::default()
+    };
+    let mut checked = 0;
+    for (rel, text) in claim_inputs(&inline) {
+        let (Ok(with), Ok(without)) = (discover_with(&text, &extra), discover(&text)) else {
+            continue;
+        };
+        // The explicit targets: images that only `extra` gives.
+        let explicit: Vec<(usize, usize, String)> = with
+            .iter()
+            .filter_map(|t| match t {
+                PinTarget::Image {
+                    line, start, value, ..
+                } if !without
+                    .iter()
+                    .any(|w| (w.line(), w.start()) == (*line, *start)) =>
+                {
+                    Some((*line, *start, value.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let files = MemFiles::new().run(&rel, &text);
+        let e = evaluate(&files, &inputs);
+        let uses: Vec<(usize, usize)> = e
+            .project
+            .uses
+            .iter()
+            .filter(|u| u.explicit && files.rel(u.at.file) == Some(rel.as_str()))
+            .map(|u| (u.at.line, u.at.span.start))
+            .collect();
+        for (line, start, value) in explicit.iter().filter(|(_, _, v)| v.contains('$')) {
+            checked += 1;
+            assert!(
+                uses.contains(&(*line, *start)),
+                "{rel}:{} ({value}) has no explicit use",
+                line + 1
+            );
+        }
+        for (line, start) in uses {
+            assert!(
+                explicit.iter().any(|(l, s, _)| (*l, *s) == (line, start)),
+                "{rel}:{} is an explicit use where discover gives another target",
+                line + 1
+            );
+        }
+    }
+    assert!(
+        checked >= 3,
+        "the inputs have $ image-paths targets ({checked})"
     );
 }
