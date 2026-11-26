@@ -42,7 +42,7 @@ let
       extra
     ];
   }).config;
-  full = hmConfig { programs.pin-toolkit.settings = { concurrency = 4; trusted-registries = [ "registry.example.com/team" ]; trust-gitlab-registry = true; own-path-api = true; hosts."gitlab.example.com" = { kind = "gitlab"; token-env = "GITLAB_EXAMPLE_TOKEN"; }; hosts."gitlab.other.example" = { kind = "gitlab"; registry = "registry.example.com:5050"; remote-reads = true; remote-read-paths = [ "acme/" ".config/x" ]; }; }; };
+  full = hmConfig { programs.pin-toolkit.settings = { concurrency = 4; trusted-registries = [ "registry.example.com/team" ]; trust-gitlab-registry = true; own-path-api = true; hosts."gitlab.example.com" = { kind = "gitlab"; token-env = "GITLAB_EXAMPLE_TOKEN"; }; hosts."gitlab.other.example" = { kind = "gitlab"; registry = "registry.example.com:5050"; remote-reads = true; remote-read-paths = [ "acme/" ".config/x" ]; }; "repo-remote-reads" = { mode = "ask-once"; allow = [ { root = "/home/u/projects/a"; origin = null; reads = [ "own-path-api" ]; hosts = [ "gitlab.example.com" ]; } ]; deny = [ { root = "/home/u/projects/b"; } ]; }; }; };
   trimmed = hmConfig { programs.pin-toolkit.plugins.gitlab-ci.enable = false; };
   noPlugins = hmConfig { programs.pin-toolkit.plugins = { gitlab-ci.enable = false; helm.enable = false; }; };
   # The bare module on stub options (HM's own evaluation only throws failed
@@ -164,6 +164,26 @@ let
         (lib.optionalString (!settingsFail (hostWith { kind = v.properties.kind.const; ca-file = "rel/ca.pem"; })) "ca-file: accepts a relative path")
       ])
       hostVariants;
+  # M-R (T33; PT-C32 M-R part, PT-C33; D266, D271; plan review L7): the typed
+  # `repo-remote-reads` options. (c) two modules, one allow entry each; (d) and
+  # (e) build; (g) the tricky fixture's roots, written as Nix literals here.
+  validRead = { mode = "ask-once"; allow = [ { root = "/home/u/projects/a"; origin = null; reads = [ "own-path-api" ]; hosts = [ "gitlab.example.com" ]; } ]; };
+  oneEntry = root: { programs.pin-toolkit.settings."repo-remote-reads" = { mode = "ask"; allow = [ { inherit root; } ]; }; };
+  twoModules = (stubConfig pkgs { imports = [ (oneEntry "/home/u/a") (oneEntry "/home/u/b") ]; }).programs.pin-toolkit.settings."repo-remote-reads";
+  stateExport = hmConfig {
+    imports = [ ../crates/pin-toolkit/tests/data/state-export.nix ];
+    programs.pin-toolkit.settings."repo-remote-reads".allow = [ { root = "/home/u/hand"; } ];
+  };
+  noSuchDir = hmConfig { programs.pin-toolkit.settings."repo-remote-reads".allow = [ { root = "/home/u/no-such-dir"; } ]; };
+  trickyAllow = (hmConfig { imports = [ ../crates/pin-toolkit/tests/data/state-export-tricky.nix ]; }).programs.pin-toolkit.settings."repo-remote-reads".allow;
+  trickyRoots = [
+    "/home/u/$\${y}"
+    "/home/u/\${x}"
+    "/home/u/'"
+    "/home/u/b\\s"
+    "/home/u/p\"q"
+    "/home/u/ü/ä"
+  ];
   layout = pkgs.callPackage ./layout.nix { };
 in
 lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
@@ -223,6 +243,15 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
     assert lib.assertMsg (settingsFail (host { kind = "gitlab"; remote-read-paths = [ "." ]; })) "a `.` remote-read-paths segment must fail evaluation";
     assert lib.assertMsg (settingsFail (host { kind = "gitlab"; remote-read-paths = [ "acme/../x" ]; })) "a `..` remote-read-paths segment must fail evaluation";
     assert lib.assertMsg (!settingsFail (host { kind = "gitlab"; remote-read-paths = [ "acme/" ".config/x" ]; })) "control: remote-read-paths prefixes evaluate";
+    # M-R (T33; PT-C33, D266, D271): the typed repo-remote-reads options
+    assert lib.assertMsg (!settingsFail { programs.pin-toolkit.settings."repo-remote-reads" = validRead; }) "control: a valid repo-remote-reads table evaluates";
+    assert lib.assertMsg (settingsFail (entryWith { reads = [ "own-path-ap" ]; })) "reads = [ own-path-ap ] must fail evaluation";
+    assert lib.assertMsg (lib.length twoModules.allow == 2 && twoModules.mode == "ask") "two modules with one allow entry each: two entries, mode ask";
+    assert lib.assertMsg (lib.length stateExport.programs.pin-toolkit.settings."repo-remote-reads".allow == 2) "state-export.nix next to a hand-written allow: two entries";
+    assert lib.assertMsg (full.programs.pin-toolkit.settings."repo-remote-reads".mode == "ask-once") "full: repo-remote-reads table";
+    assert lib.assertMsg (map (e: e.root) trickyAllow == trickyRoots) "state-export-tricky.nix: the roots differ from the TRICKY strings";
+    assert lib.assertMsg (settingsFail (entryWith { reads = [ ]; })) "reads = [ ] must fail evaluation";
+    assert lib.assertMsg (settingsFail (entryWith { hosts = [ ]; })) "hosts = [ ] must fail evaluation";
     pkgs.runCommand "pin-toolkit-hm-module-check" { } ''
       f=${full.xdg.configFile."pin-toolkit/config.toml".source}
       grep -qx 'version = 1' $f
@@ -238,6 +267,15 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
       grep -qxF 'hosts."gitlab.other.example".registry = "registry.example.com:5050"' show
       grep -qxF 'hosts."gitlab.other.example".remote-reads = true' show
       grep -qxF 'hosts."gitlab.other.example".remote-read-paths = ["acme/", ".config/x"]' show
+      grep -qxF 'repo-remote-reads.mode = "ask-once"' show
+      grep -qxF 'repo-remote-reads.allow = [{ hosts = ["gitlab.example.com"], reads = ["own-path-api"], root = "/home/u/projects/a" }]' show
+      grep -qxF 'repo-remote-reads.deny = [{ root = "/home/u/projects/b" }]' show
+      # (d) and (e): these configs build (the build-time config check runs) and keep their roots
+      cat ${stateExport.xdg.configFile."pin-toolkit/config.toml".source} > state-export.toml
+      grep -qF 'root = "/home/u/projects/app"' state-export.toml
+      grep -qF 'root = "/home/u/hand"' state-export.toml
+      cat ${noSuchDir.xdg.configFile."pin-toolkit/config.toml".source} > no-such-dir.toml
+      grep -qF 'root = "/home/u/no-such-dir"' no-such-dir.toml
       # a public registry evaluates but fails the build's `config check`
       printf 'version = 1\n[hosts."gitlab.example.com"]\nkind = "gitlab"\nregistry = "docker.io"\n' > public.toml
       ! ${pkg}/bin/pin-toolkit config check --global public.toml 2> err
