@@ -839,6 +839,13 @@ pub(crate) fn join(p: Project<Target>, targets: &BTreeMap<FileId, Vec<PinTarget>
 - **L3** [open] D353 moves gitlab-ci's `resolve_use` and the `DynPlugin` pass entry from V1d-1 (backbrief) to V1d-2. Recommendation: accept (their inputs are pass outputs).
 - **L4** [open] Shared `CARGO_TARGET_DIR` for `v1d` and the lane worktrees (Invariants). Recommendation: accept for disk; drop it if parallel lanes block each other too long (then per-lane targets with `cargo clean` at each lane end).
 
+#### L.1a Orchestrator decisions (2026-11-26)
+
+- L1 accepted: global `strict` + `plugins.<id>.strict` matches the owner's wording ("a global flag, overridable per module", notes.md round 9); built in V1d-2.
+- L2 accepted; the close-out writes the texts into the spec.
+- L3 accepted (D353).
+- L4 accepted: one shared target dir `/home/pallon/projects/pin-ci-images/.worktrees/.target-v1d`. Cargo's build lock serialises builds across lanes; that is acceptable. Delete the directory after V1d-1 merges.
+
 #### L.2 Plan review resolution
 
 (filled at T0)
