@@ -464,8 +464,39 @@ pub(crate) fn compose(
     defs: &Defs,
     env: &Env,
 ) -> Result<Composed, Failed> {
+    compose_all(&[at], scope, defs, env)
+}
+
+/// `{project}@{ref}` (V §5.5, D332).
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T27
+pub(crate) fn compose_pair(
+    project: &Scalar,
+    reference: &Scalar,
+    scope: &Scope,
+    defs: &Defs,
+    env: &Env,
+) -> Result<Composed, Failed> {
+    compose_all(&[project, reference], scope, defs, env)
+}
+
+/// Composes the scalars in order, one `State` for all of them (budget, first
+/// failure, every definition read); a computed `@` joins consecutive scalars.
+fn compose_all(ats: &[&Scalar], scope: &Scope, defs: &Defs, env: &Env) -> Result<Composed, Failed> {
     let mut st = State::default();
-    let parts = expand(at, env.include.is_some(), scope, defs, env, &mut st);
+    let mut parts = Vec::new();
+    for (i, at) in ats.iter().enumerate() {
+        if i > 0 {
+            let at = "@".to_string();
+            st.push(
+                &mut parts,
+                Part::Computed {
+                    name: at.clone(),
+                    value: at,
+                },
+            );
+        }
+        parts.extend(expand(at, env.include.is_some(), scope, defs, env, &mut st));
+    }
     match st.first {
         None => Ok(Composed { parts }),
         Some(reason) => Err(Failed {
@@ -1180,6 +1211,81 @@ mod tests {
                 .reason
                 .text
                 .starts_with("$NOPE is not defined in the CI files")
+        );
+    }
+
+    fn scalar_of(yaml: &str) -> Rc<Scalar> {
+        let config = parse_map(&format!("build:\n  x: {yaml}\n"));
+        match config.get("build") {
+            Some(Value::Map(m)) => match m.get("x") {
+                Some(Value::Scalar(s)) => Rc::clone(s),
+                other => panic!("x: {other:?}"),
+            },
+            other => panic!("build: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn compose_pair_text_and_tail() {
+        let config = parse_map("build:\n  project: $CI_PROJECT_NAMESPACE/shared\n  ref: v1.2.3\n");
+        let job = match config.get("build") {
+            Some(Value::Map(m)) => m.clone(),
+            other => panic!("build: {other:?}"),
+        };
+        let scalar = |k: &str| match job.get(k) {
+            Some(Value::Scalar(s)) => Rc::clone(s),
+            other => panic!("{k}: {other:?}"),
+        };
+        let computed = Computed::new().with("CI_PROJECT_NAMESPACE", Ok("Group".to_string()));
+        let env = Env::new(&computed);
+        let c = compose_pair(
+            &scalar("project"),
+            &scalar("ref"),
+            &Scope::default(),
+            &Defs::default(),
+            &env,
+        )
+        .expect("composed");
+        assert_eq!(c.text(), "Group/shared@v1.2.3");
+        let Some(Leaf::Literal { at, text, .. }) = c.tail() else {
+            panic!("literal tail: {:?}", c.tail());
+        };
+        assert_eq!((text, at.line), ("v1.2.3", 2));
+    }
+
+    #[test]
+    fn compose_pair_text_property() {
+        // ∀ (p, r): text(pair) == text(p) + "@" + text(r).
+        let computed = Computed::new().with("CI_X", Ok("c".to_string()));
+        let env = Env::new(&computed);
+        let (scope, defs) = (Scope::default(), Defs::default());
+        for (p, r) in [("g/p", "v1"), ("$CI_X/p", "v1"), ("g/p", "$CI_X")] {
+            let (ps, rs) = (scalar_of(p), scalar_of(r));
+            let alone = |s: &Scalar| compose(s, &scope, &defs, &env).expect("composed").text();
+            let got = compose_pair(&ps, &rs, &scope, &defs, &env)
+                .expect("composed")
+                .text();
+            assert_eq!(got, format!("{}@{}", alone(&ps), alone(&rs)), "{p} {r}");
+        }
+    }
+
+    #[test]
+    fn compose_pair_first_failure() {
+        let (scope, defs) = (Scope::default(), Defs::default());
+        let computed = Computed::new();
+        let env = Env::new(&computed);
+        let got = compose_pair(
+            &scalar_of("$NOPE1"),
+            &scalar_of("$NOPE2"),
+            &scope,
+            &defs,
+            &env,
+        );
+        assert!(
+            got.unwrap_err()
+                .reason
+                .text
+                .starts_with("$NOPE1 is not defined")
         );
     }
 
