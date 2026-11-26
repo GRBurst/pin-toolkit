@@ -617,6 +617,28 @@ mod tests {
     }
 
     #[test]
+    fn tree_errors_match_scan() {
+        for t in ["a: [\n", "a: 1\rb: 2\n", "a:\n\tb: 1\n", "", "k:\tv\n"] {
+            let (tr, sc) = (tree(t), scan(t, ScanOpts::default()));
+            assert_eq!(tr.is_ok(), sc.is_ok(), "{t:?}");
+            assert_eq!(tr.err(), sc.err(), "{t:?}");
+        }
+        assert!(tree("").unwrap().len() <= 1);
+    }
+
+    #[test]
+    fn tree_tab_after_colon_retried() {
+        let t = "k:\tv\n";
+        let Tree::Map { entries, .. } = root(t) else {
+            panic!("root is not a map")
+        };
+        let Tree::Scalar(s) = &entries[0].value else {
+            panic!("value is not a scalar")
+        };
+        assert_eq!(*s, scan_scalars(t)[0]);
+    }
+
+    #[test]
     fn tree_empty_value() {
         let t = "k:\n";
         let ds = docs(t);
