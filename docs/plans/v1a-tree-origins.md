@@ -130,7 +130,7 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
 
   Stub: `Ok(vec![])`. Planted: key span `s + 1..e` → `tree_maps_keys_in_order` red. Size ≈ 45.
   files: crates/pin-core/src/yaml.rs (two lines), crates/pin-core/src/yaml/tree.rs (new) · forbidden: any other line of yaml.rs, origin.rs, run.rs · verify: V_CORE && SCAN0 && `cargo test -p pin-gitlab-ci --test discovery_parity` && SNAP0 && CARGO0 · check: `grep -q '^mod tree;' crates/pin-core/src/yaml.rs && grep -q 'pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError>' crates/pin-core/src/yaml/tree.rs && grep -q 'fn tree_maps_keys_in_order' crates/pin-core/src/yaml/tree.rs && grep -q 'fn tree_value_scalars_are_scans' crates/pin-core/src/yaml/tree.rs` · depends: T3
-- [ ] V1a.T4b: sequences and hidden tagged collections (§5.8; §F.2; D282; plan review L-g, orchestrator):
+- [x] V1a.T4b: sequences and hidden tagged collections (§5.8; §F.2; D282; plan review L-g, orchestrator):
   - `Open::Seq` with `id` = the walker's frame id; `attach` pushes into a `Seq`'s `items`.
   - A local-tagged (opaque) collection enters `Hidden::Tagged` with depth tracking: inner collection starts and ends move the depth, and at depth 0 the node attaches as `Tagged { tag, args: vec![] }` (T6 collects `args`). Without the depth, the subtree's events would attach as values.
   - A local-tagged scalar attaches as `Tagged { tag, args: vec![] }` (T6 adds the scalar itself).

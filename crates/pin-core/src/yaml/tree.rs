@@ -104,6 +104,7 @@ pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError> {
         },
         open: Vec::new(),
         docs: Vec::new(),
+        hidden: None,
     };
     for item in Parser::new_from_str(&src) {
         let (ev, span) = item.map_err(|e| ScanError {
@@ -115,7 +116,7 @@ pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError> {
     Ok(b.docs)
 }
 
-/// A collection being built (T4a: maps only).
+/// A collection being built.
 enum Open {
     Map {
         id: usize,
@@ -123,6 +124,17 @@ enum Open {
         entries: Vec<Entry>,
         key: Option<Key>,
     },
+    Seq {
+        id: usize,
+        anchor: Option<usize>,
+        items: Vec<Tree>,
+    },
+}
+
+/// A subtree that scan skips (a local tag): `depth` open collections
+/// (the tagged one included), then it attaches as one `Tagged` node.
+enum Hidden {
+    Tagged { depth: usize, tag: String, args: Vec<Word> },
 }
 
 /// Forwards every parser event to the scan walker (its state stays exact)
@@ -131,6 +143,7 @@ struct Builder<'a> {
     w: Walker<'a>,
     open: Vec<Open>,
     docs: Vec<Doc>,
+    hidden: Option<Hidden>,
 }
 
 fn internal(msg: &str) -> ScanError {
@@ -154,7 +167,22 @@ impl Builder<'_> {
         let at_key = matches!(self.open.last(), Some(Open::Map { key: None, .. }));
         let before = self.w.nodes.len();
         let kind = ev.clone();
+        let is_map = matches!(kind, Event::MappingStart(..));
         self.w.event(ev, span)?;
+        if let Some(Hidden::Tagged { depth, .. }) = self.hidden.as_mut() {
+            match kind {
+                Event::MappingStart(..) | Event::SequenceStart(..) => *depth += 1,
+                Event::MappingEnd | Event::SequenceEnd => *depth -= 1,
+                _ => {}
+            }
+            if matches!(self.hidden, Some(Hidden::Tagged { depth: 0, .. })) {
+                let Some(Hidden::Tagged { tag, args, .. }) = self.hidden.take() else {
+                    return Err(internal("no hidden node"));
+                };
+                self.attach(Tree::Tagged { tag, args })?;
+            }
+            return Ok(());
+        }
         match kind {
             Event::DocumentStart(_) => self.docs.push(Doc {
                 index: self.docs.len(),
@@ -164,8 +192,8 @@ impl Builder<'_> {
                 if at_key {
                     let key = self.key(&value, style, anchor > 0 || tag.is_some(), span)?;
                     self.set_key(key)?;
-                } else if opaque_tag(&tag).is_some() {
-                    return Err(internal("unsupported event"));
+                } else if let Some(tag) = opaque_tag(&tag) {
+                    self.attach(Tree::Tagged { tag, args: vec![] })?;
                 } else {
                     debug_assert_eq!(self.w.nodes.len(), before + 1);
                     let Some(Node::Scalar(s)) = self.w.nodes.last() else {
@@ -175,16 +203,28 @@ impl Builder<'_> {
                     self.attach(t)?;
                 }
             }
-            Event::MappingStart(_, tag) => {
-                if at_key || opaque_tag(&tag).is_some() {
+            Event::MappingStart(_, tag) | Event::SequenceStart(_, tag) => {
+                if at_key {
                     return Err(internal("unsupported event"));
                 }
+                if let Some(tag) = opaque_tag(&tag) {
+                    self.hidden = Some(Hidden::Tagged { depth: 1, tag, args: vec![] });
+                    return Ok(());
+                }
                 let id = self.w.stack.last().map_or(0, Frame::id);
-                self.open.push(Open::Map {
-                    id,
-                    anchor: None,
-                    entries: Vec::new(),
-                    key: None,
+                self.open.push(if is_map {
+                    Open::Map {
+                        id,
+                        anchor: None,
+                        entries: Vec::new(),
+                        key: None,
+                    }
+                } else {
+                    Open::Seq {
+                        id,
+                        anchor: None,
+                        items: Vec::new(),
+                    }
                 });
             }
             Event::MappingEnd => match self.open.pop() {
@@ -198,11 +238,15 @@ impl Builder<'_> {
                     anchor,
                     entries,
                 })?,
-                None => return Err(internal("unbalanced end")),
+                _ => return Err(internal("unbalanced end")),
             },
-            Event::SequenceStart(..) | Event::SequenceEnd | Event::Alias(_) => {
-                return Err(internal("unsupported event"));
-            }
+            Event::SequenceEnd => match self.open.pop() {
+                Some(Open::Seq { id, anchor, items }) => {
+                    self.attach(Tree::Seq { id, anchor, items })?
+                }
+                _ => return Err(internal("unbalanced end")),
+            },
+            Event::Alias(_) => return Err(internal("unsupported event")),
             _ => {}
         }
         Ok(())
@@ -235,8 +279,8 @@ impl Builder<'_> {
         }
     }
 
-    /// Places a finished node: the document's root, or the next entry of
-    /// the open map.
+    /// Places a finished node: the document's root, or the next entry or
+    /// item of the open collection.
     fn attach(&mut self, t: Tree) -> Result<(), ScanError> {
         match self.open.last_mut() {
             None => {
@@ -247,6 +291,10 @@ impl Builder<'_> {
             Some(Open::Map { entries, key, .. }) => {
                 let key = key.take().ok_or_else(|| internal("value without key"))?;
                 entries.push(Entry { key, value: t });
+                Ok(())
+            }
+            Some(Open::Seq { items, .. }) => {
+                items.push(t);
                 Ok(())
             }
         }
@@ -305,6 +353,8 @@ mod tests {
             "{a: 1, b: {c: d}}\n",
             "\"q\": 'x'\n'r': \"y\"\n",
             "a: 1\r\nb: 2\r\n",
+            "b:\n  - x\n  - y\n",
+            "b: [x, y]\n",
         ] {
             assert_eq!(scalars_of(&docs(t)), scan_scalars(t), "{t:?}");
         }
@@ -323,6 +373,39 @@ mod tests {
             panic!("root is not a map")
         };
         assert_eq!(entries[0].key, Key { text: Some("k".into()), span: 0..3 });
+    }
+
+    #[test]
+    fn tree_sequences() {
+        let Tree::Map { entries, .. } = root("b: [x, y]\nc:\n  - z\n  - [w]\n") else {
+            panic!("root is not a map")
+        };
+        let Tree::Seq { id: b_id, items: b, .. } = &entries[0].value else {
+            panic!("b is not a seq")
+        };
+        assert_eq!(b.len(), 2);
+        let Tree::Scalar(x) = &b[0] else { panic!("x is not a scalar") };
+        assert_eq!(x.parent, *b_id);
+        let Tree::Seq { items: c, .. } = &entries[1].value else {
+            panic!("c is not a seq")
+        };
+        assert!(matches!(&c[0], Tree::Scalar(z) if z.value == "z"));
+        let Tree::Seq { items: w, .. } = &c[1] else { panic!("[w] is not a seq") };
+        assert!(matches!(&w[0], Tree::Scalar(s) if s.value == "w"));
+    }
+
+    #[test]
+    fn tree_tagged_collection_is_skipped() {
+        let t = "x: !reference [.a, [b]]\ny: v\n";
+        let Tree::Map { entries, .. } = root(t) else {
+            panic!("root is not a map")
+        };
+        assert_eq!(
+            entries[0].value,
+            Tree::Tagged { tag: "!reference".into(), args: vec![] }
+        );
+        assert!(matches!(&entries[1].value, Tree::Scalar(s) if s.value == "v"));
+        assert_eq!(scalars_of(&docs(t)), scan_scalars(t));
     }
 
     #[test]
