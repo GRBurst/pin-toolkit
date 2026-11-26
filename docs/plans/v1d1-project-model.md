@@ -948,6 +948,9 @@ pub(crate) fn join(p: Project<Target>, targets: &BTreeMap<FileId, Vec<PinTarget>
 - Header: `main` = base = `e0fcb09` (V1b and V1c merged by the owner); no rebase at T44.
 - H3: the pin-core file table is the only reader of run files (VD43, D291); `FsFiles` takes the run files from it (D357).
 
+- L5 decided (orchestrator, after T0 fixes): enable `rustix` feature `fs` in crates/pin-toolkit/Cargo.toml (one CARGO0 exception in T18b, Cargo.toml only; Cargo.lock must stay unchanged, else stop and report). T18b opens with `rustix::fs` `OFlags::NOFOLLOW | OFlags::NONBLOCK` (via openat or `custom_flags(OFlags::…bits())`), no per-target constant table; R8 and §F.8's table are void. Reason: aarch64-darwin is a release target that tests do not cover, so a wrong hard-coded value would silently weaken the check there.
+- L6: `strict-resolution` is the orchestrator's call; asked the owner (non-blocking). Build as planned unless vetoed.
+
 #### L.2 Plan review resolution
 
 Review `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1d/plan-review.md` (approve-with-fixes). Every finding applied; two applied with a correction (L7, M2), none kept unchanged.
