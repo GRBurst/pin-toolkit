@@ -1,10 +1,16 @@
 //! Pipeline-unit cases of V1b (V §6.8, §G.2): inline `MemFiles`, rendered to
 //! lines (D310, §F.10). Each use is `ok <text> @ <tail>` or `skip (<class>) <reason>`.
 
+use std::collections::BTreeMap;
+
 use pin_core::files::{MemFiles, ProjectFiles};
+use pin_core::git::Remote;
 use pin_core::origin::{Leaf, Part};
+use pin_core::policy::{OwnPath, OwnPathInputs, derive_own_path};
+use pin_core::registry_host::HostName;
 use pin_gitlab_ci::discover::{PinTarget, discover};
 use pin_gitlab_ci::pipeline::{Evaluated, Inputs, evaluate};
+use pin_gitlab_ci::predefined::{self, Facts};
 use pin_gitlab_ci::vars::Computed;
 
 /// One line per use, in project order (§F.10).
@@ -857,5 +863,180 @@ fn hostile_reference_fan_out_is_bounded() {
         lines(&[
             ".gitlab-ci.yml:424 job build image: skip (policy) !reference: [.n10x0] not found"
         ])
+    );
+}
+
+// ---- V1c (§G.2): predefined values, definition forms, precedence, include entries ----
+
+/// §G.1's `facts()`: origin `gitlab.example.com/Group/Proj`, explicit primary.
+fn facts() -> Facts {
+    Facts {
+        origin: Some(Remote {
+            host: "gitlab.example.com".into(),
+            port: None,
+            path: "Group/Proj".into(),
+        }),
+        gitlab_primary: "gitlab.example.com".into(),
+        gitlab_explicit: true,
+        gitlab_hosts: vec!["gitlab.example.com".into()],
+        registry_image: Some(Ok("registry.example.com/group/proj".into())),
+    }
+}
+
+/// `F` of §G.2: the computed values of `f` (`predefined::computed`).
+fn with_facts(f: &Facts) -> Computed {
+    predefined::computed(f)
+}
+
+/// `facts()` with another `registry_image`.
+fn facts_with_image(image: Result<&str, &str>) -> Facts {
+    Facts {
+        registry_image: Some(image.map(str::to_owned).map_err(str::to_owned)),
+        ..facts()
+    }
+}
+
+/// `registry_image` as M-C derives it (`run.rs` `own_registry_path`, M4): the
+/// origin of `facts()`, a global `[hosts]` entry for `gitlab.example.com` with
+/// `registry` (or none), `own-path-api = false`.
+fn derived_image(registry: Option<&str>) -> Result<String, String> {
+    let mut registry_of = BTreeMap::new();
+    if let Some(r) = registry {
+        registry_of.insert(
+            "gitlab.example.com".to_string(),
+            HostName::parse(r).unwrap(),
+        );
+    }
+    let inputs = OwnPathInputs {
+        origin: facts().origin,
+        primary: "gitlab.example.com".into(),
+        registry_of,
+        own_path_api: false,
+        ..OwnPathInputs::default()
+    };
+    match derive_own_path(&inputs) {
+        OwnPath::Known { prefix, .. } => Ok(prefix.to_string()),
+        OwnPath::Unknown { reason, .. } => Err(reason),
+        OwnPath::Ask { .. } => Err("own registry path needs the API".to_string()),
+    }
+}
+
+/// `$CI_REGISTRY_IMAGE`'s skip text for an unknown own registry path.
+fn image_unknown(reason: &str) -> String {
+    format!(
+        ".gitlab-ci.yml:2 job build image: skip (unknown-value) $CI_REGISTRY_IMAGE cannot be computed here (own registry path unknown ({reason}))"
+    )
+}
+
+#[test]
+fn row13_computed_tail() {
+    check_with(
+        one("build:\n  image: $CI_REGISTRY_IMAGE\n"),
+        with_facts(&facts()),
+        &lines(&[
+            ".gitlab-ci.yml:2 job build image: skip (policy) the reference ends in $CI_REGISTRY_IMAGE (computed; nothing to edit)",
+        ]),
+    );
+}
+
+#[test]
+fn row14_run_time() {
+    check_with(
+        one(
+            "variables:\n  APP_VERSION: \"1.0\"\nbuild:\n  image: r.example.com/app:$APP_VERSION-$CI_COMMIT_TAG\n",
+        ),
+        with_facts(&facts()),
+        &lines(&[
+            ".gitlab-ci.yml:4 job build image: skip (unknown-value) $CI_COMMIT_TAG is set at run time",
+        ]),
+    );
+}
+
+#[test]
+fn row15_undefined() {
+    check_with(
+        one("build:\n  image: r.example.com/app:$NOPE\n"),
+        with_facts(&facts()),
+        &[format!(
+            ".gitlab-ci.yml:2 job build image: skip (unknown-value) {}",
+            r15("NOPE")
+        )],
+    );
+}
+
+#[test]
+fn row67_registry_image_known() {
+    check_with(
+        one("build:\n  image: $CI_REGISTRY_IMAGE/app:1.2\n"),
+        with_facts(&facts()),
+        &lines(&[
+            ".gitlab-ci.yml:2 job build image: ok registry.example.com/group/proj/app:1.2 @ .gitlab-ci.yml:2",
+        ]),
+    );
+}
+
+#[test]
+fn row67_registry_image_unknown() {
+    let reason = "gitlab.example.com is not the primary GitLab host or bound in the global [hosts]";
+    check_with(
+        one("build:\n  image: $CI_REGISTRY_IMAGE/app:1.2\n"),
+        with_facts(&facts_with_image(Err(reason))),
+        &[image_unknown(reason)],
+    );
+}
+
+#[test]
+fn row85_own_path_api_off() {
+    let image = derived_image(None);
+    assert_eq!(image, Err("own-path-api = false".to_string()));
+    let f = Facts {
+        registry_image: Some(image),
+        ..facts()
+    };
+    check_with(
+        one("build:\n  image: $CI_REGISTRY_IMAGE/app:1.2\n"),
+        with_facts(&f),
+        &[image_unknown("own-path-api = false")],
+    );
+}
+
+#[test]
+fn row89_hosts_registry() {
+    let image = derived_image(Some("registry.example.com"));
+    assert_eq!(image, Ok("registry.example.com/group/proj".to_string()));
+    let f = Facts {
+        registry_image: Some(image),
+        ..facts()
+    };
+    check_with(
+        one("build:\n  image: $CI_REGISTRY_IMAGE/app:1.2\n"),
+        with_facts(&f),
+        &lines(&[
+            ".gitlab-ci.yml:2 job build image: ok registry.example.com/group/proj/app:1.2 @ .gitlab-ci.yml:2",
+        ]),
+    );
+}
+
+#[test]
+fn row90_ci_registry() {
+    check_with(
+        one("build:\n  image: $CI_REGISTRY/group/proj/app:1.2\n"),
+        with_facts(&facts_with_image(Ok(
+            "registry.example.com:5050/group/proj",
+        ))),
+        &lines(&[
+            ".gitlab-ci.yml:2 job build image: ok registry.example.com:5050/group/proj/app:1.2 @ .gitlab-ci.yml:2",
+        ]),
+    );
+}
+
+#[test]
+fn row90_ci_registry_unknown() {
+    check_with(
+        one("build:\n  image: $CI_REGISTRY/group/proj/app:1.2\n"),
+        with_facts(&facts_with_image(Err("own-path-api = false"))),
+        &lines(&[
+            ".gitlab-ci.yml:2 job build image: skip (unknown-value) $CI_REGISTRY cannot be computed here (self-managed registry host)",
+        ]),
     );
 }
