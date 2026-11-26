@@ -119,6 +119,8 @@ fn percent_var(s: &str, i: usize) -> Option<(Tok, usize)> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Binding {
     Def(DefId),
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T13
+    Raw(DefId),
     Unreadable(Skip),
 }
 
@@ -395,6 +397,20 @@ fn expand(
                         st.stack.push(name.to_string());
                         let parts = expand(defs.value(*id), true, scope, defs, env, st);
                         st.stack.pop();
+                        st.push(&mut out, Part::Var { def: *id, parts });
+                    }
+                    Some(Binding::Raw(id)) => {
+                        st.read.insert(*id);
+                        let v = defs.value(*id);
+                        let mut parts = Vec::new();
+                        st.push(
+                            &mut parts,
+                            Part::Literal {
+                                at: v.site.clone(),
+                                range: 0..v.value.len(),
+                                text: v.value.clone(),
+                            },
+                        );
                         st.push(&mut out, Part::Var { def: *id, parts });
                     }
                     Some(Binding::Unreadable(k)) => st.fail(k.clone()),
@@ -890,6 +906,47 @@ mod tests {
         assert_eq!(text("$-"), "unsupported expansion $-");
         assert_eq!(text("$[x]"), "unsupported expansion $[x]");
         assert_eq!(unsupported_text("$$").class, ReasonClass::Policy);
+    }
+
+    #[test]
+    fn compose_raw_is_literal() {
+        let config = parse_map("variables:\n  X: \"a%B%$C\"\nbuild:\n  image: r/$X\n");
+        let job = match config.get("build") {
+            Some(Value::Map(m)) => m.clone(),
+            other => panic!("build: {other:?}"),
+        };
+        let image = match job.get("image") {
+            Some(Value::Scalar(s)) => Rc::clone(s),
+            other => panic!("image: {other:?}"),
+        };
+        let (frozen, display) = ctx_none();
+        let cx = ScopeCtx {
+            frozen: &frozen,
+            display: &display,
+        };
+        let mut defs = Defs::default();
+        let x = match config.get("variables") {
+            Some(Value::Map(m)) => m.get("X").expect("X").clone(),
+            _ => unreachable!(),
+        };
+        let Binding::Def(id) = read_binding("X", &x, &mut defs, &cx) else {
+            panic!("X is a definition");
+        };
+        let scope = Scope {
+            vars: BTreeMap::from([("X".to_string(), Binding::Raw(id))]),
+            failed: None,
+        };
+        let computed = Computed::new();
+        let env = Env::new(&computed);
+        let c = compose(&image, &scope, &defs, &env).expect("composed");
+        assert_eq!(c.text(), "r/a%B%$C");
+        let whole = Part::Literal {
+            at: defs.value(id).site.clone(),
+            range: 0..6,
+            text: "a%B%$C".to_string(),
+        };
+        assert_eq!(c.parts[1], Part::Var { def: id, parts: vec![whole] });
+        assert_eq!(c.defs(), BTreeSet::from([id]));
     }
 
     #[test]
