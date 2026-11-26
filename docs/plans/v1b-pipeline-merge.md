@@ -194,7 +194,7 @@ Acceptance:
 
 ### Lane B — the merged-tree value, the lexer (`.worktrees/v1b-b`; ∥ A)
 
-- [ ] V1b.T6: `Value` from `yaml::tree`: scalars, maps, sequences (V §6.1 "keeps the Site of every scalar", §15; D297, D298; §F.3). In `pipeline/value.rs`:
+- [x] V1b.T6: `Value` from `yaml::tree`: scalars, maps, sequences (V §6.1 "keeps the Site of every scalar", §15; D297, D298; §F.3). In `pipeline/value.rs`:
   - `Value::{Scalar(Rc<Scalar>), Map(Rc<Map>), Seq(Rc<Vec<Value>>), Reference(Rc<Vec<String>>), Broken(Rc<Skip>), Opaque}`, `Scalar { site, value, style, null, top, doc }`, and `Map` (ordered, unique keys) with `get`, `insert` (a duplicate key keeps its first position and takes the last value, [G6]), `remove`, `iter`.
   - `pub(crate) fn file_value(file: FileId, text: &str, docs: &[Doc], index: usize) -> Option<Value>` converts `docs[index].root`.
   - `pub(crate) fn scalar(file: FileId, text: &str, s: &ScalarRef, comment_ok: bool) -> Rc<Scalar>`. `comment_ok(line)` = `LineIndex::line_end(line)` is `None` or lies in no scalar or alias span of any document (discover's rule, discover.rs l.274, via `Tree::scalars`/`Tree::aliases`). `null` = `Style::Plain` and the value is one of `""`, `~`, `null`, `Null`, `NULL`. `top` = the first `PathSeg::Key` of `s.path`.
