@@ -165,8 +165,6 @@ pub const NOT_VERBATIM: &str = "the value is not written verbatim";
 
 /// A leaf with its place in `text()` and the `text()` range of its
 /// innermost enclosing `Var` (`None` at top level).
-// `inner` is read from T13 on; the allow goes with T13.
-#[allow(dead_code)]
 struct Placed<'a> {
     at: Range<usize>,
     leaf: Leaf<'a>,
@@ -302,6 +300,24 @@ impl Composed {
             .ok_or_else(|| NOT_VERBATIM.to_string())?;
         let byte = verbatim.start + leaf_range.start + (range.start - owner.at.start);
         Ok((at.file, Splice::replace(byte, byte + range.len(), with)))
+    }
+
+    /// How the value is written (VD33), judged by its tail: a literal
+    /// tail, or one read through no definition, is `Literal`; a tail read
+    /// through definitions is `Variable` when the innermost one spans the
+    /// whole value, else `VariablePart`.
+    pub fn class(&self) -> Option<Class> {
+        let placed = self.placed();
+        let len = placed.last().map_or(0, |p| p.at.end);
+        let tail = placed.iter().rfind(|p| !p.at.is_empty())?;
+        let via_empty = match &tail.leaf {
+            Leaf::Literal { via, .. } | Leaf::Computed { via, .. } => via.is_empty(),
+        };
+        Some(match &tail.inner {
+            _ if via_empty => Class::Literal,
+            Some(inner) if inner.len() == len => Class::Variable,
+            _ => Class::VariablePart,
+        })
     }
 
     /// The leaves depth-first, each with its place in `text()`; `via`
@@ -533,6 +549,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn class_literal() {
+        // `$REG/app:1.2` with REG: reg
+        let c = composed(vec![var(1, vec![lit("reg")]), lit("/app:1.2")]);
+        assert_eq!(c.class(), Some(Class::Literal));
+        // A top-level computed tail is a literal too.
+        assert_eq!(
+            composed(vec![lit("r:"), computed("SHA")]).class(),
+            Some(Class::Literal)
+        );
+    }
+
+    #[test]
+    fn class_variable() {
+        // `image: $GO_IMAGE`
+        let c = composed(vec![var(1, vec![lit("go:1.22")])]);
+        assert_eq!(c.class(), Some(Class::Variable));
+    }
+
+    #[test]
+    fn class_variable_through_composition() {
+        // IMG: "$REG/app:1.2", read by `$IMG`
+        let c = composed(vec![var(
+            2,
+            vec![var(1, vec![lit("reg")]), lit("/app:1.2")],
+        )]);
+        assert_eq!(c.class(), Some(Class::Variable));
+    }
+
+    #[test]
+    fn class_variable_chain() {
+        // A: $B, B: reg/x:1, read by `$A`
+        let c = composed(vec![var(1, vec![var(2, vec![lit("reg/x:1")])])]);
+        assert_eq!(c.class(), Some(Class::Variable));
+    }
+
+    #[test]
+    fn class_variable_part() {
+        // `reg/x:$TAG`
+        let c = composed(vec![lit("reg/x:"), var(1, vec![lit("1")])]);
+        assert_eq!(c.class(), Some(Class::VariablePart));
+        // IMG: reg/x:$TAG, read by `$IMG`: the innermost def (TAG) decides.
+        let c = composed(vec![var(2, vec![lit("reg/x:"), var(1, vec![lit("1")])])]);
+        assert_eq!(c.class(), Some(Class::VariablePart));
+        // A computed tail inside a variable that is not the whole value.
+        let c = composed(vec![lit("r:"), var(1, vec![computed("SHA")])]);
+        assert_eq!(c.class(), Some(Class::VariablePart));
+    }
+
+    #[test]
+    fn class_none_when_empty() {
+        assert_eq!(Composed::default().class(), None);
+        assert_eq!(composed(vec![var(1, vec![lit("")])]).class(), None);
     }
 
     #[test]
