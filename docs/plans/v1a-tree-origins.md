@@ -362,7 +362,7 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
 
 ### Join — acceptance, final review, close-out (after merging v1a-a, v1a-b, v1a-c; GATE)
 
-- [ ] V1a.T21: acceptance sweep (§E): on merged `v1a`, run GATE, NIX, BUILDS, LEGS, V_GL, V_HELM, DRIFT, DRIFT0, SNAP0, SCAN0 and CARGO0. Re-plant every §E planted violation once at HEAD, see each red, and revert. Write a log with one line per row, `E<n>: <plant> -> red seen (<test>)`, to `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1a/acceptance.md` (not committed). Commit `--allow-empty` with the summary. Size 0.
+- [x] V1a.T21: acceptance sweep (§E): on merged `v1a`, run GATE, NIX, BUILDS, LEGS, V_GL, V_HELM, DRIFT, DRIFT0, SNAP0, SCAN0 and CARGO0. Re-plant every §E planted violation once at HEAD, see each red, and revert. Write a log with one line per row, `E<n>: <plant> -> red seen (<test>)`, to `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1a/acceptance.md` (not committed). Commit `--allow-empty` with the summary. Size 0.
   files: none · verify: the list above · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1a/acceptance.md` · depends: T8, T13, T20
 - [ ] V1a.T22: FINAL REVIEW (review card, Opus: `model: "anthropic/claude-opus-5-5"`): a whole-milestone review of `git diff "$B"..HEAD` against §A–§M and the checkpoint's findings. It checks:
   - scenario coverage §E (each check exists and failed on its plant, per acceptance.md);
