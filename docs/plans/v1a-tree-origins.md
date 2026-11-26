@@ -377,7 +377,7 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
 
   Output: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1a/final-review.md` (not committed). Findings become fix tasks before T23.
   files: none · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1a/final-review.md` · depends: T21
-- [ ] V1a.T23: spec close-out (§C; main Q1, Q2): main spec docs/superpowers/specs/2026-11-09-pin-toolkit-design.md:
+- [x] V1a.T23: spec close-out (§C; main Q1, Q2): main spec docs/superpowers/specs/2026-11-09-pin-toolkit-design.md:
   - The header Status line gains "V1a built (branch `v1a`, D280–D293; plan `docs/plans/v1a-tree-origins.md`)".
   - §12 gains rows D280–D293 from §C (columns as D279).
   - §6.3 gains, after its last "As built" note (plan review M4, orchestrator): "**As built (V1a, D284–D287, D291, D292):** per project, every routed file is read once before any resolution (VD43); on Unix one physical file under two names is one entry, read once. One pass per plugin in first-route order plans its files, then writes each one once; a later name of one file plans on the bytes an earlier name wrote. Rows and errors are merged in route order. Step 3's "per file, sequentially" and "Files run sequentially (T-D20)" now hold per plugin pass."
