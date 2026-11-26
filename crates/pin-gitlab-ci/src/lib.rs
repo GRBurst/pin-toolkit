@@ -1,9 +1,11 @@
 pub mod discover;
 mod helm_cmd;
 mod helm_oci;
+pub mod pipeline;
 mod policy;
 mod script;
 mod shell;
+pub mod vars;
 
 use std::path::Path;
 

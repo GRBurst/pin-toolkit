@@ -30,6 +30,39 @@ pub struct Site {
     pub comment_ok: bool,
 }
 
+impl Site {
+    /// The site of one scalar token (`span`, quotes included). `verbatim` =
+    /// the bytes inside the quotes when they equal `value` and the token is
+    /// one non-empty line.
+    pub fn new(
+        file: FileId,
+        text: &str,
+        line: usize,
+        span: Range<usize>,
+        value: &str,
+        comment_ok: bool,
+    ) -> Site {
+        let token = &text[span.clone()];
+        let quoted = token.len() >= 2
+            && (token.starts_with('"') && token.ends_with('"')
+                || token.starts_with('\'') && token.ends_with('\''));
+        let inner = if quoted {
+            span.start + 1..span.end - 1
+        } else {
+            span.clone()
+        };
+        let one_line = !token.is_empty() && !token.contains(['\n', '\r']);
+        let verbatim = (one_line && &text[inner.clone()] == value).then_some(inner);
+        Site {
+            file,
+            line,
+            span,
+            verbatim,
+            comment_ok,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DefId(pub u32);
 
@@ -688,6 +721,54 @@ mod tests {
             verbatim: None,
             comment_ok: false,
         }
+    }
+
+    /// `Site::new` for the first `token` of `text`, whose decoded value is `value`.
+    fn site_of(text: &str, token: &str, value: &str) -> Site {
+        let start = text.find(token).unwrap();
+        let line = text[..start].matches('\n').count();
+        Site::new(
+            FileId(0),
+            text,
+            line,
+            start..start + token.len(),
+            value,
+            true,
+        )
+    }
+
+    #[test]
+    fn site_new_plain() {
+        let at = site_of("a: alpine:3\n", "alpine:3", "alpine:3");
+        assert_eq!((at.span.clone(), at.verbatim), (3..11, Some(3..11)));
+        assert_eq!((at.file, at.line, at.comment_ok), (FileId(0), 0, true));
+    }
+
+    #[test]
+    fn site_new_quoted() {
+        let at = site_of("a: \"x:1\"\n", "\"x:1\"", "x:1");
+        assert_eq!((at.span.clone(), at.verbatim), (3..8, Some(4..7)));
+        let at = site_of("a: 'x:1'\n", "'x:1'", "x:1");
+        assert_eq!(at.verbatim, Some(4..7));
+        assert_eq!(site_of("a: 'it''s'\n", "'it''s'", "it's").verbatim, None);
+        assert_eq!(
+            site_of("a: \"a\\u0041\"\n", "\"a\\u0041\"", "aA").verbatim,
+            None
+        );
+    }
+
+    #[test]
+    fn site_new_multiline() {
+        let at = site_of("a: foo\n  bar\n", "foo\n  bar", "foo bar");
+        assert_eq!((at.line, at.verbatim), (0, None));
+        let at = site_of("a: \"foo\n  bar\"\n", "\"foo\n  bar\"", "foo bar");
+        assert_eq!(at.verbatim, None);
+    }
+
+    #[test]
+    fn site_new_implicit_null() {
+        let at = Site::new(FileId(0), "a:\n", 0, 2..2, "", true);
+        assert_eq!(at.verbatim, None);
     }
 
     #[test]

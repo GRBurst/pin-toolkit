@@ -144,7 +144,7 @@ Acceptance:
 
   The commit body carries the BASE run output (always once, then no twice), DRIFT at HEAD twice, the old and new snapshot line counts (`wc -l`), and the R3 equality of the support files, the five corpus fixtures and `Cargo.lock` (N1). Size: 0 production lines, ≈ 110 test lines.
   files: crates/pin-toolkit/tests/drift.rs, crates/pin-toolkit/tests/snapshots/drift__*.snap · forbidden: any `src/`, every other test and snapshot · verify: DRIFT (at HEAD) && `test -z "$(git diff --no-renames --name-only --diff-filter=MD "$B" -- '*.snap' | grep -v '^crates/pin-toolkit/tests/snapshots/drift__')"` && CARGO0 · check: `grep -q 'fn line_diff' crates/pin-toolkit/tests/drift.rs && grep -q 'fn apply_diff' crates/pin-toolkit/tests/drift.rs && grep -q 'fn line_diff_roundtrip' crates/pin-toolkit/tests/drift.rs && test ! -e crates/pin-toolkit/tests/snapshots/drift__check__human__v0.snap && test -e crates/pin-toolkit/tests/snapshots/drift__pin__json__v1_diff.snap && test "$(ls crates/pin-toolkit/tests/snapshots/drift__*.snap | wc -l)" -eq 13` · depends: T0
-- [ ] V1b.T2: `Site::new` and the module skeleton (V §5.2; D297, D314; §F.1). It adds `impl Site { pub fn new(file: FileId, text: &str, line: usize, span: Range<usize>, value: &str, comment_ok: bool) -> Site }` to origin.rs:
+- [x] V1b.T2: `Site::new` and the module skeleton (V §5.2; D297, D314; §F.1). It adds `impl Site { pub fn new(file: FileId, text: &str, line: usize, span: Range<usize>, value: &str, comment_ok: bool) -> Site }` to origin.rs:
   - `verbatim` = the inner range (without the quotes of a `'…'`/`"…"` token) when the token is one line (no `\n` or `\r`), non-empty, and `text[inner] == value`; else `None`.
 
   Skeleton for the lanes (D314):
