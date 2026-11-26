@@ -369,7 +369,7 @@ Acceptance:
 
   Stub: `Extended { config: config.clone(), errors: empty }`. Planted: the job merged first (bases win) → `extends_bases_in_order_job_wins` red; `> 11` instead of `> 10` ancestors → `extends_eleven_levels_ok_twelve_not` red. Size ≈ 45.
   files: crates/pin-gitlab-ci/src/pipeline/structure.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn extend_all(config: &Map) -> Extended' crates/pin-gitlab-ci/src/pipeline/structure.rs && grep -q 'pub(crate) fn jobs(config: &Map)' crates/pin-gitlab-ci/src/pipeline/structure.rs && grep -q 'fn extends_eleven_levels_ok_twelve_not' crates/pin-gitlab-ci/src/pipeline/structure.rs` · depends: Join 1
-- [ ] V1b.T16: `!reference` after `extends` (V §6.2 !reference; [G3], [G5]; D305; §F.7). `pub(crate) fn resolve_refs(config: &Map) -> Map`:
+- [x] V1b.T16: `!reference` after `extends` (V §6.2 !reference; [G3], [G5]; D305; §F.7). `pub(crate) fn resolve_refs(config: &Map) -> Map`:
   - every `Value::Reference(path)` is replaced by `config.dig(path)` of the **extended** config, resolved recursively;
   - an invalid path (empty, or not a flow or block sequence, L4; the item types are not checked, §J) → `Broken(!reference: [<p>] is not valid)`;
   - a dig that misses, meets a non-map or ends at null or `false` → `Broken(!reference: [<p>] not found)`;
