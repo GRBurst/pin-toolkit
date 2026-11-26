@@ -6,6 +6,7 @@
 // D314, test builds: the lane pieces stay unused until T25 (as `mod.rs`).
 #![cfg_attr(test, allow(dead_code))]
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use pin_core::origin::{FileId, Site, Skip};
@@ -72,13 +73,17 @@ pub(crate) fn file_value(file: FileId, text: &str, docs: &[Doc], index: usize) -
         tokens.extend(root.scalars().into_iter().map(|s| s.span.clone()));
         tokens.extend(root.aliases().into_iter().map(|(_, span)| span));
     }
-    let cx = Ctx {
+    let doc = docs.get(index)?;
+    let mut cx = Ctx {
         file,
         text,
+        doc,
         lines: LineIndex::new(text),
         tokens,
+        memo: HashMap::new(),
+        busy: Vec::new(),
     };
-    docs.get(index)?.root.as_ref().map(|t| cx.value(t))
+    doc.root.as_ref().map(|t| cx.value(t))
 }
 
 /// The one YAML → `Map` test helper (L8).
@@ -92,12 +97,16 @@ pub(crate) fn parse_map(text: &str) -> Map {
 }
 
 /// The per-file state of a build: the text, its line ends and every scalar
-/// and alias span of the file (discover's `comment_ok` rule, D297).
+/// and alias span of the file (discover's `comment_ok` rule, D297), and the
+/// anchors built so far (VD25: an alias shares its anchor's `Rc`).
 struct Ctx<'a> {
     file: FileId,
     text: &'a str,
+    doc: &'a Doc,
     lines: LineIndex,
     tokens: Vec<std::ops::Range<usize>>,
+    memo: HashMap<usize, Value>,
+    busy: Vec<usize>,
 }
 
 impl Ctx<'_> {
@@ -107,16 +116,21 @@ impl Ctx<'_> {
             .is_none_or(|end| !self.tokens.iter().any(|t| t.start < end && end < t.end))
     }
 
-    fn value(&self, t: &Tree) -> Value {
+    fn value(&mut self, t: &Tree) -> Value {
         match t {
             Tree::Scalar(s) => {
-                Value::Scalar(scalar(self.file, self.text, s, self.comment_ok(s.line)))
+                let comment_ok = self.comment_ok(s.line);
+                Value::Scalar(scalar(self.file, self.text, s, comment_ok))
             }
             Tree::Map { entries, .. } => {
                 let mut m = Map::default();
                 for e in entries {
+                    let v = self.value(&e.value);
+                    if e.is_merge() && merge_into(&mut m, &v) {
+                        continue;
+                    }
                     if let Some(k) = &e.key.text {
-                        m.insert(k.clone(), self.value(&e.value));
+                        m.insert(k.clone(), v);
                     }
                 }
                 Value::Map(Rc::new(m))
@@ -124,8 +138,57 @@ impl Ctx<'_> {
             Tree::Seq { items, .. } => {
                 Value::Seq(Rc::new(items.iter().map(|t| self.value(t)).collect()))
             }
-            Tree::Alias { .. } | Tree::Tagged { .. } => Value::Opaque,
+            Tree::Alias { anchor, .. } => self.anchor(*anchor),
+            Tree::Tagged { .. } => Value::Opaque,
         }
+    }
+
+    /// The value of the node carrying `anchor`, built once; an alias that is
+    /// still being built is `Opaque`.
+    fn anchor(&mut self, anchor: usize) -> Value {
+        if let Some(v) = self.memo.get(&anchor) {
+            return v.clone();
+        }
+        let doc = self.doc;
+        match doc.anchored(anchor) {
+            Some(target) if !self.busy.contains(&anchor) => {
+                self.busy.push(anchor);
+                let v = self.value(target);
+                self.busy.pop();
+                self.memo.insert(anchor, v.clone());
+                v
+            }
+            _ => Value::Opaque,
+        }
+    }
+}
+
+/// Psych's merge key (D299): a map overwrites the keys it names, in place;
+/// a sequence of maps lets the earlier item win. `false`: not a merge value,
+/// so the caller keeps `<<` as a literal key.
+fn merge_into(m: &mut Map, v: &Value) -> bool {
+    match v {
+        Value::Map(x) => {
+            for (k, w) in x.iter() {
+                m.insert(k.to_string(), w.clone());
+            }
+            true
+        }
+        Value::Seq(xs) => {
+            let mut h = Map::default();
+            for x in xs.iter().rev() {
+                if let Value::Map(x) = x {
+                    for (k, w) in x.iter() {
+                        h.insert(k.to_string(), w.clone());
+                    }
+                }
+            }
+            for (k, w) in h.iter() {
+                m.insert(k.to_string(), w.clone());
+            }
+            true
+        }
+        _ => false,
     }
 }
 
@@ -194,6 +257,39 @@ mod tests {
         assert!(scalar_at(&m, &["b"]).null);
         assert!(scalar_at(&m, &["c"]).null);
         assert!(!scalar_at(&m, &["d"]).null);
+    }
+
+    #[test]
+    fn alias_keeps_anchor_site() {
+        let text = ".d: &d\n  IMG: a:1\nj:\n  <<: *d\n";
+        let m = parse_map(text);
+        let s = scalar_at(&m, &["j", "IMG"]);
+        assert_eq!(s.site.line, 1);
+        assert_eq!(s.value, "a:1");
+    }
+
+    #[test]
+    fn merge_key_positional() {
+        let text = ".d: &d\n  IMG: y\nj:\n  IMG: x\n  <<: *d\nk:\n  <<: *d\n  IMG: x\n";
+        let m = parse_map(text);
+        assert_eq!(scalar_at(&m, &["j", "IMG"]).value, "y");
+        assert_eq!(scalar_at(&m, &["k", "IMG"]).value, "x");
+    }
+
+    #[test]
+    fn merge_key_sequence_first_wins() {
+        let text = "a: &a\n  K: 1\nb: &b\n  K: 2\nj:\n  <<: [*a, *b]\n";
+        let m = parse_map(text);
+        assert_eq!(scalar_at(&m, &["j", "K"]).value, "1");
+    }
+
+    #[test]
+    fn alias_shares_rc() {
+        let m = parse_map(".d: &d\n  K: 1\na: *d\nb: *d\n");
+        match (m.get("a"), m.get("b")) {
+            (Some(Value::Map(x)), Some(Value::Map(y))) => assert!(Rc::ptr_eq(x, y)),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

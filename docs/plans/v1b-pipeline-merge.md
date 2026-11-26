@@ -209,7 +209,7 @@ Acceptance:
 
   Stub: `None`. Planted: `insert` appends duplicates → `duplicate_key_last_value_first_position` red. Size ≈ 45.
   files: crates/pin-gitlab-ci/src/pipeline/value.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) enum Value' crates/pin-gitlab-ci/src/pipeline/value.rs && grep -q 'pub(crate) fn file_value(' crates/pin-gitlab-ci/src/pipeline/value.rs && grep -q 'fn duplicate_key_last_value_first_position' crates/pin-gitlab-ci/src/pipeline/value.rs` · depends: T2
-- [ ] V1b.T7: aliases and Psych merge keys (V §6.2 bullet 1, VD25; [G6]; D298, D299; §F.3).
+- [x] V1b.T7: aliases and Psych merge keys (V §6.2 bullet 1, VD25; [G6]; D298, D299; §F.3).
   - `Tree::Alias { anchor }` → the value of `doc.anchored(anchor)`, built once per anchor (memo `HashMap<usize, Value>`, `Rc`-shared). The scalars keep the anchor's sites (VD25). An alias that is still being built → `Value::Opaque`.
   - `Entry::is_merge` with value Alias→Map or Map: each (k, v) is `insert`ed and overwrites earlier keys (positional, `hash.merge!`). A sequence: `h = Map::new()`; items in reverse, each Map `insert`ed into `h`; then `h` merged as above. Any other value: a literal key `<<`.
 
