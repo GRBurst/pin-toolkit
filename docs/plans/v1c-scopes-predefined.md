@@ -141,7 +141,7 @@ All eight tasks (T3a–T6b, the L6 split) build `psych.rs` (§F.4) and test it w
   Stub: `time` returns `false`. Planted: the time-zone matcher without the 1-digit retry → `psych_times` (`+530`) red. Size ≈ 40.
   files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_times' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn time(t: &str) -> bool' crates/pin-gitlab-ci/src/psych.rs` · depends: T4a
 
-- [ ] V1c.T5a: Integers (VD28; D327; §F.4 `integer`). Psych's legacy integer pattern (binary, octal, decimal with `,`/`_`, hex, with an optional sign); decimal readings are rebuilt as text (any length), other bases through checked `u128` (overflow → As `a different integer`).
+- [x] V1c.T5a: Integers (VD28; D327; §F.4 `integer`). Psych's legacy integer pattern (binary, octal, decimal with `,`/`_`, hex, with an optional sign); decimal readings are rebuilt as text (any length), other bases through checked `u128` (overflow → As `a different integer`).
   RED (unit, psych.rs):
   - `psych_integers`: §G.3 group I, integer rows (`1`, `0`, `-1` Same; `+1` → `1`; `-0` → `0`; `01` → `1`; `007` → `7`; `010` → `8`; `0777` → `511`; `0b101` → `5`; `0b1_0` → `2`; `0x1F` → `31`; `-010` → `-8`; `-0x1F` → `-31`; `+0b1` → `1` (L2); `1_000`, `1,000` → `1000`; `123456789012345678901234567890` Same; `08`, `09`, `0b`, `0x`, `0xg`, `0o10`, `1__0`, `_1`, `1_` → Same).
   Stub: `integer` returns `None`. Planted: octal parsed as decimal → `psych_integers` (`010`) red; the sign dropped for non-decimal bases → `psych_integers` (`-010`) red. Size ≈ 40.
