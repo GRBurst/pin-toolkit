@@ -214,6 +214,18 @@ fn row08_reference_variable() {
 }
 
 #[test]
+fn row08_reference_after_extends() {
+    // The target `.b.variables` exists only after `extends`: GitLab resolves
+    // `!reference` after `extends` (D305), so the reference finds `.a`'s value.
+    check(
+        one(
+            ".a:\n  variables:\n    IMG: a:1\n.b:\n  extends: .a\nbuild:\n  variables:\n    IMG: !reference [.b, variables, IMG]\n  image: $IMG\n",
+        ),
+        &lines(&[".gitlab-ci.yml:9 job build image: ok a:1 @ .gitlab-ci.yml:3"]),
+    );
+}
+
+#[test]
 fn row09_anchor_merge_key() {
     check(
         one(".defaults: &d\n  variables:\n    IMG: alpine:3\nbuild:\n  <<: *d\n  image: $IMG\n"),
@@ -685,14 +697,21 @@ fn text_of(files: &MemFiles, rel: &str) -> String {
 
 /// P-claim (V §5.4): every fixture, walked as its own file, gives each
 /// `$`-bearing image or services target of `discover` a use at the same site.
+/// The inline input adds what the fixtures lack: hidden (dot) keys.
 #[test]
 fn claim_covers_every_dollar_target() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
     let mut checked = 0;
+    let mut inputs = vec![(
+        "inline-hidden.yml".to_string(),
+        "variables:\n  IMG: a:1\n.tpl:\n  image: $IMG\n  services:\n    - name: $IMG\njob:\n  script: [x]\n".to_string(),
+    )];
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let rel = path.file_name().unwrap().to_str().unwrap().to_string();
-        let text = std::fs::read_to_string(&path).unwrap();
+        inputs.push((rel, std::fs::read_to_string(&path).unwrap()));
+    }
+    for (rel, text) in inputs {
         let Ok(targets) = discover(&text) else {
             continue;
         };

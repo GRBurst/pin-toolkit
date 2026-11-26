@@ -732,7 +732,7 @@ For the T28 §14.1 entry:
 | row 5 | later include and root win | `row05_later_include_and_root_win` (T23); `nested_first_then_later_wins_then_root`, `include_order_permutations` (T13) | root merged first (V §10 plant) → red |
 | row 6 | `extends` chain | `row06_extends_chain` (T23); `extends_bases_in_order_job_wins` (T15) | bases win over the job → red |
 | row 7 | `variables: null` | `row07_variables_null_drops_base` (T23); `deep_merge_null_replaces_map` (T8) | null keeps base vars → red |
-| row 8 | `!reference` variable | `row08_reference_variable` (T23); `reference_after_extends` (T16) | resolve before extends → red |
+| row 8 | `!reference` variable | `row08_reference_variable` (T23); `reference_after_extends` (T16); `row08_reference_after_extends` (T27: the target exists only after `extends`) | resolve before extends → red |
 | row 9 | anchor, merge key | `row09_anchor_merge_key` (T23); `merge_key_positional` (T7) | YAML-spec precedence → red |
 | row 10 | `default: image` | `row10_default_image` (T23); `default_not_over_job_or_extends_key` (T17) | drop `apply_default` / overwrite job key → red |
 | row 11 | chain, tail at TAG | `row11_chain_tail` (T23); `compose_chain_tail` (T19) | `via` dropped or no recursion → red |
@@ -750,7 +750,7 @@ For the T28 §14.1 entry:
 | VD3/VD4 | roots: main unwalked, orphans, cycle lowest, children | `roots_order_and_kinds`, `child_pipeline_is_root` (T24); T14 unit tests | highest path → red |
 | VD12 | own scope | `hidden_template_own_scope`, `shadowed_include_site_own_scope` (T25) | no own-scope uses → red |
 | VD51 / D301 | external includes | `external_include_not_followed` (T24) | externals ignored → red |
-| P-claim | ∀ fixture f, ∀ `PinTarget::Image` t ∈ discover(f) with `'$' ∈ t.value`: ∃ u ∈ uses: (u.at.file, u.at.line, u.at.span.start) = (f, t.line, t.start) | `claim_covers_every_dollar_target` (T25) | skip hidden keys → red |
+| P-claim | ∀ fixture f, ∀ `PinTarget::Image` t ∈ discover(f) with `'$' ∈ t.value`: ∃ u ∈ uses: (u.at.file, u.at.line, u.at.span.start) = (f, t.line, t.start) | `claim_covers_every_dollar_target` (T25; T27 adds an inline input with a hidden key that no job extends) | skip hidden keys → red |
 | P-site | ∀ u ∈ uses with `Ok(c)`, ∀ `Part::Literal { at, range, text }` in c with `at.verbatim = Some(v)`: `src(at.file)[v][range] = text` | `literal_leaves_are_verbatim` (T25) | `Site::new` keeps quotes → red (also `site_new_quoted`, T2) |
 | P-order | ∀ permutation π of [a, b, c] each defining X: binding(X).file = last(π) | `include_order_permutations` (T13) | first wins → red |
 | P-glob | `include_glob` ≡ [G2] on the doc examples | `glob_star_stays_in_dir`, `glob_double_star` (T3) | `*` crosses `/` → red |
@@ -759,7 +759,7 @@ For the T28 §14.1 entry:
 | P-zero | output of `$B` ≡ BASE (compact harness) and V1b changes no binary path | DRIFT (T1 R7, every pin-core task, Joins, T26); WIRE0, SNAP0 | edit a `__v0` snapshot line → DRIFT red |
 | P-parity | both parity tests keep name and count | T5 before/after | `min_ok + 1` → red |
 | P-share | aliased subtrees stay `Rc`-shared through `!reference` resolution | `alias_shares_rc` (T7), `reference_memo_keeps_sharing` (T16) | no memo → red |
-| M2 | the memo keeps the hops | `extends_nesting_order_independent` (T15), `reference_nesting_order_independent` (T16), row28 bases-first (T23) | no `hops` in the memo → red |
+| M2 | the memo keeps the hops | `extends_nesting_order_independent` (T15), `reference_nesting_order_independent` (T16), `reference_memo_hit_rechecks_depth`, row28 bases-first (T23) | no `hops` in the memo → red (references; the `extends` part is an equivalent mutant, see below) |
 | M3 | glob drops its includer | `glob_skips_its_includer`, `explicit_self_include_is_cycle` (T12) | no drop → red |
 | M4 | forwarded names | `child_pipeline_is_root` (T24; the fixture reads no forwarded name) | VD19 precedence is V1d's test (D.3) |
 | M5 | trigger jobs | `trigger_job_takes_no_default` (T17), `trigger_job_has_no_uses` (T22) | apply to triggers → red |
@@ -774,7 +774,7 @@ For the T28 §14.1 entry:
 | §8 | VD3 pipeline case | `vd3_main_not_run` (T24) | main not rooted → red |
 | L12 | pin-gitlab-ci lib.rs | LIB0 (Invariants) | an extra `pub mod` → red |
 
-- [ ] every planted violation above seen red (T26 re-plants all of them).
+- [x] every planted violation above seen red (T26 re-plants all of them). Note (T27): T26 saw 49 of 55 runs red. row01 and row02 went red through their alternative plants (T26). row08 and P-claim went red after T27 added `row08_reference_after_extends` and the hidden-key input of `claim_covers_every_dollar_target`; M2's reference part went red through `reference_memo_hit_rechecks_depth`, which T26's check did not name. M2's `extends` part (hops 0 in the `extends` memo) is an equivalent mutant: `hops` are computed fresh before the memo is read, so the caller's own check (`ancestors + hops(caller) > 11`, with `hops(caller) > hops(base)`) fails before a deeper memo hit could; a base with hops above the limit is never memoised. M4 has no plant (VD19 is V1d's). Log: `acceptance.md` §4.
 
 ### F. Snippets
 
