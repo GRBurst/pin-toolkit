@@ -553,7 +553,7 @@ Acceptance:
   files: none · verify: all of the above · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/acceptance.md` · depends: T25
 - [ ] V1b.T27: FINAL REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). The whole diff `$B..HEAD` is read against the V spec rows of V1b, D294–D314, §C.1 and §E. The reviewer also re-derives two §G.2 rows by hand from GitLab's docs. Output: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/final-review.md` (not committed). Fixes go into `V1b.T27 fix: <ids>` commits.
   files: none · verify: — · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/final-review.md` · depends: T26
-- [ ] V1b.T28: spec close-out. Main spec `docs/superpowers/specs/2026-11-09-pin-toolkit-design.md`:
+- [x] V1b.T28: spec close-out. Main spec `docs/superpowers/specs/2026-11-09-pin-toolkit-design.md`:
   - the Status line gets "V1b built (branch `v1b`, D294–D314; plan `docs/plans/v1b-pipeline-merge.md`)";
   - §12 gets rows D294–D314 (columns as D293's), with review amendments as `Dnnn amended:` rows;
   - §14.1 gets a **V1b close-out** entry with the carry-overs of §D.3: V1c's extension points, V1d's FS `ProjectFiles`/wiring/claiming/occurrences, V1e-1's `external` and the D301 replacement, and the accepted residuals of §J and §K;
