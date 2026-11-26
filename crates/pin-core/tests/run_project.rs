@@ -382,7 +382,8 @@ async fn project_without_routes() {
 }
 
 /// Text-aware fake (§G.4): one target per line that starts with `{key}: `,
-/// in (line, start) order. `resolve` logs `{id}:{display}` (and, with
+/// in (line, start) order (`named`: one target, the line whose key is the
+/// file's stem, so each name of an aliased file pins its own line). `resolve` logs `{id}:{display}` (and, with
 /// `yields`, `done {id}:{display}` after one `yield_now`), then runs
 /// `hook(display)`. A value that ends with `@pinned` is `ok`; any other
 /// value is pinned by inserting `@pinned` at its end.
@@ -390,6 +391,7 @@ struct Lines {
     id: &'static str,
     key: &'static str,
     log: Log,
+    named: bool,
     yields: bool,
     hook: Option<Hook>,
 }
@@ -403,6 +405,7 @@ fn lines(id: &'static str, key: &'static str, log: &Log) -> Lines {
         id,
         key,
         log: log.clone(),
+        named: false,
         yields: false,
         hook: None,
     }
@@ -421,13 +424,12 @@ impl Plugin for Lines {
     /// (line, value start, value end).
     type Target = (usize, usize, usize);
 
-    fn scan(
-        &self,
-        _path: &Path,
-        text: &str,
-        _on: &KindSet,
-    ) -> Result<Vec<Self::Target>, ScanError> {
-        let prefix = format!("{}: ", self.key);
+    fn scan(&self, path: &Path, text: &str, _on: &KindSet) -> Result<Vec<Self::Target>, ScanError> {
+        let key = match (self.named, path.file_stem().and_then(|s| s.to_str())) {
+            (true, Some(stem)) => stem,
+            _ => self.key,
+        };
+        let prefix = format!("{key}: ");
         let mut at = 0;
         let mut targets = Vec::new();
         for (line, l) in text.split_inclusive('\n').enumerate() {
@@ -754,4 +756,345 @@ async fn alias_dry_run_plans_on_disk_bytes() {
     );
     assert_eq!(read(&dir, "a.yml"), "image: a\n");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The legacy `run` is the oracle of `run_project` (D287): over a table of
+/// route lists, the whole `Report` and every file's bytes are equal.
+#[cfg(feature = "test-support")]
+mod oracle {
+    use super::*;
+    use pin_core::report::Report;
+    use pin_core::run::run;
+
+    /// One route list over a fresh twin of `files`. Plugin keys: `fa`, `fb`
+    /// (the `Lines` fakes on `image` and `chart`), `fn` (`Lines`, one line
+    /// per name), `p1` (pins), `up` (updates), `ov` (overlapping edits),
+    /// `iv` (an invalid edit), `pe` (a parse error).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    struct Case {
+        name: &'static str,
+        files: &'static [(&'static str, &'static [u8])],
+        /// (name, target, hard link): a second name of a file (D291).
+        links: &'static [(&'static str, &'static str, bool)],
+        perms: &'static [(&'static str, u32)],
+        /// (plugin key, file): the display path is the file's name.
+        routes: &'static [(&'static str, &'static str)],
+        /// A write error is expected: the case runs under {write} only, and
+        /// not when the first read-only file is writable (root).
+        write_error: bool,
+    }
+
+    fn case(
+        name: &'static str,
+        files: &'static [(&'static str, &'static [u8])],
+        routes: &'static [(&'static str, &'static str)],
+    ) -> Case {
+        Case {
+            name,
+            files,
+            links: &[],
+            perms: &[],
+            routes,
+            write_error: false,
+        }
+    }
+
+    fn updated() -> Finding {
+        Finding {
+            status: Status::Updated,
+            new: Some("newer".into()),
+            edits: vec![Splice::replace(7, 15, "newer")],
+            ..pinned(None)
+        }
+    }
+
+    fn plugin(key: &str, log: &Log) -> Box<dyn DynPlugin> {
+        let edit = |line, start, end| Finding {
+            line,
+            edits: vec![Splice::replace(start, end, "zz")],
+            ..pinned(None)
+        };
+        match key {
+            "fa" => Box::new(lines("fa", "image", log)),
+            "fb" => Box::new(lines("fb", "chart", log)),
+            "fn" => Box::new(Lines {
+                named: true,
+                ..lines("fn", "image", log)
+            }),
+            "p1" => Box::new(fake("p1", vec![pinned(None)])),
+            "up" => Box::new(fake("up", vec![updated()])),
+            "ov" => Box::new(fake("ov", vec![edit(0, 7, 15), edit(1, 10, 12)])),
+            "iv" => Box::new(fake("iv", vec![edit(0, 100, 200)])),
+            "pe" => Box::new(Fake {
+                id: "pe",
+                findings: vec![],
+                scan_error: Some(ScanError {
+                    line: Some(2),
+                    msg: "invalid YAML: x".into(),
+                }),
+            }),
+            _ => unreachable!("plugin key {key}"),
+        }
+    }
+
+    /// The bytes of every named file (`None`: unreadable or missing).
+    type Bytes = Vec<Option<Vec<u8>>>;
+
+    /// Builds the case in a fresh scratch dir, runs one driver over it and
+    /// returns what it produced: the report, the files' bytes and the sorted
+    /// resolve log.
+    async fn drive(
+        c: &Case,
+        tag: &str,
+        o: RunOptions,
+        legacy: bool,
+    ) -> (Report, Bytes, Vec<String>) {
+        let dir = scratch(&format!("oracle-{}-{tag}", c.name), &[]);
+        for (name, bytes) in c.files {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for (name, target, hard) in c.links {
+                let (to, from) = (dir.join(name), dir.join(target));
+                if *hard {
+                    std::fs::hard_link(from, to).unwrap();
+                } else {
+                    std::os::unix::fs::symlink(target, to).unwrap();
+                }
+            }
+            for (name, mode) in c.perms {
+                let perms = std::fs::Permissions::from_mode(*mode);
+                std::fs::set_permissions(dir.join(name), perms).unwrap();
+            }
+        }
+        let log = log();
+        let mut plugins: Vec<(&str, Box<dyn DynPlugin>)> = Vec::new();
+        for (key, _) in c.routes {
+            if !plugins.iter().any(|(k, _)| k == key) {
+                plugins.push((key, plugin(key, &log)));
+            }
+        }
+        let sel: Selection = KindSet::defaults(&KINDS).into();
+        let routes: Vec<_> = c
+            .routes
+            .iter()
+            .map(|(key, file)| {
+                let (_, p) = plugins.iter().find(|(k, _)| k == key).unwrap();
+                route(p.as_ref(), &sel, dir.join(file), file)
+            })
+            .collect();
+        let report = if legacy {
+            run(&routes, &ctx(), o).await
+        } else {
+            run_project(&routes, &ctx(), o).await
+        };
+        let names = c
+            .files
+            .iter()
+            .map(|f| f.0)
+            .chain(c.links.iter().map(|l| l.0));
+        let bytes = names.map(|n| std::fs::read(dir.join(n)).ok()).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut seen = entries(&log);
+        seen.sort();
+        (report, bytes, seen)
+    }
+
+    const TWO: &[u8] = b"image: a\nchart: b\n";
+    const TEXT_B: &[u8] = TEXT.as_bytes();
+
+    fn cases() -> Vec<Case> {
+        vec![
+            case(
+                "pinned-and-updated",
+                &[("x", TEXT_B), ("y", TEXT_B), ("z", TEXT_B)],
+                &[("p1", "x"), ("up", "y"), ("p1", "z")],
+            ),
+            case(
+                "grouped",
+                &[("x", TEXT_B), ("y", TEXT_B), ("z", TEXT_B)],
+                &[("p1", "x"), ("p1", "z"), ("up", "y")],
+            ),
+            case(
+                "read-error",
+                &[("x", TEXT_B), ("bad", b"image: \xff\n")],
+                &[("p1", "missing"), ("up", "bad"), ("p1", "x")],
+            ),
+            case(
+                "parse-error",
+                &[("x", TEXT_B), ("y", TEXT_B), ("z", TEXT_B)],
+                &[("pe", "x"), ("p1", "y"), ("pe", "z")],
+            ),
+            case(
+                "overlap",
+                &[("x", TEXT_B), ("y", TEXT_B)],
+                &[("ov", "x"), ("p1", "y")],
+            ),
+            case(
+                "invalid-edit",
+                &[("x", TEXT_B), ("y", TEXT_B)],
+                &[("iv", "x"), ("up", "y")],
+            ),
+            case(
+                "same-path-twice",
+                &[("x", TEXT_B), ("y", TEXT_B)],
+                &[("p1", "x"), ("up", "y"), ("up", "x")],
+            ),
+            case(
+                "lines-interleaved",
+                &[("x", TWO), ("y", TWO), ("z", TWO)],
+                &[("fa", "x"), ("fb", "y"), ("fa", "z"), ("fb", "x")],
+            ),
+        ]
+    }
+
+    /// Unix: a write error, and one file under several names (D291, D292;
+    /// the lists of T16a, the T17 review's L3 and §D.3).
+    #[cfg(unix)]
+    fn unix_cases() -> Vec<Case> {
+        const A: &[(&str, &[u8])] = &[("a.yml", b"image: a\n")];
+        const X: &[(&str, &[u8])] = &[("x.yml", TWO)];
+        const SYM: &[(&str, &str, bool)] = &[("link.yml", "a.yml", false)];
+        let alias = |name, links, routes| Case {
+            links,
+            ..case(name, A, routes)
+        };
+        vec![
+            Case {
+                perms: &[("ro", 0o444)],
+                write_error: true,
+                ..case(
+                    "write-error",
+                    &[("x", TEXT_B), ("ro", TEXT_B), ("z", TEXT_B)],
+                    &[("p1", "x"), ("p1", "ro"), ("p1", "z")],
+                )
+            },
+            alias("symlink", SYM, &[("fa", "a.yml"), ("fa", "link.yml")]),
+            alias(
+                "hard-link",
+                &[("link.yml", "a.yml", true)],
+                &[("fa", "a.yml"), ("fa", "link.yml")],
+            ),
+            alias("link-first", SYM, &[("fa", "link.yml"), ("fa", "a.yml")]),
+            Case {
+                links: &[("link.yml", "x.yml", false)],
+                ..case("cross-plugin", X, &[("fa", "x.yml"), ("fb", "link.yml")])
+            },
+            Case {
+                links: &[("link.yml", "x.yml", false)],
+                files: &[("w.yml", b"image: w\n"), ("x.yml", TWO)],
+                ..case(
+                    "cross-plugin-pass-order",
+                    X,
+                    &[("fa", "w.yml"), ("fb", "x.yml"), ("fa", "link.yml")],
+                )
+            },
+            // Round k >= 2 (T17 review L3): three names of one file.
+            alias(
+                "three-names",
+                &[("l1.yml", "a.yml", false), ("l2.yml", "a.yml", true)],
+                &[("fa", "a.yml"), ("fa", "l1.yml"), ("fa", "l2.yml")],
+            ),
+            // Each name pins its own line: a name that planned on stale
+            // bytes would erase an earlier name's pin.
+            Case {
+                files: &[("a.yml", b"a: 1\nl1: 2\nl2: 3\n")],
+                links: &[("l1.yml", "a.yml", false), ("l2.yml", "a.yml", true)],
+                ..case(
+                    "three-names-own-lines",
+                    A,
+                    &[("fn", "a.yml"), ("fn", "l1.yml"), ("fn", "l2.yml")],
+                )
+            },
+            // §D.3: a symlink and a hard link of one file, two plugins.
+            Case {
+                links: &[("l.yml", "a.yml", false), ("m.yml", "a.yml", true)],
+                files: &[("a.yml", TWO)],
+                ..case(
+                    "d3",
+                    A,
+                    &[("fa", "a.yml"), ("fa", "l.yml"), ("fb", "m.yml")],
+                )
+            },
+            // A shared read error: one unreadable file under two plugins.
+            Case {
+                perms: &[("a.yml", 0o000)],
+                ..alias(
+                    "shared-read-error",
+                    SYM,
+                    &[("fa", "a.yml"), ("fb", "link.yml")],
+                )
+            },
+        ]
+    }
+
+    fn show(bytes: &Bytes) -> String {
+        let text =
+            |b: &Option<Vec<u8>>| b.as_ref().map(|b| String::from_utf8_lossy(b).into_owned());
+        format!("{:?}", bytes.iter().map(text).collect::<Vec<_>>())
+    }
+
+    #[tokio::test]
+    async fn project_matches_legacy_run() {
+        let mut all = cases();
+        #[cfg(unix)]
+        all.extend(unix_cases());
+        let (mut compared, mut failures) = (0, Vec::new());
+        for c in &all {
+            if c.write_error && !read_only_holds(c) {
+                continue; // root writes through 0o444: nothing to compare
+            }
+            let modes = [(false, false), (true, false), (false, true)];
+            for (dry_run, check) in modes.into_iter().take(if c.write_error { 1 } else { 3 }) {
+                let o = RunOptions {
+                    dry_run,
+                    check,
+                    ..opts()
+                };
+                let legacy = drive(c, "legacy", o, true).await;
+                let project = drive(c, "project", o, false).await;
+                let label = format!("{} (dry_run {dry_run}, check {check})", c.name);
+                let mut differ = |what: &str, project: String, legacy: String| {
+                    if project != legacy {
+                        failures.push(format!(
+                            "{what}: {label}\n  project: {project}\n  legacy:  {legacy}"
+                        ));
+                    }
+                };
+                differ(
+                    "report",
+                    format!("{:?}", project.0),
+                    format!("{:?}", legacy.0),
+                );
+                differ("bytes", show(&project.1), show(&legacy.1));
+                differ("resolve log", project.2.join(","), legacy.2.join(","));
+                compared += 1;
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert!(compared >= 3 * (all.len() - 1), "{compared} comparisons");
+    }
+
+    /// Whether the case's first read-only file really refuses a write.
+    fn read_only_holds(c: &Case) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = scratch(&format!("oracle-{}-probe", c.name), &[]);
+            let (name, mode) = c.perms[0];
+            std::fs::write(dir.join(name), "").unwrap();
+            let perms = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(dir.join(name), perms).unwrap();
+            let refused = std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join(name))
+                .is_err();
+            let _ = std::fs::remove_dir_all(&dir);
+            return refused;
+        }
+        #[allow(unreachable_code)]
+        false
+    }
 }

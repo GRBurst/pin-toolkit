@@ -2,6 +2,8 @@
 //! display path, per-file errors are recorded under the plugin and later
 //! files continue, follow-ups are collected once.
 
+#![cfg(feature = "test-support")]
+
 use std::path::{Path, PathBuf};
 
 use pin_core::edit::{Splice, apply};

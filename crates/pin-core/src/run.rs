@@ -1478,10 +1478,15 @@ pub struct Route<'a> {
     pub display: String,
 }
 
+/// Legacy per-route driver; the differential oracle of [`run_project`]
+/// (D287); deleted at V1d close-out.
+///
 /// One pass over `routes` (spec §6.3), sequentially in the given order:
 /// [`pin_file`] each; rows' `file` is the route's display path; a file
 /// error becomes an [`ErrorEntry`] under the route's plugin and the next
 /// file still runs. Every routed plugin has a report entry.
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn run(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
     let mut rows = Vec::new();
     let mut ran: Vec<&'static str> = Vec::new();
@@ -1571,19 +1576,22 @@ pub async fn run_project(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Repo
         }
     }
     let mut slots: Vec<Option<Result<Vec<Row>, FileError>>> = routes.iter().map(|_| None).collect();
+    let entry = |i: usize| file_of[i].0 as usize; // the table index of route i
     for id in &ran {
         for round in rounds(routes, &file_of, id) {
             let mut planned = Vec::new();
             for i in round {
                 let r = &routes[i];
-                let f = match &files[file_of[i].0 as usize].text {
+                let f = match &files[entry(i)].text {
                     Ok(t) => plan_file(r.plugin, ctx, &r.path, &r.display, t, r.sel, &o).await,
                     Err(e) => Err(e.clone()),
                 };
                 planned.push((i, f));
             }
             for (i, f) in planned {
-                let (r, k) = (&routes[i], file_of[i].0 as usize);
+                let (r, k) = (&routes[i], entry(i));
+                // `f` is `Ok` only for an `Ok` entry, so the default text of an
+                // `Err` entry is never planned on.
                 let text = files[k].text.as_deref().unwrap_or_default();
                 let out = f.and_then(|f| finish_file(r.plugin, &r.path, &r.display, text, f, &o));
                 slots[i] = Some(out.map(|(rows, written)| {
