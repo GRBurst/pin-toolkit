@@ -549,7 +549,7 @@ Acceptance:
 
 ### Join — acceptance, final review, close-out (on `v1b`)
 
-- [ ] V1b.T26: acceptance sweep (§E). Run GATE, NIX, BUILDS, LEGS, V_CORE, V_GL, V_HELM, DRIFT twice, DRIFT0, SNAP0, CARGO0, WIRE0, SCAN0 and DISC0. Re-plant every §E violation once, see it red, and revert it. Log each command with its last lines in `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/acceptance.md` (not committed). The commit is `--allow-empty` and its body is the summary table.
+- [x] V1b.T26: acceptance sweep (§E). Run GATE, NIX, BUILDS, LEGS, V_CORE, V_GL, V_HELM, DRIFT twice, DRIFT0, SNAP0, CARGO0, WIRE0, SCAN0 and DISC0. Re-plant every §E violation once, see it red, and revert it. Log each command with its last lines in `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/acceptance.md` (not committed). The commit is `--allow-empty` and its body is the summary table.
   files: none · verify: all of the above · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/acceptance.md` · depends: T25
 - [ ] V1b.T27: FINAL REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). The whole diff `$B..HEAD` is read against the V spec rows of V1b, D294–D314, §C.1 and §E. The reviewer also re-derives two §G.2 rows by hand from GitLab's docs. Output: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/final-review.md` (not committed). Fixes go into `V1b.T27 fix: <ids>` commits.
   files: none · verify: — · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/final-review.md` · depends: T26
