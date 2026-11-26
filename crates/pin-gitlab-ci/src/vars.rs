@@ -1,7 +1,7 @@
 //! The variable core of the pipeline model: the lexer, `Computed`, bindings,
 //! scopes and `compose` (V §6.3-§6.6; D294, D316).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -131,6 +131,9 @@ pub(crate) struct Defs {
     list: Vec<Definition>,
     values: Vec<Rc<Scalar>>,
     index: HashMap<(FileId, usize, String), DefId>,
+    /// N6: the sites (file, `span.start`) of frozen definitions (`add_with`).
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T18
+    frozen_sites: HashSet<(FileId, usize)>,
 }
 
 /// The two reader hooks of V1c (D294 (c)): the conditional freeze of a
@@ -169,29 +172,44 @@ pub(crate) fn def_scope(top: Option<&str>) -> String {
 }
 
 impl Defs {
+    /// The definition of `name` written at scalar `s` with an own frozen
+    /// reason (rows 23, 34; D326). The index is looked up first (H2), so the
+    /// frozen closure runs for a new definition, or for one still unfrozen.
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T13
+    fn add_with(&mut self, name: &str, s: &Rc<Scalar>, ctx: &ScopeCtx, own: Option<Skip>) -> DefId {
+        let key = (s.site.file, s.site.span.start, name.to_string());
+        let id = match self.index.get(&key) {
+            Some(&id) => {
+                let def = &mut self.list[id.0 as usize];
+                if def.frozen.is_none() {
+                    def.frozen = own.or_else(|| (ctx.frozen)(s, name));
+                }
+                id
+            }
+            None => {
+                let id = DefId(u32::try_from(self.list.len()).expect("fewer than 2^32 definitions"));
+                self.list.push(Definition {
+                    id,
+                    name: name.to_string(),
+                    at: s.site.clone(),
+                    scope: def_scope(s.top.as_deref()),
+                    frozen: own.or_else(|| (ctx.frozen)(s, name)),
+                });
+                self.values.push(Rc::clone(s));
+                self.index.insert(key, id);
+                id
+            }
+        };
+        if self.list[id.0 as usize].frozen.is_some() {
+            self.frozen_sites.insert((s.site.file, s.site.span.start));
+        }
+        id
+    }
+
     /// The definition of `name` written at scalar `s`, created on first
     /// read; a later freeze upgrades it (row 42).
     fn add(&mut self, name: &str, s: &Rc<Scalar>, ctx: &ScopeCtx) -> DefId {
-        let frozen = (ctx.frozen)(s, name);
-        let key = (s.site.file, s.site.span.start, name.to_string());
-        if let Some(&id) = self.index.get(&key) {
-            let def = &mut self.list[id.0 as usize];
-            if def.frozen.is_none() {
-                def.frozen = frozen;
-            }
-            return id;
-        }
-        let id = DefId(u32::try_from(self.list.len()).expect("fewer than 2^32 definitions"));
-        self.list.push(Definition {
-            id,
-            name: name.to_string(),
-            at: s.site.clone(),
-            scope: def_scope(s.top.as_deref()),
-            frozen,
-        });
-        self.values.push(Rc::clone(s));
-        self.index.insert(key, id);
-        id
+        self.add_with(name, s, ctx, None)
     }
 
     /// The scalar a definition reads.
@@ -702,6 +720,49 @@ mod tests {
         assert_eq!(def_scope(Some("stages")), "key stages");
         assert_eq!(def_scope(Some(".tpl")), "hidden job .tpl");
         assert_eq!(def_scope(Some("build")), "job build");
+    }
+
+    #[test]
+    fn add_with_own_reason() {
+        let config = parse_map("variables:\n  A: a\n");
+        let (frozen, display) = ctx_none();
+        let cx = ScopeCtx {
+            frozen: &frozen,
+            display: &display,
+        };
+        let a = match config.get("variables") {
+            Some(Value::Map(m)) => m.get("A").unwrap().clone(),
+            _ => unreachable!(),
+        };
+        let Value::Scalar(s) = &a else { unreachable!() };
+        let own = || Some(Skip::new(ReasonClass::Frozen, "o"));
+        let mut defs = Defs::default();
+        let id = defs.add_with("A", s, &cx, own());
+        assert_eq!(defs.list[id.0 as usize].frozen, own());
+        assert_eq!(defs.add("A", s, &cx), id);
+        assert_eq!(defs.list[id.0 as usize].frozen, own());
+    }
+
+    #[test]
+    fn add_with_own_beats_ctx() {
+        let config = parse_map("variables:\n  A: a\n");
+        let c = |_: &Scalar, _: &str| Some(Skip::new(ReasonClass::Frozen, "c"));
+        let display = |_: FileId| String::new();
+        let cx = ScopeCtx {
+            frozen: &c,
+            display: &display,
+        };
+        let a = match config.get("variables") {
+            Some(Value::Map(m)) => m.get("A").unwrap().clone(),
+            _ => unreachable!(),
+        };
+        let Value::Scalar(s) = &a else { unreachable!() };
+        let mut defs = Defs::default();
+        let id = defs.add_with("A", s, &cx, Some(Skip::new(ReasonClass::Frozen, "o")));
+        assert_eq!(defs.list[id.0 as usize].frozen.as_ref().map(|k| k.text.as_str()), Some("o"));
+        let mut plain = Defs::default();
+        let id = plain.add("A", s, &cx);
+        assert_eq!(plain.list[id.0 as usize].frozen.as_ref().map(|k| k.text.as_str()), Some("c"));
     }
 
     #[test]
