@@ -1,6 +1,4 @@
 //! Include-entry uses: component and project/ref scalars that contain `$`, with their sites (rows 37–39, N3, D332).
-// build-up: V1c.T27
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::HashSet;
 use std::rc::Rc;

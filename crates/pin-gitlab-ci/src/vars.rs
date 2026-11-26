@@ -504,7 +504,6 @@ pub(crate) fn compose(
 }
 
 /// `{project}@{ref}` (V §5.5, D332).
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T27
 pub(crate) fn compose_pair(
     project: &Scalar,
     reference: &Scalar,

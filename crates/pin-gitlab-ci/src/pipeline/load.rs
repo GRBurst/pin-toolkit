@@ -17,8 +17,8 @@ pub(crate) struct FileModel {
     pub id: FileId,
     pub rel: String,
     pub display: String,
-    // L6: read by V1c (run-time names) and V1d (FS claims), not by V1b.
-    #[allow(dead_code)] // V1c/V1d: the run-time and claim paths read it
+    // L6: read by V1d (run-time names, FS claims), not by V1b or V1c.
+    #[allow(dead_code)] // V1d: the run-time and claim paths read it
     pub in_run: bool,
     pub text: Arc<str>,
     pub docs: Vec<Doc>,

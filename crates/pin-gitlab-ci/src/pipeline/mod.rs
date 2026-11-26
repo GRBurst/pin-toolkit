@@ -22,9 +22,11 @@ use pin_core::report::{ReasonClass, Skip};
 use pin_core::yaml::Style;
 
 use crate::vars::{
-    Computed, Defs, Env, Scope, ScopeCtx, compose, def_scope, finish, global_bindings, job_scope,
-    tail_check,
+    Computed, Defs, Env, Scope, ScopeCtx, compose, compose_pair, def_scope, finish,
+    global_bindings, job_scope, tail_check,
 };
+use crate::{COMPONENT, INCLUDE};
+use entries::{EntryUse, entry_uses};
 use include::{normalize, render};
 use load::{FileModel, Loader};
 use merge::merge_pipeline;
@@ -80,6 +82,10 @@ impl Inputs {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Image,
+    /// A `component:` entry of an include (V1c, rows 37-38).
+    Component,
+    /// The `{project}@{ref}` of an include entry (V1c, row 39).
+    IncludeRef,
 }
 
 /// The pipelines of a project and the uses of the `.gitlab-ci.yml` pipeline.
@@ -350,6 +356,48 @@ fn uses_of(
             });
         }
     }
+    entry_uses_of(built, inputs, defs, project);
+}
+
+/// The include-entry uses of the pipeline (rows 37-39, D332): composed in the
+/// include sink, ungated (D301: the external include that makes the pipeline
+/// incomplete is the use itself). Each site gives one use: an anchored item
+/// inside a list and its aliases are separate nodes at one site.
+fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Project<Target>) {
+    let env = Env {
+        include: Some(&built.cfg),
+        ..Env::new(&inputs.computed)
+    };
+    let none = Scope::default();
+    let mut seen: BTreeSet<(FileId, usize)> = BTreeSet::new();
+    for cfg in built.models.iter().filter_map(|m| m.config.as_ref()) {
+        for e in entry_uses(cfg) {
+            let (kind, at, value, target) = match &e {
+                EntryUse::Component { s, .. } => {
+                    let value = compose(s, &none, defs, &env);
+                    (COMPONENT, s.site.clone(), value, Target::Component)
+                }
+                EntryUse::Project {
+                    project: p,
+                    reference: r,
+                } => {
+                    let value = compose_pair(p, r, &none, defs, &env);
+                    (INCLUDE, r.site.clone(), value, Target::IncludeRef)
+                }
+            };
+            if !seen.insert((at.file, at.span.start)) {
+                continue;
+            }
+            project.uses.push(Use {
+                kind,
+                at,
+                context: format!("key {}", e.top()),
+                value: settle(value, [None; 3], defs),
+                explicit: false,
+                target,
+            });
+        }
+    }
 }
 
 /// Row 34 (D328): a block scalar, or a scalar whose source token spans lines.
@@ -485,6 +533,94 @@ mod tests {
             let uses = uses(&text);
             assert!(uses[0].value.is_ok(), "{text}: {:?}", uses[0].value);
         }
+    }
+
+    fn entry_computed() -> Computed {
+        Computed::new()
+            .with("CI_SERVER_FQDN", Ok("gitlab.example.com".into()))
+            .with("CI_PROJECT_NAMESPACE", Ok("Group".into()))
+    }
+
+    /// The component and include-ref uses of `text`: `(target, line, text)`.
+    fn entry_use_rows(text: &str) -> Vec<(Target, usize, String)> {
+        let files = MemFiles::new().run(MAIN, text);
+        evaluate(&files, &Inputs::new(entry_computed()))
+            .project
+            .uses
+            .iter()
+            .filter(|u| u.target != Target::Image)
+            .map(|u| {
+                let text = u.value.as_ref().map(|c| c.text()).unwrap_or_default();
+                (u.target.clone(), u.at.line, text)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn entry_uses_built() {
+        let c = "gitlab.example.com/g/p/n@1.2.0".to_string();
+        let text = "component: $CI_SERVER_FQDN/g/p/n@1.2.0\ninclude:\n  - component: $CI_SERVER_FQDN/g/p/n@1.2.0\n";
+        assert_eq!(
+            entry_use_rows(text),
+            [(Target::Component, 0, c.clone()), (Target::Component, 2, c)]
+        );
+        let pair = "include:\n  - project: $CI_PROJECT_NAMESPACE/shared\n    ref: v1.2.3\n    file: ci.yml\n";
+        assert_eq!(
+            entry_use_rows(pair),
+            [(Target::IncludeRef, 2, "Group/shared@v1.2.3".to_string())]
+        );
+    }
+
+    #[test]
+    fn entry_uses_context_and_kind() {
+        let text = "include:\n  - component: $CI_SERVER_FQDN/g/p/n@1\n  - project: $CI_PROJECT_NAMESPACE/s\n    ref: v1\n";
+        let files = MemFiles::new().run(MAIN, text);
+        let ev = evaluate(&files, &Inputs::new(entry_computed()));
+        let got: Vec<_> = ev
+            .project
+            .uses
+            .iter()
+            .map(|u| (u.kind, u.context.as_str(), u.explicit))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("component", "key include", false),
+                ("include", "key include", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn entry_uses_not_gated() {
+        // Guard: the include that makes the pipeline incomplete is itself a use.
+        let text = "variables:\n  REG: r.example.com\n\
+            include:\n  - component: $CI_SERVER_FQDN/g/p/n@1.2.0\n\
+            job:\n  image: $REG/app:1\n  script: [x]\n";
+        let files = MemFiles::new().run(MAIN, text);
+        let ev = evaluate(&files, &Inputs::new(entry_computed()));
+        for u in &ev.project.uses {
+            match u.target {
+                Target::Image => {
+                    let f = u.value.as_ref().unwrap_err();
+                    assert!(f.reason.text.ends_with("is not followed in this version"));
+                }
+                _ => assert!(u.value.is_ok(), "{:?}", u.value),
+            }
+        }
+        assert_eq!(ev.project.uses.len(), 2);
+    }
+
+    #[test]
+    fn entry_uses_deduped_by_site() {
+        // Lane I dev 3: an anchored item inside the list is built apart from its
+        // aliases, so entry_uses gives several entries at one site; one use each.
+        let text = "include:\n  - &i\n    component: $CI_SERVER_FQDN/g/p/n@1\n  - *i\n  - *i\n  - &p\n    project: $CI_PROJECT_NAMESPACE/s\n    ref: v1\n  - *p\n";
+        let rows = entry_use_rows(text);
+        assert_eq!(
+            rows.iter().map(|r| (r.0.clone(), r.1)).collect::<Vec<_>>(),
+            [(Target::Component, 2), (Target::IncludeRef, 7)]
+        );
     }
 
     #[test]
