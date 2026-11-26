@@ -34,7 +34,7 @@ pub trait ProjectFiles {
     fn glob(&self, pattern: &str) -> Vec<String>;
 }
 
-/// GitLab's include-glob conversion ([G2]): `**/` matches zero or more
+/// GitLab's include-glob conversion (spec §C.1 G2): `**/` matches zero or more
 /// directories, `**` any run of characters, `*` any run within one directory.
 /// Every other character is literal.
 pub fn include_glob(pattern: &str) -> Regex {
