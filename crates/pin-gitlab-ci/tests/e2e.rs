@@ -331,6 +331,7 @@ fn row() -> Row {
         status: Status::Skipped,
         reason: Some("r".into()),
         reason_class: None,
+        var: None,
         follow_up: None,
         notice: Notice::Plain,
     }

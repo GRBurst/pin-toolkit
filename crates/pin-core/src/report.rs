@@ -70,6 +70,10 @@ pub struct Row {
     /// unresolved rows only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason_class: Option<ReasonClass>,
+    /// The variable keys of V §8 at the row's top level (D356); `None`
+    /// on every row until the pass groups uses (V1d-2).
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub var: Option<VarKeys>,
     /// How `reason` reaches a human (not in JSON): `Quiet` hides it in
     /// [`Report::render_human`].
     #[serde(skip)]
@@ -77,6 +81,27 @@ pub struct Row {
     /// The finding's follow-up note; collected into [`Report::follow_ups`].
     #[serde(skip)]
     pub follow_up: Option<String>,
+}
+
+/// One use of a group's variable (V §8): file as displayed, 1-based line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UseAt {
+    pub file: String,
+    pub line: usize,
+}
+
+/// The keys a row of a variable group or a resolve-anyway pin adds
+/// (V §8, V §5.9; D354, D356); absent or empty keys are omitted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VarKeys {
+    /// The group's variable; `None` on use-site rows (V §8), e.g. a
+    /// resolve-anyway pin (V §5.9).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variable: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<UseAt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resolved_anyway: Vec<&'static str>,
 }
 
 /// A per-file failure (read, parse, write): the file is not processed, the
@@ -587,6 +612,7 @@ mod tests {
                 status: Status::Pinned,
                 reason: None,
                 reason_class: None,
+                var: None,
                 follow_up: None,
                 notice: Notice::Plain,
             },
@@ -601,6 +627,7 @@ mod tests {
                 status: Status::Updated,
                 reason: None,
                 reason_class: None,
+                var: None,
                 follow_up: None,
                 notice: Notice::Plain,
             },
@@ -615,6 +642,7 @@ mod tests {
                 status: Status::Skipped,
                 reason: Some("registry not enabled: ghcr.io".into()),
                 reason_class: None,
+                var: None,
                 follow_up: None,
                 notice: Notice::Plain,
             },
@@ -643,6 +671,7 @@ mod tests {
             status: Status::Unresolved,
             reason: Some("bad \u{202e}ref".into()),
             reason_class: None,
+            var: None,
             follow_up: None,
             notice: Notice::Plain,
         }]);
@@ -693,6 +722,7 @@ mod tests {
             status: Status::Unresolved,
             reason: Some("boom".into()),
             reason_class: None,
+            var: None,
             follow_up: None,
             notice: Notice::Plain,
         }]);
@@ -712,6 +742,7 @@ mod tests {
         let pinned = |notice| Row {
             reason: Some("tag moved: why".into()),
             reason_class: None,
+            var: None,
             new: Some("new".into()),
             old: "old".into(),
             reference: "ref".into(),
@@ -758,6 +789,7 @@ mod tests {
             Row {
                 reason: Some("why".into()),
                 reason_class: None,
+                var: None,
                 ..row_of("a", Status::Skipped, None)
             },
         ];
@@ -852,9 +884,91 @@ mod tests {
             status,
             reason: None,
             reason_class: None,
+            var: None,
             follow_up: follow_up.map(String::from),
             notice: Notice::Plain,
         }
+    }
+
+    fn json_of(var: Option<VarKeys>) -> serde_json::Value {
+        let row = Row {
+            var,
+            ..row_of("p", Status::Pinned, None)
+        };
+        serde_json::to_value(&row).unwrap()
+    }
+
+    fn use_at(file: &str, line: usize) -> UseAt {
+        UseAt {
+            file: file.into(),
+            line,
+        }
+    }
+
+    /// V §8, D356: a group row carries `variable` and `uses` at the row's
+    /// top level; an empty `resolved_anyway` is absent.
+    #[test]
+    fn var_keys_serialize() {
+        let v = json_of(Some(VarKeys {
+            variable: Some("TAG".into()),
+            uses: vec![use_at("a.yml", 3), use_at("b.yml", 7)],
+            resolved_anyway: vec![],
+        }));
+        assert_eq!(v["variable"], "TAG");
+        assert_eq!(
+            v["uses"],
+            serde_json::json!([{"file": "a.yml", "line": 3}, {"file": "b.yml", "line": 7}])
+        );
+        assert!(v.get("resolved_anyway").is_none());
+        assert!(v.get("var").is_none());
+    }
+
+    /// Review M3 (V §8, V §5.9): a resolve-anyway pin is a use-site row,
+    /// with `resolved_anyway` and no `variable`.
+    #[test]
+    fn var_keys_resolved_anyway_only() {
+        let v = json_of(Some(VarKeys {
+            variable: None,
+            uses: vec![],
+            resolved_anyway: vec!["different-artifacts"],
+        }));
+        assert_eq!(
+            v["resolved_anyway"],
+            serde_json::json!(["different-artifacts"])
+        );
+        assert!(v.get("variable").is_none());
+        assert!(v.get("uses").is_none());
+    }
+
+    /// D356: absent and empty keys are omitted: the row's keys are those
+    /// of a row without variable keys.
+    #[test]
+    fn var_keys_omit_empty() {
+        let empty = json_of(Some(VarKeys {
+            variable: None,
+            uses: vec![],
+            resolved_anyway: vec![],
+        }));
+        assert_eq!(empty, json_of(None));
+    }
+
+    /// Guard (zero drift): `var: None` adds no key to a row.
+    #[test]
+    fn var_none_serializes_nothing() {
+        let keys: Vec<String> = json_of(None).as_object().unwrap().keys().cloned().collect();
+        assert_eq!(
+            keys,
+            [
+                "file",
+                "kind",
+                "line",
+                "new",
+                "old",
+                "plugin",
+                "reference",
+                "status"
+            ]
+        );
     }
 
     fn entry(file: &str) -> ErrorEntry {

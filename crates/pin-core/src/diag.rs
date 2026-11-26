@@ -283,6 +283,7 @@ mod tests {
             status,
             reason: class.map(|c| c.as_str().to_string()),
             reason_class: class,
+            var: None,
             follow_up: None,
             notice: crate::report::Notice::Plain,
         }

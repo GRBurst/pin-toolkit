@@ -950,6 +950,7 @@ mod swap_tests {
             status,
             reason: Some(reason.to_string()),
             reason_class: None,
+            var: None,
             notice: Default::default(),
             follow_up: None,
         }

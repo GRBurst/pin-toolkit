@@ -26,6 +26,7 @@ fn row(line: usize, old: &str, new: &str) -> Row {
         status: Status::Pinned,
         reason: None,
         reason_class: None,
+        var: None,
         follow_up: None,
         notice: Notice::Plain,
     }

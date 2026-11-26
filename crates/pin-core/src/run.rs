@@ -1792,6 +1792,7 @@ fn finish_file(
             status: f.status,
             reason: f.reason,
             reason_class: f.reason_class,
+            var: None,
             notice: f.notice,
             follow_up: f.follow_up,
         })
