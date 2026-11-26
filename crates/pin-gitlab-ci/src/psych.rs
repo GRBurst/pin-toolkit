@@ -16,8 +16,13 @@ enum Ruby {
 }
 
 pub(crate) fn read(text: &str) -> Reading {
-    if text.contains('\n') && text.chars().count() <= 5 {
-        return Reading::Unsure; // N1, D344
+    // Psych's `/\n/` branch: > 5 characters is the String (L1, T28), else Unsure (N1, D344).
+    if text.contains('\n') {
+        return if text.chars().count() <= 5 {
+            Reading::Unsure
+        } else {
+            Reading::Same
+        };
     }
     match ruby(text) {
         Ruby::Str => Reading::Same,
@@ -48,7 +53,8 @@ fn ruby(t: &str) -> Ruby {
         return Ruby::Text(symbol(t));
     }
     if let Some(i) = sexagesimal_int(t) {
-        return Ruby::Text(i.to_string());
+        // M1 (T28): past i128, Ruby's bignum prints another text (as `integer`).
+        return Ruby::Text(i.map_or("a different integer".into(), |i| i.to_string()));
     }
     if let Some(f) = sexagesimal_float(t).or_else(|| float(t)) {
         return Ruby::Text(ruby_float(f));
@@ -183,14 +189,16 @@ fn is_space(c: char) -> bool {
 
 /// /^[-+]?[0-9][0-9_]*(:[0-5]?[0-9]){1,2}$/; Σ to_i(part)·60^|e−2| (first part is hours: `1:20` = 4800).
 /// Ruby to_i: optional sign, digits with single '_' separators, stops elsewhere.
-fn sexagesimal_int(t: &str) -> Option<i128> {
+/// `Some(None)`: the shape matches but the value overflows i128 (checked, M1).
+fn sexagesimal_int(t: &str) -> Option<Option<i128>> {
     let (negative, hours, rest) = base60_split(t)?;
     let weights: &[i128] = if rest.len() == 1 { &[60] } else { &[60, 1] };
     // only the first part carries the sign (Ruby's to_i of "-1")
-    let first = ruby_to_i(hours).saturating_mul(3600);
-    let mut total = if negative { -first } else { first };
+    let first = ruby_to_i(hours).checked_mul(3600);
+    let mut total = if negative { first.map(|f| -f) } else { first };
     for (p, w) in rest.iter().zip(weights) {
-        total += p.parse::<i128>().ok()? * w;
+        let part = p.parse::<i128>().ok()? * w;
+        total = total.and_then(|t| t.checked_add(part));
     }
     Some(total)
 }
@@ -453,6 +461,13 @@ mod tests {
     }
 
     #[test]
+    fn psych_newline_long_is_string() {
+        // L1 (T28): Psych's `/\n/` branch returns the String for > 5 characters.
+        assert_eq!(read("2024-01-01\n10:00:00"), Reading::Same);
+        assert_eq!(read(":abc\ndef"), Reading::Same);
+    }
+
+    #[test]
     fn psych_dates() {
         for t in ["2024-01-01", "2024-1-1", "2024-02-30", "2024-00-00"] {
             assert_eq!(read(t), Reading::Rejected("date"), "{t}");
@@ -531,6 +546,14 @@ mod tests {
         for t in ["1:60", "1:2:3:4"] {
             assert_eq!(read(t), Reading::Same, "{t}");
         }
+    }
+
+    #[test]
+    fn psych_base60_overflow() {
+        // M1 (T28): 40 digits overflow i128; Ruby has bignums, so the text differs.
+        let t = format!("{}:59", "9".repeat(40));
+        assert_eq!(read(&t), as_("a different integer"));
+        assert_eq!(read(&format!("-{t}")), as_("a different integer"));
     }
 
     #[test]

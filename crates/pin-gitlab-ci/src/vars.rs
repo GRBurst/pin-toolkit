@@ -344,11 +344,16 @@ fn rule_bindings(rules: Option<&Value>, ctx: &ScopeCtx) -> Vec<(String, Binding)
         walk.list(items);
     }
     let mut names = BTreeSet::new();
+    let mut seen_vars = HashSet::new();
     let mut out = Vec::new();
     for rule in walk.maps {
+        // H1 (T28): a `variables:` map shared by rules adds no new name.
         let Some(Value::Map(vars)) = rule.get("variables") else {
             continue;
         };
+        if !seen_vars.insert(Rc::as_ptr(vars)) {
+            continue;
+        }
         for (name, v) in vars.iter() {
             #[cfg(test)]
             steps::tick();
@@ -405,6 +410,43 @@ fn matrix_bindings(parallel: Option<&Value>) -> Vec<(String, Binding)> {
         .collect()
 }
 
+/// The `rules:` and `matrix:` bindings of one pipeline by the address of the
+/// list (H1, T28; D342): jobs that share a list (an alias, `extends`) read it
+/// once. Each entry keeps its list alive, so an address is never reused.
+#[derive(Default)]
+pub(crate) struct ListMemo {
+    rules: HashMap<*const Vec<Value>, Listed>,
+    matrix: HashMap<*const Vec<Value>, Listed>,
+}
+
+/// A list kept alive, and the bindings it sets.
+type Listed = (Rc<Vec<Value>>, Vec<(String, Binding)>);
+
+impl ListMemo {
+    fn rules(&mut self, rules: Option<&Value>, ctx: &ScopeCtx) -> &[(String, Binding)] {
+        let Some(Value::Seq(list)) = rules else {
+            return &[];
+        };
+        let entry = self.rules.entry(Rc::as_ptr(list));
+        &entry
+            .or_insert_with(|| (Rc::clone(list), rule_bindings(rules, ctx)))
+            .1
+    }
+
+    fn matrix(&mut self, parallel: Option<&Value>) -> &[(String, Binding)] {
+        let Some(Value::Map(p)) = parallel else {
+            return &[];
+        };
+        let Some(Value::Seq(rows)) = p.get("matrix") else {
+            return &[];
+        };
+        let entry = self.matrix.entry(Rc::as_ptr(rows));
+        &entry
+            .or_insert_with(|| (Rc::clone(rows), matrix_bindings(parallel)))
+            .1
+    }
+}
+
 /// The top-level `variables:` of `config` (§6.3 step 2, L5).
 pub(crate) fn global_bindings(config: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> Globals {
     let mut globals = match config.get("variables") {
@@ -436,6 +478,7 @@ pub(crate) fn job_scope(
     global: &Globals,
     defs: &mut Defs,
     ctx: &ScopeCtx,
+    lists: &mut ListMemo,
 ) -> Scope {
     let mut scope = Scope {
         vars: match inherit(job, "variables") {
@@ -457,8 +500,12 @@ pub(crate) fn job_scope(
     }
     // Matrix values override the job's variables; `rules:variables` win over
     // everything (D324, D325).
-    scope.vars.extend(matrix_bindings(job.get("parallel")));
-    scope.vars.extend(rule_bindings(job.get("rules"), ctx));
+    scope
+        .vars
+        .extend(lists.matrix(job.get("parallel")).iter().cloned());
+    scope
+        .vars
+        .extend(lists.rules(job.get("rules"), ctx).iter().cloned());
     let written_empty = matches!(
         written.and_then(|w| w.get("variables")),
         Some(Value::Map(m)) if m.iter().next().is_none()
@@ -559,9 +606,9 @@ impl State {
         self.first.get_or_insert(skip);
     }
 
-    /// Adds a part to `out`, counted against the budget (D316).
+    /// Adds a part to `out`, its text bytes counted against the budget (D316;
+    /// the parts are counted per token in `expand`).
     fn push(&mut self, out: &mut Vec<Part>, part: Part) {
-        self.parts += 1;
         self.bytes += match &part {
             Part::Literal { text, .. } => text.len(),
             Part::Computed { value, .. } => value.len(),
@@ -571,8 +618,8 @@ impl State {
     }
 }
 
-/// The expansion budget (D316): the parts and text bytes one composition
-/// may build, a hostile-input cap (GitLab's `check_expanded_size!`).
+/// The expansion budget (D316): the tokens and text bytes one composition
+/// may read, a hostile-input cap (GitLab's `check_expanded_size!`).
 const MAX_PARTS: usize = 10_000;
 const MAX_BYTES: usize = 64 * 1024;
 
@@ -587,12 +634,20 @@ fn expand(
 ) -> Vec<Part> {
     let mut out = Vec::new();
     for tok in lex(&s.value, percent) {
+        #[cfg(test)]
+        steps::tick();
         if st.parts > MAX_PARTS || st.bytes > MAX_BYTES {
             st.fail(Skip::new(
                 ReasonClass::UnknownValue,
                 "variable expansion too large",
             ));
             break;
+        }
+        // M2 (T28): every token is charged, also one that builds nothing (`$$`,
+        // a failing name): one part, and the bytes a literal's push does not count.
+        st.parts += 1;
+        if let Tok::Var { all: r, .. } | Tok::Unsupported(r) = &tok {
+            st.bytes += r.len();
         }
         match tok {
             Tok::Lit(range) => st.push(
@@ -867,7 +922,15 @@ mod tests {
         };
         let mut defs = Defs::default();
         let globals = global_bindings(&config, &mut defs, &cx);
-        let scope = job_scope(job, Some(&job_map), &job_map, &globals, &mut defs, &cx);
+        let scope = job_scope(
+            job,
+            Some(&job_map),
+            &job_map,
+            &globals,
+            &mut defs,
+            &cx,
+            &mut ListMemo::default(),
+        );
         (globals, scope, defs)
     }
 
@@ -1233,6 +1296,34 @@ mod tests {
     }
 
     #[test]
+    fn rule_bindings_shared_variables_linear() {
+        // H1 (T28): k distinct rules share one `variables: *v` map: it is read once.
+        let (k, v) = (100, 100);
+        let names: Vec<String> = (0..v).map(|i| format!("A{i}: '1'")).collect();
+        let rules: Vec<String> = (0..k)
+            .map(|i| format!("{{if: x{i}, variables: *v}}"))
+            .collect();
+        let text = format!(
+            ".v: &v {{{}}}\nbuild:\n  rules: [{}]\n",
+            names.join(", "),
+            rules.join(", ")
+        );
+        let config = parse_map(&text);
+        let job = match config.get("build") {
+            Some(Value::Map(m)) => m.clone(),
+            other => panic!("{other:?}"),
+        };
+        let (frozen, display) = ctx_none();
+        let cx = ScopeCtx {
+            frozen: &frozen,
+            display: &display,
+        };
+        steps::budget(20 * (k + v));
+        let got = rule_bindings(job.get("rules"), &cx);
+        assert_eq!(got.len(), v);
+    }
+
+    #[test]
     fn matrix_names() {
         let text = "build:\n  parallel: {matrix: [{GO: [\"1.25\", \"1.26\"]}, {GO: \"1.24\", OS: [a, b]}]}\n  image: x\n";
         let (_, scope, _) = scope_of(text, "build");
@@ -1428,7 +1519,15 @@ mod tests {
         };
         let mut defs = Defs::default();
         let globals = global_bindings(&config, &mut defs, &cx);
-        let scope = job_scope("build", Some(&job), &job, &globals, &mut defs, &cx);
+        let scope = job_scope(
+            "build",
+            Some(&job),
+            &job,
+            &globals,
+            &mut defs,
+            &cx,
+            &mut ListMemo::default(),
+        );
         let computed = Computed::new().with("CI_REGISTRY_IMAGE", Ok("reg.io/g/p".to_string()));
         let env = Env::new(&computed);
         (compose(&image, &scope, &defs, &env), defs)
@@ -1579,7 +1678,15 @@ mod tests {
         };
         let mut defs = Defs::default();
         let globals = global_bindings(&config, &mut defs, &cx);
-        let scope = job_scope("build", Some(&job), &job, &globals, &mut defs, &cx);
+        let scope = job_scope(
+            "build",
+            Some(&job),
+            &job,
+            &globals,
+            &mut defs,
+            &cx,
+            &mut ListMemo::default(),
+        );
         let mut env = Env::new(computed);
         env.orphan = orphan;
         (compose(&image, &scope, &defs, &env), defs)
@@ -1846,6 +1953,33 @@ mod tests {
         assert_eq!(reason_of(&doubling(16)), too_large);
         assert_eq!(reason_of(&doubling(40)), too_large);
         assert!(use_of(&doubling(11), &Computed::new(), None).0.is_ok());
+    }
+
+    #[test]
+    fn compose_unsupported_fanout_linear() {
+        // M2 (T28): `$$` and failing names build no part, but each token is charged
+        // against D316's budget (parts and bytes), so 80 KB cannot cost n².
+        let n = 20_000;
+        let text = format!(
+            "variables:\n  X: \"{}\"\n  Y: \"{}\"\nbuild:\n  image: $Y\n",
+            "$$".repeat(n),
+            "$X".repeat(n)
+        );
+        steps::budget(2 * MAX_PARTS);
+        assert_eq!(
+            reason_of(&text),
+            Skip::new(ReasonClass::Policy, "$$ escape (not modelled)")
+        );
+        // one long failing token, read 10 000 times
+        let text = format!(
+            "variables:\n  X: \"${}\"\n  Y: \"{}\"\nbuild:\n  image: $Y\n",
+            "A".repeat(40_000),
+            "$X".repeat(10_000)
+        );
+        steps::budget(100);
+        assert!(reason_of(&text).text.ends_with(
+            "is not defined in the CI files (a settings, group, instance or run-time variable)"
+        ));
     }
 
     #[test]

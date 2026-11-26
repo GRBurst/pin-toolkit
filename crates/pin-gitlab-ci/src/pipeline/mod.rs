@@ -22,7 +22,7 @@ use pin_core::report::{ReasonClass, Skip};
 use pin_core::yaml::Style;
 
 use crate::vars::{
-    Computed, Defs, Env, Scope, ScopeCtx, compose, compose_pair, def_scope, finish,
+    Computed, Defs, Env, ListMemo, Scope, ScopeCtx, compose, compose_pair, def_scope, finish,
     global_bindings, job_scope, tail_check,
 };
 use crate::{COMPONENT, INCLUDE};
@@ -280,11 +280,13 @@ fn uses_of(
     let mut covered: BTreeSet<(FileId, usize)> = BTreeSet::new();
     // H2 (D342): one `job_scope` per job, shared with the job's own-scope targets.
     let mut memo: BTreeMap<String, Scope> = BTreeMap::new();
+    // H1 (T28, D342): the `rules:` and `matrix:` bindings once per shared list.
+    let mut lists = ListMemo::default();
     for (name, job) in jobs(&built.cfg) {
         let written = written_of(built, name);
         let scope = memo
             .entry(name.to_string())
-            .or_insert_with(|| job_scope(name, written, job, &global, defs, &ctx));
+            .or_insert_with(|| job_scope(name, written, job, &global, defs, &ctx, &mut lists));
         for (target_kind, s) in job_targets(job) {
             covered.insert((s.site.file, s.site.span.start));
             project.uses.push(Use {
@@ -318,11 +320,12 @@ fn uses_of(
                             _ => &empty,
                         };
                         memo.entry(k.to_string()).or_insert_with(|| {
-                            job_scope(k, written_of(built, k), job, &global, defs, &ctx)
+                            let written = written_of(built, k);
+                            job_scope(k, written, job, &global, defs, &ctx, &mut lists)
                         })
                     }
                     _ => {
-                        owned = job_scope("", None, &empty, &global, defs, &ctx);
+                        owned = job_scope("", None, &empty, &global, defs, &ctx, &mut lists);
                         &owned
                     }
                 };
@@ -361,17 +364,32 @@ fn uses_of(
 
 /// The include-entry uses of the pipeline (rows 37-39, D332): composed in the
 /// include sink, ungated (D301: the external include that makes the pipeline
-/// incomplete is the use itself). Each site gives one use: an anchored item
-/// inside a list and its aliases are separate nodes at one site.
+/// incomplete is the use itself). Each entry gives one use: an anchored item
+/// inside a list, its aliases and `<<:` copies are separate nodes around the
+/// same scalars, so they are deduplicated by their sites before the compose
+/// (H2, T28): a component by its scalar, a pair by both of its scalars.
 fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Project<Target>) {
     let env = Env {
         include: Some(&built.cfg),
         ..Env::new(&inputs.computed)
     };
     let none = Scope::default();
-    let mut seen: BTreeSet<(FileId, usize)> = BTreeSet::new();
+    let mut seen: BTreeSet<[(FileId, usize); 2]> = BTreeSet::new();
     for cfg in built.models.iter().filter_map(|m| m.config.as_ref()) {
         for e in entry_uses(cfg) {
+            let key = match &e {
+                EntryUse::Component { s, .. } => [(s.site.file, s.site.span.start); 2],
+                EntryUse::Project {
+                    project: p,
+                    reference: r,
+                } => [
+                    (p.site.file, p.site.span.start),
+                    (r.site.file, r.site.span.start),
+                ],
+            };
+            if !seen.insert(key) {
+                continue;
+            }
             let (kind, at, value, target) = match &e {
                 EntryUse::Component { s, .. } => {
                     let value = compose(s, &none, defs, &env);
@@ -385,9 +403,6 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
                     (INCLUDE, r.site.clone(), value, Target::IncludeRef)
                 }
             };
-            if !seen.insert((at.file, at.span.start)) {
-                continue;
-            }
             project.uses.push(Use {
                 kind,
                 at,
@@ -621,6 +636,77 @@ mod tests {
             rows.iter().map(|r| (r.0.clone(), r.1)).collect::<Vec<_>>(),
             [(Target::Component, 2), (Target::IncludeRef, 7)]
         );
+    }
+
+    #[test]
+    fn entry_uses_shared_ref_two_projects() {
+        // H2 (T28): two projects share one `ref:` scalar; each pair is its own use.
+        let text = "include:\n  - project: $CI_PROJECT_NAMESPACE/a\n    ref: &v v1.2.3\n    file: ci.yml\n  - project: $CI_PROJECT_NAMESPACE/b\n    ref: *v\n    file: ci.yml\n";
+        assert_eq!(
+            entry_use_rows(text),
+            [
+                (Target::IncludeRef, 2, "Group/a@v1.2.3".to_string()),
+                (Target::IncludeRef, 2, "Group/b@v1.2.3".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn entry_uses_merge_fanout_linear() {
+        // H2 (T28): `- <<: *c` items are distinct maps around one scalar: the
+        // site is deduplicated before the compose, so it composes once.
+        let k = 2_000;
+        let big = "a".repeat(100_000);
+        let mut text = format!(".c: &c\n  component: \"$CI_SERVER_FQDN/{big}/n@1\"\ninclude:\n");
+        text += &"  - <<: *c\n".repeat(k);
+        let files = MemFiles::new().run(MAIN, &text);
+        value::steps::budget(k + 100);
+        let ev = evaluate(&files, &Inputs::new(entry_computed()));
+        let entry = ev.project.uses.iter().filter(|u| u.target != Target::Image);
+        assert_eq!(entry.count(), 1);
+    }
+
+    /// `.v` with `m` names, `.r` with `k` rules `variables: *v`, `j` jobs `rules: *r`.
+    fn shared_rules(j: usize, k: usize, m: usize) -> String {
+        let mut text = String::from(".v: &v\n");
+        text += &(0..m).map(|i| format!("  A{i}: '1'\n")).collect::<String>();
+        text += ".r: &r\n";
+        text += &(0..k)
+            .map(|i| format!("  - if: $X{i}\n    variables: *v\n"))
+            .collect::<String>();
+        text += &(0..j)
+            .map(|i| format!("j{i}:\n  rules: *r\n  script: [x]\n"))
+            .collect::<String>();
+        text
+    }
+
+    #[test]
+    fn jobs_share_rules_linear() {
+        // H1 (T28): J jobs share one `rules:` list: its bindings are read once
+        // per pipeline, not once per job.
+        let (j, k, m) = (100, 100, 100);
+        let files = MemFiles::new().run(MAIN, &shared_rules(j, k, m));
+        value::steps::budget(20 * (j + k + m));
+        let ev = evaluate(&files, &Inputs::default());
+        assert_eq!(ev.roots.len(), 1);
+    }
+
+    #[test]
+    fn matrix_merge_rows_linear() {
+        // H1 (T28): k rows `- <<: *m` (distinct maps of M keys) shared by J jobs
+        // through `parallel: *p`: the rows are read once per pipeline.
+        let (j, k, m) = (200, 20, 20);
+        let mut text = String::from(".m: &m\n");
+        text += &(0..m).map(|i| format!("  A{i}: x\n")).collect::<String>();
+        text += ".p: &p\n  matrix:\n";
+        text += &"    - <<: *m\n".repeat(k);
+        text += &(0..j)
+            .map(|i| format!("j{i}:\n  parallel: *p\n  script: [x]\n"))
+            .collect::<String>();
+        let files = MemFiles::new().run(MAIN, &text);
+        value::steps::budget(20 * (j + k * m));
+        let ev = evaluate(&files, &Inputs::default());
+        assert_eq!(ev.roots.len(), 1);
     }
 
     #[test]
