@@ -5,11 +5,11 @@
 // D314, test builds: the same pieces, unused outside the tests until T25.
 #![cfg_attr(test, allow(dead_code))]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 
-use pin_core::origin::{DefId, Definition, FileId, Skip};
+use pin_core::origin::{Composed, DefId, Definition, Failed, FileId, Part, Skip};
 use pin_core::report::ReasonClass;
 
 use crate::pipeline::structure::KEYWORDS;
@@ -275,6 +275,124 @@ pub(crate) fn job_scope(
     scope
 }
 
+/// The environment of a composition (D294 (d)): the computed names, and the
+/// orphan root whose undefined names get row 47's text.
+pub struct Env<'a> {
+    pub computed: &'a Computed,
+    pub orphan: Option<&'a str>,
+}
+
+impl<'a> Env<'a> {
+    pub fn new(computed: &'a Computed) -> Self {
+        Self {
+            computed,
+            orphan: None,
+        }
+    }
+}
+
+/// Composes a `$`-bearing value into its parts (V §5.1, §6.4). Every
+/// definition read is kept, also past a failure (VD37).
+pub(crate) fn compose(
+    at: &Scalar,
+    scope: &Scope,
+    defs: &Defs,
+    env: &Env,
+) -> Result<Composed, Failed> {
+    let mut st = State::default();
+    let parts = expand(at, false, scope, defs, env, &mut st);
+    match st.first {
+        None => Ok(Composed { parts }),
+        Some(reason) => Err(Failed {
+            reason,
+            defs: st.read,
+            as_seen: None,
+        }),
+    }
+}
+
+/// What one composition has read and failed on so far.
+#[derive(Default)]
+struct State {
+    read: BTreeSet<DefId>,
+    /// The first failure wins; composition goes on (VD37).
+    first: Option<Skip>,
+    /// The definitions being expanded, outermost first.
+    stack: Vec<String>,
+}
+
+impl State {
+    fn fail(&mut self, skip: Skip) {
+        self.first.get_or_insert(skip);
+    }
+}
+
+/// The parts of `s` (a use or a definition value, `percent` by D294 (3)).
+fn expand(
+    s: &Scalar,
+    percent: bool,
+    scope: &Scope,
+    defs: &Defs,
+    env: &Env,
+    st: &mut State,
+) -> Vec<Part> {
+    let mut out = Vec::new();
+    for tok in lex(&s.value, percent) {
+        match tok {
+            Tok::Lit(range) => out.push(Part::Literal {
+                at: s.site.clone(),
+                text: s.value[range.clone()].to_string(),
+                range,
+            }),
+            Tok::Unsupported(range) => st.fail(unsupported_text(&s.value[range])),
+            Tok::Var { name, .. } => {
+                let name = &s.value[name];
+                if st.stack.iter().any(|n| n == name) {
+                    st.fail(Skip::new(ReasonClass::Policy, ""));
+                    continue;
+                }
+                match scope.vars.get(name) {
+                    Some(Binding::Def(id)) => {
+                        st.read.insert(*id);
+                        st.stack.push(name.to_string());
+                        let parts = expand(defs.value(*id), true, scope, defs, env, st);
+                        st.stack.pop();
+                        out.push(Part::Var { def: *id, parts });
+                    }
+                    Some(Binding::Unreadable(k)) => st.fail(k.clone()),
+                    None => match env.computed.get(name) {
+                        Some(Ok(value)) => out.push(Part::Computed {
+                            name: name.to_string(),
+                            value,
+                        }),
+                        Some(Err(k)) => st.fail(k),
+                        None => st.fail(undefined(name, env.orphan)),
+                    },
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A name that no scope, computed value or definition gives (rows 15, 47).
+fn undefined(name: &str, orphan: Option<&str>) -> Skip {
+    let text = match orphan {
+        Some(f) => format!(
+            "${name} is not defined in {f} or its includes (no file in this repository includes {f})"
+        ),
+        None => format!(
+            "${name} is not defined in the CI files (a settings, group, instance or run-time variable)"
+        ),
+    };
+    Skip::new(ReasonClass::UnknownValue, text)
+}
+
+/// The text of an unsupported `$` form (D294 (3), class `policy`).
+pub(crate) fn unsupported_text(tok: &str) -> Skip {
+    Skip::new(ReasonClass::Policy, format!("unsupported expansion {tok}"))
+}
+
 /// The values the run computes (`CI_*`, D294 (5)): a name maps to its text
 /// or to the skip that explains why there is none.
 #[derive(Clone, Debug, Default)]
@@ -299,6 +417,8 @@ impl Computed {
 mod tests {
     use super::*;
     use pin_core::report::ReasonClass;
+
+    use pin_core::origin::Leaf;
 
     use crate::pipeline::value::parse_map;
 
@@ -520,6 +640,156 @@ mod tests {
         let (globals, scope, _) = scope_of("variables: [A]\nbuild:\n  image: x\n", "build");
         assert!(globals.vars.is_empty() && globals.failed.is_none());
         assert!(scope.vars.is_empty() && scope.failed.is_none());
+    }
+
+    /// Composes the `image:` of job `build` in `text`.
+    fn use_of(
+        text: &str,
+        computed: &Computed,
+        orphan: Option<&str>,
+    ) -> (Result<Composed, Failed>, Defs) {
+        let config = parse_map(text);
+        let job = match config.get("build") {
+            Some(Value::Map(m)) => m.clone(),
+            other => panic!("build: {other:?}"),
+        };
+        let image = match job.get("image") {
+            Some(Value::Scalar(s)) => Rc::clone(s),
+            other => panic!("image: {other:?}"),
+        };
+        let (frozen, display) = ctx_none();
+        let cx = ScopeCtx {
+            frozen: &frozen,
+            display: &display,
+        };
+        let mut defs = Defs::default();
+        let globals = global_bindings(&config, &mut defs, &cx);
+        let scope = job_scope("build", Some(&job), &job, &globals, &mut defs, &cx);
+        let mut env = Env::new(computed);
+        env.orphan = orphan;
+        (compose(&image, &scope, &defs, &env), defs)
+    }
+
+    fn def_named(defs: &Defs, name: &str) -> DefId {
+        defs.list
+            .iter()
+            .find(|d| d.name == name)
+            .expect("definition")
+            .id
+    }
+
+    #[test]
+    fn compose_chain_tail() {
+        let text =
+            "variables:\n  REG: r\n  TAG: \"1\"\n  IMG: \"$REG/app:$TAG\"\nbuild:\n  image: $IMG\n";
+        let (got, defs) = use_of(text, &Computed::new(), None);
+        let c = got.expect("composed");
+        assert_eq!(c.text(), "r/app:1");
+        let Some(Leaf::Literal { at, text, via, .. }) = c.tail() else {
+            panic!("literal tail: {:?}", c.tail());
+        };
+        assert_eq!(text, "1");
+        assert_eq!(at.line, 2);
+        assert_eq!(*at, defs.value(via[1]).site);
+        assert_eq!(via, [def_named(&defs, "IMG"), def_named(&defs, "TAG")]);
+    }
+
+    #[test]
+    fn compose_use_site_literal_tail() {
+        let src = "variables:\n  REG: r\nbuild:\n  image: $REG/app:latest\n";
+        let (got, _) = use_of(src, &Computed::new(), None);
+        let c = got.expect("composed");
+        assert_eq!(c.text(), "r/app:latest");
+        let Some(Leaf::Literal {
+            at,
+            range,
+            text,
+            via,
+        }) = c.tail()
+        else {
+            panic!("literal tail: {:?}", c.tail());
+        };
+        let start = src.find("$REG").expect("token");
+        assert_eq!(at.span, start..start + "$REG/app:latest".len());
+        assert_eq!((range, text, via.len()), (4..15, "/app:latest", 0));
+    }
+
+    #[test]
+    fn compose_computed() {
+        let computed = Computed::new().with("CI_REGISTRY", Ok("reg.io".to_string()));
+        let (got, _) = use_of("build:\n  image: $CI_REGISTRY\n", &computed, None);
+        let c = got.expect("composed");
+        assert_eq!(
+            c.tail(),
+            Some(Leaf::Computed {
+                name: "CI_REGISTRY",
+                value: "reg.io",
+                via: vec![],
+            })
+        );
+        let computed =
+            Computed::new().with("CI_X", Err(Skip::new(ReasonClass::UnknownValue, "no x")));
+        let (got, _) = use_of("build:\n  image: $CI_X\n", &computed, None);
+        assert_eq!(
+            got.unwrap_err().reason,
+            Skip::new(ReasonClass::UnknownValue, "no x")
+        );
+    }
+
+    #[test]
+    fn compose_undefined_texts() {
+        let (got, _) = use_of("build:\n  image: $NOPE\n", &Computed::new(), None);
+        assert_eq!(
+            got.unwrap_err().reason,
+            Skip::new(
+                ReasonClass::UnknownValue,
+                "$NOPE is not defined in the CI files (a settings, group, instance or run-time variable)"
+            )
+        );
+        let (got, _) = use_of(
+            "build:\n  image: $NOPE\n",
+            &Computed::new(),
+            Some("templates/u.yml"),
+        );
+        assert_eq!(
+            got.unwrap_err().reason,
+            Skip::new(
+                ReasonClass::UnknownValue,
+                "$NOPE is not defined in templates/u.yml or its includes (no file in this repository includes templates/u.yml)"
+            )
+        );
+    }
+
+    #[test]
+    fn compose_failed_collects_all_defs() {
+        let text = "variables:\n  A: a\n  B: b\nbuild:\n  image: $A-$NOPE-$B\n";
+        let (got, defs) = use_of(text, &Computed::new(), None);
+        let f = got.unwrap_err();
+        assert_eq!(
+            f.defs,
+            BTreeSet::from([def_named(&defs, "A"), def_named(&defs, "B")])
+        );
+        assert!(f.reason.text.starts_with("$NOPE is not defined"));
+        assert!(f.as_seen.is_none());
+    }
+
+    #[test]
+    fn compose_unsupported() {
+        let (got, _) = use_of("build:\n  image: ${X:-y}\n", &Computed::new(), None);
+        assert_eq!(
+            got.unwrap_err().reason,
+            Skip::new(ReasonClass::Policy, "unsupported expansion ${X:-y}")
+        );
+    }
+
+    #[test]
+    fn compose_unreadable_fails() {
+        let text = "variables:\n  A: [1]\nbuild:\n  image: $A\n";
+        let (got, _) = use_of(text, &Computed::new(), None);
+        assert_eq!(
+            got.unwrap_err().reason,
+            Skip::new(ReasonClass::UnknownValue, "$A has no string value")
+        );
     }
 
     #[test]

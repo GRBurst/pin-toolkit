@@ -433,7 +433,7 @@ Acceptance:
 
   Stub: empty scope. Planted: global wins over job → `job_overrides_global` red (V §10 planted "top-level wins over job"). Size ≈ 45.
   files: crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn job_scope(' crates/pin-gitlab-ci/src/vars.rs && grep -q 'pub(crate) fn read_binding(' crates/pin-gitlab-ci/src/vars.rs && grep -q 'fn empty_job_variables_fails_scope' crates/pin-gitlab-ci/src/vars.rs` · depends: Join 1
-- [ ] V1b.T19: `compose` (V §5.1 parts, §6.4 recursion, row 15/47 texts; D294, D313; §F.6). `pub struct Env<'a> { pub computed: &'a Computed, pub orphan: Option<&'a str> }` with `Env::new(computed)` (M1d; tests never use a struct literal), and `pub(crate) fn compose(at: &Scalar, scope: &Scope, defs: &Defs, env: &Env) -> Result<Composed, Failed>`, with the use site lexed with `percent = false` and definitions with `true`:
+- [x] V1b.T19: `compose` (V §5.1 parts, §6.4 recursion, row 15/47 texts; D294, D313; §F.6). `pub struct Env<'a> { pub computed: &'a Computed, pub orphan: Option<&'a str> }` with `Env::new(computed)` (M1d; tests never use a struct literal), and `pub(crate) fn compose(at: &Scalar, scope: &Scope, defs: &Defs, env: &Env) -> Result<Composed, Failed>`, with the use site lexed with `percent = false` and definitions with `true`:
   - Lit → `Part::Literal { at: site, range, text }` (the range indexes the decoded value);
   - Var → a `Def` gives `Part::Var { def, parts }` (recursive);
   - `Unreadable(s)` → fail with `s`;
