@@ -319,13 +319,31 @@ struct State {
     first: Option<Skip>,
     /// The definitions being expanded, outermost first.
     stack: Vec<String>,
+    parts: usize,
+    bytes: usize,
 }
 
 impl State {
     fn fail(&mut self, skip: Skip) {
         self.first.get_or_insert(skip);
     }
+
+    /// Adds a part to `out`, counted against the budget (D316).
+    fn push(&mut self, out: &mut Vec<Part>, part: Part) {
+        self.parts += 1;
+        self.bytes += match &part {
+            Part::Literal { text, .. } => text.len(),
+            Part::Computed { value, .. } => value.len(),
+            Part::Var { .. } => 0,
+        };
+        out.push(part);
+    }
 }
+
+/// The expansion budget (D316): the parts and text bytes one composition
+/// may build, a hostile-input cap (GitLab's `check_expanded_size!`).
+const MAX_PARTS: usize = 10_000;
+const MAX_BYTES: usize = 64 * 1024;
 
 /// The parts of `s` (a use or a definition value, `percent` by D294 (3)).
 fn expand(
@@ -338,17 +356,34 @@ fn expand(
 ) -> Vec<Part> {
     let mut out = Vec::new();
     for tok in lex(&s.value, percent) {
+        if st.parts > MAX_PARTS || st.bytes > MAX_BYTES {
+            st.fail(Skip::new(
+                ReasonClass::UnknownValue,
+                "variable expansion too large",
+            ));
+            break;
+        }
         match tok {
-            Tok::Lit(range) => out.push(Part::Literal {
-                at: s.site.clone(),
-                text: s.value[range.clone()].to_string(),
-                range,
-            }),
+            Tok::Lit(range) => st.push(
+                &mut out,
+                Part::Literal {
+                    at: s.site.clone(),
+                    text: s.value[range.clone()].to_string(),
+                    range,
+                },
+            ),
             Tok::Unsupported(range) => st.fail(unsupported_text(&s.value[range])),
             Tok::Var { name, .. } => {
                 let name = &s.value[name];
-                if st.stack.iter().any(|n| n == name) {
-                    st.fail(Skip::new(ReasonClass::Policy, ""));
+                if let Some(i) = st.stack.iter().position(|n| n == name) {
+                    let path: Vec<String> = st.stack[i..]
+                        .iter()
+                        .map(String::as_str)
+                        .chain([name])
+                        .map(|n| format!("${n}"))
+                        .collect();
+                    let text = format!("variable cycle: {}", path.join(" -> "));
+                    st.fail(Skip::new(ReasonClass::Policy, text));
                     continue;
                 }
                 match scope.vars.get(name) {
@@ -357,14 +392,17 @@ fn expand(
                         st.stack.push(name.to_string());
                         let parts = expand(defs.value(*id), true, scope, defs, env, st);
                         st.stack.pop();
-                        out.push(Part::Var { def: *id, parts });
+                        st.push(&mut out, Part::Var { def: *id, parts });
                     }
                     Some(Binding::Unreadable(k)) => st.fail(k.clone()),
                     None => match env.computed.get(name) {
-                        Some(Ok(value)) => out.push(Part::Computed {
-                            name: name.to_string(),
-                            value,
-                        }),
+                        Some(Ok(value)) => st.push(
+                            &mut out,
+                            Part::Computed {
+                                name: name.to_string(),
+                                value,
+                            },
+                        ),
                         Some(Err(k)) => st.fail(k),
                         None => st.fail(undefined(name, env.orphan)),
                     },
@@ -386,6 +424,27 @@ fn undefined(name: &str, orphan: Option<&str>) -> Skip {
         ),
     };
     Skip::new(ReasonClass::UnknownValue, text)
+}
+
+/// The gates of a use (D307), in order: the pipeline is incomplete, an
+/// `extends` or `!reference` error, a failed scope. The first `Some` replaces
+/// the outcome and keeps the definitions read (VD37).
+pub(crate) fn finish(
+    value: Result<Composed, Failed>,
+    gates: [Option<&Skip>; 3],
+) -> Result<Composed, Failed> {
+    let Some(gate) = gates.into_iter().flatten().next() else {
+        return value;
+    };
+    let defs = match value {
+        Ok(c) => c.defs(),
+        Err(f) => f.defs,
+    };
+    Err(Failed {
+        reason: gate.clone(),
+        defs,
+        as_seen: None,
+    })
 }
 
 /// The text of an unsupported `$` form (D294 (3), class `policy`).
@@ -790,6 +849,77 @@ mod tests {
             got.unwrap_err().reason,
             Skip::new(ReasonClass::UnknownValue, "$A has no string value")
         );
+    }
+
+    fn reason_of(text: &str) -> Skip {
+        use_of(text, &Computed::new(), None).0.unwrap_err().reason
+    }
+
+    #[test]
+    fn cycle_two() {
+        assert_eq!(
+            reason_of("variables:\n  A: $B\n  B: $A\nbuild:\n  image: $A\n"),
+            Skip::new(ReasonClass::Policy, "variable cycle: $A -> $B -> $A")
+        );
+    }
+
+    #[test]
+    fn cycle_self() {
+        assert_eq!(
+            reason_of("variables:\n  A: $A\nbuild:\n  image: $A\n"),
+            Skip::new(ReasonClass::Policy, "variable cycle: $A -> $A")
+        );
+    }
+
+    #[test]
+    fn cycle_deep_path() {
+        assert_eq!(
+            reason_of("variables:\n  A: $B\n  B: $A\n  X: $A\nbuild:\n  image: $X\n"),
+            Skip::new(ReasonClass::Policy, "variable cycle: $A -> $B -> $A")
+        );
+    }
+
+    #[test]
+    fn finish_precedence_keeps_defs() {
+        let a = DefId(0);
+        let failed = Failed {
+            reason: Skip::new(ReasonClass::UnknownValue, "undefined"),
+            defs: BTreeSet::from([a]),
+            as_seen: None,
+        };
+        let pipe = Skip::new(ReasonClass::Policy, "pipeline");
+        let scope = Skip::new(ReasonClass::UnknownValue, "scope");
+        let got = finish(Err(failed.clone()), [None, Some(&pipe), Some(&scope)]).unwrap_err();
+        assert_eq!((got.reason, got.defs), (pipe.clone(), BTreeSet::from([a])));
+        let composed = Composed {
+            parts: vec![Part::Var {
+                def: a,
+                parts: vec![],
+            }],
+        };
+        let got = finish(Ok(composed.clone()), [Some(&pipe), None, None]).unwrap_err();
+        assert_eq!((got.reason, got.defs), (pipe, BTreeSet::from([a])));
+        assert_eq!(finish(Ok(composed.clone()), [None; 3]), Ok(composed));
+        let got = finish(Err(failed.clone()), [None; 3]).unwrap_err();
+        assert_eq!(got, failed);
+    }
+
+    /// `V0: x`, `Vk: $V(k-1)$V(k-1)` up to `levels`, used by `image: $Vlevels`.
+    fn doubling(levels: usize) -> String {
+        let mut text = String::from("variables:\n  V0: x\n");
+        for k in 1..=levels {
+            text.push_str(&format!("  V{k}: \"$V{p}$V{p}\"\n", p = k - 1));
+        }
+        text.push_str(&format!("build:\n  image: $V{levels}\n"));
+        text
+    }
+
+    #[test]
+    fn compose_budget() {
+        let too_large = Skip::new(ReasonClass::UnknownValue, "variable expansion too large");
+        assert_eq!(reason_of(&doubling(16)), too_large);
+        assert_eq!(reason_of(&doubling(40)), too_large);
+        assert!(use_of(&doubling(11), &Computed::new(), None).0.is_ok());
     }
 
     #[test]

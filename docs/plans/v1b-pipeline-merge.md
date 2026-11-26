@@ -452,7 +452,7 @@ Acceptance:
 
   Stub: `Ok(Composed::default())`. Planted: stop at the first failure → `compose_failed_collects_all_defs` red. Size ≈ 40.
   files: crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn compose(at: &Scalar, scope: &Scope, defs: &Defs, env: &Env) -> Result<Composed, Failed>' crates/pin-gitlab-ci/src/vars.rs && grep -q 'fn compose_failed_collects_all_defs' crates/pin-gitlab-ci/src/vars.rs` · depends: T18
-- [ ] V1b.T20: cycles and gate precedence (row 20; VD5, VD37; D307; §F.6).
+- [x] V1b.T20: cycles and gate precedence (row 20; VD5, VD37; D307; §F.6).
   - `compose` keeps a name stack: a name already on it → `variable cycle: $A -> $B -> $A` (the path from the name's first position; policy, N6), and no recursion.
   - M6 (D316): `expand` counts the parts and text bytes it builds in its state; past 10 000 parts or 64 KiB it fails with `variable expansion too large` (unknown-value) and stops recursing.
   - `pub(crate) fn finish(value: Result<Composed, Failed>, gates: [Option<&Skip>; 3]) -> Result<Composed, Failed>`: the first `Some` gate (pipeline incomplete, then `extends`, then scope) replaces the outcome with `Failed { reason: gate, defs: composed.defs() or failed.defs, as_seen: None }`.
