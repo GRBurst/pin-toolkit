@@ -34,6 +34,29 @@ pub trait ProjectFiles {
     fn glob(&self, pattern: &str) -> Vec<String>;
 }
 
+/// Whether a run file names `CI_REGISTRY_IMAGE` or `CI_REGISTRY` as a whole
+/// word (V §5.4 step 2b, VD72): only then does the run need the own registry
+/// path. `CI_REGISTRY_USER` does not count (L6). Unreadable files are skipped.
+pub fn names_registry_vars(files: &dyn ProjectFiles) -> bool {
+    files
+        .run_files()
+        .iter()
+        .filter_map(|f| f.text.as_deref().ok())
+        .any(names_registry)
+}
+
+fn names_registry(text: &str) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = text.as_bytes();
+    text.match_indices("CI_REGISTRY").any(|(i, m)| {
+        let mut end = i + m.len();
+        if text[end..].starts_with("_IMAGE") {
+            end += "_IMAGE".len();
+        }
+        (i == 0 || !word(bytes[i - 1])) && bytes.get(end).is_none_or(|&b| !word(b))
+    })
+}
+
 /// GitLab's include-glob conversion (spec §C.1 G2): `**/` matches zero or more
 /// directories, `**` any run of characters, `*` any run within one directory.
 /// Every other character is literal. `None` when the regex cannot be built
@@ -216,6 +239,39 @@ mod tests {
         assert!(include_glob(&pattern).is_none());
         let m = MemFiles::new().run("a.yml", "").repo("aa", "");
         assert!(m.glob(&pattern).is_empty());
+    }
+
+    #[test]
+    fn prescan_whole_names() {
+        let scan = |text: &str| names_registry_vars(&MemFiles::new().run("a.yml", text));
+        assert!(scan("image: $CI_REGISTRY_IMAGE/app"));
+        assert!(scan("x: ${CI_REGISTRY}/a"));
+        assert!(scan("CI_REGISTRY"));
+        assert!(scan("CI_REGISTRY_IMAGE"));
+    }
+
+    #[test]
+    fn prescan_ignores_longer_names() {
+        for c in ["A", "z", "0", "_"] {
+            for text in [
+                format!("CI_REGISTRY{c}"),
+                format!("{c}CI_REGISTRY"),
+                format!("CI_REGISTRY_IMAGE{c}"),
+                "$CI_REGISTRY_USER".to_owned(),
+                "$CI_REGISTRY_PASSWORD".to_owned(),
+            ] {
+                let m = MemFiles::new().run("a.yml", &text);
+                assert!(!names_registry_vars(&m), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn prescan_skips_unreadable_and_repo_files() {
+        let m = MemFiles::new()
+            .unreadable("b.yml", "EACCES")
+            .repo("c.yml", "image: $CI_REGISTRY_IMAGE");
+        assert!(!names_registry_vars(&m));
     }
 
     #[test]
