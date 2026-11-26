@@ -306,7 +306,7 @@ Acceptance:
 
   Stub: `Err(Cause::NotFound)`. Planted: an unknown name expands to `""` (GitLab's run-time reading) instead of failing → `local_targets_computed` red. CI-file variables cannot reach the expansion: the signature passes no scope (§6.6). Size ≈ 50 (render ≈ 12, includer ≈ 4).
   files: crates/pin-gitlab-ci/src/pipeline/include.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn normalize(path: &str) -> Result<String, Cause>' crates/pin-gitlab-ci/src/pipeline/include.rs && grep -q 'pub(crate) fn local_targets(' crates/pin-gitlab-ci/src/pipeline/include.rs && grep -q 'fn local_targets_glob_sorted_and_ignored' crates/pin-gitlab-ci/src/pipeline/include.rs && grep -q 'fn render_every_cause' crates/pin-gitlab-ci/src/pipeline/include.rs` · depends: T11
-- [ ] V1b.T13: `merge_pipeline` (V §6.1 Merge order, Unreadable include, Conditional include, VD5, VD6; [G1]; D300, D301, D302; §F.5). In `pipeline/merge.rs`: `pub(crate) fn merge_pipeline(loader: &mut Loader, files: &dyn ProjectFiles, root: &Rc<FileModel>, computed: &Computed) -> Pipeline`, a DFS (§F.5):
+- [x] V1b.T13: `merge_pipeline` (V §6.1 Merge order, Unreadable include, Conditional include, VD5, VD6; [G1]; D300, D301, D302; §F.5). In `pipeline/merge.rs`: `pub(crate) fn merge_pipeline(loader: &mut Loader, files: &dyn ProjectFiles, root: &Rc<FileModel>, computed: &Computed) -> Pipeline`, a DFS (§F.5):
   - each include's file is merged after its own includes; includes merge in order; the root's own config is merged last;
   - every occurrence of a twice-included file is merged (the last wins, [G1]);
   - `local_targets` receives `includer` = the including file's rel (M3);
