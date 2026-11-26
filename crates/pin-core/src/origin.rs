@@ -164,7 +164,7 @@ pub const NOT_VERBATIM: &str = "the value is not written verbatim";
 
 /// A leaf with its place in `text()` and the `text()` range of its
 /// innermost enclosing `Var` (`None` at top level).
-// `at` and `inner` are read from T11/T13 on; the allow goes with T13.
+// `inner` is read from T13 on; the allow goes with T13.
 #[allow(dead_code)]
 struct Placed<'a> {
     at: Range<usize>,
@@ -257,6 +257,17 @@ impl Composed {
         out
     }
 
+    /// The last non-empty leaf, with the definitions it is read through
+    /// (outermost first); `None` when the value is empty.
+    pub fn tail(&self) -> Option<Leaf<'_>> {
+        let placed = self.placed();
+        placed
+            .into_iter()
+            .rev()
+            .find(|p| !p.at.is_empty())
+            .map(|p| p.leaf)
+    }
+
     /// The leaves depth-first, each with its place in `text()`; `via`
     /// outermost first.
     fn placed(&self) -> Vec<Placed<'_>> {
@@ -320,6 +331,45 @@ mod tests {
         let c = Composed::default();
         assert_eq!(c.text(), "");
         assert_eq!(c.defs(), BTreeSet::new());
+    }
+
+    #[test]
+    fn tail_reads_through_defs() {
+        let c = composed(vec![var(1, vec![var(2, vec![lit("x")])])]);
+        let Some(Leaf::Literal { text, via, .. }) = c.tail() else {
+            panic!("expected a literal tail, got {:?}", c.tail());
+        };
+        assert_eq!(text, "x");
+        assert_eq!(via, vec![DefId(1), DefId(2)]);
+    }
+
+    #[test]
+    fn tail_skips_empty_leaves() {
+        let c = composed(vec![lit("a"), var(3, vec![lit("")])]);
+        let Some(Leaf::Literal { text, via, .. }) = c.tail() else {
+            panic!("expected a literal tail, got {:?}", c.tail());
+        };
+        assert_eq!(text, "a");
+        assert_eq!(via, Vec::<DefId>::new());
+    }
+
+    #[test]
+    fn tail_of_empty_is_none() {
+        assert_eq!(Composed::default().tail(), None);
+        assert_eq!(composed(vec![lit(""), var(1, vec![lit("")])]).tail(), None);
+    }
+
+    #[test]
+    fn tail_computed() {
+        let c = composed(vec![lit("r:"), computed("SHA")]);
+        assert_eq!(
+            c.tail(),
+            Some(Leaf::Computed {
+                name: "CI_COMMIT_SHA",
+                value: "SHA",
+                via: vec![]
+            })
+        );
     }
 
     #[test]

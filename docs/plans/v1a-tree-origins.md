@@ -201,7 +201,7 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
 
   Stub: `String::new()`, `BTreeSet::new()`. Planted: `defs` without recursion → `defs_are_transitive` red. Size ≈ 25.
   files: crates/pin-core/src/origin.rs · forbidden: other files · verify: V_CORE && SNAP0 && CARGO0 · check: `grep -q 'pub fn text(&self) -> String' crates/pin-core/src/origin.rs && grep -q 'pub fn defs(&self) -> BTreeSet<DefId>' crates/pin-core/src/origin.rs && grep -q 'fn defs_are_transitive' crates/pin-core/src/origin.rs` · depends: T9
-- [ ] V1a.T11: `Composed::tail` (§5.2; §F.1): `tail()` returns the last non-empty leaf, with `via` = the defs it is read through, outermost first. It returns `None` when `text()` is empty. RED (unit):
+- [x] V1a.T11: `Composed::tail` (§5.2; §F.1): `tail()` returns the last non-empty leaf, with `via` = the defs it is read through, outermost first. It returns `None` when `text()` is empty. RED (unit):
   - `tail_reads_through_defs`: `[Var A [Var B [Lit "x"]]]` → `Leaf::Literal { text: "x", via: [A, B] }`.
   - `tail_skips_empty_leaves`: `[Lit "a", Var C [Lit ""]]` → `Lit "a"`, via `[]`.
   - `tail_of_empty_is_none`.
