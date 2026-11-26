@@ -194,7 +194,7 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
 
 - [x] V1a.T9: the remaining §5.2 types (§F.1; D283): in origin.rs, add `Use<T>`, `Failed`, `Class`, `Occurrence`, `Project<T>` (manual `impl<T> Default`), `Plan` and `TextEdit`, exactly as in §F.1. RED (unit): `project_holds_uses` builds a `Project<u8>` with one def, one `Use` whose `value` is `Err(Failed { reason: Skip::new(…), defs, as_seen: None })`, one occurrence and one claimed `(FileId(0), 3)`, then asserts the fields. Planted: `claimed: Vec<…>` → fails to compile → revert. Size ≈ 35.
   files: crates/pin-core/src/origin.rs · forbidden: lib.rs, report.rs · verify: V_CORE && SNAP0 && CARGO0 · check: `grep -q 'pub struct Use<T>' crates/pin-core/src/origin.rs && grep -q 'pub struct Project<T>' crates/pin-core/src/origin.rs && grep -q 'pub enum Class' crates/pin-core/src/origin.rs && grep -q 'pub struct TextEdit' crates/pin-core/src/origin.rs` · depends: T3
-- [ ] V1a.T10: `Composed::text` and `defs` (§5.2, §10 origin unit layer; §F.1): `text()` concatenates the leaves (Literal `text`, Computed `value`, Var recursively). `defs()` is the transitive set of `Var` defs. The private `placed()` (§F.1) lands here and is reused by T11–T13. RED (unit):
+- [x] V1a.T10: `Composed::text` and `defs` (§5.2, §10 origin unit layer; §F.1): `text()` concatenates the leaves (Literal `text`, Computed `value`, Var recursively). `defs()` is the transitive set of `Var` defs. The private `placed()` (§F.1) lands here and is reused by T11–T13. RED (unit):
   - `text_concatenates_leaves`: `[Lit "reg/", Var A [Var B [Lit "x"], Lit ":1"], Computed{v: "Z"}]` → `"reg/x:1Z"`.
   - `defs_are_transitive`: `{A, B}`.
   - `empty_composed`: `""`, `∅`.

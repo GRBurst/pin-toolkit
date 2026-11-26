@@ -157,9 +157,170 @@ pub struct TextEdit {
     pub with: String,
 }
 
+pub const OUTSIDE: &str = "the range lies outside the value";
+pub const CROSSES: &str = "the range crosses parts of the value";
+pub const COMPUTED: &str = "the value is computed";
+pub const NOT_VERBATIM: &str = "the value is not written verbatim";
+
+/// A leaf with its place in `text()` and the `text()` range of its
+/// innermost enclosing `Var` (`None` at top level).
+// `at` and `inner` are read from T11/T13 on; the allow goes with T13.
+#[allow(dead_code)]
+struct Placed<'a> {
+    at: Range<usize>,
+    leaf: Leaf<'a>,
+    inner: Option<Range<usize>>,
+}
+
+fn parts_len(parts: &[Part]) -> usize {
+    parts
+        .iter()
+        .map(|p| match p {
+            Part::Literal { text, .. } => text.len(),
+            Part::Computed { value, .. } => value.len(),
+            Part::Var { parts, .. } => parts_len(parts),
+        })
+        .sum()
+}
+
+fn place<'a>(
+    parts: &'a [Part],
+    via: &mut Vec<DefId>,
+    off: &mut usize,
+    inner: &Option<Range<usize>>,
+    out: &mut Vec<Placed<'a>>,
+) {
+    for part in parts {
+        match part {
+            Part::Literal { at, range, text } => {
+                let end = *off + text.len();
+                out.push(Placed {
+                    at: *off..end,
+                    leaf: Leaf::Literal {
+                        at,
+                        range: range.clone(),
+                        text,
+                        via: via.clone(),
+                    },
+                    inner: inner.clone(),
+                });
+                *off = end;
+            }
+            Part::Computed { name, value } => {
+                let end = *off + value.len();
+                out.push(Placed {
+                    at: *off..end,
+                    leaf: Leaf::Computed {
+                        name,
+                        value,
+                        via: via.clone(),
+                    },
+                    inner: inner.clone(),
+                });
+                *off = end;
+            }
+            Part::Var { def, parts } => {
+                let range = Some(*off..*off + parts_len(parts));
+                via.push(*def);
+                place(parts, via, off, &range, out);
+                via.pop();
+            }
+        }
+    }
+}
+
+fn collect_defs(parts: &[Part], out: &mut BTreeSet<DefId>) {
+    for part in parts {
+        if let Part::Var { def, parts } = part {
+            out.insert(*def);
+            collect_defs(parts, out);
+        }
+    }
+}
+
+impl Composed {
+    /// The value: the leaves concatenated.
+    pub fn text(&self) -> String {
+        self.placed()
+            .iter()
+            .map(|p| match &p.leaf {
+                Leaf::Literal { text, .. } => *text,
+                Leaf::Computed { value, .. } => *value,
+            })
+            .collect()
+    }
+
+    /// Every definition the value is read through, transitively.
+    pub fn defs(&self) -> BTreeSet<DefId> {
+        let mut out = BTreeSet::new();
+        collect_defs(&self.parts, &mut out);
+        out
+    }
+
+    /// The leaves depth-first, each with its place in `text()`; `via`
+    /// outermost first.
+    fn placed(&self) -> Vec<Placed<'_>> {
+        let mut out = Vec::new();
+        place(&self.parts, &mut Vec::new(), &mut 0, &None, &mut out);
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lit(text: &str) -> Part {
+        Part::Literal {
+            at: site(0..text.len()),
+            range: 0..text.len(),
+            text: text.to_string(),
+        }
+    }
+
+    fn var(def: u32, parts: Vec<Part>) -> Part {
+        Part::Var {
+            def: DefId(def),
+            parts,
+        }
+    }
+
+    fn computed(value: &str) -> Part {
+        Part::Computed {
+            name: "CI_COMMIT_SHA".to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    fn composed(parts: Vec<Part>) -> Composed {
+        Composed { parts }
+    }
+
+    #[test]
+    fn text_concatenates_leaves() {
+        let c = composed(vec![
+            lit("reg/"),
+            var(1, vec![var(2, vec![lit("x")]), lit(":1")]),
+            computed("Z"),
+        ]);
+        assert_eq!(c.text(), "reg/x:1Z");
+    }
+
+    #[test]
+    fn defs_are_transitive() {
+        let c = composed(vec![
+            lit("reg/"),
+            var(1, vec![var(2, vec![lit("x")]), lit(":1")]),
+        ]);
+        assert_eq!(c.defs(), BTreeSet::from([DefId(1), DefId(2)]));
+    }
+
+    #[test]
+    fn empty_composed() {
+        let c = Composed::default();
+        assert_eq!(c.text(), "");
+        assert_eq!(c.defs(), BTreeSet::new());
+    }
 
     #[test]
     fn project_holds_uses() {
