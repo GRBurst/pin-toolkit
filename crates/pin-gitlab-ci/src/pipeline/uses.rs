@@ -2,7 +2,9 @@
 
 use std::rc::Rc;
 
-use super::value::{Map, Scalar, Value};
+use super::load::FileModel;
+use super::value::{Map, Scalar, Value, file_scalars};
+use crate::discover::image_kind;
 
 /// The job's scalars whose value contains `$` (V §5.1 Use, D298): `image` or
 /// `image.name`, then `services[i]` or `services[i].name`. A `trigger` job
@@ -22,6 +24,14 @@ pub(crate) fn job_targets(job: &Map) -> Vec<(&'static str, Rc<Scalar>)> {
     }
     out.retain(|(_, s)| s.value.contains('$'));
     out
+}
+
+/// The image and services targets of a file, in every document (V §5.1, D308):
+/// the scalars that discover's `image_kind` shapes and that contain `$`.
+pub(crate) fn file_targets(m: &FileModel) -> Vec<(&'static str, Rc<Scalar>)> {
+    file_scalars(m.id, &m.text, &m.docs, |s| {
+        image_kind(&s.path).filter(|_| s.value.contains('$'))
+    })
 }
 
 /// `v` as a scalar, or its `name` key when it is a map.

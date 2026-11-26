@@ -1,9 +1,5 @@
 //! The variable core of the pipeline model: the lexer, `Computed`, bindings,
 //! scopes and `compose` (V §6.3-§6.6; D294, D316).
-// D314: unused until `evaluate` calls it (T25 removes this line).
-#![cfg_attr(not(test), allow(dead_code))]
-// D314, test builds: the same pieces, unused outside the tests until T25.
-#![cfg_attr(test, allow(dead_code))]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -139,6 +135,8 @@ pub(crate) struct Defs {
 /// definition (row 42) and the `f:l` display of a file (row 25).
 pub(crate) struct ScopeCtx<'a> {
     pub frozen: &'a dyn Fn(&Scalar, &str) -> Option<Skip>,
+    // L6: read by V1c's row 25 text (`f:l`), not by V1b.
+    #[allow(dead_code)] // V1c: the `f:l` display of row 25
     pub display: &'a dyn Fn(FileId) -> String,
 }
 

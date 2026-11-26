@@ -1,6 +1,4 @@
 //! The include DFS and the merge of the pipeline (V §6.1 Merge order; D300-D302).
-// D314, test builds: the lane pieces stay unused until T25 (as `mod.rs`).
-#![cfg_attr(test, allow(dead_code))]
 
 use std::collections::BTreeSet;
 use std::rc::Rc;

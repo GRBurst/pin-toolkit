@@ -1,6 +1,4 @@
 //! The memoised file loader (V §5.3 "read once, cached", VD43; D300).
-// D314, test builds: the lane pieces stay unused until T25 (as `mod.rs`).
-#![cfg_attr(test, allow(dead_code))]
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -19,6 +17,8 @@ pub(crate) struct FileModel {
     pub id: FileId,
     pub rel: String,
     pub display: String,
+    // L6: read by V1c (run-time names) and V1d (FS claims), not by V1b.
+    #[allow(dead_code)] // V1c/V1d: the run-time and claim paths read it
     pub in_run: bool,
     pub text: Arc<str>,
     pub docs: Vec<Doc>,

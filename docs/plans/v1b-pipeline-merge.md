@@ -529,7 +529,7 @@ Acceptance:
 
   Size ≈ 45.
   files: crates/pin-gitlab-ci/src/pipeline/mod.rs, crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `for t in row40_ row41_ row42_ row46_ row47_ external_include_not_followed child_pipeline_is_root roots_order_and_kinds; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done && grep -q 'is not followed in this version' crates/pin-gitlab-ci/src/pipeline/include.rs` · depends: T23
-- [ ] V1b.T25: uses in their own scope (VD12) and the claim property (V §6.2 last bullet, §5.4 claim invariant; D308, D314; §E P-claim, P-site). The per-file target shapes count once per pipeline:
+- [x] V1b.T25: uses in their own scope (VD12) and the claim property (V §6.2 last bullet, §5.4 claim invariant; D308, D314; §E P-claim, P-site). The per-file target shapes count once per pipeline:
   - `discover::image_kind` becomes `pub(crate)` (DISC0's one line).
   - `pub(crate) fn file_targets(m: &FileModel) -> Vec<(&'static str, Rc<Scalar>)>`: every scalar of every document with a non-empty span, `image_kind(&s.path)` set and `$` in the value.
   - Each target that no job use of the pipeline has at the same (file, span.start) becomes one use:

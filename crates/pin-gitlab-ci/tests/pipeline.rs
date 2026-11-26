@@ -1,8 +1,9 @@
 //! Pipeline-unit cases of V1b (V §6.8, §G.2): inline `MemFiles`, rendered to
 //! lines (D310, §F.10). Each use is `ok <text> @ <tail>` or `skip (<class>) <reason>`.
 
-use pin_core::files::MemFiles;
-use pin_core::origin::Leaf;
+use pin_core::files::{MemFiles, ProjectFiles};
+use pin_core::origin::{Leaf, Part};
+use pin_gitlab_ci::discover::{PinTarget, discover};
 use pin_gitlab_ci::pipeline::{Evaluated, Inputs, evaluate};
 use pin_gitlab_ci::vars::Computed;
 
@@ -598,4 +599,125 @@ fn vd3_main_not_run() {
         files,
         &lines(&[".gitlab-ci.yml:4 job build image: ok a:1 @ .gitlab-ci.yml:2"]),
     );
+}
+
+#[test]
+fn hidden_template_own_scope() {
+    check(
+        one(
+            "variables:\n  IMG: g:1\n.tpl:\n  image: $IMG\n.own:\n  variables:\n    IMG: own:1\n  image: $IMG\n",
+        ),
+        &lines(&[
+            ".gitlab-ci.yml:4 hidden job .tpl image: ok g:1 @ .gitlab-ci.yml:2",
+            ".gitlab-ci.yml:8 hidden job .own image: ok own:1 @ .gitlab-ci.yml:7",
+        ]),
+    );
+}
+
+#[test]
+fn shadowed_include_site_own_scope() {
+    // `build` is overridden by the root: the include's `$IMG` is not the job's
+    // use, and reads its own top-level key's scope (VD12).
+    let files = MemFiles::new()
+        .run(
+            ".gitlab-ci.yml",
+            "include: a.yml\nvariables:\n  IMG: g:1\nbuild:\n  image: other:1\n",
+        )
+        .run("a.yml", "build:\n  image: $IMG\n");
+    check(
+        files,
+        &lines(&["a.yml:2 job build image: ok g:1 @ .gitlab-ci.yml:3"]),
+    );
+}
+
+#[test]
+fn other_document_not_read() {
+    check(
+        one("build:\n  script: [x]\n---\nother:\n  image: $IMG\n"),
+        &lines(&[
+            ".gitlab-ci.yml:5 document 2 image: skip (policy) document 2 of .gitlab-ci.yml is not read by GitLab",
+        ]),
+    );
+}
+
+/// The text of a file of `files`.
+fn text_of(files: &MemFiles, rel: &str) -> String {
+    files.get(rel).unwrap().text.clone().unwrap().to_string()
+}
+
+/// P-claim (V §5.4): every fixture, walked as its own file, gives each
+/// `$`-bearing image or services target of `discover` a use at the same site.
+#[test]
+fn claim_covers_every_dollar_target() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let rel = path.file_name().unwrap().to_str().unwrap().to_string();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let Ok(targets) = discover(&text) else {
+            continue;
+        };
+        let files = MemFiles::new().run(&rel, &text);
+        let e = eval(&files);
+        for t in targets {
+            let PinTarget::Image {
+                line, start, value, ..
+            } = t
+            else {
+                continue;
+            };
+            if !value.contains('$') {
+                continue;
+            }
+            checked += 1;
+            let covered = e.project.uses.iter().any(|u| {
+                files.rel(u.at.file) == Some(rel.as_str())
+                    && u.at.line == line
+                    && u.at.span.start == start
+            });
+            assert!(covered, "{rel}:{} ({value}) has no use", line + 1);
+        }
+    }
+    assert!(checked > 0, "the fixtures have $ targets");
+}
+
+/// P-site (V §5.2): every verbatim literal leaf of every use is its own bytes.
+#[test]
+fn literal_leaves_are_verbatim() {
+    fn check_parts(files: &MemFiles, parts: &[Part], n: &mut usize) {
+        for p in parts {
+            match p {
+                Part::Literal { at, range, text } => {
+                    if let Some(v) = &at.verbatim {
+                        let src = text_of(files, files.rel(at.file).unwrap());
+                        assert_eq!(&src[v.clone()][range.clone()], text.as_str());
+                        *n += 1;
+                    }
+                }
+                Part::Var { parts, .. } => check_parts(files, parts, n),
+                Part::Computed { .. } => {}
+            }
+        }
+    }
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    let mut n = 0;
+    let mut inputs = vec![(
+        "inline.yml".to_string(),
+        "variables:\n  IMG: alpine:3\nbuild:\n  image: \"reg/$IMG\"\n".to_string(),
+    )];
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let rel = path.file_name().unwrap().to_str().unwrap().to_string();
+        inputs.push((rel, std::fs::read_to_string(&path).unwrap()));
+    }
+    for (rel, text) in inputs {
+        let files = MemFiles::new().run(&rel, &text);
+        for u in eval(&files).project.uses {
+            if let Ok(c) = &u.value {
+                check_parts(&files, &c.parts, &mut n);
+            }
+        }
+    }
+    assert!(n > 0);
 }

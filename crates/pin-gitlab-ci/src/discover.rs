@@ -432,7 +432,7 @@ fn image_tail(q: &[PathSeg]) -> Option<&'static str> {
 
 /// The kind of an `image` / `services` path at the root, or one key down
 /// (a job, `default`, a hidden template).
-fn image_kind(p: &[PathSeg]) -> Option<&'static str> {
+pub(crate) fn image_kind(p: &[PathSeg]) -> Option<&'static str> {
     image_tail(p).or_else(|| match p.first() {
         Some(PathSeg::Key(_)) => image_tail(&p[1..]),
         _ => None,

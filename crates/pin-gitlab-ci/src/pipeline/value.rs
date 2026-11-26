@@ -3,8 +3,6 @@
 //! files form which pipeline, how they merge, and how `extends`, `!reference`
 //! and `default:` shape each job. Reads go through `ProjectFiles`; nothing
 //! here does I/O or is wired into a run (D295).
-// D314, test builds: the lane pieces stay unused until T25 (as `mod.rs`).
-#![cfg_attr(test, allow(dead_code))]
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -270,6 +268,36 @@ fn merge_into(m: &mut Map, v: &Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// The scalars of every document of a file that `select` keeps, with the
+/// `Site` rule of the merged tree (D297); the value is what `select` returned.
+pub(crate) fn file_scalars<T>(
+    file: FileId,
+    text: &str,
+    docs: &[Doc],
+    select: impl Fn(&ScalarRef) -> Option<T>,
+) -> Vec<(T, Rc<Scalar>)> {
+    let mut tokens = Vec::new();
+    for root in docs.iter().filter_map(|d| d.root.as_ref()) {
+        tokens.extend(root.scalars().into_iter().map(|s| s.span.clone()));
+        tokens.extend(root.aliases().into_iter().map(|(_, span)| span));
+    }
+    let lines = LineIndex::new(text);
+    let mut out = Vec::new();
+    for root in docs.iter().filter_map(|d| d.root.as_ref()) {
+        for s in root.scalars() {
+            if s.span.is_empty() {
+                continue;
+            }
+            let Some(t) = select(s) else { continue };
+            let comment_ok = lines
+                .line_end(s.line)
+                .is_none_or(|end| !tokens.iter().any(|t| t.start < end && end < t.end));
+            out.push((t, scalar(file, text, s, comment_ok)));
+        }
+    }
+    out
 }
 
 /// The scalar of one value token (`top` is its first mapping key).

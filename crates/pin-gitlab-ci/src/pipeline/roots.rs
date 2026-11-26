@@ -1,6 +1,4 @@
 //! The include graph and the pipeline roots (V §6.1 Roots; D303).
-// D314, test builds: the lane pieces stay unused until T25 (as `mod.rs`).
-#![cfg_attr(test, allow(dead_code))]
 
 use std::collections::{BTreeMap, BTreeSet};
 

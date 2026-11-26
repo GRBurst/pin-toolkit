@@ -4,7 +4,6 @@
 //! here does I/O or is wired into a run (D295).
 // D314: the lane pieces are `pub(crate)` and stay unused until `evaluate` calls
 // them (T25 removes this line).
-#![cfg_attr(not(test), allow(dead_code))]
 
 pub(crate) mod include;
 pub(crate) mod load;
@@ -18,16 +17,18 @@ use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use pin_core::files::ProjectFiles;
-use pin_core::origin::{FileId, Project, Use};
+use pin_core::origin::{Failed, FileId, Project, Use};
 use pin_core::report::{ReasonClass, Skip};
 
-use crate::vars::{Computed, Defs, Env, ScopeCtx, compose, finish, global_bindings, job_scope};
+use crate::vars::{
+    Computed, Defs, Env, Scope, ScopeCtx, compose, def_scope, finish, global_bindings, job_scope,
+};
 use include::{normalize, render};
 use load::{FileModel, Loader};
 use merge::merge_pipeline;
 use roots::{edges, primary_roots};
-use structure::{apply_default, children, extend_all, first_broken, jobs, resolve_refs};
-use uses::job_targets;
+use structure::{KEYWORDS, apply_default, children, extend_all, first_broken, jobs, resolve_refs};
+use uses::{file_targets, job_targets};
 use value::{Map, Scalar, Value};
 
 /// The repository's CI file (V §6.1).
@@ -86,6 +87,8 @@ struct Built {
     pipeline_error: Option<Skip>,
     /// Files reached through a `rules:` entry, transitively (D302).
     conditional: BTreeSet<FileId>,
+    /// Every file of the pipeline (`p.files`), loaded.
+    models: Vec<Rc<FileModel>>,
 }
 
 fn build(
@@ -104,12 +107,18 @@ fn build(
     let ref_err = first_broken(&cfg);
     let pipeline_error = ext.errors.first().map(|e| e.1.clone()).or(ref_err);
     apply_default(&mut cfg);
+    let rels: Vec<String> = p.files.iter().filter_map(|id| loader.rel_of(*id)).collect();
+    let models = rels
+        .iter()
+        .filter_map(|rel| loader.load(rel).ok())
+        .collect();
     Built {
         pre,
         cfg,
         broken,
         pipeline_error,
         conditional: p.conditional,
+        models,
     }
 }
 
@@ -196,8 +205,9 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
     out
 }
 
-/// The uses of one pipeline (F.8 step 6): every job's image and services
-/// targets, composed in the job's scope and gated (D307).
+/// The uses of one pipeline (F.8 steps 6 and 7): every job's image and
+/// services targets, composed in the job's scope; then every other target of
+/// the pipeline's files, in its own scope (D308). Each use is gated (D307).
 fn uses_of(
     loader: &Loader,
     built: &Built,
@@ -230,27 +240,92 @@ fn uses_of(
         computed: &inputs.computed,
         orphan: orphan.as_deref(),
     };
+    let mut covered: BTreeSet<(FileId, usize)> = BTreeSet::new();
     for (name, job) in jobs(&built.cfg) {
-        let written = match built.pre.get(name) {
-            Some(Value::Map(m)) => Some(m.as_ref()),
-            _ => None,
-        };
+        let written = written_of(built, name);
         let scope = job_scope(name, written, job, &global, defs, &ctx);
         for (target_kind, s) in job_targets(job) {
+            covered.insert((s.site.file, s.site.span.start));
             let value = compose(&s, &scope, defs, &env);
-            let gates = [
-                built.broken.as_ref(),
-                built.pipeline_error.as_ref(),
-                scope.failed.as_ref(),
-            ];
             project.uses.push(Use {
                 kind: target_kind,
                 at: s.site.clone(),
                 context: format!("job {name}"),
-                value: finish(value, gates),
+                value: finish(value, gates(built, &scope)),
                 explicit: false,
                 target: Target::Image,
             });
         }
+    }
+    let empty = Map::default();
+    for m in &built.models {
+        for (target_kind, s) in file_targets(m) {
+            if covered.contains(&(s.site.file, s.site.span.start)) {
+                continue;
+            }
+            let value = if m.config_index == Some(s.doc) {
+                // D308: the scope of the top-level key when it is a job-like key
+                // of the extended configuration, else the global bindings.
+                let top = s.top.as_deref();
+                let scope = match top {
+                    Some(k)
+                        if !KEYWORDS.contains(&k)
+                            && matches!(built.cfg.get(k), Some(Value::Map(_))) =>
+                    {
+                        let job = match built.cfg.get(k) {
+                            Some(Value::Map(j)) => j.as_ref(),
+                            _ => &empty,
+                        };
+                        job_scope(k, written_of(built, k), job, &global, defs, &ctx)
+                    }
+                    _ => job_scope("", None, &empty, &global, defs, &ctx),
+                };
+                let value = compose(&s, &scope, defs, &env);
+                finish(value, gates(built, &scope))
+            } else {
+                Err(Failed {
+                    reason: Skip::new(
+                        ReasonClass::Policy,
+                        format!(
+                            "document {} of {} is not read by GitLab",
+                            s.doc + 1,
+                            m.display
+                        ),
+                    ),
+                    defs: BTreeSet::new(),
+                    as_seen: None,
+                })
+            };
+            let context = if m.config_index == Some(s.doc) {
+                def_scope(s.top.as_deref())
+            } else {
+                format!("document {}", s.doc + 1)
+            };
+            project.uses.push(Use {
+                kind: target_kind,
+                at: s.site.clone(),
+                context,
+                value,
+                explicit: false,
+                target: Target::Image,
+            });
+        }
+    }
+}
+
+/// The gates of a use (D307): the include gate, the pipeline's error, the scope.
+fn gates<'a>(built: &'a Built, scope: &'a Scope) -> [Option<&'a Skip>; 3] {
+    [
+        built.broken.as_ref(),
+        built.pipeline_error.as_ref(),
+        scope.failed.as_ref(),
+    ]
+}
+
+/// The job (or top-level key) as written, before `extends` and defaults (D309).
+fn written_of<'a>(built: &'a Built, name: &str) -> Option<&'a Map> {
+    match built.pre.get(name) {
+        Some(Value::Map(m)) => Some(m.as_ref()),
+        _ => None,
     }
 }

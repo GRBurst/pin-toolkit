@@ -1,6 +1,4 @@
 //! Header and include entries (V §6.1 Header, Local includes; D300, D317).
-// D314, test builds: the lane pieces stay unused until T25 (as `mod.rs`).
-#![cfg_attr(test, allow(dead_code))]
 
 use pin_core::files::ProjectFiles;
 use pin_core::origin::Skip;
