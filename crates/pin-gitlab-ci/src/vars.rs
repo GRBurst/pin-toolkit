@@ -456,9 +456,13 @@ pub(crate) fn unsupported_text(tok: &str) -> Skip {
 }
 
 /// The values the run computes (`CI_*`, D294 (5)): a name maps to its text
-/// or to the skip that explains why there is none.
+/// or to the skip that explains why there is none. With `run_time` on
+/// (V1c, D321), an unlisted `CI_*` or `GITLAB_*` name is set at run time.
 #[derive(Clone, Debug, Default)]
-pub struct Computed(BTreeMap<String, Result<String, Skip>>);
+pub struct Computed {
+    values: BTreeMap<String, Result<String, Skip>>,
+    run_time: bool,
+}
 
 impl Computed {
     pub fn new() -> Self {
@@ -466,12 +470,27 @@ impl Computed {
     }
 
     pub fn with(mut self, name: &str, value: Result<String, Skip>) -> Self {
-        self.0.insert(name.to_string(), value);
+        self.values.insert(name.to_string(), value);
+        self
+    }
+
+    /// Unlisted `CI_*` and `GITLAB_*` names read as set at run time (§6.5, D321).
+    pub fn with_run_time(mut self) -> Self {
+        self.run_time = true;
         self
     }
 
     pub fn get(&self, name: &str) -> Option<Result<String, Skip>> {
-        self.0.get(name).cloned()
+        if let Some(v) = self.values.get(name) {
+            return Some(v.clone());
+        }
+        let run_time = self.run_time && (name.starts_with("CI_") || name.starts_with("GITLAB_"));
+        run_time.then(|| {
+            Err(Skip::new(
+                ReasonClass::UnknownValue,
+                format!("${name} is set at run time"),
+            ))
+        })
     }
 }
 
@@ -933,5 +952,34 @@ mod tests {
         assert_eq!(c.get("A"), Some(Ok("1".to_string())));
         assert!(matches!(c.get("B"), Some(Err(_))));
         assert_eq!(c.get("C"), None);
+    }
+
+    #[test]
+    fn computed_run_time_fallback() {
+        let c = Computed::new().with_run_time();
+        for name in ["CI_COMMIT_TAG", "GITLAB_USER_LOGIN"] {
+            match c.get(name) {
+                Some(Err(s)) => {
+                    assert_eq!(s.class, ReasonClass::UnknownValue);
+                    assert_eq!(s.text, format!("${name} is set at run time"));
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        assert_eq!(c.get("APP"), None);
+        assert_eq!(c.get("CIA"), None);
+    }
+
+    #[test]
+    fn computed_entry_beats_fallback() {
+        let c = Computed::new()
+            .with("CI_PROJECT_NAME", Ok("p".to_string()))
+            .with_run_time();
+        assert_eq!(c.get("CI_PROJECT_NAME"), Some(Ok("p".to_string())));
+    }
+
+    #[test]
+    fn computed_new_has_no_fallback() {
+        assert_eq!(Computed::new().get("CI_COMMIT_TAG"), None);
     }
 }
