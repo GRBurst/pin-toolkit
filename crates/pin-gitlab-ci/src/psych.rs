@@ -1,5 +1,4 @@
 //! Psych 5.2.2's reading of a plain YAML scalar, as GitLab's YAML.safe_load sees it (VD28, D327).
-#![cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T24
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Reading {

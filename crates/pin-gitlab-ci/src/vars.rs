@@ -8,10 +8,13 @@ use std::rc::Rc;
 use pin_core::origin::{Composed, DefId, Definition, Failed, FileId, Leaf, Part, Site, Skip};
 use pin_core::report::ReasonClass;
 
+use pin_core::yaml::Style;
+
 use crate::pipeline::structure::KEYWORDS;
 #[cfg(test)]
 use crate::pipeline::value::steps;
 use crate::pipeline::value::{Inherit, Map, Scalar, Value, inherit};
+use crate::psych::{self, Reading};
 
 /// One token of a value: literal text, a variable (`name` is the NAME, `all`
 /// the whole token), or an unsupported form (D294 (3)).
@@ -232,11 +235,37 @@ impl Defs {
 /// Reads one `variables:` entry (D294 (2)).
 pub(crate) fn read_binding(name: &str, v: &Value, defs: &mut Defs, ctx: &ScopeCtx) -> Binding {
     match v {
-        Value::Scalar(s) if !s.null => Binding::Def(defs.add(name, s, ctx)),
+        Value::Scalar(s) if !s.null => match typed(s) {
+            Some(skip) => Binding::Unreadable(skip),
+            None => Binding::Def(defs.add(name, s, ctx)),
+        },
         Value::Map(m) => read_hash(name, m, defs, ctx),
         Value::Broken(k) => Binding::Unreadable((**k).clone()),
         _ => no_string(name),
     }
+}
+
+/// Row 33 (VD28, D327): a plain scalar that GitLab's YAML reads as another
+/// type has no known text, so it is a policy skip (quote it).
+fn typed(s: &Scalar) -> Option<Skip> {
+    #[cfg(test)]
+    steps::tick();
+    if s.style != Style::Plain {
+        return None;
+    }
+    let text = match psych::read(&s.value) {
+        Reading::Same => return None,
+        Reading::As(r) => format!("unquoted {} is read by GitLab as {r} (quote it)", s.value),
+        Reading::Rejected(w) => format!(
+            "unquoted {} is a YAML {w}, which GitLab rejects (quote it)",
+            s.value
+        ),
+        Reading::Unsure => format!(
+            "unquoted {} has a line break; GitLab may read it differently (quote it)",
+            s.value
+        ),
+    };
+    Some(Skip::new(ReasonClass::Policy, text))
 }
 
 /// The reading of a variable without a string value (V §6.3).
@@ -255,6 +284,9 @@ fn read_hash(name: &str, m: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> Binding {
     };
     if s.null {
         return no_string(name);
+    }
+    if let Some(skip) = typed(s) {
+        return Binding::Unreadable(skip);
     }
     let raw = matches!(m.get("expand"), Some(Value::Scalar(e)) if e.is_false());
     if raw && s.value.contains('$') {
@@ -1019,6 +1051,70 @@ mod tests {
 
     fn policy(text: &str) -> Binding {
         Binding::Unreadable(Skip::new(ReasonClass::Policy, text))
+    }
+
+    #[test]
+    fn typed_plain_skips() {
+        let cases = [
+            (
+                "GO: 1.20\n",
+                "unquoted 1.20 is read by GitLab as 1.2 (quote it)",
+            ),
+            ("A: 010\n", "unquoted 010 is read by GitLab as 8 (quote it)"),
+            (
+                "D: 2024-01-01\n",
+                "unquoted 2024-01-01 is a YAML date, which GitLab rejects (quote it)",
+            ),
+            (
+                "GO:\n  value: 1.20\n",
+                "unquoted 1.20 is read by GitLab as 1.2 (quote it)",
+            ),
+            (
+                "A: on\n\n  on\n",
+                "unquoted on\non has a line break; GitLab may read it differently (quote it)",
+            ),
+        ];
+        for (text, skip) in cases {
+            let name = text.split(':').next().unwrap();
+            let config = parse_map(text);
+            let v = config.get(name).expect("name").clone();
+            let (frozen, display) = ctx_none();
+            let cx = ScopeCtx {
+                frozen: &frozen,
+                display: &display,
+            };
+            let b = read_binding(name, &v, &mut Defs::default(), &cx);
+            assert_eq!(b, policy(skip), "{text}");
+        }
+    }
+
+    #[test]
+    fn typed_same_reads() {
+        for t in ["1", "1.26", "true", "latest", "v1.2"] {
+            for text in [format!("X: {t}\n"), format!("X:\n  value: {t}\n")] {
+                let (b, _) = read_one(&text);
+                assert!(matches!(b, Binding::Def(_)), "{text}: {b:?}");
+            }
+        }
+        for t in ["1.20", "010", "2024-01-01", "on", "nUlL", ".inf"] {
+            for q in ["'", "\""] {
+                for text in [
+                    format!("X: {q}{t}{q}\n"),
+                    format!("X:\n  value: {q}{t}{q}\n"),
+                ] {
+                    let (b, _) = read_one(&text);
+                    assert!(matches!(b, Binding::Def(_)), "{text}: {b:?}");
+                }
+            }
+            let (b, _) = read_one(&format!("X: {t}\n"));
+            assert!(matches!(b, Binding::Unreadable(_)), "{t}: {b:?}");
+        }
+    }
+
+    #[test]
+    fn typed_block_never_typed() {
+        let (b, _) = read_one("X: |-\n  1.20\n");
+        assert!(matches!(b, Binding::Def(_)), "{b:?}");
     }
 
     #[test]

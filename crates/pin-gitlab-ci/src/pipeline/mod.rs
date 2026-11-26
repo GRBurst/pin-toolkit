@@ -238,6 +238,8 @@ fn uses_of(
     let display = |id: FileId| loader.rel_of(id).unwrap_or_default();
     let conditional = &built.conditional;
     let frozen = |s: &Scalar, name: &str| -> Option<Skip> {
+        #[cfg(test)]
+        value::steps::tick();
         conditional
             .contains(&s.site.file)
             .then(|| {
@@ -436,6 +438,25 @@ mod tests {
             let ev = evaluated(&text);
             assert!(ev.project.uses.iter().all(|u| u.value.is_ok()), "{text}");
         }
+    }
+
+    #[test]
+    fn typed_and_frozen_once_per_definition() {
+        // H2: typed and the frozen closure run once per definition, not per target.
+        let n = 1000;
+        let vars: String = (0..n).map(|i| format!("    V{i}: x{i}\n")).collect();
+        let targets: String = (0..n)
+            .map(|i| format!("    i{i}: \"$V{i}/a:1\"\n"))
+            .collect();
+        let text = format!("build:\n  variables:\n{vars}  inputs:\n{targets}  script: [x]\n");
+        let files = MemFiles::new().run(MAIN, &text);
+        let inputs = Inputs {
+            image_paths: ImagePaths::parse_all(["*.inputs.*"]).unwrap(),
+            ..Inputs::default()
+        };
+        value::steps::budget(20 * (n + n));
+        let ev = evaluate(&files, &inputs);
+        assert_eq!(ev.project.uses.iter().filter(|u| u.explicit).count(), n);
     }
 
     #[test]
