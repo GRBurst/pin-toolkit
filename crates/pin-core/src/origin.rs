@@ -298,7 +298,12 @@ impl Composed {
             .verbatim
             .as_ref()
             .ok_or_else(|| NOT_VERBATIM.to_string())?;
+        // The leaf's own range must fit its verbatim bytes (L4): a reader that
+        // broke that would otherwise splice into the next token.
         let byte = verbatim.start + leaf_range.start + (range.start - owner.at.start);
+        if byte + range.len() > verbatim.end {
+            return Err(NOT_VERBATIM.to_string());
+        }
         Ok((at.file, Splice::replace(byte, byte + range.len(), with)))
     }
 
@@ -496,6 +501,19 @@ mod tests {
         let c = composed(vec![lit_at(&x, 0..3, "a\tb")]);
         assert_eq!(c.splice(0..1, "z").unwrap_err(), NOT_VERBATIM);
         assert_eq!(c.splice(3..3, "z").unwrap_err(), NOT_VERBATIM);
+    }
+
+    /// A leaf whose `range` reaches past its verbatim bytes (an invariant a
+    /// reader could break): the splice must refuse, not reach the next token.
+    #[test]
+    fn splice_refuses_range_past_verbatim() {
+        let tag = file_site(1, "'v1'", true); // verbatim "v1": 2 bytes
+        let c = composed(vec![lit_at(&tag, 0..5, "v1xxx")]);
+        assert_eq!(c.splice(0..4, "z").unwrap_err(), NOT_VERBATIM);
+        assert_eq!(c.splice(4..5, "z").unwrap_err(), NOT_VERBATIM);
+        let v = tag.verbatim.clone().expect("verbatim");
+        let (_, sp) = c.splice(0..2, "z").unwrap();
+        assert_eq!((sp.start, sp.end), (v.start, v.start + 2));
     }
 
     #[test]

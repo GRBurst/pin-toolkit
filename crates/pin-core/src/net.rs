@@ -87,7 +87,7 @@ pub fn backoff(policy: &RetryPolicy, retry_no: u32, jitter: f64) -> Duration {
     b / 2 + b.mul_f64(jitter.clamp(0.0, 1.0)) / 2
 }
 
-/// Time source for the retry policy; tests inject [`FakeClock`].
+/// Time source for the retry policy; tests inject `FakeClock`.
 pub trait Clock: Send + Sync {
     /// The current wall-clock time.
     fn now(&self) -> SystemTime;

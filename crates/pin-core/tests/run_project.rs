@@ -117,15 +117,32 @@ fn opts() -> RunOptions {
     }
 }
 
+/// A scratch directory, removed on drop, also when the test fails (N3).
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A fresh `.tmp/run-project-{test}-{pid}/` with `files` (name, text).
-fn scratch(test: &str, files: &[(&str, &str)]) -> PathBuf {
+fn scratch(test: &str, files: &[(&str, &str)]) -> Scratch {
     let dir = PathBuf::from(format!(".tmp/run-project-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();
     }
-    dir
+    Scratch(dir)
 }
 
 fn route<'a>(p: &'a dyn DynPlugin, sel: &'a Selection, path: PathBuf, display: &str) -> Route<'a> {
@@ -173,7 +190,6 @@ async fn project_continues_after_file_error() {
     );
     assert_eq!(report.plugins["fa"].summary.pinned, 1);
     assert_eq!(report.exit_code(false), 2);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// §6.9: a parse error keeps its line; the message has no path; the file is
@@ -203,7 +219,6 @@ async fn project_parse_error_has_line() {
         }]
     );
     assert_eq!(std::fs::read_to_string(dir.join("a.yml")).unwrap(), TEXT);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Rows carry the route's display path (not the I/O path); a plugin with
@@ -229,7 +244,6 @@ async fn project_rows_use_display_path() {
         ["fa"]
     );
     assert_eq!(report.exit_code(false), 0);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The same follow-up from two files is reported once.
@@ -249,7 +263,6 @@ async fn project_collects_follow_ups() {
 
     assert_eq!(report.results.len(), 2);
     assert_eq!(report.follow_ups, ["helm dependency update charts/app"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// P-order (§5.4 step 9): the plugin passes plan `fa:x, fa:z` then `fb:y`,
@@ -272,7 +285,6 @@ async fn project_rows_in_route_order() {
     assert_eq!(files(&report), ["x", "y", "z"]);
     let plugins: Vec<_> = report.results.iter().map(|r| r.plugin).collect();
     assert_eq!(plugins, ["fa", "fb", "fa"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// R4: every file error is recorded under its own plugin, in route order
@@ -328,7 +340,6 @@ async fn project_errors_in_route_order() {
     );
     assert!(report.results.is_empty());
     assert_eq!(report.exit_code(false), 2);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A failed write is a `Write` entry under the plugin and replaces the
@@ -367,7 +378,6 @@ async fn project_write_error_replaces_rows() {
     assert_eq!(std::fs::read_to_string(dir.join("x")).unwrap(), pinned_text);
     assert_eq!(std::fs::read_to_string(dir.join("y")).unwrap(), TEXT);
     assert_eq!(std::fs::read_to_string(dir.join("z")).unwrap(), pinned_text);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -510,7 +520,6 @@ async fn passes_group_by_plugin() {
 
     assert_eq!(entries(&log), ["fa:x", "fa:z", "fb:y"]);
     assert_eq!(files(&report), ["x", "y", "z"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// VD43: every routed file is read before any resolution. fa's resolve of x
@@ -537,7 +546,6 @@ async fn reads_before_any_resolution() {
     assert_eq!(files(&report), ["x", "y"]);
     assert_eq!(report.results[1].status, Status::Pinned);
     assert_eq!(read(&dir, "y"), "image: b@pinned\n");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// §5.4 step 8: a pass plans all its files before it writes any. While fa
@@ -575,7 +583,6 @@ async fn writes_after_the_pass_plans() {
     assert_eq!(*seen.lock().unwrap(), [true]);
     assert_eq!(read(&dir, "x"), "image: a@pinned\n");
     assert_eq!(read(&dir, "z"), "image: c@pinned\n");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// D286: `--concurrency` bounds the resolutions of one file; the files of a
@@ -609,7 +616,6 @@ async fn concurrency_stays_per_file() {
         "p's targets overlap: {log:?}"
     );
     assert!(last("done fa:p") < at("fa:q"), "q waits for p: {log:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `link.yml` as a second name of `a.yml` (D291): an explicit symlink, or a
@@ -659,7 +665,6 @@ async fn alias_rows_match_base(test: &str, hard: bool) {
     );
     assert_eq!(read(&dir, "a.yml"), "image: a@pinned\n");
     assert_eq!(entries(&log), ["fa:a.yml", "fa:link.yml"]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -723,7 +728,6 @@ async fn alias_cross_plugin_keeps_both_pins() {
             "image: a@pinned\nchart: b@pinned\n",
             "{test}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -755,7 +759,6 @@ async fn alias_dry_run_plans_on_disk_bytes() {
         ]
     );
     assert_eq!(read(&dir, "a.yml"), "image: a\n");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The legacy `run` is the oracle of `run_project` (D287): over a table of
@@ -764,7 +767,16 @@ async fn alias_dry_run_plans_on_disk_bytes() {
 mod oracle {
     use super::*;
     use pin_core::report::Report;
-    use pin_core::run::run;
+    use pin_core::run::{run, run_project_path_identity};
+
+    /// Which driver a comparison runs: the legacy oracle, `run_project` on
+    /// the Unix identity, or `run_project` on the path-only identity (L1).
+    #[derive(Clone, Copy)]
+    enum Driver {
+        Legacy,
+        Project,
+        PathOnly,
+    }
 
     /// One route list over a fresh twin of `files`. Plugin keys: `fa`, `fb`
     /// (the `Lines` fakes on `image` and `chart`), `fn` (`Lines`, one line
@@ -847,7 +859,7 @@ mod oracle {
         c: &Case,
         tag: &str,
         o: RunOptions,
-        legacy: bool,
+        driver: Driver,
     ) -> (Report, Bytes, Vec<String>) {
         let dir = scratch(&format!("oracle-{}-{tag}", c.name), &[]);
         for (name, bytes) in c.files {
@@ -885,10 +897,10 @@ mod oracle {
                 route(p.as_ref(), &sel, dir.join(file), file)
             })
             .collect();
-        let report = if legacy {
-            run(&routes, &ctx(), o).await
-        } else {
-            run_project(&routes, &ctx(), o).await
+        let report = match driver {
+            Driver::Legacy => run(&routes, &ctx(), o).await,
+            Driver::Project => run_project(&routes, &ctx(), o).await,
+            Driver::PathOnly => run_project_path_identity(&routes, &ctx(), o).await,
         };
         let names = c
             .files
@@ -896,7 +908,6 @@ mod oracle {
             .map(|f| f.0)
             .chain(c.links.iter().map(|l| l.0));
         let bytes = names.map(|n| std::fs::read(dir.join(n)).ok()).collect();
-        let _ = std::fs::remove_dir_all(&dir);
         let mut seen = entries(&log);
         seen.sort();
         (report, bytes, seen)
@@ -1053,8 +1064,17 @@ mod oracle {
                     check,
                     ..opts()
                 };
-                let legacy = drive(c, "legacy", o, true).await;
-                let project = drive(c, "project", o, false).await;
+                let legacy = drive(c, "legacy", o, Driver::Legacy).await;
+                let project = drive(c, "project", o, Driver::Project).await;
+                // Without aliases the path-only identity must agree too (L1).
+                let path_only = c
+                    .links
+                    .is_empty()
+                    .then(|| drive(c, "path-only", o, Driver::PathOnly));
+                let path_only = match path_only {
+                    Some(f) => Some(f.await),
+                    None => None,
+                };
                 let label = format!("{} (dry_run {dry_run}, check {check})", c.name);
                 let mut differ = |what: &str, project: String, legacy: String| {
                     if project != legacy {
@@ -1070,6 +1090,13 @@ mod oracle {
                 );
                 differ("bytes", show(&project.1), show(&legacy.1));
                 differ("resolve log", project.2.join(","), legacy.2.join(","));
+                if let Some(p) = path_only {
+                    let what = "path-only identity";
+                    differ(what, format!("{:?}", p.0), format!("{:?}", legacy.0));
+                    differ(what, show(&p.1), show(&legacy.1));
+                    differ(what, p.2.join(","), legacy.2.join(","));
+                    compared += 1;
+                }
                 compared += 1;
             }
         }
@@ -1091,7 +1118,6 @@ mod oracle {
                 .write(true)
                 .open(dir.join(name))
                 .is_err();
-            let _ = std::fs::remove_dir_all(&dir);
             return refused;
         }
         #[allow(unreachable_code)]

@@ -1,6 +1,8 @@
 //! One file through one plugin (spec §6.2/§6.3): read, plan (scan → bounded
-//! resolve), overlap check, write, rows; [`run`] = every routed file in one
-//! pass. `Ctx` carries the run's policy.
+//! resolve), overlap check, write, rows; [`run_project`] = every routed file
+//! of a project, one pass per plugin (D284). The legacy `run` is the
+//! test-support oracle of `run_project` (D287). `Ctx` carries the run's
+//! policy.
 
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use std::cell::{OnceCell, RefCell};
@@ -1338,7 +1340,7 @@ impl Ctx {
     }
 
     /// The release dates of `project` on GitLab `host` (`None` = primary),
-    /// tag → unix seconds (M4b-3, D83; [`GitLabClient::releases`]),
+    /// tag → unix seconds (M4b-3, D83; `GitLabClient::releases`),
     /// memoised per `(host, project)` with errors (§6.7); failures map like
     /// [`Ctx::gitlab_resolve`] (D45) — same per-host client and credential
     /// (D37).
@@ -1511,39 +1513,84 @@ struct RunFile {
     text: Result<String, FileError>,
 }
 
-/// The file behind `path` (D291): symlinks followed, so an explicit symlink
-/// and its target, or two hard links, are one file. `None`: the route gets
-/// its own entry (and BASE's read error, if any).
+/// What tells two routes apart as one physical file (D291, L1, L2): the
+/// canonical path (symlinks resolved; the path as given when it cannot be
+/// resolved) and, on Unix, `(dev, ino)` with the link count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Ident {
+    canon: PathBuf,
+    /// `((dev, ino), nlink)`; `None` off Unix, where only the path tells.
+    inode: Option<((u64, u64), u64)>,
+}
+
+fn canon(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 #[cfg(unix)]
-fn identity(path: &Path) -> Option<(u64, u64)> {
+fn stat_ident(path: &Path) -> Ident {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    let inode = std::fs::metadata(path)
+        .ok()
+        .map(|m| ((m.dev(), m.ino()), m.nlink()));
+    Ident {
+        canon: canon(path),
+        inode,
+    }
 }
 
 #[cfg(not(unix))]
-fn identity(_: &Path) -> Option<(u64, u64)> {
-    None
+fn stat_ident(path: &Path) -> Ident {
+    path_ident(path)
 }
 
-/// The file table and each route's entry: routes with one identity share an
-/// entry and its read.
-fn file_table(routes: &[Route<'_>]) -> (Vec<RunFile>, Vec<FileId>) {
-    let (mut files, mut seen) = (Vec::new(), HashMap::new());
-    let file_of = routes
+/// The identity without `(dev, ino)` (L1): the canonical path alone.
+#[cfg(any(test, feature = "test-support", not(unix)))]
+fn path_ident(path: &Path) -> Ident {
+    Ident {
+        canon: canon(path),
+        inode: None,
+    }
+}
+
+/// Whether two routes name one file: equal canonical paths, or hard links
+/// of one inode (equal `(dev, ino)`, both `nlink > 1`). Equal `(dev, ino)`
+/// alone is not enough: an exotic filesystem can reuse inode numbers (L2).
+fn same_file(a: &Ident, b: &Ident) -> bool {
+    a.canon == b.canon
+        || matches!((a.inode, b.inode), (Some((ia, na)), Some((ib, nb)))
+            if ia == ib && na > 1 && nb > 1)
+}
+
+/// The file entries of routes with identities `idents` (D291): the index of
+/// the first route of each entry, and each route's entry.
+fn entries(idents: &[Ident]) -> (Vec<usize>, Vec<FileId>) {
+    let mut first: Vec<usize> = Vec::new();
+    let file_of = idents
         .iter()
-        .map(|r| {
-            let key = identity(&r.path);
-            if let Some(id) = key.and_then(|k| seen.get(&k).copied()) {
-                return id;
-            }
-            let id = FileId(files.len() as u32);
-            files.push(RunFile {
-                text: read_text(&r.path),
-            });
-            if let Some(k) = key {
-                seen.insert(k, id);
-            }
-            id
+        .enumerate()
+        .map(
+            |(i, id)| match first.iter().position(|&j| same_file(&idents[j], id)) {
+                Some(k) => FileId(k as u32),
+                None => {
+                    first.push(i);
+                    FileId(first.len() as u32 - 1)
+                }
+            },
+        )
+        .collect();
+    (first, file_of)
+}
+
+/// The file table and each route's entry: each entry is read once, from its
+/// first route's path.
+fn file_table(routes: &[Route<'_>], ident: fn(&Path) -> Ident) -> (Vec<RunFile>, Vec<FileId>) {
+    let idents: Vec<Ident> = routes.iter().map(|r| ident(&r.path)).collect();
+    let (first, file_of) = entries(&idents);
+    let files = first
+        .into_iter()
+        .map(|i| RunFile {
+            text: read_text(&routes[i].path),
         })
         .collect();
     (files, file_of)
@@ -1568,7 +1615,24 @@ fn rounds(routes: &[Route<'_>], file_of: &[FileId], id: &str) -> Vec<Vec<usize>>
 /// one pass per plugin (first-route order) that plans its files and then
 /// writes each once (per round); rows and errors come back in route order.
 pub async fn run_project(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
-    let (mut files, file_of) = file_table(routes);
+    project_with(routes, ctx, o, stat_ident).await
+}
+
+/// [`run_project`] with the identity off Unix everywhere (L1): routes share
+/// an entry by canonical path only. Test-support only (the oracle's seam).
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn run_project_path_identity(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
+    project_with(routes, ctx, o, path_ident).await
+}
+
+async fn project_with(
+    routes: &[Route<'_>],
+    ctx: &Ctx,
+    o: RunOptions,
+    ident: fn(&Path) -> Ident,
+) -> Report {
+    let (mut files, file_of) = file_table(routes, ident);
     let mut ran: Vec<&'static str> = Vec::new();
     for r in routes {
         if !ran.contains(&r.plugin.id()) {
@@ -3666,5 +3730,63 @@ mod own_path_tests {
             warn: false,
         };
         assert_eq!(ctx.take_trust_lines(), vec![note]);
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    fn id(canon: &str, inode: Option<((u64, u64), u64)>) -> Ident {
+        Ident {
+            canon: PathBuf::from(canon),
+            inode,
+        }
+    }
+
+    /// The entry of each route (`file_of`) for `idents`.
+    fn ids(idents: &[Ident]) -> Vec<u32> {
+        entries(idents).1.iter().map(|f| f.0).collect()
+    }
+
+    /// Off Unix (L1): one canonical path is one entry, however often routed.
+    #[test]
+    fn same_path_shares_without_inode() {
+        let x = || id("/p/x", None);
+        assert_eq!(ids(&[x(), id("/p/y", None), x()]), [0, 1, 0]);
+    }
+
+    /// L2: equal `(dev, ino)` with `nlink == 1` is two files (inode reuse).
+    #[test]
+    fn inode_reuse_is_not_one_file() {
+        let a = id("/p/a", Some(((7, 9), 1)));
+        let b = id("/p/b", Some(((7, 9), 1)));
+        assert_eq!(ids(&[a, b]), [0, 1]);
+    }
+
+    /// L2: hard links (equal `(dev, ino)`, `nlink > 1`) are one file.
+    #[test]
+    fn hard_links_share() {
+        let a = id("/p/a", Some(((7, 9), 2)));
+        let b = id("/p/b", Some(((7, 9), 2)));
+        assert_eq!(ids(&[a, b]), [0, 0]);
+    }
+
+    /// A symlink and its target: equal canonical paths, one file.
+    #[test]
+    fn canonical_path_wins_over_inode() {
+        let a = id("/p/a", Some(((7, 9), 1)));
+        let b = id("/p/a", Some(((7, 9), 1)));
+        assert_eq!(ids(&[a, b]), [0, 0]);
+    }
+
+    #[test]
+    fn distinct_files_get_entries_in_route_order() {
+        let a = id("/p/a", Some(((7, 1), 2)));
+        let b = id("/p/b", Some(((7, 2), 2)));
+        let c = id("/p/a", Some(((7, 1), 2)));
+        let (first, file_of) = entries(&[a, b, c]);
+        assert_eq!(first, [0, 1]);
+        assert_eq!(file_of.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1, 0]);
     }
 }

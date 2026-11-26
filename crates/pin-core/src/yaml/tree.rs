@@ -15,6 +15,11 @@ pub struct Doc {
 }
 
 /// A value node.
+///
+/// Two id spaces (L3): an anchor id is the parser's (`&a` and every `*a`
+/// that names it carry one `anchor`); a node id (`Map::id`, `Seq::id`) is
+/// the walker's (`ScalarRef::parent` uses the same space). An
+/// [`Tree::Alias`] names its anchor, whatever node carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tree {
     Scalar(ScalarRef),
@@ -28,13 +33,18 @@ pub enum Tree {
         anchor: Option<usize>,
         items: Vec<Tree>,
     },
+    /// `*name`: the anchor id it names, and the token's span.
     Alias {
-        id: usize,
+        anchor: usize,
         span: Range<usize>,
     },
+    /// A node with a local tag (`!reference`): its arguments, the node's
+    /// span (from its first property to its end) and its anchor, if any.
     Tagged {
         tag: String,
         args: Vec<Word>,
+        span: Range<usize>,
+        anchor: Option<usize>,
     },
 }
 
@@ -61,6 +71,14 @@ pub struct Word {
     pub style: Style,
 }
 
+impl Doc {
+    /// The node that carries anchor `anchor` (pre-order; aliases are not
+    /// followed): the target of an alias naming it.
+    pub fn anchored(&self, anchor: usize) -> Option<&Tree> {
+        self.root.as_ref()?.anchored(anchor)
+    }
+}
+
 impl Entry {
     /// A merge key `<<`, kept as written.
     pub fn is_merge(&self) -> bool {
@@ -76,9 +94,32 @@ impl Tree {
         out
     }
 
+    /// The anchor the node carries (`Alias` carries none: it names one).
+    pub fn anchor(&self) -> Option<usize> {
+        match self {
+            Tree::Scalar(s) => s.anchor,
+            Tree::Map { anchor, .. } | Tree::Seq { anchor, .. } | Tree::Tagged { anchor, .. } => {
+                *anchor
+            }
+            Tree::Alias { .. } => None,
+        }
+    }
+
+    /// The node carrying anchor `anchor`, pre-order (see [`Doc::anchored`]).
+    pub fn anchored(&self, anchor: usize) -> Option<&Tree> {
+        if self.anchor() == Some(anchor) {
+            return Some(self);
+        }
+        match self {
+            Tree::Map { entries, .. } => entries.iter().find_map(|e| e.value.anchored(anchor)),
+            Tree::Seq { items, .. } => items.iter().find_map(|t| t.anchored(anchor)),
+            Tree::Scalar(_) | Tree::Alias { .. } | Tree::Tagged { .. } => None,
+        }
+    }
+
     fn collect_aliases(&self, out: &mut Vec<(usize, Range<usize>)>) {
         match self {
-            Tree::Alias { id, span } => out.push((*id, span.clone())),
+            Tree::Alias { anchor, span } => out.push((*anchor, span.clone())),
             Tree::Map { entries, .. } => entries.iter().for_each(|e| e.value.collect_aliases(out)),
             Tree::Seq { items, .. } => items.iter().for_each(|t| t.collect_aliases(out)),
             Tree::Scalar(_) | Tree::Tagged { .. } => {}
@@ -158,8 +199,15 @@ enum Open {
 /// subtree's own collection included): a local-tagged node attaches as one
 /// `Tagged` node, a complex key sets its map's key.
 enum Hidden {
-    Tagged { tag: String, args: Vec<Word> },
-    ComplexKey { start: usize },
+    Tagged {
+        tag: String,
+        args: Vec<Word>,
+        anchor: Option<usize>,
+        start: usize,
+    },
+    ComplexKey {
+        start: usize,
+    },
 }
 
 /// Forwards every parser event to the scan walker (its state stays exact)
@@ -208,9 +256,12 @@ impl Builder<'_> {
                     self.set_key(self.key(&value, style, props, span)?)?;
                 } else if let Some(tag) = opaque_tag(&tag) {
                     let arg = self.word(&value, style, props, span)?;
+                    let (start, end) = self.w.bytes(span)?;
                     self.attach(Tree::Tagged {
                         tag,
                         args: vec![arg],
+                        span: start..end,
+                        anchor: (anchor > 0).then_some(anchor),
                     })?;
                 } else {
                     debug_assert_eq!(self.w.nodes.len(), before + 1);
@@ -228,7 +279,18 @@ impl Builder<'_> {
                     return Ok(());
                 }
                 if let Some(tag) = opaque_tag(&tag) {
-                    self.hidden = Some((1, Hidden::Tagged { tag, args: vec![] }));
+                    let (start, _) = self.w.bytes(span)?;
+                    let anchor = (anchor > 0).then_some(anchor);
+                    let args = Vec::new();
+                    self.hidden = Some((
+                        1,
+                        Hidden::Tagged {
+                            tag,
+                            args,
+                            anchor,
+                            start,
+                        },
+                    ));
                     return Ok(());
                 }
                 let id = self.w.stack.last().map_or(0, Frame::id);
@@ -280,7 +342,7 @@ impl Builder<'_> {
                     return Err(internal("no alias node"));
                 };
                 let t = Tree::Alias {
-                    id: *id,
+                    anchor: *id,
                     span: span.clone(),
                 };
                 self.attach(t)?;
@@ -310,7 +372,23 @@ impl Builder<'_> {
             _ => {}
         }
         match self.hidden.take_if(|(d, _)| *d == 0) {
-            Some((_, Hidden::Tagged { tag, args })) => self.attach(Tree::Tagged { tag, args }),
+            Some((
+                _,
+                Hidden::Tagged {
+                    tag,
+                    args,
+                    anchor,
+                    start,
+                },
+            )) => {
+                let (_, end) = self.w.bytes(span)?;
+                self.attach(Tree::Tagged {
+                    tag,
+                    args,
+                    span: start..end,
+                    anchor,
+                })
+            }
             Some((_, Hidden::ComplexKey { start })) => self.set_key(Key {
                 text: None,
                 span: start..start,
@@ -543,7 +621,9 @@ mod tests {
             entries[0].value,
             Tree::Tagged {
                 tag: "!reference".into(),
-                args: vec![arg]
+                args: vec![arg],
+                span: 3..23,
+                anchor: None,
             }
         );
         assert!(matches!(&entries[1].value, Tree::Scalar(s) if s.value == "v"));
@@ -564,7 +644,7 @@ mod tests {
         assert_eq!(
             entries[1].value,
             Tree::Alias {
-                id: i,
+                anchor: i,
                 span: 21..23
             }
         );
@@ -602,10 +682,10 @@ mod tests {
         let Tree::Scalar(v) = &entries[0].value else {
             panic!("a is not a scalar")
         };
-        let Tree::Alias { id, .. } = entries[1].value else {
+        let Tree::Alias { anchor, .. } = entries[1].value else {
             panic!("b is not an alias")
         };
-        assert_eq!(v.anchor, Some(id));
+        assert_eq!(v.anchor, Some(anchor));
     }
 
     #[test]
@@ -629,6 +709,8 @@ mod tests {
             Tree::Tagged {
                 tag: "!reference".into(),
                 args: vec![word(".setup", 15..21), word("script", 23..29)],
+                span: 3..30,
+                anchor: None,
             }
         );
     }
@@ -648,6 +730,8 @@ mod tests {
             Tree::Tagged {
                 tag: "!custom".into(),
                 args: vec![arg],
+                span: 3..12,
+                anchor: None,
             }
         );
     }
@@ -710,5 +794,58 @@ mod tests {
         };
         assert!(s.span.is_empty());
         assert_eq!(*s, scan_scalars(t)[0]);
+    }
+
+    /// L3: a tagged node keeps its anchor, so `*a` names it, and its span
+    /// starts at its first property.
+    #[test]
+    fn tree_anchored_tagged_node_is_the_alias_target() {
+        let t = "x: &a !reference [.a]\ny: *a\nz: &s !custom v\nw: *s\n";
+        let ds = docs(t);
+        let Tree::Map { entries, .. } = ds[0].root.clone().unwrap() else {
+            panic!("root is not a map")
+        };
+        let Tree::Tagged { span, anchor, .. } = &entries[0].value else {
+            panic!("x is not tagged")
+        };
+        assert_eq!(&t[span.clone()], "&a !reference [.a]");
+        let a = anchor.expect("anchor of x");
+        let Tree::Alias { anchor: named, .. } = entries[1].value else {
+            panic!("y is not an alias")
+        };
+        assert_eq!(named, a);
+        assert_eq!(ds[0].anchored(named), Some(&entries[0].value));
+        let Tree::Tagged { span, anchor, .. } = &entries[2].value else {
+            panic!("z is not tagged")
+        };
+        assert_eq!(&t[span.clone()], "&s !custom v");
+        let Tree::Alias {
+            anchor: s_named, ..
+        } = entries[3].value
+        else {
+            panic!("w is not an alias")
+        };
+        assert_eq!(*anchor, Some(s_named));
+        assert_eq!(ds[0].anchored(s_named), Some(&entries[2].value));
+    }
+
+    /// L3: a Tree names the anchor of a collection or scalar too, and an
+    /// unknown anchor finds nothing.
+    #[test]
+    fn tree_anchored_finds_each_kind() {
+        let t = "a: &m {x: 1}\nb: &q v\nc: *m\nd: *q\n";
+        let ds = docs(t);
+        let Tree::Map { entries, .. } = ds[0].root.clone().unwrap() else {
+            panic!("root is not a map")
+        };
+        let Tree::Alias { anchor: m, .. } = entries[2].value else {
+            panic!("c is not an alias")
+        };
+        let Tree::Alias { anchor: q, .. } = entries[3].value else {
+            panic!("d is not an alias")
+        };
+        assert_eq!(ds[0].anchored(m), Some(&entries[0].value));
+        assert!(matches!(ds[0].anchored(q), Some(Tree::Scalar(s)) if s.value == "v"));
+        assert_eq!(ds[0].anchored(usize::MAX), None);
     }
 }
