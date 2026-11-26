@@ -12,6 +12,7 @@ use std::task::Poll;
 use tokio::sync::Semaphore;
 
 use crate::edit::Splice;
+pub use crate::files::{ProjectFile, ProjectFiles};
 use crate::report::{Notice, ReasonClass, Skip, Status};
 use crate::run::Ctx;
 use crate::text::LineIndex;

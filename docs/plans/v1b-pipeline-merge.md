@@ -164,7 +164,7 @@ Acceptance:
 
 ### Lane A — pin-core `files`, `MemFiles`, parity helper (`.worktrees/v1b-a`; ∥ B)
 
-- [ ] V1b.T3: `ProjectFile`, `ProjectFiles`, `include_glob` (V §5.3, §6.1 globs, VD29; [G2]; D296; §F.2). New `crates/pin-core/src/files.rs`, `pub mod files;` in lib.rs, and `pub use crate::files::{ProjectFile, ProjectFiles};` in plugin.rs (the one WIRE0-allowed line).
+- [x] V1b.T3: `ProjectFile`, `ProjectFiles`, `include_glob` (V §5.3, §6.1 globs, VD29; [G2]; D296; §F.2). New `crates/pin-core/src/files.rs`, `pub mod files;` in lib.rs, and `pub use crate::files::{ProjectFile, ProjectFiles};` in plugin.rs (the one WIRE0-allowed line).
   - `ProjectFile { id, rel, display, in_run, text: Result<Arc<str>, String> }` (§5.3 without `external`; V1e-1 adds it).
   - `trait ProjectFiles { run_files; get; glob }`, with the contract in docs: `get` refuses `..` and absolute paths; `glob` returns the sorted, non-ignored repository files matching `include_glob`.
   - `pub fn include_glob(pattern: &str) -> Regex`: `regex::escape`, then `\*\*/` → `(?:.*/)?`, then `\*\*` → `.*`, then `\*` → `[^/]*`, anchored `^…$` ([G2]).

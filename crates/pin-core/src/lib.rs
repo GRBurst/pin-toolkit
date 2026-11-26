@@ -1,6 +1,7 @@
 pub mod ci;
 pub mod diag;
 pub mod edit;
+pub mod files;
 pub mod git;
 // D38 (review M3): the raw GitLab client only under `test-support`.
 #[cfg(all(feature = "gitlab", feature = "test-support"))]
