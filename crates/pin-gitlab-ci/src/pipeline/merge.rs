@@ -41,7 +41,6 @@ pub(crate) fn merge_pipeline(
         loader,
         files,
         computed,
-        root: root.id,
         stack: Vec::new(),
         count: 0,
         exhausted: false,
@@ -60,7 +59,6 @@ struct Walk<'a, 'f> {
     loader: &'a mut Loader<'f>,
     files: &'a dyn ProjectFiles,
     computed: &'a Computed,
-    root: FileId,
     stack: Vec<FileId>,
     count: usize,
     exhausted: bool,
@@ -79,8 +77,8 @@ impl Walk<'_, '_> {
             Some(Value::Map(c)) => (**c).clone(),
             _ => Map::default(),
         };
-        // [G8]: the main `.gitlab-ci.yml` is not a local parent, so a glob keeps it.
-        let includer = (m.id != self.root || m.rel != ".gitlab-ci.yml").then_some(m.rel.as_str());
+        // [G8]: every local file is a `File::Local` parent, `.gitlab-ci.yml` too.
+        let includer = Some(m.rel.as_str());
         self.stack.push(m.id);
         let mut acc = Value::Map(Rc::new(Map::default()));
         for inc in includes(&own) {
@@ -355,5 +353,17 @@ mod tests {
         let p = merge(&files, "root.yml");
         assert!(p.broken.is_empty(), "{:?}", p.broken);
         assert_eq!(var(&p, "X"), "b");
+    }
+
+    #[test]
+    fn root_glob_skips_gitlab_ci_yml() {
+        // [G8]: the repository config is itself a `File::Local` parent (GitLab's
+        // `project_setting.rb`), so a glob skips its match of `.gitlab-ci.yml`.
+        let files = MemFiles::new()
+            .run(".gitlab-ci.yml", "include: '*.yml'\n")
+            .repo("a.yml", "job:\n  script: [x]\n");
+        let p = merge(&files, ".gitlab-ci.yml");
+        assert!(p.broken.is_empty(), "{:?}", p.broken);
+        assert!(p.config.get("job").is_some(), "a.yml merged");
     }
 }

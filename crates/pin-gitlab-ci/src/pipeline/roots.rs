@@ -35,8 +35,8 @@ pub(crate) fn edges(
         }
         let mut out: Vec<String> = Vec::new();
         if let Ok(file) = loader.load(&rel) {
-            // [G8]: the main `.gitlab-ci.yml` keeps a glob match of itself.
-            let includer = (main != Some(rel.as_str())).then_some(rel.as_str());
+            // [G8]: every local file is a `File::Local` parent, `.gitlab-ci.yml` too.
+            let includer = Some(rel.as_str());
             if let Some(Value::Map(config)) = &file.config {
                 for inc in includes(config) {
                     let IncTarget::Local(path) = inc.target else {

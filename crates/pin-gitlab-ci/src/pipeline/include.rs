@@ -48,10 +48,20 @@ pub(crate) fn config_doc(docs: &[Doc]) -> Option<usize> {
 /// The include entries of a (merged or per-file) configuration, in order.
 pub(crate) fn includes(config: &Map) -> Vec<Include> {
     match config.get("include") {
-        Some(Value::Seq(items)) => items.iter().flat_map(entry).collect(),
+        Some(Value::Seq(items)) => items
+            .iter()
+            .filter(|v| !is_null(v))
+            .flat_map(entry)
+            .collect(),
+        Some(v) if is_null(v) => Vec::new(),
         Some(v) => entry(v),
         None => Vec::new(),
     }
+}
+
+/// A null value: GitLab drops it (`Array.wrap(..).compact`, M2).
+fn is_null(v: &Value) -> bool {
+    matches!(v, Value::Scalar(s) if s.null)
 }
 
 /// The text of a non-null scalar.
@@ -321,6 +331,19 @@ mod tests {
             forms("include:\n  - local: a.yml\n    project: g/p\n    file: b.yml\n"),
             [(Invalid, false)]
         );
+    }
+
+    #[test]
+    fn include_null_is_none() {
+        // [G1]/Array.wrap(..).compact: a null `include:` (only commented items) is no entry.
+        assert_eq!(forms("include:\n"), []);
+        assert_eq!(forms("include: ~\n"), []);
+        assert_eq!(forms("include:\n  # - local: x.yml\n"), []);
+    }
+
+    #[test]
+    fn include_null_item_dropped() {
+        assert_eq!(forms("include:\n  -\n  - a.yml\n  - ~\n"), [local("a.yml")]);
     }
 
     #[test]
