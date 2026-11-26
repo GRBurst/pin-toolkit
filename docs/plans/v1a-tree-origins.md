@@ -162,7 +162,7 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
 
   Stub: `anchor: None`, alias skipped. Planted: `anchor: None` → `tree_collection_anchor_and_alias` red; alias not attached → `tree_merge_keys_kept` red. Size ≈ 20.
   files: crates/pin-core/src/yaml/tree.rs · forbidden: yaml.rs · verify: V_CORE && SCAN0 && SNAP0 && CARGO0 · check: `grep -q 'fn tree_collection_anchor_and_alias' crates/pin-core/src/yaml/tree.rs && grep -q 'fn tree_merge_keys_kept' crates/pin-core/src/yaml/tree.rs && grep -q 'pub fn is_merge(&self) -> bool' crates/pin-core/src/yaml/tree.rs` · depends: T4b
-- [ ] V1a.T6: local tags, `!reference` arguments, complex keys (§5.8; §F.2; D282): the builder's `Hidden` state covers subtrees that scan skips. T4b already hides tagged collections with depth tracking; this task collects their `args` and adds complex keys.
+- [x] V1a.T6: local tags, `!reference` arguments, complex keys (§5.8; §F.2; D282): the builder's `Hidden` state covers subtrees that scan skips. T4b already hides tagged collections with depth tracking; this task collects their `args` and adds complex keys.
   - A local-tagged (opaque) collection becomes `Tree::Tagged { tag, args }`. `args` holds the depth-1 scalars of the tagged node as `Word { value, span, style }` (span via `bytes` + `token_span`); deeper levels are ignored.
   - A local-tagged scalar becomes `Tagged { tag, args: [itself] }`.
   - Core tags stay transparent (scan's rule).

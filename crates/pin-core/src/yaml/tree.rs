@@ -154,10 +154,12 @@ enum Open {
     },
 }
 
-/// A subtree that scan skips (a local tag): `depth` open collections
-/// (the tagged one included), then it attaches as one `Tagged` node.
+/// A subtree that scan skips, with its open-collection depth (the
+/// subtree's own collection included): a local-tagged node attaches as one
+/// `Tagged` node, a complex key sets its map's key.
 enum Hidden {
-    Tagged { depth: usize, tag: String, args: Vec<Word> },
+    Tagged { tag: String, args: Vec<Word> },
+    ComplexKey { start: usize },
 }
 
 /// Forwards every parser event to the scan walker (its state stays exact)
@@ -166,7 +168,7 @@ struct Builder<'a> {
     w: Walker<'a>,
     open: Vec<Open>,
     docs: Vec<Doc>,
-    hidden: Option<Hidden>,
+    hidden: Option<(usize, Hidden)>,
 }
 
 fn internal(msg: &str) -> ScanError {
@@ -192,19 +194,8 @@ impl Builder<'_> {
         let kind = ev.clone();
         let is_map = matches!(kind, Event::MappingStart(..));
         self.w.event(ev, span)?;
-        if let Some(Hidden::Tagged { depth, .. }) = self.hidden.as_mut() {
-            match kind {
-                Event::MappingStart(..) | Event::SequenceStart(..) => *depth += 1,
-                Event::MappingEnd | Event::SequenceEnd => *depth -= 1,
-                _ => {}
-            }
-            if matches!(self.hidden, Some(Hidden::Tagged { depth: 0, .. })) {
-                let Some(Hidden::Tagged { tag, args, .. }) = self.hidden.take() else {
-                    return Err(internal("no hidden node"));
-                };
-                self.attach(Tree::Tagged { tag, args })?;
-            }
-            return Ok(());
+        if self.hidden.is_some() {
+            return self.hidden_event(kind, span);
         }
         match kind {
             Event::DocumentStart(_) => self.docs.push(Doc {
@@ -212,11 +203,12 @@ impl Builder<'_> {
                 root: None,
             }),
             Event::Scalar(value, style, anchor, tag) => {
+                let props = anchor > 0 || tag.is_some();
                 if at_key {
-                    let key = self.key(&value, style, anchor > 0 || tag.is_some(), span)?;
-                    self.set_key(key)?;
+                    self.set_key(self.key(&value, style, props, span)?)?;
                 } else if let Some(tag) = opaque_tag(&tag) {
-                    self.attach(Tree::Tagged { tag, args: vec![] })?;
+                    let arg = self.word(&value, style, props, span)?;
+                    self.attach(Tree::Tagged { tag, args: vec![arg] })?;
                 } else {
                     debug_assert_eq!(self.w.nodes.len(), before + 1);
                     let Some(Node::Scalar(s)) = self.w.nodes.last() else {
@@ -228,10 +220,12 @@ impl Builder<'_> {
             }
             Event::MappingStart(anchor, tag) | Event::SequenceStart(anchor, tag) => {
                 if at_key {
-                    return Err(internal("unsupported event"));
+                    let (start, _) = self.w.bytes(span)?;
+                    self.hidden = Some((1, Hidden::ComplexKey { start }));
+                    return Ok(());
                 }
                 if let Some(tag) = opaque_tag(&tag) {
-                    self.hidden = Some(Hidden::Tagged { depth: 1, tag, args: vec![] });
+                    self.hidden = Some((1, Hidden::Tagged { tag, args: vec![] }));
                     return Ok(());
                 }
                 let id = self.w.stack.last().map_or(0, Frame::id);
@@ -270,7 +264,13 @@ impl Builder<'_> {
                 }
                 _ => return Err(internal("unbalanced end")),
             },
-            Event::Alias(_) if at_key => return Err(internal("unsupported event")),
+            Event::Alias(_) if at_key => {
+                let (s, _) = self.w.bytes(span)?;
+                self.set_key(Key {
+                    text: None,
+                    span: s..s,
+                })?;
+            }
             Event::Alias(_) => {
                 debug_assert_eq!(self.w.nodes.len(), before + 1);
                 let Some(Node::Alias { id, span, .. }) = self.w.nodes.last() else {
@@ -287,20 +287,68 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// One event inside a hidden subtree (scan emits nothing for it): the
+    /// depth moves, the depth-1 scalars of a local-tagged node are its
+    /// arguments, and the subtree closes at depth 0.
+    fn hidden_event(&mut self, ev: Event<'_>, span: &Span) -> Result<(), ScanError> {
+        let (depth, tagged) = match self.hidden.as_ref() {
+            Some((d, h)) => (*d, matches!(h, Hidden::Tagged { .. })),
+            None => return Ok(()),
+        };
+        match ev {
+            Event::MappingStart(..) | Event::SequenceStart(..) => self.set_depth(depth + 1),
+            Event::MappingEnd | Event::SequenceEnd => self.set_depth(depth.saturating_sub(1)),
+            Event::Scalar(value, style, anchor, tag) if depth == 1 && tagged => {
+                let arg = self.word(&value, style, anchor > 0 || tag.is_some(), span)?;
+                if let Some((_, Hidden::Tagged { args, .. })) = self.hidden.as_mut() {
+                    args.push(arg);
+                }
+            }
+            _ => {}
+        }
+        match self.hidden.take_if(|(d, _)| *d == 0) {
+            Some((_, Hidden::Tagged { tag, args })) => self.attach(Tree::Tagged { tag, args }),
+            Some((_, Hidden::ComplexKey { start })) => self.set_key(Key {
+                text: None,
+                span: start..start,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    fn set_depth(&mut self, d: usize) {
+        if let Some((depth, _)) = self.hidden.as_mut() {
+            *depth = d;
+        }
+    }
+
+    /// The span of a scalar token as scan reads it (an empty plain value
+    /// is empty at its start).
+    fn token(&self, value: &str, style: Style, props: bool, span: &Span) -> Result<Range<usize>, ScanError> {
+        let (s, e) = self.w.bytes(span)?;
+        if style == Style::Plain && value.is_empty() {
+            return Ok(s..s);
+        }
+        token_span(self.w.src, s, e, style, props)
+            .filter(|r| self.w.text.is_char_boundary(r.start) && self.w.text.is_char_boundary(r.end))
+            .ok_or_else(|| internal("bad token span"))
+    }
+
     /// A scalar key: its text, and its span as scan reads the token.
     fn key(&self, value: &str, style: ScalarStyle, props: bool, span: &Span) -> Result<Key, ScanError> {
-        let (s, e) = self.w.bytes(span)?;
-        let style = style_of(style);
-        let range = if style == Style::Plain && value.is_empty() {
-            s..s
-        } else {
-            token_span(self.w.src, s, e, style, props)
-                .filter(|r| self.w.text.is_char_boundary(r.start) && self.w.text.is_char_boundary(r.end))
-                .ok_or_else(|| internal("bad key span"))?
-        };
         Ok(Key {
             text: Some(value.to_string()),
-            span: range,
+            span: self.token(value, style_of(style), props, span)?,
+        })
+    }
+
+    /// A word of a local tag's arguments.
+    fn word(&self, value: &str, style: ScalarStyle, props: bool, span: &Span) -> Result<Word, ScanError> {
+        let style = style_of(style);
+        Ok(Word {
+            value: value.to_string(),
+            span: self.token(value, style, props, span)?,
+            style,
         })
     }
 
@@ -435,9 +483,14 @@ mod tests {
         let Tree::Map { entries, .. } = root(t) else {
             panic!("root is not a map")
         };
+        let arg = Word {
+            value: ".a".into(),
+            span: 15..17,
+            style: Style::Plain,
+        };
         assert_eq!(
             entries[0].value,
-            Tree::Tagged { tag: "!reference".into(), args: vec![] }
+            Tree::Tagged { tag: "!reference".into(), args: vec![arg] }
         );
         assert!(matches!(&entries[1].value, Tree::Scalar(s) if s.value == "v"));
         assert_eq!(scalars_of(&docs(t)), scan_scalars(t));
@@ -498,6 +551,68 @@ mod tests {
     #[test]
     fn tree_alias_content_keeps_anchor_sites() {
         let t = "base: &b {x: 1}\njob: *b\n";
+        assert_eq!(scalars_of(&docs(t)), scan_scalars(t));
+    }
+
+    #[test]
+    fn tree_reference_args() {
+        let Tree::Map { entries, .. } = root("s: !reference [.setup, script]\n") else {
+            panic!("root is not a map")
+        };
+        let word = |value: &str, span| Word {
+            value: value.into(),
+            span,
+            style: Style::Plain,
+        };
+        assert_eq!(
+            entries[0].value,
+            Tree::Tagged {
+                tag: "!reference".into(),
+                args: vec![word(".setup", 15..21), word("script", 23..29)],
+            }
+        );
+    }
+
+    #[test]
+    fn tree_tagged_scalar() {
+        let Tree::Map { entries, .. } = root("x: !custom v\n") else {
+            panic!("root is not a map")
+        };
+        let arg = Word {
+            value: "v".into(),
+            span: 11..12,
+            style: Style::Plain,
+        };
+        assert_eq!(
+            entries[0].value,
+            Tree::Tagged {
+                tag: "!custom".into(),
+                args: vec![arg],
+            }
+        );
+    }
+
+    #[test]
+    fn tree_core_tag_transparent() {
+        let Tree::Map { entries, .. } = root("x: !!str 1\n") else {
+            panic!("root is not a map")
+        };
+        assert!(matches!(&entries[0].value, Tree::Scalar(s) if s.value == "1"));
+    }
+
+    #[test]
+    fn tree_complex_key() {
+        let t = "? [a]\n: v\n";
+        let Tree::Map { entries, .. } = root(t) else {
+            panic!("root is not a map")
+        };
+        assert_eq!(entries[0].key.text, None);
+        assert_eq!(entries[0].value, Tree::Scalar(scan_scalars(t).remove(0)));
+    }
+
+    #[test]
+    fn tree_hidden_subtrees_keep_alignment() {
+        let t = "? [a, b]\n: v\nx: !reference [.a]\ny: w\n";
         assert_eq!(scalars_of(&docs(t)), scan_scalars(t));
     }
 
