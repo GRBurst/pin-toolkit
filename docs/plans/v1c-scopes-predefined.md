@@ -153,7 +153,7 @@ All eight tasks (T3a–T6b, the L6 split) build `psych.rs` (§F.4) and test it w
   Stub: returns `None`. Planted: the first part taken as minutes (`1:20` → `1200`) → `psych_base60` red. Size ≈ 25.
   files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_base60' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn sexagesimal_int(t: &str)' crates/pin-gitlab-ci/src/psych.rs` · depends: T5a
 
-- [ ] V1c.T6a: Float values (VD28; D327; §F.4 `float`, `sexagesimal_float`). Psych's float pattern (sign, digits with `,`/`_`, `.`, optional exponent with a mandatory sign) and the base-60 float; the cleaned text is parsed by `str::parse::<f64>`. The functions return `f64`; the Ruby text comes in T6b.
+- [x] V1c.T6a: Float values (VD28; D327; §F.4 `float`, `sexagesimal_float`). Psych's float pattern (sign, digits with `,`/`_`, `.`, optional exponent with a mandatory sign) and the base-60 float; the cleaned text is parsed by `str::parse::<f64>`. The functions return `f64`; the Ruby text comes in T6b.
   RED (unit, psych.rs):
   - `psych_float_values`: `float` of `1.20` → `1.2`; `.5`, `+.5` → `0.5`; `-.5` → `-0.5`; `1.` → `1.0`; `1.0e+3` → `1000.0`; `1.0e-3` → `0.001`; `1_2.5`, `1,2.5` → `12.5`; `1.e5`, `1e5`, `1E5`, `1.0e3`, `0.1_0`, `.`, `+.`, `-.`, `1.2.0`, `3.20.3`, `1.2a`, `1e`, `12e` → None.
   - `psych_base60_float_value`: `sexagesimal_float("1:20.5")` → `4830.0`; `1:2.5.5` → None.

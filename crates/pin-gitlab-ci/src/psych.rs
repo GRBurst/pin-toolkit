@@ -182,6 +182,19 @@ fn is_space(c: char) -> bool {
 /// /^[-+]?[0-9][0-9_]*(:[0-5]?[0-9]){1,2}$/; Σ to_i(part)·60^|e−2| (first part is hours: `1:20` = 4800).
 /// Ruby to_i: optional sign, digits with single '_' separators, stops elsewhere.
 fn sexagesimal_int(t: &str) -> Option<i128> {
+    let (negative, hours, rest) = base60_split(t)?;
+    let weights: &[i128] = if rest.len() == 1 { &[60] } else { &[60, 1] };
+    // only the first part carries the sign (Ruby's to_i of "-1")
+    let first = ruby_to_i(hours).saturating_mul(3600);
+    let mut total = if negative { -first } else { first };
+    for (p, w) in rest.iter().zip(weights) {
+        total += p.parse::<i128>().ok()? * w;
+    }
+    Some(total)
+}
+
+/// The shared head of both base 60 patterns: sign, `[0-9][0-9_]*`, then one or two `:[0-5]?[0-9]` parts.
+fn base60_split(t: &str) -> Option<(bool, &str, Vec<&str>)> {
     let mut parts = t.split(':');
     let first = parts.next()?;
     let digits = first.strip_prefix(['-', '+']).unwrap_or(first);
@@ -191,16 +204,8 @@ fn sexagesimal_int(t: &str) -> Option<i128> {
         return None;
     }
     let rest: Vec<&str> = parts.collect();
-    if !(1..=2).contains(&rest.len()) || !rest.iter().all(|p| minute_part(p)) {
-        return None;
-    }
-    let sign = if first.starts_with('-') { -1 } else { 1 };
-    let weights: &[i128] = if rest.len() == 1 { &[60] } else { &[60, 1] };
-    let mut total = sign * ruby_to_i(digits).saturating_mul(3600);
-    for (p, w) in rest.iter().zip(weights) {
-        total += p.parse::<i128>().ok()? * w;
-    }
-    Some(total)
+    let shape_ok = (1..=2).contains(&rest.len()) && rest.iter().all(|p| minute_part(p));
+    shape_ok.then(|| (first.starts_with('-'), digits, rest))
 }
 
 /// `[0-5]?[0-9]`
@@ -222,6 +227,61 @@ fn ruby_to_i(s: &str) -> i128 {
         prev_digit = c.is_ascii_digit();
     }
     acc
+}
+
+/// Same pattern with a final \.[0-9_]* part; to_f sum.
+fn sexagesimal_float(t: &str) -> Option<f64> {
+    let (head, frac) = t.split_once('.')?;
+    if !frac.chars().all(|c| c.is_ascii_digit() || c == '_') {
+        return None;
+    }
+    let (negative, hours, mut rest) = base60_split(head)?;
+    let last = rest.pop()?;
+    let tail: f64 = format!("{last}.{}", frac.replace('_', "")).parse().ok()?;
+    let weights: &[f64] = if rest.is_empty() {
+        &[60.0]
+    } else {
+        &[60.0, 1.0]
+    };
+    let first = ruby_to_i(hours) as f64 * 3600.0;
+    let mut total = if negative { -first } else { first };
+    for (p, w) in rest.iter().zip(weights) {
+        total += p.parse::<f64>().ok()? * w;
+    }
+    total += tail * weights[rest.len()];
+    Some(total)
+}
+
+/// /^(?:[-+]?([0-9][0-9_,]*)?\.[0-9]*([eE][-+][0-9]+)?)$/, not /^[-+]?\.$/;
+/// delete ',' '_'; drop a '.' before e/E or at the end; parse::<f64>() (failure → None, §J).
+fn float(t: &str) -> Option<f64> {
+    let (sign, body) = match t.strip_prefix(['-', '+']) {
+        Some(r) => (&t[..1], r),
+        None => ("", t),
+    };
+    let int_len = if body.starts_with(|c: char| c.is_ascii_digit()) {
+        body.find(|c: char| !(c.is_ascii_digit() || c == '_' || c == ','))
+            .unwrap_or(body.len())
+    } else {
+        0
+    };
+    let (int, rest) = body.split_at(int_len);
+    let rest = rest.strip_prefix('.')?;
+    let frac_len = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let (frac, exp) = rest.split_at(frac_len);
+    let exp_ok = exp.is_empty()
+        || exp
+            .strip_prefix(['e', 'E'])
+            .and_then(|e| e.strip_prefix(['-', '+']))
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()));
+    if !exp_ok || (int.is_empty() && frac.is_empty() && exp.is_empty()) {
+        return None;
+    }
+    let int: String = int.chars().filter(|c| !",_".contains(*c)).collect();
+    let dot = if frac.is_empty() { "" } else { "." };
+    format!("{sign}{int}{dot}{frac}{exp}").parse().ok()
 }
 
 /// Legacy integer: [-+]?0b[_,]*[01][01_,]* | [-+]?0[_,]*[0-7][0-7_,]* | [-+]?(0|[1-9]([0-9]|,[0-9]|_[0-9])*)
@@ -427,5 +487,34 @@ mod tests {
         for t in ["1:60", "1:2:3:4"] {
             assert_eq!(read(t), Reading::Same, "{t}");
         }
+    }
+
+    #[test]
+    fn psych_float_values() {
+        for (t, v) in [
+            ("1.20", 1.2),
+            (".5", 0.5),
+            ("+.5", 0.5),
+            ("-.5", -0.5),
+            ("1.", 1.0),
+            ("1.0e+3", 1000.0),
+            ("1.0e-3", 0.001),
+            ("1_2.5", 12.5),
+            ("1,2.5", 12.5),
+        ] {
+            assert_eq!(float(t), Some(v), "{t}");
+        }
+        for t in [
+            "1.e5", "1e5", "1E5", "1.0e3", "0.1_0", ".", "+.", "-.", "1.2.0", "3.20.3", "1.2a",
+            "1e", "12e",
+        ] {
+            assert_eq!(float(t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn psych_base60_float_value() {
+        assert_eq!(sexagesimal_float("1:20.5"), Some(4830.0));
+        assert_eq!(sexagesimal_float("1:2.5.5"), None);
     }
 }
