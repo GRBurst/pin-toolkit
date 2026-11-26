@@ -389,7 +389,7 @@ Acceptance:
 
   Stub: `config.clone()`. Planted: resolve against the unextended config → `reference_after_extends` red. Size ≈ 40.
   files: crates/pin-gitlab-ci/src/pipeline/structure.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) fn resolve_refs(config: &Map) -> Map' crates/pin-gitlab-ci/src/pipeline/structure.rs && grep -q 'fn reference_after_extends' crates/pin-gitlab-ci/src/pipeline/structure.rs && grep -q 'fn reference_memo_keeps_sharing' crates/pin-gitlab-ci/src/pipeline/structure.rs` · depends: T15
-- [ ] V1b.T17: `default:`, deprecated globals, trigger children (V §6.2 default, §6.1 Roots trigger children; [G7]; D303, D306; §F.7).
+- [x] V1b.T17: `default:`, deprecated globals, trigger children (V §6.2 default, §6.1 Roots trigger children; [G7]; D303, D306; §F.7).
   - `pub(crate) fn apply_default(config: &mut Map)`: for each job that is not a trigger job (a map with `trigger`, M5; GitLab's bridges take no `image`/`services`) and each key of `image` and `services`, when the job has no such key or its value is null (L3: GitLab reads a null as unspecified) and `inherit(job, "default")` allows it, the job takes `default.<key>` if present, else the top-level `<key>` (`default:` wins per key, §L L10). It runs after `extend_all` and `resolve_refs`, so a key a job got through `extends` is kept.
   - `pub(crate) fn children(config: &Map) -> Vec<String>`: for each job, `trigger.include` given as a string, a list of strings or `{local}`, or a map `{local}`, as written.
 
