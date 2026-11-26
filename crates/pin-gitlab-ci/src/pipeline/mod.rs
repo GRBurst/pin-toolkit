@@ -6,13 +6,13 @@
 // them (T25 removes this line).
 #![cfg_attr(not(test), allow(dead_code))]
 
-mod include;
-mod load;
-mod merge;
-mod roots;
-mod structure;
-mod uses;
-mod value;
+pub(crate) mod include;
+pub(crate) mod load;
+pub(crate) mod merge;
+pub(crate) mod roots;
+pub(crate) mod structure;
+pub(crate) mod uses;
+pub(crate) mod value;
 
 use pin_core::origin::FileId;
 
