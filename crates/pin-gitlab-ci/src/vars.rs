@@ -441,6 +441,9 @@ pub(crate) fn job_scope(
 pub struct Env<'a> {
     pub computed: &'a Computed,
     pub orphan: Option<&'a str>,
+    /// The include sink (V §6.6, D333): the merged configuration. `%NAME%` is
+    /// lexed and CI-file names read as empty. `None` for a file's own uses.
+    pub(crate) include: Option<&'a Map>,
 }
 
 impl<'a> Env<'a> {
@@ -448,6 +451,7 @@ impl<'a> Env<'a> {
         Self {
             computed,
             orphan: None,
+            include: None,
         }
     }
 }
@@ -461,7 +465,7 @@ pub(crate) fn compose(
     env: &Env,
 ) -> Result<Composed, Failed> {
     let mut st = State::default();
-    let parts = expand(at, false, scope, defs, env, &mut st);
+    let parts = expand(at, env.include.is_some(), scope, defs, env, &mut st);
     match st.first {
         None => Ok(Composed { parts }),
         Some(reason) => Err(Failed {
@@ -579,13 +583,31 @@ fn expand(
                             },
                         ),
                         Some(Err(k)) => st.fail(k),
-                        None => st.fail(undefined(name, env.orphan)),
+                        None => st.fail(match env.include {
+                            Some(merged) => include_var(name, merged),
+                            None => undefined(name, env.orphan),
+                        }),
                     },
                 }
             }
         }
     }
     out
+}
+
+/// A name the include sink does not know (rows 37–38, D333): a CI-file
+/// variable (policy) or a settings or trigger one (unknown-value).
+pub(crate) fn include_var(name: &str, merged: &Map) -> Skip {
+    let ci_file = matches!(merged.get("variables"), Some(Value::Map(v)) if v.get(name).is_some());
+    if ci_file {
+        let text = format!(
+            "${name} in include: (CI-file variables do not apply here; GitLab reads it as empty)"
+        );
+        Skip::new(ReasonClass::Policy, text)
+    } else {
+        let text = format!("${name} in include: (a settings or trigger variable)");
+        Skip::new(ReasonClass::UnknownValue, text)
+    }
 }
 
 /// A name that no scope, computed value or definition gives (rows 15, 47).
@@ -1104,6 +1126,61 @@ mod tests {
         steps::budget(20 * (k + v));
         let got = matrix_bindings(job.get("parallel"));
         assert_eq!(got.len(), v);
+    }
+
+    /// Composes a use `yaml` (an `image:` scalar) through the include sink.
+    fn include_use(yaml: &str, merged: &Map, computed: &Computed) -> Result<Composed, Failed> {
+        let config = parse_map(&format!("build:\n  image: {yaml}\n"));
+        let image = match config.get("build") {
+            Some(Value::Map(job)) => match job.get("image") {
+                Some(Value::Scalar(s)) => Rc::clone(s),
+                other => panic!("image: {other:?}"),
+            },
+            other => panic!("build: {other:?}"),
+        };
+        let mut env = Env::new(computed);
+        env.include = Some(merged);
+        compose(&image, &Scope::default(), &Defs::default(), &env)
+    }
+
+    #[test]
+    fn include_sink_texts() {
+        let merged = parse_map("variables:\n  V: \"1\"\n");
+        let computed = Computed::new();
+        let ci = "$V in include: (CI-file variables do not apply here; GitLab reads it as empty)";
+        let settings = "$W in include: (a settings or trigger variable)";
+        let e = include_use("g/p/n@$V", &merged, &computed).unwrap_err();
+        assert_eq!(e.reason, Skip::new(ReasonClass::Policy, ci));
+        let e = include_use("g/p/n@$W", &merged, &computed).unwrap_err();
+        assert_eq!(e.reason, Skip::new(ReasonClass::UnknownValue, settings));
+        let e = include_use("\"%V%@1\"", &merged, &computed).unwrap_err();
+        assert_eq!(e.reason, Skip::new(ReasonClass::Policy, ci));
+    }
+
+    #[test]
+    fn include_sink_computed() {
+        let merged = parse_map("variables:\n  V: \"1\"\n");
+        let computed = Computed::new().with("CI_SERVER_FQDN", Ok("gitlab.example.com".to_string()));
+        let c = include_use("$CI_SERVER_FQDN/g/p/n@1.0", &merged, &computed).expect("composed");
+        assert_eq!(c.text(), "gitlab.example.com/g/p/n@1.0");
+        assert!(matches!(c.parts[0], Part::Computed { .. }));
+        assert!(matches!(c.parts[1], Part::Literal { .. }));
+        let run_time = Computed::new().with_run_time();
+        let e = include_use("g/p/n@$CI_COMMIT_TAG", &merged, &run_time).unwrap_err();
+        assert_eq!(e.reason.text, "$CI_COMMIT_TAG is set at run time");
+    }
+
+    #[test]
+    fn image_sink_unchanged() {
+        let (got, _) = use_of("build:\n  image: \"%V%\"\n", &Computed::new(), None);
+        assert_eq!(got.expect("composed").text(), "%V%");
+        let (got, _) = use_of("build:\n  image: $NOPE\n", &Computed::new(), None);
+        assert!(
+            got.unwrap_err()
+                .reason
+                .text
+                .starts_with("$NOPE is not defined in the CI files")
+        );
     }
 
     #[test]
