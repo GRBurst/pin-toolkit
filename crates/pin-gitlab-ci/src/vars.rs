@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use pin_core::origin::{Composed, DefId, Definition, Failed, FileId, Part, Skip};
+use pin_core::origin::{Composed, DefId, Definition, Failed, FileId, Leaf, Part, Site, Skip};
 use pin_core::report::ReasonClass;
 
 use crate::pipeline::structure::KEYWORDS;
@@ -133,7 +133,7 @@ pub(crate) struct Defs {
     values: Vec<Rc<Scalar>>,
     index: HashMap<(FileId, usize, String), DefId>,
     /// N6: the sites (file, `span.start`) of frozen definitions (`add_with`).
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T18
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T26
     frozen_sites: HashSet<(FileId, usize)>,
 }
 
@@ -172,6 +172,12 @@ pub(crate) fn def_scope(top: Option<&str>) -> String {
 }
 
 impl Defs {
+    /// Whether the definition written at `at` carries a frozen reason (N6).
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T26
+    fn frozen_at(&self, at: &Site) -> bool {
+        self.frozen_sites.contains(&(at.file, at.span.start))
+    }
+
     /// The definition of `name` written at scalar `s` with an own frozen
     /// reason (rows 23, 34; D326). The index is looked up first (H2), so the
     /// frozen closure runs for a new definition, or for one still unfrozen.
@@ -684,6 +690,28 @@ pub(crate) fn unsupported_text(tok: &str) -> Skip {
         t => format!("unsupported expansion {t}"),
     };
     Skip::new(ReasonClass::Policy, text)
+}
+
+/// The tail check (hook (e), rows 13 and 36; V §5.4 step 3; D331): a computed
+/// tail and an unfrozen literal tail that is not written verbatim are use-level
+/// skips (policy). A frozen tail is left to V1d.
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T26
+pub(crate) fn tail_check(value: Result<Composed, Failed>, defs: &Defs) -> Result<Composed, Failed> {
+    let Ok(c) = value else { return value };
+    let text = match c.tail() {
+        Some(Leaf::Computed { name, .. }) => {
+            format!("the reference ends in ${name} (computed; nothing to edit)")
+        }
+        Some(Leaf::Literal { at, .. }) if at.verbatim.is_none() && !defs.frozen_at(at) => {
+            "edit site has escapes".to_owned()
+        }
+        _ => return Ok(c),
+    };
+    Err(Failed {
+        reason: Skip::new(ReasonClass::Policy, text),
+        defs: c.defs(),
+        as_seen: Some(c),
+    })
 }
 
 /// The values the run computes (`CI_*`, D294 (5)): a name maps to its text
@@ -1287,6 +1315,68 @@ mod tests {
                 .text
                 .starts_with("$NOPE1 is not defined")
         );
+    }
+
+    /// Composes the `image:` of job `build`, with every definition frozen or not.
+    fn tail_use(text: &str, frozen: bool) -> (Result<Composed, Failed>, Defs) {
+        let config = parse_map(text);
+        let job = match config.get("build") {
+            Some(Value::Map(m)) => m.clone(),
+            other => panic!("build: {other:?}"),
+        };
+        let image = match job.get("image") {
+            Some(Value::Scalar(s)) => Rc::clone(s),
+            other => panic!("image: {other:?}"),
+        };
+        let freeze = move |_: &Scalar, _: &str| frozen.then(|| Skip::new(ReasonClass::Frozen, "f"));
+        let display = |_: FileId| String::new();
+        let cx = ScopeCtx {
+            frozen: &freeze,
+            display: &display,
+        };
+        let mut defs = Defs::default();
+        let globals = global_bindings(&config, &mut defs, &cx);
+        let scope = job_scope("build", Some(&job), &job, &globals, &mut defs, &cx);
+        let computed = Computed::new().with("CI_REGISTRY_IMAGE", Ok("reg.io/g/p".to_string()));
+        let env = Env::new(&computed);
+        (compose(&image, &scope, &defs, &env), defs)
+    }
+
+    #[test]
+    fn tail_computed() {
+        let (got, defs) = tail_use("build:\n  image: $CI_REGISTRY_IMAGE\n", false);
+        assert_eq!(
+            tail_check(got, &defs).unwrap_err().reason,
+            Skip::new(
+                ReasonClass::Policy,
+                "the reference ends in $CI_REGISTRY_IMAGE (computed; nothing to edit)"
+            )
+        );
+        let (got, defs) = tail_use("build:\n  image: $CI_REGISTRY_IMAGE/app:1.2\n", false);
+        assert!(tail_check(got, &defs).is_ok());
+    }
+
+    #[test]
+    fn tail_escapes() {
+        let text = "variables:\n  X: \"r/a\\u0070p:1\"\nbuild:\n  image: $X\n";
+        let (got, defs) = tail_use(text, false);
+        assert_eq!(
+            tail_check(got, &defs).unwrap_err().reason,
+            Skip::new(ReasonClass::Policy, "edit site has escapes")
+        );
+        let (got, defs) = tail_use(text, true);
+        assert!(tail_check(got, &defs).is_ok());
+    }
+
+    #[test]
+    fn tail_passes_failures() {
+        let failed = Failed {
+            reason: Skip::new(ReasonClass::UnknownValue, "undefined"),
+            defs: BTreeSet::new(),
+            as_seen: None,
+        };
+        let (_, defs) = tail_use("build:\n  image: x\n", false);
+        assert_eq!(tail_check(Err(failed.clone()), &defs), Err(failed));
     }
 
     #[test]
