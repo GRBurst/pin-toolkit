@@ -25,13 +25,20 @@ pub struct ProjectFile {
 ///
 /// Contract: `get` refuses `..` segments and absolute paths (`None`);
 /// `glob` returns the sorted, non-ignored repository files matching
-/// [`include_glob`]; a pattern it refuses matches nothing.
+/// [`include_glob`]; a pattern it refuses matches nothing. One file is one
+/// `&ProjectFile`: `get` of a run file's rel returns that run file, two
+/// `get`s of one rel return the same file, and `file(id)` returns it for
+/// every run file and every file an earlier `get` returned (`None` for an
+/// id it never gave out). `test_support::files_contract` checks all of it
+/// (D358).
 pub trait ProjectFiles {
     fn run_files(&self) -> &[ProjectFile];
     /// A repository file by `rel`. `None` = no such file, or refused.
     fn get(&self, rel: &str) -> Option<&ProjectFile>;
     /// Sorted rels of the non-ignored repository files matching `pattern`.
     fn glob(&self, pattern: &str) -> Vec<String>;
+    /// The file with this id: a run file, or one an earlier `get` returned.
+    fn file(&self, id: FileId) -> Option<&ProjectFile>;
 }
 
 /// Whether a run file names `CI_REGISTRY_IMAGE` or `CI_REGISTRY` as a whole
@@ -113,6 +120,13 @@ impl MemFiles {
         self.files.get(id.0 as usize).map(|f| f.rel.as_str())
     }
 
+    /// Every file once: the walked run files, then the others (one
+    /// `&ProjectFile` per id, the contract's identity).
+    fn all(&self) -> impl Iterator<Item = &ProjectFile> {
+        let others = self.files.iter().filter(|f| !f.in_run);
+        self.walked.iter().chain(others)
+    }
+
     fn add(mut self, rel: &str, text: Result<Arc<str>, String>, in_run: bool) -> Self {
         let file = ProjectFile {
             id: FileId(self.files.len() as u32),
@@ -139,7 +153,11 @@ impl ProjectFiles for MemFiles {
         if rel.starts_with('/') || rel.split('/').any(|seg| seg == "..") {
             return None;
         }
-        self.files.iter().find(|f| f.rel == rel)
+        self.all().find(|f| f.rel == rel)
+    }
+
+    fn file(&self, id: FileId) -> Option<&ProjectFile> {
+        self.all().find(|f| f.id == id)
     }
 
     fn glob(&self, pattern: &str) -> Vec<String> {
@@ -229,6 +247,23 @@ mod tests {
     #[test]
     fn glob_double_star_root_level() {
         assert!(include_glob("**/*.yml").unwrap().is_match("a.yml"));
+    }
+
+    /// D358: MemFiles passes the one executable form of the contract.
+    #[cfg(all(feature = "test-support", feature = "yaml"))]
+    #[test]
+    fn mem_files_contract() {
+        crate::test_support::files_contract(|entries| {
+            entries.iter().fold(MemFiles::new(), |m, e| {
+                if e.run {
+                    m.run(e.rel, e.text)
+                } else if e.ignored {
+                    m.ignored(e.rel, e.text)
+                } else {
+                    m.repo(e.rel, e.text)
+                }
+            })
+        });
     }
 
     #[test]
