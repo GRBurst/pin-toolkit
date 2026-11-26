@@ -288,7 +288,7 @@ Acceptance:
 
   Stub: `Err(LoadError::NotFound)`. Planted: no memo → `load_memoises` red. Size ≈ 30.
   files: crates/pin-gitlab-ci/src/pipeline/load.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'pub(crate) struct Loader' crates/pin-gitlab-ci/src/pipeline/load.rs && grep -q 'fn load_memoises' crates/pin-gitlab-ci/src/pipeline/load.rs` · depends: T10
-- [ ] V1b.T12: local include targets (V §6.1 Local includes, §6.6, §7 "leaves the git root → unfollowable", VD29; [G1], [G2]; D300, D313; §F.4). In include.rs:
+- [x] V1b.T12: local include targets (V §6.1 Local includes, §6.6, §7 "leaves the git root → unfollowable", VD29; [G1], [G2]; D300, D313; §F.4). In include.rs:
   - `pub(crate) fn normalize(path: &str) -> Result<String, Cause>`: strip one leading `/`, drop empty and `.` segments; `..` → `Cause::Outside`; an empty result → `Cause::NotFound`.
   - `pub(crate) fn local_targets(path: &str, files: &dyn ProjectFiles, computed: &Computed, includer: Option<&str>) -> Result<Vec<String>, Cause>`. It expands `$NAME`/`${NAME}` through `lex(path, true)` (L2: GitLab's `VARIABLES_REGEXP` also reads `%NAME%` in include strings) against `computed` only (§6.6): a missing name → `Cause::Var(name)`, `Err(skip)` → `Cause::Unknown(skip)`, and `Unsupported` → `Cause::Unsupported(tok)`. It then normalises. A path with `*` → `files.glob` (empty → `Cause::NoMatch`); the matches drop `includer` when it is a local file (M3, [G8]: "Prevent self-inclusion"; the root `.gitlab-ci.yml` passes `None`); an explicit self-include stays a cycle. Otherwise `[rel]`.
   - `Cause` is the enum of §F.4.

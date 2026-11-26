@@ -2,9 +2,13 @@
 // D314, test builds: the lane pieces stay unused until T25 (as `mod.rs`).
 #![cfg_attr(test, allow(dead_code))]
 
+use pin_core::files::ProjectFiles;
+use pin_core::origin::Skip;
+use pin_core::report::ReasonClass;
 use pin_core::yaml::{Doc, Tree};
 
 use super::value::{Map, Value};
+use crate::vars::{Computed, Tok, lex};
 
 /// Where an include entry points (D300, D301; VD42 labels).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +120,128 @@ fn entry(v: &Value) -> Vec<Include> {
     }
 }
 
+/// Why an include cannot be followed (D300, D301; the texts of [`render`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Cause {
+    NotFound,
+    Read(String),
+    Parse(String),
+    Empty,
+    NotMapping,
+    Outside,
+    /// A `$NAME` that `Computed` does not know.
+    Var(String),
+    /// A name whose computed value is a skip.
+    Unknown(Skip),
+    Unsupported(String),
+    Cycle,
+    Budget,
+    NoMatch,
+    Invalid,
+    /// `project`, `component`, `remote` or `template` (D301).
+    External,
+}
+
+/// An include that the pipeline cannot follow: its label and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unfollowable {
+    pub label: String,
+    pub cause: Cause,
+}
+
+/// A local path without its leading `/`, `.` and empty segments (N5: lenient).
+pub(crate) fn normalize(path: &str) -> Result<String, Cause> {
+    let mut segs = Vec::new();
+    for seg in path.strip_prefix('/').unwrap_or(path).split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => return Err(Cause::Outside),
+            s => segs.push(s),
+        }
+    }
+    if segs.is_empty() {
+        return Err(Cause::NotFound);
+    }
+    Ok(segs.join("/"))
+}
+
+/// `path` with `$NAME`, `${NAME}` and `%NAME%` replaced by their computed
+/// values (§6.6, L2): CI-file variables never apply.
+fn expand(path: &str, computed: &Computed) -> Result<String, Cause> {
+    let mut out = String::new();
+    for tok in lex(path, true) {
+        match tok {
+            Tok::Lit(r) => out.push_str(&path[r]),
+            Tok::Unsupported(r) => return Err(Cause::Unsupported(path[r].to_owned())),
+            Tok::Var { name, .. } => match computed.get(&path[name.clone()]) {
+                Some(Ok(v)) => out.push_str(&v),
+                Some(Err(skip)) => return Err(Cause::Unknown(skip)),
+                None => return Err(Cause::Var(path[name].to_owned())),
+            },
+        }
+    }
+    Ok(out)
+}
+
+/// The repository files a local include names: the path expanded against
+/// `computed` only (§6.6), normalised, and globbed when it has a `*`.
+/// A glob drops `includer`, the local file that holds the entry (M3, [G8]);
+/// an explicit self-include stays, and the DFS reports its cycle.
+pub(crate) fn local_targets(
+    path: &str,
+    files: &dyn ProjectFiles,
+    computed: &Computed,
+    includer: Option<&str>,
+) -> Result<Vec<String>, Cause> {
+    let rel = normalize(&expand(path, computed)?)?;
+    if !rel.contains('*') {
+        return Ok(vec![rel]);
+    }
+    let mut hits = files.glob(&rel);
+    if hits.is_empty() {
+        return Err(Cause::NoMatch);
+    }
+    hits.retain(|h| Some(h.as_str()) != includer);
+    Ok(hits)
+}
+
+/// The skip of an unfollowable include (class `follow`). `merged` is the
+/// merged configuration: it tells a CI-file variable from a settings one (D313).
+pub(crate) fn render(u: &Unfollowable, merged: &Map) -> Skip {
+    let label = &u.label;
+    let msg = match &u.cause {
+        Cause::External => {
+            let text = format!("include {label} is not followed in this version");
+            return Skip::new(ReasonClass::Follow, text);
+        }
+        Cause::NotFound => "not found".to_owned(),
+        Cause::Read(m) | Cause::Parse(m) => m.clone(),
+        Cause::Empty => "empty file".to_owned(),
+        Cause::NotMapping => "not a mapping".to_owned(),
+        Cause::Outside => "outside the repository".to_owned(),
+        Cause::Unknown(s) => s.text.clone(),
+        Cause::Unsupported(t) => format!("unsupported expansion {t}"),
+        Cause::Cycle => "include cycle".to_owned(),
+        Cause::Budget => "more than 150 includes".to_owned(),
+        Cause::NoMatch => "no file matches".to_owned(),
+        Cause::Invalid => "not a valid include entry".to_owned(),
+        Cause::Var(x) => {
+            let ci_file =
+                matches!(merged.get("variables"), Some(Value::Map(v)) if v.get(x).is_some());
+            let why = if ci_file {
+                "CI-file variables do not apply here; GitLab reads it as empty"
+            } else {
+                "a settings or trigger variable"
+            };
+            format!("${x} in include: ({why})")
+        }
+    };
+    Skip::new(
+        ReasonClass::Follow,
+        format!("include {label} cannot be followed ({msg})"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +338,183 @@ mod tests {
         let got =
             forms("include:\n  - local: a.yml\n    rules:\n      - if: $X\n  - local: b.yml\n");
         assert_eq!(got, [(Local("a.yml".into()), true), local("b.yml")]);
+    }
+
+    use pin_core::files::MemFiles;
+
+    #[test]
+    fn normalize_forms() {
+        for p in ["/a/b.yml", "a/./b.yml", "a//b.yml", "a/b.yml"] {
+            assert_eq!(normalize(p), Ok("a/b.yml".to_owned()), "{p}");
+        }
+        assert_eq!(normalize("../x.yml"), Err(Cause::Outside));
+        assert_eq!(normalize("a/../x.yml"), Err(Cause::Outside));
+        assert_eq!(normalize("/"), Err(Cause::NotFound));
+        assert_eq!(normalize(""), Err(Cause::NotFound));
+    }
+
+    fn targets(path: &str, files: &MemFiles, computed: &Computed) -> Result<Vec<String>, Cause> {
+        local_targets(path, files, computed, None)
+    }
+
+    #[test]
+    fn local_targets_computed() {
+        let files = MemFiles::new();
+        let c = Computed::new().with("P", Ok("proj".into()));
+        assert_eq!(targets("$P.yml", &files, &c), Ok(vec!["proj.yml".into()]));
+        assert_eq!(
+            targets("${P}/x.yml", &files, &c),
+            Ok(vec!["proj/x.yml".into()])
+        );
+        assert_eq!(
+            targets("$P.yml", &files, &Computed::new()),
+            Err(Cause::Var("P".into()))
+        );
+    }
+
+    #[test]
+    fn local_targets_unknown_and_unsupported() {
+        let files = MemFiles::new();
+        let skip = Skip::new(ReasonClass::UnknownValue, "no value");
+        let c = Computed::new().with("P", Err(skip.clone()));
+        assert_eq!(targets("$P.yml", &files, &c), Err(Cause::Unknown(skip)));
+        assert_eq!(
+            targets("${P:-x}.yml", &files, &c),
+            Err(Cause::Unsupported("${P:-x}".into()))
+        );
+    }
+
+    #[test]
+    fn local_targets_percent_name() {
+        let c = Computed::new().with("P", Ok("proj".into()));
+        assert_eq!(
+            targets("%P%.yml", &MemFiles::new(), &c),
+            Ok(vec!["proj.yml".into()])
+        );
+    }
+
+    #[test]
+    fn local_targets_glob_sorted_and_ignored() {
+        let files = MemFiles::new()
+            .repo("ci/b.yml", "")
+            .repo("ci/a.yml", "")
+            .ignored("ci/c.yml", "")
+            .repo("ci/sub/d.yml", "");
+        assert_eq!(
+            targets("/ci/*.yml", &files, &Computed::new()),
+            Ok(vec!["ci/a.yml".into(), "ci/b.yml".into()])
+        );
+    }
+
+    #[test]
+    fn local_targets_no_match() {
+        let files = MemFiles::new().repo("ci/a.txt", "");
+        assert_eq!(
+            targets("ci/*.yml", &files, &Computed::new()),
+            Err(Cause::NoMatch)
+        );
+    }
+
+    #[test]
+    fn glob_skips_its_includer() {
+        let files = MemFiles::new()
+            .repo("ci/all.yml", "")
+            .repo("ci/build.yml", "");
+        let got = local_targets("ci/*.yml", &files, &Computed::new(), Some("ci/all.yml"));
+        assert_eq!(got, Ok(vec!["ci/build.yml".into()]));
+    }
+
+    #[test]
+    fn explicit_self_include_is_cycle() {
+        let files = MemFiles::new().repo("ci/all.yml", "");
+        let got = local_targets("ci/all.yml", &files, &Computed::new(), Some("ci/all.yml"));
+        assert_eq!(
+            got,
+            Ok(vec!["ci/all.yml".into()]),
+            "kept: the DFS reports the cycle"
+        );
+    }
+
+    #[test]
+    fn render_every_cause() {
+        let u = |label: &str, cause| Unfollowable {
+            label: label.into(),
+            cause,
+        };
+        let none = parse_map(
+            "job: {}
+",
+        );
+        let text = |u: Unfollowable, m: &Map| {
+            let s = render(&u, m);
+            assert_eq!(s.class, ReasonClass::Follow, "{u:?}");
+            s.text
+        };
+        let cases = [
+            (
+                Cause::NotFound,
+                "include a.yml cannot be followed (not found)",
+            ),
+            (
+                Cause::Read("EACCES".into()),
+                "include a.yml cannot be followed (EACCES)",
+            ),
+            (
+                Cause::Parse("bad".into()),
+                "include a.yml cannot be followed (bad)",
+            ),
+            (
+                Cause::Empty,
+                "include a.yml cannot be followed (empty file)",
+            ),
+            (
+                Cause::NotMapping,
+                "include a.yml cannot be followed (not a mapping)",
+            ),
+            (
+                Cause::Outside,
+                "include a.yml cannot be followed (outside the repository)",
+            ),
+            (
+                Cause::Unknown(Skip::new(ReasonClass::UnknownValue, "no value")),
+                "include a.yml cannot be followed (no value)",
+            ),
+            (
+                Cause::Unsupported("${X:-y}".into()),
+                "include a.yml cannot be followed (unsupported expansion ${X:-y})",
+            ),
+            (
+                Cause::Cycle,
+                "include a.yml cannot be followed (include cycle)",
+            ),
+            (
+                Cause::Budget,
+                "include a.yml cannot be followed (more than 150 includes)",
+            ),
+            (
+                Cause::NoMatch,
+                "include a.yml cannot be followed (no file matches)",
+            ),
+            (
+                Cause::Invalid,
+                "include a.yml cannot be followed (not a valid include entry)",
+            ),
+            (
+                Cause::External,
+                "include a.yml is not followed in this version",
+            ),
+        ];
+        for (cause, want) in cases {
+            assert_eq!(text(u("a.yml", cause), &none), want);
+        }
+        let var = || u("$P.yml", Cause::Var("P".into()));
+        assert_eq!(
+            text(var(), &parse_map("variables:\n  P: x\n")),
+            "include $P.yml cannot be followed ($P in include: (CI-file variables do not apply here; GitLab reads it as empty))"
+        );
+        assert_eq!(
+            text(var(), &none),
+            "include $P.yml cannot be followed ($P in include: (a settings or trigger variable))"
+        );
     }
 }
