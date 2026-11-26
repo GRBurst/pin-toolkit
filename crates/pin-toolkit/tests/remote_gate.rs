@@ -922,7 +922,8 @@ fn without_gate_warning(mut v: serde_json::Value) -> serde_json::Value {
 }
 
 /// The answers of `prompt_stdout_equals_decision` and the decision each
-/// stands for, per mode.
+/// stands for, per mode. A row's replies are its words (`x x x` is three
+/// unknown replies); the empty row is end of input.
 const EQUAL_ROWS: &[(&str, &str, &str)] = &[
     ("ask", "y", "allow"),
     ("ask", "n", "deny"),
@@ -930,6 +931,10 @@ const EQUAL_ROWS: &[(&str, &str, &str)] = &[
     ("ask-once", "n", "deny"),
     ("ask-once", "a", "allow"),
     ("ask-once", "v", "deny"),
+    ("ask", "x x x", "deny"),
+    ("ask-once", "x x x", "deny"),
+    ("ask", "", "deny"),
+    ("ask-once", "", "deny"),
 ];
 
 /// §13.3 stdout property (PT-C27): a prompted run's stdout and exit code
@@ -951,7 +956,8 @@ async fn prompt_stdout_equals_decision() {
             let (decided, _) = run(&s, &app, &flag, &[]).await;
             write(&app, ".gitlab-ci.yml", IMAGE);
             let _ = std::fs::remove_file(state_path(&s));
-            let term = ScriptedTerminal::tty(&[answer]);
+            let replies: Vec<&str> = answer.split_whitespace().collect();
+            let term = ScriptedTerminal::tty(&replies);
             let (prompted, _) = run_with(&s, &app, argv, &[], Some(&term)).await;
             assert!(!term.transcript().is_empty(), "{case}");
             assert_eq!(prompted.code, decided.code, "{case}");

@@ -386,6 +386,37 @@ mod tests {
         }
     }
 
+    /// §13.3 P-order (M-R.T34): the rendered file is the same for every
+    /// insertion order (all 120 orders of five entries).
+    #[test]
+    fn state_order_invariant() {
+        let base = tricky_file().entries;
+        let first = &base[..5];
+        let mut want = first.to_vec();
+        want.sort_by(|a, b| a.id.cmp(&b.id));
+        let text = render(&StateFile { entries: want });
+        for order in orders(first.len()) {
+            let entries = order.iter().map(|&i| first[i].clone()).collect();
+            assert_eq!(render(&StateFile { entries }), text, "{order:?}");
+        }
+    }
+
+    /// Every order of `0..n`.
+    fn orders(n: usize) -> Vec<Vec<usize>> {
+        if n == 0 {
+            return vec![Vec::new()];
+        }
+        let mut out = Vec::new();
+        for rest in orders(n - 1) {
+            for at in 0..=rest.len() {
+                let mut p = rest.clone();
+                p.insert(at, n - 1);
+                out.push(p);
+            }
+        }
+        out
+    }
+
     #[test]
     fn state_render_format() {
         let f = StateFile {

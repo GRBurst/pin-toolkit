@@ -643,7 +643,7 @@ pin-toolkit: hint: `pin-toolkit state export --format nix` prints every remember
     #[derive(Debug, serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Doc {
-        #[serde(rename = "repo-remote-reads")]
+        #[serde(rename = "repo-remote-reads", default)]
         lists: Lists,
     }
 
@@ -885,5 +885,68 @@ pin-toolkit: hint: `pin-toolkit state export --format nix` prints every remember
         assert_eq!(lists.allow, want(Answer::Always), "{text}");
         assert_eq!(lists.deny, want(Answer::Never), "{text}");
         assert!(text.contains("origin = \"\"; }"), "{text}");
+    }
+
+    /// Every order of `0..n` (each insertion point of `n-1` into an order
+    /// of `0..n-1`).
+    fn orders(n: usize) -> Vec<Vec<usize>> {
+        if n == 0 {
+            return vec![Vec::new()];
+        }
+        let mut out = Vec::new();
+        for rest in orders(n - 1) {
+            for at in 0..=rest.len() {
+                let mut p = rest.clone();
+                p.insert(at, n - 1);
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// §13.3 P-export (M-R.T34): for every subset of the TRICKY entries
+    /// (the entries an export prints, S ∖ C) and every order of it, both
+    /// formats print the bytes of the sorted order, and both parse back to
+    /// exactly that subset.
+    #[test]
+    fn export_property() {
+        let o = tricky_entries();
+        let all = view(&o);
+        for mask in 0u32..(1 << all.len()) {
+            let pick: Vec<ExportEntry> = (0..all.len())
+                .filter(|i| mask >> i & 1 == 1)
+                .map(|i| all[i])
+                .collect();
+            let header = Header::All {
+                n: pick.len(),
+                state: "/home/u/.local/state/pin-toolkit/remote-reads.toml",
+            };
+            for format in [Format::Toml, Format::Nix] {
+                let want = export_text(&pick, format, header);
+                for order in orders(pick.len()) {
+                    let permuted: Vec<ExportEntry> = order.iter().map(|&i| pick[i]).collect();
+                    let got = export_text(&permuted, format, header);
+                    assert_eq!(got, want, "{format:?} {mask:b} {order:?}");
+                }
+            }
+            let mut sorted = pick.clone();
+            sorted.sort_by(|a, b| a.id.cmp(b.id));
+            let want = |lists: &Lists| {
+                let expect = |answer: Answer| {
+                    sorted
+                        .iter()
+                        .filter(|x| x.answer == answer)
+                        .map(expected)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(lists.allow, expect(Answer::Always), "mask {mask:b}");
+                assert_eq!(lists.deny, expect(Answer::Never), "mask {mask:b}");
+            };
+            let toml_text = export_text(&pick, Format::Toml, header);
+            let doc: Doc =
+                toml::from_str(&toml_text).unwrap_or_else(|e| panic!("{toml_text}\n{e}"));
+            want(&doc.lists);
+            want(&nix_parse(&export_text(&pick, Format::Nix, header)));
+        }
     }
 }

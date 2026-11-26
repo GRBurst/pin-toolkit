@@ -718,6 +718,25 @@ mod tests {
         assert!(words.contains(bearer), "{SECURITY_NOTICE}");
     }
 
+    /// P §12.1 (M-R.T34): `--repo-remote-reads` and `state` name README
+    /// "Remote reads" (the `state` help is checked by `state_help_names_readme`).
+    #[test]
+    fn help_names_remote_reads() {
+        let named = |text: &str| text.contains("README \"Remote reads\"");
+        let flag = help_of(&command(), "repo_remote_reads");
+        assert!(named(&flag), "{flag}");
+        let top = command();
+        let state = top
+            .get_subcommands()
+            .find(|c| c.get_name() == "state")
+            .expect("a state subcommand");
+        let about = state
+            .get_about()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(named(&about), "{about}");
+    }
+
     fn os(v: &[&str]) -> Vec<OsString> {
         v.iter().map(OsString::from).collect()
     }
