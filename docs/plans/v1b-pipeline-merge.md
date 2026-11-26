@@ -348,7 +348,7 @@ Acceptance:
 
 ### Lane E — structure: jobs, `extends`, `!reference`, `default:` (`.worktrees/v1b-e`; ∥ D, F)
 
-- [ ] V1b.T15: jobs and `extends` (V §6.2 extends, Jobs; [G3], [G4]; D304; §F.7). In `pipeline/structure.rs`:
+- [x] V1b.T15: jobs and `extends` (V §6.2 extends, Jobs; [G3], [G4]; D304; §F.7). In `pipeline/structure.rs`:
   - `pub(crate) const KEYWORDS` (§F.7); `pub(crate) fn jobs(config: &Map) -> Vec<(&str, &Map)>`: keys not in KEYWORDS, not starting with `.`, with a map value, in config order.
   - `pub(crate) fn extend_all(config: &Map) -> Extended { config: Map, errors: Vec<(String, Skip)> }` (in top-level key order, D315)`: every non-keyword top-level map with `extends` (a string or a list) gets `bases deep-merged in order, then itself` ([G4] `merged.deep_merge!(value)`). Memo `(value, hops)` per key on success, where `hops(k)` is the number of `extends` hops on k's longest chain (M2). On every visit, memo hit or not, the nesting check is `ancestors.len() + hops(k) > 11` for an entry with `extends`; this equals [G4]'s per-entry `ancestors.count > 10` for every entry of the chain, so the outcome does not depend on key order. The check order of [G4], with the D304 texts, class `policy`:
     - an unknown base → `extends: <b> is not defined`;
