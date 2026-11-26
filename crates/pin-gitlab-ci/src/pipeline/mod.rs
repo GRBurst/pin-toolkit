@@ -12,11 +12,11 @@ pub(crate) mod structure;
 pub(crate) mod uses;
 pub(crate) mod value;
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use pin_core::files::ProjectFiles;
-use pin_core::origin::{Failed, FileId, Project, Use};
+use pin_core::origin::{Composed, Failed, FileId, Project, Use};
 use pin_core::report::{ReasonClass, Skip};
 
 use crate::vars::{
@@ -252,17 +252,20 @@ fn uses_of(
         ..Env::new(&inputs.computed)
     };
     let mut covered: BTreeSet<(FileId, usize)> = BTreeSet::new();
+    // H2 (D342): one `job_scope` per job, shared with the job's own-scope targets.
+    let mut memo: BTreeMap<String, Scope> = BTreeMap::new();
     for (name, job) in jobs(&built.cfg) {
         let written = written_of(built, name);
-        let scope = job_scope(name, written, job, &global, defs, &ctx);
+        let scope = memo
+            .entry(name.to_string())
+            .or_insert_with(|| job_scope(name, written, job, &global, defs, &ctx));
         for (target_kind, s) in job_targets(job) {
             covered.insert((s.site.file, s.site.span.start));
-            let value = compose(&s, &scope, defs, &env);
             project.uses.push(Use {
                 kind: target_kind,
                 at: s.site.clone(),
                 context: format!("job {name}"),
-                value: finish(value, gates(built, &scope)),
+                value: outcome(&s, scope, built, defs, &env),
                 explicit: false,
                 target: Target::Image,
             });
@@ -278,7 +281,8 @@ fn uses_of(
                 // D308: the scope of the top-level key when it is a job-like key
                 // of the extended configuration, else the global bindings.
                 let top = s.top.as_deref();
-                let scope = match top {
+                let owned;
+                let scope: &Scope = match top {
                     Some(k)
                         if !KEYWORDS.contains(&k)
                             && matches!(built.cfg.get(k), Some(Value::Map(_))) =>
@@ -287,12 +291,16 @@ fn uses_of(
                             Some(Value::Map(j)) => j.as_ref(),
                             _ => &empty,
                         };
-                        job_scope(k, written_of(built, k), job, &global, defs, &ctx)
+                        memo.entry(k.to_string()).or_insert_with(|| {
+                            job_scope(k, written_of(built, k), job, &global, defs, &ctx)
+                        })
                     }
-                    _ => job_scope("", None, &empty, &global, defs, &ctx),
+                    _ => {
+                        owned = job_scope("", None, &empty, &global, defs, &ctx);
+                        &owned
+                    }
                 };
-                let value = compose(&s, &scope, defs, &env);
-                finish(value, gates(built, &scope))
+                outcome(&s, scope, built, defs, &env)
             } else {
                 Err(Failed {
                     reason: Skip::new(
@@ -331,6 +339,27 @@ fn gates<'a>(built: &'a Built, scope: &'a Scope) -> [Option<&'a Skip>; 3] {
         built.pipeline_error.as_ref(),
         scope.failed.as_ref(),
     ]
+}
+
+/// The one composition path of a use (V1c, D330): compose, then settle.
+fn outcome(
+    s: &Scalar,
+    scope: &Scope,
+    built: &Built,
+    defs: &Defs,
+    env: &Env,
+) -> Result<Composed, Failed> {
+    let value = compose(s, scope, defs, env);
+    settle(value, gates(built, scope), defs)
+}
+
+/// The settle step of every use; `_defs` is read by the tail check (V1c.T26).
+fn settle(
+    value: Result<Composed, Failed>,
+    gates: [Option<&Skip>; 3],
+    _defs: &Defs,
+) -> Result<Composed, Failed> {
+    finish(value, gates)
 }
 
 /// The job (or top-level key) as written, before `extends` and defaults (D309).
