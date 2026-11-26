@@ -408,7 +408,7 @@ Acceptance:
 
 ### Lane F — scopes and composition (`.worktrees/v1b-f`; ∥ D, E)
 
-- [ ] V1b.T18: definitions and job scopes (V §6.3 steps 2–3, VD27; D294, D307, D309; §F.6). In `vars.rs`:
+- [x] V1b.T18: definitions and job scopes (V §6.3 steps 2–3, VD27; D294, D307, D309; §F.6). In `vars.rs`:
   - `Binding::{Def(DefId), Unreadable(Skip)}`.
   - `Defs` (one `DefId` per (file, span.start, name); `Definition.scope` from `top` by D309; `frozen` upgraded to `Some` if any pipeline freezes it; the value `Rc<Scalar>` is kept).
   - `pub(crate) fn read_binding(name: &str, v: &Value, defs: &mut Defs, ctx: &ScopeCtx) -> Binding` (D294 extension point): a non-null scalar → Def; `Broken(s)` → Unreadable(s); anything else → `Unreadable($X has no string value)` (unknown-value).
