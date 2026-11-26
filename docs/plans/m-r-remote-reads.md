@@ -185,7 +185,7 @@ Acceptance: every row of §D runs under the check §E names, and every §E plant
 
 - [x] M-R.T34: acceptance sweep (§E): every §E row has its check; every property of §E.Properties runs. Add only the missing assertions (test-only). It runs LEGS, GATE, NIX, SNAP0, CARGO0 and `cargo deny check` if GATE does not. The commit body lists §E row → test. Help: `pin-toolkit --help` names README "Remote reads" for `--repo-remote-reads` and `state` (cli.rs `help_names_remote_reads` guard, green at RED; planted: drop the name → red). Size 0.
   files: crates/pin-toolkit/tests/*.rs, crates/pin-toolkit/src/cli.rs (test module only) · verify: LEGS && GATE && NIX && SNAP0 && CARGO0 · check: `grep -q 'fn help_names_remote_reads' crates/pin-toolkit/src/cli.rs` · depends: M-R.T33
-- [ ] M-R.T35: README (P §12.3, R18, R19, P8.1-9; PD60, PD61): in "### Remote reads", add a subsection "Remote reads a repository turns on" with:
+- [x] M-R.T35: README (P §12.3, R18, R19, P8.1-9; PD60, PD61): in "### Remote reads", add a subsection "Remote reads a repository turns on" with:
   - P §12.3's residual-risk paragraph (adapted to the one switch built: own-path-api);
   - the three statements (loose folders, gitlab.com shared, the answer covers the checkout and not its content; worktrees and moved checkouts are asked again). For loose folders write only what is built: a folder without git has no origin, so `own-path-api` never reads for it and nothing is asked; the sentence on a loose folder below a `trusted-groups` folder goes to M-G (D263; plan review L13);
   - the four modes and their precedence, the prompt (stderr only; stdout and JSON never change), the four answers, the non-interactive rule (both scopes of the remedy);

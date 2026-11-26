@@ -352,3 +352,21 @@ fn job_secret_lists_match_the_code() {
         }
     }
 }
+
+/// M-R.T35 (P §12.3): "Remote reads" names the gate's words, the two
+/// subcommands, the modes' file and mode, and the env variable and flag
+/// (planted: remove one of them from the README → red).
+#[test]
+fn readme_names_gate() {
+    let text = readme();
+    for name in [
+        "state export",
+        "state prune",
+        "ask-once",
+        "remote-reads.toml",
+        "PIN_TOOLKIT_REPO_REMOTE_READS",
+        "--repo-remote-reads",
+    ] {
+        assert!(text.contains(name), "README does not name `{name}`");
+    }
+}

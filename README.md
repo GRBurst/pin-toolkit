@@ -858,6 +858,30 @@ and [Report](#report)). What changes for an existing setup:
   takes `quiet`), `summary` (`PIN_TOOLKIT_SUMMARY`, `--summary`,
   `--no-summary`), and `PIN_TOOLKIT_DEBUG` is read once.
 
+**Behaviour changes (M-R).** A repository's own remote-read switch now goes
+through a gate (see [Remote reads a repository turns on](#remote-reads-a-repository-turns-on)).
+Nothing changes for a setup that does not widen a switch in its repository
+file, and the default `mode = "allow"` keeps an existing `own-path-api = true`
+working as before:
+
+- **One more `-v` line.** A repository that turns a switch on gets one note on
+  stderr at `-v`, e.g. `pin-toolkit: note: project .: .pin-toolkit.toml turns
+  on own-path-api for gitlab.example.com; applied (repo-remote-reads = allow)`.
+  Stdout is unchanged, and so is the exit code of a run that is allowed.
+- **Gate warnings at `-q`.** A warning from the gate (a denied switch, a run
+  with no terminal) follows the warning rules: hidden at `-q` on stderr, and in
+  the JSON `warnings[]` (class `trust`) at every level.
+- **Ask modes need a terminal.** `ask` and `ask-once` are new. Where a
+  repository's switch is widened and no terminal is there, the switch is not
+  applied (a warning names both remedies). Under `allow`, nothing changes.
+- **A repository file cannot set `[repo-remote-reads]`** (exit `2`), and invalid
+  `allow` or `deny` entries in the global file exit `2`, naming the key and the
+  entry's index.
+- **New:** `--repo-remote-reads MODE`, `PIN_TOOLKIT_REPO_REMOTE_READS`, the
+  `state` subcommands (`state export`, `state prune`), and the
+  `config show` lines for the mode, the entries, the state file and the notice
+  about remembered answers. JSON `schema_version` stays `1`.
+
 ## Configuration
 
 Settings come from five layers, each overriding the one before:
@@ -1795,6 +1819,203 @@ a host list limits where it may go.
   `kind = "gitlab"` and `remote-read-paths = ["acme/"]`. (`own-path-api` never
   asks gitlab.com, whose step 1 answers offline, so the entry is the safe
   setting for any remote read to a shared host.)
+
+#### Remote reads a repository turns on
+
+A repository's own `.pin-toolkit.toml` can switch a remote read on (today
+only `own-path-api`). Whether that applies is your decision, made in the
+global config file or at the prompt, and it is `allow` by default: with the
+default, a repository that sets `own-path-api = true` gets the request, as it
+did before this setting existed.
+
+**The residual risk.** A repository you clone can turn these reads on in its
+own `.pin-toolkit.toml`. With the default `[repo-remote-reads] mode = "allow"`,
+running pin-toolkit in it then contacts your GitLab hosts that allow remote
+reads, with the token you bound to them. The token never goes to a host it is
+not bound to, the reads go only to hosts you allowed, and text from followed
+files reaches only trusted registries; but those hosts learn that you ran the
+tool, when, from where, and which projects the repository names. To decide per
+repository, set `mode = "ask-once"` (asked once, the answer remembered) or
+`"ask"`; to refuse, `"deny"`. In CI the repository writes the job anyway, so
+this protects local runs.
+
+Three more statements:
+
+- **Loose folders.** A folder without git (an unpacked archive, a source
+  download) has no origin. `own-path-api` never reads for it, so nothing is
+  asked for it.
+- **Shared hosts.** Only `gitlab.com` is treated as a shared host: no remote
+  read goes to it by default, and `[hosts."gitlab.com"] remote-reads = true`
+  allows it. `own-path-api` never asks gitlab.com, whose registry path is
+  derived offline (step 1 of [the own registry path](#trust)). For another
+  primary host that serves more than your own organisation (gitlab.gnome.org,
+  salsa.debian.org, framagit.org, …), set `remote-read-paths = ["your-group/"]`
+  or `remote-reads = false` on its `[hosts]` entry. A `remote-read-paths`
+  prefix trusts whoever owns that namespace now: after a rename, someone else
+  may register the old name.
+- **What an answer covers.** An answer covers the **checkout**: its canonical
+  root and its origin, not its content. A merge-request or fork branch checked
+  out in an allowed checkout keeps the answer. Each worktree or moved checkout
+  is asked again and leaves its old entry behind; `state export` marks such an
+  entry `# root no longer exists`.
+
+**Modes.** `[repo-remote-reads] mode` (global file, `PIN_TOOLKIT_REPO_REMOTE_READS`,
+`--repo-remote-reads MODE`; the command line wins over the environment, the
+environment over the file) takes one of four values. The steps below come
+first, so an `allow` entry applies under every mode and a `deny` entry, a
+run-wide `deny` or a remembered `never` wins:
+
+| Mode | Applied (after the steps below) when | Not applied when |
+|---|---|---|
+| `allow` (default) | always | a step below says no |
+| `ask` | you answer `y` at the prompt | you answer `n` or no terminal is there |
+| `ask-once` | a remembered `always` covers it, or you answer `y` or `a` | you answer `n` or `v`, or no terminal is there |
+| `deny` | an `allow` entry covers it, or the mode is changed to `allow` by the environment or the command line | otherwise |
+
+The decision, in this order (the first that applies decides):
+
+1. a `deny` entry of the global file covers the request: not applied;
+2. `deny` from the environment or the command line: not applied, and it
+   overrides the `allow` entries below (a lockdown run applies no repository's
+   switch);
+3. an `allow` entry covers the request: applied;
+4. outside CI, a remembered `never` covers it: not applied, in every mode;
+5. the mode.
+
+A remembered `always` decides only under `ask-once`. A request that grows (a
+new switch or host) is asked again.
+
+**The prompt.** It appears on stderr only, once per repository per run, before
+the run sends any request, and only when stdin and stderr are terminals and it
+is not CI. Stdout and `--json` never change because of it: the run's stdout is
+the one the same decision gives without a prompt. Under `ask-once`:
+
+```text
+pin-toolkit: repository app (gitlab.example.com/group/app at /home/u/projects/app) turns on remote reads in /home/u/projects/app/.pin-toolkit.toml:
+pin-toolkit:   own-path-api   ask the GitLab projects API for this project's registry path
+pin-toolkit: they may contact: gitlab.example.com (with your token), gitlab.com (anonymous)
+pin-toolkit: allow? [y]es this run, [a]lways, [n]o this run, ne[v]er (default: no): 
+```
+
+Under `ask` the last line is `allow for this run? [y/N]: `. The answers: `y`
+yes for this run; `a` yes and remembered; `n` no for this run; `v` no and
+remembered. An unknown reply asks again, up to three times, then the answer is
+no; end of input is no. Each `a` or `v` answer is followed by a hint with the
+configuration entry that keeps it (see below).
+
+**Without a terminal** (a pipe, a CI job, `CI` set), `ask` and `ask-once` do not
+prompt: the switch is not applied and a warning says so, with both remedies:
+
+```text
+pin-toolkit: warning: project .: .pin-toolkit.toml turns on own-path-api for gitlab.example.com; not applied: no terminal to ask (repo-remote-reads = ask-once); to allow this repository, add a [[repo-remote-reads.allow]] entry for it to /home/you/.config/pin-toolkit/config.toml; to allow every project for this run, set PIN_TOOLKIT_REPO_REMOTE_READS=allow or pass --repo-remote-reads allow
+```
+
+The first remedy is one repository, for good (an entry in the global file); the
+second is every project, for this run only. A remembered `never` and a `deny`
+entry still hold under the second.
+
+**The state file.** Remembered answers are kept in
+`$XDG_STATE_HOME/pin-toolkit/remote-reads.toml` (`$HOME/.local/state/pin-toolkit/remote-reads.toml`
+when `XDG_STATE_HOME` is unset or not absolute). It holds the root, origin,
+switches, hosts and date of each `a` or `v` answer, and it is not your
+configuration: pin-toolkit writes it with mode 0600 in a 0700 directory, and
+only after a prompt answer (or `state prune`, below). It is read only when you
+own it and no one else can write it: a file or directory that is group- or
+other-writable is ignored with one warning, and answers then hold for that run
+only. It is never read or written in CI. To revoke an answer,
+delete its entry, or the file. A `never` holds in every mode.
+
+**Declarative entries.** The global file may also list repositories:
+
+```toml
+# ~/.config/pin-toolkit/config.toml
+[repo-remote-reads]
+mode = "ask-once"
+
+[[repo-remote-reads.allow]]
+root = "/home/you/projects/app"
+origin = "gitlab.example.com/group/app"
+reads = ["own-path-api"]
+hosts = ["gitlab.example.com"]
+
+[[repo-remote-reads.deny]]
+root = "/home/you/projects/stranger"
+origin = "gitlab.com/someone/stranger"
+```
+
+The same with Home Manager (typed options; `settings."repo-remote-reads"`):
+
+```nix
+programs.pin-toolkit.settings."repo-remote-reads" = {
+  mode = "ask-once";
+  allow = [
+    { root = "/home/you/projects/app"; origin = "gitlab.example.com/group/app";
+      reads = [ "own-path-api" ]; hosts = [ "gitlab.example.com" ]; }
+  ];
+  deny = [
+    { root = "/home/you/projects/stranger"; origin = "gitlab.com/someone/stranger"; }
+  ];
+};
+```
+
+- `root` is an absolute path; it is compared with the project's root after
+  resolving symbolic links, so a link to the checkout matches it (the file
+  itself keeps the path you wrote).
+- `origin` is `host[:port]/path`. An omitted `origin` means any origin in a
+  `deny` entry, and only a project without an origin in an `allow` entry.
+- `reads` and `hosts` are omitted for every switch or every host. They are
+  never empty: `reads = []` or `hosts = []` is an error (exit `2`, naming the
+  key and the entry's index, never the value).
+- An `allow` entry covers the switches and hosts it lists; a request that
+  names more is asked again.
+- Entries win over the global mode and over the state file. Only the global
+  file has them: a repository file that sets `[repo-remote-reads]` exits `2`.
+
+**Keeping answers in your configuration.** Remembered answers can be moved
+into the global file, which is never written by pin-toolkit:
+
+- `config show` adds a notice when some remembered answers are not in your
+  configuration: `# 2 remembered answers are not in your configuration; run pin-toolkit state export`.
+- `pin-toolkit state export` prints the answers not in the global file as
+  configuration entries, with a header naming that file, then the entries.
+  `--all` prints every remembered answer. `--format toml` or `--format nix`
+  chooses the text; by default it is Nix when Home Manager manages the global
+  file (a link into the Nix store, or an unwritable file), else TOML. You append
+  the TOML output to the global file, or save the Nix output as a module:
+
+  ```text
+  # pin-toolkit state export: 2 remembered answers not in /home/you/.config/pin-toolkit/config.toml
+  # Append to that file.
+  [[repo-remote-reads.allow]]
+  root = "/home/you/projects/app"
+  origin = "gitlab.example.com/group/app"
+  reads = ["own-path-api"]
+  hosts = ["gitlab.example.com"]
+
+  # root no longer exists
+  [[repo-remote-reads.deny]]
+  root = "/home/you/projects/stranger"
+  origin = "gitlab.com/someone/stranger"
+  ```
+
+- `pin-toolkit state prune` removes every remembered answer that the global
+  file already holds, and writes nothing when none is held. It prints one line
+  per removal, then the count:
+
+  ```text
+  removed always: gitlab.example.com/group/app at /home/you/projects/app
+  removed never: gitlab.com/someone/stranger at /home/you/projects/stranger
+  2 of 2 remembered answers removed; 0 remain in /home/you/.local/state/pin-toolkit/remote-reads.toml
+  ```
+
+  When every answer goes, the file is removed.
+
+`state export` and `state prune` exit `2` in CI (`the remote-read state is not
+used in CI`) and never touch the global file. A state file that does not parse
+is an error for both; it is not changed.
+
+Until the group files arrive (M-G), CI still reads the default global config
+file; the rule that a CI job reads it only when named comes with M-G.
 
 ### Guards, and what weakens them
 
