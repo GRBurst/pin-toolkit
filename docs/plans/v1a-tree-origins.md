@@ -209,7 +209,7 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
 
   Stub: `None`. Planted: via innermost-first → `tail_reads_through_defs` red. Size ≈ 10.
   files: crates/pin-core/src/origin.rs · verify: V_CORE && SNAP0 && CARGO0 · check: `grep -q "pub fn tail(&self) -> Option<Leaf<'_>>" crates/pin-core/src/origin.rs && grep -q 'fn tail_reads_through_defs' crates/pin-core/src/origin.rs` · depends: T10
-- [ ] V1a.T12: `Composed::splice` (§5.2, §10: insertion at end, inside one leaf, refusal across leaves, non-verbatim refusal; §F.1; §E P-splice): `splice(range, with: &str) -> Result<(FileId, Splice), String>`.
+- [x] V1a.T12: `Composed::splice` (§5.2, §10: insertion at end, inside one leaf, refusal across leaves, non-verbatim refusal; §F.1; §E P-splice): `splice(range, with: &str) -> Result<(FileId, Splice), String>`.
   - Ranges index `text()`.
   - An insertion `k..k` belongs to the non-empty leaf that ends at k, else to the one with `start ≤ k < end`.
   - A non-empty range must lie inside one leaf, else `Err(CROSSES)`.

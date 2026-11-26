@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use crate::edit::Splice;
 use crate::report::Status;
 pub use crate::report::{ReasonClass, Skip};
 
@@ -268,6 +269,41 @@ impl Composed {
             .map(|p| p.leaf)
     }
 
+    /// The file site for replacing `range` of `text()` with `with`: the
+    /// range must lie inside one verbatim literal leaf (an insertion at
+    /// `k` belongs to the leaf ending at `k`, else the one containing `k`).
+    pub fn splice(&self, range: Range<usize>, with: &str) -> Result<(FileId, Splice), String> {
+        let placed = self.placed();
+        let len = placed.last().map_or(0, |p| p.at.end);
+        if range.start > range.end || range.end > len || len == 0 {
+            return Err(OUTSIDE.to_string());
+        }
+        let owner = if range.is_empty() {
+            let k = range.start;
+            let ends_at_k = placed.iter().rfind(|p| !p.at.is_empty() && p.at.end == k);
+            ends_at_k.or_else(|| placed.iter().find(|p| p.at.start <= k && k < p.at.end))
+        } else {
+            placed
+                .iter()
+                .find(|p| p.at.start <= range.start && range.end <= p.at.end)
+        };
+        let owner = owner.ok_or_else(|| CROSSES.to_string())?;
+        let Leaf::Literal {
+            at,
+            range: leaf_range,
+            ..
+        } = &owner.leaf
+        else {
+            return Err(COMPUTED.to_string());
+        };
+        let verbatim = at
+            .verbatim
+            .as_ref()
+            .ok_or_else(|| NOT_VERBATIM.to_string())?;
+        let byte = verbatim.start + leaf_range.start + (range.start - owner.at.start);
+        Ok((at.file, Splice::replace(byte, byte + range.len(), with)))
+    }
+
     /// The leaves depth-first, each with its place in `text()`; `via`
     /// outermost first.
     fn placed(&self) -> Vec<Placed<'_>> {
@@ -370,6 +406,133 @@ mod tests {
                 via: vec![]
             })
         );
+    }
+
+    // The file text and sites of V1a plan §G.3.
+    const FILE: &str = "IMG: \"reg.io/app:1.2\"\nTAG: 'v1'\nX: \"a\\tb\"\n";
+
+    /// The site of the token `token` in FILE; `verbatim` is the inside of
+    /// the quotes unless the value has an escape.
+    fn file_site(file: u32, token: &str, verbatim: bool) -> Site {
+        let start = FILE.find(token).expect("token in FILE");
+        let span = start..start + token.len();
+        Site {
+            file: FileId(file),
+            line: FILE[..start].matches('\n').count(),
+            verbatim: verbatim.then(|| span.start + 1..span.end - 1),
+            span,
+            comment_ok: false,
+        }
+    }
+
+    fn lit_at(at: &Site, range: Range<usize>, text: &str) -> Part {
+        Part::Literal {
+            at: at.clone(),
+            range,
+            text: text.to_string(),
+        }
+    }
+
+    /// `reg.io/` + `app:1.2` (both of IMG's value, file 0), then `v1`
+    /// (TAG's value, file 1).
+    fn img_tag() -> Composed {
+        let img = file_site(0, "\"reg.io/app:1.2\"", true);
+        let tag = file_site(1, "'v1'", true);
+        composed(vec![
+            lit_at(&img, 0..7, "reg.io/"),
+            lit_at(&img, 7..14, "app:1.2"),
+            lit_at(&tag, 0..2, "v1"),
+        ])
+    }
+
+    fn written(file_text: &str, sp: Splice) -> String {
+        crate::edit::apply(file_text, &[sp])
+    }
+
+    #[test]
+    fn splice_insertion_at_end_is_tail() {
+        let c = img_tag();
+        assert_eq!(c.text(), "reg.io/app:1.2v1");
+        let (file, sp) = c.splice(16..16, "x").unwrap();
+        assert_eq!(file, FileId(1));
+        assert_eq!(written(FILE, sp), FILE.replacen("'v1'", "'v1x'", 1));
+    }
+
+    #[test]
+    fn splice_inside_one_leaf() {
+        let c = img_tag();
+        // "1.2" of "app:1.2" is text()[11..14].
+        let (file, sp) = c.splice(11..14, "1.3").unwrap();
+        assert_eq!(file, FileId(0));
+        assert_eq!(written(FILE, sp), FILE.replacen("1.2", "1.3", 1));
+    }
+
+    #[test]
+    fn splice_refuses_across_leaves() {
+        let c = img_tag();
+        assert_eq!(c.splice(5..9, "x").unwrap_err(), CROSSES);
+        assert_eq!(c.splice(13..15, "x").unwrap_err(), CROSSES);
+    }
+
+    #[test]
+    fn splice_refuses_not_verbatim() {
+        let x = file_site(0, "\"a\\tb\"", false);
+        let c = composed(vec![lit_at(&x, 0..3, "a\tb")]);
+        assert_eq!(c.splice(0..1, "z").unwrap_err(), NOT_VERBATIM);
+        assert_eq!(c.splice(3..3, "z").unwrap_err(), NOT_VERBATIM);
+    }
+
+    #[test]
+    fn splice_refuses_computed() {
+        let tag = file_site(0, "'v1'", true);
+        let c = composed(vec![lit_at(&tag, 0..2, "v1"), computed("SHA")]);
+        assert_eq!(c.splice(2..4, "x").unwrap_err(), COMPUTED);
+        // The insertion at the boundary belongs to the literal ending there.
+        assert!(c.splice(2..2, "x").is_ok());
+        // The insertion at the very end belongs to the computed tail.
+        assert_eq!(c.splice(5..5, "x").unwrap_err(), COMPUTED);
+    }
+
+    #[test]
+    fn splice_boundary_belongs_to_ending_leaf() {
+        let c = img_tag();
+        // k = 14: the end of IMG's value and the start of TAG's.
+        let (file, sp) = c.splice(14..14, "!").unwrap();
+        assert_eq!(file, FileId(0));
+        assert_eq!(written(FILE, sp), FILE.replacen("1.2", "1.2!", 1));
+    }
+
+    #[test]
+    fn splice_refuses_outside() {
+        let c = img_tag();
+        assert_eq!(c.splice(0..17, "x").unwrap_err(), OUTSIDE);
+        assert_eq!(c.splice(17..17, "x").unwrap_err(), OUTSIDE);
+        assert_eq!(
+            c.splice(Range { start: 3, end: 1 }, "x").unwrap_err(),
+            OUTSIDE
+        );
+        assert_eq!(Composed::default().splice(0..0, "x").unwrap_err(), OUTSIDE);
+        let empty = composed(vec![lit("")]);
+        assert_eq!(empty.splice(0..0, "x").unwrap_err(), OUTSIDE);
+    }
+
+    #[test]
+    fn splice_property_over_offsets() {
+        let c = img_tag();
+        let text = c.text();
+        for a in 0..=text.len() {
+            for b in a..=text.len() {
+                match c.splice(a..b, "<>") {
+                    Ok((_, sp)) => {
+                        assert_eq!(sp.end - sp.start, b - a);
+                        assert_eq!(&FILE[sp.start..sp.end], &text[a..b], "range {a}..{b}");
+                        let out = written(FILE, sp.clone());
+                        assert_eq!(out, format!("{}<>{}", &FILE[..sp.start], &FILE[sp.end..]));
+                    }
+                    Err(e) => assert_eq!(e, CROSSES, "range {a}..{b}"),
+                }
+            }
+        }
     }
 
     #[test]
