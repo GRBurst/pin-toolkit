@@ -23,17 +23,19 @@ Branch and review status:
 
 Invariants:
 - Cargo env for every cargo command: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH`. Nix: `export XDG_CACHE_HOME=/home/pallon/projects/pin-ci-images/.tmp/nixcache`.
-- Base commit: `B=$(git rev-list -1 --grep='^V1b: L11 decided' HEAD)` (= `6b87cf2`).
+- Base commit: `B=6b87cf2`, the V1b close-out that `v1c` forks from. It is a named commit, not a `--grep` or a `merge-base`: after a squash merge of V1b, `main` does not contain `6b87cf2` as an ancestor, so `merge-base HEAD main` would return a pre-V1b commit and the diff would include V1b. The gates compare trees at `$B`, which a squash does not change. At T34, after `git rebase --onto main 6b87cf2 v1c`, set `B=$(git rev-parse main)` (the tip the rebase landed on, recorded in the T34 log); until then `B=6b87cf2`. Gates run after `git add -N crates`, so new files appear in `git diff`.
+- ALLOW (the only crate files V1c may change, §B.2): `crates/pin-core/src/files.rs crates/pin-gitlab-ci/src/lib.rs crates/pin-gitlab-ci/src/psych.rs crates/pin-gitlab-ci/src/predefined.rs crates/pin-gitlab-ci/src/vars.rs crates/pin-gitlab-ci/src/discover.rs crates/pin-gitlab-ci/src/load.rs crates/pin-gitlab-ci/src/pipeline/mod.rs crates/pin-gitlab-ci/src/pipeline/uses.rs crates/pin-gitlab-ci/src/pipeline/include.rs crates/pin-gitlab-ci/src/pipeline/merge.rs crates/pin-gitlab-ci/src/pipeline/roots.rs crates/pin-gitlab-ci/src/pipeline/entries.rs crates/pin-gitlab-ci/tests/pipeline.rs`.
 - Two commands per task. `check:` is grep-only (the router's check env has no cargo); every grep uses a prefix ≤ 100 columns that survives rustfmt (H1). `verify:` is what the implementer runs before the commit, and its output is quoted in the commit body. Abbreviations:
   - V_CORE, V_HELM, V_TK, LEGS, BUILDS, DRIFT, GATE (`bash scripts/gate.sh`), NIX (`bash scripts/nix-check.sh`): verbatim as in `docs/plans/v1b-pipeline-merge.md` §Invariants.
   - V_GL: `INSTA_UPDATE=no cargo test -p pin-gitlab-ci && cargo clippy -p pin-gitlab-ci --all-targets -- -D warnings`.
   - SNAP0: `test -z "$(git diff --no-renames --name-only --diff-filter=MD "$B" -- '*.snap')" && test -z "$(find crates -name '*.snap.new' -not -path '*/target/*')"`.
   - DRIFT0: `git diff --quiet "$B" -- crates/pin-toolkit/tests/drift.rs`.
   - CARGO0: `git diff --quiet "$B" -- Cargo.lock '*Cargo.toml'`.
-  - WIRE0: `git diff --quiet "$B" -- crates/pin-core/src/run.rs crates/pin-core/src/plugin.rs crates/pin-toolkit/src crates/pin-helm/src`.
+  - WIRE0 (allowlist, D343): `test -z "$(git add -N crates && git diff --name-only "$B" -- crates | grep -vxF -f <(printf '%s\n' $ALLOW))"` (every changed crate file is on ALLOW, so run.rs, plugin.rs, pin-toolkit and pin-helm cannot change), and `git diff --quiet "$B" -- crates/pin-core/src/run.rs crates/pin-core/src/plugin.rs crates/pin-toolkit/src crates/pin-helm/src`.
   - CORE0: `test -z "$(git diff --name-only "$B" -- crates/pin-core | grep -vxF crates/pin-core/src/files.rs)"` (includes V1b's SCAN0: yaml.rs and yaml/tree.rs stay untouched).
-  - LIB0: `git diff --quiet "$B" -- crates/pin-gitlab-ci/src/discover.rs crates/pin-gitlab-ci/src/policy.rs crates/pin-gitlab-ci/src/script.rs crates/pin-gitlab-ci/src/shell.rs 'crates/pin-gitlab-ci/src/helm_*.rs' && test -z "$(git diff -U0 "$B" -- crates/pin-gitlab-ci/src/lib.rs | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' | grep -vE '^\+(pub mod predefined|mod psych);$')"` (includes V1b's DISC0, tightened to "untouched").
-  - ZERO: `SNAP0 && CARGO0 && WIRE0 && CORE0 && LIB0`.
+  - LIB0: `git diff --quiet "$B" -- crates/pin-gitlab-ci/src/policy.rs crates/pin-gitlab-ci/src/script.rs crates/pin-gitlab-ci/src/shell.rs 'crates/pin-gitlab-ci/src/helm_*.rs' && test -z "$(git diff -U0 "$B" -- crates/pin-gitlab-ci/src/lib.rs | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' | grep -vE '^\+(pub mod predefined|mod psych);$')"`.
+  - DISC0 (replaces V1b's DISC0, D340): `test -z "$(git diff -U0 "$B" -- crates/pin-gitlab-ci/src/discover.rs | grep -E '^[-+][^-+]' | grep -vE '^[-+](pub\(crate\) )?fn (is_include_mapping|is_component_path)\(')"`: the only changed lines of discover.rs are the visibility of those two functions.
+  - ZERO: `SNAP0 && CARGO0 && DRIFT0 && WIRE0 && CORE0 && LIB0 && DISC0` (DRIFT0 added, L5a; DISC0 added, D340).
 - One commit per task: `git -c commit.gpgsign=false commit`, message `V1c.Tn: <summary>`.
 - Lanes: Lane 0 runs serially first on `v1c`. Fork 1 opens five lane worktrees from `v1c` (`.worktrees/v1c-p`, `-q`, `-v`, `-i`, `-m`, branches of the same names); each lane owns its files exclusively (§B.3). **Join 1**: the orchestrator merges the five lanes into `v1c`, runs GATE and DRIFT, and removes the lane worktrees and branches. The rest is serial on `v1c`.
 - RED first: every task writes its tests first and sees them fail against a `todo!()`-free stub (a stub returns a wrong but typed value), then implements. Guard tests (green at RED) are named as such. The commit body carries `red seen: <test>: <failure>` and, for every planted violation, `planted: <what> -> red seen`. A refactor task carries before/after evidence instead of a red.
@@ -42,15 +44,41 @@ Invariants:
 - Tests write only under `$CARGO_MANIFEST_DIR/.tmp/`; nothing writes to `/tmp`.
 - Layering: pin-core knows no GitLab vocabulary beyond what it already has (`files.rs` gains one text scan); pin-gitlab-ci depends only on pin-core.
 - Build-up allowance (D337): an item that is unused outside tests until a later task carries `#[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.Tn` (Tn = the task that first uses it); a module may carry the inner form. T27 checks that none is left.
-- Size: ≤ 50 production lines per task (tests not counted); a task that grows past it splits.
+- Size: ≤ 50 production lines per task (tests not counted), measured after rustfmt; a task measured over 50 is split (letter suffix) before its commit. The sizes in each task are estimates.
 
 ### Plan review fixes (T0)
 
 | Id | Where in this plan | Change |
 |---|---|---|
-| — | — | (filled from `plan-review.md` before T1; §L.2 maps each finding) |
+| H1 | T14, T31, §F.6 `rule_bindings`, D341 | `rule_bindings` walks `rules:` through nested sequences at any depth (GitLab `Entry::Rules#value` is `[super].flatten`, `entry/rules.rb`); RED `rules_variables_nested_reference` (T14), `n4_rules_reference_flattened` (T31) |
+| H2 | T12, T14, T15, T20, T21, T22, T24, §K R7, D342 | Walk bounds: name sets, `Rc::as_ptr` skip of seen rule/row/item maps; `add_with` looks up the index before `ctx.frozen` (T12); per-job `job_scope` memo (T21); `steps::budget` tests `rule_bindings_alias_fanout_linear`, `matrix_alias_fanout_linear`, `entry_uses_alias_fanout_linear`, `typed_and_frozen_once_per_definition`; §K R7 states each bound |
+| M1 | T23a (new), T23, T33, §A.2, D340 | `is_include_mapping`, `is_component_path` (discover.rs) → `pub(crate)`, visibility only (DISC0 names them); `file_targets` follows discover's claim order (`image_kind`, component, include mapping, `script::helm_targets`, then image-paths); parity `claim_matches_image_paths` (T33) |
+| M2 | T19, T32, §A.2, §F.7, D345 | `roots.rs` follows `IncTarget::Glob` with `glob_targets` (no expansion); RED `roots_map_glob_literal` (T19); `l5_map_local_glob_literal` asserts that `ci/proj/a.yml` stays its own root (T32) |
+| M3 | T33, §E | `claim_covers_include_targets`: `Component` and `IncludeRef` targets with `$` have a use at the same line; planted: project/ref arm dropped → red |
+| M4 | T29 | Planted in V1c code: `CI_REGISTRY_IMAGE` from server host + origin path → `row89_hosts_registry` red; `OwnPath::Ask` maps to `Err("own registry path needs the API")` (exhaustive match) |
+| L1 | T6b, §F.4 `ruby_float`, §G.3 R | Ruby `flo_to_s` rule (fixed iff 0 < decpt ≤ 15, or decpt < digs, or −4 < decpt ≤ 0); `1000000000000000.5` → itself; `ruby_float` rewritten |
+| L2 | T4a, T5a, §G.3 | rows `-010` → `-8`, `-0x1F` → `-31`, `+0b1` → `1`, `2024-00-00` ✗ date |
+| L3 | T0, T17, T28 | T17 is a refactor with before/after evidence; the D294 rewrites are named: T2, T12, T16, T17, T19, T21, T25 |
+| L4 | T7a, D339 | Server entry tie-break: explicit port beats bare host; then config order (`gitlab_hosts` is a `Vec`); RED `server_entry_tiebreak` |
+| L5 | Invariants, T34, §L.1 L5, D343 | DRIFT0 in ZERO; ALLOW (the allowlist inside WIRE0; CORE0 allows only files.rs); `$B` as a named commit (squash-safe); `git add -N crates` before gates; §L.1 L5 rationale corrected |
+| L6 | T3a/T3b, T4a/T4b, T5a/T5b, T6a/T6b, T7a/T7b, T23a | Tasks over 50 production lines split (letter suffixes; numbering kept) |
+| L7 | T7a | Check and snippet both `pub fn computed(f: &Facts) -> Computed` |
+| L8 | T10 | Planted case `$[x]` (expects `unsupported expansion $[x]`); `${[x}` could not go red |
+| L9 | T20, T27, §F.9, §G.2 | Kind consts `IMAGE`, `COMPONENT`, `INCLUDE` (no invented names); mismatch of printed kinds recorded as V1d carry-over (§D.3) |
+| L10 | T9, §D.3, §L.1 L5 | Pre-scan reads run files only; carry-over to V1d (scan run files and context files reached by includes, or re-scan after the merge) |
+| L11 | T20, §F.8, §G.2 | Empty `ref: ""` is missing (no use); case in `entries_literal_skipped` |
+| L12 | T36, D328 | Close-out records the D294 deviation (block/multi-line frozen in `uses_of`) in D328 and §14.1 |
+| N1 | T3b, §F.4 `read`, D344 | Plain value with `\n` and ≤ 5 characters → `Reading::Unsure` (policy skip); RED `psych_newline_unsure` |
+| N2 | §J | `Float()` ArgumentError makes GitLab reject the file (recorded) |
+| N3 | §J, §D.3 | `include_var` checks the merged top-level `variables:` only (recorded) |
+| N4 | §J | `CI_PROJECT_*` take the origin path's case (recorded) |
+| N5 | §D.3 | Newer predefined names read as run-time (V1g carry-over) |
+| N6 | T12, T26, §F.6 | `Defs.frozen_sites` indexed by `add_with`; `frozen_at` reads it |
+| N7 | T27 | `load.rs` comment `V1c/V1d` → `V1d`; T27 check greps it |
+| N8 | §D.3 | V1d: computed component hosts get the same host and credential trust as literal ones |
+| N9 | D325 | Position of a `!reference`d rule is the referenced file and line (recorded) |
 
-## V1c: scopes, expansion, predefined values (V §15.1 row 9) (≈ 640 production lines, ≈ 1500 test lines; 37 tasks T0–T36). (branch: v1c; depends: V1b)
+## V1c: scopes, expansion, predefined values (V §15.1 row 9) (≈ 640 production lines, ≈ 1500 test lines; 43 tasks: T0–T36 with the letter splits T3a–T7b and T23a). (branch: v1c; depends: V1b)
 
 Acceptance:
 - Pipeline unit (`crates/pin-gitlab-ci/tests/pipeline.rs`): rows 13–15, 21–25, 30–39, 48, 67, 85, 89, 90, each with the exact text of V §6.8, plus the N4 precedence cases and checkpoint L5 (T29–T33).
@@ -63,7 +91,7 @@ Acceptance:
 
 - [ ] V1c.T0: PLAN REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). A fresh reviewer reads this plan against V §5.3–§5.5, §6.3–§6.6, §6.8 rows, §15.1 row 9, D294 and the V1b close-out (carry-overs, N3, N4, residuals), and the GitLab sources in §C.1. It checks:
   - every row of the scope maps to one check in §E with a planted violation;
-  - D294 holds: V1c only adds (Computed entries and fallback, `Unreadable` bindings, `read_binding` arms, `Unsupported` texts, new `Target` variants and `Inputs` fields); the only rewrites are the two named refactors (T21, T25) and the L5 residual (T19);
+  - D294 holds: V1c only adds (Computed entries and fallback, `Unreadable` bindings, `read_binding` arms, `Unsupported` texts, new `Target` variants and `Inputs` fields); the only rewrites are the named ones: T2, T12, T16 and T17 (hooks (a)–(d)), T19 (L5 residual), T21 and T25 (refactors);
   - lane disjointness (§B.3) and the dependency order; ≤ 50 production lines per task;
   - the decisions D319–D338 against the cited GitLab sources ([W1]–[W10]);
   - the zero-drift gates cover every file the plan touches.
@@ -85,50 +113,80 @@ Acceptance:
 
 ### Lane P — the Psych reading of plain scalars (`.worktrees/v1c-p`; ∥ Q, V, I, M)
 
-All four tasks build `psych.rs` (§F.4) and test it with the table of §G.3, one test per group; every expectation is the Ruby 3.4.11 / Psych 5.2.2 output recorded there. The module carries `#![cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T24` from T3 on.
+All eight tasks (T3a–T6b, the L6 split) build `psych.rs` (§F.4) and test it with the table of §G.3, one test per group; every expectation is the Ruby 3.4.11 / Psych 5.2.2 output recorded there. The module carries `#![cfg_attr(not(test), allow(dead_code))] // build-up: V1c.T24` from T3a on.
 
-- [ ] V1c.T3: Words, specials and symbols (VD28; D327; §F.4 `read`, `ruby`, `alpha_start`, `word`, `special`, `symbol`). `read(text) -> Reading` with `Reading { Same, As(String), Rejected(&'static str) }`; `ruby` runs Psych's branch order (§F.4) with the numeric and date branches returning `Ruby::Str` for now.
+- [ ] V1c.T3a: Words and the Ruby branch order (VD28; D327; §F.4 `read`, `ruby`, `alpha_start`, `word`). `read(text) -> Reading` with `Reading { Same, As(String), Rejected(&'static str), Unsure }` (`Unsure` is added here, filled by T3b); `ruby` runs Psych's branch order (§F.4); the special, symbol, numeric, float and date/time branches return `Ruby::Str` until T3b–T6b wire them in.
   RED (unit, psych.rs):
   - `psych_words`: every §G.3 row of group W (`true` Same; `True`, `yes`, `on`, `ON` → As `true`; `no`, `off`, `False` → As `false`; `y`, `n`, `Y`, `N`, `abc`, `latest`, `v1.2`, `1.2-alpine`, `a1b2c3`, `yesno1` → Same; `nUlL` → Rejected `null`).
-  - `psych_specials`: `.inf`, `+.inf`, `.Inf`, `.INF` → As `Infinity`; `-.inf` → As `-Infinity`; `.nan`, `.NaN`, `.NAN` → As `NaN`.
-  - `psych_symbols`: `:sym` → As `sym`; `:1` → As `1`; `:a:b` → As `a:b`; `:"x y"` → As `x y`; `:` → Same.
-  Stub: `read` returns `Reading::Same`. Planted: `word` matches case-sensitively → `psych_words` (`Yes`) red; `word` without the `len > 5` cut-off and with a prefix match → `psych_words` (`yesno1`) red. Size ≈ 40.
+  Stub: `read` returns `Reading::Same`. Planted: `word` matches case-sensitively → `psych_words` (`Yes`) red; `word` without the `len > 5` cut-off and with a prefix match → `psych_words` (`yesno1`) red. Size ≈ 45.
   files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'pub(crate) fn read(text: &str) -> Reading' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn psych_words' crates/pin-gitlab-ci/src/psych.rs` · depends: Fork 1
 
-- [ ] V1c.T4: Dates and times are rejected (VD28; D327; §F.4 `date`, `time`). Psych's date and time patterns are hand-matched (a byte cursor, no regex crate: CARGO0); a match gives `Rejected("date")` or `Rejected("time")` (safe_load raises `Psych::DisallowedClass`, so GitLab rejects the file, [W8]).
+- [ ] V1c.T3b: Specials, symbols and newline values (VD28; D327, D344; §F.4 `special`, `symbol`, `read`). `special` and `symbol` as in §F.4; `read` returns `Reading::Unsure` for a value containing `\n` with at most 5 characters before `ruby` runs (N1).
   RED (unit, psych.rs):
-  - `psych_dates`: `2024-01-01`, `2024-1-1`, `2024-02-30` → Rejected `date`; `2024-13-01`, `2024-01-32`, `24-01-01` → Same.
+  - `psych_specials`: `.inf`, `+.inf`, `.Inf`, `.INF` → As `Infinity`; `-.inf` → As `-Infinity`; `.nan`, `.NaN`, `.NAN` → As `NaN`.
+  - `psych_symbols`: `:sym` → As `sym`; `:1` → As `1`; `:a:b` → As `a:b`; `:"x y"` → As `x y`; `:` → Same.
+  - `psych_newline_unsure`: `"on\n\non"` → Unsure; `"a long line\nwith text"` → Same.
+  Stub: `special` returns `None`, `symbol` returns the text. Planted: `special` without the `+` sign → `psych_specials` (`+.inf`) red; the newline rule dropped → `psych_newline_unsure` red. Size ≈ 30.
+  files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_specials' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn psych_newline_unsure' crates/pin-gitlab-ci/src/psych.rs` · depends: T3a
+
+- [ ] V1c.T4a: Dates are rejected (VD28; D327; §F.4 `date`). Psych's date pattern is hand-matched (a byte cursor, no regex crate: CARGO0); a match gives `Rejected("date")` (safe_load raises `Psych::DisallowedClass`, so GitLab rejects the file, [W8]).
+  RED (unit, psych.rs):
+  - `psych_dates`: `2024-01-01`, `2024-1-1`, `2024-02-30`, `2024-00-00` (`0\d` matches `00`, L2) → Rejected `date`; `2024-13-01`, `2024-01-32`, `24-01-01` → Same.
+  Stub: `date` returns `false`. Planted: month `0\d` replaced by `0[1-9]` → `psych_dates` (`2024-00-00`) red. Size ≈ 30.
+  files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_dates' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn date(t: &str) -> bool' crates/pin-gitlab-ci/src/psych.rs` · depends: T3b
+
+- [ ] V1c.T4b: Times are rejected (VD28; D327; §F.4 `time`). The time pattern is hand-matched (a byte cursor with the time-zone retry); a match gives `Rejected("time")`.
+  RED (unit, psych.rs):
   - `psych_times`: `2024-01-01T10:00:00Z`, `2024-01-01t10:00:00`, `-2024-01-01T10:00:00`, `2024-01-01 10:00:00.5 +05:30`, `2024-01-01 10:00:00 +530` → Rejected `time`; `2024-01-01T10:00` → Same.
-  Stub: `date`/`time` return `false`. Planted: the time-zone matcher without the 1-digit retry → `psych_times` (`+530`) red. Size ≈ 40.
-  files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_dates' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn psych_times' crates/pin-gitlab-ci/src/psych.rs` · depends: T3
+  Stub: `time` returns `false`. Planted: the time-zone matcher without the 1-digit retry → `psych_times` (`+530`) red. Size ≈ 40.
+  files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_times' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn time(t: &str) -> bool' crates/pin-gitlab-ci/src/psych.rs` · depends: T4a
 
-- [ ] V1c.T5: Integers (VD28; D327; §F.4 `sexagesimal_int`, `integer`). Psych's legacy integer pattern (binary, octal, decimal with `,`/`_`, hex) and the base-60 integer; decimal readings are rebuilt as text (any length), other bases through checked `u128` (overflow → As `a different integer`).
+- [ ] V1c.T5a: Integers (VD28; D327; §F.4 `integer`). Psych's legacy integer pattern (binary, octal, decimal with `,`/`_`, hex, with an optional sign); decimal readings are rebuilt as text (any length), other bases through checked `u128` (overflow → As `a different integer`).
   RED (unit, psych.rs):
-  - `psych_integers`: §G.3 group I (`1`, `0`, `-1` Same; `+1` → `1`; `-0` → `0`; `01` → `1`; `007` → `7`; `010` → `8`; `0777` → `511`; `0b101` → `5`; `0b1_0` → `2`; `0x1F` → `31`; `1_000`, `1,000` → `1000`; `123456789012345678901234567890` Same; `08`, `09`, `0b`, `0x`, `0xg`, `0o10`, `1__0`, `_1`, `1_` → Same).
+  - `psych_integers`: §G.3 group I, integer rows (`1`, `0`, `-1` Same; `+1` → `1`; `-0` → `0`; `01` → `1`; `007` → `7`; `010` → `8`; `0777` → `511`; `0b101` → `5`; `0b1_0` → `2`; `0x1F` → `31`; `-010` → `-8`; `-0x1F` → `-31`; `+0b1` → `1` (L2); `1_000`, `1,000` → `1000`; `123456789012345678901234567890` Same; `08`, `09`, `0b`, `0x`, `0xg`, `0o10`, `1__0`, `_1`, `1_` → Same).
+  Stub: `integer` returns `None`. Planted: octal parsed as decimal → `psych_integers` (`010`) red; the sign dropped for non-decimal bases → `psych_integers` (`-010`) red. Size ≈ 40.
+  files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_integers' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn integer(t: &str)' crates/pin-gitlab-ci/src/psych.rs` · depends: T4b
+
+- [ ] V1c.T5b: Base 60 (VD28; D327; §F.4 `sexagesimal_int`). The sexagesimal integer (sign, `:`-separated parts, first part is hours); the value is the sum of `to_i(part) * 60^k`.
+  RED (unit, psych.rs):
   - `psych_base60`: `1:20` → `4800`; `1:20:30` → `4830`; `12:30` → `45000`; `-1:30` → `-1800`; `10:00:00` → `36000`; `1:60`, `1:2:3:4` → Same.
-  Stub: both return `None`. Planted: octal parsed as decimal → `psych_integers` (`010`) red. Size ≈ 45.
-  files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_integers' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn psych_base60' crates/pin-gitlab-ci/src/psych.rs` · depends: T4
+  Stub: returns `None`. Planted: the first part taken as minutes (`1:20` → `1200`) → `psych_base60` red. Size ≈ 25.
+  files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_base60' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn sexagesimal_int(t: &str)' crates/pin-gitlab-ci/src/psych.rs` · depends: T5a
 
-- [ ] V1c.T6: Floats and Ruby's `Float#to_s` (VD28; D327; §F.4 `float`, `sexagesimal_float`, `ruby_float`). Psych's float pattern (sign, digits with `,`/`_`, `.`, optional exponent with a mandatory sign), the cleaned text parsed by `str::parse::<f64>`, and Ruby's formatting (fixed iff 1e-4 ≤ |x| < 1e15, else `d.de±XX`).
+- [ ] V1c.T6a: Float values (VD28; D327; §F.4 `float`, `sexagesimal_float`). Psych's float pattern (sign, digits with `,`/`_`, `.`, optional exponent with a mandatory sign) and the base-60 float; the cleaned text is parsed by `str::parse::<f64>`. The functions return `f64`; the Ruby text comes in T6b.
   RED (unit, psych.rs):
-  - `psych_floats`: §G.3 group F (`1.2`, `1.0`, `0.0`, `-0.0`, `1.26`, `20.04`, `0.0001`, `0.30000000000000004` Same; `1.20` → `1.2`; `0.10` → `0.1`; `3.20` → `3.2`; `.5` → `0.5`; `+.5` → `0.5`; `-.5` → `-0.5`; `1.` → `1.0`; `1.0e+3` → `1000.0`; `1.0e-3` → `0.001`; `1_2.5`, `1,2.5` → `12.5`; `0.00001` → `1.0e-05`; `1000000000000000.0` → `1.0e+15`; `10000000000000000.0` → `1.0e+16`; `123456789.123456789` → `123456789.12345679`; `1.e5`, `1e5`, `1E5`, `1.0e3`, `0.1_0`, `.`, `+.`, `-.`, `1.2.0`, `3.20.3`, `1.2a`, `1e`, `12e` → Same).
+  - `psych_float_values`: `float` of `1.20` → `1.2`; `.5`, `+.5` → `0.5`; `-.5` → `-0.5`; `1.` → `1.0`; `1.0e+3` → `1000.0`; `1.0e-3` → `0.001`; `1_2.5`, `1,2.5` → `12.5`; `1.e5`, `1e5`, `1E5`, `1.0e3`, `0.1_0`, `.`, `+.`, `-.`, `1.2.0`, `3.20.3`, `1.2a`, `1e`, `12e` → None.
+  - `psych_base60_float_value`: `sexagesimal_float("1:20.5")` → `4830.0`; `1:2.5.5` → None.
+  Stub: both return `None`. Planted: the exponent sign made optional → `psych_float_values` (`1e5`) red. Size ≈ 35.
+  files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_float_values' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn float(t: &str) -> Option<f64>' crates/pin-gitlab-ci/src/psych.rs` · depends: T5b
+
+- [ ] V1c.T6b: Floats as Ruby prints them (VD28; D327; §F.4 `ruby_float`, wiring in `ruby`). Ruby's `Float#to_s` (`numeric.c` `flo_to_s`, L1): with the shortest digits and `decpt` = decimal exponent + 1, the output is fixed iff `0 < decpt ≤ 15`, or `decpt < digs`, or `-4 < decpt ≤ 0`; otherwise `d.de±XX`. `ruby` wires `float` and `sexagesimal_float` through `ruby_float`.
+  RED (unit, psych.rs):
+  - `psych_floats`: §G.3 group F (`1.2`, `1.0`, `0.0`, `-0.0`, `1.26`, `20.04`, `0.0001`, `0.30000000000000004` Same; `1.20` → `1.2`; `0.10` → `0.1`; `3.20` → `3.2`; `.5` → `0.5`; `+.5` → `0.5`; `-.5` → `-0.5`; `1.` → `1.0`; `1.0e+3` → `1000.0`; `1.0e-3` → `0.001`; `1_2.5`, `1,2.5` → `12.5`; `0.00001` → `1.0e-05`; `1000000000000000.0` → `1.0e+15`; `1000000000000000.5` Same (L1); `10000000000000000.0` → `1.0e+16`; `123456789.123456789` → `123456789.12345679`; `1.5e+20` Same; `1.e5`, `1e5`, `1E5`, `1.0e3`, `0.1_0`, `.`, `+.`, `-.`, `1.2.0`, `0.1.2`, `3.20.3`, `1.2a`, `1e`, `12e` → Same).
   - `psych_base60_float`: `1:20.5` → `4830.0`.
-  - `ruby_float_format` (property over values): ∀ x ∈ {1e14, 1234567890123456.0, 0.00012, 0.000099, 100.0, 1.5e20, 5e-324}: `ruby_float(x)` = the Ruby column of §G.3 group R.
-  Stub: `float` returns `None`. Planted: fixed range up to `< 1e16` → `ruby_float_format` (`1.0e+15`) red. Size ≈ 45.
-  files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_floats' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn ruby_float(f: f64) -> String' crates/pin-gitlab-ci/src/psych.rs` · depends: T5
+  - `ruby_float_format` (property over values): ∀ x ∈ {1e14, 1234567890123456.0, 0.00012, 0.000099, 100.0, 1.5e20, 5e-324, 1000000000000000.5}: `ruby_float(x)` = the Ruby column of §G.3 group R (`1000000000000000.5` → `1000000000000000.5`).
+  Stub: `ruby_float` returns `format!("{f:?}")`. Planted: fixed range up to `< 1e16` (decpt ≤ 16) → `ruby_float_format` (`1.0e+15`) red; the `decpt < digs` clause dropped → `ruby_float_format` (`1000000000000000.5`) red. Size ≈ 45.
+  files: crates/pin-gitlab-ci/src/psych.rs · verify: V_GL && ZERO · check: `grep -q 'fn psych_floats' crates/pin-gitlab-ci/src/psych.rs && grep -q 'fn ruby_float(f: f64) -> String' crates/pin-gitlab-ci/src/psych.rs` · depends: T6a
 
 ### Lane Q — predefined values and the pre-scan (`.worktrees/v1c-q`; ∥ P, V, I, M)
 
-- [ ] V1c.T7: Server and project values (V §6.5, VD21–VD23; D319, D322; §F.3). In `predefined.rs`: `pub struct Facts` (§F.3), `fn server(&Facts) -> Result<Server, String>`, `fn project(&Facts, &Server) -> Result<&str, String>`, `pub fn computed(facts: &Facts) -> Computed` with the server rows (`CI_SERVER_HOST`, `_PORT`, `_PROTOCOL`, `_URL`, `_FQDN`, `CI_API_V4_URL`, `CI_DEPENDENCY_PROXY_SERVER`), the project rows (`CI_PROJECT_PATH`, `_NAME`, `_NAMESPACE`, `_ROOT_NAMESPACE`, `_PATH_SLUG`) and the rows that need both (`CI_PROJECT_URL`, the two dependency-proxy prefixes); unknowns are `Err(Skip(unknown-value, "$X cannot be computed here (<why>)"))`; the result has `with_run_time()` on.
+- [ ] V1c.T7a: Facts, server entry and server values (V §6.5, VD21–VD23; D319, D322, D339; §F.3). In `predefined.rs`: `pub struct Facts` (§F.3; `gitlab_hosts: Vec<String>` in config order), `struct Server`, `fn entry`, `fn server(&Facts) -> Result<Server, String>` (D339: for the origin host, an entry with an explicit port beats a bare host, then config order; else the primary only when explicit; else unknown), `pub fn computed(f: &Facts) -> Computed` with the server rows (`CI_SERVER_HOST`, `_PORT`, `_PROTOCOL`, `_URL`, `_FQDN`, `CI_API_V4_URL`, `CI_DEPENDENCY_PROXY_SERVER`); unknowns are `Err(Skip(unknown-value, "$X cannot be computed here (<why>)"))`; the result has `with_run_time()` on.
   RED (unit, predefined.rs):
-  - `server_values_default_port`: `facts()` of §G.1 → every value of §G.1 column "443".
-  - `server_values_custom_port`: `gitlab_hosts = {"gitlab.example.com:8443"}` → column "8443".
+  - `server_values_default_port`: `facts()` of §G.1 → every server value of §G.1 column "443".
+  - `server_values_custom_port`: `gitlab_hosts = ["gitlab.example.com:8443"]` → column "8443".
+  - `server_entry_tiebreak` (L4, D339): `[host, host:8443]` → port 8443; `[host:8443, host]` → 8443; `[host:8080, host:8443]` → 8080 (config order).
+  - `unknown_server`: `gitlab_explicit = false`, no hosts → `$CI_SERVER_HOST cannot be computed here (GitLab host not configured)`; origin on another host with explicit primary → the server rows are known (§G.1).
+  Stub: `computed` returns `Computed::new()`. Planted: `CI_SERVER_FQDN` always with `:port` → `server_values_default_port` red; primary used without `gitlab_explicit` → `unknown_server` red (VD23); first entry in set order instead of the explicit port → `server_entry_tiebreak` red. Size ≈ 45.
+  files: crates/pin-gitlab-ci/src/predefined.rs · verify: V_GL && ZERO · check: `grep -q 'pub fn computed(f: &Facts) -> Computed' crates/pin-gitlab-ci/src/predefined.rs && grep -q 'fn server_entry_tiebreak' crates/pin-gitlab-ci/src/predefined.rs` · depends: Fork 1
+
+- [ ] V1c.T7b: Project values, slug and URLs (V §6.5, VD21–VD23; D322; §F.3). `fn project(&Facts, &Server) -> Result<&str, String>` (origin on the server host), `fn slug(path)` (§F.3, [W1]), and the rows of `computed`: `CI_PROJECT_PATH`, `_NAME`, `_NAMESPACE`, `_ROOT_NAMESPACE`, `_PATH_SLUG`, `CI_PROJECT_URL`, `CI_DEPENDENCY_PROXY_GROUP_IMAGE_PREFIX`, `CI_DEPENDENCY_PROXY_DIRECT_GROUP_IMAGE_PREFIX`.
+  RED (unit, predefined.rs):
   - `project_values_nested`: origin path `Top/Sub/Proj` → `CI_PROJECT_NAMESPACE` `Top/Sub`, `CI_PROJECT_ROOT_NAMESPACE` `Top`, `CI_PROJECT_NAME` `Proj`, the two prefixes with `top` and `top/sub`.
   - `slug_property`: ∀ path ∈ {`Group/Proj`, `A.B/C_D`, `-x-/y-`, 70×`a` + `/b`}: slug ⊂ `[0-9a-z-]`, ≤ 63 bytes, no leading or trailing `-`, and `slug == lower(path)` with every non-`[0-9a-z]` byte → `-` before the cut (S1).
   - `url_consistency` (property): ∀ facts ∈ {443, 8443}: `CI_SERVER_URL == "https://" + CI_SERVER_FQDN`, `CI_API_V4_URL == CI_SERVER_URL + "/api/v4"`, `CI_PROJECT_URL == CI_SERVER_URL + "/" + CI_PROJECT_PATH`, `CI_PROJECT_PATH == CI_PROJECT_NAMESPACE + "/" + CI_PROJECT_NAME`.
-  - `unknown_server_and_project`: the §G.1 unknown cases (no origin; origin on another host; host not configured and not explicit) with their exact texts.
-  Stub: `computed` returns `Computed::new()`. Planted: `CI_SERVER_FQDN` always with `:port` → `server_values_default_port` red; primary used without `gitlab_explicit` → `unknown_server_and_project` red (VD23). Size ≈ 50.
-  files: crates/pin-gitlab-ci/src/predefined.rs · verify: V_GL && ZERO · check: `grep -q 'pub fn computed(facts: &Facts) -> Computed' crates/pin-gitlab-ci/src/predefined.rs && grep -q 'fn url_consistency' crates/pin-gitlab-ci/src/predefined.rs` · depends: Fork 1
+  - `unknown_project`: no origin → `$CI_PROJECT_PATH cannot be computed here (no origin remote)`; origin on another host → `(origin is not on gitlab.example.com)`; `CI_PROJECT_URL` the same reasons.
+  Stub: `slug` returns the path unchanged. Planted: `CI_PROJECT_PATH_SLUG` without the 63-byte cut → `slug_property` red; `CI_PROJECT_URL` with the primary instead of the server URL → `url_consistency` red. Size ≈ 45.
+  files: crates/pin-gitlab-ci/src/predefined.rs · verify: V_GL && ZERO · check: `grep -q 'fn slug(path: &str)' crates/pin-gitlab-ci/src/predefined.rs && grep -q 'fn url_consistency' crates/pin-gitlab-ci/src/predefined.rs` · depends: T7a
 
 - [ ] V1c.T8: Registry, fixed and setting values (V §6.5, VD21, VD60, VD67, VD72; D323; §F.3). Add `CI_REGISTRY` (`registry.gitlab.com` iff the server host is `gitlab.com`; else the `host[:port]` part of `registry_image` when `Some(Ok)`; else `self-managed registry host`), `CI_REGISTRY_IMAGE` (`registry_image` verbatim; `Some(Err(r))` → `own registry path unknown (<r>)`; `None` → `own registry path unknown (not looked up)`), `CI_TEMPLATE_REGISTRY_HOST` (`registry.gitlab.com`, needs nothing), `CI_DEFAULT_BRANCH` (`a project setting`).
   RED (unit, predefined.rs):
@@ -139,9 +197,9 @@ All four tasks build `psych.rs` (§F.4) and test it with the table of §G.3, one
   - `fixed_and_setting`: `CI_TEMPLATE_REGISTRY_HOST` with `Facts::default()` → `registry.gitlab.com`; `CI_DEFAULT_BRANCH` → `… (a project setting)`.
   - `table_is_total` (property): ∀ name ∈ `TABLE` (the 19 names of §G.1), ∀ facts ∈ {`facts()`, `Facts::default()`}: `get(name).is_some()`; ∀ other `CI_*` name tried (`CI_COMMIT_SHA`, `CI_JOB_ID`, `CI_PIPELINE_SOURCE`): `$X is set at run time`.
   Stub: the four rows missing. Planted: `CI_REGISTRY` taken from the server host → `registry_known_self_managed` red (VD72); the `<r>` reason dropped → `registry_unknown` red. Size ≈ 35.
-  files: crates/pin-gitlab-ci/src/predefined.rs · verify: V_GL && ZERO · check: `grep -q 'fn registry_known_self_managed' crates/pin-gitlab-ci/src/predefined.rs && grep -q 'fn table_is_total' crates/pin-gitlab-ci/src/predefined.rs` · depends: T7
+  files: crates/pin-gitlab-ci/src/predefined.rs · verify: V_GL && ZERO · check: `grep -q 'fn registry_known_self_managed' crates/pin-gitlab-ci/src/predefined.rs && grep -q 'fn table_is_total' crates/pin-gitlab-ci/src/predefined.rs` · depends: T7b
 
-- [ ] V1c.T9: The registry pre-scan (V §5.4 step 2b, VD72, L6; D320; §F.5). In pin-core `files.rs`: `pub fn names_registry_vars(files: &dyn ProjectFiles) -> bool`: whether any run file's text (unreadable files skipped) names `CI_REGISTRY_IMAGE` or `CI_REGISTRY` as a whole word (no `[A-Za-z0-9_]` byte before or after). Called by nobody until V1d.
+- [ ] V1c.T9: The registry pre-scan (V §5.4 step 2b, VD72, L6; D320; §F.5). In pin-core `files.rs`: `pub fn names_registry_vars(files: &dyn ProjectFiles) -> bool`: whether any run file's text (unreadable files skipped) names `CI_REGISTRY_IMAGE` or `CI_REGISTRY` as a whole word (no `[A-Za-z0-9_]` byte before or after). Called by nobody until V1d. Scope (L10): run files only; a name used or defined only in a context file reached by includes is not scanned, so a V1d run can see `None` for it (the skip is safe; §D.3 carry-over).
   RED (unit, files.rs `tests`):
   - `prescan_whole_names`: `image: $CI_REGISTRY_IMAGE/app` → true; `x: ${CI_REGISTRY}/a` → true; `CI_REGISTRY` at offset 0 and at end of text → true.
   - `prescan_ignores_longer_names` (property): ∀ c ∈ {`A`, `z`, `0`, `_`}: `CI_REGISTRY{c}`, `{c}CI_REGISTRY`, `CI_REGISTRY_IMAGE{c}`, `$CI_REGISTRY_USER`, `$CI_REGISTRY_PASSWORD` → false.
@@ -155,9 +213,9 @@ Every task adds through a D294 extension point; the unit tests live in `vars.rs`
 
 - [ ] V1c.T10: `Unsupported` texts of rows 31–32 (hook (a); V §6.4; D329; §F.6). `unsupported_text(tok)` (l.455): `$$` → `$$ escape (not modelled)`; a token starting with `$[[` → `<tok> interpolation (step 2)`; any other → `unsupported expansion <tok>` (row 30, unchanged); class policy for all.
   RED (unit, vars.rs):
-  - `unsupported_texts`: `$$` → `$$ escape (not modelled)`; `$[[ inputs.x ]]` → `$[[ inputs.x ]] interpolation (step 2)`; `${X:-y}` → `unsupported expansion ${X:-y}`; `$-` → `unsupported expansion $-`.
+  - `unsupported_texts`: `$$` → `$$ escape (not modelled)`; `$[[ inputs.x ]]` → `$[[ inputs.x ]] interpolation (step 2)`; `${X:-y}` → `unsupported expansion ${X:-y}`; `$-` → `unsupported expansion $-`; `$[x]` → `unsupported expansion $[x]` (L8).
   - `compose_dollar_dollar`: a scope-less compose of `a:$$X` fails with the row-31 text (the lexer's `$$` token, l.66, reaches the hook).
-  Stub: none (the old body is the red). Planted: `starts_with("$[")` → a case `${[x}` in `unsupported_texts` red. Size ≈ 8.
+  Stub: none (the old body is the red). Planted: `starts_with("$[")` → a case `$[x]` in `unsupported_texts` red (the planted code reads it as interpolation; `${[x}` starts with `${`, so it could not go red, L8). Size ≈ 8.
   files: crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && ZERO · check: `grep -q 'escape (not modelled)' crates/pin-gitlab-ci/src/vars.rs && grep -q 'fn unsupported_texts' crates/pin-gitlab-ci/src/vars.rs` · depends: Fork 1
 
 - [ ] V1c.T11: `Binding::Raw` (hook (b); row 22, `expand: false`; D326; §F.6). Add `Raw(DefId)` to `Binding` (l.119-123) and its arm in `expand`'s scope lookup (l.392): the definition is read (`st.read`), counted like the `Def` arm, and becomes `Part::Var { def, parts: [one Part::Literal over the whole value] }` without lexing. Build-up marker `V1c.T13` on the variant.
@@ -167,7 +225,7 @@ Every task adds through a D294 extension point; the unit tests live in `vars.rs`
   Stub: `Raw` arm behaves like `Unreadable(no string value)`. Planted: the arm calls `expand` (lexes) → `compose_raw_is_literal` red (`$C` undefined). Size ≈ 15.
   files: crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && ZERO · check: `grep -q 'Raw(DefId)' crates/pin-gitlab-ci/src/vars.rs && grep -q 'fn compose_raw_is_literal' crates/pin-gitlab-ci/src/vars.rs` · depends: T10
 
-- [ ] V1c.T12: `Defs::add_with` (N3; rows 23, 34; D326; §F.6). Sibling of `Defs::add` (l.173-193) with `own: Option<Skip>`: `frozen = own.or_else(|| (ctx.frozen)(s, name))`; `add` becomes `self.add_with(name, s, ctx, None)` (body moved, behaviour kept). Build-up marker `V1c.T13`.
+- [ ] V1c.T12: `Defs::add_with` (N3; rows 23, 34; D326; §F.6). Sibling of `Defs::add` (l.173-193) with `own: Option<Skip>`: the index is looked up first (H2 (3)), so `ctx.frozen` runs only for a new definition; the frozen value is `own.or_else(|| (ctx.frozen)(s, name))`; a frozen definition is recorded in `Defs.frozen_sites: HashSet<(FileId, usize)>` (N6); `add` becomes `self.add_with(name, s, ctx, None)` (body moved, behaviour kept). Build-up marker `V1c.T13`.
   RED (unit, vars.rs):
   - `add_with_own_reason`: `add_with(…, Some(frozen "o"))` with `ctx_none` → the definition's `frozen` = `o`; a later `add` of the same site keeps `o`.
   - `add_with_own_beats_ctx`: a ctx whose `frozen` returns `c` → `add_with(…, Some(o))` keeps `o`; `add` gives `c` (guard for V1b's path).
@@ -184,20 +242,23 @@ Every task adds through a D294 extension point; the unit tests live in `vars.rs`
   Stub: the arm returns `no_string`. Planted: `expand` read with `== "false"` (case-sensitive) → a case `expand: False` in `hash_expand_false_dollar` red. Size ≈ 30.
   files: crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && ZERO · check: `grep -q 'fn read_hash(' crates/pin-gitlab-ci/src/vars.rs && grep -q 'has expand: false and contains' crates/pin-gitlab-ci/src/vars.rs` · depends: T12
 
-- [ ] V1c.T14: `rules:variables` and `workflow:rules:variables` (row 25; VD17; N4 → D324, D325; §F.6 `rule_bindings`). `fn rule_bindings(rules: Option<&Value>, ctx) -> Vec<(String, Binding)>`: every name a `rules:` item sets through `variables:` (first rule first, one entry per name) → `Unreadable(unknown-value, "$X is set by rules:variables (<display>:<line+1>)")`, the position from the value scalar (omitted for a non-scalar value). `global_bindings` (l.226-239) extends `Globals.vars` with the `workflow:rules:` names after the top-level `variables:` (workflow wins over top-level); `job_scope` (l.243-280) extends the job scope with the job's `rules:` names last (they win over everything). `inherit:variables` filters workflow names together with the top-level ones, because both are in `Globals` ([W4] `build.rb`). `ScopeCtx.display` loses its `#[allow(dead_code)]` and the "L6: read by V1c" comment (hook (c)).
+- [ ] V1c.T14: `rules:variables` and `workflow:rules:variables` (row 25; VD17; N4 → D324, D325; §F.6 `rule_bindings`). `fn rule_bindings(rules: Option<&Value>, ctx) -> Vec<(String, Binding)>`: every name a `rules:` item sets through `variables:`, the items walked through nested sequences at any depth (H1, D341: GitLab flattens `rules:`, so a `!reference`d list is a rule list), a rule map already seen (same `Rc`) skipped and names deduplicated with a set (H2, D342); first rule first, one entry per name; for a `!reference`d rule the position is the referenced file and line (N9) → `Unreadable(unknown-value, "$X is set by rules:variables (<display>:<line+1>)")`, the position from the value scalar (omitted for a non-scalar value). `global_bindings` (l.226-239) extends `Globals.vars` with the `workflow:rules:` names after the top-level `variables:` (workflow wins over top-level); `job_scope` (l.243-280) extends the job scope with the job's `rules:` names last (they win over everything). `inherit:variables` filters workflow names together with the top-level ones, because both are in `Globals` ([W4] `build.rb`). `ScopeCtx.display` loses its `#[allow(dead_code)]` and the "L6: read by V1c" comment (hook (c)).
   RED (unit, vars.rs):
   - `rules_variables_conditional`: job `rules: [{if: x, variables: {T: "2"}}]` → `T` is `Unreadable` with `(c.yml:3)` (display from a test ctx).
+  - `rules_variables_nested_reference` (H1): `rules: [[{if: x, variables: {T: "2"}}], {if: y}]`, built as a nested Seq, → `T` is `Unreadable` (the nested item is read).
+  - `rule_bindings_alias_fanout_linear` (H2, `steps::budget` and `alias_dag` from value.rs): `rules:` with k aliases of one rule holding V variables stays within a budget of 20× the linear count (set in the test).
   - `precedence_order` (property, D324): ∀ (lower, higher) ∈ consecutive pairs of [top-level, workflow, job `variables:`, job `rules:`]: when both define `T`, the scope's binding for `T` comes from `higher` (Def vs Unreadable, and the `rules:variables` text names `higher`'s line).
   - `inherit_false_drops_workflow`: `inherit: {variables: false}` → no `T` in the job scope.
   - `rules_first_rule_wins`: two rules set `T` → the text names the first rule's line.
-  Stub: `rule_bindings` returns `vec![]`. Planted: workflow names applied after the job's `variables:` (V §6.3 step 4 as written) → `precedence_order` red. Size ≈ 30.
+  Stub: `rule_bindings` returns `vec![]`. Planted: workflow names applied after the job's `variables:` (V §6.3 step 4 as written) → `precedence_order` red; `rules` items not walked through nested sequences → `rules_variables_nested_reference` red; no pointer skip → `rule_bindings_alias_fanout_linear` red. Size ≈ 30.
   files: crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && ZERO · check: `grep -q 'fn rule_bindings(' crates/pin-gitlab-ci/src/vars.rs && grep -q 'fn precedence_order' crates/pin-gitlab-ci/src/vars.rs` · depends: T13
 
-- [ ] V1c.T15: `parallel:matrix` (row 24; VD18; [W5]; D325; §F.6 `matrix_bindings`). `fn matrix_bindings(parallel: Option<&Value>) -> Vec<(String, Binding)>`: every key of every map in `parallel: matrix:` → `Unreadable(policy, "$X comes from parallel:matrix")`. `job_scope` applies them after the job's `variables:` and before its `rules:` names (matrix values override job variables; `rules:variables` stays on top).
+- [ ] V1c.T15: `parallel:matrix` (row 24; VD18; [W5]; D325; §F.6 `matrix_bindings`). `fn matrix_bindings(parallel: Option<&Value>) -> Vec<(String, Binding)>`: every key of every map in `parallel: matrix:` (each row once per `Rc`, names deduplicated, H2) → `Unreadable(policy, "$X comes from parallel:matrix")`. `job_scope` applies them after the job's `variables:` and before its `rules:` names (matrix values override job variables; `rules:variables` stays on top).
   RED (unit, vars.rs):
   - `matrix_names`: `parallel: {matrix: [{GO: ["1.25", "1.26"]}, {GO: "1.24", OS: [a, b]}]}` → `GO` and `OS` `Unreadable` with the row-24 text.
   - `matrix_over_job_under_rules`: `GO` in job `variables:`, matrix and `rules:` → the `rules:variables` text; without the rule → the matrix text.
   - `parallel_number` (guard): `parallel: 3` → no binding.
+  - `matrix_alias_fanout_linear` (H2): `matrix: [*m, …]` with k aliases of a row holding V keys stays within the 20× linear budget (`steps::budget`).
   Stub: returns `vec![]`. Planted: matrix applied before the job's `variables:` → `matrix_over_job_under_rules` red. Size ≈ 15.
   files: crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && ZERO · check: `grep -q 'fn matrix_bindings(' crates/pin-gitlab-ci/src/vars.rs && grep -q 'comes from parallel:matrix' crates/pin-gitlab-ci/src/vars.rs` · depends: T14
 
@@ -209,7 +270,7 @@ Every task adds through a D294 extension point; the unit tests live in `vars.rs`
   Stub: the field exists, `compose` ignores it. Planted: percent lexing left off → `include_sink_texts` (`%V%`) red. Size ≈ 25.
   files: crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && ZERO · check: `grep -q 'pub(crate) fn include_var(' crates/pin-gitlab-ci/src/vars.rs && grep -q 'fn include_sink_texts' crates/pin-gitlab-ci/src/vars.rs` · depends: T15
 
-- [ ] V1c.T17: `{project}@{ref}` over two scalars (row 39; V §5.5; D332; §F.6 `compose_pair`). `compose`'s body becomes `compose_all(&[at], …)` (behaviour kept); `pub(crate) fn compose_pair(project, reference, scope, defs, env)` = `compose_all(&[project, reference], …)`, which puts one `Part::Computed { name: "@", value: "@" }` between consecutive scalars and shares one `State` (budget, first failure). Build-up marker `V1c.T27` on `compose_pair`.
+- [ ] V1c.T17: `{project}@{ref}` over two scalars (row 39; V §5.5; D332; §F.6 `compose_pair`). `compose`'s body becomes `compose_all(&[at], …)` (behaviour kept; a refactor: before/after `cargo test -p pin-gitlab-ci` result lines in the body, as T21); `pub(crate) fn compose_pair(project, reference, scope, defs, env)` = `compose_all(&[project, reference], …)`, which puts one `Part::Computed { name: "@", value: "@" }` between consecutive scalars and shares one `State` (budget, first failure). Build-up marker `V1c.T27` on `compose_pair`.
   RED (unit, vars.rs):
   - `compose_pair_text_and_tail`: include sink with `CI_PROJECT_NAMESPACE = Group`; project `$CI_PROJECT_NAMESPACE/shared`, ref `v1.2.3` → text `Group/shared@v1.2.3`; tail = the `Literal` leaf in the ref scalar.
   - `compose_pair_text_property`: ∀ (p, r) ∈ {(literal, literal), (computed, literal), (literal, computed)}: `text == text(p) + "@" + text(r)`.
@@ -227,24 +288,26 @@ Every task adds through a D294 extension point; the unit tests live in `vars.rs`
 
 ### Lane I — include entries (`.worktrees/v1c-i`; ∥ P, Q, V, M)
 
-- [ ] V1c.T19: Map-form `local:` globs before expanding (checkpoint L5, [W10]; D335; §F.7). In `include.rs`: new `IncTarget::Glob(String)` for a map-form `local:` whose path has both `*` and `$` (the string form keeps expanding first); `local_targets` becomes `glob_targets(&expand(path, computed)?, files, includer)` and `pub(crate) fn glob_targets(path, files, includer)` holds the old normalise-and-glob body. `merge.rs:89` follows `Glob` with `glob_targets` (no expansion); `roots.rs:40` treats `Glob` like `Local` (or-pattern; trigger paths are literal already, final L3).
+- [ ] V1c.T19: Map-form `local:` globs before expanding (checkpoint L5, [W10]; D335; §F.7). In `include.rs`: new `IncTarget::Glob(String)` for a map-form `local:` whose path has both `*` and `$` (the string form keeps expanding first); `local_targets` becomes `glob_targets(&expand(path, computed)?, files, includer)` and `pub(crate) fn glob_targets(path, files, includer)` holds the old normalise-and-glob body. `merge.rs:89` follows `Glob` with `glob_targets` (no expansion); `roots.rs:40` follows `Glob` with `glob_targets` as well, in its own arm (M2, D345: roots and merge agree on the literal file set; `local_targets` is not called for `Glob`).
   RED (unit, include.rs):
   - `map_local_glob_is_literal`: entry `{local: 'ci/$CI_PROJECT_NAME/*.yml'}` → `IncTarget::Glob`; string entry `'ci/$CI_PROJECT_NAME/*.yml'` → `IncTarget::Local`; `{local: 'ci/*.yml'}` and `{local: 'ci/$X.yml'}` → `Local`.
+  - `roots_map_glob_literal` (M2, unit, roots.rs): `ci/$X/*.yml` with X = p and a run file `ci/proj/a.yml` → `a.yml` stays a root (the literal glob matches nothing).
   - `glob_targets_no_expansion`: `glob_targets("ci/$X/*.yml", files with ci/p/a.yml, None)` → `Err(Cause::NoMatch)`; `local_targets` with `X = p` → `["ci/p/a.yml"]` (guard).
-  Stub: the variant exists, `entry` never builds it. Planted: `Glob` built for the string form too → `map_local_glob_is_literal` red. Size ≈ 20.
+  Stub: the variant exists, `entry` never builds it. Planted: `Glob` built for the string form too → `map_local_glob_is_literal` red; `roots.rs` calling `local_targets` for `Glob` → `roots_map_glob_literal` red. Size ≈ 20.
   files: crates/pin-gitlab-ci/src/pipeline/{include.rs,merge.rs,roots.rs} · verify: V_GL && ZERO · check: `grep -q 'Glob(String)' crates/pin-gitlab-ci/src/pipeline/include.rs && grep -q 'pub(crate) fn glob_targets(' crates/pin-gitlab-ci/src/pipeline/include.rs` · depends: Fork 1
 
-- [ ] V1c.T20: The include-entry reader (N3; rows 37–39; V §6.6; D332; §F.8). In `entries.rs`: `pub(crate) enum EntryUse { Component { top, s }, Project { project, reference } }` and `pub(crate) fn entry_uses(config: &Value) -> Vec<EntryUse>`: the root `component:` scalar (C3) and, in `include:` (a map or a sequence), every `component:` scalar (C3b) and every `project:` + `ref:` pair, kept only when one of its strings contains `$`; scalars keep their `Site`. The module keeps its build-up marker `V1c.T27`.
+- [ ] V1c.T20: The include-entry reader (N3; rows 37–39; V §6.6; D332; §F.8). In `entries.rs`: `pub(crate) enum EntryUse { Component { top, s }, Project { project, reference } }` and `pub(crate) fn entry_uses(config: &Value) -> Vec<EntryUse>`: the root `component:` scalar (C3) and, in `include:` (a map or a sequence), every `component:` scalar (C3b) and every `project:` + `ref:` pair, kept only when one of its strings contains `$` and `ref:` is a non-empty scalar (L11: `ref: ""` is missing, as L12); each `include:` item is read once per `Rc` (H2, D342: an alias of an item is skipped), so the walk is linear in the document's distinct nodes; scalars keep their `Site`. The module keeps its build-up marker `V1c.T27`.
   RED (unit, entries.rs, parsing with the `value.rs` test helpers):
   - `entries_both_component_forms`: root `component: $CI_SERVER_FQDN/g/p/n@1` → `Component { top: "component" }`; `include: [{component: $CI_SERVER_FQDN/g/p/n@1}]` and `include: {component: …}` → `Component { top: "include" }`, sites on the scalar's line.
   - `entries_project_pair`: `{project: $CI_PROJECT_NAMESPACE/x, ref: v1, file: a.yml}` → `Project` with both scalars; `{project: g/x, ref: $V}` → `Project`.
-  - `entries_literal_skipped` (property): ∀ entry without `$` (component, project+ref, local, remote, template): no `EntryUse`; `{project: $X/y}` without `ref:` → none (L12).
-  Stub: returns `vec![]`. Planted: the `$` filter dropped → `entries_literal_skipped` red. Size ≈ 35.
+  - `entry_uses_alias_fanout_linear` (H2): an `include:` list of k aliases of one item with a large `component:` scalar yields one `Component` per distinct item, within the 20× linear budget (`steps::budget`).
+  - `entries_literal_skipped` (property): ∀ entry without `$` (component, project+ref, local, remote, template): no `EntryUse`; `{project: $X/y}` without `ref:` → none (L12); `{project: $X/y, ref: ""}` → none (L11).
+  Stub: returns `vec![]`. Planted: the `$` filter dropped → `entries_literal_skipped` red; the empty-`ref` check dropped → `entries_literal_skipped` red; no pointer skip → `entry_uses_alias_fanout_linear` red. Size ≈ 35.
   files: crates/pin-gitlab-ci/src/pipeline/entries.rs · verify: V_GL && ZERO · check: `grep -q 'pub(crate) fn entry_uses(config: &Value) -> Vec<EntryUse>' crates/pin-gitlab-ci/src/pipeline/entries.rs && grep -q 'fn entries_both_component_forms' crates/pin-gitlab-ci/src/pipeline/entries.rs` · depends: T19
 
 ### Lane M — one composition path, frozen forms, image-paths (`.worktrees/v1c-m`; ∥ P, Q, V, I)
 
-- [ ] V1c.T21: REFACTOR: one composition path (final L2; D330; §F.9). In `mod.rs`: `fn outcome(s, scope, built, defs, env) -> Result<Composed, Failed>` = `settle(compose(s, scope, defs, env), gates(built, scope), defs)` and `fn settle(value, gates, _defs: &Defs)` = `finish(value, gates)`; the job loop (l.259/264) and the own-scope loop (l.290-291) call `outcome`. No behaviour change.
+- [ ] V1c.T21: REFACTOR: one composition path (final L2; D330; §F.9). In `mod.rs`: `fn outcome(s, scope, built, defs, env) -> Result<Composed, Failed>` = `settle(compose(s, scope, defs, env), gates(built, scope), defs)` and `fn settle(value, gates, _defs: &Defs)` = `finish(value, gates)`; the job loop (l.259/264) and the own-scope loop (l.290-291) call `outcome`. No behaviour change. `job_scope` is computed once per job key and reused by that job's own-scope targets (H2 (2), D342: a `BTreeMap<&str, Scope>` filled lazily in `uses_of`; the same result, one run per job).
   Evidence (before/after, in the body): `cargo test -p pin-gitlab-ci 2>&1 | grep -E '^test result'` identical before and after; `grep -c 'finish(' crates/pin-gitlab-ci/src/pipeline/mod.rs` = 1 after (2 before); DRIFT green. Size ≈ 15.
   files: crates/pin-gitlab-ci/src/pipeline/mod.rs · verify: V_GL && DRIFT && ZERO · check: `grep -q 'fn outcome(' crates/pin-gitlab-ci/src/pipeline/mod.rs && grep -q 'fn settle(' crates/pin-gitlab-ci/src/pipeline/mod.rs` · depends: Fork 1
 
@@ -255,22 +318,27 @@ Every task adds through a D294 extension point; the unit tests live in `vars.rs`
   Stub: none (the closure is unchanged at RED). Planted: only `Style::Block` checked → `block_definition_frozen` (folded plain) red. Size ≈ 15.
   files: crates/pin-gitlab-ci/src/pipeline/mod.rs · verify: V_GL && ZERO · check: `grep -q 'is defined by a block or multi-line scalar' crates/pin-gitlab-ci/src/pipeline/mod.rs && grep -q 'fn block_definition_frozen' crates/pin-gitlab-ci/src/pipeline/mod.rs` · depends: T21
 
-- [ ] V1c.T23: Image-paths uses (row 48; V §6.4 image-paths, D65; D334; §F.9). `Inputs` gains `pub image_paths: ImagePaths` (`pin_core::plugin::ImagePaths`; `Inputs::new` keeps its signature, the field defaults). `uses.rs`: `file_targets(m, extra: &ImagePaths) -> Vec<(&'static str, bool, Rc<Scalar>)>` selects `image_kind` shapes (explicit = false) and, otherwise, `extra.matches(&s.path)` (the kind discover gives image-paths matches, discover.rs l.~305; explicit = true), both only with `$`. The own-scope loop passes `&inputs.image_paths` and sets `explicit` from the triple; the D308 scope already gives `include:` the global scope.
+- [ ] V1c.T23a: Claim-order predicates visible to uses.rs (M1, L10; D340). In `discover.rs` make `is_include_mapping` (l.444) and `is_component_path` (l.452) `pub(crate)`. Visibility only: no other change (DISC0 names exactly these two functions); discover's logic and tests stay as they are. T23's RED and T33's parity property guard the behaviour, so this task has no RED of its own; its evidence is `cargo test -p pin-gitlab-ci` result lines identical before and after (in the body). Size ≈ 2.
+  files: crates/pin-gitlab-ci/src/discover.rs · verify: V_GL && DISC0 && ZERO · check: `grep -q 'pub(crate) fn is_include_mapping' crates/pin-gitlab-ci/src/discover.rs && grep -q 'pub(crate) fn is_component_path' crates/pin-gitlab-ci/src/discover.rs` · depends: T22
+
+- [ ] V1c.T23: Image-paths uses (row 48; V §6.4 image-paths, D65; D334; §F.9). `Inputs` gains `pub image_paths: ImagePaths` (`pin_core::plugin::ImagePaths`; `Inputs::new` keeps its signature, the field defaults). `uses.rs`: `file_targets(m, extra: &ImagePaths) -> Vec<(&'static str, bool, Rc<Scalar>)>` selects `image_kind` shapes (explicit = false) and, otherwise, `extra.matches(&s.path)` (explicit = true), both only with `$`, and only where discover's claim order (discover.rs l.292–309, M1, D340) leaves the scalar to image-paths: not `is_component_path(path)`, not `[m.., Key]` with `is_include_mapping(m)`, and `script::helm_targets(text, &lines, s)` empty (the `LineIndex` is built once per file). Kind `IMAGE`. The own-scope loop passes `&inputs.image_paths` and sets `explicit` from the triple; the D308 scope already gives `include:` the global scope.
   RED (unit, mod.rs `tests`):
   - `image_paths_use_global_scope`: `variables: {REG: r.example.com}`, `include: [{local: a.yml, inputs: {image: "$REG/app:1.2"}}]`, `a.yml` present, image-paths `include.*.inputs.image` → one use, context `key include`, text `r.example.com/app:1.2`, `explicit == true`.
   - `image_paths_in_job_scope`: a job-level image-paths match reads the job's variables.
+  - `image_paths_claimed_by_discover_order` (M1): an image-paths pattern `include.*.*` matches a `$`-bearing `include[0].component` and a `$`-bearing `include[0].ref`, and a helm script line (the `helm_targets_table` fixture, discover.rs l.1581): none of them gets an image-paths use; the same pattern on `include[0].inputs.image` gives one.
   - `no_image_paths_no_extra_use` (guard): `Inputs::new(…)` → the V1b uses only.
-  Stub: the field exists, `file_targets` ignores it. Planted: `explicit` left `false` → `image_paths_use_global_scope` red. If `ImagePaths` lacks a constructor reachable from pin-gitlab-ci, or lacks `Clone`/`Debug` (needed by `Inputs`' derives), stop and report (WIRE0 forbids plugin.rs edits; §K R3). Size ≈ 20.
-  files: crates/pin-gitlab-ci/src/pipeline/{mod.rs,uses.rs} · verify: V_GL && ZERO · check: `grep -q 'pub image_paths: ImagePaths' crates/pin-gitlab-ci/src/pipeline/mod.rs && grep -q 'fn image_paths_use_global_scope' crates/pin-gitlab-ci/src/pipeline/mod.rs` · depends: T22
+  Stub: the field exists, `file_targets` ignores it. Planted: `explicit` left `false` → `image_paths_use_global_scope` red; claim order swapped (image-paths before the include mapping) → `image_paths_claimed_by_discover_order` red. If `ImagePaths` lacks a constructor reachable from pin-gitlab-ci, or lacks `Clone`/`Debug` (needed by `Inputs`' derives), stop and report (WIRE0 forbids plugin.rs edits; §K R3). Size ≈ 20.
+  files: crates/pin-gitlab-ci/src/pipeline/{mod.rs,uses.rs} · verify: V_GL && ZERO · check: `grep -q 'pub image_paths: ImagePaths' crates/pin-gitlab-ci/src/pipeline/mod.rs && grep -q 'fn image_paths_use_global_scope' crates/pin-gitlab-ci/src/pipeline/mod.rs` · depends: T23a
 
 **Join 1** (orchestrator): merge `v1c-p`, `v1c-q`, `v1c-v`, `v1c-i`, `v1c-m` into `v1c`, run GATE and DRIFT, then remove the five lane worktrees and branches.
 
 ### Serial — typed values, shared texts, wiring (on `v1c`)
 
-- [ ] V1c.T24: Typed plain scalars (row 33; VD28; D327; §F.6 `typed`). `read_binding`'s scalar arm and `read_hash`'s `value:` scalar first call `fn typed(name, s) -> Option<Skip>`: a plain-style scalar whose `psych::read` is `As(r)` → `Unreadable(policy, "unquoted <text> is read by GitLab as <r> (quote it)")`; `Rejected(what)` → `Unreadable(policy, "unquoted <text> is a YAML <what>, which GitLab rejects (quote it)")`; quoted and block scalars are never typed. Removes psych.rs's build-up marker.
+- [ ] V1c.T24: Typed plain scalars (row 33; VD28; D327; §F.6 `typed`). `read_binding`'s scalar arm and `read_hash`'s `value:` scalar first call `fn typed(name, s) -> Option<Skip>`: a plain-style scalar whose `psych::read` is `As(r)` → `Unreadable(policy, "unquoted <text> is read by GitLab as <r> (quote it)")`; `Rejected(what)` → `Unreadable(policy, "unquoted <text> is a YAML <what>, which GitLab rejects (quote it)")`; `Unsure` → `Unreadable(policy, "unquoted <text> has a line break; GitLab may read it differently (quote it)")` (N1, D344); quoted and block scalars are never typed. Removes psych.rs's build-up marker.
   RED (unit, vars.rs):
   - `typed_plain_skips`: `GO: 1.20` → `unquoted 1.20 is read by GitLab as 1.2 (quote it)`; `A: 010` → `… as 8 …`; `D: 2024-01-01` → `unquoted 2024-01-01 is a YAML date, which GitLab rejects (quote it)`; `{value: 1.20}` → the same skip as `GO`.
   - `typed_same_reads` (property): ∀ text ∈ §G.3 rows with Reading Same (`1`, `1.26`, `true`, `latest`, `v1.2`): plain → `Def`; ∀ text ∈ rows with As or Rejected: `'text'` and `"text"` → `Def`.
+  - `typed_and_frozen_once_per_definition` (H2, `steps::budget`): one job with 1 000 own-scope targets and 1 000 plain definitions run within the 20× linear budget (set in the test); a per-target recomputation of `typed` or the frozen closure exceeds it.
   - `merge_numeric_fixture_unchanged` (guard): the existing `merge.rs` tests (l.256-257, `A: 1`) still pass.
   Stub: `typed` returns `None`. Planted: the style test dropped → `typed_same_reads` (`"1.20"`) red. Size ≈ 15.
   files: crates/pin-gitlab-ci/src/{vars.rs,psych.rs} · verify: V_GL && ZERO · check: `grep -q 'fn typed(' crates/pin-gitlab-ci/src/vars.rs && grep -q 'is read by GitLab as' crates/pin-gitlab-ci/src/vars.rs` · depends: Join 1
@@ -287,14 +355,14 @@ Every task adds through a D294 extension point; the unit tests live in `vars.rs`
   Stub: `settle` unchanged. Planted: `tail_check(…, &Defs::default())` → the block case of `settle_applies_tail_check` red (`edit site has escapes`). Size ≈ 5.
   files: crates/pin-gitlab-ci/src/{pipeline/mod.rs,vars.rs} · verify: V_GL && DRIFT && ZERO · check: `grep -q 'tail_check(finish(value, gates), defs)' crates/pin-gitlab-ci/src/pipeline/mod.rs` · depends: T25
 
-- [ ] V1c.T27: Include-entry uses are built (rows 37–39; A5, A7; D332; §F.9 `entry_uses` loop). `Target` gains `Component` and `IncludeRef`. After the own-scope loop, `uses_of` walks `built.models`' config documents with `entry_uses`; a `Component` composes in the include sink (`Env { include: Some(&built.cfg), ..Env::new(&inputs.computed) }`, `Scope::default()`), a `Project` through `compose_pair`; `settle(value, [None; 3], defs)` (no gate: the external include that makes the pipeline incomplete is the use itself, D301); kind `COMPONENT` or the include-ref kind (lib.rs consts), context `key <top>`, `explicit: false`. Removes every remaining build-up marker.
+- [ ] V1c.T27: Include-entry uses are built (rows 37–39; A5, A7; D332; §F.9 `entry_uses` loop). `Target` gains `Component` and `IncludeRef`. After the own-scope loop, `uses_of` walks `built.models`' config documents with `entry_uses`; a `Component` composes in the include sink (`Env { include: Some(&built.cfg), ..Env::new(&inputs.computed) }`, `Scope::default()`), a `Project` through `compose_pair`; `settle(value, [None; 3], defs)` (no gate: the external include that makes the pipeline incomplete is the use itself, D301); kind `COMPONENT` or `INCLUDE` (lib.rs consts, L9), context `key <top>`, `explicit: false`. Removes every remaining build-up marker. N7: the `load.rs:21` comment `// V1c/V1d:` (`#[allow(dead_code)]` on `FileModel.in_run`) becomes `// V1d:`, since V1c does not read the field.
   RED (unit, mod.rs `tests`):
   - `entry_uses_built`: root and item `component: $CI_SERVER_FQDN/g/p/n@1.2.0` with `CI_SERVER_FQDN` computed → two `Target::Component` uses, text `gitlab.example.com/g/p/n@1.2.0`, `at` on each scalar; `{project: $CI_PROJECT_NAMESPACE/shared, ref: v1.2.3}` → one `Target::IncludeRef` use at the `ref` scalar, text `Group/shared@v1.2.3`.
   - `entry_uses_not_gated` (guard): the same pipeline's image uses are skipped by D301's `include … is not followed in this version`, the entry uses are `Ok`.
   Stub: the loop is absent. Planted: the D301 gate passed to `settle` → `entry_uses_not_gated` red. Size ≈ 35.
-  files: crates/pin-gitlab-ci/src/pipeline/{mod.rs,entries.rs}, crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && DRIFT && ZERO · check: `grep -q 'entry_uses(' crates/pin-gitlab-ci/src/pipeline/mod.rs && ! grep -rqF 'build-up: V1c' crates/pin-gitlab-ci/src crates/pin-core/src` · depends: T26
+  files: crates/pin-gitlab-ci/src/pipeline/{mod.rs,entries.rs}, crates/pin-gitlab-ci/src/vars.rs · verify: V_GL && DRIFT && ZERO · check: `grep -q 'entry_uses(' crates/pin-gitlab-ci/src/pipeline/mod.rs && ! grep -rqF 'build-up: V1c' crates/pin-gitlab-ci/src crates/pin-core/src && ! grep -qF 'V1c/V1d' crates/pin-gitlab-ci/src/load.rs` · depends: T26
 
-- [ ] V1c.T28: CHECKPOINT (review card, Sonnet high or Opus, read-only). A fresh reviewer reads `git diff $B..HEAD` with this plan. Focus: (a) D294: every change is an addition through an extension point, except T19, T21 and T25 (whose before/after evidence it re-checks); (b) GitLab semantics of D322–D327 and D335 against [W1]–[W10]; (c) the Psych port against §G.3 and Psych's branch order; (d) zero drift (WIRE0, CORE0, LIB0, SNAP0, DRIFT); (e) no uncapped walk (every new walk is bounded by one document or one `rules:`/`matrix` list). Output: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1c/checkpoint-review.md` (not committed). Findings are fixed (`V1c.T28 fix: <ids>`) or routed to §L before T29; commit `--allow-empty` with the verdict.
+- [ ] V1c.T28: CHECKPOINT (review card, Sonnet high or Opus, read-only). A fresh reviewer reads `git diff $B..HEAD` with this plan. Focus: (a) D294: every change is an addition through an extension point, except the named rewrites T2, T12, T16, T17, T19, T21 and T25 (whose before/after evidence it re-checks); (b) GitLab semantics of D322–D327 and D335 against [W1]–[W10]; (c) the Psych port against §G.3 and Psych's branch order; (d) zero drift (WIRE0, CORE0, LIB0, SNAP0, DRIFT); (e) every new walk meets its bound in §K R7 and its `steps::budget` test. Output: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1c/checkpoint-review.md` (not committed). Findings are fixed (`V1c.T28 fix: <ids>`) or routed to §L before T29; commit `--allow-empty` with the verdict.
   files: none · verify: GATE && DRIFT · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1c/checkpoint-review.md` · depends: T27
 
 ### Serial — pipeline-unit acceptance (on `v1c`, `tests/pipeline.rs`)
@@ -302,8 +370,8 @@ Every task adds through a D294 extension point; the unit tests live in `vars.rs`
 Each task adds row tests with inline `MemFiles` (D310) and the `render`/`frozen`/`check_with` helpers (l.11-80); expected lines are those of §G.2. A helper `fn facts() -> Facts` and `fn with_facts(f: &Facts) -> Computed` (= `predefined::computed`) are added in T29. Production code is expected to need no change; a fix found here is ≤ 50 lines, in the same commit, named in the body. Every planted violation is a production edit reverted after the red.
 
 - [ ] V1c.T29: Rows 13, 14, 15, 67, 85, 89, 90 (V §6.5, VD60, VD67, VD72; §G.2 group A).
-  RED (pipeline unit): `row13_computed_tail`, `row14_run_time`, `row15_undefined`, `row67_registry_image_known`, `row67_registry_image_unknown`, `row85_own_path_api_off`, `row89_hosts_registry`, `row90_ci_registry`, `row90_ci_registry_unknown`. Row 89 builds `registry_image` from `pin_core::policy::derive_own_path` with an `OwnPathInputs` whose global `[hosts]` entry has `registry` and `own_path_api = false` (mapping `Known { prefix }` → `prefix.to_string()`, `Unknown { reason }` → `Err(reason)`, as `run.rs:952` does); row 85 the same with no `registry` (reason `own-path-api = false`). If `OwnPathInputs` cannot be built from the test crate, use the literal values and note it (§J).
-  Planted: `CI_REGISTRY_IMAGE` lower-cased twice / not at all → `row89_hosts_registry` red (expect the lower-cased origin path); the run-time switch off in `computed` → `row14_run_time` red (`$CI_COMMIT_TAG is not defined …`). Size ≈ 0.
+  RED (pipeline unit): `row13_computed_tail`, `row14_run_time`, `row15_undefined`, `row67_registry_image_known`, `row67_registry_image_unknown`, `row85_own_path_api_off`, `row89_hosts_registry`, `row90_ci_registry`, `row90_ci_registry_unknown`. Row 89 builds `registry_image` from `pin_core::policy::derive_own_path` with an `OwnPathInputs` whose global `[hosts]` entry has `registry` and `own_path_api = false` (mapping `Known { prefix }` → `prefix.to_string()`, `Unknown { reason }` → `Err(reason)`, `Ask { .. }` → `Err("own registry path needs the API")`, as `run.rs:952` does, with an exhaustive match, M4); row 85 the same with no `registry` (reason `own-path-api = false`). If `OwnPathInputs` cannot be built from the test crate, use the literal values and note it (§J).
+  Planted: `CI_REGISTRY_IMAGE` built from the server host and the origin path (`gitlab.example.com/Group/Proj`) instead of `registry_image` → `row89_hosts_registry` red (expects `registry.example.com/group/proj`); the run-time switch off in `computed` → `row14_run_time` red (`$CI_COMMIT_TAG is set at run time`). Size ≈ 0.
   files: crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && ZERO · check: `for t in row13_ row14_ row15_ row67_ row85_ row89_ row90_; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T28
 
 - [ ] V1c.T30: Rows 21, 22, 23, 33, 34, 35, 36 (definition forms; §G.2 group B).
@@ -312,29 +380,29 @@ Each task adds row tests with inline `MemFiles` (D310) and the `render`/`frozen`
   files: crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && ZERO · check: `for t in row21_ row22_ row23_ row33_ row34_ row35_ row36_; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T29
 
 - [ ] V1c.T31: Rows 24, 25 and GitLab's precedence (VD17, VD18, N4; D324; §G.2 group C).
-  RED (pipeline unit): `row24_matrix`, `row25_rules_variables`, `row25_workflow_rules_variables`, `n4_job_variables_beat_workflow`, `n4_rules_beat_job`, `n4_inherit_false_drops_workflow`, `n4_matrix_beats_job`.
-  Planted: workflow names layered above job variables → `n4_job_variables_beat_workflow` red; `inherit:` filter skipped for workflow names → `n4_inherit_false_drops_workflow` red. Size ≈ 0.
+  RED (pipeline unit): `row24_matrix`, `row25_rules_variables`, `row25_workflow_rules_variables`, `n4_job_variables_beat_workflow`, `n4_rules_beat_job`, `n4_inherit_false_drops_workflow`, `n4_matrix_beats_job`, `n4_rules_reference_flattened` (H1: a `!reference`d rules list carrying `variables:` in a pipeline fixture; `image:` with that name → `skip (unknown-value) $TAG is set by rules:variables (.gitlab-ci.yml:<l>)`).
+  Planted: workflow names layered above job variables → `n4_job_variables_beat_workflow` red; `inherit:` filter skipped for workflow names → `n4_inherit_false_drops_workflow` red; rules not flattened through nested sequences → `n4_rules_reference_flattened` red. Size ≈ 0.
   files: crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && ZERO · check: `for t in row24_ row25_rules row25_workflow n4_job_ n4_rules_ n4_inherit_ n4_matrix_; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T30
 
 - [ ] V1c.T32: Rows 30, 31, 32, checkpoint L5 and run-time names in include paths (§G.2 group D).
   RED (pipeline unit): `row30_unsupported`, `row31_dollar_dollar`, `row32_interpolation`, `row31_include_path` (final L2: the include path gets the row-31 text inside the follow wrapper), `l5_map_local_glob_literal`, `l5_string_local_glob_expands` (guard), `include_path_run_time`.
-  Planted: `render` back to `format!("unsupported expansion {t}")` → `row31_include_path` red; `Glob` expanded → `l5_map_local_glob_literal` red. Size ≈ 0.
+  Planted: `render` back to `format!("unsupported expansion {t}")` → `row31_include_path` red; `Glob` expanded → `l5_map_local_glob_literal` red; `roots.rs` expanding `Glob` → `l5_map_local_glob_literal` red (its a.yml root check, M2). Size ≈ 0.
   files: crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && ZERO · check: `for t in row30_ row31_dollar row32_ row31_include l5_map l5_string include_path_run; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T31
 
 - [ ] V1c.T33: Rows 37, 38, 39, 48 and claim coverage of component targets (§G.2 group E).
-  RED (pipeline unit): `row37_component_computed_host` (both forms; the 8443 port variant), `row37_component_host_unknown`, `row38_component_ci_file_variable`, `row38_component_settings_variable`, `row39_project_ref`, `row48_image_paths_inputs`, `claim_covers_component_targets` (property: ∀ `PinTarget::Component` from `discover` whose value contains `$`, ∃ a use with the same file and line; mirrors `claim_covers_every_dollar_target`, l.702).
-  Planted: the root `component:` form dropped from `entry_uses` → `claim_covers_component_targets` red; the include sink's CI-file test reads the job scope → `row38_component_ci_file_variable` red. Size ≈ 0.
-  files: crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && ZERO · check: `for t in row37_component_computed row37_component_host row38_component_ci row38_component_set row39_ row48_ claim_covers_component; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T32
+  RED (pipeline unit): `row37_component_computed_host` (both forms; the 8443 port variant), `row37_component_host_unknown`, `row38_component_ci_file_variable`, `row38_component_settings_variable`, `row39_project_ref`, `row48_image_paths_inputs`, `claim_covers_include_targets` (M3, property: ∀ `PinTarget::Component` and `PinTarget::IncludeRef` from `discover` whose value (or project value) contains `$`, ∃ a use with the same file and line; mirrors `claim_covers_every_dollar_target`, l.702) and `claim_matches_image_paths` (M1, parity: ∀ explicit `PinTarget::Image` from `discover_with(extra)` whose value contains `$`, ∃ a use with `explicit == true` at its line; and no `explicit == true` use where discover gives another target).
+  Planted: the root `component:` form dropped from `entry_uses` → `claim_covers_include_targets` red; the project/ref arm dropped → `claim_covers_include_targets` red; the image-paths claim order swapped → `claim_matches_image_paths` red; the include sink's CI-file test reads the job scope → `row38_component_ci_file_variable` red. Size ≈ 0.
+  files: crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && ZERO · check: `for t in row37_component_computed row37_component_host row38_component_ci row38_component_set row39_ row48_ claim_covers_include claim_matches_image; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T32
 
 ### Join — acceptance, final review, close-out (on `v1c`)
 
-- [ ] V1c.T34: Acceptance sweep. Rebase `v1c` onto `main` if V1b has been merged (else note it). Run GATE, NIX, BUILDS, LEGS, V_CORE, V_GL, V_HELM, V_TK, DRIFT (twice), DRIFT0, SNAP0, CARGO0, WIRE0, CORE0, LIB0; re-plant every §E violation one at a time and record the red. Log: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1c/acceptance.md` (not committed). Commit `--allow-empty`, body = the summary table (gate → result; §E row → red seen).
+- [ ] V1c.T34: Acceptance sweep. Rebase `v1c` onto `main` if V1b has been merged (else note it): `git rebase --onto main 6b87cf2 v1c`, then `B` = `main`'s tip (Invariants; `6b87cf2` is not an ancestor of `main` after a squash, which is expected). Run GATE, NIX, BUILDS, LEGS, V_CORE, V_GL, V_HELM, V_TK, DRIFT (twice), DRIFT0, SNAP0, CARGO0, WIRE0, CORE0, LIB0, DISC0 (the ALLOW check runs inside WIRE0); re-plant every §E violation one at a time and record the red. Log: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1c/acceptance.md` (not committed). Commit `--allow-empty`, body = the summary table (gate → result; §E row → red seen).
   files: none · verify: the gates above · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1c/acceptance.md` · depends: T33
 
-- [ ] V1c.T35: FINAL REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). The whole diff `$B..HEAD` against V §6.3–§6.6, §6.8 rows of the scope, D294, D319–D338, §C.1 and §E; re-derive two §G.2 rows (one of group A, one of group E) and five §G.3 rows by hand; check the carry-overs of §D.3 are complete. Output: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1c/final-review.md` (not committed). Fixes are committed as `V1c.T35 fix: <ids>`; the rest goes to §L or the close-out's residuals.
+- [ ] V1c.T35: FINAL REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). The whole diff `$B..HEAD` against V §6.3–§6.6, §6.8 rows of the scope, D294, D319–D345, §C.1 and §E; re-derive two §G.2 rows (one of group A, one of group E) and five §G.3 rows by hand; check the carry-overs of §D.3 are complete. Output: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1c/final-review.md` (not committed). Fixes are committed as `V1c.T35 fix: <ids>`; the rest goes to §L or the close-out's residuals.
   files: none · forbidden: any repository file (the reviewer) · verify: — · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1c/final-review.md` · depends: T34
 
-- [ ] V1c.T36: Spec close-out (docs only). Main spec (`docs/superpowers/specs/2026-11-09-pin-toolkit-design.md`): Status line; §12 rows D319–D338 (from §C, with the rationale and the rejected alternative); §14.1 "V1c close-out" entry with §D.3's carry-overs and the residuals from T28/T35. V spec (`docs/superpowers/specs/2026-11-12-variable-resolution-design.md`): §6.3 step 4 amended to GitLab's order (workflow:rules:variables between the top-level and the job's `variables:`; job `rules:variables` above the job's; matrix between; [W4], D324), §6.4/§6.6 texts as built (row 32 token text, L1), §6.8 rows 32 and 36 wording if main accepts L1/L2, an "As built (V1c)" note under §15.1 and §10 (the `predefined` unit, the Psych table frozen from Ruby 3.4.11 / Psych 5.2.2), §15.1 row 9 **Built** (pipeline unit; S-scenarios → V1d).
+- [ ] V1c.T36: Spec close-out (docs only). Main spec (`docs/superpowers/specs/2026-11-09-pin-toolkit-design.md`): Status line; §12 rows D319–D345 (from §C, with the rationale and the rejected alternative); §14.1 "V1c close-out" entry with §D.3's carry-overs and the residuals from T28/T35. V spec (`docs/superpowers/specs/2026-11-12-variable-resolution-design.md`): §6.3 step 4 amended to GitLab's order (workflow:rules:variables between the top-level and the job's `variables:`; job `rules:variables` above the job's; matrix between; [W4], D324), §6.4/§6.6 texts as built (row 32 token text, L1), §6.8 rows 32 and 36 wording if main accepts L1/L2, an "As built (V1c)" note under §15.1 and §10 (the `predefined` unit, the Psych table frozen from Ruby 3.4.11 / Psych 5.2.2), §15.1 row 9 **Built** (pipeline unit; S-scenarios → V1d). The D328 deviation (block/multi-line frozen in `uses_of`, not in `read_binding`) is recorded in D328 and §14.1 (L12).
   files: the two spec files · verify: `git diff --stat HEAD~1` shows only the two spec files · check: `grep -q '^| D319 ' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md && grep -q 'V1c close-out' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md && grep -q '| 9 | V1c .*\*\*Built\*\*' docs/superpowers/specs/2026-11-12-variable-resolution-design.md && grep -q 'As built (V1c' docs/superpowers/specs/2026-11-12-variable-resolution-design.md` · depends: T35
 
 ## Design notes (not router tasks; read first)
@@ -363,10 +431,10 @@ V §15.1 row 9: after V1b, a use whose value reads a predefined `CI_*` name, a d
 | `Inputs { computed }` (Default), `Inputs::new`; `Target { Image }` | `pipeline/mod.rs:56-73` | `image_paths` (T23); `Component`, `IncludeRef` (T27) |
 | `uses_of`: frozen closure, ScopeCtx, job loop, own-scope loop, two `finish` sites | `pipeline/mod.rs:221-316` (sites l.259/264, l.290-291) | `outcome`/`settle` (T21); block frozen (T22); image-paths (T23); entry uses (T27) |
 | `gates(built, scope)` | `pipeline/mod.rs:319-325` | unchanged; entry uses pass `[None; 3]` |
-| `job_targets`, `file_targets(m)` | `pipeline/uses.rs:12-35` | `file_targets(m, extra)` (T23) |
+| `job_targets`, `file_targets(m)` | `pipeline/uses.rs:12-35` | `file_targets(m, extra)` (T23; claim order from discover, T23a, D340) |
 | `IncTarget { Local, External(String), Invalid }` (label only, N3); `entry` | `pipeline/include.rs:13-20`, `:87-130` | `Glob` (T19); own reader (T20) |
 | include `expand`, `local_targets`, `render` (own `unsupported expansion` text, final L2; D313 texts) | `include.rs:178-251` (l.231) | `glob_targets` (T19); shared texts (T25) |
-| `IncTarget::Local` matches | `pipeline/merge.rs:89`, `pipeline/roots.rs:40` | `Glob` arm / or-pattern (T19) |
+| `IncTarget::Local` matches | `pipeline/merge.rs:89`, `pipeline/roots.rs:40` | `Glob` arm (T19; both call sites follow it with `glob_targets`, M2) |
 | `Scalar { site, value, style, null, top, doc }`; `Scalar::is_false` | `pipeline/value.rs:36-44`, `:14-20` | read only |
 | `Map` (no key sites), `Value` | `value.rs:24-75` | read only |
 | `Site { file, line, span, verbatim, comment_ok }`; `Part`; `Leaf`; `Composed::tail`/`defs`; `Failed`; `NOT_VERBATIM` | `crates/pin-core/src/origin.rs:20-140`, `:196-197`, `:294` | read only (CORE0) |
@@ -375,7 +443,7 @@ V §15.1 row 9: after V1b, a use whose value reads a predefined `CI_*` name, a d
 | `derive_own_path`, `OwnPathInputs`, `OwnPath` (reasons `own-path-api = false`, `<key> is not the primary GitLab host or bound in the global [hosts]`, step 2b `[hosts] registry`) | `crates/pin-core/src/policy/own_path.rs:18-97` | rows 85, 89 tests (T29) |
 | `Ctx::own_registry_path() -> Result<String, String>` | `crates/pin-core/src/run.rs:952` | V1d fills `Facts.registry_image` from it |
 | `ImagePaths` (`matches(&[PathSeg])`) | `crates/pin-core/src/plugin.rs:159-182` | `Inputs.image_paths` (T23) |
-| G1: `is_component_path` (root `component`), C3b `include: - component:`, `parse_component_ref` (host with `$` → None) | `crates/pin-gitlab-ci/src/discover.rs:292-302`, `:452`, `:464` | untouched (LIB0); claim property (T33) |
+| G1: `is_component_path` (root `component`), C3b `include: - component:`, `parse_component_ref` (host with `$` → None) | `crates/pin-gitlab-ci/src/discover.rs:292-302`, `:452`, `:464` | visibility only for `is_component_path`, `is_include_mapping` (T23a, D340; DISC0); parity (T33) |
 | G1: `resolve_component` → `skipped (templated host)` | `crates/pin-gitlab-ci/src/policy.rs:349-380` | untouched until V1d |
 | pipeline tests: `render`, `frozen`, `check_with`, row tests, `claim_covers_every_dollar_target` | `crates/pin-gitlab-ci/tests/pipeline.rs:11-80`, `:702` | T29–T33 |
 
@@ -384,8 +452,8 @@ V §15.1 row 9: after V1b, a use whose value reads a predefined `CI_*` name, a d
 #### B.1 Pieces
 
 1. **Run-time switch** (T2): unlisted `CI_*`/`GITLAB_*` names read as `$X is set at run time` once `Computed` comes from facts.
-2. **Psych reading** (T3–T6, T24): a hand-written port of Psych 5.2.2's plain-scalar typing, pinned by a table produced with Ruby; plain definitions whose reading differs from their text skip every use that reads them.
-3. **Predefined values** (T7–T8): `predefined::Facts` → `Computed`, the §6.5 table with every unknown text.
+2. **Psych reading** (T3a–T6b, T24): a hand-written port of Psych 5.2.2's plain-scalar typing, pinned by a table produced with Ruby; plain definitions whose reading differs from their text skip every use that reads them.
+3. **Predefined values** (T7a–T8): `predefined::Facts` → `Computed`, the §6.5 table with every unknown text.
 4. **Pre-scan** (T9): whole-word `CI_REGISTRY_IMAGE`/`CI_REGISTRY` in run files; V1d asks for the own path only then.
 5. **Definition forms** (T10–T13): `Unsupported` texts, `Raw`, `add_with`, the hash form.
 6. **Conditional names** (T14–T15): workflow, job rules and matrix names as `Unreadable`, layered in GitLab's order.
@@ -398,20 +466,20 @@ V §15.1 row 9: after V1b, a use whose value reads a predefined `CI_*` name, a d
 #### B.2 Shape of the diff
 
 - New files: `crates/pin-gitlab-ci/src/psych.rs` (≈ 170), `crates/pin-gitlab-ci/src/predefined.rs` (≈ 85), `crates/pin-gitlab-ci/src/pipeline/entries.rs` (≈ 35).
-- Changed files: `vars.rs` (≈ +200), `pipeline/mod.rs` (≈ +75), `pipeline/uses.rs` (≈ +8), `pipeline/include.rs` (≈ +15), `pipeline/merge.rs` and `pipeline/roots.rs` (≈ +5), `lib.rs` (+2), `crates/pin-core/src/files.rs` (≈ +20); tests in the same files and in `tests/pipeline.rs`.
+- Changed files: `vars.rs` (≈ +200), `pipeline/mod.rs` (≈ +75), `pipeline/uses.rs` (≈ +8), `pipeline/include.rs` (≈ +15), `pipeline/merge.rs` and `pipeline/roots.rs` (≈ +5), `discover.rs` (two `pub(crate)`, T23a), `load.rs` (a comment, T27), `lib.rs` (+2), `crates/pin-core/src/files.rs` (≈ +20); tests in the same files and in `tests/pipeline.rs`.
 - No `Cargo.toml` or `Cargo.lock` change (CARGO0): no regex crate, so the Psych patterns are hand-matched.
-- Untouched: discover.rs, policy.rs (G1's skip stays in the binary), run.rs, plugin.rs, origin.rs, pin-toolkit, pin-helm, snapshots, drift harness.
+- Untouched except the visibility of two functions (D340): policy.rs (G1's skip stays in the binary), run.rs, plugin.rs, origin.rs, pin-toolkit, pin-helm, snapshots, drift harness.
 
 #### B.3 Lane disjointness
 
 | Lane | Tasks | Files (exclusive) |
 |---|---|---|
 | 0 | T0–T2 | lib.rs, the three new files (empty), pipeline/mod.rs (one `mod` line), vars.rs (`Computed`) |
-| P | T3–T6 | psych.rs |
-| Q | T7–T9 | predefined.rs, crates/pin-core/src/files.rs |
+| P | T3a–T6b | psych.rs |
+| Q | T7a–T9 | predefined.rs, crates/pin-core/src/files.rs |
 | V | T10–T18 | vars.rs |
 | I | T19–T20 | pipeline/include.rs, pipeline/merge.rs, pipeline/roots.rs, pipeline/entries.rs |
-| M | T21–T23 | pipeline/mod.rs, pipeline/uses.rs |
+| M | T21–T23 (with T23a) | pipeline/mod.rs, pipeline/uses.rs, discover.rs (two `pub(crate)`, T23a) |
 | serial | T24–T36 | as listed per task |
 
 Cross-lane dependencies are all deferred to after Join 1: `typed` needs psych (T24), include.rs's shared texts need T10/T16 (T25), the live tail check needs T18 and T21 (T26), the entry uses need T16, T17, T20, T21 (T27). Lane M's `settle` takes `defs` from T21 on, so T26 is a one-line change.
@@ -430,7 +498,7 @@ Read the files named in the task and in §A.2 first; write the RED tests; add th
 | D322 | **§6.5 as written, offline.** The server entry is the `gitlab_hosts` entry whose host equals the origin host, else the primary only when explicit, else unknown (VD23); project values need the origin on that host; `CI_SERVER_FQDN`/`CI_SERVER_URL` carry the port when ≠ 443 and no relative root (D48); the dependency-proxy server always carries the port. | Matches [W1] (`gitlab.example.com:8080`, `$CI_SERVER_HOST:$CI_SERVER_PORT`) and [W2] (`host_port`, `full_path.downcase`). Disagreement recorded: [W3] adds `relative_url_root` to `CI_SERVER_FQDN` and `CI_SERVER_URL`; the docs omit it; offline pin cannot know it (D48) → §J. | Assuming gitlab.com (VD23); reading `CI_SERVER_*` from the environment (VD22). |
 | D323 | **Registry values from `registry_image` only.** `CI_REGISTRY_IMAGE` = `registry_image`; `CI_REGISTRY` = `registry.gitlab.com` on gitlab.com, else the `host[:port]` part of a known `registry_image`, else `self-managed registry host`; `None` (not looked up) → `own registry path unknown (not looked up)`. | VD60/VD67/VD72; [W2]: `CI_REGISTRY = registry.host_port`, `CI_REGISTRY_IMAGE = "#{host_port}/#{full_path.downcase}"`, so the host part of the image path is `CI_REGISTRY`. | Reading `CI_REGISTRY` from the environment (VD22, D192); guessing `registry.<host>`. |
 | D324 | **GitLab's precedence (Q2).** Low → high: computed, top-level `variables:`, `workflow:rules:variables`, job `variables:`, `parallel:matrix`, job `rules:variables`. `inherit:variables` filters top-level and workflow names together. V §6.3 step 4 is amended (T36). | [W4] docs: "1. rules:variables in the job. 2. variables in the job. 3. workflow:rules:variables. 4. Default variables at the top level"; source agrees (`chain/seed.rb` merges workflow over root; `seed/build.rb` `inherit_yaml_variables(from: root_variables, …)` then rules over yaml). [W5]: matrix values deep-merge over job variables. | V §6.3 step 4 as written (workflow above job variables): skips uses GitLab resolves from the job's own definition (N4). |
-| D325 | **Conditional and matrix names are `Unreadable`.** `$X is set by rules:variables (f:l)` (unknown-value; first rule's value position; omitted for a non-scalar value) for job and workflow rules; `$X comes from parallel:matrix` (policy). | VD17 (value depends on run-time conditions → not known before run time), VD18 (one site, several values → the tool's rules leave it alone). | Treating the first rule's value as the definition (wrong whenever the rule does not match). |
+| D325 | **Conditional and matrix names are `Unreadable`.** `$X is set by rules:variables (f:l)` (unknown-value; first rule's value position; omitted for a non-scalar value) for job and workflow rules; for a `!reference`d rule the position is the referenced file and line (N9); `$X comes from parallel:matrix` (policy). | VD17 (value depends on run-time conditions → not known before run time), VD18 (one site, several values → the tool's rules leave it alone). | Treating the first rule's value as the definition (wrong whenever the rule does not match). |
 | D326 | **Hash form.** The `value:` scalar is the definition site; `expand: false` (a false plain scalar) with `$` → `Unreadable(policy)` (row 21), without `$` → `Raw` (row 22); `options:` → frozen via `add_with` (own reason beats the conditional-file reason); missing/null/non-scalar `value:` → `$X has no string value`; the same reading at every level. | [W7]: `ComplexVariable` reads `value`, `expand`, `options` (value must be one of the options); `expand: false` keeps `$` literal, which pin's edit cannot honour. GitLab allows `options:`/`description:` only at top level and reads a missing `value:` as `""`; pin does not validate GitLab's schema (L6, L7). | Skipping every hash definition (loses row 22); validating the level (no use: GitLab rejects the file anyway). |
 | D327 | **Typed plain scalars via a Psych port.** `psych.rs` reproduces Psych 5.2.2 `ScalarScanner#tokenize` (strict_integer false) and Ruby `to_s`; a plain definition value (also a hash `value:`) whose reading differs → `unquoted <t> is read by GitLab as <r> (quote it)`; date/time/null readings → `unquoted <t> is a YAML <what>, which GitLab rejects (quote it)`; class policy. | VD28; [W8]: GitLab loads with `YAML.safe_load(permitted_classes: [Symbol])`, so Date/Time raise and the file is rejected; `SimpleVariable` takes `to_s`. Verified with Ruby 3.4.11 (§G.3). | The YAML 1.2 core schema (GitLab uses Psych's 1.1 rules: `010` = 8, `1:20` = 4800); a regex crate (CARGO0). |
 | D328 | **Block and multi-line definitions frozen in `uses_of`'s frozen closure.** Block style, or a source span with `\n`. | Row 34; the closure already has the file texts (`built.models`), so `Scalar` needs no new field (D294). | A `Scalar.multiline` field (changes V1b's single construction site for one row). |
@@ -441,9 +509,16 @@ Read the files named in the task and in §A.2 first; write the RED tests; add th
 | D333 | **Include sink in `Env`** (hook (d)). `Env.include: Option<&Map>`: `%NAME%` lexed, the empty scope, missing names → `include_var` (CI-file → policy; else unknown-value); `render` wraps the same texts (T25). | §6.6 texts once (D313); [W9] docs list project predefined variables and exclude global/job variables; source (`builder.rb` `config_variables`) passes all project predefined values, docs narrower: pin follows the source (every §6.5 name works in includes). | A second expander in entries.rs (duplicates `expand`, D294 says extend `Env`). |
 | D334 | **Image-paths uses** (row 48). `Inputs.image_paths`; `file_targets` adds image-paths matches with `$` (explicit); D308's scope gives `include:` the global scope. | V §6.4 (D65): "as image; job scope if inside a job; else global scope". | A separate loop (duplicates the D308 scope). |
 | D335 | **Map-form `local:` with `*` and `$` is globbed literally** (checkpoint L5). `IncTarget::Glob`; the string form still expands first. | [W10] `mapper.rb` order: Normalizer expands string entries, LocationExpander globs, VariablesExpander expands hash entries after the glob. | Expanding first (pin follows files GitLab never includes). |
-| D336 | **Pipeline-unit acceptance only; zero drift** (L11). S-scenarios move to V1d; discover.rs untouched (LIB0 tighter than backbrief A1). | D295; the claim property (T33) covers G1's component targets without touching discover.rs. | Making `parse_component_ref`/`is_component_path` `pub(crate)` (not needed: the reader reads the config value). |
+| D336 | **Pipeline-unit acceptance only; zero drift** (L11). S-scenarios move to V1d; discover.rs untouched except two visibilities (D340, which supersedes this row's discover.rs part). | D295; the claim property (T33) covers G1's component targets. | Making `parse_component_ref`/`is_component_path` `pub(crate)` (not needed: the reader reads the config value). |
 | D337 | **Build-up markers.** Item-level `#[cfg_attr(not(test), allow(dead_code))] // build-up: V1c.Tn`, all gone at T27 (grep check). | Lanes deliver unused-yet code without warnings, and the check proves the allowance does not outlive the wiring (as D314). | A crate-wide allowance (hides real dead code). |
 | D338 | **Skip classes.** unknown-value: run-time names, unknown §6.5 values, `rules:variables`, include settings variables, no string value (V1b); policy: typed scalars, `expand: false` with `$`, matrix, rows 13 and 36, `$`-forms, include CI-file variables; frozen: options, block/multi-line, conditional file (V1b). | P §10.6: unknown-value = not known before run time; policy = the tool's rules leave the form alone; frozen = a definition the tool must not edit. | One class for every new skip (loses the reason grouping of V1d's report). |
+| D339 | **Server entry tie-break (L4; orchestrator decision).** `gitlab_hosts` is a `Vec` in config order. Among the entries whose host equals the origin host, an entry with an explicit port beats a bare host; then the first in config order. | A repo can widen the list (VD47), so the choice must not depend on set order; the operator's order decides, deterministically. | BTreeSet order (a repo entry silently changes `CI_SERVER_FQDN`'s port); "use the primary, else ambiguous" (a new error text, and it overrides the operator's order). |
+| D340 | **Claim-order predicates shared (M1, L10; orchestrator decision).** `discover.rs`'s `is_include_mapping` and `is_component_path` become `pub(crate)` (visibility only, T23a). `uses.rs` `file_targets` follows discover's claim order with them, `image_kind` and `script::helm_targets`, so image-paths never claim what discover claims (parity T33). LIB0 and DISC0 name exactly these two functions. | One source of truth for the claim order; a copy in uses.rs could drift from discover.rs without a failing test. | Re-implementing the predicates in uses.rs (two copies); leaving discover.rs untouched (the parity would then rest on a convention). |
+| D341 | **Entry rules flattened (H1).** `rule_bindings` walks `rules:` through nested sequences at any depth and reads the `variables:` of each map, because GitLab's `Entry::Rules#value` is `[super].flatten` (`entry/rules.rb`; `workflow:` uses it too). A `!reference`d rules list is therefore a rule list. `parallel:matrix` is not flattened (GitLab validates `array_of_hashes`). | VD17: a `variables:` inside a referenced rule still runs; reading only top-level maps is the unsafe direction. | Reading only `Value::Map` items (drops the referenced rules' `variables:`: the H1 case). |
+| D342 | **Walk bounds (H2).** Every new walk over `Value` is bounded: names are deduplicated with a set; a map or row already seen (same `Rc`) is skipped, so an alias is read once; `Defs::add_with` looks up the index before it runs `ctx.frozen`; `job_scope` runs once per job (memo in `uses_of`). §K R7 states each bound; `steps::budget` tests pin the linear cost. | V1b T27 H1: alias DAGs make the logical size N×M, and per-target recomputation multiplies it again. | A global visited set over the whole document (a walk of its own); caching by `Value` address (needs `Value` changes, D294). |
+| D343 | **Gates name every file and the base (L5; orchestrator decision).** `ZERO` includes DRIFT0 and DISC0. `ALLOW` is the crate allowlist; WIRE0 checks every changed crate file against it (after `git add -N crates`), and CORE0 allows only `files.rs` in pin-core. `$B` = `6b87cf2`, a named commit: a squash merge of V1b would make `--grep` or `merge-base` return a pre-V1b commit. After the rebase onto `main` at T34, `B` = `main`'s tip. | A zero-drift gate that does not see an edit outside its list proves nothing; a squash merge would otherwise turn the base into the wrong commit. | `merge-base HEAD main` (wrong after a squash); per-lane gates only (no check at the join). |
+| D344 | **Plain values with line breaks (N1).** A plain value containing `\n` with at most 5 characters reads `Reading::Unsure`, a policy skip: `unquoted <t> has a line break; GitLab may read it differently (quote it)`. Psych's String branch also matches `/\n/` with line anchors, so the reading is not known without its regex. | Conservative: such a value is never edited silently; the common case (a longer folded or multi-line plain value) reads Same. | A Rejected text (wrong: it is a string); an exact emulation of Psych's line-anchored regex (more code than the risk). |
+| D345 | **Roots follow the literal glob (M2).** `roots.rs` treats `IncTarget::Glob` as `merge.rs` does: `glob_targets`, no expansion. | D335 applied in one more module; roots and merge must agree on the file set (a file merged literally is not a root). | `local_targets` in roots.rs (roots and merge disagree: a file neither a root nor included). |
 
 #### C.1 GitLab sources (fetched 2026-11-26)
 
@@ -475,6 +550,7 @@ Fetched with `web_fetch`; pages over its 50 KB limit (`doc/ci/yaml/_index.md`, `
 #### D.3 Carry-overs
 
 - **To V1d:** map `ProjectEnv` → `Facts` (D319); call `names_registry_vars` and, when true, `Ctx::own_registry_path()` into `Facts.registry_image` (D320); `Computed` from `predefined::computed`; replace G1's `skipped (templated host)` by the entry uses (both forms) and amend V §16 C3b; the S-scenarios S6, S8, S9, S13, S26, S50 (`--own-path-api`), S65 (one verbose note per run, PD50, no trust warning), S67 (a), (c), (d); frozen tails (V §5.4 step 3) including row 34; the row-36 text vs `origin.rs` `NOT_VERBATIM` (L2); project includes without `ref:` (L12); literal include entries through the model (L9).
+- **To V1d (plan-review carry-overs):** the pre-scan scope (L10: run files plus the context files reached by includes, or a re-scan after the merge); computed component hosts get the same host and credential trust as literal ones (N8); newer predefined names stay run-time until V1g (N5); the claim and report join by kind, since V1b prints `IMAGE`/`SERVICE` and own-scope uses print `image` (L9); `Facts.gitlab_hosts` keeps config order (D339).
 - **To V1e-1:** following `project`/`component` (D301 stays); downstream `X`'s `CI_REGISTRY_IMAGE` text (V §6.3).
 - **To V1g:** README texts: rows 13, 14, 21, 23, 24, 25, 31–34, 36, 38 and the §6.5 unknown texts.
 
@@ -489,12 +565,12 @@ Fetched with `web_fetch`; pages over its 50 KB limit (`doc/ci/yaml/_index.md`, `
 | row 22 | `expand: false` literal | `compose_raw_is_literal` (T11), `hash_expand_false_literal` (T13), `row22_…` (T30) | `Raw` lexes → red |
 | row 23 | `options:` frozen | `add_with_own_beats_ctx` (T12), `hash_options_frozen` (T13), `row23_…` (T30) | `ctx` reason first → red |
 | row 24 | matrix | `matrix_names`, `matrix_over_job_under_rules` (T15), `row24_matrix` (T31) | matrix before job vars → red |
-| row 25 | rules / workflow rules | `rules_variables_conditional`, `precedence_order` (T14), `row25_…` (T31) | V's step-4 order → red |
+| row 25 | rules / workflow rules | `rules_variables_conditional`, `precedence_order`, `rules_variables_nested_reference` (T14), `row25_…`, `n4_rules_reference_flattened` (T31) | V's step-4 order; nested sequences not read → red |
 | N4 | ∀ adjacent layers, higher wins (D324) | `precedence_order` (T14), `n4_*` (T31) | workflow above job; inherit skips workflow → red |
 | row 30 | `${X:-y}` | `unsupported_texts` (T10), `row30_unsupported` (T32) | — (guard) |
 | row 31 | `$$` (image and include path) | `unsupported_texts`, `compose_dollar_dollar` (T10), `row31_*` (T32) | `render` own text → red |
 | row 32 | `$[[ … ]]` | `unsupported_texts` (T10), `row32_interpolation` (T32) | `starts_with("$[")` → red |
-| row 33 | typed plain scalar; ∀ §G.3 row: Same ⇔ Ruby `to_s` = text | `psych_*` (T3–T6), `typed_plain_skips`, `typed_same_reads` (T24), `row33_…` (T30) | case-sensitive words; octal as decimal; fixed range < 1e16; style ignored → red |
+| row 33 | typed plain scalar; ∀ §G.3 row: Same ⇔ Ruby `to_s` = text | `psych_*` (T3a–T6b), `typed_plain_skips`, `typed_same_reads` (T24), `row33_…` (T30) | case-sensitive words; octal as decimal; fixed range < 1e16; style ignored → red |
 | row 34 | block / multi-line frozen | `block_definition_frozen` (T22), `row34_block_frozen` (T30) | Block only; no frozen exemption → red |
 | row 35 | no string value | `hash_plain_value` (T13), `row35_…` (T30) | — (guard: V1b text) |
 | row 36 | escapes | `tail_escapes` (T18), `row36_escapes` (T30) | frozen exemption removed → red |
@@ -506,12 +582,16 @@ Fetched with `web_fetch`; pages over its 50 KB limit (`doc/ci/yaml/_index.md`, `
 | row 85 | own-path-api off (VD67) | `registry_unknown` (T8), `row85_…` (T29) | reason dropped → red |
 | row 89 | `[hosts] registry`, offline (VD72) | `row89_hosts_registry` (T29) | wrong lower-casing → red |
 | row 90 | `$CI_REGISTRY` known / unknown | `registry_known_self_managed`, `registry_prefix_property` (T8), `row90_*` (T29) | `CI_REGISTRY` from server host → red |
-| §6.5 | table total; URLs consistent; slug shape | `table_is_total`, `url_consistency`, `slug_property`, `server_values_*`, `unknown_server_and_project` (T7–T8) | FQDN always with port; primary without explicit → red |
+| §6.5 | table total; URLs consistent; slug shape | `table_is_total`, `url_consistency`, `slug_property`, `server_values_*`, `unknown_server_and_project` (T7a–T8) | FQDN always with port; primary without explicit → red |
 | VD72/L6 | pre-scan whole names | `prescan_*` (T9) | bare substring → red |
 | final L2 | one composition path; shared texts | T21 evidence (`finish(` once), T25 evidence, `row31_include_path` (T32) | `render` own text → red |
 | ckpt L5 | map-form glob literal | `map_local_glob_is_literal`, `glob_targets_no_expansion` (T19), `l5_*` (T32) | `Glob` for the string form; `Glob` expanded → red |
-| claim | ∀ component target with `$` ∃ use at its line | `claim_covers_component_targets` (T33) | root form dropped → red |
-| zero drift | binary unchanged | DRIFT, SNAP0, WIRE0, CORE0, LIB0 (every task, T34) | (gates of V1b; re-run at T34) |
+| claim | ∀ `Component`/`IncludeRef` target with `$` ∃ use at its line (M3) | `claim_covers_include_targets` (T33) | root form or project/ref arm dropped → red |
+| claim order | ∀ explicit image-paths target ∃ use; no conflicting target (M1, D340) | `claim_matches_image_paths` (T33), `image_paths_claimed_by_discover_order` (T23) | claim order swapped → red |
+| H2 | alias fan-out linear, per job and per definition | `rule_bindings_alias_fanout_linear` (T14), `matrix_alias_fanout_linear` (T15), `entry_uses_alias_fanout_linear` (T20), `typed_and_frozen_once_per_definition` (T24) | pointer skip or index-first removed → budget red |
+| M2 | roots map `Glob` literally (D345) | `roots_map_glob_literal` (T19), `l5_map_local_glob_literal` (T32) | roots expand → red |
+| N1 | line-break plain value (D344) | `psych_newline_unsure` (T3b), `typed` arm (T24) | newline rule dropped → red |
+| zero drift | binary unchanged | DRIFT, DRIFT0, SNAP0, WIRE0, CORE0, LIB0, DISC0 (every task, T34) | (gates of V1b; re-run at T34) |
 
 ### F. Snippets
 
@@ -556,7 +636,7 @@ pub struct Facts {
     pub origin: Option<Remote>,                      // pin_core::git::Remote
     pub gitlab_primary: String,                      // host[:port]; type as in V §5.3
     pub gitlab_explicit: bool,
-    pub gitlab_hosts: BTreeSet<String>,              // host[:port]
+    pub gitlab_hosts: Vec<String>, // config order (D339)              // host[:port]
     pub registry_image: Option<Result<String, String>>, // Ctx::own_registry_path(); None = not looked up
 }
 
@@ -566,7 +646,10 @@ struct Server { host: String, port: Option<u16> } // None = 443
 fn entry(e: &str) -> Server;
 fn server(f: &Facts) -> Result<Server, String> {
     let by_origin = f.origin.as_ref()
-        .and_then(|o| f.gitlab_hosts.iter().map(|e| entry(e)).find(|s| s.host == o.host));
+        .and_then(|o| {
+            // D339: an explicit port beats a bare host; then config order (min_by_key keeps the first)
+            f.gitlab_hosts.iter().map(|e| entry(e)).filter(|s| s.host == o.host).min_by_key(|s| s.port.is_none())
+        });
     match by_origin {
         Some(s) => Ok(s),
         None if f.gitlab_explicit => Ok(entry(&f.gitlab_primary)),
@@ -615,15 +698,18 @@ let image = match &f.registry_image {
 };
 ```
 
-#### F.4 `psych.rs` (T3–T6)
+#### F.4 `psych.rs` (T3a–T6b)
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Reading { Same, As(String), Rejected(&'static str) }
+pub(crate) enum Reading { Same, As(String), Rejected(&'static str), Unsure }
 
 enum Ruby { Str, Text(String), Rejected(&'static str) } // Text = to_s of a non-String
 
 pub(crate) fn read(text: &str) -> Reading {
+    if text.contains('\n') && text.chars().count() <= 5 {
+        return Reading::Unsure; // N1, D344
+    }
     match ruby(text) {
         Ruby::Str => Reading::Same,
         Ruby::Text(t) if t == text => Reading::Same,
@@ -673,7 +759,7 @@ fn word(t: &str) -> Ruby {
 fn special(t: &str) -> Option<&'static str>;
 /// `:"x"` / `:'x'` → inner up to the last matching quote; else drop the first ':' only (`:a:b` → `a:b`).
 fn symbol(t: &str) -> String;
-/// /^\d{4}-(?:1[012]|0\d|\d)-(?:[12]\d|3[01]|0\d|\d)$/: month 2 digits ≤ 12 or 1 digit; day 2 digits ≤ 31 or 1 digit.
+/// /^\d{4}-(?:1[012]|0\d|\d)-(?:[12]\d|3[01]|0\d|\d)$/: month 2 digits ≤ 12 or 1 digit (`00` matches `0\d`, L2); day 2 digits ≤ 31 or 1 digit.
 fn date(t: &str) -> bool;
 /// /^-?\d{4}-\d{1,2}-\d{1,2}(?:[Tt]|\s+)\d{1,2}:\d\d:\d\d(?:\.\d*)?(?:\s*(?:Z|[-+]\d{1,2}:?(?:\d\d)?))?$/;
 /// the zone tries 2 then 1 hour digits (regex backtracking).
@@ -695,15 +781,26 @@ fn ruby_float(f: f64) -> String {
     if f.is_nan() { return "NaN".into(); }
     if f.is_infinite() { return if f > 0.0 { "Infinity" } else { "-Infinity" }.into(); }
     if f == 0.0 { return if f.is_sign_negative() { "-0.0" } else { "0.0" }.into(); }
-    if (1e-4..1e15).contains(&f.abs()) {
-        let s = format!("{f}");
-        return if s.contains('.') { s } else { s + ".0" };
-    }
-    let s = format!("{f:e}"); // shortest digits, e.g. "1.5e20", "1e-5"
+    // Ruby's flo_to_s (numeric.c, L1): shortest digits and decpt = exponent + 1
+    let s = format!("{:e}", f.abs());
     let (m, e) = s.split_once('e').expect("{:e} has an exponent");
-    let m = if m.contains('.') { m.to_owned() } else { format!("{m}.0") };
-    let (sign, digits) = e.strip_prefix('-').map_or(("+", e), |d| ("-", d));
-    format!("{m}e{sign}{digits:0>2}")
+    let digits: String = m.chars().filter(|c| *c != '.').collect();
+    let decpt = e.parse::<i32>().expect("exponent") + 1;
+    let digs = digits.len() as i32;
+    let body = if (0 < decpt && (decpt <= 15 || decpt < digs)) || (-4 < decpt && decpt <= 0) {
+        if decpt <= 0 {
+            format!("0.{}{digits}", "0".repeat((-decpt) as usize))
+        } else if decpt >= digs {
+            format!("{digits}{}.0", "0".repeat((decpt - digs) as usize))
+        } else {
+            format!("{}.{}", &digits[..decpt as usize], &digits[decpt as usize..])
+        }
+    } else {
+        let x = decpt - 1;
+        let rest = if digits.len() > 1 { &digits[1..] } else { "0" };
+        format!("{}.{rest}e{}{:02}", &digits[..1], if x < 0 { '-' } else { '+' }, x.abs())
+    };
+    if f < 0.0 { format!("-{body}") } else { body }
 }
 ```
 
@@ -748,7 +845,7 @@ Some(Binding::Raw(id)) => {
 }
 
 fn add_with(&mut self, name: &str, s: &Rc<Scalar>, ctx: &ScopeCtx, own: Option<Skip>) -> DefId // T12
-// frozen = own.or_else(|| (ctx.frozen)(s, name)); rest = old `add` body. add = add_with(…, None).
+// index first (H2): for a new definition, frozen = own.or_else(|| (ctx.frozen)(s, name)), recorded in frozen_sites (N6); rest = old `add` body. add = add_with(…, None).
 
 fn no_string(name: &str) -> Binding;                           // old `_` arm text
 fn typed(name: &str, s: &Scalar) -> Option<Skip> {             // T24
@@ -757,6 +854,7 @@ fn typed(name: &str, s: &Scalar) -> Option<Skip> {             // T24
         Reading::Same => return None,
         Reading::As(r) => format!("unquoted {} is read by GitLab as {r} (quote it)", s.value),
         Reading::Rejected(w) => format!("unquoted {} is a YAML {w}, which GitLab rejects (quote it)", s.value),
+        Reading::Unsure => format!("unquoted {} has a line break; GitLab may read it differently (quote it)", s.value),
     };
     Some(Skip::new(ReasonClass::Policy, text))
 }
@@ -788,13 +886,15 @@ fn read_hash(name: &str, m: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> Binding { 
     if raw { Binding::Raw(id) } else { Binding::Def(id) }
 }
 
-fn rule_bindings(rules: Option<&Value>, ctx: &ScopeCtx) -> Vec<(String, Binding)> {   // T14
-    let Some(Value::Seq(items)) = rules else { return Vec::new() };
-    let mut out: Vec<(String, Binding)> = Vec::new();
-    for rule in items.iter().filter_map(|i| match i { Value::Map(m) => Some(m), _ => None }) {
+fn rule_bindings(rules: Option<&Value>, ctx: &ScopeCtx) -> Vec<(String, Binding)> { // T14, D341, D342
+    let mut out = Vec::new();
+    let mut names = BTreeSet::new(); // H2: one entry per name
+    // H1: every map of `rules:`, nested sequences flattened at any depth; each Rc once (H2).
+    // Bound: the distinct nodes of one document.
+    for rule in flat_rule_maps(rules) {
         let Some(Value::Map(vars)) = rule.get("variables") else { continue };
         for (name, v) in vars.iter() {
-            if out.iter().any(|(n, _)| n == name) { continue; }
+            if !names.insert(name) { continue; }
             let at = match v {
                 Value::Scalar(s) => format!(" ({}:{})", (ctx.display)(s.site.file), s.site.line + 1),
                 _ => String::new(),
@@ -809,7 +909,7 @@ fn rule_bindings(rules: Option<&Value>, ctx: &ScopeCtx) -> Vec<(String, Binding)
 // job_scope: after the job's `variables:`: extend(matrix_bindings(job.get("parallel")));
 //            then extend(rule_bindings(job.get("rules"), ctx)).
 
-fn matrix_bindings(parallel: Option<&Value>) -> Vec<(String, Binding)> {   // T15
+fn matrix_bindings(parallel: Option<&Value>) -> Vec<(String, Binding)> { // T15; rows once per Rc, names in a BTreeSet (H2, D342)
     let Some(Value::Map(p)) = parallel else { return Vec::new() };
     let Some(Value::Seq(rows)) = p.get("matrix") else { return Vec::new() };
     rows.iter()
@@ -862,7 +962,7 @@ pub(crate) fn tail_check(value: Result<Composed, Failed>, defs: &Defs) -> Result
 }
 impl Defs {
     fn frozen_at(&self, at: &Site) -> bool {
-        self.list.iter().any(|d| d.frozen.is_some() && d.at.file == at.file && d.at.span == at.span)
+        self.frozen_sites.contains(&(at.file, at.span.start)) // N6: indexed by add_with
     }
 }
 ```
@@ -886,6 +986,8 @@ pub(crate) fn local_targets(path: &str, files: &dyn ProjectFiles, computed: &Com
 pub(crate) fn glob_targets(path: &str, files: &dyn ProjectFiles, includer: Option<&str>)
     -> Result<Vec<String>, Cause> { /* old body from `normalize` on */ }
 ```
+
+`roots.rs` (M2): in the same match, `IncTarget::Glob(path) => glob_targets(&path, files, includer)`; no `local_targets` call for `Glob`.
 
 #### F.8 `entries.rs` (T20)
 
@@ -913,7 +1015,7 @@ pub(crate) fn entry_uses(config: &Value) -> Vec<EntryUse> {
                 out.push(EntryUse::Component { top: "include", s: c.clone() })
             }
             (None, Some(Value::Scalar(p)), Some(Value::Scalar(r)))
-                if !r.null && (p.value.contains('$') || r.value.contains('$')) =>
+                if !r.null && !r.value.is_empty() && (p.value.contains('$') || r.value.contains('$')) =>
             {
                 out.push(EntryUse::Project { project: p.clone(), reference: r.clone() })
             }
@@ -947,12 +1049,19 @@ fn settle(value: Result<Composed, Failed>, gates: [Option<&Skip>; 3], defs: &Def
 #[derive(Clone, Debug, Default)]
 pub struct Inputs { pub computed: Computed, pub image_paths: ImagePaths }
 // uses.rs
+// claim order of discover_with (M1, D340): image_kind, component, include mapping, helm, image-paths
 pub(crate) fn file_targets(m: &FileModel, extra: &ImagePaths) -> Vec<(&'static str, bool, Rc<Scalar>)> {
+    let lines = LineIndex::new(&m.text); // once per file
     file_scalars(m.id, &m.text, &m.docs, |s| {
-        image_kind(&s.path).map(|k| (k, false))
-            .or_else(|| extra.matches(&s.path).then_some((IMAGE_PATHS_KIND, true)))
+        if let Some(k) = image_kind(&s.path) {
+            return Some((k, false)).filter(|_| s.value.contains('$'));
+        }
+        let claimed = is_component_path(&s.path)
+            || matches!(&s.path[..], [pre @ .., PathSeg::Key(_)] if is_include_mapping(pre))
+            || !script::helm_targets(&m.text, &lines, s).is_empty();
+        (!claimed && extra.matches(&s.path)).then_some((IMAGE, true))
             .filter(|_| s.value.contains('$'))
-    }) // flatten (kind, explicit) and the scalar into the triple
+    }) // sketch: the implementer adapts the types (ScalarRef vs Rc<Scalar>)
 }
 
 // T27
@@ -967,7 +1076,7 @@ for m in &built.models {
             EntryUse::Component { s, .. } =>
                 (COMPONENT, s.site.clone(), compose(s, &none, defs, &ienv), Target::Component),
             EntryUse::Project { project: p, reference: r } =>
-                (INCLUDE_REF_KIND, r.site.clone(), compose_pair(p, r, &none, defs, &ienv), Target::IncludeRef),
+                (INCLUDE, r.site.clone(), compose_pair(p, r, &none, defs, &ienv), Target::IncludeRef),
         };
         let value = settle(value, [None; 3], defs);
         project.uses.push(Use { kind, at, context: format!("key {}", e.top()), value, explicit: false, target });
@@ -975,7 +1084,7 @@ for m in &built.models {
 }
 ```
 
-`IMAGE_PATHS_KIND` and `INCLUDE_REF_KIND` are the kinds discover gives those targets (lib.rs consts, discover.rs l.292-305); use the existing constants, define none.
+`COMPONENT` and `INCLUDE` are the lib.rs consts that discover gives component and include-ref targets (L9); image-paths uses take `IMAGE` (T23). Define none. V1b's job loop prints the literal kinds (`IMAGE`/`SERVICE`, `uses.rs:18,22`) while own-scope uses print `image`; the mismatch is a V1d carry-over (§D.3).
 
 ### G. Test data
 
@@ -1048,7 +1157,7 @@ Group D (T32):
 - row 30: `image: r.example.com/app:${X:-y}` → `skip (policy) unsupported expansion ${X:-y}`.
 - row 31: `image: r.example.com/app:$$X` → `skip (policy) $$ escape (not modelled)`; include path `include: 'ci/$$x.yml'` → every image use: `skip (follow) include ci/$$x.yml cannot be followed ($$ escape (not modelled))`.
 - row 32: `image: r.example.com/app:$[[ inputs.v ]]` → `skip (policy) $[[ inputs.v ]] interpolation (step 2)`.
-- L5: files `ci/proj/a.yml` (a job with an image use), `Computed::new().with("CI_PROJECT_NAME", Ok("proj"))`: `include: [{local: 'ci/$CI_PROJECT_NAME/*.yml'}]` → `skip (follow) include ci/$CI_PROJECT_NAME/*.yml cannot be followed (no file matches)`; `include: 'ci/$CI_PROJECT_NAME/*.yml'` → `a.yml`'s use is present (guard).
+- L5: files `ci/proj/a.yml` (a job with an image use), `Computed::new().with("CI_PROJECT_NAME", Ok("proj"))`: `include: [{local: 'ci/$CI_PROJECT_NAME/*.yml'}]` → `skip (follow) include ci/$CI_PROJECT_NAME/*.yml cannot be followed (no file matches)`; `include: 'ci/$CI_PROJECT_NAME/*.yml'` → `a.yml`'s use is present (guard). M2: with `ci/proj/a.yml` also a run file, it stays its own root (`roots_map_glob_literal`, T19).
 - run-time: `F`, `include: 'ci/$CI_COMMIT_REF_NAME.yml'` → `skip (follow) include ci/$CI_COMMIT_REF_NAME.yml cannot be followed ($CI_COMMIT_REF_NAME is set at run time)`.
 
 Group E (T33), `F` unless stated:
@@ -1063,29 +1172,33 @@ Group E (T33), `F` unless stated:
 
 - W: `true` =; `True`, `TRUE`, `tRuE`, `yes`, `Yes`, `YES`, `on`, `On`, `ON` → `true`; `false` =; `False`, `FALSE`, `no`, `No`, `off`, `Off` → `false`; `y`, `Y`, `n`, `N`, `abc`, `latest`, `v1.2`, `1.2-alpine`, `a1b2c3`, `yesno1`, `1 2` =; `nUlL` ✗ null (`~`, `null`, `Null`, `NULL`, empty are null scalars before Psych is asked).
 - S: `.inf`, `+.inf`, `.Inf`, `.INF` → `Infinity`; `-.inf` → `-Infinity`; `.nan`, `.NaN`, `.NAN` → `NaN`; `:sym` → `sym`; `:1` → `1`; `:a:b` → `a:b`.
-- D: `2024-01-01`, `2024-1-1`, `2024-02-30` ✗ date; `2024-01-01T10:00:00Z`, `2024-01-01t10:00:00`, `-2024-01-01T10:00:00` ✗ time; `2024-13-01` =.
-- I: `1`, `0`, `-1` =; `+1` → `1`; `-0` → `0`; `01` → `1`; `007` → `7`; `010` → `8`; `0777` → `511`; `08`, `09` =; `0b101` → `5`; `0b` =; `0b1_0` → `2`; `0x1F` → `31`; `0x`, `0xg`, `0o10` =; `1_000`, `1,000` → `1000`; `1__0`, `_1`, `1_` =; `123456789012345678901234567890` =; `1:20` → `4800`; `1:20:30` → `4830`; `12:30` → `45000`; `-1:30` → `-1800`; `1:60`, `1:2:3:4` =; `10:00:00` → `36000`.
-- F: `1.2`, `1.0`, `0.0`, `-0.0`, `1.26`, `20.04`, `22.04`, `0.0001`, `0.30000000000000004` =; `1.20` → `1.2`; `0.10` → `0.1`; `3.20` → `3.2`; `.5`, `+.5` → `0.5`; `-.5` → `-0.5`; `1.` → `1.0`; `1.0e+3` → `1000.0`; `1.0e-3` → `0.001`; `1.5e+20` =; `1_2.5`, `1,2.5` → `12.5`; `0.00001` → `1.0e-05`; `1000000000000000.0` → `1.0e+15`; `10000000000000000.0` → `1.0e+16`; `123456789.123456789` → `123456789.12345679`; `1:20.5` → `4830.0`; `1.e5`, `1e5`, `1E5`, `1.0e3`, `0.1_0`, `.`, `+.`, `-.`, `1.2.0`, `0.1.2`, `3.20.3`, `1.2a`, `1e`, `12e` =.
-- R (`Float#to_s`): 1e14 → `100000000000000.0`; 1234567890123456.0 → `1.234567890123456e+15`; 0.00012 → `0.00012`; 0.000099 → `9.9e-05`; 100.0 → `100.0`; 1.5e20 → `1.5e+20`; 5e-324 → `5.0e-324`.
+- D: `2024-01-01`, `2024-1-1`, `2024-02-30` ✗ date; `2024-01-01T10:00:00Z`, `2024-01-01t10:00:00`, `-2024-01-01T10:00:00` ✗ time; `2024-00-00` ✗ date (L2); `2024-13-01` =.
+- I: `1`, `0`, `-1` =; `+1` → `1`; `-0` → `0`; `01` → `1`; `007` → `7`; `010` → `8`; `0777` → `511`; `08`, `09` =; `0b101` → `5`; `0b` =; `0b1_0` → `2`; `0x1F` → `31`; `-010` → `-8`; `-0x1F` → `-31`; `+0b1` → `1` (L2); `0x`, `0xg`, `0o10` =; `1_000`, `1,000` → `1000`; `1__0`, `_1`, `1_` =; `123456789012345678901234567890` =; `1:20` → `4800`; `1:20:30` → `4830`; `12:30` → `45000`; `-1:30` → `-1800`; `1:60`, `1:2:3:4` =; `10:00:00` → `36000`.
+- F: `1.2`, `1.0`, `0.0`, `-0.0`, `1.26`, `20.04`, `22.04`, `0.0001`, `0.30000000000000004` =; `1.20` → `1.2`; `0.10` → `0.1`; `3.20` → `3.2`; `.5`, `+.5` → `0.5`; `-.5` → `-0.5`; `1.` → `1.0`; `1.0e+3` → `1000.0`; `1.0e-3` → `0.001`; `1.5e+20` =; `1000000000000000.5` = (L1); `1_2.5`, `1,2.5` → `12.5`; `0.00001` → `1.0e-05`; `1000000000000000.0` → `1.0e+15`; `10000000000000000.0` → `1.0e+16`; `123456789.123456789` → `123456789.12345679`; `1:20.5` → `4830.0`; `1.e5`, `1e5`, `1E5`, `1.0e3`, `0.1_0`, `.`, `+.`, `-.`, `1.2.0`, `0.1.2`, `3.20.3`, `1.2a`, `1e`, `12e` =.
+- R (`Float#to_s`): 1e14 → `100000000000000.0`; 1234567890123456.0 → `1.234567890123456e+15`; 0.00012 → `0.00012`; 0.000099 → `9.9e-05`; 100.0 → `100.0`; 1.5e20 → `1.5e+20`; 5e-324 → `5.0e-324`; 1000000000000000.5 → `1000000000000000.5`.
 
 ### H. Type checking and testing strategy
 
 - **Typechecker first:** each task's stub compiles before its tests run; `cargo clippy -D warnings` (in V_GL/V_CORE) rejects unused items not carrying a build-up marker, a non-exhaustive match on `Binding`/`IncTarget`/`Target`, and the `_defs` parameter only until T26.
 - **Unit:** `psych.rs` (the §G.3 table, one test per group, plus the formatting property); `predefined.rs` (§G.1, properties `table_is_total`, `url_consistency`, `slug_property`, `registry_prefix_property`); `files.rs` (pre-scan); `vars.rs` (each new arm, precedence property); `include.rs`, `entries.rs`, `mod.rs` (glob, reader, frozen, image-paths, wiring).
 - **Pipeline unit:** `tests/pipeline.rs` rows of §G.2 through `evaluate`, inline `MemFiles` (D310), plus the claim property for component targets.
-- **Drift:** DRIFT at Join 1, T21, T25–T27, T34; SNAP0/WIRE0/CORE0/LIB0 at every task.
+- **Drift:** DRIFT at Join 1, T21, T25–T27, T34; SNAP0/WIRE0/CORE0/LIB0/DISC0 at every task.
 - **Parity:** the Psych table is frozen from a real Ruby run (§G.3); predefined values are compared with GitLab's documented examples ([W1]) and source ([W2], [W3]).
 - **Not applicable:** CLI/scenario tests (S-scenarios move to V1d, L11); network tests (nothing calls `Ctx` or the API); snapshots (nothing user-visible).
 
 ### J. Coverage gap (manual, owner-run)
 
 - **Relative URL root.** GitLab's source adds `relative_url_root` to `CI_SERVER_FQDN` and `CI_SERVER_URL` ([W3]); the docs do not, and pin cannot know it offline (D48). An owner with such an instance compares one pipeline's `echo $CI_SERVER_FQDN` with pin's value.
-- **Slug order.** `CI_PROJECT_PATH_SLUG` is cut to 63 bytes before trimming `-` (docs wording, [W1]); GitLab's `slugify` source was not fetched. Owner check: a 70-character project path.
+- **Slug and mapper order.** Verified by the plan review (2026-11-26) against gitlab-utils `slugify` (cut to 63 bytes, then trimmed) and `external/mapper.rb`; no owner check needed.
 - **Psych version.** The table comes from Ruby 3.4.11 / Psych 5.2.2, not from a GitLab instance's bundled Ruby. Owner check, five rows: `ruby -ryaml -e 'p YAML.safe_load("v: 1.20\nw: 010\nx: 1:20\ny: yes\nz: 2024-01-01", permitted_classes: [Symbol])'` (expect the date to raise).
 - **Unicode and tags.** `alpha_start` uses Rust's `is_alphabetic` for Onigmo's `[[:alpha:]]`; a tagged plain scalar (`!!str 1.20`) is read as plain if pin's YAML layer does not expose tags (safe side: a skip). Not tested.
 - **Root `component:` form.** Modelled like G1's C3; its GitLab meaning was not re-verified (L4).
-- **L5 source.** [W10]'s order is cited from the V1b checkpoint review, not re-fetched.
+- **L5 source.** Verified by the plan review (2026-11-26) against `external/mapper.rb`.
 - **`OwnPathInputs` in tests.** If row 89 cannot build `OwnPathInputs` from the test crate, the test uses literal `registry_image` values and the M-C derivation stays covered by pin-core's own tests only.
+- **Float errors (N2).** `Float()` raising ArgumentError (e.g. `+.e+1`) makes GitLab reject the file (`loader/yaml.rb` `rescue ArgumentError` → "Invalid YAML syntax"); the plan maps a parse failure to Same. Harmless: GitLab rejects the file anyway.
+- **Include variables (N3).** `include_var` checks only the merged top-level `variables:`. A name set only by `workflow:rules:variables` gets the settings text, and a CI-file name starting with `CI_`/`GITLAB_` gets the run-time text. Both are skips; only the text is inaccurate.
+- **Case of project values (N4).** `CI_PROJECT_PATH`, `CI_PROJECT_NAME` and `CI_PROJECT_URL` take the origin path's case; GitLab uses `full_path` (canonical case). The slug and dependency-proxy prefixes are lower-cased anyway.
+- **Newer names (N5).** `CI_PROJECT_NAMESPACE_SLUG`, `CI_DEFAULT_BRANCH_SLUG`, `CI_PROJECT_ID` and other names outside §6.5 read as run-time (V1g: README).
 - **Through the binary.** Nothing in V1c is visible in pin's output; V1d's S-scenarios cover it.
 
 ### K. Risks
@@ -1096,28 +1209,28 @@ Group E (T33), `F` unless stated:
 - **R4 Psych fidelity.** A hand-written port of regex branches. Mitigation: the Ruby-produced table, branch order copied from the source, planted reds on each branch, the owner check in §J.
 - **R5 Precedence details.** `inherit:variables` filtering of workflow names and matrix vs rules are read from source ([W4], [W5]). Mitigation: properties `precedence_order` and N4 rows; the checkpoint re-reads the sources.
 - **R6 Duplicate entry uses.** A file merged into two pipelines yields its entry uses twice (as image uses do; V1d carry-over "no deduplication by `(at, context)`").
-- **R7 Walk budget.** New walks are bounded by one document (`entry_uses`), one `rules:`/`matrix` list, and `compose_pair` shares `compose`'s `State` budget; no whole-tree walk is added (V1b §K R4 rule not triggered).
+- **R7 Walk bounds (H2, D342).** Each new walk over `Value` and its bound: (1) `rule_bindings`: every `rules:` map through nested sequences, each `Rc` once, names in a `BTreeSet`; bound: the distinct nodes of one document, times the names of each map (linear in the distinct data); (2) `matrix_bindings`: each row once per `Rc`; names in a set; bound: the distinct rows and their keys; (3) `entry_uses`: each `include:` item once per `Rc`; bound: the distinct items of one document; (4) `job_scope`: once per job (memo in `uses_of`, T21); (5) `add_with`: the frozen closure once per new definition (index first); (6) `typed` / `psych::read`: once per definition; (7) `compose_pair`: shares `compose`'s `State` budget (`MAX_PARTS`, `MAX_BYTES`). Each walk has a `steps::budget` test (T14, T15, T20, T24) that fails when its pointer skip or index-first step is removed. No whole-tree walk is added.
 
 ### L. Open for main
 
 #### L.1 Recommendations
 
-- **L1** Row 32's text: the spec writes `$[[ … ]] interpolation (step 2)`; the plan inserts the token (`$[[ inputs.x ]] interpolation (step 2)`), like row 30. *Recommend accept; T36 amends the row.*
-- **L2** Row 36's text `edit site has escapes` (spec, used by the tail check) vs `origin.rs` `NOT_VERBATIM` = `the value is not written verbatim` (pin-core `splice`). The tail check makes the use skip before V1d ever splices, so users see the spec text; `NOT_VERBATIM` stays an internal guard. *Recommend accept; V1d may unify.*
-- **L3** Skip classes of D338 (rows 13/36, typed, matrix, CI-file include variables: policy; rules:variables, settings include variables: unknown-value; options/block: frozen). *Recommend accept.*
-- **L4** The root `component:` form (C3) is modelled like the `include:` item; GitLab's meaning of a root `component:` key was not re-verified. *Recommend accept (it mirrors G1, which the owner accepted); drop in V1d if the owner prefers.*
-- **L5** `registry_image = None` (not looked up) reads as `own registry path unknown (not looked up)`. In a V1d run this cannot happen for a use (the pre-scan sees the use's own text); it only matters for tests and future callers. *Recommend accept.*
-- **L6** The hash form is read the same at every level, though GitLab allows `options:`/`description:` only at top level (a job-level one makes GitLab reject the file). *Recommend accept: pin does not validate GitLab's schema.*
-- **L7** A hash without `value:` reads `$X has no string value`, while GitLab reads `""`. No edit site exists either way. *Recommend accept.*
-- **L8** Rejected typed scalars (date, time, null-like) read `unquoted <t> is a YAML <what>, which GitLab rejects (quote it)`; the spec has no text for them. *Recommend accept; T36 adds it under row 33.*
-- **L9** Include-entry uses only for entries containing `$`; literal component/project entries stay with G1 until V1d decides whether the model replaces G1 for them. *Recommend accept.*
-- **L10** LIB0 keeps discover.rs untouched (the backbrief A1 allowed two `pub(crate)` changes; the reader does not need them). *Recommend accept.*
-- **L11** Recorded docs/source disagreements, followed by source: `CI_SERVER_FQDN` with relative root ([W3], gap in §J); include variables (docs narrower than `config_variables`, [W9]). Precedence: docs and source agree (D324). *Recommend accept.*
-- **L12** `project:` includes without `ref:` give no use (GitLab takes the default branch's head); pinning them is V1e-1's business. *Recommend accept.*
+- **L1** [accepted (orchestrator)] Row 32's text: the spec writes `$[[ … ]] interpolation (step 2)`; the plan inserts the token (`$[[ inputs.x ]] interpolation (step 2)`), like row 30. *Recommend accept; T36 amends the row.*
+- **L2** [accepted (orchestrator)] Row 36's text `edit site has escapes` (spec, used by the tail check) vs `origin.rs` `NOT_VERBATIM` = `the value is not written verbatim` (pin-core `splice`). The tail check makes the use skip before V1d ever splices, so users see the spec text; `NOT_VERBATIM` stays an internal guard. *Recommend accept; V1d may unify.*
+- **L3** [accepted (orchestrator)] Skip classes of D338 (rows 13/36, typed, matrix, CI-file include variables: policy; rules:variables, settings include variables: unknown-value; options/block: frozen). *Recommend accept.*
+- **L4** [accepted (orchestrator)] The root `component:` form (C3) is modelled like the `include:` item; GitLab's meaning of a root `component:` key was not re-verified. *Recommend accept (it mirrors G1, which the owner accepted); drop in V1d if the owner prefers.*
+- **L5** [accepted (orchestrator), rationale corrected] `registry_image = None` (not looked up) reads as `own registry path unknown (not looked up)`. A name used only in a context (non-run) file is not scanned (L10), so a V1d run can reach this text. The skip is safe: the use is not edited. V1d carry-over (§D.3).
+- **L6** [accepted (orchestrator)] The hash form is read the same at every level, though GitLab allows `options:`/`description:` only at top level (a job-level one makes GitLab reject the file). *Recommend accept: pin does not validate GitLab's schema.*
+- **L7** [accepted (orchestrator)] A hash without `value:` reads `$X has no string value`, while GitLab reads `""`. No edit site exists either way. *Recommend accept.*
+- **L8** [accepted (orchestrator)] Rejected typed scalars (date, time, null-like) read `unquoted <t> is a YAML <what>, which GitLab rejects (quote it)`; the spec has no text for them. *Recommend accept; T36 adds it under row 33.*
+- **L9** [accepted (orchestrator)] Include-entry uses only for entries containing `$`; literal component/project entries stay with G1 until V1d decides whether the model replaces G1 for them. *Recommend accept.*
+- **L10** [accepted (orchestrator), amended by D340] LIB0 keeps discover.rs untouched (the backbrief A1 allowed two `pub(crate)` changes; superseded by the orchestrator's decision: `is_include_mapping` and `is_component_path` become `pub(crate)` and `uses.rs` reuses them (D340, T23a, DISC0).
+- **L11** [accepted (orchestrator)] Recorded docs/source disagreements, followed by source: `CI_SERVER_FQDN` with relative root ([W3], gap in §J); include variables (docs narrower than `config_variables`, [W9]). Precedence: docs and source agree (D324). *Recommend accept.*
+- **L12** [accepted (orchestrator)] `project:` includes without `ref:` give no use (GitLab takes the default branch's head); pinning them is V1e-1's business. *Recommend accept.*
 
 #### L.2 Plan review resolution
 
-(filled after T0: one row per `plan-review.md` finding, with its fix id in the T0 table or the reason it is declined.)
+Every finding of `plan-review.md` is applied (H1, H2, M1–M4, L1–L12, N1–N9); none is declined. Each id maps to its change in the table 'Plan review fixes (T0)' near the top (`Where` and `Change` columns). Orchestrator decisions taken: D339 (L4), D340 (M1/L10), D343 (L5); the L6 splits are T3a–T7b and T23a.
 
 ### M. Suggested batches (≤ 6 tasks each)
 
@@ -1126,10 +1239,10 @@ Group E (T33), `F` unless stated:
 | 0 | T0 | Opus plan review; amend the plan |
 | 1 | T1, T2 | serial on `v1c` |
 | fork 1 | — | orchestrator: create `.worktrees/v1c-{p,q,v,i,m}` |
-| 2 | T10–T12 (V) ∥ T3–T5 (P) | lane V starts first (critical path) |
-| 3 | T13–T15 (V) ∥ T6 (P) ∥ T7–T8 (Q) | |
+| 2 | T10–T12 (V) ∥ T3a–T5b (P) | lane V starts first (critical path) |
+| 3 | T13–T15 (V) ∥ T6a–T6b (P) ∥ T7a–T8 (Q) | |
 | 4 | T16–T18 (V) ∥ T9 (Q) ∥ T19–T20 (I) | |
-| 5 | T21–T23 (M) | may start with batch 2 if a sixth slot is free |
+| 5 | T21–T23 (M, with T23a) | may start with batch 2 if a sixth slot is free |
 | Join 1 | — | merge, GATE, DRIFT, remove worktrees |
 | 6 | T24–T27 | serial wiring |
 | 7 | T28 | checkpoint; fixes before T29 |
