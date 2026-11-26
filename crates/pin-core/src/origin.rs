@@ -2,8 +2,10 @@
 //! sites of literals, the definitions a value is read through, and the
 //! computed parts. Pure; no feature gate. Built by readers from V1b on.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 
+use crate::report::Status;
 pub use crate::report::{ReasonClass, Skip};
 
 /// Index into the file table of a run (`run_project`: one entry per
@@ -82,9 +84,138 @@ pub enum Leaf<'a> {
     },
 }
 
+/// One reference to resolve: where it is written, its value or why that
+/// failed, and the plugin's own target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Use<T> {
+    pub kind: &'static str,
+    pub at: Site,
+    pub context: String,
+    pub value: Result<Composed, Failed>,
+    pub explicit: bool,
+    pub target: T,
+}
+
+/// A value that could not be composed: the reason, the definitions read
+/// on the way, and the value as far as it was seen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub reason: Skip,
+    pub defs: BTreeSet<DefId>,
+    pub as_seen: Option<Composed>,
+}
+
+/// How a use is written (V §5.5, VD33).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    Literal,
+    Variable,
+    VariablePart,
+}
+
+/// A place a definition is mentioned without being a use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Occurrence {
+    pub def: DefId,
+    pub at: Site,
+    pub what: String,
+}
+
+/// Everything a reader found in one project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project<T> {
+    pub defs: Vec<Definition>,
+    pub uses: Vec<Use<T>>,
+    pub occurrences: Vec<Occurrence>,
+    pub claimed: BTreeSet<(FileId, usize)>,
+}
+
+impl<T> Default for Project<T> {
+    fn default() -> Self {
+        Self {
+            defs: Vec::new(),
+            uses: Vec::new(),
+            occurrences: Vec::new(),
+            claimed: BTreeSet::new(),
+        }
+    }
+}
+
+/// What to do about one use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub status: Status,
+    pub reason: Option<Skip>,
+    pub edits: Vec<TextEdit>,
+    pub comment: Option<String>,
+}
+
+/// A replacement of `range` of the decoded value with `with`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextEdit {
+    pub range: Range<usize>,
+    pub with: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_holds_uses() {
+        let at = site(5..12);
+        let def = Definition {
+            id: DefId(0),
+            name: "IMG".to_string(),
+            at: at.clone(),
+            scope: "global".to_string(),
+            frozen: None,
+        };
+        let failed = Failed {
+            reason: Skip::new(ReasonClass::Policy, "why"),
+            defs: BTreeSet::from([DefId(0)]),
+            as_seen: None,
+        };
+        let u = Use {
+            kind: "image",
+            at: at.clone(),
+            context: "job".to_string(),
+            value: Err(failed.clone()),
+            explicit: true,
+            target: 7u8,
+        };
+        let p = Project {
+            defs: vec![def],
+            uses: vec![u],
+            occurrences: vec![Occurrence {
+                def: DefId(0),
+                at,
+                what: "$IMG".to_string(),
+            }],
+            claimed: BTreeSet::from([(FileId(0), 3)]),
+        };
+        assert_eq!(p.defs[0].name, "IMG");
+        assert_eq!(p.uses[0].target, 7);
+        assert_eq!(p.uses[0].value, Err(failed));
+        assert!(p.uses[0].explicit);
+        assert_eq!(p.occurrences[0].what, "$IMG");
+        assert!(p.claimed.contains(&(FileId(0), 3)));
+        let empty = Project::<u8>::default();
+        assert!(empty.defs.is_empty() && empty.uses.is_empty());
+        assert!(empty.occurrences.is_empty() && empty.claimed.is_empty());
+        let plan = Plan {
+            status: Status::Pinned,
+            reason: None,
+            edits: vec![TextEdit {
+                range: 1..2,
+                with: "x".to_string(),
+            }],
+            comment: None,
+        };
+        assert_eq!(plan.edits[0].range, 1..2);
+        assert_eq!(Class::Literal, Class::Literal);
+        assert_ne!(Class::Variable, Class::VariablePart);
+    }
 
     fn site(span: Range<usize>) -> Site {
         Site {
