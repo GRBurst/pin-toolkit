@@ -479,7 +479,7 @@ Acceptance:
 
   Output: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/checkpoint-review.md` (not committed). Findings are fixed or routed to T22–T28 before T22, and the commit is `--allow-empty` with the verdict.
   files: none · verify: GATE && DRIFT · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/checkpoint-review.md` · depends: Join 2
-- [ ] V1b.T22: job targets (V §5.1 Use, §6.2; D298; §F.8). In `pipeline/uses.rs`: `pub(crate) fn job_targets(job: &Map) -> Vec<(&'static str, Rc<Scalar>)>` returns the job's scalars whose value contains `$` (none for a map with a `trigger` key, M5):
+- [x] V1b.T22: job targets (V §5.1 Use, §6.2; D298; §F.8). In `pipeline/uses.rs`: `pub(crate) fn job_targets(job: &Map) -> Vec<(&'static str, Rc<Scalar>)>` returns the job's scalars whose value contains `$` (none for a map with a `trigger` key, M5):
   - `image` as a scalar, or `image.name` → `IMAGE`;
   - `services[i]` as a scalar, or `services[i].name` → `SERVICE`;
   - in that order.
