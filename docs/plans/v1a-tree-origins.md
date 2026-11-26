@@ -347,7 +347,7 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
 
   Size ≈ 4.
   files: crates/pin-core/src/run.rs, crates/pin-core/tests/run_routes.rs (one line), crates/pin-core/tests/run_project.rs · forbidden: pin-toolkit src · verify: V_CORE && BUILDS && LEGS && DRIFT && DRIFT0 && SNAP0 && CARGO0 · check: `grep -B4 'pub async fn run(routes' crates/pin-core/src/run.rs | grep -q 'cfg(any(test, feature = "test-support"))' && grep -q '#!\[cfg(feature = "test-support")\]' crates/pin-core/tests/run_routes.rs && grep -q 'fn project_matches_legacy_run' crates/pin-core/tests/run_project.rs` · depends: T18
-- [ ] V1a.T20: `run_project` ≡ `run` over the real corpora (VG4 property; §E P-VG4; §G.2): new `crates/pin-toolkit/tests/run_project_parity.rs` with `run_project_matches_run_over_corpora`.
+- [x] V1a.T20: `run_project` ≡ `run` over the real corpora (VG4 property; §E P-VG4; §G.2): new `crates/pin-toolkit/tests/run_project_parity.rs` with `run_project_matches_run_over_corpora`.
   - Routes: GitlabCi over all 21 gitlab-ci fixtures and Helm over pin-helm `maps.yaml` and `strings.yaml`, plus `broken.gitlab-ci.yml` (`a: [\n`) and `bad.gitlab-ci.yml` (`image: \xff\n`). They are interleaved by sorted display name (§G.2), each with `Selection` = `KindSet::defaults(p.kinds()).into()`.
   - Ctx: `Ctx::new(UpdatePolicy { enabled, ..for_tests() }, now, env)`. `env` is a `ResolverEnv::default()` tuned by `support::fakes(registry, gitlab)` plus helm_values.rs's `quay.io` base URL, and `now` is captured once. A fresh Ctx is built per run.
   - Runs: for `enabled ∈ {false, true}` × {write, dry_run, check}, `run` on copy A and `run_project` on copy B.
