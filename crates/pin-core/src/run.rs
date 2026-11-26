@@ -25,6 +25,7 @@ use crate::net::tls::Tls;
 use crate::oci::registry::{Creds, RegError, RegistryClient};
 #[cfg(feature = "oci")]
 use crate::oci::{ChartRef, ImageRef};
+use crate::origin::FileId;
 use crate::plugin::{DynPlugin, Finding, Selection};
 use crate::policy::own_path::OwnPathInputs;
 use crate::policy::{
@@ -1494,6 +1495,66 @@ pub async fn run(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
         match pin_file(r.plugin, ctx, &r.path, &r.display, r.sel, &o).await {
             Ok(file_rows) => rows.extend(file_rows),
             Err(e) => errors.push((id, e.entry(&r.display))),
+        }
+    }
+    Report::assemble(rows, &ran, errors)
+}
+
+/// One routed file's text, read once before any pass (VD43). The table
+/// index is its [`FileId`].
+struct RunFile {
+    text: Result<String, FileError>,
+}
+
+/// The file table and each route's entry (one entry per route; D291).
+fn file_table(routes: &[Route<'_>]) -> (Vec<RunFile>, Vec<FileId>) {
+    let files = routes
+        .iter()
+        .map(|r| RunFile {
+            text: read_text(&r.path),
+        })
+        .collect();
+    (files, (0..routes.len() as u32).map(FileId).collect())
+}
+
+/// One project (V §5.4; D284–D286): every routed file read once, then one
+/// pass per plugin (first-route order) that plans its files and then writes
+/// each once; rows and errors come back in route order.
+pub async fn run_project(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
+    let (files, file_of) = file_table(routes);
+    let mut ran: Vec<&'static str> = Vec::new();
+    for r in routes {
+        if !ran.contains(&r.plugin.id()) {
+            ran.push(r.plugin.id());
+        }
+    }
+    let mut slots: Vec<Option<Result<Vec<Row>, FileError>>> = routes.iter().map(|_| None).collect();
+    for id in &ran {
+        let pass = (0..routes.len()).filter(|&i| routes[i].plugin.id() == *id);
+        let mut planned = Vec::new();
+        for i in pass {
+            let r = &routes[i];
+            let f = match &files[file_of[i].0 as usize].text {
+                Ok(t) => plan_file(r.plugin, ctx, &r.path, &r.display, t, r.sel, &o).await,
+                Err(e) => Err(e.clone()),
+            };
+            planned.push((i, f));
+        }
+        for (i, f) in planned {
+            let r = &routes[i];
+            let text = files[file_of[i].0 as usize]
+                .text
+                .as_deref()
+                .unwrap_or_default();
+            let out = f.and_then(|f| finish_file(r.plugin, &r.path, &r.display, text, f, &o));
+            slots[i] = Some(out.map(|(rows, _written)| rows));
+        }
+    }
+    let (mut rows, mut errors) = (Vec::new(), Vec::new());
+    for (i, slot) in slots.into_iter().enumerate() {
+        match slot.expect("every route belongs to a pass") {
+            Ok(file_rows) => rows.extend(file_rows),
+            Err(e) => errors.push((routes[i].plugin.id(), e.entry(&routes[i].display))),
         }
     }
     Report::assemble(rows, &ran, errors)

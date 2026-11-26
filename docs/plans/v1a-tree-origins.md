@@ -255,7 +255,7 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
 
   No new test. Before/after evidence: the counts from `cargo test -p pin-core --all-features --test run_pin_file --test skip_sites --test run_routes`, V_GL and V_HELM, identical, plus DRIFT and SNAP0. Planted: `finish_file` writes under dry-run → DRIFT `drift__dry-run__*` red → revert. Size ≈ 18 (moved ≈ 60).
   files: crates/pin-core/src/run.rs · forbidden: plugin.rs, report.rs, tests · verify: V_CORE && V_GL && V_HELM && DRIFT && DRIFT0 && SNAP0 && CARGO0 · check: `grep -q 'fn read_text(path: &Path) -> Result<String, FileError>' crates/pin-core/src/run.rs && grep -q 'async fn plan_file(' crates/pin-core/src/run.rs && grep -q 'fn finish_file(' crates/pin-core/src/run.rs` · depends: T3
-- [ ] V1a.T15: `run_project`, route-order rows and per-file errors (§5.4 steps 1, 8, 9, R4; §F.3; D284, D285): add `pub async fn run_project(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report` with the §F.3 algorithm:
+- [x] V1a.T15: `run_project`, route-order rows and per-file errors (§5.4 steps 1, 8, 9, R4; §F.3; D284, D285): add `pub async fn run_project(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report` with the §F.3 algorithm:
   - it reads every route into a `RunFile { text }` table first, with `file_of: Vec<FileId>` mapping each route to its entry (one entry per route here; T16a keys the table by file identity). The table index is the `FileId`, so `RunFile` has no `id` field (plan review N, orchestrator);
   - it runs the passes;
   - it puts results in per-route slots;
