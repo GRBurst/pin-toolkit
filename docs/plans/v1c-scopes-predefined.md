@@ -379,7 +379,7 @@ Each task adds row tests with inline `MemFiles` (D310) and the `render`/`frozen`
   Planted: `typed` returns `None` → `row33_typed_scalar` red; the frozen exemption of `tail_check` removed → `row34_block_frozen` red (`edit site has escapes`) on its non-verbatim frozen case (T28 L2: a `>-` one-line block is verbatim, so the plant needs a multi-line double-quoted value with an escaped line break). Size ≈ 0.
   files: crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && ZERO · check: `for t in row21_ row22_ row23_ row33_ row34_ row35_ row36_; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T29
 
-- [ ] V1c.T31: Rows 24, 25 and GitLab's precedence (VD17, VD18, N4; D324; §G.2 group C).
+- [x] V1c.T31: Rows 24, 25 and GitLab's precedence (VD17, VD18, N4; D324; §G.2 group C).
   RED (pipeline unit): `row24_matrix`, `row25_rules_variables`, `row25_workflow_rules_variables`, `n4_job_variables_beat_workflow`, `n4_rules_beat_job`, `n4_inherit_false_drops_workflow`, `n4_matrix_beats_job`, `n4_rules_reference_flattened` (H1: a `!reference`d rules list carrying `variables:` in a pipeline fixture; `image:` with that name → `skip (unknown-value) $TAG is set by rules:variables (.gitlab-ci.yml:<l>)`).
   Planted: workflow names layered above job variables → `n4_job_variables_beat_workflow` red; `inherit:` filter skipped for workflow names → `n4_inherit_false_drops_workflow` red; rules not flattened through nested sequences → `n4_rules_reference_flattened` red. Size ≈ 0.
   files: crates/pin-gitlab-ci/tests/pipeline.rs · verify: V_GL && ZERO · check: `for t in row24_ row25_rules row25_workflow n4_job_ n4_rules_ n4_inherit_ n4_matrix_; do grep -q "fn $t" crates/pin-gitlab-ci/tests/pipeline.rs || exit 1; done` · depends: T30

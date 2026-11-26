@@ -1137,3 +1137,97 @@ fn row36_escapes() {
         &lines(&[".gitlab-ci.yml:4 job build image: skip (policy) edit site has escapes"]),
     );
 }
+
+/// `.gitlab-ci.yml:<line> job build image: <rest>` (§G.2 group C).
+fn build_image(line: usize, rest: &str) -> Vec<String> {
+    vec![format!(".gitlab-ci.yml:{line} job build image: {rest}")]
+}
+
+/// Row 25's text for a `rules:variables` value at `line`.
+fn rules_text(line: usize) -> String {
+    format!("skip (unknown-value) $TAG is set by rules:variables (.gitlab-ci.yml:{line})")
+}
+
+const WORKFLOW_TAG: &str = "workflow:\n  rules:\n    - variables:\n        TAG: \"w\"\n";
+const MATRIX_TEXT: &str = "skip (policy) $GO comes from parallel:matrix";
+
+#[test]
+fn row24_matrix() {
+    check(
+        one(
+            "build:\n  parallel:\n    matrix:\n      - GO: [\"1.25\", \"1.26\"]\n  image: \"golang:$GO\"\n",
+        ),
+        &build_image(5, MATRIX_TEXT),
+    );
+}
+
+#[test]
+fn row25_rules_variables() {
+    check(
+        one(
+            "variables:\n  TAG: \"1\"\nbuild:\n  rules:\n    - if: '$CI_COMMIT_TAG'\n      variables:\n        TAG: \"2\"\n  image: r.example.com/app:$TAG\n",
+        ),
+        &build_image(8, &rules_text(7)),
+    );
+}
+
+#[test]
+fn row25_workflow_rules_variables() {
+    check(
+        one(&format!(
+            "variables:\n  TAG: \"1\"\n{WORKFLOW_TAG}build:\n  image: r.example.com/app:$TAG\n"
+        )),
+        &build_image(8, &rules_text(6)),
+    );
+}
+
+#[test]
+fn n4_job_variables_beat_workflow() {
+    check(
+        one(&format!(
+            "variables:\n  TAG: \"1\"\n{WORKFLOW_TAG}build:\n  variables:\n    TAG: \"2\"\n  image: r.example.com/app:$TAG\n"
+        )),
+        &build_image(10, "ok r.example.com/app:2 @ .gitlab-ci.yml:9"),
+    );
+}
+
+#[test]
+fn n4_rules_beat_job() {
+    check(
+        one(
+            "variables:\n  TAG: \"1\"\nbuild:\n  variables:\n    TAG: \"2\"\n  rules:\n    - if: '$CI_COMMIT_TAG'\n      variables:\n        TAG: \"3\"\n  image: r.example.com/app:$TAG\n",
+        ),
+        &build_image(10, &rules_text(9)),
+    );
+}
+
+#[test]
+fn n4_inherit_false_drops_workflow() {
+    check(
+        one(&format!(
+            "variables:\n  TAG: \"1\"\n{WORKFLOW_TAG}build:\n  inherit:\n    variables: false\n  image: r.example.com/app:$TAG\n"
+        )),
+        &build_image(10, &format!("skip (unknown-value) {}", r15("TAG"))),
+    );
+}
+
+#[test]
+fn n4_matrix_beats_job() {
+    check(
+        one(
+            "build:\n  variables:\n    GO: \"1\"\n  parallel:\n    matrix:\n      - GO: [\"1.25\", \"1.26\"]\n  image: \"golang:$GO\"\n",
+        ),
+        &build_image(7, MATRIX_TEXT),
+    );
+}
+
+#[test]
+fn n4_rules_reference_flattened() {
+    // H1: `!reference` nests the shared list inside `build`'s `rules:`.
+    check(
+        one(
+            "variables:\n  TAG: \"1\"\n.rules:\n  rules:\n    - if: '$CI_COMMIT_TAG'\n      variables:\n        TAG: \"2\"\nbuild:\n  rules:\n    - !reference [.rules, rules]\n  image: r.example.com/app:$TAG\n",
+        ),
+        &build_image(11, &rules_text(7)),
+    );
+}
