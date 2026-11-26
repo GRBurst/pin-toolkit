@@ -4,10 +4,11 @@
 //! the file's rows, follow-ups are collected once.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use pin_core::edit::{Splice, apply};
 use pin_core::plugin::{
-    Finding, KindSet, KindSpec, Plugin, PluginMeta, ScanError, Selection, Source,
+    DynPlugin, Finding, KindSet, KindSpec, Plugin, PluginMeta, ScanError, Selection, Source,
 };
 use pin_core::report::{ErrorEntry, Notice, Status};
 use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, run_project};
@@ -127,7 +128,7 @@ fn scratch(test: &str, files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
-fn route<'a>(p: &'a Fake, sel: &'a Selection, path: PathBuf, display: &str) -> Route<'a> {
+fn route<'a>(p: &'a dyn DynPlugin, sel: &'a Selection, path: PathBuf, display: &str) -> Route<'a> {
     Route {
         plugin: p,
         sel,
@@ -378,4 +379,233 @@ async fn project_without_routes() {
     assert!(report.follow_ups.is_empty());
     assert!(report.ran.is_empty());
     assert_eq!(report.exit_code(false), 0);
+}
+
+/// Text-aware fake (§G.4): one target per line that starts with `{key}: `,
+/// in (line, start) order. `resolve` logs `{id}:{display}` (and, with
+/// `yields`, `done {id}:{display}` after one `yield_now`), then runs
+/// `hook(display)`. A value that ends with `@pinned` is `ok`; any other
+/// value is pinned by inserting `@pinned` at its end.
+struct Lines {
+    id: &'static str,
+    key: &'static str,
+    log: Log,
+    yields: bool,
+    hook: Option<Hook>,
+}
+
+type Log = Arc<Mutex<Vec<String>>>;
+/// Called with the display path of each resolved file.
+type Hook = Box<dyn Fn(&str)>;
+
+fn lines(id: &'static str, key: &'static str, log: &Log) -> Lines {
+    Lines {
+        id,
+        key,
+        log: log.clone(),
+        yields: false,
+        hook: None,
+    }
+}
+
+impl PluginMeta for Lines {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+    fn kinds(&self) -> &'static [KindSpec] {
+        &KINDS
+    }
+}
+
+impl Plugin for Lines {
+    /// (line, value start, value end).
+    type Target = (usize, usize, usize);
+
+    fn scan(
+        &self,
+        _path: &Path,
+        text: &str,
+        _on: &KindSet,
+    ) -> Result<Vec<Self::Target>, ScanError> {
+        let prefix = format!("{}: ", self.key);
+        let mut at = 0;
+        let mut targets = Vec::new();
+        for (line, l) in text.split_inclusive('\n').enumerate() {
+            if l.starts_with(&prefix) {
+                targets.push((line, at + prefix.len(), at + l.trim_end_matches('\n').len()));
+            }
+            at += l.len();
+        }
+        Ok(targets)
+    }
+
+    async fn resolve(&self, _ctx: &Ctx, src: &Source<'_>, t: &Self::Target) -> Finding {
+        let (line, start, end) = *t;
+        let entry = format!("{}:{}", self.id, src.display);
+        self.log.lock().unwrap().push(entry.clone());
+        if let Some(hook) = &self.hook {
+            hook(&src.display);
+        }
+        if self.yields {
+            tokio::task::yield_now().await;
+            self.log.lock().unwrap().push(format!("done {entry}"));
+        }
+        let value = &src.text[start..end];
+        let ok = value.ends_with("@pinned");
+        Finding {
+            line,
+            kind: "x",
+            reference: value.into(),
+            old: value.into(),
+            new: (!ok).then(|| format!("{value}@pinned")),
+            status: if ok { Status::Ok } else { Status::Pinned },
+            reason: None,
+            reason_class: None,
+            edits: if ok {
+                vec![]
+            } else {
+                vec![Splice::replace(end, end, "@pinned")]
+            },
+            follow_up: None,
+            notice: Notice::Plain,
+        }
+    }
+}
+
+fn log() -> Log {
+    Arc::default()
+}
+
+fn entries(log: &Log) -> Vec<String> {
+    log.lock().unwrap().clone()
+}
+
+fn read(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(name)).unwrap()
+}
+
+/// §5.4 step 2: one pass per plugin in first-route order, so `[fa:x, fb:y,
+/// fa:z]` resolves x, z, then y.
+#[tokio::test]
+async fn passes_group_by_plugin() {
+    let dir = scratch(
+        "passes",
+        &[
+            ("x", "image: a\n"),
+            ("y", "image: b\n"),
+            ("z", "image: c\n"),
+        ],
+    );
+    let log = log();
+    let (fa, fb) = (lines("fa", "image", &log), lines("fb", "image", &log));
+    let sel: Selection = KindSet::defaults(&KINDS).into();
+    let routes = [
+        route(&fa, &sel, dir.join("x"), "x"),
+        route(&fb, &sel, dir.join("y"), "y"),
+        route(&fa, &sel, dir.join("z"), "z"),
+    ];
+    let report = run_project(&routes, &ctx(), opts()).await;
+
+    assert_eq!(entries(&log), ["fa:x", "fa:z", "fb:y"]);
+    assert_eq!(files(&report), ["x", "y", "z"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// VD43: every routed file is read before any resolution. fa's resolve of x
+/// overwrites y; fb still plans y's original text, and its edit lands on it.
+#[tokio::test]
+async fn reads_before_any_resolution() {
+    let dir = scratch("reads", &[("x", "image: a\n"), ("y", "image: b\n")]);
+    let log = log();
+    let y = dir.join("y");
+    let mut fa = lines("fa", "image", &log);
+    fa.hook = Some(Box::new(move |display| {
+        if display == "x" {
+            std::fs::write(&y, "nothing\n").unwrap();
+        }
+    }));
+    let fb = lines("fb", "image", &log);
+    let sel: Selection = KindSet::defaults(&KINDS).into();
+    let routes = [
+        route(&fa, &sel, dir.join("x"), "x"),
+        route(&fb, &sel, dir.join("y"), "y"),
+    ];
+    let report = run_project(&routes, &ctx(), opts()).await;
+
+    assert_eq!(files(&report), ["x", "y"]);
+    assert_eq!(report.results[1].status, Status::Pinned);
+    assert_eq!(read(&dir, "y"), "image: b@pinned\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §5.4 step 8: a pass plans all its files before it writes any. While fa
+/// resolves z, x (planned earlier in the pass) is still the original on
+/// disk.
+#[tokio::test]
+async fn writes_after_the_pass_plans() {
+    let dir = scratch(
+        "writes",
+        &[
+            ("x", "image: a\n"),
+            ("y", "image: b\n"),
+            ("z", "image: c\n"),
+        ],
+    );
+    let log = log();
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (x, seen_in) = (dir.join("x"), seen.clone());
+    let mut fa = lines("fa", "image", &log);
+    fa.hook = Some(Box::new(move |display| {
+        if display == "z" {
+            let on_disk = std::fs::read_to_string(&x).unwrap();
+            seen_in.lock().unwrap().push(on_disk == "image: a\n");
+        }
+    }));
+    let fb = lines("fb", "image", &log);
+    let sel: Selection = KindSet::defaults(&KINDS).into();
+    let routes = [
+        route(&fa, &sel, dir.join("x"), "x"),
+        route(&fb, &sel, dir.join("y"), "y"),
+        route(&fa, &sel, dir.join("z"), "z"),
+    ];
+    run_project(&routes, &ctx(), opts()).await;
+
+    assert_eq!(*seen.lock().unwrap(), [true]);
+    assert_eq!(read(&dir, "x"), "image: a@pinned\n");
+    assert_eq!(read(&dir, "z"), "image: c@pinned\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// D286: `--concurrency` bounds the resolutions of one file; the files of a
+/// pass are planned one after the other. Two targets of one file overlap
+/// (concurrency 2); the second file's first resolve enters only after the
+/// first file's last one is done.
+#[tokio::test]
+async fn concurrency_stays_per_file() {
+    let two = "image: a\nimage: b\n";
+    let dir = scratch("concurrency", &[("p", two), ("q", two)]);
+    let log = log();
+    let mut fa = lines("fa", "image", &log);
+    fa.yields = true;
+    let sel: Selection = KindSet::defaults(&KINDS).into();
+    let routes = [
+        route(&fa, &sel, dir.join("p"), "p"),
+        route(&fa, &sel, dir.join("q"), "q"),
+    ];
+    let o = RunOptions {
+        concurrency: 2,
+        ..opts()
+    };
+    run_project(&routes, &ctx(), o).await;
+
+    let log = entries(&log);
+    let at = |entry: &str| log.iter().position(|e| e == entry).unwrap();
+    let last = |entry: &str| log.iter().rposition(|e| e == entry).unwrap();
+    assert_eq!(log.len(), 8);
+    assert!(
+        last("fa:p") < at("done fa:p"),
+        "p's targets overlap: {log:?}"
+    );
+    assert!(last("done fa:p") < at("fa:q"), "q waits for p: {log:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
