@@ -6,10 +6,11 @@
 // D314, test builds: the lane pieces stay unused until T25 (as `mod.rs`).
 #![cfg_attr(test, allow(dead_code))]
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use pin_core::origin::{FileId, Site, Skip};
+use pin_core::report::ReasonClass;
 use pin_core::text::LineIndex;
 use pin_core::yaml::{Doc, PathSeg, ScalarRef, Style, Tree};
 
@@ -96,6 +97,52 @@ pub(crate) fn parse_map(text: &str) -> Map {
     }
 }
 
+/// What `inherit:<key>` lets through (V §6.2, D306).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Inherit {
+    All,
+    Nothing,
+    Only(BTreeSet<String>),
+}
+
+/// `inherit.<key>` of a job (D306): `false` → nothing, a list → only its
+/// names, `true`, absent or any other value → all.
+pub(crate) fn inherit(job: &Map, key: &str) -> Inherit {
+    let Some(Value::Map(inh)) = job.get("inherit") else {
+        return Inherit::All;
+    };
+    match inh.get(key) {
+        Some(Value::Scalar(s)) if s.style == Style::Plain && s.value == "false" => Inherit::Nothing,
+        Some(Value::Seq(xs)) => Inherit::Only(
+            xs.iter()
+                .filter_map(|x| match x {
+                    Value::Scalar(s) => Some(s.value.clone()),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => Inherit::All,
+    }
+}
+
+/// Deep merge (G1): maps merge key by key, anything else takes `b`.
+pub(crate) fn deep_merge(a: &Value, b: &Value) -> Value {
+    match (a, b) {
+        (Value::Map(x), Value::Map(y)) => {
+            let mut m = (**x).clone();
+            for (k, w) in y.iter() {
+                let merged = match m.get(k) {
+                    Some(v) => deep_merge(v, w),
+                    None => w.clone(),
+                };
+                m.insert(k.to_string(), merged);
+            }
+            Value::Map(Rc::new(m))
+        }
+        _ => b.clone(),
+    }
+}
+
 /// The per-file state of a build: the text, its line ends and every scalar
 /// and alias span of the file (discover's `comment_ok` rule, D297), and the
 /// anchors built so far (VD25: an alias shares its anchor's `Rc`).
@@ -139,6 +186,22 @@ impl Ctx<'_> {
                 Value::Seq(Rc::new(items.iter().map(|t| self.value(t)).collect()))
             }
             Tree::Alias { anchor, .. } => self.anchor(*anchor),
+            Tree::Tagged {
+                tag, args, span, ..
+            } if tag == "!reference" => {
+                let text = &self.text[span.clone()];
+                let after = text
+                    .split_once(tag.as_str())
+                    .map_or(text, |(_, r)| r)
+                    .trim();
+                if after.starts_with(['[', '-']) {
+                    let names = args.iter().map(|w| w.value.clone()).collect();
+                    Value::Reference(Rc::new(names))
+                } else {
+                    let text = format!("!reference: {after} is not valid");
+                    Value::Broken(Rc::new(Skip::new(ReasonClass::Policy, text)))
+                }
+            }
             Tree::Tagged { .. } => Value::Opaque,
         }
     }
@@ -290,6 +353,94 @@ mod tests {
             (Some(Value::Map(x)), Some(Value::Map(y))) => assert!(Rc::ptr_eq(x, y)),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn reference_tag_kept() {
+        let m = parse_map("IMG: !reference [.v, variables, IMG]\n");
+        match m.get("IMG") {
+            Some(Value::Reference(r)) => assert_eq!(**r, [".v", "variables", "IMG"]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn reference_tag_forms() {
+        let m = parse_map("a: !reference .a\nb: !reference {a: b}\nc: !reference [.a]\n");
+        assert!(
+            matches!(m.get("a"), Some(Value::Broken(_))),
+            "{:?}",
+            m.get("a")
+        );
+        assert!(
+            matches!(m.get("b"), Some(Value::Broken(_))),
+            "{:?}",
+            m.get("b")
+        );
+        assert!(
+            matches!(m.get("c"), Some(Value::Reference(_))),
+            "{:?}",
+            m.get("c")
+        );
+    }
+
+    /// `key=value` and `key[i]=…` lines, for comparing merged maps.
+    fn flat(v: &Value, prefix: &str, out: &mut Vec<String>) {
+        match v {
+            Value::Scalar(s) => out.push(format!("{prefix}={}", s.value)),
+            Value::Map(m) => m
+                .iter()
+                .for_each(|(k, w)| flat(w, &format!("{prefix}.{k}"), out)),
+            Value::Seq(xs) => xs
+                .iter()
+                .enumerate()
+                .for_each(|(i, w)| flat(w, &format!("{prefix}[{i}]"), out)),
+            other => out.push(format!("{prefix}={other:?}")),
+        }
+    }
+
+    fn merged(a: &str, b: &str) -> Vec<String> {
+        let v = deep_merge(
+            &Value::Map(Rc::new(parse_map(a))),
+            &Value::Map(Rc::new(parse_map(b))),
+        );
+        let mut out = Vec::new();
+        flat(&v, "", &mut out);
+        out
+    }
+
+    #[test]
+    fn deep_merge_maps_recursive() {
+        let got = merged("a: {x: 1, y: 1}\n", "a: {y: 2, z: 2}\nb: 3\n");
+        assert_eq!(got, [".a.x=1", ".a.y=2", ".a.z=2", ".b=3"]);
+    }
+
+    #[test]
+    fn deep_merge_replaces_seq_and_scalar() {
+        let got = merged("s: [1, 2]\nt: x\n", "s: [3]\nt: y\n");
+        assert_eq!(got, [".s[0]=3", ".t=y"]);
+    }
+
+    #[test]
+    fn deep_merge_null_replaces_map() {
+        let got = merged("a: {x: 1}\n", "a:\n");
+        assert_eq!(got, [".a="]);
+    }
+
+    #[test]
+    fn inherit_forms() {
+        let job = |t: &str| parse_map(&format!("inherit:\n  variables: {t}\n"));
+        assert_eq!(
+            inherit(&parse_map("script: x\n"), "variables"),
+            Inherit::All
+        );
+        assert_eq!(inherit(&job("false"), "variables"), Inherit::Nothing);
+        assert_eq!(inherit(&job("true"), "variables"), Inherit::All);
+        assert_eq!(inherit(&job("\"no\""), "variables"), Inherit::All);
+        assert_eq!(
+            inherit(&job("[A, B]"), "variables"),
+            Inherit::Only(["A", "B"].map(String::from).into())
+        );
     }
 
     #[test]

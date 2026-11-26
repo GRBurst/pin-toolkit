@@ -221,7 +221,7 @@ Acceptance:
 
   Stub: aliases → `Opaque`. Planted: explicit keys always win (the YAML-spec rule) → `merge_key_positional` red. Size ≈ 30.
   files: crates/pin-gitlab-ci/src/pipeline/value.rs · verify: V_GL && SNAP0 && CARGO0 && WIRE0 && SCAN0 · check: `grep -q 'fn merge_key_positional' crates/pin-gitlab-ci/src/pipeline/value.rs && grep -q 'fn alias_keeps_anchor_site' crates/pin-gitlab-ci/src/pipeline/value.rs` · depends: T6
-- [ ] V1b.T8: tags, `deep_merge`, `inherit` ([G1] deep merge, [G3], [G5]; D298, D306; §F.3).
+- [x] V1b.T8: tags, `deep_merge`, `inherit` ([G1] deep merge, [G3], [G5]; D298, D306; §F.3).
   - `Tree::Tagged` with tag `!reference` → `Value::Reference(args' values)` when the text after the tag starts with `[` or is a block sequence (L4). Any other form (`!reference .a`, `!reference {a: b}`) → `Broken` with `!reference: <value text> is not valid`. The item types of a flow sequence are not recoverable from `args` (`[.a, [b]]` reads as its depth-1 scalars; §J residual). Any other tagged node → `Opaque`.
   - `pub(crate) fn deep_merge(a: &Value, b: &Value) -> Value`: both maps → key by key (a's order, b's new keys appended, recursive on shared keys); otherwise `b` ([G1]: "one of the values is not a hash map, use the value from B").
   - `pub(crate) fn inherit(job: &Map, key: &str) -> Inherit { All, Nothing, Only(BTreeSet<String>) }` reads `inherit.<key>`: `false` → Nothing, `true` or absent → All, a list → Only, any other value → All.
