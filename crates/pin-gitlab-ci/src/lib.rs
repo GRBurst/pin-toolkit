@@ -3,6 +3,8 @@ mod helm_cmd;
 mod helm_oci;
 pub mod pipeline;
 mod policy;
+pub mod predefined;
+mod psych;
 mod script;
 mod shell;
 pub mod vars;

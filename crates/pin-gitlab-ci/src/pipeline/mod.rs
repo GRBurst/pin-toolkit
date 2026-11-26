@@ -3,6 +3,7 @@
 //! and `default:` shape each job. Reads go through `ProjectFiles`; nothing
 //! here does I/O or is wired into a run (D295).
 
+mod entries;
 pub(crate) mod include;
 pub(crate) mod load;
 pub(crate) mod merge;
