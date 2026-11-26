@@ -114,7 +114,7 @@ Acceptance:
 
 T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orchestrator). `Tree::aliases()` stays with T5, where aliases first attach.
 
-- [ ] V1a.T4a: tree of maps, scalars, documents (§5.8; §F.2; D281, D282): add `mod tree;` and `pub use tree::{Doc, Entry, Key, Tree, Word, tree};` to yaml.rs (the only lines SCAN0 allows). New `crates/pin-core/src/yaml/tree.rs` with the §F.2 types and `pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError>`. The algorithm is §F.2:
+- [x] V1a.T4a: tree of maps, scalars, documents (§5.8; §F.2; D281, D282): add `mod tree;` and `pub use tree::{Doc, Entry, Key, Tree, Word, tree};` to yaml.rs (the only lines SCAN0 allows). New `crates/pin-core/src/yaml/tree.rs` with the §F.2 types and `pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError>`. The algorithm is §F.2:
   - it gets scan's final source (`bare_cr`, `parse(text, text.to_string(), &lines, &[], &mut RETRY_BUDGET)`);
   - a second parser pass feeds every event first to an embedded scan `Walker`, then to the tree builder;
   - value scalars are the walker's `ScalarRef` clones;

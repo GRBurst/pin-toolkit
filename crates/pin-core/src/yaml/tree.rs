@@ -1,0 +1,341 @@
+//! The YAML tree (V §5.8): mappings with keys and spans in order,
+//! sequences, scalars, collection anchors and aliases, merge keys as
+//! written, and the arguments of local tags (`!reference [a, b]`).
+//! Built from the same parser events and offset tables as [`scan`]: every
+//! value scalar IS scan's `ScalarRef` (D281); aliased content keeps the
+//! anchor's sites (VD25).
+
+use super::*; // Walker, Frame, ScalarRef, Node, Style, ScanError, token_span, opaque_tag, bare_cr, parse, RETRY_BUDGET, LineIndex
+
+/// One document of the stream; `root` is `None` when it holds no node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Doc {
+    pub index: usize,
+    pub root: Option<Tree>,
+}
+
+/// A value node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tree {
+    Scalar(ScalarRef),
+    Map {
+        id: usize,
+        anchor: Option<usize>,
+        entries: Vec<Entry>,
+    },
+    Seq {
+        id: usize,
+        anchor: Option<usize>,
+        items: Vec<Tree>,
+    },
+    Alias {
+        id: usize,
+        span: Range<usize>,
+    },
+    Tagged {
+        tag: String,
+        args: Vec<Word>,
+    },
+}
+
+/// A mapping entry: the key as written, and its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub key: Key,
+    pub value: Tree,
+}
+
+/// A mapping key. `text` is `None` for a complex key (a collection or an
+/// alias at key position); its span is empty there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Key {
+    pub text: Option<String>,
+    pub span: Range<usize>,
+}
+
+/// A plain or quoted token of a tag's arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Word {
+    pub value: String,
+    pub span: Range<usize>,
+    pub style: Style,
+}
+
+impl Tree {
+    /// Value scalars in pre-order (keys and Tagged args excluded): scan's order.
+    pub fn scalars(&self) -> Vec<&ScalarRef> {
+        let mut out = Vec::new();
+        self.collect_scalars(&mut out);
+        out
+    }
+
+    fn collect_scalars<'a>(&'a self, out: &mut Vec<&'a ScalarRef>) {
+        match self {
+            Tree::Scalar(s) => out.push(s),
+            Tree::Map { entries, .. } => entries.iter().for_each(|e| e.value.collect_scalars(out)),
+            Tree::Seq { items, .. } => items.iter().for_each(|t| t.collect_scalars(out)),
+            Tree::Alias { .. } | Tree::Tagged { .. } => {}
+        }
+    }
+}
+
+/// The tree of `text`, one [`Doc`] per document. Errors are scan's.
+pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError> {
+    if let Some(e) = bare_cr(text) {
+        return Err(e);
+    }
+    let lines = LineIndex::new(text);
+    let mut budget = RETRY_BUDGET;
+    let (_, src) = parse(text, text.to_string(), &lines, &[], &mut budget)?;
+    let mut c2b: Vec<usize> = src.char_indices().map(|(b, _)| b).collect();
+    c2b.push(src.len());
+    let mut b = Builder {
+        w: Walker {
+            text,
+            src: src.as_bytes(),
+            c2b: &c2b,
+            lines: &lines,
+            mask: &[],
+            stack: Vec::new(),
+            next_id: 1,
+            docs_seen: 0,
+            skip: None,
+            nodes: Vec::new(),
+        },
+        open: Vec::new(),
+        docs: Vec::new(),
+    };
+    for item in Parser::new_from_str(&src) {
+        let (ev, span) = item.map_err(|e| ScanError {
+            line: Some(e.marker().line()),
+            msg: format!("invalid YAML: {}", e.info()),
+        })?; // unreachable: parse() accepted src
+        b.event(ev, &span)?;
+    }
+    Ok(b.docs)
+}
+
+/// A collection being built (T4a: maps only).
+enum Open {
+    Map {
+        id: usize,
+        anchor: Option<usize>,
+        entries: Vec<Entry>,
+        key: Option<Key>,
+    },
+}
+
+/// Forwards every parser event to the scan walker (its state stays exact)
+/// and builds the tree from what the walker did with it.
+struct Builder<'a> {
+    w: Walker<'a>,
+    open: Vec<Open>,
+    docs: Vec<Doc>,
+}
+
+fn internal(msg: &str) -> ScanError {
+    ScanError {
+        line: None,
+        msg: format!("internal: tree: {msg}"),
+    }
+}
+
+fn style_of(style: ScalarStyle) -> Style {
+    match style {
+        ScalarStyle::Plain => Style::Plain,
+        ScalarStyle::SingleQuoted => Style::Single,
+        ScalarStyle::DoubleQuoted => Style::Double,
+        ScalarStyle::Literal | ScalarStyle::Folded => Style::Block,
+    }
+}
+
+impl Builder<'_> {
+    fn event(&mut self, ev: Event<'_>, span: &Span) -> Result<(), ScanError> {
+        let at_key = matches!(self.open.last(), Some(Open::Map { key: None, .. }));
+        let before = self.w.nodes.len();
+        let kind = ev.clone();
+        self.w.event(ev, span)?;
+        match kind {
+            Event::DocumentStart(_) => self.docs.push(Doc {
+                index: self.docs.len(),
+                root: None,
+            }),
+            Event::Scalar(value, style, anchor, tag) => {
+                if at_key {
+                    let key = self.key(&value, style, anchor > 0 || tag.is_some(), span)?;
+                    self.set_key(key)?;
+                } else if opaque_tag(&tag).is_some() {
+                    return Err(internal("unsupported event"));
+                } else {
+                    debug_assert_eq!(self.w.nodes.len(), before + 1);
+                    let Some(Node::Scalar(s)) = self.w.nodes.last() else {
+                        return Err(internal("no scalar node"));
+                    };
+                    let t = Tree::Scalar(s.clone());
+                    self.attach(t)?;
+                }
+            }
+            Event::MappingStart(_, tag) => {
+                if at_key || opaque_tag(&tag).is_some() {
+                    return Err(internal("unsupported event"));
+                }
+                let id = self.w.stack.last().map_or(0, Frame::id);
+                self.open.push(Open::Map {
+                    id,
+                    anchor: None,
+                    entries: Vec::new(),
+                    key: None,
+                });
+            }
+            Event::MappingEnd => match self.open.pop() {
+                Some(Open::Map {
+                    id,
+                    anchor,
+                    entries,
+                    ..
+                }) => self.attach(Tree::Map {
+                    id,
+                    anchor,
+                    entries,
+                })?,
+                None => return Err(internal("unbalanced end")),
+            },
+            Event::SequenceStart(..) | Event::SequenceEnd | Event::Alias(_) => {
+                return Err(internal("unsupported event"));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// A scalar key: its text, and its span as scan reads the token.
+    fn key(&self, value: &str, style: ScalarStyle, props: bool, span: &Span) -> Result<Key, ScanError> {
+        let (s, e) = self.w.bytes(span)?;
+        let style = style_of(style);
+        let range = if style == Style::Plain && value.is_empty() {
+            s..s
+        } else {
+            token_span(self.w.src, s, e, style, props)
+                .filter(|r| self.w.text.is_char_boundary(r.start) && self.w.text.is_char_boundary(r.end))
+                .ok_or_else(|| internal("bad key span"))?
+        };
+        Ok(Key {
+            text: Some(value.to_string()),
+            span: range,
+        })
+    }
+
+    fn set_key(&mut self, k: Key) -> Result<(), ScanError> {
+        match self.open.last_mut() {
+            Some(Open::Map { key, .. }) => {
+                *key = Some(k);
+                Ok(())
+            }
+            _ => Err(internal("key outside a map")),
+        }
+    }
+
+    /// Places a finished node: the document's root, or the next entry of
+    /// the open map.
+    fn attach(&mut self, t: Tree) -> Result<(), ScanError> {
+        match self.open.last_mut() {
+            None => {
+                let d = self.docs.last_mut().ok_or_else(|| internal("no document"))?;
+                d.root = Some(t);
+                Ok(())
+            }
+            Some(Open::Map { entries, key, .. }) => {
+                let key = key.take().ok_or_else(|| internal("value without key"))?;
+                entries.push(Entry { key, value: t });
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn docs(t: &str) -> Vec<Doc> {
+        tree(t).unwrap()
+    }
+
+    fn root(t: &str) -> Tree {
+        docs(t).remove(0).root.unwrap()
+    }
+
+    fn scalars_of(ds: &[Doc]) -> Vec<ScalarRef> {
+        ds.iter()
+            .filter_map(|d| d.root.as_ref())
+            .flat_map(|t| t.scalars())
+            .cloned()
+            .collect()
+    }
+
+    fn scan_scalars(t: &str) -> Vec<ScalarRef> {
+        scan(t, ScanOpts::default())
+            .unwrap()
+            .into_iter()
+            .filter_map(|n| match n {
+                Node::Scalar(s) => Some(s),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tree_maps_keys_in_order() {
+        let Tree::Map { entries, .. } = root("a: 1\nb: {c: x}\n") else {
+            panic!("root is not a map")
+        };
+        assert_eq!(entries[0].key, Key { text: Some("a".into()), span: 0..1 });
+        assert_eq!(entries[1].key, Key { text: Some("b".into()), span: 5..6 });
+        let Tree::Map { entries: inner, .. } = &entries[1].value else {
+            panic!("b is not a map")
+        };
+        assert_eq!(inner[0].key.text.as_deref(), Some("c"));
+        assert!(matches!(&inner[0].value, Tree::Scalar(s) if s.value == "x"));
+    }
+
+    #[test]
+    fn tree_value_scalars_are_scans() {
+        for t in [
+            "a: 1\nb: 2\n",
+            "{a: 1, b: {c: d}}\n",
+            "\"q\": 'x'\n'r': \"y\"\n",
+            "a: 1\r\nb: 2\r\n",
+        ] {
+            assert_eq!(scalars_of(&docs(t)), scan_scalars(t), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn tree_documents() {
+        let ds = docs("a: 1\n---\nb: 2\n");
+        assert_eq!(ds.iter().map(|d| d.index).collect::<Vec<_>>(), [0, 1]);
+        assert!(ds.iter().all(|d| d.root.is_some()));
+    }
+
+    #[test]
+    fn tree_quoted_key_span() {
+        let Tree::Map { entries, .. } = root("\"k\": v\n") else {
+            panic!("root is not a map")
+        };
+        assert_eq!(entries[0].key, Key { text: Some("k".into()), span: 0..3 });
+    }
+
+    #[test]
+    fn tree_empty_value() {
+        let t = "k:\n";
+        let ds = docs(t);
+        let Tree::Map { entries, .. } = ds[0].root.clone().unwrap() else {
+            panic!("root is not a map")
+        };
+        let Tree::Scalar(s) = &entries[0].value else {
+            panic!("value is not a scalar")
+        };
+        assert!(s.span.is_empty());
+        assert_eq!(*s, scan_scalars(t)[0]);
+    }
+}
