@@ -21,6 +21,9 @@ pub mod report;
 pub mod run;
 pub(crate) mod secret;
 pub mod term;
+#[cfg(all(feature = "test-support", feature = "yaml"))]
+#[doc(hidden)]
+pub mod test_support;
 pub mod text;
 pub mod ver;
 #[cfg(feature = "yaml")]
