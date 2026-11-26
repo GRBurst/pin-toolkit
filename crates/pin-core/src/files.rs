@@ -45,9 +45,142 @@ pub fn include_glob(pattern: &str) -> Regex {
     Regex::new(&format!("^{s}$")).expect("escaped pattern")
 }
 
+/// The in-memory [`ProjectFiles`] for tests and test-support: walked run files,
+/// repository files that are not walked, `.gitignore`d files (`get` serves
+/// them, `glob` skips them, VD29) and unreadable files.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Default)]
+pub struct MemFiles {
+    files: Vec<ProjectFile>,
+    walked: Vec<ProjectFile>,
+    ignored: std::collections::BTreeSet<String>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl MemFiles {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A walked run file.
+    pub fn run(self, rel: &str, text: &str) -> Self {
+        self.add(rel, Ok(Arc::from(text)), true)
+    }
+
+    /// A repository file that the run does not walk.
+    pub fn repo(self, rel: &str, text: &str) -> Self {
+        self.add(rel, Ok(Arc::from(text)), false)
+    }
+
+    /// A repository file that `.gitignore` ignores.
+    pub fn ignored(mut self, rel: &str, text: &str) -> Self {
+        self.ignored.insert(rel.to_owned());
+        self.repo(rel, text)
+    }
+
+    /// A repository file whose read failed with `msg`.
+    pub fn unreadable(self, rel: &str, msg: &str) -> Self {
+        self.add(rel, Err(msg.to_owned()), false)
+    }
+
+    /// The rel of a file; ids are assigned in insertion order.
+    pub fn rel(&self, id: FileId) -> Option<&str> {
+        self.files.get(id.0 as usize).map(|f| f.rel.as_str())
+    }
+
+    fn add(mut self, rel: &str, text: Result<Arc<str>, String>, in_run: bool) -> Self {
+        let file = ProjectFile {
+            id: FileId(self.files.len() as u32),
+            rel: rel.to_owned(),
+            display: rel.to_owned(),
+            in_run,
+            text,
+        };
+        if in_run {
+            self.walked.push(file.clone());
+        }
+        self.files.push(file);
+        self
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ProjectFiles for MemFiles {
+    fn run_files(&self) -> &[ProjectFile] {
+        &self.walked
+    }
+
+    fn get(&self, rel: &str) -> Option<&ProjectFile> {
+        if rel.starts_with('/') || rel.split('/').any(|seg| seg == "..") {
+            return None;
+        }
+        self.files.iter().find(|f| f.rel == rel)
+    }
+
+    fn glob(&self, pattern: &str) -> Vec<String> {
+        let re = include_glob(pattern);
+        let mut rels: Vec<String> = self
+            .files
+            .iter()
+            .filter(|f| !self.ignored.contains(&f.rel) && re.is_match(&f.rel))
+            .map(|f| f.rel.clone())
+            .collect();
+        rels.sort();
+        rels
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::include_glob;
+    use super::*;
+
+    #[test]
+    fn mem_get_serves_run_and_repo() {
+        let m = MemFiles::new().run("a.yml", "x").repo("b/c.yml", "y");
+        assert_eq!(
+            m.get("a.yml").map(|f| f.text.clone()),
+            Some(Ok(Arc::from("x")))
+        );
+        assert_eq!(
+            m.get("b/c.yml").map(|f| f.text.clone()),
+            Some(Ok(Arc::from("y")))
+        );
+        assert!(m.get("nope.yml").is_none());
+    }
+
+    #[test]
+    fn mem_glob_sorted_and_skips_ignored() {
+        let m = MemFiles::new()
+            .repo("z.yml", "")
+            .run("a.yml", "")
+            .ignored("m.yml", "");
+        assert_eq!(
+            m.glob("*.yml"),
+            vec!["a.yml".to_owned(), "z.yml".to_owned()]
+        );
+        assert!(m.get("m.yml").is_some(), "get serves an ignored file");
+    }
+
+    #[test]
+    fn mem_get_refuses_dotdot_and_absolute() {
+        let m = MemFiles::new().run("a.yml", "");
+        assert!(m.get("../a.yml").is_none());
+        assert!(m.get("x/../a.yml").is_none());
+        assert!(m.get("/a.yml").is_none());
+        assert!(m.get("a.yml").is_some());
+    }
+
+    #[test]
+    fn mem_run_files_only_walked() {
+        let m = MemFiles::new()
+            .run("a.yml", "")
+            .repo("b.yml", "")
+            .ignored("c.yml", "")
+            .unreadable("d.yml", "EACCES");
+        let rels: Vec<&str> = m.run_files().iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(rels, vec!["a.yml"]);
+        assert_eq!(m.rel(FileId(1)), Some("b.yml"));
+    }
 
     #[test]
     fn glob_star_stays_in_dir() {

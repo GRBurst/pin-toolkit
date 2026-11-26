@@ -176,7 +176,7 @@ Acceptance:
 
   Stub: `Regex::new("$^")`. Planted: `\*` → `.*` → `glob_star_stays_in_dir` red. Size ≈ 30.
   files: crates/pin-core/src/{files.rs, lib.rs, plugin.rs} · verify: V_CORE && DRIFT && DRIFT0 && SNAP0 && CARGO0 && WIRE0 · check: `grep -q 'pub trait ProjectFiles' crates/pin-core/src/files.rs && grep -q 'pub fn include_glob(pattern: &str) -> Regex' crates/pin-core/src/files.rs && grep -q 'fn glob_star_stays_in_dir' crates/pin-core/src/files.rs && grep -q 'pub use crate::files::{ProjectFile, ProjectFiles};' crates/pin-core/src/plugin.rs` · depends: T2
-- [ ] V1b.T4: `MemFiles`, the in-memory `ProjectFiles` (test-support; D296, D310; §F.2): `#[cfg(any(test, feature = "test-support"))] pub struct MemFiles`.
+- [x] V1b.T4: `MemFiles`, the in-memory `ProjectFiles` (test-support; D296, D310; §F.2): `#[cfg(any(test, feature = "test-support"))] pub struct MemFiles`.
   - Builder: `new()`, `run(rel, text)` (walked, `in_run`), `repo(rel, text)` (a repository file that is not walked), `ignored(rel, text)` (in `.gitignore`: `get` serves it, `glob` skips it, VD29 and V §7), `unreadable(rel, msg)` (`text: Err(msg)`).
   - Ids are assigned in insertion order; `display == rel`; `rel(id) -> Option<&str>` is inherent.
   - `get` normalises nothing: it refuses `rel` containing a `..` segment or starting with `/`.
