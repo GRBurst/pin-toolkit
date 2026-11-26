@@ -98,7 +98,7 @@ Acceptance:
 
   Guard (green at RED, at BASE). Planted: between run 1 and run 2, write one pinned file's original text back (a non-idempotent writer) → red → revert. Size ≈ 0 (test ≈ 60).
   files: crates/pin-toolkit/tests/drift.rs · forbidden: crates/*/src, snapshots · verify: DRIFT && V_TK && SNAP0 && CARGO0 · check: `grep -q 'async fn second_run_is_a_fixpoint' crates/pin-toolkit/tests/drift.rs` · depends: T1
-- [ ] V1a.T3: origin core types (§5.2; §F.1; D283): new `crates/pin-core/src/origin.rs`, with no feature cfg and the module doc of §F.1.
+- [x] V1a.T3: origin core types (§5.2; §F.1; D283): new `crates/pin-core/src/origin.rs`, with no feature cfg and the module doc of §F.1.
   - `pub use crate::report::{ReasonClass, Skip};`.
   - `FileId(pub u32)`, `Site`, `DefId(pub u32)`, `Definition`, `Part`, `Composed` (`Default`) and `Leaf<'a>`, exactly as in §F.1.
   - `pub mod origin;` in lib.rs (alphabetical, after `oci`).

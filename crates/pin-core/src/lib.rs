@@ -12,6 +12,7 @@ pub mod keys;
 pub mod moved;
 pub mod net;
 pub mod oci;
+pub mod origin;
 pub mod plugin;
 pub mod policy;
 pub mod registry_host;
