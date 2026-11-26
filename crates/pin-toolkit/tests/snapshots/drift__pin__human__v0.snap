@@ -1,0 +1,2034 @@
+---
+source: crates/pin-toolkit/tests/drift.rs
+expression: text
+---
+=== full ===
+exit: 2
+--- stdout ---
+p1/.gitlab-ci.yml:1  gitlab-ci:image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+p1/.gitlab-ci.yml:3  gitlab-ci:image  pinned  ghcr.io/org/img:v1 -> ghcr.io/org/img:v1@sha256:2a108285b4dd2ebf122192bc49df9768fb7083d68456a58109f098a3e9cc6be8  # ghcr.io/org/img:v1
+p1/.gitlab-ci.yml:5  gitlab-ci:image  unresolved (library/mystery:1.0 not found)  mystery:1.0 -> -  # mystery:1.0
+p1/.gitlab-ci.yml:7  gitlab-ci:image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+p1/a/values.yaml:5  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:9  helm:values-image  pinned  nginx:1.20 -> nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343  # nginx:1.20
+p1/a/values.yaml:13  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:18  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:23  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:28  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:34  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p1/a/values.yaml:39  helm:values-image  pinned (tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn))  nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57  # nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p1/a/values.yaml:46  helm:values-image  pinned  docker.io/bitnami/nginx:1.25.3-debian-12-r0 -> docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d  # docker.io/bitnami/nginx:1.25.3-debian-12-r0
+p1/a/values.yaml:51  helm:values-image  pinned  ghcr.io/org/app:v1 -> ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489  # ghcr.io/org/app:v1
+p1/a/values.yaml:56  helm:values-image  pinned  quay.io/x/y:2 -> quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672  # quay.io/x/y:2
+p1/a/values.yaml:60  helm:values-image  pinned  nginx:1.2.3 -> nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe  # nginx:1.2.3
+p1/a/values.yaml:64  helm:values-image  pinned  nginx:1 -> nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e  # nginx:1
+p1/a/values.yaml:70  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p1/a/values.yaml:73  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p1/a/values.yaml:78  helm:values-image  skipped (templated)  nginx:{{ .Chart.AppVersion }} -> -  # nginx:{{ .Chart.AppVersion }}
+p1/a/values.yaml:82  helm:values-image  skipped (templated)  nginx:{{ .Chart.AppVersion }} -> -  # nginx:{{ .Chart.AppVersion }}
+p1/a/values.yaml:86  helm:values-image  skipped (templated)  {{ .Values.global.repo }}/x:1 -> -  # {{ .Values.global.repo }}/x:1
+p1/a/values.yaml:91  helm:values-image  skipped (unsupported digest key: imageDigest)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:96  helm:values-image  skipped (digest in tag and digest key)  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p1/a/values.yaml:101  helm:values-image  skipped (several digest keys)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:108  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p1/a/values.yaml:112  helm:values-image  pinned (tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn))  nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57  # nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p1/a/values.yaml:119  helm:values-image  pinned  quay.io/prometheus/alertmanager:v0.28.1 -> quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1  # quay.io/prometheus/alertmanager:v0.28.1
+p1/a/values.yaml:124  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:129  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:134  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:140  helm:values-image  ok  quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1 -> -  # quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+p1/a/values.yaml:146  helm:values-image  pinned (tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn))  quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1  # quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p1/a/values.yaml:151  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:156  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:161  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:166  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:168  helm:values-image  skipped (empty digest key in flow mapping)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:169  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:169  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:173  helm:values-image  skipped (block scalar)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:178  helm:values-image  skipped (multi-line scalar)  nginx:1. 25 -> -  # nginx:1. 25
+p1/a/values.yaml:183  helm:values-image  skipped (alias or tag)  nginx:!custom -> -  # nginx:!custom
+p1/a/values.yaml:188  helm:values-image  skipped (anchored value)  org/app:1.4.2 -> -  # org/app:1.4.2
+p1/a/values.yaml:192  helm:values-image  skipped (alias or tag)  org/worker:*v -> -  # org/worker:*v
+p1/a/values.yaml:199  helm:values-image  skipped (merge key)  x:1 -> -  # x:1
+p1/a/values.yaml:202  helm:values-image  skipped (merge key)  x:1 -> -  # x:1
+p1/a/values.yaml:205  helm:values-image  skipped (anchored value)  org/app:1 -> -  # org/app:1
+p1/a/values.yaml:210  helm:values-image  skipped (merge key)  org/worker -> -  # org/worker
+p1/a/values.yaml:213  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:228  helm:values-image  skipped (unparseable reference)  Not A Ref:1 -> -  # Not A Ref:1
+p1/a/values.yaml:234  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:239  helm:values-image  skipped (image map without repository key)  ingress-nginx/controller -> -  # ingress-nginx/controller
+p1/a/values.yaml:244  helm:values-image  skipped (image map without repository key)  ingress-nginx/default -> -  # ingress-nginx/default
+p1/b/ci.gitlab-ci.yml:1  gitlab-ci:image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+p1/b/ci.gitlab-ci.yml:3  gitlab-ci:image  pinned  ubuntu:24.04 -> ubuntu:24.04@sha256:ca8beb9b4f1c0bdf19aee0c1099d4f61387e12cf4ea93953da4884b58e1394db  # ubuntu:24.04
+p1/b/ci.gitlab-ci.yml:9  gitlab-ci:service  pinned  redis:7 -> redis:7@sha256:7cb373721361c0f69081d459007586bc0b715da5c94249fa55e92dec6c18260e  # redis:7
+p1/c/values.yaml:2  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/c/values.yaml:4  helm:values-image  pinned  "nginx:1.25" -> "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"  # nginx:1.25
+p1/c/values.yaml:5  helm:values-image  pinned  'ghcr.io/o/a:v1' -> 'ghcr.io/o/a:v1@sha256:71ab9fba32d5f2bc4a6c55c8eec569bb09cd7a288907f0d7960769724cae04c3'  # ghcr.io/o/a:v1
+p1/c/values.yaml:6  helm:values-image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+p1/c/values.yaml:8  helm:values-image  pinned  busybox:1.36 -> busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839  # busybox:1.36
+p1/c/values.yaml:9  helm:values-image  pinned  busybox:1.36 -> busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839  # busybox:1.36
+p1/c/values.yaml:10  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/c/values.yaml:10  helm:values-image  pinned  quay.io/x/y:2 -> quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672  # quay.io/x/y:2
+p1/c/values.yaml:11  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/c/values.yaml:13  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p1/c/values.yaml:15  helm:values-image  pinned (tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn))  nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57  # nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p1/c/values.yaml:17  helm:values-image  pinned  "busybox:1.36" -> "busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839"  # busybox:1.36
+p1/c/values.yaml:19  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p1/c/values.yaml:20  helm:values-image  skipped (no tag; the chart may supply it)  "nginx" -> -  # nginx
+p1/c/values.yaml:21  helm:values-image  skipped (no tag; the chart may supply it)  nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> -  # nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p1/c/values.yaml:22  helm:values-image  skipped (templated)  "{{ .Values.registry }}/nginx:1.25" -> -  # {{ .Values.registry }}/nginx:1.25
+p1/c/values.yaml:24  helm:values-image  skipped (block scalar)  nginx:1.25 -> -  # nginx:1.25
+p1/c/values.yaml:25  helm:values-image  skipped (multi-line scalar)  "nginx: -> -  # nginx: 1.25
+p1/c/values.yaml:30  helm:values-image  skipped (unparseable reference)  "Not A Ref" -> -  # Not A Ref
+p2/.gitlab-ci.yml:2  gitlab-ci:image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+p2/.gitlab-ci.yml:5  gitlab-ci:service  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+p2/.gitlab-ci.yml:7  gitlab-ci:image  pinned  nginx:stable -> nginx:stable@sha256:c319109e08e2468156853f93d79fa8b280cf82067032f2fbda395c8db8753b94  # nginx:stable
+p2/.gitlab-ci.yml:9  gitlab-ci:image  pinned  ghcr.io/org/img:v1 -> ghcr.io/org/img:v1@sha256:2a108285b4dd2ebf122192bc49df9768fb7083d68456a58109f098a3e9cc6be8  # ghcr.io/org/img:v1
+p2/values.yaml:5  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:9  helm:values-image  pinned  nginx:1.20 -> nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343  # nginx:1.20
+p2/values.yaml:13  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:18  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:23  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:28  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:34  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/values.yaml:39  helm:values-image  pinned (tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn))  nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57  # nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p2/values.yaml:46  helm:values-image  pinned  docker.io/bitnami/nginx:1.25.3-debian-12-r0 -> docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d  # docker.io/bitnami/nginx:1.25.3-debian-12-r0
+p2/values.yaml:51  helm:values-image  pinned  ghcr.io/org/app:v1 -> ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489  # ghcr.io/org/app:v1
+p2/values.yaml:56  helm:values-image  pinned  quay.io/x/y:2 -> quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672  # quay.io/x/y:2
+p2/values.yaml:60  helm:values-image  pinned  nginx:1.2.3 -> nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe  # nginx:1.2.3
+p2/values.yaml:64  helm:values-image  pinned  nginx:1 -> nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e  # nginx:1
+p2/values.yaml:70  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p2/values.yaml:73  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p2/values.yaml:78  helm:values-image  skipped (templated)  nginx:{{ .Chart.AppVersion }} -> -  # nginx:{{ .Chart.AppVersion }}
+p2/values.yaml:82  helm:values-image  skipped (templated)  nginx:{{ .Chart.AppVersion }} -> -  # nginx:{{ .Chart.AppVersion }}
+p2/values.yaml:86  helm:values-image  skipped (templated)  {{ .Values.global.repo }}/x:1 -> -  # {{ .Values.global.repo }}/x:1
+p2/values.yaml:91  helm:values-image  skipped (unsupported digest key: imageDigest)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:96  helm:values-image  skipped (digest in tag and digest key)  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/values.yaml:101  helm:values-image  skipped (several digest keys)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:108  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/values.yaml:112  helm:values-image  pinned (tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn))  nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57  # nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p2/values.yaml:119  helm:values-image  pinned  quay.io/prometheus/alertmanager:v0.28.1 -> quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1  # quay.io/prometheus/alertmanager:v0.28.1
+p2/values.yaml:124  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:129  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:134  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:140  helm:values-image  ok  quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1 -> -  # quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+p2/values.yaml:146  helm:values-image  pinned (tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn))  quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1  # quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p2/values.yaml:151  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:156  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:161  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:166  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:168  helm:values-image  skipped (empty digest key in flow mapping)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:169  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:169  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:173  helm:values-image  skipped (block scalar)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:178  helm:values-image  skipped (multi-line scalar)  nginx:1. 25 -> -  # nginx:1. 25
+p2/values.yaml:183  helm:values-image  skipped (alias or tag)  nginx:!custom -> -  # nginx:!custom
+p2/values.yaml:188  helm:values-image  skipped (anchored value)  org/app:1.4.2 -> -  # org/app:1.4.2
+p2/values.yaml:192  helm:values-image  skipped (alias or tag)  org/worker:*v -> -  # org/worker:*v
+p2/values.yaml:199  helm:values-image  skipped (merge key)  x:1 -> -  # x:1
+p2/values.yaml:202  helm:values-image  skipped (merge key)  x:1 -> -  # x:1
+p2/values.yaml:205  helm:values-image  skipped (anchored value)  org/app:1 -> -  # org/app:1
+p2/values.yaml:210  helm:values-image  skipped (merge key)  org/worker -> -  # org/worker
+p2/values.yaml:213  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:228  helm:values-image  skipped (unparseable reference)  Not A Ref:1 -> -  # Not A Ref:1
+p2/values.yaml:234  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:239  helm:values-image  skipped (image map without repository key)  ingress-nginx/controller -> -  # ingress-nginx/controller
+p2/values.yaml:244  helm:values-image  skipped (image map without repository key)  ingress-nginx/default -> -  # ingress-nginx/default
+p2/z/values.yaml:5  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:9  helm:values-image  ok  nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343 -> -  # nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343
+p2/z/values.yaml:13  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:18  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:23  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:28  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:34  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:39  helm:values-image  ok  nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57 -> -  # nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57
+p2/z/values.yaml:46  helm:values-image  ok  docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d -> -  # docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d
+p2/z/values.yaml:51  helm:values-image  ok  ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489 -> -  # ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489
+p2/z/values.yaml:56  helm:values-image  ok  quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672 -> -  # quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672
+p2/z/values.yaml:60  helm:values-image  ok  nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe -> -  # nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe
+p2/z/values.yaml:64  helm:values-image  ok  nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e -> -  # nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e
+p2/z/values.yaml:70  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p2/z/values.yaml:73  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p2/z/values.yaml:78  helm:values-image  skipped (templated)  nginx:{{ .Chart.AppVersion }} -> -  # nginx:{{ .Chart.AppVersion }}
+p2/z/values.yaml:82  helm:values-image  skipped (templated)  nginx:{{ .Chart.AppVersion }} -> -  # nginx:{{ .Chart.AppVersion }}
+p2/z/values.yaml:86  helm:values-image  skipped (templated)  {{ .Values.global.repo }}/x:1 -> -  # {{ .Values.global.repo }}/x:1
+p2/z/values.yaml:91  helm:values-image  skipped (unsupported digest key: imageDigest)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:96  helm:values-image  skipped (digest in tag and digest key)  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:101  helm:values-image  skipped (several digest keys)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:108  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:112  helm:values-image  ok  nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57 -> -  # nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57
+p2/z/values.yaml:119  helm:values-image  ok  quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1 -> -  # quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+p2/z/values.yaml:124  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:129  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:134  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:140  helm:values-image  ok  quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1 -> -  # quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+p2/z/values.yaml:146  helm:values-image  ok  quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1 -> -  # quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+p2/z/values.yaml:151  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:156  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:161  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:166  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:168  helm:values-image  skipped (empty digest key in flow mapping)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:169  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:169  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:173  helm:values-image  skipped (block scalar)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:178  helm:values-image  skipped (multi-line scalar)  nginx:1. 25 -> -  # nginx:1. 25
+p2/z/values.yaml:183  helm:values-image  skipped (alias or tag)  nginx:!custom -> -  # nginx:!custom
+p2/z/values.yaml:188  helm:values-image  skipped (anchored value)  org/app:1.4.2 -> -  # org/app:1.4.2
+p2/z/values.yaml:192  helm:values-image  skipped (alias or tag)  org/worker:*v -> -  # org/worker:*v
+p2/z/values.yaml:199  helm:values-image  skipped (merge key)  x:1 -> -  # x:1
+p2/z/values.yaml:202  helm:values-image  skipped (merge key)  x:1 -> -  # x:1
+p2/z/values.yaml:205  helm:values-image  skipped (anchored value)  org/app:1 -> -  # org/app:1
+p2/z/values.yaml:210  helm:values-image  skipped (merge key)  org/worker -> -  # org/worker
+p2/z/values.yaml:213  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:228  helm:values-image  skipped (unparseable reference)  Not A Ref:1 -> -  # Not A Ref:1
+p2/z/values.yaml:234  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:239  helm:values-image  skipped (image map without repository key)  ingress-nginx/controller -> -  # ingress-nginx/controller
+p2/z/values.yaml:244  helm:values-image  skipped (image map without repository key)  ingress-nginx/default -> -  # ingress-nginx/default
+pinned: 67, ok: 33, updated: 0, skipped: 79, unresolved: 1
+gitlab-ci: pinned: 10, ok: 0, updated: 0, skipped: 0, unresolved: 1
+helm: pinned: 57, ok: 33, updated: 0, skipped: 79, unresolved: 0
+project p1: pinned: 40, ok: 4, updated: 0, skipped: 31, unresolved: 1
+project p2: pinned: 27, ok: 29, updated: 0, skipped: 48, unresolved: 0
+
+--- stderr ---
+pin-toolkit: p1/d/broken.gitlab-ci.yml:2: invalid YAML: while parsing a node, did not find expected node content
+pin-toolkit: p1/e/bad.gitlab-ci.yml: stream did not contain valid UTF-8
+pin-toolkit: summary: 79 skipped, 1 unresolved, 7 warnings
+pin-toolkit: summary: error: 1 unresolved (a lookup or internal step failed): p1/.gitlab-ci.yml:5
+pin-toolkit: summary: policy: 79 skipped (the tool's rules leave this reference alone): p1/a/values.yaml:70, p1/a/values.yaml:73, p1/a/values.yaml:78, … +76 more
+pin-toolkit: warning: p1/a/values.yaml:39: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p1/a/values.yaml:112: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p1/a/values.yaml:146: tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p1/c/values.yaml:15: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/values.yaml:39: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/values.yaml:112: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/values.yaml:146: tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)
+
+--- files ---
+p1/.gitlab-ci.yml: changed
+image: alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+ghcr-job:
+  image: ghcr.io/org/img:v1@sha256:2a108285b4dd2ebf122192bc49df9768fb7083d68456a58109f098a3e9cc6be8
+missing-job:
+  image: mystery:1.0
+dup:
+  image: alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+
+p1/a/values.yaml: changed
+# Helm values: image maps (H3). Registries are the test fake's.
+# M1 tag form: double, plain and single quoted tags
+m1:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m2:
+  image:
+    repository: nginx
+    tag: "1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343"
+m3:
+  image:
+    repository: nginx
+    tag: '1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76'
+# M4-M6 an existing digest key is filled, the tag kept
+m4:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: "sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m5:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 # the chart renders it
+m6:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+# M7 current and moved digests
+m7a:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+m7b:
+  image:
+    repository: nginx
+    tag: "1.25.3"
+    digest: sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57
+# M8-M12 registry, host in the repository, version, tag before version
+m8:
+  image:
+    registry: docker.io
+    repository: bitnami/nginx
+    tag: "1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d"
+m9:
+  image:
+    registry: ghcr.io
+    repository: org/app
+    tag: "v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489"
+m10:
+  image:
+    registry: ""
+    repository: quay.io/x/y
+    tag: "2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672"
+m11:
+  image:
+    repository: nginx
+    version: "1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe"
+m12:
+  image:
+    repository: nginx
+    version: "2"
+    tag: "1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e"
+# M13 no tag: the chart may supply it
+m13a:
+  image:
+    repository: nginx
+m13b:
+  image:
+    repository: nginx
+    tag: ""
+# M14 templated tag, M21 templated repository
+m14a:
+  image:
+    repository: nginx
+    tag: "{{ .Chart.AppVersion }}"
+m14b:
+  image:
+    repository: nginx
+    tag: {{ .Chart.AppVersion }}
+m21:
+  image:
+    repository: "{{ .Values.global.repo }}/x"
+    tag: "1"
+# M16 imageDigest, M17 digest in the tag and in a key, several digest keys
+m16:
+  image:
+    repository: nginx
+    tag: "1.25"
+    imageDigest: ""
+m17a:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+    digest: ""
+m17b:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: ""
+    sha: ""
+# M18 a tag digest: current and moved
+m18a:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m18b:
+  image:
+    repository: nginx
+    tag: "1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57"
+# M16a-e the sha key (kube-prometheus-stack): bare hex
+alertmanager:
+  alertmanagerSpec:
+    image:
+      registry: quay.io
+      repository: prometheus/alertmanager
+      tag: v0.28.1
+      sha: "77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1"
+sha-null:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76" # filled in place
+sha-tilde:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+sha-single:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: '6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76'
+sha-current:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: v0.28.1
+    sha: 77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+sha-moved:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: v0.28.1
+    sha: "77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1"
+sha-prefixed:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+sha-upper:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: 6305EF9247C1E21375341E54584B8FE9E93874E1C8D63C8A353959E780D3FD76
+sha-short:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: abc
+# M20 flow mappings, M20b an empty flow digest
+flow:
+  image: {repository: nginx, tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"}
+  sidecar:
+    image: {repository: nginx, tag: "1.25", digest: }
+  both: {image: {repository: nginx, tag: '1.25', digest: "sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"}, sidecarImage: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76}
+# M22 block and multi-line fields, M23 alias or tag
+m22a:
+  image:
+    repository: nginx
+    tag: |
+      1.25
+m22b:
+  image:
+    repository: nginx
+    tag: "1.
+      25"
+m23:
+  image:
+    repository: nginx
+    tag: !custom 1
+# M23b an anchored tag with an alias, M23c merge keys, an anchored image map
+app:
+  image:
+    repository: org/app
+    tag: &v "1.4.2"
+worker:
+  image:
+    repository: org/worker
+    tag: *v
+bases:
+  registry: &base {registry: quay.io}
+merged:
+  image:
+    <<: *base
+    repository: x
+    tag: "1"
+merged-flow:
+  image: {<<: {registry: ghcr.io}, repository: x, tag: "1"}
+anchored:
+  image: &img
+    repository: org/app
+    tag: "1"
+inheriting:
+  image:
+    <<: *img
+    repository: org/worker
+free:
+  image:
+    repository: nginx
+    tag: &t "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+# M24 not an image key, M25 empty repository, M26 unparseable, M27 global registry
+foo:
+  repository: nginx
+  tag: "1"
+images:
+  repository: nginx
+  tag: "1"
+m25:
+  image:
+    repository: ""
+    tag: "1"
+m26:
+  image:
+    repository: "Not A Ref"
+    tag: "1"
+# M27: a top-level global.imageRegistry skips every map without its own
+# registry (T20 L2), so it is tested in values.rs and plugin.rs, not here
+m27:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+# S21 ingress-nginx: the image key is a repository, the registry lives elsewhere
+controller:
+  image:
+    image: ingress-nginx/controller
+    tag: "v1.15.1"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+defaultBackend:
+  image:
+    image: ingress-nginx/default
+    tag: "v1"
+
+p1/b/ci.gitlab-ci.yml: changed
+image: &img alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+.base: &base
+  image: ubuntu:24.04@sha256:ca8beb9b4f1c0bdf19aee0c1099d4f61387e12cf4ea93953da4884b58e1394db
+job:
+  <<: *base
+  image: *img
+other:
+  services:
+    - &redis redis:7@sha256:7cb373721361c0f69081d459007586bc0b715da5c94249fa55e92dec6c18260e
+    - *redis
+
+p1/c/values.yaml: changed
+# Helm values: image strings (H2). Registries are the test fake's.
+image: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+web:
+  image: "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+  sidecarImage: 'ghcr.io/o/a:v1@sha256:71ab9fba32d5f2bc4a6c55c8eec569bb09cd7a288907f0d7960769724cae04c3'
+  baseimage: alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313 # keep this comment
+  initContainers:
+    - image: busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839
+    - Image: busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839
+  flow: {image: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76, sidecarImage: quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672}
+  IMAGE: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+current:
+  image: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+moved:
+  image: nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57
+defs:
+  baseImage: &ref "busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839"
+skipped:
+  image: nginx
+  sidecarImage: "nginx"
+  initImage: nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  tmplImage: "{{ .Values.registry }}/nginx:1.25"
+  blockImage: |
+    nginx:1.25
+  multiImage: "nginx:
+    1.25"
+  nullImage:
+  emptyImage: ""
+  tildeImage: ~
+  badImage: "Not A Ref"
+  aliasImage: *ref
+not-images:
+  images: nginx:1.25
+  imageName: nginx:1.25
+  imagePullPolicy: Always
+  ïmage: nginx:1.25
+
+p1/d/broken.gitlab-ci.yml: unchanged
+p1/e/bad.gitlab-ci.yml: unchanged
+p2/.gitlab-ci.yml: changed
+build:
+  image: alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+sidecars:
+  services:
+    - alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+plain:
+  image: nginx:stable@sha256:c319109e08e2468156853f93d79fa8b280cf82067032f2fbda395c8db8753b94
+external:
+  image: ghcr.io/org/img:v1@sha256:2a108285b4dd2ebf122192bc49df9768fb7083d68456a58109f098a3e9cc6be8
+
+p2/values.yaml: changed
+# Helm values: image maps (H3). Registries are the test fake's.
+# M1 tag form: double, plain and single quoted tags
+m1:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m2:
+  image:
+    repository: nginx
+    tag: "1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343"
+m3:
+  image:
+    repository: nginx
+    tag: '1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76'
+# M4-M6 an existing digest key is filled, the tag kept
+m4:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: "sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m5:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 # the chart renders it
+m6:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+# M7 current and moved digests
+m7a:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+m7b:
+  image:
+    repository: nginx
+    tag: "1.25.3"
+    digest: sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57
+# M8-M12 registry, host in the repository, version, tag before version
+m8:
+  image:
+    registry: docker.io
+    repository: bitnami/nginx
+    tag: "1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d"
+m9:
+  image:
+    registry: ghcr.io
+    repository: org/app
+    tag: "v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489"
+m10:
+  image:
+    registry: ""
+    repository: quay.io/x/y
+    tag: "2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672"
+m11:
+  image:
+    repository: nginx
+    version: "1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe"
+m12:
+  image:
+    repository: nginx
+    version: "2"
+    tag: "1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e"
+# M13 no tag: the chart may supply it
+m13a:
+  image:
+    repository: nginx
+m13b:
+  image:
+    repository: nginx
+    tag: ""
+# M14 templated tag, M21 templated repository
+m14a:
+  image:
+    repository: nginx
+    tag: "{{ .Chart.AppVersion }}"
+m14b:
+  image:
+    repository: nginx
+    tag: {{ .Chart.AppVersion }}
+m21:
+  image:
+    repository: "{{ .Values.global.repo }}/x"
+    tag: "1"
+# M16 imageDigest, M17 digest in the tag and in a key, several digest keys
+m16:
+  image:
+    repository: nginx
+    tag: "1.25"
+    imageDigest: ""
+m17a:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+    digest: ""
+m17b:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: ""
+    sha: ""
+# M18 a tag digest: current and moved
+m18a:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m18b:
+  image:
+    repository: nginx
+    tag: "1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57"
+# M16a-e the sha key (kube-prometheus-stack): bare hex
+alertmanager:
+  alertmanagerSpec:
+    image:
+      registry: quay.io
+      repository: prometheus/alertmanager
+      tag: v0.28.1
+      sha: "77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1"
+sha-null:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76" # filled in place
+sha-tilde:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+sha-single:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: '6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76'
+sha-current:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: v0.28.1
+    sha: 77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+sha-moved:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: v0.28.1
+    sha: "77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1"
+sha-prefixed:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+sha-upper:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: 6305EF9247C1E21375341E54584B8FE9E93874E1C8D63C8A353959E780D3FD76
+sha-short:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: abc
+# M20 flow mappings, M20b an empty flow digest
+flow:
+  image: {repository: nginx, tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"}
+  sidecar:
+    image: {repository: nginx, tag: "1.25", digest: }
+  both: {image: {repository: nginx, tag: '1.25', digest: "sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"}, sidecarImage: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76}
+# M22 block and multi-line fields, M23 alias or tag
+m22a:
+  image:
+    repository: nginx
+    tag: |
+      1.25
+m22b:
+  image:
+    repository: nginx
+    tag: "1.
+      25"
+m23:
+  image:
+    repository: nginx
+    tag: !custom 1
+# M23b an anchored tag with an alias, M23c merge keys, an anchored image map
+app:
+  image:
+    repository: org/app
+    tag: &v "1.4.2"
+worker:
+  image:
+    repository: org/worker
+    tag: *v
+bases:
+  registry: &base {registry: quay.io}
+merged:
+  image:
+    <<: *base
+    repository: x
+    tag: "1"
+merged-flow:
+  image: {<<: {registry: ghcr.io}, repository: x, tag: "1"}
+anchored:
+  image: &img
+    repository: org/app
+    tag: "1"
+inheriting:
+  image:
+    <<: *img
+    repository: org/worker
+free:
+  image:
+    repository: nginx
+    tag: &t "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+# M24 not an image key, M25 empty repository, M26 unparseable, M27 global registry
+foo:
+  repository: nginx
+  tag: "1"
+images:
+  repository: nginx
+  tag: "1"
+m25:
+  image:
+    repository: ""
+    tag: "1"
+m26:
+  image:
+    repository: "Not A Ref"
+    tag: "1"
+# M27: a top-level global.imageRegistry skips every map without its own
+# registry (T20 L2), so it is tested in values.rs and plugin.rs, not here
+m27:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+# S21 ingress-nginx: the image key is a repository, the registry lives elsewhere
+controller:
+  image:
+    image: ingress-nginx/controller
+    tag: "v1.15.1"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+defaultBackend:
+  image:
+    image: ingress-nginx/default
+    tag: "v1"
+
+p2/z/values.yaml: changed
+# Helm values: image maps (H3). Registries are the test fake's.
+# M1 tag form: double, plain and single quoted tags
+m1:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m2:
+  image:
+    repository: nginx
+    tag: "1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343"
+m3:
+  image:
+    repository: nginx
+    tag: '1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76'
+# M4-M6 an existing digest key is filled, the tag kept
+m4:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: "sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m5:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 # the chart renders it
+m6:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+# M7 current and moved digests
+m7a:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+m7b:
+  image:
+    repository: nginx
+    tag: "1.25.3"
+    digest: sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57
+# M8-M12 registry, host in the repository, version, tag before version
+m8:
+  image:
+    registry: docker.io
+    repository: bitnami/nginx
+    tag: "1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d"
+m9:
+  image:
+    registry: ghcr.io
+    repository: org/app
+    tag: "v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489"
+m10:
+  image:
+    registry: ""
+    repository: quay.io/x/y
+    tag: "2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672"
+m11:
+  image:
+    repository: nginx
+    version: "1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe"
+m12:
+  image:
+    repository: nginx
+    version: "2"
+    tag: "1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e"
+# M13 no tag: the chart may supply it
+m13a:
+  image:
+    repository: nginx
+m13b:
+  image:
+    repository: nginx
+    tag: ""
+# M14 templated tag, M21 templated repository
+m14a:
+  image:
+    repository: nginx
+    tag: "{{ .Chart.AppVersion }}"
+m14b:
+  image:
+    repository: nginx
+    tag: {{ .Chart.AppVersion }}
+m21:
+  image:
+    repository: "{{ .Values.global.repo }}/x"
+    tag: "1"
+# M16 imageDigest, M17 digest in the tag and in a key, several digest keys
+m16:
+  image:
+    repository: nginx
+    tag: "1.25"
+    imageDigest: ""
+m17a:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+    digest: ""
+m17b:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: ""
+    sha: ""
+# M18 a tag digest: current and moved
+m18a:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m18b:
+  image:
+    repository: nginx
+    tag: "1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57"
+# M16a-e the sha key (kube-prometheus-stack): bare hex
+alertmanager:
+  alertmanagerSpec:
+    image:
+      registry: quay.io
+      repository: prometheus/alertmanager
+      tag: v0.28.1
+      sha: "77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1"
+sha-null:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76" # filled in place
+sha-tilde:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+sha-single:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: '6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76'
+sha-current:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: v0.28.1
+    sha: 77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+sha-moved:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: v0.28.1
+    sha: "77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1"
+sha-prefixed:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+sha-upper:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: 6305EF9247C1E21375341E54584B8FE9E93874E1C8D63C8A353959E780D3FD76
+sha-short:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: abc
+# M20 flow mappings, M20b an empty flow digest
+flow:
+  image: {repository: nginx, tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"}
+  sidecar:
+    image: {repository: nginx, tag: "1.25", digest: }
+  both: {image: {repository: nginx, tag: '1.25', digest: "sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"}, sidecarImage: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76}
+# M22 block and multi-line fields, M23 alias or tag
+m22a:
+  image:
+    repository: nginx
+    tag: |
+      1.25
+m22b:
+  image:
+    repository: nginx
+    tag: "1.
+      25"
+m23:
+  image:
+    repository: nginx
+    tag: !custom 1
+# M23b an anchored tag with an alias, M23c merge keys, an anchored image map
+app:
+  image:
+    repository: org/app
+    tag: &v "1.4.2"
+worker:
+  image:
+    repository: org/worker
+    tag: *v
+bases:
+  registry: &base {registry: quay.io}
+merged:
+  image:
+    <<: *base
+    repository: x
+    tag: "1"
+merged-flow:
+  image: {<<: {registry: ghcr.io}, repository: x, tag: "1"}
+anchored:
+  image: &img
+    repository: org/app
+    tag: "1"
+inheriting:
+  image:
+    <<: *img
+    repository: org/worker
+free:
+  image:
+    repository: nginx
+    tag: &t "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+# M24 not an image key, M25 empty repository, M26 unparseable, M27 global registry
+foo:
+  repository: nginx
+  tag: "1"
+images:
+  repository: nginx
+  tag: "1"
+m25:
+  image:
+    repository: ""
+    tag: "1"
+m26:
+  image:
+    repository: "Not A Ref"
+    tag: "1"
+# M27: a top-level global.imageRegistry skips every map without its own
+# registry (T20 L2), so it is tested in values.rs and plugin.rs, not here
+m27:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+# S21 ingress-nginx: the image key is a repository, the registry lives elsewhere
+controller:
+  image:
+    image: ingress-nginx/controller
+    tag: "v1.15.1"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+defaultBackend:
+  image:
+    image: ingress-nginx/default
+    tag: "v1"
+
+
+=== clean ===
+exit: 1
+--- stdout ---
+p1/.gitlab-ci.yml:1  gitlab-ci:image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+p1/.gitlab-ci.yml:3  gitlab-ci:image  pinned  ghcr.io/org/img:v1 -> ghcr.io/org/img:v1@sha256:2a108285b4dd2ebf122192bc49df9768fb7083d68456a58109f098a3e9cc6be8  # ghcr.io/org/img:v1
+p1/.gitlab-ci.yml:5  gitlab-ci:image  unresolved (library/mystery:1.0 not found)  mystery:1.0 -> -  # mystery:1.0
+p1/.gitlab-ci.yml:7  gitlab-ci:image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+p1/a/values.yaml:5  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:9  helm:values-image  pinned  nginx:1.20 -> nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343  # nginx:1.20
+p1/a/values.yaml:13  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:18  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:23  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:28  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:34  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p1/a/values.yaml:39  helm:values-image  pinned (tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn))  nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57  # nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p1/a/values.yaml:46  helm:values-image  pinned  docker.io/bitnami/nginx:1.25.3-debian-12-r0 -> docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d  # docker.io/bitnami/nginx:1.25.3-debian-12-r0
+p1/a/values.yaml:51  helm:values-image  pinned  ghcr.io/org/app:v1 -> ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489  # ghcr.io/org/app:v1
+p1/a/values.yaml:56  helm:values-image  pinned  quay.io/x/y:2 -> quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672  # quay.io/x/y:2
+p1/a/values.yaml:60  helm:values-image  pinned  nginx:1.2.3 -> nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe  # nginx:1.2.3
+p1/a/values.yaml:64  helm:values-image  pinned  nginx:1 -> nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e  # nginx:1
+p1/a/values.yaml:70  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p1/a/values.yaml:73  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p1/a/values.yaml:78  helm:values-image  skipped (templated)  nginx:{{ .Chart.AppVersion }} -> -  # nginx:{{ .Chart.AppVersion }}
+p1/a/values.yaml:82  helm:values-image  skipped (templated)  nginx:{{ .Chart.AppVersion }} -> -  # nginx:{{ .Chart.AppVersion }}
+p1/a/values.yaml:86  helm:values-image  skipped (templated)  {{ .Values.global.repo }}/x:1 -> -  # {{ .Values.global.repo }}/x:1
+p1/a/values.yaml:91  helm:values-image  skipped (unsupported digest key: imageDigest)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:96  helm:values-image  skipped (digest in tag and digest key)  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p1/a/values.yaml:101  helm:values-image  skipped (several digest keys)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:108  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p1/a/values.yaml:112  helm:values-image  pinned (tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn))  nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57  # nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p1/a/values.yaml:119  helm:values-image  pinned  quay.io/prometheus/alertmanager:v0.28.1 -> quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1  # quay.io/prometheus/alertmanager:v0.28.1
+p1/a/values.yaml:124  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:129  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:134  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:140  helm:values-image  ok  quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1 -> -  # quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+p1/a/values.yaml:146  helm:values-image  pinned (tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn))  quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1  # quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p1/a/values.yaml:151  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:156  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:161  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:166  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:168  helm:values-image  skipped (empty digest key in flow mapping)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:169  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:169  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:173  helm:values-image  skipped (block scalar)  nginx:1.25 -> -  # nginx:1.25
+p1/a/values.yaml:178  helm:values-image  skipped (multi-line scalar)  nginx:1. 25 -> -  # nginx:1. 25
+p1/a/values.yaml:183  helm:values-image  skipped (alias or tag)  nginx:!custom -> -  # nginx:!custom
+p1/a/values.yaml:188  helm:values-image  skipped (anchored value)  org/app:1.4.2 -> -  # org/app:1.4.2
+p1/a/values.yaml:192  helm:values-image  skipped (alias or tag)  org/worker:*v -> -  # org/worker:*v
+p1/a/values.yaml:199  helm:values-image  skipped (merge key)  x:1 -> -  # x:1
+p1/a/values.yaml:202  helm:values-image  skipped (merge key)  x:1 -> -  # x:1
+p1/a/values.yaml:205  helm:values-image  skipped (anchored value)  org/app:1 -> -  # org/app:1
+p1/a/values.yaml:210  helm:values-image  skipped (merge key)  org/worker -> -  # org/worker
+p1/a/values.yaml:213  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:228  helm:values-image  skipped (unparseable reference)  Not A Ref:1 -> -  # Not A Ref:1
+p1/a/values.yaml:234  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/a/values.yaml:239  helm:values-image  skipped (image map without repository key)  ingress-nginx/controller -> -  # ingress-nginx/controller
+p1/a/values.yaml:244  helm:values-image  skipped (image map without repository key)  ingress-nginx/default -> -  # ingress-nginx/default
+p1/b/ci.gitlab-ci.yml:1  gitlab-ci:image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+p1/b/ci.gitlab-ci.yml:3  gitlab-ci:image  pinned  ubuntu:24.04 -> ubuntu:24.04@sha256:ca8beb9b4f1c0bdf19aee0c1099d4f61387e12cf4ea93953da4884b58e1394db  # ubuntu:24.04
+p1/b/ci.gitlab-ci.yml:9  gitlab-ci:service  pinned  redis:7 -> redis:7@sha256:7cb373721361c0f69081d459007586bc0b715da5c94249fa55e92dec6c18260e  # redis:7
+p1/c/values.yaml:2  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/c/values.yaml:4  helm:values-image  pinned  "nginx:1.25" -> "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"  # nginx:1.25
+p1/c/values.yaml:5  helm:values-image  pinned  'ghcr.io/o/a:v1' -> 'ghcr.io/o/a:v1@sha256:71ab9fba32d5f2bc4a6c55c8eec569bb09cd7a288907f0d7960769724cae04c3'  # ghcr.io/o/a:v1
+p1/c/values.yaml:6  helm:values-image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+p1/c/values.yaml:8  helm:values-image  pinned  busybox:1.36 -> busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839  # busybox:1.36
+p1/c/values.yaml:9  helm:values-image  pinned  busybox:1.36 -> busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839  # busybox:1.36
+p1/c/values.yaml:10  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/c/values.yaml:10  helm:values-image  pinned  quay.io/x/y:2 -> quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672  # quay.io/x/y:2
+p1/c/values.yaml:11  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p1/c/values.yaml:13  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p1/c/values.yaml:15  helm:values-image  pinned (tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn))  nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57  # nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p1/c/values.yaml:17  helm:values-image  pinned  "busybox:1.36" -> "busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839"  # busybox:1.36
+p1/c/values.yaml:19  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p1/c/values.yaml:20  helm:values-image  skipped (no tag; the chart may supply it)  "nginx" -> -  # nginx
+p1/c/values.yaml:21  helm:values-image  skipped (no tag; the chart may supply it)  nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> -  # nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p1/c/values.yaml:22  helm:values-image  skipped (templated)  "{{ .Values.registry }}/nginx:1.25" -> -  # {{ .Values.registry }}/nginx:1.25
+p1/c/values.yaml:24  helm:values-image  skipped (block scalar)  nginx:1.25 -> -  # nginx:1.25
+p1/c/values.yaml:25  helm:values-image  skipped (multi-line scalar)  "nginx: -> -  # nginx: 1.25
+p1/c/values.yaml:30  helm:values-image  skipped (unparseable reference)  "Not A Ref" -> -  # Not A Ref
+p2/.gitlab-ci.yml:2  gitlab-ci:image  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+p2/.gitlab-ci.yml:5  gitlab-ci:service  pinned  alpine:3.20 -> alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313  # alpine:3.20
+p2/.gitlab-ci.yml:7  gitlab-ci:image  pinned  nginx:stable -> nginx:stable@sha256:c319109e08e2468156853f93d79fa8b280cf82067032f2fbda395c8db8753b94  # nginx:stable
+p2/.gitlab-ci.yml:9  gitlab-ci:image  pinned  ghcr.io/org/img:v1 -> ghcr.io/org/img:v1@sha256:2a108285b4dd2ebf122192bc49df9768fb7083d68456a58109f098a3e9cc6be8  # ghcr.io/org/img:v1
+p2/values.yaml:5  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:9  helm:values-image  pinned  nginx:1.20 -> nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343  # nginx:1.20
+p2/values.yaml:13  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:18  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:23  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:28  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:34  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/values.yaml:39  helm:values-image  pinned (tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn))  nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57  # nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p2/values.yaml:46  helm:values-image  pinned  docker.io/bitnami/nginx:1.25.3-debian-12-r0 -> docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d  # docker.io/bitnami/nginx:1.25.3-debian-12-r0
+p2/values.yaml:51  helm:values-image  pinned  ghcr.io/org/app:v1 -> ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489  # ghcr.io/org/app:v1
+p2/values.yaml:56  helm:values-image  pinned  quay.io/x/y:2 -> quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672  # quay.io/x/y:2
+p2/values.yaml:60  helm:values-image  pinned  nginx:1.2.3 -> nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe  # nginx:1.2.3
+p2/values.yaml:64  helm:values-image  pinned  nginx:1 -> nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e  # nginx:1
+p2/values.yaml:70  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p2/values.yaml:73  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p2/values.yaml:78  helm:values-image  skipped (templated)  nginx:{{ .Chart.AppVersion }} -> -  # nginx:{{ .Chart.AppVersion }}
+p2/values.yaml:82  helm:values-image  skipped (templated)  nginx:{{ .Chart.AppVersion }} -> -  # nginx:{{ .Chart.AppVersion }}
+p2/values.yaml:86  helm:values-image  skipped (templated)  {{ .Values.global.repo }}/x:1 -> -  # {{ .Values.global.repo }}/x:1
+p2/values.yaml:91  helm:values-image  skipped (unsupported digest key: imageDigest)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:96  helm:values-image  skipped (digest in tag and digest key)  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/values.yaml:101  helm:values-image  skipped (several digest keys)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:108  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/values.yaml:112  helm:values-image  pinned (tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn))  nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57  # nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p2/values.yaml:119  helm:values-image  pinned  quay.io/prometheus/alertmanager:v0.28.1 -> quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1  # quay.io/prometheus/alertmanager:v0.28.1
+p2/values.yaml:124  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:129  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:134  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:140  helm:values-image  ok  quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1 -> -  # quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+p2/values.yaml:146  helm:values-image  pinned (tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn))  quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000 -> quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1  # quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000
+p2/values.yaml:151  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:156  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:161  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:166  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:168  helm:values-image  skipped (empty digest key in flow mapping)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:169  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:169  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:173  helm:values-image  skipped (block scalar)  nginx:1.25 -> -  # nginx:1.25
+p2/values.yaml:178  helm:values-image  skipped (multi-line scalar)  nginx:1. 25 -> -  # nginx:1. 25
+p2/values.yaml:183  helm:values-image  skipped (alias or tag)  nginx:!custom -> -  # nginx:!custom
+p2/values.yaml:188  helm:values-image  skipped (anchored value)  org/app:1.4.2 -> -  # org/app:1.4.2
+p2/values.yaml:192  helm:values-image  skipped (alias or tag)  org/worker:*v -> -  # org/worker:*v
+p2/values.yaml:199  helm:values-image  skipped (merge key)  x:1 -> -  # x:1
+p2/values.yaml:202  helm:values-image  skipped (merge key)  x:1 -> -  # x:1
+p2/values.yaml:205  helm:values-image  skipped (anchored value)  org/app:1 -> -  # org/app:1
+p2/values.yaml:210  helm:values-image  skipped (merge key)  org/worker -> -  # org/worker
+p2/values.yaml:213  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:228  helm:values-image  skipped (unparseable reference)  Not A Ref:1 -> -  # Not A Ref:1
+p2/values.yaml:234  helm:values-image  pinned  nginx:1.25 -> nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76  # nginx:1.25
+p2/values.yaml:239  helm:values-image  skipped (image map without repository key)  ingress-nginx/controller -> -  # ingress-nginx/controller
+p2/values.yaml:244  helm:values-image  skipped (image map without repository key)  ingress-nginx/default -> -  # ingress-nginx/default
+p2/z/values.yaml:5  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:9  helm:values-image  ok  nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343 -> -  # nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343
+p2/z/values.yaml:13  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:18  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:23  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:28  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:34  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:39  helm:values-image  ok  nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57 -> -  # nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57
+p2/z/values.yaml:46  helm:values-image  ok  docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d -> -  # docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d
+p2/z/values.yaml:51  helm:values-image  ok  ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489 -> -  # ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489
+p2/z/values.yaml:56  helm:values-image  ok  quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672 -> -  # quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672
+p2/z/values.yaml:60  helm:values-image  ok  nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe -> -  # nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe
+p2/z/values.yaml:64  helm:values-image  ok  nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e -> -  # nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e
+p2/z/values.yaml:70  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p2/z/values.yaml:73  helm:values-image  skipped (no tag; the chart may supply it)  nginx -> -  # nginx
+p2/z/values.yaml:78  helm:values-image  skipped (templated)  nginx:{{ .Chart.AppVersion }} -> -  # nginx:{{ .Chart.AppVersion }}
+p2/z/values.yaml:82  helm:values-image  skipped (templated)  nginx:{{ .Chart.AppVersion }} -> -  # nginx:{{ .Chart.AppVersion }}
+p2/z/values.yaml:86  helm:values-image  skipped (templated)  {{ .Values.global.repo }}/x:1 -> -  # {{ .Values.global.repo }}/x:1
+p2/z/values.yaml:91  helm:values-image  skipped (unsupported digest key: imageDigest)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:96  helm:values-image  skipped (digest in tag and digest key)  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:101  helm:values-image  skipped (several digest keys)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:108  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:112  helm:values-image  ok  nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57 -> -  # nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57
+p2/z/values.yaml:119  helm:values-image  ok  quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1 -> -  # quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+p2/z/values.yaml:124  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:129  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:134  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:140  helm:values-image  ok  quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1 -> -  # quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+p2/z/values.yaml:146  helm:values-image  ok  quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1 -> -  # quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+p2/z/values.yaml:151  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:156  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:161  helm:values-image  skipped (sha is not 64 lowercase hex)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:166  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:168  helm:values-image  skipped (empty digest key in flow mapping)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:169  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:169  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:173  helm:values-image  skipped (block scalar)  nginx:1.25 -> -  # nginx:1.25
+p2/z/values.yaml:178  helm:values-image  skipped (multi-line scalar)  nginx:1. 25 -> -  # nginx:1. 25
+p2/z/values.yaml:183  helm:values-image  skipped (alias or tag)  nginx:!custom -> -  # nginx:!custom
+p2/z/values.yaml:188  helm:values-image  skipped (anchored value)  org/app:1.4.2 -> -  # org/app:1.4.2
+p2/z/values.yaml:192  helm:values-image  skipped (alias or tag)  org/worker:*v -> -  # org/worker:*v
+p2/z/values.yaml:199  helm:values-image  skipped (merge key)  x:1 -> -  # x:1
+p2/z/values.yaml:202  helm:values-image  skipped (merge key)  x:1 -> -  # x:1
+p2/z/values.yaml:205  helm:values-image  skipped (anchored value)  org/app:1 -> -  # org/app:1
+p2/z/values.yaml:210  helm:values-image  skipped (merge key)  org/worker -> -  # org/worker
+p2/z/values.yaml:213  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:228  helm:values-image  skipped (unparseable reference)  Not A Ref:1 -> -  # Not A Ref:1
+p2/z/values.yaml:234  helm:values-image  ok  nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 -> -  # nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+p2/z/values.yaml:239  helm:values-image  skipped (image map without repository key)  ingress-nginx/controller -> -  # ingress-nginx/controller
+p2/z/values.yaml:244  helm:values-image  skipped (image map without repository key)  ingress-nginx/default -> -  # ingress-nginx/default
+pinned: 67, ok: 33, updated: 0, skipped: 79, unresolved: 1
+gitlab-ci: pinned: 10, ok: 0, updated: 0, skipped: 0, unresolved: 1
+helm: pinned: 57, ok: 33, updated: 0, skipped: 79, unresolved: 0
+project p1: pinned: 40, ok: 4, updated: 0, skipped: 31, unresolved: 1
+project p2: pinned: 27, ok: 29, updated: 0, skipped: 48, unresolved: 0
+
+--- stderr ---
+pin-toolkit: summary: 79 skipped, 1 unresolved, 7 warnings
+pin-toolkit: summary: error: 1 unresolved (a lookup or internal step failed): p1/.gitlab-ci.yml:5
+pin-toolkit: summary: policy: 79 skipped (the tool's rules leave this reference alone): p1/a/values.yaml:70, p1/a/values.yaml:73, p1/a/values.yaml:78, … +76 more
+pin-toolkit: warning: p1/a/values.yaml:39: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p1/a/values.yaml:112: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p1/a/values.yaml:146: tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p1/c/values.yaml:15: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/values.yaml:39: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/values.yaml:112: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/values.yaml:146: tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)
+
+--- files ---
+p1/.gitlab-ci.yml: changed
+image: alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+ghcr-job:
+  image: ghcr.io/org/img:v1@sha256:2a108285b4dd2ebf122192bc49df9768fb7083d68456a58109f098a3e9cc6be8
+missing-job:
+  image: mystery:1.0
+dup:
+  image: alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+
+p1/a/values.yaml: changed
+# Helm values: image maps (H3). Registries are the test fake's.
+# M1 tag form: double, plain and single quoted tags
+m1:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m2:
+  image:
+    repository: nginx
+    tag: "1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343"
+m3:
+  image:
+    repository: nginx
+    tag: '1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76'
+# M4-M6 an existing digest key is filled, the tag kept
+m4:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: "sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m5:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 # the chart renders it
+m6:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+# M7 current and moved digests
+m7a:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+m7b:
+  image:
+    repository: nginx
+    tag: "1.25.3"
+    digest: sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57
+# M8-M12 registry, host in the repository, version, tag before version
+m8:
+  image:
+    registry: docker.io
+    repository: bitnami/nginx
+    tag: "1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d"
+m9:
+  image:
+    registry: ghcr.io
+    repository: org/app
+    tag: "v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489"
+m10:
+  image:
+    registry: ""
+    repository: quay.io/x/y
+    tag: "2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672"
+m11:
+  image:
+    repository: nginx
+    version: "1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe"
+m12:
+  image:
+    repository: nginx
+    version: "2"
+    tag: "1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e"
+# M13 no tag: the chart may supply it
+m13a:
+  image:
+    repository: nginx
+m13b:
+  image:
+    repository: nginx
+    tag: ""
+# M14 templated tag, M21 templated repository
+m14a:
+  image:
+    repository: nginx
+    tag: "{{ .Chart.AppVersion }}"
+m14b:
+  image:
+    repository: nginx
+    tag: {{ .Chart.AppVersion }}
+m21:
+  image:
+    repository: "{{ .Values.global.repo }}/x"
+    tag: "1"
+# M16 imageDigest, M17 digest in the tag and in a key, several digest keys
+m16:
+  image:
+    repository: nginx
+    tag: "1.25"
+    imageDigest: ""
+m17a:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+    digest: ""
+m17b:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: ""
+    sha: ""
+# M18 a tag digest: current and moved
+m18a:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m18b:
+  image:
+    repository: nginx
+    tag: "1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57"
+# M16a-e the sha key (kube-prometheus-stack): bare hex
+alertmanager:
+  alertmanagerSpec:
+    image:
+      registry: quay.io
+      repository: prometheus/alertmanager
+      tag: v0.28.1
+      sha: "77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1"
+sha-null:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76" # filled in place
+sha-tilde:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+sha-single:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: '6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76'
+sha-current:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: v0.28.1
+    sha: 77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+sha-moved:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: v0.28.1
+    sha: "77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1"
+sha-prefixed:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+sha-upper:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: 6305EF9247C1E21375341E54584B8FE9E93874E1C8D63C8A353959E780D3FD76
+sha-short:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: abc
+# M20 flow mappings, M20b an empty flow digest
+flow:
+  image: {repository: nginx, tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"}
+  sidecar:
+    image: {repository: nginx, tag: "1.25", digest: }
+  both: {image: {repository: nginx, tag: '1.25', digest: "sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"}, sidecarImage: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76}
+# M22 block and multi-line fields, M23 alias or tag
+m22a:
+  image:
+    repository: nginx
+    tag: |
+      1.25
+m22b:
+  image:
+    repository: nginx
+    tag: "1.
+      25"
+m23:
+  image:
+    repository: nginx
+    tag: !custom 1
+# M23b an anchored tag with an alias, M23c merge keys, an anchored image map
+app:
+  image:
+    repository: org/app
+    tag: &v "1.4.2"
+worker:
+  image:
+    repository: org/worker
+    tag: *v
+bases:
+  registry: &base {registry: quay.io}
+merged:
+  image:
+    <<: *base
+    repository: x
+    tag: "1"
+merged-flow:
+  image: {<<: {registry: ghcr.io}, repository: x, tag: "1"}
+anchored:
+  image: &img
+    repository: org/app
+    tag: "1"
+inheriting:
+  image:
+    <<: *img
+    repository: org/worker
+free:
+  image:
+    repository: nginx
+    tag: &t "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+# M24 not an image key, M25 empty repository, M26 unparseable, M27 global registry
+foo:
+  repository: nginx
+  tag: "1"
+images:
+  repository: nginx
+  tag: "1"
+m25:
+  image:
+    repository: ""
+    tag: "1"
+m26:
+  image:
+    repository: "Not A Ref"
+    tag: "1"
+# M27: a top-level global.imageRegistry skips every map without its own
+# registry (T20 L2), so it is tested in values.rs and plugin.rs, not here
+m27:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+# S21 ingress-nginx: the image key is a repository, the registry lives elsewhere
+controller:
+  image:
+    image: ingress-nginx/controller
+    tag: "v1.15.1"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+defaultBackend:
+  image:
+    image: ingress-nginx/default
+    tag: "v1"
+
+p1/b/ci.gitlab-ci.yml: changed
+image: &img alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+.base: &base
+  image: ubuntu:24.04@sha256:ca8beb9b4f1c0bdf19aee0c1099d4f61387e12cf4ea93953da4884b58e1394db
+job:
+  <<: *base
+  image: *img
+other:
+  services:
+    - &redis redis:7@sha256:7cb373721361c0f69081d459007586bc0b715da5c94249fa55e92dec6c18260e
+    - *redis
+
+p1/c/values.yaml: changed
+# Helm values: image strings (H2). Registries are the test fake's.
+image: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+web:
+  image: "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+  sidecarImage: 'ghcr.io/o/a:v1@sha256:71ab9fba32d5f2bc4a6c55c8eec569bb09cd7a288907f0d7960769724cae04c3'
+  baseimage: alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313 # keep this comment
+  initContainers:
+    - image: busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839
+    - Image: busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839
+  flow: {image: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76, sidecarImage: quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672}
+  IMAGE: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+current:
+  image: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+moved:
+  image: nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57
+defs:
+  baseImage: &ref "busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839"
+skipped:
+  image: nginx
+  sidecarImage: "nginx"
+  initImage: nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  tmplImage: "{{ .Values.registry }}/nginx:1.25"
+  blockImage: |
+    nginx:1.25
+  multiImage: "nginx:
+    1.25"
+  nullImage:
+  emptyImage: ""
+  tildeImage: ~
+  badImage: "Not A Ref"
+  aliasImage: *ref
+not-images:
+  images: nginx:1.25
+  imageName: nginx:1.25
+  imagePullPolicy: Always
+  ïmage: nginx:1.25
+
+p2/.gitlab-ci.yml: changed
+build:
+  image: alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+sidecars:
+  services:
+    - alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313
+plain:
+  image: nginx:stable@sha256:c319109e08e2468156853f93d79fa8b280cf82067032f2fbda395c8db8753b94
+external:
+  image: ghcr.io/org/img:v1@sha256:2a108285b4dd2ebf122192bc49df9768fb7083d68456a58109f098a3e9cc6be8
+
+p2/values.yaml: changed
+# Helm values: image maps (H3). Registries are the test fake's.
+# M1 tag form: double, plain and single quoted tags
+m1:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m2:
+  image:
+    repository: nginx
+    tag: "1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343"
+m3:
+  image:
+    repository: nginx
+    tag: '1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76'
+# M4-M6 an existing digest key is filled, the tag kept
+m4:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: "sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m5:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 # the chart renders it
+m6:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+# M7 current and moved digests
+m7a:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+m7b:
+  image:
+    repository: nginx
+    tag: "1.25.3"
+    digest: sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57
+# M8-M12 registry, host in the repository, version, tag before version
+m8:
+  image:
+    registry: docker.io
+    repository: bitnami/nginx
+    tag: "1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d"
+m9:
+  image:
+    registry: ghcr.io
+    repository: org/app
+    tag: "v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489"
+m10:
+  image:
+    registry: ""
+    repository: quay.io/x/y
+    tag: "2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672"
+m11:
+  image:
+    repository: nginx
+    version: "1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe"
+m12:
+  image:
+    repository: nginx
+    version: "2"
+    tag: "1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e"
+# M13 no tag: the chart may supply it
+m13a:
+  image:
+    repository: nginx
+m13b:
+  image:
+    repository: nginx
+    tag: ""
+# M14 templated tag, M21 templated repository
+m14a:
+  image:
+    repository: nginx
+    tag: "{{ .Chart.AppVersion }}"
+m14b:
+  image:
+    repository: nginx
+    tag: {{ .Chart.AppVersion }}
+m21:
+  image:
+    repository: "{{ .Values.global.repo }}/x"
+    tag: "1"
+# M16 imageDigest, M17 digest in the tag and in a key, several digest keys
+m16:
+  image:
+    repository: nginx
+    tag: "1.25"
+    imageDigest: ""
+m17a:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+    digest: ""
+m17b:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: ""
+    sha: ""
+# M18 a tag digest: current and moved
+m18a:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m18b:
+  image:
+    repository: nginx
+    tag: "1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57"
+# M16a-e the sha key (kube-prometheus-stack): bare hex
+alertmanager:
+  alertmanagerSpec:
+    image:
+      registry: quay.io
+      repository: prometheus/alertmanager
+      tag: v0.28.1
+      sha: "77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1"
+sha-null:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76" # filled in place
+sha-tilde:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+sha-single:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: '6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76'
+sha-current:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: v0.28.1
+    sha: 77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+sha-moved:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: v0.28.1
+    sha: "77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1"
+sha-prefixed:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+sha-upper:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: 6305EF9247C1E21375341E54584B8FE9E93874E1C8D63C8A353959E780D3FD76
+sha-short:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: abc
+# M20 flow mappings, M20b an empty flow digest
+flow:
+  image: {repository: nginx, tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"}
+  sidecar:
+    image: {repository: nginx, tag: "1.25", digest: }
+  both: {image: {repository: nginx, tag: '1.25', digest: "sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"}, sidecarImage: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76}
+# M22 block and multi-line fields, M23 alias or tag
+m22a:
+  image:
+    repository: nginx
+    tag: |
+      1.25
+m22b:
+  image:
+    repository: nginx
+    tag: "1.
+      25"
+m23:
+  image:
+    repository: nginx
+    tag: !custom 1
+# M23b an anchored tag with an alias, M23c merge keys, an anchored image map
+app:
+  image:
+    repository: org/app
+    tag: &v "1.4.2"
+worker:
+  image:
+    repository: org/worker
+    tag: *v
+bases:
+  registry: &base {registry: quay.io}
+merged:
+  image:
+    <<: *base
+    repository: x
+    tag: "1"
+merged-flow:
+  image: {<<: {registry: ghcr.io}, repository: x, tag: "1"}
+anchored:
+  image: &img
+    repository: org/app
+    tag: "1"
+inheriting:
+  image:
+    <<: *img
+    repository: org/worker
+free:
+  image:
+    repository: nginx
+    tag: &t "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+# M24 not an image key, M25 empty repository, M26 unparseable, M27 global registry
+foo:
+  repository: nginx
+  tag: "1"
+images:
+  repository: nginx
+  tag: "1"
+m25:
+  image:
+    repository: ""
+    tag: "1"
+m26:
+  image:
+    repository: "Not A Ref"
+    tag: "1"
+# M27: a top-level global.imageRegistry skips every map without its own
+# registry (T20 L2), so it is tested in values.rs and plugin.rs, not here
+m27:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+# S21 ingress-nginx: the image key is a repository, the registry lives elsewhere
+controller:
+  image:
+    image: ingress-nginx/controller
+    tag: "v1.15.1"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+defaultBackend:
+  image:
+    image: ingress-nginx/default
+    tag: "v1"
+
+p2/z/values.yaml: changed
+# Helm values: image maps (H3). Registries are the test fake's.
+# M1 tag form: double, plain and single quoted tags
+m1:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m2:
+  image:
+    repository: nginx
+    tag: "1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343"
+m3:
+  image:
+    repository: nginx
+    tag: '1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76'
+# M4-M6 an existing digest key is filled, the tag kept
+m4:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: "sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m5:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76 # the chart renders it
+m6:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+# M7 current and moved digests
+m7a:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+m7b:
+  image:
+    repository: nginx
+    tag: "1.25.3"
+    digest: sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57
+# M8-M12 registry, host in the repository, version, tag before version
+m8:
+  image:
+    registry: docker.io
+    repository: bitnami/nginx
+    tag: "1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d"
+m9:
+  image:
+    registry: ghcr.io
+    repository: org/app
+    tag: "v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489"
+m10:
+  image:
+    registry: ""
+    repository: quay.io/x/y
+    tag: "2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672"
+m11:
+  image:
+    repository: nginx
+    version: "1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe"
+m12:
+  image:
+    repository: nginx
+    version: "2"
+    tag: "1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e"
+# M13 no tag: the chart may supply it
+m13a:
+  image:
+    repository: nginx
+m13b:
+  image:
+    repository: nginx
+    tag: ""
+# M14 templated tag, M21 templated repository
+m14a:
+  image:
+    repository: nginx
+    tag: "{{ .Chart.AppVersion }}"
+m14b:
+  image:
+    repository: nginx
+    tag: {{ .Chart.AppVersion }}
+m21:
+  image:
+    repository: "{{ .Values.global.repo }}/x"
+    tag: "1"
+# M16 imageDigest, M17 digest in the tag and in a key, several digest keys
+m16:
+  image:
+    repository: nginx
+    tag: "1.25"
+    imageDigest: ""
+m17a:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+    digest: ""
+m17b:
+  image:
+    repository: nginx
+    tag: "1.25"
+    digest: ""
+    sha: ""
+# M18 a tag digest: current and moved
+m18a:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+m18b:
+  image:
+    repository: nginx
+    tag: "1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57"
+# M16a-e the sha key (kube-prometheus-stack): bare hex
+alertmanager:
+  alertmanagerSpec:
+    image:
+      registry: quay.io
+      repository: prometheus/alertmanager
+      tag: v0.28.1
+      sha: "77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1"
+sha-null:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76" # filled in place
+sha-tilde:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: "6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+sha-single:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: '6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76'
+sha-current:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: v0.28.1
+    sha: 77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1
+sha-moved:
+  image:
+    registry: quay.io
+    repository: prometheus/alertmanager
+    tag: v0.28.1
+    sha: "77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1"
+sha-prefixed:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76
+sha-upper:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: 6305EF9247C1E21375341E54584B8FE9E93874E1C8D63C8A353959E780D3FD76
+sha-short:
+  image:
+    repository: nginx
+    tag: "1.25"
+    sha: abc
+# M20 flow mappings, M20b an empty flow digest
+flow:
+  image: {repository: nginx, tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"}
+  sidecar:
+    image: {repository: nginx, tag: "1.25", digest: }
+  both: {image: {repository: nginx, tag: '1.25', digest: "sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"}, sidecarImage: nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76}
+# M22 block and multi-line fields, M23 alias or tag
+m22a:
+  image:
+    repository: nginx
+    tag: |
+      1.25
+m22b:
+  image:
+    repository: nginx
+    tag: "1.
+      25"
+m23:
+  image:
+    repository: nginx
+    tag: !custom 1
+# M23b an anchored tag with an alias, M23c merge keys, an anchored image map
+app:
+  image:
+    repository: org/app
+    tag: &v "1.4.2"
+worker:
+  image:
+    repository: org/worker
+    tag: *v
+bases:
+  registry: &base {registry: quay.io}
+merged:
+  image:
+    <<: *base
+    repository: x
+    tag: "1"
+merged-flow:
+  image: {<<: {registry: ghcr.io}, repository: x, tag: "1"}
+anchored:
+  image: &img
+    repository: org/app
+    tag: "1"
+inheriting:
+  image:
+    <<: *img
+    repository: org/worker
+free:
+  image:
+    repository: nginx
+    tag: &t "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+# M24 not an image key, M25 empty repository, M26 unparseable, M27 global registry
+foo:
+  repository: nginx
+  tag: "1"
+images:
+  repository: nginx
+  tag: "1"
+m25:
+  image:
+    repository: ""
+    tag: "1"
+m26:
+  image:
+    repository: "Not A Ref"
+    tag: "1"
+# M27: a top-level global.imageRegistry skips every map without its own
+# registry (T20 L2), so it is tested in values.rs and plugin.rs, not here
+m27:
+  image:
+    repository: nginx
+    tag: "1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76"
+# S21 ingress-nginx: the image key is a repository, the registry lives elsewhere
+controller:
+  image:
+    image: ingress-nginx/controller
+    tag: "v1.15.1"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+defaultBackend:
+  image:
+    image: ingress-nginx/default
+    tag: "v1"

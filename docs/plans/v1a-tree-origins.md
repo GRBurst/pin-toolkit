@@ -66,7 +66,7 @@ Acceptance:
 
   **Done:** verdict approve-with-fixes (H1, M1–M4, L-a…L-k, N). Every finding is applied or decided in §L.2; edits carry "plan review <id>, orchestrator".
   files: none · forbidden: any repository file · verify: — · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1a/plan-review.md` · depends: —
-- [ ] V1a.T1: drift harness recorded at BASE (VG4, S14; §G.1; D280, D289): before any production change, create `crates/pin-toolkit/tests/drift.rs`.
+- [x] V1a.T1: drift harness recorded at BASE (VG4, S14; §G.1; D280, D289): before any production change, create `crates/pin-toolkit/tests/drift.rs`.
   - Corpus: the §G.1 composite corpus. It has two projects in one loose group folder, gitlab-ci and helm files interleaved in walk order, a parse-error file, an invalid-UTF-8 (read-error) file and one hard-linked helm file (`p2/z/values.yaml`, D291), plus a `clean` variant without the two error files.
   - `drift_over_composite_corpus`: runs every mode m ∈ {pin, `--update`, `--check`, `--dry-run`} × format {human, `--json`} × verbosity {default, `-v`} over fresh copies of both variants (`run_group` from the group root, fakes as in helm_values.rs `tune`). It records one insta snapshot per (m, format, verbosity), named `drift__{pin|update|check|dry-run}__{human|json}__{v0|v1}`. Each snapshot holds, per variant:
     - `exit: <code>`;

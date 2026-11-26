@@ -1,0 +1,4259 @@
+---
+source: crates/pin-toolkit/tests/drift.rs
+expression: text
+---
+=== full ===
+exit: 2
+--- stdout ---
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p1/.gitlab-ci.yml",
+      "line": 1,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p1/.gitlab-ci.yml",
+      "line": 3,
+      "reference": "ghcr.io/org/img:v1",
+      "old": "ghcr.io/org/img:v1",
+      "new": "ghcr.io/org/img:v1@sha256:2a108285b4dd2ebf122192bc49df9768fb7083d68456a58109f098a3e9cc6be8",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p1/.gitlab-ci.yml",
+      "line": 5,
+      "reference": "mystery:1.0",
+      "old": "mystery:1.0",
+      "new": null,
+      "status": "unresolved",
+      "reason": "library/mystery:1.0 not found",
+      "reason_class": "error"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p1/.gitlab-ci.yml",
+      "line": 7,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 5,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 9,
+      "reference": "nginx:1.20",
+      "old": "nginx:1.20",
+      "new": "nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 13,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 18,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 23,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 28,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 34,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 39,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 46,
+      "reference": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "old": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "new": "docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 51,
+      "reference": "ghcr.io/org/app:v1",
+      "old": "ghcr.io/org/app:v1",
+      "new": "ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 56,
+      "reference": "quay.io/x/y:2",
+      "old": "quay.io/x/y:2",
+      "new": "quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 60,
+      "reference": "nginx:1.2.3",
+      "old": "nginx:1.2.3",
+      "new": "nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 64,
+      "reference": "nginx:1",
+      "old": "nginx:1",
+      "new": "nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 70,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 73,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 78,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 82,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 86,
+      "reference": "{{ .Values.global.repo }}/x:1",
+      "old": "{{ .Values.global.repo }}/x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 91,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "unsupported digest key: imageDigest",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 96,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "skipped",
+      "reason": "digest in tag and digest key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 101,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "several digest keys",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 108,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 112,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 119,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 124,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 129,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 134,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 140,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 146,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned",
+      "reason": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 151,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 156,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 161,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 166,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 168,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "empty digest key in flow mapping",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 173,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "block scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 178,
+      "reference": "nginx:1. 25",
+      "old": "nginx:1. 25",
+      "new": null,
+      "status": "skipped",
+      "reason": "multi-line scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 183,
+      "reference": "nginx:!custom",
+      "old": "nginx:!custom",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 188,
+      "reference": "org/app:1.4.2",
+      "old": "org/app:1.4.2",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 192,
+      "reference": "org/worker:*v",
+      "old": "org/worker:*v",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 199,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 202,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 205,
+      "reference": "org/app:1",
+      "old": "org/app:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 210,
+      "reference": "org/worker",
+      "old": "org/worker",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 213,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 228,
+      "reference": "Not A Ref:1",
+      "old": "Not A Ref:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "unparseable reference",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 234,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 239,
+      "reference": "ingress-nginx/controller",
+      "old": "ingress-nginx/controller",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 244,
+      "reference": "ingress-nginx/default",
+      "old": "ingress-nginx/default",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p1/b/ci.gitlab-ci.yml",
+      "line": 1,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p1/b/ci.gitlab-ci.yml",
+      "line": 3,
+      "reference": "ubuntu:24.04",
+      "old": "ubuntu:24.04",
+      "new": "ubuntu:24.04@sha256:ca8beb9b4f1c0bdf19aee0c1099d4f61387e12cf4ea93953da4884b58e1394db",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "service",
+      "file": "p1/b/ci.gitlab-ci.yml",
+      "line": 9,
+      "reference": "redis:7",
+      "old": "redis:7",
+      "new": "redis:7@sha256:7cb373721361c0f69081d459007586bc0b715da5c94249fa55e92dec6c18260e",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 2,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 4,
+      "reference": "nginx:1.25",
+      "old": "\"nginx:1.25\"",
+      "new": "\"nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76\"",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 5,
+      "reference": "ghcr.io/o/a:v1",
+      "old": "'ghcr.io/o/a:v1'",
+      "new": "'ghcr.io/o/a:v1@sha256:71ab9fba32d5f2bc4a6c55c8eec569bb09cd7a288907f0d7960769724cae04c3'",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 6,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 8,
+      "reference": "busybox:1.36",
+      "old": "busybox:1.36",
+      "new": "busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 9,
+      "reference": "busybox:1.36",
+      "old": "busybox:1.36",
+      "new": "busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 10,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 10,
+      "reference": "quay.io/x/y:2",
+      "old": "quay.io/x/y:2",
+      "new": "quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 11,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 13,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 15,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 17,
+      "reference": "busybox:1.36",
+      "old": "\"busybox:1.36\"",
+      "new": "\"busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839\"",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 19,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 20,
+      "reference": "nginx",
+      "old": "\"nginx\"",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 21,
+      "reference": "nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 22,
+      "reference": "{{ .Values.registry }}/nginx:1.25",
+      "old": "\"{{ .Values.registry }}/nginx:1.25\"",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 24,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "block scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 25,
+      "reference": "nginx: 1.25",
+      "old": "\"nginx:",
+      "new": null,
+      "status": "skipped",
+      "reason": "multi-line scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 30,
+      "reference": "Not A Ref",
+      "old": "\"Not A Ref\"",
+      "new": null,
+      "status": "skipped",
+      "reason": "unparseable reference",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p2/.gitlab-ci.yml",
+      "line": 2,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "service",
+      "file": "p2/.gitlab-ci.yml",
+      "line": 5,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p2/.gitlab-ci.yml",
+      "line": 7,
+      "reference": "nginx:stable",
+      "old": "nginx:stable",
+      "new": "nginx:stable@sha256:c319109e08e2468156853f93d79fa8b280cf82067032f2fbda395c8db8753b94",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p2/.gitlab-ci.yml",
+      "line": 9,
+      "reference": "ghcr.io/org/img:v1",
+      "old": "ghcr.io/org/img:v1",
+      "new": "ghcr.io/org/img:v1@sha256:2a108285b4dd2ebf122192bc49df9768fb7083d68456a58109f098a3e9cc6be8",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 5,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 9,
+      "reference": "nginx:1.20",
+      "old": "nginx:1.20",
+      "new": "nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 13,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 18,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 23,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 28,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 34,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 39,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 46,
+      "reference": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "old": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "new": "docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 51,
+      "reference": "ghcr.io/org/app:v1",
+      "old": "ghcr.io/org/app:v1",
+      "new": "ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 56,
+      "reference": "quay.io/x/y:2",
+      "old": "quay.io/x/y:2",
+      "new": "quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 60,
+      "reference": "nginx:1.2.3",
+      "old": "nginx:1.2.3",
+      "new": "nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 64,
+      "reference": "nginx:1",
+      "old": "nginx:1",
+      "new": "nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 70,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 73,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 78,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 82,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 86,
+      "reference": "{{ .Values.global.repo }}/x:1",
+      "old": "{{ .Values.global.repo }}/x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 91,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "unsupported digest key: imageDigest",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 96,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "skipped",
+      "reason": "digest in tag and digest key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 101,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "several digest keys",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 108,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 112,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 119,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 124,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 129,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 134,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 140,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 146,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned",
+      "reason": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 151,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 156,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 161,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 166,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 168,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "empty digest key in flow mapping",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 173,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "block scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 178,
+      "reference": "nginx:1. 25",
+      "old": "nginx:1. 25",
+      "new": null,
+      "status": "skipped",
+      "reason": "multi-line scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 183,
+      "reference": "nginx:!custom",
+      "old": "nginx:!custom",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 188,
+      "reference": "org/app:1.4.2",
+      "old": "org/app:1.4.2",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 192,
+      "reference": "org/worker:*v",
+      "old": "org/worker:*v",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 199,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 202,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 205,
+      "reference": "org/app:1",
+      "old": "org/app:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 210,
+      "reference": "org/worker",
+      "old": "org/worker",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 213,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 228,
+      "reference": "Not A Ref:1",
+      "old": "Not A Ref:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "unparseable reference",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 234,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 239,
+      "reference": "ingress-nginx/controller",
+      "old": "ingress-nginx/controller",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 244,
+      "reference": "ingress-nginx/default",
+      "old": "ingress-nginx/default",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 5,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 9,
+      "reference": "nginx:1.20",
+      "old": "nginx:1.20",
+      "new": "nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 13,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 18,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 23,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 28,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 34,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 39,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 46,
+      "reference": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "old": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "new": "docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 51,
+      "reference": "ghcr.io/org/app:v1",
+      "old": "ghcr.io/org/app:v1",
+      "new": "ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 56,
+      "reference": "quay.io/x/y:2",
+      "old": "quay.io/x/y:2",
+      "new": "quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 60,
+      "reference": "nginx:1.2.3",
+      "old": "nginx:1.2.3",
+      "new": "nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 64,
+      "reference": "nginx:1",
+      "old": "nginx:1",
+      "new": "nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 70,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 73,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 78,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 82,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 86,
+      "reference": "{{ .Values.global.repo }}/x:1",
+      "old": "{{ .Values.global.repo }}/x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 91,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "unsupported digest key: imageDigest",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 96,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "skipped",
+      "reason": "digest in tag and digest key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 101,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "several digest keys",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 108,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 112,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 119,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 124,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 129,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 134,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 140,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 146,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned",
+      "reason": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 151,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 156,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 161,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 166,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 168,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "empty digest key in flow mapping",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 173,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "block scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 178,
+      "reference": "nginx:1. 25",
+      "old": "nginx:1. 25",
+      "new": null,
+      "status": "skipped",
+      "reason": "multi-line scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 183,
+      "reference": "nginx:!custom",
+      "old": "nginx:!custom",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 188,
+      "reference": "org/app:1.4.2",
+      "old": "org/app:1.4.2",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 192,
+      "reference": "org/worker:*v",
+      "old": "org/worker:*v",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 199,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 202,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 205,
+      "reference": "org/app:1",
+      "old": "org/app:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 210,
+      "reference": "org/worker",
+      "old": "org/worker",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 213,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 228,
+      "reference": "Not A Ref:1",
+      "old": "Not A Ref:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "unparseable reference",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 234,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 239,
+      "reference": "ingress-nginx/controller",
+      "old": "ingress-nginx/controller",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 244,
+      "reference": "ingress-nginx/default",
+      "old": "ingress-nginx/default",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key",
+      "reason_class": "policy"
+    }
+  ],
+  "summary": {
+    "pinned": 90,
+    "ok": 10,
+    "updated": 0,
+    "skipped": 79,
+    "unresolved": 1
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 10,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 0,
+        "unresolved": 1
+      },
+      "errors": [
+        {
+          "file": "p1/d/broken.gitlab-ci.yml",
+          "line": 2,
+          "message": "invalid YAML: while parsing a node, did not find expected node content"
+        },
+        {
+          "file": "p1/e/bad.gitlab-ci.yml",
+          "message": "stream did not contain valid UTF-8"
+        }
+      ]
+    },
+    "helm": {
+      "summary": {
+        "pinned": 80,
+        "ok": 10,
+        "updated": 0,
+        "skipped": 79,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": [],
+  "warnings": [
+    {
+      "class": "moved",
+      "file": "p1/a/values.yaml",
+      "line": 39,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p1/a/values.yaml",
+      "line": 112,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p1/a/values.yaml",
+      "line": 146,
+      "message": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p1/c/values.yaml",
+      "line": 15,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p2/values.yaml",
+      "line": 39,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p2/values.yaml",
+      "line": 112,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p2/values.yaml",
+      "line": 146,
+      "message": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p2/z/values.yaml",
+      "line": 39,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p2/z/values.yaml",
+      "line": 112,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p2/z/values.yaml",
+      "line": 146,
+      "message": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    }
+  ],
+  "projects": [
+    {
+      "root": "p1",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 40,
+        "ok": 4,
+        "updated": 0,
+        "skipped": 31,
+        "unresolved": 1
+      }
+    },
+    {
+      "root": "p2",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 50,
+        "ok": 6,
+        "updated": 0,
+        "skipped": 48,
+        "unresolved": 0
+      }
+    }
+  ]
+}
+
+--- stderr ---
+pin-toolkit: p1/d/broken.gitlab-ci.yml:2: invalid YAML: while parsing a node, did not find expected node content
+pin-toolkit: p1/e/bad.gitlab-ci.yml: stream did not contain valid UTF-8
+pin-toolkit: summary: 79 skipped, 1 unresolved, 10 warnings
+pin-toolkit: summary: error: 1 unresolved (a lookup or internal step failed): p1/.gitlab-ci.yml:5
+pin-toolkit: summary: policy: 79 skipped (the tool's rules leave this reference alone): p1/a/values.yaml:70, p1/a/values.yaml:73, p1/a/values.yaml:78, … +76 more
+pin-toolkit: warning: p1/a/values.yaml:39: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p1/a/values.yaml:112: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p1/a/values.yaml:146: tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p1/c/values.yaml:15: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/values.yaml:39: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/values.yaml:112: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/values.yaml:146: tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/z/values.yaml:39: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/z/values.yaml:112: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/z/values.yaml:146: tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)
+
+--- files ---
+p1/.gitlab-ci.yml: unchanged
+p1/a/values.yaml: unchanged
+p1/b/ci.gitlab-ci.yml: unchanged
+p1/c/values.yaml: unchanged
+p1/d/broken.gitlab-ci.yml: unchanged
+p1/e/bad.gitlab-ci.yml: unchanged
+p2/.gitlab-ci.yml: unchanged
+p2/values.yaml: unchanged
+p2/z/values.yaml: unchanged
+
+=== clean ===
+exit: 1
+--- stdout ---
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p1/.gitlab-ci.yml",
+      "line": 1,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p1/.gitlab-ci.yml",
+      "line": 3,
+      "reference": "ghcr.io/org/img:v1",
+      "old": "ghcr.io/org/img:v1",
+      "new": "ghcr.io/org/img:v1@sha256:2a108285b4dd2ebf122192bc49df9768fb7083d68456a58109f098a3e9cc6be8",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p1/.gitlab-ci.yml",
+      "line": 5,
+      "reference": "mystery:1.0",
+      "old": "mystery:1.0",
+      "new": null,
+      "status": "unresolved",
+      "reason": "library/mystery:1.0 not found",
+      "reason_class": "error"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p1/.gitlab-ci.yml",
+      "line": 7,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 5,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 9,
+      "reference": "nginx:1.20",
+      "old": "nginx:1.20",
+      "new": "nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 13,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 18,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 23,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 28,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 34,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 39,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 46,
+      "reference": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "old": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "new": "docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 51,
+      "reference": "ghcr.io/org/app:v1",
+      "old": "ghcr.io/org/app:v1",
+      "new": "ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 56,
+      "reference": "quay.io/x/y:2",
+      "old": "quay.io/x/y:2",
+      "new": "quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 60,
+      "reference": "nginx:1.2.3",
+      "old": "nginx:1.2.3",
+      "new": "nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 64,
+      "reference": "nginx:1",
+      "old": "nginx:1",
+      "new": "nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 70,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 73,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 78,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 82,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 86,
+      "reference": "{{ .Values.global.repo }}/x:1",
+      "old": "{{ .Values.global.repo }}/x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 91,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "unsupported digest key: imageDigest",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 96,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "skipped",
+      "reason": "digest in tag and digest key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 101,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "several digest keys",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 108,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 112,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 119,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 124,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 129,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 134,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 140,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 146,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned",
+      "reason": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 151,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 156,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 161,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 166,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 168,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "empty digest key in flow mapping",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 173,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "block scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 178,
+      "reference": "nginx:1. 25",
+      "old": "nginx:1. 25",
+      "new": null,
+      "status": "skipped",
+      "reason": "multi-line scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 183,
+      "reference": "nginx:!custom",
+      "old": "nginx:!custom",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 188,
+      "reference": "org/app:1.4.2",
+      "old": "org/app:1.4.2",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 192,
+      "reference": "org/worker:*v",
+      "old": "org/worker:*v",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 199,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 202,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 205,
+      "reference": "org/app:1",
+      "old": "org/app:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 210,
+      "reference": "org/worker",
+      "old": "org/worker",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 213,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 228,
+      "reference": "Not A Ref:1",
+      "old": "Not A Ref:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "unparseable reference",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 234,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 239,
+      "reference": "ingress-nginx/controller",
+      "old": "ingress-nginx/controller",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/a/values.yaml",
+      "line": 244,
+      "reference": "ingress-nginx/default",
+      "old": "ingress-nginx/default",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p1/b/ci.gitlab-ci.yml",
+      "line": 1,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p1/b/ci.gitlab-ci.yml",
+      "line": 3,
+      "reference": "ubuntu:24.04",
+      "old": "ubuntu:24.04",
+      "new": "ubuntu:24.04@sha256:ca8beb9b4f1c0bdf19aee0c1099d4f61387e12cf4ea93953da4884b58e1394db",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "service",
+      "file": "p1/b/ci.gitlab-ci.yml",
+      "line": 9,
+      "reference": "redis:7",
+      "old": "redis:7",
+      "new": "redis:7@sha256:7cb373721361c0f69081d459007586bc0b715da5c94249fa55e92dec6c18260e",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 2,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 4,
+      "reference": "nginx:1.25",
+      "old": "\"nginx:1.25\"",
+      "new": "\"nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76\"",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 5,
+      "reference": "ghcr.io/o/a:v1",
+      "old": "'ghcr.io/o/a:v1'",
+      "new": "'ghcr.io/o/a:v1@sha256:71ab9fba32d5f2bc4a6c55c8eec569bb09cd7a288907f0d7960769724cae04c3'",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 6,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 8,
+      "reference": "busybox:1.36",
+      "old": "busybox:1.36",
+      "new": "busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 9,
+      "reference": "busybox:1.36",
+      "old": "busybox:1.36",
+      "new": "busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 10,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 10,
+      "reference": "quay.io/x/y:2",
+      "old": "quay.io/x/y:2",
+      "new": "quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 11,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 13,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 15,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 17,
+      "reference": "busybox:1.36",
+      "old": "\"busybox:1.36\"",
+      "new": "\"busybox:1.36@sha256:ae741864f1cf430ae21452a56a29cccf268d734e339f4fed97050e987f4d5839\"",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 19,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 20,
+      "reference": "nginx",
+      "old": "\"nginx\"",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 21,
+      "reference": "nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 22,
+      "reference": "{{ .Values.registry }}/nginx:1.25",
+      "old": "\"{{ .Values.registry }}/nginx:1.25\"",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 24,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "block scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 25,
+      "reference": "nginx: 1.25",
+      "old": "\"nginx:",
+      "new": null,
+      "status": "skipped",
+      "reason": "multi-line scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p1/c/values.yaml",
+      "line": 30,
+      "reference": "Not A Ref",
+      "old": "\"Not A Ref\"",
+      "new": null,
+      "status": "skipped",
+      "reason": "unparseable reference",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p2/.gitlab-ci.yml",
+      "line": 2,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "service",
+      "file": "p2/.gitlab-ci.yml",
+      "line": 5,
+      "reference": "alpine:3.20",
+      "old": "alpine:3.20",
+      "new": "alpine:3.20@sha256:988c95f237793b32fbf86591f713355d33beb86d862800051e61bc94de929313",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p2/.gitlab-ci.yml",
+      "line": 7,
+      "reference": "nginx:stable",
+      "old": "nginx:stable",
+      "new": "nginx:stable@sha256:c319109e08e2468156853f93d79fa8b280cf82067032f2fbda395c8db8753b94",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p2/.gitlab-ci.yml",
+      "line": 9,
+      "reference": "ghcr.io/org/img:v1",
+      "old": "ghcr.io/org/img:v1",
+      "new": "ghcr.io/org/img:v1@sha256:2a108285b4dd2ebf122192bc49df9768fb7083d68456a58109f098a3e9cc6be8",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 5,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 9,
+      "reference": "nginx:1.20",
+      "old": "nginx:1.20",
+      "new": "nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 13,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 18,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 23,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 28,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 34,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 39,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 46,
+      "reference": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "old": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "new": "docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 51,
+      "reference": "ghcr.io/org/app:v1",
+      "old": "ghcr.io/org/app:v1",
+      "new": "ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 56,
+      "reference": "quay.io/x/y:2",
+      "old": "quay.io/x/y:2",
+      "new": "quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 60,
+      "reference": "nginx:1.2.3",
+      "old": "nginx:1.2.3",
+      "new": "nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 64,
+      "reference": "nginx:1",
+      "old": "nginx:1",
+      "new": "nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 70,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 73,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 78,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 82,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 86,
+      "reference": "{{ .Values.global.repo }}/x:1",
+      "old": "{{ .Values.global.repo }}/x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 91,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "unsupported digest key: imageDigest",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 96,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "skipped",
+      "reason": "digest in tag and digest key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 101,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "several digest keys",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 108,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 112,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 119,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 124,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 129,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 134,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 140,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 146,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned",
+      "reason": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 151,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 156,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 161,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 166,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 168,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "empty digest key in flow mapping",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 173,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "block scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 178,
+      "reference": "nginx:1. 25",
+      "old": "nginx:1. 25",
+      "new": null,
+      "status": "skipped",
+      "reason": "multi-line scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 183,
+      "reference": "nginx:!custom",
+      "old": "nginx:!custom",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 188,
+      "reference": "org/app:1.4.2",
+      "old": "org/app:1.4.2",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 192,
+      "reference": "org/worker:*v",
+      "old": "org/worker:*v",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 199,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 202,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 205,
+      "reference": "org/app:1",
+      "old": "org/app:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 210,
+      "reference": "org/worker",
+      "old": "org/worker",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 213,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 228,
+      "reference": "Not A Ref:1",
+      "old": "Not A Ref:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "unparseable reference",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 234,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 239,
+      "reference": "ingress-nginx/controller",
+      "old": "ingress-nginx/controller",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/values.yaml",
+      "line": 244,
+      "reference": "ingress-nginx/default",
+      "old": "ingress-nginx/default",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 5,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 9,
+      "reference": "nginx:1.20",
+      "old": "nginx:1.20",
+      "new": "nginx:1.20@sha256:fa60fd8dd6dba31b29955ddf502920278a52323c57e16a03b60d956cc1458343",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 13,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 18,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 23,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 28,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 34,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 39,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 46,
+      "reference": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "old": "docker.io/bitnami/nginx:1.25.3-debian-12-r0",
+      "new": "docker.io/bitnami/nginx:1.25.3-debian-12-r0@sha256:0eb66fca337ab71e6405470b0fee7bbcb045c092322c838656b1146b36696e6d",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 51,
+      "reference": "ghcr.io/org/app:v1",
+      "old": "ghcr.io/org/app:v1",
+      "new": "ghcr.io/org/app:v1@sha256:801bb9243b2c18103d04e10a9f8ac01d7aa1a446183b648868fde65d289d4489",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 56,
+      "reference": "quay.io/x/y:2",
+      "old": "quay.io/x/y:2",
+      "new": "quay.io/x/y:2@sha256:4f36f943bbbb01520ed3a960cd13fc436beac01359b5127fd96a3010414c2672",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 60,
+      "reference": "nginx:1.2.3",
+      "old": "nginx:1.2.3",
+      "new": "nginx:1.2.3@sha256:24c856a9f7349baca9d983891e1ce918dda0992d6b6caea59ba431c3df5cc5fe",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 64,
+      "reference": "nginx:1",
+      "old": "nginx:1",
+      "new": "nginx:1@sha256:812e64c8f65882a7acd852fabec88b6e64d11329713d5794014f40a749f08d2e",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 70,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 73,
+      "reference": "nginx",
+      "old": "nginx",
+      "new": null,
+      "status": "skipped",
+      "reason": "no tag; the chart may supply it",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 78,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 82,
+      "reference": "nginx:{{ .Chart.AppVersion }}",
+      "old": "nginx:{{ .Chart.AppVersion }}",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 86,
+      "reference": "{{ .Values.global.repo }}/x:1",
+      "old": "{{ .Values.global.repo }}/x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "templated",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 91,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "unsupported digest key: imageDigest",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 96,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "skipped",
+      "reason": "digest in tag and digest key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 101,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "several digest keys",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 108,
+      "reference": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "old": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 112,
+      "reference": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "nginx:1.25.3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "nginx:1.25.3@sha256:0fd0a280d1cde5c5db8916cee0ec73b367d0328a3f6b38091a16f621c42cab57",
+      "status": "pinned",
+      "reason": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 119,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 124,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 129,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 134,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 140,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "new": null,
+      "status": "ok"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 146,
+      "reference": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "old": "quay.io/prometheus/alertmanager:v0.28.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "new": "quay.io/prometheus/alertmanager:v0.28.1@sha256:77239dd6b3c22f02862d97c8f2ac76f97aa6b41f78e2f33af27513c81be8efa1",
+      "status": "pinned",
+      "reason": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 151,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 156,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 161,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "sha is not 64 lowercase hex",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 166,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 168,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "empty digest key in flow mapping",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 169,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 173,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": null,
+      "status": "skipped",
+      "reason": "block scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 178,
+      "reference": "nginx:1. 25",
+      "old": "nginx:1. 25",
+      "new": null,
+      "status": "skipped",
+      "reason": "multi-line scalar",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 183,
+      "reference": "nginx:!custom",
+      "old": "nginx:!custom",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 188,
+      "reference": "org/app:1.4.2",
+      "old": "org/app:1.4.2",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 192,
+      "reference": "org/worker:*v",
+      "old": "org/worker:*v",
+      "new": null,
+      "status": "skipped",
+      "reason": "alias or tag",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 199,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 202,
+      "reference": "x:1",
+      "old": "x:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 205,
+      "reference": "org/app:1",
+      "old": "org/app:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "anchored value",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 210,
+      "reference": "org/worker",
+      "old": "org/worker",
+      "new": null,
+      "status": "skipped",
+      "reason": "merge key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 213,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 228,
+      "reference": "Not A Ref:1",
+      "old": "Not A Ref:1",
+      "new": null,
+      "status": "skipped",
+      "reason": "unparseable reference",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 234,
+      "reference": "nginx:1.25",
+      "old": "nginx:1.25",
+      "new": "nginx:1.25@sha256:6305ef9247c1e21375341e54584b8fe9e93874e1c8d63c8a353959e780d3fd76",
+      "status": "pinned"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 239,
+      "reference": "ingress-nginx/controller",
+      "old": "ingress-nginx/controller",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key",
+      "reason_class": "policy"
+    },
+    {
+      "plugin": "helm",
+      "kind": "values-image",
+      "file": "p2/z/values.yaml",
+      "line": 244,
+      "reference": "ingress-nginx/default",
+      "old": "ingress-nginx/default",
+      "new": null,
+      "status": "skipped",
+      "reason": "image map without repository key",
+      "reason_class": "policy"
+    }
+  ],
+  "summary": {
+    "pinned": 90,
+    "ok": 10,
+    "updated": 0,
+    "skipped": 79,
+    "unresolved": 1
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 10,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 0,
+        "unresolved": 1
+      },
+      "errors": []
+    },
+    "helm": {
+      "summary": {
+        "pinned": 80,
+        "ok": 10,
+        "updated": 0,
+        "skipped": 79,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": [],
+  "warnings": [
+    {
+      "class": "moved",
+      "file": "p1/a/values.yaml",
+      "line": 39,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p1/a/values.yaml",
+      "line": 112,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p1/a/values.yaml",
+      "line": 146,
+      "message": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p1/c/values.yaml",
+      "line": 15,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p2/values.yaml",
+      "line": 39,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p2/values.yaml",
+      "line": 112,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p2/values.yaml",
+      "line": 146,
+      "message": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p2/z/values.yaml",
+      "line": 39,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p2/z/values.yaml",
+      "line": 112,
+      "message": "tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)"
+    },
+    {
+      "class": "moved",
+      "file": "p2/z/values.yaml",
+      "line": 146,
+      "message": "tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)"
+    }
+  ],
+  "projects": [
+    {
+      "root": "p1",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 40,
+        "ok": 4,
+        "updated": 0,
+        "skipped": 31,
+        "unresolved": 1
+      }
+    },
+    {
+      "root": "p2",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 50,
+        "ok": 6,
+        "updated": 0,
+        "skipped": 48,
+        "unresolved": 0
+      }
+    }
+  ]
+}
+
+--- stderr ---
+pin-toolkit: summary: 79 skipped, 1 unresolved, 10 warnings
+pin-toolkit: summary: error: 1 unresolved (a lookup or internal step failed): p1/.gitlab-ci.yml:5
+pin-toolkit: summary: policy: 79 skipped (the tool's rules leave this reference alone): p1/a/values.yaml:70, p1/a/values.yaml:73, p1/a/values.yaml:78, … +76 more
+pin-toolkit: warning: p1/a/values.yaml:39: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p1/a/values.yaml:112: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p1/a/values.yaml:146: tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p1/c/values.yaml:15: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/values.yaml:39: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/values.yaml:112: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/values.yaml:146: tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/z/values.yaml:39: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/z/values.yaml:112: tag moved: 1.25.3 was sha256:000000000000, now sha256:0fd0a280d1cd; re-pinned (moved-tags.image-exact = warn)
+pin-toolkit: warning: p2/z/values.yaml:146: tag moved: v0.28.1 was sha256:000000000000, now sha256:77239dd6b3c2; re-pinned (moved-tags.image-exact = warn)
+
+--- files ---
+p1/.gitlab-ci.yml: unchanged
+p1/a/values.yaml: unchanged
+p1/b/ci.gitlab-ci.yml: unchanged
+p1/c/values.yaml: unchanged
+p2/.gitlab-ci.yml: unchanged
+p2/values.yaml: unchanged
+p2/z/values.yaml: unchanged
