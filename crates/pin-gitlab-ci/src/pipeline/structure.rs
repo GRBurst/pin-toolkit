@@ -23,6 +23,7 @@ use std::rc::Rc;
 
 use pin_core::origin::Skip;
 use pin_core::report::ReasonClass;
+use pin_core::yaml::Style;
 
 use super::value::{Map, Value, deep_merge};
 
@@ -114,7 +115,9 @@ impl Extender<'_> {
         if let Some((m, h)) = self.memo.get(key) {
             let (m, h) = (m.clone(), *h);
             if ancestors.len() + h > EXTENDS_MAX {
-                return Err(policy("extends: nesting too deep (more than 11 levels)".into()));
+                return Err(policy(
+                    "extends: nesting too deep (more than 11 levels)".into(),
+                ));
             }
             return Ok((m, h));
         }
@@ -130,7 +133,9 @@ impl Extender<'_> {
         }
         let h = self.hops(key, &mut Vec::new());
         if ancestors.len() + h > EXTENDS_MAX {
-            return Err(policy("extends: nesting too deep (more than 11 levels)".into()));
+            return Err(policy(
+                "extends: nesting too deep (more than 11 levels)".into(),
+            ));
         }
         if let Some(i) = ancestors.iter().position(|a| a == key) {
             let mut path: Vec<&str> = ancestors[i..].iter().map(String::as_str).collect();
@@ -180,6 +185,138 @@ pub(crate) fn extend_all(config: &Map) -> Extended {
     }
 }
 
+/// Longest chain of nested `!reference`s (V §6.2).
+const REFERENCE_MAX: usize = 10;
+
+/// `!reference` resolved in the extended configuration `ext`: every
+/// reference becomes its target, resolved in turn. A failure is a `Broken`
+/// value in place of the reference (D305).
+pub(crate) fn resolve_refs(config: &Map) -> Map {
+    let mut refs = Refs {
+        ext: config,
+        memo: HashMap::new(),
+        chain: Vec::new(),
+        broke: false,
+    };
+    let mut out = Map::default();
+    for (k, v) in config.iter() {
+        out.insert(k.to_string(), refs.walk(v).0);
+    }
+    out
+}
+
+/// The value at `path` in `config`: every step a map key, `None` on a miss.
+fn dig<'a>(config: &'a Map, path: &[String]) -> Option<&'a Value> {
+    let (first, rest) = path.split_first()?;
+    let mut cur = config.get(first)?;
+    for seg in rest {
+        let Value::Map(m) = cur else { return None };
+        cur = m.get(seg)?;
+    }
+    Some(cur)
+}
+
+/// The reference resolver. `memo` is keyed by the address of a map or
+/// sequence of the input (aliases share it, so they share the output), and
+/// holds `(value, depth)`: `depth` counts the references nested in the value.
+/// `broke` is set when a failure was produced under the current node.
+struct Refs<'a> {
+    ext: &'a Map,
+    memo: HashMap<*const (), (Value, usize)>,
+    chain: Vec<Vec<String>>,
+    broke: bool,
+}
+
+impl Refs<'_> {
+    /// `v` with its references resolved, and its depth. A memo hit is used
+    /// only when `chain + depth` stays within the limit (M2); a value with a
+    /// failure is not memoised.
+    fn walk(&mut self, v: &Value) -> (Value, usize) {
+        let key = match v {
+            Value::Map(m) => Rc::as_ptr(m) as *const (),
+            Value::Seq(xs) => Rc::as_ptr(xs) as *const (),
+            Value::Reference(p) => return self.reference(p),
+            _ => return (v.clone(), 0),
+        };
+        let c = self.chain.len();
+        if let Some((out, d)) = self.memo.get(&key).filter(|(_, d)| c + d <= REFERENCE_MAX) {
+            return (out.clone(), *d);
+        }
+        let before = std::mem::replace(&mut self.broke, false);
+        let mut d = 0;
+        let out = match v {
+            Value::Map(m) => {
+                let mut n = Map::default();
+                for (k, w) in m.iter() {
+                    let (x, dx) = self.walk(w);
+                    d = d.max(dx);
+                    n.insert(k.to_string(), x);
+                }
+                Value::Map(Rc::new(n))
+            }
+            Value::Seq(xs) => {
+                let mut items = Vec::with_capacity(xs.len());
+                for w in xs.iter() {
+                    let (x, dx) = self.walk(w);
+                    d = d.max(dx);
+                    items.push(x);
+                }
+                Value::Seq(Rc::new(items))
+            }
+            _ => v.clone(),
+        };
+        let failed = self.broke;
+        self.broke = before || failed;
+        if !failed {
+            self.memo.insert(key, (out.clone(), d));
+        }
+        (out, d)
+    }
+
+    /// The target of a reference, resolved with the reference on the chain.
+    /// A failure inside the target is reported where it happens (innermost).
+    fn reference(&mut self, p: &[String]) -> (Value, usize) {
+        let text = format!("[{}]", p.join(", "));
+        if p.is_empty() {
+            return self.broken(&text, "is not valid");
+        }
+        if self.chain.iter().any(|q| q == p) {
+            return self.broken(&text, "is part of a circular chain");
+        }
+        let ext = self.ext;
+        let target = match dig(ext, p) {
+            Some(Value::Scalar(s)) if s.null || (s.style == Style::Plain && s.value == "false") => {
+                None
+            }
+            t => t,
+        };
+        let Some(target) = target else {
+            return self.broken(&text, "not found");
+        };
+        let c = self.chain.len();
+        self.chain.push(p.to_vec());
+        let before = std::mem::replace(&mut self.broke, false);
+        let (val, dt) = self.walk(target);
+        self.chain.pop();
+        let inner = self.broke;
+        self.broke = before || inner;
+        if inner {
+            return (val, 0);
+        }
+        let d = dt + 1;
+        if c + d > REFERENCE_MAX {
+            return self.broken(&text, "nests more than 10 levels");
+        }
+        (val, d)
+    }
+
+    fn broken(&mut self, path: &str, why: &str) -> (Value, usize) {
+        self.broke = true;
+        let skip = policy(format!("!reference: {path} {why}"));
+        (Value::Broken(Rc::new(skip)), 0)
+    }
+}
+
 /// The jobs: keys that are not keywords and not hidden, with a map value, in
 /// config order.
 pub(crate) fn jobs(config: &Map) -> Vec<(&str, &Map)> {
@@ -196,6 +333,7 @@ pub(crate) fn jobs(config: &Map) -> Vec<(&str, &Map)> {
 mod tests {
     use super::*;
     use crate::pipeline::value::parse_map;
+    use std::rc::Rc;
 
     const NEST: &str = "extends: nesting too deep (more than 11 levels)";
 
@@ -251,14 +389,18 @@ mod tests {
 
     #[test]
     fn jobs_skip_keywords_and_hidden() {
-        let m = cfg("z:\n  script: x\n.h:\n  script: x\nstages: [s]\nj: {script: y}\nimage: alpine\nk: plain\n");
+        let m = cfg(
+            "z:\n  script: x\n.h:\n  script: x\nstages: [s]\nj: {script: y}\nimage: alpine\nk: plain\n",
+        );
         let names: Vec<&str> = jobs(&m).iter().map(|(k, _)| *k).collect();
         assert_eq!(names, ["z", "j"]);
     }
 
     #[test]
     fn extends_bases_in_order_job_wins() {
-        let m = cfg(".a: {K: a}\n.b: {K: b, L: b}\nj: {extends: [.a, .b], K: job}\nk: {extends: [.a, .b]}\n");
+        let m = cfg(
+            ".a: {K: a}\n.b: {K: b, L: b}\nj: {extends: [.a, .b], K: job}\nk: {extends: [.a, .b]}\n",
+        );
         let ext = extend_all(&m);
         assert_eq!(text(&ext.config, &["j", "K"]), "job");
         assert_eq!(text(&ext.config, &["k", "K"]), "b");
@@ -309,5 +451,143 @@ mod tests {
             let bad = extend_all(&cfg(&chain(12, first)));
             assert_eq!(error_of(&bad, "j"), Some(NEST), "bases_first={first}");
         }
+    }
+
+    fn broken_text(m: &Map, path: &[&str]) -> Option<String> {
+        match at(m, path) {
+            Some(Value::Broken(s)) => Some(s.text.clone()),
+            _ => None,
+        }
+    }
+
+    /// `j.image` references a chain of `n` references in all (the first is
+    /// `j.image`); the leaf is `.r<n>.X: leaf`. `bases_first` reverses the order.
+    fn ref_chain(n: usize, bases_first: bool) -> String {
+        let mut hidden: Vec<String> = (1..n)
+            .map(|i| format!(".r{i}:\n  X: !reference [.r{}, X]\n", i + 1))
+            .collect();
+        hidden.push(format!(".r{n}:\n  X: leaf\n"));
+        let job = "j:\n  image: !reference [.r1, X]\n".to_string();
+        if bases_first {
+            hidden.reverse();
+            hidden.push(job);
+            hidden.concat()
+        } else {
+            let mut all = vec![job];
+            all.extend(hidden);
+            all.concat()
+        }
+    }
+
+    #[test]
+    fn reference_resolves_to_site() {
+        let m = cfg(".v:\n  IMG: alpine:3\nj:\n  image: !reference [.v, IMG]\n");
+        let r = resolve_refs(&m);
+        let Some(Value::Scalar(got)) = at(&r, &["j", "image"]) else {
+            panic!("{:?}", at(&r, &["j", "image"]));
+        };
+        let Some(Value::Scalar(orig)) = at(&m, &[".v", "IMG"]) else {
+            panic!("no IMG");
+        };
+        assert_eq!(got.value, "alpine:3");
+        assert_eq!(got.site.line, 1);
+        assert!(Rc::ptr_eq(got, orig));
+    }
+
+    #[test]
+    fn reference_after_extends() {
+        let m = cfg(
+            ".a:\n  variables:\n    IMG: a:1\n.b:\n  extends: .a\nj:\n  image: !reference [.b, variables, IMG]\n",
+        );
+        let r = resolve_refs(&extend_all(&m).config);
+        assert_eq!(text(&r, &["j", "image"]), "a:1");
+    }
+
+    #[test]
+    fn reference_not_found_and_null() {
+        let m = cfg(
+            ".v:\n  A:\n  F: false\n  S: s\nj1:\n  image: !reference [.nope, X]\nj2:\n  image: !reference [.v, A]\nj3:\n  image: !reference [.v, F]\nj4:\n  image: !reference [.v, S, X]\n",
+        );
+        let r = resolve_refs(&m);
+        for (job, path) in [
+            ("j1", "[.nope, X]"),
+            ("j2", "[.v, A]"),
+            ("j3", "[.v, F]"),
+            ("j4", "[.v, S, X]"),
+        ] {
+            assert_eq!(
+                broken_text(&r, &[job, "image"]),
+                Some(format!("!reference: {path} not found")),
+                "{job}"
+            );
+        }
+    }
+
+    #[test]
+    fn reference_circular() {
+        let m = cfg(".v:\n  X: !reference [.v, X]\nj:\n  image: !reference [.v, X]\n");
+        let r = resolve_refs(&m);
+        assert_eq!(
+            broken_text(&r, &["j", "image"]),
+            Some("!reference: [.v, X] is part of a circular chain".into())
+        );
+    }
+
+    #[test]
+    fn reference_nesting_ten_ok_eleven_broken() {
+        let ok = resolve_refs(&cfg(&ref_chain(10, false)));
+        assert_eq!(text(&ok, &["j", "image"]), "leaf");
+        let bad = resolve_refs(&cfg(&ref_chain(11, false)));
+        assert!(
+            broken_text(&bad, &["j", "image"])
+                .is_some_and(|t| t.ends_with("nests more than 10 levels")),
+            "{:?}",
+            broken_text(&bad, &["j", "image"])
+        );
+    }
+
+    #[test]
+    fn reference_nesting_order_independent() {
+        for first in [true, false] {
+            let ok = resolve_refs(&cfg(&ref_chain(10, first)));
+            assert_eq!(text(&ok, &["j", "image"]), "leaf", "bases_first={first}");
+            let bad = resolve_refs(&cfg(&ref_chain(11, first)));
+            assert!(
+                broken_text(&bad, &["j", "image"])
+                    .is_some_and(|t| t.ends_with("nests more than 10 levels")),
+                "bases_first={first}"
+            );
+        }
+    }
+
+    #[test]
+    fn reference_memo_keeps_sharing() {
+        let m = cfg(".d: &d\n  X: !reference [.v, Y]\n.v:\n  Y: y\na: *d\nb: *d\n");
+        let r = resolve_refs(&m);
+        match (at(&r, &["a"]), at(&r, &["b"])) {
+            (Some(Value::Map(x)), Some(Value::Map(y))) => assert!(Rc::ptr_eq(x, y)),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(text(&r, &["a", "X"]), "y");
+    }
+
+    #[test]
+    fn reference_memo_hit_rechecks_depth() {
+        // `.m` (depth 10) is walked first at chain 0 and memoised; `j` reaches
+        // it again through a reference at chain 1, where the limit is exceeded.
+        let mut text = String::from(
+            ".m: &m\n  X: !reference [.r1, X]\n.pt: *m\nj:\n  image: !reference [.pt]\n",
+        );
+        for i in 1..10 {
+            text += &format!(".r{i}:\n  X: !reference [.r{}, X]\n", i + 1);
+        }
+        text += ".r10:\n  X: leaf\n";
+        let r = resolve_refs(&cfg(&text));
+        assert!(
+            broken_text(&r, &["j", "image", "X"])
+                .is_some_and(|t| t.ends_with("nests more than 10 levels")),
+            "{:?}",
+            at(&r, &["j", "image", "X"])
+        );
     }
 }
