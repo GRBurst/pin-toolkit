@@ -13,6 +13,9 @@ use crate::vars::{Computed, Tok, lex};
 pub(crate) enum IncTarget {
     /// A file of this repository, as written.
     Local(String),
+    /// A map-form `local:` with `*` and `$`: GitLab globs before it expands hash entries
+    /// ([W10]), so the pattern is taken literally (checkpoint L5, D335).
+    Glob(String),
     /// A file this version does not follow, by its label.
     External(String),
     /// An entry of no valid form.
@@ -106,6 +109,9 @@ fn entry(v: &Value) -> Vec<Include> {
         keys.as_slice(),
         text(m.get(keys.first().copied().unwrap_or(""))),
     ) {
+        (["local"], Some(p)) if p.contains('*') && p.contains('$') => {
+            vec![include(IncTarget::Glob(p.into()), conditional, p.into())]
+        }
         (["local"], Some(p)) => vec![include(IncTarget::Local(p.into()), conditional, p.into())],
         (["remote"], Some(u)) => vec![external(format!("remote:{u}"))],
         (["template"], Some(t)) => vec![external(format!("template:{t}"))],
@@ -201,7 +207,17 @@ pub(crate) fn local_targets(
     computed: &Computed,
     includer: Option<&str>,
 ) -> Result<Vec<String>, Cause> {
-    let rel = normalize(&expand(path, computed)?)?;
+    glob_targets(&expand(path, computed)?, files, includer)
+}
+
+/// The repository files a path names, taken literally (no expansion): normalised,
+/// and globbed when it has a `*`. A glob drops `includer` (M3, [G8]).
+pub(crate) fn glob_targets(
+    path: &str,
+    files: &dyn ProjectFiles,
+    includer: Option<&str>,
+) -> Result<Vec<String>, Cause> {
+    let rel = normalize(path)?;
     if !rel.contains('*') {
         return Ok(vec![rel]);
     }
@@ -254,7 +270,7 @@ pub(crate) fn render(u: &Unfollowable, merged: &Map) -> Skip {
 mod tests {
     use super::*;
     use crate::pipeline::value::parse_map;
-    use IncTarget::{External, Invalid, Local};
+    use IncTarget::{External, Glob, Invalid, Local};
 
     fn config_of(text: &str) -> Option<usize> {
         config_doc(&pin_core::yaml::tree(text).expect("valid YAML"))
@@ -328,6 +344,22 @@ mod tests {
         assert_eq!(
             forms("include:\n  - local: a.yml\n    project: g/p\n    file: b.yml\n"),
             [(Invalid, false)]
+        );
+    }
+
+    #[test]
+    fn map_local_glob_is_literal() {
+        // D335: only a map-form `local:` with both `*` and `$` is a literal glob.
+        let glob = "ci/$CI_PROJECT_NAME/*.yml";
+        assert_eq!(
+            forms(&format!("include:\n  - local: {glob}\n")),
+            [(Glob(glob.into()), false)]
+        );
+        assert_eq!(forms(&format!("include: {glob}\n")), [local(glob)]);
+        assert_eq!(forms(&format!("include:\n  - {glob}\n")), [local(glob)]);
+        assert_eq!(
+            forms("include:\n  - local: ci/*.yml\n  - local: ci/$X.yml\n"),
+            [local("ci/*.yml"), local("ci/$X.yml")]
         );
     }
 
@@ -424,6 +456,21 @@ mod tests {
         assert_eq!(
             targets("/ci/*.yml", &files, &Computed::new()),
             Ok(vec!["ci/a.yml".into(), "ci/b.yml".into()])
+        );
+    }
+
+    #[test]
+    fn glob_targets_no_expansion() {
+        let files = MemFiles::new().repo("ci/p/a.yml", "");
+        assert_eq!(
+            glob_targets("ci/$X/*.yml", &files, None),
+            Err(Cause::NoMatch)
+        );
+        // Guard: `local_targets` still expands first.
+        let c = Computed::new().with("X", Ok("p".into()));
+        assert_eq!(
+            targets("ci/$X/*.yml", &files, &c),
+            Ok(vec!["ci/p/a.yml".into()])
         );
     }
 

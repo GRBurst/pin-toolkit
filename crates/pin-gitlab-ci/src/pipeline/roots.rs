@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pin_core::files::ProjectFiles;
 
 use super::RootKind;
-use super::include::{IncTarget, includes, local_targets};
+use super::include::{IncTarget, glob_targets, includes, local_targets};
 use super::load::Loader;
 use super::value::Value;
 use crate::vars::Computed;
@@ -37,10 +37,13 @@ pub(crate) fn edges(
             let includer = Some(rel.as_str());
             if let Some(Value::Map(config)) = &file.config {
                 for inc in includes(config) {
-                    let IncTarget::Local(path) = inc.target else {
-                        continue;
+                    let found = match inc.target {
+                        IncTarget::Local(path) => local_targets(&path, files, computed, includer),
+                        // M2, D345: a map-form glob with `$` is taken literally, as merge does.
+                        IncTarget::Glob(path) => glob_targets(&path, files, includer),
+                        _ => continue,
                     };
-                    for t in local_targets(&path, files, computed, includer).unwrap_or_default() {
+                    for t in found.unwrap_or_default() {
                         if !out.contains(&t) {
                             out.push(t);
                         }
@@ -193,5 +196,29 @@ mod tests {
                 ("w.yml", &["w.yml"]),
             ])
         );
+    }
+
+    #[test]
+    fn roots_map_glob_literal() {
+        // M2, D345: the literal glob `ci/$X/*.yml` matches nothing, so the run
+        // file `ci/proj/a.yml` (which the expanded glob would reach) stays a root.
+        let files = MemFiles::new()
+            .run(M, "include:\n  - local: 'ci/$X/*.yml'\n")
+            .run("ci/proj/a.yml", "x: 1\n");
+        let mut loader = Loader::new(&files);
+        let walked = ["ci/proj/a.yml".to_owned()];
+        let computed = Computed::new().with("X", Ok("proj".into()));
+        let g = edges(&mut loader, &files, &walked, Some(M), &computed);
+        assert_eq!(g[M], Vec::<String>::new());
+        let got = primary_roots(&walked, Some(M), &g);
+        assert_eq!(got, want(&[(M, Main), ("ci/proj/a.yml", Orphan)]));
+        // Guard: the string form expands first, so `a.yml` is included.
+        let files = MemFiles::new()
+            .run(M, "include: 'ci/$X/*.yml'\n")
+            .run("ci/proj/a.yml", "x: 1\n");
+        let mut loader = Loader::new(&files);
+        let g = edges(&mut loader, &files, &walked, Some(M), &computed);
+        assert_eq!(g[M], ["ci/proj/a.yml"]);
+        assert_eq!(primary_roots(&walked, Some(M), &g), want(&[(M, Main)]));
     }
 }

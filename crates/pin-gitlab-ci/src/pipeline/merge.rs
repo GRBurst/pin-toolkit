@@ -6,7 +6,7 @@ use std::rc::Rc;
 use pin_core::files::ProjectFiles;
 use pin_core::origin::FileId;
 
-use super::include::{Cause, IncTarget, Unfollowable, includes, local_targets};
+use super::include::{Cause, IncTarget, Unfollowable, glob_targets, includes, local_targets};
 use super::load::{FileModel, LoadError, Loader};
 use super::value::{Map, Value, deep_merge};
 use crate::vars::Computed;
@@ -83,26 +83,39 @@ impl Walk<'_, '_> {
             if self.exhausted {
                 break;
             }
-            match inc.target {
-                IncTarget::External(label) => self.broken(&label, Cause::External),
-                IncTarget::Invalid => self.broken(&inc.written, Cause::Invalid),
+            let (path, found) = match inc.target {
+                IncTarget::External(label) => {
+                    self.broken(&label, Cause::External);
+                    continue;
+                }
+                IncTarget::Invalid => {
+                    self.broken(&inc.written, Cause::Invalid);
+                    continue;
+                }
                 IncTarget::Local(path) => {
-                    match local_targets(&path, self.files, self.computed, includer) {
-                        Err(cause) => self.broken(&path, cause),
-                        Ok(rels) => {
-                            let label = |rel: &str| {
-                                if path.contains('*') {
-                                    rel.to_owned()
-                                } else {
-                                    path.clone()
-                                }
-                            };
-                            for rel in rels {
-                                let c = conditional || inc.conditional;
-                                if let Some(sub) = self.include(&rel, &label(&rel), c) {
-                                    acc = deep_merge(&acc, &Value::Map(Rc::new(sub)));
-                                }
-                            }
+                    let found = local_targets(&path, self.files, self.computed, includer);
+                    (path, found)
+                }
+                // D335: a map-form glob with `$` is taken literally.
+                IncTarget::Glob(path) => {
+                    let found = glob_targets(&path, self.files, includer);
+                    (path, found)
+                }
+            };
+            match found {
+                Err(cause) => self.broken(&path, cause),
+                Ok(rels) => {
+                    let label = |rel: &str| {
+                        if path.contains('*') {
+                            rel.to_owned()
+                        } else {
+                            path.clone()
+                        }
+                    };
+                    for rel in rels {
+                        let c = conditional || inc.conditional;
+                        if let Some(sub) = self.include(&rel, &label(&rel), c) {
+                            acc = deep_merge(&acc, &Value::Map(Rc::new(sub)));
                         }
                     }
                 }
