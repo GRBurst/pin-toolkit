@@ -308,7 +308,7 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
 
   Size ≈ 35.
   files: crates/pin-core/src/run.rs, crates/pin-core/tests/run_project.rs · forbidden: run_routes.rs, pin-toolkit · verify: V_CORE && DRIFT && DRIFT0 && SNAP0 && CARGO0 · check: `grep -q 'fn identity(path: &Path) -> Option<(u64, u64)>' crates/pin-core/src/run.rs && grep -q 'fn rounds(' crates/pin-core/src/run.rs && grep -q 'async fn alias_symlink_rows_match_base' crates/pin-core/tests/run_project.rs && grep -q 'async fn alias_hard_link_rows_match_base' crates/pin-core/tests/run_project.rs && grep -q 'async fn alias_cross_plugin_keeps_both_pins' crates/pin-core/tests/run_project.rs && grep -q 'async fn alias_dry_run_plans_on_disk_bytes' crates/pin-core/tests/run_project.rs` · depends: T16
-- [ ] V1a.T17: CHECKPOINT (review card; Sonnet high or Opus): a review of `git diff "$B1"..HEAD -- crates/pin-core/src/run.rs crates/pin-core/tests/run_project.rs` (T14–T16a), before `run_project` goes live. It checks:
+- [x] V1a.T17: CHECKPOINT (review card; Sonnet high or Opus): a review of `git diff "$B1"..HEAD -- crates/pin-core/src/run.rs crates/pin-core/tests/run_project.rs` (T14–T16a), before `run_project` goes live. It checks:
   - the §5.4 step mapping and D284–D286, D290, D291, D292 (file identity, rounds, write-back);
   - that T14 moved code verbatim (no reordered statement in `plan_file`/`finish_file`);
   - that `run_project` keeps R4 (every error per file, under its plugin);
@@ -316,6 +316,8 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
   - the zero-drift argument of §D.2 as corrected (plan review H1, orchestrator): `Report::absorb` re-sorts rows by display path, so the toolkit's row order cannot drift, and the route-order merge serves `run_project`'s own contract; what can still change is read and write timing and aliased files (D291).
 
   Output: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1a/checkpoint-review.md` (not committed). Findings become fix tasks before T18.
+
+  **Done (T17 review checkpoint-review.md, orchestrator):** verdict continue, no blocker or High. Findings go to later tasks: L1 (VD43 amendment) and L2, L4, N1 → T23; L3 → T19 (alias lists `[fa:a, fa:l1, fa:l2]`, an unreadable aliased file, §D.3's `[fa:a, fa:l, fb:m]`); N2, N3 → T19, tidied only if trivial and DRIFT stays green.
   files: none · verify: — · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1a/checkpoint-review.md` · depends: T16a
 - [ ] V1a.T18: the toolkit runs `run_project` (refactor; §5.4, VG4; D284): in pin-toolkit lib.rs, the import at l.31 takes `run_project` instead of `run`, and l.440 becomes `let r = run_project(&routes, &ctx, options).await;`. The P §5.9 project loop, `set_project`, `take_trust_lines`, `reported` and `record_file_errors` stay. No new test: the evidence is DRIFT unchanged (all 17 snapshots) and SNAP0, with the before/after test counts of V_TK and LEGS identical. Planted:
   - `run_project` ignores file identity (one table entry per route) → DRIFT red (`p2/z/values.yaml`'s rows turn `pinned`, BASE's are `ok`; summary) → revert;
@@ -389,7 +391,11 @@ T4 is split into T4a and T4b to stay under the 50-line cap (plan review L-g, orc
     - V1d's group rows must merge into the (line, column) order that the `Plugin::scan` contract and the stable line sort give today (§5.4 step 9);
     - aliased files off Unix get no shared entry (D291; Windows is not built), and cross-plugin alias rows follow the pass order (D292);
     - S15 admits a row that run 1 already left `unresolved` (D293);
-    - the accepted residuals of §J.
+    - the accepted residuals of §J;
+    - (T17 review L2, orchestrator) `(dev, ino)` can collide on exotic filesystems (some FUSE or shared-folder mounts report duplicate or zero inodes): two unrelated routes would then share one entry, and the second would plan on the first's text. Accepted residual (D291);
+    - (T17 review L4, orchestrator) write timing: a pass writes nothing until all its files are planned, so a run killed midway (CI timeout, Ctrl-C) or a plugin panic leaves the current pass's files unwritten where BASE had written the earlier ones. No output change; the §6.3 note says "pass", not "file" (§L L2).
+  - V §5.4 step 1 and VD43 gain an amendment (T17 review L1, orchestrator): D291 breaks "every pass … sees the text of that one read, never another pass's writes" (variable-resolution-design.md §5.4 step 1, VD43) for aliased files: a later name or pass plans on the bytes an earlier name wrote. V1d's overlay and post-check (step 7) must start from the table entry, not from the first read.
+  - D285's text reads "errors in route order *within their plugin*" (T17 review N1, orchestrator): `Report` keys errors per plugin, so the order across plugins is unobservable, and T15's `project_errors_in_route_order` pins the per-plugin order.
   - The M-C close-out line `L1 (plan §M): \`--no-variables\` (PT-C14) → V1a.` becomes `… (PT-C14) → V1d (D288).`
   - V §15.1 row 7 gains "**Built** (branch `v1a`, D280–D293)". V §16 (main-spec §6 amendments) stays V1g's.
 
