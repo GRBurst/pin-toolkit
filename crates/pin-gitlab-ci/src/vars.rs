@@ -335,6 +335,40 @@ fn rule_bindings(rules: Option<&Value>, ctx: &ScopeCtx) -> Vec<(String, Binding)
     out
 }
 
+/// The names of `parallel: matrix:` (row 24; VD18; [W5]; D325). Each row is
+/// read once per `Rc` and each name once (H2, D342); rows are not flattened.
+fn matrix_bindings(parallel: Option<&Value>) -> Vec<(String, Binding)> {
+    let Some(Value::Map(p)) = parallel else {
+        return Vec::new();
+    };
+    let Some(Value::Seq(rows)) = p.get("matrix") else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut names = BTreeSet::new();
+    for row in rows.iter() {
+        #[cfg(test)]
+        steps::tick();
+        let Value::Map(m) = row else { continue };
+        if !seen.insert(Rc::as_ptr(m)) {
+            continue;
+        }
+        for (name, _) in m.iter() {
+            #[cfg(test)]
+            steps::tick();
+            names.insert(name);
+        }
+    }
+    names
+        .into_iter()
+        .map(|name| {
+            let text = format!("${name} comes from parallel:matrix");
+            let skip = Skip::new(ReasonClass::Policy, text);
+            (name.to_owned(), Binding::Unreadable(skip))
+        })
+        .collect()
+}
+
 /// The top-level `variables:` of `config` (§6.3 step 2, L5).
 pub(crate) fn global_bindings(config: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> Globals {
     let mut globals = match config.get("variables") {
@@ -385,7 +419,9 @@ pub(crate) fn job_scope(
         Some(Value::Broken(s)) => scope.failed = Some((**s).clone()),
         _ => {}
     }
-    // The job's `rules:variables` win over everything (D324).
+    // Matrix values override the job's variables; `rules:variables` win over
+    // everything (D324, D325).
+    scope.vars.extend(matrix_bindings(job.get("parallel")));
     scope.vars.extend(rule_bindings(job.get("rules"), ctx));
     let written_empty = matches!(
         written.and_then(|w| w.get("variables")),
@@ -1020,6 +1056,53 @@ mod tests {
         };
         steps::budget(20 * (k + v));
         let got = rule_bindings(job.get("rules"), &cx);
+        assert_eq!(got.len(), v);
+    }
+
+    #[test]
+    fn matrix_names() {
+        let text = "build:\n  parallel: {matrix: [{GO: [\"1.25\", \"1.26\"]}, {GO: \"1.24\", OS: [a, b]}]}\n  image: x\n";
+        let (_, scope, _) = scope_of(text, "build");
+        assert_eq!(scope.vars["GO"], policy("$GO comes from parallel:matrix"));
+        assert_eq!(scope.vars["OS"], policy("$OS comes from parallel:matrix"));
+    }
+
+    #[test]
+    fn matrix_over_job_under_rules() {
+        let with_rule = "build:\n  variables: {GO: \"1.20\"}\n  parallel: {matrix: [{GO: [\"1.25\"]}]}\n  rules: [{if: x, variables: {GO: \"1.27\"}}]\n  image: $GO\n";
+        let (_, scope, _) = scope_of(with_rule, "build");
+        assert_eq!(
+            scope.vars["GO"],
+            rules_text("GO", line_of(with_rule, "\"1.27\""))
+        );
+        let without = "build:\n  variables: {GO: \"1.20\"}\n  parallel: {matrix: [{GO: [\"1.25\"]}]}\n  image: $GO\n";
+        let (_, scope, _) = scope_of(without, "build");
+        assert_eq!(scope.vars["GO"], policy("$GO comes from parallel:matrix"));
+    }
+
+    #[test]
+    fn parallel_number() {
+        let (_, scope, _) = scope_of("build:\n  parallel: 3\n  image: x\n", "build");
+        assert!(scope.vars.is_empty());
+    }
+
+    #[test]
+    fn matrix_alias_fanout_linear() {
+        // H2 (D342): k aliases of one row with V keys: each row once.
+        let (k, v) = (50, 50);
+        let keys: Vec<String> = (0..v).map(|i| format!("A{i}: x")).collect();
+        let text = format!(
+            "m: &m {{{}}}\nbuild:\n  parallel:\n    matrix: [{}]\n",
+            keys.join(", "),
+            vec!["*m"; k].join(", ")
+        );
+        let config = parse_map(&text);
+        let job = match config.get("build") {
+            Some(Value::Map(m)) => m.clone(),
+            other => panic!("{other:?}"),
+        };
+        steps::budget(20 * (k + v));
+        let got = matrix_bindings(job.get("parallel"));
         assert_eq!(got.len(), v);
     }
 
