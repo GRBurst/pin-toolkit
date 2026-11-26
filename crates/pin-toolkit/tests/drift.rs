@@ -1,7 +1,13 @@
 //! V1a zero-drift harness (V §15.1 row 7: VG4, S14, S15; D280, D289): the
 //! toolkit's output over a composite corpus, recorded at BASE (M-R.T37)
 //! before any V1a production change. Never re-accept these snapshots at a
-//! V1a code state (plan "Re-baselining").
+//! V1a/V1b code state (plan "Re-baselining").
+//!
+//! V1b.T1 (D311) re-recorded it compactly at BASE: a changed corpus file is
+//! stored as a line diff against its input, `-v` as a line diff over the
+//! non-verbose record, and `--check` is asserted equal to `--dry-run`
+//! instead of snapshotted. Every diff is applied back in the test, so no
+//! byte of the old record is lost.
 //!
 //! The corpus is two projects in one loose group folder: gitlab-ci and
 //! helm files interleaved in walk order, a parse-error file, a read-error
@@ -118,8 +124,10 @@ impl Corpus {
     }
 
     /// exit code, stdout, stderr, then one line per corpus file (sorted):
-    /// `<rel>: unchanged`, or `<rel>: changed` and its new text.
-    fn record(&self, out: &Output) -> String {
+    /// `<rel>: unchanged`, or `<rel>: changed` and the line diff of its
+    /// visible text, corpus input to now. `name` is the record, for the
+    /// assertion messages.
+    fn record(&self, name: &str, out: &Output) -> String {
         let mut s = format!("exit: {}\n", out.code);
         s.push_str(&format!("--- stdout ---\n{}\n", self.redact(&out.stdout)));
         s.push_str(&format!("--- stderr ---\n{}\n", self.redact(&out.stderr)));
@@ -129,12 +137,123 @@ impl Corpus {
             if &now == before {
                 s.push_str(&format!("{rel}: unchanged\n"));
             } else {
-                let text = visible(&String::from_utf8_lossy(&now));
-                s.push_str(&format!("{rel}: changed\n{text}\n"));
+                let shown = |b: &[u8]| visible(&String::from_utf8_lossy(b));
+                let d = diff_of(&format!("{name}, {rel}"), &shown(before), &shown(&now));
+                s.push_str(&format!("{rel}: changed\n{d}"));
             }
         }
         s
     }
+}
+
+/// The most lines a record may gain or lose (N2): a bigger step is a
+/// regression, reported before any diff is computed.
+const MAX_LINE_DELTA: usize = 200;
+
+/// `line_diff(a, b)` of the record `name` (N2): the line counts are
+/// compared before the diff is computed, and `apply_diff` must give back
+/// `b` (the lossless self-check).
+fn diff_of(name: &str, a: &str, b: &str) -> String {
+    let (n, m) = (a.lines().count(), b.lines().count());
+    assert!(
+        n.abs_diff(m) <= MAX_LINE_DELTA,
+        "{name}: {n} lines became {m}"
+    );
+    let d = line_diff(a, b);
+    assert!(
+        apply_diff(a, &d) == b,
+        "{name}: apply_diff(line_diff) is not the new text"
+    );
+    d
+}
+
+/// A line diff (Myers) of `a` to `b`, split at `\n`: one line per edit in
+/// edit order, `-<i>:<sp><line of a>` or `+<j>:<sp><line of b>` (1-based;
+/// `<sp>` is a space, left out for an empty line). `""` when `a == b`.
+fn line_diff(a: &str, b: &str) -> String {
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.split('\n').collect(), b.split('\n').collect());
+    let (n, m) = (a.len() as isize, b.len() as isize);
+    let off = n + m;
+    // `v[k + off]` = the furthest x on diagonal k (x - y); one copy per round d.
+    let mut v = vec![0isize; 2 * off as usize + 2];
+    let mut trace = Vec::new();
+    // True when diagonal k extends from k + 1 (an insertion), else from k - 1.
+    let down = |v: &[isize], d: isize, k: isize| {
+        let i = (k + off) as usize;
+        k == -d || (k != d && v[i - 1] < v[i + 1])
+    };
+    'search: for d in 0..=off {
+        trace.push(v.clone());
+        for k in (-d..=d).step_by(2) {
+            let i = (k + off) as usize;
+            let mut x = if down(&v, d, k) {
+                v[i + 1]
+            } else {
+                v[i - 1] + 1
+            };
+            let mut y = x - k;
+            while x < n && y < m && a[x as usize] == b[y as usize] {
+                (x, y) = (x + 1, y + 1);
+            }
+            v[i] = x;
+            if x >= n && y >= m {
+                break 'search;
+            }
+        }
+    }
+    let sp = |l: &str| {
+        if l.is_empty() {
+            String::new()
+        } else {
+            format!(" {l}")
+        }
+    };
+    let (mut x, mut y, mut ops) = (n, m, Vec::new());
+    for (d, v) in trace.iter().enumerate().rev() {
+        let (d, k) = (d as isize, x - y);
+        let pk = if down(v, d, k) { k + 1 } else { k - 1 };
+        let px = v[(pk + off) as usize];
+        let py = px - pk;
+        while x > px && y > py {
+            (x, y) = (x - 1, y - 1);
+        }
+        if d > 0 {
+            if x == px {
+                y -= 1;
+                ops.push(format!("+{}:{}\n", y + 1, sp(b[y as usize])));
+            } else {
+                x -= 1;
+                ops.push(format!("-{}:{}\n", x + 1, sp(a[x as usize])));
+            }
+        }
+    }
+    ops.reverse();
+    ops.concat()
+}
+
+/// The inverse of `line_diff`: `apply_diff(a, &line_diff(a, b)) == b`.
+fn apply_diff(a: &str, d: &str) -> String {
+    let a: Vec<&str> = a.split('\n').collect();
+    let (mut out, mut next) = (Vec::new(), 0);
+    for op in d.split_terminator('\n') {
+        let (number, line) = op[1..]
+            .split_once(':')
+            .expect("an edit line is `<sign><n>:…`");
+        let n: usize = number.parse().expect("an edit line numbers its line");
+        let line = line.strip_prefix(' ').unwrap_or(line);
+        if op.starts_with('-') {
+            out.extend_from_slice(&a[next..n - 1]);
+            next = n;
+        } else {
+            while out.len() < n - 1 {
+                out.push(a[next]);
+                next += 1;
+            }
+            out.push(line);
+        }
+    }
+    out.extend_from_slice(&a[next..]);
+    out.join("\n")
 }
 
 /// The resolvers of a run, pointed at `f` (also `quay.io`, which the
@@ -160,33 +279,65 @@ fn rows(v: &Value) -> &Vec<Value> {
     v["results"].as_array().unwrap()
 }
 
-/// S14, VG4: every mode × format × verbosity over both variants, as one
-/// snapshot each (16). A run starts from a fresh copy of the corpus.
+/// The record of both variants of the corpus for `flags`, one fresh copy
+/// each.
+async fn text(f: &Fakes, name: &str, flags: &[&str]) -> String {
+    let mut text = String::new();
+    for (variant, clean) in [("full", false), ("clean", true)] {
+        let c = Corpus::new(&format!("main-{variant}"), clean);
+        let out = c.run(f, flags).await;
+        text.push_str(&format!(
+            "=== {variant} ===\n{}\n",
+            c.record(&format!("{name} {variant}"), &out)
+        ));
+    }
+    text
+}
+
+/// S14, VG4 (compact, D311): every mode × format × verbosity over both
+/// variants. The non-verbose text of pin, update and dry-run is a snapshot
+/// (6), the verbose text a snapshot of its line diff over it (6). `--check`
+/// is asserted equal to `--dry-run`, byte for byte, in all four. A run
+/// starts from a fresh copy of the corpus.
 #[tokio::test]
 async fn drift_over_composite_corpus() {
     let f = start_fakes().await;
     let modes = [
         ("pin", None),
         ("update", Some("--update")),
-        ("check", Some("--check")),
         ("dry-run", Some("--dry-run")),
+        ("check", Some("--check")),
     ];
     let formats = [("human", None), ("json", Some("--json"))];
     let verbosities = [("v0", None), ("v1", Some("-v"))];
+    let mut dry_run: Vec<(String, String)> = Vec::new();
     for (mode, mode_flag) in modes {
         for (format, format_flag) in formats {
+            let mut texts = Vec::new();
             for (verbosity, verbosity_flag) in verbosities {
+                let name = format!("{mode}__{format}__{verbosity}");
                 let flags: Vec<&str> = [mode_flag, format_flag, verbosity_flag]
                     .into_iter()
                     .flatten()
                     .collect();
-                let mut text = String::new();
-                for (variant, clean) in [("full", false), ("clean", true)] {
-                    let c = Corpus::new(&format!("main-{variant}"), clean);
-                    let out = c.run(&f, &flags).await;
-                    text.push_str(&format!("=== {variant} ===\n{}\n", c.record(&out)));
+                texts.push((name.clone(), text(&f, &name, &flags).await));
+            }
+            if mode == "check" {
+                for (name, t) in &texts {
+                    let dry = name.replacen("check", "dry-run", 1);
+                    let (_, d) = dry_run.iter().find(|(n, _)| *n == dry).unwrap();
+                    assert!(t == d, "{name}: --check differs from {dry}");
                 }
-                insta::assert_snapshot!(format!("{mode}__{format}__{verbosity}"), text);
+                continue;
+            }
+            let [(n0, v0), (n1, v1)] = &texts[..] else {
+                unreachable!()
+            };
+            insta::assert_snapshot!(n0.clone(), v0);
+            let d = diff_of(&format!("{n1} over {n0}"), v0, v1);
+            insta::assert_snapshot!(format!("{mode}__{format}__v1_diff"), d);
+            if mode == "dry-run" {
+                dry_run.extend(texts);
             }
         }
     }
@@ -313,4 +464,29 @@ async fn second_run_is_a_fixpoint() {
             );
         }
     }
+}
+
+/// `apply_diff` inverts `line_diff`; equal texts have an empty diff.
+#[test]
+fn line_diff_roundtrip() {
+    let pairs = [
+        ("", ""),
+        ("a\nb", "a\nb"),
+        ("a\nb\nc", "a\nc"),
+        ("a", "a\nb"),
+        ("x\ny", "y\nz"),
+        ("a\n", "a"),
+        ("", "x"),
+    ];
+    for (a, b) in pairs {
+        let d = line_diff(a, b);
+        assert_eq!(apply_diff(a, &d), b, "{a:?} -> {b:?} via {d:?}");
+        assert_eq!(a == b, d.is_empty(), "{a:?} -> {b:?} via {d:?}");
+    }
+}
+
+/// The edit lines: a changed line is a removal, then an insertion.
+#[test]
+fn line_diff_format() {
+    assert_eq!(line_diff("a\nb\nc", "a\nB\nc"), "-2: b\n+2: B\n");
 }

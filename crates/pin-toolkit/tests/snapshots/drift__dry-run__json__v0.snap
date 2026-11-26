@@ -1,6 +1,6 @@
 ---
 source: crates/pin-toolkit/tests/drift.rs
-expression: text
+expression: v0
 ---
 === full ===
 exit: 2

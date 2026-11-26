@@ -115,7 +115,7 @@ Acceptance:
 
 ### Lane 0 — plan review, compact drift baseline, skeleton (serial, first, on `v1b`)
 
-- [ ] V1b.T0: PLAN REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). A fresh reviewer reads this plan against the V spec (§5.2–§5.4, §5.8, §6.1–§6.4, §6.8 rows of V1b, §7, §10, §15, §15.1 rows 8–9, VD3–VD6, VD12, VD25, VD27, VD29, VD42, VD51, VD56), the cited GitLab sources §C.1 and the inventory §A.2. It checks:
+- [x] V1b.T0: PLAN REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). A fresh reviewer reads this plan against the V spec (§5.2–§5.4, §5.8, §6.1–§6.4, §6.8 rows of V1b, §7, §10, §15, §15.1 rows 8–9, VD3–VD6, VD12, VD25, VD27, VD29, VD42, VD51, VD56), the cited GitLab sources §C.1 and the inventory §A.2. It checks:
   - D294: the boundary with V1c is exact, and V1c can only add;
   - the zero-drift gates are sound, including T1's lossless proof and its procedure at BASE;
   - every §E row has a check that can fail;
@@ -125,7 +125,7 @@ Acceptance:
 
   Output: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/plan-review.md` (not committed). Findings become plan amendments (amend_plan) before T1; §L.2 maps each one.
   files: none · forbidden: any repository file · verify: — · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-26-v1b/plan-review.md` · depends: —
-- [ ] V1b.T1: compact drift harness recorded at BASE (§14.1 V1a follow-up L5; VG4; D311; §B.4). Before any production change, rewrite the recording part of `crates/pin-toolkit/tests/drift.rs`. The corpus, the modes, the fakes, the redaction and the other four tests stay as they are.
+- [x] V1b.T1: compact drift harness recorded at BASE (§14.1 V1a follow-up L5; VG4; D311; §B.4). Before any production change, rewrite the recording part of `crates/pin-toolkit/tests/drift.rs`. The corpus, the modes, the fakes, the redaction and the other four tests stay as they are.
   - `line_diff(a, b) -> String` (Myers, §F.9): one line per edit, `-<i>:<sp><line of a>` or `+<j>:<sp><line of b>` (1-based; `<sp>` is a space, omitted for an empty line), in edit order; `""` when `a == b`. `apply_diff(a, d) -> String` is its inverse.
   - `record`: a changed file prints `<rel>: changed` followed by `line_diff(visible(before), visible(now))`, where `before` is the corpus input. The record asserts `apply_diff(visible(before), &d) == visible(now)` (the per-file lossless self-check).
   - `drift_over_composite_corpus`: modes run in the order pin, update, dry-run, check. The v0 text of each (pin|update|dry-run, format) is snapshotted as `{mode}__{format}__v0`, with both variants as today. The v1 text is snapshotted as `{mode}__{format}__v1_diff = line_diff(v0, v1)`, with `assert_eq!(apply_diff(&v0, &d), v1)`. For check, `assert_eq!(text(check, f, v), text(dry-run, f, v))` for both formats and both verbosities replaces its 4 snapshots. That equality held byte for byte in all 4 V1a snapshots (measured).
