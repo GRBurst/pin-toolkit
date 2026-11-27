@@ -7,15 +7,19 @@ mod common;
 
 use std::collections::HashMap;
 
+use std::path::Path;
+
 use common::*;
 use pin_core::files::MemFiles;
 use pin_core::oci::RegistryClient;
 use pin_core::origin::{Plan, TextEdit};
-use pin_core::plugin::{KindSet, Plugin, ProjectEnv, Selection};
+use pin_core::plugin::{DynPlugin, KindSet, Plugin, ProjectEnv, Selection};
 use pin_core::policy::{Decision, Style};
-use pin_core::report::Status;
-use pin_core::run::{Ctx, ResolverEnv, UpdatePolicy};
+use pin_core::report::{ReasonClass, Status};
+use pin_core::run::{Ctx, GitlabEnv, ResolverEnv, UpdatePolicy};
 use pin_gitlab_ci::{GitlabCi, KINDS};
+use wiremock::matchers::{header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const RULE: &str = "pin.rules[0] in repo";
 
@@ -120,4 +124,141 @@ async fn resolve_use_off_skips_without_request() {
     assert!(plan.edits.is_empty());
     let seen = fakes.registry.received_requests().await.unwrap_or_default();
     assert!(seen.is_empty(), "{seen:?}");
+}
+
+// ---- components (N8, D390) ----
+
+const COMPONENT: &str = "include:\n  - component: $CI_SERVER_FQDN/g/p/name@1.2.0\n";
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const TOKEN: &str = "secret";
+
+/// The version range of `gitlab.example.com/g/p/name@1.2.0`.
+fn version_range() -> std::ops::Range<usize> {
+    let head = "gitlab.example.com/g/p/name@".len();
+    head..head + "1.2.0".len()
+}
+
+/// A GitLab API that answers only with the token configured for
+/// `gitlab.example.com`: `g/p`'s tag 1.2.0 resolves to [`SHA`]; no other
+/// request is answered (404).
+async fn token_gitlab() -> MockServer {
+    let s = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/projects/g%2Fp/repository/tags/1.2.0"))
+        .and(header("PRIVATE-TOKEN", TOKEN))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"commit": {"id": SHA}})),
+        )
+        .mount(&s)
+        .await;
+    s
+}
+
+/// A run whose GitLab hosts are `primary` and `hosts`, all served by `api`;
+/// `bound` is the token configured for `gitlab.example.com`.
+fn ctx_gitlab(api: &MockServer, primary: &str, hosts: &[&str], bound: bool) -> Ctx {
+    let mut gitlab = GitlabEnv {
+        primary: primary.into(),
+        hosts: hosts.iter().map(|h| h.to_string()).collect(),
+        ..GitlabEnv::default()
+    };
+    if bound {
+        gitlab
+            .bound
+            .insert("gitlab.example.com".into(), TOKEN.into());
+    }
+    let mut env = ResolverEnv {
+        gitlab,
+        ..ResolverEnv::default()
+    };
+    for host in [primary].into_iter().chain(hosts.iter().copied()) {
+        env.base_urls.gitlab.insert(host.into(), api.uri());
+    }
+    Ctx::new(UpdatePolicy::for_tests(), 0, env)
+}
+
+/// N8: the computed host `$CI_SERVER_FQDN` is the host GitLab uses, so the
+/// lookup goes to it with the credential configured for it.
+#[tokio::test]
+async fn computed_host_component_uses_host_credentials() {
+    let api = token_gitlab().await;
+    let ctx = ctx_gitlab(&api, "gitlab.com", &["gitlab.example.com"], true);
+    let plan = plan_first(&ctx, COMPONENT, &digest_decision()).await;
+    assert_eq!(plan.status, Status::Pinned, "{:?}", plan.reason);
+    assert_eq!(
+        plan.edits,
+        [TextEdit {
+            range: version_range(),
+            with: SHA.to_string(),
+        }]
+    );
+    assert_eq!(plan.comment.as_deref(), Some("1.2.0"));
+    let seen = api.received_requests().await.unwrap_or_default();
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter()
+            .all(|r| r.headers.get("PRIVATE-TOKEN").is_some_and(|t| t == TOKEN)),
+        "{seen:?}"
+    );
+}
+
+/// The host gate (`gitlab-hosts`) judges the computed host like the literal
+/// one: the same reason text and class, no request.
+#[tokio::test]
+async fn computed_host_not_in_gitlab_hosts_skipped_like_literal() {
+    let api = token_gitlab().await;
+    let ctx = ctx_gitlab(&api, "gitlab.com", &[], true);
+    let plan = plan_first(&ctx, COMPONENT, &digest_decision()).await;
+    let literal = "include:\n  - component: gitlab.example.com/g/p/name@1.2.0\n";
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    let found = GitlabCi
+        .plan(&ctx, Path::new(".gitlab-ci.yml"), literal, &sel, 1)
+        .await
+        .expect("the CI file parses");
+    assert_eq!(found[0].status, Status::Skipped);
+    assert_eq!(plan.status, Status::Skipped);
+    let reason = plan.reason.expect("a reason");
+    assert_eq!(Some(reason.text.as_str()), found[0].reason.as_deref());
+    assert_eq!(Some(reason.class), found[0].reason_class);
+    assert_eq!(reason.class, ReasonClass::Trust);
+    assert!(api.received_requests().await.unwrap_or_default().is_empty());
+}
+
+#[tokio::test]
+async fn component_off_skipped_without_request() {
+    let api = token_gitlab().await;
+    let ctx = ctx_gitlab(&api, "gitlab.com", &["gitlab.example.com"], true);
+    let d = decision(Style::Off, UpdatePolicy::for_tests());
+    let plan = plan_first(&ctx, COMPONENT, &d).await;
+    assert_eq!(plan.status, Status::Skipped);
+    let reason = plan.reason.expect("a reason");
+    assert_eq!(reason.class, ReasonClass::Off);
+    assert_eq!(reason.text, format!("pinning off by {RULE}"));
+    assert!(plan.edits.is_empty() && plan.comment.is_none());
+    assert!(api.received_requests().await.unwrap_or_default().is_empty());
+}
+
+/// `--update`: the version range takes the commit of the newer tag and the
+/// comment names that tag.
+#[tokio::test]
+async fn component_update_bumps_version_and_comment() {
+    let fakes = start_fakes().await;
+    let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default())
+        .with_gitlab("gitlab.example.com", Ok(gitlab_client(&fakes)));
+    let update = UpdatePolicy {
+        enabled: true,
+        ..UpdatePolicy::for_tests()
+    };
+    let text = "include:\n  - component: $CI_SERVER_FQDN/g/p/name@1.0.0\n";
+    let plan = plan_first(&ctx, text, &decision(Style::Digest, update)).await;
+    assert_eq!(plan.status, Status::Updated, "{:?}", plan.reason);
+    let head = "gitlab.example.com/g/p/name@".len();
+    assert_eq!(
+        plan.edits,
+        [TextEdit {
+            range: head..head + "1.0.0".len(),
+            with: fake_hex("g%2Fp@1.2.0", 40),
+        }]
+    );
+    assert_eq!(plan.comment.as_deref(), Some("1.2.0"));
 }

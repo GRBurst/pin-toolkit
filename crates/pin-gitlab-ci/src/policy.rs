@@ -7,6 +7,7 @@ use std::ops::Range;
 use pin_core::edit::{Splice, comment_insert, requote, version_comment};
 use pin_core::git::is_commit_sha;
 use pin_core::moved::{Move, MoveClass, MoveFamily, MovedPolicy, Verdict};
+use pin_core::origin::{Plan, TextEdit};
 use pin_core::plugin::{Finding, Source};
 use pin_core::policy::{Decision, Location, Style, Where};
 use pin_core::report::{Notice, ReasonClass, Skip, Status};
@@ -370,21 +371,8 @@ pub(crate) async fn resolve_component(
         &parts.project,
     )
     .await;
-    if d.style == Style::Off {
-        return f.skipped(Skip::new(ReasonClass::Off, off_reason(&d)));
-    }
-    if !ctx.gitlab_enabled(&parts.host) {
-        // D219: the host allow-list is a trust gate.
-        let reason = format!("host not enabled: {}", parts.host);
-        return f.skipped(Skip::new(ReasonClass::Trust, reason));
-    }
-    // A `$` after a literal host (`…@$CI_COMMIT_SHA`, `$[[ inputs.v ]]`):
-    // no request, like `include: ref: $X` (G1 review M1).
-    if [&parts.project, &parts.name, &parts.version]
-        .iter()
-        .any(|p| p.contains('$'))
-    {
-        return f.skipped(Skip::new(ReasonClass::Policy, "templated reference"));
+    if let Some(skip) = component_gate(ctx, parts, &d) {
+        return f.skipped(skip);
     }
     let Some(cur) = current(src, t, &parts.version) else {
         return with(f, Done::Ok, None);
@@ -392,7 +380,7 @@ pub(crate) async fn resolve_component(
     if cur.pinned.is_none() && is_catalog_managed(cur.version) {
         return f.skipped(Skip::new(ReasonClass::Policy, "catalog-managed version"));
     }
-    let full = format!("{}/{}/{}", parts.host, parts.project, parts.name);
+    let full = full_name(parts);
     let at = |sha: &str| format!("{full}@{sha}");
     let d = decide_ref(
         ctx,
@@ -413,6 +401,114 @@ pub(crate) async fn resolve_component(
         Ok(RefDecision::Update { version, sha, note }) => {
             written(f, src, t, &cur, &at(&sha), Done::Updated, &version, note)
         }
+    }
+}
+
+/// `host/project/name`, the component without its version.
+fn full_name(parts: &ComponentParts) -> String {
+    format!("{}/{}/{}", parts.host, parts.project, parts.name)
+}
+
+/// The skip a component gets before any request: off by the decision
+/// (D208); a host `gitlab-hosts` does not enable (D219: the allow-list is a
+/// trust gate); a `$` after the host (`…@$CI_COMMIT_SHA`, `$[[ inputs.v ]]`:
+/// no request, like `include: ref: $X`, G1 review M1).
+fn component_gate(ctx: &Ctx, parts: &ComponentParts, d: &Decision) -> Option<Skip> {
+    if d.style == Style::Off {
+        return Some(Skip::new(ReasonClass::Off, off_reason(d)));
+    }
+    if !ctx.gitlab_enabled(&parts.host) {
+        let reason = format!("host not enabled: {}", parts.host);
+        return Some(Skip::new(ReasonClass::Trust, reason));
+    }
+    let templated = [&parts.project, &parts.name, &parts.version]
+        .iter()
+        .any(|p| p.contains('$'));
+    templated.then(|| Skip::new(ReasonClass::Policy, "templated reference"))
+}
+
+/// A plan without edits: `status` with `reason`.
+pub(crate) fn declined(status: Status, reason: impl Into<Option<Skip>>) -> Plan {
+    Plan {
+        status,
+        reason: reason.into(),
+        edits: Vec::new(),
+        comment: None,
+        notice: Notice::Plain,
+    }
+}
+
+/// The plan that writes `sha` over `range` of the composed value and records
+/// `version` after the scalar; `note` = a moved tag's reason and notice.
+fn pin_plan(
+    status: Status,
+    range: Range<usize>,
+    sha: String,
+    version: &str,
+    note: Option<(String, Notice)>,
+) -> Plan {
+    let (reason, notice) = match note {
+        Some((text, notice)) => (Some(Skip::new(ReasonClass::Moved, text)), notice),
+        None => (None, Notice::Plain),
+    };
+    Plan {
+        status,
+        reason,
+        edits: vec![TextEdit { range, with: sha }],
+        comment: Some(version.to_string()),
+        notice,
+    }
+}
+
+/// The plan for the component `parts` under `d` (D390): the gate, then
+/// [`decide_ref`] on `parts.host`. A computed host (`$CI_SERVER_FQDN`) is
+/// the host GitLab uses, so it meets the same host gate and the same
+/// credential, looked up by host, as a literal one (N8). The edit replaces
+/// the version at the end of the composed `host/project/name@version` with
+/// the commit; `comment` is the tag. A commit SHA as version is `ok`: a plan
+/// has no file text, so no version comment to verify (the per-file path
+/// reads it).
+pub(crate) async fn component_plan(ctx: &Ctx, parts: &ComponentParts, d: &Decision) -> Plan {
+    if let Some(skip) = component_gate(ctx, parts, d) {
+        return declined(Status::Skipped, skip);
+    }
+    if is_commit_sha(&parts.version) {
+        return declined(Status::Ok, None);
+    }
+    if is_catalog_managed(&parts.version) {
+        let skip = Skip::new(ReasonClass::Policy, "catalog-managed version");
+        return declined(Status::Skipped, skip);
+    }
+    let cur = Current {
+        version: &parts.version,
+        pinned: None,
+        comment: None,
+    };
+    let full = full_name(parts);
+    let host = Some(parts.host.as_str());
+    let decided = decide_ref(
+        ctx,
+        &d.update,
+        &ctx.moved,
+        host,
+        &parts.project,
+        &full,
+        &cur,
+    );
+    let at = full.len() + 1;
+    let version = at..at + parts.version.len();
+    match decided.await {
+        Err(e) => declined(Status::Unresolved, e),
+        Ok(RefDecision::Current) => declined(Status::Ok, None),
+        Ok(RefDecision::Skip(s)) => declined(Status::Skipped, s),
+        Ok(RefDecision::Pin { sha, note }) => {
+            pin_plan(Status::Pinned, version, sha, cur.version, note)
+        }
+        Ok(RefDecision::Update {
+            version: tag,
+            sha,
+            note,
+        }) => pin_plan(Status::Updated, version, sha, &tag, note),
     }
 }
 

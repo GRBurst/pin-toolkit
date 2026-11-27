@@ -21,7 +21,7 @@ use pin_core::plugin::{
     Source,
 };
 use pin_core::policy::{Decision, Location};
-use pin_core::report::{Notice, ReasonClass, Skip, Status};
+use pin_core::report::{ReasonClass, Skip, Status};
 use pin_core::run::Ctx;
 
 /// The plugin id (the `what` of its rules, P §8.4).
@@ -161,6 +161,7 @@ impl Plugin for GitlabCi {
         };
         match p {
             project::Parsed::Image(r) => plan_image(ctx, r, d, &composed).await,
+            project::Parsed::Component(parts) => policy::component_plan(ctx, parts, d).await,
             _ => unresolved(NO_POLICY),
         }
     }
@@ -194,13 +195,7 @@ const NO_VALUE: &str = "internal: the use has no composed value";
 
 /// A plan that decides nothing: `unresolved (<text>)`, an `error`-class reason.
 fn unresolved(text: &str) -> Plan {
-    Plan {
-        status: Status::Unresolved,
-        reason: Some(Skip::new(ReasonClass::Error, text)),
-        edits: Vec::new(),
-        comment: None,
-        notice: Notice::Plain,
-    }
+    policy::declined(Status::Unresolved, Skip::new(ReasonClass::Error, text))
 }
 
 /// The kind id of a discovered target.
