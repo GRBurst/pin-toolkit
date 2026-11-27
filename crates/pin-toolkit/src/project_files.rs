@@ -3,9 +3,10 @@
 //! demand, confined to the project root and capped.
 #![cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
 
+use std::collections::HashMap;
 use std::io;
-use std::path::Path;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use pin_core::files::{ProjectFile, ProjectFiles};
 use pin_core::origin::FileId;
@@ -19,18 +20,23 @@ const CHUNKS: usize = 27;
 /// file table holds them (ids = table indices, texts as read or as planned),
 /// never read here; any other file is read once, on its first `get`.
 pub(crate) struct FsFiles {
+    root: PathBuf,
     run: Vec<ProjectFile>,
     /// The first id of a file read here: after every run file's id.
     base: u32,
+    /// rel → arena slot of a file read here.
+    cache: Mutex<HashMap<String, usize>>,
     arena: Arena,
 }
 
 impl FsFiles {
-    pub(crate) fn new(_root: &Path, run: Vec<ProjectFile>) -> io::Result<Self> {
+    pub(crate) fn new(root: &Path, run: Vec<ProjectFile>) -> io::Result<Self> {
         let base = run.iter().map(|f| f.id.0 + 1).max().unwrap_or(0);
         Ok(Self {
+            root: root.canonicalize()?,
             run,
             base,
+            cache: Mutex::default(),
             arena: Arena::default(),
         })
     }
@@ -42,7 +48,29 @@ impl ProjectFiles for FsFiles {
     }
 
     fn get(&self, rel: &str) -> Option<&ProjectFile> {
-        self.run.iter().find(|f| f.rel == rel)
+        if let Some(f) = self.run.iter().find(|f| f.rel == rel) {
+            return Some(f);
+        }
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&k) = cache.get(rel) {
+            return self.arena.get(k);
+        }
+        let text = match std::fs::read_to_string(self.root.join(rel)) {
+            Ok(text) => Ok(Arc::from(text)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+            Err(e) => Err(e.to_string()),
+        };
+        let k = cache.len();
+        let id = FileId(self.base.checked_add(u32::try_from(k).ok()?)?);
+        cache.insert(rel.to_owned(), k);
+        let file = ProjectFile {
+            id,
+            rel: rel.to_owned(),
+            display: rel.to_owned(),
+            in_run: false,
+            text,
+        };
+        Some(self.arena.put(k, file))
     }
 
     fn glob(&self, _pattern: &str) -> Vec<String> {
@@ -89,8 +117,6 @@ impl Arena {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::sync::Arc;
 
     /// A fresh `$CARGO_MANIFEST_DIR/.tmp/fs-<name>-<pid>/` holding `.git/`
     /// (else the ignore walk reads the host repository's `.gitignore`, review
@@ -145,6 +171,80 @@ mod tests {
         assert!(std::ptr::eq(got, run), "get serves the run file itself");
         let by_id = fs.file(FileId(0)).expect("file(0) is the run file");
         assert!(std::ptr::eq(by_id, run), "file serves the run file itself");
+    }
+
+    #[test]
+    fn fs_get_reads_once() {
+        let s = scratch("get-reads-once");
+        write(&s.0, "ci/c.yml", "one\n");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let first = fs.get("ci/c.yml").expect("ci/c.yml is served");
+        assert_eq!((text(first), first.in_run), ("one\n", false));
+        write(&s.0, "ci/c.yml", "two\n");
+        let second = fs.get("ci/c.yml").unwrap();
+        assert!(std::ptr::eq(first, second), "one file, one reference");
+        assert_eq!(text(second), "one\n", "not re-read");
+    }
+
+    #[test]
+    fn fs_get_missing_none() {
+        let s = scratch("get-missing");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        assert!(fs.get("missing.yml").is_none());
+        assert!(fs.get("ci/missing.yml").is_none());
+    }
+
+    #[test]
+    fn fs_unreadable_is_err() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            println!("note: fs_unreadable_is_err skipped (root reads mode 000)");
+            return;
+        }
+        let s = scratch("unreadable");
+        write(&s.0, "u.yml", "secret\n");
+        let mode = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(s.0.join("u.yml"), mode).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let f = fs.get("u.yml").expect("an unreadable file is an Err file");
+        assert!(f.text.is_err(), "{:?}", f.text);
+    }
+
+    /// Two run files with the table's ids and two files read here.
+    fn four(s: &Scratch) -> FsFiles {
+        for rel in ["a.yml", "b.yml", "c.yml", "d/e.yml"] {
+            write(&s.0, rel, rel);
+        }
+        let run = vec![run_file(0, "a.yml", "a"), run_file(1, "b.yml", "b")];
+        FsFiles::new(&s.0, run).unwrap()
+    }
+
+    #[test]
+    fn fs_ids_unique() {
+        let s = scratch("ids-unique");
+        let fs = four(&s);
+        let ids: std::collections::BTreeSet<FileId> = ["a.yml", "b.yml", "c.yml", "d/e.yml"]
+            .iter()
+            .map(|rel| fs.get(rel).expect(rel).id)
+            .collect();
+        assert_eq!(ids.len(), 4, "{ids:?}");
+    }
+
+    #[test]
+    fn fs_file_by_id() {
+        let s = scratch("file-by-id");
+        let fs = four(&s);
+        let got: Vec<&ProjectFile> = ["c.yml", "d/e.yml"]
+            .iter()
+            .filter_map(|r| fs.get(r))
+            .collect();
+        assert_eq!(got.len(), 2, "both files are served");
+        for f in fs.run_files().iter().chain(got) {
+            let same = fs.file(f.id).is_some_and(|g| std::ptr::eq(g, f));
+            assert!(same, "file({:?}) is {}", f.id, f.rel);
+        }
+        assert!(fs.file(FileId(4)).is_none(), "an id never given out");
+        assert!(fs.file(FileId(99)).is_none(), "an id never given out");
     }
 
     #[test]
