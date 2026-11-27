@@ -756,20 +756,9 @@ fn expand(
                 }
                 match scope.vars.get(name) {
                     Some(Binding::Def(id)) => {
-                        if st.stack.len() >= MAX_DEPTH {
-                            st.fail(Skip::new(
-                                ReasonClass::UnknownValue,
-                                format!(
-                                    "variable expansion too deep: more than {MAX_DEPTH} nested definitions (at ${name})"
-                                ),
-                            ));
-                            continue;
+                        if let Some(parts) = nested(name, *id, scope, defs, env, st) {
+                            st.push(&mut out, Part::Var { def: *id, parts });
                         }
-                        st.read.insert(*id);
-                        st.stack.push(name.to_string());
-                        let parts = expand(defs.value(*id), true, scope, defs, env, st);
-                        st.stack.pop();
-                        st.push(&mut out, Part::Var { def: *id, parts });
                     }
                     Some(Binding::Raw(id)) => {
                         st.read.insert(*id);
@@ -787,8 +776,12 @@ fn expand(
                     }
                     Some(Binding::Unreadable(k)) => {
                         st.fail(k.clone());
-                        // D377: the shadowed definition is read whenever the rule does not match.
-                        st.read.extend(scope.fallback.get(name));
+                        // D377: the shadowed definition is read whenever the rule does not
+                        // match, and so is what its value reads (T37 H1); its parts are unused.
+                        if let Some(&id) = scope.fallback.get(name) {
+                            st.read.insert(id);
+                            nested(name, id, scope, defs, env, st);
+                        }
                     }
                     None => match env.computed.get(name) {
                         Some(Ok(value)) => st.push(
@@ -810,6 +803,32 @@ fn expand(
         }
     }
     out
+}
+
+/// Reads definition `id` of `name` and expands its value one level deeper
+/// (`None` past `MAX_DEPTH`).
+fn nested(
+    name: &str,
+    id: DefId,
+    scope: &Scope,
+    defs: &Defs,
+    env: &Env,
+    st: &mut State,
+) -> Option<Vec<Part>> {
+    if st.stack.len() >= MAX_DEPTH {
+        st.fail(Skip::new(
+            ReasonClass::UnknownValue,
+            format!(
+                "variable expansion too deep: more than {MAX_DEPTH} nested definitions (at ${name})"
+            ),
+        ));
+        return None;
+    }
+    st.read.insert(id);
+    st.stack.push(name.to_string());
+    let parts = expand(defs.value(id), true, scope, defs, env, st);
+    st.stack.pop();
+    Some(parts)
 }
 
 /// A name the include sink does not know (rows 37–38, D333): a CI-file

@@ -1910,6 +1910,39 @@ fn matrix_use_blocks_fallback_def() {
     );
 }
 
+/// T37 H1 (D377): what the shadowed definition reads is read as well, so a
+/// definition reached through the fallback is blocked too.
+#[test]
+fn conditional_fallback_reads_transitively() {
+    let files = one(
+        "variables:\n  BASE: \"1.0\"\n  TAG: \"$BASE\"\napp:\n  image: app:$BASE\nworker:\n  rules:\n    - if: $X\n      variables:\n        TAG: \"2\"\n  image: worker:$TAG\n",
+    );
+    assert_eq!(
+        failed_defs(&files, &eval(&files)),
+        [
+            ("ok".to_string(), Vec::new()),
+            (
+                "$TAG is set by rules:variables (.gitlab-ci.yml:10)".to_string(),
+                lines(&["BASE .gitlab-ci.yml:2", "TAG .gitlab-ci.yml:3"])
+            ),
+        ]
+    );
+}
+
+#[test]
+fn matrix_fallback_reads_transitively() {
+    let files = one(
+        "variables:\n  BASE: \"1.0\"\n  TAG: \"$BASE\"\na:\n  parallel:\n    matrix:\n      - TAG: [\"2\", \"3\"]\n  image: worker:$TAG\n",
+    );
+    assert_eq!(
+        failed_defs(&files, &eval(&files)),
+        [(
+            "$TAG comes from parallel:matrix".to_string(),
+            lines(&["BASE .gitlab-ci.yml:2", "TAG .gitlab-ci.yml:3"])
+        )]
+    );
+}
+
 #[test]
 fn workflow_rules_fallback() {
     let text = "workflow:\n  rules:\n    - if: $CI_COMMIT_BRANCH\n      variables:\n        TAG: \"2\"\nvariables:\n  TAG: \"1\"\na:\n  image: app:$TAG\n";
