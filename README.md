@@ -296,6 +296,7 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--only <P,…>` | run only these plugins |
 | `--skip <P,…>` | do not run these plugins |
 | `--pin <[SELECTOR=]STYLE>` | how references are pinned, repeatable: `--pin off` for every reference, or `--pin SELECTOR=STYLE` for the ones a selector matches (e.g. `--pin gitlab-ci:service=off`, `--pin third-party=off`); see [Pinning policy](#pinning-policy) |
+| `--variables`, `--no-variables` | `--no-variables` leaves references held by CI variables unpinned: two rules `where = "variable"` and `where = "variable-part"` with `style = "off"`, shown by `config show` as `pin.rules` of the `cli` layer; `PIN_TOOLKIT_VARIABLES=false` does the same at the `env` layer. Read by the variable pass (V1d-2b); until then it changes no output |
 | `--config <FILE>` | repository config file for every project (default: each project's own `.pin-toolkit.toml` at its root); the [global config file](#global-config-file) is read separately |
 | `--no-config` | read neither the repository config nor the [global config file](#global-config-file) |
 | `--repo-root` | walk the project root instead of the current directory (takes no PATHS; see [Which files are pinned](#which-files-are-pinned) and [Projects](#projects)) |
@@ -1352,6 +1353,7 @@ R repo file, E environment, C command line.
 | `verbosity` | quiet\|default\|verbose | `default` | G E C | `PIN_TOOLKIT_VERBOSITY` | `--verbose`, `--quiet` | last | - |
 | `summary` | bool | true | G E C | `PIN_TOOLKIT_SUMMARY` | `--summary`, `--no-summary` | last | - |
 | `debug` | bool | false | E C | `PIN_TOOLKIT_DEBUG` | `--debug` | last | L |
+| `variables` | bool | true | E C | `PIN_TOOLKIT_VARIABLES` | `--variables`, `--no-variables` | last | - |
 | `config.repo-file` | path | .pin-toolkit.toml at each project root | E C | `PIN_TOOLKIT_CONFIG` | `--config` | last | T |
 | `config.global-file` | path | $XDG_CONFIG_HOME/pin-toolkit/config.toml | — | — | — | — | T |
 | `remote-read-hosts` | hosts | the primary, unless a shared SaaS host | — | — | — | — | - |
@@ -1379,6 +1381,10 @@ file only**: `pin.own`, `moved-tags.rules`, `plugins.<id>.run`/`files`/`ignore`,
 (`--accept-moved`), `no-config`, `dry-run`, `check`, `repo-root`. `--pin` and
 `--image-path` have a flag but no env variable; `pin.style` has no flag of
 its own, `--pin STYLE` sets it.
+
+**Read by the variable pass (V1d-2b)**: `variables` (environment and
+command line only). It is shown and validated; until then it changes no
+output.
 
 #### Merge rules
 

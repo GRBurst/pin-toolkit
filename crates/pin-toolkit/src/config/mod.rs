@@ -129,6 +129,9 @@ pub struct Layer {
     /// `--debug` / `PIN_TOOLKIT_DEBUG` (env and CLI only; D231): read once
     /// here, the fold's [`Effective::debug`].
     pub debug: Option<bool>,
+    /// `PIN_TOOLKIT_VARIABLES` / `--variables`, `--no-variables` (env and
+    /// CLI only; D288, P §9.5): off adds two `where` rules at its layer.
+    pub variables: Option<bool>,
     pub verbosity: Option<Verbosity>,
     /// `summary` (global, env, CLI; PD41, PD64): the end-of-run summary.
     pub summary: Option<bool>,
@@ -264,6 +267,9 @@ pub struct Effective {
     /// `--debug` / `PIN_TOOLKIT_DEBUG` (D231): the debug trace on stderr
     /// (P §10.1); no file key.
     pub debug: bool,
+    /// `variables` (D288): `false` turns the `variable` and
+    /// `variable-part` rows off through two rules ([`Effective::rules`]).
+    pub variables: bool,
     /// `verbosity` (`-q`, `-v`, env, global; PD62): `quiet` hides the
     /// `ok`/`skipped` rows (PD27) and the notes/warnings below `default`.
     pub verbosity: Verbosity,
@@ -358,6 +364,7 @@ impl Effective {
             gitignore: acc.gitignore.unwrap_or(defaults::GITIGNORE),
             json: acc.json.unwrap_or(defaults::JSON),
             debug: acc.debug.unwrap_or(false),
+            variables: acc.variables.unwrap_or(defaults::VARIABLES),
             verbosity: acc.verbosity.unwrap_or(defaults::VERBOSITY),
             summary: acc.summary.unwrap_or(defaults::SUMMARY),
             trusted_registries: {
@@ -558,6 +565,7 @@ impl Layer {
         over(&mut self.gitignore, &h.gitignore);
         over(&mut self.json, &h.json);
         over(&mut self.debug, &h.debug);
+        over(&mut self.variables, &h.variables);
         over(&mut self.verbosity, &h.verbosity);
         over(&mut self.summary, &h.summary);
         self.trusted_registries
@@ -1782,6 +1790,12 @@ mod tests {
                 set: |l, k| l.debug = Some(b(k)),
                 get: |e| e.debug.to_string(),
                 want: |k| k.is_some_and(b).to_string(),
+            },
+            Field {
+                name: keys::name::VARIABLES,
+                set: |l, k| l.variables = Some(b(k)),
+                get: |e| e.variables.to_string(),
+                want: |k| k.is_none_or(b).to_string(),
             },
             Field {
                 name: keys::name::VERBOSITY,

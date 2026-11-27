@@ -74,6 +74,8 @@ pub const ONLY: &str = env_of(name::ONLY);
 pub const SKIP: &str = env_of(name::SKIP);
 pub const GITLAB_HOST: &str = env_of(name::GITLAB_HOST);
 pub const GITIGNORE: &str = env_of(name::WALK_GITIGNORE);
+/// `variables` (D288): a boolean, `false` adds two `where` rules.
+pub const VARIABLES: &str = env_of(name::VARIABLES);
 /// `trusted-registries` as a comma list (P §11.2).
 pub const TRUSTED_REGISTRIES: &str = env_of(name::TRUSTED_REGISTRIES);
 /// `trust-gitlab-registry` (P §11.4).
@@ -212,6 +214,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         retry_budget_secs: int(vars, RETRY_BUDGET_SECS)?,
         retry_after_max_secs: int(vars, RETRY_AFTER_MAX_SECS)?,
         gitignore: boolean(vars, GITIGNORE)?,
+        variables: boolean(vars, VARIABLES)?,
         json: boolean(vars, JSON)?,
         debug: boolean(vars, DEBUG)?,
         verbosity: choice(vars, VERBOSITY, VERBOSITY_VALUES)?,
@@ -861,6 +864,26 @@ mod tests {
         }
         assert_eq!(layer(&vars(&[])).map(|l| l.debug), Ok(None));
         assert!(layer(&vars(&[(DEBUG, "maybe")])).is_err());
+    }
+
+    /// V1d2a.T13 (D288, D63): `PIN_TOOLKIT_VARIABLES` is a boolean read
+    /// like `PIN_TOOLKIT_GITIGNORE`; a bad value names the variable.
+    #[test]
+    fn variables_env_parses_like_gitignore() {
+        for (v, want) in [
+            ("false", Some(false)),
+            ("0", Some(false)),
+            ("true", Some(true)),
+            ("1", Some(true)),
+            ("", None),
+        ] {
+            let got = one(VARIABLES, v).map(|l| l.variables);
+            let like = one(GITIGNORE, v).map(|l| l.gitignore);
+            assert_eq!((got, like), (Ok(want), Ok(want)), "{VARIABLES}={v}");
+        }
+        assert!(unknown_vars(&vars(&[(VARIABLES, "0")])).is_empty());
+        let bad = format!("{VARIABLES}: expected true, false, 1 or 0");
+        assert_eq!(one(VARIABLES, "junk"), Err(Fatal(bad)));
     }
 
     #[test]

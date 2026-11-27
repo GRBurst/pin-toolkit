@@ -189,6 +189,10 @@ pub struct Opts {
     pub trusted_registry: Vec<String>,
     #[arg(long, global = true)]
     pub debug: bool,
+    #[arg(long, global = true, overrides_with = "no_variables")]
+    pub variables: bool,
+    #[arg(long, global = true, overrides_with = "variables")]
+    pub no_variables: bool,
 }
 
 /// What a run does: every enabled plugin, one plugin, the plugin listing,
@@ -431,6 +435,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         tag_list_mib: int_flag("--tag-list-mib", &o.tag_list_mib)?,
         response_mib: int_flag("--response-mib", &o.response_mib)?,
         gitignore: pair(o.gitignore, o.no_gitignore),
+        variables: pair(o.variables, o.no_variables),
         json: pair(o.json, o.no_json),
         debug: flag(o.debug),
         summary: pair(o.summary, o.no_summary),
@@ -930,7 +935,8 @@ mod tests {
                 name::OWN_PATH_API,
                 name::PIN_UPDATE,
                 name::PIN_UPDATE_MAJOR,
-                name::SUMMARY
+                name::SUMMARY,
+                name::VARIABLES
             ]
         );
         for k in pairs {
@@ -943,6 +949,7 @@ mod tests {
                     name::PIN_UPDATE => l.update,
                     name::PIN_UPDATE_MAJOR => l.update_major,
                     name::SUMMARY => l.summary,
+                    name::VARIABLES => l.variables,
                     other => panic!("{other}: no layer field mapped"),
                 }
             };
@@ -953,6 +960,18 @@ mod tests {
             assert_eq!(get(&[no_x]), Some(false), "{no_x}");
             assert_eq!(get(&[]), None, "{}", k.name);
         }
+    }
+
+    /// V1d2a.T13 (D288, P l.2464): `--variables`/`--no-variables` is a
+    /// pair; the last one wins, neither is unset.
+    #[test]
+    fn variables_flag_pair() {
+        let get = |args: &[&str]| layer(&parsed(args).0).unwrap().variables;
+        assert_eq!(get(&["--no-variables"]), Some(false));
+        assert_eq!(get(&["--variables"]), Some(true));
+        assert_eq!(get(&["--variables", "--no-variables"]), Some(false));
+        assert_eq!(get(&["--no-variables", "--variables"]), Some(true));
+        assert_eq!(get(&[]), None);
     }
 
     #[test]

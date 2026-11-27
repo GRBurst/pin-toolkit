@@ -23,6 +23,8 @@ pub use pin_core::registry_host::{
 pub const JSON: bool = false;
 /// `walk.gitignore`.
 pub const GITIGNORE: bool = true;
+/// `variables` (D288).
+pub const VARIABLES: bool = true;
 /// `concurrency`.
 pub const CONCURRENCY: usize = keys::DEFAULT_CONCURRENCY as usize;
 /// `verbosity`.
@@ -155,6 +157,7 @@ mod tests {
         let table = [
             (name::JSON, Dflt::Bool(JSON)),
             (name::WALK_GITIGNORE, Dflt::Bool(GITIGNORE)),
+            (name::VARIABLES, Dflt::Bool(VARIABLES)),
             (name::CONCURRENCY, Dflt::Int(CONCURRENCY as u64)),
             (
                 name::HELM_VALUES_TAG_DIGEST,

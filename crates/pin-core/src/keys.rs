@@ -231,6 +231,7 @@ pub mod name {
     pub const VERBOSITY: &str = "verbosity";
     pub const SUMMARY: &str = "summary";
     pub const DEBUG: &str = "debug";
+    pub const VARIABLES: &str = "variables";
     pub const CONFIG_REPO_FILE: &str = "config.repo-file";
     pub const CONFIG_GLOBAL_FILE: &str = "config.global-file";
     pub const REMOTE_READ_HOSTS: &str = "remote-read-hosts";
@@ -842,6 +843,17 @@ pub static KEYS: &[Key] = &[
     .flags(&["--debug"])
     .class(Class::Leak)
     .show(Show::Hidden),
+    // P §9.5, D288: off adds two `where` rules at its layer (no file key, VD31).
+    Key::new(
+        name::VARIABLES,
+        Kind::Bool,
+        Dflt::Bool(true),
+        E.or(C),
+        "Resolve CI variables (off: two where rules)",
+    )
+    .env("PIN_TOOLKIT_VARIABLES")
+    .flags(&["--variables", "--no-variables"])
+    .show(Show::Hidden),
     Key::new(
         name::CONFIG_REPO_FILE,
         Kind::Path,
@@ -1111,10 +1123,12 @@ mod tests {
             "PIN_TOOLKIT_TRUST_GITLAB_REGISTRY",
             "PIN_TOOLKIT_OWN_PATH_API",
             "PIN_TOOLKIT_REPO_REMOTE_READS",
+            // D288 (V1d2a.T13).
+            "PIN_TOOLKIT_VARIABLES",
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 33);
+        assert_eq!(want.len(), 34);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 
