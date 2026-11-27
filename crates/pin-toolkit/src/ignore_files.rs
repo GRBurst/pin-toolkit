@@ -102,6 +102,7 @@ pub(crate) struct IgnoreSet {
     /// Per (directory, name); `None` = absent, refused or unbuildable.
     files: Memo<(PathBuf, &'static str)>,
     not_read: Mutex<Vec<NotRead>>,
+    errors: Mutex<Vec<ignore::Error>>,
 }
 
 impl IgnoreSet {
@@ -111,12 +112,18 @@ impl IgnoreSet {
             root: root.to_path_buf(),
             files: Mutex::default(),
             not_read: Mutex::default(),
+            errors: Mutex::default(),
         }
     }
 
     /// The files not read, in the order met.
     pub(crate) fn not_read(&self) -> Vec<NotRead> {
         lock(&self.not_read).clone()
+    }
+
+    /// The invalid lines (path and line number), as the crate reports them.
+    pub(crate) fn errors(&self) -> Vec<ignore::Error> {
+        lock(&self.errors).clone()
     }
 
     /// The matcher of the ignore file `name` in `dir`, read once.
@@ -130,6 +137,7 @@ impl IgnoreSet {
     /// A matcher rooted at `dir` from the lines of the file `path`, a BOM
     /// stripped from line 1 (as the crate); `None` when absent or refused.
     fn build(&self, dir: &Path, path: &Path, follow: bool) -> Option<Gitignore> {
+        use ignore::Error as E;
         let text = read_ignore(path, follow).unwrap_or_else(|reason| {
             let path = path.to_path_buf();
             lock(&self.not_read).push(NotRead { path, reason });
@@ -137,10 +145,23 @@ impl IgnoreSet {
         })?;
         let mut builder = GitignoreBuilder::new(dir);
         let from = Some(path.to_path_buf());
-        for line in text.trim_start_matches('\u{feff}').lines() {
-            let _ = builder.add_line(from.clone(), line);
+        for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+            let Err(err) = builder.add_line(from.clone(), line) else {
+                continue;
+            };
+            let err = Box::new(E::WithLineNumber {
+                line: i as u64 + 1,
+                err: Box::new(err),
+            });
+            lock(&self.errors).push(E::WithPath {
+                path: path.to_path_buf(),
+                err,
+            });
         }
-        builder.build().ok()
+        builder
+            .build()
+            .map_err(|err| lock(&self.errors).push(err))
+            .ok()
     }
 }
 
@@ -179,6 +200,25 @@ mod tests {
         let m = set(&dir).matcher(&dir, ".gitignore", false);
         assert!(is_ignored(&m, &dir.join("a.yml")), "line 1 applies");
         assert!(is_whitelisted(&m, &dir.join("keep.yml")), "line 2 applies");
+    }
+
+    #[test]
+    fn invalid_line_reported_with_number() {
+        let dir = scratch("invalid-line");
+        let path = dir.join(".gitignore");
+        std::fs::write(&path, "a.yml\n[z-a]\nb.yml\n").unwrap();
+        let s = set(&dir);
+        let m = s.matcher(&dir, ".gitignore", false);
+        assert!(is_ignored(&m, &dir.join("a.yml")) && is_ignored(&m, &dir.join("b.yml")));
+        let errors = s.errors();
+        let [ignore::Error::WithPath { path: at, err }] = errors.as_slice() else {
+            panic!("one error with its path: {errors:?}");
+        };
+        let ignore::Error::WithLineNumber { line, err } = &**err else {
+            panic!("with its line: {err:?}");
+        };
+        assert_eq!((at, *line), (&path, 2));
+        assert!(matches!(**err, ignore::Error::Glob { .. }), "{err:?}");
     }
 
     #[test]
