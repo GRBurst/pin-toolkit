@@ -3,14 +3,59 @@
 //! demand, confined to the project root and capped.
 #![cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
 
+use std::io;
+use std::path::Path;
 use std::sync::OnceLock;
 
-use pin_core::files::ProjectFile;
+use pin_core::files::{ProjectFile, ProjectFiles};
+use pin_core::origin::FileId;
 
 /// Slots of the arena's first chunk; chunk `i` holds `CHUNK << i` slots.
 const CHUNK: usize = 64;
 /// Enough chunks for every `u32` id.
 const CHUNKS: usize = 27;
+
+/// The project's files on disk (D357): the run files exactly as the pin-core
+/// file table holds them (ids = table indices, texts as read or as planned),
+/// never read here; any other file is read once, on its first `get`.
+pub(crate) struct FsFiles {
+    run: Vec<ProjectFile>,
+    /// The first id of a file read here: after every run file's id.
+    base: u32,
+    arena: Arena,
+}
+
+impl FsFiles {
+    pub(crate) fn new(_root: &Path, run: Vec<ProjectFile>) -> io::Result<Self> {
+        let base = run.iter().map(|f| f.id.0 + 1).max().unwrap_or(0);
+        Ok(Self {
+            run,
+            base,
+            arena: Arena::default(),
+        })
+    }
+}
+
+impl ProjectFiles for FsFiles {
+    fn run_files(&self) -> &[ProjectFile] {
+        &self.run
+    }
+
+    fn get(&self, rel: &str) -> Option<&ProjectFile> {
+        self.run.iter().find(|f| f.rel == rel)
+    }
+
+    fn glob(&self, _pattern: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn file(&self, id: FileId) -> Option<&ProjectFile> {
+        match id.0.checked_sub(self.base) {
+            Some(k) => self.arena.get(k as usize),
+            None => self.run.iter().find(|f| f.id == id),
+        }
+    }
+}
 
 /// Append-only storage of the files read here: a stable `&ProjectFile` from
 /// `&self` without `unsafe` (D357). A chunk is allocated on its first use.
@@ -44,7 +89,69 @@ impl Arena {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pin_core::origin::FileId;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    /// A fresh `$CARGO_MANIFEST_DIR/.tmp/fs-<name>-<pid>/` holding `.git/`
+    /// (else the ignore walk reads the host repository's `.gitignore`, review
+    /// L11), removed when dropped.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(name: &str) -> Scratch {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp")
+            .join(format!("fs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        Scratch(dir)
+    }
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// A run file as the pin-core table holds it.
+    fn run_file(id: u32, rel: &str, text: &str) -> ProjectFile {
+        ProjectFile {
+            id: FileId(id),
+            rel: rel.to_owned(),
+            display: rel.to_owned(),
+            in_run: true,
+            text: Ok(Arc::from(text)),
+        }
+    }
+
+    fn text(f: &ProjectFile) -> &str {
+        f.text.as_deref().unwrap()
+    }
+
+    #[test]
+    fn fs_never_reads_run_files() {
+        let s = scratch("never-reads-run");
+        write(&s.0, "a.yml", "on disk\n");
+        let fs = FsFiles::new(&s.0, vec![run_file(0, "a.yml", "planned\n")]).unwrap();
+        write(&s.0, "a.yml", "changed\n");
+        let run = &fs.run_files()[0];
+        assert_eq!((text(run), run.in_run), ("planned\n", true));
+        let got = fs.get("a.yml").expect("the run file is served");
+        assert!(std::ptr::eq(got, run), "get serves the run file itself");
+        let by_id = fs.file(FileId(0)).expect("file(0) is the run file");
+        assert!(std::ptr::eq(by_id, run), "file serves the run file itself");
+    }
+
+    #[test]
+    fn fs_files_is_sync() {
+        fn assert_sync<T: Sync>() {}
+        assert_sync::<FsFiles>();
+    }
 
     fn repo_file(k: usize) -> ProjectFile {
         ProjectFile {
