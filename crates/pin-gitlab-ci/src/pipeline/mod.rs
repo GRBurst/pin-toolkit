@@ -1716,6 +1716,31 @@ mod tests {
         assert_eq!((job.1, job.2), (["job job".to_string()].into(), vec![]));
     }
 
+    /// T3d (D379): `over.yml`, conditional inside the unconditional `mid.yml`,
+    /// replaces `base.yml`'s `IMAGE`, merged a level higher; unmatched,
+    /// `build` pulls `app:$VERSION`, which `VERSION`'s pin (app-arm) breaks.
+    #[test]
+    fn nested_conditional_override_blocks() {
+        let main = "include: [base.yml, mid.yml]\nbuild: {image: $IMAGE}\n";
+        let base = "variables: {VERSION: \"1.0\", IMAGE: \"reg.example.com/app:$VERSION\"}\n";
+        let over = "variables: {IMAGE: \"reg.example.com/app-arm:$VERSION\"}\n";
+        let cond = "include: [{local: over.yml, rules: [{if: $X}]}]\n";
+        for mid in [cond, "include: mid2.yml\n"] {
+            let files = (MemFiles::new().run(MAIN, main))
+                .repo("base.yml", base)
+                .repo("mid.yml", mid)
+                .repo("mid2.yml", cond)
+                .repo("over.yml", over);
+            let version = shared(&files, "VERSION");
+            let g = group_at(&version, "base.yml:1");
+            let what = |o: &pin_core::share::Outcome| {
+                matches!(o, pin_core::share::Outcome::AlsoUsed(s)
+                    if s.text.ends_with("(overridden by over.yml)"))
+            };
+            assert!(g.2.iter().any(what), "{mid}: {g:?}");
+        }
+    }
+
     #[test]
     fn added_bindings_budget() {
         // R-3 (§K R3): every job of `base.yml` reads 50 names that `over.yml`

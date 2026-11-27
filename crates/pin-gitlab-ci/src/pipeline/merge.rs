@@ -60,6 +60,7 @@ pub(crate) fn merge_pipeline(
         computed,
         no_match,
         stack: Vec::new(),
+        outer: Vec::new(),
         count: 0,
         exhausted: false,
         out: Pipeline {
@@ -79,6 +80,9 @@ struct Walk<'a, 'f> {
     computed: &'a Computed,
     no_match: NoMatch,
     stack: Vec<FileId>,
+    /// T3d: each enclosing level's accumulator when it expands the include
+    /// being walked, outermost first.
+    outer: Vec<Value>,
     count: usize,
     exhausted: bool,
     out: Pipeline,
@@ -159,11 +163,21 @@ impl Walk<'_, '_> {
                     };
                     for rel in rels {
                         let c = conditional || inc.conditional;
-                        if let Some(sub) = self.include(&rel, &label(&rel), c) {
+                        self.outer.push(acc.clone());
+                        let sub = self.include(&rel, &label(&rel), c);
+                        self.outer.pop();
+                        if let Some(sub) = sub {
                             let sub = Value::Map(Rc::new(sub));
                             if c {
+                                // T3d: what the conditional sub replaces may
+                                // be merged at any enclosing level; under a
+                                // conditional includer, its own call covers it.
+                                let base = match conditional {
+                                    true => acc.clone(),
+                                    false => self.context(&acc),
+                                };
                                 let out = &mut self.out.shadowed;
-                                overridden(&acc, &sub, (&rel, None, ""), out, &mut HashSet::new());
+                                overridden(&base, &sub, (&rel, None, ""), out, &mut HashSet::new());
                             }
                             acc = deep_merge(&acc, &sub);
                         }
@@ -177,6 +191,16 @@ impl Walk<'_, '_> {
             Value::Map(m) => Rc::unwrap_or_clone(m),
             _ => Map::default(),
         }
+    }
+
+    /// What is merged before an include at this level: every enclosing
+    /// level's accumulator, outermost first, then `acc`.
+    fn context(&self, acc: &Value) -> Value {
+        let Some((first, rest)) = self.outer.split_first() else {
+            return acc.clone();
+        };
+        let levels = rest.iter().chain([acc]);
+        levels.fold(first.clone(), |b, o| deep_merge(&b, o))
     }
 
     /// One include occurrence: its expanded configuration, or `None` after
