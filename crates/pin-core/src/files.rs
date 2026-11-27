@@ -175,6 +175,58 @@ impl ProjectFiles for MemFiles {
     }
 }
 
+/// The run's files with the texts of the edited run files replaced; every
+/// other file is the base's (V §5.4 step 7, D359). Context files are never
+/// written, so an edit of a non-run id is ignored.
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
+pub struct Overlay<'a> {
+    base: &'a dyn ProjectFiles,
+    run: Vec<ProjectFile>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
+impl<'a> Overlay<'a> {
+    pub fn new(base: &'a dyn ProjectFiles, edited: &[(FileId, Arc<str>)]) -> Self {
+        let run = base
+            .run_files()
+            .iter()
+            .map(|f| match edited.iter().find(|(id, _)| *id == f.id) {
+                Some((_, text)) => ProjectFile {
+                    text: Ok(text.clone()),
+                    ..f.clone()
+                },
+                None => f.clone(),
+            })
+            .collect();
+        Self { base, run }
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
+impl ProjectFiles for Overlay<'_> {
+    fn run_files(&self) -> &[ProjectFile] {
+        &self.run
+    }
+
+    fn get(&self, rel: &str) -> Option<&ProjectFile> {
+        self.run
+            .iter()
+            .find(|f| f.rel == rel)
+            .or_else(|| self.base.get(rel))
+    }
+
+    fn file(&self, id: FileId) -> Option<&ProjectFile> {
+        self.run
+            .iter()
+            .find(|f| f.id == id)
+            .or_else(|| self.base.file(id))
+    }
+
+    fn glob(&self, pattern: &str) -> Vec<String> {
+        self.base.glob(pattern)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +315,75 @@ mod tests {
                     m.repo(e.rel, e.text)
                 }
             })
+        });
+    }
+
+    /// The text of a file, or a panic naming the test case.
+    fn text_of(f: Option<&ProjectFile>) -> String {
+        f.expect("file").text.as_deref().expect("text").to_owned()
+    }
+
+    fn edit(id: u32, text: &str) -> (FileId, Arc<str>) {
+        (FileId(id), Arc::from(text))
+    }
+
+    #[test]
+    fn overlay_replaces_run_text() {
+        let base = MemFiles::new().run("a.yml", "x");
+        let o = Overlay::new(&base, &[edit(0, "y")]);
+        assert_eq!(o.run_files().len(), 1);
+        assert_eq!(text_of(o.run_files().first()), "y");
+    }
+
+    #[test]
+    fn overlay_get_serves_edited() {
+        let base = MemFiles::new().run("a.yml", "x");
+        let o = Overlay::new(&base, &[edit(0, "y")]);
+        assert_eq!(text_of(o.get("a.yml")), "y");
+    }
+
+    #[test]
+    fn overlay_file_serves_edited() {
+        let base = MemFiles::new().run("a.yml", "x");
+        let o = Overlay::new(&base, &[edit(0, "y")]);
+        assert_eq!(text_of(o.file(FileId(0))), "y");
+    }
+
+    #[test]
+    fn overlay_passes_others_through() {
+        let base = MemFiles::new().run("a.yml", "x").repo("b.yml", "z");
+        let o = Overlay::new(&base, &[edit(0, "y")]);
+        assert_eq!(text_of(o.get("b.yml")), "z");
+        assert_eq!(text_of(o.file(FileId(1))), "z");
+        assert_eq!(o.glob("*.yml"), base.glob("*.yml"));
+        assert!(o.get("../a.yml").is_none());
+    }
+
+    #[test]
+    fn overlay_ignores_non_run_ids() {
+        let base = MemFiles::new().run("a.yml", "x").repo("b.yml", "z");
+        let o = Overlay::new(&base, &[edit(1, "changed")]);
+        assert_eq!(o.run_files().len(), 1);
+        assert_eq!(text_of(o.get("b.yml")), "z");
+        assert_eq!(text_of(o.file(FileId(1))), "z");
+    }
+
+    /// D358: an overlay with no edits passes the contract; the base is leaked
+    /// so the overlay (which borrows it) can be returned.
+    #[cfg(all(feature = "test-support", feature = "yaml"))]
+    #[test]
+    fn overlay_files_contract() {
+        crate::test_support::files_contract(|entries| {
+            let base = entries.iter().fold(MemFiles::new(), |m, e| {
+                if e.run {
+                    m.run(e.rel, e.text)
+                } else if e.ignored {
+                    m.ignored(e.rel, e.text)
+                } else {
+                    m.repo(e.rel, e.text)
+                }
+            });
+            Overlay::new(Box::leak(Box::new(base)), &[])
         });
     }
 
