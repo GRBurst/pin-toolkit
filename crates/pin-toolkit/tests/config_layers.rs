@@ -1167,8 +1167,11 @@ async fn tag_digest_repo_overrides_default() {
     let xdg = global_file(&root, table);
     let out = run_in(&root, &show, &[("XDG_CONFIG_HOME", xdg.as_str())]).await;
     assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    // V1d2a.T16: the global `[plugins]` table holds only
+    // `gitlab-ci.strict-resolution`; a helm key there is still refused.
     assert!(
-        out.stderr.contains("unknown field `plugins`"),
+        out.stderr
+            .contains("unknown field `helm`, expected `gitlab-ci`"),
         "{}",
         out.stderr
     );
