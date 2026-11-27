@@ -20,6 +20,7 @@ use pin_core::files::ProjectFiles;
 use pin_core::origin::{Composed, Failed, FileId, Project, Use};
 use pin_core::plugin::ImagePaths;
 use pin_core::report::{ReasonClass, Skip};
+use pin_core::share::{TEXT_MAX, clip};
 use pin_core::yaml::Style;
 
 use crate::vars::{
@@ -386,14 +387,31 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
     out.project.uses = uses
         .into_iter()
         .map(|u| Use {
-            value: tail_check(u.value, &defs),
+            value: clipped(tail_check(u.value, &defs)),
             ..u
         })
         .collect();
     out.project.orphans = orphan_files.difference(&other_files).copied().collect();
     out.project.defs = defs.into_list();
+    for f in out
+        .project
+        .defs
+        .iter_mut()
+        .filter_map(|d| d.frozen.as_mut())
+    {
+        f.text = clip(&f.text, TEXT_MAX);
+    }
     out.project.occurrences = occur::close(&out.project.uses, scan, &out.project.defs);
     out
+}
+
+/// M4 (T43): a failed use's reason, file-derived names and all, is clipped
+/// once here, so no reason that copies it grows with the file.
+fn clipped(value: Result<Composed, Failed>) -> Result<Composed, Failed> {
+    value.map_err(|f| Failed {
+        reason: Skip::new(f.reason.class, clip(&f.reason.text, TEXT_MAX)),
+        ..f
+    })
 }
 
 /// The scopes `uses_of` built for one pipeline, kept for the occurrence scan:

@@ -7,6 +7,20 @@ use std::collections::BTreeMap;
 use crate::origin::{Class, Composed, DefId, Definition, FileId, Leaf, Part, Project, Site, Use};
 use crate::report::{ReasonClass, Skip};
 
+/// M4 (T43): the longest name (`$NAME`, a use's context) and the longest
+/// other file-derived text (a reference, a path, a nested reason) a reason
+/// copies, in chars; a longer one is cut and ends in `…`. The sink escapes.
+pub const NAME_MAX: usize = 64;
+pub const TEXT_MAX: usize = 200;
+
+/// `text` cut to `max` chars, with `…` when cut.
+pub fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 /// What policy decided about one use, as plain data from the pass.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
@@ -261,7 +275,8 @@ fn at_site<'r>(r: &'r Reach, g: &Group) -> impl Iterator<Item = usize> + 'r {
 
 /// `the reference is also used in <context><why>` (D378).
 fn also_in<T>(u: &Use<T>, why: &str) -> Skip {
-    let text = format!("the reference is also used in {}{why}", u.context);
+    let context = clip(&u.context, NAME_MAX);
+    let text = format!("the reference is also used in {context}{why}");
     Skip::new(ReasonClass::Shared, text)
 }
 
@@ -270,7 +285,10 @@ fn site_failed<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Option<Skip> {
     let p = s.project;
     at_site(r, g).find_map(|i| {
         let f = p.uses[i].value.as_ref().err()?;
-        let why = format!(", which cannot be resolved ({})", f.reason.text);
+        let why = format!(
+            ", which cannot be resolved ({})",
+            clip(&f.reason.text, TEXT_MAX)
+        );
         Some(also_in(&p.uses[i], &why))
     })
 }
@@ -306,7 +324,7 @@ fn context<T>(s: &Scene<T>, g: &Group, name: Option<DefId>) -> Option<Skip> {
     if (s.in_run)(g.site.file) {
         return None;
     }
-    let file = (s.display)(g.site.file);
+    let file = clip(&(s.display)(g.site.file), TEXT_MAX);
     let what = match name {
         Some(d) => format!("{} is defined", dollar(s.project, d)),
         None => "the reference is".to_string(),
@@ -365,7 +383,7 @@ fn rule4<T>(s: &Scene<T>, g: &Group) -> Option<Skip> {
         .map(|&i| {
             let u = &p.uses[i];
             let text = u.value.as_ref().map_or(String::new(), Composed::text);
-            format!("{text} ({})", u.context)
+            format!("{} ({})", clip(&text, TEXT_MAX), clip(&u.context, NAME_MAX))
         })
         .collect();
     Some(Skip::new(
@@ -395,7 +413,7 @@ fn rule2b<T>(s: &Scene<T>, r: &Reach, ds: &[DefId]) -> Option<Skip> {
             "{} is also used at {}, which cannot be resolved ({})",
             dollar(p, d),
             loc(s, i),
-            f.reason.text
+            clip(&f.reason.text, TEXT_MAX)
         ),
     ))
 }
@@ -424,6 +442,7 @@ fn rule2<T>(s: &Scene<T>, r: &Reach, g: &Group, ds: &[DefId]) -> Option<Skip> {
         }
     }
     let (at, what, d) = cands.into_iter().min_by_key(|(at, ..)| site_key(at))?;
+    let what = clip(&what, TEXT_MAX);
     Some(Skip::new(
         ReasonClass::Shared,
         format!(
@@ -499,7 +518,7 @@ fn entry<T>(s: &Scene<T>, i: usize) -> String {
         .value
         .as_ref()
         .map_or(String::new(), |c| written(s.project, c));
-    format!("{written} ({})", loc(s, i))
+    format!("{} ({})", clip(&written, TEXT_MAX), loc(s, i))
 }
 
 /// `f:l` of a use: the file's display and its 1-based line.
@@ -508,7 +527,7 @@ fn loc<T>(s: &Scene<T>, i: usize) -> String {
 }
 
 fn loc_at<T>(s: &Scene<T>, at: &Site) -> String {
-    format!("{}:{}", (s.display)(at.file), at.line + 1)
+    format!("{}:{}", clip(&(s.display)(at.file), TEXT_MAX), at.line + 1)
 }
 
 /// A composed value as written: literals as they are, definitions as `$NAME`.
@@ -524,7 +543,8 @@ fn written<T>(p: &Project<T>, c: &Composed) -> String {
 }
 
 fn dollar<T>(p: &Project<T>, d: DefId) -> String {
-    format!("${}", def_of(p, d).map_or("?", |d| d.name.as_str()))
+    let name = def_of(p, d).map_or("?", |d| d.name.as_str());
+    format!("${}", clip(name, NAME_MAX))
 }
 
 /// The first two entries, then `, … +n` for the rest.
@@ -1248,6 +1268,24 @@ mod tests {
         assert_eq!(
             outcome_texts(&f),
             vec!["the reference is in ctx.yml, which is not in this run's files"]
+        );
+    }
+
+    /// M4 (T43): a name is cut at `NAME_MAX` chars, on a char boundary.
+    #[test]
+    fn long_names_clipped() {
+        assert_eq!(clip("abc", 3), "abc");
+        assert_eq!(clip("abcd", 3), "abc…");
+        assert_eq!(clip("äöüß", 2), "äö…");
+        let mut f = Fx::default();
+        let d = f.def(&"N".repeat(100), 2, 5);
+        f.use_(0, 10, 4, vec![var(d, vec![lit(2, 5, 0, "1.0")])]);
+        let name = "N".repeat(NAME_MAX);
+        assert_eq!(
+            outcome_texts(&f),
+            vec![format!(
+                "${name}… is defined in ctx.yml, which is not in this run's files"
+            )]
         );
     }
 

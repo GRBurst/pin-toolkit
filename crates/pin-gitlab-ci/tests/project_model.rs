@@ -665,3 +665,27 @@ fn conditional_include_shadow_blocks_base_def() {
         )]
     );
 }
+
+/// M4 (T43): a long name from the file, read by one failing use, is copied
+/// into the reason of every group the use blocks; each reason stays short.
+#[test]
+fn reason_bytes_bounded() {
+    let long = "L".repeat(3000);
+    let n = 20;
+    let defs: String = (0..n).map(|i| format!("  V{i}: \"{i}\"\n")).collect();
+    let reads: String = (0..n).map(|i| format!("$V{i}")).collect();
+    let jobs: String = (0..n)
+        .map(|i| format!("j{i}: {{image: reg.example.com/app:$V{i}}}\n"))
+        .collect();
+    let text = format!(
+        "variables:\n{defs}fail:\n  rules:\n    - variables:\n        ? {long}\n        : x\n  \
+         image: \"reg.example.com/app:${long}{reads}\"\n{jobs}"
+    );
+    let rows = rows(&run_one(&text));
+    assert!(rows.len() > n, "{} rows", rows.len());
+    for (at, reasons) in rows {
+        for reason in reasons {
+            assert!(reason.len() <= 1024, "{at}: {} bytes", reason.len());
+        }
+    }
+}
