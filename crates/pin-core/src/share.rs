@@ -131,13 +131,14 @@ pub struct Scene<'a, T> {
     pub display: &'a dyn Fn(FileId) -> String,
 }
 
-/// Built once per project: the `Ok` uses that read each definition, and
-/// every use per use site `(file, span.start)`.
+/// Built once per project: the `Ok` uses that read each definition, every
+/// use per use site `(file, span.start)`, and the definitions per value site.
 pub struct Reach {
     uses: BTreeMap<DefId, Vec<usize>>,
     failed: BTreeMap<DefId, Vec<usize>>,
     occ: BTreeMap<DefId, Vec<usize>>,
     sites: BTreeMap<(FileId, usize), Vec<usize>>,
+    defs_at: BTreeMap<(FileId, usize), Vec<DefId>>,
 }
 
 impl Reach {
@@ -167,12 +168,29 @@ impl Reach {
         for (i, o) in p.occurrences.iter().enumerate() {
             occ.entry(o.def).or_default().push(i);
         }
+        let mut defs_at: BTreeMap<(FileId, usize), Vec<DefId>> = BTreeMap::new();
+        for d in &p.defs {
+            defs_at
+                .entry((d.at.file, d.at.span.start))
+                .or_default()
+                .push(d.id);
+        }
         Reach {
             uses,
             failed,
             occ,
             sites,
+            defs_at,
         }
+    }
+
+    /// H1 (T43): every definition on the group's edit site, the group's own
+    /// first (an alias or `!reference` gives one scalar several names).
+    fn defs_at(&self, g: &Group) -> Vec<DefId> {
+        let key = (g.site.file, g.site.span.start);
+        let others = self.defs_at.get(&key).into_iter().flatten();
+        let others = others.copied().filter(|&d| Some(d) != g.def);
+        g.def.into_iter().chain(others).collect()
     }
 }
 
@@ -216,9 +234,13 @@ pub fn check<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<Outcome> {
     if let Some(off) = all_off(s, g) {
         return vec![Outcome::Off(off)];
     }
+    // H1 (T43): the rules read every definition and every use at the site,
+    // so the outcome does not depend on which use comes first.
+    let ds = r.defs_at(g);
+    let name = ds.first().copied();
     let mut out = Vec::new();
-    out.extend(conflict(s, r, g).map(Outcome::Conflict));
-    out.extend(context(s, g).map(Outcome::Context));
+    out.extend(conflict(s, r, g, &ds).map(Outcome::Conflict));
+    out.extend(context(s, g, name).map(Outcome::Context));
     out.extend(g.mark.clone().map(Outcome::Marked));
     if let Some(d) = g.def {
         out.extend(rule2b(s, r, d).map(Outcome::Unresolvable));
@@ -274,22 +296,22 @@ fn site_other<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Option<Skip> {
     })
 }
 
-/// Rule 1 for a definition group, rule 4 for a use-site group.
-fn conflict<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Option<Skip> {
-    match g.def {
-        Some(d) => rule1(s, r, d),
+/// Rule 1 for a group on a definition, rule 4 for a use-site group.
+fn conflict<T>(s: &Scene<T>, r: &Reach, g: &Group, ds: &[DefId]) -> Option<Skip> {
+    match ds.first() {
+        Some(&d) => rule1(s, r, g, ds, d),
         None => rule4(s, g),
     }
 }
 
 /// VD11-adjacent context skip (S12): the edit site is outside the run (V §7;
 /// a use-site group too, L2).
-fn context<T>(s: &Scene<T>, g: &Group) -> Option<Skip> {
+fn context<T>(s: &Scene<T>, g: &Group, name: Option<DefId>) -> Option<Skip> {
     if (s.in_run)(g.site.file) {
         return None;
     }
     let file = (s.display)(g.site.file);
-    let what = match g.def {
+    let what = match name {
         Some(d) => format!("{} is defined", dollar(s.project, d)),
         None => "the reference is".to_string(),
     };
@@ -420,18 +442,17 @@ fn all_off<T>(s: &Scene<T>, g: &Group) -> Option<Skip> {
         .then(|| Skip::new(ReasonClass::Off, format!("pinning off by {first}")))
 }
 
-/// Rule 1 (V §5.6): the non-dropped, non-`off` reads of `d` share one
-/// artifact and one tail site.
-fn rule1<T>(s: &Scene<T>, r: &Reach, d: DefId) -> Option<Skip> {
+/// Rule 1 (V §5.6): the non-dropped, non-`off` reads of every definition
+/// on the site, and the group's uses, share one artifact and one tail site
+/// (named by `d`, the first definition).
+fn rule1<T>(s: &Scene<T>, r: &Reach, g: &Group, ds: &[DefId], d: DefId) -> Option<Skip> {
     let p = s.project;
-    let mut reads: Vec<usize> = r
-        .uses
-        .get(&d)?
-        .iter()
-        .copied()
+    let reads = ds.iter().flat_map(|d| r.uses.get(d).into_iter().flatten());
+    let mut reads: Vec<usize> = (reads.chain(&g.uses).copied())
         .filter(|&i| s.seen[i].dropped.is_none() && s.seen[i].off.is_none())
         .collect();
-    reads.sort_by_key(|&i| use_key(&p.uses[i]));
+    reads.sort_by_key(|&i| (use_key(&p.uses[i]), i));
+    reads.dedup();
     let firsts = per_artifact(s, &reads);
     if firsts.len() < 2 {
         return None;

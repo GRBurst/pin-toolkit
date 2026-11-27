@@ -530,3 +530,60 @@ fn row65_mixed_off() {
         )]
     );
 }
+
+/// H1 (T43): the rows of the groups whose edit site lies on line `line` of
+/// `.gitlab-ci.yml` (1-based), which must each carry an outcome.
+fn assert_site_blocked(text: &str, line: usize) {
+    let a = analyse(&run_one(text), no_off);
+    let at = format!(".gitlab-ci.yml:{line}");
+    let site: Vec<_> = a.rows[..a.groups.len()]
+        .iter()
+        .filter(|(s, _)| *s == at)
+        .collect();
+    assert!(!site.is_empty(), "a group at {at}: {:?}", a.rows);
+    assert!(
+        site.iter().all(|(_, reasons)| !reasons.is_empty()),
+        "pinned at {at}: {:?}",
+        a.rows
+    );
+}
+
+/// H1 W1: an alias gives the scalar a second name; both names' readers are
+/// compared (rule 1).
+#[test]
+fn h1_alias_two_names_conflict() {
+    let text = "variables: {A: &v \"1.0\", B: *v}\n\
+        a: {image: reg.example.com/app:$A}\n\
+        b: {image: reg.example.com/lib:$B}\n";
+    assert_site_blocked(text, 1);
+}
+
+/// H1 W3c: the definition's reader comes first in file order; the use on the
+/// definition's own scalar (another registry) is compared too.
+#[test]
+fn h1_def_first_cosited_use_compared() {
+    let text = "a: {image: $IMG}\n\
+        .tpl: {image: &img \"$REG/app:1.0\"}\n\
+        variables: {REG: r1.example.com, IMG: *img}\n\
+        c: {extends: .tpl, variables: {REG: r2.example.com}}\n";
+    assert_site_blocked(text, 2);
+}
+
+/// H1 W3 in the other file order: the outcome does not depend on it.
+#[test]
+fn h1_cosited_use_first_compared() {
+    let text = ".tpl: {image: &img \"$REG/app:1.0\"}\n\
+        a: {image: $IMG}\n\
+        variables: {REG: r1.example.com, IMG: *img}\n\
+        c: {extends: .tpl, variables: {REG: r2.example.com}}\n";
+    assert_site_blocked(text, 1);
+}
+
+/// H1 W5: `!reference` copies A's scalar into B; both names are compared.
+#[test]
+fn h1_reference_shares_scalar() {
+    let text = ".vars: {variables: {A: \"1.0\"}}\n\
+        a: {variables: {B: !reference [.vars, variables, A]}, image: reg.example.com/lib:$B}\n\
+        c: {extends: .vars, image: reg.example.com/app:$A}\n";
+    assert_site_blocked(text, 1);
+}
