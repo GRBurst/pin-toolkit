@@ -142,7 +142,11 @@ impl Scan {
             if !self.tick() {
                 return;
             }
-            if let Some(d) = read_by(scope, &r.name) {
+            let read = match &r.what {
+                Ref::Name(name) => read_by(scope, name),
+                Ref::Def(d) => Some(*d),
+            };
+            if let Some(d) = read {
                 self.emit(d, &r.at, what);
             }
         }
@@ -158,10 +162,18 @@ fn read_by(scope: &Scope, name: &str) -> Option<DefId> {
     }
 }
 
-/// A name read at a scalar, as the B1 lists hold it.
+/// What a scalar reads: a name, bound in the scope, or the definition whose
+/// value the scalar is (an alias or `!reference` of it, H-1, T45).
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Ref {
+    Name(Rc<str>),
+    Def(DefId),
+}
+
+/// A read at a scalar, as the B1 lists hold it.
 #[derive(Clone)]
 struct Read {
-    name: Rc<str>,
+    what: Ref,
     at: Site,
 }
 
@@ -184,14 +196,14 @@ enum Pos {
 #[derive(Default)]
 struct Acc {
     list: Vec<Read>,
-    seen: HashSet<(FileId, usize, Rc<str>)>,
+    seen: HashSet<(FileId, usize, Ref)>,
 }
 
 impl Acc {
     fn push(&mut self, r: &Read) {
         if self
             .seen
-            .insert((r.at.file, r.at.span.start, r.name.clone()))
+            .insert((r.at.file, r.at.span.start, r.what.clone()))
         {
             self.list.push(r.clone());
         }
@@ -204,9 +216,9 @@ impl Acc {
         }
         for tok in lex(&s.value, true) {
             if let Tok::Var { name, .. } = tok {
-                let name: Rc<str> = s.value[name].into();
+                let name = Ref::Name(s.value[name].into());
                 self.push(&Read {
-                    name,
+                    what: name,
                     at: s.site.clone(),
                 });
             }
@@ -222,14 +234,17 @@ struct Lists<'a> {
     explicit: &'a BTreeSet<(FileId, usize)>,
     /// The scalars `entry_uses` takes as targets of an include entry.
     targets: HashSet<*const Scalar>,
+    /// The definitions, by value site (H-1, T45).
+    defs: &'a Defs,
 }
 
 impl<'a> Lists<'a> {
-    fn new(explicit: &'a BTreeSet<(FileId, usize)>) -> Self {
+    fn new(explicit: &'a BTreeSet<(FileId, usize)>, defs: &'a Defs) -> Self {
         Self {
             memo: HashMap::new(),
             explicit,
             targets: HashSet::new(),
+            defs,
         }
     }
 
@@ -251,6 +266,14 @@ impl<'a> Lists<'a> {
                 let site = (s.site.file, s.site.span.start);
                 if matches!(pos, Pos::Plain | Pos::Include) && !self.explicit.contains(&site) {
                     acc.scalar(s, scan);
+                    // H-1 (T45): a definition's own scalar, outside `variables:`.
+                    for &d in self.defs.at_site(site) {
+                        let at = s.site.clone();
+                        acc.push(&Read {
+                            what: Ref::Def(d),
+                            at,
+                        });
+                    }
                 }
                 return Rc::new(acc.list);
             }
@@ -315,7 +338,7 @@ pub(super) fn scan(
         }
         sc
     };
-    let mut lists = Lists::new(explicit);
+    let mut lists = Lists::new(explicit, defs);
     let configs: Vec<&Value> = built
         .models
         .iter()

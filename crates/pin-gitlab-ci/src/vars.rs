@@ -136,6 +136,8 @@ pub(crate) struct Defs {
     list: Vec<Definition>,
     values: Vec<Rc<Scalar>>,
     index: HashMap<(FileId, usize, String), DefId>,
+    /// H-1 (T45): the definitions written at each value site (file, `span.start`).
+    sites: HashMap<(FileId, usize), Vec<DefId>>,
     /// N6: the sites (file, `span.start`) of frozen definitions (`add_with`).
     frozen_sites: HashSet<(FileId, usize)>,
 }
@@ -294,6 +296,8 @@ impl Defs {
                 });
                 self.values.push(Rc::clone(s));
                 self.index.insert(key, id);
+                let site = (s.site.file, s.site.span.start);
+                self.sites.entry(site).or_default().push(id);
                 id
             }
         };
@@ -324,6 +328,11 @@ impl Defs {
             d.frozen = Some(Skip::new(ReasonClass::Frozen, text));
             self.frozen_sites.insert(key);
         }
+    }
+
+    /// H-1 (T45): the definitions whose value is the scalar at `site`.
+    pub(crate) fn at_site(&self, site: (FileId, usize)) -> &[DefId] {
+        self.sites.get(&site).map_or(&[], Vec::as_slice)
     }
 
     /// The scalar a definition reads.

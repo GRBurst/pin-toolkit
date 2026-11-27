@@ -694,3 +694,74 @@ fn reason_bytes_bounded() {
         }
     }
 }
+
+/// H-1 (T45): the definition `TAG: &t "1.0"` of line 1, whose scalar reaches
+/// another field through an alias or `!reference` (`reader`, line 3).
+fn alias_reader(reader: &str) -> String {
+    format!(
+        "variables: {{TAG: &t \"1.0\"}}\n\
+        a: {{image: reg.example.com/app:$TAG}}\n\
+        {reader}\n"
+    )
+}
+
+/// H-1 (T45): a matrix value aliasing the definition's scalar reads it.
+#[test]
+fn alias_read_by_matrix_blocks() {
+    let b = "b: {parallel: {matrix: [{VER: [*t]}]}, image: reg.example.com/lib:$VER}";
+    assert_site_blocked(&alias_reader(b), 1);
+}
+
+/// H-1 (T45): a `rules:variables` value aliasing the definition's scalar.
+#[test]
+fn alias_read_by_rules_variables_blocks() {
+    let b = "b: {rules: [{if: $X, variables: {VER: *t}}], image: reg.example.com/lib:$VER}";
+    assert_site_blocked(&alias_reader(b), 1);
+}
+
+/// H-1 (T45): a service's `variables:` value aliasing the definition's scalar.
+#[test]
+fn alias_read_by_services_variables_blocks() {
+    let b = "b: {services: [{name: reg.example.com/db:1, variables: {V: *t}}], script: [x]}";
+    assert_site_blocked(&alias_reader(b), 1);
+}
+
+/// H-1 (T45): a script line that is a `!reference` of the definition.
+#[test]
+fn reference_read_by_script_blocks() {
+    let b = "b: {script: [!reference [variables, TAG]]}";
+    assert_site_blocked(&alias_reader(b), 1);
+}
+
+/// H-1 (T45): an include input aliasing the definition's scalar.
+#[test]
+fn alias_read_by_include_inputs_blocks() {
+    let main = alias_reader("include: [{local: x.yml, inputs: {v: *t}}]");
+    let x = "spec:\n  inputs:\n    v:\n---\nx: {image: \"reg.example.com/lib:$[[ inputs.v ]]\"}\n";
+    let a = analyse(&run_one(&main).run("x.yml", x), no_off);
+    let site: Vec<_> = (a.rows.iter())
+        .filter(|(s, _)| s == ".gitlab-ci.yml:1")
+        .collect();
+    assert!(
+        !site.is_empty() && site.iter().all(|(_, r)| !r.is_empty()),
+        "{:?}",
+        a.rows
+    );
+}
+
+/// H-1 (T45) control: an alias between definitions (W1, one artifact) and the
+/// definition's own `variables:` entry are no occurrence; the group is pinned.
+#[test]
+fn alias_between_definitions_stays_pinned() {
+    let text = "variables: {A: &v \"1.0\", B: *v}\n\
+        a: {image: reg.example.com/app:$A}\n\
+        b: {variables: {C: *v}, image: reg.example.com/app:$C}\n";
+    let rows = rows(&run_one(text));
+    let site: Vec<_> = (rows.iter())
+        .filter(|(s, _)| s == ".gitlab-ci.yml:1")
+        .collect();
+    assert!(
+        !site.is_empty() && site.iter().all(|(_, r)| r.is_empty()),
+        "{rows:?}"
+    );
+}
