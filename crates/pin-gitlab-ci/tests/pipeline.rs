@@ -1679,3 +1679,60 @@ fn tail_check_root_order_independent() {
         ])
     );
 }
+
+/// The orphan files of `e.project`, as sorted rels (VD61, D375).
+fn orphans(files: &MemFiles, e: &Evaluated) -> Vec<String> {
+    let rels: Vec<String> = e
+        .project
+        .orphans
+        .iter()
+        .map(|id| files.rel(*id).unwrap().to_string())
+        .collect();
+    assert!(rels.is_sorted());
+    rels
+}
+
+/// T29b (D375): the files an orphan root includes are orphan files too.
+#[test]
+fn orphans_include_their_includes() {
+    let files = MemFiles::new()
+        .run(".gitlab-ci.yml", "main:\n  script: [x]\n")
+        .run(
+            "templates/go.yml",
+            "include: templates/vars.yml\ngo:\n  image: $X\n",
+        )
+        .run("templates/vars.yml", "variables:\n  X: a:1\n");
+    let e = eval(&files);
+    assert_eq!(
+        orphans(&files, &e),
+        lines(&["templates/go.yml", "templates/vars.yml"])
+    );
+}
+
+/// T29b: a file that a Main, Child or Cycle pipeline also includes is no orphan.
+#[test]
+fn orphans_exclude_files_shared_with_main() {
+    let files = MemFiles::new()
+        .run(".gitlab-ci.yml", "include: common.yml\n")
+        .run("common.yml", "variables:\n  X: a:1\n")
+        .run("o.yml", "include: common.yml\n");
+    let e = eval(&files);
+    assert_eq!(orphans(&files, &e), lines(&["o.yml"]));
+    // a file shared with a Child pipeline
+    let files = MemFiles::new()
+        .run(".gitlab-ci.yml", "t:\n  trigger:\n    include: child.yml\n")
+        .run("child.yml", "include: common.yml\n")
+        .run("common.yml", "variables:\n  X: a:1\n")
+        .run("o.yml", "include: common.yml\n");
+    let e = eval(&files);
+    assert_eq!(orphans(&files, &e), lines(&["o.yml"]));
+}
+
+/// Guard (green at RED): no orphan root, no orphan file.
+#[test]
+fn orphans_empty_without_orphan_roots() {
+    let files = MemFiles::new()
+        .run(".gitlab-ci.yml", "include: a.yml\n")
+        .run("a.yml", "variables:\n  X: a:1\n");
+    assert!(eval(&files).project.orphans.is_empty());
+}

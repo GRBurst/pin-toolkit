@@ -193,6 +193,8 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
     let mut children: VecDeque<String> = VecDeque::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut defs = Defs::default();
+    // D375: the files of Orphan pipelines and of every other pipeline.
+    let (mut orphan_files, mut other_files) = (BTreeSet::new(), BTreeSet::new());
     loop {
         let (rel, kind) = match children.pop_front() {
             Some(c) => (c, RootKind::Child),
@@ -217,6 +219,11 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
         });
         let built = build(&mut loader, files, inputs, &root);
         children.extend(child_rels(&built.cfg));
+        let files_of = built.models.iter().map(|m| m.id);
+        match kind {
+            RootKind::Orphan => orphan_files.extend(files_of),
+            _ => other_files.extend(files_of),
+        }
         // D367: the unit is the pipeline; with no run file it gives no uses.
         if built.models.iter().any(|m| m.in_run) {
             uses_of(
@@ -239,6 +246,7 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
             ..u
         })
         .collect();
+    out.project.orphans = orphan_files.difference(&other_files).copied().collect();
     out.project.defs = defs.into_list();
     out
 }
