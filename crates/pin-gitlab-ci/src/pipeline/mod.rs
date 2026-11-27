@@ -372,6 +372,14 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
     out
 }
 
+/// The scopes `uses_of` built for one pipeline, kept for the occurrence scan:
+/// the global scope and the scope of each job-like top-level key (D308).
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T38b
+struct Scopes {
+    global: Rc<Scope>,
+    jobs: BTreeMap<String, Rc<Scope>>,
+}
+
 /// The uses of one pipeline (F.8 steps 6 and 7): every job's image and
 /// services targets, composed in the job's scope; then every other target of
 /// the pipeline's files, in its own scope (D308). Each use is gated (D307).
@@ -383,7 +391,7 @@ fn uses_of(
     inputs: &Inputs,
     defs: &mut Defs,
     project: &mut Project<Target>,
-) {
+) -> Scopes {
     let display = |id: FileId| loader.rel_of(id).unwrap_or_default();
     let conditional = &built.conditional;
     let frozen = |s: &Scalar, name: &str| -> Option<Skip> {
@@ -418,6 +426,11 @@ fn uses_of(
     let lay = |scope: &mut Scope| overlay(&mut scope.vars, &mut scope.fallback, &forwarded);
     let mut global = global_bindings(&built.cfg, defs, &ctx);
     overlay(&mut global.vars, &mut global.fallback, &forwarded);
+    let global_scope = Rc::new(Scope {
+        vars: global.vars.clone(),
+        failed: global.failed.clone(),
+        fallback: global.fallback.clone(),
+    });
     let orphan = (kind == RootKind::Orphan).then(|| root.display.clone());
     let env = Env {
         orphan: orphan.as_deref(),
@@ -425,7 +438,7 @@ fn uses_of(
     };
     let mut covered: BTreeSet<(FileId, usize)> = BTreeSet::new();
     // H2 (D342): one `job_scope` per job, shared with the job's own-scope targets.
-    let mut memo: BTreeMap<String, Scope> = BTreeMap::new();
+    let mut memo: BTreeMap<String, Rc<Scope>> = BTreeMap::new();
     // H1 (T28, D342): the `rules:` and `matrix:` bindings once per shared list.
     let mut lists = ListMemo::default();
     for (name, job) in jobs(&built.cfg) {
@@ -433,7 +446,7 @@ fn uses_of(
         let scope = memo.entry(name.to_string()).or_insert_with(|| {
             let mut scope = job_scope(name, written, job, &global, defs, &ctx, &mut lists);
             lay(&mut scope);
-            scope
+            Rc::new(scope)
         });
         for (target_kind, s) in job_targets(job) {
             covered.insert((s.site.file, s.site.span.start));
@@ -448,8 +461,6 @@ fn uses_of(
         }
     }
     let empty = Map::default();
-    // L2 (T35): the global scope of the non-job targets is built once.
-    let mut global_scope: Option<Scope> = None;
     for m in &built.models {
         for (target_kind, explicit, s) in file_targets(m, &inputs.image_paths) {
             if covered.contains(&(s.site.file, s.site.span.start)) {
@@ -459,7 +470,7 @@ fn uses_of(
                 // D308: the scope of the top-level key when it is a job-like key
                 // of the extended configuration, else the global bindings.
                 let top = s.top.as_deref();
-                let scope: &Scope = match top {
+                let scope: &Rc<Scope> = match top {
                     Some(k)
                         if !KEYWORDS.contains(&k)
                             && matches!(built.cfg.get(k), Some(Value::Map(_))) =>
@@ -473,15 +484,10 @@ fn uses_of(
                             let mut scope =
                                 job_scope(k, written, job, &global, defs, &ctx, &mut lists);
                             lay(&mut scope);
-                            scope
+                            Rc::new(scope)
                         })
                     }
-                    _ => global_scope.get_or_insert_with(|| {
-                        let mut scope =
-                            job_scope("", None, &empty, &global, defs, &ctx, &mut lists);
-                        lay(&mut scope);
-                        scope
-                    }),
+                    _ => &global_scope,
                 };
                 outcome(&s, scope, built, defs, &env)
             } else {
@@ -514,6 +520,10 @@ fn uses_of(
         }
     }
     entry_uses_of(built, inputs, defs, project);
+    Scopes {
+        global: global_scope,
+        jobs: memo,
+    }
 }
 
 /// The include-entry uses of the pipeline (rows 37-39, D332): composed in the

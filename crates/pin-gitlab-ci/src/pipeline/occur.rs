@@ -596,18 +596,16 @@ fn job_pos(trigger: bool, key: &str) -> Pos {
 mod tests {
     use super::*;
     use crate::pipeline::load::Loader;
-    use crate::pipeline::structure::jobs;
     use crate::pipeline::uses::file_targets;
-    use crate::pipeline::value::{Scalar, alias_dag, steps};
-    use crate::pipeline::{Inputs, MAIN, RootKind, build, uses_of, written_of};
-    use crate::vars::{ListMemo, ScopeCtx, global_bindings, job_scope};
+    use crate::pipeline::value::{alias_dag, steps};
+    use crate::pipeline::{Inputs, MAIN, RootKind, Scopes, build, uses_of};
     use pin_core::files::MemFiles;
     use pin_core::origin::Project;
     use pin_core::plugin::ImagePaths;
     use std::collections::BTreeMap;
 
-    /// One pipeline built from `.gitlab-ci.yml`, with its scopes (the shape
-    /// T38b passes from `uses_of`).
+    /// One pipeline built from `.gitlab-ci.yml`, with the scopes `uses_of` kept
+    /// (as `evaluate` passes them, T38b).
     struct Setup {
         built: Built,
         explicit: BTreeSet<(FileId, usize)>,
@@ -640,7 +638,7 @@ mod tests {
             .collect();
         let mut defs = Defs::default();
         let mut project = Project::default();
-        uses_of(
+        let Scopes { global, jobs } = uses_of(
             &loader,
             &built,
             &root,
@@ -649,27 +647,6 @@ mod tests {
             &mut defs,
             &mut project,
         );
-        let display = |id: FileId| loader.rel_of(id).unwrap_or_default();
-        let frozen = |_: &Scalar, _: &str| None;
-        let ctx = ScopeCtx {
-            frozen: &frozen,
-            display: &display,
-        };
-        let global = global_bindings(&built.cfg, &mut defs, &ctx);
-        let mut lists = ListMemo::default();
-        let jobs = jobs(&built.cfg)
-            .into_iter()
-            .map(|(name, job)| {
-                let written = written_of(&built, name);
-                let scope = job_scope(name, written, job, &global, &mut defs, &ctx, &mut lists);
-                (name.to_string(), Rc::new(scope))
-            })
-            .collect();
-        let global = Rc::new(Scope {
-            vars: global.vars,
-            failed: global.failed,
-            fallback: global.fallback,
-        });
         Setup {
             built,
             explicit,
