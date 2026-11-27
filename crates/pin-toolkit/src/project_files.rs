@@ -56,7 +56,8 @@ pub(crate) struct FsFiles {
     /// Canonical path → run file (computed once, without a read): one
     /// physical file has one id (D291).
     run_canon: HashMap<PathBuf, usize>,
-    /// The first id of a file read here: after every run file's id.
+    /// The first id of a file read here: the file table's first free id,
+    /// after every run file's id (review M2).
     base: u32,
     /// rel → arena slot of a file read here; the bytes read here.
     reads: Mutex<Reads>,
@@ -67,16 +68,24 @@ pub(crate) struct FsFiles {
 }
 
 impl FsFiles {
-    pub(crate) fn new(root: &Path, run: Vec<ProjectFile>) -> io::Result<Self> {
-        Self::with_caps(root, run, CAPS)
+    /// `first_free`: the pin-core file table's length. Run ids are global
+    /// table indices (all projects), so a file read here never takes one.
+    pub(crate) fn new(root: &Path, run: Vec<ProjectFile>, first_free: u32) -> io::Result<Self> {
+        Self::with_caps(root, run, first_free, CAPS)
     }
 
-    fn with_caps(root: &Path, run: Vec<ProjectFile>, caps: Caps) -> io::Result<Self> {
+    fn with_caps(
+        root: &Path,
+        run: Vec<ProjectFile>,
+        first_free: u32,
+        caps: Caps,
+    ) -> io::Result<Self> {
         let root = root.canonicalize()?;
         let canon =
             |(i, f): (usize, &ProjectFile)| Some((root.join(&f.rel).canonicalize().ok()?, i));
         let run_canon = run.iter().enumerate().filter_map(canon).collect();
-        let base = run.iter().map(|f| f.id.0 + 1).max().unwrap_or(0);
+        let after_run = run.iter().map(|f| f.id.0 + 1).max().unwrap_or(0);
+        let base = first_free.max(after_run);
         Ok(Self {
             root,
             run,
@@ -368,7 +377,7 @@ mod tests {
     fn fs_never_reads_run_files() {
         let s = scratch("never-reads-run");
         write(&s.0, "a.yml", "on disk\n");
-        let fs = FsFiles::new(&s.0, vec![run_file(0, "a.yml", "planned\n")]).unwrap();
+        let fs = FsFiles::new(&s.0, vec![run_file(0, "a.yml", "planned\n")], 0).unwrap();
         write(&s.0, "a.yml", "changed\n");
         let run = &fs.run_files()[0];
         assert_eq!((text(run), run.in_run), ("planned\n", true));
@@ -382,7 +391,7 @@ mod tests {
     fn fs_get_reads_once() {
         let s = scratch("get-reads-once");
         write(&s.0, "ci/c.yml", "one\n");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         let first = fs.get("ci/c.yml").expect("ci/c.yml is served");
         assert_eq!((text(first), first.in_run), ("one\n", false));
         write(&s.0, "ci/c.yml", "two\n");
@@ -394,7 +403,7 @@ mod tests {
     #[test]
     fn fs_get_missing_none() {
         let s = scratch("get-missing");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         assert!(fs.get("missing.yml").is_none());
         assert!(fs.get("ci/missing.yml").is_none());
     }
@@ -410,7 +419,7 @@ mod tests {
         write(&s.0, "u.yml", "secret\n");
         let mode = std::fs::Permissions::from_mode(0o000);
         std::fs::set_permissions(s.0.join("u.yml"), mode).unwrap();
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         let f = fs.get("u.yml").expect("an unreadable file is an Err file");
         assert!(f.text.is_err(), "{:?}", f.text);
     }
@@ -421,7 +430,7 @@ mod tests {
             write(&s.0, rel, rel);
         }
         let run = vec![run_file(0, "a.yml", "a"), run_file(1, "b.yml", "b")];
-        FsFiles::new(&s.0, run).unwrap()
+        FsFiles::new(&s.0, run, 0).unwrap()
     }
 
     #[test]
@@ -452,13 +461,31 @@ mod tests {
         assert!(fs.file(FileId(99)).is_none(), "an id never given out");
     }
 
+    /// Run ids are global file-table indices (all projects): a file read
+    /// here gets an id from the table's first free one (review M2).
+    #[test]
+    fn fs_ids_from_first_free() {
+        let s = scratch("ids-first-free");
+        write(&s.0, "c.yml", "c");
+        let run = vec![run_file(3, "a.yml", "a"), run_file(4, "b.yml", "b")];
+        let fs = FsFiles::new(&s.0, run, 7).unwrap();
+        assert_eq!(fs.get("c.yml").map(|f| f.id), Some(FileId(7)));
+        assert!(fs.file(FileId(5)).is_none(), "another project's run file");
+        let fs = FsFiles::new(&s.0, vec![run_file(9, "a.yml", "a")], 7).unwrap();
+        assert_eq!(
+            fs.get("c.yml").map(|f| f.id),
+            Some(FileId(10)),
+            "after run ids"
+        );
+    }
+
     #[test]
     fn fs_refuses_dotdot() {
         let s = scratch("refuses-dotdot");
         write(&s.0, "a.yml", "a");
         write(&s.0, "ci/c.yml", "c");
         write(&s.0, "../outside.yml", "secret");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         for rel in ["../outside.yml", "ci/../a.yml", "ci/../../outside.yml"] {
             assert!(fs.get(rel).is_none(), "{rel}");
         }
@@ -472,7 +499,7 @@ mod tests {
     fn fs_refuses_absolute() {
         let s = scratch("refuses-absolute");
         write(&s.0, "a.yml", "a");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         let abs = s.0.canonicalize().unwrap().join("a.yml");
         assert!(fs.get(abs.to_str().unwrap()).is_none(), "{abs:?}");
         assert!(fs.get("/a.yml").is_none());
@@ -484,7 +511,7 @@ mod tests {
         write(&s.0, "../outside.yml", "secret");
         symlink(&s.0, "ci/x.yml", "../../outside.yml");
         symlink(&s.0, "up", "..");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         assert!(fs.get("ci/x.yml").is_none(), "a file link out of the root");
         assert!(fs.get("up/outside.yml").is_none(), "a directory link out");
     }
@@ -494,7 +521,7 @@ mod tests {
         let s = scratch("allows-symlink-in");
         write(&s.0, "a.yml", "inside\n");
         symlink(&s.0, "ci/l.yml", "../a.yml");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         let f = fs
             .get("ci/l.yml")
             .expect("a link inside the root is served");
@@ -510,7 +537,7 @@ mod tests {
             "url = https://gitlab-ci-token:secret@x",
         );
         symlink(&s.0, "ci/c.yml", "../.git/config");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         assert!(fs.get(".git/config").is_none(), ".git/config");
         assert!(fs.get("ci/c.yml").is_none(), "a link into .git");
     }
@@ -524,7 +551,7 @@ mod tests {
         write(&s.0, "wt/.git", "gitdir: ../elsewhere");
         write(&s.0, "wt/ci.yml", "x");
         write(&s.0, "ok/ci.yml", "x");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         for rel in ["sub/ci.yml", "sub/deep/ci.yml", "wt/ci.yml"] {
             assert!(fs.get(rel).is_none(), "{rel} is in a nested repository");
         }
@@ -536,7 +563,7 @@ mod tests {
         let s = scratch("symlink-to-run-file");
         write(&s.0, "a.yml", "on disk\n");
         symlink(&s.0, "alias.yml", "a.yml");
-        let fs = FsFiles::new(&s.0, vec![run_file(0, "a.yml", "planned\n")]).unwrap();
+        let fs = FsFiles::new(&s.0, vec![run_file(0, "a.yml", "planned\n")], 0).unwrap();
         let f = fs.get("alias.yml").expect("the alias is served");
         assert!(std::ptr::eq(f, &fs.run_files()[0]), "{f:?}");
         assert!(f.in_run);
@@ -565,7 +592,7 @@ mod tests {
     fn fs_refuses_fifo() {
         let s = scratch("refuses-fifo");
         mkfifo(&s.0.join("p.yml"));
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         assert_eq!(get_within_1s(fs, "p.yml"), Some(false), "returned, None");
     }
 
@@ -573,7 +600,7 @@ mod tests {
     fn fs_refuses_dir() {
         let s = scratch("refuses-dir");
         write(&s.0, "ci/c.yml", "c");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         assert!(fs.get("ci").is_none(), "a directory");
     }
 
@@ -629,7 +656,7 @@ mod tests {
             ..CAPS
         };
         let run = vec![run_file(0, "r.yml", "run\n")];
-        let fs = FsFiles::with_caps(&s.0, run, caps).unwrap();
+        let fs = FsFiles::with_caps(&s.0, run, 0, caps).unwrap();
         assert!(fs.get("r.yml").is_some() && fs.get("no.yml").is_none());
         assert_eq!(text(fs.get("a.yml").unwrap()), SIXTEEN, "at the byte cap");
         let big = fs.get("big.yml").unwrap();
@@ -647,7 +674,7 @@ mod tests {
             write(&s.0, rel, SIXTEEN);
         }
         let caps = Caps { total: 40, ..CAPS };
-        let fs = FsFiles::with_caps(&s.0, Vec::new(), caps).unwrap();
+        let fs = FsFiles::with_caps(&s.0, Vec::new(), 0, caps).unwrap();
         assert_eq!(text(fs.get("a.yml").unwrap()), SIXTEEN);
         assert_eq!(text(fs.get("b.yml").unwrap()), SIXTEEN);
         let third = fs.get("c.yml").unwrap();
@@ -657,7 +684,7 @@ mod tests {
     #[test]
     fn fs_caps_default() {
         let s = scratch("caps-default");
-        let caps = FsFiles::new(&s.0, Vec::new()).unwrap().caps;
+        let caps = FsFiles::new(&s.0, Vec::new(), 0).unwrap().caps;
         let texts = (caps.files, size(caps.bytes), size(caps.total));
         assert_eq!(texts, (1000, "4 MiB".into(), "64 MiB".into()));
     }
@@ -691,7 +718,7 @@ mod tests {
             write(&s.0, rel, "x");
         }
         write(&s.0, ".gitignore", "ign.yml\n");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         let want = [".h.yml", "a.yml", "ci/b.yml", "z.yml"];
         assert_eq!(fs.glob("**/*.yml"), want, "sorted, hidden kept");
     }
@@ -701,7 +728,7 @@ mod tests {
         let s = scratch("glob-star");
         write(&s.0, "ci/a.yml", "x");
         write(&s.0, "ci/d/e.yml", "x");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         assert_eq!(fs.glob("ci/*.yml"), ["ci/a.yml"]);
     }
 
@@ -711,7 +738,7 @@ mod tests {
         for rel in ["ci/a.yml", "ci/d/e.yml", "ci/d/f/g.yml", "other/x.yml"] {
             write(&s.0, rel, "x");
         }
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         let want = ["ci/a.yml", "ci/d/e.yml", "ci/d/f/g.yml"];
         assert_eq!(fs.glob("ci/**/*.yml"), want);
         assert_eq!(fs.glob("ci/**"), want);
@@ -721,7 +748,7 @@ mod tests {
     fn fs_glob_lists_once() {
         let s = scratch("glob-lists-once");
         write(&s.0, "a.yml", "x");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         assert_eq!(fs.glob("*.yml"), ["a.yml"]);
         write(&s.0, "b.yml", "x");
         assert_eq!(fs.glob("*.yml"), ["a.yml"], "the first listing");
@@ -736,7 +763,7 @@ mod tests {
         write(&s.0, "wt/.git", "gitdir: ../elsewhere");
         write(&s.0, "wt/y.yml", "x");
         write(&s.0, "ok/z.yml", "x");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         assert_eq!(fs.glob("**/*.yml"), ["ok/z.yml"]);
     }
 
@@ -745,7 +772,7 @@ mod tests {
         let s = scratch("glob-dot-ignore");
         write(&s.0, "x.yml", "x");
         write(&s.0, ".ignore", "x.yml\n");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         assert_eq!(fs.glob("*.yml"), ["x.yml"], "git semantics only");
     }
 
@@ -754,10 +781,10 @@ mod tests {
         let s = scratch("glob-truncated");
         write(&s.0, "a/x.yml", "x");
         write(&s.0, "b/y.yml", "x");
-        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         assert_eq!(fs.glob("**/*.yml"), ["a/x.yml", "b/y.yml"]);
         let caps = Caps { listed: 2, ..CAPS };
-        let fs = FsFiles::with_caps(&s.0, Vec::new(), caps).unwrap();
+        let fs = FsFiles::with_caps(&s.0, Vec::new(), 0, caps).unwrap();
         assert!(fs.glob("**/*.yml").is_empty(), "two files, more entries");
     }
 
@@ -780,7 +807,7 @@ mod tests {
             let run = run
                 .map(|(i, e)| run_file(i as u32, e.rel, e.text))
                 .collect();
-            FsFiles::new(&s.0, run).unwrap()
+            FsFiles::new(&s.0, run, 0).unwrap()
         });
     }
 
