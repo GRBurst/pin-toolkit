@@ -10,6 +10,7 @@ use super::load::FileModel;
 use super::value::{Map, Scalar, Value, file_scalars};
 use crate::discover::{image_kind, is_component_path, is_include_mapping};
 use crate::script;
+use crate::{IMAGE, SERVICE};
 
 /// The job's scalars whose value contains `$` (V §5.1 Use, D298): `image` or
 /// `image.name`, then `services[i]` or `services[i].name`. A `trigger` job
@@ -20,11 +21,11 @@ pub(crate) fn job_targets(job: &Map) -> Vec<(&'static str, Rc<Scalar>)> {
     }
     let mut out = Vec::new();
     if let Some(s) = image_of(job.get("image")) {
-        out.push(("IMAGE", s));
+        out.push((IMAGE, s));
     }
     if let Some(Value::Seq(items)) = job.get("services") {
         for s in items.iter().filter_map(|item| image_of(Some(item))) {
-            out.push(("SERVICE", s));
+            out.push((SERVICE, s));
         }
     }
     out.retain(|(_, s)| s.value.contains('$'));
@@ -51,7 +52,7 @@ pub(crate) fn file_targets(
         let claimed = is_component_path(&s.path)
             || matches!(&s.path[..], [pre @ .., PathSeg::Key(_)] if is_include_mapping(pre))
             || !script::helm_targets(&m.text, &lines, s).is_empty();
-        (!claimed).then_some((crate::IMAGE, true))
+        (!claimed).then_some((IMAGE, true))
     })
     .into_iter()
     .map(|((kind, explicit), s)| (kind, explicit, s))
@@ -84,10 +85,10 @@ mod tests {
 
     #[test]
     fn image_forms() {
-        assert_eq!(targets("image: $A:1\n"), [("IMAGE", "$A:1".to_string())]);
+        assert_eq!(targets("image: $A:1\n"), [(IMAGE, "$A:1".to_string())]);
         assert_eq!(
             targets("image:\n  name: x$A\n  entrypoint: [sh]\n"),
-            [("IMAGE", "x$A".to_string())]
+            [(IMAGE, "x$A".to_string())]
         );
     }
 
@@ -96,9 +97,9 @@ mod tests {
         assert_eq!(
             targets("image: a$X\nservices:\n  - $S\n  - name: $T:1\n  - b\n"),
             [
-                ("IMAGE", "a$X".to_string()),
-                ("SERVICE", "$S".to_string()),
-                ("SERVICE", "$T:1".to_string()),
+                (IMAGE, "a$X".to_string()),
+                (SERVICE, "$S".to_string()),
+                (SERVICE, "$T:1".to_string()),
             ]
         );
     }

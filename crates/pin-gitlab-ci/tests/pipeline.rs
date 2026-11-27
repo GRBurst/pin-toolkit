@@ -1587,3 +1587,18 @@ fn claim_matches_image_paths() {
         "the inputs have $ image-paths targets ({checked})"
     );
 }
+
+/// L9 (T27, D369): job uses spell their kind with the crate's consts, as
+/// discover, the include entries and the image-paths uses do.
+#[test]
+fn job_kinds_are_consts() {
+    let files = one(
+        "variables:\n  I: a:1\njob:\n  image: $I\n  services: [$I]\nother:\n  image:\n    name: $I\n",
+    );
+    let e = eval(&files);
+    assert_eq!(e.project.uses.len(), 3);
+    let ids: Vec<&str> = pin_gitlab_ci::KINDS.iter().map(|k| k.id).collect();
+    for u in &e.project.uses {
+        assert!(ids.contains(&u.kind), "kind {:?} is not a KINDS id", u.kind);
+    }
+}

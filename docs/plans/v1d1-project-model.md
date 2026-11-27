@@ -247,7 +247,7 @@ All Lane O tests are unit tests in `crates/pin-gitlab-ci/src/pipeline/occur.rs` 
 
 Tests: pipeline unit in `crates/pin-gitlab-ci/tests/pipeline.rs` unless named otherwise.
 
-- [ ] V1d1.T27: One kind spelling (L9, final L4 (b); D369). `uses.rs` `job_targets` returns `IMAGE`/`SERVICE` (`use crate::{IMAGE, SERVICE};`, values `"image"`/`"service"`) instead of `"IMAGE"`/`"SERVICE"`. Changes the three `uses.rs` unit expectations at l.87, l.90, l.99–101 (`"IMAGE"` → `IMAGE`, `"SERVICE"` → `SERVICE`), named by L9.
+- [x] V1d1.T27: One kind spelling (L9, final L4 (b); D369). `uses.rs` `job_targets` returns `IMAGE`/`SERVICE` (`use crate::{IMAGE, SERVICE};`, values `"image"`/`"service"`) instead of `"IMAGE"`/`"SERVICE"`. Changes the three `uses.rs` unit expectations at l.87, l.90, l.99–101 (`"IMAGE"` → `IMAGE`, `"SERVICE"` → `SERVICE`), named by L9.
   RED: `job_kinds_are_consts` (pipeline unit: every use's `kind` ∈ `KINDS` ids). Planted: `"IMAGE"` back → red. Size ≈ 2.
   files: crates/pin-gitlab-ci/src/pipeline/uses.rs, crates/pin-gitlab-ci/tests/pipeline.rs · verify: TG kinds && TG uses:: && ZERO · check: `grep -q 'out.push((IMAGE, s));' crates/pin-gitlab-ci/src/pipeline/uses.rs && grep -q 'fn job_kinds_are_consts' crates/pin-gitlab-ci/tests/pipeline.rs` · depends: T4
 
