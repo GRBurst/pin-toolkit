@@ -1846,3 +1846,118 @@ fn plain_ref_string_ok() {
         lines(&[".gitlab-ci.yml:3 key include include: ok Group/shared@v1.2 @ .gitlab-ci.yml:3"])
     );
 }
+
+/// Per use, in project order: the failure text (or `ok`) and the definitions
+/// the failure holds (`Failed.defs`), as `name rel:line`.
+fn failed_defs(files: &MemFiles, e: &Evaluated) -> Vec<(String, Vec<String>)> {
+    let name_of = |id| {
+        let d = e.project.defs.iter().find(|d| d.id == id).unwrap();
+        format!(
+            "{} {}:{}",
+            d.name,
+            files.rel(d.at.file).unwrap(),
+            d.at.line + 1
+        )
+    };
+    e.project
+        .uses
+        .iter()
+        .map(|u| match &u.value {
+            Ok(_) => ("ok".to_string(), Vec::new()),
+            Err(f) => (
+                f.reason.text.clone(),
+                f.defs.iter().map(|d| name_of(*d)).collect(),
+            ),
+        })
+        .collect()
+}
+
+/// T32a (D377): a conditional binding keeps the definition it shadows: a use
+/// that hits it reads the shadowed one whenever the rule does not match.
+#[test]
+fn conditional_use_blocks_fallback_def() {
+    let files = one(
+        "variables:\n  TAG: \"1\"\na:\n  rules:\n    - if: $X\n      variables:\n        TAG: \"2\"\n  image: worker:$TAG\nb:\n  image: app:$TAG\n",
+    );
+    assert_eq!(
+        failed_defs(&files, &eval(&files)),
+        [
+            (
+                "$TAG is set by rules:variables (.gitlab-ci.yml:7)".to_string(),
+                lines(&["TAG .gitlab-ci.yml:2"])
+            ),
+            ("ok".to_string(), Vec::new()),
+        ]
+    );
+}
+
+#[test]
+fn matrix_use_blocks_fallback_def() {
+    let files = one(
+        "variables:\n  TAG: \"1\"\na:\n  parallel:\n    matrix:\n      - TAG: [\"2\", \"3\"]\n  image: worker:$TAG\n",
+    );
+    assert_eq!(
+        failed_defs(&files, &eval(&files)),
+        [(
+            "$TAG comes from parallel:matrix".to_string(),
+            lines(&["TAG .gitlab-ci.yml:2"])
+        )]
+    );
+}
+
+#[test]
+fn workflow_rules_fallback() {
+    let text = "workflow:\n  rules:\n    - if: $CI_COMMIT_BRANCH\n      variables:\n        TAG: \"2\"\nvariables:\n  TAG: \"1\"\na:\n  image: app:$TAG\n";
+    let files = one(text);
+    assert_eq!(
+        failed_defs(&files, &eval(&files)),
+        [(
+            "$TAG is set by rules:variables (.gitlab-ci.yml:5)".to_string(),
+            lines(&["TAG .gitlab-ci.yml:7"])
+        )]
+    );
+    // a job that does not inherit the globals has no fallback either
+    let files = one(&format!(
+        "{text}b:\n  inherit:\n    variables: false\n  image: app:$TAG\n"
+    ));
+    let got = failed_defs(&files, &eval(&files));
+    assert_eq!(got[1], (r15("TAG"), Vec::new()));
+}
+
+/// An `Unreadable` over an `Unreadable` keeps the fallback below both: the
+/// matrix and the rules set `TAG`, the global definition stays read.
+#[test]
+fn rules_over_matrix_keep_fallback() {
+    let files = one(
+        "variables:\n  TAG: \"1\"\na:\n  parallel:\n    matrix:\n      - TAG: [\"2\"]\n  rules:\n    - if: $X\n      variables:\n        TAG: \"3\"\n  image: w:$TAG\n",
+    );
+    let got = failed_defs(&files, &eval(&files));
+    assert_eq!(got[0].1, lines(&["TAG .gitlab-ci.yml:2"]));
+}
+
+/// A job's own `variables:` beat the workflow's: no stale fallback.
+#[test]
+fn job_variable_drops_workflow_fallback() {
+    let files = one(
+        "workflow:\n  rules:\n    - if: $X\n      variables:\n        TAG: \"2\"\nvariables:\n  TAG: \"1\"\na:\n  variables:\n    TAG: \"3\"\n  image: app:$TAG\n",
+    );
+    assert_eq!(
+        failed_defs(&files, &eval(&files)),
+        [("ok".to_string(), Vec::new())]
+    );
+}
+
+/// Guard (green at RED): a rules name with nothing below it has no fallback.
+#[test]
+fn rules_without_shadow_no_fallback() {
+    let files = one(
+        "a:\n  rules:\n    - if: $X\n      variables:\n        NEW: \"2\"\n  image: worker:$NEW\n",
+    );
+    assert_eq!(
+        failed_defs(&files, &eval(&files)),
+        [(
+            "$NEW is set by rules:variables (.gitlab-ci.yml:5)".to_string(),
+            Vec::new()
+        )]
+    );
+}

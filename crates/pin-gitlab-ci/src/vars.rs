@@ -153,7 +153,6 @@ pub(crate) struct Globals {
     pub vars: BTreeMap<String, Binding>,
     pub failed: Option<Skip>,
     /// The definition a conditional binding shadows, D377.
-    #[allow(dead_code)] // build-up: V1d1.T32a (no test reads it before T22b/T32a)
     pub fallback: BTreeMap<String, DefId>,
 }
 
@@ -164,7 +163,6 @@ pub(crate) struct Scope {
     pub vars: BTreeMap<String, Binding>,
     pub failed: Option<Skip>,
     /// The definition a conditional binding shadows, D377.
-    #[allow(dead_code)] // build-up: V1d1.T32a (no test reads it before T22b/T32a)
     pub fallback: BTreeMap<String, DefId>,
 }
 
@@ -467,6 +465,29 @@ impl ListMemo {
     }
 }
 
+/// Lays conditional bindings (`rules:variables`, `matrix`, `workflow:rules`) over
+/// `vars` (D377): an `Unreadable` one that replaces a `Def` or `Raw` keeps the
+/// replaced definition as the name's fallback (it replaces an `Unreadable`:
+/// the fallback below stays); a `Def` or `Raw` one drops it.
+fn overlay<'b>(
+    vars: &mut BTreeMap<String, Binding>,
+    fallback: &mut BTreeMap<String, DefId>,
+    bindings: impl IntoIterator<Item = &'b (String, Binding)>,
+) {
+    for (name, binding) in bindings {
+        match (binding, vars.get(name)) {
+            (Binding::Unreadable(_), Some(Binding::Def(id) | Binding::Raw(id))) => {
+                fallback.insert(name.clone(), *id);
+            }
+            (Binding::Unreadable(_), _) => {}
+            _ => {
+                fallback.remove(name);
+            }
+        }
+        vars.insert(name.clone(), binding.clone());
+    }
+}
+
 /// The top-level `variables:` of `config` (§6.3 step 2, L5).
 pub(crate) fn global_bindings(config: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> Globals {
     let mut globals = match config.get("variables") {
@@ -487,7 +508,8 @@ pub(crate) fn global_bindings(config: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> 
         Some(Value::Map(w)) => w.get("rules"),
         _ => None,
     };
-    globals.vars.extend(rule_bindings(workflow, ctx));
+    let rules = rule_bindings(workflow, ctx);
+    overlay(&mut globals.vars, &mut globals.fallback, &rules);
     globals
 }
 
@@ -505,33 +527,44 @@ pub(crate) fn job_scope(
     // Test-only: each name a job copies from the global scope is one step (L2).
     #[cfg(test)]
     global.vars.keys().for_each(|_| steps::tick());
+    let inherited = inherit(job, "variables");
+    let keep = |k: &String| match &inherited {
+        Inherit::All => true,
+        Inherit::Nothing => false,
+        Inherit::Only(names) => names.contains(k),
+    };
     let mut scope = Scope {
-        vars: match inherit(job, "variables") {
-            Inherit::All => global.vars.clone(),
-            Inherit::Nothing => BTreeMap::new(),
-            Inherit::Only(names) => global
-                .vars
-                .iter()
-                .filter(|(k, _)| names.contains(*k))
-                .map(|(k, b)| (k.clone(), b.clone()))
-                .collect(),
-        },
+        vars: global
+            .vars
+            .iter()
+            .filter(|(k, _)| keep(k))
+            .map(|(k, b)| (k.clone(), b.clone()))
+            .collect(),
         failed: global.failed.clone(),
-        fallback: BTreeMap::new(),
+        fallback: global
+            .fallback
+            .iter()
+            .filter(|(k, _)| keep(k))
+            .map(|(k, id)| (k.clone(), *id))
+            .collect(),
     };
     match job.get("variables") {
-        Some(Value::Map(m)) => scope.vars.extend(bindings_of(m, defs, ctx)),
+        Some(Value::Map(m)) => {
+            // The job's own variables always apply: they beat the workflow's.
+            for (name, binding) in bindings_of(m, defs, ctx) {
+                scope.fallback.remove(&name);
+                scope.vars.insert(name, binding);
+            }
+        }
         Some(Value::Broken(s)) => scope.failed = Some((**s).clone()),
         _ => {}
     }
     // Matrix values override the job's variables; `rules:variables` win over
     // everything (D324, D325).
-    scope
-        .vars
-        .extend(lists.matrix(job.get("parallel")).iter().cloned());
-    scope
-        .vars
-        .extend(lists.rules(job.get("rules"), ctx).iter().cloned());
+    let matrix = lists.matrix(job.get("parallel"));
+    overlay(&mut scope.vars, &mut scope.fallback, matrix);
+    let rules = lists.rules(job.get("rules"), ctx);
+    overlay(&mut scope.vars, &mut scope.fallback, rules);
     let written_empty = matches!(
         written.and_then(|w| w.get("variables")),
         Some(Value::Map(m)) if m.iter().next().is_none()
@@ -739,7 +772,11 @@ fn expand(
                         );
                         st.push(&mut out, Part::Var { def: *id, parts });
                     }
-                    Some(Binding::Unreadable(k)) => st.fail(k.clone()),
+                    Some(Binding::Unreadable(k)) => {
+                        st.fail(k.clone());
+                        // D377: the shadowed definition is read whenever the rule does not match.
+                        st.read.extend(scope.fallback.get(name));
+                    }
                     None => match env.computed.get(name) {
                         Some(Ok(value)) => st.push(
                             &mut out,
