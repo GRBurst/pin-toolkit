@@ -6,9 +6,10 @@ use std::path::Path;
 
 use pin_core::files::{MemFiles, ProjectFiles};
 use pin_core::git::Remote;
-use pin_core::origin::Project;
+use pin_core::origin::{Class, Project, Use};
 use pin_core::plugin::{ImagePaths, KindSet, Plugin, ProjectEnv, Selection};
 use pin_core::report::ReasonClass;
+use pin_core::share::{Group, Reach, Scene, Seen, check, groups};
 use pin_gitlab_ci::discover::{PinTarget, discover_with};
 use pin_gitlab_ci::pipeline::{Inputs, evaluate};
 use pin_gitlab_ci::{GitlabCi, KINDS};
@@ -212,4 +213,165 @@ fn n6_single_keys_join() {
     assert_eq!(u.value.as_ref().unwrap().text(), "Group/shared@v1");
     assert_eq!(p.claimed.len(), 1);
     assert!(p.claimed.contains(&(id, text.find("v1").unwrap())));
+}
+
+/// The model, its groups and what the share check says about each (V1d-1's
+/// acceptance, T41/T42; §G.2).
+struct Analysis {
+    project: Project<PinTarget>,
+    groups: Vec<Group>,
+    /// `(f:l of the group's edit site, reason of each outcome)`, then the
+    /// uses that failed, as `(f:l of the use, [reason])`.
+    rows: Vec<(String, Vec<String>)>,
+}
+
+/// `off` names the rule that switches a use off (VD35); no policy exists in
+/// V1d-1, so nothing else is dropped.
+fn analyse(files: &MemFiles, off: impl Fn(&Use<PinTarget>) -> Option<&'static str>) -> Analysis {
+    let env = env();
+    let p = model(files, &ImagePaths::default());
+    let seen: Vec<Seen> = (p.uses.iter())
+        .map(|u| {
+            let parsed = u.value.as_ref().ok();
+            let parsed = parsed.and_then(|c| GitlabCi.parse_use(u, &c.text(), &env).ok());
+            Seen {
+                artifact: parsed.and_then(|x| GitlabCi.artifact(&x)),
+                off: off(u).map(str::to_owned),
+                ..Seen::default()
+            }
+        })
+        .collect();
+    let display = |id| {
+        files
+            .file(id)
+            .map(|f| f.display.clone())
+            .unwrap_or_default()
+    };
+    let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
+    let at = |s: &pin_core::origin::Site| format!("{}:{}", display(s.file), s.line + 1);
+    let scene = Scene {
+        project: &p,
+        seen: &seen,
+        in_run: &in_run,
+        display: &display,
+    };
+    let reach = Reach::new(&p);
+    let gs = groups(&p, &seen);
+    let mut rows: Vec<(String, Vec<String>)> = gs
+        .iter()
+        .map(|g| {
+            let texts = check(&scene, &reach, g);
+            (
+                at(&g.site),
+                texts.iter().map(|o| o.skip().text.clone()).collect(),
+            )
+        })
+        .collect();
+    let failed = p
+        .uses
+        .iter()
+        .filter_map(|u| Some((u, u.value.as_ref().err()?)));
+    rows.extend(failed.map(|(u, f)| (at(&u.at), vec![f.reason.text.clone()])));
+    Analysis {
+        project: p,
+        groups: gs,
+        rows,
+    }
+}
+
+fn run_one(text: &str) -> MemFiles {
+    MemFiles::new().run(".gitlab-ci.yml", text)
+}
+
+fn no_off(_: &Use<PinTarget>) -> Option<&'static str> {
+    None
+}
+
+/// The rows of `text` as `(site, reasons)` literals.
+fn rows(files: &MemFiles) -> Vec<(String, Vec<String>)> {
+    analyse(files, no_off).rows
+}
+
+fn row(site: &str, reasons: &[&str]) -> (String, Vec<String>) {
+    (
+        site.to_string(),
+        reasons.iter().map(|r| r.to_string()).collect(),
+    )
+}
+
+const GO: &str = "registry.example.com/teamc-docker-virtual/golang:1.26";
+const APP: &str = "registry.example.com/teama-docker-dev-local/app";
+
+/// S1: two jobs, one in a local include, read one `GO_IMAGE`: one group at the
+/// definition holding both uses.
+#[test]
+fn s1_one_group_two_sites() {
+    let main = format!(
+        "variables:\n  GO_IMAGE: {GO}\ninclude:\n  - local: ci/build.yml\njob1:\n  image: $GO_IMAGE\n"
+    );
+    let files = run_one(&main).run("ci/build.yml", "job2:\n  image: $GO_IMAGE\n");
+    let a = analyse(&files, no_off);
+    assert_eq!(a.rows, [row(".gitlab-ci.yml:2", &[])]);
+    assert_eq!(a.groups.len(), 1);
+    assert_eq!(a.groups[0].uses.len(), 2);
+    assert_eq!(a.project.uses.len(), 2);
+}
+
+/// S3: the definition holds a part of the reference: class `variable-part`.
+#[test]
+fn s3_variable_part_at_tag() {
+    let text = format!("variables:\n  TAG: \"1.2.0\"\njob:\n  image: {APP}:$TAG\n");
+    let a = analyse(&run_one(&text), no_off);
+    assert_eq!(a.rows, [row(".gitlab-ci.yml:2", &[])]);
+    assert_eq!(a.groups[0].class, Class::VariablePart);
+}
+
+/// S7: a job's own definition is pinned for that job, the top-level one for
+/// the other jobs.
+#[test]
+fn s7_job_override_two_groups() {
+    let text = "variables:\n  GO_IMAGE: reg.example.com/g/golang:1.26\na:\n  image: $GO_IMAGE\nb:\n  variables:\n    GO_IMAGE: reg.example.com/g/golang:1.25\n  image: $GO_IMAGE\nc:\n  image: $GO_IMAGE\n";
+    let a = analyse(&run_one(text), no_off);
+    assert_eq!(
+        a.rows,
+        [row(".gitlab-ci.yml:2", &[]), row(".gitlab-ci.yml:7", &[])]
+    );
+    let uses: Vec<usize> = a.groups.iter().map(|g| g.uses.len()).collect();
+    assert_eq!(uses, [2, 1]);
+}
+
+/// S10: `IMG` is part of the reference (VD36): the group is at `TAG`, with no
+/// reader to block it.
+#[test]
+fn s10_img_part_of_reference() {
+    let text = "variables:\n  REG: registry.example.com/teama-docker-dev-local\n  TAG: \"1.2.0\"\n  IMG: \"$REG/app:$TAG\"\njob:\n  image: $IMG\n";
+    let a = analyse(&run_one(text), no_off);
+    assert_eq!(a.rows, [row(".gitlab-ci.yml:3", &[])]);
+    assert_eq!(a.groups[0].class, Class::VariablePart);
+}
+
+/// S12: the definition sits in a file the run does not walk.
+#[test]
+fn s12_context_definition() {
+    let files = run_one("include:\n  - local: ctx.yml\njob:\n  image: $X\n")
+        .repo("ctx.yml", "variables:\n  X: registry.example.com/app:1\n");
+    assert_eq!(
+        rows(&files),
+        [row(
+            "ctx.yml:2",
+            &["$X is defined in ctx.yml, which is not in this run's files"]
+        )]
+    );
+}
+
+/// Row 19: five jobs read one `GO_IMAGE`: one group, five uses.
+#[test]
+fn row19_five_uses_one_group() {
+    let jobs: String = (1..=5)
+        .map(|i| format!("j{i}:\n  image: $GO_IMAGE\n"))
+        .collect();
+    let files = run_one(&format!("variables:\n  GO_IMAGE: {GO}\n{jobs}"));
+    let a = analyse(&files, no_off);
+    assert_eq!(a.rows, [row(".gitlab-ci.yml:2", &[])]);
+    assert_eq!(a.groups[0].uses.len(), 5);
 }

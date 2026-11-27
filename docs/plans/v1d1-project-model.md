@@ -332,7 +332,7 @@ Tests: pipeline unit in `crates/pin-gitlab-ci/tests/pipeline.rs` unless named ot
   RED: `n6_duplicate_ref_claimed_and_skipped`, guard `n6_single_keys_join`. Planted: claim only the target at the use's line → `n6_duplicate_ref_claimed_and_skipped` red. Size ≈ 25.
   files: crates/pin-gitlab-ci/src/{project.rs, pipeline/entries.rs}, crates/pin-gitlab-ci/tests/project_model.rs · verify: TG n6_ && ZERO · check: `grep -q 'fn n6_duplicate_ref_claimed_and_skipped' crates/pin-gitlab-ci/tests/project_model.rs` · depends: T39b
 
-- [ ] V1d1.T41: Model acceptance, groups (S1, S3, S7, S10, S12, row 19). `project_model.rs` helper `outcomes(files, env) -> Vec<(String, Vec<String>)>` (§G.2): `project()` → `Seen` per use from `parse_use` + `artifact` (no policy: `off`/`dropped` `None`) → `share::groups` → `share::check` → `(edit site "f:l", reason texts)`.
+- [x] V1d1.T41: Model acceptance, groups (S1, S3, S7, S10, S12, row 19). `project_model.rs` helper `outcomes(files, env) -> Vec<(String, Vec<String>)>` (§G.2): `project()` → `Seen` per use from `parse_use` + `artifact` (no policy: `off`/`dropped` `None`) → `share::groups` → `share::check` → `(edit site "f:l", reason texts)`.
   RED: `s1_one_group_two_sites`, `s3_variable_part_at_tag`, `s7_job_override_two_groups`, `s10_img_part_of_reference` (group at `TAG`, no outcome), `s12_context_definition` (exact text), `row19_five_uses_one_group`. No production change expected (a failure is a bug in T9–T39b: fixed here ≤ 50 lines, or reported). Planted: T24's VD36 rule inverted → `s10_img_part_of_reference` red.
   files: crates/pin-gitlab-ci/tests/project_model.rs · verify: TG project_model && ZERO · check: `grep -q 'fn s10_img_part_of_reference' crates/pin-gitlab-ci/tests/project_model.rs` · depends: T40
 
