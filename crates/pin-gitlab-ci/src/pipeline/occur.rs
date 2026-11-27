@@ -3,7 +3,7 @@
 //! names forwarded to other pipelines (VD19). Bounded (D366).
 #![cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T38b
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use pin_core::origin::{DefId, FileId, Occurrence, Site};
@@ -13,7 +13,7 @@ use super::entries::{EntryUse, entry_uses};
 use super::structure::{KEYWORDS, jobs};
 #[cfg(test)]
 use super::value::steps;
-use super::value::{Map, Scalar, Value};
+use super::value::{Inherit, Map, Scalar, Value, inherit};
 use crate::vars::{Binding, Defs, Scope, Tok, lex};
 
 /// Where a trigger job's `trigger:` leads (§F.9, D365, D371): the child
@@ -130,14 +130,23 @@ impl Acc {
 
 /// The names of the subtrees of one pipeline, memoised by the address of the
 /// node (B1); each entry keeps its node alive, so an address is never reused.
-#[derive(Default)]
-struct Lists {
+struct Lists<'a> {
     memo: HashMap<(*const (), Pos), (Value, Names)>,
+    /// The sites of the pipeline's `image-paths` targets: uses, not reads.
+    explicit: &'a BTreeSet<(FileId, usize)>,
     /// The scalars `entry_uses` takes as targets of an include entry.
     targets: HashSet<*const Scalar>,
 }
 
-impl Lists {
+impl<'a> Lists<'a> {
+    fn new(explicit: &'a BTreeSet<(FileId, usize)>) -> Self {
+        Self {
+            memo: HashMap::new(),
+            explicit,
+            targets: HashSet::new(),
+        }
+    }
+
     /// The position of the value `child` under `key` of a map at `pos`; `None`
     /// skips it (a target, or `inputs`, which T23b binds in every scope).
     fn entry(&self, pos: Pos, key: &str, child: &Value) -> Option<Pos> {
@@ -153,7 +162,8 @@ impl Lists {
         let key = match v {
             Value::Scalar(s) => {
                 let mut acc = Acc::default();
-                if matches!(pos, Pos::Plain | Pos::Include) {
+                let site = (s.site.file, s.site.span.start);
+                if matches!(pos, Pos::Plain | Pos::Include) && !self.explicit.contains(&site) {
                     acc.scalar(s, scan);
                 }
                 return Rc::new(acc.list);
@@ -200,12 +210,15 @@ fn item(pos: Pos) -> Pos {
 /// `extends`; conditional values (`rules`, `parallel`, `services`) included.
 pub(super) fn scan(
     built: &Built,
+    explicit: &BTreeSet<(FileId, usize)>,
     scope: &mut dyn FnMut(Option<&str>) -> Rc<Scope>,
     _defs: &Defs,
     out: &mut Scan,
 ) {
-    let mut lists = Lists::default();
-    let configs = || built.models.iter().filter_map(|m| m.config.as_ref());
+    let mut lists = Lists::new(explicit);
+    let configs = || -> Box<dyn Iterator<Item = &Value>> {
+        Box::new(built.models.iter().filter_map(|m| m.config.as_ref()))
+    };
     for e in configs().flat_map(entry_uses) {
         match e {
             EntryUse::Component { s, .. } => lists.targets.insert(Rc::as_ptr(&s)),
@@ -220,22 +233,120 @@ pub(super) fn scan(
         let names = lists.names(value, Pos::Plain, out);
         out.bind(&names, &global, key);
     }
-    for include in configs().filter_map(|c| match c {
-        Value::Map(m) => m.get("include"),
-        _ => None,
-    }) {
+    for include in configs().filter_map(include_of) {
         let names = lists.names(include, Pos::Include, out);
         out.bind(&names, &global, "include");
     }
+    let shared = Shared::new(built, &configs, &mut lists, out);
+    shared.bind(&global, None, out);
     for (name, job) in jobs(&built.cfg) {
         let scope = scope(Some(name));
-        for (key, value) in job
-            .iter()
-            .filter(|(k, _)| !matches!(*k, "variables" | "extends"))
-        {
-            let names = lists.names(value, job_pos(job, key), out);
-            out.bind(&names, &scope, key);
+        for (key, names) in listed(job, &mut lists, out) {
+            out.bind(&names, &scope, &key);
         }
+        shared.bind(&scope, Some(job), out);
+    }
+}
+
+/// The names of the keys of a job (or of `default:`), once per key: every
+/// string scalar except the target positions, `variables:` and `extends`.
+fn listed(job: &Map, lists: &mut Lists, out: &mut Scan) -> Vec<(String, Names)> {
+    let trigger = job.get("trigger").is_some();
+    let keys = job
+        .iter()
+        .filter(|(k, _)| !matches!(*k, "variables" | "extends"));
+    keys.map(|(k, v)| (k.to_string(), lists.names(v, job_pos(trigger, k), out)))
+        .collect()
+}
+
+/// What jobs inherit and the global scope shares (H1): the `default:` keys and
+/// the legacy default keys, listed once and bound in every job's scope, and
+/// the `include:` `inputs`, bound in the global scope and every job's.
+struct Shared {
+    default: Vec<(String, Names)>,
+    legacy: Vec<(String, Names)>,
+    inputs: Vec<Names>,
+}
+
+impl Shared {
+    fn new<'c>(
+        built: &Built,
+        configs: &dyn Fn() -> Box<dyn Iterator<Item = &'c Value> + 'c>,
+        lists: &mut Lists,
+        out: &mut Scan,
+    ) -> Self {
+        let default = match built.cfg.get("default") {
+            Some(Value::Map(d)) => listed(d, lists, out),
+            _ => Vec::new(),
+        };
+        let legacy = [
+            "before_script",
+            "after_script",
+            "cache",
+            "image",
+            "services",
+        ]
+        .into_iter()
+        .filter_map(|k| Some((k, built.cfg.get(k)?)))
+        .map(|(k, v)| (k.to_string(), lists.names(v, job_pos(false, k), out)))
+        .collect();
+        let mut inputs = Vec::new();
+        for item in configs().filter_map(include_of).flat_map(include_items) {
+            if let Some(v) = item.get("inputs") {
+                inputs.push(lists.names(v, Pos::Plain, out));
+            }
+        }
+        Self {
+            default,
+            legacy,
+            inputs,
+        }
+    }
+
+    /// Binds the shared names in the scope of `job` (`None`: the global scope,
+    /// which `default:` and the legacy keys never reach).
+    fn bind(&self, scope: &Scope, job: Option<&Map>, out: &mut Scan) {
+        for names in &self.inputs {
+            out.bind(names, scope, "include inputs");
+        }
+        let Some(job) = job else { return };
+        let inherited = inherit(job, "default");
+        for (key, names) in &self.default {
+            let takes = match &inherited {
+                Inherit::All => true,
+                Inherit::Nothing => false,
+                Inherit::Only(keys) => keys.contains(key),
+            };
+            if takes {
+                out.bind(names, scope, "default");
+            }
+        }
+        for (key, names) in &self.legacy {
+            out.bind(names, scope, key);
+        }
+    }
+}
+
+/// The `include:` value of a file's own configuration.
+fn include_of(config: &Value) -> Option<&Value> {
+    match config {
+        Value::Map(m) => m.get("include"),
+        _ => None,
+    }
+}
+
+/// The entries of an `include:` value that are maps.
+fn include_items(include: &Value) -> Vec<&Map> {
+    match include {
+        Value::Map(m) => vec![m],
+        Value::Seq(xs) => xs
+            .iter()
+            .filter_map(|x| match x {
+                Value::Map(m) => Some(&**m),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -254,10 +365,10 @@ fn read_at_top(key: &str, value: &Value) -> bool {
 
 /// The position of a top-level key of a job: `image` and `services` hold the
 /// targets, unless the job triggers (it has none, `uses::job_targets`).
-fn job_pos(job: &Map, key: &str) -> Pos {
+fn job_pos(trigger: bool, key: &str) -> Pos {
     match key {
-        "image" if job.get("trigger").is_none() => Pos::Image,
-        "services" if job.get("trigger").is_none() => Pos::Services,
+        "image" if !trigger => Pos::Image,
+        "services" if !trigger => Pos::Services,
         _ => Pos::Plain,
     }
 }
@@ -267,28 +378,46 @@ mod tests {
     use super::*;
     use crate::pipeline::load::Loader;
     use crate::pipeline::structure::jobs;
+    use crate::pipeline::uses::file_targets;
     use crate::pipeline::value::{Scalar, alias_dag, steps};
     use crate::pipeline::{Inputs, MAIN, RootKind, build, uses_of, written_of};
     use crate::vars::{ListMemo, ScopeCtx, global_bindings, job_scope};
     use pin_core::files::MemFiles;
-    use pin_core::origin::{FileId, Project};
+    use pin_core::origin::Project;
+    use pin_core::plugin::ImagePaths;
     use std::collections::BTreeMap;
 
     /// One pipeline built from `.gitlab-ci.yml`, with its scopes (the shape
     /// T38b passes from `uses_of`).
     struct Setup {
         built: Built,
+        explicit: BTreeSet<(FileId, usize)>,
         defs: Defs,
         global: Rc<Scope>,
         jobs: BTreeMap<String, Rc<Scope>>,
     }
 
     fn setup(text: &str) -> Setup {
+        setup_with(text, &[])
+    }
+
+    /// `setup` with the plugin's `image-paths`.
+    fn setup_with(text: &str, image_paths: &[&str]) -> Setup {
         let files = MemFiles::new().run(MAIN, text);
         let mut loader = Loader::new(&files);
         let root = loader.load(MAIN).unwrap();
-        let inputs = Inputs::default();
+        let inputs = Inputs {
+            image_paths: ImagePaths::parse_all(image_paths.iter().copied()).unwrap(),
+            ..Inputs::default()
+        };
         let built = build(&mut loader, &files, &inputs, &root);
+        let explicit = built
+            .models
+            .iter()
+            .flat_map(|m| file_targets(m, &inputs.image_paths))
+            .filter(|(_, explicit, _)| *explicit)
+            .map(|(_, _, s)| (s.site.file, s.site.span.start))
+            .collect();
         let mut defs = Defs::default();
         let mut project = Project::default();
         uses_of(
@@ -323,6 +452,7 @@ mod tests {
         });
         Setup {
             built,
+            explicit,
             defs,
             global,
             jobs,
@@ -335,7 +465,7 @@ mod tests {
                 None => Rc::clone(&self.global),
                 Some(j) => Rc::clone(&self.jobs[j]),
             };
-            scan(&self.built, &mut scope, &self.defs, out);
+            scan(&self.built, &self.explicit, &mut scope, &self.defs, out);
         }
     }
 
@@ -355,7 +485,11 @@ mod tests {
     }
 
     fn occs(text: &str) -> Vec<(String, usize, usize, String)> {
-        let s = setup(text);
+        occs_with(text, &[])
+    }
+
+    fn occs_with(text: &str, image_paths: &[&str]) -> Vec<(String, usize, usize, String)> {
+        let s = setup_with(text, image_paths);
         let mut out = Scan::default();
         s.scan(&mut out);
         rows(s, &out)
@@ -494,5 +628,88 @@ mod tests {
             include:\n  - project: $P/x\n    ref: $V\n    file: a.yml\n\
             \x20 - component: $CI_SERVER_FQDN/g/p/n@$V\n";
         assert_eq!(occs(text), []);
+    }
+
+    #[test]
+    fn occ_default_before_script_job_scope() {
+        // H1: `default:` is bound where a job runs it: job `a` reads its own
+        // `TAG`, job `b` the global one.
+        let text = "variables:\n  TAG: g\ndefault:\n  before_script:\n    - echo $TAG\n\
+            a:\n  variables:\n    TAG: a\n  script: [x]\nb:\n  script: [x]\n";
+        assert_eq!(
+            occs(text),
+            [row("TAG", 1, 4, "default"), row("TAG", 7, 4, "default")]
+        );
+    }
+
+    #[test]
+    fn occ_default_inherit_false() {
+        // guard: `inherit:default` as `apply_default` reads it.
+        let head = "variables:\n  TAG: g\ndefault:\n  before_script: [echo $TAG]\na:\n  inherit:\n";
+        let tail = "  script: [x]\n";
+        for off in ["    default: false\n", "    default: [image]\n"] {
+            assert_eq!(occs(&format!("{head}{off}{tail}")), [], "{off}");
+        }
+        let on = format!("{head}    default: [before_script]\n{tail}");
+        assert_eq!(occs(&on), [row("TAG", 1, 3, "default")]);
+    }
+
+    #[test]
+    fn occ_legacy_before_script_every_job() {
+        let text = "variables:\n  TAG: g\nbefore_script: [echo $TAG]\ncache:\n  key: $TAG\n\
+            a:\n  variables:\n    TAG: a\n  script: [x]\nb:\n  script: [x]\n";
+        assert_eq!(
+            occs(text),
+            [
+                row("TAG", 1, 2, "before_script"),
+                row("TAG", 1, 4, "cache"),
+                row("TAG", 7, 2, "before_script"),
+                row("TAG", 7, 4, "cache"),
+            ]
+        );
+    }
+
+    #[test]
+    fn occ_include_inputs() {
+        // S13: the input is interpolated into the jobs, so a job that
+        // overrides `TAG` reads its own as well.
+        let text = "variables:\n  TAG: g\ninclude:\n  - local: a.yml\n    inputs:\n      tag: $TAG\n\
+            a:\n  variables:\n    TAG: a\n  script: [x]\n";
+        assert_eq!(
+            occs(text),
+            [
+                row("TAG", 1, 5, "include inputs"),
+                row("TAG", 8, 5, "include inputs")
+            ]
+        );
+    }
+
+    #[test]
+    fn occ_image_paths_target_not_occurrence() {
+        // guard: an `image-paths` target is a use, in an include entry and in
+        // a job (V §6.7); without the setting both are occurrences.
+        let text = "variables:\n  REG: r\ninclude:\n  - local: a.yml\n    inputs:\n      image: $REG/app:1\n\
+            build:\n  inputs:\n    image: $REG/app:1\n  script: [x]\n";
+        assert_eq!(
+            occs_with(text, &["include.*.inputs.image", "*.inputs.image"]),
+            []
+        );
+        assert_eq!(occs(text).len(), 2);
+    }
+
+    #[test]
+    fn occ_default_listed_once() {
+        // B1/H1: 200 jobs inherit one `default:` of 50 names.
+        let names: String = (0..50).map(|i| format!(" $N{i}")).collect();
+        let vars: String = (0..50).map(|i| format!("  N{i}: x\n")).collect();
+        let jobs: String = (0..200)
+            .map(|i| format!("j{i}:\n  script: [x]\n"))
+            .collect();
+        let text = format!("variables:\n{vars}default:\n  before_script: [echo{names}]\n{jobs}");
+        let s = setup(&text);
+        steps::budget(200 * 50 + 1_000);
+        let mut out = Scan::default();
+        s.scan(&mut out);
+        assert_eq!(out.occ.len(), 50);
     }
 }
