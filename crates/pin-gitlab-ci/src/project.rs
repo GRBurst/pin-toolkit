@@ -5,6 +5,7 @@
 use pin_core::oci::ImageRef;
 use pin_core::origin::{Composed, Part, Use};
 use pin_core::plugin::{NO_POLICY, ProjectEnv, Selection};
+use pin_core::policy::Location;
 use pin_core::report::{ReasonClass, Skip};
 
 use crate::discover::{ComponentParts, PinTarget, parse_component_ref};
@@ -48,6 +49,41 @@ pub(crate) fn parse_use(u: &Use<PinTarget>, text: &str, env: &ProjectEnv) -> Res
             })
         }
         _ => Err(Skip::new(ReasonClass::Error, NO_POLICY)),
+    }
+}
+
+/// Where a parsed use is looked up (VD63): the request host is the host
+/// [`artifact`] names.
+pub(crate) fn location(p: &Parsed) -> Option<Location> {
+    Some(match p {
+        Parsed::Image(r) => Location::image(r),
+        Parsed::Component(c) => Location::project(&c.host, &c.project),
+        Parsed::Include { host, project, .. } => Location::project(host, project),
+    })
+}
+
+/// The artifact identity of rule 1 (D352): the registry or project path with
+/// the version, so `alpine:3.20` and `docker.io/library/alpine:3.20` match.
+pub(crate) fn artifact(p: &Parsed) -> Option<String> {
+    let loc = location(p)?;
+    let host = authority(&loc);
+    Some(match p {
+        Parsed::Image(r) => format!(
+            "{host}/{}:{}@{}",
+            loc.path,
+            r.tag.as_deref().unwrap_or_default(),
+            r.digest.as_deref().unwrap_or_default()
+        ),
+        Parsed::Component(c) => format!("{host}/{}/{}@{}", loc.path, c.name, c.version),
+        Parsed::Include { reference, .. } => format!("{host}/{}@{reference}", loc.path),
+    })
+}
+
+/// The `host[:port]` of a location, as the artifact spells it.
+fn authority(loc: &Location) -> String {
+    match loc.port {
+        Some(port) => format!("{}:{port}", loc.host),
+        None => loc.host.clone(),
     }
 }
 
@@ -248,6 +284,54 @@ mod tests {
                 path: "group/proj".into(),
             }),
             registry_image: Some(Ok("registry.example.com/group/proj".into())),
+        }
+    }
+
+    #[test]
+    fn artifact_docker_hub_equal() {
+        // Docker Hub's two spellings name one image (D352).
+        let short = artifact(&Parsed::Image(ImageRef::parse("alpine:3.20").unwrap()));
+        let long = artifact(&Parsed::Image(
+            ImageRef::parse("docker.io/library/alpine:3.20").unwrap(),
+        ));
+        assert!(short.is_some());
+        assert_eq!(short, long);
+    }
+
+    #[test]
+    fn artifact_include_text() {
+        let p = Parsed::Include {
+            host: "gitlab.example.com".into(),
+            project: "group/proj".into(),
+            reference: "v1.2".into(),
+        };
+        assert_eq!(
+            artifact(&p).as_deref(),
+            Some("gitlab.example.com/group/proj@v1.2")
+        );
+    }
+
+    #[test]
+    fn location_host_equals_request_host() {
+        // VD63: for every use, the artifact names the host the location looks up.
+        let parsed = [
+            Parsed::Image(ImageRef::parse("alpine:3.20").unwrap()),
+            Parsed::Image(ImageRef::parse("reg.example:5000/x/y:1").unwrap()),
+            Parsed::Component(parse_component_ref("gitlab.example.com/g/p/name@1.0").unwrap()),
+            Parsed::Include {
+                host: "gitlab.example.com:8443".into(),
+                project: "group/proj".into(),
+                reference: "v1".into(),
+            },
+        ];
+        for p in &parsed {
+            let loc = location(p).expect("a location");
+            let art = artifact(p).expect("an artifact");
+            let host = art.split_once('/').map(|(h, _)| h).unwrap_or_default();
+            assert!(
+                host == loc.host || host.starts_with(&format!("{}:", loc.host)),
+                "{art} vs {loc:?}"
+            );
         }
     }
 

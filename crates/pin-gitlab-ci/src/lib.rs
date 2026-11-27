@@ -18,6 +18,7 @@ use pin_core::origin::Use;
 use pin_core::plugin::{
     Finding, KindSet, KindSpec, Plugin, PluginMeta, ProjectEnv, ScanError, Selection, Source,
 };
+use pin_core::policy::Location;
 use pin_core::report::Skip;
 use pin_core::run::Ctx;
 
@@ -114,6 +115,14 @@ impl Plugin for GitlabCi {
             .into_iter()
             .filter(|t| sel.kinds.contains(target_kind(t)))
             .collect())
+    }
+
+    fn location(&self, p: &project::Parsed) -> Option<Location> {
+        project::location(p)
+    }
+
+    fn artifact(&self, p: &project::Parsed) -> Option<String> {
+        project::artifact(p)
     }
 
     /// One parse per use (VD63, D351): see [`project::parse_use`].
