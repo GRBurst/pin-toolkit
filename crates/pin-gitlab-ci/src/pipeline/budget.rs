@@ -1,6 +1,6 @@
 //! The work budget of one project evaluation (T43 M2, D366 amended): the map
-//! entries built or copied, the scope bindings and the uses all spend units,
-//! at most [`MAX_UNITS`]. Past it the loops stop and `evaluate` fails safe:
+//! entries built or copied, the scope bindings and the uses all spend units by
+//! the text they copy ([`units`]), at most [`MAX_UNITS`]. Past it the loops stop and `evaluate` fails safe:
 //! every use is skipped with [`OVER`] and every definition is blocked.
 //!
 //! The meter is per thread and lives as long as its [`Meter`]: map entries are
@@ -12,6 +12,16 @@ use std::cell::Cell;
 
 /// The units one project evaluation may spend.
 pub(crate) const MAX_UNITS: usize = 4_000_000;
+
+/// The text bytes one unit stands for, beyond its entry.
+const BYTES_PER_UNIT: usize = 64;
+
+/// The units of an entry that copies `bytes` of file text (a key, a name, a
+/// composed value): one, plus one per [`BYTES_PER_UNIT`], so a long text
+/// cannot multiply the memory one unit stands for.
+pub(crate) fn units(bytes: usize) -> usize {
+    1 + bytes / BYTES_PER_UNIT
+}
 
 /// The reason of every use once the budget is exceeded.
 pub(crate) const OVER: &str = "the project model exceeds its limit";

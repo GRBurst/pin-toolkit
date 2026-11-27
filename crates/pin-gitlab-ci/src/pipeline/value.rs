@@ -54,10 +54,15 @@ pub(crate) struct Map {
     index: HashMap<String, usize>,
 }
 
-/// A copy spends one unit per entry (M2, T43).
+/// A copy spends the units of every entry (M2, T43).
 impl Clone for Map {
     fn clone(&self) -> Self {
-        budget::spend(self.entries.len());
+        budget::spend(
+            self.entries
+                .iter()
+                .map(|(k, _)| budget::units(k.len()))
+                .sum(),
+        );
         let (entries, index) = (self.entries.clone(), self.index.clone());
         Map { entries, index }
     }
@@ -74,7 +79,7 @@ impl Map {
     pub(crate) fn insert(&mut self, key: String, value: Value) {
         #[cfg(test)]
         steps::probe();
-        budget::spend(1);
+        budget::spend(budget::units(key.len()));
         match self.index.get(&key) {
             Some(&i) => self.entries[i].1 = value,
             None => {
@@ -428,6 +433,21 @@ mod tests {
             panic!("no job")
         };
         assert!(job.get("k199").is_some());
+    }
+
+    /// T43 M2: an entry spends by the bytes of its key, built or copied, so a
+    /// long key cannot multiply the memory one unit stands for.
+    #[test]
+    fn long_key_spends_by_bytes() {
+        let mut map = Map::default();
+        {
+            let _m = budget::Meter::start(10);
+            map.insert("k".repeat(640), Value::Opaque);
+            assert!(budget::over(), "a 640-byte key is 11 units");
+        }
+        let _m = budget::Meter::start(10);
+        let _copy = map.clone();
+        assert!(budget::over(), "its copy too");
     }
 
     /// T43 M2 (review: one `variables:` with 100k keys took 77 s).
