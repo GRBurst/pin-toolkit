@@ -50,6 +50,9 @@ pub(super) struct Scan {
     names: HashMap<DefId, Rc<[Range<usize>]>>,
     /// R-3: `(value site, name, at, what)` of definitions found by `settle`.
     later: Vec<(Site, String, Site, String)>,
+    /// R-4 (D384): the scalars an alias reached, by site, and how; `settle`
+    /// finds the definitions whose value each is.
+    indirect: BTreeMap<(FileId, usize), (Site, &'static str)>,
 }
 
 impl Default for Scan {
@@ -63,6 +66,7 @@ impl Default for Scan {
             steps: 0,
             names: HashMap::new(),
             later: Vec::new(),
+            indirect: BTreeMap::new(),
         }
     }
 }
@@ -105,13 +109,36 @@ impl Scan {
         }
     }
 
-    /// R-3 (D368): the occurrences `later` holds, once every pipeline's
-    /// definitions are known.
+    /// R-3 (D368), R-4 (D384): the occurrences `later` and `indirect` hold,
+    /// once every pipeline's definitions are known.
     pub(super) fn settle(&mut self, defs: &Defs) {
         for (s, name, at, what) in std::mem::take(&mut self.later) {
             if let Some(d) = defs.find(&s, &name) {
                 self.emit(d, &at, &what);
             }
+        }
+        // A definition the pipeline that read the scalar had occurs there already.
+        let occurring: HashSet<_> = (self.occ.iter())
+            .map(|o| (o.def, o.at.file, o.at.span.start))
+            .collect();
+        for (site, (at, what)) in std::mem::take(&mut self.indirect) {
+            if !self.tick() {
+                return;
+            }
+            for &d in defs.at_site(site) {
+                if !occurring.contains(&(d, site.0, site.1)) {
+                    self.emit(d, &at, what);
+                }
+            }
+        }
+    }
+
+    /// R-4 (D384): a scalar an alias reached, once per site.
+    fn reach(&mut self, at: &Site, what: &'static str) {
+        let key = (at.file, at.span.start);
+        if let std::collections::btree_map::Entry::Vacant(e) = self.indirect.entry(key) {
+            budget::spend(1);
+            e.insert((at.clone(), what));
         }
     }
 
@@ -279,6 +306,10 @@ impl<'a> Lists<'a> {
                 let site = (s.site.file, s.site.span.start);
                 if matches!(pos, Pos::Plain | Pos::Include) && !self.explicit.contains(&site) {
                     acc.scalar(s, scan);
+                    // R-4 (D384): a later pipeline may define the scalar.
+                    if s.aliased {
+                        scan.reach(&s.site, "read through an alias");
+                    }
                     // H-1 (T45): a definition's own scalar, outside `variables:`.
                     for &d in self.defs.at_site(site) {
                         let at = s.site.clone();

@@ -1825,4 +1825,56 @@ mod tests {
         let unmatched = |o: &&pin_core::origin::Occurrence| o.what.starts_with("not overridden");
         assert_eq!(p.occurrences.iter().filter(unmatched).count(), jobs * keys);
     }
+
+    /// §G.1 R-4 P6: `f.yml`'s `TAG` is defined only in the `other` pipeline
+    /// (`g.yml` overrides it in the main one), and read through `*t` only in
+    /// the main one, by `b`'s matrix (`other` replaces it).
+    const P6_F: &str = "variables: {TAG: &t \"1.0\"}\n\
+        b: {parallel: {matrix: [{VER: [*t]}]}, image: reg.example.com/lib:$VER}\n";
+    const P6_MAIN: &str = "include: [f.yml, g.yml]\n";
+    const P6_OTHER: &str = "include: f.yml\n\
+        a: {image: reg.example.com/app:$TAG}\n\
+        b: {parallel: {matrix: [{VER: [\"2\"]}]}}\n";
+
+    #[test]
+    fn alias_read_in_earlier_pipeline_blocks() {
+        use pin_core::share::Outcome;
+        let common = || {
+            let g = "variables: {TAG: \"2.0\"}\n";
+            MemFiles::new().repo("f.yml", P6_F).repo("g.yml", g)
+        };
+        // The main pipeline first; then `other` (`a.yml`) first.
+        let orders = [
+            common().run(MAIN, P6_MAIN).run("other.yml", P6_OTHER),
+            common().run("a.yml", P6_OTHER).run("p.yml", P6_MAIN),
+        ];
+        for files in orders {
+            let g = group_at(&shared(&files, "TAG"), "f.yml:1");
+            let matrix =
+                |o: &Outcome| matches!(o, Outcome::AlsoUsed(s) if s.text.contains("f.yml:1"));
+            assert!(g.2.iter().any(matrix), "{g:?}");
+        }
+    }
+
+    #[test]
+    fn recorded_reads_budget() {
+        // R-4 (D384): 1000 pipelines read the same 100 aliases; each scalar is
+        // recorded once per site and `settle` resolves each site once.
+        let (pipelines, aliases) = (1000, 100);
+        let vars: String = (0..aliases)
+            .map(|i| format!("T{i}: &a{i} \"1\", "))
+            .collect();
+        let reads: String = (0..aliases).map(|i| format!("*a{i}, ")).collect();
+        let f = format!("variables: {{{vars}}}\nb: {{script: [{reads}]}}\n");
+        let mut files = MemFiles::new().repo("f.yml", &f);
+        for p in 0..pipelines {
+            files = files.run(&format!("p{p}.yml"), "include: f.yml\n");
+        }
+        // Measured: 1 320 200 steps, 1 320 100 of them without the R-4
+        // records (building 1000 pipelines); one pass per read and definition
+        // pair is far above.
+        value::steps::budget(14 * (pipelines * aliases + aliases));
+        let p = evaluate(&files, &Inputs::default()).project;
+        assert_eq!(p.occurrences.len(), aliases);
+    }
 }

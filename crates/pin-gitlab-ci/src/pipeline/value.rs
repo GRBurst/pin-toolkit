@@ -34,7 +34,8 @@ pub(crate) enum Value {
 }
 
 /// A scalar of the merged tree: its site, decoded value, style, whether it
-/// is null, its first mapping key (`top`) and its document.
+/// is null, its first mapping key (`top`), its document, and whether an
+/// alias reached it (`aliased`: its site is its anchor's, elsewhere; R-4).
 #[derive(Debug)]
 pub(crate) struct Scalar {
     pub site: Site,
@@ -43,6 +44,7 @@ pub(crate) struct Scalar {
     pub null: bool,
     pub top: Option<String>,
     pub doc: usize,
+    pub aliased: bool,
 }
 
 /// An ordered mapping with unique keys (D299: a duplicate keeps its first
@@ -265,7 +267,12 @@ impl Ctx<'_> {
         match t {
             Tree::Scalar(s) => {
                 let comment_ok = self.comment_ok(s.line);
-                Value::Scalar(scalar(self.file, self.text, s, comment_ok))
+                let mut v = scalar(self.file, self.text, s, comment_ok);
+                if let Some(v) = Rc::get_mut(&mut v) {
+                    // Built for an alias (`anchor`): a copy, not the anchor's own.
+                    v.aliased = !self.busy.is_empty();
+                }
+                Value::Scalar(v)
             }
             Tree::Map { entries, .. } => {
                 let mut m = Map::default();
@@ -411,6 +418,7 @@ pub(crate) fn scalar(file: FileId, text: &str, s: &ScalarRef, comment_ok: bool) 
         null,
         top,
         doc: s.doc,
+        aliased: false,
     })
 }
 
