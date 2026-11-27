@@ -859,6 +859,41 @@ mod tests {
         assert!(p.uses.iter().any(|u| u.target.value().contains("$TAG")));
     }
 
+    /// D409, V §16 C3b: a component entry whose host is computed is a use in
+    /// both include forms, with a `Computed` host part, claimed (so the pass
+    /// drops the per-file `templated host` target).
+    #[test]
+    fn component_entries_claimed_in_both_forms() {
+        let spellings = [
+            "$CI_SERVER_FQDN/g/p/name@1.2.0",
+            "${CI_SERVER_FQDN}/g/p/name@1.2.0",
+            "$CI_SERVER_HOST/g/p/name@1.2.0",
+        ];
+        let forms = [
+            "include:\n  - component: {c}\n",
+            "include:\n  component: {c}\n",
+        ];
+        for form in forms {
+            for spelling in spellings {
+                let text = form.replace("{c}", spelling);
+                let files = MemFiles::new().run(".gitlab-ci.yml", &text);
+                let sel = Selection::from(KindSet::defaults(&KINDS));
+                let p = project(&files, &env(), &sel);
+                let what = format!("{spelling} in {form:?}");
+                let [u] = &p.uses[..] else {
+                    panic!("one use for {what}: {:?}", p.uses);
+                };
+                assert_eq!(u.kind, COMPONENT, "{what}");
+                let host = u.value.as_ref().unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let first = host.parts.first();
+                assert!(matches!(first, Some(Part::Computed { .. })), "{what}");
+                assert_eq!(host.text(), "gitlab.example.com/g/p/name@1.2.0", "{what}");
+                let claimed = (u.at.file, u.at.span.start);
+                assert!(p.claimed.contains(&claimed), "claimed {what}");
+            }
+        }
+    }
+
     #[test]
     fn facts_field_by_field() {
         let e = env();
