@@ -53,9 +53,9 @@ const CHUNKS: usize = 27;
 pub(crate) struct FsFiles {
     root: PathBuf,
     run: Vec<ProjectFile>,
-    /// Canonical path → run file (computed once, without a read): one
-    /// physical file has one id (D291).
-    run_canon: HashMap<PathBuf, usize>,
+    /// `(dev, ino)` → run file (metadata only, never a read): one physical
+    /// file has one id, hard links included (D291, review L4).
+    run_inodes: HashMap<(u64, u64), usize>,
     /// The first id of a file read here: the file table's first free id,
     /// after every run file's id (review M2).
     base: u32,
@@ -81,15 +81,17 @@ impl FsFiles {
         caps: Caps,
     ) -> io::Result<Self> {
         let root = root.canonicalize()?;
-        let canon =
-            |(i, f): (usize, &ProjectFile)| Some((root.join(&f.rel).canonicalize().ok()?, i));
-        let run_canon = run.iter().enumerate().filter_map(canon).collect();
+        let inode = |(i, f): (usize, &ProjectFile)| {
+            let m = std::fs::metadata(root.join(&f.rel)).ok()?;
+            Some(((m.dev(), m.ino()), i))
+        };
+        let run_inodes = run.iter().enumerate().filter_map(inode).collect();
         let after_run = run.iter().map(|f| f.id.0 + 1).max().unwrap_or(0);
         let base = first_free.max(after_run);
         Ok(Self {
             root,
             run,
-            run_canon,
+            run_inodes,
             base,
             reads: Mutex::default(),
             arena: Arena::default(),
@@ -114,7 +116,8 @@ impl FsFiles {
     }
 
     /// The files below the root as GitLab sees them, sorted: walk.rs's walk
-    /// (git ignores, hidden files kept, links not followed) without `.ignore`
+    /// (git ignores, hidden files kept, links kept as entries, not followed:
+    /// GitLab's tree holds them, review L3) without `.ignore`
     /// files (not git semantics), `.git` and nested repositories (review
     /// M1). `None` = truncated: the walk passed `caps.listed` entries,
     /// directories included (review M2).
@@ -133,14 +136,11 @@ impl FsFiles {
                 return None;
             }
             let Ok(e) = entry else { continue };
-            if e.file_type().is_some_and(|t| t.is_file()) {
-                // A rel is UTF-8: a non-UTF-8 name cannot be included.
-                let rel = e
-                    .path()
-                    .strip_prefix(&self.root)
-                    .ok()
-                    .and_then(Path::to_str);
-                files.extend(rel.map(str::to_owned));
+            if e.file_type().is_some_and(|t| t.is_file() || t.is_symlink()) {
+                // A non-UTF-8 name is listed lossily: a glob may match it,
+                // and `get` refuses it (review L3).
+                let rel = e.path().strip_prefix(&self.root).ok();
+                files.extend(rel.map(|r| r.to_string_lossy().into_owned()));
             }
         }
         files.sort();
@@ -204,15 +204,16 @@ impl ProjectFiles for FsFiles {
         if let Some(&k) = reads.slots.get(rel) {
             return self.arena.get(k);
         }
-        let path = self.root.join(rel).canonicalize().ok()?;
-        let inner = path.strip_prefix(&self.root).ok()?;
-        if let Some(&i) = self.run_canon.get(&path) {
-            return self.run.get(i);
-        }
-        if self.in_other_repo(inner) {
+        let path = self.root.join(rel);
+        // GitLab follows no symlink: a rel through a link is refused, so the
+        // include is unfollowable (review L3, D357).
+        if path.canonicalize().ok()? != path || self.in_other_repo(Path::new(rel)) {
             return None;
         }
         let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
+        if let Some(&i) = self.run_inodes.get(&(meta.dev(), meta.ino())) {
+            return self.run.get(i);
+        }
         let reads = &mut *reads;
         let k = reads.slots.len();
         let text = if k < self.caps.files {
@@ -516,16 +517,18 @@ mod tests {
         assert!(fs.get("up/outside.yml").is_none(), "a directory link out");
     }
 
+    /// GitLab does not follow symlinks in includes (review L3, D357).
     #[test]
-    fn fs_allows_symlink_in() {
-        let s = scratch("allows-symlink-in");
+    fn fs_refuses_symlink_in() {
+        let s = scratch("refuses-symlink-in");
         write(&s.0, "a.yml", "inside\n");
+        write(&s.0, "real/b.yml", "inside\n");
         symlink(&s.0, "ci/l.yml", "../a.yml");
+        symlink(&s.0, "dir", "real");
         let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
-        let f = fs
-            .get("ci/l.yml")
-            .expect("a link inside the root is served");
-        assert_eq!((text(f), f.rel.as_str()), ("inside\n", "ci/l.yml"));
+        assert!(fs.get("ci/l.yml").is_none(), "a file link in the root");
+        assert!(fs.get("dir/b.yml").is_none(), "a directory link");
+        assert!(fs.get("real/b.yml").is_some(), "the target itself");
     }
 
     #[test]
@@ -559,14 +562,24 @@ mod tests {
     }
 
     #[test]
-    fn fs_symlink_to_run_file_is_run_file() {
+    fn fs_symlink_to_run_file_refused() {
         let s = scratch("symlink-to-run-file");
         write(&s.0, "a.yml", "on disk\n");
         symlink(&s.0, "alias.yml", "a.yml");
         let fs = FsFiles::new(&s.0, vec![run_file(0, "a.yml", "planned\n")], 0).unwrap();
-        let f = fs.get("alias.yml").expect("the alias is served");
+        assert!(fs.get("alias.yml").is_none(), "review L3");
+    }
+
+    /// The table merges hard links (D291): one physical file, one id
+    /// (review L4).
+    #[test]
+    fn fs_hard_link_to_run_file_is_run_file() {
+        let s = scratch("hard-link-to-run-file");
+        write(&s.0, "a.yml", "on disk\n");
+        std::fs::hard_link(s.0.join("a.yml"), s.0.join("h.yml")).unwrap();
+        let fs = FsFiles::new(&s.0, vec![run_file(0, "a.yml", "planned\n")], 0).unwrap();
+        let f = fs.get("h.yml").expect("the hard link is served");
         assert!(std::ptr::eq(f, &fs.run_files()[0]), "{f:?}");
-        assert!(f.in_run);
     }
 
     /// `get(rel)` in a thread: `None` when it returns within a second
@@ -721,6 +734,24 @@ mod tests {
         let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         let want = [".h.yml", "a.yml", "ci/b.yml", "z.yml"];
         assert_eq!(fs.glob("**/*.yml"), want, "sorted, hidden kept");
+    }
+
+    /// A glob lists what GitLab's tree holds: a symlink (GitLab reads its
+    /// target path, not the file) and a non-UTF-8 name, which `get` then
+    /// refuses: the include is unfollowable (review L3).
+    #[test]
+    fn fs_glob_keeps_symlinks_and_non_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let s = scratch("glob-symlinks");
+        write(&s.0, "ci/a.yml", "x");
+        symlink(&s.0, "ci/l.yml", "a.yml");
+        let name = std::ffi::OsStr::from_bytes(b"\xff.yml");
+        std::fs::write(s.0.join("ci").join(name), "x").unwrap();
+        let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
+        let want = ["ci/a.yml", "ci/l.yml", "ci/\u{FFFD}.yml"];
+        assert_eq!(fs.glob("ci/*.yml"), want);
+        assert!(fs.get("ci/l.yml").is_none());
+        assert!(fs.get("ci/\u{FFFD}.yml").is_none());
     }
 
     #[test]
