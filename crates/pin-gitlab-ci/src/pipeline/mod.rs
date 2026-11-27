@@ -922,6 +922,55 @@ mod tests {
         assert!(!whole.over && whole.roots.len() == 20);
     }
 
+    /// A large realistic project: `jobs` jobs over `includes` included files,
+    /// `globals` global variables, templates, rules, services and needs.
+    fn realistic(jobs: usize, globals: usize, includes: usize) -> MemFiles {
+        let mut vars = String::from("  REG: registry.example.com/group\n  TAG: \"1.2.3\"\n");
+        for i in 0..globals {
+            vars += &match i % 4 {
+                0 => format!("  IMG{i}: \"$REG/img{i}:$TAG\"\n"),
+                _ => format!("  V{i}: \"value-{i}\"\n"),
+            };
+        }
+        let incs: String = (0..includes)
+            .map(|k| format!("  - local: ci/part{k}.yml\n"))
+            .collect();
+        let main = format!(
+            "stages: [build, test, deploy]\nworkflow:\n  rules:\n    - if: $CI_COMMIT_BRANCH\nvariables:\n{vars}\
+             default:\n  image: $REG/base:$TAG   # base\n  services: [docker:24, redis:7]\ninclude:\n{incs}\
+             build:\n  stage: build\n  image:\n    name: \"node:20\"\n    entrypoint: [\"\"]\n  script: [npm ci, echo $V1]\n"
+        );
+        let mut files = MemFiles::new().run(MAIN, &main);
+        for k in 0..includes {
+            let mut t = format!(
+                ".tpl{k}:\n  image: $REG/tool{k}:$TAG\n  variables:\n    A: x\n    B: $V3\n  rules:\n    - if: '$CI_COMMIT_BRANCH == \"main\"'\n      variables: {{DEPLOY: \"true\"}}\n    - when: manual\n  script: [echo $V1]\n"
+            );
+            for j in 0..jobs / includes {
+                let (img, a) = ((j * 4) % globals / 4 * 4, (j * 4 + 1) % globals);
+                t += &format!(
+                    "job{k}_{j}:\n  extends: .tpl{k}\n  stage: test\n  variables:\n    J1: \"$V{a}\"\n    J2: \"x-{j}\"\n    J3: \"$IMG{img}\"\n  services:\n    - $REG/db:$TAG\n    - name: redis:7\n      alias: cache\n  script: [echo $J1, make test]\n  artifacts:\n    paths: [out/]\n"
+                );
+                if j % 10 == 0 {
+                    t += &format!(
+                        "deploy{k}_{j}:\n  stage: deploy\n  image: $IMG{img}\n  script: [deploy.sh]\n  needs: [job{k}_{j}]\n"
+                    );
+                }
+            }
+            files = files.run(&format!("ci/part{k}.yml"), &t);
+        }
+        files
+    }
+
+    #[test]
+    fn realistic_project_fits_half_the_budget() {
+        // T43 M2 calibration: 2000 jobs × 200 globals × 50 includes need well
+        // under the cap, so only hostile shapes reach it.
+        let files = realistic(2000, 200, 50);
+        let ev = evaluate_within(&files, &Inputs::default(), budget::MAX_UNITS / 2);
+        assert!(!ev.over && ev.roots.len() == 1, "{}", ev.roots.len());
+        assert!(ev.project.uses.len() > 2000);
+    }
+
     #[test]
     fn image_paths_kind_is_image_const() {
         // L3 (T35): the image-paths kind is the crate's IMAGE, as discover's is.

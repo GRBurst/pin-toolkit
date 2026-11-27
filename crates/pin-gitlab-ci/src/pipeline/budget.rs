@@ -10,8 +10,10 @@
 
 use std::cell::Cell;
 
-/// The units one project evaluation may spend.
-pub(crate) const MAX_UNITS: usize = 4_000_000;
+/// The units one project evaluation may spend (T43, measured in release):
+/// every hostile shape stops within 1 s and 450 MB, a project of 2000 jobs ×
+/// 200 globals × 50 includes needs under half (about 1.1 M).
+pub(crate) const MAX_UNITS: usize = 2_500_000;
 
 /// The units of one parsed node: the file's tree and the value built from it
 /// keep about 700 bytes per node for the whole evaluation.
