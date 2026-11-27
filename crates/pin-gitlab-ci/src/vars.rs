@@ -475,6 +475,9 @@ pub(crate) fn overlay<'b>(
     bindings: impl IntoIterator<Item = &'b (String, Binding)>,
 ) {
     for (name, binding) in bindings {
+        // D366: one step per (scope, name), review L6.
+        #[cfg(test)]
+        steps::tick();
         match (binding, vars.get(name)) {
             (Binding::Unreadable(_), Some(Binding::Def(id) | Binding::Raw(id))) => {
                 fallback.insert(name.clone(), *id);
@@ -962,6 +965,24 @@ mod tests {
     use pin_core::origin::Leaf;
 
     use crate::pipeline::value::parse_map;
+
+    /// D366 (review L6): an overlay costs one step per binding, so a
+    /// forwarded name overlaid into every job scope is jobs × names steps.
+    #[test]
+    fn overlay_ticks_per_binding() {
+        let bindings: Vec<(String, Binding)> = (0..3)
+            .map(|i| (format!("V{i}"), Binding::Def(DefId(i))))
+            .collect();
+        let (mut vars, mut fallback) = (BTreeMap::new(), BTreeMap::new());
+        steps::budget(3);
+        overlay(&mut vars, &mut fallback, &bindings);
+        let over = std::panic::catch_unwind(move || {
+            steps::budget(2);
+            overlay(&mut vars, &mut fallback, &bindings);
+        });
+        steps::budget(usize::MAX);
+        assert!(over.is_err(), "3 bindings exceed a budget of 2");
+    }
 
     #[test]
     fn lex_dollar_forms() {

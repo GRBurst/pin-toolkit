@@ -971,10 +971,11 @@ mod tests {
     #[test]
     fn jobs_share_rules_linear() {
         // H1 (T28): J jobs share one `rules:` list: its bindings are read once
-        // per pipeline, not once per job.
+        // per pipeline, not once per job. Each job's scope takes the m names
+        // (`overlay`, one step per (job, name): D366, review L6).
         let (j, k, m) = (100, 100, 100);
         let files = MemFiles::new().run(MAIN, &shared_rules(j, k, m));
-        value::steps::budget(20 * (j + k + m));
+        value::steps::budget(20 * (j + k + m) + j * m);
         let ev = evaluate(&files, &Inputs::default());
         assert_eq!(ev.roots.len(), 1);
     }
