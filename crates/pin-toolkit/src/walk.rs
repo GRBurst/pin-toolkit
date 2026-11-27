@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use globset::GlobSet;
 use ignore::WalkBuilder;
@@ -180,15 +181,33 @@ pub(crate) fn unsafe_ignore_up(root: &Path, names: &[&str]) -> Option<(PathBuf, 
 /// The files under `dir` (`.ignore` files always respected; `.gitignore`,
 /// `.git/info/exclude` and git's global excludes only with `gitignore`;
 /// hidden files kept; `.git` skipped), normalised, and what could not be
-/// read.
+/// read: an unsafe ignore file is an error and its directory is skipped
+/// (review M5).
 fn walk(dir: &Path, gitignore: bool) -> (Vec<PathBuf>, Vec<Issue>) {
+    let names: &'static [&str] = match gitignore {
+        true => &[".ignore", ".gitignore"],
+        false => &[".ignore"],
+    };
+    if let Some(refused) = unsafe_ignore_up(dir, names) {
+        return (Vec::new(), vec![not_read(refused)]);
+    }
     let (mut files, mut found) = (Vec::new(), Vec::new());
+    let refused = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&refused);
     let entries = WalkBuilder::new(dir)
         .git_ignore(gitignore)
         .git_global(gitignore)
         .git_exclude(gitignore)
         .hidden(false)
-        .filter_entry(|e| e.file_name() != ".git")
+        .filter_entry(move |e| {
+            let dir = e.file_type().is_some_and(|t| t.is_dir());
+            let unsafe_file = dir.then(|| unsafe_ignore(e.path(), names)).flatten();
+            let walked = e.file_name() != ".git" && unsafe_file.is_none();
+            seen.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(unsafe_file);
+            walked
+        })
         .build();
     for entry in entries {
         match entry {
@@ -204,7 +223,21 @@ fn walk(dir: &Path, gitignore: bool) -> (Vec<PathBuf>, Vec<Issue>) {
             Err(err) => issues(&err, None, None, &mut found),
         }
     }
+    let refused = std::mem::take(&mut *refused.lock().unwrap_or_else(PoisonError::into_inner));
+    found.extend(refused.into_iter().map(not_read));
     (files, found)
+}
+
+/// The error of an ignore file [`unsafe_ignore`] refuses (review M5).
+fn not_read((path, why): (PathBuf, &str)) -> Issue {
+    let message = format!("ignore file not read: {why}; its directory is skipped");
+    let path = Some(path);
+    Issue {
+        path,
+        line: None,
+        message,
+        ignore_file: false,
+    }
 }
 
 /// An invalid ignore-file line (git tolerates it too): the file as shown
@@ -661,6 +694,68 @@ mod tests {
                 "ci/.gitlab-ci.yml",
                 "ignored/x.gitlab-ci.yml",
             ]
+        );
+    }
+
+    /// `inputs` from `cwd` in a thread: `None` when it does not return
+    /// within two seconds (a blocking read fails the test, not hangs it).
+    fn inputs_within_2s(cwd: PathBuf, root: PathBuf, opts: WalkOpts) -> Option<Inputs> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(inputs(&cwd, &root, &[], opts)));
+        rx.recv_timeout(std::time::Duration::from_secs(2)).ok()
+    }
+
+    /// Review M5: an ignore file that is a link, a FIFO or larger than 1 MiB
+    /// is not read: its directory is not walked and the run names it as an
+    /// error, also when it lies above the walked directory in its repo.
+    #[test]
+    fn unsafe_ignore_file_is_an_error() {
+        let cases = [
+            ("ci/", ".ignore", 0, ""),
+            ("ci/", ".gitignore", 1, ""),
+            ("", ".ignore", 0, ""),
+            ("", ".gitignore", 2, ""),
+            ("", ".ignore", 1, ".gitlab/"),
+        ];
+        for (k, (at, name, kind, cwd)) in cases.into_iter().enumerate() {
+            let root = tree(&format!("unsafe_ignore_file_is_an_error_{k}"));
+            let file = root.join(at).join(name);
+            let _ = std::fs::remove_file(&file);
+            match kind {
+                0 => assert!(
+                    std::process::Command::new("mkfifo")
+                        .arg(&file)
+                        .status()
+                        .unwrap()
+                        .success()
+                ),
+                1 => std::os::unix::fs::symlink(root.join("docs/readme.yml"), &file).unwrap(),
+                _ => std::fs::write(&file, "#".repeat(1 << 20) + "\n").unwrap(),
+            }
+            let found = inputs_within_2s(root.join(cwd), root.clone(), WalkOpts::default());
+            let found = found.unwrap_or_else(|| panic!("{file:?} blocks the walk"));
+            let errors: Vec<_> = found.errors.iter().map(|e| e.file.as_str()).collect();
+            let shown = super::shown(&root.join(cwd), &file);
+            assert_eq!(errors, [shown.as_str()], "{file:?}");
+            let under = |i: &Input| i.path.starts_with(root.join(at));
+            assert!(
+                !found.files.iter().any(under),
+                "{file:?}: {:?}",
+                found.files
+            );
+        }
+        // Without gitignore, a `.gitignore` is not read, so not refused.
+        let root = tree("unsafe_ignore_file_is_an_error_off");
+        std::fs::remove_file(root.join(".gitignore")).unwrap();
+        std::os::unix::fs::symlink(root.join("docs"), root.join(".gitignore")).unwrap();
+        let opts = WalkOpts {
+            from_root: false,
+            gitignore: false,
+        };
+        let found = inputs_within_2s(root.clone(), root, opts).unwrap();
+        assert!(
+            found.errors.is_empty() && !found.files.is_empty(),
+            "{found:?}"
         );
     }
 
