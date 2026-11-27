@@ -20,17 +20,21 @@ use rustix::io::Errno;
 const MAX_READ_FILES: usize = 1000;
 /// Bytes of one non-run file.
 const MAX_FILE_BYTES: u64 = 4 << 20;
+/// Bytes of non-run text per `FsFiles` (review M2).
+const MAX_TOTAL_BYTES: u64 = 64 << 20;
 
 /// What a hostile repository may make `FsFiles` read (D357).
 #[derive(Clone, Copy)]
 struct Caps {
     files: usize,
     bytes: u64,
+    total: u64,
 }
 
 const CAPS: Caps = Caps {
     files: MAX_READ_FILES,
     bytes: MAX_FILE_BYTES,
+    total: MAX_TOTAL_BYTES,
 };
 
 /// Slots of the arena's first chunk; chunk `i` holds `CHUNK << i` slots.
@@ -49,8 +53,8 @@ pub(crate) struct FsFiles {
     run_canon: HashMap<PathBuf, usize>,
     /// The first id of a file read here: after every run file's id.
     base: u32,
-    /// rel → arena slot of a file read here.
-    cache: Mutex<HashMap<String, usize>>,
+    /// rel → arena slot of a file read here; the bytes read here.
+    reads: Mutex<Reads>,
     arena: Arena,
     caps: Caps,
 }
@@ -71,7 +75,7 @@ impl FsFiles {
             run,
             run_canon,
             base,
-            cache: Mutex::default(),
+            reads: Mutex::default(),
             arena: Arena::default(),
             caps,
         })
@@ -92,17 +96,24 @@ impl FsFiles {
                 .any(|g| g.symlink_metadata().is_ok())
     }
 
-    /// The text of the checked file `path` within the byte cap; `None` =
-    /// swapped since the check.
-    fn read(&self, path: &Path, meta: &Metadata, display: &str) -> Option<Text> {
-        let bytes = self.caps.bytes;
+    /// The text of the checked file `path` within the byte caps, `total`
+    /// counting the bytes read here; `None` = swapped since the check.
+    fn read(&self, path: &Path, meta: &Metadata, display: &str, total: &mut u64) -> Option<Text> {
+        let caps = self.caps;
         let file = match open_checked(path, (meta.dev(), meta.ino())) {
             Ok(file) => file?,
             Err(e) => return Some(Err(e.to_string())),
         };
-        Some(match read_capped(file, bytes) {
-            Ok(text) => Ok(Arc::from(text)),
-            Err(Capped::Over) => Err(format!("{display} is larger than {}", size(bytes))),
+        Some(match read_capped(file, caps.bytes) {
+            Ok(text) if *total + text.len() as u64 > caps.total => Err(format!(
+                "more than {} read in one project",
+                size(caps.total)
+            )),
+            Ok(text) => {
+                *total += text.len() as u64;
+                Ok(Arc::from(text))
+            }
+            Err(Capped::Over) => Err(format!("{display} is larger than {}", size(caps.bytes))),
             Err(Capped::Io(e)) => Err(e.to_string()),
         })
     }
@@ -110,6 +121,13 @@ impl FsFiles {
 
 /// A file's text or the reason it has none ([`ProjectFile::text`]).
 type Text = Result<Arc<str>, String>;
+
+/// rel → arena slot of each file read here; the bytes they hold.
+#[derive(Default)]
+struct Reads {
+    slots: HashMap<String, usize>,
+    total: u64,
+}
 
 impl ProjectFiles for FsFiles {
     fn run_files(&self) -> &[ProjectFile] {
@@ -125,8 +143,8 @@ impl ProjectFiles for FsFiles {
         if rel.split('/').any(unclean) {
             return None;
         }
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(&k) = cache.get(rel) {
+        let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&k) = reads.slots.get(rel) {
             return self.arena.get(k);
         }
         let path = self.root.join(rel).canonicalize().ok()?;
@@ -138,15 +156,16 @@ impl ProjectFiles for FsFiles {
             return None;
         }
         let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
-        let k = cache.len();
+        let reads = &mut *reads;
+        let k = reads.slots.len();
         let text = if k < self.caps.files {
-            self.read(&path, &meta, rel)?
+            self.read(&path, &meta, rel, &mut reads.total)?
         } else {
             let files = self.caps.files;
             Err(format!("more than {files} files read in one project"))
         };
         let id = FileId(self.base.checked_add(u32::try_from(k).ok()?)?);
-        cache.insert(rel.to_owned(), k);
+        reads.slots.insert(rel.to_owned(), k);
         let file = ProjectFile {
             id,
             rel: rel.to_owned(),
@@ -554,6 +573,7 @@ mod tests {
         let caps = Caps {
             files: 3,
             bytes: 16,
+            ..CAPS
         };
         let run = vec![run_file(0, "r.yml", "run\n")];
         let fs = FsFiles::with_caps(&s.0, run, caps).unwrap();
@@ -568,10 +588,25 @@ mod tests {
     }
 
     #[test]
+    fn fs_total_cap() {
+        let s = scratch("total-cap");
+        for rel in ["a.yml", "b.yml", "c.yml"] {
+            write(&s.0, rel, SIXTEEN);
+        }
+        let caps = Caps { total: 40, ..CAPS };
+        let fs = FsFiles::with_caps(&s.0, Vec::new(), caps).unwrap();
+        assert_eq!(text(fs.get("a.yml").unwrap()), SIXTEEN);
+        assert_eq!(text(fs.get("b.yml").unwrap()), SIXTEEN);
+        let third = fs.get("c.yml").unwrap();
+        assert_eq!(err(third), "more than 40 bytes read in one project");
+    }
+
+    #[test]
     fn fs_caps_default() {
         let s = scratch("caps-default");
         let caps = FsFiles::new(&s.0, Vec::new()).unwrap().caps;
-        assert_eq!((caps.files, size(caps.bytes)), (1000, "4 MiB".into()));
+        let texts = (caps.files, size(caps.bytes), size(caps.total));
+        assert_eq!(texts, (1000, "4 MiB".into(), "64 MiB".into()));
     }
 
     /// A reader that counts the bytes it returns and panics past
