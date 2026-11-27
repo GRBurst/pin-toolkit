@@ -329,7 +329,13 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
       yq ".\"$j\".script | join(\"\n\")" $TMPDIR/jobs.yml > $TMPDIR/$j.sh
       shellcheck -s sh $TMPDIR/$j.sh
     done
-    shellcheck -s sh ci/smoke/smoke.sh
+    shellcheck -s sh ci/smoke/smoke.sh ci/smoke/released/smoke.sh
+    # smoke on main runs the released fixture of the image it uses (D430)
+    v=$(cat ci/smoke/released/VERSION)
+    [ "$(grep -cE "^  image: ghcr\\.io/grburst/pin-toolkit:$v@sha256:" .gitlab-ci.yml)" = 2 ]
+    [ "$(yq '.smoke.script | length' $TMPDIR/jobs.yml)" = 1 ]
+    yq -e '.smoke.script[0] == "sh ci/smoke/released/smoke.sh smoke-out"' $TMPDIR/jobs.yml > /dev/null
+    [ "$(yq '[.release-image.script[] | select(. == "sh ci/smoke/smoke.sh smoke-out")] | length' $TMPDIR/jobs.yml)" = 1 ]
     ${pkg}/bin/pin-toolkit --config .pin-toolkit.toml config show | grep -qxF 'plugins.gitlab-ci.files = [".gitlab-ci.yml", ".gitlab/ci/**/*.yml"]'
     touch $out
   '';

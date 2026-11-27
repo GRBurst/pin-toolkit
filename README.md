@@ -217,8 +217,11 @@ The image is public: pulling it needs no credentials. This repository's own
 [.gitlab-ci.yml](.gitlab-ci.yml) is a working example: `dogfood` runs a
 repo-wide `--check --json` with the pinned image (`.pin-toolkit.toml` keeps the
 legacy sample `ci/.gitlab-ci.yml` out of that run: it is the oracle's input);
-`smoke` runs `ci/smoke/smoke.sh` end to end (pins a fixture, asserts the pins,
-then checks it again); `release-image` tests the image of a `v*` tag after a
+`smoke` runs the released smoke test `ci/smoke/released/smoke.sh` end to end
+(pins a fixture, asserts the pins, then checks it again; it is the copy of
+`ci/smoke/` from the release the image comes from, because main's copy may
+already expect features that release lacks); `release-image` runs main's
+`ci/smoke/smoke.sh` against the image of a `v*` tag after a
 45-minute delay, because that image cannot carry a digest before GitHub has
 built it. Only private registries need credentials: write them to `$HOME/.docker/config.json`
 (the image sets no `HOME`, so the runner's value applies; set `HOME` in the job

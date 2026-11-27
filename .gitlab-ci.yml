@@ -1,7 +1,8 @@
 # GitLab smoke pipelines (DF1 part 1, plan docs/plans/df1-gitlab-smoke.md):
 # run the released pin-toolkit image inside GitLab CI.
 # - pushes to the default branch: `dogfood` (repo-wide --check with the pinned
-#   release image) and `smoke` (pin a fixture end to end, then --check again);
+#   release image) and `smoke` (pin the released fixture end to end, then
+#   --check again);
 # - v* tags: `release-image` tests the image this tag released, after a delay.
 # Every image is pinned by digest by pin-toolkit itself, except release-image's:
 # its image does not exist when this file is written (see the input below).
@@ -30,7 +31,7 @@ variables:
   GIT_DEPTH: "1"
 
 dogfood:
-  image: ghcr.io/grburst/pin-toolkit:0.1.0@sha256:4e90bb33cf2361d3e7ed8bcd53ffa4d64560d0de1eb013d85da7895275687fa5
+  image: ghcr.io/grburst/pin-toolkit:0.1.1@sha256:10e561e75a7c2f3c5929cf5dc4a6d561fcb133bff285bf3bcf23bb40827a42a6
   rules:
     - if: $CI_COMMIT_BRANCH
   script:
@@ -42,12 +43,18 @@ dogfood:
     expire_in: 30 days
     paths: [pin-report.json]
 
+# smoke tests the RELEASED image, so it runs the smoke files of that release
+# (ci/smoke/released/, copied from the tag named in its VERSION file): main's
+# ci/smoke/ may already expect features the release lacks (D430). release-image
+# runs main's ci/smoke/smoke.sh at the tag. Bumping the image above: copy
+# ci/smoke/{smoke.sh,pins.yml} at the new tag into ci/smoke/released/ and
+# update VERSION (checks.gitlab-ci compares it with the image tag).
 smoke:
-  image: ghcr.io/grburst/pin-toolkit:0.1.0@sha256:4e90bb33cf2361d3e7ed8bcd53ffa4d64560d0de1eb013d85da7895275687fa5
+  image: ghcr.io/grburst/pin-toolkit:0.1.1@sha256:10e561e75a7c2f3c5929cf5dc4a6d561fcb133bff285bf3bcf23bb40827a42a6
   rules:
     - if: $CI_COMMIT_BRANCH
   script:
-    - sh ci/smoke/smoke.sh smoke-out
+    - sh ci/smoke/released/smoke.sh smoke-out
   artifacts:
     when: always
     expire_in: 30 days
