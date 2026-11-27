@@ -132,6 +132,8 @@ struct GlobalFile {
     #[serde(rename = "gitlab-host")]
     gitlab_host: Option<String>,
     walk: Option<WalkTable>,
+    #[serde(rename = "strict-resolution")]
+    strict_resolution: Option<bool>,
     hosts: Option<BTreeMap<String, HostBinding>>,
     limits: Option<LimitsTable>,
     #[serde(rename = "trusted-registries")]
@@ -417,6 +419,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         concurrency: concurrency.map(|v| v as usize),
         gitlab_host: file.gitlab_host,
         gitignore: file.walk.and_then(|w| w.gitignore),
+        strict_resolution: file.strict_resolution,
         hosts,
         trusted_registries,
         trust_gitlab_registry: file.trust_gitlab_registry,

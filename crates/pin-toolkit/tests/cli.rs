@@ -220,6 +220,7 @@ async fn config_show_prints_defaults() {
          # moved-tags.accept = false\n\
          concurrency = 4\n\
          walk.gitignore = true\n\
+         strict-resolution = true\n\
          json = false\n\
          verbosity = \"default\"\n\
          summary = true\n\
@@ -298,6 +299,7 @@ async fn config_show_prints_global_and_repo_values() {
          # moved-tags.accept = false\n\
          concurrency = 3\n\
          walk.gitignore = true\n\
+         strict-resolution = true\n\
          json = true\n\
          verbosity = \"default\"\n\
          summary = true\n\
@@ -591,7 +593,7 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..39],
+        lines[..40],
         [
             "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
             "# config.repo-file = \".pin-toolkit.toml\"  # repo",
@@ -612,6 +614,7 @@ async fn config_show_origin_global_repo_env_cli() {
             "# moved-tags.accept = false  # default",
             "concurrency = 3  # env",
             "walk.gitignore = true  # default",
+            "strict-resolution = true  # default",
             "json = true  # global",
             "verbosity = \"default\"  # default",
             "summary = true  # default",
@@ -696,7 +699,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[3..31],
+        lines[3..32],
         [
             "pin.style = \"digest\"  # default",
             "pin.update = true  # cli",
@@ -714,6 +717,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
             "# moved-tags.accept = false  # default",
             "concurrency = 4  # cli",
             "walk.gitignore = true  # default",
+            "strict-resolution = true  # default",
             "json = true  # cli",
             "verbosity = \"default\"  # default",
             "summary = true  # default",
@@ -734,7 +738,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     let out = run_config(&root, &["pin-toolkit", "config", "show", "--origin"], &vars).await;
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        (lines[4], lines[6], lines[17], lines[19]),
+        (lines[4], lines[6], lines[17], lines[20]),
         (
             "pin.update = false  # repo",
             "pin.min-age-days = 9  # env",

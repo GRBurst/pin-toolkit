@@ -376,6 +376,8 @@ pub fn render_with(l: &Loaded, primary: &str, origin: bool, extras: &Extras) -> 
     out.push(name::CONCURRENCY, int(e.concurrency), concurrency);
     let gitignore = at(|x| x.gitignore.is_some());
     out.push(name::WALK_GITIGNORE, e.gitignore, gitignore);
+    let strict = at(|x| x.strict_resolution.is_some());
+    out.push(name::STRICT_RESOLUTION, e.strict_resolution, strict);
     out.push(name::JSON, e.json, at(|x| x.json.is_some()));
     let verbosity = e.verbosity.as_str();
     out.push(name::VERBOSITY, verbosity, at(|x| x.verbosity.is_some()));
@@ -683,6 +685,7 @@ mod tests {
                 "# moved-tags.accept = false",
                 "concurrency = 4",
                 "walk.gitignore = true",
+                "strict-resolution = true",
                 "json = false",
                 "verbosity = \"default\"",
                 "summary = true",
@@ -753,6 +756,7 @@ mod tests {
                 "# moved-tags.accept = false",
                 "concurrency = 2",
                 "walk.gitignore = true",
+                "strict-resolution = true",
                 "json = true",
                 "verbosity = \"default\"",
                 "summary = true",
@@ -1045,6 +1049,7 @@ mod tests {
                 "# moved-tags.accept = false  # default",
                 "concurrency = 4  # default",
                 "walk.gitignore = true  # default",
+                "strict-resolution = true  # default",
                 "json = false  # default",
                 "verbosity = \"default\"  # default",
                 "summary = true  # default",
@@ -1223,6 +1228,7 @@ mod tests {
                 "# moved-tags.accept = true  # cli",
                 "concurrency = 5  # env",
                 "walk.gitignore = true  # default",
+                "strict-resolution = true  # default",
                 "json = true  # global",
                 "verbosity = \"verbose\"  # env",
                 "summary = true  # default",

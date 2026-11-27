@@ -41,6 +41,8 @@ struct RepoFile {
     #[schemars(schema_with = "super::schema::version_schema")]
     _version: IgnoredAny,
     walk: Option<super::global::WalkTable>,
+    #[serde(rename = "strict-resolution")]
+    strict_resolution: Option<bool>,
     pin: Option<PinTable>,
     #[serde(rename = "moved-tags")]
     moved: Option<MovedTagsTable>,
@@ -286,6 +288,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
 
     let mut layer = Layer {
         gitignore: file.walk.and_then(|w| w.gitignore),
+        strict_resolution: file.strict_resolution,
         own_path_api: file.own_path_api,
         ..Layer::default()
     };

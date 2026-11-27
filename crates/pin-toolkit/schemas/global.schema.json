@@ -688,6 +688,24 @@
     "repo-remote-reads": {
       "$ref": "#/$defs/RepoRemoteReadsTable"
     },
+    "strict-resolution": {
+      "default": true,
+      "description": "Strict model resolution (e.g. no-match include globs)",
+      "type": "boolean",
+      "x-pin-class": "guard",
+      "x-pin-env": "PIN_TOOLKIT_STRICT_RESOLUTION",
+      "x-pin-flags": [
+        "--strict-resolution",
+        "--no-strict-resolution"
+      ],
+      "x-pin-layers": [
+        "global",
+        "repo",
+        "env",
+        "cli"
+      ],
+      "x-pin-merge": "last"
+    },
     "summary": {
       "default": true,
       "description": "Print the end-of-run summary on stderr",

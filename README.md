@@ -302,6 +302,7 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--repo-root` | walk the project root instead of the current directory (takes no PATHS; see [Which files are pinned](#which-files-are-pinned) and [Projects](#projects)) |
 | `--image-path <PATH>` | also pin the image-valued key at this dot path (gitlab-ci; repeatable; see [Pinning image inputs](#pinning-image-inputs-image-paths)) |
 | `--gitignore`, `--no-gitignore` | `--no-gitignore` also walks git-ignored files (`.gitignore`, `.git/info/exclude`, git's global excludes); `[walk] gitignore = false` and `PIN_TOOLKIT_GITIGNORE=false` do the same; `.ignore` files still hide |
+| `--strict-resolution`, `--no-strict-resolution` | `--no-strict-resolution` resolves the project model leniently, as GitLab does (e.g. an include glob that matches no file includes nothing instead of blocking); `strict-resolution = false` in a config file and `PIN_TOOLKIT_STRICT_RESOLUTION=false` do the same. Lenient is weaker: a variable or flag that sets it is named on stderr ([Guards, and what weakens them](#guards-and-what-weakens-them)). Read by the variable pass (V1d-2b); until then it changes no output |
 | `--gitlab-host <H>` | primary GitLab host (default: `PIN_TOOLKIT_GITLAB_HOST`, the global file's `gitlab-host` (ignored in CI), `GITLAB_URI`, `CI_SERVER_HOST`, `gitlab.com`; see [GitLab hosts and auth](#gitlab-hosts-and-auth)) |
 | `--trusted-registry <ENTRY>` | a registry prefix `host[:port][/path]` that is ours, repeatable (`trusted-registries`, env `PIN_TOOLKIT_TRUSTED_REGISTRIES`; see [Trust](#trust)) |
 | `--own-path-api`, `--no-own-path-api` | ask the GitLab projects API for the project's own registry path when no offline step gives it (`own-path-api`, default off; see [Remote reads](#remote-reads)) |
@@ -1254,6 +1255,7 @@ moved-tags.rules = []
 # moved-tags.accept = false
 concurrency = 4
 walk.gitignore = true
+strict-resolution = true
 json = false
 verbosity = "default"
 summary = true
@@ -1303,6 +1305,7 @@ R repo file, E environment, C command line.
 | `concurrency` | 1..=256 | 4 | G E C | `PIN_TOOLKIT_CONCURRENCY` | `--concurrency` | last | R |
 | `gitlab-host` | host | `gitlab.com` | G E C | `PIN_TOOLKIT_GITLAB_HOST` | `--gitlab-host` | last | C |
 | `walk.gitignore` | bool | true | G R E C | `PIN_TOOLKIT_GITIGNORE` | `--gitignore`, `--no-gitignore` | last | - |
+| `strict-resolution` | bool | true | G R E C | `PIN_TOOLKIT_STRICT_RESOLUTION` | `--strict-resolution`, `--no-strict-resolution` | last | P |
 | `limits.tag-list-pages` | 1..=100000 | 1000 | G E C | `PIN_TOOLKIT_TAG_LIST_PAGES` | `--tag-list-pages` | last | R |
 | `limits.tag-list-mib` | 1..=4096 | 64 | G E C | `PIN_TOOLKIT_TAG_LIST_MIB` | `--tag-list-mib` | last | R |
 | `limits.response-mib` | 1..=4096 | 32 | G E C | `PIN_TOOLKIT_RESPONSE_MIB` | `--response-mib` | last | R |
@@ -1383,8 +1386,9 @@ file only**: `pin.own`, `moved-tags.rules`, `plugins.<id>.run`/`files`/`ignore`,
 its own, `--pin STYLE` sets it.
 
 **Read by the variable pass (V1d-2b)**: `variables` (environment and
-command line only). It is shown and validated; until then it changes no
-output.
+command line only) and `strict-resolution` (every layer; `false` resolves
+the project model leniently, as GitLab does). They are shown and validated;
+until then they change no output.
 
 #### Merge rules
 

@@ -2819,3 +2819,36 @@ async fn no_variables_changes_no_literal_row() {
         assert_eq!(base, off, "{flags:?}");
     }
 }
+
+/// The `strict-resolution` line of `config show --origin` with the global
+/// file under `xdg`.
+async fn strict_line(root: &Path, xdg: &str, argv: &[&str], extra: &[(&str, &str)]) -> String {
+    let show = ["pin-toolkit", "config", "show", "--origin"];
+    let argv: Vec<&str> = show.iter().chain(argv).copied().collect();
+    let mut vars = vec![("XDG_CONFIG_HOME", xdg)];
+    vars.extend_from_slice(extra);
+    let out = run_in(root, &argv, &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{argv:?}");
+    show_line(&out, "strict-resolution").unwrap()
+}
+
+/// V1d2a.T15 (D349, §D.1a): `strict-resolution` is read from every layer
+/// and shown with its origin: the global file, the repository file over
+/// it, the env over both and the CLI over the env.
+#[tokio::test]
+async fn config_show_strict_resolution_layers() {
+    let root = scratch_repo("strict-resolution-show");
+    let xdg = global_file(&root, "version = 1\nstrict-resolution = false\n");
+    let line = |argv, extra| strict_line(&root, &xdg, argv, extra);
+    assert_eq!(line(&[], &[]).await, "strict-resolution = false  # global");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\nstrict-resolution = true\n",
+    );
+    assert_eq!(line(&[], &[]).await, "strict-resolution = true  # repo");
+    let env = [("PIN_TOOLKIT_STRICT_RESOLUTION", "false")];
+    assert_eq!(line(&[], &env).await, "strict-resolution = false  # env");
+    let on = ["--strict-resolution"];
+    assert_eq!(line(&on, &env).await, "strict-resolution = true  # cli");
+}

@@ -179,6 +179,7 @@ pub mod name {
     pub const CONCURRENCY: &str = "concurrency";
     pub const GITLAB_HOST: &str = "gitlab-host";
     pub const WALK_GITIGNORE: &str = "walk.gitignore";
+    pub const STRICT_RESOLUTION: &str = "strict-resolution";
     pub const LIMITS_TAG_LIST_PAGES: &str = "limits.tag-list-pages";
     pub const LIMITS_TAG_LIST_MIB: &str = "limits.tag-list-mib";
     pub const LIMITS_RESPONSE_MIB: &str = "limits.response-mib";
@@ -399,6 +400,17 @@ pub static KEYS: &[Key] = &[
     )
     .env("PIN_TOOLKIT_GITIGNORE")
     .flags(&["--gitignore", "--no-gitignore"]),
+    // D349, D388: read by the variable pass (V1d-2b); lenient is weaker.
+    Key::new(
+        name::STRICT_RESOLUTION,
+        Kind::Bool,
+        Dflt::Bool(true),
+        GREC,
+        "Strict model resolution (e.g. no-match include globs)",
+    )
+    .env("PIN_TOOLKIT_STRICT_RESOLUTION")
+    .flags(&["--strict-resolution", "--no-strict-resolution"])
+    .class(Class::Guard),
     Key::new(
         name::LIMITS_TAG_LIST_PAGES,
         int(1, MAX_TAG_LIST_PAGES as u64),
@@ -1012,6 +1024,7 @@ mod tests {
         "concurrency",
         "gitlab-host",
         "walk.gitignore",
+        "strict-resolution",
         "limits.tag-list-pages",
         "limits.tag-list-mib",
         "limits.response-mib",
@@ -1125,10 +1138,12 @@ mod tests {
             "PIN_TOOLKIT_REPO_REMOTE_READS",
             // D288 (V1d2a.T13).
             "PIN_TOOLKIT_VARIABLES",
+            // D349 (V1d2a.T15).
+            "PIN_TOOLKIT_STRICT_RESOLUTION",
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 34);
+        assert_eq!(want.len(), 35);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 

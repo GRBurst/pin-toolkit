@@ -76,6 +76,8 @@ pub const GITLAB_HOST: &str = env_of(name::GITLAB_HOST);
 pub const GITIGNORE: &str = env_of(name::WALK_GITIGNORE);
 /// `variables` (D288): a boolean, `false` adds two `where` rules.
 pub const VARIABLES: &str = env_of(name::VARIABLES);
+/// `strict-resolution` (D349): a boolean.
+pub const STRICT_RESOLUTION: &str = env_of(name::STRICT_RESOLUTION);
 /// `trusted-registries` as a comma list (P §11.2).
 pub const TRUSTED_REGISTRIES: &str = env_of(name::TRUSTED_REGISTRIES);
 /// `trust-gitlab-registry` (P §11.4).
@@ -215,6 +217,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         retry_after_max_secs: int(vars, RETRY_AFTER_MAX_SECS)?,
         gitignore: boolean(vars, GITIGNORE)?,
         variables: boolean(vars, VARIABLES)?,
+        strict_resolution: boolean(vars, STRICT_RESOLUTION)?,
         json: boolean(vars, JSON)?,
         debug: boolean(vars, DEBUG)?,
         verbosity: choice(vars, VERBOSITY, VERBOSITY_VALUES)?,
@@ -812,6 +815,8 @@ mod tests {
             MOVED_TAGS_FLOATING,
             CONFIG,
             DEBUG,
+            VARIABLES,
+            STRICT_RESOLUTION,
         ];
         for var in read {
             assert!(known.contains(var), "{var} is not a registry env");
@@ -884,6 +889,17 @@ mod tests {
         assert!(unknown_vars(&vars(&[(VARIABLES, "0")])).is_empty());
         let bad = format!("{VARIABLES}: expected true, false, 1 or 0");
         assert_eq!(one(VARIABLES, "junk"), Err(Fatal(bad)));
+    }
+
+    /// V1d2a.T15 (D349): `PIN_TOOLKIT_STRICT_RESOLUTION` is a boolean.
+    #[test]
+    fn strict_resolution_env_is_boolean() {
+        for (v, want) in [("false", Some(false)), ("1", Some(true)), ("", None)] {
+            let got = one(STRICT_RESOLUTION, v).map(|l| l.strict_resolution);
+            assert_eq!(got, Ok(want), "{STRICT_RESOLUTION}={v}");
+        }
+        let bad = format!("{STRICT_RESOLUTION}: expected true, false, 1 or 0");
+        assert_eq!(one(STRICT_RESOLUTION, "junk"), Err(Fatal(bad)));
     }
 
     #[test]

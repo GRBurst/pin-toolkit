@@ -25,6 +25,8 @@ pub const JSON: bool = false;
 pub const GITIGNORE: bool = true;
 /// `variables` (D288).
 pub const VARIABLES: bool = true;
+/// `strict-resolution` (D349).
+pub const STRICT_RESOLUTION: bool = true;
 /// `concurrency`.
 pub const CONCURRENCY: usize = keys::DEFAULT_CONCURRENCY as usize;
 /// `verbosity`.
@@ -158,6 +160,7 @@ mod tests {
             (name::JSON, Dflt::Bool(JSON)),
             (name::WALK_GITIGNORE, Dflt::Bool(GITIGNORE)),
             (name::VARIABLES, Dflt::Bool(VARIABLES)),
+            (name::STRICT_RESOLUTION, Dflt::Bool(STRICT_RESOLUTION)),
             (name::CONCURRENCY, Dflt::Int(CONCURRENCY as u64)),
             (
                 name::HELM_VALUES_TAG_DIGEST,

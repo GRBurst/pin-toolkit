@@ -137,6 +137,7 @@ in
           concurrency = nullOpt (lib.types.ints.between 1 256) "Maximum parallel requests, 1..256 (default 4).";
           gitlab-host = nullOpt gitlabHost "The primary GitLab host `name[:port]` (default gitlab.com; ignored in a CI job, where CI_SERVER_HOST names it).";
           walk.gitignore = nullOpt lib.types.bool "Honour .gitignore while walking the repository (default true).";
+          strict-resolution = nullOpt lib.types.bool "Strict model resolution, e.g. an include glob that matches no file blocks; false resolves as GitLab does (default true; read by the variable pass, V1d-2b).";
           # The binary's `config check` validates each entry (D204).
           trusted-registries = nullOpt (lib.types.listOf lib.types.nonEmptyStr) "Registry prefixes `host[:port][/path]` that are ours: they may receive text from followed files and count as own (none by default; a whole public registry needs a path).";
           own-path-api = nullOpt lib.types.bool "Ask the GitLab projects API for a project's own registry path when no offline step finds it (default false).";
@@ -166,7 +167,7 @@ in
       '';
       description = ''
         The global configuration file `pin-toolkit/config.toml` (`version = 1`
-        is added): `json`, `concurrency`, `gitlab-host`, `walk`,
+        is added): `json`, `concurrency`, `gitlab-host`, `walk`, `strict-resolution`,
         `trusted-registries`, `trust-gitlab-registry`, `own-path-api`,
         `repo-remote-reads` (`mode`, `allow`, `deny`), `limits` (resource caps)
         and `[hosts]`; the options are typed,

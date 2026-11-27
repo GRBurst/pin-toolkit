@@ -132,6 +132,9 @@ pub struct Layer {
     /// `PIN_TOOLKIT_VARIABLES` / `--variables`, `--no-variables` (env and
     /// CLI only; D288, P §9.5): off adds two `where` rules at its layer.
     pub variables: Option<bool>,
+    /// `strict-resolution` (every layer; D349): the model's strict half,
+    /// read by the variable pass (V1d-2b).
+    pub strict_resolution: Option<bool>,
     pub verbosity: Option<Verbosity>,
     /// `summary` (global, env, CLI; PD41, PD64): the end-of-run summary.
     pub summary: Option<bool>,
@@ -270,6 +273,9 @@ pub struct Effective {
     /// `variables` (D288): `false` turns the `variable` and
     /// `variable-part` rows off through two rules ([`Effective::rules`]).
     pub variables: bool,
+    /// `strict-resolution` (D349): strict model resolution (a no-match
+    /// include glob blocks); read by the variable pass (V1d-2b).
+    pub strict_resolution: bool,
     /// `verbosity` (`-q`, `-v`, env, global; PD62): `quiet` hides the
     /// `ok`/`skipped` rows (PD27) and the notes/warnings below `default`.
     pub verbosity: Verbosity,
@@ -365,6 +371,7 @@ impl Effective {
             json: acc.json.unwrap_or(defaults::JSON),
             debug: acc.debug.unwrap_or(false),
             variables: acc.variables.unwrap_or(defaults::VARIABLES),
+            strict_resolution: acc.strict_resolution.unwrap_or(defaults::STRICT_RESOLUTION),
             verbosity: acc.verbosity.unwrap_or(defaults::VERBOSITY),
             summary: acc.summary.unwrap_or(defaults::SUMMARY),
             trusted_registries: {
@@ -589,6 +596,7 @@ impl Layer {
         over(&mut self.json, &h.json);
         over(&mut self.debug, &h.debug);
         over(&mut self.variables, &h.variables);
+        over(&mut self.strict_resolution, &h.strict_resolution);
         over(&mut self.verbosity, &h.verbosity);
         over(&mut self.summary, &h.summary);
         self.trusted_registries
@@ -835,6 +843,12 @@ fn undated_pair_rank(u: Undated, unknown: AgePolicy) -> u8 {
 /// The [`GuardCheck`]s, in registry order (`guard_checks_cover_the_guard_keys`).
 const GUARD_CHECKS: &[GuardCheck] = &[
     GuardCheck {
+        name: keys::name::STRICT_RESOLUTION,
+        set: |l| l.strict_resolution.is_some(),
+        // Lenient resolution lets a no-match include glob pass (D348).
+        weaker: |e, l| !e.strict_resolution && l.strict_resolution,
+    },
+    GuardCheck {
         name: keys::name::PIN_MIN_AGE_DAYS,
         set: |l| l.min_age_days.is_some(),
         weaker: |e, l| e.update.min_age_days < l.update.min_age_days,
@@ -1046,7 +1060,9 @@ pub fn guard_weakened(layers: &[(Origin, Layer)]) -> Vec<String> {
         let key = keys::get(c.name).expect("guard checks name registry keys");
         let source = match layers.iter().rev().find(|(_, l)| (c.set)(l)) {
             Some((Origin::Env, _)) => key.env,
-            Some((Origin::Cli, _)) => key.flags.first().copied(),
+            // A `--x`/`--no-x` pair weakens with `--no-x` (D349); a single
+            // flag is both first and last.
+            Some((Origin::Cli, _)) => key.flags.last().copied(),
             _ => None,
         };
         if let Some(source) = source {
@@ -1821,6 +1837,12 @@ mod tests {
                 want: |k| k.is_none_or(b).to_string(),
             },
             Field {
+                name: keys::name::STRICT_RESOLUTION,
+                set: |l, k| l.strict_resolution = Some(b(k)),
+                get: |e| e.strict_resolution.to_string(),
+                want: |k| k.is_none_or(b).to_string(),
+            },
+            Field {
                 name: keys::name::VERBOSITY,
                 set: |l, k| {
                     l.verbosity = Some(match k % 3 {
@@ -2200,6 +2222,7 @@ mod tests {
             ("concurrency", Last),
             ("gitlab-host", Last),
             ("walk.gitignore", Last),
+            ("strict-resolution", Last),
             ("limits.tag-list-pages", Last),
             ("limits.tag-list-mib", Last),
             ("limits.response-mib", Last),
@@ -3716,6 +3739,68 @@ mod tests {
                 ..RunConfig::default()
             };
             assert_eq!(run.mode_source(), want, "{global:?} {env:?} {cli:?}");
+        }
+    }
+
+    /// V1d2a.T15 (D349): `strict-resolution` takes the highest layer that
+    /// sets it, like every `Last` key: a repository `true` beats a global
+    /// `false`, a CLI `false` beats a repository `true`.
+    #[test]
+    fn strict_resolution_layers() {
+        let at = |v: bool| Layer {
+            strict_resolution: Some(v),
+            ..Layer::default()
+        };
+        let strict = |layers: &[Layer]| Effective::fold(layers).strict_resolution;
+        assert!(strict(&[]), "default true");
+        assert!(!strict(&[at(false)]), "global false");
+        assert!(strict(&[at(false), at(true)]), "G false, R true");
+        assert!(
+            !strict(&[at(false), at(true), at(false)]),
+            "C false beats R true"
+        );
+    }
+
+    /// V1d2a.T15 (D128, D349): lenient resolution is weaker, so an env or
+    /// CLI `false` over stricter files is named by its source; a file
+    /// `false` and a `true` stay silent.
+    #[test]
+    fn strict_resolution_weaker_value_named() {
+        let at = |o: Origin, v: bool| {
+            let l = Layer {
+                strict_resolution: Some(v),
+                ..Layer::default()
+            };
+            (o, l)
+        };
+        let w = |src: &str| {
+            vec![format!(
+                "{src} weakens strict-resolution below the defaults and config files"
+            )]
+        };
+        let none: Vec<String> = Vec::new();
+        let rows = [
+            (
+                vec![at(Origin::Env, false)],
+                w("PIN_TOOLKIT_STRICT_RESOLUTION"),
+            ),
+            (vec![at(Origin::Cli, false)], w("--no-strict-resolution")),
+            (
+                vec![at(Origin::Repo, true), at(Origin::Cli, false)],
+                w("--no-strict-resolution"),
+            ),
+            (
+                vec![at(Origin::Repo, false), at(Origin::Env, false)],
+                none.clone(),
+            ),
+            (vec![at(Origin::Global, false)], none.clone()),
+            (
+                vec![at(Origin::Repo, false), at(Origin::Cli, true)],
+                none.clone(),
+            ),
+        ];
+        for (layers, want) in rows {
+            assert_eq!(guard_weakened(&layers), want, "{layers:?}");
         }
     }
 

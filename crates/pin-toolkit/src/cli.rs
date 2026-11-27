@@ -180,6 +180,10 @@ pub struct Opts {
     pub gitignore: bool,
     #[arg(long, global = true, overrides_with = "gitignore")]
     pub no_gitignore: bool,
+    #[arg(long, global = true, overrides_with = "no_strict_resolution")]
+    pub strict_resolution: bool,
+    #[arg(long, global = true, overrides_with = "strict_resolution")]
+    pub no_strict_resolution: bool,
     #[arg(long, global = true, value_name = "PATH")]
     pub image_path: Vec<String>,
     #[arg(long, global = true, value_name = "H")]
@@ -435,6 +439,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         tag_list_mib: int_flag("--tag-list-mib", &o.tag_list_mib)?,
         response_mib: int_flag("--response-mib", &o.response_mib)?,
         gitignore: pair(o.gitignore, o.no_gitignore),
+        strict_resolution: pair(o.strict_resolution, o.no_strict_resolution),
         variables: pair(o.variables, o.no_variables),
         json: pair(o.json, o.no_json),
         debug: flag(o.debug),
@@ -932,6 +937,7 @@ mod tests {
             [
                 name::JSON,
                 name::WALK_GITIGNORE,
+                name::STRICT_RESOLUTION,
                 name::OWN_PATH_API,
                 name::PIN_UPDATE,
                 name::PIN_UPDATE_MAJOR,
@@ -945,6 +951,7 @@ mod tests {
                 match k.name {
                     name::JSON => l.json,
                     name::WALK_GITIGNORE => l.gitignore,
+                    name::STRICT_RESOLUTION => l.strict_resolution,
                     name::OWN_PATH_API => l.own_path_api,
                     name::PIN_UPDATE => l.update,
                     name::PIN_UPDATE_MAJOR => l.update_major,
