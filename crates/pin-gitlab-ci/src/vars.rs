@@ -1182,9 +1182,6 @@ mod tests {
         (globals, scope, defs)
     }
 
-    /// T43 M2, T37 N6 (review: J = 10k jobs × G = 2k globals took 1.8 GB): a
-    /// job scope shares the global bindings instead of copying them, so the
-    /// scopes of J jobs cost steps in J + G, not J × G.
     /// T43 M2: a binding, a fallback a job copies and a kept-name list spend
     /// by the bytes of their names, so long names cannot multiply the memory
     /// one unit stands for.
@@ -1221,6 +1218,10 @@ mod tests {
         }
     }
 
+    /// T43 M2, T37 N6 (review: J = 10k jobs × G = 2k globals took 1.8 GB): a
+    /// job scope shares the global bindings instead of copying them, so the
+    /// scopes of J jobs cost steps in J + G, not J × G. A copy spends no step,
+    /// so the test checks the sharing itself (T45 L-1).
     #[test]
     fn job_scope_shares_globals() {
         let (j, g) = (200, 200);
@@ -1245,6 +1246,8 @@ mod tests {
             let scope = job_scope("j", Some(job), job, &globals, &mut defs, &cx, &mut lists);
             assert!(matches!(scope.vars.get("G1"), Some(Binding::Def(_))));
             assert!(matches!(scope.vars.get("OWN"), Some(Binding::Def(_))));
+            assert!(Rc::ptr_eq(&scope.vars.base, &globals.vars.base));
+            assert_eq!(scope.vars.own.len(), 1, "only the job's own binding");
         }
     }
 
