@@ -19,7 +19,7 @@ pub(crate) const KEYWORDS: [&str; 11] = [
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use pin_core::origin::Skip;
+use pin_core::origin::{FileId, Skip};
 use pin_core::report::ReasonClass;
 
 use super::budget;
@@ -212,12 +212,19 @@ const REFERENCE_STEPS: usize = 100_000;
 /// `!reference` resolved in the extended configuration `ext`: every
 /// reference becomes its target, resolved in turn. A failure is a `Broken`
 /// value in place of the reference (D305).
+#[cfg(test)]
 pub(crate) fn resolve_refs(config: &Map) -> Map {
     resolve_counted(config).0
 }
 
-/// `resolve_refs`, and the resolution steps it took (D318).
-fn resolve_counted(config: &Map) -> (Map, usize) {
+/// `resolve_refs`, and the sites of the scalars a reference reached (R-4).
+pub(crate) fn resolve_reached(config: &Map) -> (Map, HashSet<(FileId, usize)>) {
+    let (out, _, reached) = resolve_counted(config);
+    (out, reached)
+}
+
+/// `resolve_refs`, the resolution steps it took (D318), and what it reached.
+fn resolve_counted(config: &Map) -> (Map, usize, HashSet<(FileId, usize)>) {
     let mut refs = Refs {
         ext: config,
         memo: HashMap::new(),
@@ -225,12 +232,14 @@ fn resolve_counted(config: &Map) -> (Map, usize) {
         chain: Vec::new(),
         broke: false,
         steps: 0,
+        reached: HashSet::new(),
+        marked: HashSet::new(),
     };
     let mut out = Map::default();
     for (k, v) in config.iter() {
         out.insert(k.to_string(), refs.walk(v).0);
     }
-    (out, refs.steps)
+    (out, refs.steps, refs.reached)
 }
 
 /// The value at `path` in `config`: every step a map key, `None` on a miss.
@@ -261,6 +270,10 @@ struct Refs<'a> {
     chain: Chain,
     broke: bool,
     steps: usize,
+    /// R-4 (D384): the sites of the scalars of every resolved target.
+    reached: HashSet<(FileId, usize)>,
+    /// The output nodes `reached` holds the scalars of.
+    marked: HashSet<*const ()>,
 }
 
 impl Refs<'_> {
@@ -348,6 +361,7 @@ impl Refs<'_> {
         self.chain.push(p.to_vec());
         let before = std::mem::replace(&mut self.broke, false);
         let (val, dt) = self.walk(target);
+        self.mark(&val);
         self.chain.pop();
         let inner = self.broke;
         self.broke = before || inner;
@@ -359,6 +373,28 @@ impl Refs<'_> {
             return self.broken(&text, "nests more than 10 levels");
         }
         (val, d)
+    }
+
+    /// The scalars of `v` into `reached`, each output node once (so within
+    /// the nodes `walk` built).
+    fn mark(&mut self, v: &Value) {
+        let key = match v {
+            Value::Scalar(s) => {
+                self.reached.insert((s.site.file, s.site.span.start));
+                return;
+            }
+            Value::Map(m) => Rc::as_ptr(m) as *const (),
+            Value::Seq(xs) => Rc::as_ptr(xs) as *const (),
+            _ => return,
+        };
+        if !self.marked.insert(key) {
+            return;
+        }
+        match v {
+            Value::Map(m) => m.iter().for_each(|(_, w)| self.mark(w)),
+            Value::Seq(xs) => xs.iter().for_each(|w| self.mark(w)),
+            _ => {}
+        }
     }
 
     fn broken(&mut self, path: &str, why: &str) -> (Value, usize) {
@@ -906,7 +942,7 @@ mod tests {
                 "job{i}:\n  before_script: !reference [.setup, script]\n  variables:\n    A: !reference [.vars, variables, A]\n  rules: !reference [.rules, rules]\n  script: [x]\n"
             );
         }
-        let (r, steps) = resolve_counted(&cfg(&t));
+        let (r, steps, _) = resolve_counted(&cfg(&t));
         assert!(first_broken(&r).is_none());
         assert_eq!(text(&r, &["job199", "variables", "A"]), "1");
         assert!(steps < REFERENCE_STEPS / 50, "{steps} steps");

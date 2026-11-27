@@ -14,7 +14,7 @@ pub(crate) mod structure;
 pub(crate) mod uses;
 pub(crate) mod value;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::rc::Rc;
 
 use pin_core::files::ProjectFiles;
@@ -38,7 +38,7 @@ use occur::{Child, Scan};
 use roots::{edges, primary_roots};
 use structure::{
     KEYWORDS, apply_default, children, extend_all, first_broken, forwards_variables, jobs,
-    resolve_refs, trigger_paths, trigger_project,
+    resolve_reached, trigger_paths, trigger_project,
 };
 use uses::{file_targets, job_targets};
 use value::{Map, Scalar, Value, file_value};
@@ -124,6 +124,8 @@ struct Built {
     conditional: BTreeSet<FileId>,
     /// D379: what the conditional includes override.
     shadowed: Shadowed,
+    /// R-4 (D384): the sites of the scalars a `!reference` reached.
+    reached: HashSet<(FileId, usize)>,
     /// Every file of the pipeline (`p.files`), loaded.
     models: Vec<Rc<FileModel>>,
     /// The names the parent pipelines forward into this one (VD19, D365); set
@@ -138,7 +140,7 @@ fn build(loader: &mut Loader, inputs: &Inputs, root: &Rc<FileModel>) -> Built {
     // extends, then !reference (the first failure is found before defaults
     // are copied into jobs), then default: (D306, D315).
     let ext = extend_all(&pre);
-    let mut cfg = resolve_refs(&ext.config);
+    let (mut cfg, reached) = resolve_reached(&ext.config);
     let ref_err = first_broken(&cfg);
     // T45 R-1: a replaced `extends` or `!reference` reads what the scan cannot list.
     let opaque = p.shadowed.opaque.as_ref().map(|rel| {
@@ -165,6 +167,7 @@ fn build(loader: &mut Loader, inputs: &Inputs, root: &Rc<FileModel>) -> Built {
         pipeline_error,
         conditional: p.conditional,
         shadowed: p.shadowed,
+        reached,
         models,
         forwarded: BTreeSet::new(),
     }
@@ -1854,6 +1857,26 @@ mod tests {
                 |o: &Outcome| matches!(o, Outcome::AlsoUsed(s) if s.text.contains("f.yml:1"));
             assert!(g.2.iter().any(matrix), "{g:?}");
         }
+    }
+
+    /// R-4 through `!reference`: `.vars`' `TAG` is a definition only where a
+    /// job extends `.vars` (`other`); the main pipeline reads it in `b`.
+    #[test]
+    fn reference_read_in_earlier_pipeline_blocks() {
+        use pin_core::share::Outcome;
+        let f = ".vars: {variables: {TAG: \"1.0\"}}\n\
+            b: {script: [!reference [.vars, variables, TAG]]}\n";
+        let other = "include: f.yml\n\
+            a: {extends: .vars, image: reg.example.com/app:$TAG}\n\
+            b: {script: [x]}\n";
+        let main = "include: f.yml\n";
+        let files = MemFiles::new().repo("f.yml", f);
+        let g = group_at(
+            &shared(&files.run(MAIN, main).run("o.yml", other), "TAG"),
+            "f.yml:1",
+        );
+        let read = |o: &Outcome| matches!(o, Outcome::AlsoUsed(s) if s.text.contains("f.yml:1"));
+        assert!(g.2.iter().any(read), "{g:?}");
     }
 
     #[test]

@@ -50,8 +50,8 @@ pub(super) struct Scan {
     names: HashMap<DefId, Rc<[Range<usize>]>>,
     /// R-3: `(value site, name, at, what)` of definitions found by `settle`.
     later: Vec<(Site, String, Site, String)>,
-    /// R-4 (D384): the scalars an alias reached, by site, and how; `settle`
-    /// finds the definitions whose value each is.
+    /// R-4 (D384): the scalars an alias or `!reference` reached, by site, and
+    /// how; `settle` finds the definitions whose value each is.
     indirect: BTreeMap<(FileId, usize), (Site, &'static str)>,
 }
 
@@ -133,7 +133,7 @@ impl Scan {
         }
     }
 
-    /// R-4 (D384): a scalar an alias reached, once per site.
+    /// R-4 (D384): a scalar an alias or `!reference` reached, once per site.
     fn reach(&mut self, at: &Site, what: &'static str) {
         let key = (at.file, at.span.start);
         if let std::collections::btree_map::Entry::Vacant(e) = self.indirect.entry(key) {
@@ -276,15 +276,18 @@ struct Lists<'a> {
     targets: HashSet<*const Scalar>,
     /// The definitions, by value site (H-1, T45).
     defs: &'a Defs,
+    /// The sites of the scalars a `!reference` reached (R-4).
+    reached: &'a HashSet<(FileId, usize)>,
 }
 
 impl<'a> Lists<'a> {
-    fn new(explicit: &'a BTreeSet<(FileId, usize)>, defs: &'a Defs) -> Self {
+    fn new(explicit: &'a BTreeSet<(FileId, usize)>, defs: &'a Defs, built: &'a Built) -> Self {
         Self {
             memo: HashMap::new(),
             explicit,
             targets: HashSet::new(),
             defs,
+            reached: &built.reached,
         }
     }
 
@@ -309,6 +312,8 @@ impl<'a> Lists<'a> {
                     // R-4 (D384): a later pipeline may define the scalar.
                     if s.aliased {
                         scan.reach(&s.site, "read through an alias");
+                    } else if self.reached.contains(&site) {
+                        scan.reach(&s.site, "read through !reference");
                     }
                     // H-1 (T45): a definition's own scalar, outside `variables:`.
                     for &d in self.defs.at_site(site) {
@@ -383,7 +388,7 @@ pub(super) fn scan(
         }
         sc
     };
-    let mut lists = Lists::new(explicit, defs);
+    let mut lists = Lists::new(explicit, defs, built);
     let configs: Vec<&Value> = built
         .models
         .iter()
