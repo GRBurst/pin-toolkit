@@ -782,13 +782,16 @@ fn assert_override_blocks(main: &str, base: &str, over: &str, at: &str) {
 
 /// H-2 (T45): the replaced `IMAGE` reads `VERSION`; with `$X` unset, `build`
 /// pulls `app:1.0`, which `VERSION`'s pin (app-arm's digest) would break.
+/// H1 (T22): the use that reads the replacing value fails itself; `other`
+/// keeps a group on the definition it reads.
 #[test]
 fn conditional_override_reader_blocks() {
     let base = "variables: {VERSION: \"1.0\", IMAGE: \"reg.example.com/app:$VERSION\"}\n";
     let over = "variables: {IMAGE: \"reg.example.com/app-arm:$VERSION\"}\n";
-    assert_override_blocks("build: {image: $IMAGE}\n", base, over, "base.yml:1");
+    let main = "build: {image: $IMAGE}\nother: {image: reg.example.com/lib:$VERSION}\n";
+    assert_override_blocks(main, base, over, "base.yml:1");
     // PD: a job variable replaced the same way.
-    let main = "variables: {TAG: \"1.0\"}\n";
+    let main = "variables: {TAG: \"1.0\"}\nother: {image: reg.example.com/lib:$TAG}\n";
     let base = "b: {variables: {IMG: \"reg.example.com/lib:$TAG\"}, image: $IMG}\n";
     let over = "b: {variables: {IMG: \"reg.example.com/app:$TAG\"}}\n";
     assert_override_blocks(main, base, over, ".gitlab-ci.yml:1");

@@ -431,6 +431,9 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
     for (site, (_, why)) in references {
         also.entry(site).or_insert(why);
     }
+    for (site, why) in scan.take_failed() {
+        also.entry(site).or_insert(why);
+    }
     // M2 (T43): past the budget, no use is read and every definition is blocked.
     out.over = budget::over();
     out.project.exceeded = out.over;
@@ -1575,9 +1578,9 @@ mod tests {
     /// contexts of its uses and its share outcomes (no policy).
     type GroupRow = (String, Vec<String>, Vec<pin_core::share::Outcome>);
 
-    /// The groups on definitions named `name` (the model's expectation is the
-    /// share outcome of the definition's group, as in `project_model.rs`).
-    fn shared(files: &MemFiles, name: &str) -> Vec<GroupRow> {
+    /// Every group: its definition's name, if any, and its row (`f:l` of the
+    /// definition, else of the edit site).
+    fn group_rows(files: &MemFiles) -> Vec<(Option<String>, GroupRow)> {
         use pin_core::share::{Reach, Scene, Seen, check, groups};
         let p = evaluate(files, &Inputs::default()).project;
         let seen = vec![Seen::default(); p.uses.len()];
@@ -1589,14 +1592,23 @@ mod tests {
             display: &display,
         };
         let reach = Reach::new(&p);
-        let named = |g: &pin_core::share::Group| {
-            let d = &p.defs[g.def?.0 as usize];
-            let at = format!("{}:{}", display(d.at.file), d.at.line + 1);
+        let row = |g: &pin_core::share::Group| {
+            let d = g.def.map(|d| &p.defs[d.0 as usize]);
+            let at = d.map_or(&g.site, |d| &d.at);
+            let at = format!("{}:{}", display(at.file), at.line + 1);
             let contexts = g.uses.iter().map(|&i| p.uses[i].context.clone());
-            let outcomes = check(&scene, &reach, g);
-            (d.name == name).then(|| (at, contexts.collect(), outcomes))
+            let row = (at, contexts.collect(), check(&scene, &reach, g));
+            (d.map(|d| d.name.clone()), row)
         };
-        groups(&p, &seen).iter().filter_map(named).collect()
+        groups(&p, &seen).iter().map(row).collect()
+    }
+
+    /// The groups on definitions named `name` (the model's expectation is the
+    /// share outcome of the definition's group, as in `project_model.rs`).
+    fn shared(files: &MemFiles, name: &str) -> Vec<GroupRow> {
+        let named =
+            |(n, row): (Option<String>, GroupRow)| (n.as_deref() == Some(name)).then_some(row);
+        group_rows(files).into_iter().filter_map(named).collect()
     }
 
     /// The group of the definition at `at` (`f:l`).
@@ -1817,7 +1829,10 @@ mod tests {
     /// `build` pulls `app:$VERSION`, which `VERSION`'s pin (app-arm) breaks.
     #[test]
     fn nested_conditional_override_blocks() {
-        let main = "include: [base.yml, mid.yml]\nbuild: {image: $IMAGE}\n";
+        // H1 (T22): `build` reads `over.yml`'s `IMAGE` and fails; `other`
+        // keeps a group on `VERSION`.
+        let main = "include: [base.yml, mid.yml]\nbuild: {image: $IMAGE}\n\
+            other: {image: reg.example.com/lib:$VERSION}\n";
         let base = "variables: {VERSION: \"1.0\", IMAGE: \"reg.example.com/app:$VERSION\"}\n";
         let over = "variables: {IMAGE: \"reg.example.com/app-arm:$VERSION\"}\n";
         let cond = "include: [{local: over.yml, rules: [{if: $X}]}]\n";
@@ -1827,6 +1842,7 @@ mod tests {
                 .repo("mid.yml", mid)
                 .repo("mid2.yml", cond)
                 .repo("over.yml", over);
+            assert!(use_in(&files, "build").is_err(), "{mid}");
             let version = shared(&files, "VERSION");
             let g = group_at(&version, "base.yml:1");
             let what = |o: &pin_core::share::Outcome| {
@@ -2067,5 +2083,89 @@ mod tests {
         let (cfg, _) = resolve_reached(config);
         value::steps::budget(4 * (n + n));
         assert_eq!(occur::reference_reads(&cfg, &[m]).len(), n);
+    }
+
+    type H1Shape = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    );
+
+    /// H1 (T22): a use whose tail is a literal outside the conditionally
+    /// included file, but which reads a binding that exists or differs only
+    /// when its rule matches: `(shape, main, base, over, reason)`.
+    const H1_SHAPES: [H1Shape; 5] = [
+        (
+            "A",
+            "job: {image: reg.example.com/app:$TAG-alpine}\n",
+            "variables: {TAG: \"1.0\"}\n",
+            "variables: {TAG: \"2.0\"}\n",
+            "$TAG is defined in a conditionally included file (over.yml)",
+        ),
+        (
+            "P5-suffix",
+            P5_MAIN,
+            "job: {image: reg.example.com/lib:$TAG-alpine}\n",
+            P5_OVER,
+            "$TAG is defined in a conditionally included file (over.yml)",
+        ),
+        (
+            "B",
+            "",
+            "job: {image: reg.example.com/app:$TAG-alpine}\n",
+            "job: {variables: {TAG: \"2.0\"}}\n",
+            "$TAG is defined in a conditionally included file (over.yml)",
+        ),
+        (
+            "F",
+            "variables: {TAG: \"1.0\"}\n",
+            ".t: {variables: {A: a}}\n\
+                job: {variables: !reference [.t, variables], image: reg.example.com/app:$TAG-x}\n",
+            ".t: {variables: {TAG: \"2.0\"}}\n",
+            "$TAG is defined in a conditionally included file (over.yml)",
+        ),
+        (
+            "K",
+            "variables: {TAG: \"1.0\"}\n",
+            ".t: {variables: {A: a}}\n.tpl: {variables: !reference [.t, variables]}\n\
+                job: {extends: .tpl, image: reg.example.com/app:$TAG-x}\n",
+            ".t: {variables: {TAG: \"2.0\"}}\n",
+            "$TAG is defined in a conditionally included file (over.yml)",
+        ),
+    ];
+
+    /// The edit sites (`f:l`) of the groups with no share outcome.
+    fn open_groups(files: &MemFiles) -> Vec<String> {
+        let open = |(_, (at, _, out)): (_, GroupRow)| out.is_empty().then_some(at);
+        group_rows(files).into_iter().filter_map(open).collect()
+    }
+
+    /// `None` when `job`'s use fails for `why`, keeping its definitions (rule
+    /// 2b), and no group is left without an outcome; else what happened.
+    fn h1_gap(&(shape, main, base, over, why): &H1Shape) -> Option<String> {
+        let files = r3_files(main, base, over, true);
+        let open = open_groups(&files);
+        match use_in(&files, "job") {
+            Err(f) if f.reason.text == why && !f.defs.is_empty() && open.is_empty() => None,
+            other => Some(format!("{shape}: {other:?}, open groups {open:?}")),
+        }
+    }
+
+    #[test]
+    fn conditional_read_at_use_tail_blocks() {
+        let gaps: Vec<String> = H1_SHAPES.iter().filter_map(h1_gap).collect();
+        assert!(gaps.is_empty(), "{gaps:#?}");
+    }
+
+    /// H1 (T22) guard: the use's tail lies in the conditionally included file
+    /// that defines `TAG`; its edit applies only when that file matches.
+    #[test]
+    fn conditional_file_own_tail_resolves() {
+        let over = "job: {variables: {TAG: \"2.0\"}, image: reg.example.com/app:$TAG-alpine}\n";
+        let files = r3_files("", "x: {script: [x]}\n", over, true);
+        let c = use_in(&files, "job").expect("own tail resolves");
+        assert_eq!(c.text(), "reg.example.com/app:2.0-alpine");
     }
 }

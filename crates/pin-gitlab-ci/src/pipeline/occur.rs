@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;
 use std::rc::Rc;
 
-use pin_core::origin::{Composed, DefId, Definition, FileId, Occurrence, Site, Use};
+use pin_core::origin::{Composed, DefId, Definition, FileId, Leaf, Occurrence, Site, Use};
 
 use super::entries::{EntryUse, entry_uses};
 use super::load::FileModel;
@@ -57,6 +57,8 @@ pub(super) struct Scan {
     /// R-4 (D384): the scalars an alias or `!reference` reached, by site, and
     /// how; `settle` finds the definitions whose value each is.
     indirect: BTreeMap<(FileId, usize), (Site, &'static str)>,
+    /// H1 (T22): the use sites that read a conditional binding, and why.
+    failed: Vec<((FileId, usize), String)>,
 }
 
 impl Default for Scan {
@@ -71,6 +73,7 @@ impl Default for Scan {
             names: HashMap::new(),
             later: Vec::new(),
             indirect: BTreeMap::new(),
+            failed: Vec::new(),
         }
     }
 }
@@ -83,6 +86,11 @@ impl Scan {
             cap,
             ..Self::default()
         }
+    }
+
+    /// H1 (T22): the use sites that fail, with their reasons, first first.
+    pub(super) fn take_failed(&mut self) -> Vec<((FileId, usize), String)> {
+        std::mem::take(&mut self.failed)
     }
 
     /// Stops the scan: the project budget ran out (M2, T43), and `close`
@@ -615,6 +623,9 @@ pub(super) fn scan(
     let shared = Shared::new(built, &configs, &mut lists, out);
     shared.bind(&global, None, out);
     let unmatched = Unmatched::new(built, uses, &global);
+    if let Some(u) = &unmatched {
+        u.defined_in(defs, out);
+    }
     // H-2 (T45): a replaced value is read whenever its include's rule does not
     // match: in its job's scope; any other key (a template, `default:`, a
     // legacy key) in the global scope and every job's (review R-1).
@@ -652,6 +663,7 @@ pub(super) fn scan(
 /// not, what its file adds to a job is not there and the job reads below it.
 struct Unmatched<'a> {
     rels: HashMap<FileId, &'a str>,
+    all: &'a [Use<Target>],
     uses: HashMap<&'a str, Vec<&'a Use<Target>>>,
     global: &'a Scope,
     /// R-3b: by top-level key, the keys a conditionally included file adds to
@@ -689,11 +701,46 @@ impl<'a> Unmatched<'a> {
         }
         let me = Self {
             rels,
+            all,
             uses,
             global,
             added,
         };
         (!me.rels.is_empty()).then_some(me)
+    }
+
+    /// H1 (T22), D302: a use that reads a definition of a conditionally
+    /// included file, in any part, fails (as `conditional_read`).
+    fn defined_in(&self, defs: &Defs, out: &mut Scan) {
+        for u in self.all {
+            let read = u
+                .value
+                .as_ref()
+                .map_or_else(|_| BTreeSet::new(), Composed::defs);
+            for d in read {
+                let Some(rel) = self.rels.get(&defs.value(d).site.file) else {
+                    continue;
+                };
+                let name = defs.name(d);
+                let why = format!("${name} is defined in a conditionally included file ({rel})");
+                self.conditional_read(u, rel, why, out);
+            }
+        }
+    }
+
+    /// H1 (T22): `u` reads a binding that exists or differs only when `rel`'s
+    /// rule matches; it fails unless its tail lies in `rel`, whose edit applies
+    /// only then. Its first reason is kept.
+    fn conditional_read(&self, u: &Use<Target>, rel: &str, why: String, out: &mut Scan) {
+        let Ok(c) = &u.value else { return };
+        let tail = match c.tail() {
+            Some(Leaf::Literal { at, .. }) => at.file,
+            _ => u.at.file,
+        };
+        if self.rels.get(&tail) != Some(&rel) {
+            budget::spend(budget::units(why.len()));
+            out.failed.push(((u.at.file, u.at.span.start), why));
+        }
     }
 
     /// R-3b/c (D383): a key a conditionally included file adds to a map of
