@@ -148,9 +148,19 @@ const IGNORE_MAX: u64 = 1 << 20;
 /// not a regular file (a FIFO blocks the read, a device never ends) or
 /// larger than 1 MiB (review M5).
 pub(crate) fn unsafe_ignore(dir: &Path, names: &[&str]) -> Option<(PathBuf, &'static str)> {
+    refused(dir, names, false)
+}
+
+/// [`unsafe_ignore`], a link followed when `follow`.
+fn refused(dir: &Path, names: &[&str], follow: bool) -> Option<(PathBuf, &'static str)> {
     names.iter().find_map(|name| {
         let path = dir.join(name);
-        let m = path.symlink_metadata().ok()?;
+        let m = if follow {
+            path.metadata()
+        } else {
+            path.symlink_metadata()
+        };
+        let m = m.ok()?;
         let why = if m.file_type().is_symlink() {
             "a symbolic link"
         } else if !m.is_file() {
@@ -164,18 +174,16 @@ pub(crate) fn unsafe_ignore(dir: &Path, names: &[&str]) -> Option<(PathBuf, &'st
     })
 }
 
-/// [`unsafe_ignore`] for the root of a walk and its ancestors up to its git
-/// root: the walk reads their ignore files too (above it, they are the
-/// host's, not the project's).
+/// [`unsafe_ignore`] for the root of a walk and its ancestors, whose ignore
+/// files the walk reads too. Above its git root (or above the root, outside
+/// a repo) they are the host's: a link there is followed (a dotfile manager
+/// links `~/.gitignore`), only what blocks or is too large is refused.
 pub(crate) fn unsafe_ignore_up(root: &Path, names: &[&str]) -> Option<(PathBuf, &'static str)> {
     let root = root.canonicalize().ok()?;
-    for dir in root.ancestors() {
-        let found = unsafe_ignore(dir, names);
-        if found.is_some() || dir.join(".git").symlink_metadata().is_ok() {
-            return found;
-        }
-    }
-    None
+    let in_repo = |d: &Path| d.join(".git").symlink_metadata().is_ok();
+    let own = root.ancestors().position(in_repo).map_or(1, |i| i + 1);
+    let mut dirs = root.ancestors().enumerate();
+    dirs.find_map(|(i, dir)| refused(dir, names, i >= own))
 }
 
 /// The files under `dir` (`.ignore` files always respected; `.gitignore`,
@@ -757,6 +765,33 @@ mod tests {
             found.errors.is_empty() && !found.files.is_empty(),
             "{found:?}"
         );
+    }
+
+    /// Review M5: above the git root, ignore files are the host's (a dotfile
+    /// manager links `~/.gitignore`): a link to a regular file is read, only
+    /// one that blocks or is too large is refused.
+    #[test]
+    fn host_ignore_file_may_be_a_link() {
+        let root = tree("host_ignore_file_may_be_a_link");
+        repo(&root.join("proj"), &[".gitlab-ci.yml"]);
+        let host = root.join(".ignore");
+        std::os::unix::fs::symlink(root.join("docs/readme.yml"), &host).unwrap();
+        let proj = root.join("proj");
+        let found = inputs_within_2s(proj.clone(), proj.clone(), WalkOpts::default()).unwrap();
+        assert!(
+            found.errors.is_empty() && found.files.len() == 1,
+            "{found:?}"
+        );
+        std::fs::remove_file(&host).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&host)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let found = inputs_within_2s(proj.clone(), proj, WalkOpts::default()).expect("returns");
+        assert_eq!(found.errors.len(), 1, "{found:?}");
     }
 
     /// Guard: `.ignore` stays honoured when `.gitignore` is not.
