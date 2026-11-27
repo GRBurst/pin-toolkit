@@ -11,7 +11,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use pin_core::files::{ProjectFile, ProjectFiles};
+use ignore::{DirEntry, WalkBuilder};
+use pin_core::files::{ProjectFile, ProjectFiles, include_glob};
 use pin_core::origin::FileId;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
@@ -22,6 +23,8 @@ const MAX_READ_FILES: usize = 1000;
 const MAX_FILE_BYTES: u64 = 4 << 20;
 /// Bytes of non-run text per `FsFiles` (review M2).
 const MAX_TOTAL_BYTES: u64 = 64 << 20;
+/// Entries of the `glob` walk, directories included (review M2).
+const MAX_LISTED: usize = 200_000;
 
 /// What a hostile repository may make `FsFiles` read (D357).
 #[derive(Clone, Copy)]
@@ -29,12 +32,14 @@ struct Caps {
     files: usize,
     bytes: u64,
     total: u64,
+    listed: usize,
 }
 
 const CAPS: Caps = Caps {
     files: MAX_READ_FILES,
     bytes: MAX_FILE_BYTES,
     total: MAX_TOTAL_BYTES,
+    listed: MAX_LISTED,
 };
 
 /// Slots of the arena's first chunk; chunk `i` holds `CHUNK << i` slots.
@@ -56,6 +61,8 @@ pub(crate) struct FsFiles {
     /// rel → arena slot of a file read here; the bytes read here.
     reads: Mutex<Reads>,
     arena: Arena,
+    /// The `glob` listing, walked once; `None`: truncated.
+    listing: OnceLock<Option<Vec<String>>>,
     caps: Caps,
 }
 
@@ -77,6 +84,7 @@ impl FsFiles {
             base,
             reads: Mutex::default(),
             arena: Arena::default(),
+            listing: OnceLock::new(),
             caps,
         })
     }
@@ -94,6 +102,40 @@ impl FsFiles {
             || dirs
                 .map(|d| self.root.join(d).join(".git"))
                 .any(|g| g.symlink_metadata().is_ok())
+    }
+
+    /// The files below the root as GitLab sees them, sorted: walk.rs's walk
+    /// (git ignores, hidden files kept, links not followed) without `.ignore`
+    /// files (not git semantics), `.git` and nested repositories (review
+    /// M1). `None` = truncated: the walk passed `caps.listed` entries,
+    /// directories included (review M2).
+    fn list(&self) -> Option<Vec<String>> {
+        let walk = WalkBuilder::new(&self.root)
+            .git_ignore(true)
+            .git_global(true)
+            .git_exclude(true)
+            .hidden(false)
+            .ignore(false)
+            .filter_entry(|e| !e.file_name().eq_ignore_ascii_case(".git") && !nested_repo(e))
+            .build();
+        let mut files = Vec::new();
+        for (n, entry) in walk.enumerate() {
+            if n >= self.caps.listed {
+                return None;
+            }
+            let Ok(e) = entry else { continue };
+            if e.file_type().is_some_and(|t| t.is_file()) {
+                // A rel is UTF-8: a non-UTF-8 name cannot be included.
+                let rel = e
+                    .path()
+                    .strip_prefix(&self.root)
+                    .ok()
+                    .and_then(Path::to_str);
+                files.extend(rel.map(str::to_owned));
+            }
+        }
+        files.sort();
+        Some(files)
     }
 
     /// The text of the checked file `path` within the byte caps, `total`
@@ -117,6 +159,12 @@ impl FsFiles {
             Err(Capped::Io(e)) => Err(e.to_string()),
         })
     }
+}
+
+/// Whether `e` is a directory below the root that holds a `.git` entry.
+fn nested_repo(e: &DirEntry) -> bool {
+    let dir = e.depth() > 0 && e.file_type().is_some_and(|t| t.is_dir());
+    dir && e.path().join(".git").symlink_metadata().is_ok()
 }
 
 /// A file's text or the reason it has none ([`ProjectFile::text`]).
@@ -176,8 +224,13 @@ impl ProjectFiles for FsFiles {
         Some(self.arena.put(k, file))
     }
 
-    fn glob(&self, _pattern: &str) -> Vec<String> {
-        Vec::new()
+    fn glob(&self, pattern: &str) -> Vec<String> {
+        let Some(re) = include_glob(pattern) else {
+            return Vec::new();
+        };
+        let listing = self.listing.get_or_init(|| self.list());
+        let found = listing.iter().flatten().filter(|rel| re.is_match(rel));
+        found.cloned().collect()
     }
 
     fn file(&self, id: FileId) -> Option<&ProjectFile> {
@@ -629,6 +682,83 @@ mod tests {
         assert!(r.1 <= 17, "returned {} bytes", r.1);
         let exact = read_capped(&b"sixteen  bytes.\n"[..], 16);
         assert_eq!(exact.ok().as_deref(), Some(SIXTEEN), "at the cap");
+    }
+
+    #[test]
+    fn fs_glob_sorted_skips_gitignored() {
+        let s = scratch("glob-gitignored");
+        for rel in ["z.yml", "a.yml", "ci/b.yml", ".h.yml", "ign.yml"] {
+            write(&s.0, rel, "x");
+        }
+        write(&s.0, ".gitignore", "ign.yml\n");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let want = [".h.yml", "a.yml", "ci/b.yml", "z.yml"];
+        assert_eq!(fs.glob("**/*.yml"), want, "sorted, hidden kept");
+    }
+
+    #[test]
+    fn fs_glob_star_stays_in_dir() {
+        let s = scratch("glob-star");
+        write(&s.0, "ci/a.yml", "x");
+        write(&s.0, "ci/d/e.yml", "x");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        assert_eq!(fs.glob("ci/*.yml"), ["ci/a.yml"]);
+    }
+
+    #[test]
+    fn fs_glob_double_star() {
+        let s = scratch("glob-double-star");
+        for rel in ["ci/a.yml", "ci/d/e.yml", "ci/d/f/g.yml", "other/x.yml"] {
+            write(&s.0, rel, "x");
+        }
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let want = ["ci/a.yml", "ci/d/e.yml", "ci/d/f/g.yml"];
+        assert_eq!(fs.glob("ci/**/*.yml"), want);
+        assert_eq!(fs.glob("ci/**"), want);
+    }
+
+    #[test]
+    fn fs_glob_lists_once() {
+        let s = scratch("glob-lists-once");
+        write(&s.0, "a.yml", "x");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        assert_eq!(fs.glob("*.yml"), ["a.yml"]);
+        write(&s.0, "b.yml", "x");
+        assert_eq!(fs.glob("*.yml"), ["a.yml"], "the first listing");
+    }
+
+    #[test]
+    fn fs_glob_skips_nested_repo() {
+        let s = scratch("glob-nested-repo");
+        write(&s.0, ".git/c.yml", "x");
+        write(&s.0, "sub/.git/HEAD", "ref: refs/heads/main");
+        write(&s.0, "sub/x.yml", "x");
+        write(&s.0, "wt/.git", "gitdir: ../elsewhere");
+        write(&s.0, "wt/y.yml", "x");
+        write(&s.0, "ok/z.yml", "x");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        assert_eq!(fs.glob("**/*.yml"), ["ok/z.yml"]);
+    }
+
+    #[test]
+    fn fs_glob_ignores_dot_ignore() {
+        let s = scratch("glob-dot-ignore");
+        write(&s.0, "x.yml", "x");
+        write(&s.0, ".ignore", "x.yml\n");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        assert_eq!(fs.glob("*.yml"), ["x.yml"], "git semantics only");
+    }
+
+    #[test]
+    fn fs_glob_truncated_matches_nothing() {
+        let s = scratch("glob-truncated");
+        write(&s.0, "a/x.yml", "x");
+        write(&s.0, "b/y.yml", "x");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        assert_eq!(fs.glob("**/*.yml"), ["a/x.yml", "b/y.yml"]);
+        let caps = Caps { listed: 2, ..CAPS };
+        let fs = FsFiles::with_caps(&s.0, Vec::new(), caps).unwrap();
+        assert!(fs.glob("**/*.yml").is_empty(), "two files, more entries");
     }
 
     #[test]
