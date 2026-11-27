@@ -3,6 +3,7 @@
 //! and `default:` shape each job. Reads go through `ProjectFiles`; nothing
 //! here does I/O or is wired into a run (D295).
 
+pub(crate) mod budget;
 pub(crate) mod entries;
 pub(crate) mod include;
 pub(crate) mod load;
@@ -103,6 +104,9 @@ pub enum Target {
 pub struct Evaluated {
     pub roots: Vec<Root>,
     pub project: Project<Target>,
+    /// The work budget ran out (T43 M2): every use failed, every definition
+    /// is blocked, and the pipelines not reached gave no uses.
+    pub over: bool,
 }
 
 /// One pipeline built from its root: the merged, extended and defaulted
@@ -262,6 +266,12 @@ fn child_of_path(
 /// Evaluates the project's pipelines (V1b, §F.8): every root, children
 /// before the next primary root (D303), each rel once.
 pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
+    evaluate_within(files, inputs, budget::MAX_UNITS)
+}
+
+/// `evaluate` within `cap` units of work (M2, T43).
+fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: usize) -> Evaluated {
+    let _meter = budget::Meter::start(cap);
     let mut out = Evaluated::default();
     let mut loader = Loader::new(files);
     let walked: Vec<String> = files.run_files().iter().map(|f| f.rel.clone()).collect();
@@ -285,6 +295,9 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
     // What each pipeline starts, found once and kept for the main loop (N4).
     let mut starts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     while let Some(rel) = todo.pop() {
+        if budget::over() {
+            break;
+        }
         if starts.contains_key(&rel) {
             continue;
         }
@@ -330,6 +343,9 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
                 },
             },
         };
+        if budget::over() {
+            break;
+        }
         if !seen.insert(rel.clone()) {
             continue;
         }
@@ -369,6 +385,7 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
                 &mut out.project,
             );
             let new = &out.project.uses[first..];
+            budget::spend(new.len());
             explicit
                 .extend((new.iter().filter(|u| u.explicit)).map(|u| (u.at.file, u.at.span.start)));
             let mut scope = |job: Option<&str>| match job {
@@ -383,11 +400,19 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
     }
     // D368: the tail check sees the final definitions, whatever the root order.
     defs.freeze_shadowed(&shadowed);
+    // M2 (T43): past the budget, no use is read and every definition is blocked.
+    out.over = budget::over();
+    if out.over {
+        scan.halt();
+    }
     let uses = std::mem::take(&mut out.project.uses);
     out.project.uses = uses
         .into_iter()
         .map(|u| Use {
-            value: clipped(tail_check(u.value, &defs)),
+            value: match out.over {
+                true => Err(over()),
+                false => clipped(tail_check(u.value, &defs)),
+            },
             ..u
         })
         .collect();
@@ -403,6 +428,17 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
     }
     out.project.occurrences = occur::close(&out.project.uses, scan, &out.project.defs);
     out
+}
+
+/// The failure of every use once the budget is exceeded (M2, T43).
+fn over() -> Failed {
+    let reason = Skip::new(ReasonClass::UnknownValue, budget::OVER);
+    let (defs, as_seen) = (BTreeSet::new(), None);
+    Failed {
+        reason,
+        defs,
+        as_seen,
+    }
 }
 
 /// M4 (T43): a failed use's reason, file-derived names and all, is clipped
@@ -484,6 +520,9 @@ fn uses_of(
     // H1 (T28, D342): the `rules:` and `matrix:` bindings once per shared list.
     let mut lists = ListMemo::default();
     for (name, job) in jobs(&built.cfg) {
+        if budget::over() {
+            break;
+        }
         let written = written_of(built, name);
         let scope = memo.entry(name.to_string()).or_insert_with(|| {
             let mut scope = job_scope(name, written, job, &global, defs, &ctx, &mut lists);
@@ -772,6 +811,37 @@ mod tests {
         let ev = evaluate(&files, &Inputs::default());
         // 20 triggers forward 50 names each, and the DAG's leaf reads `V0` once.
         assert_eq!(ev.project.occurrences.len(), 20 * 50 + 1);
+    }
+
+    /// 20 roots that each include one file of 50 jobs (T43 M2: the shared
+    /// include is built once per root).
+    fn shared_include_roots() -> MemFiles {
+        let jobs: String = (0..50)
+            .map(|i| format!("j{i}: {{image: a:$X}}\n"))
+            .collect();
+        let big = format!("variables:\n  X: '1'\n{jobs}");
+        (0..20).fold(MemFiles::new().run("big.yml", &big), |f, r| {
+            f.run(&format!("r{r}.yml"), "include: big.yml\n")
+        })
+    }
+
+    #[test]
+    fn roots_share_include_budget() {
+        // M2 (T43): past the project budget the model stops, every use is
+        // skipped with the limit text and every definition is blocked.
+        let files = shared_include_roots();
+        let ev = evaluate_within(&files, &Inputs::default(), 10_000);
+        assert!(ev.over);
+        assert!(ev.roots.len() < 20, "{}", ev.roots.len());
+        assert!(!ev.project.uses.is_empty());
+        for u in &ev.project.uses {
+            let reason = u.value.as_ref().err().map(|f| f.reason.text.as_str());
+            assert_eq!(reason, Some(budget::OVER));
+        }
+        let blocked: BTreeSet<_> = ev.project.occurrences.iter().map(|o| o.def).collect();
+        assert!(ev.project.defs.iter().all(|d| blocked.contains(&d.id)));
+        let whole = evaluate(&files, &Inputs::default());
+        assert!(!whole.over && whole.roots.len() == 20);
     }
 
     #[test]

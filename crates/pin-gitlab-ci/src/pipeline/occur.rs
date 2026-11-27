@@ -74,6 +74,12 @@ impl Scan {
         }
     }
 
+    /// Stops the scan: the project budget ran out (M2, T43), and `close`
+    /// blocks every definition.
+    pub(super) fn halt(&mut self) {
+        self.cut = true;
+    }
+
     /// One unit of work: a test-budget tick and a step of the cap (D366);
     /// `false` once the cap is reached, and the caller stops.
     fn tick(&mut self) -> bool {

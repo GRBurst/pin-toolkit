@@ -1,0 +1,71 @@
+//! The work budget of one project evaluation (T43 M2, D366 amended): the map
+//! entries built or copied, the scope bindings and the uses all spend units,
+//! at most [`MAX_UNITS`]. Past it the loops stop and `evaluate` fails safe:
+//! every use is skipped with [`OVER`] and every definition is blocked.
+//!
+//! The meter is per thread and lives as long as its [`Meter`]: map entries are
+//! built deep inside value merges, and a parameter through every merge and
+//! walk would change every signature for one counter. Outside an evaluation
+//! nothing is metered.
+
+use std::cell::Cell;
+
+/// The units one project evaluation may spend.
+pub(crate) const MAX_UNITS: usize = 4_000_000;
+
+/// The reason of every use once the budget is exceeded.
+pub(crate) const OVER: &str = "the project model exceeds its limit";
+
+// (spent, cap) of the running evaluation.
+thread_local!(static METER: Cell<Option<(usize, usize)>> = const { Cell::new(None) });
+
+/// Meters this thread until dropped; the previous meter comes back then.
+pub(crate) struct Meter {
+    prev: Option<(usize, usize)>,
+}
+
+impl Meter {
+    pub(crate) fn start(cap: usize) -> Meter {
+        let prev = METER.with(|m| m.replace(Some((0, cap))));
+        Meter { prev }
+    }
+}
+
+impl Drop for Meter {
+    fn drop(&mut self) {
+        METER.with(|m| m.set(self.prev));
+    }
+}
+
+/// Spends `n` units; `false` once the budget is exceeded.
+pub(crate) fn spend(n: usize) -> bool {
+    METER.with(|m| match m.get() {
+        None => true,
+        Some((spent, cap)) => {
+            let spent = spent.saturating_add(n);
+            m.set(Some((spent, cap)));
+            spent <= cap
+        }
+    })
+}
+
+/// The budget is exceeded: the caller stops its work.
+pub(crate) fn over() -> bool {
+    !spend(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meter_counts_until_dropped() {
+        assert!(spend(usize::MAX), "unmetered");
+        {
+            let _m = Meter::start(3);
+            assert!(spend(2) && spend(1) && !over());
+            assert!(!spend(1) && over());
+        }
+        assert!(!over(), "the meter ends with its guard");
+    }
+}

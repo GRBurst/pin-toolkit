@@ -8,6 +8,8 @@ use pin_core::report::ReasonClass;
 use pin_core::text::LineIndex;
 use pin_core::yaml::{Doc, PathSeg, ScalarRef, Style, Tree};
 
+use super::budget;
+
 impl Scalar {
     /// A plain `false`, `no` or `off` in any case: YAML 1.1 false, as Psych
     /// reads it (L2, [G6]).
@@ -46,10 +48,19 @@ pub(crate) struct Scalar {
 /// An ordered mapping with unique keys (D299: a duplicate keeps its first
 /// position and takes the last value), indexed by key (T43 M2: a lookup does
 /// not scan every key).
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Map {
     entries: Vec<(String, Value)>,
     index: HashMap<String, usize>,
+}
+
+/// A copy spends one unit per entry (M2, T43).
+impl Clone for Map {
+    fn clone(&self) -> Self {
+        budget::spend(self.entries.len());
+        let (entries, index) = (self.entries.clone(), self.index.clone());
+        Map { entries, index }
+    }
 }
 
 impl Map {
@@ -63,6 +74,7 @@ impl Map {
     pub(crate) fn insert(&mut self, key: String, value: Value) {
         #[cfg(test)]
         steps::probe();
+        budget::spend(1);
         match self.index.get(&key) {
             Some(&i) => self.entries[i].1 = value,
             None => {
@@ -202,6 +214,8 @@ fn merge_memo(a: &Value, b: &Value, memo: &mut HashMap<(*const Map, *const Map),
     #[cfg(test)]
     steps::tick();
     match (a, b) {
+        // M2 (T43): past the budget the result is discarded; stop merging.
+        _ if budget::over() => b.clone(),
         (Value::Map(x), Value::Map(y)) => {
             let key = (Rc::as_ptr(x), Rc::as_ptr(y));
             if let Some(v) = memo.get(&key) {
@@ -314,6 +328,8 @@ impl Ctx<'_> {
 /// so the caller keeps `<<` as a literal key.
 fn merge_into(m: &mut Map, v: &Value) -> bool {
     match v {
+        // M2 (T43): past the budget the result is discarded; stop merging.
+        Value::Map(_) | Value::Seq(_) if budget::over() => true,
         Value::Map(x) => {
             for (k, w) in x.iter() {
                 m.insert(k.to_string(), w.clone());

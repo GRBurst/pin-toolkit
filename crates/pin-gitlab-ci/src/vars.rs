@@ -10,6 +10,7 @@ use pin_core::report::ReasonClass;
 
 use pin_core::yaml::Style;
 
+use crate::pipeline::budget;
 use crate::pipeline::structure::KEYWORDS;
 #[cfg(test)]
 use crate::pipeline::value::steps;
@@ -198,6 +199,7 @@ impl Vars {
     }
 
     pub(crate) fn insert(&mut self, name: String, binding: Binding) {
+        budget::spend(1);
         self.own.insert(name, binding);
     }
 
@@ -652,6 +654,7 @@ pub(crate) fn job_scope(
     let fallback = (global.fallback.iter().filter(|(k, _)| kept(k))).map(|(k, id)| {
         #[cfg(test)]
         steps::tick();
+        budget::spend(1);
         (k.clone(), *id)
     });
     let mut scope = Scope {
