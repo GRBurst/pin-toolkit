@@ -63,6 +63,7 @@ let
   limitBounds = {
     helper-timeout-secs = [ 1 600 ];
     http-timeout-secs = [ 1 3600 ];
+    project-units = [ 100000 20000000 ];
     response-mib = [ 1 4096 ];
     retry-after-max-secs = [ 0 3600 ];
     retry-attempts = [ 1 10 ];

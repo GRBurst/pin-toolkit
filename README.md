@@ -293,6 +293,7 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--tag-list-pages <N>` | max pages per tag list (`limits.tag-list-pages`; default and bounds: [Settings reference](#settings-reference)) |
 | `--tag-list-mib <N>` | max MiB of all pages of one tag list (`limits.tag-list-mib`; default and bounds: [Settings reference](#settings-reference)) |
 | `--response-mib <N>` | max MiB per response body (`limits.response-mib`; default and bounds: [Settings reference](#settings-reference)) |
+| `--project-units <N>` | max work units of one project model (`limits.project-units`; default and bounds: [Settings reference](#settings-reference)). Read by the variable pass (V1d-2b); until then it changes no output |
 | `--only <P,…>` | run only these plugins |
 | `--skip <P,…>` | do not run these plugins |
 | `--pin <[SELECTOR=]STYLE>` | how references are pinned, repeatable: `--pin off` for every reference, or `--pin SELECTOR=STYLE` for the ones a selector matches (e.g. `--pin gitlab-ci:service=off`, `--pin third-party=off`); see [Pinning policy](#pinning-policy) |
@@ -1013,6 +1014,7 @@ gitignore = false        # = --no-gitignore
 tag-list-pages = 1000    # = --tag-list-pages
 tag-list-mib = 64        # = --tag-list-mib
 response-mib = 32        # = --response-mib
+project-units = 2500000  # = --project-units
 
 [hosts."gitlab.example.com"]  # one table per host, a plain host with optional :port
 kind = "gitlab"          # "gitlab" | "helm-repo" | "oci"
@@ -1268,6 +1270,7 @@ repo-remote-reads.deny = []
 limits.tag-list-pages = 1000
 limits.tag-list-mib = 64
 limits.response-mib = 32
+limits.project-units = 2500000
 limits.http-timeout-secs = 30
 limits.helper-timeout-secs = 30
 limits.retry-attempts = 4
@@ -1309,6 +1312,7 @@ R repo file, E environment, C command line.
 | `limits.tag-list-pages` | 1..=100000 | 1000 | G E C | `PIN_TOOLKIT_TAG_LIST_PAGES` | `--tag-list-pages` | last | R |
 | `limits.tag-list-mib` | 1..=4096 | 64 | G E C | `PIN_TOOLKIT_TAG_LIST_MIB` | `--tag-list-mib` | last | R |
 | `limits.response-mib` | 1..=4096 | 32 | G E C | `PIN_TOOLKIT_RESPONSE_MIB` | `--response-mib` | last | R |
+| `limits.project-units` | 100000..=20000000 | 2500000 | G E C | `PIN_TOOLKIT_PROJECT_UNITS` | `--project-units` | last | R |
 | `limits.http-timeout-secs` | 1..=3600 | 30 | G E | `PIN_TOOLKIT_HTTP_TIMEOUT_SECS` | — | last | R |
 | `limits.helper-timeout-secs` | 1..=600 | 30 | G E | `PIN_TOOLKIT_HELPER_TIMEOUT_SECS` | — | last | R |
 | `limits.retry-attempts` | 1..=10 | 4 | G E | `PIN_TOOLKIT_RETRY_ATTEMPTS` | — | last | R |
@@ -1392,8 +1396,9 @@ the project model leniently, as GitLab does). `plugins.gitlab-ci.strict-resoluti
 (global and repository files) sets it for GitLab CI alone: the higher layer
 of the two keys decides, on the same layer the plugin key (so
 `--no-strict-resolution` beats a repository `plugins.gitlab-ci.strict-resolution = true`);
-`config show` lists it while it decides. They are shown and validated;
-until then they change no output.
+`config show` lists it while it decides. `limits.project-units` (global
+file, environment and command line) caps the work units of one project
+model. They are shown and validated; until then they change no output.
 
 #### Merge rules
 
@@ -2093,7 +2098,8 @@ Some bounds are not settings, on purpose:
 - YAML: the tab-retry budget is 64 MiB (a CPU and memory guard against
   hostile input);
 - the maxima `limits.tag-list-pages` 100000, `limits.tag-list-mib` and
-  `limits.response-mib` 4096, and `concurrency` 256 (the bounds of the
+  `limits.response-mib` 4096, `limits.project-units` 20000000, and
+  `concurrency` 256 (the bounds of the
   settings above);
 - the Docker Hub API endpoints are fixed: a trust decision, not tuning.
 

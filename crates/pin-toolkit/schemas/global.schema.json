@@ -313,6 +313,25 @@
           ],
           "x-pin-merge": "last"
         },
+        "project-units": {
+          "default": 2500000,
+          "description": "Max work units of one project model",
+          "format": "uint64",
+          "maximum": 20000000,
+          "minimum": 100000,
+          "type": "integer",
+          "x-pin-class": "resource",
+          "x-pin-env": "PIN_TOOLKIT_PROJECT_UNITS",
+          "x-pin-flags": [
+            "--project-units"
+          ],
+          "x-pin-layers": [
+            "global",
+            "env",
+            "cli"
+          ],
+          "x-pin-merge": "last"
+        },
         "response-mib": {
           "default": 32,
           "description": "Max MiB per response body",

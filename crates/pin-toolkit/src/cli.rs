@@ -163,6 +163,8 @@ pub struct Opts {
     pub tag_list_mib: Option<String>,
     #[arg(long, global = true, value_name = "N")]
     pub response_mib: Option<String>,
+    #[arg(long, global = true, value_name = "N")]
+    pub project_units: Option<String>,
     #[arg(long, global = true, value_delimiter = ',', value_name = "P,…")]
     pub only: Option<Vec<String>>,
     #[arg(long, global = true, value_delimiter = ',', value_name = "P,…")]
@@ -438,6 +440,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         tag_list_pages: int_flag("--tag-list-pages", &o.tag_list_pages)?,
         tag_list_mib: int_flag("--tag-list-mib", &o.tag_list_mib)?,
         response_mib: int_flag("--response-mib", &o.response_mib)?,
+        project_units: int_flag("--project-units", &o.project_units)?,
         gitignore: pair(o.gitignore, o.no_gitignore),
         strict_resolution: pair(o.strict_resolution, o.no_strict_resolution),
         variables: pair(o.variables, o.no_variables),

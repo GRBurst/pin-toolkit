@@ -426,6 +426,11 @@ pub fn render_with(l: &Loaded, primary: &str, origin: bool, extras: &Extras) -> 
     limit!(LIMITS_TAG_LIST_PAGES, lim.tag_list_pages);
     limit!(LIMITS_TAG_LIST_MIB, lim.tag_list_mib);
     limit!(LIMITS_RESPONSE_MIB, lim.response_mib);
+    out.push(
+        name::LIMITS_PROJECT_UNITS,
+        int(e.project_units),
+        at(|x| x.project_units.is_some()),
+    );
     limit!(LIMITS_HTTP_TIMEOUT_SECS, n.http_timeout_secs);
     limit!(LIMITS_HELPER_TIMEOUT_SECS, n.helper_timeout_secs);
     limit!(LIMITS_RETRY_ATTEMPTS, n.retry_attempts);
@@ -704,6 +709,7 @@ mod tests {
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
+                "limits.project-units = 2500000",
                 "limits.http-timeout-secs = 30",
                 "limits.helper-timeout-secs = 30",
                 "limits.retry-attempts = 4",
@@ -775,6 +781,7 @@ mod tests {
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
+                "limits.project-units = 2500000",
                 "limits.http-timeout-secs = 30",
                 "limits.helper-timeout-secs = 30",
                 "limits.retry-attempts = 4",
@@ -1068,6 +1075,7 @@ mod tests {
                 "limits.tag-list-pages = 1000  # default",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 32  # default",
+                "limits.project-units = 2500000  # default",
                 "limits.http-timeout-secs = 30  # default",
                 "limits.helper-timeout-secs = 30  # default",
                 "limits.retry-attempts = 4  # default",
@@ -1247,6 +1255,7 @@ mod tests {
                 "limits.tag-list-pages = 2000  # global",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 16  # env",
+                "limits.project-units = 2500000  # default",
                 "limits.http-timeout-secs = 30  # default",
                 "limits.helper-timeout-secs = 30  # default",
                 "limits.retry-attempts = 4  # default",

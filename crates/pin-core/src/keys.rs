@@ -18,6 +18,13 @@ pub const DEFAULT_TAG_LIST_MIB: u32 = 64;
 pub const DEFAULT_RESPONSE_MIB: u32 = 32;
 /// The largest `limits.tag-list-mib` and `limits.response-mib`.
 pub const MAX_LIMIT_MIB: u32 = 4096;
+/// The default `limits.project-units` (D387): the work units of one
+/// project model (V1d2a.T24 sets it from its measurement).
+pub const DEFAULT_PROJECT_UNITS: usize = 2_500_000;
+/// The smallest `limits.project-units` (§L L2).
+pub const MIN_PROJECT_UNITS: usize = 100_000;
+/// The largest `limits.project-units` (§L L2: ≈ 1.1 GB at 55 bytes a unit).
+pub const MAX_PROJECT_UNITS: usize = 20_000_000;
 /// The primary GitLab host when nothing names one.
 pub const DEFAULT_GITLAB_HOST: &str = "gitlab.com";
 /// The default `limits.http-timeout-secs` (per request).
@@ -183,6 +190,7 @@ pub mod name {
     pub const LIMITS_TAG_LIST_PAGES: &str = "limits.tag-list-pages";
     pub const LIMITS_TAG_LIST_MIB: &str = "limits.tag-list-mib";
     pub const LIMITS_RESPONSE_MIB: &str = "limits.response-mib";
+    pub const LIMITS_PROJECT_UNITS: &str = "limits.project-units";
     pub const LIMITS_HTTP_TIMEOUT_SECS: &str = "limits.http-timeout-secs";
     pub const LIMITS_HELPER_TIMEOUT_SECS: &str = "limits.helper-timeout-secs";
     pub const LIMITS_RETRY_ATTEMPTS: &str = "limits.retry-attempts";
@@ -441,6 +449,16 @@ pub static KEYS: &[Key] = &[
     )
     .env("PIN_TOOLKIT_RESPONSE_MIB")
     .flags(&["--response-mib"])
+    .class(Class::Resource),
+    Key::new(
+        name::LIMITS_PROJECT_UNITS,
+        int(MIN_PROJECT_UNITS as u64, MAX_PROJECT_UNITS as u64),
+        Dflt::Int(DEFAULT_PROJECT_UNITS as u64),
+        GEC,
+        "Max work units of one project model",
+    )
+    .env("PIN_TOOLKIT_PROJECT_UNITS")
+    .flags(&["--project-units"])
     .class(Class::Resource),
     limit(
         name::LIMITS_HTTP_TIMEOUT_SECS,
@@ -1038,6 +1056,7 @@ mod tests {
         "limits.tag-list-pages",
         "limits.tag-list-mib",
         "limits.response-mib",
+        "limits.project-units",
         "limits.http-timeout-secs",
         "limits.helper-timeout-secs",
         "limits.retry-attempts",
@@ -1151,10 +1170,12 @@ mod tests {
             "PIN_TOOLKIT_VARIABLES",
             // D349 (V1d2a.T15).
             "PIN_TOOLKIT_STRICT_RESOLUTION",
+            // D387 (V1d2a.T17).
+            "PIN_TOOLKIT_PROJECT_UNITS",
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 35);
+        assert_eq!(want.len(), 36);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 

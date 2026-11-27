@@ -114,6 +114,9 @@ pub struct Layer {
     pub tag_list_pages: Option<u32>,
     pub tag_list_mib: Option<u32>,
     pub response_mib: Option<u32>,
+    /// `limits.project-units` (D387; global file, env, CLI): the work units
+    /// of one project model.
+    pub project_units: Option<u32>,
     /// `[limits]` network knobs (O5, D110; global file and env only):
     /// see [`NetSettings`].
     pub http_timeout_secs: Option<u32>,
@@ -266,6 +269,9 @@ pub struct Effective {
     pub concurrency: usize,
     /// The resource caps of the resolvers (`[limits]`).
     pub limits: Limits,
+    /// `limits.project-units` (D387): the work units of one project model;
+    /// read by the variable pass (V1d-2b, `ProjectEnv.units`).
+    pub project_units: usize,
     /// The network knobs (`[limits]`, O5).
     pub net: NetSettings,
     /// Honour `.gitignore` and git's excludes (default true).
@@ -358,6 +364,9 @@ impl Effective {
                     response_mib: acc.response_mib.unwrap_or(d.response_mib),
                 }
             },
+            project_units: acc
+                .project_units
+                .map_or(keys::DEFAULT_PROJECT_UNITS, |n| n as usize),
             net: {
                 let d = NetSettings::default();
                 let or = |v: Option<u32>, d: u64| v.map_or(d, u64::from);
@@ -618,6 +627,7 @@ impl Layer {
         over(&mut self.tag_list_pages, &h.tag_list_pages);
         over(&mut self.tag_list_mib, &h.tag_list_mib);
         over(&mut self.response_mib, &h.response_mib);
+        over(&mut self.project_units, &h.project_units);
         over(&mut self.http_timeout_secs, &h.http_timeout_secs);
         over(&mut self.helper_timeout_secs, &h.helper_timeout_secs);
         over(&mut self.retry_attempts, &h.retry_attempts);
@@ -1817,6 +1827,15 @@ mod tests {
                 },
             },
             Field {
+                name: keys::name::LIMITS_PROJECT_UNITS,
+                set: |l, k| l.project_units = Some(200_000 + k as u32),
+                get: |e| e.project_units.to_string(),
+                want: |k| {
+                    k.map_or(keys::DEFAULT_PROJECT_UNITS, |k| 200_000 + k)
+                        .to_string()
+                },
+            },
+            Field {
                 name: keys::name::WALK_GITIGNORE,
                 set: |l, k| l.gitignore = Some(b(k)),
                 get: |e| e.gitignore.to_string(),
@@ -2266,6 +2285,7 @@ mod tests {
             ("limits.tag-list-pages", Last),
             ("limits.tag-list-mib", Last),
             ("limits.response-mib", Last),
+            ("limits.project-units", Last),
             ("limits.http-timeout-secs", Last),
             ("limits.helper-timeout-secs", Last),
             ("limits.retry-attempts", Last),

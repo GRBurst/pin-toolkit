@@ -233,6 +233,7 @@ async fn config_show_prints_defaults() {
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
          limits.response-mib = 32\n\
+         limits.project-units = 2500000\n\
          limits.http-timeout-secs = 30\n\
          limits.helper-timeout-secs = 30\n\
          limits.retry-attempts = 4\n\
@@ -312,6 +313,7 @@ async fn config_show_prints_global_and_repo_values() {
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
          limits.response-mib = 32\n\
+         limits.project-units = 2500000\n\
          limits.http-timeout-secs = 30\n\
          limits.helper-timeout-secs = 30\n\
          limits.retry-attempts = 4\n\
@@ -593,7 +595,7 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..40],
+        lines[..41],
         [
             "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
             "# config.repo-file = \".pin-toolkit.toml\"  # repo",
@@ -627,6 +629,7 @@ async fn config_show_origin_global_repo_env_cli() {
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
             "limits.response-mib = 32  # default",
+            "limits.project-units = 2500000  # default",
             "limits.http-timeout-secs = 30  # default",
             "limits.helper-timeout-secs = 30  # default",
             "limits.retry-attempts = 4  # default",
@@ -699,7 +702,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[3..32],
+        lines[3..33],
         [
             "pin.style = \"digest\"  # default",
             "pin.update = true  # cli",
@@ -730,6 +733,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
             "limits.response-mib = 32  # default",
+            "limits.project-units = 2500000  # default",
         ],
         "{}",
         out.stdout

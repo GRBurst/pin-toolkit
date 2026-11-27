@@ -155,6 +155,82 @@ async fn bad_limit_values_exit_2() {
     );
 }
 
+/// V1d2a.T17 (D387, §L L2): `limits.project-units` is checked against
+/// `[100 000, 20 000 000]` in the global file, the env and on the command
+/// line (exit 2, the layer named); both bounds are accepted.
+#[tokio::test]
+async fn project_units_bounds_checked() {
+    let root = repo("project-units-bounds");
+    let range = "expected an integer from 100000 to 20000000";
+    let global = |v: &str| format!("version = 1\n[limits]\nproject-units = {v}\n");
+    for v in ["0", "99999", "20000001"] {
+        write(&root, "xdg/pin-toolkit/config.toml", &global(v));
+        let out = show(&root, &[], &[]).await;
+        assert_eq!(out.code, 2, "global {v}");
+        let msg = format!("limits.project-units: {range}");
+        assert!(out.stderr.contains(&msg), "global {v}: {}", out.stderr);
+        write(&root, "xdg/pin-toolkit/config.toml", "version = 1\n");
+        let out = show(&root, &[], &[("PIN_TOOLKIT_PROJECT_UNITS", v)]).await;
+        assert_eq!(out.code, 2, "env {v}");
+        let msg = format!("PIN_TOOLKIT_PROJECT_UNITS: {range}");
+        assert!(out.stderr.contains(&msg), "env {v}: {}", out.stderr);
+        let out = show(&root, &["--project-units", v], &[]).await;
+        assert_eq!(out.code, 2, "cli {v}");
+        let msg = format!("--project-units: {range}");
+        assert!(out.stderr.contains(&msg), "cli {v}: {}", out.stderr);
+    }
+    for v in ["100000", "20000000"] {
+        write(&root, "xdg/pin-toolkit/config.toml", &global(v));
+        let out = show(&root, &[], &[]).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "global {v}");
+        let want = format!("limits.project-units = {v}  # global");
+        assert_eq!(line(&out, "limits.project-units"), want);
+    }
+}
+
+/// V1d2a.T17: a repository file may not set `limits.project-units` (the
+/// existing global-only error).
+#[tokio::test]
+async fn project_units_global_only() {
+    let root = repo("project-units-repo-file");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[limits]\nproject-units = 200000\n",
+    );
+    let out = run_in(&root, &["pin-toolkit", "config", "show"], &[]).await;
+    assert_eq!(out.code, 2);
+    assert_eq!(
+        out.stderr.trim_end(),
+        "pin-toolkit: .pin-toolkit.toml: `limits` is a global-only key; it is not allowed in a repository config"
+    );
+}
+
+/// V1d2a.T17 (§D.1a): `config show` lists `limits.project-units` after
+/// `limits.response-mib`: the default, then global < env < CLI.
+#[tokio::test]
+async fn config_show_project_units() {
+    let root = repo("project-units-show");
+    let key = "limits.project-units";
+    let out = show(&root, &[], &[]).await;
+    assert_eq!(line(&out, key), "limits.project-units = 2500000  # default");
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    let at = |k: &str| lines.iter().position(|l| l.starts_with(&format!("{k} = ")));
+    assert_eq!(at(key), at("limits.response-mib").map(|i| i + 1));
+    write(
+        &root,
+        "xdg/pin-toolkit/config.toml",
+        "version = 1\n[limits]\nproject-units = 300000\n",
+    );
+    let out = show(&root, &[], &[]).await;
+    assert_eq!(line(&out, key), "limits.project-units = 300000  # global");
+    let env = [("PIN_TOOLKIT_PROJECT_UNITS", "400000")];
+    let out = show(&root, &[], &env).await;
+    assert_eq!(line(&out, key), "limits.project-units = 400000  # env");
+    let out = show(&root, &["--project-units", "500000"], &env).await;
+    assert_eq!(line(&out, key), "limits.project-units = 500000  # cli");
+}
+
 /// A registry with three tag-list pages (`n=1000`, then `last=p2`, then
 /// `last=p3`, which names no next page) answering `docker.io`.
 #[cfg(feature = "gitlab-ci")]

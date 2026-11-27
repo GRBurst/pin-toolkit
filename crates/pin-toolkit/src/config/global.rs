@@ -253,6 +253,7 @@ struct LimitsTable {
     tag_list_pages: Option<u64>,
     tag_list_mib: Option<u64>,
     response_mib: Option<u64>,
+    project_units: Option<u64>,
     http_timeout_secs: Option<u64>,
     helper_timeout_secs: Option<u64>,
     retry_attempts: Option<u64>,
@@ -269,8 +270,8 @@ pub struct WalkTable {
     pub gitignore: Option<bool>,
 }
 
-/// A `[limits]` network knob (O5): within the registry bounds of key
-/// `key`, as `u32` (every knob's maximum fits).
+/// A `[limits]` network knob (O5) or `project-units` (D387): within the
+/// registry bounds of key `key`, as `u32` (every such maximum fits).
 fn knob(key: &str, v: Option<u64>) -> Result<Option<u32>, String> {
     let Some(Kind::Int { min, max }) = keys::get(key).map(|k| k.kind) else {
         unreachable!("{key} is a registered integer key");
@@ -457,6 +458,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         tag_list_pages: check("tag-list-pages", limits.tag_list_pages, MAX_TAG_LIST_PAGES)?,
         tag_list_mib: check("tag-list-mib", limits.tag_list_mib, MAX_LIMIT_MIB)?,
         response_mib: check("response-mib", limits.response_mib, MAX_LIMIT_MIB)?,
+        project_units: knob(name::LIMITS_PROJECT_UNITS, limits.project_units)?,
         http_timeout_secs: knob(name::LIMITS_HTTP_TIMEOUT_SECS, limits.http_timeout_secs)?,
         helper_timeout_secs: knob(name::LIMITS_HELPER_TIMEOUT_SECS, limits.helper_timeout_secs)?,
         retry_attempts: knob(name::LIMITS_RETRY_ATTEMPTS, limits.retry_attempts)?,

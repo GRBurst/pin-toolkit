@@ -58,6 +58,7 @@ pub const CONCURRENCY: &str = env_of(name::CONCURRENCY);
 pub const TAG_LIST_PAGES: &str = env_of(name::LIMITS_TAG_LIST_PAGES);
 pub const TAG_LIST_MIB: &str = env_of(name::LIMITS_TAG_LIST_MIB);
 pub const RESPONSE_MIB: &str = env_of(name::LIMITS_RESPONSE_MIB);
+pub const PROJECT_UNITS: &str = env_of(name::LIMITS_PROJECT_UNITS);
 pub const HTTP_TIMEOUT_SECS: &str = env_of(name::LIMITS_HTTP_TIMEOUT_SECS);
 pub const HELPER_TIMEOUT_SECS: &str = env_of(name::LIMITS_HELPER_TIMEOUT_SECS);
 pub const RETRY_ATTEMPTS: &str = env_of(name::LIMITS_RETRY_ATTEMPTS);
@@ -208,6 +209,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         tag_list_pages: int(vars, TAG_LIST_PAGES)?,
         tag_list_mib: int(vars, TAG_LIST_MIB)?,
         response_mib: int(vars, RESPONSE_MIB)?,
+        project_units: int(vars, PROJECT_UNITS)?,
         http_timeout_secs: int(vars, HTTP_TIMEOUT_SECS)?,
         helper_timeout_secs: int(vars, HELPER_TIMEOUT_SECS)?,
         retry_attempts: int(vars, RETRY_ATTEMPTS)?,
