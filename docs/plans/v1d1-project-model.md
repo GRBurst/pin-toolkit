@@ -62,7 +62,7 @@ Acceptance:
 
 ### Lane 0 — plan review, scaffold, contract (serial, first, on `v1d`)
 
-- [ ] V1d1.T0: PLAN REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). A fresh reviewer reads this plan and `docs/plans/v1d-outline.md` against V §5.2–§5.6, §6.3, §6.7, §6.8, §10, §15, §15.1 row 10, main spec §14.1 V1a/V1b/V1c close-outs and D283–D346. It checks:
+- [x] V1d1.T0: PLAN REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). A fresh reviewer reads this plan and `docs/plans/v1d-outline.md` against V §5.2–§5.6, §6.3, §6.7, §6.8, §10, §15, §15.1 row 10, main spec §14.1 V1a/V1b/V1c close-outs and D283–D346. It checks:
   - every carry-over of §14.1 and of the V1c handoff notes has one home (this plan's §D.3 or the outline), and nothing is dropped;
   - every scenario/row assigned to V1d-1 maps to one §E check with a planted violation;
   - zero drift holds by construction (RUN0 fence, no snapshot change);
