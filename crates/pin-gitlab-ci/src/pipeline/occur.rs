@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;
 use std::rc::Rc;
 
-use pin_core::origin::{DefId, Definition, FileId, Occurrence, Site, Use};
+use pin_core::origin::{Composed, DefId, Definition, FileId, Occurrence, Site, Use};
 
 use super::entries::{EntryUse, entry_uses};
 use super::structure::{KEYWORDS, forwards_variables, jobs};
@@ -323,6 +323,7 @@ fn item(pos: Pos) -> Pos {
 /// `extends`; conditional values (`rules`, `parallel`, `services`) included.
 pub(super) fn scan(
     built: &Built,
+    uses: &[Use<Target>],
     explicit: &BTreeSet<(FileId, usize)>,
     scope: &mut dyn FnMut(Option<&str>) -> Rc<Scope>,
     defs: &Defs,
@@ -364,6 +365,7 @@ pub(super) fn scan(
     }
     let shared = Shared::new(built, &configs, &mut lists, out);
     shared.bind(&global, None, out);
+    let unmatched = Unmatched::new(built, uses, &global);
     // H-2 (T45): a replaced value is read whenever its include's rule does not
     // match: in its job's scope; any other key (a template, `default:`, a
     // legacy key) in the global scope and every job's (review R-1).
@@ -389,6 +391,63 @@ pub(super) fn scan(
             out.bind(&names, &scope, &key);
         }
         shared.bind(&scope, Some(job), out);
+        if let Some(u) = &unmatched {
+            u.job(name, &scope, defs, out);
+        }
+    }
+}
+
+/// R-3 (D383): the pipeline's conditionally included files, by rel, and the
+/// uses of each job. The model merges as if every rule matched; when one does
+/// not, what its file adds to a job is not there and the job reads below it.
+struct Unmatched<'a> {
+    rels: HashMap<FileId, &'a str>,
+    uses: HashMap<&'a str, Vec<&'a Use<Target>>>,
+    global: &'a Scope,
+}
+
+impl<'a> Unmatched<'a> {
+    /// `None` without a conditionally included file.
+    fn new(built: &'a Built, all: &'a [Use<Target>], global: &'a Scope) -> Option<Self> {
+        let rels: HashMap<_, _> = (built.models.iter())
+            .filter(|m| built.conditional.contains(&m.id))
+            .map(|m| (m.id, m.rel.as_str()))
+            .collect();
+        let mut uses: HashMap<&str, Vec<&Use<Target>>> = HashMap::new();
+        all.iter()
+            .for_each(|u| uses.entry(&u.context).or_default().push(u));
+        (!rels.is_empty()).then_some(Self { rels, uses, global })
+    }
+
+    /// A use of `job` that reads a definition from a conditionally included
+    /// file reads, when its rule does not match, the definition below it.
+    fn job(&self, job: &str, scope: &Scope, defs: &Defs, out: &mut Scan) {
+        let uses = self.uses.get(format!("job {job}").as_str());
+        for u in uses.into_iter().flatten() {
+            let read = u
+                .value
+                .as_ref()
+                .map_or_else(|f| f.defs.clone(), Composed::defs);
+            for d in read {
+                if !out.tick() {
+                    return;
+                }
+                let Some(rel) = self.rels.get(&defs.value(d).site.file) else {
+                    continue;
+                };
+                if let Some(outer) = self.outer(defs.name(d), scope, defs) {
+                    let what = format!("not overridden when {rel} does not match");
+                    out.emit(outer, &u.at, &what);
+                }
+            }
+        }
+    }
+
+    /// The definition of `name` that `scope`'s job reads without the
+    /// conditionally included files: the global one, when the job inherits it.
+    fn outer(&self, name: &str, scope: &Scope, defs: &Defs) -> Option<DefId> {
+        let d = read_by(self.global, name).filter(|_| scope.vars.keeps(name))?;
+        (!self.rels.contains_key(&defs.value(d).site.file)).then_some(d)
     }
 }
 
@@ -716,7 +775,15 @@ mod tests {
                 None => Rc::clone(&self.global),
                 Some(j) => Rc::clone(&self.jobs[j]),
             };
-            scan(&self.built, &self.explicit, &mut scope, &self.defs, out);
+            let uses = &self.project.uses;
+            scan(
+                &self.built,
+                uses,
+                &self.explicit,
+                &mut scope,
+                &self.defs,
+                out,
+            );
         }
     }
 

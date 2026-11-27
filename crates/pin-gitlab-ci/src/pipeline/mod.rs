@@ -401,7 +401,7 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
             };
             let child =
                 |job: &Map, sc: &Scope| trigger_child(job, sc, &defs, &inputs.computed, files);
-            occur::scan(&built, &explicit, &mut scope, &defs, &mut scan);
+            occur::scan(&built, new, &explicit, &mut scope, &defs, &mut scan);
             occur::forwarding(&built, &mut scope, &child, &mut scan);
         }
     }
@@ -1516,5 +1516,125 @@ mod tests {
         let files = MemFiles::new().run(MAIN, text);
         let ev = evaluate(&files, &Inputs::new(Computed::default()));
         assert!(ev.project.uses.iter().all(|u| !u.explicit));
+    }
+
+    /// R-3 (§G.1): `.gitlab-ci.yml` includes `base.yml` and, when `$X` is
+    /// set, `over.yml` (`rules` off: always).
+    fn r3_files(main: &str, base: &str, over: &str, rules: bool) -> MemFiles {
+        let over_inc = match rules {
+            true => "{local: over.yml, rules: [{if: $X}]}",
+            false => "over.yml",
+        };
+        let main = format!("include: [base.yml, {over_inc}]\n{main}");
+        let files = MemFiles::new().run(MAIN, &main);
+        files.repo("base.yml", base).repo("over.yml", over)
+    }
+
+    /// One group of a definition named `name`: its definition's `f:l`, the
+    /// contexts of its uses and its share outcomes (no policy).
+    type GroupRow = (String, Vec<String>, Vec<pin_core::share::Outcome>);
+
+    /// The groups on definitions named `name` (the model's expectation is the
+    /// share outcome of the definition's group, as in `project_model.rs`).
+    fn shared(files: &MemFiles, name: &str) -> Vec<GroupRow> {
+        use pin_core::share::{Reach, Scene, Seen, check, groups};
+        let p = evaluate(files, &Inputs::default()).project;
+        let seen = vec![Seen::default(); p.uses.len()];
+        let display = |id| (files.file(id)).map_or(String::new(), |f| f.display.clone());
+        let scene = Scene {
+            project: &p,
+            seen: &seen,
+            in_run: &|_| true,
+            display: &display,
+        };
+        let reach = Reach::new(&p);
+        let named = |g: &pin_core::share::Group| {
+            let d = &p.defs[g.def?.0 as usize];
+            let at = format!("{}:{}", display(d.at.file), d.at.line + 1);
+            let contexts = g.uses.iter().map(|&i| p.uses[i].context.clone());
+            let outcomes = check(&scene, &reach, g);
+            (d.name == name).then(|| (at, contexts.collect(), outcomes))
+        };
+        groups(&p, &seen).iter().filter_map(named).collect()
+    }
+
+    /// The group of the definition at `at` (`f:l`).
+    fn group_at(groups: &[GroupRow], at: &str) -> GroupRow {
+        let found = groups.iter().find(|(a, ..)| a == at);
+        found
+            .unwrap_or_else(|| panic!("no group at {at}: {groups:?}"))
+            .clone()
+    }
+
+    /// R-3: the group is not resolvable because `rel`'s rule may not match.
+    fn assert_unmatched_blocks(g: &GroupRow, rel: &str) {
+        use pin_core::share::Outcome;
+        let what = format!("(not overridden when {rel} does not match)");
+        let also = |o: &Outcome| matches!(o, Outcome::AlsoUsed(s) if s.text.ends_with(&what));
+        assert!(g.2.iter().any(also), "{g:?}");
+    }
+
+    /// No group on a definition named `name` is pinned (outcome-free).
+    fn assert_none_pinned(groups: &[GroupRow]) {
+        let pinned: Vec<_> = groups.iter().filter(|g| g.2.is_empty()).collect();
+        assert!(pinned.is_empty(), "{pinned:?}");
+    }
+
+    /// §G.1 P5: `over.yml` adds `TAG` to `job`; when `$X` is unset, `job`
+    /// reads the global `TAG` for `lib`.
+    const P5_MAIN: &str = "variables: {TAG: \"1.0\"}\nother: {image: reg.example.com/app:$TAG}\n";
+    const P5_BASE: &str = "job: {image: reg.example.com/lib:$TAG}\n";
+    const P5_OVER: &str = "job: {variables: {TAG: \"2.0\"}}\n";
+
+    #[test]
+    fn conditional_added_binding_blocks_outer() {
+        let files = r3_files(P5_MAIN, P5_BASE, P5_OVER, true);
+        let tag = shared(&files, "TAG");
+        assert_unmatched_blocks(&group_at(&tag, ".gitlab-ci.yml:2"), "over.yml");
+        assert_none_pinned(&tag);
+        // The binding in the root's own job, not in an include (D383 deviation).
+        let main = format!("{P5_MAIN}{P5_BASE}");
+        let files = r3_files(&main, "x: {script: [x]}\n", P5_OVER, true);
+        let tag = shared(&files, "TAG");
+        assert_unmatched_blocks(&group_at(&tag, ".gitlab-ci.yml:2"), "over.yml");
+    }
+
+    #[test]
+    fn unconditional_added_binding_overrides() {
+        // Guard: V1d-1 behaviour without `rules:`.
+        let files = r3_files(P5_MAIN, P5_BASE, P5_OVER, false);
+        let tag = shared(&files, "TAG");
+        let global = group_at(&tag, ".gitlab-ci.yml:2");
+        assert_eq!(
+            (global.1, global.2),
+            (["job other".to_string()].into(), vec![])
+        );
+        let over = group_at(&tag, "over.yml:1");
+        assert_eq!((over.1, over.2), (["job job".to_string()].into(), vec![]));
+    }
+
+    #[test]
+    fn added_bindings_budget() {
+        // R-3 (§K R3): every job of `base.yml` reads 50 names that `over.yml`
+        // adds to it; each read occurs once at the outer definition.
+        let (jobs, keys) = (2000, 50);
+        let names: Vec<String> = (0..keys).map(|k| format!("V{k}")).collect();
+        let globals: String = names.iter().map(|n| format!("  {n}: g\n")).collect();
+        let reads: String = names.iter().map(|n| format!("${n}")).collect();
+        let added: String = names.iter().map(|n| format!("{n}: a, ")).collect();
+        let base: String = (0..jobs)
+            .map(|j| format!("j{j}: {{image: \"reg.example.com/app:{reads}\"}}\n"))
+            .collect();
+        let over: String = (0..jobs)
+            .map(|j| format!("j{j}: {{variables: {{{added}}}}}\n"))
+            .collect();
+        let files = r3_files(&format!("variables:\n{globals}"), &base, &over, true);
+        // Measured: 930 378 steps, 830 378 of them without the R-3 reads (the
+        // compose and the typed reading of 100 000 names); a pass over every
+        // added name per job is far above.
+        value::steps::budget(10 * (jobs * keys + jobs));
+        let p = evaluate(&files, &Inputs::default()).project;
+        let unmatched = |o: &&pin_core::origin::Occurrence| o.what.starts_with("not overridden");
+        assert_eq!(p.occurrences.iter().filter(unmatched).count(), jobs * keys);
     }
 }

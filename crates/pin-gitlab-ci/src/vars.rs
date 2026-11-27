@@ -191,7 +191,8 @@ impl Vars {
         Rc::make_mut(&mut self.base).append(&mut self.own);
     }
 
-    fn keeps(&self, name: &str) -> bool {
+    /// Whether the scope inherits the global `name` (`inherit:variables`).
+    pub(crate) fn keeps(&self, name: &str) -> bool {
         self.keep.as_ref().is_none_or(|k| k.contains(name))
     }
 
@@ -338,6 +339,11 @@ impl Defs {
     /// The scalar a definition reads.
     pub(crate) fn value(&self, id: DefId) -> &Scalar {
         &self.values[id.0 as usize]
+    }
+
+    /// The name a definition binds.
+    pub(crate) fn name(&self, id: DefId) -> &str {
+        &self.list[id.0 as usize].name
     }
 
     /// Every definition, in id order (D309).
