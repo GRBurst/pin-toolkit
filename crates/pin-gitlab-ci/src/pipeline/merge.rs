@@ -6,7 +6,9 @@ use std::rc::Rc;
 use pin_core::files::ProjectFiles;
 use pin_core::origin::FileId;
 
-use super::include::{Cause, IncTarget, Unfollowable, glob_targets, includes, local_targets};
+use super::include::{
+    Cause, IncTarget, NoMatch, Unfollowable, glob_targets, includes, local_targets,
+};
 use super::load::{FileModel, LoadError, Loader};
 use super::value::{Map, Value, deep_merge};
 use crate::vars::Computed;
@@ -34,11 +36,13 @@ pub(crate) fn merge_pipeline(
     files: &dyn ProjectFiles,
     root: &Rc<FileModel>,
     computed: &Computed,
+    no_match: NoMatch,
 ) -> Pipeline {
     let mut walk = Walk {
         loader,
         files,
         computed,
+        no_match,
         stack: Vec::new(),
         count: 0,
         exhausted: false,
@@ -57,6 +61,7 @@ struct Walk<'a, 'f> {
     loader: &'a mut Loader<'f>,
     files: &'a dyn ProjectFiles,
     computed: &'a Computed,
+    no_match: NoMatch,
     stack: Vec<FileId>,
     count: usize,
     exhausted: bool,
@@ -103,6 +108,8 @@ impl Walk<'_, '_> {
                 }
             };
             match found {
+                // D348, once for the plain and the D335 glob: GitLab includes nothing.
+                Err(Cause::NoMatch) if self.no_match == NoMatch::GitLab => {}
                 Err(cause) => self.broken(&path, cause),
                 Ok(rels) => {
                     let label = |rel: &str| {
@@ -187,7 +194,7 @@ mod tests {
     fn merge(files: &MemFiles, root: &str) -> Pipeline {
         let mut loader = Loader::new(files);
         let root = loader.load(root).expect("root loads");
-        merge_pipeline(&mut loader, files, &root, &Computed::new())
+        merge_pipeline(&mut loader, files, &root, &Computed::new(), NoMatch::Strict)
     }
 
     /// `variables.<name>` of the merged configuration.

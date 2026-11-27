@@ -10,7 +10,7 @@ use pin_core::plugin::ImagePaths;
 use pin_core::policy::{OwnPath, OwnPathInputs, derive_own_path};
 use pin_core::registry_host::HostName;
 use pin_gitlab_ci::discover::{PinTarget, discover, discover_with};
-use pin_gitlab_ci::pipeline::{Evaluated, Inputs, evaluate};
+use pin_gitlab_ci::pipeline::{Evaluated, Inputs, NoMatch, evaluate};
 use pin_gitlab_ci::predefined::{self, Facts};
 use pin_gitlab_ci::vars::Computed;
 
@@ -1735,4 +1735,75 @@ fn orphans_empty_without_orphan_roots() {
         .run(".gitlab-ci.yml", "include: a.yml\n")
         .run("a.yml", "variables:\n  X: a:1\n");
     assert!(eval(&files).project.orphans.is_empty());
+}
+
+/// `Inputs` with the include no-match mode `no_match` (T30, D348).
+fn with_no_match(no_match: NoMatch) -> Inputs {
+    Inputs {
+        no_match,
+        ..Inputs::default()
+    }
+}
+
+/// The two uses of `include_then_uses(entry)` under `no_match`.
+fn no_match_uses(entry: &str, no_match: NoMatch) -> Vec<String> {
+    let files = include_then_uses(entry);
+    render(&files, &evaluate(&files, &with_no_match(no_match)))
+}
+
+/// The plain glob and the map-form `$` glob (D335): the two no-match paths.
+const NO_MATCH_ENTRIES: [(&str, &str); 2] = [
+    ("'ci/*.yml'", "ci/*.yml"),
+    ("[{local: 'ci/$V/*.yml'}]", "ci/$V/*.yml"),
+];
+
+/// T30 (D348): in `GitLab` mode a glob include with no match includes nothing:
+/// the pipeline is complete and its uses compose.
+#[test]
+fn no_match_gitlab_includes_nothing() {
+    for (entry, _) in NO_MATCH_ENTRIES {
+        assert_eq!(
+            no_match_uses(entry, NoMatch::GitLab),
+            lines(&[
+                ".gitlab-ci.yml:5 job build image: ok r.example.com/app:1.2 @ .gitlab-ci.yml:3",
+                ".gitlab-ci.yml:7 job test image: ok r.example.com/test:1.2 @ .gitlab-ci.yml:3",
+            ]),
+            "{entry}"
+        );
+    }
+}
+
+/// Guard (green at RED, D300): `Strict` is the default and keeps the row text.
+#[test]
+fn no_match_strict_default() {
+    assert_eq!(NoMatch::default(), NoMatch::Strict);
+    for (entry, label) in NO_MATCH_ENTRIES {
+        let text = format!("skip (follow) include {label} cannot be followed (no file matches)");
+        let expected = [
+            format!(".gitlab-ci.yml:5 job build image: {text}"),
+            format!(".gitlab-ci.yml:7 job test image: {text}"),
+        ];
+        assert_eq!(no_match_uses(entry, NoMatch::Strict), expected, "{entry}");
+        let files = include_then_uses(entry);
+        assert_eq!(render(&files, &eval(&files)), expected, "{entry}");
+    }
+}
+
+/// Guard (D348): a missing exact `local:` file is an error in both modes; only
+/// the glob's "no match" is lenient.
+#[test]
+fn no_match_gitlab_exact_local_still_fails() {
+    let text = "skip (follow) include ci/missing.yml cannot be followed (not found)";
+    for mode in [NoMatch::Strict, NoMatch::GitLab] {
+        for entry in ["ci/missing.yml", "[{local: ci/missing.yml}]"] {
+            assert_eq!(
+                no_match_uses(entry, mode),
+                [
+                    format!(".gitlab-ci.yml:5 job build image: {text}"),
+                    format!(".gitlab-ci.yml:7 job test image: {text}"),
+                ],
+                "{entry} in {mode:?}"
+            );
+        }
+    }
 }

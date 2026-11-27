@@ -156,6 +156,18 @@ pub(crate) enum Cause {
     External,
 }
 
+/// What a glob include with no match does (owner round 9, D348, §F.10): the
+/// model half of the `strict-resolution` setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoMatch {
+    /// The include cannot be followed: the pipeline is incomplete (D300).
+    #[default]
+    Strict,
+    /// As GitLab: the include adds nothing and the pipeline stays complete.
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
+    GitLab,
+}
+
 /// An include that the pipeline cannot follow: its label and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Unfollowable {

@@ -28,6 +28,7 @@ use crate::vars::{
 };
 use crate::{COMPONENT, INCLUDE};
 use entries::{EntryUse, entry_uses};
+pub use include::NoMatch;
 use include::{normalize, render};
 use load::{FileModel, Loader};
 use merge::merge_pipeline;
@@ -66,6 +67,8 @@ pub struct Inputs {
     pub computed: Computed,
     /// The plugin's `image-paths` (V1c, D334): the own-scope targets they match.
     pub image_paths: ImagePaths,
+    /// What a glob include with no match does (D348); `Strict` by default.
+    pub no_match: NoMatch,
 }
 
 impl Inputs {
@@ -75,6 +78,7 @@ impl Inputs {
         Self {
             computed,
             image_paths: ImagePaths::default(),
+            no_match: NoMatch::Strict,
         }
     }
 }
@@ -119,7 +123,7 @@ fn build(
     inputs: &Inputs,
     root: &Rc<FileModel>,
 ) -> Built {
-    let p = merge_pipeline(loader, files, root, &inputs.computed);
+    let p = merge_pipeline(loader, files, root, &inputs.computed, inputs.no_match);
     let pre = p.config;
     let broken = p.broken.first().map(|u| render(u, &pre));
     // extends, then !reference (the first failure is found before defaults
