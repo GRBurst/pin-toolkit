@@ -13,7 +13,7 @@ use super::structure::{KEYWORDS, forwards_variables, jobs};
 #[cfg(test)]
 use super::value::steps;
 use super::value::{Inherit, Map, Scalar, Value, inherit};
-use super::{Built, Target};
+use super::{Built, Target, budget};
 use crate::vars::{Binding, Defs, Scope, Tok, lex};
 
 /// Where a trigger job's `trigger:` leads (§F.9, D365, D371): the child
@@ -86,7 +86,8 @@ impl Scan {
         #[cfg(test)]
         steps::tick();
         self.steps += 1;
-        self.cut |= self.steps >= self.cap;
+        // M2 (T43): the project budget stops the scan too.
+        self.cut |= self.steps >= self.cap || budget::over();
         !self.cut
     }
 
@@ -94,6 +95,8 @@ impl Scan {
     fn emit(&mut self, def: DefId, at: &Site, what: &str) {
         let key = (def, at.file, at.span.start, what.to_string());
         if self.seen.insert(key) {
+            // M2 (T43): the occurrence and its key each keep `what`.
+            budget::spend(2 * budget::units(what.len()));
             let (at, what) = (at.clone(), what.to_string());
             self.occ.push(Occurrence { def, at, what });
         }
@@ -108,6 +111,11 @@ impl Scan {
             _ => None,
         });
         for f in bound.chain(scope.fallback.values().copied()) {
+            // M2 (T43): each binding visited spends a unit, plain ones too.
+            if !budget::spend(1) {
+                self.cut = true;
+                return;
+            }
             let value = &defs.value(f).value;
             let names = self.names.entry(f).or_insert_with(|| {
                 let var = |t| match t {
@@ -600,6 +608,7 @@ fn job_pos(trigger: bool, key: &str) -> Pos {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::budget;
     use crate::pipeline::load::Loader;
     use crate::pipeline::uses::file_targets;
     use crate::pipeline::value::{alias_dag, steps};
@@ -1148,6 +1157,31 @@ mod tests {
         let vars: String = (0..50).map(|i| format!("  V{i}: x\n")).collect();
         let text = format!("variables:\n{vars}a:\n  script: [echo]\nb:\n  script: [echo]\n");
         assert_eq!(failsafe(&text, 20).0, []);
+    }
+
+    #[test]
+    fn occ_spends_project_units() {
+        // T43 M2: the scan spends the project budget and stops past it: each
+        // binding a scope's reads visit is a unit (plain ones too: 21 scopes ×
+        // 50 globals), and each occurrence spends by its `what` (600 sites).
+        let vars: String = (0..50).map(|i| format!("  V{i}: x\n")).collect();
+        let jobs: String = (0..20)
+            .map(|i| format!("j{i}:\n  script: [echo]\n"))
+            .collect();
+        let many: String = (0..600)
+            .map(|i| format!("j{i}:\n  script: [echo $V]\n"))
+            .collect();
+        let inputs = [
+            format!("variables:\n{vars}{jobs}"),
+            format!("variables:\n  V: x\n{many}"),
+        ];
+        for text in inputs {
+            let s = setup(&text);
+            let _m = budget::Meter::start(1_000);
+            let mut out = Scan::default();
+            s.scan(&mut out);
+            assert!(out.cut, "{}", &text[..40]);
+        }
     }
 
     #[test]
