@@ -164,6 +164,9 @@ pub struct Project<T> {
     pub claimed: BTreeSet<(FileId, usize)>,
     /// The files reached only from Orphan roots (VD61, D375).
     pub orphans: BTreeSet<FileId>,
+    /// The model's work budget ran out (M-3, T45): every use failed with the
+    /// limit text and every definition is blocked.
+    pub exceeded: bool,
 }
 
 impl<T> Default for Project<T> {
@@ -174,6 +177,7 @@ impl<T> Default for Project<T> {
             occurrences: Vec::new(),
             claimed: BTreeSet::new(),
             orphans: BTreeSet::new(),
+            exceeded: false,
         }
     }
 }
@@ -760,6 +764,7 @@ mod tests {
             }],
             claimed: BTreeSet::from([(FileId(0), 3)]),
             orphans: BTreeSet::new(),
+            exceeded: false,
         };
         assert_eq!(p.defs[0].name, "IMG");
         assert_eq!(p.uses[0].target, 7);

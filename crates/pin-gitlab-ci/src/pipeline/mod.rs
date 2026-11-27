@@ -398,6 +398,7 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
     defs.freeze_shadowed(&shadowed);
     // M2 (T43): past the budget, no use is read and every definition is blocked.
     out.over = budget::over();
+    out.project.exceeded = out.over;
     if out.over {
         scan.halt();
     }

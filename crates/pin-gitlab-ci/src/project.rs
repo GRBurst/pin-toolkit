@@ -151,6 +151,7 @@ pub(crate) fn join(
         occurrences: p.occurrences,
         claimed,
         orphans: p.orphans,
+        exceeded: p.exceeded,
     }
 }
 
@@ -649,6 +650,16 @@ mod tests {
             let root = format!("include: big.yml\nk{r}:\n  image: b:$X\n  services: [db:1]\n");
             f.run(&format!("r{r}.yml"), &root)
         })
+    }
+
+    /// M-3 (T45): the project says when its budget ran out, for V1d-2's
+    /// post-check; a project within it does not.
+    #[test]
+    fn project_reports_over() {
+        let files = over_budget_roots();
+        let sel = Selection::from(KindSet::defaults(&KINDS));
+        assert!(project_within(&files, &env(), &sel, 1).exceeded);
+        assert!(!project_within(&files, &env(), &sel, budget::MAX_UNITS).exceeded);
     }
 
     #[test]
