@@ -6,9 +6,13 @@
 //! no plugin is known here.
 #![cfg_attr(not(test), allow(dead_code))] // build-up: V1d2a.T11
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 /// The largest ignore file a walk reads (review M5).
 pub(crate) const IGNORE_MAX: u64 = 1 << 20;
@@ -74,12 +78,145 @@ fn open(path: &Path, follow: bool) -> Result<Option<File>, &'static str> {
     }
 }
 
+/// An ignore file the walk did not read, and why (D381): it counts as absent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NotRead {
+    pub path: PathBuf,
+    pub reason: &'static str,
+}
+
+/// Which ignore files a walk reads (§F.5).
+pub(crate) struct IgnoreOpts {
+    /// The per-directory files: walk `[".ignore", ".gitignore"]`, FsFiles
+    /// `[".gitignore"]`.
+    #[cfg_attr(test, allow(dead_code))] // build-up: V1d2a.T10a
+    pub names: &'static [&'static str],
+}
+
+/// The ignore files of one walk below `root`, each read once (D381).
+pub(crate) struct IgnoreSet {
+    #[cfg_attr(test, allow(dead_code))] // build-up: V1d2a.T10a
+    o: IgnoreOpts,
+    #[cfg_attr(test, allow(dead_code))] // build-up: V1d2a.T10a
+    root: PathBuf,
+    /// Per (directory, name); `None` = absent, refused or unbuildable.
+    files: Memo<(PathBuf, &'static str)>,
+    not_read: Mutex<Vec<NotRead>>,
+}
+
+impl IgnoreSet {
+    pub(crate) fn new(root: &Path, o: IgnoreOpts) -> Self {
+        Self {
+            o,
+            root: root.to_path_buf(),
+            files: Mutex::default(),
+            not_read: Mutex::default(),
+        }
+    }
+
+    /// The files not read, in the order met.
+    pub(crate) fn not_read(&self) -> Vec<NotRead> {
+        lock(&self.not_read).clone()
+    }
+
+    /// The matcher of the ignore file `name` in `dir`, read once.
+    fn matcher(&self, dir: &Path, name: &'static str, follow: bool) -> Option<Arc<Gitignore>> {
+        let mut files = lock(&self.files);
+        let key = (dir.to_path_buf(), name);
+        let built = || self.build(dir, &dir.join(name), follow).map(Arc::new);
+        files.entry(key).or_insert_with(built).clone()
+    }
+
+    /// A matcher rooted at `dir` from the lines of the file `path`, a BOM
+    /// stripped from line 1 (as the crate); `None` when absent or refused.
+    fn build(&self, dir: &Path, path: &Path, follow: bool) -> Option<Gitignore> {
+        let text = read_ignore(path, follow).unwrap_or_else(|reason| {
+            let path = path.to_path_buf();
+            lock(&self.not_read).push(NotRead { path, reason });
+            None
+        })?;
+        let mut builder = GitignoreBuilder::new(dir);
+        let from = Some(path.to_path_buf());
+        for line in text.trim_start_matches('\u{feff}').lines() {
+            let _ = builder.add_line(from.clone(), line);
+        }
+        builder.build().ok()
+    }
+}
+
+/// Matchers built once per key; `None` = absent, refused or unbuildable.
+type Memo<K> = Mutex<HashMap<K, Option<Arc<Gitignore>>>>;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    fn set(root: &Path) -> IgnoreSet {
+        let names = &[".ignore", ".gitignore"];
+        IgnoreSet::new(root, IgnoreOpts { names })
+    }
+
+    fn is_ignored(m: &Option<Arc<Gitignore>>, path: &Path) -> bool {
+        m.as_ref()
+            .is_some_and(|m| m.matched(path, false).is_ignore())
+    }
+
+    fn is_whitelisted(m: &Option<Arc<Gitignore>>, path: &Path) -> bool {
+        m.as_ref()
+            .is_some_and(|m| m.matched(path, false).is_whitelist())
+    }
+
+    #[test]
+    fn dir_matcher_reads_lines() {
+        let dir = scratch("dir-matcher");
+        std::fs::write(dir.join(".gitignore"), "*.yml\n!keep.yml\n").unwrap();
+        let m = set(&dir).matcher(&dir, ".gitignore", false);
+        assert!(is_ignored(&m, &dir.join("a.yml")), "line 1 applies");
+        assert!(is_whitelisted(&m, &dir.join("keep.yml")), "line 2 applies");
+    }
+
+    #[test]
+    fn refused_file_is_absent_and_listed() {
+        let dir = scratch("refused-listed");
+        let path = dir.join(".ignore");
+        let mut huge = b"*.yml\n".to_vec();
+        huge.resize((IGNORE_MAX + 1) as usize, b'#');
+        std::fs::write(&path, huge).unwrap();
+        let s = set(&dir);
+        assert!(s.matcher(&dir, ".ignore", false).is_none(), "absent");
+        let reason = "larger than 1 MiB";
+        assert_eq!(s.not_read(), vec![NotRead { path, reason }]);
+    }
+
+    #[test]
+    fn matcher_memoised_per_dir() {
+        let dir = scratch("memo");
+        std::fs::write(dir.join(".gitignore"), "*.yml\n").unwrap();
+        let s = set(&dir);
+        let first = s.matcher(&dir, ".gitignore", false);
+        let second = s.matcher(&dir, ".gitignore", false);
+        assert!(is_ignored(&first, &dir.join("a.yml")), "read");
+        let same = first.zip(second).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b));
+        assert!(
+            same,
+            "two lookups, one read: the second is the memo's matcher"
+        );
+    }
+
+    #[test]
+    fn bom_and_crlf_stripped() {
+        let dir = scratch("bom-crlf");
+        std::fs::write(dir.join(".gitignore"), "\u{feff}*.yml\r\n!keep.yml\r\n").unwrap();
+        let m = set(&dir).matcher(&dir, ".gitignore", false);
+        assert!(is_ignored(&m, &dir.join("a.yml")), "BOM stripped");
+        assert!(is_whitelisted(&m, &dir.join("keep.yml")), "CR stripped");
+    }
 
     /// A fresh `$CARGO_MANIFEST_DIR/.tmp/ign-<name>-<pid>/` (never /tmp).
     pub(super) fn scratch(name: &str) -> PathBuf {
