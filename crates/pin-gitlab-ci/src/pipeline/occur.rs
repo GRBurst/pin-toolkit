@@ -764,10 +764,19 @@ impl<'a> Unmatched<'a> {
             let reads: Vec<Read> = names.iter().filter(cut).cloned().collect();
             out.bind(&reads, self.global, &what);
         }
-        let Some(Value::Map(default)) = b.cfg.get("default") else {
-            return true;
+        let default = match b.cfg.get("default") {
+            Some(Value::Map(d)) => Some(d),
+            _ => None,
         };
-        for (k, v) in default.iter() {
+        // T3f: a legacy top-level `image`/`services` is a `default:` value
+        // (GitLab's `Entry::Default` inherits it); the other legacy keys
+        // occur in every job's scope already (`Shared::bind`).
+        let legacy = ["image", "services"]
+            .into_iter()
+            .filter(|k| default.is_none_or(|d| d.get(k).is_none()))
+            .filter_map(|k| Some((k, b.cfg.get(k)?)));
+        let own = default.into_iter().flat_map(|d| d.iter());
+        for (k, v) in own.chain(legacy) {
             if job.get(k).is_none() && !takes_default(job, k) {
                 let names = ls.names(v, Pos::Plain, out);
                 out.bind(&names, sc, &what);

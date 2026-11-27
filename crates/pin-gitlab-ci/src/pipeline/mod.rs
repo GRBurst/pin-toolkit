@@ -1791,6 +1791,27 @@ mod tests {
         assert_unmatched_blocks(&group_at(&tag, "base.yml:2"), "over.yml");
     }
 
+    /// T3f (D383): a legacy top-level `image`/`services` is a `default:` value
+    /// (GitLab's `Entry::Default` inherits it from the root); `over.yml`'s
+    /// `inherit:` cuts it off, so unmatched `job` pulls `lib` with its own `TAG`.
+    #[test]
+    fn conditional_added_inherit_cuts_legacy_default() {
+        let over = "job: {inherit: {default: false}}\n";
+        let base = "image: reg.example.com/lib:$TAG\n\
+            job: {variables: {TAG: \"2.0\"}, services: [reg.example.com/app:$TAG]}\n";
+        let tag = shared(&r3_files(R3B_MAIN, base, over, true), "TAG");
+        assert_unmatched_blocks(&group_at(&tag, "base.yml:2"), "over.yml");
+        let base = "services: [reg.example.com/lib:$TAG]\n\
+            job: {variables: {TAG: \"2.0\"}, image: reg.example.com/app:$TAG}\n";
+        let tag = shared(&r3_files(R3B_MAIN, base, over, true), "TAG");
+        assert_unmatched_blocks(&group_at(&tag, "base.yml:2"), "over.yml");
+        // The other legacy keys occur in every job's scope, cut or not.
+        let base = "before_script: [docker pull reg.example.com/lib:$TAG]\n\
+            job: {variables: {TAG: \"2.0\"}, image: reg.example.com/app:$TAG}\n";
+        let tag = shared(&r3_files(R3B_MAIN, base, over, true), "TAG");
+        assert!(!group_at(&tag, "base.yml:2").2.is_empty(), "{tag:?}");
+    }
+
     /// T3d (D379): `over.yml`, conditional inside the unconditional `mid.yml`,
     /// replaces `base.yml`'s `IMAGE`, merged a level higher; unmatched,
     /// `build` pulls `app:$VERSION`, which `VERSION`'s pin (app-arm) breaks.
