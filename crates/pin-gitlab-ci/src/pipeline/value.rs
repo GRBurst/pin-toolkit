@@ -44,28 +44,42 @@ pub(crate) struct Scalar {
 }
 
 /// An ordered mapping with unique keys (D299: a duplicate keeps its first
-/// position and takes the last value).
+/// position and takes the last value), indexed by key (T43 M2: a lookup does
+/// not scan every key).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Map {
     entries: Vec<(String, Value)>,
+    index: HashMap<String, usize>,
 }
 
 impl Map {
     pub(crate) fn get(&self, key: &str) -> Option<&Value> {
-        self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        #[cfg(test)]
+        steps::probe();
+        self.index.get(key).map(|&i| &self.entries[i].1)
     }
 
     /// Overwrites the value in place, or appends a new key.
     pub(crate) fn insert(&mut self, key: String, value: Value) {
-        match self.entries.iter_mut().find(|(k, _)| *k == key) {
-            Some(slot) => slot.1 = value,
-            None => self.entries.push((key, value)),
+        #[cfg(test)]
+        steps::probe();
+        match self.index.get(&key) {
+            Some(&i) => self.entries[i].1 = value,
+            None => {
+                self.index.insert(key.clone(), self.entries.len());
+                self.entries.push((key, value));
+            }
         }
     }
 
     pub(crate) fn remove(&mut self, key: &str) -> Option<Value> {
-        let i = self.entries.iter().position(|(k, _)| k == key)?;
-        Some(self.entries.remove(i).1)
+        let i = self.index.remove(key)?;
+        let (_, v) = self.entries.remove(i);
+        self.index
+            .values_mut()
+            .filter(|j| **j > i)
+            .for_each(|j| *j -= 1);
+        Some(v)
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
@@ -124,20 +138,17 @@ pub(crate) mod steps {
 
     thread_local!(static PROBES: Cell<usize> = const { Cell::new(usize::MAX) });
 
-    /// Allows `n` more token probes on this thread (the `comment_ok` rule,
-    /// T43 M2), counted apart from the walks' steps.
+    /// Allows `n` more probes on this thread: token spans (the `comment_ok`
+    /// rule) and map entries (T43 M2), counted apart from the walks' steps.
     pub(crate) fn probes(n: usize) {
         PROBES.with(|c| c.set(n));
     }
 
-    /// One probe of a token span.
+    /// One probe of a token span or a map entry.
     pub(crate) fn probe() {
         PROBES.with(|c| {
             let n = c.get();
-            assert!(
-                n > 0,
-                "probe budget exhausted: the token scan is not linear"
-            );
+            assert!(n > 0, "probe budget exhausted: a scan is not linear");
             c.set(n - 1);
         });
     }
@@ -384,6 +395,38 @@ pub(crate) fn scalar(file: FileId, text: &str, s: &ScalarRef, comment_ok: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T43 M2 (review: `.a: &a` with K keys and M jobs `<<: *a` took 21 s at
+    /// K = M = 2000): a map lookup or insert probes one entry, not every key.
+    #[test]
+    fn merge_key_fanout_linear() {
+        let (k, m) = (200, 200);
+        let mut text: String = ".a: &a\n".into();
+        text += &(0..k).map(|i| format!("  k{i}: v\n")).collect::<String>();
+        text += &(0..m)
+            .map(|j| format!("j{j}:\n  <<: *a\n"))
+            .collect::<String>();
+        steps::probes(4 * k * m);
+        let map = parse_map(&text);
+        let Some(Value::Map(job)) = map.get("j199") else {
+            panic!("no job")
+        };
+        assert!(job.get("k199").is_some());
+    }
+
+    /// T43 M2 (review: one `variables:` with 100k keys took 77 s).
+    #[test]
+    fn wide_variables_map_linear() {
+        let n = 20_000;
+        let vars: String = (0..n).map(|i| format!("  V{i}: x\n")).collect();
+        let text = format!("variables:\n{vars}");
+        steps::probes(4 * n);
+        let map = parse_map(&text);
+        let Some(Value::Map(vars)) = map.get("variables") else {
+            panic!("no variables")
+        };
+        assert_eq!(vars.iter().count(), n);
+    }
 
     /// T43 M2 (review: 40k `jI: {image: a:$X}` took 25 s): a scalar's
     /// `comment_ok` does not scan every token of the file, so building the
