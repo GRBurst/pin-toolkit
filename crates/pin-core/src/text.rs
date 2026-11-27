@@ -1,5 +1,7 @@
 //! Line model over a text's bytes.
 
+use std::ops::Range;
+
 /// Byte offsets of every line (0-based): `starts[l]` is the first byte,
 /// `ends[l]` the end of the content — excluding the `"\n"` and one `"\r"`
 /// before it, so CRLF lines end before `\r\n`. A final line without a
@@ -43,6 +45,27 @@ impl LineIndex {
         self.ends.get(line).copied()
     }
 
+    /// For each line, whether its end lies strictly inside one of `spans`
+    /// (a line break inside a multi-line token, where no comment fits). One
+    /// pass over the spans and the lines (T43 M2: no scan per line).
+    pub fn ends_inside(&self, spans: impl IntoIterator<Item = Range<usize>>) -> Vec<bool> {
+        let mut delta = vec![0isize; self.ends.len() + 1];
+        for s in spans {
+            let first = self.ends.partition_point(|&e| e <= s.start);
+            let past = self.ends.partition_point(|&e| e < s.end);
+            if first < past {
+                delta[first] += 1;
+                delta[past] -= 1;
+            }
+        }
+        let mut open = 0;
+        let inside = delta.iter().map(|d| {
+            open += d;
+            open > 0
+        });
+        inside.take(self.ends.len()).collect()
+    }
+
     /// 0-based line containing `byte`; past the last line start → the last
     /// line; 0 for `""`.
     pub fn line_of(&self, byte: usize) -> usize {
@@ -68,6 +91,19 @@ mod tests {
         assert_eq!(ix.line_start(3), None);
         assert_eq!(ix.line_end(3), None);
         assert!(LineIndex::new("").is_empty());
+    }
+
+    #[test]
+    fn ends_inside_marks_breaks_within_spans() {
+        let t = "a: \"x\n  y\n  z\"\nb: c\n";
+        let ix = LineIndex::new(t);
+        let (start, end) = (t.find('"').unwrap(), t.rfind('"').unwrap() + 1);
+        let c = t.rfind('c').unwrap();
+        let inside = ix.ends_inside([start..end, c..c + 1, 0..1]);
+        assert_eq!(inside, [true, true, false, false]);
+        // a span that ends exactly at a line end does not contain it
+        let first = 0..t.find('\n').unwrap();
+        assert_eq!(ix.ends_inside(std::iter::once(first)), [false; 4]);
     }
 
     #[test]

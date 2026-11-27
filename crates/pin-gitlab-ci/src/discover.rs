@@ -271,11 +271,13 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
         },
     )?;
     let lines = LineIndex::new(text);
-    let comment_ok = |line: usize| {
-        lines
-            .line_end(line)
-            .is_none_or(|end| !yaml::inside_token(&nodes, end))
-    };
+    // T43 M2: which line ends lie inside a token, in one pass.
+    let inside = lines.ends_inside(nodes.iter().filter_map(|n| match n {
+        Node::Scalar(s) => Some(s.span.clone()),
+        Node::Alias { span, .. } => Some(span.clone()),
+        Node::Tagged { .. } => None,
+    }));
+    let comment_ok = |line: usize| !inside.get(line).copied().unwrap_or(false);
     let mut out = Vec::new();
     // literal `helm push` destinations of the whole file (D97)
     let mut dests: Vec<(String, String)> = Vec::new();

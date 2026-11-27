@@ -75,18 +75,12 @@ impl Map {
 
 /// The merged value of `docs[index]` of a file (`None` without a root).
 pub(crate) fn file_value(file: FileId, text: &str, docs: &[Doc], index: usize) -> Option<Value> {
-    let mut tokens = Vec::new();
-    for root in docs.iter().filter_map(|d| d.root.as_ref()) {
-        tokens.extend(root.scalars().into_iter().map(|s| s.span.clone()));
-        tokens.extend(root.aliases().into_iter().map(|(_, span)| span));
-    }
     let doc = docs.get(index)?;
     let mut cx = Ctx {
         file,
         text,
         doc,
-        lines: LineIndex::new(text),
-        tokens,
+        inside: ends_inside(text, docs),
         memo: HashMap::new(),
         busy: Vec::new(),
     };
@@ -126,6 +120,26 @@ pub(crate) mod steps {
     /// Allows `n` more steps on this thread.
     pub(crate) fn budget(n: usize) {
         LEFT.with(|c| c.set(n));
+    }
+
+    thread_local!(static PROBES: Cell<usize> = const { Cell::new(usize::MAX) });
+
+    /// Allows `n` more token probes on this thread (the `comment_ok` rule,
+    /// T43 M2), counted apart from the walks' steps.
+    pub(crate) fn probes(n: usize) {
+        PROBES.with(|c| c.set(n));
+    }
+
+    /// One probe of a token span.
+    pub(crate) fn probe() {
+        PROBES.with(|c| {
+            let n = c.get();
+            assert!(
+                n > 0,
+                "probe budget exhausted: the token scan is not linear"
+            );
+            c.set(n - 1);
+        });
     }
 
     /// One step of a walk.
@@ -198,24 +212,22 @@ fn merge_memo(a: &Value, b: &Value, memo: &mut HashMap<(*const Map, *const Map),
     }
 }
 
-/// The per-file state of a build: the text, its line ends and every scalar
-/// and alias span of the file (discover's `comment_ok` rule, D297), and the
+/// The per-file state of a build: the text, which line ends lie inside a
+/// token (discover's `comment_ok` rule, D297), and the
 /// anchors built so far (VD25: an alias shares its anchor's `Rc`).
 struct Ctx<'a> {
     file: FileId,
     text: &'a str,
     doc: &'a Doc,
-    lines: LineIndex,
-    tokens: Vec<std::ops::Range<usize>>,
+    /// Per line: its end lies inside a multi-line token.
+    inside: Vec<bool>,
     memo: HashMap<usize, Value>,
     busy: Vec<usize>,
 }
 
 impl Ctx<'_> {
     fn comment_ok(&self, line: usize) -> bool {
-        self.lines
-            .line_end(line)
-            .is_none_or(|end| !self.tokens.iter().any(|t| t.start < end && end < t.end))
+        !self.inside.get(line).copied().unwrap_or(false)
     }
 
     fn value(&mut self, t: &Tree) -> Value {
@@ -323,12 +335,7 @@ pub(crate) fn file_scalars<T>(
     docs: &[Doc],
     select: impl Fn(&ScalarRef) -> Option<T>,
 ) -> Vec<(T, Rc<Scalar>)> {
-    let mut tokens = Vec::new();
-    for root in docs.iter().filter_map(|d| d.root.as_ref()) {
-        tokens.extend(root.scalars().into_iter().map(|s| s.span.clone()));
-        tokens.extend(root.aliases().into_iter().map(|(_, span)| span));
-    }
-    let lines = LineIndex::new(text);
+    let inside = ends_inside(text, docs);
     let mut out = Vec::new();
     for root in docs.iter().filter_map(|d| d.root.as_ref()) {
         for s in root.scalars() {
@@ -336,13 +343,24 @@ pub(crate) fn file_scalars<T>(
                 continue;
             }
             let Some(t) = select(s) else { continue };
-            let comment_ok = lines
-                .line_end(s.line)
-                .is_none_or(|end| !tokens.iter().any(|t| t.start < end && end < t.end));
+            let comment_ok = !inside.get(s.line).copied().unwrap_or(false);
             out.push((t, scalar(file, text, s, comment_ok)));
         }
     }
     out
+}
+
+/// Per line of the file: its end lies inside a scalar or alias token of any
+/// document (discover's `comment_ok` rule, D297), found in one pass (T43 M2).
+fn ends_inside(text: &str, docs: &[Doc]) -> Vec<bool> {
+    let mut tokens = Vec::new();
+    for root in docs.iter().filter_map(|d| d.root.as_ref()) {
+        tokens.extend(root.scalars().into_iter().map(|s| s.span.clone()));
+        tokens.extend(root.aliases().into_iter().map(|(_, span)| span));
+    }
+    #[cfg(test)]
+    tokens.iter().for_each(|_| steps::probe());
+    LineIndex::new(text).ends_inside(tokens)
 }
 
 /// The scalar of one value token (`top` is its first mapping key).
@@ -366,6 +384,22 @@ pub(crate) fn scalar(file: FileId, text: &str, s: &ScalarRef, comment_ok: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T43 M2 (review: 40k `jI: {image: a:$X}` took 25 s): a scalar's
+    /// `comment_ok` does not scan every token of the file, so building the
+    /// file and selecting its scalars probes each token a bounded number of
+    /// times.
+    #[test]
+    fn many_image_scalars_linear() {
+        let n = 2_000;
+        let text: String = (0..n).map(|i| format!("j{i}: {{image: a:$X}}\n")).collect();
+        let docs = pin_core::yaml::tree(&text).unwrap();
+        steps::probes(10 * n);
+        assert!(file_value(FileId(0), &text, &docs, 0).is_some());
+        let picked = file_scalars(FileId(0), &text, &docs, |_| Some(()));
+        assert!(picked.len() >= n);
+        assert!(picked.iter().all(|(_, s)| s.site.comment_ok));
+    }
 
     fn scalar_at<'a>(m: &'a Map, path: &[&str]) -> &'a Scalar {
         let (last, init) = path.split_last().unwrap();
