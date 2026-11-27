@@ -19,7 +19,6 @@ use crate::vars::{Binding, Defs, Scope, Tok, lex};
 /// Where a trigger job's `trigger:` leads (§F.9, D365, D371): the child
 /// pipeline read, a child that cannot be read and why, or a downstream
 /// project (not followed in this version).
-#[allow(dead_code)] // build-up: V1d1.T38b (no test uses it before T25)
 pub(super) enum Child {
     Read(String),
     Unread { path: String, cause: String },
@@ -383,6 +382,86 @@ fn include_items(include: &Value) -> Vec<&Map> {
     }
 }
 
+/// The forwarding occurrences of one pipeline (VD19, D365): a trigger job
+/// that forwards its variables reads every definition bound in its scope, at
+/// the site of its `trigger:`; `child` says where the trigger leads.
+pub(super) fn forwarding(
+    built: &Built,
+    scope: &mut dyn FnMut(Option<&str>) -> Rc<Scope>,
+    _defs: &Defs,
+    child: &dyn Fn(&Map, &Scope) -> Child,
+    out: &mut Scan,
+) {
+    // The site of a shared `trigger:` is found once (the node is kept alive).
+    let mut sites: HashMap<*const (), (Value, Option<Site>)> = HashMap::new();
+    for (name, job) in jobs(&built.cfg) {
+        let Some(trigger @ (Value::Map(_) | Value::Scalar(_))) = job.get("trigger") else {
+            continue;
+        };
+        if !forwards(trigger) {
+            continue;
+        }
+        let at = match trigger {
+            Value::Map(m) => sites
+                .entry(Rc::as_ptr(m) as *const ())
+                .or_insert_with(|| {
+                    (
+                        trigger.clone(),
+                        first_scalar(trigger, &mut HashSet::new(), out),
+                    )
+                })
+                .1
+                .clone(),
+            Value::Scalar(s) => Some(s.site.clone()),
+            _ => None,
+        };
+        let Some(at) = at else { continue };
+        let scope = scope(Some(name));
+        let what = match child(job, &scope) {
+            Child::Read(rel) => format!("forwarded to child pipeline {rel}"),
+            Child::Unread { path, cause } => {
+                format!("forwarded to child pipeline {path}, which cannot be read ({cause})")
+            }
+            Child::Downstream(project) => {
+                format!("forwarded to downstream {project} (not followed in this version)")
+            }
+        };
+        for forwarded in scope.vars.keys() {
+            out.tick();
+            if let Some(d) = read_by(&scope, forwarded) {
+                out.emit(d, &at, &what);
+            }
+        }
+    }
+}
+
+/// Whether a trigger forwards the YAML variables (`forward:yaml_variables`,
+/// default on).
+fn forwards(trigger: &Value) -> bool {
+    let Value::Map(t) = trigger else { return true };
+    match t.get("forward") {
+        Some(Value::Map(f)) => {
+            !matches!(f.get("yaml_variables"), Some(Value::Scalar(s)) if s.is_false())
+        }
+        _ => true,
+    }
+}
+
+/// The site of the first non-null scalar of a value (each node once).
+fn first_scalar(v: &Value, seen: &mut HashSet<*const ()>, out: &mut Scan) -> Option<Site> {
+    out.tick();
+    match v {
+        Value::Scalar(s) if !s.null => Some(s.site.clone()),
+        Value::Map(m) if seen.insert(Rc::as_ptr(m) as *const ()) => {
+            m.iter().find_map(|(_, c)| first_scalar(c, seen, out))
+        }
+        Value::Seq(xs) if seen.insert(Rc::as_ptr(xs) as *const ()) => {
+            xs.iter().find_map(|c| first_scalar(c, seen, out))
+        }
+        _ => None,
+    }
+}
+
 /// The scalar occurrences and the VD36 closure over every pipeline (D364):
 /// a definition read outside a pulled reference, or read by nothing, is a
 /// reader of the definitions its value reads.
@@ -584,6 +663,21 @@ mod tests {
         let Setup { defs, project, .. } = s;
         let list = defs.into_list();
         rows_in(&list, &close(&project.uses, out, &list))
+    }
+
+    /// The forwarding occurrences, `child` answering for every trigger job.
+    fn forwarded(
+        text: &str,
+        child: &dyn Fn(&Map, &Scope) -> Child,
+    ) -> Vec<(String, usize, usize, String)> {
+        let s = setup(text);
+        let mut scope = |job: Option<&str>| match job {
+            None => Rc::clone(&s.global),
+            Some(j) => Rc::clone(&s.jobs[j]),
+        };
+        let mut out = Scan::default();
+        forwarding(&s.built, &mut scope, &s.defs, child, &mut out);
+        rows(s, &out)
     }
 
     fn row(name: &str, def: usize, at: usize, what: &str) -> (String, usize, usize, String) {
@@ -886,5 +980,76 @@ mod tests {
         let Setup { defs, project, .. } = s;
         let list = defs.into_list();
         assert_eq!(close(&project.uses, out, &list).len(), 1000 + 63);
+    }
+
+    const FWD: &str = "variables:\n  TAG: g\nup:\n  trigger:\n    include: child.yml\n";
+
+    #[test]
+    fn fwd_child_texts() {
+        let read = |_: &Map, _: &Scope| Child::Read("child.yml".to_string());
+        assert_eq!(
+            forwarded(FWD, &read),
+            [row("TAG", 1, 4, "forwarded to child pipeline child.yml")]
+        );
+    }
+
+    #[test]
+    fn fwd_unreadable_child_text() {
+        let unread = |_: &Map, _: &Scope| Child::Unread {
+            path: "gone.yml".to_string(),
+            cause: "no such file".to_string(),
+        };
+        assert_eq!(
+            forwarded(FWD, &unread),
+            [row(
+                "TAG",
+                1,
+                4,
+                "forwarded to child pipeline gone.yml, which cannot be read (no such file)"
+            )]
+        );
+    }
+
+    #[test]
+    fn fwd_downstream_text() {
+        let text = "variables:\n  TAG: g\nup:\n  trigger: group/proj\n";
+        let down = |_: &Map, _: &Scope| Child::Downstream("group/proj".to_string());
+        assert_eq!(
+            forwarded(text, &down),
+            [row(
+                "TAG",
+                1,
+                3,
+                "forwarded to downstream group/proj (not followed in this version)"
+            )]
+        );
+    }
+
+    #[test]
+    fn fwd_off_no_occurrence() {
+        // guard: `forward:yaml_variables: false` forwards nothing.
+        let text = format!("{FWD}    forward:\n      yaml_variables: false\n");
+        let read = |_: &Map, _: &Scope| Child::Read("child.yml".to_string());
+        assert_eq!(forwarded(&text, &read), []);
+    }
+
+    #[test]
+    fn fwd_inherit_false() {
+        // `inherit:variables: false` drops the global variables, not the job's.
+        let text = "variables:\n  TAG: g\nup:\n  inherit:\n    variables: false\n  variables:\n    J: \"1\"\n  trigger:\n    include: child.yml\n";
+        let read = |_: &Map, _: &Scope| Child::Read("child.yml".to_string());
+        assert_eq!(
+            forwarded(text, &read),
+            [row("J", 6, 8, "forwarded to child pipeline child.yml")]
+        );
+    }
+
+    #[test]
+    fn fwd_site_per_trigger() {
+        // each trigger job is reported at its own `trigger:`.
+        let text = "variables:\n  TAG: g\na:\n  trigger: g/a\nb:\n  trigger: g/b\n";
+        let down = |_: &Map, _: &Scope| Child::Downstream("g".to_string());
+        let lines: Vec<usize> = forwarded(text, &down).iter().map(|r| r.2).collect();
+        assert_eq!(lines, [3, 5]);
     }
 }
