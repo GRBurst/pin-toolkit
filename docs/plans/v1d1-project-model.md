@@ -293,7 +293,7 @@ Tests: pipeline unit in `crates/pin-gitlab-ci/tests/pipeline.rs` unless named ot
 
 ### Lane P — plugin glue: facts, parse (`.worktrees/v1d-p`; ∥ C, S, T, O, M)
 
-- [ ] V1d1.T35: `ProjectEnv` → `Facts`, `Inputs` (D319, D334, D339; D350; §F.11). `project.rs`: `pub(crate) fn facts_of(env: &ProjectEnv) -> Facts` (field by field; `gitlab_hosts` in config order), `pub(crate) fn inputs_of(env: &ProjectEnv, sel: &Selection) -> Inputs` (`Inputs::new(predefined::computed(&facts_of(env)))` with `image_paths = sel.image_paths.clone()`).
+- [x] V1d1.T35: `ProjectEnv` → `Facts`, `Inputs` (D319, D334, D339; D350; §F.11). `project.rs`: `pub(crate) fn facts_of(env: &ProjectEnv) -> Facts` (field by field; `gitlab_hosts` in config order), `pub(crate) fn inputs_of(env: &ProjectEnv, sel: &Selection) -> Inputs` (`Inputs::new(predefined::computed(&facts_of(env)))` with `image_paths = sel.image_paths.clone()`).
   RED (unit, `project.rs`): `facts_field_by_field`, `facts_hosts_keep_order` (D339), `inputs_take_image_paths` (D334), `inputs_registry_image` (`env.registry_image = Some(Ok(p))` → `computed` has `CI_REGISTRY_IMAGE = p`). Stub: `Facts::default()`-like values. Planted: hosts sorted → `facts_hosts_keep_order` red. Size ≈ 25.
   files: crates/pin-gitlab-ci/src/project.rs · verify: TG project:: && ZERO · check: `grep -q 'pub(crate) fn facts_of(env: &ProjectEnv) -> Facts' crates/pin-gitlab-ci/src/project.rs` · depends: T4
 
