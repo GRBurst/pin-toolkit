@@ -639,7 +639,7 @@ mod tests {
     }
 
     /// 20 roots, each with a `$` image and a literal service, over one shared
-    /// include of 50 jobs: 10 000 units stop the model before the last root.
+    /// include of 50 jobs: 15 000 units stop the model before the last root.
     fn over_budget_roots() -> MemFiles {
         let jobs: String = (0..50)
             .map(|i| format!("j{i}: {{image: a:$X}}\n"))
@@ -658,7 +658,7 @@ mod tests {
         // reached or not; literal targets stay per-file (legacy resolve).
         let files = over_budget_roots();
         let sel = Selection::from(KindSet::defaults(&KINDS));
-        let p = project_within(&files, &env(), &sel, 10_000);
+        let p = project_within(&files, &env(), &sel, 15_000);
         assert!(p.uses.len() < 20 * 51, "the model stopped early");
         for u in &p.uses {
             let reason = u.value.as_ref().err().map(|f| f.reason.text.as_str());

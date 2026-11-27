@@ -8,6 +8,7 @@ use pin_core::files::ProjectFiles;
 use pin_core::origin::FileId;
 use pin_core::yaml::Doc;
 
+use super::budget;
 use super::include::config_doc;
 use super::value::{Value, file_value};
 
@@ -51,6 +52,10 @@ impl<'f> Loader<'f> {
     pub(crate) fn load(&mut self, rel: &str) -> Result<Rc<FileModel>, LoadError> {
         if let Some(hit) = self.cache.get(rel) {
             return hit.clone();
+        }
+        // M2 (T43): past the budget no file is parsed (nor cached).
+        if budget::over() {
+            return Err(LoadError::Read(budget::OVER.into()));
         }
         let loaded = self.read(rel);
         self.cache.insert(rel.to_owned(), loaded.clone());
@@ -110,6 +115,23 @@ mod tests {
             LoadError::Read("EACCES".into())
         );
         assert!(matches!(l.load("bad.yml"), Err(LoadError::Parse(_))));
+    }
+
+    #[test]
+    fn load_stops_past_budget() {
+        // T43 M2: a parsed file spends by its nodes (a 100-item list is over
+        // 300 units), and past the budget no file is parsed or cached.
+        let items = "a,".repeat(100);
+        let files = MemFiles::new()
+            .run("a.yml", &format!("x: [{items}]\n"))
+            .run("b.yml", "job: {}\n");
+        let mut l = Loader::new(&files);
+        let m = budget::Meter::start(300);
+        assert!(l.load("a.yml").is_ok() && budget::over());
+        let refused = LoadError::Read(budget::OVER.into());
+        assert_eq!(l.load("b.yml").unwrap_err(), refused);
+        drop(m);
+        assert!(l.load("b.yml").is_ok(), "not cached");
     }
 
     #[test]

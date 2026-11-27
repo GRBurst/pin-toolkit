@@ -261,6 +261,7 @@ impl Ctx<'_> {
     }
 
     fn value(&mut self, t: &Tree) -> Value {
+        budget::spend(budget::NODE_UNITS);
         match t {
             Tree::Scalar(s) => {
                 let comment_ok = self.comment_ok(s.line);

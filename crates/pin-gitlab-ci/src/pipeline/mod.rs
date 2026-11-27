@@ -908,7 +908,7 @@ mod tests {
         // M2 (T43): past the project budget the model stops, every use is
         // skipped with the limit text and every definition is blocked.
         let files = shared_include_roots();
-        let ev = evaluate_within(&files, &Inputs::default(), 10_000);
+        let ev = evaluate_within(&files, &Inputs::default(), 15_000);
         assert!(ev.over);
         assert!(ev.roots.len() < 20, "{}", ev.roots.len());
         assert!(!ev.project.uses.is_empty());

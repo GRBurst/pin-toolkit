@@ -13,6 +13,10 @@ use std::cell::Cell;
 /// The units one project evaluation may spend.
 pub(crate) const MAX_UNITS: usize = 4_000_000;
 
+/// The units of one parsed node: the file's tree and the value built from it
+/// keep about 700 bytes per node for the whole evaluation.
+pub(crate) const NODE_UNITS: usize = 4;
+
 /// The text bytes one unit stands for, beyond its entry.
 const BYTES_PER_UNIT: usize = 64;
 
