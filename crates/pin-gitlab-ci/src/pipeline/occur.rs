@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T38b
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry};
+use std::ops::Range;
 use std::rc::Rc;
 
 use pin_core::origin::{DefId, Definition, FileId, Occurrence, Site, Use};
@@ -46,6 +47,8 @@ pub(super) struct Scan {
     seen: HashSet<(DefId, FileId, usize, String)>,
     /// B1–B3 and forwarding: one per unit of work (D366).
     steps: usize,
+    /// D → the variable names in its value, lexed once (B3, review M3).
+    names: HashMap<DefId, Rc<[Range<usize>]>>,
 }
 
 impl Default for Scan {
@@ -57,6 +60,7 @@ impl Default for Scan {
             reads: BTreeMap::new(),
             seen: HashSet::new(),
             steps: 0,
+            names: HashMap::new(),
         }
     }
 }
@@ -91,24 +95,28 @@ impl Scan {
     }
 
     /// B3: what each definition bound in `scope` reads there, once per scope
-    /// (the caller keeps a scope's `Rc` and passes it once).
+    /// (the caller keeps a scope's `Rc` and passes it once): one step per
+    /// name; a value without one costs none (review M3).
     fn reads_in(&mut self, scope: &Scope, defs: &Defs) {
         let bound = scope.vars.values().filter_map(|b| match b {
             Binding::Def(f) => Some(*f),
             _ => None,
         });
         for f in bound.chain(scope.fallback.values().copied()) {
-            if !self.tick() {
-                return;
-            }
-            for tok in lex(&defs.value(f).value, true) {
-                if let Tok::Var { name, .. } = tok {
-                    if !self.tick() {
-                        return;
-                    }
-                    if let Some(d) = read_by(scope, &defs.value(f).value[name]) {
-                        self.reads.entry(f).or_default().insert(d);
-                    }
+            let value = &defs.value(f).value;
+            let names = self.names.entry(f).or_insert_with(|| {
+                let var = |t| match t {
+                    Tok::Var { name, .. } => Some(name),
+                    _ => None,
+                };
+                lex(value, true).into_iter().filter_map(var).collect()
+            });
+            for name in Rc::clone(names).iter() {
+                if !self.tick() {
+                    return;
+                }
+                if let Some(d) = read_by(scope, &value[name.clone()]) {
+                    self.reads.entry(f).or_default().insert(d);
                 }
             }
         }
@@ -1141,9 +1149,9 @@ mod tests {
     fn occ_cap_blocks_every_definition() {
         // D366 B2: past the cap nothing is written: every definition has an
         // occurrence at its own site.
-        let names: String = (0..20).map(|i| format!(" $A{}", i % 3)).collect();
-        let text =
-            format!("variables:\n  A0: x\n  A1: x\n  A2: x\nbuild:\n  script: [echo{names}]\n");
+        // 20 list entries: 20 (name, site) steps (B2).
+        let names: String = (0..20).map(|i| format!("  - echo $A{}\n", i % 3)).collect();
+        let text = format!("variables:\n  A0: x\n  A1: x\n  A2: x\nbuild:\n  script:\n{names}");
         let want = vec![
             ("A0".to_string(), 1),
             ("A1".to_string(), 2),
@@ -1164,6 +1172,15 @@ mod tests {
         let text = format!("variables:\n  D0: x\n{chain}");
         let (stopped, other) = failsafe(&text, 10);
         assert_eq!((stopped.len(), other), (20, 0));
+    }
+
+    #[test]
+    fn occ_cap_skips_plain_bindings() {
+        // B3 (review M3): a binding whose value names no variable costs no
+        // step: 50 plain globals in 3 scopes stay under a cap of 20.
+        let vars: String = (0..50).map(|i| format!("  V{i}: x\n")).collect();
+        let text = format!("variables:\n{vars}a:\n  script: [echo]\nb:\n  script: [echo]\n");
+        assert_eq!(failsafe(&text, 20).0, []);
     }
 
     #[test]
