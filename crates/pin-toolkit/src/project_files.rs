@@ -57,6 +57,9 @@ const CHUNKS: usize = 27;
 pub(crate) struct FsFiles {
     root: PathBuf,
     run: Vec<ProjectFile>,
+    /// rel and id → index in `run` (the first of a repeat, review L3).
+    run_by_rel: HashMap<String, usize>,
+    run_by_id: HashMap<FileId, usize>,
     /// `(dev, ino)` → run file (metadata only, never a read): one physical
     /// file has one id, hard links included (D291, review L4).
     run_inodes: HashMap<(u64, u64), usize>,
@@ -92,9 +95,16 @@ impl FsFiles {
         let run_inodes = run.iter().enumerate().filter_map(inode).collect();
         let after_run = run.iter().map(|f| f.id.0 + 1).max().unwrap_or(0);
         let base = first_free.max(after_run);
+        let (mut run_by_rel, mut run_by_id) = (HashMap::new(), HashMap::new());
+        for (i, f) in run.iter().enumerate() {
+            run_by_rel.entry(f.rel.clone()).or_insert(i);
+            run_by_id.entry(f.id).or_insert(i);
+        }
         Ok(Self {
             root,
             run,
+            run_by_rel,
+            run_by_id,
             run_inodes,
             base,
             reads: Mutex::default(),
@@ -209,8 +219,8 @@ impl ProjectFiles for FsFiles {
     }
 
     fn get(&self, rel: &str) -> Option<&ProjectFile> {
-        if let Some(f) = self.run.iter().find(|f| f.rel == rel) {
-            return Some(f);
+        if let Some(&i) = self.run_by_rel.get(rel) {
+            return self.run.get(i);
         }
         let unclean =
             |seg: &str| matches!(seg, "" | "." | "..") || seg.eq_ignore_ascii_case(".git");
@@ -263,7 +273,7 @@ impl ProjectFiles for FsFiles {
     fn file(&self, id: FileId) -> Option<&ProjectFile> {
         match id.0.checked_sub(self.base) {
             Some(k) => self.arena.get(k as usize),
-            None => self.run.iter().find(|f| f.id == id),
+            None => self.run_by_id.get(&id).and_then(|&i| self.run.get(i)),
         }
     }
 }
@@ -461,6 +471,26 @@ mod tests {
         let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         let f = fs.get("u.yml").expect("an unreadable file is an Err file");
         assert!(f.text.is_err(), "{:?}", f.text);
+    }
+
+    /// Run files are looked up by rel and by id in constant time (review L3).
+    #[test]
+    fn run_file_lookup_is_not_quadratic() {
+        let s = scratch("lookup");
+        let run: Vec<_> = (0..50_000u32)
+            .map(|i| run_file(i, &format!("r{i}.yml"), ""))
+            .collect();
+        let fs = FsFiles::new(&s.0, run, 0).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let found = (0..50_000u32).all(|i| {
+                let by_rel = fs.get(&format!("r{i}.yml")).map(|f| f.id);
+                by_rel == Some(FileId(i)) && fs.file(FileId(i)).map(|f| f.id) == by_rel
+            });
+            tx.send(found)
+        });
+        let done = rx.recv_timeout(std::time::Duration::from_secs(1));
+        assert_eq!(done, Ok(true), "50 000 lookups within 1 s");
     }
 
     /// Two run files with the table's ids and two files read here.
