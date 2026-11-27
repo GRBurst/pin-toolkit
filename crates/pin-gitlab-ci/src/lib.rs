@@ -125,7 +125,7 @@ impl Plugin for GitlabCi {
         project::artifact(p)
     }
 
-    /// One parse per use (VD63, D351): see [`project::parse_use`].
+    /// One parse per use (VD63, D351), in the project model.
     fn parse_use(
         &self,
         u: &Use<PinTarget>,
