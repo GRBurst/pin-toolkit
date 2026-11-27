@@ -5,8 +5,8 @@
 #![cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io;
+use std::fs::{File, Metadata};
+use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -15,6 +15,23 @@ use pin_core::files::{ProjectFile, ProjectFiles};
 use pin_core::origin::FileId;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
+
+/// Reads of non-run files per `FsFiles` (D357).
+const MAX_READ_FILES: usize = 1000;
+/// Bytes of one non-run file.
+const MAX_FILE_BYTES: u64 = 4 << 20;
+
+/// What a hostile repository may make `FsFiles` read (D357).
+#[derive(Clone, Copy)]
+struct Caps {
+    files: usize,
+    bytes: u64,
+}
+
+const CAPS: Caps = Caps {
+    files: MAX_READ_FILES,
+    bytes: MAX_FILE_BYTES,
+};
 
 /// Slots of the arena's first chunk; chunk `i` holds `CHUNK << i` slots.
 const CHUNK: usize = 64;
@@ -35,10 +52,15 @@ pub(crate) struct FsFiles {
     /// rel → arena slot of a file read here.
     cache: Mutex<HashMap<String, usize>>,
     arena: Arena,
+    caps: Caps,
 }
 
 impl FsFiles {
     pub(crate) fn new(root: &Path, run: Vec<ProjectFile>) -> io::Result<Self> {
+        Self::with_caps(root, run, CAPS)
+    }
+
+    fn with_caps(root: &Path, run: Vec<ProjectFile>, caps: Caps) -> io::Result<Self> {
         let root = root.canonicalize()?;
         let canon =
             |(i, f): (usize, &ProjectFile)| Some((root.join(&f.rel).canonicalize().ok()?, i));
@@ -51,6 +73,7 @@ impl FsFiles {
             base,
             cache: Mutex::default(),
             arena: Arena::default(),
+            caps,
         })
     }
 
@@ -68,7 +91,25 @@ impl FsFiles {
                 .map(|d| self.root.join(d).join(".git"))
                 .any(|g| g.symlink_metadata().is_ok())
     }
+
+    /// The text of the checked file `path` within the byte cap; `None` =
+    /// swapped since the check.
+    fn read(&self, path: &Path, meta: &Metadata, display: &str) -> Option<Text> {
+        let bytes = self.caps.bytes;
+        let file = match open_checked(path, (meta.dev(), meta.ino())) {
+            Ok(file) => file?,
+            Err(e) => return Some(Err(e.to_string())),
+        };
+        Some(match read_capped(file, bytes) {
+            Ok(text) => Ok(Arc::from(text)),
+            Err(Capped::Over) => Err(format!("{display} is larger than {}", size(bytes))),
+            Err(Capped::Io(e)) => Err(e.to_string()),
+        })
+    }
 }
+
+/// A file's text or the reason it has none ([`ProjectFile::text`]).
+type Text = Result<Arc<str>, String>;
 
 impl ProjectFiles for FsFiles {
     fn run_files(&self) -> &[ProjectFile] {
@@ -97,14 +138,13 @@ impl ProjectFiles for FsFiles {
             return None;
         }
         let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
-        let text = match open_checked(&path, (meta.dev(), meta.ino())) {
-            Ok(Some(file)) => io::read_to_string(file)
-                .map(Arc::from)
-                .map_err(|e| e.to_string()),
-            Ok(None) => return None,
-            Err(e) => Err(e.to_string()),
-        };
         let k = cache.len();
+        let text = if k < self.caps.files {
+            self.read(&path, &meta, rel)?
+        } else {
+            let files = self.caps.files;
+            Err(format!("more than {files} files read in one project"))
+        };
         let id = FileId(self.base.checked_add(u32::try_from(k).ok()?)?);
         cache.insert(rel.to_owned(), k);
         let file = ProjectFile {
@@ -142,6 +182,33 @@ fn open_checked(path: &Path, expected: (u64, u64)) -> io::Result<Option<File>> {
     };
     let m = file.metadata()?;
     Ok((m.is_file() && (m.dev(), m.ino()) == expected).then_some(file))
+}
+
+/// Why [`read_capped`] gave no text.
+enum Capped {
+    Over,
+    Io(io::Error),
+}
+
+/// The text of `r` when it holds at most `cap` bytes; never reads more than
+/// `cap + 1` bytes, so a huge file is never loaded (review L10).
+fn read_capped(r: impl Read, cap: u64) -> Result<String, Capped> {
+    let mut bytes = Vec::new();
+    let read = r.take(cap.saturating_add(1)).read_to_end(&mut bytes);
+    read.map_err(Capped::Io)?;
+    if bytes.len() as u64 > cap {
+        return Err(Capped::Over);
+    }
+    // std's UTF-8 error, as the pin-core file table reports it.
+    io::read_to_string(bytes.as_slice()).map_err(Capped::Io)
+}
+
+/// `n` bytes in a message: `4 MiB` for whole MiB, else `16 bytes`.
+fn size(n: u64) -> String {
+    match n >> 20 {
+        mib if mib > 0 && n.is_multiple_of(1 << 20) => format!("{mib} MiB"),
+        _ => format!("{n} bytes"),
+    }
 }
 
 /// Append-only storage of the files read here: a stable `&ProjectFile` from
@@ -469,6 +536,64 @@ mod tests {
         std::thread::spawn(move || tx.send(open_checked(&fifo, expected).ok().flatten().is_some()));
         let opened = rx.recv_timeout(std::time::Duration::from_secs(1)).ok();
         assert_eq!(opened, Some(false), "O_NONBLOCK: returned at once, refused");
+    }
+
+    fn err(f: &ProjectFile) -> &str {
+        f.text.as_ref().unwrap_err()
+    }
+
+    const SIXTEEN: &str = "sixteen  bytes.\n";
+
+    #[test]
+    fn fs_read_cap() {
+        let s = scratch("read-cap");
+        for rel in ["a.yml", "c.yml", "d.yml"] {
+            write(&s.0, rel, SIXTEEN);
+        }
+        write(&s.0, "big.yml", "seventeen bytes.\n");
+        let caps = Caps {
+            files: 3,
+            bytes: 16,
+        };
+        let run = vec![run_file(0, "r.yml", "run\n")];
+        let fs = FsFiles::with_caps(&s.0, run, caps).unwrap();
+        assert!(fs.get("r.yml").is_some() && fs.get("no.yml").is_none());
+        assert_eq!(text(fs.get("a.yml").unwrap()), SIXTEEN, "at the byte cap");
+        let big = fs.get("big.yml").unwrap();
+        assert_eq!(err(big), "big.yml is larger than 16 bytes");
+        assert_eq!(text(fs.get("c.yml").unwrap()), SIXTEEN, "the third read");
+        let fourth = fs.get("d.yml").expect("past the cap: Some with Err");
+        assert_eq!(err(fourth), "more than 3 files read in one project");
+        assert_eq!(text(fs.get("a.yml").unwrap()), SIXTEEN, "cached, no read");
+    }
+
+    #[test]
+    fn fs_caps_default() {
+        let s = scratch("caps-default");
+        let caps = FsFiles::new(&s.0, Vec::new()).unwrap().caps;
+        assert_eq!((caps.files, size(caps.bytes)), (1000, "4 MiB".into()));
+    }
+
+    /// A reader that counts the bytes it returns and panics past
+    /// `17 + 8192`, so an unbounded read fails at once instead of looping.
+    struct Counting<R>(R, usize);
+
+    impl<R: Read> Read for Counting<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1 += n;
+            assert!(self.1 <= 17 + 8192, "read past cap");
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_capped_never_reads_past_cap() {
+        let mut r = Counting(io::repeat(b'a'), 0);
+        assert!(matches!(read_capped(&mut r, 16), Err(Capped::Over)));
+        assert!(r.1 <= 17, "returned {} bytes", r.1);
+        let exact = read_capped(&b"sixteen  bytes.\n"[..], 16);
+        assert_eq!(exact.ok().as_deref(), Some(SIXTEEN), "at the cap");
     }
 
     #[test]
