@@ -117,7 +117,7 @@ Acceptance:
   Stub: multi-line plain → `Err(NOT_VERBATIM)`. Planted: block scalars accepted with the insertion at `span.end` → `splice_end_block_refused` red. Size ≈ 20.
   files: crates/pin-core/src/origin.rs · verify: TC splice_end && ZERO · check: `grep -q 'fn splice_end_block_refused' crates/pin-core/src/origin.rs` · depends: T5
 
-- [ ] V1d1.T7: `Use::recorded_tag` (V §5.2 rev. 7 H1, S62; D355). `pub fn recorded_tag<'t>(&self, text: &'t str) -> Option<&'t str>`: the trailing comment of the line holding the end of the use-site token; `Some(word)` iff the comment is `#` + one or more blanks + exactly one word (no blank inside) + optional trailing blanks.
+- [x] V1d1.T7: `Use::recorded_tag` (V §5.2 rev. 7 H1, S62; D355). `pub fn recorded_tag<'t>(&self, text: &'t str) -> Option<&'t str>`: the trailing comment of the line holding the end of the use-site token; `Some(word)` iff the comment is `#` + one or more blanks + exactly one word (no blank inside) + optional trailing blanks.
   RED (unit, `origin.rs`): `recorded_tag_one_word` (`image: a:$T@sha256:… # 2.4.1` → `2.4.1`), `recorded_tag_none_without_comment`, `recorded_tag_none_for_two_words`, `recorded_tag_hash_inside_quotes_ignored` (`"a#b" # 1.0` → `1.0`), `recorded_tag_multiline_token_uses_last_line`, `recorded_tag_none_for_block_scalar` (a block scalar's header comment is not a recorded tag: `splice_end` refuses block scalars, T6).
   Stub: `None`. Planted: take the first word of a two-word comment → `recorded_tag_none_for_two_words` red. Size ≈ 20.
   files: crates/pin-core/src/origin.rs · verify: TC recorded_tag && ZERO · check: `grep -q "pub fn recorded_tag<'t>(&self, text: &'t str)" crates/pin-core/src/origin.rs` · depends: T6

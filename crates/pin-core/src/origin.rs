@@ -396,6 +396,28 @@ impl<T> Use<T> {
     }
 }
 
+impl<T> Use<T> {
+    /// The tag a use site records in its trailing comment (V §5.2 rev. 7 H1,
+    /// S62; D355): the comment of the line that holds the token's end is `#`,
+    /// blanks, one word, blanks. `None` otherwise, and for a block scalar.
+    pub fn recorded_tag<'t>(&self, text: &'t str) -> Option<&'t str> {
+        let end = self.at.span.end;
+        if text.as_bytes().get(self.at.span.start) == Some(&b'|')
+            || text.as_bytes().get(self.at.span.start) == Some(&b'>')
+        {
+            return None;
+        }
+        let line = text.get(end..)?;
+        let line = &line[..line.find(['\n', '\r']).unwrap_or(line.len())];
+        let comment = line.trim_start_matches([' ', '\t']).strip_prefix('#')?;
+        if !comment.starts_with([' ', '\t']) {
+            return None;
+        }
+        let word = comment.trim_matches([' ', '\t']);
+        (!word.is_empty() && !word.contains([' ', '\t'])).then_some(word)
+    }
+}
+
 /// Byte offset of the closing quote of a quoted token. A quote whose
 /// decoded end may come from an escape is refused: a `\` in the last 10
 /// bytes (the longest escape, `\UXXXXXXXX`), or a `''` for single quotes.
@@ -985,6 +1007,51 @@ mod tests {
             let u = use_at(text, token, value);
             assert_eq!(u.splice_end(text, "x").unwrap_err(), NOT_VERBATIM, "{text}");
         }
+    }
+
+    #[test]
+    fn recorded_tag_one_word() {
+        let text = "image: a:$T@sha256:ab # 2.4.1\n";
+        let u = use_at(text, "a:$T@sha256:ab", "a:$T@sha256:ab");
+        assert_eq!(u.recorded_tag(text), Some("2.4.1"));
+        let text = "image: a:$T #   2.4.1  \n";
+        let u = use_at(text, "a:$T", "a:$T");
+        assert_eq!(u.recorded_tag(text), Some("2.4.1"));
+    }
+
+    #[test]
+    fn recorded_tag_none_without_comment() {
+        let text = "image: a:$T\n";
+        assert_eq!(use_at(text, "a:$T", "a:$T").recorded_tag(text), None);
+        let text = "image: a:$T #2.4.1\n";
+        assert_eq!(use_at(text, "a:$T", "a:$T").recorded_tag(text), None);
+    }
+
+    #[test]
+    fn recorded_tag_none_for_two_words() {
+        let text = "image: a:$T # 2.4.1 beta\n";
+        assert_eq!(use_at(text, "a:$T", "a:$T").recorded_tag(text), None);
+    }
+
+    #[test]
+    fn recorded_tag_hash_inside_quotes_ignored() {
+        let text = "key: \"a#b\" # 1.0\n";
+        let u = use_at(text, "\"a#b\"", "a#b");
+        assert_eq!(u.recorded_tag(text), Some("1.0"));
+    }
+
+    #[test]
+    fn recorded_tag_multiline_token_uses_last_line() {
+        let text = "key: \"app:\n  $TAG\" # 3.1\n";
+        let u = use_at(text, "\"app:\n  $TAG\"", "app: $TAG");
+        assert_eq!(u.recorded_tag(text), Some("3.1"));
+    }
+
+    #[test]
+    fn recorded_tag_none_for_block_scalar() {
+        let text = "key: | # 1.0\n  app:$T\n";
+        let u = use_at(text, "| # 1.0\n  app:$T\n", "app:$T\n");
+        assert_eq!(u.recorded_tag(text), None);
     }
 
     #[test]
