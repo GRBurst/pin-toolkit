@@ -77,6 +77,18 @@ impl Walk<'_, '_> {
         self.out.broken.push(Unfollowable { label, cause });
     }
 
+    /// One include toward `MAX_INCLUDES`; past it, `label` is recorded and the
+    /// walk stops. T43 M2: a failed or no-match entry counts too, as GitLab
+    /// counts entries; a glob counts once per file it includes.
+    fn count(&mut self, label: &str) -> bool {
+        self.count += 1;
+        if self.count > MAX_INCLUDES && !self.exhausted {
+            self.exhausted = true;
+            self.broken(label, Cause::Budget);
+        }
+        !self.exhausted
+    }
+
     /// `m`'s configuration with its includes merged underneath it.
     fn expand(&mut self, m: &Rc<FileModel>, conditional: bool) -> Map {
         let mut own = match &m.config {
@@ -93,11 +105,15 @@ impl Walk<'_, '_> {
             }
             let (path, found) = match inc.target {
                 IncTarget::External(label) => {
-                    self.broken(&label, Cause::External);
+                    if self.count(&label) {
+                        self.broken(&label, Cause::External);
+                    }
                     continue;
                 }
                 IncTarget::Invalid => {
-                    self.broken(&inc.written, Cause::Invalid);
+                    if self.count(&inc.written) {
+                        self.broken(&inc.written, Cause::Invalid);
+                    }
                     continue;
                 }
                 IncTarget::Local(path) => {
@@ -112,8 +128,14 @@ impl Walk<'_, '_> {
             };
             match found {
                 // D348, once for the plain and the D335 glob: GitLab includes nothing.
-                Err(Cause::NoMatch) if self.no_match == NoMatch::GitLab => {}
-                Err(cause) => self.broken(&path, cause),
+                Err(Cause::NoMatch) if self.no_match == NoMatch::GitLab => {
+                    self.count(&path);
+                }
+                Err(cause) => {
+                    if self.count(&path) {
+                        self.broken(&path, cause);
+                    }
+                }
                 Ok(rels) => {
                     let label = |rel: &str| {
                         if path.contains('*') {
@@ -147,13 +169,7 @@ impl Walk<'_, '_> {
     /// One include occurrence: its expanded configuration, or `None` after
     /// recording why it is not followed.
     fn include(&mut self, rel: &str, label: &str, conditional: bool) -> Option<Map> {
-        if self.exhausted {
-            return None;
-        }
-        self.count += 1;
-        if self.count > MAX_INCLUDES {
-            self.exhausted = true;
-            self.broken(label, Cause::Budget);
+        if self.exhausted || !self.count(label) {
             return None;
         }
         let file = match self.loader.load(rel) {
@@ -341,6 +357,32 @@ mod tests {
         let p = with(151);
         assert_eq!(causes(&p), [("x.yml", &Cause::Budget)]);
         assert_eq!(var(&p, "X"), "x", "the first 150 are merged");
+    }
+
+    /// T43 M2 (review: 20k no-match glob includes each listed the repository):
+    /// every include entry counts toward `MAX_INCLUDES`, as GitLab counts
+    /// entries, a failed or no-match one too.
+    #[test]
+    fn nomatch_globs_counted() {
+        let globs = "  - local: 'none/*.yml'\n".repeat(149);
+        let text = format!("include:\n{globs}  - project: g/p\n    file: a.yml\n  - x.yml\n");
+        let files = MemFiles::new()
+            .run("root.yml", &text)
+            .repo("x.yml", "variables:\n  X: x\n");
+        let mut loader = Loader::new(&files);
+        let root = loader.load("root.yml").unwrap();
+        let p = merge_pipeline(
+            &mut loader,
+            &files,
+            &root,
+            &Computed::new(),
+            NoMatch::GitLab,
+        );
+        let last = causes(&p)
+            .last()
+            .map(|(l, c)| (l.to_string(), (*c).clone()));
+        assert_eq!(last, Some(("x.yml".to_string(), Cause::Budget)));
+        assert!(p.config.get("variables").is_none(), "x.yml is not merged");
     }
 
     #[test]
