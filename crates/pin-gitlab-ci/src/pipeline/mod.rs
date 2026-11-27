@@ -126,6 +126,8 @@ struct Built {
     shadowed: Shadowed,
     /// R-4 (D384): the sites of the scalars a `!reference` reached.
     reached: HashSet<(FileId, usize)>,
+    /// PI-r (D385): the scalars a `!reference` reads outside a use position.
+    references: Vec<occur::RefRead>,
     /// Every file of the pipeline (`p.files`), loaded.
     models: Vec<Rc<FileModel>>,
     /// The names the parent pipelines forward into this one (VD19, D365); set
@@ -154,12 +156,13 @@ fn build(loader: &mut Loader, inputs: &Inputs, root: &Rc<FileModel>) -> Built {
         .map(|e| e.1.clone())
         .or(ref_err)
         .or(opaque);
-    apply_default(&mut cfg);
     let rels: Vec<String> = p.files.iter().filter_map(|id| loader.rel_of(*id)).collect();
-    let models = rels
+    let models: Vec<_> = rels
         .iter()
         .filter_map(|rel| loader.load(rel).ok())
         .collect();
+    let references = occur::reference_reads(&cfg, &models);
+    apply_default(&mut cfg);
     Built {
         pre,
         cfg,
@@ -168,6 +171,7 @@ fn build(loader: &mut Loader, inputs: &Inputs, root: &Rc<FileModel>) -> Built {
         conditional: p.conditional,
         shadowed: p.shadowed,
         reached,
+        references,
         models,
         forwarded: BTreeSet::new(),
     }
@@ -339,8 +343,10 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
     let (mut orphan_files, mut other_files) = (BTreeSet::new(), BTreeSet::new());
     // D379: what any pipeline's conditional includes override.
     let mut shadowed: BTreeMap<(FileId, usize), String> = BTreeMap::new();
-    // PI (D385): the scalars read through an alias elsewhere, each file once.
+    // PI (D385): the scalars read through an alias elsewhere, each file once;
+    // through a `!reference`, by site: the first reader and its reason.
     let (mut also, mut walked_files) = (HashMap::new(), HashSet::new());
+    let mut references: HashMap<(FileId, usize), ((FileId, usize), String)> = HashMap::new();
     loop {
         let (rel, kind) = match children.pop_front() {
             Some(c) => (c, RootKind::Child),
@@ -372,6 +378,12 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
         }
         for m in built.models.iter().filter(|m| walked_files.insert(m.id)) {
             occur::alias_reads(m, &mut also);
+        }
+        for (site, by, why) in std::mem::take(&mut built.references) {
+            let first = references.entry(site).or_insert((by, why.clone()));
+            if by < first.0 {
+                *first = (by, why);
+            }
         }
         if kind == RootKind::Child {
             built.forwarded = forwarded.get(&rel).cloned().unwrap_or_default();
@@ -416,6 +428,9 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
     // D368: the tail check sees the final definitions, whatever the root order.
     defs.freeze_shadowed(&shadowed);
     scan.settle(&defs);
+    for (site, (_, why)) in references {
+        also.entry(site).or_insert(why);
+    }
     // M2 (T43): past the budget, no use is read and every definition is blocked.
     out.over = budget::over();
     out.project.exceeded = out.over;
@@ -1985,5 +2000,51 @@ mod tests {
         let mut also = HashMap::new();
         occur::alias_reads(&m, &mut also);
         assert_eq!(also.len(), n);
+    }
+
+    /// PI-r (D385, §G.1): `b`'s script reads `a`'s image through `!reference`
+    /// with its own `REG`; pinning `a`'s use would change what `b` pulls.
+    #[test]
+    fn reference_of_use_site_blocks() {
+        let text = "variables: {REG: r1.example.com}\n\
+            a: {image: \"$REG/app:1.0\"}\n\
+            b: {variables: {REG: r2.example.com}, script: [!reference [a, image]]}\n";
+        let files = MemFiles::new().run(MAIN, text);
+        let f = use_in(&files, "a").expect_err("a's use is blocked");
+        let why = "the reference is also read through !reference at .gitlab-ci.yml:3";
+        assert_eq!(f.reason.text, why);
+        assert_eq!(f.defs.len(), 1, "REG kept: {f:?}");
+        assert_none_pinned(&shared(&files, "REG"));
+    }
+
+    /// A `!reference` at a use position is itself a use, which the share
+    /// check compares (as an alias there, W4): it marks nothing.
+    #[test]
+    fn reference_at_use_position_marks_nothing() {
+        let text = "variables: {REG: r1.example.com}\n\
+            a: {image: \"$REG/app:1.0\", services: [\"$REG/db:1\"]}\n\
+            b: {image: !reference [a, image], services: !reference [a, services]}\n";
+        let p = evaluate(&MemFiles::new().run(MAIN, text), &Inputs::default()).project;
+        assert_eq!(p.uses.len(), 4);
+        assert!(p.uses.iter().all(|u| u.value.is_ok()), "{:?}", p.uses);
+    }
+
+    #[test]
+    fn reference_read_scan_budget() {
+        // PI-r (D385): one map of 5000 scalars, read by 5000 `!reference`s;
+        // the map is walked once per kind of position, not per reference.
+        let n = 5000;
+        let map: String = (0..n).map(|i| format!("k{i}: v{i}, ")).collect();
+        let refs: String = (0..n)
+            .map(|i| format!("j{i}: {{script: !reference [.t]}}\n"))
+            .collect();
+        let files = MemFiles::new().run(MAIN, &format!(".t: {{{map}}}\n{refs}"));
+        let m = Loader::new(&files).load(MAIN).expect("loads");
+        let Some(Value::Map(config)) = &m.config else {
+            panic!("no config")
+        };
+        let (cfg, _) = resolve_reached(config);
+        value::steps::budget(4 * (n + n));
+        assert_eq!(occur::reference_reads(&cfg, &[m]).len(), n);
     }
 }

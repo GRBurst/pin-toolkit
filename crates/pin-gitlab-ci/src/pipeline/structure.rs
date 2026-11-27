@@ -243,7 +243,7 @@ fn resolve_counted(config: &Map) -> (Map, usize, HashSet<(FileId, usize)>) {
 }
 
 /// The value at `path` in `config`: every step a map key, `None` on a miss.
-fn dig<'a>(config: &'a Map, path: &[String]) -> Option<&'a Value> {
+pub(super) fn dig<'a>(config: &'a Map, path: &[String]) -> Option<&'a Value> {
     let (first, rest) = path.split_first()?;
     let mut cur = config.get(first)?;
     for seg in rest {

@@ -10,7 +10,7 @@ use pin_core::origin::{Composed, DefId, Definition, FileId, Occurrence, Site, Us
 
 use super::entries::{EntryUse, entry_uses};
 use super::load::FileModel;
-use super::structure::{KEYWORDS, bases, forwards_variables, jobs};
+use super::structure::{KEYWORDS, bases, dig, forwards_variables, jobs};
 #[cfg(test)]
 use super::value::steps;
 use super::value::{Inherit, Map, Scalar, Value, inherit};
@@ -384,13 +384,7 @@ pub(super) fn alias_reads(m: &FileModel, out: &mut HashMap<(FileId, usize), Stri
         let mut aliases: HashMap<(usize, Option<Vec<Seg>>), usize> = HashMap::new();
         visit(root, &mut Vec::new(), false, &mut |t, path| {
             if let Tree::Alias { anchor, span } = t {
-                let open = at_use(path).map(|_| {
-                    let mut open = path.to_vec();
-                    let top = open.first_mut().filter(|s| **s != Seg::Key("include"));
-                    top.into_iter().for_each(|s| *s = Seg::Key(""));
-                    open
-                });
-                let at = aliases.entry((*anchor, open)).or_insert(span.start);
+                let at = aliases.entry((*anchor, open(path))).or_insert(span.start);
                 *at = span.start.min(*at);
             }
         });
@@ -417,6 +411,103 @@ pub(super) fn alias_reads(m: &FileModel, out: &mut HashMap<(FileId, usize), Stri
         let why = format!("the reference is also read through an alias at {f}:{l}");
         out.insert((m.id, site), why);
     }
+}
+
+/// PI-r (D385): a scalar a `!reference` reads outside a use position: its
+/// site, the reader's `(file, offset)` and the reason its use fails.
+pub(super) type RefRead = ((FileId, usize), (FileId, usize), String);
+
+/// PI-r (D385): the scalars of `cfg` (`!reference` resolved, before
+/// `default:`) that a `!reference` of `models` reads outside a use position,
+/// each site with its first reader by `(file, offset)`. Each node is walked
+/// once per kind of position (as `alias_reads`), not once per reference.
+pub(super) fn reference_reads<'a>(cfg: &'a Map, models: &'a [Rc<FileModel>]) -> Vec<RefRead> {
+    let mut tags = Vec::new();
+    for m in models {
+        for root in m.docs.iter().filter_map(|d| d.root.as_ref()) {
+            visit(root, &mut Vec::new(), false, &mut |t, path| {
+                if let Tree::Tagged {
+                    tag, args, span, ..
+                } = t
+                    && tag == "!reference"
+                {
+                    let path = open(path).unwrap_or(vec![Seg::Item]);
+                    tags.push(((m.id, span.start), m, path, args));
+                }
+            });
+        }
+    }
+    tags.sort_by_key(|t| t.0);
+    let (mut seen, mut claimed, mut lines) = (HashSet::new(), HashSet::new(), HashMap::new());
+    let mut out = Vec::new();
+    for (by, m, mut path, args) in tags {
+        let args: Vec<String> = args.iter().map(|w| w.value.clone()).collect();
+        let Some(target) = dig(cfg, &args) else {
+            continue;
+        };
+        let mut sites = Vec::new();
+        read_value(target, &mut path, &mut seen, &mut |s| {
+            let site = (s.site.file, s.site.span.start);
+            sites.extend(claimed.insert(site).then_some(site));
+        });
+        if sites.is_empty() {
+            continue;
+        }
+        let index = lines.entry(m.id).or_insert_with(|| LineIndex::new(&m.text));
+        let (f, l) = (clip(&m.display, TEXT_MAX), index.line_of(by.1) + 1);
+        let why = format!("the reference is also read through !reference at {f}:{l}");
+        out.extend(sites.into_iter().map(|site| (site, by, why.clone())));
+    }
+    out
+}
+
+/// `f` on every scalar of `v` (read at `path`) that is not at a use position;
+/// each map or sequence once per kind of position (`seen`, as `open`).
+fn read_value<'a>(
+    v: &'a Value,
+    path: &mut Vec<Seg<'a>>,
+    seen: &mut HashSet<(*const (), Option<Vec<Seg<'a>>>)>,
+    f: &mut dyn FnMut(&Scalar),
+) {
+    #[cfg(test)]
+    steps::tick();
+    let at = at_use(path);
+    let key = match v {
+        Value::Scalar(s) if at != Some(true) => return f(s),
+        Value::Map(m) => Rc::as_ptr(m) as *const (),
+        Value::Seq(xs) => Rc::as_ptr(xs) as *const (),
+        _ => return,
+    };
+    if !seen.insert((key, at.map(|_| path.clone()))) {
+        return;
+    }
+    let (map, seq) = match v {
+        Value::Map(m) => (Some(m), None),
+        Value::Seq(xs) => (None, Some(xs)),
+        _ => return,
+    };
+    let keyed = map
+        .into_iter()
+        .flat_map(|m| m.iter().map(|(k, w)| (Seg::Key(k), w)));
+    let items = seq
+        .into_iter()
+        .flat_map(|xs| xs.iter().map(|w| (Seg::Item, w)));
+    for (seg, w) in keyed.chain(items) {
+        path.push(seg);
+        read_value(w, path, seen, f);
+        path.pop();
+    }
+}
+
+/// The path of a reader at `path` while it may still reach a use position
+/// (`at_use`), its job key blanked, so readers of one kind share one walk.
+fn open<'t>(path: &[Seg<'t>]) -> Option<Vec<Seg<'t>>> {
+    at_use(path).map(|_| {
+        let mut open = path.to_vec();
+        let top = open.first_mut().filter(|s| **s != Seg::Key("include"));
+        top.into_iter().for_each(|s| *s = Seg::Key(""));
+        open
+    })
 }
 
 /// A step of a path in a file's tree.
