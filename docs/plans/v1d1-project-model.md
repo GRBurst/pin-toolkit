@@ -336,7 +336,7 @@ Tests: pipeline unit in `crates/pin-gitlab-ci/tests/pipeline.rs` unless named ot
   RED: `s1_one_group_two_sites`, `s3_variable_part_at_tag`, `s7_job_override_two_groups`, `s10_img_part_of_reference` (group at `TAG`, no outcome), `s12_context_definition` (exact text), `row19_five_uses_one_group`. No production change expected (a failure is a bug in T9–T39b: fixed here ≤ 50 lines, or reported). Planted: T24's VD36 rule inverted → `s10_img_part_of_reference` red.
   files: crates/pin-gitlab-ci/tests/project_model.rs · verify: TG project_model && ZERO · check: `grep -q 'fn s10_img_part_of_reference' crates/pin-gitlab-ci/tests/project_model.rs` · depends: T40
 
-- [ ] V1d1.T42: Model acceptance, sharing (S4, S5, S18, S19, S20, S25, rows 35b, 44, 65). Same helper; row 65 sets `off` on the service use (`pin.rules[0] in repo`).
+- [x] V1d1.T42: Model acceptance, sharing (S4, S5, S18, S19, S20, S25, rows 35b, 44, 65). Same helper; row 65 sets `off` on the service use (`pin.rules[0] in repo`).
   RED: `s4_conflict_text`, `s5_also_used_script`, `s18_push_args`, `s19_env_only`, `s20_cannot_be_resolved`, `s25_conflict_before_context`, `row35b_per_job`, `row44_both_sides` (parent `TAG`: `$TAG is also used at .gitlab-ci.yml:<l> (forwarded to child pipeline child.yml)`; child use: `$TAG is forwarded from the parent pipeline (not modelled)`), `row65_mixed_off`. Planted: forwarding occurrences removed → `row44_both_sides` red.
   files: crates/pin-gitlab-ci/tests/project_model.rs · verify: TG project_model && V_GL && DRIFT && ZERO · check: `grep -q 'fn row44_both_sides' crates/pin-gitlab-ci/tests/project_model.rs && grep -q 'fn s19_env_only' crates/pin-gitlab-ci/tests/project_model.rs` · depends: T41
 

@@ -375,3 +375,158 @@ fn row19_five_uses_one_group() {
     assert_eq!(a.rows, [row(".gitlab-ci.yml:2", &[])]);
     assert_eq!(a.groups[0].uses.len(), 5);
 }
+
+/// The two artifacts of S4/S25: `app` and `worker` of one registry path.
+fn two_artifacts(defs: &str) -> String {
+    format!(
+        "{defs}app:\n  image: {APP}:$TAG\nworker:\n  image: registry.example.com/teama-docker-dev-local/worker:$TAG\n"
+    )
+}
+
+/// Rule 1's entries are the references as written, one per artifact.
+const CONFLICT: &str = "$TAG is used for different artifacts: \
+    registry.example.com/teama-docker-dev-local/app:$TAG (.gitlab-ci.yml:4), \
+    registry.example.com/teama-docker-dev-local/worker:$TAG (.gitlab-ci.yml:6)";
+
+/// S4: one `TAG` for two artifacts: a conflict at the definition.
+#[test]
+fn s4_conflict_text() {
+    let files = run_one(&two_artifacts("variables:\n  TAG: \"1.2.0\"\n"));
+    assert_eq!(rows(&files), [row(".gitlab-ci.yml:2", &[CONFLICT])]);
+}
+
+/// S5 (Ex1 shape): the image's `APP_VERSION` is read by a push in a script.
+#[test]
+fn s5_also_used_script() {
+    let text = format!(
+        "variables:\n  APP_VERSION: \"1.2.0\"\nbuild:\n  image: {APP}:$APP_VERSION\n  script:\n    - docker push {APP}:$APP_VERSION\n"
+    );
+    assert_eq!(
+        rows(&run_one(&text)),
+        [row(
+            ".gitlab-ci.yml:2",
+            &["$APP_VERSION is also used at .gitlab-ci.yml:6 (script)"]
+        )]
+    );
+}
+
+/// S18: a definition that reads `$TAG` and that a script reads is a reader.
+#[test]
+fn s18_push_args() {
+    let text = format!(
+        "variables:\n  TAG: \"1.2.0\"\n  PUSH_ARGS: \"--destination {APP}:$TAG\"\nbuild:\n  image: {APP}:$TAG\n  script:\n    - kaniko $PUSH_ARGS\n"
+    );
+    assert_eq!(
+        rows(&run_one(&text)),
+        [row(
+            ".gitlab-ci.yml:2",
+            &["$TAG is also used at .gitlab-ci.yml:3 ($PUSH_ARGS)"]
+        )]
+    );
+}
+
+/// S19: a definition that reads `$TAG` and that nothing reads is read through
+/// the environment.
+#[test]
+fn s19_env_only() {
+    let text = format!(
+        "variables:\n  TAG: \"1.2.0\"\n  TC_IMAGE: \"{APP}:$TAG\"\nbuild:\n  image: {APP}:$TAG\n"
+    );
+    assert_eq!(
+        rows(&run_one(&text)),
+        [row(
+            ".gitlab-ci.yml:2",
+            &[
+                "$TAG is also used at .gitlab-ci.yml:3 ($TC_IMAGE, read only through the environment)"
+            ]
+        )]
+    );
+}
+
+/// S20: a use that cannot be composed still blocks the definitions it reached.
+#[test]
+fn s20_cannot_be_resolved() {
+    let text =
+        "variables:\n  V: \"1\"\na:\n  image: reg/app:$V-$CI_COMMIT_TAG\nb:\n  image: reg/app:$V\n";
+    let run_time = "$CI_COMMIT_TAG is set at run time";
+    assert_eq!(
+        rows(&run_one(text)),
+        [
+            row(
+                ".gitlab-ci.yml:2",
+                &[&format!(
+                    "$V is also used at .gitlab-ci.yml:4, which cannot be resolved ({run_time})"
+                )]
+            ),
+            row(".gitlab-ci.yml:4", &[run_time]),
+        ]
+    );
+}
+
+/// S25: the conflict comes before the context skip (VD38).
+#[test]
+fn s25_conflict_before_context() {
+    let main = "include:\n  - local: ctx.yml\n";
+    let files = run_one(&two_artifacts(main)).repo("ctx.yml", "variables:\n  TAG: \"1.2.0\"\n");
+    let context = "$TAG is defined in ctx.yml, which is not in this run's files";
+    assert_eq!(rows(&files), [row("ctx.yml:2", &[CONFLICT, context])]);
+}
+
+/// Row 35b: one use site read by two jobs with different `TAG`s: rule 4.
+#[test]
+fn row35b_per_job() {
+    let text = "\
+.tpl:\n  image: registry.example.com/g/app:$TAG-alpine\n\
+a:\n  extends: .tpl\n  variables:\n    TAG: \"1\"\n\
+b:\n  extends: .tpl\n  variables:\n    TAG: \"2\"\n";
+    assert_eq!(
+        rows(&run_one(text)),
+        [row(
+            ".gitlab-ci.yml:2",
+            &["resolves to different artifacts per job: \
+               registry.example.com/g/app:1-alpine (job a), \
+               registry.example.com/g/app:2-alpine (job b)"]
+        )]
+    );
+}
+
+/// Row 44: the parent's `TAG` is read at the trigger, the child's own use is
+/// blocked.
+#[test]
+fn row44_both_sides() {
+    let main =
+        "variables:\n  TAG: p\nbuild:\n  image: app:$TAG\nt:\n  trigger:\n    include: child.yml\n";
+    let child = "variables:\n  TAG: c\nbuild:\n  image: app:$TAG\n";
+    let files = run_one(main).run("child.yml", child);
+    assert_eq!(
+        rows(&files),
+        [
+            row(
+                ".gitlab-ci.yml:2",
+                &["$TAG is also used at .gitlab-ci.yml:7 (forwarded to child pipeline child.yml)"]
+            ),
+            row(
+                "child.yml:4",
+                &["$TAG is forwarded from the parent pipeline (not modelled)"]
+            ),
+        ]
+    );
+}
+
+/// Row 65 (S35): a service use switched off by a rule, the image use not.
+#[test]
+fn row65_mixed_off() {
+    let text = format!(
+        "variables:\n  TAG: \"1.2.0\"\njob:\n  image: {APP}:$TAG\n  services:\n    - {APP}-db:$TAG\n"
+    );
+    let off =
+        |u: &Use<PinTarget>| (u.kind == pin_gitlab_ci::SERVICE).then_some("pin.rules[0] in repo");
+    let a = analyse(&run_one(&text), off);
+    assert_eq!(
+        a.rows,
+        [row(
+            ".gitlab-ci.yml:2",
+            &["$TAG is also used at .gitlab-ci.yml:6 (pinning off by pin.rules[0] in repo)"]
+        )]
+    );
+}
