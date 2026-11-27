@@ -9,6 +9,7 @@ use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use ignore::{DirEntry, WalkBuilder};
@@ -16,6 +17,8 @@ use pin_core::files::{ProjectFile, ProjectFiles, include_glob};
 use pin_core::origin::FileId;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
+
+use crate::walk::unsafe_ignore;
 
 /// Reads of non-run files per `FsFiles` (D357).
 const MAX_READ_FILES: usize = 1000;
@@ -120,15 +123,25 @@ impl FsFiles {
     /// GitLab's tree holds them, review L3) without `.ignore`
     /// files (not git semantics), `.git` and nested repositories (review
     /// M1). `None` = truncated: the walk passed `caps.listed` entries,
-    /// directories included (review M2).
+    /// directories included (review M2), or would read an unsafe `.gitignore`
+    /// (review M5).
     fn list(&self) -> Option<Vec<String>> {
+        const NAMES: &[&str] = &[".gitignore"];
+        let refused = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&refused);
         let walk = WalkBuilder::new(&self.root)
             .git_ignore(true)
             .git_global(true)
             .git_exclude(true)
             .hidden(false)
             .ignore(false)
-            .filter_entry(|e| !e.file_name().eq_ignore_ascii_case(".git") && !nested_repo(e))
+            .filter_entry(move |e| {
+                let skip = e.file_name().eq_ignore_ascii_case(".git") || nested_repo(e);
+                let dir = e.file_type().is_some_and(|t| t.is_dir());
+                let unsafe_dir = !skip && dir && unsafe_ignore(e.path(), NAMES).is_some();
+                seen.fetch_or(unsafe_dir, Ordering::Relaxed);
+                !skip && !unsafe_dir
+            })
             .build();
         let mut files = Vec::new();
         for (n, entry) in walk.enumerate() {
@@ -144,7 +157,7 @@ impl FsFiles {
             }
         }
         files.sort();
-        Some(files)
+        (!refused.load(Ordering::Relaxed)).then_some(files)
     }
 
     /// The text of the checked file `path` within the byte caps, `total`
@@ -817,6 +830,35 @@ mod tests {
         let caps = Caps { listed: 2, ..CAPS };
         let fs = FsFiles::with_caps(&s.0, Vec::new(), 0, caps).unwrap();
         assert!(fs.glob("**/*.yml").is_empty(), "two files, more entries");
+    }
+
+    /// `glob(pattern)` in a thread: `None` when it does not return within
+    /// two seconds (a blocking read fails the test instead of hanging it).
+    fn glob_within_2s(fs: FsFiles, pattern: &'static str) -> Option<Vec<String>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(fs.glob(pattern)));
+        rx.recv_timeout(std::time::Duration::from_secs(2)).ok()
+    }
+
+    /// An ignore file that is a FIFO, a link or larger than 1 MiB is not read:
+    /// the listing is truncated, so a glob matches nothing (review M5).
+    #[test]
+    fn fs_glob_refuses_unsafe_gitignore() {
+        for (at, n) in [("sub/", 0), ("sub/", 1), ("sub/", 2)] {
+            let s = scratch(&format!("glob-unsafe-ignore-{n}-{}", at.len()));
+            write(&s.0, "a.yml", "x");
+            write(&s.0, "sub/x.yml", "x");
+            write(&s.0, "pats", "x.yml\n");
+            let gi = s.0.join(at).join(".gitignore");
+            match n {
+                0 => mkfifo(&gi),
+                1 => std::os::unix::fs::symlink(s.0.join("pats"), &gi).unwrap(),
+                _ => std::fs::write(&gi, "# ".repeat(1 << 19) + "\nx.yml\n").unwrap(),
+            }
+            let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
+            let found = glob_within_2s(fs, "**/*.yml");
+            assert_eq!(found, Some(Vec::new()), "{gi:?} ({n})");
+        }
     }
 
     /// The contract (D358) over one scratch root: each build writes the
