@@ -270,7 +270,7 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
 }
 
 /// `evaluate` within `cap` units of work (M2, T43).
-fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: usize) -> Evaluated {
+pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: usize) -> Evaluated {
     let _meter = budget::Meter::start(cap);
     let mut out = Evaluated::default();
     let mut loader = Loader::new(files);

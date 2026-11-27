@@ -15,7 +15,7 @@ use pin_core::yaml::{ScanOpts, scan};
 
 use crate::discover::{ComponentParts, PinTarget, discover_with, parse_component_ref};
 use crate::pipeline::entries::duplicate_entries;
-use crate::pipeline::{Inputs, Target, evaluate};
+use crate::pipeline::{Inputs, Target, budget, evaluate_within};
 use crate::predefined::{self, Facts};
 use crate::{COMPONENT, INCLUDE, target_kind};
 
@@ -202,7 +202,17 @@ pub(crate) fn project(
     env: &ProjectEnv,
     sel: &Selection,
 ) -> Project<PinTarget> {
-    let ev = evaluate(files, &inputs_of(env, sel));
+    project_within(files, env, sel, budget::MAX_UNITS)
+}
+
+/// `project` within `cap` units of work (M2, T43).
+fn project_within(
+    files: &dyn ProjectFiles,
+    env: &ProjectEnv,
+    sel: &Selection,
+    cap: usize,
+) -> Project<PinTarget> {
+    let ev = evaluate_within(files, &inputs_of(env, sel), cap);
     let mut targets: BTreeMap<FileId, Vec<PinTarget>> = BTreeMap::new();
     let mut dups: Vec<(FileId, Range<usize>)> = Vec::new();
     for u in &ev.project.uses {
