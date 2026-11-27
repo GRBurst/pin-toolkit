@@ -467,6 +467,7 @@ fn uses_of(
     let lay = |scope: &mut Scope| overlay(&mut scope.vars, &mut scope.fallback, &forwarded);
     let mut global = global_bindings(&built.cfg, defs, &ctx);
     overlay(&mut global.vars, &mut global.fallback, &forwarded);
+    global.vars.share();
     let global_scope = Rc::new(Scope {
         vars: global.vars.clone(),
         failed: global.failed.clone(),

@@ -166,15 +166,35 @@ pub(crate) struct Scope {
     pub fallback: BTreeMap<String, DefId>,
 }
 
-/// The bindings of a scope, by name.
+/// The bindings of a scope (T43 M2, T37 N6): its own over the inherited ones,
+/// which every job shares with the global scope instead of copying them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Vars {
+    base: Rc<BTreeMap<String, Binding>>,
+    /// The inherited names a job keeps (`inherit:variables`); `None`: all.
+    keep: Option<BTreeSet<String>>,
     own: BTreeMap<String, Binding>,
 }
 
 impl Vars {
+    /// The shared bindings of `global` (after `share`) as one job inherits them.
+    fn inherited(global: &Vars, keep: Option<BTreeSet<String>>) -> Vars {
+        let (base, own) = (Rc::clone(&global.base), BTreeMap::new());
+        Vars { base, keep, own }
+    }
+
+    /// Moves the own bindings into the shared ones (the global scope, once).
+    pub(crate) fn share(&mut self) {
+        Rc::make_mut(&mut self.base).append(&mut self.own);
+    }
+
+    fn keeps(&self, name: &str) -> bool {
+        self.keep.as_ref().is_none_or(|k| k.contains(name))
+    }
+
     pub(crate) fn get(&self, name: &str) -> Option<&Binding> {
-        self.own.get(name)
+        let inherited = || self.base.get(name).filter(|_| self.keeps(name));
+        self.own.get(name).or_else(inherited)
     }
 
     pub(crate) fn insert(&mut self, name: String, binding: Binding) {
@@ -183,7 +203,16 @@ impl Vars {
 
     /// Every binding, by name.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &Binding)> {
-        self.own.iter()
+        let mut base = (self.base.iter())
+            .filter(|(k, _)| self.keeps(k) && !self.own.contains_key(*k))
+            .peekable();
+        let mut own = self.own.iter().peekable();
+        std::iter::from_fn(move || match (base.peek(), own.peek()) {
+            (Some((a, _)), Some((b, _))) if a < b => base.next(),
+            (_, Some(_)) => own.next(),
+            (Some(_), None) => base.next(),
+            (None, None) => None,
+        })
     }
 
     pub(crate) fn keys(&self) -> impl Iterator<Item = &String> {
@@ -207,7 +236,10 @@ impl Vars {
 
 impl From<BTreeMap<String, Binding>> for Vars {
     fn from(own: BTreeMap<String, Binding>) -> Vars {
-        Vars { own }
+        Vars {
+            own,
+            ..Vars::default()
+        }
     }
 }
 
@@ -595,6 +627,7 @@ pub(crate) fn global_bindings(config: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> 
     };
     let rules = rule_bindings(workflow, ctx);
     overlay(&mut globals.vars, &mut globals.fallback, &rules);
+    globals.vars.share();
     globals
 }
 
@@ -609,26 +642,21 @@ pub(crate) fn job_scope(
     ctx: &ScopeCtx,
     lists: &mut ListMemo,
 ) -> Scope {
-    // Test-only: each name a job copies from the global scope is one step (L2).
-    #[cfg(test)]
-    global.vars.keys().for_each(|_| steps::tick());
-    let inherited = inherit(job, "variables");
-    let keep = |k: &String| match &inherited {
-        Inherit::All => true,
-        Inherit::Nothing => false,
-        Inherit::Only(names) => names.contains(k),
+    let keep = match inherit(job, "variables") {
+        Inherit::All => None,
+        Inherit::Nothing => Some(BTreeSet::new()),
+        Inherit::Only(names) => Some(names),
     };
+    let kept = |k: &String| keep.as_ref().is_none_or(|keep| keep.contains(k));
+    // Test-only: each fallback a job copies from the global scope is one step (L2).
+    let fallback = (global.fallback.iter().filter(|(k, _)| kept(k))).map(|(k, id)| {
+        #[cfg(test)]
+        steps::tick();
+        (k.clone(), *id)
+    });
     let mut scope = Scope {
-        vars: (global.vars.iter().filter(|(k, _)| keep(k)))
-            .map(|(k, b)| (k.clone(), b.clone()))
-            .collect::<BTreeMap<_, _>>()
-            .into(),
-        fallback: global
-            .fallback
-            .iter()
-            .filter(|(k, _)| keep(k))
-            .map(|(k, id)| (k.clone(), *id))
-            .collect(),
+        fallback: fallback.collect(),
+        vars: Vars::inherited(&global.vars, keep),
         failed: global.failed.clone(),
     };
     match job.get("variables") {
@@ -1138,6 +1166,36 @@ mod tests {
             &mut ListMemo::default(),
         );
         (globals, scope, defs)
+    }
+
+    /// T43 M2, T37 N6 (review: J = 10k jobs × G = 2k globals took 1.8 GB): a
+    /// job scope shares the global bindings instead of copying them, so the
+    /// scopes of J jobs cost steps in J + G, not J × G.
+    #[test]
+    fn job_scope_shares_globals() {
+        let (j, g) = (200, 200);
+        let globals: String = (0..g).map(|i| format!("  G{i}: g\n")).collect();
+        let jobs: String = (0..j)
+            .map(|i| format!("j{i}:\n  variables:\n    OWN: o\n  image: $G1\n"))
+            .collect();
+        let config = parse_map(&format!("variables:\n{globals}{jobs}"));
+        let (frozen, display) = ctx_none();
+        let cx = ScopeCtx {
+            frozen: &frozen,
+            display: &display,
+        };
+        let mut defs = Defs::default();
+        let globals = global_bindings(&config, &mut defs, &cx);
+        let mut lists = ListMemo::default();
+        steps::budget(10 * (j + g));
+        for i in 0..j {
+            let Some(Value::Map(job)) = config.get(&format!("j{i}")) else {
+                panic!("j{i}")
+            };
+            let scope = job_scope("j", Some(job), job, &globals, &mut defs, &cx, &mut lists);
+            assert!(matches!(scope.vars.get("G1"), Some(Binding::Def(_))));
+            assert!(matches!(scope.vars.get("OWN"), Some(Binding::Def(_))));
+        }
     }
 
     fn def_value<'a>(defs: &'a Defs, b: &Binding) -> &'a str {
