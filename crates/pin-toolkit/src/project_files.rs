@@ -18,7 +18,7 @@ use pin_core::origin::FileId;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
-use crate::walk::unsafe_ignore;
+use crate::walk::{unsafe_ignore, unsafe_ignore_up};
 
 /// Reads of non-run files per `FsFiles` (D357).
 const MAX_READ_FILES: usize = 1000;
@@ -127,6 +127,9 @@ impl FsFiles {
     /// (review M5).
     fn list(&self) -> Option<Vec<String>> {
         const NAMES: &[&str] = &[".gitignore"];
+        if unsafe_ignore_up(&self.root, NAMES).is_some() {
+            return None;
+        }
         let refused = Arc::new(AtomicBool::new(false));
         let seen = Arc::clone(&refused);
         let walk = WalkBuilder::new(&self.root)
@@ -844,7 +847,7 @@ mod tests {
     /// the listing is truncated, so a glob matches nothing (review M5).
     #[test]
     fn fs_glob_refuses_unsafe_gitignore() {
-        for (at, n) in [("sub/", 0), ("sub/", 1), ("sub/", 2)] {
+        for (at, n) in [("", 0), ("sub/", 0), ("", 1), ("sub/", 1), ("sub/", 2)] {
             let s = scratch(&format!("glob-unsafe-ignore-{n}-{}", at.len()));
             write(&s.0, "a.yml", "x");
             write(&s.0, "sub/x.yml", "x");
@@ -859,6 +862,12 @@ mod tests {
             let found = glob_within_2s(fs, "**/*.yml");
             assert_eq!(found, Some(Vec::new()), "{gi:?} ({n})");
         }
+        // The walk reads the ignore files up to the git root too.
+        let s = scratch("glob-unsafe-ignore-up");
+        write(&s.0, "sub/x.yml", "x");
+        mkfifo(&s.0.join(".gitignore"));
+        let fs = FsFiles::new(&s.0.join("sub"), Vec::new(), 0).unwrap();
+        assert_eq!(glob_within_2s(fs, "**/*.yml"), Some(Vec::new()));
     }
 
     /// The contract (D358) over one scratch root: each build writes the

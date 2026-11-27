@@ -163,6 +163,20 @@ pub(crate) fn unsafe_ignore(dir: &Path, names: &[&str]) -> Option<(PathBuf, &'st
     })
 }
 
+/// [`unsafe_ignore`] for the root of a walk and its ancestors up to its git
+/// root: the walk reads their ignore files too (above it, they are the
+/// host's, not the project's).
+pub(crate) fn unsafe_ignore_up(root: &Path, names: &[&str]) -> Option<(PathBuf, &'static str)> {
+    let root = root.canonicalize().ok()?;
+    for dir in root.ancestors() {
+        let found = unsafe_ignore(dir, names);
+        if found.is_some() || dir.join(".git").symlink_metadata().is_ok() {
+            return found;
+        }
+    }
+    None
+}
+
 /// The files under `dir` (`.ignore` files always respected; `.gitignore`,
 /// `.git/info/exclude` and git's global excludes only with `gitignore`;
 /// hidden files kept; `.git` skipped), normalised, and what could not be
