@@ -48,6 +48,8 @@ pub fn groups<T>(p: &Project<T>, seen: &[Seen]) -> Vec<Group> {
             Some(&g) => {
                 out[g].uses.push(i);
                 out[g].class = stronger(out[g].class, class);
+                // N2 (T37): the first mark of any use, not only the first use's.
+                out[g].mark = out[g].mark.take().or(mark);
             }
             None => {
                 index.insert((site.file, site.span.start), out.len());
@@ -101,8 +103,11 @@ fn tail_site<T>(p: &Project<T>, u: &Use<T>, c: &Composed) -> (Site, Option<DefId
     }
 }
 
+/// N3 (T37): ids are table indices in practice (O(1)); the scan keeps any
+/// other numbering correct.
 fn def_of<T>(p: &Project<T>, id: DefId) -> Option<&Definition> {
-    p.defs.iter().find(|d| d.id == id)
+    let direct = p.defs.get(id.0 as usize).filter(|d| d.id == id);
+    direct.or_else(|| p.defs.iter().find(|d| d.id == id))
 }
 
 fn stronger(a: Class, b: Class) -> Class {
@@ -277,19 +282,20 @@ fn conflict<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Option<Skip> {
     }
 }
 
-/// VD11-adjacent context skip (S12): the definition's site is outside the run.
+/// VD11-adjacent context skip (S12): the edit site is outside the run (V §7;
+/// a use-site group too, L2).
 fn context<T>(s: &Scene<T>, g: &Group) -> Option<Skip> {
-    let d = g.def?;
     if (s.in_run)(g.site.file) {
         return None;
     }
+    let file = (s.display)(g.site.file);
+    let what = match g.def {
+        Some(d) => format!("{} is defined", dollar(s.project, d)),
+        None => "the reference is".to_string(),
+    };
     Some(Skip::new(
         ReasonClass::Outside,
-        format!(
-            "{} is defined in {}, which is not in this run's files",
-            dollar(s.project, d),
-            (s.display)(g.site.file)
-        ),
+        format!("{what} in {file}, which is not in this run's files"),
     ))
 }
 
@@ -709,6 +715,24 @@ mod tests {
         assert_eq!(gs.len(), 1);
         assert_eq!(gs[0].site, site(0, 5, 0));
         assert_eq!(gs[0].def, Some(DefId(d)));
+        assert!(gs[0].mark.is_some());
+    }
+
+    /// N2 (T37): a mark of any use of the site marks the group, not only the
+    /// first use's (`SHA`'s value is a literal in one scope, computed in another).
+    #[test]
+    fn group_mark_from_any_use() {
+        let mut f = Fx::default();
+        let d = f.def("SHA", 0, 5);
+        f.use_(0, 10, 4, vec![var(d, vec![lit(0, 5, 0, "abc")])]);
+        f.use_(
+            0,
+            20,
+            4,
+            vec![var(d, vec![computed("CI_COMMIT_SHA", "abc")])],
+        );
+        let gs = groups(&f.p, &f.seen);
+        assert_eq!(gs.len(), 1);
         assert!(gs[0].mark.is_some());
     }
 
@@ -1190,6 +1214,17 @@ mod tests {
         assert_eq!(
             outcome_texts(&f),
             vec!["$TAG is defined in ctx.yml, which is not in this run's files"]
+        );
+    }
+
+    /// L2 (T37): a use-site group in a context file gets the context skip.
+    #[test]
+    fn context_use_site_group() {
+        let mut f = Fx::default();
+        f.use_(2, 10, 4, vec![lit(2, 10, 4, "reg/app:1")]);
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["the reference is in ctx.yml, which is not in this run's files"]
         );
     }
 
