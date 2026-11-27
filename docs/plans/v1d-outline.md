@@ -42,7 +42,7 @@ Drift and snapshots:
 
 Reviews and docs:
 19. Checkpoint review; **security review** (new reads: context files through `FsFiles` in the binary, its construction from the file table (single reader, D357), the `own_registry_path` request after the pre-scan, the credentials sent for computed component hosts (N8), D78 on every written value); acceptance sweep; final review (Opus).
-20. README "Behaviour changes (V1d)": variables are resolved (classes, `--no-variables`, the reader rule, `variable-part` env caveat R9), the new JSON keys, the orphan note, `strict-resolution` (and that it is not P's rejected `--strict`, PN3).
+20. README "Behaviour changes (V1d)": variables are resolved (classes, `--no-variables`, the reader rule, `variable-part` env caveat R9), the new JSON keys, the orphan note, `strict-resolution` (and that it is not P's rejected `--strict`, PN3). Also (T43 M5, a run-path change): an ignore file (`.gitignore`, `.ignore`) that is a symlink, FIFO/device or larger than 1 MiB is no longer read: the run reports an error for it, skips its directory and exits 2 (before: a FIFO hung the run, a huge or linked one was read). Normal trees are unchanged; above the git root a linked global ignore file is still followed.
 21. Close-out: main spec §12 D380–D409, §14.1 "V1d-2 close-out"; V §5.4/§8 as built; `V §16 C3b` amended; this outline updated.
 
 ## 3. V1d-3 — resolve anyway, A3 notes, legacy `run` (≈ 22 tasks)
