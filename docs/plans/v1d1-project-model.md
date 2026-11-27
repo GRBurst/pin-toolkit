@@ -961,6 +961,7 @@ pub(crate) fn join(p: Project<Target>, targets: &BTreeMap<FileId, Vec<PinTarget>
 
 - L5 decided (orchestrator, after T0 fixes): enable `rustix` feature `fs` in crates/pin-toolkit/Cargo.toml (one CARGO0 exception in T18b, Cargo.toml only; Cargo.lock must stay unchanged, else stop and report). T18b opens with `rustix::fs` `OFlags::NOFOLLOW | OFlags::NONBLOCK` (via openat or `custom_flags(OFlags::…bits())`), no per-target constant table; R8 and §F.8's table are void. Reason: aarch64-darwin is a release target that tests do not cover, so a wrong hard-coded value would silently weaken the check there.
 - L6: `strict-resolution` approved by the owner (2026-11-26).
+- **M5 run walk (decision 7, orchestrator):** the run-walk half (ignore files that are links, FIFOs, devices or > 1 MiB: not read, treated as absent with a warning, matching git) is **deferred to V1d-2**. V1d-1 does not ship the interim behaviour on the run path (a symlinked in-repo `.gitignore` gave an error, skipped the directory and exited 2); `walk.rs` matches e0fcb09 except the helpers `FsFiles` uses. `FsFiles`' M5 refusal stays.
 
 #### L.2 Plan review resolution
 
@@ -1043,7 +1044,7 @@ Review `.superpowers/sdd/2026-11-26-v1d/security-review.md`. Fix commits `V1d1.T
 | M2 no project-wide work or memory bound | Applied (`a47b391` `6cfcdd0` `1e623c4` `2c292fa` `b4946ee` `66b2807` `282b7bb` `a98d75c` `b00f0b9` `dd9973a` `de54707` `b993231` `8c4bf9c` `cdce9ec` `af10719` `2f39b03`): D366 amended (budget, calibration), D373 amended (cut-off claims every `$` target). |
 | M3 `internal: no file target` from ordinary YAML | Applied (`cbf1ea6`): policy skip `no editable position: the value comes from an anchor or !reference`; D373 amended. |
 | M4 one file-derived text copied into many reasons | Applied (`4f28933`): clip 64 / 200 with `…`; D361 amended. |
-| M5 ignore files read through symlinks and unbounded | Applied (`c0a5618`, `cc8e819`, `5504fe4`, `5f2655a`): `FsFiles` and the run walk; D357 amended. **Run-path behaviour change** (a RUN0 exception, orchestrator decision): an ignore file that is a link, FIFO/device or > 1 MiB is an error and exits 2; recorded in outline V1d-2 task 20 (README "Behaviour changes"). |
+| M5 ignore files read through symlinks and unbounded | Applied (`c0a5618`, `cc8e819`, `5504fe4`, `5f2655a`): `FsFiles` and the run walk; D357 amended. **Run walk deferred to V1d-2 (decision 7, T45 fix `V1d1.T45 fix: M5 run walk deferred to V1d-2 (decision 7)`):** the run walk (`walk.rs`) keeps its e0fcb09 behaviour in V1d-1; the interim error-and-exit-2 wiring of `5504fe4`/`5f2655a` is removed from the run path. `FsFiles` keeps its M5 refusal (`unsafe_ignore`, `unsafe_ignore_up`). Recorded in outline V1d-2 task 20 (README "Behaviour changes"). |
 | L1 window between the confinement check and the open | Applied (`926bcf9`): per-segment `openat`; D357 amended. |
 | L2 entries in a document GitLab does not read stay unclaimed | Applied (`57d0359`): `entry_uses_of` also reads the non-config documents; their entries are uses that fail with `document N of f is not read by GitLab`. Test: `every_dollar_target_claimed` gains `inline-doc2.yml`. |
 | L3 linear run-file lookups | Applied (`7d9e6a0`): `HashMap` rel → index and id → index; test `run_file_lookup_is_not_quadratic`. |
