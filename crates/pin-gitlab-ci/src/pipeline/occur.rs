@@ -3,17 +3,17 @@
 //! names forwarded to other pipelines (VD19). Bounded (D366).
 #![cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T38b
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry};
 use std::rc::Rc;
 
-use pin_core::origin::{DefId, FileId, Occurrence, Site};
+use pin_core::origin::{DefId, Definition, FileId, Occurrence, Site, Use};
 
-use super::Built;
 use super::entries::{EntryUse, entry_uses};
 use super::structure::{KEYWORDS, jobs};
 #[cfg(test)]
 use super::value::steps;
 use super::value::{Inherit, Map, Scalar, Value, inherit};
+use super::{Built, Target};
 use crate::vars::{Binding, Defs, Scope, Tok, lex};
 
 /// Where a trigger job's `trigger:` leads (§F.9, D365, D371): the child
@@ -30,6 +30,9 @@ pub(super) enum Child {
 #[derive(Default)]
 pub(super) struct Scan {
     occ: Vec<Occurrence>,
+    /// F → the definitions its value reads, in every scope F is bound in
+    /// (B3; fallbacks included, D377).
+    reads: BTreeMap<DefId, BTreeSet<DefId>>,
     /// `(definition, site, what)` of the occurrences in `occ`.
     seen: HashSet<(DefId, FileId, usize, String)>,
     /// B1–B3 and forwarding: one per unit of work (D366).
@@ -50,6 +53,26 @@ impl Scan {
         if self.seen.insert(key) {
             let (at, what) = (at.clone(), what.to_string());
             self.occ.push(Occurrence { def, at, what });
+        }
+    }
+
+    /// B3: what each definition bound in `scope` reads there, once per scope
+    /// (the caller keeps a scope's `Rc` and passes it once).
+    fn reads_in(&mut self, scope: &Scope, defs: &Defs) {
+        let bound = scope.vars.values().filter_map(|b| match b {
+            Binding::Def(f) => Some(*f),
+            _ => None,
+        });
+        for f in bound.chain(scope.fallback.values().copied()) {
+            self.tick();
+            for tok in lex(&defs.value(f).value, true) {
+                if let Tok::Var { name, .. } = tok {
+                    self.tick();
+                    if let Some(d) = read_by(scope, &defs.value(f).value[name]) {
+                        self.reads.entry(f).or_default().insert(d);
+                    }
+                }
+            }
         }
     }
 
@@ -212,9 +235,19 @@ pub(super) fn scan(
     built: &Built,
     explicit: &BTreeSet<(FileId, usize)>,
     scope: &mut dyn FnMut(Option<&str>) -> Rc<Scope>,
-    _defs: &Defs,
+    defs: &Defs,
     out: &mut Scan,
 ) {
+    // Every scope once, kept alive: its definition reads are taken then (B3).
+    let mut seen: HashMap<*const Scope, Rc<Scope>> = HashMap::new();
+    let mut scope = |job: Option<&str>, out: &mut Scan| {
+        let sc = scope(job);
+        if let Entry::Vacant(e) = seen.entry(Rc::as_ptr(&sc)) {
+            out.reads_in(&sc, defs);
+            e.insert(Rc::clone(&sc));
+        }
+        sc
+    };
     let mut lists = Lists::new(explicit);
     let configs = || -> Box<dyn Iterator<Item = &Value>> {
         Box::new(built.models.iter().filter_map(|m| m.config.as_ref()))
@@ -228,7 +261,7 @@ pub(super) fn scan(
             }
         };
     }
-    let global = scope(None);
+    let global = scope(None, out);
     for (key, value) in built.cfg.iter().filter(|(k, v)| read_at_top(k, v)) {
         let names = lists.names(value, Pos::Plain, out);
         out.bind(&names, &global, key);
@@ -240,7 +273,7 @@ pub(super) fn scan(
     let shared = Shared::new(built, &configs, &mut lists, out);
     shared.bind(&global, None, out);
     for (name, job) in jobs(&built.cfg) {
-        let scope = scope(Some(name));
+        let scope = scope(Some(name), out);
         for (key, names) in listed(job, &mut lists, out) {
             out.bind(&names, &scope, &key);
         }
@@ -350,6 +383,50 @@ fn include_items(include: &Value) -> Vec<&Map> {
     }
 }
 
+/// The scalar occurrences and the VD36 closure over every pipeline (D364):
+/// a definition read outside a pulled reference, or read by nothing, is a
+/// reader of the definitions its value reads.
+pub(super) fn close(uses: &[Use<Target>], scan: Scan, defs: &[Definition]) -> Vec<Occurrence> {
+    let target: BTreeSet<DefId> = uses
+        .iter()
+        .flat_map(|u| match &u.value {
+            Ok(c) => c.defs(),
+            Err(f) => f.defs.clone(),
+        })
+        .collect();
+    let Scan { mut occ, reads, .. } = scan;
+    let occurring: BTreeSet<DefId> = occ.iter().map(|o| o.def).collect();
+    let read: BTreeSet<DefId> = reads.values().flatten().copied().collect();
+    // Worklist, each definition once (B4): the definitions read outside a
+    // pulled reference, and those nothing reads (the environment does).
+    let env_only = defs.iter().map(|d| d.id).filter(|d| {
+        ![&target, &occurring, &read]
+            .iter()
+            .any(|set| set.contains(d))
+    });
+    let mut work: Vec<(DefId, bool)> = occurring.iter().map(|d| (*d, false)).collect();
+    work.extend(env_only.map(|d| (d, true)));
+    let mut done = BTreeSet::new();
+    while let Some((f, env_only)) = work.pop() {
+        #[cfg(test)]
+        steps::tick();
+        if !done.insert(f) {
+            continue;
+        }
+        let Definition { name, at, .. } = &defs[f.0 as usize];
+        let what = match env_only {
+            true => format!("${name}, read only through the environment"),
+            false => format!("${name}"),
+        };
+        for d in reads.get(&f).into_iter().flatten() {
+            let (at, what) = (at.clone(), what.clone());
+            occ.push(Occurrence { def: *d, at, what });
+            work.push((*d, false));
+        }
+    }
+    occ
+}
+
 /// Whether the top-level `key` is scanned in the global scope (T23a): not a
 /// job, not hidden, not `variables`, `default`, `stages`, a legacy default key
 /// or `include` (their own scans), and not the root `component:` target.
@@ -395,6 +472,7 @@ mod tests {
         defs: Defs,
         global: Rc<Scope>,
         jobs: BTreeMap<String, Rc<Scope>>,
+        project: Project<Target>,
     }
 
     fn setup(text: &str) -> Setup {
@@ -456,6 +534,7 @@ mod tests {
             defs,
             global,
             jobs,
+            project,
         }
     }
 
@@ -471,9 +550,11 @@ mod tests {
 
     /// `(definition name, its line, occurrence line, what)`, sorted.
     fn rows(s: Setup, out: &Scan) -> Vec<(String, usize, usize, String)> {
-        let list = s.defs.into_list();
-        let mut rows: Vec<_> = out
-            .occ
+        rows_in(&s.defs.into_list(), &out.occ)
+    }
+
+    fn rows_in(list: &[Definition], occ: &[Occurrence]) -> Vec<(String, usize, usize, String)> {
+        let mut rows: Vec<_> = occ
             .iter()
             .map(|o| {
                 let d = &list[o.def.0 as usize];
@@ -493,6 +574,16 @@ mod tests {
         let mut out = Scan::default();
         s.scan(&mut out);
         rows(s, &out)
+    }
+
+    /// The scan, then the closure over its project's uses.
+    fn closed(text: &str) -> Vec<(String, usize, usize, String)> {
+        let s = setup(text);
+        let mut out = Scan::default();
+        s.scan(&mut out);
+        let Setup { defs, project, .. } = s;
+        let list = defs.into_list();
+        rows_in(&list, &close(&project.uses, out, &list))
     }
 
     fn row(name: &str, def: usize, at: usize, what: &str) -> (String, usize, usize, String) {
@@ -699,9 +790,10 @@ mod tests {
 
     #[test]
     fn occ_default_listed_once() {
-        // B1/H1: 200 jobs inherit one `default:` of 50 names.
+        // B1/H1: 200 jobs inherit one `default:` of 50 names (one is defined:
+        // reading a definition is B3's cost, one step per scope and binding).
         let names: String = (0..50).map(|i| format!(" $N{i}")).collect();
-        let vars: String = (0..50).map(|i| format!("  N{i}: x\n")).collect();
+        let vars = "  N0: x\n";
         let jobs: String = (0..200)
             .map(|i| format!("j{i}:\n  script: [x]\n"))
             .collect();
@@ -710,6 +802,89 @@ mod tests {
         steps::budget(200 * 50 + 1_000);
         let mut out = Scan::default();
         s.scan(&mut out);
-        assert_eq!(out.occ.len(), 50);
+        assert_eq!(out.occ.len(), 1);
+    }
+
+    #[test]
+    fn vd36_part_of_reference() {
+        // S10: `IMG` is read only by the target use: part of one reference.
+        let text = "variables:\n  REG: r.example.com\n  TAG: \"1.2\"\n  IMG: \"$REG/app:$TAG\"\n\
+            build:\n  image: $IMG\n  script: [x]\n";
+        assert_eq!(closed(text), []);
+    }
+
+    #[test]
+    fn vd36_push_args() {
+        // S18: `PUSH_ARGS` is read by a `script:`, so it reads `TAG` as a reader.
+        let text = "variables:\n  TAG: \"1.2\"\n  PUSH_ARGS: \"--tag $TAG\"\n\
+            build:\n  script:\n    - docker build $PUSH_ARGS .\n";
+        assert_eq!(
+            closed(text),
+            [
+                row("PUSH_ARGS", 2, 5, "script"),
+                row("TAG", 1, 2, "$PUSH_ARGS")
+            ]
+        );
+    }
+
+    #[test]
+    fn vd36_env_only() {
+        // S19: nothing reads `TC_IMAGE`: it is read through the environment.
+        let text = "variables:\n  TAG: \"1.2\"\n  TC_IMAGE: \"r/tc:$TAG\"\nbuild:\n  script: [x]\n";
+        assert_eq!(
+            closed(text),
+            [row(
+                "TAG",
+                1,
+                2,
+                "$TC_IMAGE, read only through the environment"
+            )]
+        );
+    }
+
+    #[test]
+    fn vd36_transitive() {
+        let text = "variables:\n  A: \"$B\"\n  B: \"$C\"\n  C: x\nbuild:\n  script: [echo $A]\n";
+        assert_eq!(
+            closed(text),
+            [
+                row("A", 1, 5, "script"),
+                row("B", 2, 1, "$A"),
+                row("C", 3, 2, "$B")
+            ]
+        );
+    }
+
+    #[test]
+    fn vd36_job_override_reads() {
+        // `F` is read in job `a`, where `TAG` is the job's own; the global
+        // scope's read of the global `TAG` is kept (a superset only blocks).
+        let text = "variables:\n  TAG: g\n  F: \"x-$TAG\"\n\
+            a:\n  variables:\n    TAG: a\n  script: [echo $F]\n";
+        assert_eq!(
+            closed(text),
+            [
+                row("F", 2, 6, "script"),
+                row("TAG", 1, 2, "$F"),
+                row("TAG", 5, 2, "$F")
+            ]
+        );
+    }
+
+    #[test]
+    fn vd36_closure_linear() {
+        // B3/B4: a chain of 64 definitions read by 1000 environment-only readers.
+        let chain: String = (1..64)
+            .map(|i| format!("  C{i}: \"$C{}\"\n", i - 1))
+            .collect();
+        let fan: String = (0..1000).map(|i| format!("  R{i}: \"$C63\"\n")).collect();
+        let text = format!("variables:\n  C0: x\n{chain}{fan}a:\n  script: [x]\n");
+        let s = setup(&text);
+        steps::budget(10_000);
+        let mut out = Scan::default();
+        s.scan(&mut out);
+        let Setup { defs, project, .. } = s;
+        let list = defs.into_list();
+        assert_eq!(close(&project.uses, out, &list).len(), 1000 + 63);
     }
 }
