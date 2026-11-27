@@ -1,15 +1,20 @@
 //! `ProjectFiles` over the filesystem (V §5.3; D357): the run files as the
 //! pin-core file table holds them (never read here), other files read once on
 //! demand, confined to the project root and capped.
+#![cfg(unix)]
 #![cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use pin_core::files::{ProjectFile, ProjectFiles};
 use pin_core::origin::FileId;
+use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 
 /// Slots of the arena's first chunk; chunk `i` holds `CHUNK << i` slots.
 const CHUNK: usize = 64;
@@ -91,9 +96,12 @@ impl ProjectFiles for FsFiles {
         if self.in_other_repo(inner) {
             return None;
         }
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => Ok(Arc::from(text)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
+        let text = match open_checked(&path, (meta.dev(), meta.ino())) {
+            Ok(Some(file)) => io::read_to_string(file)
+                .map(Arc::from)
+                .map_err(|e| e.to_string()),
+            Ok(None) => return None,
             Err(e) => Err(e.to_string()),
         };
         let k = cache.len();
@@ -119,6 +127,21 @@ impl ProjectFiles for FsFiles {
             None => self.run.iter().find(|f| f.id == id),
         }
     }
+}
+
+/// Opens the checked regular file `path` without following a symlink and
+/// without blocking, and accepts it only when its own metadata (fstat) is a
+/// regular file with the checked `(dev, ino)`: `Ok(None)` = swapped between
+/// the check and the open (review M2).
+fn open_checked(path: &Path, expected: (u64, u64)) -> io::Result<Option<File>> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = match rustix::fs::open(path, flags, Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::LOOP | Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let m = file.metadata()?;
+    Ok((m.is_file() && (m.dev(), m.ino()) == expected).then_some(file))
 }
 
 /// Append-only storage of the files read here: a stable `&ProjectFile` from
@@ -378,6 +401,74 @@ mod tests {
         let f = fs.get("alias.yml").expect("the alias is served");
         assert!(std::ptr::eq(f, &fs.run_files()[0]), "{f:?}");
         assert!(f.in_run);
+    }
+
+    /// `get(rel)` in a thread: `None` when it returns within a second
+    /// (a blocking open fails the test instead of hanging it, review L10).
+    fn get_within_1s(fs: FsFiles, rel: &'static str) -> Option<bool> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(fs.get(rel).is_some()));
+        rx.recv_timeout(std::time::Duration::from_secs(1)).ok()
+    }
+
+    fn mkfifo(path: &Path) {
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(made.is_ok_and(|s| s.success()), "mkfifo {path:?}");
+    }
+
+    fn dev_ino(path: &Path) -> (u64, u64) {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path).unwrap();
+        (m.dev(), m.ino())
+    }
+
+    #[test]
+    fn fs_refuses_fifo() {
+        let s = scratch("refuses-fifo");
+        mkfifo(&s.0.join("p.yml"));
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        assert_eq!(get_within_1s(fs, "p.yml"), Some(false), "returned, None");
+    }
+
+    #[test]
+    fn fs_refuses_dir() {
+        let s = scratch("refuses-dir");
+        write(&s.0, "ci/c.yml", "c");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        assert!(fs.get("ci").is_none(), "a directory");
+    }
+
+    #[test]
+    fn fs_swap_refused() {
+        let s = scratch("swap-refused");
+        write(&s.0, "a.yml", "a");
+        write(&s.0, "b.yml", "b");
+        let (a, b) = (s.0.join("a.yml"), s.0.join("b.yml"));
+        assert!(
+            open_checked(&a, dev_ino(&a)).unwrap().is_some(),
+            "the checked file"
+        );
+        assert!(
+            open_checked(&a, dev_ino(&b)).unwrap().is_none(),
+            "another file"
+        );
+    }
+
+    #[test]
+    fn fs_open_flags_effective() {
+        let s = scratch("open-flags");
+        write(&s.0, "a.yml", "a");
+        symlink(&s.0, "l.yml", "a.yml");
+        let target = dev_ino(&s.0.join("a.yml"));
+        let link = open_checked(&s.0.join("l.yml"), target).unwrap();
+        assert!(link.is_none(), "O_NOFOLLOW: the link is not followed");
+        let fifo = s.0.join("p.yml");
+        mkfifo(&fifo);
+        let expected = dev_ino(&fifo);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(open_checked(&fifo, expected).ok().flatten().is_some()));
+        let opened = rx.recv_timeout(std::time::Duration::from_secs(1)).ok();
+        assert_eq!(opened, Some(false), "O_NONBLOCK: returned at once, refused");
     }
 
     #[test]

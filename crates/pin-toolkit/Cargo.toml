@@ -28,8 +28,9 @@ globset = { workspace = true }
 schemars = { workspace = true }
 
 # D178, D182: the config owner check (`config::owner_of`; the current user and root are trusted).
+# `fs`: FsFiles opens with O_NOFOLLOW | O_NONBLOCK (D357, review M2; §L L5).
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 pin-core = { workspace = true, features = ["oci", "gitlab", "yaml", "test-support"] }
