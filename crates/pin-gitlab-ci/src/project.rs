@@ -2,15 +2,18 @@
 //! `ProjectEnv`, one parse per use, and the claim join with the per-file
 //! targets.
 
+use std::collections::{BTreeMap, HashMap};
+
 use pin_core::oci::ImageRef;
-use pin_core::origin::{Composed, Part, Use};
+use pin_core::origin::{Composed, Failed, FileId, Part, Project, Use};
 use pin_core::plugin::{NO_POLICY, ProjectEnv, Selection};
 use pin_core::policy::Location;
 use pin_core::report::{ReasonClass, Skip};
 
 use crate::discover::{ComponentParts, PinTarget, parse_component_ref};
-use crate::pipeline::Inputs;
+use crate::pipeline::{Inputs, Target};
 use crate::predefined::{self, Facts};
+use crate::target_kind;
 
 /// What `parse_use` makes of a use's value (V §5.3, D351).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +113,81 @@ fn include_parts(u: &Use<PinTarget>) -> Option<(String, String)> {
     Some((text(&composed.parts[..at]), text(&composed.parts[at + 1..])))
 }
 
+/// The reason of a use that no per-file target matches (D373).
+const NO_TARGET: &str = "internal: no file target at the use site";
+
+/// The claim join (V §5.4 step 2, D373): each use takes the per-file target
+/// with its `(file, start)` and kind, and `claimed` holds the joined sites. A
+/// use without one carries `Unsupported` and fails, still blocking the
+/// definitions it read (VD37).
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T39b
+pub(crate) fn join(
+    p: Project<Target>,
+    targets: &BTreeMap<FileId, Vec<PinTarget>>,
+) -> Project<PinTarget> {
+    let by_site: HashMap<_, _> = (targets.iter())
+        .flat_map(|(f, ts)| ts.iter().map(|t| ((*f, t.start(), target_kind(t)), t)))
+        .collect();
+    let mut claimed = p.claimed;
+    let uses = (p.uses.into_iter())
+        .map(|u| {
+            let site = (u.at.file, u.at.span.start);
+            let found = by_site.get(&(site.0, site.1, u.kind));
+            claimed.extend(found.map(|_| site));
+            with_target(u, found.map(|t| (*t).clone()))
+        })
+        .collect();
+    Project {
+        defs: p.defs,
+        uses,
+        occurrences: p.occurrences,
+        claimed,
+        orphans: p.orphans,
+    }
+}
+
+/// `u` with the plugin's target, or, with none, an internal failure that keeps
+/// the definitions the use read.
+fn with_target(u: Use<Target>, found: Option<PinTarget>) -> Use<PinTarget> {
+    let (value, target) = match found {
+        Some(t) => (u.value, t),
+        None => {
+            let (value, defs) = match &u.value {
+                Ok(c) => (c.text(), c.defs()),
+                Err(f) => (
+                    f.as_seen.as_ref().map_or_else(String::new, Composed::text),
+                    f.defs.clone(),
+                ),
+            };
+            let reason = Skip::new(ReasonClass::Error, NO_TARGET);
+            let failed = Failed {
+                reason,
+                defs,
+                as_seen: None,
+            };
+            let at = &u.at;
+            let target = PinTarget::Unsupported {
+                kind: u.kind,
+                line: at.line,
+                start: at.span.start,
+                end: at.span.end,
+                value,
+                reason: NO_TARGET,
+            };
+            (Err(failed), target)
+        }
+    };
+    let (kind, at, context, explicit) = (u.kind, u.at, u.context, u.explicit);
+    Use {
+        kind,
+        at,
+        context,
+        value,
+        explicit,
+        target,
+    }
+}
+
 /// The GitLab facts of the project (D319, D339): field by field, the hosts in
 /// config order.
 #[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T39a
@@ -135,10 +213,15 @@ pub(crate) fn inputs_of(env: &ProjectEnv, sel: &Selection) -> Inputs {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use pin_core::files::{MemFiles, ProjectFiles};
     use pin_core::origin::{Composed, FileId, Part, Site};
     use pin_core::plugin::{KindSet, Selection};
 
     use super::*;
+    use crate::discover::discover;
+    use crate::pipeline::evaluate;
     use crate::{COMPONENT, IMAGE, INCLUDE, KINDS};
 
     /// A use whose composed value is `pieces` joined by the computed `@`
@@ -333,6 +416,95 @@ mod tests {
                 "{art} vs {loc:?}"
             );
         }
+    }
+
+    /// The model of one `.gitlab-ci.yml` and the targets `discover` finds in it
+    /// (changed by `tweak`), as the join sees them.
+    fn evaluated(
+        text: &str,
+        tweak: impl Fn(&mut Vec<PinTarget>),
+    ) -> (Project<Target>, BTreeMap<FileId, Vec<PinTarget>>) {
+        let files = MemFiles::new().run(".gitlab-ci.yml", text);
+        let ev = evaluate(&files, &Inputs::default());
+        let mut targets = discover(text).unwrap();
+        tweak(&mut targets);
+        let id = files.run_files()[0].id;
+        (ev.project, BTreeMap::from([(id, targets)]))
+    }
+
+    fn joined(text: &str) -> Project<PinTarget> {
+        let (p, targets) = evaluated(text, |_| {});
+        join(p, &targets)
+    }
+
+    fn target_values(p: &Project<PinTarget>) -> Vec<&str> {
+        p.uses.iter().map(|u| u.target.value()).collect()
+    }
+
+    fn internal(u: &Use<PinTarget>) -> bool {
+        let Err(f) = &u.value else { return false };
+        f.reason.text == NO_TARGET && f.reason.class == ReasonClass::Error && f.as_seen.is_none()
+    }
+
+    #[test]
+    fn join_by_site() {
+        let p = joined("variables:\n  A: x\njob:\n  image: $A:1\n");
+        assert_eq!(target_values(&p), ["$A:1"]);
+        assert!(matches!(&p.uses[0].target, PinTarget::Image { kind, .. } if *kind == IMAGE));
+        assert!(p.uses[0].value.is_ok());
+        assert_eq!(
+            p.claimed,
+            BTreeSet::from([(p.uses[0].at.file, p.uses[0].at.span.start)])
+        );
+    }
+
+    #[test]
+    fn join_two_targets_one_line() {
+        // A flow sequence: two targets on one line, each its own site.
+        let p = joined("variables:\n  X: a\n  Y: b\njob:\n  services: [a:$X, b:$Y]\n");
+        assert_eq!(target_values(&p), ["a:$X", "b:$Y"]);
+        assert_eq!(p.claimed.len(), 2);
+    }
+
+    #[test]
+    fn join_kind_must_match() {
+        // A target of another kind at the same site is no match.
+        let (p, targets) = evaluated("variables:\n  A: x\njob:\n  image: $A:1\n", |ts| {
+            for t in ts {
+                if let PinTarget::Image { kind, .. } = t {
+                    *kind = crate::SERVICE;
+                }
+            }
+        });
+        let p = join(p, &targets);
+        assert!(internal(&p.uses[0]));
+        assert!(p.claimed.is_empty());
+    }
+
+    #[test]
+    fn join_without_target_fails_internal() {
+        // The use stays a blocker (VD37): its definitions are kept.
+        let (p, _) = evaluated("variables:\n  A: x\njob:\n  image: $A:1\n", |_| {});
+        let want = p.uses[0].value.as_ref().unwrap().defs();
+        assert!(!want.is_empty());
+        let p = join(p, &BTreeMap::new());
+        assert!(internal(&p.uses[0]));
+        assert_eq!(p.uses[0].value.as_ref().unwrap_err().defs, want);
+        assert!(
+            matches!(&p.uses[0].target, PinTarget::Unsupported { reason, .. } if *reason == NO_TARGET)
+        );
+        assert!(p.claimed.is_empty());
+    }
+
+    #[test]
+    fn join_in_list_anchor_claims_once() {
+        // Two jobs read one site through `extends`: both uses join the one
+        // target, and the site is claimed once.
+        let text =
+            "variables:\n  A: x\n.t:\n  image: $A:1\nj1:\n  extends: .t\nj2:\n  extends: .t\n";
+        let p = joined(text);
+        assert_eq!(target_values(&p), ["$A:1", "$A:1"]);
+        assert_eq!(p.claimed.len(), 1);
     }
 
     #[test]
