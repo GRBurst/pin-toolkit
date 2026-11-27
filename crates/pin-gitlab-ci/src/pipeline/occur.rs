@@ -406,6 +406,7 @@ pub(super) fn scan(
         shared.bind(&scope, Some(job), out);
         if let Some(u) = &unmatched {
             u.job(built, name, &scope, defs, out);
+            u.keys(&built.cfg, (name, job), &scope, &mut lists, out);
         }
     }
 }
@@ -417,6 +418,9 @@ struct Unmatched<'a> {
     rels: HashMap<FileId, &'a str>,
     uses: HashMap<&'a str, Vec<&'a Use<Target>>>,
     global: &'a Scope,
+    /// R-3b: by top-level key, the keys a conditionally included file adds to
+    /// a map that an unconditional file has without them, and that file's rel.
+    added: HashMap<&'a str, Vec<(&'a str, &'a str)>>,
 }
 
 impl<'a> Unmatched<'a> {
@@ -429,7 +433,44 @@ impl<'a> Unmatched<'a> {
         let mut uses: HashMap<&str, Vec<&Use<Target>>> = HashMap::new();
         all.iter()
             .for_each(|u| uses.entry(&u.context).or_default().push(u));
-        (!rels.is_empty()).then_some(Self { rels, uses, global })
+        let mut files: Vec<_> = built.models.iter().collect();
+        files.sort_by_key(|m| built.conditional.contains(&m.id));
+        let (mut own, mut added) = (HashMap::<_, HashSet<_>>::new(), HashMap::new());
+        for m in files {
+            let Some(Value::Map(config)) = &m.config else {
+                continue;
+            };
+            for (top, v) in config.iter() {
+                let Value::Map(map) = v else { continue };
+                let keys = map.iter().map(|(k, _)| k).filter(|k| *k != "variables");
+                if !built.conditional.contains(&m.id) {
+                    own.entry(top).or_default().extend(keys);
+                } else if let Some(o) = own.get(top) {
+                    let new = keys.filter(|k| !o.contains(k)).map(|k| (k, m.rel.as_str()));
+                    added.entry(top).or_insert_with(Vec::new).extend(new);
+                }
+            }
+        }
+        let me = Self {
+            rels,
+            uses,
+            global,
+            added,
+        };
+        (!me.rels.is_empty()).then_some(me)
+    }
+
+    /// R-3b (D383): a key a conditionally included file adds to `job` hides,
+    /// when its rule does not match, the value the job takes without it; what
+    /// that value reads in the job's scope occurs.
+    fn keys(&self, cfg: &Map, (n, job): (&str, &Map), sc: &Scope, ls: &mut Lists, out: &mut Scan) {
+        for (key, rel) in self.added.get(n).into_iter().flatten() {
+            if let Some(v) = inherited(cfg, job, key) {
+                let what = format!("not overridden when {rel} does not match");
+                let names = ls.names(v, Pos::Plain, out);
+                out.bind(&names, sc, &what);
+            }
+        }
     }
 
     /// A use of `job` that reads a definition from a conditionally included
@@ -491,6 +532,25 @@ impl<'a> Unmatched<'a> {
         let d = read_by(self.global, name).filter(|_| scope.vars.keeps(name))?;
         let at = &defs.value(d).site;
         (!self.rels.contains_key(&at.file)).then(|| at.clone())
+    }
+}
+
+/// The `default:` value `job` takes for `key` (D306, as `apply_default`):
+/// `image` or `services`, `default.<key>`, else the top-level `<key>` (also
+/// for a trigger job, where GitLab rejects an added `image`).
+fn inherited<'c>(cfg: &'c Map, job: &Map, key: &str) -> Option<&'c Value> {
+    let value = match cfg.get("default") {
+        Some(Value::Map(d)) if d.get(key).is_some() => d.get(key),
+        _ => cfg.get(key),
+    };
+    value.filter(|_| matches!(key, "image" | "services") && takes_default(job, key))
+}
+
+/// Whether `job` takes `default:`'s `key` (`inherit: default:`).
+fn takes_default(job: &Map, key: &str) -> bool {
+    match inherit(job, "default") {
+        Inherit::Only(keys) => keys.contains(key),
+        all => matches!(all, Inherit::All),
     }
 }
 
@@ -566,14 +626,8 @@ impl Shared {
             out.bind(names, scope, "include inputs");
         }
         let Some(job) = job else { return };
-        let inherited = inherit(job, "default");
         for (key, names) in &self.default {
-            let takes = match &inherited {
-                Inherit::All => true,
-                Inherit::Nothing => false,
-                Inherit::Only(keys) => keys.contains(key),
-            };
-            if takes {
+            if takes_default(job, key) {
                 out.bind(names, scope, "default");
             }
         }

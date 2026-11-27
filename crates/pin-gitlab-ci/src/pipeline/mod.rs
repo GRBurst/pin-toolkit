@@ -1659,6 +1659,37 @@ mod tests {
         assert!(global.2.is_empty(), "global TAG blamed: {global:?}");
     }
 
+    /// §G.1 R-3b: `over.yml` adds `image` to `job`; when `$X` is unset, `job`
+    /// takes the `default:` image, `lib`, with its own `TAG` (the `default`
+    /// use reads the global one).
+    const R3B_MAIN: &str = "variables: {TAG: \"1.0\"}\n";
+    const R3B_BASE: &str = "default: {image: reg.example.com/lib:$TAG}\n\
+        job: {variables: {TAG: \"2.0\"}, script: [x]}\n";
+    const R3B_OVER: &str = "job: {image: reg.example.com/app:$TAG}\n";
+
+    #[test]
+    fn conditional_added_job_key_blocks_default() {
+        let tag = shared(&r3_files(R3B_MAIN, R3B_BASE, R3B_OVER, true), "TAG");
+        assert_unmatched_blocks(&group_at(&tag, "base.yml:2"), "over.yml");
+        // `inherit: default: false`: `job` takes no `default:` image unmatched.
+        let base = R3B_BASE.replace("script", "inherit: {default: false}, script");
+        let tag = shared(&r3_files(R3B_MAIN, &base, R3B_OVER, true), "TAG");
+        assert!(group_at(&tag, "base.yml:2").2.is_empty(), "{tag:?}");
+    }
+
+    #[test]
+    fn default_value_used_by_jobs_without_key() {
+        // Guard: V1d-1 behaviour without `rules:`.
+        let tag = shared(&r3_files(R3B_MAIN, R3B_BASE, R3B_OVER, false), "TAG");
+        let job = group_at(&tag, "base.yml:2");
+        assert_eq!((job.1, job.2), (["job job".to_string()].into(), vec![]));
+        // A job only `over.yml` has does not run unmatched: it hides nothing.
+        let over = "new: {image: reg.example.com/app:$TAG}\n";
+        let base = "default: {image: reg.example.com/app:$TAG}\nx: {script: [x]}\n";
+        let tag = shared(&r3_files(R3B_MAIN, base, over, true), "TAG");
+        assert!(group_at(&tag, ".gitlab-ci.yml:2").2.is_empty(), "{tag:?}");
+    }
+
     #[test]
     fn added_bindings_budget() {
         // R-3 (§K R3): every job of `base.yml` reads 50 names that `over.yml`
