@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -90,12 +90,21 @@ pub(crate) struct NotRead {
     pub reason: &'static str,
 }
 
+/// Where git's global excludes file is (§F.5).
+pub(crate) enum GlobalExcludes {
+    /// The host's `core.excludesFile` (git's default when unset).
+    FromGitConfig,
+    /// This file (test seam).
+    At(PathBuf),
+    Off,
+}
+
 /// Which ignore files a walk reads (§F.5).
 pub(crate) struct IgnoreOpts {
     /// The per-directory files: walk `[".ignore", ".gitignore"]`, FsFiles
     /// `[".gitignore"]`.
     pub names: &'static [&'static str],
-    /// `.gitignore` and `info/exclude` (and later global) only when true and
+    /// `.gitignore`, `info/exclude` and the global excludes only when true and
     /// some level is a repository level (the crate's `require_git`).
     pub git: bool,
     /// No level above it (test seam; `None` = up to `/`).
@@ -103,6 +112,7 @@ pub(crate) struct IgnoreOpts {
     /// Whether a git directory behind a `.git` file may be read (D182):
     /// `config::git_dir_trusted` in the run.
     pub trusted: fn(&Path) -> bool,
+    pub global: GlobalExcludes,
 }
 
 /// The ignore files of one walk below `root`, each read once (D381).
@@ -117,6 +127,8 @@ pub(crate) struct IgnoreSet {
     repo: Mutex<HashMap<PathBuf, bool>>,
     /// Per (directory, name); `None` = absent, refused or unbuildable.
     files: Memo<(PathBuf, &'static str)>,
+    /// Git's global excludes, read once; `None` = off, absent or refused.
+    global: OnceLock<Option<Gitignore>>,
     not_read: Mutex<Vec<NotRead>>,
     errors: Mutex<Vec<ignore::Error>>,
 }
@@ -136,6 +148,7 @@ impl IgnoreSet {
             parents,
             repo: Mutex::default(),
             files: Mutex::default(),
+            global: OnceLock::new(),
             not_read: Mutex::default(),
             errors: Mutex::default(),
         }
@@ -156,8 +169,8 @@ impl IgnoreSet {
     /// Levels: the entry's directory and its ancestors up to the root, then
     /// the root's (`parents`). Per kind across levels, deepest first: the
     /// first `.ignore` match; else the first `.gitignore` match, else the
-    /// first `info/exclude` match, both up to the first repository level.
-    /// A whitelist match (`!x`) keeps the entry.
+    /// first `info/exclude` match, both up to the first repository level;
+    /// else the global excludes. A whitelist match (`!x`) keeps the entry.
     pub(crate) fn ignored(&self, path: &Path, is_dir: bool) -> bool {
         let up = path.ancestors().skip(1);
         let inside = up.take_while(|d| d.starts_with(&self.root));
@@ -182,7 +195,29 @@ impl IgnoreSet {
             }
             saw_git = saw_git || (any_git && self.is_repo(level.0));
         }
-        by_ignore.or(by_git).or(by_exclude).is_ignore()
+        let global = any_git.then(|| self.global()).flatten();
+        let by_global = global.map_or(Match::None, |g| g.matched(path, is_dir).map(|_| ()));
+        by_ignore
+            .or(by_git)
+            .or(by_exclude)
+            .or(by_global)
+            .is_ignore()
+    }
+
+    /// Git's global excludes, read once, a link followed (Home Manager),
+    /// bounded; rooted at the process cwd as the crate's `build_with_cwd`.
+    /// Invalid lines are dropped silently, as the crate does.
+    fn global(&self) -> Option<&Gitignore> {
+        let read = || {
+            let path = match &self.o.global {
+                GlobalExcludes::FromGitConfig => ignore::gitignore::gitconfig_excludes_path()?,
+                GlobalExcludes::At(path) => path.clone(),
+                GlobalExcludes::Off => return None,
+            };
+            let cwd = std::env::current_dir().ok()?;
+            self.parse(&cwd, &path, true, &mut Vec::new())
+        };
+        self.global.get_or_init(read).as_ref()
     }
 
     /// How the file `name` of `level` matches; none when `name` is not read.
@@ -236,7 +271,22 @@ impl IgnoreSet {
 
     /// A matcher rooted at `dir` from the lines of the file `path`, a BOM
     /// stripped from line 1 (as the crate); `None` when absent or refused.
+    /// Its invalid lines go to `errors()`.
     fn build(&self, dir: &Path, path: &Path, follow: bool) -> Option<Gitignore> {
+        let mut errors = Vec::new();
+        let built = self.parse(dir, path, follow, &mut errors);
+        lock(&self.errors).extend(errors);
+        built
+    }
+
+    /// [`Self::build`] with the invalid lines pushed to `errors`.
+    fn parse(
+        &self,
+        dir: &Path,
+        path: &Path,
+        follow: bool,
+        errors: &mut Vec<ignore::Error>,
+    ) -> Option<Gitignore> {
         use ignore::Error as E;
         let text = read_ignore(path, follow).unwrap_or_else(|reason| {
             let path = path.to_path_buf();
@@ -253,15 +303,12 @@ impl IgnoreSet {
                 line: i as u64 + 1,
                 err: Box::new(err),
             });
-            lock(&self.errors).push(E::WithPath {
+            errors.push(E::WithPath {
                 path: path.to_path_buf(),
                 err,
             });
         }
-        builder
-            .build()
-            .map_err(|err| lock(&self.errors).push(err))
-            .ok()
+        builder.build().map_err(|err| errors.push(err)).ok()
     }
 }
 
@@ -526,7 +573,92 @@ mod tests {
             git,
             ceiling: None,
             trusted: |_| true,
+            global: GlobalExcludes::Off,
         }
+    }
+
+    /// A repository root `<scratch>/root` with `a.yml` and `b.txt`, and the
+    /// scratch directory beside it.
+    fn repo_with_files(name: &str) -> (PathBuf, PathBuf) {
+        let dir = scratch(name);
+        let root = dir.join("root");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join("a.yml"), "").unwrap();
+        std::fs::write(root.join("b.txt"), "").unwrap();
+        (dir, root)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn global_excludes_symlink_followed() {
+        let (dir, root) = repo_with_files("global-link");
+        std::fs::write(dir.join("global"), "*.yml\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("global"), dir.join("link")).unwrap();
+        let o = IgnoreOpts {
+            global: GlobalExcludes::At(dir.join("link")),
+            ..opts(true)
+        };
+        let s = IgnoreSet::new(&root, o);
+        assert!(s.ignored(&root.join("a.yml"), false), "link followed");
+        assert!(!s.ignored(&root.join("b.txt"), false));
+        assert_eq!(s.not_read(), vec![]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn global_excludes_fifo_warns() {
+        let (dir, root) = repo_with_files("global-fifo");
+        let path = dir.join("fifo");
+        mkfifo(&path);
+        let global = GlobalExcludes::At(path.clone());
+        let (kept, not_read) = within_5s(move || {
+            let s = IgnoreSet::new(
+                &root,
+                IgnoreOpts {
+                    global,
+                    ..opts(true)
+                },
+            );
+            (!s.ignored(&root.join("a.yml"), false), s.not_read())
+        });
+        assert!(kept, "absent");
+        let reason = "not a regular file";
+        assert_eq!(not_read, vec![NotRead { path, reason }]);
+    }
+
+    #[test]
+    fn global_excludes_only_in_a_repository() {
+        let (dir, root) = repo_with_files("global-outside");
+        std::fs::remove_dir(root.join(".git")).unwrap();
+        std::fs::write(dir.join("global"), "*.yml\n").unwrap();
+        let o = IgnoreOpts {
+            global: GlobalExcludes::At(dir.join("global")),
+            ceiling: Some(root.clone()),
+            ..opts(true)
+        };
+        assert_eq!(kept(&root, o), rels(&["a.yml", "b.txt"]));
+    }
+
+    /// Tree (9) with a relative `gitdir:`: git resolves it against the
+    /// `.git` file's directory, the crate against the process cwd (D381
+    /// deviation; not an oracle tree, §G.2).
+    #[test]
+    fn relative_gitdir_resolves_against_git_file() {
+        let mut t = oracle::trees().into_iter().find(|t| t.n == 9).unwrap();
+        t.entries = &[
+            ("main/.git/info/exclude", "secret.yml\n"),
+            ("main/.git/worktrees/wt/commondir", "../..\n"),
+            ("wt/.git", "gitdir: ../main/.git/worktrees/wt\n"),
+            ("wt/secret.yml", ""),
+            ("wt/a.yml", ""),
+        ];
+        let root = oracle::build(&t);
+        assert_eq!(kept(&root, opts(true)), rels(&["a.yml"]), "git's rule");
+        let crate_listing = oracle::crate_listing(&root, true);
+        assert!(
+            crate_listing.contains(Path::new("secret.yml")),
+            "the crate's cwd rule"
+        );
     }
 
     fn set(root: &Path) -> IgnoreSet {
@@ -561,7 +693,11 @@ mod tests {
                 let root = oracle::build(t);
                 let crate_listing = oracle::crate_listing(&root, git);
                 let n = t.n + if git { 0 } else { 13 };
-                assert_eq!(kept(&root, opts(git)), crate_listing, "tree ({n})");
+                let o = IgnoreOpts {
+                    global: GlobalExcludes::FromGitConfig,
+                    ..opts(git)
+                };
+                assert_eq!(kept(&root, o), crate_listing, "tree ({n})");
             }
         }
     }
