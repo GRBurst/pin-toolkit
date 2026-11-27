@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -163,11 +164,11 @@ impl FsFiles {
         (!refused.load(Ordering::Relaxed)).then_some(files)
     }
 
-    /// The text of the checked file `path` within the byte caps, `total`
+    /// The text of the checked file `rel` within the byte caps, `total`
     /// counting the bytes read here; `None` = swapped since the check.
-    fn read(&self, path: &Path, meta: &Metadata, display: &str, total: &mut u64) -> Option<Text> {
+    fn read(&self, rel: &str, meta: &Metadata, total: &mut u64) -> Option<Text> {
         let caps = self.caps;
-        let file = match open_checked(path, (meta.dev(), meta.ino())) {
+        let file = match open_checked(&self.root, rel, (meta.dev(), meta.ino())) {
             Ok(file) => file?,
             Err(e) => return Some(Err(e.to_string())),
         };
@@ -180,7 +181,7 @@ impl FsFiles {
                 *total += text.len() as u64;
                 Ok(Arc::from(text))
             }
-            Err(Capped::Over) => Err(format!("{display} is larger than {}", size(caps.bytes))),
+            Err(Capped::Over) => Err(format!("{rel} is larger than {}", size(caps.bytes))),
             Err(Capped::Io(e)) => Err(e.to_string()),
         })
     }
@@ -233,7 +234,7 @@ impl ProjectFiles for FsFiles {
         let reads = &mut *reads;
         let k = reads.slots.len();
         let text = if k < self.caps.files {
-            self.read(&path, &meta, rel, &mut reads.total)?
+            self.read(rel, &meta, &mut reads.total)?
         } else {
             let files = self.caps.files;
             Err(format!("more than {files} files read in one project"))
@@ -267,19 +268,40 @@ impl ProjectFiles for FsFiles {
     }
 }
 
-/// Opens the checked regular file `path` without following a symlink and
-/// without blocking, and accepts it only when its own metadata (fstat) is a
-/// regular file with the checked `(dev, ino)`: `Ok(None)` = swapped between
-/// the check and the open (review M2).
-fn open_checked(path: &Path, expected: (u64, u64)) -> io::Result<Option<File>> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = match rustix::fs::open(path, flags, Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        Err(Errno::LOOP | Errno::NOENT) => return Ok(None),
-        Err(e) => return Err(e.into()),
+/// Opens the checked regular file `rel` (clean segments) below `root` one
+/// segment at a time, following no symlink on the way (review L1) and not
+/// blocking, and accepts it only when its own metadata (fstat) is a regular
+/// file with the checked `(dev, ino)`: `Ok(None)` = swapped between the
+/// check and the open (review M2).
+fn open_checked(root: &Path, rel: &str, expected: (u64, u64)) -> io::Result<Option<File>> {
+    let (dirs, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let at_dir = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let Some(mut dir) = swapped(rustix::fs::open(root, at_dir, Mode::empty()))? else {
+        return Ok(None);
     };
+    for seg in dirs.split('/').filter(|seg| !seg.is_empty()) {
+        let Some(next) = swapped(rustix::fs::openat(&dir, seg, at_dir, Mode::empty()))? else {
+            return Ok(None);
+        };
+        dir = next;
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let Some(fd) = swapped(rustix::fs::openat(&dir, name, flags, Mode::empty()))? else {
+        return Ok(None);
+    };
+    let file = File::from(fd);
     let m = file.metadata()?;
     Ok((m.is_file() && (m.dev(), m.ino()) == expected).then_some(file))
+}
+
+/// `Ok(None)` for an open a swap explains: a link (`ELOOP`), a missing
+/// entry, a file in place of a directory.
+fn swapped(opened: rustix::io::Result<OwnedFd>) -> io::Result<Option<OwnedFd>> {
+    match opened {
+        Ok(fd) => Ok(Some(fd)),
+        Err(Errno::LOOP | Errno::NOENT | Errno::NOTDIR) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Why [`read_capped`] gave no text.
@@ -640,13 +662,28 @@ mod tests {
         write(&s.0, "b.yml", "b");
         let (a, b) = (s.0.join("a.yml"), s.0.join("b.yml"));
         assert!(
-            open_checked(&a, dev_ino(&a)).unwrap().is_some(),
+            open_checked(&s.0, "a.yml", dev_ino(&a)).unwrap().is_some(),
             "the checked file"
         );
         assert!(
-            open_checked(&a, dev_ino(&b)).unwrap().is_none(),
+            open_checked(&s.0, "a.yml", dev_ino(&b)).unwrap().is_none(),
             "another file"
         );
+    }
+
+    /// A directory on the way swapped to a link after the check is not
+    /// followed: the open goes one segment at a time (review L1).
+    #[test]
+    fn open_beneath_refuses_symlinked_dir() {
+        let s = scratch("open-beneath");
+        let out = s.0.parent().unwrap().join("out");
+        write(&out, "x.yml", "outside");
+        std::os::unix::fs::symlink(&out, s.0.join("sub")).unwrap();
+        let target = dev_ino(&out.join("x.yml"));
+        assert!(open_checked(&s.0, "sub/x.yml", target).unwrap().is_none());
+        write(&s.0, "d/e/x.yml", "inside");
+        let inside = dev_ino(&s.0.join("d/e/x.yml"));
+        assert!(open_checked(&s.0, "d/e/x.yml", inside).unwrap().is_some());
     }
 
     #[test]
@@ -655,13 +692,15 @@ mod tests {
         write(&s.0, "a.yml", "a");
         symlink(&s.0, "l.yml", "a.yml");
         let target = dev_ino(&s.0.join("a.yml"));
-        let link = open_checked(&s.0.join("l.yml"), target).unwrap();
+        let link = open_checked(&s.0, "l.yml", target).unwrap();
         assert!(link.is_none(), "O_NOFOLLOW: the link is not followed");
         let fifo = s.0.join("p.yml");
         mkfifo(&fifo);
         let expected = dev_ino(&fifo);
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(open_checked(&fifo, expected).ok().flatten().is_some()));
+        let root = s.0.clone();
+        let open = move || open_checked(&root, "p.yml", expected).ok().flatten();
+        std::thread::spawn(move || tx.send(open().is_some()));
         let opened = rx.recv_timeout(std::time::Duration::from_secs(1)).ok();
         assert_eq!(opened, Some(false), "O_NONBLOCK: returned at once, refused");
     }
