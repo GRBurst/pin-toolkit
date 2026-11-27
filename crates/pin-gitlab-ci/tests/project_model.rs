@@ -610,3 +610,31 @@ fn h1_reference_shares_scalar() {
         c: {extends: .vars, image: reg.example.com/app:$A}\n";
     assert_site_blocked(text, 1);
 }
+
+/// M3 (T43): a value that reaches a job through an anchor has no editable
+/// position at its site; the use is a policy skip with a plain text, never an
+/// internal error.
+#[test]
+fn anchored_services_list_is_policy_skip() {
+    let texts = [
+        "variables: {PG: \"16\"}\n.svc: &svc [pg:$PG]\njob: {services: *svc}\n",
+        ".images: {app: &app \"app:$TAG\"}\njob: {variables: {TAG: \"1\"}, image: *app}\n",
+        "a: {image: &img \"app:$TAG\", variables: {TAG: \"1\"}}\nb: {services: [*img]}\n",
+    ];
+    for text in texts {
+        let p = model(&run_one(text), &ImagePaths::default());
+        let failed: Vec<_> = p
+            .uses
+            .iter()
+            .filter_map(|u| u.value.as_ref().err())
+            .collect();
+        assert!(!failed.is_empty(), "{text}: a use without a position");
+        for f in failed {
+            assert_eq!(f.reason.class, ReasonClass::Policy, "{text}");
+            assert_eq!(
+                f.reason.text,
+                "no editable position: the value comes from an anchor or !reference"
+            );
+        }
+    }
+}

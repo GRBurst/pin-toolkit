@@ -117,8 +117,10 @@ fn include_parts(u: &Use<PinTarget>) -> Option<(String, String)> {
     Some((text(&composed.parts[..at]), text(&composed.parts[at + 1..])))
 }
 
-/// The reason of a use that no per-file target matches (D373).
-const NO_TARGET: &str = "internal: no file target at the use site";
+/// The reason of a use that no per-file target matches (D373; M3, T43): the
+/// value reached the job through an anchor or `!reference`, so its scalar is
+/// not written at an image path of its kind and has no editable position.
+const NO_TARGET: &str = "no editable position: the value comes from an anchor or !reference";
 
 /// The reason of a use in an entry that repeats a key (N6, D374).
 const DUPLICATE_KEYS: &str = "the include entry has duplicate keys";
@@ -152,8 +154,8 @@ pub(crate) fn join(
     }
 }
 
-/// `u` with the plugin's target, or, with none, an internal failure that keeps
-/// the definitions the use read.
+/// `u` with the plugin's target, or, with none, a policy skip that keeps the
+/// definitions the use read.
 fn with_target(u: Use<Target>, found: Option<PinTarget>) -> Use<PinTarget> {
     let (value, target) = match found {
         Some(t) => (u.value, t),
@@ -163,7 +165,7 @@ fn with_target(u: Use<Target>, found: Option<PinTarget>) -> Use<PinTarget> {
                 Err(f) => f.as_seen.as_ref().map_or_else(String::new, Composed::text),
             };
             let defs = defs_of(&u.value);
-            let reason = Skip::new(ReasonClass::Error, NO_TARGET);
+            let reason = Skip::new(ReasonClass::Policy, NO_TARGET);
             let failed = Failed {
                 reason,
                 defs,
@@ -511,9 +513,9 @@ mod tests {
         p.uses.iter().map(|u| u.target.value()).collect()
     }
 
-    fn internal(u: &Use<PinTarget>) -> bool {
+    fn no_position(u: &Use<PinTarget>) -> bool {
         let Err(f) = &u.value else { return false };
-        f.reason.text == NO_TARGET && f.reason.class == ReasonClass::Error && f.as_seen.is_none()
+        f.reason.text == NO_TARGET && f.reason.class == ReasonClass::Policy && f.as_seen.is_none()
     }
 
     #[test]
@@ -547,18 +549,18 @@ mod tests {
             }
         });
         let p = join(p, &targets);
-        assert!(internal(&p.uses[0]));
+        assert!(no_position(&p.uses[0]));
         assert!(p.claimed.is_empty());
     }
 
     #[test]
-    fn join_without_target_fails_internal() {
+    fn join_without_target_is_policy_skip() {
         // The use stays a blocker (VD37): its definitions are kept.
         let (p, _) = evaluated("variables:\n  A: x\njob:\n  image: $A:1\n", |_| {});
         let want = p.uses[0].value.as_ref().unwrap().defs();
         assert!(!want.is_empty());
         let p = join(p, &BTreeMap::new());
-        assert!(internal(&p.uses[0]));
+        assert!(no_position(&p.uses[0]));
         assert_eq!(p.uses[0].value.as_ref().unwrap_err().defs, want);
         assert!(
             matches!(&p.uses[0].target, PinTarget::Unsupported { reason, .. } if *reason == NO_TARGET)
