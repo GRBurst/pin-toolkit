@@ -47,16 +47,23 @@ fn text_of(v: &Value) -> Option<&str> {
     }
 }
 
-/// The bases of an entry (`extends:` a string or a list); `None` without one.
-fn bases(m: &Map) -> Option<Vec<String>> {
-    match m.get("extends")? {
-        Value::Seq(xs) => Some(
-            xs.iter()
-                .filter_map(|x| text_of(x).map(String::from))
-                .collect(),
-        ),
-        v => text_of(v).map(|s| vec![s.to_string()]),
-    }
+/// The bases of an entry (`extends:` a string or a list); `None` without one
+/// (a null value has none, as GitLab's `Array(nil)`). An entry that is not a
+/// non-empty string scalar is the pipeline error `extends: entry <n> is not a
+/// job name` (D372; GitLab reads it as an unknown key).
+fn bases(m: &Map) -> Option<Result<Vec<String>, Skip>> {
+    let entries = match m.get("extends")? {
+        Value::Seq(xs) => xs.iter().collect(),
+        Value::Scalar(s) if s.null => return None,
+        v => vec![v],
+    };
+    let names = entries.into_iter().enumerate().map(|(i, x)| {
+        text_of(x)
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+            .ok_or_else(|| policy(format!("extends: entry {} is not a job name", i + 1)))
+    });
+    Some(names.collect())
 }
 
 /// Deep merge of two maps, `b` winning (G1).
@@ -89,7 +96,7 @@ impl Extender<'_> {
         let Some(Value::Map(m)) = config.get(key) else {
             return 0;
         };
-        let Some(bs) = bases(m) else { return 0 };
+        let Some(Ok(bs)) = bases(m) else { return 0 };
         if stack.iter().any(|s| s == key) {
             return 0;
         }
@@ -108,6 +115,7 @@ impl Extender<'_> {
         let Some(bs) = bases(v) else {
             return Ok((v.clone(), 0));
         };
+        let bs = bs?;
         let config = self.config;
         if let Some((m, h)) = self.memo.get(key) {
             let (m, h) = (m.clone(), *h);
@@ -168,7 +176,15 @@ pub(crate) fn extend_all(config: &Map) -> Extended {
     let mut errors = Vec::new();
     for (k, v) in config.iter() {
         let Value::Map(m) = v else { continue };
-        if KEYWORDS.contains(&k) || bases(m).is_none() {
+        if KEYWORDS.contains(&k) && k != "variables" {
+            // D372: GitLab's `allowed_keys` reject `extends` in any other keyword.
+            if m.get("extends").is_some() {
+                let text = format!("{k}: extends is not allowed in this keyword");
+                errors.push((k.to_string(), policy(text)));
+            }
+            continue;
+        }
+        if bases(m).is_none() {
             continue;
         }
         match ext.resolve(k, m, &[]) {

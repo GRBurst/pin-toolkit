@@ -2137,3 +2137,71 @@ fn l3_trigger_path_list_composed() {
         ])
     );
 }
+
+/// T34 (checkpoint N, D372; GitLab `master` 24fba8d2): `variables:` is extended
+/// like a job (`extendable.rb` visits every top-level key; `entry/variables.rb`
+/// accepts any key), so `$A` of the base composes; the merged map keeps the key
+/// `extends`, which GitLab reads as a variable.
+#[test]
+fn n_variables_extends_merged() {
+    check(
+        one(
+            ".vars:\n  A: \"1\"\nvariables:\n  extends: .vars\n  B: \"2\"\njob:\n  image: app:$A-$B\n",
+        ),
+        &lines(&[".gitlab-ci.yml:7 job job image: ok app:1-2 @ .gitlab-ci.yml:5"]),
+    );
+}
+
+/// Any other keyword map with `extends` is a pipeline error (`entry/root.rb`,
+/// `default.rb`, `workflow.rb` validate `allowed_keys`): the safe side.
+#[test]
+fn n_default_extends_error() {
+    for key in ["default", "workflow"] {
+        let text = format!(
+            ".d:\n  image: x\n{key}:\n  extends: .d\nvariables:\n  X: a:1\njob:\n  image: $X\n"
+        );
+        check(
+            one(&text),
+            &lines(&[&format!(
+                ".gitlab-ci.yml:8 job job image: skip (policy) {key}: extends is not allowed in this keyword"
+            )]),
+        );
+    }
+}
+
+/// An `extends:` list entry that is no job name is a pipeline error (GitLab:
+/// `nil.to_s` is `''`, an unknown key); it used to be dropped silently.
+#[test]
+fn n_extends_null_entry_error() {
+    let bad = "variables:\n  X: a:1\n.a:\n  variables:\n    Y: b\njob:\n  extends: [.a, null]\n  image: $X\n";
+    check(
+        one(bad),
+        &lines(&[
+            ".gitlab-ci.yml:8 job job image: skip (policy) extends: entry 2 is not a job name",
+        ]),
+    );
+    for entry in ["''", "[.a]", "{k: v}"] {
+        let text = bad.replace("null", entry);
+        let got = render(&one(&text), &eval(&one(&text)));
+        assert_eq!(
+            got,
+            lines(&[
+                ".gitlab-ci.yml:8 job job image: skip (policy) extends: entry 2 is not a job name"
+            ]),
+            "{entry}"
+        );
+    }
+}
+
+/// Guard (green at RED): string and list-of-names `extends` are as before.
+#[test]
+fn n_extends_string_ok() {
+    let base = ".a:\n  variables:\n    Y: b\n.c:\n  variables:\n    Z: c\n";
+    for extends in [".a", "[.a, .c]"] {
+        let text = format!("{base}job:\n  extends: {extends}\n  image: app:$Y\n");
+        check(
+            one(&text),
+            &lines(&[".gitlab-ci.yml:9 job job image: ok app:b @ .gitlab-ci.yml:3"]),
+        );
+    }
+}
