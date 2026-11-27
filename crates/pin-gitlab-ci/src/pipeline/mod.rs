@@ -1716,6 +1716,23 @@ mod tests {
         assert_eq!((job.1, job.2), (["job job".to_string()].into(), vec![]));
     }
 
+    /// §G.1 R-3x: `over.yml` adds `extends: .app` to `job`; unmatched, `job`
+    /// takes the `default:` image, `lib`, with its own `TAG`; and a binding
+    /// the added chain supplies hides the global `TAG` (T2a through `extends`).
+    #[test]
+    fn conditional_added_extends_blocks() {
+        let base = "default: {image: reg.example.com/lib:$TAG}\n\
+            .app: {image: reg.example.com/app:$TAG}\n\
+            job: {variables: {TAG: \"2.0\"}, script: [x]}\n";
+        let over = "job: {extends: .app}\n";
+        let tag = shared(&r3_files(R3B_MAIN, base, over, true), "TAG");
+        assert_unmatched_blocks(&group_at(&tag, "base.yml:3"), "over.yml");
+        let base = ".vars: {variables: {TAG: \"2.0\"}}\njob: {image: reg.example.com/lib:$TAG}\n";
+        let over = "job: {extends: .vars}\n";
+        let tag = shared(&r3_files(P5_MAIN, base, over, true), "TAG");
+        assert_unmatched_blocks(&group_at(&tag, ".gitlab-ci.yml:2"), "over.yml");
+    }
+
     /// T3d (D379): `over.yml`, conditional inside the unconditional `mid.yml`,
     /// replaces `base.yml`'s `IMAGE`, merged a level higher; unmatched,
     /// `build` pulls `app:$VERSION`, which `VERSION`'s pin (app-arm) breaks.
@@ -1739,6 +1756,31 @@ mod tests {
             };
             assert!(g.2.iter().any(what), "{mid}: {g:?}");
         }
+    }
+
+    #[test]
+    fn added_keys_budget() {
+        // R-3x (§K R3): each job of `base.yml` gets, from `over.yml`, an
+        // `extends:` whose 5-deep chain supplies 20 keys the job has itself.
+        let (jobs, keys, depth) = (2000, 20, 5);
+        let own: String = (0..keys).map(|k| format!("k{k}: \"$V{k}\", ")).collect();
+        let globals: String = (0..keys).map(|k| format!("  V{k}: g\n")).collect();
+        let tpl = |t: usize| match t + 1 < depth {
+            true => format!(".t{t}: {{extends: .t{}, {own}}}\n", t + 1),
+            false => format!(".t{t}: {{{own}}}\n"),
+        };
+        let mut base: String = (0..depth).map(tpl).collect();
+        base += &(0..jobs)
+            .map(|j| format!("j{j}: {{image: \"reg.example.com/app:$V0\", {own}}}\n"))
+            .collect::<String>();
+        let over: String = (0..jobs)
+            .map(|j| format!("j{j}: {{extends: .t0}}\n"))
+            .collect();
+        let files = r3_files(&format!("variables:\n{globals}"), &base, &over, true);
+        // Measured: 390 786 steps.
+        value::steps::budget(4 * (jobs * keys * depth + jobs));
+        let p = evaluate(&files, &Inputs::default()).project;
+        assert_eq!(p.uses.len(), jobs);
     }
 
     #[test]

@@ -464,7 +464,14 @@ impl<'a> Unmatched<'a> {
     /// `job`'s chain hides, when its rule does not match, the value the job
     /// takes without it: the next map of the chain that has it, else
     /// `default:`; what that value reads in the job's scope occurs.
-    fn keys(&self, b: &Built, (n, job): (&str, &Map), sc: &Scope, ls: &mut Lists, out: &mut Scan) {
+    fn keys(
+        &self,
+        b: &'a Built,
+        (n, job): (&str, &Map),
+        sc: &Scope,
+        ls: &mut Lists,
+        out: &mut Scan,
+    ) {
         let mut bind = |v: &Value, rel: &str, out: &mut Scan| {
             let what = format!("not overridden when {rel} does not match");
             let names = ls.names(v, Pos::Plain, out);
@@ -473,16 +480,18 @@ impl<'a> Unmatched<'a> {
         // Nearest first: a key's first map decides whether it is added (open);
         // the next map that has it, not added, gives the hidden value.
         let (mut open, mut seen): (Vec<(&str, &str)>, _) = (Vec::new(), HashSet::new());
-        for (top, m) in chain(&b.pre, n, out) {
+        for (top, m, via) in self.chain(&b.pre, n, out) {
             let added = self.added.get(top.as_str()).map_or(&[][..], Vec::as_slice);
             for (k, v) in m.iter() {
-                let hit = added.iter().find(|(a, _)| *a == k);
+                // R-3x: every key of a map an added `extends:` reaches is added.
+                let keyed = via.filter(|_| k != "variables").map(|r| (k, r));
+                let hit = keyed.or_else(|| added.iter().find(|(a, _)| *a == k).copied());
                 let at = open
                     .iter()
                     .position(|(o, _)| *o == k)
                     .filter(|_| hit.is_none());
                 if seen.insert(k) {
-                    open.extend(hit.copied());
+                    open.extend(hit);
                 } else if let Some(i) = at {
                     bind(v, open.remove(i).1, out);
                 }
@@ -498,21 +507,24 @@ impl<'a> Unmatched<'a> {
     /// A use of `job` that reads a definition from a conditionally included
     /// file reads, when its rule does not match, the definition below it
     /// (found by `Scan::settle`: a later pipeline may define it, D368).
-    fn job(&self, built: &Built, job: &str, scope: &Scope, defs: &Defs, out: &mut Scan) {
+    fn job(&self, built: &'a Built, job: &str, scope: &Scope, defs: &Defs, out: &mut Scan) {
         let Some(uses) = self.uses.get(format!("job {job}").as_str()) else {
             return;
         };
-        let maps = chain(&built.pre, job, out);
+        let maps = self.chain(&built.pre, job, out);
+        // R-3x: a binding of a map an added `extends:` reaches.
+        let via = |name: &str| maps.iter().find(|l| binding(l.1, name).is_some())?.2;
         for u in uses {
             let read = u
                 .value
                 .as_ref()
                 .map_or_else(|f| f.defs.clone(), Composed::defs);
             for d in read {
-                let Some(rel) = self.rels.get(&defs.value(d).site.file) else {
+                let (name, replaced) = (defs.name(d), &built.shadowed.replaced);
+                let rel = self.rels.get(&defs.value(d).site.file).copied();
+                let Some(rel) = rel.or_else(|| via(name)) else {
                     continue;
                 };
-                let (name, replaced) = (defs.name(d), &built.shadowed.replaced);
                 if let Some(at) = self.outer((&maps, replaced), name, scope, defs, out) {
                     let what = format!("not overridden when {rel} does not match");
                     budget::spend(2 * budget::units(what.len()));
@@ -534,18 +546,10 @@ impl<'a> Unmatched<'a> {
         defs: &Defs,
         out: &mut Scan,
     ) -> Option<Site> {
-        for (_, m) in maps.iter().take_while(|_| out.tick()) {
-            let Some(Value::Map(vars)) = m.get("variables") else {
-                continue;
-            };
-            let Some(v) = vars.get(name) else { continue };
-            let Value::Scalar(s) = (match v {
-                Value::Map(h) => h.get("value")?,
-                v => v,
-            }) else {
-                return None;
-            };
-            if !self.rels.contains_key(&s.site.file) {
+        for (_, m, via) in maps.iter().take_while(|_| out.tick()) {
+            let Some(v) = binding(m, name) else { continue };
+            let Value::Scalar(s) = v else { return None };
+            if via.is_none() && !self.rels.contains_key(&s.site.file) {
                 return Some(s.site.clone());
             } else if replaced.contains(&(s.site.file, s.site.span.start)) {
                 return None;
@@ -554,6 +558,39 @@ impl<'a> Unmatched<'a> {
         let d = read_by(self.global, name).filter(|_| scope.vars.keeps(name))?;
         let at = &defs.value(d).site;
         (!self.rels.contains_key(&at.file)).then(|| at.clone())
+    }
+
+    /// The maps of `job`'s `extends` chain as merged (before `extends`),
+    /// nearest first: the job, then each base, the last first, with its own
+    /// chain; once each. A map reached through an `extends:` that a
+    /// conditionally included file adds carries that file's rel (R-3x).
+    fn chain(&self, pre: &'a Map, job: &str, out: &mut Scan) -> Vec<Link<'a>> {
+        let (mut todo, mut seen, mut maps) =
+            (vec![(job.to_string(), None)], HashSet::new(), Vec::new());
+        while let Some((k, via)) = todo.pop() {
+            let Some(Value::Map(m)) = pre.get(&k).filter(|_| out.tick() && seen.insert(k.clone()))
+            else {
+                continue;
+            };
+            let added = self.added.get(k.as_str()).map_or(&[][..], Vec::as_slice);
+            let extends = added.iter().find(|(a, _)| *a == "extends");
+            let next = via.or(extends.map(|(_, rel)| *rel));
+            let names = bases(m).and_then(Result::ok).unwrap_or_default();
+            todo.extend(names.into_iter().map(|b| (b, next)));
+            maps.push((k, &**m, via));
+        }
+        maps
+    }
+}
+
+/// `name`'s binding in a map's `variables:`: its value (`NAME: {value: …}`'s).
+fn binding<'m>(m: &'m Map, name: &str) -> Option<&'m Value> {
+    let Some(Value::Map(vars)) = m.get("variables") else {
+        return None;
+    };
+    match vars.get(name)? {
+        v @ Value::Map(h) => h.get("value").or(Some(v)),
+        v => Some(v),
     }
 }
 
@@ -576,24 +613,9 @@ fn takes_default(job: &Map, key: &str) -> bool {
     }
 }
 
-/// A map of a job's `extends` chain, by name.
-type Link<'p> = (String, &'p Map);
-
-/// The maps of `job`'s `extends` chain as merged (before `extends`), by name,
-/// nearest first: the job, then each base, the last first, with its own
-/// chain; once each.
-fn chain<'p>(pre: &'p Map, job: &str, out: &mut Scan) -> Vec<Link<'p>> {
-    let (mut todo, mut seen, mut maps) = (vec![job.to_string()], HashSet::new(), Vec::new());
-    while let Some(k) = todo.pop() {
-        let Some(Value::Map(m)) = pre.get(&k).filter(|_| out.tick() && seen.insert(k.clone()))
-        else {
-            continue;
-        };
-        todo.extend(bases(m).and_then(Result::ok).unwrap_or_default());
-        maps.push((k, &**m));
-    }
-    maps
-}
+/// A map of a job's `extends` chain: its name, the map, and the rel of the
+/// conditionally included file whose added `extends:` reaches it (R-3x).
+type Link<'p> = (String, &'p Map, Option<&'p str>);
 
 /// The names of the keys of a job (or of `default:`), once per key: every
 /// string scalar except the target positions, `variables:` and `extends`.
