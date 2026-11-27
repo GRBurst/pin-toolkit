@@ -365,13 +365,20 @@ pub(super) fn scan(
     let shared = Shared::new(built, &configs, &mut lists, out);
     shared.bind(&global, None, out);
     // H-2 (T45): a replaced value is read whenever its include's rule does not
-    // match: in its job's scope, or the global one.
-    let names: HashSet<&str> = jobs(&built.cfg).into_iter().map(|(n, _)| n).collect();
+    // match: in its job's scope; any other key (a template, `default:`, a
+    // legacy key) in the global scope and every job's (review R-1).
+    let names: Vec<&str> = jobs(&built.cfg).into_iter().map(|(n, _)| n).collect();
     for (top, value, rel) in &built.shadowed.values {
-        let job = names.get(top.as_str()).copied();
         let read = lists.names(value, Pos::Plain, out);
-        let sc = scope(job, out);
-        out.bind(&read, &sc, &format!("overridden by {rel}"));
+        let all = std::iter::once(None).chain(names.iter().map(|n| Some(*n)));
+        let mut within: Vec<Option<&str>> = all.collect();
+        if names.contains(&top.as_str()) {
+            within = vec![Some(top.as_str())];
+        }
+        for job in within {
+            let sc = scope(job, out);
+            out.bind(&read, &sc, &format!("overridden by {rel}"));
+        }
     }
     for (name, job) in jobs(&built.cfg) {
         if out.cut {

@@ -801,3 +801,40 @@ fn conditional_override_script_reader_blocks() {
     let (base, over) = ("b: {script: [echo $TAG]}\n", "b: {script: [echo hi]}\n");
     assert_override_blocks(main, base, over, ".gitlab-ci.yml:1");
 }
+
+/// T45 review R-1 (P1): a replaced template value is read in the scope of the
+/// jobs that extend it; the job's own `TAG` must be blocked.
+#[test]
+fn conditional_template_override_blocks_job_var() {
+    let main = "other: {image: reg.example.com/app:$TAG}\n\
+        job: {extends: .tpl, variables: {TAG: \"2.0\"}}\n";
+    let base = ".tpl: {image: reg.example.com/lib:$TAG}\n";
+    let over = ".tpl: {image: reg.example.com/app:$TAG}\n";
+    assert_override_blocks(main, base, over, ".gitlab-ci.yml:2");
+}
+
+/// T45 review R-1/R-5: a replaced job value is read in the job's own scope.
+#[test]
+fn conditional_job_override_reads_job_scope() {
+    let main = "b: {variables: {TAG: \"2.0\"}, image: reg.example.com/app:$TAG}\n";
+    let (base, over) = ("b: {script: [echo $TAG]}\n", "b: {script: [echo hi]}\n");
+    assert_override_blocks(main, base, over, ".gitlab-ci.yml:1");
+}
+
+/// T45 review R-1 (P3): a replaced `!reference` names nothing itself; it is
+/// taken to read every variable in scope.
+#[test]
+fn conditional_reference_override_blocks() {
+    let main = "variables: {TAG: \"1.0\"}\na: {image: reg.example.com/app:$TAG}\n";
+    let base = "b: {script: !reference [.s, script]}\n.s: {script: [echo $TAG]}\n";
+    let main = format!("{main}include: [base.yml, {{local: over.yml, rules: [{{if: $X}}]}}]\n");
+    let files = run_one(&main)
+        .run("base.yml", base)
+        .run("over.yml", "b: {script: [echo hi]}\n");
+    // The pipeline is gated: `a` fails, so no group at line 1 is pinned.
+    let rows = rows(&files);
+    let pinned = |(s, r): &&(String, Vec<String>)| s == ".gitlab-ci.yml:1" && r.is_empty();
+    assert!(!rows.iter().any(|r| pinned(&r)), "{rows:?}");
+    let p = model(&files, &ImagePaths::default());
+    assert!(!p.uses.is_empty() && p.uses.iter().all(|u| u.value.is_err()));
+}

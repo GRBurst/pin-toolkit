@@ -151,8 +151,9 @@ pub(crate) enum Cause {
     Cycle,
     Budget,
     NoMatch,
-    /// M-4 (T45): a glob over an incomplete listing; followed in no mode.
-    Incomplete,
+    /// M-4 (T45): a glob over an incomplete listing, with the files it found;
+    /// followed in no mode, its files stay edges (review R-2).
+    Incomplete(Vec<String>),
     Invalid,
     /// `project`, `component`, `remote` or `template` (D301).
     External,
@@ -236,14 +237,14 @@ pub(crate) fn glob_targets(
         return Ok(vec![rel]);
     }
     let found = loader.glob(&rel);
-    if found.incomplete {
-        return Err(Cause::Incomplete);
-    }
     let mut hits = found.rels.clone();
-    if hits.is_empty() {
+    if hits.is_empty() && !found.incomplete {
         return Err(Cause::NoMatch);
     }
     hits.retain(|h| Some(h.as_str()) != includer);
+    if found.incomplete {
+        return Err(Cause::Incomplete(hits));
+    }
     Ok(hits)
 }
 
@@ -266,7 +267,7 @@ pub(crate) fn render(u: &Unfollowable, merged: &Map) -> Skip {
         Cause::Cycle => "include cycle".to_owned(),
         Cause::Budget => "more than 150 includes".to_owned(),
         Cause::NoMatch => "no file matches".to_owned(),
-        Cause::Incomplete => "the repository listing is incomplete".to_owned(),
+        Cause::Incomplete(_) => "the repository listing is incomplete".to_owned(),
         Cause::Invalid => "not a valid include entry".to_owned(),
         Cause::Var(x) => include_var(x, merged).text,
     };

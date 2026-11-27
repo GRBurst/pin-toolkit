@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::RootKind;
-use super::include::{IncTarget, glob_targets, includes, local_targets};
+use super::include::{Cause, IncTarget, glob_targets, includes, local_targets};
 use super::load::Loader;
 use super::value::Value;
 use crate::vars::Computed;
@@ -39,6 +39,11 @@ pub(crate) fn edges(
                         // M2, D345: a map-form glob with `$` is taken literally, as merge does.
                         IncTarget::Glob(path) => glob_targets(&path, loader, includer),
                         _ => continue,
+                    };
+                    // T45 R-2: an incomplete glob's files are no Orphan roots.
+                    let found = match found {
+                        Err(Cause::Incomplete(hits)) => Ok(hits),
+                        other => other,
                     };
                     for t in found.unwrap_or_default() {
                         if !out.contains(&t) {

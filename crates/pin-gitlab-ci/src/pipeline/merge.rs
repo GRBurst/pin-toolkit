@@ -37,6 +37,9 @@ pub(crate) struct Shadowed {
     /// H-2 (T45): each replaced value, with its top-level key and the
     /// overriding rel; the occurrence scan reads it.
     pub values: Vec<(String, Value, String)>,
+    /// T45 R-1: the first rel that replaces an `extends` or a `!reference`,
+    /// whose reads the scan cannot list; the pipeline is gated.
+    pub opaque: Option<String>,
 }
 
 /// The most include occurrences one pipeline may expand (GitLab's limit, [G1]).
@@ -158,7 +161,7 @@ impl Walk<'_, '_> {
                             let sub = Value::Map(Rc::new(sub));
                             if c {
                                 let out = &mut self.out.shadowed;
-                                overridden(&acc, &sub, (&rel, None), out, &mut HashSet::new());
+                                overridden(&acc, &sub, (&rel, None, ""), out, &mut HashSet::new());
                             }
                             acc = deep_merge(&acc, &sub);
                         }
@@ -215,7 +218,7 @@ impl Walk<'_, '_> {
 fn overridden(
     base: &Value,
     over: &Value,
-    (rel, top): (&str, Option<&str>),
+    (rel, top, key): (&str, Option<&str>, &str),
     out: &mut Shadowed,
     seen: &mut HashSet<(*const Map, *const Map)>,
 ) {
@@ -230,7 +233,7 @@ fn overridden(
             }
             for (k, w) in o.iter() {
                 if let Some(v) = b.get(k) {
-                    overridden(v, w, (rel, Some(top.unwrap_or(k))), out, seen);
+                    overridden(v, w, (rel, Some(top.unwrap_or(k)), k), out, seen);
                 }
             }
             return;
@@ -242,6 +245,14 @@ fn overridden(
             }
         }),
         _ => {}
+    }
+    let reference = |v: &Value| matches!(v, Value::Reference(_));
+    let items = match base {
+        Value::Seq(xs) => xs.iter().any(reference),
+        _ => false,
+    };
+    if key == "extends" || reference(base) || items {
+        out.opaque.get_or_insert_with(|| rel.to_owned());
     }
     if budget::spend(1) {
         let top = top.unwrap_or_default().to_owned();
@@ -429,7 +440,11 @@ mod tests {
             let root = loader.load("root.yml").unwrap();
             let p = merge_pipeline(&mut loader, &root, &Computed::new(), mode);
             let got: Vec<_> = causes(&p).into_iter().map(|(_, c)| c.clone()).collect();
-            assert_eq!(got, [Cause::Incomplete], "{mode:?}");
+            assert_eq!(
+                got,
+                [Cause::Incomplete(vec!["ci/a.yml".into()])],
+                "{mode:?}"
+            );
         }
     }
 

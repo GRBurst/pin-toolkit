@@ -140,7 +140,18 @@ fn build(loader: &mut Loader, inputs: &Inputs, root: &Rc<FileModel>) -> Built {
     let ext = extend_all(&pre);
     let mut cfg = resolve_refs(&ext.config);
     let ref_err = first_broken(&cfg);
-    let pipeline_error = ext.errors.first().map(|e| e.1.clone()).or(ref_err);
+    // T45 R-1: a replaced `extends` or `!reference` reads what the scan cannot list.
+    let opaque = p.shadowed.opaque.as_ref().map(|rel| {
+        let text =
+            format!("a conditionally included file ({rel}) replaces an extends or !reference");
+        Skip::new(ReasonClass::Policy, text)
+    });
+    let pipeline_error = ext
+        .errors
+        .first()
+        .map(|e| e.1.clone())
+        .or(ref_err)
+        .or(opaque);
     apply_default(&mut cfg);
     let rels: Vec<String> = p.files.iter().filter_map(|id| loader.rel_of(*id)).collect();
     let models = rels
@@ -1085,6 +1096,37 @@ mod tests {
         let files = extends_heavy(2500);
         let ev = evaluate_within(&files, &Inputs::default(), budget::MAX_UNITS / 2);
         assert!(!ev.over && ev.project.uses.len() == 2500);
+    }
+
+    /// T45 review R-2 (P7): the files an incomplete glob matched stay edges,
+    /// so none becomes an Orphan root pinned on its own.
+    #[test]
+    fn incomplete_glob_does_not_orphan() {
+        struct Partial(MemFiles);
+        impl ProjectFiles for Partial {
+            fn run_files(&self) -> &[pin_core::files::ProjectFile] {
+                self.0.run_files()
+            }
+            fn get(&self, rel: &str) -> Option<&pin_core::files::ProjectFile> {
+                self.0.get(rel)
+            }
+            fn glob(&self, pattern: &str) -> pin_core::files::Globbed {
+                let incomplete = true;
+                pin_core::files::Globbed {
+                    incomplete,
+                    ..self.0.glob(pattern)
+                }
+            }
+            fn file(&self, id: FileId) -> Option<&pin_core::files::ProjectFile> {
+                self.0.file(id)
+            }
+        }
+        let a = "variables: {TAG: \"1.0\"}\njob: {image: reg.example.com/app:$TAG}\n";
+        let main = "include: 'ci/*.yml'\nb: {image: reg.example.com/lib:$TAG}\n";
+        let files = Partial(MemFiles::new().run(MAIN, main).run("ci/a.yml", a));
+        let ev = evaluate(&files, &Inputs::default());
+        assert!(ev.project.orphans.is_empty(), "{:?}", ev.roots);
+        assert!(ev.project.uses.iter().all(|u| u.value.is_err()));
     }
 
     #[test]
