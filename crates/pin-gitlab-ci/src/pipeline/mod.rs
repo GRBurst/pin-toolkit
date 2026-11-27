@@ -1733,6 +1733,24 @@ mod tests {
         assert_unmatched_blocks(&group_at(&tag, ".gitlab-ci.yml:2"), "over.yml");
     }
 
+    /// §G.1 R-3i: `over.yml` adds `inherit:` to `job`; unmatched, `job` reads
+    /// the global `TAG` for `lib`, and takes the `default:` image with its own.
+    #[test]
+    fn conditional_added_inherit_blocks() {
+        let over = "job: {inherit: {variables: false}}\n";
+        let tag = shared(&r3_files(P5_MAIN, P5_BASE, over, true), "TAG");
+        assert_unmatched_blocks(&group_at(&tag, ".gitlab-ci.yml:2"), "over.yml");
+        let over = "job: {inherit: {default: false}, image: reg.example.com/app:$TAG}\n";
+        let tag = shared(&r3_files(R3B_MAIN, R3B_BASE, over, true), "TAG");
+        assert_unmatched_blocks(&group_at(&tag, "base.yml:2"), "over.yml");
+        // A cut-off `default:` script pulls `lib` with `job`'s `TAG`.
+        let base = "default: {before_script: [docker pull reg.example.com/lib:$TAG]}\n\
+            job: {variables: {TAG: \"2.0\"}, image: reg.example.com/app:$TAG}\n";
+        let over = "job: {inherit: {default: false}}\n";
+        let tag = shared(&r3_files(R3B_MAIN, base, over, true), "TAG");
+        assert_unmatched_blocks(&group_at(&tag, "base.yml:2"), "over.yml");
+    }
+
     /// T3d (D379): `over.yml`, conditional inside the unconditional `mid.yml`,
     /// replaces `base.yml`'s `IMAGE`, merged a level higher; unmatched,
     /// `build` pulls `app:$VERSION`, which `VERSION`'s pin (app-arm) breaks.

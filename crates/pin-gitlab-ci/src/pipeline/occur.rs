@@ -472,6 +472,7 @@ impl<'a> Unmatched<'a> {
         ls: &mut Lists,
         out: &mut Scan,
     ) {
+        let cut = self.inherit(b, (n, job), sc, ls, out);
         let mut bind = |v: &Value, rel: &str, out: &mut Scan| {
             let what = format!("not overridden when {rel} does not match");
             let names = ls.names(v, Pos::Plain, out);
@@ -498,10 +499,62 @@ impl<'a> Unmatched<'a> {
             }
         }
         for (key, rel) in open {
-            if let Some(v) = inherited(&b.cfg, job, key) {
+            if let Some(v) = inherited(&b.cfg, job, key, cut) {
                 bind(v, rel, out);
             }
         }
+    }
+
+    /// R-3i (D383): an `inherit:` value of a conditionally included file
+    /// (added or replacing one) cuts off, when its rule matches, what the job
+    /// reads when it does not (taken as inheriting everything): the global
+    /// definitions of the names the job reads and does not bind, and the
+    /// `default:` values of the keys the job lacks. Whether one does.
+    fn inherit(
+        &self,
+        b: &Built,
+        (n, job): (&str, &Map),
+        sc: &Scope,
+        ls: &mut Lists,
+        out: &mut Scan,
+    ) -> bool {
+        let Some(rel) = self.inherit_rel(job, out) else {
+            return false;
+        };
+        let what = format!("not overridden when {rel} does not match");
+        let cut = |r: &&Read| matches!(&r.what, Ref::Name(x) if sc.vars.get(x).is_none() && !sc.vars.keeps(x));
+        if let Some(v) = b.cfg.get(n) {
+            let names = ls.names(v, Pos::Plain, out);
+            let reads: Vec<Read> = names.iter().filter(cut).cloned().collect();
+            out.bind(&reads, self.global, &what);
+        }
+        let Some(Value::Map(default)) = b.cfg.get("default") else {
+            return true;
+        };
+        for (k, v) in default.iter() {
+            if job.get(k).is_none() && !takes_default(job, k) {
+                let names = ls.names(v, Pos::Plain, out);
+                out.bind(&names, sc, &what);
+            }
+        }
+        true
+    }
+
+    /// The rel of the first conditionally included file with a scalar in
+    /// `job`'s `inherit:` (R-3i).
+    fn inherit_rel(&self, job: &Map, out: &mut Scan) -> Option<&'a str> {
+        let mut todo = vec![job.get("inherit")?];
+        while let Some(v) = todo.pop().filter(|_| out.tick()) {
+            match v {
+                Value::Scalar(s) if self.rels.contains_key(&s.site.file) => {
+                    return self.rels.get(&s.site.file).copied();
+                }
+                Value::Map(m) => todo.extend(m.iter().map(|(_, c)| c)),
+                Value::Seq(xs) => todo.extend(xs.iter()),
+                _ => {}
+            }
+        }
+        None
     }
 
     /// A use of `job` that reads a definition from a conditionally included
@@ -596,13 +649,14 @@ fn binding<'m>(m: &'m Map, name: &str) -> Option<&'m Value> {
 
 /// The `default:` value `job` takes for `key` (D306, as `apply_default`):
 /// `image` or `services`, `default.<key>`, else the top-level `<key>` (also
-/// for a trigger job, where GitLab rejects an added `image`).
-fn inherited<'c>(cfg: &'c Map, job: &Map, key: &str) -> Option<&'c Value> {
+/// for a trigger job, where GitLab rejects an added `image`); `cut`: the
+/// job's `inherit:` is conditional (R-3i), and taken as inheriting it.
+fn inherited<'c>(cfg: &'c Map, job: &Map, key: &str, cut: bool) -> Option<&'c Value> {
     let value = match cfg.get("default") {
         Some(Value::Map(d)) if d.get(key).is_some() => d.get(key),
         _ => cfg.get(key),
     };
-    value.filter(|_| matches!(key, "image" | "services") && takes_default(job, key))
+    value.filter(|_| matches!(key, "image" | "services") && (cut || takes_default(job, key)))
 }
 
 /// Whether `job` takes `default:`'s `key` (`inherit: default:`).
