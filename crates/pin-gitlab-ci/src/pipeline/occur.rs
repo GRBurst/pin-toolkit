@@ -10,7 +10,7 @@ use std::rc::Rc;
 use pin_core::origin::{DefId, Definition, FileId, Occurrence, Site, Use};
 
 use super::entries::{EntryUse, entry_uses};
-use super::structure::{KEYWORDS, jobs};
+use super::structure::{KEYWORDS, forwards_variables, jobs};
 #[cfg(test)]
 use super::value::steps;
 use super::value::{Inherit, Map, Scalar, Value, inherit};
@@ -303,10 +303,12 @@ pub(super) fn scan(
         sc
     };
     let mut lists = Lists::new(explicit);
-    let configs = || -> Box<dyn Iterator<Item = &Value>> {
-        Box::new(built.models.iter().filter_map(|m| m.config.as_ref()))
-    };
-    for e in configs().flat_map(entry_uses) {
+    let configs: Vec<&Value> = built
+        .models
+        .iter()
+        .filter_map(|m| m.config.as_ref())
+        .collect();
+    for e in configs.iter().copied().flat_map(entry_uses) {
         match e {
             EntryUse::Component { s, .. } => lists.targets.insert(Rc::as_ptr(&s)),
             EntryUse::Project { project, reference } => {
@@ -320,7 +322,7 @@ pub(super) fn scan(
         let names = lists.names(value, Pos::Plain, out);
         out.bind(&names, &global, key);
     }
-    for include in configs().filter_map(include_of) {
+    for include in configs.iter().copied().filter_map(include_of) {
         let names = lists.names(include, Pos::Include, out);
         out.bind(&names, &global, "include");
     }
@@ -359,12 +361,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn new<'c>(
-        built: &Built,
-        configs: &dyn Fn() -> Box<dyn Iterator<Item = &'c Value> + 'c>,
-        lists: &mut Lists,
-        out: &mut Scan,
-    ) -> Self {
+    fn new(built: &Built, configs: &[&Value], lists: &mut Lists, out: &mut Scan) -> Self {
         let default = match built.cfg.get("default") {
             Some(Value::Map(d)) => listed(d, lists, out),
             _ => Vec::new(),
@@ -381,7 +378,8 @@ impl Shared {
         .map(|(k, v)| (k.to_string(), lists.names(v, job_pos(false, k), out)))
         .collect();
         let mut inputs = Vec::new();
-        for item in configs().filter_map(include_of).flat_map(include_items) {
+        let includes = configs.iter().copied().filter_map(include_of);
+        for item in includes.flat_map(include_items) {
             if let Some(v) = item.get("inputs") {
                 inputs.push(lists.names(v, Pos::Plain, out));
             }
@@ -446,7 +444,6 @@ fn include_items(include: &Value) -> Vec<&Map> {
 pub(super) fn forwarding(
     built: &Built,
     scope: &mut dyn FnMut(Option<&str>) -> Rc<Scope>,
-    _defs: &Defs,
     child: &dyn Fn(&Map, &Scope) -> Child,
     out: &mut Scan,
 ) {
@@ -459,7 +456,7 @@ pub(super) fn forwarding(
         if out.cut {
             return;
         }
-        if !forwards(trigger) {
+        if !forwards_variables(job) {
             continue;
         }
         let at = match trigger {
@@ -495,18 +492,6 @@ pub(super) fn forwarding(
                 out.emit(d, &at, &what);
             }
         }
-    }
-}
-
-/// Whether a trigger forwards the YAML variables (`forward:yaml_variables`,
-/// default on).
-fn forwards(trigger: &Value) -> bool {
-    let Value::Map(t) = trigger else { return true };
-    match t.get("forward") {
-        Some(Value::Map(f)) => {
-            !matches!(f.get("yaml_variables"), Some(Value::Scalar(s)) if s.is_false())
-        }
-        _ => true,
     }
 }
 
@@ -754,7 +739,7 @@ mod tests {
             Some(j) => Rc::clone(&s.jobs[j]),
         };
         let mut out = Scan::default();
-        forwarding(&s.built, &mut scope, &s.defs, child, &mut out);
+        forwarding(&s.built, &mut scope, child, &mut out);
         rows(s, &out)
     }
 

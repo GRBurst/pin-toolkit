@@ -279,7 +279,12 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
     let mut todo: Vec<String> = primary.iter().map(|(r, _)| r.clone()).collect();
     // D365: the union of the names forwarded to a child, over all its triggers.
     let mut forwarded: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // What each pipeline starts, found once and kept for the main loop (N4).
+    let mut starts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     while let Some(rel) = todo.pop() {
+        if starts.contains_key(&rel) {
+            continue;
+        }
         let Ok(root) = loader.load(&rel) else {
             continue;
         };
@@ -288,11 +293,12 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
         for (child, names) in started.forwarded {
             forwarded.entry(child).or_default().extend(names);
         }
-        for c in started.rels {
+        for c in &started.rels {
             if triggered.insert(c.clone()) {
-                todo.push(c);
+                todo.push(c.clone());
             }
         }
+        starts.insert(rel, started.rels);
     }
     // A triggered root waits for its trigger; one that no evaluated pipeline
     // reached (a trigger cycle among them, L1) is evaluated last, as a Child.
@@ -331,7 +337,9 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
         if kind == RootKind::Child {
             built.forwarded = forwarded.get(&rel).cloned().unwrap_or_default();
         }
-        children.extend(started_by(&built, &inputs.computed, files).rels);
+        let started = starts.remove(&rel);
+        children
+            .extend(started.unwrap_or_else(|| started_by(&built, &inputs.computed, files).rels));
         let files_of = built.models.iter().map(|m| m.id);
         match kind {
             RootKind::Orphan => orphan_files.extend(files_of),
