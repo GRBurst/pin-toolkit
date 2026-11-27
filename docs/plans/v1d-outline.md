@@ -139,3 +139,15 @@ Acceptance: S55, S56, S58, S61 (a), (b), (d), (e), (f), S62, S66; rows 76–78, 
 ## 6. Decision ranges
 
 V1d-1: D347–D379 (all used: D347–D377 by the plan, D378 in T37, D379 in T43; T45 amends D357, D363, D366, D373, D379). V1d-2: D380–D409. V1d-3: D410–D429. A part that runs out asks main for the next free block; numbers are never reused.
+
+## 7. V1d-1 close-out (T46)
+
+Recorded when V1d-1 closed (plan `docs/plans/v1d1-project-model.md`; spec close-out in the main spec §14.1 "V1d-1 close-out"). Nothing here changes V1d-2 or V1d-3 rows; it lists what V1d-2 starts from.
+
+- **Entry gates (must be green before the pass is enabled):** R-3 `conditional_added_binding_blocks_outer` (§5); R-4 `alias_read_in_earlier_pipeline_blocks` (§5); R-6 `fs_glob_refuses_unsafe_gitignore` asserts `incomplete` too (§5).
+- **Budget:** `MAX_UNITS` = 2.5 M per project (D366 amended T43 and T45). Realistic flat projects use about half (guard `realistic_project_fits_half_the_budget`); an extends-heavy configuration reaches the cap at about 0.93 MB (guard `extends_heavy_project_fits_half_the_budget`). Memory-honest units and `[limits] project-units` are the §5 T45 binding row.
+- **Decision 7 (ignore files):** the run-path half is deferred to V1d-2 (§5 rows, D357 amended T45). `walk.rs` and `Cargo.lock` equal `e0fcb09` at V1d-1 close. The one `Cargo.toml` change is `rustix` feature `fs` in `crates/pin-toolkit/Cargo.toml` (plan §L.1a L5).
+- **Owner decisions:** `strict-resolution` approved by the owner 2026-11-26 (D349; keys and flags in V1d-2 item 3); owner round 9 (no-match include strictness configurable, strict default; D348).
+- **Decisions:** D378 (use-site groups blocked by failed, dropped or `off` uses at the site) and D379 (conditional overrides frozen) are recorded in the main spec §12. D380–D409 are free for V1d-2.
+- **Process:** a shared `CARGO_TARGET_DIR` across worktrees is unsafe (workspace package hashes are path-relative); each lane uses its own target directory, removed after its join (plan §L.1a L4). V1d-2 follows the same rule.
+- **Gate at V1d-1 head `2002395`:** pin-toolkit 2259 passed / 0 failed; `--no-default-features` 382; `+helm` 389; `+gitlab-ci` 619; pin-helm 59; NIX green at T44.
