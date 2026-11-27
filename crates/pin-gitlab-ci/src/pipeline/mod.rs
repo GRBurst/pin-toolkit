@@ -36,7 +36,7 @@ use occur::Child;
 use roots::{edges, primary_roots};
 use structure::{
     KEYWORDS, apply_default, children, extend_all, first_broken, forwards_variables, jobs,
-    resolve_refs, trigger_includes, trigger_paths, trigger_project,
+    resolve_refs, trigger_paths, trigger_project,
 };
 use uses::{file_targets, job_targets};
 use value::{Map, Scalar, Value};
@@ -156,49 +156,52 @@ fn build(
     }
 }
 
-/// The normalised local targets of the `trigger: include:` jobs of `cfg`.
-fn child_rels(cfg: &Map) -> Vec<String> {
-    children(cfg)
-        .iter()
-        .filter_map(|c| normalize(c).ok())
-        .collect()
+/// What the trigger jobs of a pipeline start (L3, D371): the child files read,
+/// and the names forwarded to each (VD19, D365).
+#[derive(Default)]
+struct Started {
+    rels: Vec<String>,
+    forwarded: BTreeMap<String, BTreeSet<String>>,
 }
 
-/// The names forwarded to each child pipeline by the trigger jobs of `built`
-/// (VD19, D365): the names of the trigger job's scope (its inherited globals
-/// and its own variables), for every local `include:` of a forwarding job.
-fn forwarded_by(built: &Built) -> BTreeMap<String, BTreeSet<String>> {
-    let triggers: Vec<(&str, &Map, Vec<String>)> = jobs(&built.cfg)
-        .into_iter()
-        .filter(|(_, job)| forwards_variables(job))
-        .map(|(name, job)| {
-            let locals = trigger_includes(job);
-            let rels: Vec<String> = locals.iter().filter_map(|c| normalize(c).ok()).collect();
-            (name, job, rels)
-        })
-        .filter(|(_, _, rels)| !rels.is_empty())
-        .collect();
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    if triggers.is_empty() {
+/// The children the trigger jobs of `built` start: every local `include:` path
+/// is composed in the job's scope (L3) and kept when that file exists (L4).
+/// The names forwarded to a child are the names of the trigger job's scope (its
+/// inherited globals and its own variables), when the job forwards them.
+/// The scopes are built over a throwaway `Defs`, so `uses_of` keeps its ids.
+fn started_by(built: &Built, computed: &Computed, files: &dyn ProjectFiles) -> Started {
+    let mut out = Started::default();
+    if children(&built.cfg).is_empty() {
         return out;
     }
-    // Only the names are used: the definitions go to a throwaway `Defs`.
     let (mut defs, mut lists) = (Defs::default(), ListMemo::default());
     let ctx = ScopeCtx {
         frozen: &|_, _| None,
         display: &|_| String::new(),
     };
     let global = global_bindings(&built.cfg, &mut defs, &ctx);
-    for (name, job, rels) in triggers {
+    for (name, job) in jobs(&built.cfg) {
+        let paths = trigger_paths(job);
+        if paths.is_empty() {
+            continue;
+        }
+        #[cfg(test)]
+        value::steps::tick();
         let written = written_of(built, name);
         let scope = job_scope(name, written, job, &global, &mut defs, &ctx, &mut lists);
-        for rel in rels {
-            let names = out.entry(rel).or_default();
-            for var in scope.vars.keys() {
-                #[cfg(test)]
-                value::steps::tick();
-                names.insert(var.clone());
+        for path in paths {
+            let Child::Read(rel) = child_of_path(&path, &scope, &defs, computed, files) else {
+                continue;
+            };
+            if forwards_variables(job) {
+                let names = out.forwarded.entry(rel.clone()).or_default();
+                for var in scope.vars.keys() {
+                    #[cfg(test)]
+                    value::steps::tick();
+                    names.insert(var.clone());
+                }
             }
+            out.rels.push(rel);
         }
     }
     out
@@ -208,7 +211,7 @@ fn forwarded_by(built: &Built) -> BTreeMap<String, BTreeSet<String>> {
 /// read, a child that cannot be read and why, or a downstream project. The
 /// first local path decides (a list is read by `child_of_path` per path).
 /// Private, as `Child`: a `pub(super)` fn here would be crate-wide.
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T33b
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T38b
 fn trigger_child(
     job: &Map,
     scope: &Scope,
@@ -230,7 +233,6 @@ fn trigger_child(
 
 /// One trigger include path composed in the job's scope (L3): the child file
 /// when it exists, else why it is not read (L4).
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T33b
 fn child_of_path(
     path: &Scalar,
     scope: &Scope,
@@ -282,10 +284,11 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
             continue;
         };
         let built = build(&mut loader, files, inputs, &root);
-        for (child, names) in forwarded_by(&built) {
+        let started = started_by(&built, &inputs.computed, files);
+        for (child, names) in started.forwarded {
             forwarded.entry(child).or_default().extend(names);
         }
-        for c in child_rels(&built.cfg) {
+        for c in started.rels {
             if triggered.insert(c.clone()) {
                 todo.push(c);
             }
@@ -328,7 +331,7 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
         if kind == RootKind::Child {
             built.forwarded = forwarded.get(&rel).cloned().unwrap_or_default();
         }
-        children.extend(child_rels(&built.cfg));
+        children.extend(started_by(&built, &inputs.computed, files).rels);
         let files_of = built.models.iter().map(|m| m.id);
         match kind {
             RootKind::Orphan => orphan_files.extend(files_of),

@@ -2075,3 +2075,65 @@ fn forwarded_off() {
         &lines(&["child.yml:4 job build image: ok app:c @ child.yml:2"]),
     );
 }
+
+/// T33b (L3, D371): a trigger path with `$` is composed in the trigger job's
+/// scope, in the L9 pre-loop and in the main loop alike, so the file it names
+/// is a Child although it sorts before its parent; the names forwarded to it
+/// are keyed by the composed path too.
+#[test]
+fn l3_trigger_path_composed() {
+    let files = MemFiles::new()
+        .run(
+            "z-parent.yml",
+            "variables:\n  ENV: prod\n  TAG: p\nbuild:\n  trigger:\n    include: child-$ENV.yml\n",
+        )
+        .run("child-prod.yml", "job:\n  image: app:$TAG\n");
+    let e = eval(&files);
+    assert_eq!(
+        roots(&files, &e),
+        lines(&["(z-parent.yml, Orphan)", "(child-prod.yml, Child)"])
+    );
+    assert_eq!(
+        render(&files, &e),
+        lines(&[&format!(
+            "child-prod.yml:2 job job image: skip (policy) {}",
+            forwarded_text("TAG")
+        )])
+    );
+}
+
+/// Run-time paths are unread: no child; a file of that very name stays an
+/// Orphan (row 47).
+#[test]
+fn l3_trigger_path_runtime_unread() {
+    let name = "child-$CI_COMMIT_REF_NAME.yml";
+    let main = format!("build:\n  trigger:\n    include: {name}\n");
+    let files = MemFiles::new()
+        .run(".gitlab-ci.yml", &main)
+        .run(name, "job:\n  image: $X\n");
+    let e = evaluate(&files, &Inputs::new(Computed::new().with_run_time()));
+    assert_eq!(
+        roots(&files, &e),
+        lines(&["(.gitlab-ci.yml, Main)", &format!("({name}, Orphan)")])
+    );
+}
+
+/// A list of paths is still one child per path (V1b), each composed.
+#[test]
+fn l3_trigger_path_list_composed() {
+    let files = MemFiles::new()
+        .run(
+            "z-parent.yml",
+            "variables:\n  ENV: prod\nbuild:\n  trigger:\n    include:\n      - child-$ENV.yml\n      - local: other.yml\n",
+        )
+        .run("child-prod.yml", "job: {script: [x]}\n")
+        .run("other.yml", "job: {script: [x]}\n");
+    assert_eq!(
+        roots(&files, &eval(&files)),
+        lines(&[
+            "(z-parent.yml, Orphan)",
+            "(child-prod.yml, Child)",
+            "(other.yml, Child)"
+        ])
+    );
+}
