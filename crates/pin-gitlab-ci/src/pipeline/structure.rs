@@ -52,7 +52,7 @@ fn text_of(v: &Value) -> Option<&str> {
 /// (a null value has none, as GitLab's `Array(nil)`). An entry that is not a
 /// non-empty string scalar is the pipeline error `extends: entry <n> is not a
 /// job name` (D372; GitLab reads it as an unknown key).
-fn bases(m: &Map) -> Option<Result<Vec<String>, Skip>> {
+pub(crate) fn bases(m: &Map) -> Option<Result<Vec<String>, Skip>> {
     let entries = match m.get("extends")? {
         Value::Seq(xs) => xs.iter().collect(),
         Value::Scalar(s) if s.null => return None,

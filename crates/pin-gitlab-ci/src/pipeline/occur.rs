@@ -9,7 +9,7 @@ use std::rc::Rc;
 use pin_core::origin::{Composed, DefId, Definition, FileId, Occurrence, Site, Use};
 
 use super::entries::{EntryUse, entry_uses};
-use super::structure::{KEYWORDS, forwards_variables, jobs};
+use super::structure::{KEYWORDS, bases, forwards_variables, jobs};
 #[cfg(test)]
 use super::value::steps;
 use super::value::{Inherit, Map, Scalar, Value, inherit};
@@ -392,7 +392,7 @@ pub(super) fn scan(
         }
         shared.bind(&scope, Some(job), out);
         if let Some(u) = &unmatched {
-            u.job(name, &scope, defs, out);
+            u.job(&built.pre, name, &scope, defs, out);
         }
     }
 }
@@ -421,21 +421,21 @@ impl<'a> Unmatched<'a> {
 
     /// A use of `job` that reads a definition from a conditionally included
     /// file reads, when its rule does not match, the definition below it.
-    fn job(&self, job: &str, scope: &Scope, defs: &Defs, out: &mut Scan) {
-        let uses = self.uses.get(format!("job {job}").as_str());
-        for u in uses.into_iter().flatten() {
+    fn job(&self, pre: &Map, job: &str, scope: &Scope, defs: &Defs, out: &mut Scan) {
+        let Some(uses) = self.uses.get(format!("job {job}").as_str()) else {
+            return;
+        };
+        let maps = chain(pre, job, out);
+        for u in uses {
             let read = u
                 .value
                 .as_ref()
                 .map_or_else(|f| f.defs.clone(), Composed::defs);
             for d in read {
-                if !out.tick() {
-                    return;
-                }
                 let Some(rel) = self.rels.get(&defs.value(d).site.file) else {
                     continue;
                 };
-                if let Some(outer) = self.outer(defs.name(d), scope, defs) {
+                if let Some(outer) = self.outer(&maps, defs.name(d), scope, defs, out) {
                     let what = format!("not overridden when {rel} does not match");
                     out.emit(outer, &u.at, &what);
                 }
@@ -443,12 +443,49 @@ impl<'a> Unmatched<'a> {
         }
     }
 
-    /// The definition of `name` that `scope`'s job reads without the
-    /// conditionally included files: the global one, when the job inherits it.
-    fn outer(&self, name: &str, scope: &Scope, defs: &Defs) -> Option<DefId> {
+    /// The definition a job (`maps`, its chain) reads for `name` without the
+    /// conditionally included files: the chain's, nearest first, else the
+    /// global one when the job inherits it.
+    fn outer(
+        &self,
+        maps: &[&Map],
+        name: &str,
+        scope: &Scope,
+        defs: &Defs,
+        out: &mut Scan,
+    ) -> Option<DefId> {
+        for m in maps.iter().take_while(|_| out.tick()) {
+            let Some(Value::Map(vars)) = m.get("variables") else {
+                continue;
+            };
+            let Some(v) = vars.get(name) else { continue };
+            let Value::Scalar(s) = (match v {
+                Value::Map(h) => h.get("value")?,
+                v => v,
+            }) else {
+                return None;
+            };
+            if !self.rels.contains_key(&s.site.file) {
+                return defs.find(&s.site, name);
+            }
+        }
         let d = read_by(self.global, name).filter(|_| scope.vars.keeps(name))?;
         (!self.rels.contains_key(&defs.value(d).site.file)).then_some(d)
     }
+}
+
+/// The maps of `job`'s `extends` chain as merged (before `extends`), nearest
+/// first: the job, then each base, the last first, with its own chain; once each.
+fn chain<'p>(pre: &'p Map, job: &str, out: &mut Scan) -> Vec<&'p Map> {
+    let (mut todo, mut seen, mut maps) = (vec![job.to_string()], HashSet::new(), Vec::new());
+    while let Some(k) = todo.pop() {
+        let Some(Value::Map(m)) = pre.get(&k).filter(|_| out.tick() && seen.insert(k)) else {
+            continue;
+        };
+        todo.extend(bases(m).and_then(Result::ok).unwrap_or_default());
+        maps.push(&**m);
+    }
+    maps
 }
 
 /// The names of the keys of a job (or of `default:`), once per key: every

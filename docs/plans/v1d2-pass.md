@@ -95,7 +95,7 @@ All tests of this lane are pipeline unit tests (`crates/pin-gitlab-ci/src/pipeli
   Stub: `added` always empty. Planted: drop the occurrence push → `conditional_added_binding_blocks_outer` red. Size ≈ 40.
   files: crates/pin-gitlab-ci/src/pipeline/{merge.rs, occur.rs, mod.rs} · verify: TG conditional_added && TG added_bindings_budget && TG pipeline && ZERO_A · check: `grep -q 'fn conditional_added_binding_blocks_outer' crates/pin-gitlab-ci/src/pipeline/mod.rs && grep -q 'not overridden when' crates/pin-gitlab-ci/src/pipeline/occur.rs` · depends: T1b
 
-- [ ] V1d2a.T2b: R-3a through templates and the `extends` chain (D383; plan review H2; §F.2). An `Added` whose job map is a hidden template (`.tpl`) applies to every job whose `extends` chain contains that template (the readers are those jobs' uses of `name`); `outer_def` looks the name up through the job's chain **without** the added binding before global (`.base: {variables: {TAG}}` wins over global `TAG`).
+- [x] V1d2a.T2b: R-3a through templates and the `extends` chain (D383; plan review H2; §F.2). An `Added` whose job map is a hidden template (`.tpl`) applies to every job whose `extends` chain contains that template (the readers are those jobs' uses of `name`); `outer_def` looks the name up through the job's chain **without** the added binding before global (`.base: {variables: {TAG}}` wins over global `TAG`).
   RED (pipeline unit):
   - `conditional_added_template_binding_blocks` (§G.1 R-3t): global `TAG`'s group is not resolvable (`AlsoUsed`, what `not overridden when over.yml does not match`).
   - `conditional_added_binding_outer_from_extends` (§G.1 R-3e): `.base`'s `TAG` group is blocked; global `TAG` is not blamed.

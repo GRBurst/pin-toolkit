@@ -1613,6 +1613,29 @@ mod tests {
         assert_eq!((over.1, over.2), (["job job".to_string()].into(), vec![]));
     }
 
+    /// §G.1 R-3t: `over.yml` adds `TAG` to the template that `job` extends.
+    #[test]
+    fn conditional_added_template_binding_blocks() {
+        let base = ".tpl: {script: [x]}\njob: {extends: .tpl, image: reg.example.com/lib:$TAG}\n";
+        let over = ".tpl: {variables: {TAG: \"2.0\"}}\n";
+        let tag = shared(&r3_files(P5_MAIN, base, over, true), "TAG");
+        assert_unmatched_blocks(&group_at(&tag, ".gitlab-ci.yml:2"), "over.yml");
+        assert_none_pinned(&tag);
+    }
+
+    /// §G.1 R-3e: without `over.yml`, `job` reads `.base`'s `TAG`, not the global one.
+    const R3E_BASE: &str = ".base: {variables: {TAG: \"1.0\"}}\n\
+        job: {extends: .base, image: reg.example.com/lib:$TAG}\n\
+        other2: {extends: .base, image: reg.example.com/app:$TAG}\n";
+
+    #[test]
+    fn conditional_added_binding_outer_from_extends() {
+        let tag = shared(&r3_files(P5_MAIN, R3E_BASE, P5_OVER, true), "TAG");
+        assert_unmatched_blocks(&group_at(&tag, "base.yml:1"), "over.yml");
+        let global = group_at(&tag, ".gitlab-ci.yml:2");
+        assert!(global.2.is_empty(), "global TAG blamed: {global:?}");
+    }
+
     #[test]
     fn added_bindings_budget() {
         // R-3 (§K R3): every job of `base.yml` reads 50 names that `over.yml`

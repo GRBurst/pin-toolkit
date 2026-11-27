@@ -341,6 +341,12 @@ impl Defs {
         &self.values[id.0 as usize]
     }
 
+    /// The definition of `name` whose value is the scalar at `at`.
+    pub(crate) fn find(&self, at: &Site, name: &str) -> Option<DefId> {
+        let key = (at.file, at.span.start, name.to_string());
+        self.index.get(&key).copied()
+    }
+
     /// The name a definition binds.
     pub(crate) fn name(&self, id: DefId) -> &str {
         &self.list[id.0 as usize].name
