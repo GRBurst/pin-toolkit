@@ -4,14 +4,15 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use pin_core::files::ProjectFiles;
 use pin_core::oci::ImageRef;
 use pin_core::origin::{Composed, Failed, FileId, Part, Project, Use};
 use pin_core::plugin::{NO_POLICY, ProjectEnv, Selection};
 use pin_core::policy::Location;
 use pin_core::report::{ReasonClass, Skip};
 
-use crate::discover::{ComponentParts, PinTarget, parse_component_ref};
-use crate::pipeline::{Inputs, Target};
+use crate::discover::{ComponentParts, PinTarget, discover_with, parse_component_ref};
+use crate::pipeline::{Inputs, Target, evaluate};
 use crate::predefined::{self, Facts};
 use crate::target_kind;
 
@@ -120,7 +121,6 @@ const NO_TARGET: &str = "internal: no file target at the use site";
 /// with its `(file, start)` and kind, and `claimed` holds the joined sites. A
 /// use without one carries `Unsupported` and fails, still blocking the
 /// definitions it read (VD37).
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T39b
 pub(crate) fn join(
     p: Project<Target>,
     targets: &BTreeMap<FileId, Vec<PinTarget>>,
@@ -188,9 +188,28 @@ fn with_target(u: Use<Target>, found: Option<PinTarget>) -> Use<PinTarget> {
     }
 }
 
+/// The project model (V §5.3, §5.4 step 2; D373): the pipelines' uses joined
+/// with the per-file targets of every file they sit in, each file discovered
+/// once. Which kinds apply is the pass's business (V1d-2), not this model's.
+pub(crate) fn project(
+    files: &dyn ProjectFiles,
+    env: &ProjectEnv,
+    sel: &Selection,
+) -> Project<PinTarget> {
+    let ev = evaluate(files, &inputs_of(env, sel));
+    let mut targets: BTreeMap<FileId, Vec<PinTarget>> = BTreeMap::new();
+    for u in &ev.project.uses {
+        targets.entry(u.at.file).or_insert_with(|| {
+            let text = files.file(u.at.file).and_then(|f| f.text.as_ref().ok());
+            let found = text.and_then(|t| discover_with(t, &sel.image_paths).ok());
+            found.unwrap_or_default()
+        });
+    }
+    join(ev.project, &targets)
+}
+
 /// The GitLab facts of the project (D319, D339): field by field, the hosts in
 /// config order.
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T39a
 pub(crate) fn facts_of(env: &ProjectEnv) -> Facts {
     Facts {
         origin: env.origin.clone(),
@@ -203,7 +222,6 @@ pub(crate) fn facts_of(env: &ProjectEnv) -> Facts {
 
 /// The pipeline inputs of one project (D334, D350): the predefined values of
 /// its facts, and the selection's `image-paths`.
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T39a
 pub(crate) fn inputs_of(env: &ProjectEnv, sel: &Selection) -> Inputs {
     Inputs {
         image_paths: sel.image_paths.clone(),

@@ -13,8 +13,9 @@ pub mod vars;
 use std::path::Path;
 
 use crate::discover::{PinTarget, discover, discover_with};
+use pin_core::files::ProjectFiles;
 use pin_core::oci::pin_inline_image;
-use pin_core::origin::Use;
+use pin_core::origin::{Project, Use};
 use pin_core::plugin::{
     Finding, KindSet, KindSpec, Plugin, PluginMeta, ProjectEnv, ScanError, Selection, Source,
 };
@@ -115,6 +116,15 @@ impl Plugin for GitlabCi {
             .into_iter()
             .filter(|t| sel.kinds.contains(target_kind(t)))
             .collect())
+    }
+
+    fn project(
+        &self,
+        files: &dyn ProjectFiles,
+        env: &ProjectEnv,
+        sel: &Selection,
+    ) -> Option<Project<PinTarget>> {
+        Some(project::project(files, env, sel))
     }
 
     fn location(&self, p: &project::Parsed) -> Option<Location> {
