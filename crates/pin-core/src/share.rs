@@ -126,18 +126,25 @@ pub struct Scene<'a, T> {
     pub display: &'a dyn Fn(FileId) -> String,
 }
 
-/// Built once per project: the `Ok` uses that read each definition.
+/// Built once per project: the `Ok` uses that read each definition, and
+/// every use per use site `(file, span.start)`.
 pub struct Reach {
     uses: BTreeMap<DefId, Vec<usize>>,
     failed: BTreeMap<DefId, Vec<usize>>,
     occ: BTreeMap<DefId, Vec<usize>>,
+    sites: BTreeMap<(FileId, usize), Vec<usize>>,
 }
 
 impl Reach {
     pub fn new<T>(p: &Project<T>) -> Reach {
         let mut uses: BTreeMap<DefId, Vec<usize>> = BTreeMap::new();
         let mut failed: BTreeMap<DefId, Vec<usize>> = BTreeMap::new();
+        let mut sites: BTreeMap<(FileId, usize), Vec<usize>> = BTreeMap::new();
         for (i, u) in p.uses.iter().enumerate() {
+            sites
+                .entry((u.at.file, u.at.span.start))
+                .or_default()
+                .push(i);
             match &u.value {
                 Ok(c) => {
                     for d in c.defs() {
@@ -155,7 +162,12 @@ impl Reach {
         for (i, o) in p.occurrences.iter().enumerate() {
             occ.entry(o.def).or_default().push(i);
         }
-        Reach { uses, failed, occ }
+        Reach {
+            uses,
+            failed,
+            occ,
+            sites,
+        }
     }
 }
 
@@ -207,8 +219,54 @@ pub fn check<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<Outcome> {
         out.extend(rule2b(s, r, d).map(Outcome::Unresolvable));
         out.extend(rule2(s, r, g, d).map(Outcome::AlsoUsed));
         out.extend(styles(s, g, d).map(Outcome::Styles));
+    } else {
+        out.extend(site_failed(s, r, g).map(Outcome::Unresolvable));
+        out.extend(site_other(s, r, g).map(Outcome::AlsoUsed));
     }
     out
+}
+
+/// The uses at a use-site group's site, in project order (D378).
+fn at_site<'r>(s: &Scene<impl Sized>, r: &'r Reach, g: &Group) -> impl Iterator<Item = usize> + 'r {
+    let at = &s.project.uses[g.uses[0]].at;
+    r.sites
+        .get(&(at.file, at.span.start))
+        .into_iter()
+        .flatten()
+        .copied()
+}
+
+/// `the reference is also used in <context><why>` (D378).
+fn also_in<T>(u: &Use<T>, why: &str) -> Skip {
+    let text = format!("the reference is also used in {}{why}", u.context);
+    Skip::new(ReasonClass::Shared, text)
+}
+
+/// Rule 2b at a use site (D378; review M1, VD37): the site's first failed use.
+fn site_failed<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Option<Skip> {
+    let p = s.project;
+    at_site(s, r, g).find_map(|i| {
+        let f = p.uses[i].value.as_ref().err()?;
+        let why = format!(", which cannot be resolved ({})", f.reason.text);
+        Some(also_in(&p.uses[i], &why))
+    })
+}
+
+/// Rule 2 at a use site (D378; review M1, VD35): the site's first dropped
+/// or `off` composed use, which must not change as a side effect.
+fn site_other<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Option<Skip> {
+    let p = s.project;
+    at_site(s, r, g).find_map(|i| {
+        p.uses[i].value.as_ref().ok()?;
+        let seen = &s.seen[i];
+        let off = || {
+            seen.off
+                .as_ref()
+                .map(|rule| format!("pinning off by {rule}"))
+        };
+        let what = seen.dropped.clone().or_else(off)?;
+        Some(also_in(&p.uses[i], &format!(" ({what})")))
+    })
 }
 
 /// Rule 1 for a definition group, rule 4 for a use-site group.
@@ -956,7 +1014,10 @@ mod tests {
     fn job_use(f: &mut Fx, reg: &str, job: &str) -> usize {
         let line = 40 + f.p.defs.len();
         let d = f.def("REG", 0, line);
-        let parts = vec![var(d, vec![lit(0, line, 0, reg)]), lit(0, 30, 8, "/app:1.0")];
+        let parts = vec![
+            var(d, vec![lit(0, line, 0, reg)]),
+            lit(0, 30, 8, "/app:1.0"),
+        ];
         let i = f.use_(0, 30, 4, parts);
         f.p.uses[i].context = job.to_string();
         i
@@ -987,6 +1048,51 @@ mod tests {
         );
     }
 
+    /// M1 (D378): a use-site group whose site has a failed use is not pinned.
+    #[test]
+    fn site_failed_use_blocks() {
+        let mut f = Fx::default();
+        job_use(&mut f, "r1", "job a");
+        let b = f.failed(0, 30, 4, &[]);
+        f.p.uses[b].context = "job b".to_string();
+        assert_eq!(
+            outcome_texts(&f),
+            vec![
+                "the reference is also used in job b, which cannot be resolved ($CI_COMMIT_TAG is set at run time)"
+            ]
+        );
+    }
+
+    /// M1 (D378, VD35): a dropped or `off` use of the site must not change.
+    #[test]
+    fn site_dropped_or_off_use_blocks() {
+        let mut f = Fx::default();
+        job_use(&mut f, "r1", "job a");
+        let b = job_use(&mut f, "r1", "job b");
+        f.seen[b].dropped = Some("ignored".to_string());
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["the reference is also used in job b (ignored)"]
+        );
+        f.seen[b].dropped = None;
+        f.seen[b].off = Some("pin.rules[0] in repo".to_string());
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["the reference is also used in job b (pinning off by pin.rules[0] in repo)"]
+        );
+    }
+
+    /// Guard: other sites' failed or dropped uses do not block this site.
+    #[test]
+    fn site_other_sites_ignored() {
+        let mut f = Fx::default();
+        job_use(&mut f, "r1", "job a");
+        f.failed(0, 31, 4, &[]);
+        let c = f.use_(0, 32, 4, vec![lit(0, 32, 4, "lib:1")]);
+        f.seen[c].dropped = Some("ignored".to_string());
+        assert!(outcome_texts(&f).is_empty());
+    }
+
     #[test]
     fn rule4_equal_artifacts_no_outcome() {
         // Equal artifacts, different spellings: one artifact per site.
@@ -1009,12 +1115,19 @@ mod tests {
     #[test]
     fn rule4_plus_n() {
         let mut f = Fx::default();
-        for (reg, job) in [("r1", "job a"), ("r2", "job b"), ("r3", "job c"), ("r4", "job d")] {
+        for (reg, job) in [
+            ("r1", "job a"),
+            ("r2", "job b"),
+            ("r3", "job c"),
+            ("r4", "job d"),
+        ] {
             job_use(&mut f, reg, job);
         }
         assert_eq!(
             outcome_texts(&f),
-            vec!["resolves to different artifacts per job: r1/app:1.0 (job a), r2/app:1.0 (job b), … +2"]
+            vec![
+                "resolves to different artifacts per job: r1/app:1.0 (job a), r2/app:1.0 (job b), … +2"
+            ]
         );
     }
     /// TAG defined in ctx.yml (file 2, not in the run), frozen.
