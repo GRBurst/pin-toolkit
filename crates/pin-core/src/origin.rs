@@ -382,10 +382,10 @@ impl<T> Use<T> {
         let tok = text
             .get(at.span.clone())
             .ok_or_else(|| OUTSIDE.to_string())?;
-        if tok.contains(['\n', '\r']) {
-            return Err(NOT_VERBATIM.to_string());
-        }
         let end = match tok.as_bytes().first() {
+            // A block scalar's end is a content line: a comment there joins
+            // the value (D355).
+            Some(b'|') | Some(b'>') => return Err(NOT_VERBATIM.to_string()),
             Some(b'"') | Some(b'\'') => quoted_end(tok)?,
             _ => tok.len(),
         };
@@ -943,6 +943,8 @@ mod tests {
             ("image: app:$TAG\n", "app:$TAG", "app:$TAG"),
             ("image: \"app:$TAG\"\n", "\"app:$TAG\"", "app:$TAG"),
             ("key: 'it''s:$T'\n", "'it''s:$T'", "it's:$T"),
+            ("key: app\n  $TAG\n", "app\n  $TAG", "app $TAG"),
+            ("key: \"app:\n  $TAG\"\n", "\"app:\n  $TAG\"", "app: $TAG"),
         ];
         for (text, token, value) in cases {
             let out = spliced(text, &use_at(text, token, value), "-2");
@@ -951,6 +953,37 @@ mod tests {
                 panic!("no scalar in {out}");
             };
             assert_eq!(s.value, format!("{value}-2"), "{out}");
+        }
+    }
+
+    #[test]
+    fn splice_end_plain_multiline() {
+        let text = "key: app\n  $TAG\n";
+        let u = use_at(text, "app\n  $TAG", "app $TAG");
+        assert_eq!(spliced(text, &u, "-2"), "key: app\n  $TAG-2\n");
+    }
+
+    #[test]
+    fn splice_end_quoted_multiline() {
+        let text = "key: \"app:\n  $TAG\"\n";
+        let u = use_at(text, "\"app:\n  $TAG\"", "app: $TAG");
+        assert_eq!(spliced(text, &u, "-2"), "key: \"app:\n  $TAG-2\"\n");
+    }
+
+    #[test]
+    fn splice_end_block_refused() {
+        for (text, token, value) in [
+            ("key: |\n  app:$TAG\n", "|\n  app:$TAG\n", "app:$TAG\n"),
+            ("key: >\n  app:$TAG\n", ">\n  app:$TAG\n", "app:$TAG\n"),
+            ("key: |-\n  app:$TAG\n", "|-\n  app:$TAG\n", "app:$TAG"),
+            (
+                "key: >+\n  app:$TAG\n\n\n",
+                ">+\n  app:$TAG\n\n\n",
+                "app:$TAG\n\n\n",
+            ),
+        ] {
+            let u = use_at(text, token, value);
+            assert_eq!(u.splice_end(text, "x").unwrap_err(), NOT_VERBATIM, "{text}");
         }
     }
 
