@@ -129,16 +129,25 @@ pub struct Scene<'a, T> {
 /// Built once per project: the `Ok` uses that read each definition.
 pub struct Reach {
     uses: BTreeMap<DefId, Vec<usize>>,
+    failed: BTreeMap<DefId, Vec<usize>>,
     occ: BTreeMap<DefId, Vec<usize>>,
 }
 
 impl Reach {
     pub fn new<T>(p: &Project<T>) -> Reach {
         let mut uses: BTreeMap<DefId, Vec<usize>> = BTreeMap::new();
+        let mut failed: BTreeMap<DefId, Vec<usize>> = BTreeMap::new();
         for (i, u) in p.uses.iter().enumerate() {
-            if let Ok(c) = &u.value {
-                for d in c.defs() {
-                    uses.entry(d).or_default().push(i);
+            match &u.value {
+                Ok(c) => {
+                    for d in c.defs() {
+                        uses.entry(d).or_default().push(i);
+                    }
+                }
+                Err(f) => {
+                    for &d in &f.defs {
+                        failed.entry(d).or_default().push(i);
+                    }
                 }
             }
         }
@@ -146,7 +155,7 @@ impl Reach {
         for (i, o) in p.occurrences.iter().enumerate() {
             occ.entry(o.def).or_default().push(i);
         }
-        Reach { uses, occ }
+        Reach { uses, failed, occ }
     }
 }
 
@@ -192,8 +201,30 @@ pub fn check<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<Outcome> {
     let Some(d) = g.def else { return Vec::new() };
     let mut out = Vec::new();
     out.extend(rule1(s, r, d).map(Outcome::Conflict));
+    out.extend(rule2b(s, r, d).map(Outcome::Unresolvable));
     out.extend(rule2(s, r, g, d).map(Outcome::AlsoUsed));
     out
+}
+
+/// Rule 2b (V §5.6, VD37): the first use that cannot be composed and reads
+/// `d` blocks it, with the reason the use gives.
+fn rule2b<T>(s: &Scene<T>, r: &Reach, d: DefId) -> Option<Skip> {
+    let p = s.project;
+    let mut fails = r.failed.get(&d)?.clone();
+    fails.sort_by_key(|&i| use_key(&p.uses[i]));
+    let i = *fails.first()?;
+    let Err(f) = &p.uses[i].value else {
+        return None;
+    };
+    Some(Skip::new(
+        ReasonClass::Shared,
+        format!(
+            "{} is also used at {}, which cannot be resolved ({})",
+            dollar(p, d),
+            loc(s, i),
+            f.reason.text
+        ),
+    ))
 }
 
 /// Rule 2 (V §5.6 rule 2, VD11): the first other reader of `d` in
@@ -766,5 +797,31 @@ mod tests {
         f.use_(0, 30, 4, vec![lit(0, 30, 4, "app:x-alpine")]);
         occ(&mut f, d, 0, 3, "pushed by script:");
         assert!(outcome_texts(&f).is_empty());
+    }
+    #[test]
+    fn rule2b_text() {
+        // S20: `$V-$CI_COMMIT_TAG` cannot be composed; `$V` is blocked by it.
+        let (mut f, d) = tag_fx();
+        tag_use(&mut f, d, 10, "reg/app:");
+        f.failed(0, 20, 4, &[d]);
+        assert_eq!(
+            outcome_texts(&f),
+            vec![
+                "$TAG is also used at .gitlab-ci.yml:21, which cannot be resolved ($CI_COMMIT_TAG is set at run time)"
+            ]
+        );
+    }
+
+    #[test]
+    fn rule2b_not_compared_by_rule1() {
+        // The failed use has no artifact: rule 1 compares only composed uses.
+        let (mut f, d) = tag_fx();
+        tag_use(&mut f, d, 10, "reg/app:");
+        f.failed(0, 20, 4, &[d]);
+        assert!(
+            outcome_texts(&f)
+                .iter()
+                .all(|t| !t.contains("different artifacts"))
+        );
     }
 }

@@ -156,7 +156,7 @@ All Lane S tests are unit tests in `crates/pin-core/src/share.rs` over hand-buil
   Stub: occurrences ignored. Planted: first occurrence in vector order instead of file order → `rule2_first_in_file_order` red. Size ≈ 40.
   files: crates/pin-core/src/share.rs · verify: TC share && ZERO · check: `grep -q 'fn rule2_explicit_waives_occurrences' crates/pin-core/src/share.rs && grep -q 'fn rule2_mixed_off' crates/pin-core/src/share.rs` · depends: T12
 
-- [ ] V1d1.T14: Rule 2b (V §5.6 rule 2b, VD37, S20, row 55; D361). The first failed use whose `Failed.defs` holds D → `Outcome::Unresolvable` `$NAME is also used at f:l, which cannot be resolved (<reason>)`.
+- [x] V1d1.T14: Rule 2b (V §5.6 rule 2b, VD37, S20, row 55; D361). The first failed use whose `Failed.defs` holds D → `Outcome::Unresolvable` `$NAME is also used at f:l, which cannot be resolved (<reason>)`.
   RED: `rule2b_text` (S20: `$V is also used at f:l, which cannot be resolved ($CI_COMMIT_TAG is set at run time)`), `rule2b_not_compared_by_rule1`.
   Stub: none emitted. Planted: failed uses compared by rule 1 → `rule2b_not_compared_by_rule1` red. Size ≈ 15.
   files: crates/pin-core/src/share.rs · verify: TC share && ZERO · check: `grep -q 'fn rule2b_text' crates/pin-core/src/share.rs` · depends: T13
