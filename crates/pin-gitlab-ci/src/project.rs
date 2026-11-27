@@ -527,6 +527,7 @@ mod tests {
                 path: "group/proj".into(),
             }),
             registry_image: Some(Ok("registry.example.com/group/proj".into())),
+            units: None,
         }
     }
 

@@ -495,6 +495,7 @@ include:
         ]),
         image_paths: ImagePaths::default(),
         tag_digest: true,
+        strict: true,
     };
     let kept = GitlabCi.plan(&ctx(), path, text, &sel, 4).await.unwrap();
     let want: Vec<_> = all
@@ -530,6 +531,7 @@ fn spec_sel(kinds: KindSet) -> Selection {
         ignore: RefPatterns::default(),
         image_paths: ImagePaths::parse_all(["spec.inputs.image.default"]).unwrap(),
         tag_digest: true,
+        strict: true,
     }
 }
 
@@ -572,6 +574,7 @@ async fn image_paths_keep_service_kind_off() {
             ignore: RefPatterns::default(),
             image_paths: ImagePaths::parse_all(["*.services.*"]).unwrap(),
             tag_digest: true,
+            strict: true,
         }
     };
     let off = plan_selected(&fakes, text, &sel(false)).await;

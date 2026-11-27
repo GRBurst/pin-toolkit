@@ -170,6 +170,8 @@ pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
         tag_digest: pl
             .and_then(|pl| pl.tag_digest)
             .unwrap_or(defaults::HELM_VALUES_TAG_DIGEST),
+        // D349: `strict-resolution` replaces this in V1d2a.T16.
+        strict: true,
     }
 }
 

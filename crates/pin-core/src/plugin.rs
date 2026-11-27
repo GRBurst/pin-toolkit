@@ -15,7 +15,7 @@ use crate::edit::Splice;
 pub use crate::files::{ProjectFile, ProjectFiles};
 use crate::git::Remote;
 use crate::origin::{Plan, Project, Use};
-use crate::policy::Location;
+use crate::policy::{Decision, Location};
 use crate::report::{Notice, ReasonClass, Skip, Status};
 use crate::run::Ctx;
 use crate::text::LineIndex;
@@ -233,17 +233,21 @@ pub struct Selection {
     /// digest appended to its tag (O2). Read by the helm plugin only. (The
     /// key's name joins this doc via `keys::name` once the key exists.)
     pub tag_digest: bool,
+    /// `strict-resolution` for this plugin (D349): the model's strict half,
+    /// e.g. a no-match include glob is an error (D348); `From<KindSet>`: true.
+    pub strict: bool,
 }
 
 impl From<KindSet> for Selection {
     /// `kinds`, nothing ignored, no image paths, `tag_digest` on (the O2
-    /// default).
+    /// default), `strict` on (D349).
     fn from(kinds: KindSet) -> Self {
         Self {
             kinds,
             ignore: RefPatterns::default(),
             image_paths: ImagePaths::default(),
             tag_digest: true,
+            strict: true,
         }
     }
 }
@@ -341,6 +345,9 @@ pub struct ProjectEnv {
     pub origin: Option<Remote>,
     /// `Ctx::own_registry_path()` when a run file names the registry (VD60).
     pub registry_image: Option<Result<String, String>>,
+    /// The project model's work budget (`limits.project-units`, D387);
+    /// `None` = the plugin's default.
+    pub units: Option<usize>,
 }
 
 /// The reason of every project default (D350): a plugin without a
@@ -400,8 +407,15 @@ pub trait Plugin: PluginMeta {
     fn artifact(&self, _p: &Self::Parsed) -> Option<String> {
         None
     }
-    /// The plan for one use (V §5.3); called by the pass (V1d-2, D353).
-    async fn resolve_use(&self, _ctx: &Ctx, _u: &Use<Self::Target>, _p: &Self::Parsed) -> Plan {
+    /// The plan for one use (V §5.3); called by the pass (V1d-2, D353)
+    /// with the decision the pass made once for the use's group (D389).
+    async fn resolve_use(
+        &self,
+        _ctx: &Ctx,
+        _u: &Use<Self::Target>,
+        _p: &Self::Parsed,
+        _d: &Decision,
+    ) -> Plan {
         Plan {
             status: Status::Unresolved,
             reason: Some(Skip::new(ReasonClass::Error, NO_POLICY)),
@@ -692,6 +706,7 @@ mod project_default_tests {
     use super::*;
     use crate::files::MemFiles;
     use crate::origin::{Failed, FileId, Site};
+    use crate::policy::Style;
     use crate::run::{Ctx, ResolverEnv, UpdatePolicy};
 
     struct Bare;
@@ -760,7 +775,12 @@ mod project_default_tests {
     #[tokio::test]
     async fn resolve_use_default_unresolved() {
         let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
-        let plan = Bare.resolve_use(&ctx, &a_use(), &()).await;
+        let d = Decision {
+            style: Style::Digest,
+            update: UpdatePolicy::for_tests(),
+            rule: "defaults".into(),
+        };
+        let plan = Bare.resolve_use(&ctx, &a_use(), &(), &d).await;
         assert_eq!(plan.status, Status::Unresolved);
         assert_eq!(plan.reason, Some(Skip::new(ReasonClass::Error, NO_POLICY)));
         assert!(plan.edits.is_empty());
