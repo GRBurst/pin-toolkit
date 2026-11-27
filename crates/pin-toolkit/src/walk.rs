@@ -5,12 +5,14 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use globset::GlobSet;
 use ignore::WalkBuilder;
 use pin_core::report::ErrorEntry;
 
 use crate::config::Fatal;
+use crate::ignore_files::{GlobalExcludes, IgnoreOpts, IgnoreSet};
 
 /// The first ancestor of `cwd` (incl.) that contains a `.git` entry.
 pub fn git_root(cwd: &Path) -> Option<PathBuf> {
@@ -142,30 +144,52 @@ fn issues(err: &ignore::Error, path: Option<&Path>, line: Option<u64>, out: &mut
 /// The files under `dir` (`.ignore` files always respected; `.gitignore`,
 /// `.git/info/exclude` and git's global excludes only with `gitignore`;
 /// hidden files kept; `.git` skipped), normalised, and what could not be
-/// read.
+/// read. [`IgnoreSet`] reads the ignore files (decision 7, D381): one not
+/// read counts as absent and is an issue `ignore file not read (<reason>)`.
 fn walk(dir: &Path, gitignore: bool) -> (Vec<PathBuf>, Vec<Issue>) {
     let (mut files, mut found) = (Vec::new(), Vec::new());
+    let global = match gitignore {
+        true => GlobalExcludes::FromGitConfig,
+        false => GlobalExcludes::Off,
+    };
+    let set = Arc::new(IgnoreSet::new(
+        dir,
+        IgnoreOpts {
+            names: &[".ignore", ".gitignore"],
+            git: gitignore,
+            ceiling: None,
+            trusted: crate::config::git_dir_trusted,
+            global,
+        },
+    ));
+    let keep = Arc::clone(&set);
+    // The crate's own ignore readers are off (`standard_filters`).
     let entries = WalkBuilder::new(dir)
-        .git_ignore(gitignore)
-        .git_global(gitignore)
-        .git_exclude(gitignore)
-        .hidden(false)
-        .filter_entry(|e| e.file_name() != ".git")
+        .standard_filters(false)
+        .filter_entry(move |e| {
+            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+            e.file_name() != ".git" && !keep.ignored(e.path(), is_dir)
+        })
         .build();
     for entry in entries {
         match entry {
-            Ok(e) => {
-                // A directory's ignore files that only partly parsed.
-                if let Some(err) = e.error() {
-                    issues(err, None, None, &mut found);
-                }
-                if e.file_type().is_some_and(|t| t.is_file()) {
-                    files.push(normalize(e.path()));
-                }
+            Ok(e) if e.file_type().is_some_and(|t| t.is_file()) => {
+                files.push(normalize(e.path()));
             }
+            Ok(_) => {}
             Err(err) => issues(&err, None, None, &mut found),
         }
     }
+    // The invalid lines of the files read, as the crate reported them.
+    set.errors()
+        .iter()
+        .for_each(|e| issues(e, None, None, &mut found));
+    found.extend(set.not_read().into_iter().map(|n| Issue {
+        path: Some(n.path),
+        line: None,
+        message: format!("ignore file not read ({})", n.reason),
+        ignore_file: true,
+    }));
     (files, found)
 }
 
@@ -430,6 +454,7 @@ pub fn route(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ignore_files::oracle;
     use globset::{GlobBuilder, GlobSetBuilder};
 
     /// A fresh `$CARGO_MANIFEST_DIR/.tmp/<name>-<pid>/` (constraint 8).
@@ -1306,5 +1331,116 @@ mod tests {
             explicit.unwrap_err(),
             Fatal(claimed_by("x.yml", "p1", "p2"))
         );
+    }
+
+    /// Decision 7 (D381): `<scratch>/repo` (a repository holding `files`)
+    /// and `<scratch>/rules` (`*.yml`, outside it).
+    fn repo_and_rules(name: &str, files: &[&str]) -> (PathBuf, PathBuf) {
+        let dir = tmp(name);
+        let root = dir.join("repo");
+        repo(&root, files);
+        std::fs::write(dir.join("rules"), "*.yml\n").unwrap();
+        (root, dir.join("rules"))
+    }
+
+    /// The walk of `root` from the root, the cwd there.
+    fn walked(root: &Path, gitignore: bool) -> Inputs {
+        let opts = WalkOpts {
+            from_root: true,
+            gitignore,
+        };
+        inputs(root, root, &[], opts)
+    }
+
+    fn displays(found: &Inputs) -> Vec<&str> {
+        found.files.iter().map(|i| i.display.as_str()).collect()
+    }
+
+    fn not_read(file: &str, reason: &str) -> WalkWarning {
+        WalkWarning {
+            file: file.into(),
+            line: None,
+            message: format!("ignore file not read ({reason})"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_gitignore_is_absent_with_warning() {
+        let (root, rules) = repo_and_rules("linked_gitignore", &["a.yml", "d/b.yml"]);
+        std::os::unix::fs::symlink(rules, root.join(".gitignore")).unwrap();
+        let found = walked(&root, true);
+        assert_eq!(displays(&found), ["a.yml", "d/b.yml"], "not hidden");
+        let warning = not_read(".gitignore", "a symbolic link");
+        assert_eq!(found.warnings, [warning]);
+        assert_eq!(found.errors, []);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_ignore_does_not_hang() {
+        let (root, _) = repo_and_rules("fifo_ignore", &["a.yml"]);
+        oracle::mkfifo(&root.join(".ignore"));
+        let found = oracle::within_5s(move || walked(&root, true));
+        assert_eq!(displays(&found), ["a.yml"]);
+        assert_eq!(found.warnings, [not_read(".ignore", "not a regular file")]);
+        assert_eq!(found.errors, []);
+    }
+
+    #[test]
+    fn huge_gitignore_is_absent_with_warning() {
+        let (root, _) = repo_and_rules("huge_gitignore", &["a.yml"]);
+        let mut huge = b"*.yml\n".to_vec();
+        huge.resize((crate::ignore_files::IGNORE_MAX + 1) as usize, b'#');
+        std::fs::write(root.join(".gitignore"), huge).unwrap();
+        let found = walked(&root, true);
+        assert_eq!(displays(&found), [".gitignore", "a.yml"]);
+        let warning = not_read(".gitignore", "larger than 1 MiB");
+        assert_eq!(found.warnings, [warning]);
+        assert_eq!(found.errors, []);
+    }
+
+    /// Guard (§L.1a L6): above the git root a link is followed (dotfile
+    /// managers). A `.ignore` there applies; a `.gitignore` there never
+    /// applies (the crate stops at the first repository level), so its
+    /// link gives no warning either.
+    #[cfg(unix)]
+    #[test]
+    fn linked_global_ignore_above_root_followed() {
+        let (root, rules) = repo_and_rules("linked_above_root", &["a.yml", "b.txt"]);
+        let above = root.parent().unwrap();
+        std::os::unix::fs::symlink(&rules, above.join(".ignore")).unwrap();
+        std::os::unix::fs::symlink(&rules, above.join(".gitignore")).unwrap();
+        let found = walked(&root, true);
+        assert_eq!(displays(&found), ["b.txt"], "the linked .ignore applies");
+        assert_eq!(found.warnings, []);
+    }
+
+    /// Plan review M2: every §G.2 tree through `walk()` lists what the
+    /// crate listed at `$B`, without a warning.
+    #[test]
+    fn walk_equals_oracle_on_safe_trees() {
+        for t in &oracle::trees() {
+            for git in [true, false] {
+                let root = oracle::build(t);
+                let found = walked(&root, git);
+                let rel = |i: &Input| i.path.strip_prefix(&root).unwrap().to_path_buf();
+                let listed: std::collections::BTreeSet<_> = found.files.iter().map(rel).collect();
+                let n = t.n + if git { 0 } else { 13 };
+                assert_eq!(listed, oracle::crate_listing(&root, git), "tree ({n})");
+                assert_eq!(found.warnings, [], "tree ({n})");
+                assert_eq!(found.errors, [], "tree ({n})");
+            }
+        }
+    }
+
+    /// Guard (plan review H1): a worktree's `info/exclude` (through its
+    /// `.git` file and the owner check) still hides `secret.yml`.
+    #[test]
+    fn worktree_info_exclude_still_applies() {
+        let root = oracle::build(oracle::trees().iter().find(|t| t.n == 9).unwrap());
+        let found = walked(&root, true);
+        assert_eq!(displays(&found), ["a.yml"]);
+        assert_eq!(found.warnings, []);
     }
 }

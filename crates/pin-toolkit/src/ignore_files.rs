@@ -4,7 +4,6 @@
 //! and the run warns. Precedence and git conditions follow the `ignore` crate
 //! as the walk used it before. One module for `walk.rs` and `FsFiles`;
 //! no plugin is known here.
-#![cfg_attr(not(test), allow(dead_code))] // build-up: V1d2a.T11
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -95,6 +94,7 @@ pub(crate) enum GlobalExcludes {
     /// The host's `core.excludesFile` (git's default when unset).
     FromGitConfig,
     /// This file (test seam).
+    #[cfg(test)]
     At(PathBuf),
     Off,
 }
@@ -211,6 +211,7 @@ impl IgnoreSet {
         let read = || {
             let path = match &self.o.global {
                 GlobalExcludes::FromGitConfig => ignore::gitignore::gitconfig_excludes_path()?,
+                #[cfg(test)]
                 GlobalExcludes::At(path) => path.clone(),
                 GlobalExcludes::Off => return None,
             };
@@ -331,7 +332,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The §G.2 trees and the `ignore` crate's listing with `walk.rs`'s options
 /// at `$B`: the oracle of decision 7 (D381; plan review M2), shared with the
-/// `walk.rs` and `project_files.rs` tests.
+/// `walk.rs` and `project_files.rs` tests, with their FIFO and watchdog
+/// helpers.
 #[cfg(test)]
 pub(crate) mod oracle {
     use std::collections::BTreeSet;
@@ -548,6 +550,20 @@ pub(crate) mod oracle {
         files(root, walk)
     }
 
+    #[cfg(unix)]
+    pub(crate) fn mkfifo(path: &Path) {
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(made.is_ok_and(|s| s.success()), "mkfifo {path:?}");
+    }
+
+    /// `f()` on its own thread, failing the test after 5 s (a blocked open).
+    pub(crate) fn within_5s<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(f()));
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("returned within 5 s")
+    }
+
     /// The regular files of `walk`, relative to `root`.
     pub(crate) fn files(root: &Path, walk: ignore::Walk) -> BTreeSet<PathBuf> {
         let files = walk
@@ -562,9 +578,8 @@ pub(crate) mod oracle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oracle::{mkfifo, within_5s};
     use std::collections::BTreeSet;
-    use std::sync::mpsc;
-    use std::time::Duration;
 
     fn opts(git: bool) -> IgnoreOpts {
         let names = &[".ignore", ".gitignore"];
@@ -861,20 +876,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[cfg(unix)]
-    pub(super) fn mkfifo(path: &Path) {
-        let made = std::process::Command::new("mkfifo").arg(path).status();
-        assert!(made.is_ok_and(|s| s.success()), "mkfifo {path:?}");
-    }
-
-    /// `f()` on its own thread, failing the test after 5 s (a blocked open).
-    pub(super) fn within_5s<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || tx.send(f()));
-        rx.recv_timeout(Duration::from_secs(5))
-            .expect("returned within 5 s")
     }
 
     #[test]
