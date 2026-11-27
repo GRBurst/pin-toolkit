@@ -370,6 +370,51 @@ impl Composed {
     }
 }
 
+impl<T> Use<T> {
+    /// The splice that appends `with` to the value of this use's token, and
+    /// the file it edits (V §5.2, VD65; D355). `NOT_VERBATIM` when the end of
+    /// the token may come from an escape.
+    pub fn splice_end(&self, text: &str, with: &str) -> Result<(FileId, Splice), String> {
+        let at = &self.at;
+        if let Some(v) = &at.verbatim {
+            return Ok((at.file, Splice::replace(v.end, v.end, with)));
+        }
+        let tok = text
+            .get(at.span.clone())
+            .ok_or_else(|| OUTSIDE.to_string())?;
+        if tok.contains(['\n', '\r']) {
+            return Err(NOT_VERBATIM.to_string());
+        }
+        let end = match tok.as_bytes().first() {
+            Some(b'"') | Some(b'\'') => quoted_end(tok)?,
+            _ => tok.len(),
+        };
+        Ok((
+            at.file,
+            Splice::replace(at.span.start + end, at.span.start + end, with),
+        ))
+    }
+}
+
+/// Byte offset of the closing quote of a quoted token. A quote whose
+/// decoded end may come from an escape is refused: a `\` in the last 10
+/// bytes (the longest escape, `\UXXXXXXXX`), or a `''` for single quotes.
+fn quoted_end(tok: &str) -> Result<usize, String> {
+    let inner = tok
+        .get(1..tok.len().saturating_sub(1))
+        .ok_or_else(|| NOT_VERBATIM.to_string())?;
+    let refused = if tok.starts_with('"') {
+        let bytes = inner.as_bytes();
+        bytes[bytes.len().saturating_sub(10)..].contains(&b'\\')
+    } else {
+        inner.ends_with("''")
+    };
+    if refused {
+        return Err(NOT_VERBATIM.to_string());
+    }
+    Ok(tok.len() - 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -820,6 +865,93 @@ mod tests {
         };
         assert!(matches!(leaf, Leaf::Literal { text: "reg/", .. }));
         assert_eq!(Composed::default(), Composed { parts: vec![] });
+    }
+
+    /// A use whose site is the first `token` of `text` (decoded `value`).
+    fn use_at(text: &str, token: &str, value: &str) -> Use<()> {
+        let start = text.find(token).unwrap();
+        let line = text[..start].matches('\n').count();
+        let span = start..start + token.len();
+        Use {
+            kind: "image",
+            at: Site::new(FileId(0), text, line, span, value, true),
+            context: String::new(),
+            value: Ok(Composed::default()),
+            explicit: false,
+            target: (),
+        }
+    }
+
+    /// `text` with the splice of `with` at the end of `u`'s token applied.
+    fn spliced(text: &str, u: &Use<()>, with: &str) -> String {
+        let (_, s) = u.splice_end(text, with).unwrap();
+        let mut out = text.to_string();
+        out.replace_range(s.start..s.end, &s.text);
+        out
+    }
+
+    #[test]
+    fn splice_end_plain() {
+        let text = "image: app:$TAG\n";
+        let u = use_at(text, "app:$TAG", "app:$TAG");
+        assert_eq!(spliced(text, &u, "-2"), "image: app:$TAG-2\n");
+    }
+
+    #[test]
+    fn splice_end_double_quoted() {
+        let text = "image: \"app:$TAG\"\n";
+        let u = use_at(text, "\"app:$TAG\"", "app:$TAG");
+        assert_eq!(spliced(text, &u, "-2"), "image: \"app:$TAG-2\"\n");
+    }
+
+    #[test]
+    fn splice_end_single_quoted_with_inner_escape() {
+        let text = "key: 'it''s:$T'\n";
+        let u = use_at(text, "'it''s:$T'", "it's:$T");
+        assert_eq!(spliced(text, &u, "-2"), "key: 'it''s:$T-2'\n");
+    }
+
+    #[test]
+    fn splice_end_escape_at_end_refused() {
+        for (text, token, value) in [
+            (
+                r#"image: "app:\x41"
+"#,
+                r#""app:\x41""#,
+                "app:A",
+            ),
+            (
+                r#"image: "a\"b:1\\"
+"#,
+                r#""a\"b:1\\""#,
+                r#"a"b:1\"#,
+            ),
+            ("image: 'a:b'''\n", "'a:b'''", "a:b'"),
+        ] {
+            let u = use_at(text, token, value);
+            assert_eq!(u.splice_end(text, "x").unwrap_err(), NOT_VERBATIM, "{text}");
+        }
+    }
+
+    /// The accepted cases, re-read after the splice: the value is the decoded
+    /// value plus `with` (D355).
+    #[cfg(feature = "yaml")]
+    #[test]
+    fn splice_end_appends() {
+        use crate::yaml::{Node, ScanOpts, scan};
+        let cases = [
+            ("image: app:$TAG\n", "app:$TAG", "app:$TAG"),
+            ("image: \"app:$TAG\"\n", "\"app:$TAG\"", "app:$TAG"),
+            ("key: 'it''s:$T'\n", "'it''s:$T'", "it's:$T"),
+        ];
+        for (text, token, value) in cases {
+            let out = spliced(text, &use_at(text, token, value), "-2");
+            let nodes = scan(&out, ScanOpts::default()).unwrap();
+            let Some(Node::Scalar(s)) = nodes.first() else {
+                panic!("no scalar in {out}");
+            };
+            assert_eq!(s.value, format!("{value}-2"), "{out}");
+        }
     }
 
     #[test]

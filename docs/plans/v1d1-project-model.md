@@ -102,7 +102,7 @@ Acceptance:
 
 ### Lane C — `Use` edit helpers and the overlay (`.worktrees/v1d-c`; ∥ S, T, O, M, P)
 
-- [ ] V1d1.T5: `Use::splice_end`, one-line tokens (V §5.2 rev. 6, VD65; D355; §F.5). `pub fn splice_end(&self, text: &str, with: &str) -> Result<(FileId, Splice), String>`: `verbatim` = `Some(r)` → insertion at `r.end`; a one-line quoted token → insertion before the closing quote unless its end is an escape (§F.5 rule) → `Err(NOT_VERBATIM)`.
+- [x] V1d1.T5: `Use::splice_end`, one-line tokens (V §5.2 rev. 6, VD65; D355; §F.5). `pub fn splice_end(&self, text: &str, with: &str) -> Result<(FileId, Splice), String>`: `verbatim` = `Some(r)` → insertion at `r.end`; a one-line quoted token → insertion before the closing quote unless its end is an escape (§F.5 rule) → `Err(NOT_VERBATIM)`.
   RED (unit, `origin.rs`):
   - `splice_end_plain`: `image: app:$TAG` → insert at the end of `app:$TAG`.
   - `splice_end_double_quoted`: `"app:$TAG"` → before the closing `"`.
