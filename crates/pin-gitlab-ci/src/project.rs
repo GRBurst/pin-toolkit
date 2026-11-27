@@ -231,7 +231,7 @@ fn project_within(
     if ev.over {
         p = claim_over(p, files, sel);
     }
-    enforce_claims(&mut p, &targets, files);
+    enforce_claims(&mut p, &targets, files, sel);
     p
 }
 
@@ -278,26 +278,36 @@ fn unmodelled_use(file: FileId, text: &str, t: PinTarget, failure: Failed) -> Us
 const NOT_MODELLED: &str = "internal: reference not modelled";
 
 /// The claim invariant at run time (D386): every `$` target of a modelled file
-/// that no use claimed becomes a claimed use that fails, so no per-file pin
-/// guesses at a variable. The cut-offs of `claim_over` are claimed by then.
+/// or of a run file, whether or not a pipeline gave it a use, that no use
+/// claimed becomes a claimed use that fails, so no per-file pin guesses at a
+/// variable. The cut-offs of `claim_over` are claimed by then.
 fn enforce_claims(
     p: &mut Project<PinTarget>,
     targets: &BTreeMap<FileId, Vec<PinTarget>>,
     files: &dyn ProjectFiles,
+    sel: &Selection,
 ) {
-    for (file, found) in targets {
-        let Some(text) = files.file(*file).and_then(|f| f.text.as_ref().ok()) else {
+    let unused = (files.run_files().iter()).filter(|f| !targets.contains_key(&f.id));
+    let discovered: Vec<(FileId, Vec<PinTarget>)> = unused
+        .filter_map(|f| {
+            let found = discover_with(f.text.as_ref().ok()?, &sel.image_paths);
+            Some((f.id, found.ok()?))
+        })
+        .collect();
+    let known = targets.iter().map(|(f, ts)| (*f, ts));
+    for (file, found) in known.chain(discovered.iter().map(|(f, ts)| (*f, ts))) {
+        let Some(text) = files.file(file).and_then(|f| f.text.as_ref().ok()) else {
             continue;
         };
         for t in found.iter().filter(|t| templated(t)) {
-            if p.claimed.insert((*file, t.start())) {
+            if p.claimed.insert((file, t.start())) {
                 let reason = Skip::new(ReasonClass::Error, NOT_MODELLED);
                 let failure = Failed {
                     reason,
                     defs: BTreeSet::new(),
                     as_seen: None,
                 };
-                p.uses.push(unmodelled_use(*file, text, t.clone(), failure));
+                p.uses.push(unmodelled_use(file, text, t.clone(), failure));
             }
         }
     }
@@ -818,7 +828,12 @@ mod tests {
     fn unclaimed_dollar_target_becomes_internal_use() {
         let (files, id, targets) = claim_case("job:\n  image: $A:1\n");
         let mut p = Project::default();
-        enforce_claims(&mut p, &targets, &files);
+        enforce_claims(
+            &mut p,
+            &targets,
+            &files,
+            &Selection::from(KindSet::defaults(&KINDS)),
+        );
         let start = targets[&id][0].start();
         assert_eq!(p.claimed, BTreeSet::from([(id, start)]));
         let [u] = &p.uses[..] else {
@@ -830,6 +845,25 @@ mod tests {
         assert!(f.defs.is_empty() && f.as_seen.is_none());
     }
 
+    /// The invariant does not depend on a file having a use: a run file that
+    /// no pipeline read is discovered by `enforce_claims` itself.
+    #[test]
+    fn run_file_without_use_is_claimed() {
+        let text = "job:\n  image: $A:1\n";
+        let files = MemFiles::new().run(".gitlab-ci.yml", text);
+        let id = files.run_files()[0].id;
+        let mut p = Project::default();
+        let sel = Selection::from(KindSet::defaults(&KINDS));
+        enforce_claims(&mut p, &BTreeMap::new(), &files, &sel);
+        let start = discover(text).unwrap()[0].start();
+        assert_eq!(p.claimed, BTreeSet::from([(id, start)]));
+        let [u] = &p.uses[..] else {
+            panic!("one use: {:?}", p.uses);
+        };
+        let f = u.value.as_ref().unwrap_err();
+        assert_eq!(f.reason.text, "internal: reference not modelled");
+    }
+
     /// Guard (green at RED): a claimed `$` target and a literal one add no use.
     #[test]
     fn claimed_and_literal_targets_add_no_use() {
@@ -837,7 +871,12 @@ mod tests {
         let first = targets[&id][0].start();
         let mut p = Project::default();
         p.claimed.insert((id, first));
-        enforce_claims(&mut p, &targets, &files);
+        enforce_claims(
+            &mut p,
+            &targets,
+            &files,
+            &Selection::from(KindSet::defaults(&KINDS)),
+        );
         assert!(p.uses.is_empty(), "{:?}", p.uses);
         assert_eq!(p.claimed, BTreeSet::from([(id, first)]));
     }
