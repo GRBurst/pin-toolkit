@@ -1021,6 +1021,72 @@ mod tests {
         assert!(evaluate_within(&files, &Inputs::default(), 100_000).over);
     }
 
+    /// T45 (merge cap): `.a` with `n` keys merged into `n` jobs builds n²
+    /// entries; once the cap is reached, later phases copy no map, so the
+    /// spend stays near the cap whichever phase reaches it.
+    #[test]
+    fn merge_fanout_stops_at_the_cap() {
+        let n = 60;
+        let mut t: String = ".a: &a\n".into();
+        t += &(0..n).map(|i| format!("  k{i}: v\n")).collect::<String>();
+        t += &(0..n)
+            .map(|j| format!("j{j}:\n  <<: *a\n"))
+            .collect::<String>();
+        let files = MemFiles::new().run(MAIN, &t);
+        for cap in (4_000..20_000).step_by(500) {
+            assert!(evaluate_within(&files, &Inputs::default(), cap).over);
+            let spent = budget::spent();
+            // At most one job's copy and merge past the check.
+            assert!(spent <= cap + 3 * n, "cap {cap}: {spent} units");
+        }
+    }
+
+    /// M-2 (T45, the review's shape): an extends-heavy project of `jobs` jobs
+    /// over 20 includes: 60 globals, `.rules-a` with 35 rules, `.base` with
+    /// image, before_script, cache, artifacts and 20 variables; each job
+    /// `extends: [.base, .rules-a]` with 3 variables and a 4-line script.
+    fn extends_heavy(jobs: usize) -> MemFiles {
+        let globals: String = (0..60)
+            .map(|i| format!("  G{i}: \"value-{i}\"\n"))
+            .collect();
+        let rules: String = (0..35)
+            .map(|i| format!("    - if: '$CI_COMMIT_BRANCH == \"b{i}\"'\n      when: on_success\n"))
+            .collect();
+        let bvars: String = (0..20).map(|i| format!("    B{i}: \"b-{i}\"\n")).collect();
+        let incs: String = (0..20)
+            .map(|k| format!("  - local: ci/p{k}.yml\n"))
+            .collect();
+        let main = format!(
+            "variables:\n{globals}  REG: registry.example.com/g\n  TAG: \"1.2.3\"\n\
+             .rules-a:\n  rules:\n{rules}.base:\n  image: $REG/base:$TAG\n  before_script: [echo a, echo b]\n  \
+             cache: {{key: k, paths: [.cache/]}}\n  artifacts: {{paths: [out/], expire_in: 1 week}}\n  variables:\n{bvars}\
+             include:\n{incs}"
+        );
+        let mut files = MemFiles::new().run(MAIN, &main);
+        for k in 0..20 {
+            let mut t = String::new();
+            for j in 0..jobs / 20 {
+                t += &format!(
+                    "job{k}_{j}:\n  extends: [.base, .rules-a]\n  variables:\n    J1: \"$G{}\"\n    J2: x-{j}\n    J3: y\n  \
+                     script:\n    - echo $J1\n    - make build\n    - make test\n    - echo done\n",
+                    j % 60
+                );
+            }
+            files = files.run(&format!("ci/p{k}.yml"), &t);
+        }
+        files
+    }
+
+    #[test]
+    fn extends_heavy_project_fits_half_the_budget() {
+        // M-2 (T45): about 2.7 units per byte (release: 2500 jobs, 413 KB,
+        // 1.11 M units, 0.26 s, 62 MB), so this shape reaches the cap near
+        // 0.93 MB; D366 records the limit.
+        let files = extends_heavy(2500);
+        let ev = evaluate_within(&files, &Inputs::default(), budget::MAX_UNITS / 2);
+        assert!(!ev.over && ev.project.uses.len() == 2500);
+    }
+
     #[test]
     fn image_paths_kind_is_image_const() {
         // L3 (T35): the image-paths kind is the crate's IMAGE, as discover's is.

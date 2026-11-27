@@ -22,6 +22,7 @@ use std::rc::Rc;
 use pin_core::origin::Skip;
 use pin_core::report::ReasonClass;
 
+use super::budget;
 use super::value::{Inherit, Map, Scalar, Value, deep_merge, inherit};
 
 /// The merged configuration after `extends`, and one error per failing
@@ -270,6 +271,8 @@ impl Refs<'_> {
         #[cfg(test)]
         super::value::steps::tick();
         let key = match v {
+            // T45: past the budget the result is discarded; copy nothing.
+            _ if budget::over() => return (v.clone(), 0),
             Value::Map(m) => Rc::as_ptr(m) as *const (),
             Value::Seq(xs) => Rc::as_ptr(xs) as *const (),
             Value::Reference(p) => return self.reference(p),
@@ -419,6 +422,10 @@ pub(crate) fn apply_default(config: &mut Map) {
     };
     let names: Vec<String> = jobs(config).iter().map(|(k, _)| k.to_string()).collect();
     for name in names {
+        // T45: past the budget the result is discarded; copy no more jobs.
+        if budget::over() {
+            return;
+        }
         let Some(Value::Map(job)) = config.get(&name) else {
             continue;
         };

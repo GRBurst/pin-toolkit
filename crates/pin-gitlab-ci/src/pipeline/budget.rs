@@ -52,6 +52,8 @@ impl Meter {
 
 impl Drop for Meter {
     fn drop(&mut self) {
+        #[cfg(test)]
+        LAST.with(|l| l.set(METER.with(|m| m.get()).map_or(0, |(s, _)| s)));
         METER.with(|m| m.set(self.prev));
     }
 }
@@ -78,6 +80,15 @@ pub(crate) fn reserve(n: usize) -> bool {
         }
         _ => true,
     })
+}
+
+// The units the last meter spent (tests read it).
+#[cfg(test)]
+thread_local!(static LAST: Cell<usize> = const { Cell::new(0) });
+
+#[cfg(test)]
+pub(crate) fn spent() -> usize {
+    LAST.with(Cell::get)
 }
 
 /// The budget is exceeded: the caller stops its work.
