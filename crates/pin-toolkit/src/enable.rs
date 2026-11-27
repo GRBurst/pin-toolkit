@@ -170,8 +170,8 @@ pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
         tag_digest: pl
             .and_then(|pl| pl.tag_digest)
             .unwrap_or(defaults::HELM_VALUES_TAG_DIGEST),
-        // D349: `strict-resolution` replaces this in V1d2a.T16.
-        strict: true,
+        // D349: the plugin's effective `strict-resolution`.
+        strict: eff.strict_resolution_of(p.id()),
     }
 }
 
@@ -236,5 +236,93 @@ mod helm_tests {
         assert!(!selection(&off, helm).tag_digest);
         assert!(selection(&eff("version = 1\n"), helm).tag_digest);
         assert!(selection(&eff("version = 1\n[plugins.helm]\nrun = true\n"), helm).tag_digest);
+    }
+}
+
+#[cfg(all(test, feature = "gitlab-ci"))]
+mod strict_tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::config::{Layer, PluginLayer, global, repo};
+
+    /// Layers in fold order: global, repository, env, CLI.
+    const G: usize = 0;
+    const R: usize = 1;
+    const E: usize = 2;
+    const C: usize = 3;
+
+    /// The gitlab-ci `strict` of a run whose layers set the global key
+    /// and the plugin key as given (layer index, value).
+    fn strict(global: Option<(usize, bool)>, plugin: Option<(usize, bool)>) -> bool {
+        let mut layers = vec![Layer::default(); 4];
+        if let Some((at, v)) = global {
+            layers[at].strict_resolution = Some(v);
+        }
+        if let Some((at, v)) = plugin {
+            let pl = PluginLayer {
+                strict_resolution: Some(v),
+                ..PluginLayer::default()
+            };
+            layers[at].plugins.insert("gitlab-ci".into(), pl);
+        }
+        let gitlab = compiled_plugin("gitlab-ci").expect("gitlab-ci compiled");
+        selection(&Effective::fold(&layers), gitlab).strict
+    }
+
+    /// §G.3 (D349): the highest layer of the two keys decides; on the
+    /// same layer the plugin key wins; neither set: strict.
+    #[test]
+    fn strict_effective_value_table() {
+        let rows = [
+            ("G t", Some((G, true)), None, true),
+            ("G f", Some((G, false)), None, false),
+            (
+                "G t, plugin G f (tie)",
+                Some((G, true)),
+                Some((G, false)),
+                false,
+            ),
+            ("G f, plugin R t", Some((G, false)), Some((R, true)), true),
+            (
+                "R f, plugin R t (tie)",
+                Some((R, false)),
+                Some((R, true)),
+                true,
+            ),
+            (
+                "CLI --no-strict-resolution vs repo plugin true",
+                Some((C, false)),
+                Some((R, true)),
+                false,
+            ),
+            ("E f, plugin G t", Some((E, false)), Some((G, true)), false),
+            ("neither", None, None, true),
+        ];
+        for (row, global, plugin, want) in rows {
+            assert_eq!(strict(global, plugin), want, "{row}");
+        }
+    }
+
+    /// D349: the files' keys reach `Selection.strict`: the repository
+    /// plugin key, the global plugin key and the global key.
+    #[test]
+    fn selection_carries_strict() {
+        let gitlab = compiled_plugin("gitlab-ci").expect("gitlab-ci compiled");
+        let at = |g: &str, r: &str| {
+            let g = global::parse(Path::new("config.toml"), &format!("version = 1\n{g}"));
+            let r = repo::parse(Path::new(".pin-toolkit.toml"), &format!("version = 1\n{r}"));
+            selection(&Effective::fold(&[g.unwrap(), r.unwrap()]), gitlab).strict
+        };
+        let off = "[plugins.gitlab-ci]\nstrict-resolution = false\n";
+        let on = "[plugins.gitlab-ci]\nstrict-resolution = true\n";
+        assert!(at("", ""), "default strict");
+        assert!(!at("", off), "repo plugin key");
+        assert!(!at(off, ""), "global plugin key");
+        assert!(!at("strict-resolution = false\n", ""), "global key");
+        assert!(
+            at("strict-resolution = false\n", on),
+            "repo plugin over global key"
+        );
     }
 }

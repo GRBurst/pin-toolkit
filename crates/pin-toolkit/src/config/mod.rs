@@ -196,6 +196,10 @@ pub struct PluginLayer {
     pub image_paths_parsed: ImagePaths,
     /// helm: [`keys::name::HELM_VALUES_TAG_DIGEST`] (D142); a higher layer wins.
     pub tag_digest: Option<bool>,
+    /// gitlab-ci: [`keys::name::GITLAB_CI_STRICT_RESOLUTION`] (D349). In
+    /// [`Effective::plugins`] only while it decides (see
+    /// [`Effective::strict_resolution_of`]).
+    pub strict_resolution: Option<bool>,
     /// Plugin options without a toolkit field (helm `aliases`): validated,
     /// unused until a kind reads them.
     pub options: Option<toml::Table>,
@@ -392,12 +396,41 @@ impl Effective {
             skip: acc.skip.unwrap_or_default(),
             gitlab_host: acc.gitlab_host,
             hosts: acc.hosts.unwrap_or_default(),
-            plugins: acc.plugins,
+            plugins: strict_where_deciding(layers, acc.plugins),
         }
     }
 }
 
+/// D349: a plugin's `strict-resolution` stays only where it decides, i.e.
+/// its highest layer is not below the global key's (a tie: the plugin key).
+fn strict_where_deciding(
+    layers: &[Layer],
+    mut plugins: BTreeMap<String, PluginLayer>,
+) -> BTreeMap<String, PluginLayer> {
+    let global_at = layers.iter().rposition(|l| l.strict_resolution.is_some());
+    for (id, p) in &mut plugins {
+        let set = |l: &Layer| {
+            l.plugins
+                .get(id)
+                .is_some_and(|x| x.strict_resolution.is_some())
+        };
+        if layers.iter().rposition(set) < global_at {
+            p.strict_resolution = None;
+        }
+    }
+    plugins
+}
+
 impl Effective {
+    /// `strict-resolution` for plugin `id` (D349): its plugin key where
+    /// that decides, else the global key.
+    pub fn strict_resolution_of(&self, id: &str) -> bool {
+        self.plugins
+            .get(id)
+            .and_then(|p| p.strict_resolution)
+            .unwrap_or(self.strict_resolution)
+    }
+
     /// The output level (P §10.1, PD26): `debug` overrides `verbosity`.
     pub fn level(&self) -> Level {
         if self.debug {
@@ -632,6 +665,7 @@ impl PluginLayer {
         self.image_paths_parsed.extend(&h.image_paths_parsed);
         over(&mut self.gitlab_hosts, &h.gitlab_hosts);
         over(&mut self.tag_digest, &h.tag_digest);
+        over(&mut self.strict_resolution, &h.strict_resolution);
         over(&mut self.options, &h.options);
     }
 }
@@ -1942,6 +1976,12 @@ mod tests {
                 want: |k| format!("{:?}", k.map(b)),
             },
             Field {
+                name: keys::name::GITLAB_CI_STRICT_RESOLUTION,
+                set: |l, k| plugin(l).strict_resolution = Some(b(k)),
+                get: |e| format!("{:?}", e.plugins.get("x").and_then(|p| p.strict_resolution)),
+                want: |k| format!("{:?}", k.map(b)),
+            },
+            Field {
                 name: "plugins.x.options",
                 set: |l, k| {
                     let mut t = toml::Table::new();
@@ -2265,6 +2305,7 @@ mod tests {
             ("plugins.<id>.ignore", Concat),
             ("plugins.gitlab-ci.gitlab-hosts", Replace),
             ("plugins.gitlab-ci.image-paths", ConcatDedup),
+            ("plugins.gitlab-ci.strict-resolution", Last),
             ("plugins.helm.aliases.<name>", Replace),
             ("plugins.helm.values.tag-digest", Last),
             // §D.1 row 31: merge "—" (one value, checked first).

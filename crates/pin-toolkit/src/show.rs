@@ -538,6 +538,12 @@ fn plugin(
     {
         out.push(&k, list(&hosts), set_in(&|x| x.gitlab_hosts.is_some()));
     }
+    // gitlab-ci `strict-resolution` (D349): shown while it decides; a
+    // higher global key clears it (`Effective::strict_resolution_of`).
+    if let Some(strict) = pl.strict_resolution {
+        let origin = set_in(&|x| x.strict_resolution.is_some());
+        out.push(&own("strict-resolution").1, strict, origin);
+    }
     // [`name::HELM_VALUES_TAG_DIGEST`] (D142): the effective value for a
     // built helm, else only when a layer sets it.
     let helm = id == "helm";
@@ -1580,6 +1586,7 @@ mod tests {
                     image_paths: strings(&["spec.inputs.image.default"]),
                     image_paths_parsed: parsed(&["spec.inputs.image.default"]),
                     tag_digest: None,
+                    strict_resolution: None,
                     options: None,
                 },
             );

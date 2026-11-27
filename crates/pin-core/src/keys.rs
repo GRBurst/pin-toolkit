@@ -225,6 +225,7 @@ pub mod name {
     pub const PLUGINS_IGNORE: &str = "plugins.<id>.ignore";
     pub const GITLAB_CI_GITLAB_HOSTS: &str = "plugins.gitlab-ci.gitlab-hosts";
     pub const GITLAB_CI_IMAGE_PATHS: &str = "plugins.gitlab-ci.image-paths";
+    pub const GITLAB_CI_STRICT_RESOLUTION: &str = "plugins.gitlab-ci.strict-resolution";
     pub const HELM_ALIASES: &str = "plugins.helm.aliases.<name>";
     pub const HELM_VALUES_TAG_DIGEST: &str = "plugins.helm.values.tag-digest";
     pub const VERSION: &str = "version";
@@ -787,6 +788,15 @@ pub static KEYS: &[Key] = &[
     )
     .flags(&["--image-path"])
     .merge(Merge::ConcatDedup),
+    // D349: the highest layer of this key and `strict-resolution` decides;
+    // on the same layer this one.
+    Key::new(
+        name::GITLAB_CI_STRICT_RESOLUTION,
+        Kind::Bool,
+        Dflt::Doc("strict-resolution"),
+        G.or(R),
+        "strict-resolution for gitlab-ci; on the same layer it beats the global key",
+    ),
     Key::new(
         name::HELM_ALIASES,
         Kind::Url,
@@ -1067,6 +1077,7 @@ mod tests {
         "plugins.<id>.ignore",
         "plugins.gitlab-ci.gitlab-hosts",
         "plugins.gitlab-ci.image-paths",
+        "plugins.gitlab-ci.strict-resolution",
         "plugins.helm.aliases.<name>",
         "plugins.helm.values.tag-digest",
         "version",

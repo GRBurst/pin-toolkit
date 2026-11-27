@@ -27,6 +27,23 @@
       ],
       "type": "object"
     },
+    "GitlabCiTable": {
+      "additionalProperties": false,
+      "properties": {
+        "strict-resolution": {
+          "description": "strict-resolution for gitlab-ci; on the same layer it beats the global key",
+          "type": "boolean",
+          "x-pin-class": "none",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "global",
+            "repo"
+          ],
+          "x-pin-merge": "last"
+        }
+      },
+      "type": "object"
+    },
     "HostBinding": {
       "oneOf": [
         {
@@ -436,6 +453,15 @@
       },
       "type": "object"
     },
+    "PluginsTable": {
+      "additionalProperties": false,
+      "properties": {
+        "gitlab-ci": {
+          "$ref": "#/$defs/GitlabCiTable"
+        }
+      },
+      "type": "object"
+    },
     "RepoRemoteReadsTable": {
       "additionalProperties": false,
       "properties": {
@@ -684,6 +710,9 @@
         "cli"
       ],
       "x-pin-merge": "last"
+    },
+    "plugins": {
+      "$ref": "#/$defs/PluginsTable"
     },
     "repo-remote-reads": {
       "$ref": "#/$defs/RepoRemoteReadsTable"

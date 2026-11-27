@@ -16,8 +16,8 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 use super::{
-    Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, Verbosity, control_free, limit_opt,
-    toml_error, value,
+    Fatal, Layer, MAX_LIMIT_MIB, MAX_TAG_LIST_PAGES, PluginLayer, Verbosity, control_free,
+    limit_opt, toml_error, value,
 };
 
 /// One `[hosts."<host>"]` binding (spec §7.3), exactly one shape per
@@ -144,6 +144,22 @@ struct GlobalFile {
     own_path_api: Option<bool>,
     #[serde(rename = "repo-remote-reads")]
     repo_remote_reads: Option<RepoRemoteReadsTable>,
+    plugins: Option<PluginsTable>,
+}
+
+/// `[plugins]` in the global file: `gitlab-ci.strict-resolution` only
+/// (D349); every other plugin key is a repository key.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PluginsTable {
+    #[serde(rename = "gitlab-ci")]
+    gitlab_ci: Option<GitlabCiTable>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct GitlabCiTable {
+    strict_resolution: Option<bool>,
 }
 
 /// `[repo-remote-reads]` (P §9.10, global file only): `mode`, checked in
@@ -411,6 +427,17 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         limit_opt(&format!("limits.{key}"), v, max).map_err(fatal)
     };
     let knob = |key: &str, v: Option<u64>| knob(key, v).map_err(fatal);
+    let gitlab_ci = file.plugins.and_then(|p| p.gitlab_ci);
+    let plugins = gitlab_ci
+        .map(|t| {
+            let pl = PluginLayer {
+                strict_resolution: t.strict_resolution,
+                ..PluginLayer::default()
+            };
+            ("gitlab-ci".to_string(), pl)
+        })
+        .into_iter()
+        .collect();
     Ok(Layer {
         json: file.json,
         verbosity: file.verbosity,
@@ -440,6 +467,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
             name::LIMITS_RETRY_AFTER_MAX_SECS,
             limits.retry_after_max_secs,
         )?,
+        plugins,
         ..Layer::default()
     })
 }

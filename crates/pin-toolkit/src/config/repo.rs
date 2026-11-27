@@ -227,6 +227,7 @@ struct GitlabCiTable {
     gitlab_hosts: Option<Vec<String>>,
     #[serde(default)]
     image_paths: Vec<String>,
+    strict_resolution: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -348,6 +349,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             image_paths: t.image_paths,
             image_paths_parsed,
             tag_digest: None,
+            strict_resolution: t.strict_resolution,
             options: None,
         };
         layer.plugins.insert("gitlab-ci".into(), pl);
@@ -371,6 +373,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             image_paths: Vec::new(),
             image_paths_parsed: ImagePaths::default(),
             tag_digest: t.values.and_then(|v| v.tag_digest),
+            strict_resolution: None,
             options,
         };
         layer.plugins.insert("helm".into(), pl);
@@ -384,6 +387,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
             image_paths: Vec::new(),
             image_paths_parsed: ImagePaths::default(),
             tag_digest: None,
+            strict_resolution: None,
             options: None,
         };
         layer.plugins.insert("github-actions".into(), pl);
@@ -561,6 +565,7 @@ run = true
                 image_paths_parsed: ImagePaths::default(),
                 gitlab_hosts: Some(strings(&["gitlab.com", "gitlab.example.com"])),
                 tag_digest: None,
+                strict_resolution: None,
                 options: None,
             },
         );

@@ -1349,6 +1349,7 @@ R repo file, E environment, C command line.
 | `plugins.<id>.ignore` | globs | [] | R | — | — | concat | - |
 | `plugins.gitlab-ci.gitlab-hosts` | hosts | [] | R | — | — | replace | L |
 | `plugins.gitlab-ci.image-paths` | strings | [] | R C | — | `--image-path` | concat+dedup | - |
+| `plugins.gitlab-ci.strict-resolution` | bool | strict-resolution | G R | — | — | last | - |
 | `plugins.helm.aliases.<name>` | URL | — | R | — | — | replace | L |
 | `plugins.helm.values.tag-digest` | bool | true | R | — | — | last | - |
 | `version` | const 1 | 1 | G R | — | — | — | - |
@@ -1387,7 +1388,11 @@ its own, `--pin STYLE` sets it.
 
 **Read by the variable pass (V1d-2b)**: `variables` (environment and
 command line only) and `strict-resolution` (every layer; `false` resolves
-the project model leniently, as GitLab does). They are shown and validated;
+the project model leniently, as GitLab does). `plugins.gitlab-ci.strict-resolution`
+(global and repository files) sets it for GitLab CI alone: the higher layer
+of the two keys decides, on the same layer the plugin key (so
+`--no-strict-resolution` beats a repository `plugins.gitlab-ci.strict-resolution = true`);
+`config show` lists it while it decides. They are shown and validated;
 until then they change no output.
 
 #### Merge rules

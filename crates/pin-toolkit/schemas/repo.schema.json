@@ -128,6 +128,17 @@
             "repo"
           ],
           "x-pin-merge": "last"
+        },
+        "strict-resolution": {
+          "description": "strict-resolution for gitlab-ci; on the same layer it beats the global key",
+          "type": "boolean",
+          "x-pin-class": "none",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "global",
+            "repo"
+          ],
+          "x-pin-merge": "last"
         }
       },
       "type": "object"

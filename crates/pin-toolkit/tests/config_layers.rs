@@ -2852,3 +2852,37 @@ async fn config_show_strict_resolution_layers() {
     let on = ["--strict-resolution"];
     assert_eq!(line(&on, &env).await, "strict-resolution = true  # cli");
 }
+
+/// V1d2a.T16 (D349, §D.1a): `plugins.gitlab-ci.strict-resolution` is
+/// shown with its origin while it decides; a higher global key (here the
+/// CLI) decides instead and the plugin line is gone.
+#[cfg(feature = "gitlab-ci")]
+#[tokio::test]
+async fn config_show_plugin_strict_resolution() {
+    let root = scratch_repo("plugin-strict-show");
+    let xdg = global_file(&root, "version = 1\nstrict-resolution = true\n");
+    let key = "plugins.gitlab-ci.strict-resolution";
+    let show = |argv: &'static [&'static str]| {
+        let (root, xdg) = (&root, xdg.as_str());
+        async move {
+            let base = ["pin-toolkit", "config", "show", "--origin"];
+            let argv: Vec<&str> = base.iter().chain(argv).copied().collect();
+            let out = run_in(root, &argv, &[("XDG_CONFIG_HOME", xdg)]).await;
+            assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{argv:?}");
+            out
+        }
+    };
+    assert_eq!(show_line(&show(&[]).await, key), None, "unset");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[plugins.gitlab-ci]\nstrict-resolution = false\n",
+    );
+    let out = show(&[]).await;
+    let want = format!("{key} = false  # repo");
+    assert_eq!(show_line(&out, key), Some(want));
+    let out = show(&["--strict-resolution"]).await;
+    assert_eq!(show_line(&out, key), None, "the CLI global key decides");
+    let cli = "strict-resolution = true  # cli";
+    assert_eq!(show_line(&out, "strict-resolution").as_deref(), Some(cli));
+}
