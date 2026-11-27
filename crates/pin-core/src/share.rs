@@ -65,7 +65,12 @@ pub fn groups<T>(p: &Project<T>, seen: &[Seen]) -> Vec<Group> {
 }
 
 fn use_key<T>(u: &Use<T>) -> (FileId, usize, usize) {
-    (u.at.file, u.at.line, u.at.span.start)
+    site_key(&u.at)
+}
+
+/// The order key of "first" everywhere: `(file, line, span.start)`.
+fn site_key(at: &Site) -> (FileId, usize, usize) {
+    (at.file, at.line, at.span.start)
 }
 
 /// The edit site of a use's tail, its innermost definition and its mark
@@ -124,6 +129,7 @@ pub struct Scene<'a, T> {
 /// Built once per project: the `Ok` uses that read each definition.
 pub struct Reach {
     uses: BTreeMap<DefId, Vec<usize>>,
+    occ: BTreeMap<DefId, Vec<usize>>,
 }
 
 impl Reach {
@@ -136,7 +142,11 @@ impl Reach {
                 }
             }
         }
-        Reach { uses }
+        let mut occ: BTreeMap<DefId, Vec<usize>> = BTreeMap::new();
+        for (i, o) in p.occurrences.iter().enumerate() {
+            occ.entry(o.def).or_default().push(i);
+        }
+        Reach { uses, occ }
     }
 }
 
@@ -179,11 +189,42 @@ pub fn check<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<Outcome> {
     if let Some(off) = all_off(s, g) {
         return vec![Outcome::Off(off)];
     }
-    let conflict = match g.def {
-        Some(d) => rule1(s, r, d),
-        None => None,
-    };
-    conflict.map(Outcome::Conflict).into_iter().collect()
+    let Some(d) = g.def else { return Vec::new() };
+    let mut out = Vec::new();
+    out.extend(rule1(s, r, d).map(Outcome::Conflict));
+    out.extend(rule2(s, r, g, d).map(Outcome::AlsoUsed));
+    out
+}
+
+/// Rule 2 (V §5.6 rule 2, VD11): the first other reader of `d` in
+/// `(file, line, span.start)` order: an occurrence (waived by an explicit
+/// use of the group), a dropped use or an `off` use that reads `d`.
+fn rule2<T>(s: &Scene<T>, r: &Reach, g: &Group, d: DefId) -> Option<Skip> {
+    let p = s.project;
+    let explicit = g.uses.iter().any(|&i| p.uses[i].explicit);
+    let mut cands: Vec<(Site, String)> = Vec::new();
+    if !explicit {
+        for &o in r.occ.get(&d).into_iter().flatten() {
+            cands.push((p.occurrences[o].at.clone(), p.occurrences[o].what.clone()));
+        }
+    }
+    for &i in r.uses.get(&d).into_iter().flatten() {
+        let what = match (&s.seen[i].dropped, &s.seen[i].off) {
+            (Some(dropped), _) => dropped.clone(),
+            (None, Some(rule)) => format!("pinning off by {rule}"),
+            (None, None) => continue,
+        };
+        cands.push((p.uses[i].at.clone(), what));
+    }
+    let (at, what) = cands.into_iter().min_by_key(|(at, _)| site_key(at))?;
+    Some(Skip::new(
+        ReasonClass::Shared,
+        format!(
+            "{} is also used at {} ({what})",
+            dollar(p, d),
+            loc_at(s, &at)
+        ),
+    ))
 }
 
 /// `pinning off by <rule>` of the group's first use, when every use is off.
@@ -243,7 +284,10 @@ fn entry<T>(s: &Scene<T>, i: usize) -> String {
 
 /// `f:l` of a use: the file's display and its 1-based line.
 fn loc<T>(s: &Scene<T>, i: usize) -> String {
-    let at = &s.project.uses[i].at;
+    loc_at(s, &s.project.uses[i].at)
+}
+
+fn loc_at<T>(s: &Scene<T>, at: &Site) -> String {
     format!("{}:{}", (s.display)(at.file), at.line + 1)
 }
 
@@ -281,7 +325,7 @@ fn listed(entries: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::origin::{Definition, Failed, Part};
+    use crate::origin::{Definition, Failed, Occurrence, Part};
 
     /// A site by line and column: `span.start = line * 100 + col`.
     fn site(file: u32, line: usize, col: usize) -> Site {
@@ -517,6 +561,16 @@ mod tests {
             .collect()
     }
 
+    fn occ(f: &mut Fx, def: u32, file: u32, line: usize, what: &str) {
+        f.p.occurrences.push(Occurrence {
+            def: DefId(def),
+            at: site(file, line, 4),
+            what: what.to_string(),
+        });
+    }
+
+    const OFF: &str = "pin.rules[0] in repo";
+
     fn tag_fx() -> (Fx, u32) {
         let mut f = Fx::default();
         let d = f.def("TAG", 0, 5);
@@ -601,7 +655,11 @@ mod tests {
         tag_use(&mut f, d, 10, "app:");
         let b = tag_use(&mut f, d, 20, "lib:");
         f.seen[b].off = Some("pin.rules[0] in repo".to_string());
-        assert!(outcome_texts(&f).is_empty());
+        // No artifact conflict (rule 1); the off use is rule 2's reader (T13).
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["$TAG is also used at .gitlab-ci.yml:21 (pinning off by pin.rules[0] in repo)"]
+        );
     }
     #[test]
     fn all_off_only_outcome() {
@@ -641,5 +699,72 @@ mod tests {
             outcome_texts(&f),
             vec!["pinning off by pin.rules[1] in repo"]
         );
+    }
+    #[test]
+    fn rule2_first_in_file_order() {
+        let (mut f, d) = tag_fx();
+        tag_use(&mut f, d, 10, "app:");
+        occ(&mut f, d, 1, 9, "read by script:");
+        occ(&mut f, d, 0, 3, "pushed by script:");
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["$TAG is also used at .gitlab-ci.yml:4 (pushed by script:)"]
+        );
+    }
+
+    #[test]
+    fn rule2_explicit_waives_occurrences() {
+        let (mut f, d) = tag_fx();
+        let a = tag_use(&mut f, d, 10, "app:");
+        f.p.uses[a].explicit = true;
+        occ(&mut f, d, 0, 3, "pushed by script:");
+        assert!(outcome_texts(&f).is_empty());
+    }
+
+    #[test]
+    fn rule2_explicit_keeps_off_uses() {
+        let (mut f, d) = tag_fx();
+        let a = tag_use(&mut f, d, 10, "app:");
+        f.p.uses[a].explicit = true;
+        let b = tag_use(&mut f, d, 20, "lib:");
+        f.seen[b].off = Some(OFF.to_string());
+        occ(&mut f, d, 0, 3, "pushed by script:");
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["$TAG is also used at .gitlab-ci.yml:21 (pinning off by pin.rules[0] in repo)"]
+        );
+    }
+
+    #[test]
+    fn rule2_dropped_use_is_reader() {
+        let (mut f, d) = tag_fx();
+        tag_use(&mut f, d, 10, "app:");
+        let b = tag_use(&mut f, d, 30, "lib:");
+        f.seen[b].dropped = Some("ignored".to_string());
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["$TAG is also used at .gitlab-ci.yml:31 (ignored)"]
+        );
+    }
+
+    #[test]
+    fn rule2_mixed_off() {
+        let (mut f, d) = tag_fx();
+        tag_use(&mut f, d, 10, "app:");
+        let b = tag_use(&mut f, d, 20, "lib:");
+        f.seen[b].off = Some(OFF.to_string());
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["$TAG is also used at .gitlab-ci.yml:21 (pinning off by pin.rules[0] in repo)"]
+        );
+    }
+
+    #[test]
+    fn rule2_not_for_use_site_groups() {
+        // A use-site literal is read only by its own site (rule 4): no rule 2.
+        let (mut f, d) = tag_fx();
+        f.use_(0, 30, 4, vec![lit(0, 30, 4, "app:x-alpine")]);
+        occ(&mut f, d, 0, 3, "pushed by script:");
+        assert!(outcome_texts(&f).is_empty());
     }
 }
