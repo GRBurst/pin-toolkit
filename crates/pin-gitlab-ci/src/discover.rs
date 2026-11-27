@@ -461,7 +461,7 @@ pub(crate) fn is_component_path(p: &[PathSeg]) -> bool {
 /// the version (after the last `@`) must be non-empty. Anything else is
 /// `None` (the caller keeps the target and reports it `skipped` at resolve
 /// time).
-fn parse_component_ref(value: &str) -> Option<ComponentParts> {
+pub(crate) fn parse_component_ref(value: &str) -> Option<ComponentParts> {
     let (prefix, version) = value.rsplit_once('@')?;
     if version.is_empty() {
         return None;

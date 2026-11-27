@@ -14,9 +14,11 @@ use std::path::Path;
 
 use crate::discover::{PinTarget, discover, discover_with};
 use pin_core::oci::pin_inline_image;
+use pin_core::origin::Use;
 use pin_core::plugin::{
-    Finding, KindSet, KindSpec, Plugin, PluginMeta, ScanError, Selection, Source,
+    Finding, KindSet, KindSpec, Plugin, PluginMeta, ProjectEnv, ScanError, Selection, Source,
 };
+use pin_core::report::Skip;
 use pin_core::run::Ctx;
 
 /// The plugin id (the `what` of its rules, P §8.4).
@@ -76,7 +78,7 @@ impl PluginMeta for GitlabCi {
 
 impl Plugin for GitlabCi {
     type Target = PinTarget;
-    type Parsed = ();
+    type Parsed = project::Parsed;
 
     /// `discover(text)` filtered by kind. `Err` = the file is not valid YAML
     /// (§6.9): no partial targets.
@@ -112,6 +114,16 @@ impl Plugin for GitlabCi {
             .into_iter()
             .filter(|t| sel.kinds.contains(target_kind(t)))
             .collect())
+    }
+
+    /// One parse per use (VD63, D351): see [`project::parse_use`].
+    fn parse_use(
+        &self,
+        u: &Use<PinTarget>,
+        text: &str,
+        env: &ProjectEnv,
+    ) -> Result<project::Parsed, Skip> {
+        project::parse_use(u, text, env)
     }
 
     async fn resolve(&self, ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Finding {

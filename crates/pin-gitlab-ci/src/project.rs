@@ -2,10 +2,77 @@
 //! `ProjectEnv`, one parse per use, and the claim join with the per-file
 //! targets.
 
-use pin_core::plugin::{ProjectEnv, Selection};
+use pin_core::oci::ImageRef;
+use pin_core::origin::{Composed, Part, Use};
+use pin_core::plugin::{NO_POLICY, ProjectEnv, Selection};
+use pin_core::report::{ReasonClass, Skip};
 
+use crate::discover::{ComponentParts, PinTarget, parse_component_ref};
 use crate::pipeline::Inputs;
 use crate::predefined::{self, Facts};
+
+/// What `parse_use` makes of a use's value (V §5.3, D351).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Parsed {
+    /// An `image:` or `services:` reference.
+    Image(ImageRef),
+    /// A `component:` reference (top-level or include item).
+    Component(ComponentParts),
+    /// An include's `project` and `ref`; the host is the project's primary
+    /// GitLab host (VD63: the request host is the location host).
+    Include {
+        host: String,
+        project: String,
+        reference: String,
+    },
+}
+
+/// The parse of one use (VD63): the composed value, read by the kind of its
+/// target. `Err` is the reason the use is skipped with.
+pub(crate) fn parse_use(u: &Use<PinTarget>, text: &str, env: &ProjectEnv) -> Result<Parsed, Skip> {
+    match &u.target {
+        PinTarget::Image { .. } => ImageRef::parse(text)
+            .map(Parsed::Image)
+            .map_err(|_| unparseable()),
+        PinTarget::Component { .. } => parse_component_ref(text)
+            .map(Parsed::Component)
+            .ok_or_else(unparseable),
+        PinTarget::IncludeRef { .. } => {
+            let (project, reference) = include_parts(u).ok_or_else(|| {
+                Skip::new(ReasonClass::Error, "internal: include value without a ref")
+            })?;
+            Ok(Parsed::Include {
+                host: env.gitlab_primary.clone(),
+                project,
+                reference,
+            })
+        }
+        _ => Err(Skip::new(ReasonClass::Error, NO_POLICY)),
+    }
+}
+
+/// The per-file reason of an unparseable reference (policy.rs, decide.rs).
+fn unparseable() -> Skip {
+    Skip::new(ReasonClass::Policy, "unparseable reference")
+}
+
+/// The project and the ref of an include's composed value: split at the
+/// computed `@` that `compose_pair` inserts, never at a text `@` (a ref may
+/// contain one).
+fn include_parts(u: &Use<PinTarget>) -> Option<(String, String)> {
+    let composed = u.value.as_ref().ok()?;
+    let at = composed
+        .parts
+        .iter()
+        .position(|p| matches!(p, Part::Computed { name, .. } if name == "@"))?;
+    let text = |parts: &[Part]| {
+        Composed {
+            parts: parts.to_vec(),
+        }
+        .text()
+    };
+    Some((text(&composed.parts[..at]), text(&composed.parts[at + 1..])))
+}
 
 /// The GitLab facts of the project (D319, D339): field by field, the hosts in
 /// config order.
@@ -32,10 +99,142 @@ pub(crate) fn inputs_of(env: &ProjectEnv, sel: &Selection) -> Inputs {
 
 #[cfg(test)]
 mod tests {
+    use pin_core::origin::{Composed, FileId, Part, Site};
     use pin_core::plugin::{KindSet, Selection};
 
     use super::*;
-    use crate::KINDS;
+    use crate::{COMPONENT, IMAGE, INCLUDE, KINDS};
+
+    /// A use whose composed value is `pieces` joined by the computed `@`
+    /// (as `compose_pair` joins a project and a ref).
+    fn use_of(target: PinTarget, kind: &'static str, pieces: &[&str]) -> Use<PinTarget> {
+        let mut parts = Vec::new();
+        for (i, piece) in pieces.iter().enumerate() {
+            if i > 0 {
+                parts.push(Part::Computed {
+                    name: "@".into(),
+                    value: "@".into(),
+                });
+            }
+            let site = Site::new(FileId(0), piece, 0, 0..piece.len(), piece, true);
+            parts.push(Part::Literal {
+                at: site,
+                range: 0..piece.len(),
+                text: piece.to_string(),
+            });
+        }
+        let text: String = pieces.concat();
+        Use {
+            kind,
+            at: Site::new(FileId(0), &text, 0, 0..text.len(), &text, true),
+            context: String::new(),
+            value: Ok(Composed { parts }),
+            explicit: false,
+            target,
+        }
+    }
+
+    fn image_use(value: &str) -> Use<PinTarget> {
+        let t = PinTarget::Image {
+            kind: IMAGE,
+            line: 0,
+            start: 0,
+            end: value.len(),
+            value: value.into(),
+        };
+        use_of(t, IMAGE, &[value])
+    }
+
+    fn component_use(value: &str) -> Use<PinTarget> {
+        let t = PinTarget::Component {
+            line: 0,
+            start: 0,
+            end: value.len(),
+            value: value.into(),
+            parts: parse_component_ref(value),
+            comment_ok: true,
+            shared_line: false,
+        };
+        use_of(t, COMPONENT, &[value])
+    }
+
+    fn include_use(project: &str, reference: &str) -> Use<PinTarget> {
+        let t = PinTarget::IncludeRef {
+            line: 0,
+            start: 0,
+            end: reference.len(),
+            value: reference.into(),
+            project: project.into(),
+            flow: false,
+            comment_ok: true,
+            shared_line: false,
+        };
+        use_of(t, INCLUDE, &[project, reference])
+    }
+
+    fn parse_of(u: &Use<PinTarget>, env: &ProjectEnv) -> Result<Parsed, Skip> {
+        let text = u.value.as_ref().expect("composed").text();
+        parse_use(u, &text, env)
+    }
+
+    #[test]
+    fn parse_image_ok() {
+        let got = parse_of(&image_use("alpine:3.20"), &env());
+        let want = ImageRef::parse("alpine:3.20").unwrap();
+        assert_eq!(got, Ok(Parsed::Image(want)));
+    }
+
+    #[test]
+    fn parse_image_err_text() {
+        // The per-file text of an unparseable image (decide.rs).
+        let err = parse_of(&image_use("a b"), &env()).unwrap_err();
+        assert_eq!(err.text, "unparseable reference");
+        assert_eq!(err.class, ReasonClass::Policy);
+    }
+
+    #[test]
+    fn parse_component_host_from_text() {
+        // The host is the text's, not the project's primary host.
+        let got = parse_of(&component_use("other.example.com/g/p/name@1.0"), &env());
+        let Ok(Parsed::Component(c)) = got else {
+            panic!("component: {got:?}");
+        };
+        assert_eq!(c.host, "other.example.com");
+        assert_eq!((c.project.as_str(), c.name.as_str()), ("g/p", "name"));
+    }
+
+    #[test]
+    fn parse_include_host_is_primary() {
+        // VD63: an include's host is the primary GitLab host, never the first
+        // of the configured hosts.
+        let mut e = env();
+        e.gitlab_hosts = vec!["other.example.com".into()];
+        let got = parse_of(&include_use("group/proj", "v1.2"), &e);
+        assert_eq!(
+            got,
+            Ok(Parsed::Include {
+                host: "gitlab.example.com".into(),
+                project: "group/proj".into(),
+                reference: "v1.2".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_include_ref_with_at() {
+        // A ref may contain `@`: the split is the composed `@`, not a text one.
+        let got = parse_of(&include_use("group/proj", "v1@x"), &env());
+        let Ok(Parsed::Include {
+            project, reference, ..
+        }) = got
+        else {
+            panic!("include: {got:?}");
+        };
+        assert_eq!(
+            (project.as_str(), reference.as_str()),
+            ("group/proj", "v1@x")
+        );
+    }
 
     fn env() -> ProjectEnv {
         ProjectEnv {
