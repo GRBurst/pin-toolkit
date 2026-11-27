@@ -22,7 +22,7 @@ use std::rc::Rc;
 use pin_core::origin::Skip;
 use pin_core::report::ReasonClass;
 
-use super::value::{Inherit, Map, Value, deep_merge, inherit};
+use super::value::{Inherit, Map, Scalar, Value, deep_merge, inherit};
 
 /// The merged configuration after `extends`, and one error per failing
 /// top-level key, in key order (D315).
@@ -450,8 +450,8 @@ pub(crate) fn forwards_variables(job: &Map) -> bool {
     }
 }
 
-/// The local targets of `trigger: include:` of a job, as written.
-pub(crate) fn trigger_includes(job: &Map) -> Vec<String> {
+/// The local `trigger: include:` scalars of a job, as written.
+pub(crate) fn trigger_paths(job: &Map) -> Vec<Rc<Scalar>> {
     let Some(Value::Map(t)) = job.get("trigger") else {
         return Vec::new();
     };
@@ -462,11 +462,29 @@ pub(crate) fn trigger_includes(job: &Map) -> Vec<String> {
     }
 }
 
-/// One `include:` item: a string, or a map with `local`.
-fn include_local(v: &Value) -> Option<String> {
-    match v {
-        Value::Map(m) => text_of(m.get("local")?).map(String::from),
+/// The texts of [`trigger_paths`].
+pub(crate) fn trigger_includes(job: &Map) -> Vec<String> {
+    let paths = trigger_paths(job);
+    paths.iter().map(|s| s.value.clone()).collect()
+}
+
+/// The project of a downstream trigger: `trigger: group/p` or `trigger: {project: group/p}`.
+pub(crate) fn trigger_project(job: &Map) -> Option<String> {
+    match job.get("trigger")? {
+        Value::Map(t) => text_of(t.get("project")?).map(String::from),
         other => text_of(other).map(String::from),
+    }
+}
+
+/// One `include:` item: a string, or a map with `local`.
+fn include_local(v: &Value) -> Option<Rc<Scalar>> {
+    let v = match v {
+        Value::Map(m) => m.get("local")?,
+        other => other,
+    };
+    match v {
+        Value::Scalar(s) if !s.null => Some(Rc::clone(s)),
+        _ => None,
     }
 }
 

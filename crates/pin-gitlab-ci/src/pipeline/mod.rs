@@ -29,13 +29,14 @@ use crate::vars::{
 use crate::{COMPONENT, INCLUDE};
 use entries::{EntryUse, entry_uses};
 pub use include::NoMatch;
-use include::{normalize, render};
+use include::{Cause, normalize, render};
 use load::{FileModel, Loader};
 use merge::merge_pipeline;
+use occur::Child;
 use roots::{edges, primary_roots};
 use structure::{
     KEYWORDS, apply_default, children, extend_all, first_broken, forwards_variables, jobs,
-    resolve_refs, trigger_includes,
+    resolve_refs, trigger_includes, trigger_paths, trigger_project,
 };
 use uses::{file_targets, job_targets};
 use value::{Map, Scalar, Value};
@@ -201,6 +202,56 @@ fn forwarded_by(built: &Built) -> BTreeMap<String, BTreeSet<String>> {
         }
     }
     out
+}
+
+/// What a trigger job starts (final L3, L4; D371): the child pipeline file
+/// read, a child that cannot be read and why, or a downstream project. The
+/// first local path decides (a list is read by `child_of_path` per path).
+/// Private, as `Child`: a `pub(super)` fn here would be crate-wide.
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T33b
+fn trigger_child(
+    job: &Map,
+    scope: &Scope,
+    defs: &Defs,
+    computed: &Computed,
+    files: &dyn ProjectFiles,
+) -> Child {
+    if let Some(path) = trigger_paths(job).first() {
+        return child_of_path(path, scope, defs, computed, files);
+    }
+    match trigger_project(job) {
+        Some(project) => Child::Downstream(project),
+        None => Child::Unread {
+            path: String::new(),
+            cause: "the trigger names no local include or project".to_owned(),
+        },
+    }
+}
+
+/// One trigger include path composed in the job's scope (L3): the child file
+/// when it exists, else why it is not read (L4).
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T33b
+fn child_of_path(
+    path: &Scalar,
+    scope: &Scope,
+    defs: &Defs,
+    computed: &Computed,
+    files: &dyn ProjectFiles,
+) -> Child {
+    let unread = |path: String, cause: &str| Child::Unread {
+        path,
+        cause: cause.to_owned(),
+    };
+    let text = match compose(path, scope, defs, &Env::new(computed)) {
+        Ok(c) => c.text(),
+        Err(f) => return unread(path.value.clone(), &f.reason.text),
+    };
+    match normalize(&text) {
+        Err(Cause::Outside) => unread(text, "outside the repository"),
+        Err(_) => unread(text, "not found"),
+        Ok(rel) if files.get(&rel).is_some() => Child::Read(rel),
+        Ok(_) => unread(text, "not found"),
+    }
 }
 
 /// Evaluates the project's pipelines (V1b, §F.8): every root, children
@@ -694,6 +745,93 @@ mod tests {
             let text = format!("variables:\n  {def}job:\n  image: $IMG\n  script: [x]\n");
             let uses = uses(&text);
             assert!(uses[0].value.is_ok(), "{text}: {:?}", uses[0].value);
+        }
+    }
+
+    /// `trigger_child` of job `job` of `files`' `.gitlab-ci.yml`, rendered.
+    fn trigger_of(files: &MemFiles, job: &str, computed: Computed) -> String {
+        let mut loader = Loader::new(files);
+        let root = loader.load(MAIN).unwrap();
+        let inputs = Inputs::new(computed);
+        let built = build(&mut loader, files, &inputs, &root);
+        let mut defs = Defs::default();
+        let ctx = ScopeCtx {
+            frozen: &|_, _| None,
+            display: &|_| String::new(),
+        };
+        let global = global_bindings(&built.cfg, &mut defs, &ctx);
+        let (_, j) = jobs(&built.cfg)
+            .into_iter()
+            .find(|(n, _)| *n == job)
+            .unwrap();
+        let written = written_of(&built, job);
+        let lists = &mut ListMemo::default();
+        let scope = job_scope(job, written, j, &global, &mut defs, &ctx, lists);
+        match trigger_child(j, &scope, &defs, &inputs.computed, files) {
+            Child::Read(rel) => format!("read {rel}"),
+            Child::Unread { path, cause } => format!("unread {path} ({cause})"),
+            Child::Downstream(project) => format!("downstream {project}"),
+        }
+    }
+
+    fn trigger_files(vars: &str, include: &str) -> MemFiles {
+        let text = format!("{vars}t:\n  trigger:\n    include: {include}\n");
+        MemFiles::new()
+            .run(MAIN, &text)
+            .repo("child-prod.yml", "job: {script: [x]}\n")
+    }
+
+    #[test]
+    fn trigger_child_composed() {
+        let files = trigger_files("variables:\n  ENV: prod\n", "child-$ENV.yml");
+        assert_eq!(
+            trigger_of(&files, "t", Computed::new()),
+            "read child-prod.yml"
+        );
+        // a literal path is normalised as roots do (N5)
+        let files = trigger_files("", "./child-prod.yml");
+        assert_eq!(
+            trigger_of(&files, "t", Computed::new()),
+            "read child-prod.yml"
+        );
+    }
+
+    #[test]
+    fn trigger_child_runtime_unread() {
+        let files = trigger_files("", "child-$CI_COMMIT_REF_NAME.yml");
+        assert_eq!(
+            trigger_of(&files, "t", Computed::new().with_run_time()),
+            "unread child-$CI_COMMIT_REF_NAME.yml ($CI_COMMIT_REF_NAME is set at run time)"
+        );
+    }
+
+    #[test]
+    fn l4_trigger_path_missing_unread() {
+        let files = trigger_files("", "missing.yml");
+        assert_eq!(
+            trigger_of(&files, "t", Computed::new()),
+            "unread missing.yml (not found)"
+        );
+    }
+
+    #[test]
+    fn l4_trigger_path_rejected_unread() {
+        let files = trigger_files("", "../x.yml");
+        assert_eq!(
+            trigger_of(&files, "t", Computed::new()),
+            "unread ../x.yml (outside the repository)"
+        );
+    }
+
+    #[test]
+    fn trigger_child_downstream() {
+        for trigger in ["group/p", "{project: group/p, strategy: depend}"] {
+            let text = format!("t:\n  trigger: {trigger}\n");
+            let files = MemFiles::new().run(MAIN, &text);
+            assert_eq!(
+                trigger_of(&files, "t", Computed::new()),
+                "downstream group/p"
+            );
         }
     }
 
