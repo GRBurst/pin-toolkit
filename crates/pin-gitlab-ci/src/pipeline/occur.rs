@@ -1,7 +1,6 @@
 //! Occurrences (V §6.7): every read of a definition that is not a target
 //! use, including definitions read outside a pulled reference (VD36) and
 //! names forwarded to other pipelines (VD19). Bounded (D366).
-#![cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T38b
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;

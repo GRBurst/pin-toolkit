@@ -32,7 +32,7 @@ pub use include::NoMatch;
 use include::{Cause, normalize, render};
 use load::{FileModel, Loader};
 use merge::merge_pipeline;
-use occur::Child;
+use occur::{Child, Scan};
 use roots::{edges, primary_roots};
 use structure::{
     KEYWORDS, apply_default, children, extend_all, first_broken, forwards_variables, jobs,
@@ -211,7 +211,6 @@ fn started_by(built: &Built, computed: &Computed, files: &dyn ProjectFiles) -> S
 /// read, a child that cannot be read and why, or a downstream project. The
 /// first local path decides (a list is read by `child_of_path` per path).
 /// Private, as `Child`: a `pub(super)` fn here would be crate-wide.
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T38b
 fn trigger_child(
     job: &Map,
     scope: &Scope,
@@ -309,6 +308,9 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
     let mut children: VecDeque<String> = VecDeque::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut defs = Defs::default();
+    // §6.7: the occurrences of every pipeline with run files, closed once (D364).
+    let mut scan = Scan::default();
+    let mut explicit: BTreeSet<(FileId, usize)> = BTreeSet::new();
     // D375: the files of Orphan pipelines and of every other pipeline.
     let (mut orphan_files, mut other_files) = (BTreeSet::new(), BTreeSet::new());
     loop {
@@ -347,7 +349,8 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
         }
         // D367: the unit is the pipeline; with no run file it gives no uses.
         if built.models.iter().any(|m| m.in_run) {
-            uses_of(
+            let first = out.project.uses.len();
+            let scopes = uses_of(
                 &loader,
                 &built,
                 &root,
@@ -356,6 +359,17 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
                 &mut defs,
                 &mut out.project,
             );
+            let new = &out.project.uses[first..];
+            explicit
+                .extend((new.iter().filter(|u| u.explicit)).map(|u| (u.at.file, u.at.span.start)));
+            let mut scope = |job: Option<&str>| match job {
+                None => Rc::clone(&scopes.global),
+                Some(name) => Rc::clone(&scopes.jobs[name]),
+            };
+            let child =
+                |job: &Map, sc: &Scope| trigger_child(job, sc, &defs, &inputs.computed, files);
+            occur::scan(&built, &explicit, &mut scope, &defs, &mut scan);
+            occur::forwarding(&built, &mut scope, &child, &mut scan);
         }
     }
     // D368: the tail check sees the final definitions, whatever the root order.
@@ -369,12 +383,12 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
         .collect();
     out.project.orphans = orphan_files.difference(&other_files).copied().collect();
     out.project.defs = defs.into_list();
+    out.project.occurrences = occur::close(&out.project.uses, scan, &out.project.defs);
     out
 }
 
 /// The scopes `uses_of` built for one pipeline, kept for the occurrence scan:
 /// the global scope and the scope of each job-like top-level key (D308).
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d1.T38b
 struct Scopes {
     global: Rc<Scope>,
     jobs: BTreeMap<String, Rc<Scope>>,
@@ -705,6 +719,34 @@ mod tests {
     }
 
     #[test]
+    fn evaluate_occurrence_budget() {
+        // D366 (T38b, review L2, L3): the occurrence scan, the forwarding and the
+        // closure are linear. A 30-level alias DAG (2^30 paths) that holds a
+        // name is read by 100 jobs; 20 trigger jobs forward 50 names to one
+        // child pipeline of 20 jobs.
+        let vars: String = (0..50).map(|i| format!("  V{i}: x{i}\n")).collect();
+        let dag = value::alias_dag(30, "leaf: echo $V0");
+        let jobs: String = (0..100)
+            .map(|i| format!("j{i}:\n  script: *l30\n"))
+            .collect();
+        let triggers: String = (0..20)
+            .map(|i| format!("t{i}:\n  trigger:\n    include: child.yml\n"))
+            .collect();
+        let main = format!("variables:\n{vars}{dag}{jobs}{triggers}");
+        let child: String = (0..20)
+            .map(|i| format!("c{i}:\n  script: [echo $V1]\n"))
+            .collect();
+        let files = MemFiles::new().run(MAIN, &main).run("child.yml", &child);
+        // Measured: 13 763 steps, about 100 (jobs) + 20 (triggers) + 20 (child
+        // jobs) scopes of 50 names each; a pass over every scope per trigger, or
+        // an unmemoised subtree walk, is far above.
+        value::steps::budget(3 * (100 + 20 + 20) * 50);
+        let ev = evaluate(&files, &Inputs::default());
+        // 20 triggers forward 50 names each, and the DAG's leaf reads `V0` once.
+        assert_eq!(ev.project.occurrences.len(), 20 * 50 + 1);
+    }
+
+    #[test]
     fn image_paths_kind_is_image_const() {
         // L3 (T35): the image-paths kind is the crate's IMAGE, as discover's is.
         let text = "include:\n  - local: a.yml\n    inputs:\n      image: \"$REG/app:1.2\"\n";
@@ -966,7 +1008,9 @@ mod tests {
         let mut text = format!(".c: &c\n  component: \"$CI_SERVER_FQDN/{big}/n@1\"\ninclude:\n");
         text += &"  - <<: *c\n".repeat(k);
         let files = MemFiles::new().run(MAIN, &text);
-        value::steps::budget(k + 100);
+        // The occurrence scan reads each item map and its list entry once more
+        // (T38b): 3 per item, measured 6 013.
+        value::steps::budget(3 * k + 100);
         let ev = evaluate(&files, &Inputs::new(entry_computed()));
         let entry = ev.project.uses.iter().filter(|u| u.target != Target::Image);
         assert_eq!(entry.count(), 1);
@@ -990,10 +1034,12 @@ mod tests {
     fn jobs_share_rules_linear() {
         // H1 (T28): J jobs share one `rules:` list: its bindings are read once
         // per pipeline, not once per job. Each job's scope takes the m names
-        // (`overlay`, one step per (job, name): D366, review L6).
+        // (`overlay`, one step per (job, name): D366, review L6), and the
+        // occurrence scan binds the k names of the list in every job (B2, T38b).
+        // Measured: 25 712.
         let (j, k, m) = (100, 100, 100);
         let files = MemFiles::new().run(MAIN, &shared_rules(j, k, m));
-        value::steps::budget(20 * (j + k + m) + j * m);
+        value::steps::budget(22 * (j + k + m) + j * (m + k));
         let ev = evaluate(&files, &Inputs::default());
         assert_eq!(ev.roots.len(), 1);
     }

@@ -2238,3 +2238,127 @@ fn n_extends_string_ok() {
         );
     }
 }
+
+/// One line per occurrence of the project (§6.7), sorted:
+/// `<name> <def file>:<line> <- <file>:<line> (<what>)`, lines 1-based.
+fn occurrence_lines(files: &MemFiles, e: &Evaluated) -> Vec<String> {
+    let mut rows: Vec<String> = e
+        .project
+        .occurrences
+        .iter()
+        .map(|o| {
+            let d = &e.project.defs[o.def.0 as usize];
+            format!(
+                "{} {}:{} <- {}:{} ({})",
+                d.name,
+                files.rel(d.at.file).unwrap(),
+                d.at.line + 1,
+                files.rel(o.at.file).unwrap(),
+                o.at.line + 1,
+                o.what
+            )
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// T38b (row 17, Ex1): `APP_VERSION` feeds a pulled image and a push in a
+/// script; the script read is an occurrence, the image is the use.
+#[test]
+fn row17_occurrence_at_push() {
+    let text = "variables:\n  APP_VERSION: \"1.2\"\nbuild:\n  image: app:$APP_VERSION\n  script:\n    - docker push reg/app:$APP_VERSION\n";
+    let files = one(text);
+    assert_eq!(
+        occurrence_lines(&files, &eval(&files)),
+        lines(&["APP_VERSION .gitlab-ci.yml:2 <- .gitlab-ci.yml:6 (script)"])
+    );
+}
+
+/// T38b (row 44, parent side): a forwarded top-level definition is read at
+/// the trigger; the child's own use of the name is blocked by T32b.
+#[test]
+fn row44_parent_occurrence() {
+    let files = row44_files("variables:\n  TAG: p\n", "", "", ROW44_CHILD);
+    assert_eq!(
+        occurrence_lines(&files, &eval(&files)),
+        lines(&[
+            "TAG .gitlab-ci.yml:2 <- .gitlab-ci.yml:5 (forwarded to child pipeline child.yml)"
+        ])
+    );
+}
+
+/// T38b (L4): a child the trigger names but that cannot be read still blocks
+/// the parent's definitions, and the occurrence names the cause.
+#[test]
+fn l4_parent_occurrence_names_cause() {
+    let main = "variables:\n  TAG: p\nt:\n  trigger:\n    include: missing.yml\n";
+    let files = one(main);
+    assert_eq!(
+        occurrence_lines(&files, &eval(&files)),
+        lines(&[
+            "TAG .gitlab-ci.yml:2 <- .gitlab-ci.yml:5 (forwarded to child pipeline missing.yml, which cannot be read (not found))"
+        ])
+    );
+    let main = "variables:\n  TAG: p\nt:\n  trigger:\n    include: child-$CI_COMMIT_REF_NAME.yml\n";
+    let files = one(main);
+    let e = evaluate(&files, &Inputs::new(Computed::new().with_run_time()));
+    assert_eq!(
+        occurrence_lines(&files, &e),
+        lines(&[
+            "TAG .gitlab-ci.yml:2 <- .gitlab-ci.yml:5 (forwarded to child pipeline child-$CI_COMMIT_REF_NAME.yml, which cannot be read ($CI_COMMIT_REF_NAME is set at run time))"
+        ])
+    );
+}
+
+/// T38b (D367): a pipeline none of whose files is a run file gives no
+/// occurrences (its definitions are never written); the parent's forwarding
+/// occurrence stays.
+#[test]
+fn occurrences_only_from_run_pipelines() {
+    let child = "variables:\n  TAG: c\nbuild:\n  script:\n    - echo $TAG\n";
+    let files = MemFiles::new()
+        .run(
+            ".gitlab-ci.yml",
+            "variables:\n  TAG: p\nt:\n  trigger:\n    include: child.yml\n",
+        )
+        .repo("child.yml", child);
+    assert_eq!(
+        occurrence_lines(&files, &eval(&files)),
+        lines(&[
+            "TAG .gitlab-ci.yml:2 <- .gitlab-ci.yml:5 (forwarded to child pipeline child.yml)"
+        ])
+    );
+}
+
+/// T38b (D377 end to end): job `a` sets `TAG` under a rule, so its script
+/// reads the global `TAG` whenever the rule does not match.
+#[test]
+fn conditional_reads_fallback_wired() {
+    let text = "variables:\n  TAG: g\na:\n  rules:\n    - if: $X\n      variables:\n        TAG: \"2\"\n  script:\n    - echo $TAG\n";
+    let files = one(text);
+    assert_eq!(
+        occurrence_lines(&files, &eval(&files)),
+        lines(&["TAG .gitlab-ci.yml:2 <- .gitlab-ci.yml:9 (script)"])
+    );
+}
+
+/// T38b (VD36, D364): `F` is read by a target use of pipeline A; pipeline B
+/// reads nothing, but a closure per pipeline would call `F` env-only there.
+/// One closure after the loop sees both.
+#[test]
+fn vd36_across_pipelines() {
+    let files = MemFiles::new()
+        .run(
+            ".gitlab-ci.yml",
+            "include: [shared.yml]\njob:\n  image: $F\n",
+        )
+        .run("shared.yml", "variables:\n  G: x\n  F: \"$G:1\"\n")
+        .run("z.yml", "include: [shared.yml]\nother:\n  script: [echo]\n");
+    let e = eval(&files);
+    assert_eq!(
+        roots(&files, &e),
+        lines(&["(.gitlab-ci.yml, Main)", "(z.yml, Orphan)"])
+    );
+    assert_eq!(occurrence_lines(&files, &e), Vec::<String>::new());
+}
