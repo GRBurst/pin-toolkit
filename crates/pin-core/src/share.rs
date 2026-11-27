@@ -1,3 +1,243 @@
 //! The share check (V §5.4 steps 3–4, §5.6): uses grouped by edit site,
 //! and every sharing outcome of a group in VD38 order. Pure; the pass
 //! supplies what policy decided (`Seen`).
+
+use std::collections::BTreeMap;
+
+use crate::origin::{Class, Composed, DefId, FileId, Leaf, Project, Site, Use};
+use crate::report::Skip;
+
+/// What policy decided about one use, as plain data from the pass.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// Step 3 drop (VD9, VD10): `pinning off by <rule>` or `ignored`.
+    pub dropped: Option<String>,
+    /// The rule table's `off` in the group (VD35): the rule label.
+    pub off: Option<String>,
+    /// `Plugin::artifact` of the use's parse; `None`: composed text.
+    pub artifact: Option<String>,
+    /// The decided style's name, for VD35 (`None` when off).
+    pub style: Option<String>,
+}
+
+/// The uses that read one edit site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub site: Site,
+    pub def: Option<DefId>,
+    pub class: Class,
+    pub uses: Vec<usize>,
+    pub mark: Option<Skip>,
+}
+
+/// The groups of the project's `Ok`, non-dropped uses (V §5.4 step 3),
+/// in first-use order; uses in `(file, line, span.start)` order.
+pub fn groups<T>(p: &Project<T>, seen: &[Seen]) -> Vec<Group> {
+    let mut order: Vec<usize> = (0..p.uses.len())
+        .filter(|&i| p.uses[i].value.is_ok() && seen[i].dropped.is_none())
+        .collect();
+    order.sort_by_key(|&i| use_key(&p.uses[i]));
+    let mut out: Vec<Group> = Vec::new();
+    let mut index: BTreeMap<(FileId, usize), usize> = BTreeMap::new();
+    for i in order {
+        let u = &p.uses[i];
+        let Ok(c) = &u.value else { continue };
+        let (site, def) = tail_site(u, c);
+        let class = c.class().unwrap_or(Class::Literal);
+        match index.get(&(site.file, site.span.start)) {
+            Some(&g) => {
+                out[g].uses.push(i);
+                out[g].class = stronger(out[g].class, class);
+            }
+            None => {
+                index.insert((site.file, site.span.start), out.len());
+                out.push(Group {
+                    site,
+                    def,
+                    class,
+                    uses: vec![i],
+                    mark: None,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn use_key<T>(u: &Use<T>) -> (FileId, usize, usize) {
+    (u.at.file, u.at.line, u.at.span.start)
+}
+
+/// The edit site of a use's tail: a literal tail's own site (a definition's
+/// value, or the use's literal), with its innermost definition.
+fn tail_site<T>(u: &Use<T>, c: &Composed) -> (Site, Option<DefId>) {
+    match c.tail() {
+        Some(Leaf::Literal { at, via, .. }) => (at.clone(), via.last().copied()),
+        _ => (u.at.clone(), None),
+    }
+}
+
+fn stronger(a: Class, b: Class) -> Class {
+    if rank(b) > rank(a) { b } else { a }
+}
+
+fn rank(c: Class) -> u8 {
+    match c {
+        Class::Literal => 0,
+        Class::Variable => 1,
+        Class::VariablePart => 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::origin::{Definition, Failed, Part};
+    use crate::report::{ReasonClass, Skip};
+
+    /// A site by line and column: `span.start = line * 100 + col`.
+    fn site(file: u32, line: usize, col: usize) -> Site {
+        let start = line * 100 + col;
+        Site {
+            file: FileId(file),
+            line,
+            span: start..start + 1,
+            verbatim: None,
+            comment_ok: false,
+        }
+    }
+
+    fn lit(file: u32, line: usize, col: usize, text: &str) -> Part {
+        Part::Literal {
+            at: site(file, line, col),
+            range: 0..text.len(),
+            text: text.to_string(),
+        }
+    }
+
+    fn var(def: u32, parts: Vec<Part>) -> Part {
+        Part::Var {
+            def: DefId(def),
+            parts,
+        }
+    }
+
+    /// A small project builder: definitions sit at column 0 of their line,
+    /// and their value is a literal at that site.
+    #[derive(Default)]
+    struct Fx {
+        p: Project<()>,
+        seen: Vec<Seen>,
+    }
+
+    impl Fx {
+        fn def(&mut self, name: &str, file: u32, line: usize) -> u32 {
+            let id = self.p.defs.len() as u32;
+            self.p.defs.push(Definition {
+                id: DefId(id),
+                name: name.to_string(),
+                at: site(file, line, 0),
+                scope: String::new(),
+                frozen: None,
+            });
+            id
+        }
+
+        fn push(
+            &mut self,
+            file: u32,
+            line: usize,
+            col: usize,
+            value: Result<Composed, Failed>,
+        ) -> usize {
+            self.p.uses.push(Use {
+                kind: "image",
+                at: site(file, line, col),
+                context: String::new(),
+                value,
+                explicit: false,
+                target: (),
+            });
+            self.seen.push(Seen::default());
+            self.p.uses.len() - 1
+        }
+
+        fn use_(&mut self, file: u32, line: usize, col: usize, parts: Vec<Part>) -> usize {
+            self.push(file, line, col, Ok(Composed { parts }))
+        }
+
+        fn failed(&mut self, file: u32, line: usize, col: usize, defs: &[u32]) -> usize {
+            let failed = Failed {
+                reason: Skip::new(
+                    ReasonClass::UnknownValue,
+                    "$CI_COMMIT_TAG is set at run time",
+                ),
+                defs: defs.iter().map(|d| DefId(*d)).collect(),
+                as_seen: None,
+            };
+            self.push(file, line, col, Err(failed))
+        }
+    }
+
+    #[test]
+    fn groups_by_tail_site() {
+        let mut f = Fx::default();
+        let d = f.def("GO_IMAGE", 0, 5);
+        let a = f.use_(0, 10, 4, vec![var(d, vec![lit(0, 5, 0, "golang:1.22")])]);
+        let b = f.use_(0, 20, 4, vec![var(d, vec![lit(0, 5, 0, "golang:1.22")])]);
+        let gs = groups(&f.p, &f.seen);
+        assert_eq!(gs.len(), 1);
+        assert_eq!(gs[0].site, site(0, 5, 0));
+        assert_eq!(gs[0].def, Some(DefId(d)));
+        assert_eq!(gs[0].uses, vec![a, b]);
+    }
+
+    #[test]
+    fn group_class_strongest() {
+        let mut f = Fx::default();
+        let d = f.def("TAG", 0, 5);
+        let a = f.use_(0, 10, 4, vec![var(d, vec![lit(0, 5, 0, "1.0")])]);
+        let b = f.use_(
+            0,
+            20,
+            4,
+            vec![lit(0, 20, 4, "app:"), var(d, vec![lit(0, 5, 0, "1.0")])],
+        );
+        let gs = groups(&f.p, &f.seen);
+        assert_eq!(gs.len(), 1);
+        assert_eq!(gs[0].class, Class::VariablePart);
+        assert_eq!(gs[0].uses, vec![a, b]);
+    }
+
+    #[test]
+    fn err_uses_form_no_group() {
+        let mut f = Fx::default();
+        let d = f.def("V", 0, 5);
+        f.failed(0, 10, 4, &[d]);
+        assert!(groups(&f.p, &f.seen).is_empty());
+    }
+
+    #[test]
+    fn dropped_uses_form_no_group() {
+        let mut f = Fx::default();
+        let d = f.def("V", 0, 5);
+        f.use_(0, 10, 4, vec![var(d, vec![lit(0, 5, 0, "1")])]);
+        f.seen[0].dropped = Some("ignored".to_string());
+        assert!(groups(&f.p, &f.seen).is_empty());
+    }
+
+    #[test]
+    fn use_site_literal_group_has_no_def() {
+        // Row 35b's shape: one site evaluated in two jobs.
+        let mut f = Fx::default();
+        let a = f.use_(0, 30, 4, vec![lit(0, 30, 4, "app:x-alpine")]);
+        let b = f.use_(0, 30, 4, vec![lit(0, 30, 4, "app:x-alpine")]);
+        f.p.uses[a].context = "job a".to_string();
+        f.p.uses[b].context = "job b".to_string();
+        let gs = groups(&f.p, &f.seen);
+        assert_eq!(gs.len(), 1);
+        assert_eq!(gs[0].def, None);
+        assert_eq!(gs[0].class, Class::Literal);
+        assert_eq!(gs[0].uses, vec![a, b]);
+    }
+}
