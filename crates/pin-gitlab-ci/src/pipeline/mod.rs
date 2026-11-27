@@ -227,6 +227,15 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
             &mut out.project,
         );
     }
+    // D368: the tail check sees the final definitions, whatever the root order.
+    let uses = std::mem::take(&mut out.project.uses);
+    out.project.uses = uses
+        .into_iter()
+        .map(|u| Use {
+            value: tail_check(u.value, &defs),
+            ..u
+        })
+        .collect();
     out.project.defs = defs.into_list();
     out
 }
@@ -408,7 +417,7 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
                 kind,
                 at,
                 context: format!("key {}", e.top()),
-                value: settle(value, [None; 3], defs),
+                value: finish(value, [None; 3]),
                 explicit: false,
                 target,
             });
@@ -436,7 +445,7 @@ fn gates<'a>(built: &'a Built, scope: &'a Scope) -> [Option<&'a Skip>; 3] {
     ]
 }
 
-/// The one composition path of a use (V1c, D330): compose, then settle.
+/// The one composition path of a use (V1c, D330): compose, then the gates.
 fn outcome(
     s: &Scalar,
     scope: &Scope,
@@ -445,16 +454,7 @@ fn outcome(
     env: &Env,
 ) -> Result<Composed, Failed> {
     let value = compose(s, scope, defs, env);
-    settle(value, gates(built, scope), defs)
-}
-
-/// The settle step of every use (hook (e), D331): the gates, then the tail check.
-fn settle(
-    value: Result<Composed, Failed>,
-    gates: [Option<&Skip>; 3],
-    defs: &Defs,
-) -> Result<Composed, Failed> {
-    tail_check(finish(value, gates), defs)
+    finish(value, gates(built, scope))
 }
 
 /// The job (or top-level key) as written, before `extends` and defaults (D309).

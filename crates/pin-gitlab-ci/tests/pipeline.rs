@@ -1602,3 +1602,40 @@ fn job_kinds_are_consts() {
         assert!(ids.contains(&u.kind), "kind {:?} is not a KINDS id", u.kind);
     }
 }
+
+/// The rendered uses of two orphan roots that include one `vars.yml` (row 42
+/// shape), `plain` plainly and `conditional` under `rules:`; the file names
+/// are replaced by their role, so the two root orders can be compared.
+fn tail_check_roles(plain: &str, conditional: &str) -> Vec<String> {
+    let files = MemFiles::new()
+        .run(plain, "include: vars.yml\nbuild:\n  image: $X\n")
+        .run(
+            conditional,
+            "include:\n  - local: vars.yml\n    rules:\n      - if: $CI_COMMIT_BRANCH == \"main\"\nbuild:\n  image: $X\n",
+        )
+        .repo("vars.yml", "variables:\n  X: \"a\\u0031\"\n");
+    let mut out = render(&files, &eval(&files));
+    for line in &mut out {
+        *line = line.replace(plain, "PLAIN").replace(conditional, "COND");
+    }
+    out.sort();
+    out
+}
+
+/// T28 L3 (D368): `tail_check` sees the final definitions, so a definition
+/// that a later pipeline freezes (row 42) gives one outcome for every use, in
+/// either root order. `X: "a\u0031"` is not written verbatim: only the frozen
+/// exemption keeps its use `Ok`.
+#[test]
+fn tail_check_root_order_independent() {
+    let a_first = tail_check_roles("a.yml", "b.yml");
+    let b_first = tail_check_roles("b.yml", "a.yml");
+    assert_eq!(a_first, b_first);
+    assert_eq!(
+        a_first,
+        lines(&[
+            "COND:6 job build image: ok a1 @ vars.yml:2",
+            "PLAIN:3 job build image: ok a1 @ vars.yml:2",
+        ])
+    );
+}
