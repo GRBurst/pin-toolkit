@@ -1,11 +1,15 @@
 //! Include-entry uses: component and project/ref scalars that contain `$`, with their sites (rows 37–39, N3, D332).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
+
+use pin_core::yaml::{Node, PathSeg};
 
 #[cfg(test)]
 use super::value::steps;
 use super::value::{Scalar, Value};
+use crate::discover::{is_component_path, is_include_mapping};
 
 /// A `$`-bearing include entry whose string the pipeline may have to expand.
 #[derive(Debug)]
@@ -79,10 +83,60 @@ pub(crate) fn entry_uses(config: &Value) -> Vec<EntryUse> {
     out
 }
 
+/// The byte ranges of the entries that repeat a key the model reads
+/// (`project`, `ref`, `component`; N6, D374): GitLab reads the last one (D299),
+/// discover's targets the first. A range spans the entry's own key scalars.
+pub(crate) fn duplicate_entries(nodes: &[Node]) -> Vec<Range<usize>> {
+    // (document, mapping) → (span of the key scalars, keys seen, one repeated)
+    type Entry<'a> = (Range<usize>, BTreeSet<&'a str>, bool);
+    let mut entries: BTreeMap<(usize, usize), Entry> = BTreeMap::new();
+    for node in nodes {
+        let Node::Scalar(s) = node else { continue };
+        let key = match &s.path[..] {
+            _ if is_component_path(&s.path) => "component",
+            [m @ .., PathSeg::Key(k)]
+                if is_include_mapping(m) && ["project", "ref", "component"].contains(&&**k) =>
+            {
+                k.as_str()
+            }
+            _ => continue,
+        };
+        let span = s.span.clone();
+        let e = entries
+            .entry((s.doc, s.parent))
+            .or_insert_with(|| (span.clone(), BTreeSet::new(), false));
+        e.0 = e.0.start.min(span.start)..e.0.end.max(span.end);
+        e.2 |= !e.1.insert(key);
+    }
+    (entries.into_values())
+        .filter(|e| e.2)
+        .map(|e| e.0)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pipeline::value::parse_map;
+
+    fn duplicates(text: &str) -> Vec<String> {
+        let nodes = pin_core::yaml::scan(text, Default::default()).unwrap();
+        let spans = duplicate_entries(&nodes);
+        spans.into_iter().map(|r| text[r].to_owned()).collect()
+    }
+
+    #[test]
+    fn duplicate_keys_span_the_entry() {
+        let text = "include:\n  - project: g/p\n    ref: a\n    ref: b\n    file: f.yml\n  - project: g/q\n    ref: c\n";
+        assert_eq!(duplicates(text), ["g/p\n    ref: a\n    ref: b"]);
+        let text = "component: $A/g/p/c@1\ncomponent: $A/g/p/d@1\n";
+        assert_eq!(duplicates(text), ["$A/g/p/c@1\ncomponent: $A/g/p/d@1"]);
+        // guard: one `ref` per entry, and a repeated unrelated key, are no duplicates
+        assert!(
+            duplicates("include:\n  - project: g/p\n    ref: a\n    file: x\n    file: y\n")
+                .is_empty()
+        );
+    }
 
     fn uses(text: &str) -> Vec<EntryUse> {
         entry_uses(&Value::Map(Rc::new(parse_map(text))))

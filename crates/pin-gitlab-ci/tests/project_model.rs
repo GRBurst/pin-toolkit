@@ -5,15 +5,27 @@
 use std::path::Path;
 
 use pin_core::files::{MemFiles, ProjectFiles};
+use pin_core::git::Remote;
 use pin_core::origin::Project;
 use pin_core::plugin::{ImagePaths, KindSet, Plugin, ProjectEnv, Selection};
+use pin_core::report::ReasonClass;
 use pin_gitlab_ci::discover::{PinTarget, discover_with};
 use pin_gitlab_ci::pipeline::{Inputs, evaluate};
 use pin_gitlab_ci::{GitlabCi, KINDS};
 
+/// §G.1's `facts()` as a `ProjectEnv`: origin `gitlab.example.com/Group/Proj`,
+/// an explicit primary host, a registry image.
 fn env() -> ProjectEnv {
     ProjectEnv {
-        gitlab_primary: "gitlab.com".to_string(),
+        gitlab_primary: "gitlab.example.com".to_string(),
+        gitlab_explicit: true,
+        gitlab_hosts: vec!["gitlab.example.com".to_string()],
+        origin: Some(Remote {
+            host: "gitlab.example.com".into(),
+            port: None,
+            path: "Group/Proj".into(),
+        }),
+        registry_image: Some(Ok("registry.example.com/group/proj".to_string())),
         ..ProjectEnv::default()
     }
 }
@@ -152,4 +164,52 @@ fn no_claim_without_dollar() {
             );
         }
     }
+}
+
+/// T40 (N6, D374): GitLab reads the last of a repeated key (Psych), discover
+/// the first: the entry's targets are claimed and its use fails.
+#[test]
+fn n6_duplicate_ref_claimed_and_skipped() {
+    let cases = [
+        // (text, the file's targets inside the entry)
+        (
+            "include:\n  - project: $CI_PROJECT_NAMESPACE/shared\n    ref: v0\n    ref: v1\n    file: ci.yml\n",
+            vec!["v0"],
+        ),
+        (
+            "include:\n  - component: $CI_SERVER_FQDN/g/p/c@1\n    component: $CI_SERVER_FQDN/g/p/d@1\n",
+            vec!["$CI_SERVER_FQDN/g/p/c@1", "$CI_SERVER_FQDN/g/p/d@1"],
+        ),
+    ];
+    for (text, inside) in cases {
+        let files = MemFiles::new().run(".gitlab-ci.yml", text);
+        let p = model(&files, &ImagePaths::default());
+        let id = files.run_files()[0].id;
+        let [u] = &p.uses[..] else {
+            panic!("one use: {:?}", p.uses.len());
+        };
+        let f = u.value.as_ref().expect_err("the use fails");
+        assert_eq!(f.reason.text, "the include entry has duplicate keys");
+        assert_eq!(f.reason.class, ReasonClass::Policy);
+        for value in inside {
+            let start = text.find(value).unwrap();
+            assert!(p.claimed.contains(&(id, start)), "{value} is not claimed");
+        }
+    }
+}
+
+/// Guard (green at RED): an entry with single keys joins and is claimed.
+#[test]
+fn n6_single_keys_join() {
+    let text =
+        "include:\n  - project: $CI_PROJECT_NAMESPACE/shared\n    ref: v1\n    file: ci.yml\n";
+    let files = MemFiles::new().run(".gitlab-ci.yml", text);
+    let p = model(&files, &ImagePaths::default());
+    let id = files.run_files()[0].id;
+    let [u] = &p.uses[..] else {
+        panic!("one use");
+    };
+    assert_eq!(u.value.as_ref().unwrap().text(), "Group/shared@v1");
+    assert_eq!(p.claimed.len(), 1);
+    assert!(p.claimed.contains(&(id, text.find("v1").unwrap())));
 }

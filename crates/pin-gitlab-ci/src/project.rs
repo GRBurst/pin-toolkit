@@ -2,19 +2,22 @@
 //! `ProjectEnv`, one parse per use, and the claim join with the per-file
 //! targets.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 
 use pin_core::files::ProjectFiles;
 use pin_core::oci::ImageRef;
-use pin_core::origin::{Composed, Failed, FileId, Part, Project, Use};
+use pin_core::origin::{Composed, DefId, Failed, FileId, Part, Project, Use};
 use pin_core::plugin::{NO_POLICY, ProjectEnv, Selection};
 use pin_core::policy::Location;
 use pin_core::report::{ReasonClass, Skip};
+use pin_core::yaml::{ScanOpts, scan};
 
 use crate::discover::{ComponentParts, PinTarget, discover_with, parse_component_ref};
+use crate::pipeline::entries::duplicate_entries;
 use crate::pipeline::{Inputs, Target, evaluate};
 use crate::predefined::{self, Facts};
-use crate::target_kind;
+use crate::{COMPONENT, INCLUDE, target_kind};
 
 /// What `parse_use` makes of a use's value (V §5.3, D351).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +120,9 @@ fn include_parts(u: &Use<PinTarget>) -> Option<(String, String)> {
 /// The reason of a use that no per-file target matches (D373).
 const NO_TARGET: &str = "internal: no file target at the use site";
 
+/// The reason of a use in an entry that repeats a key (N6, D374).
+const DUPLICATE_KEYS: &str = "the include entry has duplicate keys";
+
 /// The claim join (V §5.4 step 2, D373): each use takes the per-file target
 /// with its `(file, start)` and kind, and `claimed` holds the joined sites. A
 /// use without one carries `Unsupported` and fails, still blocking the
@@ -152,13 +158,11 @@ fn with_target(u: Use<Target>, found: Option<PinTarget>) -> Use<PinTarget> {
     let (value, target) = match found {
         Some(t) => (u.value, t),
         None => {
-            let (value, defs) = match &u.value {
-                Ok(c) => (c.text(), c.defs()),
-                Err(f) => (
-                    f.as_seen.as_ref().map_or_else(String::new, Composed::text),
-                    f.defs.clone(),
-                ),
+            let value = match &u.value {
+                Ok(c) => c.text(),
+                Err(f) => f.as_seen.as_ref().map_or_else(String::new, Composed::text),
             };
+            let defs = defs_of(&u.value);
             let reason = Skip::new(ReasonClass::Error, NO_TARGET);
             let failed = Failed {
                 reason,
@@ -198,14 +202,62 @@ pub(crate) fn project(
 ) -> Project<PinTarget> {
     let ev = evaluate(files, &inputs_of(env, sel));
     let mut targets: BTreeMap<FileId, Vec<PinTarget>> = BTreeMap::new();
+    let mut dups: Vec<(FileId, Range<usize>)> = Vec::new();
     for u in &ev.project.uses {
-        targets.entry(u.at.file).or_insert_with(|| {
-            let text = files.file(u.at.file).and_then(|f| f.text.as_ref().ok());
-            let found = text.and_then(|t| discover_with(t, &sel.image_paths).ok());
-            found.unwrap_or_default()
-        });
+        let file = u.at.file;
+        if targets.contains_key(&file) {
+            continue;
+        }
+        let text = files.file(file).and_then(|f| f.text.as_ref().ok());
+        let found = text.and_then(|t| discover_with(t, &sel.image_paths).ok());
+        targets.insert(file, found.unwrap_or_default());
+        let nodes = text.and_then(|t| scan(t, ScanOpts::default()).ok());
+        dups.extend((duplicate_entries(&nodes.unwrap_or_default()).into_iter()).map(|r| (file, r)));
     }
-    join(ev.project, &targets)
+    block_duplicates(join(ev.project, &targets), &targets, &dups)
+}
+
+/// N6 (D374): in an entry that repeats a key, the model's use (the last key)
+/// and discover's target (the first) differ, and neither is safe to write: the
+/// use fails, and every include or component target in the entry is claimed.
+fn block_duplicates(
+    mut p: Project<PinTarget>,
+    targets: &BTreeMap<FileId, Vec<PinTarget>>,
+    dups: &[(FileId, Range<usize>)],
+) -> Project<PinTarget> {
+    for (file, range) in dups {
+        let entry = |u: &&mut Use<PinTarget>| {
+            matches!(u.kind, COMPONENT | INCLUDE)
+                && u.at.file == *file
+                && range.contains(&u.at.span.start)
+        };
+        let mut hit = false;
+        for u in p.uses.iter_mut().filter(entry) {
+            let defs = defs_of(&u.value);
+            let reason = Skip::new(ReasonClass::Policy, DUPLICATE_KEYS);
+            u.value = Err(Failed {
+                reason,
+                defs,
+                as_seen: None,
+            });
+            hit = true;
+        }
+        let inside = |t: &&PinTarget| {
+            matches!(target_kind(t), COMPONENT | INCLUDE) && range.contains(&t.start())
+        };
+        let ts = if hit { &targets[file][..] } else { &[] };
+        p.claimed
+            .extend(ts.iter().filter(inside).map(|t| (*file, t.start())));
+    }
+    p
+}
+
+/// The definitions a use read, whether or not it composed.
+fn defs_of(value: &Result<Composed, Failed>) -> BTreeSet<DefId> {
+    match value {
+        Ok(c) => c.defs(),
+        Err(f) => f.defs.clone(),
+    }
 }
 
 /// The GitLab facts of the project (D319, D339): field by field, the hosts in
