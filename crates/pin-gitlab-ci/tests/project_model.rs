@@ -558,6 +558,15 @@ fn h1_alias_two_names_conflict() {
     assert_site_blocked(text, 1);
 }
 
+/// H1 W2: the alias name is read by a script (rule 2 over every name).
+#[test]
+fn h1_alias_name_read_by_script_blocks() {
+    let text = "variables: {A: &v reg.example.com/app:1.0, B: *v}\n\
+        a: {image: $A}\n\
+        b: {script: [echo $B]}\n";
+    assert_site_blocked(text, 1);
+}
+
 /// H1 W3c: the definition's reader comes first in file order; the use on the
 /// definition's own scalar (another registry) is compared too.
 #[test]
@@ -577,6 +586,20 @@ fn h1_cosited_use_first_compared() {
         variables: {REG: r1.example.com, IMG: *img}\n\
         c: {extends: .tpl, variables: {REG: r2.example.com}}\n";
     assert_site_blocked(text, 1);
+}
+
+/// H1 W3b/W4: a use on the definition's scalar that fails (no per-file
+/// target there) blocks the definition's group.
+#[test]
+fn h1_failed_use_at_def_site_blocks() {
+    for reuse in ["image: *img", "services: [*img]"] {
+        let text = format!(
+            "variables: {{REG: r1.example.com, IMG: &img \"$REG/app:1.0\"}}\n\
+            a: {{image: $IMG}}\n\
+            b: {{variables: {{REG: r2.example.com}}, {reuse}}}\n"
+        );
+        assert_site_blocked(&text, 1);
+    }
 }
 
 /// H1 W5: `!reference` copies A's scalar into B; both names are compared.

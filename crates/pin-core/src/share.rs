@@ -242,22 +242,18 @@ pub fn check<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<Outcome> {
     out.extend(conflict(s, r, g, &ds).map(Outcome::Conflict));
     out.extend(context(s, g, name).map(Outcome::Context));
     out.extend(g.mark.clone().map(Outcome::Marked));
-    if let Some(d) = g.def {
-        out.extend(rule2b(s, r, d).map(Outcome::Unresolvable));
-        out.extend(rule2(s, r, g, d).map(Outcome::AlsoUsed));
-        out.extend(styles(s, g, d).map(Outcome::Styles));
-    } else {
-        out.extend(site_failed(s, r, g).map(Outcome::Unresolvable));
-        out.extend(site_other(s, r, g).map(Outcome::AlsoUsed));
-    }
+    let failed = rule2b(s, r, &ds).or_else(|| site_failed(s, r, g));
+    out.extend(failed.map(Outcome::Unresolvable));
+    let other = rule2(s, r, g, &ds).or_else(|| site_other(s, r, g));
+    out.extend(other.map(Outcome::AlsoUsed));
+    out.extend(name.and_then(|d| styles(s, g, d)).map(Outcome::Styles));
     out
 }
 
-/// The uses at a use-site group's site, in project order (D378).
-fn at_site<'r>(s: &Scene<impl Sized>, r: &'r Reach, g: &Group) -> impl Iterator<Item = usize> + 'r {
-    let at = &s.project.uses[g.uses[0]].at;
+/// The uses at the group's edit site, in project order (D378).
+fn at_site<'r>(r: &'r Reach, g: &Group) -> impl Iterator<Item = usize> + 'r {
     r.sites
-        .get(&(at.file, at.span.start))
+        .get(&(g.site.file, g.site.span.start))
         .into_iter()
         .flatten()
         .copied()
@@ -272,7 +268,7 @@ fn also_in<T>(u: &Use<T>, why: &str) -> Skip {
 /// Rule 2b at a use site (D378; review M1, VD37): the site's first failed use.
 fn site_failed<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Option<Skip> {
     let p = s.project;
-    at_site(s, r, g).find_map(|i| {
+    at_site(r, g).find_map(|i| {
         let f = p.uses[i].value.as_ref().err()?;
         let why = format!(", which cannot be resolved ({})", f.reason.text);
         Some(also_in(&p.uses[i], &why))
@@ -283,7 +279,7 @@ fn site_failed<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Option<Skip> {
 /// or `off` composed use, which must not change as a side effect.
 fn site_other<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Option<Skip> {
     let p = s.project;
-    at_site(s, r, g).find_map(|i| {
+    at_site(r, g).find_map(|i| {
         p.uses[i].value.as_ref().ok()?;
         let seen = &s.seen[i];
         let off = || {
@@ -382,12 +378,14 @@ fn rule4<T>(s: &Scene<T>, g: &Group) -> Option<Skip> {
 }
 
 /// Rule 2b (V §5.6, VD37): the first use that cannot be composed and reads
-/// `d` blocks it, with the reason the use gives.
-fn rule2b<T>(s: &Scene<T>, r: &Reach, d: DefId) -> Option<Skip> {
+/// one of `ds` blocks them, with the reason the use gives.
+fn rule2b<T>(s: &Scene<T>, r: &Reach, ds: &[DefId]) -> Option<Skip> {
     let p = s.project;
-    let mut fails = r.failed.get(&d)?.clone();
-    fails.sort_by_key(|&i| use_key(&p.uses[i]));
-    let i = *fails.first()?;
+    let fails = ds.iter().flat_map(|&d| {
+        let reads = r.failed.get(&d).into_iter().flatten();
+        reads.map(move |&i| (i, d))
+    });
+    let (i, d) = fails.min_by_key(|&(i, _)| use_key(&p.uses[i]))?;
     let Err(f) = &p.uses[i].value else {
         return None;
     };
@@ -402,27 +400,30 @@ fn rule2b<T>(s: &Scene<T>, r: &Reach, d: DefId) -> Option<Skip> {
     ))
 }
 
-/// Rule 2 (V §5.6 rule 2, VD11): the first other reader of `d` in
+/// Rule 2 (V §5.6 rule 2, VD11): the first other reader of one of `ds` in
 /// `(file, line, span.start)` order: an occurrence (waived by an explicit
-/// use of the group), a dropped use or an `off` use that reads `d`.
-fn rule2<T>(s: &Scene<T>, r: &Reach, g: &Group, d: DefId) -> Option<Skip> {
+/// use of the group), a dropped use or an `off` use.
+fn rule2<T>(s: &Scene<T>, r: &Reach, g: &Group, ds: &[DefId]) -> Option<Skip> {
     let p = s.project;
     let explicit = g.uses.iter().any(|&i| p.uses[i].explicit);
-    let mut cands: Vec<(Site, String)> = Vec::new();
-    if !explicit {
-        for &o in r.occ.get(&d).into_iter().flatten() {
-            cands.push((p.occurrences[o].at.clone(), p.occurrences[o].what.clone()));
+    let mut cands: Vec<(Site, String, DefId)> = Vec::new();
+    for &d in ds {
+        if !explicit {
+            for &o in r.occ.get(&d).into_iter().flatten() {
+                let o = &p.occurrences[o];
+                cands.push((o.at.clone(), o.what.clone(), d));
+            }
+        }
+        for &i in r.uses.get(&d).into_iter().flatten() {
+            let what = match (&s.seen[i].dropped, &s.seen[i].off) {
+                (Some(dropped), _) => dropped.clone(),
+                (None, Some(rule)) => format!("pinning off by {rule}"),
+                (None, None) => continue,
+            };
+            cands.push((p.uses[i].at.clone(), what, d));
         }
     }
-    for &i in r.uses.get(&d).into_iter().flatten() {
-        let what = match (&s.seen[i].dropped, &s.seen[i].off) {
-            (Some(dropped), _) => dropped.clone(),
-            (None, Some(rule)) => format!("pinning off by {rule}"),
-            (None, None) => continue,
-        };
-        cands.push((p.uses[i].at.clone(), what));
-    }
-    let (at, what) = cands.into_iter().min_by_key(|(at, _)| site_key(at))?;
+    let (at, what, d) = cands.into_iter().min_by_key(|(at, ..)| site_key(at))?;
     Some(Skip::new(
         ReasonClass::Shared,
         format!(
@@ -1061,7 +1062,8 @@ mod tests {
         let d = f.def("REG", 0, line);
         let parts = vec![
             var(d, vec![lit(0, line, 0, reg)]),
-            lit(0, 30, 8, "/app:1.0"),
+            // The literal sits on the use's scalar, as in the model (`at` is the scalar).
+            lit(0, 30, 4, "/app:1.0"),
         ];
         let i = f.use_(0, 30, 4, parts);
         f.p.uses[i].context = job.to_string();
