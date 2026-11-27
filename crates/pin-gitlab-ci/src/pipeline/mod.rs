@@ -206,6 +206,10 @@ fn started_by(built: &Built, computed: &Computed, files: &dyn ProjectFiles) -> S
                 for var in scope.vars.keys() {
                     #[cfg(test)]
                     value::steps::tick();
+                    // M2 (T43): one unit per name a trigger job forwards.
+                    if !budget::spend(1) {
+                        return out;
+                    }
                     names.insert(var.clone());
                 }
             }
@@ -856,6 +860,25 @@ mod tests {
         (0..20).fold(MemFiles::new().run("big.yml", &big), |f, r| {
             f.run(&format!("r{r}.yml"), "include: big.yml\n")
         })
+    }
+
+    #[test]
+    fn forwarded_names_spend_units() {
+        // T43 M2: each name a trigger job forwards spends a unit (20 trigger
+        // jobs × 50 globals), so the walk stops past the budget.
+        let vars: String = (0..50).map(|i| format!("  G{i}: x\n")).collect();
+        let jobs: String = (0..20)
+            .map(|i| format!("t{i}: {{trigger: {{include: child.yml}}}}\n"))
+            .collect();
+        let files = MemFiles::new()
+            .run(MAIN, &format!("variables:\n{vars}{jobs}"))
+            .run("child.yml", "c: {script: [x]}\n");
+        let (mut loader, inputs) = (Loader::new(&files), Inputs::default());
+        let root = loader.load(MAIN).unwrap();
+        let built = build(&mut loader, &files, &inputs, &root);
+        let _m = budget::Meter::start(500);
+        let started = started_by(&built, &inputs.computed, &files);
+        assert!(!started.rels.is_empty() && budget::over());
     }
 
     /// T43 M2: a use spends by the bytes of its value, so one long value read
