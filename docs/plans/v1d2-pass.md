@@ -272,7 +272,7 @@ Each key task updates, as the existing tests demand: the `KEYS` row (pin-core `k
   Stub: `component_plan` unresolved. Planted: look credentials up by the literal text of the host part → red. Size ≈ 40.
   files: crates/pin-gitlab-ci/src/{policy.rs, lib.rs}, crates/pin-gitlab-ci/tests/resolve_use.rs · verify: TG resolve_use && TG policy && V_GL && ZERO_A · check: `grep -q 'fn component_plan' crates/pin-gitlab-ci/src/policy.rs && grep -q 'fn computed_host_component_uses_host_credentials' crates/pin-gitlab-ci/tests/resolve_use.rs` · depends: T19
 
-- [ ] V1d2a.T21: includes (D390; V §5.5 table; §F.7). `resolve_include` (l.423) splits likewise into `include_plan(ctx, at, host, project, reference, d) -> Plan` (edit of the `ref:` range to `<sha40>`, `Plan.comment = Some(" # <ref>")`); `resolve_use`'s `Parsed::Include { .. }` → `include_plan`.
+- [x] V1d2a.T21: includes (D390; V §5.5 table; §F.7). `resolve_include` (l.423) splits likewise into `include_plan(ctx, at, host, project, reference, d) -> Plan` (edit of the `ref:` range to `<sha40>`, `Plan.comment = Some(" # <ref>")`); `resolve_use`'s `Parsed::Include { .. }` → `include_plan`.
   RED (`tests/resolve_use.rs`): `resolve_use_pins_include_ref` (`{project: $CI_PROJECT_NAMESPACE/shared, ref: v1.2.3}` → edit `<sha40>` on the ref range, comment ` # v1.2.3`), `include_off_skipped`.
   Stub: unresolved. Planted: comment omitted → red. Size ≈ 30.
   files: crates/pin-gitlab-ci/src/{policy.rs, lib.rs}, crates/pin-gitlab-ci/tests/resolve_use.rs · verify: TG resolve_use && V_GL && ZERO_A (lane end: also GATE) · check: `grep -q 'fn include_plan' crates/pin-gitlab-ci/src/policy.rs && grep -q 'fn resolve_use_pins_include_ref' crates/pin-gitlab-ci/tests/resolve_use.rs` · depends: T20

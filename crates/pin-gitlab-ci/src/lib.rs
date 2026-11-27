@@ -17,8 +17,7 @@ use pin_core::files::ProjectFiles;
 use pin_core::oci::{pin_inline_image, plan_image};
 use pin_core::origin::{Composed, Plan, Project, Use};
 use pin_core::plugin::{
-    Finding, KindSet, KindSpec, NO_POLICY, Plugin, PluginMeta, ProjectEnv, ScanError, Selection,
-    Source,
+    Finding, KindSet, KindSpec, Plugin, PluginMeta, ProjectEnv, ScanError, Selection, Source,
 };
 use pin_core::policy::{Decision, Location};
 use pin_core::report::{ReasonClass, Skip, Status};
@@ -162,7 +161,11 @@ impl Plugin for GitlabCi {
         match p {
             project::Parsed::Image(r) => plan_image(ctx, r, d, &composed).await,
             project::Parsed::Component(parts) => policy::component_plan(ctx, parts, d).await,
-            _ => unresolved(NO_POLICY),
+            project::Parsed::Include {
+                host,
+                project,
+                reference,
+            } => policy::include_plan(ctx, host, project, reference, d).await,
         }
     }
 

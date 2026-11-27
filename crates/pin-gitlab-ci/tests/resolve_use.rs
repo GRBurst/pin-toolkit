@@ -11,6 +11,7 @@ use std::path::Path;
 
 use common::*;
 use pin_core::files::MemFiles;
+use pin_core::git::Remote;
 use pin_core::oci::RegistryClient;
 use pin_core::origin::{Plan, TextEdit};
 use pin_core::plugin::{DynPlugin, KindSet, Plugin, ProjectEnv, Selection};
@@ -28,6 +29,11 @@ fn env() -> ProjectEnv {
         gitlab_primary: "gitlab.example.com".to_string(),
         gitlab_explicit: true,
         gitlab_hosts: vec!["gitlab.example.com".to_string()],
+        origin: Some(Remote {
+            host: "gitlab.example.com".into(),
+            port: None,
+            path: "Group/Proj".into(),
+        }),
         ..ProjectEnv::default()
     }
 }
@@ -261,4 +267,57 @@ async fn component_update_bumps_version_and_comment() {
         }]
     );
     assert_eq!(plan.comment.as_deref(), Some("1.2.0"));
+}
+
+// ---- includes (D390; V §5.5) ----
+
+const INCLUDE: &str =
+    "include:\n  - project: $CI_PROJECT_NAMESPACE/shared\n    ref: v1.2.3\n    file: ci.yml\n";
+
+fn ctx_primary(f: &Fakes) -> Ctx {
+    Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default())
+        .with_gitlab("gitlab.example.com", Ok(gitlab_client(f)))
+}
+
+/// V §5.5: the `ref` scalar takes the commit; the tag stays in a comment.
+#[tokio::test]
+async fn resolve_use_pins_include_ref() {
+    let fakes = start_fakes().await;
+    let plan = plan_first(&ctx_primary(&fakes), INCLUDE, &digest_decision()).await;
+    assert_eq!(plan.status, Status::Pinned, "{:?}", plan.reason);
+    let head = "Group/shared@".len();
+    assert_eq!(
+        plan.edits,
+        [TextEdit {
+            range: head..head + "v1.2.3".len(),
+            with: fake_hex("Group%2Fshared@v1.2.3", 40),
+        }]
+    );
+    assert_eq!(plan.comment.as_deref(), Some("v1.2.3"));
+}
+
+#[tokio::test]
+async fn include_off_skipped() {
+    let fakes = start_fakes().await;
+    let d = decision(Style::Off, UpdatePolicy::for_tests());
+    let plan = plan_first(&ctx_primary(&fakes), INCLUDE, &d).await;
+    assert_eq!(plan.status, Status::Skipped);
+    let reason = plan.reason.expect("a reason");
+    assert_eq!(reason.class, ReasonClass::Off);
+    assert_eq!(reason.text, format!("pinning off by {RULE}"));
+    assert!(plan.edits.is_empty() && plan.comment.is_none());
+    let seen = fakes.gitlab.received_requests().await.unwrap_or_default();
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
+/// A `ref` that is already a commit has nothing to decide: `ok`, no request.
+#[tokio::test]
+async fn include_commit_ref_is_ok_without_request() {
+    let fakes = start_fakes().await;
+    let text = format!("include:\n  - project: $CI_PROJECT_NAMESPACE/shared\n    ref: {SHA}\n");
+    let plan = plan_first(&ctx_primary(&fakes), &text, &digest_decision()).await;
+    assert_eq!(plan.status, Status::Ok, "{:?}", plan.reason);
+    assert!(plan.edits.is_empty() && plan.comment.is_none());
+    let seen = fakes.gitlab.received_requests().await.unwrap_or_default();
+    assert!(seen.is_empty(), "{seen:?}");
 }

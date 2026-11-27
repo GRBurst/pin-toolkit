@@ -496,19 +496,23 @@ pub(crate) async fn component_plan(ctx: &Ctx, parts: &ComponentParts, d: &Decisi
         &cur,
     );
     let at = full.len() + 1;
-    let version = at..at + parts.version.len();
-    match decided.await {
+    ref_outcome(decided.await, at..at + parts.version.len(), cur.version)
+}
+
+/// The plan of a decided reference: `range` of the composed value (the
+/// version, the `ref`) takes the commit, the comment records the tag
+/// (`version`, or the tag an update moves to).
+fn ref_outcome(decided: Result<RefDecision, Skip>, range: Range<usize>, version: &str) -> Plan {
+    match decided {
         Err(e) => declined(Status::Unresolved, e),
         Ok(RefDecision::Current) => declined(Status::Ok, None),
         Ok(RefDecision::Skip(s)) => declined(Status::Skipped, s),
-        Ok(RefDecision::Pin { sha, note }) => {
-            pin_plan(Status::Pinned, version, sha, cur.version, note)
-        }
+        Ok(RefDecision::Pin { sha, note }) => pin_plan(Status::Pinned, range, sha, version, note),
         Ok(RefDecision::Update {
             version: tag,
             sha,
             note,
-        }) => pin_plan(Status::Updated, version, sha, &tag, note),
+        }) => pin_plan(Status::Updated, range, sha, &tag, note),
     }
 }
 
@@ -545,6 +549,38 @@ pub(crate) async fn resolve_include(
             written(f, src, t, &cur, &sha, Done::Updated, &version, note)
         }
     }
+}
+
+/// The plan for the include of `project`@`reference` on `host` under `d`
+/// (D390): the edit replaces the `ref` scalar, the end of the composed
+/// `project@ref`, with the commit; `comment` is the ref. A commit as ref is
+/// `ok`, a `$` in the ref `skipped`, both without a request.
+pub(crate) async fn include_plan(
+    ctx: &Ctx,
+    host: &str,
+    project: &str,
+    reference: &str,
+    d: &Decision,
+) -> Plan {
+    if d.style == Style::Off {
+        return declined(Status::Skipped, Skip::new(ReasonClass::Off, off_reason(d)));
+    }
+    if is_commit_sha(reference) {
+        return declined(Status::Ok, None);
+    }
+    if reference.contains('$') {
+        let skip = Skip::new(ReasonClass::Policy, "templated reference");
+        return declined(Status::Skipped, skip);
+    }
+    let cur = Current {
+        version: reference,
+        pinned: None,
+        comment: None,
+    };
+    let full = format!("{host}/{project}");
+    let decided = decide_ref(ctx, &d.update, &ctx.moved, Some(host), project, &full, &cur);
+    let at = project.len() + 1;
+    ref_outcome(decided.await, at..at + reference.len(), reference)
 }
 
 #[cfg(test)]
