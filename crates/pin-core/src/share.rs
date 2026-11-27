@@ -273,16 +273,17 @@ fn rule4<T>(s: &Scene<T>, g: &Group) -> Option<Skip> {
         .copied()
         .filter(|&i| s.seen[i].off.is_none())
         .collect();
-    let keys: Vec<_> = reads.iter().map(|&i| identity(s, i)).collect();
-    if keys.windows(2).all(|w| w[0] == w[1]) {
+    let firsts = per_artifact(s, &reads);
+    if firsts.len() < 2 {
         return None;
     }
-    let entries: Vec<String> = reads
+    // Every use reads one site, so each entry is the job's composed ref (H2).
+    let entries: Vec<String> = firsts
         .iter()
         .map(|&i| {
             let u = &p.uses[i];
-            let written = u.value.as_ref().map_or(String::new(), |c| written(p, c));
-            format!("{written} ({})", u.context)
+            let text = u.value.as_ref().map_or(String::new(), Composed::text);
+            format!("{text} ({})", u.context)
         })
         .collect();
     Some(Skip::new(
@@ -367,11 +368,11 @@ fn rule1<T>(s: &Scene<T>, r: &Reach, d: DefId) -> Option<Skip> {
         .filter(|&i| s.seen[i].dropped.is_none() && s.seen[i].off.is_none())
         .collect();
     reads.sort_by_key(|&i| use_key(&p.uses[i]));
-    let keys: Vec<_> = reads.iter().map(|&i| identity(s, i)).collect();
-    if keys.windows(2).all(|w| w[0] == w[1]) {
+    let firsts = per_artifact(s, &reads);
+    if firsts.len() < 2 {
         return None;
     }
-    let entries: Vec<String> = reads.iter().map(|&i| entry(s, i)).collect();
+    let entries: Vec<String> = firsts.iter().map(|&i| entry(s, i)).collect();
     Some(Skip::new(
         ReasonClass::Shared,
         format!(
@@ -380,6 +381,20 @@ fn rule1<T>(s: &Scene<T>, r: &Reach, d: DefId) -> Option<Skip> {
             listed(&entries)
         ),
     ))
+}
+
+/// The first use of each distinct `identity`, in `reads` order (L1).
+fn per_artifact<T>(s: &Scene<T>, reads: &[usize]) -> Vec<usize> {
+    let mut keys = Vec::new();
+    let mut firsts = Vec::new();
+    for &i in reads {
+        let key = identity(s, i);
+        if !keys.contains(&key) {
+            keys.push(key);
+            firsts.push(i);
+        }
+    }
+    firsts
 }
 
 /// A use's artifact (`Seen.artifact`, else its composed text) and tail site.
@@ -759,6 +774,21 @@ mod tests {
     }
 
     #[test]
+    fn rule1_one_entry_per_artifact() {
+        // T37 L1: reads a, a, b list a and b, not a twice and `+1`.
+        let (mut f, d) = tag_fx();
+        for (line, prefix) in [(10, "a:"), (20, "a:"), (30, "b:")] {
+            tag_use(&mut f, d, line, prefix);
+        }
+        assert_eq!(
+            outcome_texts(&f),
+            vec![
+                "$TAG is used for different artifacts: a:$TAG (.gitlab-ci.yml:11), b:$TAG (.gitlab-ci.yml:31)"
+            ]
+        );
+    }
+
+    #[test]
     fn rule1_artifact_identity() {
         // Equal artifacts, different spellings: one artifact.
         let (mut f, d) = tag_fx();
@@ -921,16 +951,39 @@ mod tests {
         i
     }
 
+    /// `image: $REG/app:1.0` at line 30 in `job`, where the job's `REG` is
+    /// `reg` (one definition per call): one use site, a composed ref per job.
+    fn job_use(f: &mut Fx, reg: &str, job: &str) -> usize {
+        let line = 40 + f.p.defs.len();
+        let d = f.def("REG", 0, line);
+        let parts = vec![var(d, vec![lit(0, line, 0, reg)]), lit(0, 30, 8, "/app:1.0")];
+        let i = f.use_(0, 30, 4, parts);
+        f.p.uses[i].context = job.to_string();
+        i
+    }
+
     #[test]
     fn rule4_text() {
+        // S61 (f): each entry is the job's composed reference (T37 H2).
         let mut f = Fx::default();
-        site_use(&mut f, "app:x-alpine", "job a", "reg/a:1");
-        site_use(&mut f, "app:x-alpine", "job b", "reg/b:1");
+        job_use(&mut f, "ra", "job a");
+        job_use(&mut f, "rb", "job b");
         assert_eq!(
             outcome_texts(&f),
-            vec![
-                "resolves to different artifacts per job: app:x-alpine (job a), app:x-alpine (job b)"
-            ]
+            vec!["resolves to different artifacts per job: ra/app:1.0 (job a), rb/app:1.0 (job b)"]
+        );
+    }
+
+    #[test]
+    fn rule4_one_entry_per_artifact() {
+        // T37 L1: the first use of each artifact, so the conflict shows.
+        let mut f = Fx::default();
+        for (reg, job) in [("r1", "job a"), ("r1", "job b"), ("r2", "job c")] {
+            job_use(&mut f, reg, job);
+        }
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["resolves to different artifacts per job: r1/app:1.0 (job a), r2/app:1.0 (job c)"]
         );
     }
 
@@ -956,12 +1009,12 @@ mod tests {
     #[test]
     fn rule4_plus_n() {
         let mut f = Fx::default();
-        for job in ["job a", "job b", "job c", "job d"] {
-            site_use(&mut f, "app:x", job, &format!("reg/{job}:1"));
+        for (reg, job) in [("r1", "job a"), ("r2", "job b"), ("r3", "job c"), ("r4", "job d")] {
+            job_use(&mut f, reg, job);
         }
         assert_eq!(
             outcome_texts(&f),
-            vec!["resolves to different artifacts per job: app:x (job a), app:x (job b), … +2"]
+            vec!["resolves to different artifacts per job: r1/app:1.0 (job a), r2/app:1.0 (job b), … +2"]
         );
     }
     /// TAG defined in ctx.yml (file 2, not in the run), frozen.
