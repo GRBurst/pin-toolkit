@@ -634,7 +634,11 @@ fn uses_of(
 
 /// The failure of a use in document `doc` of `m`, which GitLab does not read.
 fn unread(m: &FileModel, doc: usize) -> Failed {
-    let text = format!("document {} of {} is not read by GitLab", doc + 1, m.display);
+    let text = format!(
+        "document {} of {} is not read by GitLab",
+        doc + 1,
+        m.display
+    );
     Failed {
         reason: Skip::new(ReasonClass::Policy, text),
         defs: BTreeSet::new(),
