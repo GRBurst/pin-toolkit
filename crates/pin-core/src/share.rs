@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::origin::{Class, Composed, DefId, FileId, Leaf, Project, Site, Use};
-use crate::report::Skip;
+use crate::origin::{Class, Composed, DefId, Definition, FileId, Leaf, Project, Site, Use};
+use crate::report::{ReasonClass, Skip};
 
 /// What policy decided about one use, as plain data from the pass.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -42,7 +42,7 @@ pub fn groups<T>(p: &Project<T>, seen: &[Seen]) -> Vec<Group> {
     for i in order {
         let u = &p.uses[i];
         let Ok(c) = &u.value else { continue };
-        let (site, def) = tail_site(u, c);
+        let (site, def, mark) = tail_site(p, u, c);
         let class = c.class().unwrap_or(Class::Literal);
         match index.get(&(site.file, site.span.start)) {
             Some(&g) => {
@@ -56,7 +56,7 @@ pub fn groups<T>(p: &Project<T>, seen: &[Seen]) -> Vec<Group> {
                     def,
                     class,
                     uses: vec![i],
-                    mark: None,
+                    mark,
                 });
             }
         }
@@ -68,13 +68,36 @@ fn use_key<T>(u: &Use<T>) -> (FileId, usize, usize) {
     (u.at.file, u.at.line, u.at.span.start)
 }
 
-/// The edit site of a use's tail: a literal tail's own site (a definition's
-/// value, or the use's literal), with its innermost definition.
-fn tail_site<T>(u: &Use<T>, c: &Composed) -> (Site, Option<DefId>) {
+/// The edit site of a use's tail, its innermost definition and its mark
+/// (step 3). A literal tail is edited at its own site (a definition's value,
+/// or the use's literal); a frozen definition marks it. A computed tail is
+/// edited at its innermost definition, else at the use, and always marked.
+fn tail_site<T>(p: &Project<T>, u: &Use<T>, c: &Composed) -> (Site, Option<DefId>, Option<Skip>) {
     match c.tail() {
-        Some(Leaf::Literal { at, via, .. }) => (at.clone(), via.last().copied()),
-        _ => (u.at.clone(), None),
+        Some(Leaf::Literal { at, via, .. }) => {
+            let def = via.last().copied();
+            let mark = def
+                .and_then(|d| def_of(p, d))
+                .and_then(|d| d.frozen.clone());
+            (at.clone(), def, mark)
+        }
+        Some(Leaf::Computed { name, via, .. }) => {
+            let def = via.last().copied();
+            let site = def
+                .and_then(|d| def_of(p, d))
+                .map_or_else(|| u.at.clone(), |d| d.at.clone());
+            let mark = Skip::new(
+                ReasonClass::UnknownValue,
+                format!("the reference ends in ${name} (computed; nothing to edit)"),
+            );
+            (site, def, Some(mark))
+        }
+        None => (u.at.clone(), None, None),
     }
+}
+
+fn def_of<T>(p: &Project<T>, id: DefId) -> Option<&Definition> {
+    p.defs.iter().find(|d| d.id == id)
 }
 
 fn stronger(a: Class, b: Class) -> Class {
@@ -93,7 +116,6 @@ fn rank(c: Class) -> u8 {
 mod tests {
     use super::*;
     use crate::origin::{Definition, Failed, Part};
-    use crate::report::{ReasonClass, Skip};
 
     /// A site by line and column: `span.start = line * 100 + col`.
     fn site(file: u32, line: usize, col: usize) -> Site {
@@ -239,5 +261,67 @@ mod tests {
         assert_eq!(gs[0].def, None);
         assert_eq!(gs[0].class, Class::Literal);
         assert_eq!(gs[0].uses, vec![a, b]);
+    }
+    fn computed(name: &str, value: &str) -> Part {
+        Part::Computed {
+            name: name.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    #[test]
+    fn computed_tail_marked() {
+        let mut f = Fx::default();
+        let a = f.use_(
+            0,
+            10,
+            4,
+            vec![lit(0, 10, 4, "reg/"), computed("CI_COMMIT_SHA", "abc")],
+        );
+        let gs = groups(&f.p, &f.seen);
+        assert_eq!(gs.len(), 1);
+        assert_eq!(gs[0].site, site(0, 10, 4));
+        assert_eq!(gs[0].uses, vec![a]);
+        assert_eq!(
+            gs[0].mark,
+            Some(Skip::new(
+                ReasonClass::UnknownValue,
+                "the reference ends in $CI_COMMIT_SHA (computed; nothing to edit)"
+            ))
+        );
+    }
+
+    #[test]
+    fn computed_tail_via_def_keyed_at_def() {
+        let mut f = Fx::default();
+        let d = f.def("SHA", 0, 5);
+        f.p.defs[d as usize].at = site(0, 5, 0);
+        f.use_(
+            0,
+            10,
+            4,
+            vec![var(d, vec![computed("CI_COMMIT_SHA", "abc")])],
+        );
+        let gs = groups(&f.p, &f.seen);
+        assert_eq!(gs.len(), 1);
+        assert_eq!(gs[0].site, site(0, 5, 0));
+        assert_eq!(gs[0].def, Some(DefId(d)));
+        assert!(gs[0].mark.is_some());
+    }
+
+    #[test]
+    fn frozen_tail_marked() {
+        // Row 34's shape: the tail definition is frozen; its reason stays.
+        let mut f = Fx::default();
+        let d = f.def("TAG", 0, 5);
+        let frozen = Skip::new(
+            ReasonClass::Frozen,
+            "the definition is in a place the tool must not edit",
+        );
+        f.p.defs[d as usize].frozen = Some(frozen.clone());
+        f.use_(0, 10, 4, vec![var(d, vec![lit(0, 5, 0, "1.0")])]);
+        let gs = groups(&f.p, &f.seen);
+        assert_eq!(gs.len(), 1);
+        assert_eq!(gs[0].mark, Some(frozen));
     }
 }

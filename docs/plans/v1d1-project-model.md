@@ -136,7 +136,7 @@ All Lane S tests are unit tests in `crates/pin-core/src/share.rs` over hand-buil
   Stub: one group per use. Planted: class of the first use → `group_class_strongest` red. Size ≈ 45.
   files: crates/pin-core/src/share.rs · verify: TC share && ZERO · check: `grep -q 'pub fn groups<T>(p: &Project<T>, seen: &\[Seen\]) -> Vec<Group>' crates/pin-core/src/share.rs` · depends: T4
 
-- [ ] V1d1.T10: Marks: computed and frozen tails (V §5.4 step 3; D360). `Group.mark: Option<Skip>`: tail `Leaf::Computed` → `the reference ends in $X (computed; nothing to edit)` (group keyed by the innermost `via` definition's site, else the use site); tail definition `frozen` → its frozen `Skip`.
+- [x] V1d1.T10: Marks: computed and frozen tails (V §5.4 step 3; D360). `Group.mark: Option<Skip>`: tail `Leaf::Computed` → `the reference ends in $X (computed; nothing to edit)` (group keyed by the innermost `via` definition's site, else the use site); tail definition `frozen` → its frozen `Skip`.
   RED: `computed_tail_marked` (text exact), `computed_tail_via_def_keyed_at_def`, `frozen_tail_marked` (row 34 shape: the frozen reason unchanged).
   Stub: `mark: None`. Planted: computed tail grouped at the use site although read through a definition → `computed_tail_via_def_keyed_at_def` red. Size ≈ 25.
   files: crates/pin-core/src/share.rs · verify: TC share && ZERO · check: `grep -q 'fn computed_tail_via_def_keyed_at_def' crates/pin-core/src/share.rs` · depends: T9
