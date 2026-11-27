@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use pin_core::files::ProjectFiles;
-use pin_core::origin::{Composed, Failed, FileId, Project, Use};
+use pin_core::origin::{Composed, Failed, FileId, Part, Project, Use};
 use pin_core::plugin::ImagePaths;
 use pin_core::report::{ReasonClass, Skip};
 use pin_core::share::{TEXT_MAX, clip};
@@ -384,8 +384,11 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
                 &mut defs,
                 &mut out.project,
             );
+            // Past the budget the job scopes are partial: the scan is halted.
+            if budget::over() {
+                break;
+            }
             let new = &out.project.uses[first..];
-            budget::spend(new.len());
             explicit
                 .extend((new.iter().filter(|u| u.explicit)).map(|u| (u.at.file, u.at.span.start)));
             let mut scope = |job: Option<&str>| match job {
@@ -428,6 +431,30 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
     }
     out.project.occurrences = occur::close(&out.project.uses, scan, &out.project.defs);
     out
+}
+
+/// Spends the units of the use added last: its context, reason and parts,
+/// each by the text it copies (M2, T43).
+fn spend_last(project: &Project<Target>) {
+    let Some(u) = project.uses.last() else { return };
+    let (text, parts) = match &u.value {
+        Ok(c) => (0, &c.parts[..]),
+        Err(f) => (
+            f.reason.text.len(),
+            f.as_seen.as_ref().map_or(&[][..], |c| &c.parts[..]),
+        ),
+    };
+    budget::spend(budget::units(u.context.len() + text) + part_units(parts));
+}
+
+/// The units of a use's parts, each by the text it copies (M2, T43).
+fn part_units(parts: &[Part]) -> usize {
+    let units = |p: &Part| match p {
+        Part::Literal { text, .. } => budget::units(text.len()),
+        Part::Computed { value, .. } => budget::units(value.len()),
+        Part::Var { parts, .. } => 1 + part_units(parts),
+    };
+    parts.iter().map(units).sum()
 }
 
 /// The failure of every use once the budget is exceeded (M2, T43).
@@ -539,11 +566,15 @@ fn uses_of(
                 explicit: false,
                 target: Target::Image,
             });
+            spend_last(project);
         }
     }
     let empty = Map::default();
     for m in &built.models {
         for (target_kind, explicit, s) in file_targets(m, &inputs.image_paths) {
+            if budget::over() {
+                break;
+            }
             if covered.contains(&(s.site.file, s.site.span.start)) {
                 continue;
             }
@@ -598,6 +629,7 @@ fn uses_of(
                 explicit,
                 target: Target::Image,
             });
+            spend_last(project);
         }
     }
     entry_uses_of(built, inputs, defs, project);
@@ -663,6 +695,7 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
                 explicit: false,
                 target,
             });
+            spend_last(project);
         }
     }
 }
@@ -823,6 +856,28 @@ mod tests {
         (0..20).fold(MemFiles::new().run("big.yml", &big), |f, r| {
             f.run(&format!("r{r}.yml"), "include: big.yml\n")
         })
+    }
+
+    /// T43 M2: a use spends by the bytes of its value, so one long value read
+    /// by many jobs, or by many templates through a variable, stops the model.
+    #[test]
+    fn long_values_spend_by_bytes() {
+        let jobs: String = (0..100).map(|i| format!("j{i}: {{image: *b}}\n")).collect();
+        let tpls: String = (0..100)
+            .map(|i| format!(".t{i}: {{image: $A}}\n"))
+            .collect();
+        for (pad, over) in [(1, false), (6400, true)] {
+            let pad = "x".repeat(pad);
+            let inputs = [
+                format!("variables:\n  X: '1'\n.b: {{image: &b \"a:$X{pad}\"}}\n{jobs}"),
+                format!("variables:\n  A: \"a:{pad}\"\n{tpls}"),
+            ];
+            for text in inputs {
+                let files = MemFiles::new().run(MAIN, &text);
+                let ev = evaluate_within(&files, &Inputs::default(), 5_000);
+                assert_eq!(ev.over, over, "{} bytes", pad.len());
+            }
+        }
     }
 
     #[test]
