@@ -1,6 +1,6 @@
 //! The include DFS and the merge of the pipeline (V §6.1 Merge order; D300-D302).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 use pin_core::files::ProjectFiles;
@@ -10,7 +10,7 @@ use super::include::{
     Cause, IncTarget, NoMatch, Unfollowable, glob_targets, includes, local_targets,
 };
 use super::load::{FileModel, LoadError, Loader};
-use super::value::{Map, Value, deep_merge};
+use super::value::{Map, Scalar, Value, deep_merge};
 use crate::vars::Computed;
 
 /// The merged configuration of one root and what the merge learned (D300-D302).
@@ -24,6 +24,8 @@ pub(crate) struct Pipeline {
     pub broken: Vec<Unfollowable>,
     /// Files reached through a `rules:` include, transitively (D302).
     pub conditional: BTreeSet<FileId>,
+    /// D379: the value sites a conditional include overrides, with its rel.
+    pub shadowed: BTreeMap<(FileId, usize), String>,
 }
 
 /// The most include occurrences one pipeline may expand (GitLab's limit, [G1]).
@@ -51,6 +53,7 @@ pub(crate) fn merge_pipeline(
             files: vec![root.id],
             broken: Vec::new(),
             conditional: BTreeSet::new(),
+            shadowed: BTreeMap::new(),
         },
     };
     walk.out.config = walk.expand(root, false);
@@ -122,7 +125,12 @@ impl Walk<'_, '_> {
                     for rel in rels {
                         let c = conditional || inc.conditional;
                         if let Some(sub) = self.include(&rel, &label(&rel), c) {
-                            acc = deep_merge(&acc, &Value::Map(Rc::new(sub)));
+                            let sub = Value::Map(Rc::new(sub));
+                            if c {
+                                let out = &mut self.out.shadowed;
+                                overridden(&acc, &sub, &rel, out, &mut HashSet::new());
+                            }
+                            acc = deep_merge(&acc, &sub);
                         }
                     }
                 }
@@ -173,6 +181,41 @@ impl Walk<'_, '_> {
             Some(_) => self.broken(label, Cause::NotMapping),
         }
         None
+    }
+}
+
+/// D379: the sites of `base`'s values that `over` replaces, a scalar or the
+/// scalars of a replaced map (`NAME: {value: …}`), mapped to `rel`. Only
+/// common keys are walked, each pair of maps once (aliases share maps).
+fn overridden(
+    base: &Value,
+    over: &Value,
+    rel: &str,
+    out: &mut BTreeMap<(FileId, usize), String>,
+    seen: &mut HashSet<(*const Map, *const Map)>,
+) {
+    let mut put = |s: &Scalar| {
+        let key = (s.site.file, s.site.span.start);
+        out.entry(key).or_insert_with(|| rel.to_owned());
+    };
+    match (base, over) {
+        (Value::Map(b), Value::Map(o)) => {
+            if !seen.insert((Rc::as_ptr(b), Rc::as_ptr(o))) {
+                return;
+            }
+            for (k, w) in o.iter() {
+                if let Some(v) = b.get(k) {
+                    overridden(v, w, rel, out, seen);
+                }
+            }
+        }
+        (Value::Scalar(s), _) => put(s),
+        (Value::Map(b), _) => (b.iter()).for_each(|(_, v)| {
+            if let Value::Scalar(s) = v {
+                put(s)
+            }
+        }),
+        _ => {}
     }
 }
 
@@ -360,6 +403,35 @@ mod tests {
         let p = merge(&files, "root.yml");
         assert_eq!(p.conditional, BTreeSet::from([FileId(1), FileId(2)]));
         assert_eq!(p.files, [FileId(0), FileId(1), FileId(2), FileId(3)]);
+    }
+
+    /// D379 (T43 M1): the value sites a conditional include overrides, a
+    /// scalar and a map-form value; a later plain include overrides nothing
+    /// conditionally, and keys the conditional file adds hide nothing.
+    #[test]
+    fn conditional_override_records_shadowed() {
+        let files = MemFiles::new()
+            .run(
+                "root.yml",
+                "include: [{local: base.yml}, {local: over.yml, rules: [{if: $X}]}, last.yml]\n",
+            )
+            .repo(
+                "base.yml",
+                "variables: {A: \"1\", B: {value: \"2\"}, C: \"3\"}\n",
+            )
+            .repo("over.yml", "variables: {A: \"9\", B: \"9\", N: \"9\"}\n")
+            .repo("last.yml", "variables: {C: \"8\"}\n");
+        let p = merge(&files, "root.yml");
+        let at = |text: &str| {
+            (
+                FileId(1),
+                "variables: {A: \"1\", B: {value: \"2\"}, C: \"3\"}\n"
+                    .find(text)
+                    .unwrap(),
+            )
+        };
+        let want = [at("\"1\""), at("\"2\"")].map(|k| (k, "over.yml".to_string()));
+        assert_eq!(p.shadowed, BTreeMap::from(want));
     }
 
     #[test]
