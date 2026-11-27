@@ -14,11 +14,11 @@ pub(crate) mod structure;
 pub(crate) mod uses;
 pub(crate) mod value;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use pin_core::files::ProjectFiles;
-use pin_core::origin::{Composed, Failed, FileId, Part, Project, Use};
+use pin_core::origin::{Composed, Failed, FileId, Part, Project, Site, Use};
 use pin_core::plugin::ImagePaths;
 use pin_core::report::{ReasonClass, Skip};
 use pin_core::share::{TEXT_MAX, clip};
@@ -339,6 +339,8 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
     let (mut orphan_files, mut other_files) = (BTreeSet::new(), BTreeSet::new());
     // D379: what any pipeline's conditional includes override.
     let mut shadowed: BTreeMap<(FileId, usize), String> = BTreeMap::new();
+    // PI (D385): the scalars read through an alias elsewhere, each file once.
+    let (mut also, mut walked_files) = (HashMap::new(), HashSet::new());
     loop {
         let (rel, kind) = match children.pop_front() {
             Some(c) => (c, RootKind::Child),
@@ -367,6 +369,9 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
         let mut built = build(&mut loader, inputs, &root);
         for (site, rel) in std::mem::take(&mut built.shadowed.sites) {
             shadowed.entry(site).or_insert(rel);
+        }
+        for m in built.models.iter().filter(|m| walked_files.insert(m.id)) {
+            occur::alias_reads(m, &mut also);
         }
         if kind == RootKind::Child {
             built.forwarded = forwarded.get(&rel).cloned().unwrap_or_default();
@@ -423,7 +428,7 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
         .map(|u| Use {
             value: match out.over {
                 true => Err(over()),
-                false => clipped(tail_check(u.value, &defs)),
+                false => clipped(tail_check(also_read(u.value, &u.at, &also), &defs)),
             },
             ..u
         })
@@ -475,6 +480,23 @@ pub(crate) fn over() -> Failed {
         defs,
         as_seen,
     }
+}
+
+/// PI (D385): a use whose scalar another reader reads too fails: its edit
+/// would change that reader's bytes.
+fn also_read(
+    value: Result<Composed, Failed>,
+    at: &Site,
+    also: &HashMap<(FileId, usize), String>,
+) -> Result<Composed, Failed> {
+    let (Ok(c), Some(text)) = (&value, also.get(&(at.file, at.span.start))) else {
+        return value;
+    };
+    Err(Failed {
+        reason: Skip::new(ReasonClass::Policy, text.clone()),
+        defs: c.defs(),
+        as_seen: None,
+    })
 }
 
 /// M4 (T43): a failed use's reason, file-derived names and all, is clipped
@@ -1899,5 +1921,69 @@ mod tests {
         value::steps::budget(14 * (pipelines * aliases + aliases));
         let p = evaluate(&files, &Inputs::default()).project;
         assert_eq!(p.occurrences.len(), aliases);
+    }
+
+    /// The value of the use in job `job`.
+    fn use_in(files: &MemFiles, job: &str) -> Result<Composed, Failed> {
+        let p = evaluate(files, &Inputs::default()).project;
+        let u = p
+            .uses
+            .into_iter()
+            .find(|u| u.context == format!("job {job}"));
+        u.unwrap_or_else(|| panic!("no use in {job}")).value
+    }
+
+    /// PI (D385, §G.1): `a`'s image is also `b`'s matrix value, through an
+    /// alias; pinning it would change what `b` pulls.
+    #[test]
+    fn alias_of_use_site_blocks() {
+        let text = "variables: {REG: r1.example.com}\n\
+            a: {image: &i \"$REG/app:1.0\"}\n\
+            b: {parallel: {matrix: [{IMG: [*i]}]}, script: [docker pull $IMG]}\n";
+        let files = MemFiles::new().run(MAIN, text);
+        let f = use_in(&files, "a").expect_err("a's use is blocked");
+        let why = "the reference is also read through an alias at .gitlab-ci.yml:3";
+        assert_eq!(f.reason.text, why);
+        let defs = evaluate(&files, &Inputs::default()).project.defs;
+        let reg = defs.iter().position(|d| d.name == "REG").expect("REG");
+        assert_eq!(
+            f.defs,
+            BTreeSet::from([pin_core::origin::DefId(reg as u32)])
+        );
+        assert_none_pinned(&shared(&files, "REG"));
+    }
+
+    /// W3b/W4: the alias is itself a use; PI leaves both uses as they were.
+    #[test]
+    fn w4_services_alias_still_conflicts() {
+        let text = "variables: {REG: r1.example.com, IMG: &img \"$REG/app:1.0\"}\n\
+            a: {image: $IMG}\n\
+            b: {variables: {REG: r2.example.com}, services: [*img]}\n";
+        let files = MemFiles::new().run(MAIN, text);
+        // The share check blocks the site (`h1_failed_use_at_def_site_blocks`).
+        assert!(use_in(&files, "a").is_ok() && use_in(&files, "b").is_ok());
+    }
+
+    #[test]
+    fn anchor_without_alias_resolves() {
+        let text = "variables: {TAG: \"1\"}\na: {image: &i reg.example.com/app:$TAG}\n";
+        assert!(use_in(&MemFiles::new().run(MAIN, text), "a").is_ok());
+    }
+
+    #[test]
+    fn use_alias_scan_budget() {
+        // PI (D385): one node of 5000 anchored scalars, read by 5000 aliases;
+        // the node is walked once per kind of alias position, not per alias.
+        let n = 5000;
+        let anchors: String = (0..n).map(|i| format!("k{i}: v{i}, ")).collect();
+        let aliases: String = (0..n)
+            .map(|i| format!("j{i}: {{variables: *t}}\n"))
+            .collect();
+        let files = MemFiles::new().run(MAIN, &format!(".t: &t {{{anchors}}}\n{aliases}"));
+        let m = Loader::new(&files).load(MAIN).expect("loads");
+        value::steps::budget(4 * (n + n));
+        let mut also = HashMap::new();
+        occur::alias_reads(&m, &mut also);
+        assert_eq!(also.len(), n);
     }
 }

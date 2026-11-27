@@ -9,12 +9,16 @@ use std::rc::Rc;
 use pin_core::origin::{Composed, DefId, Definition, FileId, Occurrence, Site, Use};
 
 use super::entries::{EntryUse, entry_uses};
+use super::load::FileModel;
 use super::structure::{KEYWORDS, bases, forwards_variables, jobs};
 #[cfg(test)]
 use super::value::steps;
 use super::value::{Inherit, Map, Scalar, Value, inherit};
 use super::{Built, Target, budget};
 use crate::vars::{Binding, Defs, Scope, Tok, lex};
+use pin_core::share::{TEXT_MAX, clip};
+use pin_core::text::LineIndex;
+use pin_core::yaml::Tree;
 
 /// Where a trigger job's `trigger:` leads (§F.9, D365, D371): the child
 /// pipeline read, a child that cannot be read and why, or a downstream
@@ -364,6 +368,111 @@ fn item(pos: Pos) -> Pos {
     match pos {
         Pos::Services => Pos::Image,
         other => other,
+    }
+}
+
+/// PI (D385): why each anchored scalar of `m` that an alias reads outside a
+/// use position may not be edited, by site: the first such alias by offset.
+/// Each document is walked once, and each anchor's node once per kind of
+/// alias position (`at_use`).
+pub(super) fn alias_reads(m: &FileModel, out: &mut HashMap<(FileId, usize), String>) {
+    let mut first: HashMap<usize, usize> = HashMap::new();
+    for doc in &m.docs {
+        let Some(root) = &doc.root else { continue };
+        // (anchor, the alias's path while it may reach a use, its job key
+        // blanked) → first alias.
+        let mut aliases: HashMap<(usize, Option<Vec<Seg>>), usize> = HashMap::new();
+        visit(root, &mut Vec::new(), false, &mut |t, path| {
+            if let Tree::Alias { anchor, span } = t {
+                let open = at_use(path).map(|_| {
+                    let mut open = path.to_vec();
+                    let top = open.first_mut().filter(|s| **s != Seg::Key("include"));
+                    top.into_iter().for_each(|s| *s = Seg::Key(""));
+                    open
+                });
+                let at = aliases.entry((*anchor, open)).or_insert(span.start);
+                *at = span.start.min(*at);
+            }
+        });
+        for ((anchor, open), at) in aliases {
+            let Some(target) = doc.anchored(anchor) else {
+                continue;
+            };
+            let mut path = open.unwrap_or(vec![Seg::Item]);
+            visit(target, &mut path, false, &mut |t, path| {
+                #[cfg(test)]
+                steps::tick();
+                if let Tree::Scalar(s) = t
+                    && at_use(path) != Some(true)
+                {
+                    let e = first.entry(s.span.start).or_insert(at);
+                    *e = at.min(*e);
+                }
+            });
+        }
+    }
+    let lines = LineIndex::new(&m.text);
+    for (site, at) in first {
+        let (f, l) = (clip(&m.display, TEXT_MAX), lines.line_of(at) + 1);
+        let why = format!("the reference is also read through an alias at {f}:{l}");
+        out.insert((m.id, site), why);
+    }
+}
+
+/// A step of a path in a file's tree.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Seg<'t> {
+    Key(&'t str),
+    Item,
+}
+
+/// `Some(true)`: `path` is a use position (`image`, `image.name`,
+/// `services[i]` or `services[i].name` under a top-level key but `variables`,
+/// or an include entry's `component`, `project` or `ref`, as `Lists::entry`);
+/// `Some(false)`: a path below it may be one; `None`: none is.
+fn at_use(path: &[Seg]) -> Option<bool> {
+    use Seg::{Item, Key};
+    let [Key(top), rest @ ..] = path else {
+        return path.is_empty().then_some(false);
+    };
+    let entry = |k: &str| matches!(k, "component" | "project" | "ref");
+    match (*top, rest) {
+        ("variables", _) => None,
+        ("include", [Key(k)] | [Item, Key(k)]) => entry(k).then_some(true),
+        ("include", [] | [Item]) => Some(false),
+        ("include", _) => None,
+        (_, [Key("image")] | [Key("image"), Key("name")]) => Some(true),
+        (_, [Key("services"), Item] | [Key("services"), Item, Key("name")]) => Some(true),
+        (_, [] | [Key("services")]) => Some(false),
+        _ => None,
+    }
+}
+
+/// `f` on every leaf of `t` with its path; a merge key (`<<`, D299) adds no
+/// step, nor do the items of its list.
+fn visit<'t>(
+    t: &'t Tree,
+    path: &mut Vec<Seg<'t>>,
+    merge: bool,
+    f: &mut dyn FnMut(&'t Tree, &[Seg<'t>]),
+) {
+    match t {
+        Tree::Map { entries, .. } => {
+            for e in entries {
+                let key = (!e.is_merge()).then(|| Seg::Key(e.key.text.as_deref().unwrap_or("")));
+                path.extend(key);
+                visit(&e.value, path, key.is_none(), f);
+                path.truncate(path.len() - usize::from(key.is_some()));
+            }
+        }
+        Tree::Seq { items, .. } => {
+            for t in items {
+                path.extend((!merge).then_some(Seg::Item));
+                visit(t, path, false, f);
+                path.truncate(path.len() - usize::from(!merge));
+            }
+        }
+        _ => f(t, path),
     }
 }
 
