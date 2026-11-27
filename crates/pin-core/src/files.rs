@@ -48,6 +48,9 @@ pub struct Globbed {
     pub rels: Vec<String>,
     /// The listing entries tested: the work of the call (M-1).
     pub scanned: usize,
+    /// The listing is partial (an unreadable entry, its cap): a match may be
+    /// missing (M-4).
+    pub incomplete: bool,
 }
 
 /// Whether a run file names `CI_REGISTRY_IMAGE` or `CI_REGISTRY` as a whole
@@ -181,7 +184,11 @@ impl ProjectFiles for MemFiles {
             .collect();
         rels.sort();
         let scanned = self.files.len();
-        Globbed { rels, scanned }
+        Globbed {
+            rels,
+            scanned,
+            incomplete: false,
+        }
     }
 }
 

@@ -262,7 +262,7 @@ impl From<LoadError> for Cause {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pin_core::files::MemFiles;
+    use pin_core::files::{MemFiles, ProjectFiles};
 
     fn merge(files: &MemFiles, root: &str) -> Pipeline {
         let mut loader = Loader::new(files);
@@ -391,6 +391,46 @@ mod tests {
             .map(|(l, c)| (l.to_string(), (*c).clone()));
         assert_eq!(last, Some(("x.yml".to_string(), Cause::Budget)));
         assert!(p.config.get("variables").is_none(), "x.yml is not merged");
+    }
+
+    /// M-4 (T45): `MemFiles` whose listing is incomplete.
+    struct Partial(MemFiles);
+
+    impl ProjectFiles for Partial {
+        fn run_files(&self) -> &[pin_core::files::ProjectFile] {
+            self.0.run_files()
+        }
+        fn get(&self, rel: &str) -> Option<&pin_core::files::ProjectFile> {
+            self.0.get(rel)
+        }
+        fn glob(&self, pattern: &str) -> pin_core::files::Globbed {
+            let incomplete = true;
+            pin_core::files::Globbed {
+                incomplete,
+                ..self.0.glob(pattern)
+            }
+        }
+        fn file(&self, id: FileId) -> Option<&pin_core::files::ProjectFile> {
+            self.0.file(id)
+        }
+    }
+
+    /// M-4 (T45): a glob over an incomplete listing is followed in neither
+    /// mode, though it matches: a missing file may override a variable.
+    #[test]
+    fn incomplete_glob_is_broken() {
+        let files = Partial(
+            MemFiles::new()
+                .run("root.yml", "include: 'ci/*.yml'\n")
+                .repo("ci/a.yml", "variables: {X: a}\n"),
+        );
+        for mode in [NoMatch::Strict, NoMatch::GitLab] {
+            let mut loader = Loader::new(&files);
+            let root = loader.load("root.yml").unwrap();
+            let p = merge_pipeline(&mut loader, &root, &Computed::new(), mode);
+            let got: Vec<_> = causes(&p).into_iter().map(|(_, c)| c.clone()).collect();
+            assert_eq!(got, [Cause::Incomplete], "{mode:?}");
+        }
     }
 
     #[test]

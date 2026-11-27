@@ -69,8 +69,8 @@ pub(crate) struct FsFiles {
     /// rel → arena slot of a file read here; the bytes read here.
     reads: Mutex<Reads>,
     arena: Arena,
-    /// The `glob` listing, walked once; `None`: truncated.
-    listing: OnceLock<Option<Vec<String>>>,
+    /// The `glob` listing, walked once, and whether it is complete (M-4).
+    listing: OnceLock<(Vec<String>, bool)>,
     caps: Caps,
 }
 
@@ -133,13 +133,14 @@ impl FsFiles {
     /// (git ignores, hidden files kept, links kept as entries, not followed:
     /// GitLab's tree holds them, review L3) without `.ignore`
     /// files (not git semantics), `.git` and nested repositories (review
-    /// M1). `None` = truncated: the walk passed `caps.listed` entries,
+    /// M1), and `false` when incomplete (M-4, T45): an entry could not be
+    /// read; or, with no files, the walk passed `caps.listed` entries,
     /// directories included (review M2), or would read an unsafe `.gitignore`
     /// (review M5).
-    fn list(&self) -> Option<Vec<String>> {
+    fn list(&self) -> (Vec<String>, bool) {
         const NAMES: &[&str] = &[".gitignore"];
         if unsafe_ignore_up(&self.root, NAMES).is_some() {
-            return None;
+            return (Vec::new(), false);
         }
         let refused = Arc::new(AtomicBool::new(false));
         let seen = Arc::clone(&refused);
@@ -157,12 +158,15 @@ impl FsFiles {
                 !skip && !unsafe_dir
             })
             .build();
-        let mut files = Vec::new();
+        let (mut files, mut complete) = (Vec::new(), true);
         for (n, entry) in walk.enumerate() {
             if n >= self.caps.listed {
-                return None;
+                return (Vec::new(), false);
             }
-            let Ok(e) = entry else { continue };
+            let Ok(e) = entry else {
+                complete = false;
+                continue;
+            };
             if e.file_type().is_some_and(|t| t.is_file() || t.is_symlink()) {
                 // A non-UTF-8 name is listed lossily: a glob may match it,
                 // and `get` refuses it (review L3).
@@ -171,7 +175,10 @@ impl FsFiles {
             }
         }
         files.sort();
-        (!refused.load(Ordering::Relaxed)).then_some(files)
+        match refused.load(Ordering::Relaxed) {
+            true => (Vec::new(), false),
+            false => (files, complete),
+        }
     }
 
     /// The text of the checked file `rel` within the byte caps, `total`
@@ -265,11 +272,13 @@ impl ProjectFiles for FsFiles {
         let Some(re) = include_glob(pattern) else {
             return Globbed::default();
         };
-        let listing = self.listing.get_or_init(|| self.list());
-        let found = listing.iter().flatten().filter(|rel| re.is_match(rel));
-        let scanned = listing.as_ref().map_or(0, Vec::len);
-        let rels = found.cloned().collect();
-        Globbed { rels, scanned }
+        let (listing, complete) = self.listing.get_or_init(|| self.list());
+        let rels = listing.iter().filter(|rel| re.is_match(rel)).cloned();
+        Globbed {
+            rels: rels.collect(),
+            scanned: listing.len(),
+            incomplete: !complete,
+        }
     }
 
     fn file(&self, id: FileId) -> Option<&ProjectFile> {
@@ -906,6 +915,31 @@ mod tests {
         assert!(
             fs.glob("**/*.yml").rels.is_empty(),
             "two files, more entries"
+        );
+    }
+
+    /// M-4 (T45): an unreadable directory makes the listing incomplete; the
+    /// cap too.
+    #[test]
+    fn fs_glob_reports_incomplete() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = scratch("glob-incomplete");
+        write(&s.0, "a.yml", "x");
+        write(&s.0, "locked/b.yml", "x");
+        let locked = s.0.join("locked");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        let readable = std::fs::read_dir(&locked).is_ok(); // root reads it anyway
+        let got = FsFiles::new(&s.0, Vec::new(), 0).unwrap().glob("**/*.yml");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(readable || got.incomplete, "{got:?}");
+        let caps = Caps { listed: 2, ..CAPS };
+        let fs = FsFiles::with_caps(&s.0, Vec::new(), 0, caps).unwrap();
+        assert!(fs.glob("**/*.yml").incomplete, "the cap");
+        assert!(
+            !FsFiles::new(&s.0, Vec::new(), 0)
+                .unwrap()
+                .glob("*.yml")
+                .incomplete
         );
     }
 
