@@ -24,7 +24,7 @@ use pin_core::yaml::Style;
 
 use crate::vars::{
     Computed, Defs, Env, ListMemo, Scope, ScopeCtx, compose, compose_pair, def_scope, finish,
-    global_bindings, job_scope, tail_check, typed_ref,
+    forwarded_bindings, global_bindings, job_scope, overlay, tail_check, typed_ref,
 };
 use crate::{COMPONENT, INCLUDE};
 use entries::{EntryUse, entry_uses};
@@ -33,7 +33,10 @@ use include::{normalize, render};
 use load::{FileModel, Loader};
 use merge::merge_pipeline;
 use roots::{edges, primary_roots};
-use structure::{KEYWORDS, apply_default, children, extend_all, first_broken, jobs, resolve_refs};
+use structure::{
+    KEYWORDS, apply_default, children, extend_all, first_broken, forwards_variables, jobs,
+    resolve_refs, trigger_includes,
+};
 use uses::{file_targets, job_targets};
 use value::{Map, Scalar, Value};
 
@@ -115,6 +118,9 @@ struct Built {
     conditional: BTreeSet<FileId>,
     /// Every file of the pipeline (`p.files`), loaded.
     models: Vec<Rc<FileModel>>,
+    /// The names the parent pipelines forward into this one (VD19, D365); set
+    /// by `evaluate` for a Child pipeline.
+    forwarded: BTreeSet<String>,
 }
 
 fn build(
@@ -145,6 +151,7 @@ fn build(
         pipeline_error,
         conditional: p.conditional,
         models,
+        forwarded: BTreeSet::new(),
     }
 }
 
@@ -154,6 +161,46 @@ fn child_rels(cfg: &Map) -> Vec<String> {
         .iter()
         .filter_map(|c| normalize(c).ok())
         .collect()
+}
+
+/// The names forwarded to each child pipeline by the trigger jobs of `built`
+/// (VD19, D365): the names of the trigger job's scope (its inherited globals
+/// and its own variables), for every local `include:` of a forwarding job.
+fn forwarded_by(built: &Built) -> BTreeMap<String, BTreeSet<String>> {
+    let triggers: Vec<(&str, &Map, Vec<String>)> = jobs(&built.cfg)
+        .into_iter()
+        .filter(|(_, job)| forwards_variables(job))
+        .map(|(name, job)| {
+            let locals = trigger_includes(job);
+            let rels: Vec<String> = locals.iter().filter_map(|c| normalize(c).ok()).collect();
+            (name, job, rels)
+        })
+        .filter(|(_, _, rels)| !rels.is_empty())
+        .collect();
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    if triggers.is_empty() {
+        return out;
+    }
+    // Only the names are used: the definitions go to a throwaway `Defs`.
+    let (mut defs, mut lists) = (Defs::default(), ListMemo::default());
+    let ctx = ScopeCtx {
+        frozen: &|_, _| None,
+        display: &|_| String::new(),
+    };
+    let global = global_bindings(&built.cfg, &mut defs, &ctx);
+    for (name, job, rels) in triggers {
+        let written = written_of(built, name);
+        let scope = job_scope(name, written, job, &global, &mut defs, &ctx, &mut lists);
+        for rel in rels {
+            let names = out.entry(rel).or_default();
+            for var in scope.vars.keys() {
+                #[cfg(test)]
+                value::steps::tick();
+                names.insert(var.clone());
+            }
+        }
+    }
+    out
 }
 
 /// Evaluates the project's pipelines (V1b, §F.8): every root, children
@@ -177,11 +224,16 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
     // more here, uses discarded.
     let mut triggered: BTreeSet<String> = BTreeSet::new();
     let mut todo: Vec<String> = primary.iter().map(|(r, _)| r.clone()).collect();
+    // D365: the union of the names forwarded to a child, over all its triggers.
+    let mut forwarded: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     while let Some(rel) = todo.pop() {
         let Ok(root) = loader.load(&rel) else {
             continue;
         };
         let built = build(&mut loader, files, inputs, &root);
+        for (child, names) in forwarded_by(&built) {
+            forwarded.entry(child).or_default().extend(names);
+        }
         for c in child_rels(&built.cfg) {
             if triggered.insert(c.clone()) {
                 todo.push(c);
@@ -221,7 +273,10 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
             rel: root.rel.clone(),
             kind,
         });
-        let built = build(&mut loader, files, inputs, &root);
+        let mut built = build(&mut loader, files, inputs, &root);
+        if kind == RootKind::Child {
+            built.forwarded = forwarded.get(&rel).cloned().unwrap_or_default();
+        }
         children.extend(child_rels(&built.cfg));
         let files_of = built.models.iter().map(|m| m.id);
         match kind {
@@ -296,7 +351,11 @@ fn uses_of(
         frozen: &frozen,
         display: &display,
     };
-    let global = global_bindings(&built.cfg, defs, &ctx);
+    // D365: a forwarded name is above the child's own variables, in every scope.
+    let forwarded = forwarded_bindings(&built.forwarded);
+    let lay = |scope: &mut Scope| overlay(&mut scope.vars, &mut scope.fallback, &forwarded);
+    let mut global = global_bindings(&built.cfg, defs, &ctx);
+    overlay(&mut global.vars, &mut global.fallback, &forwarded);
     let orphan = (kind == RootKind::Orphan).then(|| root.display.clone());
     let env = Env {
         orphan: orphan.as_deref(),
@@ -309,9 +368,11 @@ fn uses_of(
     let mut lists = ListMemo::default();
     for (name, job) in jobs(&built.cfg) {
         let written = written_of(built, name);
-        let scope = memo
-            .entry(name.to_string())
-            .or_insert_with(|| job_scope(name, written, job, &global, defs, &ctx, &mut lists));
+        let scope = memo.entry(name.to_string()).or_insert_with(|| {
+            let mut scope = job_scope(name, written, job, &global, defs, &ctx, &mut lists);
+            lay(&mut scope);
+            scope
+        });
         for (target_kind, s) in job_targets(job) {
             covered.insert((s.site.file, s.site.span.start));
             project.uses.push(Use {
@@ -347,11 +408,17 @@ fn uses_of(
                         };
                         memo.entry(k.to_string()).or_insert_with(|| {
                             let written = written_of(built, k);
-                            job_scope(k, written, job, &global, defs, &ctx, &mut lists)
+                            let mut scope =
+                                job_scope(k, written, job, &global, defs, &ctx, &mut lists);
+                            lay(&mut scope);
+                            scope
                         })
                     }
                     _ => global_scope.get_or_insert_with(|| {
-                        job_scope("", None, &empty, &global, defs, &ctx, &mut lists)
+                        let mut scope =
+                            job_scope("", None, &empty, &global, defs, &ctx, &mut lists);
+                        lay(&mut scope);
+                        scope
                     }),
                 };
                 outcome(&s, scope, built, defs, &env)

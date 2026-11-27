@@ -617,9 +617,14 @@ fn trigger_cycle_still_evaluated() {
     );
     let e = eval(&own);
     assert_eq!(roots(&own, &e), lines(&["(a.yml, Child)"]));
+    // D365: `a.yml` forwards its top-level `X` to itself, so its own `X` is
+    // forwarded from the parent pipeline.
     assert_eq!(
         render(&own, &e),
-        lines(&["a.yml:7 job build image: ok a:1 @ a.yml:2"])
+        lines(&[&format!(
+            "a.yml:7 job build image: skip (policy) {}",
+            forwarded_text("X")
+        )])
     );
     let mutual = MemFiles::new()
         .run(".gitlab-ci.yml", "main:\n  script: [x]\n")
@@ -1959,5 +1964,114 @@ fn rules_without_shadow_no_fallback() {
             "$NEW is set by rules:variables (.gitlab-ci.yml:5)".to_string(),
             Vec::new()
         )]
+    );
+}
+
+/// The reason of a name that the parent pipeline forwards (D365, §6.3).
+fn forwarded_text(name: &str) -> String {
+    format!("${name} is forwarded from the parent pipeline (not modelled)")
+}
+
+/// `.gitlab-ci.yml` with `main_extra` that triggers `child.yml` through job `t`
+/// (`trigger_extra` inside the `trigger:` map, `job_extra` in the job), and the
+/// child file `child`.
+fn row44_files(main_vars: &str, trigger_extra: &str, job_extra: &str, child: &str) -> MemFiles {
+    let main =
+        format!("{main_vars}t:\n{job_extra}  trigger:\n    include: child.yml\n{trigger_extra}");
+    MemFiles::new()
+        .run(".gitlab-ci.yml", &main)
+        .run("child.yml", child)
+}
+
+const ROW44_CHILD: &str = "variables:\n  TAG: c\nbuild:\n  image: app:$TAG\n";
+
+/// T32b (VD19, row 44 child side): a name the parent forwards is not the
+/// child's own definition; the own one is the fallback (D377).
+#[test]
+fn row44_child_use_forwarded() {
+    let files = row44_files("variables:\n  TAG: p\n", "", "", ROW44_CHILD);
+    assert_eq!(
+        failed_defs(&files, &eval(&files)),
+        [(forwarded_text("TAG"), lines(&["TAG child.yml:2"]))]
+    );
+    // the trigger job's own variables are forwarded too
+    let files = row44_files("", "", "  variables:\n    TAG: j\n", ROW44_CHILD);
+    assert_eq!(
+        failed_defs(&files, &eval(&files))[0].0,
+        forwarded_text("TAG")
+    );
+}
+
+/// Every trigger job that reaches the child adds its names, whatever the order.
+#[test]
+fn row44_union_of_triggers() {
+    for other in ["a.yml", "z.yml"] {
+        let child = "variables:\n  C: c\nbuild:\n  image: $A/$B/$C\n";
+        let files = row44_files("variables:\n  A: a\n", "", "", child).run(
+            other,
+            "variables:\n  B: b\nt:\n  trigger:\n    include: child.yml\n",
+        );
+        let e = eval(&files);
+        let got = render(&files, &e);
+        let skip = format!("skip (policy) {}", forwarded_text("A"));
+        assert_eq!(
+            got.iter()
+                .filter(|l| l.contains("child.yml"))
+                .collect::<Vec<_>>(),
+            [&format!("child.yml:4 job build image: {skip}")],
+            "{other}"
+        );
+        // $B too: the first failure is `$A`, both definitions are read
+        let swapped = child.replace("$A/$B/$C", "$B/$A");
+        let files = row44_files("variables:\n  A: a\n", "", "", &swapped).run(
+            other,
+            "variables:\n  B: b\nt:\n  trigger:\n    include: child.yml\n",
+        );
+        let got = render(&files, &eval(&files));
+        let skip = format!("skip (policy) {}", forwarded_text("B"));
+        assert!(
+            got.contains(&format!("child.yml:4 job build image: {skip}")),
+            "{other}: {got:?}"
+        );
+    }
+}
+
+/// Guard (green at RED): a child name that the parent does not forward.
+#[test]
+fn row44_not_forwarded_ok() {
+    let files = row44_files("variables:\n  OTHER: p\n", "", "", ROW44_CHILD);
+    check(
+        files,
+        &lines(&["child.yml:4 job build image: ok app:c @ child.yml:2"]),
+    );
+}
+
+/// `inherit: variables: false` on the trigger job forwards its own variables only.
+#[test]
+fn row44_inherit_false_forwards_job_variables_only() {
+    let job = "  inherit:\n    variables: false\n  variables:\n    JOB: j\n";
+    let child =
+        "variables:\n  TAG: c\n  JOB: c\nbuild:\n  image: app:$TAG\nlint:\n  image: app:$JOB\n";
+    let files = row44_files("variables:\n  TAG: p\n", "", job, child);
+    check(
+        files,
+        &[
+            "child.yml:5 job build image: ok app:c @ child.yml:2".to_string(),
+            format!(
+                "child.yml:7 job lint image: skip (policy) {}",
+                forwarded_text("JOB")
+            ),
+        ],
+    );
+}
+
+/// `forward: {yaml_variables: false}` forwards nothing.
+#[test]
+fn forwarded_off() {
+    let off = "    forward:\n      yaml_variables: false\n";
+    let files = row44_files("variables:\n  TAG: p\n", off, "", ROW44_CHILD);
+    check(
+        files,
+        &lines(&["child.yml:4 job build image: ok app:c @ child.yml:2"]),
     );
 }

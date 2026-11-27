@@ -469,7 +469,7 @@ impl ListMemo {
 /// `vars` (D377): an `Unreadable` one that replaces a `Def` or `Raw` keeps the
 /// replaced definition as the name's fallback (it replaces an `Unreadable`:
 /// the fallback below stays); a `Def` or `Raw` one drops it.
-fn overlay<'b>(
+pub(crate) fn overlay<'b>(
     vars: &mut BTreeMap<String, Binding>,
     fallback: &mut BTreeMap<String, DefId>,
     bindings: impl IntoIterator<Item = &'b (String, Binding)>,
@@ -486,6 +486,19 @@ fn overlay<'b>(
         }
         vars.insert(name.clone(), binding.clone());
     }
+}
+
+/// The bindings of the names a parent pipeline forwards (VD19, D365): the
+/// child's own definition is no longer what a reader sees.
+pub(crate) fn forwarded_bindings(names: &BTreeSet<String>) -> Vec<(String, Binding)> {
+    names
+        .iter()
+        .map(|name| {
+            let text = format!("${name} is forwarded from the parent pipeline (not modelled)");
+            let skip = Skip::new(ReasonClass::Policy, text);
+            (name.clone(), Binding::Unreadable(skip))
+        })
+        .collect()
 }
 
 /// The top-level `variables:` of `config` (§6.3 step 2, L5).

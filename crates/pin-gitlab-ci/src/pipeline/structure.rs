@@ -436,8 +436,22 @@ pub(crate) fn apply_default(config: &mut Map) {
     }
 }
 
+/// Whether a trigger job forwards its YAML variables to the pipelines it starts
+/// (`trigger:forward:yaml_variables`, default `true`; V §6.3 VD19, D365).
+pub(crate) fn forwards_variables(job: &Map) -> bool {
+    let Some(Value::Map(t)) = job.get("trigger") else {
+        return true;
+    };
+    match t.get("forward") {
+        Some(Value::Map(f)) => {
+            !matches!(f.get("yaml_variables"), Some(Value::Scalar(s)) if s.is_false())
+        }
+        _ => true,
+    }
+}
+
 /// The local targets of `trigger: include:` of a job, as written.
-fn trigger_includes(job: &Map) -> Vec<String> {
+pub(crate) fn trigger_includes(job: &Map) -> Vec<String> {
     let Some(Value::Map(t)) = job.get("trigger") else {
         return Vec::new();
     };
