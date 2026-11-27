@@ -51,7 +51,7 @@ Invariants (both parts):
 
 # Part A — V1d-2a: foundations (branch `v1d2`)
 
-## V1d-2a: decision 7, entry gates, budget units, settings, plugin plans (≈ 900 production lines, ≈ 2300 test lines; 37 tasks T0–T30 with the splits T1a/b, T2a/b, T3a–c, T10a–c, T23a/b). (branch: v1d2; depends: V1d-1)
+## V1d-2a: decision 7, entry gates, budget units, settings, plugin plans (≈ 900 production lines, ≈ 2300 test lines; 38 tasks T0–T30 with the splits T1a/b, T2a/b, T3a–c, T10a–c, T23a/b). (branch: v1d2; depends: V1d-1)
 
 Acceptance:
 - Decision 7: an in-repo `.gitignore`/`.ignore`/`info/exclude` that is a symlink, FIFO/device, unreadable or larger than 1 MiB is not read, treated as absent, and the run prints `pin-toolkit: warning: <path>: ignore file not read (<reason>)`; no error, no exit 2, no directory skipped. `info/exclude` behind a `.git` *file* (worktree) is still read, through the owner-checked gitdir seam (D182; untrusted → warning `ignore file not read (gitdir not trusted)`); git's global excludes are read bounded, links followed (Home Manager). Precedence and git conditions follow the `ignore` crate at `$B` (per kind across levels). On trees without such files the walk lists exactly what it listed at `$B` (oracle property on the 26 trees of §G.2, at `IgnoreSet` V1d2a.T10a/b and at `walk()` V1d2a.T11). `FsFiles` follows the same rule (V1d2a.T12).
@@ -63,7 +63,7 @@ Acceptance:
 
 ### Lane 0 — plan review and scaffold (serial, first, on `v1d2`)
 
-- [ ] V1d2a.T0: PLAN REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). A fresh reviewer reads this whole file (Parts A and B) and `docs/plans/v1d-outline.md` against V §5.3–§5.7, §6.8, §7–§10, §16 C3b, main spec §14.1 "V1d-1 close-out", D283–D379 and the V1d-1 reviews. It checks:
+- [x] V1d2a.T0: PLAN REVIEW (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). A fresh reviewer reads this whole file (Parts A and B) and `docs/plans/v1d-outline.md` against V §5.3–§5.7, §6.8, §7–§10, §16 C3b, main spec §14.1 "V1d-1 close-out", D283–D379 and the V1d-1 reviews. It checks:
   - every outline §2 item, §5 row and §7 note has one home (task or §D.3), nothing is dropped, and the split leaves Part A mergeable alone (ZERO_A by construction);
   - every scenario and row assigned to V1d-2 maps to one §E check with a planted violation;
   - the adversarial lane (V1d2b.T22–T26) has a test per high finding of V1d-1 (W1–W5, T45 H-1, H-2, R-1, R-2) and per route class (aliases, `!reference`, `extends`, conditional includes, matrix, forwarding);
@@ -1106,6 +1106,8 @@ The R-3 shapes below share `include: [base.yml, {local: over.yml, rules: [{if: $
 - L6 accepted: one rule for unsafe ignore files everywhere. Links above the git root stay followed, because user-level excludes (e.g. `~/.config/git/ignore`) are often symlinks from dotfile managers such as Home Manager.
 - L7 accepted, provided today's binary does not read `info/exclude` through a `.git` file either (verify in Lane I; if it does, keep reading it through the M-C trusted-gitdir seam, D182). Not reading it would be a regression for worktree users.
 - L7 **decided** (plan review H1, 2026-11-27): the condition holds — `walk.rs:146` and `FsFiles::list` use `git_exclude(true)`, and `ignore`'s `resolve_git_commondir` follows a `.git` file. Decision 7 keeps reading it through the D182 seam (A.T1b, A.T10b; D381, §J, A.T28 rewritten; oracle tree (9) and RED `info_exclude_through_git_file`).
+
+- Plan-fix decisions 1–7 (fix-v1d2-plan report, 2026-11-27) accepted: (1) a `.git` directory gets no owner check, as today; (2) a submodule gitdir without `commondir` does not read `info/exclude`, as today; (3) non-UTF-8 ignore files are decoded leniently (today: the run exits 2), listed in the README under Behaviour changes; (4) a relative `gitdir:` resolves from the `.git` file, a symlinked `info/exclude` is refused; (5) the new `!reference` text; (6) Lane C and the X1/X2 split; (7) A.T24 stops for the orchestrator if the default that fits two models is too small for a 2 MB extends-heavy config.
 
 #### §L.2 Plan review resolution (2026-11-27)
 
