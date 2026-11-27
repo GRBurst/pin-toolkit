@@ -944,7 +944,7 @@ pub(crate) fn join(p: Project<Target>, targets: &BTreeMap<FileId, Vec<PinTarget>
 - L1 accepted, with the rename on review M9 (2026-11-26, after the plan review): the switch is `strict-resolution` (`strict-resolution = true` by default, `plugins.<id>.strict-resolution`, env by K's mechanical mapping, flags `--strict-resolution`/`--no-strict-resolution`); P PN3 ("No `--strict`", warnings → exit code) stays as it is. Orchestrator call; the owner may veto. Matches the owner's wording ("a global flag, overridable per module", notes.md round 9); built in V1d-2.
 - L2 accepted; the close-out writes the texts into the spec.
 - L3 accepted (D353).
-- L4 accepted: one shared target dir `/home/pallon/projects/pin-ci-images/.worktrees/.target-v1d` (the Invariants use it; review L12). Cargo's build lock serialises builds across lanes; that is acceptable. Delete the directory after V1d-1 merges.
+- L4 REVISED (2026-11-27): a shared target dir across worktrees is unsafe (workspace package hashes are path-relative, so lanes overwrite each other's artifacts and tests run against another tree). Each lane uses `.worktrees/.target-v1d-<lane>`; delete it right after the lane is joined.
 - Header: `main` = base = `e0fcb09` (V1b and V1c merged by the owner); no rebase at T44.
 - H3: the pin-core file table is the only reader of run files (VD43, D291); `FsFiles` takes the run files from it (D357).
 
