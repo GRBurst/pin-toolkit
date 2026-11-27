@@ -133,9 +133,9 @@ fn accept(trusted: &impl Fn(&Path) -> bool, dir: &Path) -> Result<(), Refused> {
 }
 
 /// The config file of the git directories `root` comes through: `.git`; or
-/// the `.git` file, the `gitdir:` it names and that dir's `commondir` (the
-/// gitdir itself without one). A directory is [`accept`]ed before its files
-/// are read (a `.git` directory without a config file is not asked about).
+/// the `.git` file's [`linked_git_dirs`]: the common dir, else the gitdir.
+/// A directory is [`accept`]ed before its files are read (a `.git`
+/// directory without a config file is not asked about).
 fn config_path(root: &Path, trusted: &impl Fn(&Path) -> bool) -> Result<Option<PathBuf>, Refused> {
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
@@ -146,10 +146,34 @@ fn config_path(root: &Path, trusted: &impl Fn(&Path) -> bool) -> Result<Option<P
         accept(trusted, &dot_git)?;
         return Ok(Some(config));
     }
-    if !dot_git.exists() {
+    Ok(linked_git_dirs(root, trusted)?.map(|l| l.common.unwrap_or(l.gitdir).join("config")))
+}
+
+/// The git directories behind a `.git` *file* (a linked worktree).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Linked {
+    /// The directory the `.git` file's `gitdir:` names.
+    pub gitdir: PathBuf,
+    /// The gitdir's `commondir` resolved against the gitdir; `None` without
+    /// one (e.g. a submodule).
+    pub common: Option<PathBuf>,
+}
+
+/// The git directories of `root`'s `.git` file: the `gitdir:` it names
+/// (absolute or relative to `root`) and that dir's `commondir`. `Ok(None)`
+/// when `.git` is a directory, missing, or names no existing gitdir. Every
+/// directory it comes through (the `.git` entry, the gitdir, the common
+/// dir) must be accepted by `trusted` before its files are read, else
+/// [`Refused::Untrusted`] (D182); each git file is read capped.
+pub fn linked_git_dirs(
+    root: &Path,
+    trusted: impl Fn(&Path) -> bool,
+) -> Result<Option<Linked>, Refused> {
+    let dot_git = root.join(".git");
+    if dot_git.is_dir() || !dot_git.exists() {
         return Ok(None);
     }
-    accept(trusted, &dot_git)?;
+    accept(&trusted, &dot_git)?;
     let Some(text) = read_capped(&dot_git)? else {
         return Ok(None);
     };
@@ -160,13 +184,19 @@ fn config_path(root: &Path, trusted: &impl Fn(&Path) -> bool) -> Result<Option<P
     if !gitdir.is_dir() {
         return Ok(None);
     }
-    accept(trusted, &gitdir)?;
+    accept(&trusted, &gitdir)?;
     let Some(common) = read_capped(&gitdir.join("commondir"))? else {
-        return Ok(Some(gitdir.join("config")));
+        return Ok(Some(Linked {
+            gitdir,
+            common: None,
+        }));
     };
     let common = gitdir.join(common.trim());
-    accept(trusted, &common)?;
-    Ok(Some(common.join("config")))
+    accept(&trusted, &common)?;
+    Ok(Some(Linked {
+        gitdir,
+        common: Some(common),
+    }))
 }
 
 /// The text of the git file `path` through one open handle whose own
