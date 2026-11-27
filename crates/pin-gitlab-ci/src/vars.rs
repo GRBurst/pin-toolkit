@@ -199,7 +199,7 @@ impl Vars {
     }
 
     pub(crate) fn insert(&mut self, name: String, binding: Binding) {
-        budget::spend(1);
+        budget::spend(budget::units(name.len()));
         self.own.insert(name, binding);
     }
 
@@ -649,12 +649,14 @@ pub(crate) fn job_scope(
         Inherit::Nothing => Some(BTreeSet::new()),
         Inherit::Only(names) => Some(names),
     };
+    // M2 (T43): every job copies its list of kept names.
+    budget::spend(keep.iter().flatten().map(|k| budget::units(k.len())).sum());
     let kept = |k: &String| keep.as_ref().is_none_or(|keep| keep.contains(k));
     // Test-only: each fallback a job copies from the global scope is one step (L2).
     let fallback = (global.fallback.iter().filter(|(k, _)| kept(k))).map(|(k, id)| {
         #[cfg(test)]
         steps::tick();
-        budget::spend(1);
+        budget::spend(budget::units(k.len()));
         (k.clone(), *id)
     });
     let mut scope = Scope {
@@ -1174,6 +1176,42 @@ mod tests {
     /// T43 M2, T37 N6 (review: J = 10k jobs × G = 2k globals took 1.8 GB): a
     /// job scope shares the global bindings instead of copying them, so the
     /// scopes of J jobs cost steps in J + G, not J × G.
+    /// T43 M2: a binding, a fallback a job copies and a kept-name list spend
+    /// by the bytes of their names, so long names cannot multiply the memory
+    /// one unit stands for.
+    #[test]
+    fn long_names_spend_by_bytes() {
+        let (long, kept) = ("F".repeat(640), "K".repeat(640));
+        let mut vars = Vars::default();
+        {
+            let _m = budget::Meter::start(10);
+            let skip = Skip::new(ReasonClass::Policy, "x");
+            vars.insert(long.clone(), Binding::Unreadable(skip));
+            assert!(budget::over(), "a 640-byte binding is 11 units");
+        }
+        let text = format!(
+            "workflow:\n  rules:\n    - if: $X\n      variables: {{{long}: w}}\nvariables:\n  {long}: g\nja:\n  script: [x]\njb:\n  inherit:\n    variables: [{kept}]\n"
+        );
+        let config = parse_map(&text);
+        let (frozen, display) = ctx_none();
+        let cx = ScopeCtx {
+            frozen: &frozen,
+            display: &display,
+        };
+        let mut defs = Defs::default();
+        let globals = global_bindings(&config, &mut defs, &cx);
+        assert!(globals.fallback.contains_key(&long));
+        for (name, what) in [("ja", "the fallback"), ("jb", "the kept names")] {
+            let Some(Value::Map(job)) = config.get(name) else {
+                panic!("{name}")
+            };
+            let mut lists = ListMemo::default();
+            let _m = budget::Meter::start(10);
+            job_scope(name, Some(job), job, &globals, &mut defs, &cx, &mut lists);
+            assert!(budget::over(), "{what}");
+        }
+    }
+
     #[test]
     fn job_scope_shares_globals() {
         let (j, g) = (200, 200);
