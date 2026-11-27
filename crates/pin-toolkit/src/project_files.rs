@@ -761,6 +761,29 @@ mod tests {
         assert!(fs.glob("**/*.yml").is_empty(), "two files, more entries");
     }
 
+    /// The contract (D358) over one scratch root: each build writes the
+    /// entries (ignored ones named by `.gitignore`) and a fresh `FsFiles`
+    /// gets the run entries as the file table holds them (ids = indices).
+    #[test]
+    fn fs_files_contract() {
+        let s = scratch("files-contract");
+        pin_core::test_support::files_contract(|entries| {
+            let mut gitignore = String::new();
+            for e in entries {
+                write(&s.0, e.rel, e.text);
+                if e.ignored {
+                    gitignore += &format!("{}\n", e.rel);
+                }
+            }
+            write(&s.0, ".gitignore", &gitignore);
+            let run = entries.iter().filter(|e| e.run).enumerate();
+            let run = run
+                .map(|(i, e)| run_file(i as u32, e.rel, e.text))
+                .collect();
+            FsFiles::new(&s.0, run).unwrap()
+        });
+    }
+
     #[test]
     fn fs_files_is_sync() {
         fn assert_sync<T: Sync>() {}
