@@ -1807,3 +1807,42 @@ fn no_match_gitlab_exact_local_still_fails() {
         }
     }
 }
+
+/// The rendered use of an include entry whose project is `$CI_PROJECT_NAMESPACE/shared`.
+fn ref_use(reference: &str) -> Vec<String> {
+    let text = format!(
+        "include:\n  - project: $CI_PROJECT_NAMESPACE/shared\n    ref: {reference}\n    file: ci.yml\n"
+    );
+    let files = one(&text);
+    let e = evaluate(&files, &Inputs::new(with_facts(&facts())));
+    render(&files, &e)
+}
+
+/// N5 (D370): a plain `ref:` that Psych types to another text is not pinned.
+#[test]
+fn typed_ref_skipped() {
+    assert_eq!(
+        ref_use("1.20"),
+        lines(&[
+            ".gitlab-ci.yml:3 key include include: skip (policy) the ref 1.20 is read by GitLab as 1.2; quote it"
+        ])
+    );
+}
+
+/// Guard (green at RED): a quoted `ref:` is the string as written.
+#[test]
+fn quoted_ref_ok() {
+    assert_eq!(
+        ref_use("\"1.20\""),
+        lines(&[".gitlab-ci.yml:3 key include include: ok Group/shared@1.20 @ .gitlab-ci.yml:3"])
+    );
+}
+
+/// Guard (green at RED): a plain `ref:` that is a string is read as written.
+#[test]
+fn plain_ref_string_ok() {
+    assert_eq!(
+        ref_use("v1.2"),
+        lines(&[".gitlab-ci.yml:3 key include include: ok Group/shared@v1.2 @ .gitlab-ci.yml:3"])
+    );
+}

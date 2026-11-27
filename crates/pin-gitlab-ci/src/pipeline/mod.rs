@@ -24,7 +24,7 @@ use pin_core::yaml::Style;
 
 use crate::vars::{
     Computed, Defs, Env, ListMemo, Scope, ScopeCtx, compose, compose_pair, def_scope, finish,
-    global_bindings, job_scope, tail_check,
+    global_bindings, job_scope, tail_check, typed_ref,
 };
 use crate::{COMPONENT, INCLUDE};
 use entries::{EntryUse, entry_uses};
@@ -415,24 +415,31 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
             if !seen.insert(key) {
                 continue;
             }
-            let (kind, at, value, target) = match &e {
+            // N5 (D370): the typed `ref:` gates its use, as an include error does.
+            let (kind, at, value, target, gate) = match &e {
                 EntryUse::Component { s, .. } => {
                     let value = compose(s, &none, defs, &env);
-                    (COMPONENT, s.site.clone(), value, Target::Component)
+                    (COMPONENT, s.site.clone(), value, Target::Component, None)
                 }
                 EntryUse::Project {
                     project: p,
                     reference: r,
                 } => {
                     let value = compose_pair(p, r, &none, defs, &env);
-                    (INCLUDE, r.site.clone(), value, Target::IncludeRef)
+                    (
+                        INCLUDE,
+                        r.site.clone(),
+                        value,
+                        Target::IncludeRef,
+                        typed_ref(r),
+                    )
                 }
             };
             project.uses.push(Use {
                 kind,
                 at,
                 context: format!("key {}", e.top()),
-                value: finish(value, [None; 3]),
+                value: finish(value, [gate.as_ref(), None, None]),
                 explicit: false,
                 target,
             });

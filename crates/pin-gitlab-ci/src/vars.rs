@@ -252,12 +252,7 @@ pub(crate) fn read_binding(name: &str, v: &Value, defs: &mut Defs, ctx: &ScopeCt
 /// Row 33 (VD28, D327): a plain scalar that GitLab's YAML reads as another
 /// type has no known text, so it is a policy skip (quote it).
 fn typed(s: &Scalar) -> Option<Skip> {
-    #[cfg(test)]
-    steps::tick();
-    if s.style != Style::Plain {
-        return None;
-    }
-    let text = match psych::read(&s.value) {
+    let text = match reading(s)? {
         Reading::Same => return None,
         Reading::As(r) => format!("unquoted {} is read by GitLab as {r} (quote it)", s.value),
         Reading::Rejected(w) => format!(
@@ -269,6 +264,25 @@ fn typed(s: &Scalar) -> Option<Skip> {
             s.value
         ),
     };
+    Some(Skip::new(ReasonClass::Policy, text))
+}
+
+/// How GitLab's YAML reads a scalar: `None` when it is quoted or a block, which
+/// are strings as written.
+fn reading(s: &Scalar) -> Option<Reading> {
+    #[cfg(test)]
+    steps::tick();
+    (s.style == Style::Plain).then(|| psych::read(&s.value))
+}
+
+/// N5 (D370): the policy skip of a plain `ref:` that GitLab reads as another
+/// text (`1.20` is the float `1.2`): pinning the written text would pin a ref
+/// GitLab does not read.
+pub(crate) fn typed_ref(s: &Scalar) -> Option<Skip> {
+    let Some(Reading::As(typed)) = reading(s) else {
+        return None;
+    };
+    let text = format!("the ref {} is read by GitLab as {typed}; quote it", s.value);
     Some(Skip::new(ReasonClass::Policy, text))
 }
 
