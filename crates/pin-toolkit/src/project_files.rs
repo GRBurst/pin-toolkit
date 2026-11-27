@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use ignore::{DirEntry, WalkBuilder};
-use pin_core::files::{ProjectFile, ProjectFiles, include_glob};
+use pin_core::files::{Globbed, ProjectFile, ProjectFiles, include_glob};
 use pin_core::origin::FileId;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
@@ -261,13 +261,15 @@ impl ProjectFiles for FsFiles {
         Some(self.arena.put(k, file))
     }
 
-    fn glob(&self, pattern: &str) -> Vec<String> {
+    fn glob(&self, pattern: &str) -> Globbed {
         let Some(re) = include_glob(pattern) else {
-            return Vec::new();
+            return Globbed::default();
         };
         let listing = self.listing.get_or_init(|| self.list());
         let found = listing.iter().flatten().filter(|rel| re.is_match(rel));
-        found.cloned().collect()
+        let scanned = listing.as_ref().map_or(0, Vec::len);
+        let rels = found.cloned().collect();
+        Globbed { rels, scanned }
     }
 
     fn file(&self, id: FileId) -> Option<&ProjectFile> {
@@ -818,7 +820,7 @@ mod tests {
         write(&s.0, ".gitignore", "ign.yml\n");
         let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         let want = [".h.yml", "a.yml", "ci/b.yml", "z.yml"];
-        assert_eq!(fs.glob("**/*.yml"), want, "sorted, hidden kept");
+        assert_eq!(fs.glob("**/*.yml").rels, want, "sorted, hidden kept");
     }
 
     /// A glob lists what GitLab's tree holds: a symlink (GitLab reads its
@@ -834,7 +836,7 @@ mod tests {
         std::fs::write(s.0.join("ci").join(name), "x").unwrap();
         let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         let want = ["ci/a.yml", "ci/l.yml", "ci/\u{FFFD}.yml"];
-        assert_eq!(fs.glob("ci/*.yml"), want);
+        assert_eq!(fs.glob("ci/*.yml").rels, want);
         assert!(fs.get("ci/l.yml").is_none());
         assert!(fs.get("ci/\u{FFFD}.yml").is_none());
     }
@@ -845,7 +847,7 @@ mod tests {
         write(&s.0, "ci/a.yml", "x");
         write(&s.0, "ci/d/e.yml", "x");
         let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
-        assert_eq!(fs.glob("ci/*.yml"), ["ci/a.yml"]);
+        assert_eq!(fs.glob("ci/*.yml").rels, ["ci/a.yml"]);
     }
 
     #[test]
@@ -856,8 +858,8 @@ mod tests {
         }
         let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
         let want = ["ci/a.yml", "ci/d/e.yml", "ci/d/f/g.yml"];
-        assert_eq!(fs.glob("ci/**/*.yml"), want);
-        assert_eq!(fs.glob("ci/**"), want);
+        assert_eq!(fs.glob("ci/**/*.yml").rels, want);
+        assert_eq!(fs.glob("ci/**").rels, want);
     }
 
     #[test]
@@ -865,9 +867,9 @@ mod tests {
         let s = scratch("glob-lists-once");
         write(&s.0, "a.yml", "x");
         let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
-        assert_eq!(fs.glob("*.yml"), ["a.yml"]);
+        assert_eq!(fs.glob("*.yml").rels, ["a.yml"]);
         write(&s.0, "b.yml", "x");
-        assert_eq!(fs.glob("*.yml"), ["a.yml"], "the first listing");
+        assert_eq!(fs.glob("*.yml").rels, ["a.yml"], "the first listing");
     }
 
     #[test]
@@ -880,7 +882,7 @@ mod tests {
         write(&s.0, "wt/y.yml", "x");
         write(&s.0, "ok/z.yml", "x");
         let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
-        assert_eq!(fs.glob("**/*.yml"), ["ok/z.yml"]);
+        assert_eq!(fs.glob("**/*.yml").rels, ["ok/z.yml"]);
     }
 
     #[test]
@@ -889,7 +891,7 @@ mod tests {
         write(&s.0, "x.yml", "x");
         write(&s.0, ".ignore", "x.yml\n");
         let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
-        assert_eq!(fs.glob("*.yml"), ["x.yml"], "git semantics only");
+        assert_eq!(fs.glob("*.yml").rels, ["x.yml"], "git semantics only");
     }
 
     #[test]
@@ -898,17 +900,20 @@ mod tests {
         write(&s.0, "a/x.yml", "x");
         write(&s.0, "b/y.yml", "x");
         let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
-        assert_eq!(fs.glob("**/*.yml"), ["a/x.yml", "b/y.yml"]);
+        assert_eq!(fs.glob("**/*.yml").rels, ["a/x.yml", "b/y.yml"]);
         let caps = Caps { listed: 2, ..CAPS };
         let fs = FsFiles::with_caps(&s.0, Vec::new(), 0, caps).unwrap();
-        assert!(fs.glob("**/*.yml").is_empty(), "two files, more entries");
+        assert!(
+            fs.glob("**/*.yml").rels.is_empty(),
+            "two files, more entries"
+        );
     }
 
     /// `glob(pattern)` in a thread: `None` when it does not return within
     /// two seconds (a blocking read fails the test instead of hanging it).
     fn glob_within_2s(fs: FsFiles, pattern: &'static str) -> Option<Vec<String>> {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(fs.glob(pattern)));
+        std::thread::spawn(move || tx.send(fs.glob(pattern).rels));
         rx.recv_timeout(std::time::Duration::from_secs(2)).ok()
     }
 

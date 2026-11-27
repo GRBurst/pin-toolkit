@@ -2,8 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pin_core::files::ProjectFiles;
-
 use super::RootKind;
 use super::include::{IncTarget, glob_targets, includes, local_targets};
 use super::load::Loader;
@@ -15,7 +13,6 @@ use crate::vars::Computed;
 /// `local_targets` can compute). Every reached file is a key.
 pub(crate) fn edges(
     loader: &mut Loader,
-    files: &dyn ProjectFiles,
     walked: &[String],
     main: Option<&str>,
     computed: &Computed,
@@ -38,9 +35,9 @@ pub(crate) fn edges(
             if let Some(Value::Map(config)) = &file.config {
                 for inc in includes(config) {
                     let found = match inc.target {
-                        IncTarget::Local(path) => local_targets(&path, files, computed, includer),
+                        IncTarget::Local(path) => local_targets(&path, loader, computed, includer),
                         // M2, D345: a map-form glob with `$` is taken literally, as merge does.
-                        IncTarget::Glob(path) => glob_targets(&path, files, includer),
+                        IncTarget::Glob(path) => glob_targets(&path, loader, includer),
                         _ => continue,
                     };
                     for t in found.unwrap_or_default() {
@@ -184,7 +181,7 @@ mod tests {
             .run("w.yml", "include: w.yml\n");
         let mut loader = Loader::new(&files);
         let walked = ["w.yml".to_owned()];
-        let g = edges(&mut loader, &files, &walked, Some(M), &Computed::new());
+        let g = edges(&mut loader, &walked, Some(M), &Computed::new());
         assert_eq!(
             g,
             graph(&[
@@ -208,7 +205,7 @@ mod tests {
         let mut loader = Loader::new(&files);
         let walked = ["ci/proj/a.yml".to_owned()];
         let computed = Computed::new().with("X", Ok("proj".into()));
-        let g = edges(&mut loader, &files, &walked, Some(M), &computed);
+        let g = edges(&mut loader, &walked, Some(M), &computed);
         assert_eq!(g[M], Vec::<String>::new());
         let got = primary_roots(&walked, Some(M), &g);
         assert_eq!(got, want(&[(M, Main), ("ci/proj/a.yml", Orphan)]));
@@ -217,7 +214,7 @@ mod tests {
             .run(M, "include: 'ci/$X/*.yml'\n")
             .run("ci/proj/a.yml", "x: 1\n");
         let mut loader = Loader::new(&files);
-        let g = edges(&mut loader, &files, &walked, Some(M), &computed);
+        let g = edges(&mut loader, &walked, Some(M), &computed);
         assert_eq!(g[M], ["ci/proj/a.yml"]);
         assert_eq!(primary_roots(&walked, Some(M), &g), want(&[(M, Main)]));
     }

@@ -36,9 +36,18 @@ pub trait ProjectFiles {
     /// A repository file by `rel`. `None` = no such file, or refused.
     fn get(&self, rel: &str) -> Option<&ProjectFile>;
     /// Sorted rels of the non-ignored repository files matching `pattern`.
-    fn glob(&self, pattern: &str) -> Vec<String>;
+    fn glob(&self, pattern: &str) -> Globbed;
     /// The file with this id: a run file, or one an earlier `get` returned.
     fn file(&self, id: FileId) -> Option<&ProjectFile>;
+}
+
+/// What [`ProjectFiles::glob`] found (T45).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Globbed {
+    /// Sorted rels of the matching non-ignored files.
+    pub rels: Vec<String>,
+    /// The listing entries tested: the work of the call (M-1).
+    pub scanned: usize,
 }
 
 /// Whether a run file names `CI_REGISTRY_IMAGE` or `CI_REGISTRY` as a whole
@@ -160,9 +169,9 @@ impl ProjectFiles for MemFiles {
         self.all().find(|f| f.id == id)
     }
 
-    fn glob(&self, pattern: &str) -> Vec<String> {
+    fn glob(&self, pattern: &str) -> Globbed {
         let Some(re) = include_glob(pattern) else {
-            return Vec::new();
+            return Globbed::default();
         };
         let mut rels: Vec<String> = self
             .files
@@ -171,7 +180,8 @@ impl ProjectFiles for MemFiles {
             .map(|f| f.rel.clone())
             .collect();
         rels.sort();
-        rels
+        let scanned = self.files.len();
+        Globbed { rels, scanned }
     }
 }
 
@@ -225,7 +235,7 @@ impl ProjectFiles for Overlay<'_> {
             .or_else(|| self.base.file(id))
     }
 
-    fn glob(&self, pattern: &str) -> Vec<String> {
+    fn glob(&self, pattern: &str) -> Globbed {
         self.base.glob(pattern)
     }
 }
@@ -255,7 +265,7 @@ mod tests {
             .run("a.yml", "")
             .ignored("m.yml", "");
         assert_eq!(
-            m.glob("*.yml"),
+            m.glob("*.yml").rels,
             vec!["a.yml".to_owned(), "z.yml".to_owned()]
         );
         assert!(m.get("m.yml").is_some(), "get serves an ignored file");
@@ -388,7 +398,7 @@ mod tests {
         fn file(&self, id: FileId) -> Option<&ProjectFile> {
             self.0.file(id)
         }
-        fn glob(&self, pattern: &str) -> Vec<String> {
+        fn glob(&self, pattern: &str) -> Globbed {
             self.0.glob(pattern)
         }
     }
@@ -429,7 +439,7 @@ mod tests {
         let pattern = "a*".repeat(20_000);
         assert!(include_glob(&pattern).is_none());
         let m = MemFiles::new().run("a.yml", "").repo("aa", "");
-        assert!(m.glob(&pattern).is_empty());
+        assert!(m.glob(&pattern).rels.is_empty());
     }
 
     #[test]

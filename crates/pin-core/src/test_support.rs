@@ -210,10 +210,13 @@ fn glob_matches(files: &impl ProjectFiles) {
         ("**/x.yml", &["x.yml"]),
     ];
     for (pattern, want) in cases {
-        assert_eq!(files.glob(pattern), want, "case 5: glob({pattern:?})");
+        assert_eq!(files.glob(pattern).rels, want, "case 5: glob({pattern:?})");
     }
     let refused = "a*".repeat(20_000);
-    assert!(files.glob(&refused).is_empty(), "case 5: a refused pattern");
+    assert!(
+        files.glob(&refused).rels.is_empty(),
+        "case 5: a refused pattern"
+    );
 }
 
 /// Case 6: `file(id)` is the run file or the file a `get` returned; an

@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
-use pin_core::files::ProjectFiles;
 use pin_core::origin::FileId;
 
 use super::budget;
@@ -47,14 +46,12 @@ const MAX_INCLUDES: usize = 150;
 /// the root's own configuration last; maps deep-merge, the rest is replaced.
 pub(crate) fn merge_pipeline(
     loader: &mut Loader,
-    files: &dyn ProjectFiles,
     root: &Rc<FileModel>,
     computed: &Computed,
     no_match: NoMatch,
 ) -> Pipeline {
     let mut walk = Walk {
         loader,
-        files,
         computed,
         no_match,
         stack: Vec::new(),
@@ -74,7 +71,6 @@ pub(crate) fn merge_pipeline(
 
 struct Walk<'a, 'f> {
     loader: &'a mut Loader<'f>,
-    files: &'a dyn ProjectFiles,
     computed: &'a Computed,
     no_match: NoMatch,
     stack: Vec<FileId>,
@@ -129,12 +125,12 @@ impl Walk<'_, '_> {
                     continue;
                 }
                 IncTarget::Local(path) => {
-                    let found = local_targets(&path, self.files, self.computed, includer);
+                    let found = local_targets(&path, self.loader, self.computed, includer);
                     (path, found)
                 }
                 // D335: a map-form glob with `$` is taken literally.
                 IncTarget::Glob(path) => {
-                    let found = glob_targets(&path, self.files, includer);
+                    let found = glob_targets(&path, self.loader, includer);
                     (path, found)
                 }
             };
@@ -271,7 +267,7 @@ mod tests {
     fn merge(files: &MemFiles, root: &str) -> Pipeline {
         let mut loader = Loader::new(files);
         let root = loader.load(root).expect("root loads");
-        merge_pipeline(&mut loader, files, &root, &Computed::new(), NoMatch::Strict)
+        merge_pipeline(&mut loader, &root, &Computed::new(), NoMatch::Strict)
     }
 
     /// `variables.<name>` of the merged configuration.
@@ -389,13 +385,7 @@ mod tests {
             .repo("x.yml", "variables:\n  X: x\n");
         let mut loader = Loader::new(&files);
         let root = loader.load("root.yml").unwrap();
-        let p = merge_pipeline(
-            &mut loader,
-            &files,
-            &root,
-            &Computed::new(),
-            NoMatch::GitLab,
-        );
+        let p = merge_pipeline(&mut loader, &root, &Computed::new(), NoMatch::GitLab);
         let last = causes(&p)
             .last()
             .map(|(l, c)| (l.to_string(), (*c).clone()));

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pin_core::files::ProjectFiles;
+use pin_core::files::{Globbed, ProjectFiles};
 use pin_core::origin::FileId;
 use pin_core::yaml::Doc;
 
@@ -39,6 +39,8 @@ pub(crate) enum LoadError {
 pub(crate) struct Loader<'f> {
     files: &'f dyn ProjectFiles,
     cache: HashMap<String, Result<Rc<FileModel>, LoadError>>,
+    /// The `glob` answers, per pattern (M-1, T45).
+    globs: HashMap<String, Rc<Globbed>>,
 }
 
 impl<'f> Loader<'f> {
@@ -46,7 +48,20 @@ impl<'f> Loader<'f> {
         Loader {
             files,
             cache: HashMap::new(),
+            globs: HashMap::new(),
         }
+    }
+
+    /// The files `pattern` matches, globbed once per evaluation; the first
+    /// call spends by the listing it tests (M-1, T45).
+    pub(crate) fn glob(&mut self, pattern: &str) -> Rc<Globbed> {
+        if let Some(hit) = self.globs.get(pattern) {
+            return Rc::clone(hit);
+        }
+        let found = Rc::new(self.files.glob(pattern));
+        budget::spend(found.scanned.div_ceil(budget::ENTRIES_PER_UNIT));
+        self.globs.insert(pattern.to_owned(), Rc::clone(&found));
+        found
     }
 
     pub(crate) fn load(&mut self, rel: &str) -> Result<Rc<FileModel>, LoadError> {

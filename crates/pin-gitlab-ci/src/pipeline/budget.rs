@@ -19,6 +19,9 @@ pub(crate) const MAX_UNITS: usize = 2_500_000;
 /// keep about 700 bytes per node for the whole evaluation.
 pub(crate) const NODE_UNITS: usize = 4;
 
+/// The listing entries a glob tests in the time of one unit (M-1, T45).
+pub(crate) const ENTRIES_PER_UNIT: usize = 8;
+
 /// The text bytes one unit stands for, beyond its entry.
 const BYTES_PER_UNIT: usize = 64;
 

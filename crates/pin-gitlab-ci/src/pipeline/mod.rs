@@ -131,13 +131,8 @@ struct Built {
     forwarded: BTreeSet<String>,
 }
 
-fn build(
-    loader: &mut Loader,
-    files: &dyn ProjectFiles,
-    inputs: &Inputs,
-    root: &Rc<FileModel>,
-) -> Built {
-    let p = merge_pipeline(loader, files, root, &inputs.computed, inputs.no_match);
+fn build(loader: &mut Loader, inputs: &Inputs, root: &Rc<FileModel>) -> Built {
+    let p = merge_pipeline(loader, root, &inputs.computed, inputs.no_match);
     let pre = p.config;
     let broken = p.broken.first().map(|u| render(u, &pre));
     // extends, then !reference (the first failure is found before defaults
@@ -280,13 +275,7 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
     let mut loader = Loader::new(files);
     let walked: Vec<String> = files.run_files().iter().map(|f| f.rel.clone()).collect();
     let main = files.get(MAIN).map(|f| f.rel.clone());
-    let g = edges(
-        &mut loader,
-        files,
-        &walked,
-        main.as_deref(),
-        &inputs.computed,
-    );
+    let g = edges(&mut loader, &walked, main.as_deref(), &inputs.computed);
     let primary = primary_roots(&walked, main.as_deref(), &g);
 
     // L9 (D303): the trigger children of every primary pipeline, transitively,
@@ -308,7 +297,7 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
         let Ok(root) = loader.load(&rel) else {
             continue;
         };
-        let built = build(&mut loader, files, inputs, &root);
+        let built = build(&mut loader, inputs, &root);
         let started = started_by(&built, &inputs.computed, files);
         for (child, names) in started.forwarded {
             forwarded.entry(child).or_default().extend(names);
@@ -361,7 +350,7 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
             rel: root.rel.clone(),
             kind,
         });
-        let mut built = build(&mut loader, files, inputs, &root);
+        let mut built = build(&mut loader, inputs, &root);
         for (site, rel) in std::mem::take(&mut built.shadowed.sites) {
             shadowed.entry(site).or_insert(rel);
         }
@@ -891,7 +880,7 @@ mod tests {
             .run("child.yml", "c: {script: [x]}\n");
         let (mut loader, inputs) = (Loader::new(&files), Inputs::default());
         let root = loader.load(MAIN).unwrap();
-        let built = build(&mut loader, &files, &inputs, &root);
+        let built = build(&mut loader, &inputs, &root);
         let _m = budget::Meter::start(500);
         let started = started_by(&built, &inputs.computed, &files);
         assert!(!started.rels.is_empty() && budget::over());
@@ -987,6 +976,50 @@ mod tests {
         assert!(ev.project.uses.len() > 2000);
     }
 
+    /// M-1 (T45): `MemFiles` that counts its `glob` calls.
+    struct Counting(MemFiles, std::cell::Cell<usize>);
+
+    impl ProjectFiles for Counting {
+        fn run_files(&self) -> &[pin_core::files::ProjectFile] {
+            self.0.run_files()
+        }
+        fn get(&self, rel: &str) -> Option<&pin_core::files::ProjectFile> {
+            self.0.get(rel)
+        }
+        fn glob(&self, pattern: &str) -> pin_core::files::Globbed {
+            self.1.set(self.1.get() + 1);
+            self.0.glob(pattern)
+        }
+        fn file(&self, id: FileId) -> Option<&pin_core::files::ProjectFile> {
+            self.0.file(id)
+        }
+    }
+
+    /// M-1 (T45, the review's probe): `roots` run files include one file of
+    /// 150 globs that match nothing, next to `extra` other files.
+    fn glob_heavy(roots: usize, extra: usize) -> MemFiles {
+        let globs: String = (0..150)
+            .map(|k| format!("  - local: 'g{k}/*.yml'\n"))
+            .collect();
+        let mut files = MemFiles::new().repo("shared.yml", &format!("include:\n{globs}"));
+        for r in 0..roots {
+            files = files.run(&format!("r{r}.yml"), "include: shared.yml\n");
+        }
+        (0..extra).fold(files, |f, k| f.repo(&format!("f{k}.txt"), "x"))
+    }
+
+    #[test]
+    fn glob_includes_are_metered() {
+        // Each pattern is globbed once per evaluation, whatever the roots.
+        let files = Counting(glob_heavy(1000, 0), std::cell::Cell::new(0));
+        assert!(!evaluate(&files, &Inputs::default()).over);
+        assert!(files.1.get() <= 150, "{} glob calls", files.1.get());
+        // Each distinct glob spends by its listing: 150 × 8002 entries / 8.
+        let files = glob_heavy(1, 8000);
+        assert!(!evaluate_within(&files, &Inputs::default(), 250_000).over);
+        assert!(evaluate_within(&files, &Inputs::default(), 100_000).over);
+    }
+
     #[test]
     fn image_paths_kind_is_image_const() {
         // L3 (T35): the image-paths kind is the crate's IMAGE, as discover's is.
@@ -1057,7 +1090,7 @@ mod tests {
         let mut loader = Loader::new(files);
         let root = loader.load(MAIN).unwrap();
         let inputs = Inputs::new(computed);
-        let built = build(&mut loader, files, &inputs, &root);
+        let built = build(&mut loader, &inputs, &root);
         let mut defs = Defs::default();
         let ctx = ScopeCtx {
             frozen: &|_, _| None,

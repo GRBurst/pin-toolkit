@@ -1,10 +1,10 @@
 //! Header and include entries (V §6.1 Header, Local includes; D300, D317).
 
-use pin_core::files::ProjectFiles;
 use pin_core::origin::Skip;
 use pin_core::report::ReasonClass;
 use pin_core::yaml::{Doc, Tree};
 
+use super::load::Loader;
 use super::value::{Map, Value};
 use crate::vars::{Computed, Tok, include_var, lex, unsupported_text};
 
@@ -215,25 +215,25 @@ fn expand(path: &str, computed: &Computed) -> Result<String, Cause> {
 /// an explicit self-include stays, and the DFS reports its cycle.
 pub(crate) fn local_targets(
     path: &str,
-    files: &dyn ProjectFiles,
+    loader: &mut Loader,
     computed: &Computed,
     includer: Option<&str>,
 ) -> Result<Vec<String>, Cause> {
-    glob_targets(&expand(path, computed)?, files, includer)
+    glob_targets(&expand(path, computed)?, loader, includer)
 }
 
 /// The repository files a path names, taken literally (no expansion): normalised,
 /// and globbed when it has a `*`. A glob drops `includer` (M3, [G8]).
 pub(crate) fn glob_targets(
     path: &str,
-    files: &dyn ProjectFiles,
+    loader: &mut Loader,
     includer: Option<&str>,
 ) -> Result<Vec<String>, Cause> {
     let rel = normalize(path)?;
     if !rel.contains('*') {
         return Ok(vec![rel]);
     }
-    let mut hits = files.glob(&rel);
+    let mut hits = loader.glob(&rel).rels.clone();
     if hits.is_empty() {
         return Err(Cause::NoMatch);
     }
@@ -410,7 +410,7 @@ mod tests {
     }
 
     fn targets(path: &str, files: &MemFiles, computed: &Computed) -> Result<Vec<String>, Cause> {
-        local_targets(path, files, computed, None)
+        local_targets(path, &mut Loader::new(files), computed, None)
     }
 
     #[test]
@@ -466,7 +466,7 @@ mod tests {
     fn glob_targets_no_expansion() {
         let files = MemFiles::new().repo("ci/p/a.yml", "");
         assert_eq!(
-            glob_targets("ci/$X/*.yml", &files, None),
+            glob_targets("ci/$X/*.yml", &mut Loader::new(&files), None),
             Err(Cause::NoMatch)
         );
         // Guard: `local_targets` still expands first.
@@ -501,14 +501,24 @@ mod tests {
         let files = MemFiles::new()
             .repo("ci/all.yml", "")
             .repo("ci/build.yml", "");
-        let got = local_targets("ci/*.yml", &files, &Computed::new(), Some("ci/all.yml"));
+        let got = local_targets(
+            "ci/*.yml",
+            &mut Loader::new(&files),
+            &Computed::new(),
+            Some("ci/all.yml"),
+        );
         assert_eq!(got, Ok(vec!["ci/build.yml".into()]));
     }
 
     #[test]
     fn explicit_self_include_is_cycle() {
         let files = MemFiles::new().repo("ci/all.yml", "");
-        let got = local_targets("ci/all.yml", &files, &Computed::new(), Some("ci/all.yml"));
+        let got = local_targets(
+            "ci/all.yml",
+            &mut Loader::new(&files),
+            &Computed::new(),
+            Some("ci/all.yml"),
+        );
         assert_eq!(
             got,
             Ok(vec!["ci/all.yml".into()]),

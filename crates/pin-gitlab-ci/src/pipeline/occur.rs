@@ -674,7 +674,7 @@ mod tests {
             image_paths: ImagePaths::parse_all(image_paths.iter().copied()).unwrap(),
             ..Inputs::default()
         };
-        let built = build(&mut loader, &files, &inputs, &root);
+        let built = build(&mut loader, &inputs, &root);
         let explicit = built
             .models
             .iter()
