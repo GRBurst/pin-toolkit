@@ -167,7 +167,6 @@ pub enum NoMatch {
     #[default]
     Strict,
     /// As GitLab: the include adds nothing and the pipeline stays complete.
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
     GitLab,
 }
 

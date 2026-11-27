@@ -15,7 +15,7 @@ use pin_core::yaml::{ScanOpts, scan};
 
 use crate::discover::{ComponentParts, PinTarget, discover_with, parse_component_ref};
 use crate::pipeline::entries::duplicate_entries;
-use crate::pipeline::{Inputs, Target, budget, evaluate_within, over};
+use crate::pipeline::{Inputs, NoMatch, Target, budget, evaluate_within, over};
 use crate::predefined::{self, Facts};
 use crate::{COMPONENT, INCLUDE, target_kind};
 
@@ -203,7 +203,7 @@ pub(crate) fn project(
     env: &ProjectEnv,
     sel: &Selection,
 ) -> Project<PinTarget> {
-    project_within(files, env, sel, budget::MAX_UNITS)
+    project_within(files, env, sel, env.units.unwrap_or(budget::MAX_UNITS))
 }
 
 /// `project` within `cap` units of work (M2, T43).
@@ -227,11 +227,12 @@ fn project_within(
         let nodes = text.and_then(|t| scan(t, ScanOpts::default()).ok());
         dups.extend((duplicate_entries(&nodes.unwrap_or_default()).into_iter()).map(|r| (file, r)));
     }
-    let p = block_duplicates(join(ev.project, &targets), &targets, &dups);
-    match ev.over {
-        true => claim_over(p, files, sel),
-        false => p,
+    let mut p = block_duplicates(join(ev.project, &targets), &targets, &dups);
+    if ev.over {
+        p = claim_over(p, files, sel);
     }
+    enforce_claims(&mut p, &targets, files);
+    p
 }
 
 /// D373 amended (M2, T43): past the budget the pipelines not reached gave no
@@ -252,19 +253,54 @@ fn claim_over(
             if !p.claimed.insert((f.id, t.start())) {
                 continue;
             }
-            let span = t.start()..t.end();
-            let at = Site::new(f.id, text, t.line(), span, t.value(), t.comment_ok());
-            p.uses.push(Use {
-                kind: target_kind(&t),
-                at,
-                context: String::new(),
-                value: Err(over()),
-                explicit: false,
-                target: t,
-            });
+            p.uses.push(unmodelled_use(f.id, text, t, over()));
         }
     }
     p
+}
+
+/// The use of a `$` target the model did not reach, failed with `failure`.
+fn unmodelled_use(file: FileId, text: &str, t: PinTarget, failure: Failed) -> Use<PinTarget> {
+    let span = t.start()..t.end();
+    let at = Site::new(file, text, t.line(), span, t.value(), t.comment_ok());
+    Use {
+        kind: target_kind(&t),
+        at,
+        context: String::new(),
+        value: Err(failure),
+        explicit: false,
+        target: t,
+    }
+}
+
+/// The reason of a `$` target that no pipeline reached (D386): the model has a
+/// gap, so the site is claimed and nothing writes it.
+const NOT_MODELLED: &str = "internal: reference not modelled";
+
+/// The claim invariant at run time (D386): every `$` target of a modelled file
+/// that no use claimed becomes a claimed use that fails, so no per-file pin
+/// guesses at a variable. The cut-offs of `claim_over` are claimed by then.
+fn enforce_claims(
+    p: &mut Project<PinTarget>,
+    targets: &BTreeMap<FileId, Vec<PinTarget>>,
+    files: &dyn ProjectFiles,
+) {
+    for (file, found) in targets {
+        let Some(text) = files.file(*file).and_then(|f| f.text.as_ref().ok()) else {
+            continue;
+        };
+        for t in found.iter().filter(|t| templated(t)) {
+            if p.claimed.insert((*file, t.start())) {
+                let reason = Skip::new(ReasonClass::Error, NOT_MODELLED);
+                let failure = Failed {
+                    reason,
+                    defs: BTreeSet::new(),
+                    as_seen: None,
+                };
+                p.uses.push(unmodelled_use(*file, text, t.clone(), failure));
+            }
+        }
+    }
 }
 
 /// A target the model claims (D376): a `$` in its value, or in an include's
@@ -339,6 +375,11 @@ pub(crate) fn facts_of(env: &ProjectEnv) -> Facts {
 pub(crate) fn inputs_of(env: &ProjectEnv, sel: &Selection) -> Inputs {
     Inputs {
         image_paths: sel.image_paths.clone(),
+        no_match: if sel.strict {
+            NoMatch::Strict
+        } else {
+            NoMatch::GitLab
+        },
         ..Inputs::new(predefined::computed(&facts_of(env)))
     }
 }
@@ -727,6 +768,95 @@ mod tests {
         let p = project_within(&files, &env(), &sel, 15_000);
         let id = files.get("zz-custom.yml").expect("zz-custom.yml").id;
         assert!(p.claimed.iter().any(|(file, _)| *file == id));
+    }
+
+    fn selection_strict(strict: bool) -> Selection {
+        Selection {
+            strict,
+            ..Selection::from(KindSet::defaults(&KINDS))
+        }
+    }
+
+    fn dollar_image_use(p: &Project<PinTarget>) -> &Use<PinTarget> {
+        let at = |u: &&Use<PinTarget>| u.target.value().contains("$TAG");
+        p.uses.iter().find(at).expect("the $TAG image use")
+    }
+
+    #[test]
+    fn lenient_selection_includes_nothing_for_no_match() {
+        // D348: GitLab includes nothing for a glob without a match.
+        let text = "include: 'ci/*.yml'\nvariables:\n  TAG: '1'\njob:\n  image: reg.example.com/app:$TAG\n";
+        let files = MemFiles::new().run(".gitlab-ci.yml", text);
+        let lenient = project(&files, &env(), &selection_strict(false));
+        assert!(dollar_image_use(&lenient).value.is_ok());
+        let strict = project(&files, &env(), &selection_strict(true));
+        let err = dollar_image_use(&strict).value.as_ref().unwrap_err();
+        assert!(err.reason.text.contains("no file matches"), "{err:?}");
+    }
+
+    #[test]
+    fn units_from_env_cap_the_model() {
+        let files = over_budget_roots();
+        let sel = Selection::from(KindSet::defaults(&KINDS));
+        let capped = ProjectEnv {
+            units: Some(1),
+            ..env()
+        };
+        assert!(project(&files, &capped, &sel).exceeded);
+        assert!(!project(&files, &env(), &sel).exceeded);
+    }
+
+    /// One run file of `text` with its discovered targets, for `enforce_claims`.
+    fn claim_case(text: &str) -> (MemFiles, FileId, BTreeMap<FileId, Vec<PinTarget>>) {
+        let files = MemFiles::new().run(".gitlab-ci.yml", text);
+        let id = files.run_files()[0].id;
+        let targets = BTreeMap::from([(id, discover(text).unwrap())]);
+        (files, id, targets)
+    }
+
+    #[test]
+    fn unclaimed_dollar_target_becomes_internal_use() {
+        let (files, id, targets) = claim_case("job:\n  image: $A:1\n");
+        let mut p = Project::default();
+        enforce_claims(&mut p, &targets, &files);
+        let start = targets[&id][0].start();
+        assert_eq!(p.claimed, BTreeSet::from([(id, start)]));
+        let [u] = &p.uses[..] else {
+            panic!("one use: {:?}", p.uses);
+        };
+        assert_eq!((u.at.file, u.at.span.start, u.kind), (id, start, IMAGE));
+        let f = u.value.as_ref().unwrap_err();
+        assert_eq!(f.reason.text, "internal: reference not modelled");
+        assert!(f.defs.is_empty() && f.as_seen.is_none());
+    }
+
+    /// Guard (green at RED): a claimed `$` target and a literal one add no use.
+    #[test]
+    fn claimed_and_literal_targets_add_no_use() {
+        let (files, id, targets) = claim_case("a:\n  image: $A:1\nb:\n  image: alpine:3.20\n");
+        let first = targets[&id][0].start();
+        let mut p = Project::default();
+        p.claimed.insert((id, first));
+        enforce_claims(&mut p, &targets, &files);
+        assert!(p.uses.is_empty(), "{:?}", p.uses);
+        assert_eq!(p.claimed, BTreeSet::from([(id, first)]));
+    }
+
+    /// Guard (green at RED): a templated helm chart stays per-file (plan review
+    /// M4; `skipped (templated reference)`).
+    #[test]
+    fn helm_templated_target_stays_per_file() {
+        let text = "job:\n  image: reg.example.com/app:$TAG\n  script:\n    - helm install z oci://ghcr.io/$ORG/charts/app --version 1.0.0\n";
+        let files = MemFiles::new().run(".gitlab-ci.yml", text);
+        let helm = discover(text).unwrap();
+        let helm = helm.iter().find(|t| matches!(t, PinTarget::HelmOci { .. }));
+        let helm = helm.expect("a templated helm target");
+        assert!(helm.value().contains('$'));
+        let p = project(&files, &env(), &Selection::from(KindSet::defaults(&KINDS)));
+        let at = |u: &Use<PinTarget>| u.at.span.start == helm.start();
+        assert!(!p.claimed.iter().any(|(_, s)| *s == helm.start()));
+        assert!(!p.uses.iter().any(at), "no use at the helm site");
+        assert!(p.uses.iter().any(|u| u.target.value().contains("$TAG")));
     }
 
     #[test]
