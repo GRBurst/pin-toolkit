@@ -765,3 +765,39 @@ fn alias_between_definitions_stays_pinned() {
         "{rows:?}"
     );
 }
+
+/// H-2 (T45): `over.yml`, included after `base.yml` when `$X` is set,
+/// replaces a value of `base.yml`; the group at `at` must carry an outcome,
+/// since the replaced value reads its definition when the rule does not match.
+fn assert_override_blocks(main: &str, base: &str, over: &str, at: &str) {
+    let main = format!("{main}include: [base.yml, {{local: over.yml, rules: [{{if: $X}}]}}]\n");
+    let files = run_one(&main).run("base.yml", base).run("over.yml", over);
+    let rows = rows(&files);
+    let site: Vec<_> = (rows.iter()).filter(|(s, _)| s == at).collect();
+    assert!(
+        !site.is_empty() && site.iter().all(|(_, r)| !r.is_empty()),
+        "{rows:?}"
+    );
+}
+
+/// H-2 (T45): the replaced `IMAGE` reads `VERSION`; with `$X` unset, `build`
+/// pulls `app:1.0`, which `VERSION`'s pin (app-arm's digest) would break.
+#[test]
+fn conditional_override_reader_blocks() {
+    let base = "variables: {VERSION: \"1.0\", IMAGE: \"reg.example.com/app:$VERSION\"}\n";
+    let over = "variables: {IMAGE: \"reg.example.com/app-arm:$VERSION\"}\n";
+    assert_override_blocks("build: {image: $IMAGE}\n", base, over, "base.yml:1");
+    // PD: a job variable replaced the same way.
+    let main = "variables: {TAG: \"1.0\"}\n";
+    let base = "b: {variables: {IMG: \"reg.example.com/lib:$TAG\"}, image: $IMG}\n";
+    let over = "b: {variables: {IMG: \"reg.example.com/app:$TAG\"}}\n";
+    assert_override_blocks(main, base, over, ".gitlab-ci.yml:1");
+}
+
+/// H-2 (T45, PE): a replaced script (a sequence) still reads `TAG`.
+#[test]
+fn conditional_override_script_reader_blocks() {
+    let main = "variables: {TAG: \"1.0\"}\na: {image: reg.example.com/app:$TAG}\n";
+    let (base, over) = ("b: {script: [echo $TAG]}\n", "b: {script: [echo hi]}\n");
+    assert_override_blocks(main, base, over, ".gitlab-ci.yml:1");
+}

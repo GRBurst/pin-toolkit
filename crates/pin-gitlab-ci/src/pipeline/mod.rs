@@ -33,7 +33,7 @@ use entries::{EntryUse, entry_uses};
 pub use include::NoMatch;
 use include::{Cause, normalize, render};
 use load::{FileModel, Loader};
-use merge::merge_pipeline;
+use merge::{Shadowed, merge_pipeline};
 use occur::{Child, Scan};
 use roots::{edges, primary_roots};
 use structure::{
@@ -122,8 +122,8 @@ struct Built {
     pipeline_error: Option<Skip>,
     /// Files reached through a `rules:` entry, transitively (D302).
     conditional: BTreeSet<FileId>,
-    /// D379: the value sites a conditional include overrides.
-    shadowed: BTreeMap<(FileId, usize), String>,
+    /// D379: what the conditional includes override.
+    shadowed: Shadowed,
     /// Every file of the pipeline (`p.files`), loaded.
     models: Vec<Rc<FileModel>>,
     /// The names the parent pipelines forward into this one (VD19, D365); set
@@ -362,7 +362,7 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
             kind,
         });
         let mut built = build(&mut loader, files, inputs, &root);
-        for (site, rel) in std::mem::take(&mut built.shadowed) {
+        for (site, rel) in std::mem::take(&mut built.shadowed.sites) {
             shadowed.entry(site).or_insert(rel);
         }
         if kind == RootKind::Child {

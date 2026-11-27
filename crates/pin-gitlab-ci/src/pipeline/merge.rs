@@ -6,6 +6,7 @@ use std::rc::Rc;
 use pin_core::files::ProjectFiles;
 use pin_core::origin::FileId;
 
+use super::budget;
 use super::include::{
     Cause, IncTarget, NoMatch, Unfollowable, glob_targets, includes, local_targets,
 };
@@ -24,8 +25,19 @@ pub(crate) struct Pipeline {
     pub broken: Vec<Unfollowable>,
     /// Files reached through a `rules:` include, transitively (D302).
     pub conditional: BTreeSet<FileId>,
-    /// D379: the value sites a conditional include overrides, with its rel.
-    pub shadowed: BTreeMap<(FileId, usize), String>,
+    /// D379: what the conditional includes override.
+    pub shadowed: Shadowed,
+}
+
+/// D379: what a pipeline's conditional includes override, read whenever the
+/// rule does not match.
+#[derive(Debug, Default)]
+pub(crate) struct Shadowed {
+    /// The replaced scalar sites, with the overriding rel (frozen).
+    pub sites: BTreeMap<(FileId, usize), String>,
+    /// H-2 (T45): each replaced value, with its top-level key and the
+    /// overriding rel; the occurrence scan reads it.
+    pub values: Vec<(String, Value, String)>,
 }
 
 /// The most include occurrences one pipeline may expand (GitLab's limit, [G1]).
@@ -53,7 +65,7 @@ pub(crate) fn merge_pipeline(
             files: vec![root.id],
             broken: Vec::new(),
             conditional: BTreeSet::new(),
-            shadowed: BTreeMap::new(),
+            shadowed: Shadowed::default(),
         },
     };
     walk.out.config = walk.expand(root, false);
@@ -150,7 +162,7 @@ impl Walk<'_, '_> {
                             let sub = Value::Map(Rc::new(sub));
                             if c {
                                 let out = &mut self.out.shadowed;
-                                overridden(&acc, &sub, &rel, out, &mut HashSet::new());
+                                overridden(&acc, &sub, (&rel, None), out, &mut HashSet::new());
                             }
                             acc = deep_merge(&acc, &sub);
                         }
@@ -201,18 +213,19 @@ impl Walk<'_, '_> {
 }
 
 /// D379: the sites of `base`'s values that `over` replaces, a scalar or the
-/// scalars of a replaced map (`NAME: {value: …}`), mapped to `rel`. Only
-/// common keys are walked, each pair of maps once (aliases share maps).
+/// scalars of a replaced map (`NAME: {value: …}`), mapped to `rel`, and every
+/// replaced value under its top-level key `top` (H-2, T45). Only common keys
+/// are walked, each pair of maps once (aliases share maps).
 fn overridden(
     base: &Value,
     over: &Value,
-    rel: &str,
-    out: &mut BTreeMap<(FileId, usize), String>,
+    (rel, top): (&str, Option<&str>),
+    out: &mut Shadowed,
     seen: &mut HashSet<(*const Map, *const Map)>,
 ) {
     let mut put = |s: &Scalar| {
         let key = (s.site.file, s.site.span.start);
-        out.entry(key).or_insert_with(|| rel.to_owned());
+        out.sites.entry(key).or_insert_with(|| rel.to_owned());
     };
     match (base, over) {
         (Value::Map(b), Value::Map(o)) => {
@@ -221,9 +234,10 @@ fn overridden(
             }
             for (k, w) in o.iter() {
                 if let Some(v) = b.get(k) {
-                    overridden(v, w, rel, out, seen);
+                    overridden(v, w, (rel, Some(top.unwrap_or(k))), out, seen);
                 }
             }
+            return;
         }
         (Value::Scalar(s), _) => put(s),
         (Value::Map(b), _) => (b.iter()).for_each(|(_, v)| {
@@ -232,6 +246,10 @@ fn overridden(
             }
         }),
         _ => {}
+    }
+    if budget::spend(1) {
+        let top = top.unwrap_or_default().to_owned();
+        out.values.push((top, base.clone(), rel.to_owned()));
     }
 }
 
@@ -473,7 +491,7 @@ mod tests {
             )
         };
         let want = [at("\"1\""), at("\"2\"")].map(|k| (k, "over.yml".to_string()));
-        assert_eq!(p.shadowed, BTreeMap::from(want));
+        assert_eq!(p.shadowed.sites, BTreeMap::from(want));
     }
 
     #[test]
