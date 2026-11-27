@@ -9,7 +9,8 @@ use std::rc::Rc;
 use pin_core::origin::{DefId, FileId, Occurrence, Site};
 
 use super::Built;
-use super::structure::jobs;
+use super::entries::{EntryUse, entry_uses};
+use super::structure::{KEYWORDS, jobs};
 #[cfg(test)]
 use super::value::steps;
 use super::value::{Map, Scalar, Value};
@@ -91,6 +92,8 @@ enum Pos {
     Image,
     /// `services:` (a list of image positions).
     Services,
+    /// An `include:` value: its target scalars are uses.
+    Include,
 }
 
 /// The names of one subtree under construction.
@@ -130,14 +133,27 @@ impl Acc {
 #[derive(Default)]
 struct Lists {
     memo: HashMap<(*const (), Pos), (Value, Names)>,
+    /// The scalars `entry_uses` takes as targets of an include entry.
+    targets: HashSet<*const Scalar>,
 }
 
 impl Lists {
+    /// The position of the value `child` under `key` of a map at `pos`; `None`
+    /// skips it (a target, or `inputs`, which T23b binds in every scope).
+    fn entry(&self, pos: Pos, key: &str, child: &Value) -> Option<Pos> {
+        let target = matches!(child, Value::Scalar(s) if self.targets.contains(&Rc::as_ptr(s)));
+        match (pos, key) {
+            (Pos::Image, "name") | (Pos::Include, "inputs") => None,
+            (Pos::Include, "component" | "project" | "ref") if target => None,
+            _ => Some(Pos::Plain),
+        }
+    }
+
     fn names(&mut self, v: &Value, pos: Pos, scan: &mut Scan) -> Names {
         let key = match v {
             Value::Scalar(s) => {
                 let mut acc = Acc::default();
-                if pos == Pos::Plain {
+                if matches!(pos, Pos::Plain | Pos::Include) {
                     acc.scalar(s, scan);
                 }
                 return Rc::new(acc.list);
@@ -154,7 +170,7 @@ impl Lists {
         let children: Vec<(Pos, &Value)> = match v {
             Value::Map(m) => m
                 .iter()
-                .filter_map(|(k, c)| Some((entry(pos, k)?, c)))
+                .filter_map(|(k, c)| Some((self.entry(pos, k, c)?, c)))
                 .collect(),
             Value::Seq(xs) => xs.iter().map(|c| (item(pos), c)).collect(),
             _ => Vec::new(),
@@ -168,14 +184,6 @@ impl Lists {
         let names = Rc::new(acc.list);
         self.memo.insert((key, pos), (v.clone(), Rc::clone(&names)));
         names
-    }
-}
-
-/// The position of the value under `key` of a map at `pos`; `None` skips it.
-fn entry(pos: Pos, key: &str) -> Option<Pos> {
-    match (pos, key) {
-        (Pos::Image, "name") => None,
-        _ => Some(Pos::Plain),
     }
 }
 
@@ -197,6 +205,28 @@ pub(super) fn scan(
     out: &mut Scan,
 ) {
     let mut lists = Lists::default();
+    let configs = || built.models.iter().filter_map(|m| m.config.as_ref());
+    for e in configs().flat_map(entry_uses) {
+        match e {
+            EntryUse::Component { s, .. } => lists.targets.insert(Rc::as_ptr(&s)),
+            EntryUse::Project { project, reference } => {
+                lists.targets.insert(Rc::as_ptr(&project))
+                    | lists.targets.insert(Rc::as_ptr(&reference))
+            }
+        };
+    }
+    let global = scope(None);
+    for (key, value) in built.cfg.iter().filter(|(k, v)| read_at_top(k, v)) {
+        let names = lists.names(value, Pos::Plain, out);
+        out.bind(&names, &global, key);
+    }
+    for include in configs().filter_map(|c| match c {
+        Value::Map(m) => m.get("include"),
+        _ => None,
+    }) {
+        let names = lists.names(include, Pos::Include, out);
+        out.bind(&names, &global, "include");
+    }
     for (name, job) in jobs(&built.cfg) {
         let scope = scope(Some(name));
         for (key, value) in job
@@ -206,6 +236,19 @@ pub(super) fn scan(
             let names = lists.names(value, job_pos(job, key), out);
             out.bind(&names, &scope, key);
         }
+    }
+}
+
+/// Whether the top-level `key` is scanned in the global scope (T23a): not a
+/// job, not hidden, not `variables`, `default`, `stages`, a legacy default key
+/// or `include` (their own scans), and not the root `component:` target.
+fn read_at_top(key: &str, value: &Value) -> bool {
+    if key.starts_with('.') {
+        return false;
+    }
+    match KEYWORDS.contains(&key) {
+        true => matches!(key, "workflow" | "spec"),
+        false => !matches!(value, Value::Map(_)) && key != "component",
     }
 }
 
@@ -418,5 +461,38 @@ mod tests {
         let mut out = Scan::default();
         s.scan(&mut out);
         assert_eq!(rows(s, &out), [row("TAG", 1, 8, "script")]);
+    }
+
+    #[test]
+    fn occ_workflow_rules() {
+        let text = "variables:\n  TAG: \"1\"\nworkflow:\n  rules:\n    - if: $TAG == \"x\"\n      variables:\n        V: \"$TAG\"\nbuild:\n  script: [x]\n";
+        assert_eq!(
+            occs(text),
+            [row("TAG", 1, 4, "workflow"), row("TAG", 1, 6, "workflow")]
+        );
+    }
+
+    #[test]
+    fn occ_include_rules() {
+        let text =
+            "variables:\n  X: \"1\"\ninclude:\n  - local: a.yml\n    rules:\n      - if: $X\n";
+        assert_eq!(occs(text), [row("X", 1, 5, "include")]);
+    }
+
+    #[test]
+    fn occ_hidden_top_level_not_scanned() {
+        // guard: in agreement with `occ_hidden_job_not_scanned`.
+        let text = "variables:\n  TAG: \"1\"\n.tpl:\n  script: [echo $TAG]\n.list: [echo $TAG]\n";
+        assert_eq!(occs(text), []);
+    }
+
+    #[test]
+    fn occ_include_entry_targets_skipped() {
+        // guard: the include entries' target positions are uses (rows 37-39).
+        let text = "variables:\n  V: \"1\"\n  P: g\n\
+            component: $CI_SERVER_FQDN/g/p/n@$V\n\
+            include:\n  - project: $P/x\n    ref: $V\n    file: a.yml\n\
+            \x20 - component: $CI_SERVER_FQDN/g/p/n@$V\n";
+        assert_eq!(occs(text), []);
     }
 }
