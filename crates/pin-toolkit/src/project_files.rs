@@ -22,6 +22,9 @@ const CHUNKS: usize = 27;
 pub(crate) struct FsFiles {
     root: PathBuf,
     run: Vec<ProjectFile>,
+    /// Canonical path → run file (computed once, without a read): one
+    /// physical file has one id (D291).
+    run_canon: HashMap<PathBuf, usize>,
     /// The first id of a file read here: after every run file's id.
     base: u32,
     /// rel → arena slot of a file read here.
@@ -31,14 +34,34 @@ pub(crate) struct FsFiles {
 
 impl FsFiles {
     pub(crate) fn new(root: &Path, run: Vec<ProjectFile>) -> io::Result<Self> {
+        let root = root.canonicalize()?;
+        let canon =
+            |(i, f): (usize, &ProjectFile)| Some((root.join(&f.rel).canonicalize().ok()?, i));
+        let run_canon = run.iter().enumerate().filter_map(canon).collect();
         let base = run.iter().map(|f| f.id.0 + 1).max().unwrap_or(0);
         Ok(Self {
-            root: root.canonicalize()?,
+            root,
             run,
+            run_canon,
             base,
             cache: Mutex::default(),
             arena: Arena::default(),
         })
+    }
+
+    /// Whether `inner` (canonical, below the root) lies in `.git` or in a
+    /// nested repository (a directory below the root holding a `.git`
+    /// entry, review M1): GitLab cannot include it, and a runner's
+    /// `.git/config` may hold the job token.
+    fn in_other_repo(&self, inner: &Path) -> bool {
+        let dirs = inner
+            .ancestors()
+            .skip(1)
+            .filter(|d| !d.as_os_str().is_empty());
+        inner.iter().any(|c| c.eq_ignore_ascii_case(".git"))
+            || dirs
+                .map(|d| self.root.join(d).join(".git"))
+                .any(|g| g.symlink_metadata().is_ok())
     }
 }
 
@@ -51,11 +74,24 @@ impl ProjectFiles for FsFiles {
         if let Some(f) = self.run.iter().find(|f| f.rel == rel) {
             return Some(f);
         }
+        let unclean =
+            |seg: &str| matches!(seg, "" | "." | "..") || seg.eq_ignore_ascii_case(".git");
+        if rel.split('/').any(unclean) {
+            return None;
+        }
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(&k) = cache.get(rel) {
             return self.arena.get(k);
         }
-        let text = match std::fs::read_to_string(self.root.join(rel)) {
+        let path = self.root.join(rel).canonicalize().ok()?;
+        let inner = path.strip_prefix(&self.root).ok()?;
+        if let Some(&i) = self.run_canon.get(&path) {
+            return self.run.get(i);
+        }
+        if self.in_other_repo(inner) {
+            return None;
+        }
+        let text = match std::fs::read_to_string(&path) {
             Ok(text) => Ok(Arc::from(text)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
             Err(e) => Err(e.to_string()),
@@ -118,14 +154,15 @@ impl Arena {
 mod tests {
     use super::*;
 
-    /// A fresh `$CARGO_MANIFEST_DIR/.tmp/fs-<name>-<pid>/` holding `.git/`
-    /// (else the ignore walk reads the host repository's `.gitignore`, review
-    /// L11), removed when dropped.
+    /// A project root `root/` holding `.git/` (else the ignore walk reads the
+    /// host repository's `.gitignore`, review L11) in a fresh
+    /// `$CARGO_MANIFEST_DIR/.tmp/fs-<name>-<pid>/`, which holds what lies
+    /// outside the root and is removed when dropped.
     struct Scratch(PathBuf);
 
     impl Drop for Scratch {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
         }
     }
 
@@ -134,8 +171,14 @@ mod tests {
             .join(".tmp")
             .join(format!("fs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(".git")).unwrap();
-        Scratch(dir)
+        std::fs::create_dir_all(dir.join("root/.git")).unwrap();
+        Scratch(dir.join("root"))
+    }
+
+    fn symlink(root: &Path, rel: &str, target: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, p).unwrap();
     }
 
     fn write(root: &Path, rel: &str, text: &str) {
@@ -245,6 +288,96 @@ mod tests {
         }
         assert!(fs.file(FileId(4)).is_none(), "an id never given out");
         assert!(fs.file(FileId(99)).is_none(), "an id never given out");
+    }
+
+    #[test]
+    fn fs_refuses_dotdot() {
+        let s = scratch("refuses-dotdot");
+        write(&s.0, "a.yml", "a");
+        write(&s.0, "ci/c.yml", "c");
+        write(&s.0, "../outside.yml", "secret");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        for rel in ["../outside.yml", "ci/../a.yml", "ci/../../outside.yml"] {
+            assert!(fs.get(rel).is_none(), "{rel}");
+        }
+        for rel in ["./a.yml", "ci/./c.yml", "ci//c.yml", "", "ci/"] {
+            assert!(fs.get(rel).is_none(), "{rel:?}");
+        }
+        assert!(fs.get("ci/c.yml").is_some(), "a clean rel is served");
+    }
+
+    #[test]
+    fn fs_refuses_absolute() {
+        let s = scratch("refuses-absolute");
+        write(&s.0, "a.yml", "a");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let abs = s.0.canonicalize().unwrap().join("a.yml");
+        assert!(fs.get(abs.to_str().unwrap()).is_none(), "{abs:?}");
+        assert!(fs.get("/a.yml").is_none());
+    }
+
+    #[test]
+    fn fs_refuses_symlink_out() {
+        let s = scratch("refuses-symlink-out");
+        write(&s.0, "../outside.yml", "secret");
+        symlink(&s.0, "ci/x.yml", "../../outside.yml");
+        symlink(&s.0, "up", "..");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        assert!(fs.get("ci/x.yml").is_none(), "a file link out of the root");
+        assert!(fs.get("up/outside.yml").is_none(), "a directory link out");
+    }
+
+    #[test]
+    fn fs_allows_symlink_in() {
+        let s = scratch("allows-symlink-in");
+        write(&s.0, "a.yml", "inside\n");
+        symlink(&s.0, "ci/l.yml", "../a.yml");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        let f = fs
+            .get("ci/l.yml")
+            .expect("a link inside the root is served");
+        assert_eq!((text(f), f.rel.as_str()), ("inside\n", "ci/l.yml"));
+    }
+
+    #[test]
+    fn fs_refuses_dot_git() {
+        let s = scratch("refuses-dot-git");
+        write(
+            &s.0,
+            ".git/config",
+            "url = https://gitlab-ci-token:secret@x",
+        );
+        symlink(&s.0, "ci/c.yml", "../.git/config");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        assert!(fs.get(".git/config").is_none(), ".git/config");
+        assert!(fs.get("ci/c.yml").is_none(), "a link into .git");
+    }
+
+    #[test]
+    fn fs_refuses_nested_repo() {
+        let s = scratch("refuses-nested-repo");
+        write(&s.0, "sub/.git/HEAD", "ref: refs/heads/main");
+        write(&s.0, "sub/ci.yml", "x");
+        write(&s.0, "sub/deep/ci.yml", "x");
+        write(&s.0, "wt/.git", "gitdir: ../elsewhere");
+        write(&s.0, "wt/ci.yml", "x");
+        write(&s.0, "ok/ci.yml", "x");
+        let fs = FsFiles::new(&s.0, Vec::new()).unwrap();
+        for rel in ["sub/ci.yml", "sub/deep/ci.yml", "wt/ci.yml"] {
+            assert!(fs.get(rel).is_none(), "{rel} is in a nested repository");
+        }
+        assert!(fs.get("ok/ci.yml").is_some(), "a plain directory");
+    }
+
+    #[test]
+    fn fs_symlink_to_run_file_is_run_file() {
+        let s = scratch("symlink-to-run-file");
+        write(&s.0, "a.yml", "on disk\n");
+        symlink(&s.0, "alias.yml", "a.yml");
+        let fs = FsFiles::new(&s.0, vec![run_file(0, "a.yml", "planned\n")]).unwrap();
+        let f = fs.get("alias.yml").expect("the alias is served");
+        assert!(std::ptr::eq(f, &fs.run_files()[0]), "{f:?}");
+        assert!(f.in_run);
     }
 
     #[test]
