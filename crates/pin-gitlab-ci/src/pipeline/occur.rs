@@ -25,9 +25,19 @@ pub(super) enum Child {
     Downstream(String),
 }
 
+/// The steps one project's scan may take (D366 B2); reaching it stops the scan
+/// and `close` blocks every definition.
+const MAX_OCC_STEPS: usize = 2_000_000;
+
+/// The `what` of the occurrences that `close` adds when the scan was cut.
+const STOPPED: &str = "the occurrence scan stopped at its limit";
+
 /// What the occurrence scan found so far (§F.9).
-#[derive(Default)]
 pub(super) struct Scan {
+    /// The cap of `steps`; a field so that tests can lower it.
+    cap: usize,
+    /// The scan reached `cap` and stopped.
+    cut: bool,
     occ: Vec<Occurrence>,
     /// F → the definitions its value reads, in every scope F is bound in
     /// (B3; fallbacks included, D377).
@@ -38,12 +48,37 @@ pub(super) struct Scan {
     steps: usize,
 }
 
+impl Default for Scan {
+    fn default() -> Self {
+        Self {
+            cap: MAX_OCC_STEPS,
+            cut: false,
+            occ: Vec::new(),
+            reads: BTreeMap::new(),
+            seen: HashSet::new(),
+            steps: 0,
+        }
+    }
+}
+
 impl Scan {
-    /// One unit of work: a test-budget tick and a step of the cap (D366).
-    fn tick(&mut self) {
+    /// A scan that stops after `cap` steps.
+    #[cfg(test)]
+    fn with_cap(cap: usize) -> Self {
+        Self {
+            cap,
+            ..Self::default()
+        }
+    }
+
+    /// One unit of work: a test-budget tick and a step of the cap (D366);
+    /// `false` once the cap is reached, and the caller stops.
+    fn tick(&mut self) -> bool {
         #[cfg(test)]
         steps::tick();
         self.steps += 1;
+        self.cut |= self.steps >= self.cap;
+        !self.cut
     }
 
     /// One occurrence of `def` at `at`, once per `(def, site, what)`.
@@ -63,10 +98,14 @@ impl Scan {
             _ => None,
         });
         for f in bound.chain(scope.fallback.values().copied()) {
-            self.tick();
+            if !self.tick() {
+                return;
+            }
             for tok in lex(&defs.value(f).value, true) {
                 if let Tok::Var { name, .. } = tok {
-                    self.tick();
+                    if !self.tick() {
+                        return;
+                    }
                     if let Some(d) = read_by(scope, &defs.value(f).value[name]) {
                         self.reads.entry(f).or_default().insert(d);
                     }
@@ -79,7 +118,9 @@ impl Scan {
     /// it reads (B2: one step per name).
     fn bind(&mut self, names: &[Read], scope: &Scope, what: &str) {
         for r in names {
-            self.tick();
+            if !self.tick() {
+                return;
+            }
             if let Some(d) = read_by(scope, &r.name) {
                 self.emit(d, &r.at, what);
             }
@@ -137,7 +178,9 @@ impl Acc {
 
     /// A scalar's `$NAME`, `${NAME}` and `%NAME%` (B1).
     fn scalar(&mut self, s: &Scalar, scan: &mut Scan) {
-        scan.tick();
+        if !scan.tick() {
+            return;
+        }
         for tok in lex(&s.value, true) {
             if let Tok::Var { name, .. } = tok {
                 let name: Rc<str> = s.value[name].into();
@@ -197,7 +240,9 @@ impl<'a> Lists<'a> {
         if let Some((_, hit)) = self.memo.get(&(key, pos)) {
             return Rc::clone(hit);
         }
-        scan.tick();
+        if !scan.tick() {
+            return Names::default();
+        }
         let mut acc = Acc::default();
         let children: Vec<(Pos, &Value)> = match v {
             Value::Map(m) => m
@@ -209,7 +254,9 @@ impl<'a> Lists<'a> {
         };
         for (p, c) in children {
             for r in self.names(c, p, scan).iter() {
-                scan.tick();
+                if !scan.tick() {
+                    return Names::default();
+                }
                 acc.push(r);
             }
         }
@@ -272,6 +319,9 @@ pub(super) fn scan(
     let shared = Shared::new(built, &configs, &mut lists, out);
     shared.bind(&global, None, out);
     for (name, job) in jobs(&built.cfg) {
+        if out.cut {
+            return;
+        }
         let scope = scope(Some(name), out);
         for (key, names) in listed(job, &mut lists, out) {
             out.bind(&names, &scope, &key);
@@ -398,6 +448,9 @@ pub(super) fn forwarding(
         let Some(trigger @ (Value::Map(_) | Value::Scalar(_))) = job.get("trigger") else {
             continue;
         };
+        if out.cut {
+            return;
+        }
         if !forwards(trigger) {
             continue;
         }
@@ -427,7 +480,9 @@ pub(super) fn forwarding(
             }
         };
         for forwarded in scope.vars.keys() {
-            out.tick();
+            if !out.tick() {
+                return;
+            }
             if let Some(d) = read_by(&scope, forwarded) {
                 out.emit(d, &at, &what);
             }
@@ -449,7 +504,9 @@ fn forwards(trigger: &Value) -> bool {
 
 /// The site of the first non-null scalar of a value (each node once).
 fn first_scalar(v: &Value, seen: &mut HashSet<*const ()>, out: &mut Scan) -> Option<Site> {
-    out.tick();
+    if !out.tick() {
+        return None;
+    }
     match v {
         Value::Scalar(s) if !s.null => Some(s.site.clone()),
         Value::Map(m) if seen.insert(Rc::as_ptr(m) as *const ()) => {
@@ -466,6 +523,19 @@ fn first_scalar(v: &Value, seen: &mut HashSet<*const ()>, out: &mut Scan) -> Opt
 /// a definition read outside a pulled reference, or read by nothing, is a
 /// reader of the definitions its value reads.
 pub(super) fn close(uses: &[Use<Target>], scan: Scan, defs: &[Definition]) -> Vec<Occurrence> {
+    if scan.cut {
+        // Fail-safe (D366): no definition is written when the scan is partial.
+        let stopped = |d: &Definition| Occurrence {
+            def: d.id,
+            at: d.at.clone(),
+            what: STOPPED.to_string(),
+        };
+        return scan
+            .occ
+            .into_iter()
+            .chain(defs.iter().map(stopped))
+            .collect();
+    }
     let target: BTreeSet<DefId> = uses
         .iter()
         .flat_map(|u| match &u.value {
@@ -1051,5 +1121,61 @@ mod tests {
         let down = |_: &Map, _: &Scope| Child::Downstream("g".to_string());
         let lines: Vec<usize> = forwarded(text, &down).iter().map(|r| r.2).collect();
         assert_eq!(lines, [3, 5]);
+    }
+
+    /// The definitions (name, line) that have a fail-safe occurrence, and the
+    /// number of occurrences with another text.
+    fn failsafe(text: &str, cap: usize) -> (Vec<(String, usize)>, usize) {
+        let s = setup(text);
+        let mut out = Scan::with_cap(cap);
+        s.scan(&mut out);
+        let Setup { defs, project, .. } = s;
+        let list = defs.into_list();
+        let rows = rows_in(&list, &close(&project.uses, out, &list));
+        let stopped = rows.iter().filter(|r| r.3 == STOPPED);
+        let defs = stopped.map(|r| (r.0.clone(), r.1)).collect();
+        (defs, rows.iter().filter(|r| r.3 != STOPPED).count())
+    }
+
+    #[test]
+    fn occ_cap_blocks_every_definition() {
+        // D366 B2: past the cap nothing is written: every definition has an
+        // occurrence at its own site.
+        let names: String = (0..20).map(|i| format!(" $A{}", i % 3)).collect();
+        let text =
+            format!("variables:\n  A0: x\n  A1: x\n  A2: x\nbuild:\n  script: [echo{names}]\n");
+        let want = vec![
+            ("A0".to_string(), 1),
+            ("A1".to_string(), 2),
+            ("A2".to_string(), 3),
+        ];
+        assert_eq!(failsafe(&text, 10).0, want);
+        // guard: under the cap the scan is exact (no fail-safe occurrence).
+        assert_eq!(failsafe(&text, 1_000).0, []);
+    }
+
+    #[test]
+    fn occ_cap_counts_reads() {
+        // B3: 20 definitions reading each other and no scalar read reach the
+        // cap through their reads alone.
+        let chain: String = (1..20)
+            .map(|i| format!("  D{i}: \"$D{}\"\n", i - 1))
+            .collect();
+        let text = format!("variables:\n  D0: x\n{chain}");
+        let (stopped, other) = failsafe(&text, 10);
+        assert_eq!((stopped.len(), other), (20, 0));
+    }
+
+    #[test]
+    fn occ_jobs_times_lists_linear() {
+        // B2: 200 jobs share one anchored `script:` list of 50 names: the list
+        // is built once, each job binds its entries (one step each).
+        let list: String = (0..50).map(|i| format!("  - echo $N{i}\n")).collect();
+        let jobs: String = (0..200).map(|i| format!("j{i}:\n  script: *s\n")).collect();
+        let s = setup(&format!(".s: &s\n{list}{jobs}"));
+        steps::budget(200 * 50 + 1_000);
+        let mut out = Scan::default();
+        s.scan(&mut out);
+        assert!(out.occ.is_empty());
     }
 }
