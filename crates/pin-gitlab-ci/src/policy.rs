@@ -427,17 +427,6 @@ fn component_gate(ctx: &Ctx, parts: &ComponentParts, d: &Decision) -> Option<Ski
     templated.then(|| Skip::new(ReasonClass::Policy, "templated reference"))
 }
 
-/// A plan without edits: `status` with `reason`.
-pub(crate) fn declined(status: Status, reason: impl Into<Option<Skip>>) -> Plan {
-    Plan {
-        status,
-        reason: reason.into(),
-        edits: Vec::new(),
-        comment: None,
-        notice: Notice::Plain,
-    }
-}
-
 /// The plan that writes `sha` over `range` of the composed value and records
 /// `version` after the scalar; `note` = a moved tag's reason and notice.
 fn pin_plan(
@@ -470,14 +459,14 @@ fn pin_plan(
 /// reads it).
 pub(crate) async fn component_plan(ctx: &Ctx, parts: &ComponentParts, d: &Decision) -> Plan {
     if let Some(skip) = component_gate(ctx, parts, d) {
-        return declined(Status::Skipped, skip);
+        return Plan::skipped(skip);
     }
     if is_commit_sha(&parts.version) {
-        return declined(Status::Ok, None);
+        return Plan::new(Status::Ok);
     }
     if is_catalog_managed(&parts.version) {
         let skip = Skip::new(ReasonClass::Policy, "catalog-managed version");
-        return declined(Status::Skipped, skip);
+        return Plan::skipped(skip);
     }
     let cur = Current {
         version: &parts.version,
@@ -504,9 +493,9 @@ pub(crate) async fn component_plan(ctx: &Ctx, parts: &ComponentParts, d: &Decisi
 /// (`version`, or the tag an update moves to).
 fn ref_outcome(decided: Result<RefDecision, Skip>, range: Range<usize>, version: &str) -> Plan {
     match decided {
-        Err(e) => declined(Status::Unresolved, e),
-        Ok(RefDecision::Current) => declined(Status::Ok, None),
-        Ok(RefDecision::Skip(s)) => declined(Status::Skipped, s),
+        Err(e) => Plan::unresolved(e),
+        Ok(RefDecision::Current) => Plan::new(Status::Ok),
+        Ok(RefDecision::Skip(s)) => Plan::skipped(s),
         Ok(RefDecision::Pin { sha, note }) => pin_plan(Status::Pinned, range, sha, version, note),
         Ok(RefDecision::Update {
             version: tag,
@@ -563,14 +552,14 @@ pub(crate) async fn include_plan(
     d: &Decision,
 ) -> Plan {
     if d.style == Style::Off {
-        return declined(Status::Skipped, Skip::new(ReasonClass::Off, off_reason(d)));
+        return Plan::skipped(Skip::new(ReasonClass::Off, off_reason(d)));
     }
     if is_commit_sha(reference) {
-        return declined(Status::Ok, None);
+        return Plan::new(Status::Ok);
     }
     if reference.contains('$') {
         let skip = Skip::new(ReasonClass::Policy, "templated reference");
-        return declined(Status::Skipped, skip);
+        return Plan::skipped(skip);
     }
     let cur = Current {
         version: reference,

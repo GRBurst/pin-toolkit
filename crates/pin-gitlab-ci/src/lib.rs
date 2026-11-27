@@ -20,7 +20,7 @@ use pin_core::plugin::{
     Finding, KindSet, KindSpec, Plugin, PluginMeta, ProjectEnv, ScanError, Selection, Source,
 };
 use pin_core::policy::{Decision, Location};
-use pin_core::report::{ReasonClass, Skip, Status};
+use pin_core::report::{ReasonClass, Skip};
 use pin_core::run::Ctx;
 
 /// The plugin id (the `what` of its rules, P §8.4).
@@ -198,7 +198,7 @@ const NO_VALUE: &str = "internal: the use has no composed value";
 
 /// A plan that decides nothing: `unresolved (<text>)`, an `error`-class reason.
 fn unresolved(text: &str) -> Plan {
-    policy::declined(Status::Unresolved, Skip::new(ReasonClass::Error, text))
+    Plan::unresolved(Skip::new(ReasonClass::Error, text))
 }
 
 /// The kind id of a discovered target.

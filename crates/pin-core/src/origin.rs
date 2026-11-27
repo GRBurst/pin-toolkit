@@ -195,6 +195,36 @@ pub struct Plan {
     pub notice: Notice,
 }
 
+impl Plan {
+    /// `status` with no reason, edit or comment.
+    pub fn new(status: Status) -> Plan {
+        Plan {
+            status,
+            reason: None,
+            edits: Vec::new(),
+            comment: None,
+            notice: Notice::Plain,
+        }
+    }
+
+    /// `skipped (<reason>)`: a class constructor like `Finding::skipped`
+    /// (D217, D238), so the class travels with the text.
+    pub fn skipped(s: Skip) -> Plan {
+        Plan {
+            reason: Some(s),
+            ..Plan::new(Status::Skipped)
+        }
+    }
+
+    /// `unresolved (<reason>)`, the same for an error (D217, D238).
+    pub fn unresolved(s: Skip) -> Plan {
+        Plan {
+            reason: Some(s),
+            ..Plan::new(Status::Unresolved)
+        }
+    }
+}
+
 /// A replacement of `range` of the decoded value with `with`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextEdit {

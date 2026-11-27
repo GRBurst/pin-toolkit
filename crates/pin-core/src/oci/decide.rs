@@ -289,7 +289,7 @@ pub async fn pin_inline_image(
 pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -> Plan {
     let len = composed.len();
     match decide_image(ctx, r, d).await {
-        Ok(ImageDecision::Current) => plan(Status::Ok),
+        Ok(ImageDecision::Current) => Plan::new(Status::Ok),
         Ok(ImageDecision::Pin { digest }) => edited(Status::Pinned, len..len, format!("@{digest}")),
         Ok(ImageDecision::Repin {
             digest,
@@ -307,8 +307,8 @@ pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -
             Some(at) => edited(Status::Updated, at..len, format!("{tag}@{digest}")),
             None => internal(NO_TAG),
         },
-        Ok(ImageDecision::Skip(s)) => declined(Status::Skipped, s),
-        Err(s) => declined(Status::Unresolved, s),
+        Ok(ImageDecision::Skip(s)) => Plan::skipped(s),
+        Err(s) => Plan::unresolved(s),
     }
 }
 
@@ -317,33 +317,15 @@ pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -
 const NO_SEPARATOR: &str = "internal: no digest separator in the value";
 const NO_TAG: &str = "internal: no tag in the value";
 
-/// A plan with no edit, reason or comment.
-fn plan(status: Status) -> Plan {
-    Plan {
-        status,
-        reason: None,
-        edits: Vec::new(),
-        comment: None,
-        notice: Notice::Plain,
-    }
-}
-
 fn edited(status: Status, range: Range<usize>, with: String) -> Plan {
     Plan {
         edits: vec![TextEdit { range, with }],
-        ..plan(status)
-    }
-}
-
-fn declined(status: Status, s: Skip) -> Plan {
-    Plan {
-        reason: Some(s),
-        ..plan(status)
+        ..Plan::new(status)
     }
 }
 
 fn internal(text: &str) -> Plan {
-    declined(Status::Unresolved, Skip::new(ReasonClass::Error, text))
+    Plan::unresolved(Skip::new(ReasonClass::Error, text))
 }
 
 /// Where the tag starts: after the last `:` that follows the last `/`.
@@ -361,7 +343,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::oci::RegistryClient;
+    use crate::oci::registry::RegistryClient;
     use crate::policy::{BaseSettings, Policy};
     use crate::run::{ResolverEnv, UpdatePolicy};
 

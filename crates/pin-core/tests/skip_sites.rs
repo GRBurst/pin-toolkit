@@ -121,7 +121,7 @@ fn status_mentions_are_the_known_ones() {
     assert_eq!(got, KNOWN_MENTIONS, "{got:#?}");
 }
 
-const KNOWN_MENTIONS: [(&str, &str); 15] = [
+const KNOWN_MENTIONS: [(&str, &str); 17] = [
     // read: the summary counts
     (
         "crates/pin-core/src/diag.rs",
@@ -136,6 +136,16 @@ const KNOWN_MENTIONS: [(&str, &str); 15] = [
     (
         "crates/pin-core/src/oci/decide.rs",
         r#"status: Status::Unresolved,"#,
+    ),
+    // Plan::skipped
+    (
+        "crates/pin-core/src/origin.rs",
+        r#"..Plan::new(Status::Skipped)"#,
+    ),
+    // Plan::unresolved
+    (
+        "crates/pin-core/src/origin.rs",
+        r#"..Plan::new(Status::Unresolved)"#,
     ),
     // Finding::skipped
     (
