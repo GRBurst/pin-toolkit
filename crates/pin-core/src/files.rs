@@ -287,6 +287,14 @@ mod tests {
         assert!(m.get("a.yml").is_some());
     }
 
+    /// E3a: the `..` refusal is `get`'s, not the entries': a stored `..` rel
+    /// is not served either.
+    #[test]
+    fn mem_get_refuses_stored_dotdot() {
+        let m = MemFiles::new().repo("../a.yml", "x");
+        assert!(m.get("../a.yml").is_none());
+    }
+
     #[test]
     fn mem_run_files_only_walked() {
         let m = MemFiles::new()

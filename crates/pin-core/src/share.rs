@@ -962,6 +962,23 @@ mod tests {
         );
     }
 
+    /// E10: all-off needs every use off; one use still on keeps the group out
+    /// of the all-off outcome.
+    #[test]
+    fn mixed_off_group_is_not_all_off() {
+        let (mut f, d) = tag_fx();
+        let a = tag_use(&mut f, d, 10, "app:");
+        tag_use(&mut f, d, 20, "lib:");
+        f.seen[a].off = Some("pin.rules[0] in repo".to_string());
+        assert!(
+            !outcome_texts(&f)
+                .iter()
+                .any(|t| t.starts_with("pinning off")),
+            "{:?}",
+            outcome_texts(&f)
+        );
+    }
+
     #[test]
     fn all_off_rule_of_first_use() {
         let (mut f, d) = tag_fx();

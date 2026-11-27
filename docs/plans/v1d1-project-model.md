@@ -508,14 +508,14 @@ Everything else is placed in `docs/plans/v1d-outline.md` §2–§5 (V1d-2, V1d-3
 |---|---|---|---|
 | E1 | Plugin defaults | `project_default_is_none` … (T2) | default `Some` |
 | E2 | Row var keys (group row, resolve-anyway row) | `var_keys_serialize`, `var_keys_resolved_anyway_only`, `var_none_serializes_nothing` (T3) | no `flatten`; `variable` not skipped when `None` |
-| E3 | ProjectFiles contract, `file(id)` | `mem_files_contract` (T4), `overlay_files_contract` (T8), `fs_files_contract` (T21) | `..` accepted; `.gitignore` bypass |
+| E3 | ProjectFiles contract, `file(id)` | `mem_files_contract` (T4), `mem_get_refuses_stored_dotdot` (T44), `overlay_files_contract` (T8), `fs_files_contract` (T21) | `..` accepted; `.gitignore` bypass |
 | E4 | splice_end (block scalars refused) | `splice_end_*`, property `splice_end_appends` (T5, T6) | no escape check; block scalars accepted |
 | E5 | recorded_tag (S62 input) | `recorded_tag_*` (T7) | first of two words |
 | E6 | Overlay | `overlay_*` (T8) | base served for edited rel |
 | E7 | groups, class (D283) | `groups_by_tail_site`, `group_class_strongest` (T9) | class of first use |
 | E8 | computed/frozen marks (row 34) | `computed_tail_*`, `frozen_tail_marked` (T10) | computed keyed at use site |
 | E9 | rule 1 (S4, row 16) | `rule1_*` (T11) | text instead of artifact |
-| E10 | all-off (S16, row 66) | `all_off_only_outcome` (T12) | Off after rule 1 |
+| E10 | all-off (S16, row 66) | `all_off_only_outcome` (T12), `mixed_off_group_is_not_all_off` (T44) | Off after rule 1 (`any` for `all`) |
 | E11 | rule 2, VD11, mixed off (S5, S35, rows 17, 18, 49, 65) | `rule2_*` (T13) | vector order |
 | E12 | rule 2b (S20, row 55) | `rule2b_*` (T14) | failed uses in rule 1 |
 | E13 | rule 4 (row 35b) | `rule4_*` (T15) | text compare |
@@ -539,15 +539,15 @@ Everything else is placed in `docs/plans/v1d-outline.md` §2–§5 (V1d-2, V1d-3
 | E31 | D348 | `no_match_*` (T30) | exact local dropped |
 | E32 | N5 | `typed_ref_skipped` (T31) | zero trimming |
 | E33 | fallback definitions (D377) | `conditional_use_blocks_fallback_def`, `matrix_use_blocks_fallback_def`, `workflow_rules_fallback` (T32a) | fallback dropped in `expand` |
-| E34 | row 44 child, M4 (`trigger_cycle_still_evaluated` `own` changed) | `row44_*`, `forwarded_off` (T32b) | bindings below job vars |
+| E34 | row 44 child, M4 (`trigger_cycle_still_evaluated` `own` changed) | `row44_*`, `forwarded_off` (T32b), `forwarded_name_overlays_globals` (T44) | bindings below job vars; forwarded not overlaid on globals |
 | E35 | L3/L4 | `trigger_child_*`, `l4_*` (T33a), `l3_*` (T33b) | literal path kept; composition in the main loop only |
 | E36 | checkpoint N | `n_*` (T34) | KEYWORDS skip back |
 | E37 | facts/inputs (D319, D334, D339) | `facts_*`, `inputs_*` (T35) | hosts sorted |
-| E38 | parse (VD63, `@` in a ref) | `parse_*` (T36a) | include host from `gitlab_hosts[0]`; split at a textual `@` |
+| E38 | parse (VD63, `@` in a ref) | `parse_*` (T36a), `parse_include_ref_splits_at_first_computed_at` (T44) | include host from `gitlab_hosts[0]`; split at a textual `@` (`rposition`) |
 | E39 | location/artifact | `artifact_*`, `location_host_equals_request_host` (T36b) | artifact from the written text |
 | E40 | uses_of scopes kept (refactor) | before/after evidence (T38a) | — (refactor) |
 | E41 | occurrences wired, row 17, row 44 parent, D377 wired, VD36 across pipelines, budgets with triggers | `row17_*`, `row44_parent_occurrence`, `l4_parent_occurrence_names_cause`, `conditional_reads_fallback_wired`, `vd36_across_pipelines`, `evaluate_occurrence_budget` (T38b) | close per pipeline |
-| E42 | claim join + invariant (P-claim) | `join_*` (T39a), `every_dollar_target_claimed`, guard `no_claim_without_dollar` (T39b) | join by line; `discover` without image-paths |
+| E42 | claim join + invariant (P-claim) | `join_*` (T39a), `every_dollar_target_claimed`, guard `no_claim_without_dollar` (T39b), `over_budget_claims_configured_image_path` (T44) | join by line; `discover` without image-paths; claim scan with default image paths (E42b) |
 | E43 | N6 | `n6_*` (T40) | claim at use line only |
 | E44 | model acceptance S1, S3, S7, S10, S12, row 19 | `s1_*` … (T41) | VD36 inverted |
 | E45 | model acceptance S4, S5, S18–S20, S25, rows 35b, 44, 65 | `s4_*` … (T42) | forwarding removed |

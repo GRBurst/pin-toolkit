@@ -2098,6 +2098,26 @@ fn row44_inherit_false_forwards_job_variables_only() {
     );
 }
 
+/// E34 (D365): a forwarded name is above the child's own global variables: a
+/// global-scope use of the child (its `include:` input) reads the forwarded name.
+#[test]
+fn forwarded_name_overlays_globals() {
+    let child = "variables:\n  TAG: c\ninclude:\n  - local: a.yml\n    inputs:\n      image: \"app:$TAG\"\n";
+    let files = row44_files("variables:\n  TAG: p\n", "", "", child).repo("a.yml", "job: {}\n");
+    let inputs = Inputs {
+        image_paths: ImagePaths::parse_all(["include.*.inputs.image"]).unwrap(),
+        ..Inputs::default()
+    };
+    let e = evaluate(&files, &inputs);
+    assert_eq!(
+        render(&files, &e),
+        lines(&[&format!(
+            "child.yml:6 key include image: skip (policy) {}",
+            forwarded_text("TAG")
+        )])
+    );
+}
+
 /// `forward: {yaml_variables: false}` forwards nothing.
 #[test]
 fn forwarded_off() {

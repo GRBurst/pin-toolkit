@@ -471,6 +471,34 @@ mod tests {
         );
     }
 
+    /// E38b: the split is at the first computed `@`; a second computed `@`
+    /// belongs to the ref.
+    #[test]
+    fn parse_include_ref_splits_at_first_computed_at() {
+        let t = PinTarget::IncludeRef {
+            line: 0,
+            start: 0,
+            end: 6,
+            value: "v1@x".into(),
+            project: "group/proj".into(),
+            flow: false,
+            comment_ok: true,
+            shared_line: false,
+        };
+        let u = use_of(t, INCLUDE, &["group/proj", "v1", "x"]);
+        let got = parse_of(&u, &env());
+        let Ok(Parsed::Include {
+            project, reference, ..
+        }) = got
+        else {
+            panic!("include: {got:?}");
+        };
+        assert_eq!(
+            (project.as_str(), reference.as_str()),
+            ("group/proj", "v1@x")
+        );
+    }
+
     #[test]
     fn parse_include_ref_with_at() {
         // A ref may contain `@`: the split is the composed `@`, not a text one.
@@ -686,6 +714,18 @@ mod tests {
                 assert_eq!(used, dollar, "skipped {what}");
             }
         }
+    }
+
+    /// E42b: past the budget the claim scan reads the selection's image
+    /// paths, so a `$` target at a configured path is claimed too.
+    #[test]
+    fn over_budget_claims_configured_image_path() {
+        let files = over_budget_roots().run("zz-custom.yml", "c:\n  myimg: a:$X\n");
+        let mut sel = Selection::from(KindSet::defaults(&KINDS));
+        sel.image_paths = pin_core::plugin::ImagePaths::parse_all(["*.myimg"]).unwrap();
+        let p = project_within(&files, &env(), &sel, 15_000);
+        let id = files.get("zz-custom.yml").expect("zz-custom.yml").id;
+        assert!(p.claimed.iter().any(|(file, _)| *file == id));
     }
 
     #[test]
