@@ -41,7 +41,7 @@ use structure::{
     resolve_refs, trigger_paths, trigger_project,
 };
 use uses::{file_targets, job_targets};
-use value::{Map, Scalar, Value};
+use value::{Map, Scalar, Value, file_value};
 
 /// The repository's CI file (V §6.1).
 const MAIN: &str = ".gitlab-ci.yml";
@@ -607,18 +607,7 @@ fn uses_of(
                 };
                 outcome(&s, scope, built, defs, &env)
             } else {
-                Err(Failed {
-                    reason: Skip::new(
-                        ReasonClass::Policy,
-                        format!(
-                            "document {} of {} is not read by GitLab",
-                            s.doc + 1,
-                            m.display
-                        ),
-                    ),
-                    defs: BTreeSet::new(),
-                    as_seen: None,
-                })
+                Err(unread(m, s.doc))
             };
             let context = if m.config_index == Some(s.doc) {
                 def_scope(s.top.as_deref())
@@ -643,6 +632,25 @@ fn uses_of(
     }
 }
 
+/// The failure of a use in document `doc` of `m`, which GitLab does not read.
+fn unread(m: &FileModel, doc: usize) -> Failed {
+    let text = format!("document {} of {} is not read by GitLab", doc + 1, m.display);
+    Failed {
+        reason: Skip::new(ReasonClass::Policy, text),
+        defs: BTreeSet::new(),
+        as_seen: None,
+    }
+}
+
+/// The documents of `m` with an entry value, each with why GitLab skips it (L2, T43).
+fn entry_docs(m: &FileModel) -> Vec<(Value, Option<Failed>)> {
+    let doc = |i| match m.config_index == Some(i) {
+        true => Some((m.config.clone()?, None)),
+        false => Some((file_value(m.id, &m.text, &m.docs, i)?, Some(unread(m, i)))),
+    };
+    (0..m.docs.len()).filter_map(doc).collect()
+}
+
 /// The include-entry uses of the pipeline (rows 37-39, D332): composed in the
 /// include sink, ungated (D301: the external include that makes the pipeline
 /// incomplete is the use itself). Each entry gives one use: an anchored item
@@ -656,8 +664,8 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
     };
     let none = Scope::default();
     let mut seen: BTreeSet<[(FileId, usize); 2]> = BTreeSet::new();
-    for cfg in built.models.iter().filter_map(|m| m.config.as_ref()) {
-        for e in entry_uses(cfg) {
+    for (cfg, unread) in built.models.iter().flat_map(|m| entry_docs(m)) {
+        for e in entry_uses(&cfg) {
             let key = match &e {
                 EntryUse::Component { s, .. } => [(s.site.file, s.site.span.start); 2],
                 EntryUse::Project {
@@ -691,11 +699,15 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
                     )
                 }
             };
+            let value = match &unread {
+                Some(failed) => Err(failed.clone()),
+                None => finish(value, [gate.as_ref(), None, None]),
+            };
             project.uses.push(Use {
                 kind,
                 at,
                 context: format!("key {}", e.top()),
-                value: finish(value, [gate.as_ref(), None, None]),
+                value,
                 explicit: false,
                 target,
             });

@@ -85,6 +85,11 @@ fn corpus() -> Vec<(String, String, ImagePaths)> {
             "inline-spec.yml",
             "spec:\n  inputs:\n    image:\n      default: $REG/d:1\n---\ncomponent: $CI_SERVER_FQDN/g/p/c@1.0\n",
         ),
+        // Review L2: document 2 is not read by GitLab, its targets are still claimed.
+        (
+            "inline-doc2.yml",
+            "build:\n  image: a:1\n---\ninclude:\n  - component: $CI_SERVER_FQDN/g/p/c@1.0\ncomponent: $CI_SERVER_FQDN/g/p/d@1.0\n",
+        ),
     ];
     let mut out: Vec<_> = inline
         .iter()
