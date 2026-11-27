@@ -150,7 +150,7 @@ pub(crate) struct ScopeCtx<'a> {
 /// The top-level `variables:` of the merged configuration (§6.3 step 2).
 #[derive(Debug, Default)]
 pub(crate) struct Globals {
-    pub vars: BTreeMap<String, Binding>,
+    pub vars: Vars,
     pub failed: Option<Skip>,
     /// The definition a conditional binding shadows, D377.
     pub fallback: BTreeMap<String, DefId>,
@@ -160,10 +160,62 @@ pub(crate) struct Globals {
 /// skip (VD27).
 #[derive(Debug, Default)]
 pub(crate) struct Scope {
-    pub vars: BTreeMap<String, Binding>,
+    pub vars: Vars,
     pub failed: Option<Skip>,
     /// The definition a conditional binding shadows, D377.
     pub fallback: BTreeMap<String, DefId>,
+}
+
+/// The bindings of a scope, by name.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Vars {
+    own: BTreeMap<String, Binding>,
+}
+
+impl Vars {
+    pub(crate) fn get(&self, name: &str) -> Option<&Binding> {
+        self.own.get(name)
+    }
+
+    pub(crate) fn insert(&mut self, name: String, binding: Binding) {
+        self.own.insert(name, binding);
+    }
+
+    /// Every binding, by name.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &Binding)> {
+        self.own.iter()
+    }
+
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &String> {
+        self.iter().map(|(k, _)| k)
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Binding> {
+        self.iter().map(|(_, b)| b)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.iter().next().is_none()
+    }
+}
+
+impl From<BTreeMap<String, Binding>> for Vars {
+    fn from(own: BTreeMap<String, Binding>) -> Vars {
+        Vars { own }
+    }
+}
+
+impl std::ops::Index<&str> for Vars {
+    type Output = Binding;
+    fn index(&self, name: &str) -> &Binding {
+        self.get(name).expect("a bound name")
+    }
 }
 
 /// The D309 scope string of a definition, from its top-level key.
@@ -487,7 +539,7 @@ impl ListMemo {
 /// replaced definition as the name's fallback (it replaces an `Unreadable`:
 /// the fallback below stays); a `Def` or `Raw` one drops it.
 pub(crate) fn overlay<'b>(
-    vars: &mut BTreeMap<String, Binding>,
+    vars: &mut Vars,
     fallback: &mut BTreeMap<String, DefId>,
     bindings: impl IntoIterator<Item = &'b (String, Binding)>,
 ) {
@@ -525,12 +577,12 @@ pub(crate) fn forwarded_bindings(names: &BTreeSet<String>) -> Vec<(String, Bindi
 pub(crate) fn global_bindings(config: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> Globals {
     let mut globals = match config.get("variables") {
         Some(Value::Map(m)) => Globals {
-            vars: bindings_of(m, defs, ctx),
+            vars: bindings_of(m, defs, ctx).into(),
             failed: None,
             fallback: BTreeMap::new(),
         },
         Some(Value::Broken(s)) => Globals {
-            vars: BTreeMap::new(),
+            vars: Vars::default(),
             failed: Some((**s).clone()),
             fallback: BTreeMap::new(),
         },
@@ -567,19 +619,17 @@ pub(crate) fn job_scope(
         Inherit::Only(names) => names.contains(k),
     };
     let mut scope = Scope {
-        vars: global
-            .vars
-            .iter()
-            .filter(|(k, _)| keep(k))
+        vars: (global.vars.iter().filter(|(k, _)| keep(k)))
             .map(|(k, b)| (k.clone(), b.clone()))
-            .collect(),
-        failed: global.failed.clone(),
+            .collect::<BTreeMap<_, _>>()
+            .into(),
         fallback: global
             .fallback
             .iter()
             .filter(|(k, _)| keep(k))
             .map(|(k, id)| (k.clone(), *id))
             .collect(),
+        failed: global.failed.clone(),
     };
     match job.get("variables") {
         Some(Value::Map(m)) => {
@@ -990,7 +1040,7 @@ mod tests {
         let bindings: Vec<(String, Binding)> = (0..3)
             .map(|i| (format!("V{i}"), Binding::Def(DefId(i))))
             .collect();
-        let (mut vars, mut fallback) = (BTreeMap::new(), BTreeMap::new());
+        let (mut vars, mut fallback) = (Vars::default(), BTreeMap::new());
         steps::budget(3);
         overlay(&mut vars, &mut fallback, &bindings);
         let over = std::panic::catch_unwind(move || {
@@ -2035,7 +2085,7 @@ mod tests {
             panic!("X is a definition");
         };
         let scope = Scope {
-            vars: BTreeMap::from([("X".to_string(), Binding::Raw(id))]),
+            vars: BTreeMap::from([("X".to_string(), Binding::Raw(id))]).into(),
             failed: None,
             fallback: BTreeMap::new(),
         };
