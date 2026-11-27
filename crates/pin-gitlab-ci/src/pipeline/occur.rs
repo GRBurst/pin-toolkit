@@ -57,10 +57,19 @@ impl Scan {
     fn bind(&mut self, names: &[Read], scope: &Scope, what: &str) {
         for r in names {
             self.tick();
-            if let Some(Binding::Def(d) | Binding::Raw(d)) = scope.vars.get(&*r.name) {
-                self.emit(*d, &r.at, what);
+            if let Some(d) = read_by(scope, &r.name) {
+                self.emit(d, &r.at, what);
             }
         }
+    }
+}
+
+/// The definition `name` reads in `scope`: its binding's, or the one a
+/// conditional binding shadows (D377).
+fn read_by(scope: &Scope, name: &str) -> Option<DefId> {
+    match scope.vars.get(name)? {
+        Binding::Def(d) | Binding::Raw(d) => Some(*d),
+        Binding::Unreadable(_) => scope.fallback.get(name).copied(),
     }
 }
 
@@ -74,7 +83,7 @@ struct Read {
 /// The names of a subtree, once per `(name, site)`.
 type Names = Rc<Vec<Read>>;
 
-/// Where a node sits, which decides what in it is a target (T22a).
+/// Where a node sits, which decides what in it is a target.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Pos {
     Plain,
@@ -82,8 +91,6 @@ enum Pos {
     Image,
     /// `services:` (a list of image positions).
     Services,
-    /// Held back until T22b: `rules:`, `parallel:` and a service map.
-    Held,
 }
 
 /// The names of one subtree under construction.
@@ -130,7 +137,7 @@ impl Lists {
         let key = match v {
             Value::Scalar(s) => {
                 let mut acc = Acc::default();
-                if matches!(pos, Pos::Plain | Pos::Held) {
+                if pos == Pos::Plain {
                     acc.scalar(s, scan);
                 }
                 return Rc::new(acc.list);
@@ -168,9 +175,7 @@ impl Lists {
 fn entry(pos: Pos, key: &str) -> Option<Pos> {
     match (pos, key) {
         (Pos::Image, "name") => None,
-        (Pos::Held, "variables" | "matrix") => None,
-        (Pos::Services | Pos::Image, _) => Some(Pos::Held),
-        (_, _) => Some(pos),
+        _ => Some(Pos::Plain),
     }
 }
 
@@ -182,8 +187,9 @@ fn item(pos: Pos) -> Pos {
     }
 }
 
-/// The scalar occurrences of one pipeline's jobs (V §6.7, T22a): every string
-/// scalar except the target positions, the job's `variables:` and `extends`.
+/// The scalar occurrences of one pipeline's jobs (V §6.7, T22a/b): every
+/// string scalar except the target positions, the job's `variables:` and
+/// `extends`; conditional values (`rules`, `parallel`, `services`) included.
 pub(super) fn scan(
     built: &Built,
     scope: &mut dyn FnMut(Option<&str>) -> Rc<Scope>,
@@ -209,7 +215,6 @@ fn job_pos(job: &Map, key: &str) -> Pos {
     match key {
         "image" if job.get("trigger").is_none() => Pos::Image,
         "services" if job.get("trigger").is_none() => Pos::Services,
-        "rules" | "parallel" => Pos::Held,
         _ => Pos::Plain,
     }
 }
@@ -377,5 +382,41 @@ mod tests {
         let text =
             "variables:\n  TAG: x\nbuild:\n  script:\n    - &e echo $TAG\n    - *e\n    - *e\n";
         assert_eq!(occs(text), [row("TAG", 1, 4, "script")]);
+    }
+
+    #[test]
+    fn occ_rules_variables_value() {
+        let text = "variables:\n  TAG: \"1\"\nbuild:\n  rules:\n    - if: $X\n      variables:\n        IMG: \"app:$TAG\"\n  script:\n    - docker push $IMG\n";
+        assert_eq!(occs(text), [row("TAG", 1, 6, "rules")]);
+    }
+
+    #[test]
+    fn occ_matrix_value() {
+        let text = "variables:\n  TAG: \"1\"\nbuild:\n  parallel:\n    matrix:\n      - PROVIDER: \"x-$TAG\"\n  script: [x]\n";
+        assert_eq!(occs(text), [row("TAG", 1, 5, "parallel")]);
+    }
+
+    #[test]
+    fn occ_services_variables() {
+        let text = "variables:\n  TAG: \"1\"\nbuild:\n  services:\n    - name: db:1\n      variables:\n        V: \"$TAG\"\n  script: [x]\n";
+        assert_eq!(occs(text), [row("TAG", 1, 6, "services")]);
+    }
+
+    #[test]
+    fn occ_conditional_name_reads_fallback() {
+        // D377: `TAG` is `Unreadable` in the job (a rule sets it); the shadowed
+        // global definition is read whenever the rule does not match. Lane M
+        // fills the field (T32a), so it is set by hand here.
+        let text = "variables:\n  TAG: \"1\"\nbuild:\n  rules:\n    - if: $X\n      variables:\n        TAG: \"2\"\n  script:\n    - echo $TAG\n";
+        let mut s = setup(text);
+        let Some(Binding::Def(tag)) = s.global.vars.get("TAG").cloned() else {
+            panic!("TAG is not a definition");
+        };
+        let job = Rc::get_mut(s.jobs.get_mut("build").unwrap()).unwrap();
+        assert!(matches!(job.vars["TAG"], Binding::Unreadable(_)));
+        job.fallback.insert("TAG".to_string(), tag);
+        let mut out = Scan::default();
+        s.scan(&mut out);
+        assert_eq!(rows(s, &out), [row("TAG", 1, 8, "script")]);
     }
 }
