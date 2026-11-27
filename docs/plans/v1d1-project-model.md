@@ -1015,3 +1015,7 @@ New decisions: D377 (fallback definitions). Amended: D349, D355, D356, D357, D35
 | 15 | T38a, T38b, T39a, T39b | serial |
 | 16 | T40, T41, T42, T43 | serial; security review |
 | 17 | T44, T45, T46 | acceptance, final review, close-out |
+
+#### Orchestrator notes — Lane 0 (2026-11-26)
+
+Lane 0 deviations 1–4 (.tmp/v1d-0-report.md) accepted: (1) `#[allow(dead_code)]` with build-up markers on `occur::Child`/`fallback`; (2) the skip_sites KNOWN_MENTIONS 14→15 placeholder for the `resolve_use` default (D238 test built for exactly this); (3) 13 `Row` literals; (4) the T4 planted violation is the `.gitignore` bypass; `get`/`file` return the run file itself (`ptr::eq`). Lanes C (Overlay) and T (FsFiles) must serve their own `run_files()` entries from `get` and `file`.
