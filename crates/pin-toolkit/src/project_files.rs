@@ -927,7 +927,7 @@ mod tests {
         write(&s.0, "a.yml", "x");
         write(&s.0, "locked/b.yml", "x");
         let locked = s.0.join("locked");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         let readable = std::fs::read_dir(&locked).is_ok(); // root reads it anyway
         let got = FsFiles::new(&s.0, Vec::new(), 0).unwrap().glob("**/*.yml");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
