@@ -48,6 +48,8 @@ pub(super) struct Scan {
     steps: usize,
     /// D → the variable names in its value, lexed once (B3, review M3).
     names: HashMap<DefId, Rc<[Range<usize>]>>,
+    /// R-3: `(value site, name, at, what)` of definitions found by `settle`.
+    later: Vec<(Site, String, Site, String)>,
 }
 
 impl Default for Scan {
@@ -60,6 +62,7 @@ impl Default for Scan {
             seen: HashSet::new(),
             steps: 0,
             names: HashMap::new(),
+            later: Vec::new(),
         }
     }
 }
@@ -99,6 +102,16 @@ impl Scan {
             budget::spend(2 * budget::units(what.len()));
             let (at, what) = (at.clone(), what.to_string());
             self.occ.push(Occurrence { def, at, what });
+        }
+    }
+
+    /// R-3 (D368): the occurrences `later` holds, once every pipeline's
+    /// definitions are known.
+    pub(super) fn settle(&mut self, defs: &Defs) {
+        for (s, name, at, what) in std::mem::take(&mut self.later) {
+            if let Some(d) = defs.find(&s, &name) {
+                self.emit(d, &at, &what);
+            }
         }
     }
 
@@ -392,7 +405,7 @@ pub(super) fn scan(
         }
         shared.bind(&scope, Some(job), out);
         if let Some(u) = &unmatched {
-            u.job(&built.pre, name, &scope, defs, out);
+            u.job(built, name, &scope, defs, out);
         }
     }
 }
@@ -420,12 +433,13 @@ impl<'a> Unmatched<'a> {
     }
 
     /// A use of `job` that reads a definition from a conditionally included
-    /// file reads, when its rule does not match, the definition below it.
-    fn job(&self, pre: &Map, job: &str, scope: &Scope, defs: &Defs, out: &mut Scan) {
+    /// file reads, when its rule does not match, the definition below it
+    /// (found by `Scan::settle`: a later pipeline may define it, D368).
+    fn job(&self, built: &Built, job: &str, scope: &Scope, defs: &Defs, out: &mut Scan) {
         let Some(uses) = self.uses.get(format!("job {job}").as_str()) else {
             return;
         };
-        let maps = chain(pre, job, out);
+        let maps = chain(&built.pre, job, out);
         for u in uses {
             let read = u
                 .value
@@ -435,25 +449,28 @@ impl<'a> Unmatched<'a> {
                 let Some(rel) = self.rels.get(&defs.value(d).site.file) else {
                     continue;
                 };
-                if let Some(outer) = self.outer(&maps, defs.name(d), scope, defs, out) {
+                let (name, replaced) = (defs.name(d), &built.shadowed.replaced);
+                if let Some(at) = self.outer((&maps, replaced), name, scope, defs, out) {
                     let what = format!("not overridden when {rel} does not match");
-                    out.emit(outer, &u.at, &what);
+                    budget::spend(2 * budget::units(what.len()));
+                    out.later.push((at, name.into(), u.at.clone(), what));
                 }
             }
         }
     }
 
-    /// The definition a job (`maps`, its chain) reads for `name` without the
-    /// conditionally included files: the chain's, nearest first, else the
-    /// global one when the job inherits it.
+    /// The value site of what a job (`maps`, its chain) reads for `name`
+    /// without the conditionally included files: the chain's, nearest first,
+    /// else the global definition when the job inherits it. A value that
+    /// replaces one stops it: H-2 reads the replaced value.
     fn outer(
         &self,
-        maps: &[&Map],
+        (maps, replaced): (&[&Map], &HashSet<(FileId, usize)>),
         name: &str,
         scope: &Scope,
         defs: &Defs,
         out: &mut Scan,
-    ) -> Option<DefId> {
+    ) -> Option<Site> {
         for m in maps.iter().take_while(|_| out.tick()) {
             let Some(Value::Map(vars)) = m.get("variables") else {
                 continue;
@@ -466,11 +483,14 @@ impl<'a> Unmatched<'a> {
                 return None;
             };
             if !self.rels.contains_key(&s.site.file) {
-                return defs.find(&s.site, name);
+                return Some(s.site.clone());
+            } else if replaced.contains(&(s.site.file, s.site.span.start)) {
+                return None;
             }
         }
         let d = read_by(self.global, name).filter(|_| scope.vars.keeps(name))?;
-        (!self.rels.contains_key(&defs.value(d).site.file)).then_some(d)
+        let at = &defs.value(d).site;
+        (!self.rels.contains_key(&at.file)).then(|| at.clone())
     }
 }
 

@@ -407,6 +407,7 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
     }
     // D368: the tail check sees the final definitions, whatever the root order.
     defs.freeze_shadowed(&shadowed);
+    scan.settle(&defs);
     // M2 (T43): past the budget, no use is read and every definition is blocked.
     out.over = budget::over();
     out.project.exceeded = out.over;
@@ -1632,6 +1633,28 @@ mod tests {
     fn conditional_added_binding_outer_from_extends() {
         let tag = shared(&r3_files(P5_MAIN, R3E_BASE, P5_OVER, true), "TAG");
         assert_unmatched_blocks(&group_at(&tag, "base.yml:1"), "over.yml");
+        let global = group_at(&tag, ".gitlab-ci.yml:2");
+        assert!(global.2.is_empty(), "global TAG blamed: {global:?}");
+    }
+
+    /// R-3e across pipelines (D368): `.base`'s `TAG` is read for `app` only in
+    /// the orphan `p2.yml`, evaluated after `.gitlab-ci.yml`.
+    #[test]
+    fn conditional_added_outer_in_later_pipeline() {
+        let t = ".base: {variables: {TAG: \"1.0\"}}\n";
+        let base = "include: t.yml\njob: {extends: .base, image: reg.example.com/lib:$TAG}\n";
+        let p2 = "include: t.yml\nx: {extends: .base, image: reg.example.com/app:$TAG}\n";
+        let files = r3_files("", base, P5_OVER, true);
+        let tag = shared(&files.repo("t.yml", t).run("p2.yml", p2), "TAG");
+        assert_unmatched_blocks(&group_at(&tag, "t.yml:1"), "over.yml");
+    }
+
+    /// R-3 precision: `over.yml` replaces `job`'s own `TAG` (H-2 reads the
+    /// replaced value); the global `TAG` is not what `job` reads unmatched.
+    #[test]
+    fn conditional_override_does_not_blame_outer() {
+        let base = "job: {variables: {TAG: \"1.1\"}, image: reg.example.com/lib:$TAG}\n";
+        let tag = shared(&r3_files(P5_MAIN, base, P5_OVER, true), "TAG");
         let global = group_at(&tag, ".gitlab-ci.yml:2");
         assert!(global.2.is_empty(), "global TAG blamed: {global:?}");
     }

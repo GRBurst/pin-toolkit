@@ -40,6 +40,8 @@ pub(crate) struct Shadowed {
     /// T45 R-1: the first rel that replaces an `extends` or a `!reference`,
     /// whose reads the scan cannot list; the pipeline is gated.
     pub opaque: Option<String>,
+    /// R-3 (D383): the scalar sites of the values that replace one.
+    pub replaced: HashSet<(FileId, usize)>,
 }
 
 /// The most include occurrences one pipeline may expand (GitLab's limit, [G1]).
@@ -255,6 +257,9 @@ fn overridden(
         out.opaque.get_or_insert_with(|| rel.to_owned());
     }
     if budget::spend(1) {
+        if let Value::Scalar(o) = over {
+            out.replaced.insert((o.site.file, o.site.span.start));
+        }
         let top = top.unwrap_or_default().to_owned();
         out.values.push((top, base.clone(), rel.to_owned()));
     }
