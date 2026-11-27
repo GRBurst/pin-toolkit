@@ -10,7 +10,6 @@ use std::io::{self, Read};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use ignore::{DirEntry, WalkBuilder};
@@ -19,50 +18,7 @@ use pin_core::origin::FileId;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
-use crate::ignore_files::IGNORE_MAX;
-
-/// The first of the ignore files `names` in `dir` a walk must not read, and
-/// why: a link (git does not follow one either; it may name any host file),
-/// not a regular file (a FIFO blocks the read, a device never ends) or
-/// larger than 1 MiB (review M5).
-pub(crate) fn unsafe_ignore(dir: &Path, names: &[&str]) -> Option<(PathBuf, &'static str)> {
-    refused(dir, names, false)
-}
-
-/// [`unsafe_ignore`], a link followed when `follow`.
-fn refused(dir: &Path, names: &[&str], follow: bool) -> Option<(PathBuf, &'static str)> {
-    names.iter().find_map(|name| {
-        let path = dir.join(name);
-        let m = if follow {
-            path.metadata()
-        } else {
-            path.symlink_metadata()
-        };
-        let m = m.ok()?;
-        let why = if m.file_type().is_symlink() {
-            "a symbolic link"
-        } else if !m.is_file() {
-            "not a regular file"
-        } else if m.len() > IGNORE_MAX {
-            "larger than 1 MiB"
-        } else {
-            return None;
-        };
-        Some((path, why))
-    })
-}
-
-/// [`unsafe_ignore`] for the root of a walk and its ancestors, whose ignore
-/// files the walk reads too. Above its git root (or above the root, outside
-/// a repo) they are the host's: a link there is followed (a dotfile manager
-/// links `~/.gitignore`), only what blocks or is too large is refused.
-pub(crate) fn unsafe_ignore_up(root: &Path, names: &[&str]) -> Option<(PathBuf, &'static str)> {
-    let root = root.canonicalize().ok()?;
-    let in_repo = |d: &Path| d.join(".git").symlink_metadata().is_ok();
-    let own = root.ancestors().position(in_repo).map_or(1, |i| i + 1);
-    let mut dirs = root.ancestors().enumerate();
-    dirs.find_map(|(i, dir)| refused(dir, names, i >= own))
-}
+use crate::ignore_files::{GlobalExcludes, IgnoreOpts, IgnoreSet, NotRead};
 
 /// Reads of non-run files per `FsFiles` (D357).
 const MAX_READ_FILES: usize = 1000;
@@ -114,6 +70,8 @@ pub(crate) struct FsFiles {
     arena: Arena,
     /// The `glob` listing, walked once, and whether it is complete (M-4).
     listing: OnceLock<(Vec<String>, bool)>,
+    /// The ignore files that listing did not read (D381).
+    not_read: OnceLock<Vec<NotRead>>,
     caps: Caps,
 }
 
@@ -153,6 +111,7 @@ impl FsFiles {
             reads: Mutex::default(),
             arena: Arena::default(),
             listing: OnceLock::new(),
+            not_read: OnceLock::new(),
             caps,
         })
     }
@@ -178,29 +137,35 @@ impl FsFiles {
     /// files (not git semantics), `.git` and nested repositories (review
     /// M1), and `false` when incomplete (M-4, T45): an entry could not be
     /// read; or, with no files, the walk passed `caps.listed` entries,
-    /// directories included (review M2), or would read an unsafe `.gitignore`
-    /// (review M5).
+    /// directories included (review M2, R-6). An unsafe `.gitignore`
+    /// counts as absent and is recorded in `not_read` (D382).
     fn list(&self) -> (Vec<String>, bool) {
-        const NAMES: &[&str] = &[".gitignore"];
-        if unsafe_ignore_up(&self.root, NAMES).is_some() {
-            return (Vec::new(), false);
-        }
-        let refused = Arc::new(AtomicBool::new(false));
-        let seen = Arc::clone(&refused);
+        let set = Arc::new(IgnoreSet::new(
+            &self.root,
+            IgnoreOpts {
+                names: &[".gitignore"],
+                git: true,
+                ceiling: None,
+                trusted: crate::config::git_dir_trusted,
+                global: GlobalExcludes::FromGitConfig,
+            },
+        ));
+        let keep = Arc::clone(&set);
         let walk = WalkBuilder::new(&self.root)
-            .git_ignore(true)
-            .git_global(true)
-            .git_exclude(true)
-            .hidden(false)
-            .ignore(false)
+            .standard_filters(false)
             .filter_entry(move |e| {
                 let skip = e.file_name().eq_ignore_ascii_case(".git") || nested_repo(e);
                 let dir = e.file_type().is_some_and(|t| t.is_dir());
-                let unsafe_dir = !skip && dir && unsafe_ignore(e.path(), NAMES).is_some();
-                seen.fetch_or(unsafe_dir, Ordering::Relaxed);
-                !skip && !unsafe_dir
+                !skip && !keep.ignored(e.path(), dir)
             })
             .build();
+        let (files, complete) = self.walked(walk);
+        let _ = self.not_read.set(set.not_read());
+        (files, complete)
+    }
+
+    /// The files and links of `walk` as sorted rels, and whether complete.
+    fn walked(&self, walk: ignore::Walk) -> (Vec<String>, bool) {
         let (mut files, mut complete) = (Vec::new(), true);
         for (n, entry) in walk.enumerate() {
             if n >= self.caps.listed {
@@ -218,10 +183,13 @@ impl FsFiles {
             }
         }
         files.sort();
-        match refused.load(Ordering::Relaxed) {
-            true => (Vec::new(), false),
-            false => (files, complete),
-        }
+        (files, complete)
+    }
+
+    /// The ignore files the `glob` listing did not read (D381): each counts
+    /// as absent.
+    pub(crate) fn not_read(&self) -> Vec<NotRead> {
+        self.not_read.get().cloned().unwrap_or_default()
     }
 
     /// The text of the checked file `rel` within the byte caps, `total`
@@ -986,39 +954,139 @@ mod tests {
         );
     }
 
-    /// `glob(pattern)` in a thread: `None` when it does not return within
-    /// two seconds (a blocking read fails the test instead of hanging it).
-    fn glob_within_2s(fs: FsFiles, pattern: &'static str) -> Option<Vec<String>> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(fs.glob(pattern).rels));
-        rx.recv_timeout(std::time::Duration::from_secs(2)).ok()
+    /// `glob("**/*.yml")` on its own thread (a blocking read fails the test
+    /// instead of hanging it): the rels, whether incomplete, the files not
+    /// read.
+    fn globbed_within_5s(fs: FsFiles) -> (Vec<String>, bool, Vec<NotRead>) {
+        crate::ignore_files::oracle::within_5s(move || {
+            let got = fs.glob("**/*.yml");
+            (got.rels, got.incomplete, fs.not_read())
+        })
     }
 
-    /// An ignore file that is a FIFO, a link or larger than 1 MiB is not read:
-    /// the listing is truncated, so a glob matches nothing (review M5).
+    /// D382 (R-6): an ignore file that is a FIFO, a link or larger than
+    /// 1 MiB is not read: it counts as absent, the listing stays complete
+    /// and `not_read()` names it.
     #[test]
-    fn fs_glob_refuses_unsafe_gitignore() {
+    fn fs_glob_reads_around_unsafe_gitignore() {
         for (at, n) in [("", 0), ("sub/", 0), ("", 1), ("sub/", 1), ("sub/", 2)] {
             let s = scratch(&format!("glob-unsafe-ignore-{n}-{}", at.len()));
             write(&s.0, "a.yml", "x");
             write(&s.0, "sub/x.yml", "x");
             write(&s.0, "pats", "x.yml\n");
-            let gi = s.0.join(at).join(".gitignore");
-            match n {
-                0 => mkfifo(&gi),
-                1 => std::os::unix::fs::symlink(s.0.join("pats"), &gi).unwrap(),
-                _ => std::fs::write(&gi, "# ".repeat(1 << 19) + "\nx.yml\n").unwrap(),
-            }
-            let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
-            let found = glob_within_2s(fs, "**/*.yml");
-            assert_eq!(found, Some(Vec::new()), "{gi:?} ({n})");
+            let gi = s.0.canonicalize().unwrap().join(at).join(".gitignore");
+            let reason = match n {
+                0 => {
+                    mkfifo(&gi);
+                    "not a regular file"
+                }
+                1 => {
+                    std::os::unix::fs::symlink(s.0.join("pats"), &gi).unwrap();
+                    "a symbolic link"
+                }
+                _ => {
+                    std::fs::write(&gi, "# ".repeat(1 << 19) + "\nx.yml\n").unwrap();
+                    "larger than 1 MiB"
+                }
+            };
+            let got = globbed_within_5s(FsFiles::new(&s.0, Vec::new(), 0).unwrap());
+            let not_read = vec![NotRead {
+                path: gi.clone(),
+                reason,
+            }];
+            let want = (
+                vec!["a.yml".to_string(), "sub/x.yml".into()],
+                false,
+                not_read,
+            );
+            assert_eq!(got, want, "{gi:?}");
         }
         // The walk reads the ignore files up to the git root too.
         let s = scratch("glob-unsafe-ignore-up");
         write(&s.0, "sub/x.yml", "x");
-        mkfifo(&s.0.join(".gitignore"));
-        let fs = FsFiles::new(&s.0.join("sub"), Vec::new(), 0).unwrap();
-        assert_eq!(glob_within_2s(fs, "**/*.yml"), Some(Vec::new()));
+        let gi = s.0.canonicalize().unwrap().join(".gitignore");
+        mkfifo(&gi);
+        let got = globbed_within_5s(FsFiles::new(&s.0.join("sub"), Vec::new(), 0).unwrap());
+        let not_read = vec![NotRead {
+            path: gi,
+            reason: "not a regular file",
+        }];
+        assert_eq!(got, (vec!["x.yml".to_string()], false, not_read));
+    }
+
+    /// Guard (R-6): past `caps.listed` entries the listing is empty and
+    /// incomplete.
+    #[test]
+    fn fs_glob_listing_cap_marks_incomplete() {
+        let s = scratch("glob-listing-cap");
+        for k in 0..5 {
+            write(&s.0, &format!("f{k}.yml"), "x");
+        }
+        let caps = Caps { listed: 3, ..CAPS };
+        let fs = FsFiles::with_caps(&s.0, Vec::new(), 0, caps).unwrap();
+        let got = fs.glob("*.yml");
+        assert!(got.rels.is_empty() && got.incomplete, "{got:?}");
+    }
+
+    /// Guard (M-4): an unreadable directory makes the listing incomplete;
+    /// the other files are listed.
+    #[test]
+    fn fs_glob_unreadable_dir_marks_incomplete() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = scratch("glob-unreadable-dir");
+        write(&s.0, "a.yml", "x");
+        write(&s.0, "locked/b.yml", "x");
+        let locked = s.0.join("locked");
+        let mode = |m| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        let readable = std::fs::read_dir(&locked).is_ok(); // root reads it anyway
+        let got = FsFiles::new(&s.0, Vec::new(), 0).unwrap().glob("**/*.yml");
+        mode(0o755).unwrap();
+        assert!(readable || got.incomplete, "{got:?}");
+        assert_eq!(got.rels.first().map(String::as_str), Some("a.yml"));
+    }
+
+    /// Guard (plan review M2): on every §G.2 tree walked with git ignores
+    /// and without a `.ignore` file, `list()` lists what the crate's walk
+    /// listed with `list()`'s options at `$B`.
+    #[test]
+    fn fs_glob_oracle_trees() {
+        use crate::ignore_files::oracle;
+        let dot_ignore = |t: &&oracle::Tree| {
+            t.entries
+                .iter()
+                .any(|(e, _)| e.ends_with("/.ignore") || *e == ".ignore")
+        };
+        for t in oracle::trees().iter().filter(|t| !dot_ignore(t)) {
+            let fs = FsFiles::new(&oracle::build(t), Vec::new(), 0).unwrap();
+            let (rels, complete) = fs.list();
+            assert_eq!(rels, crate_list(&fs.root), "tree ({})", t.n);
+            assert!(complete && fs.not_read().is_empty(), "tree ({})", t.n);
+        }
+    }
+
+    /// The rels `list()` listed below `root` at `$B` (the crate's walk).
+    fn crate_list(root: &Path) -> Vec<String> {
+        let walk = WalkBuilder::new(root)
+            .git_ignore(true)
+            .git_global(true)
+            .git_exclude(true)
+            .hidden(false)
+            .ignore(false)
+            .filter_entry(|e| !e.file_name().eq_ignore_ascii_case(".git") && !nested_repo(e))
+            .build();
+        let listed = walk.filter_map(Result::ok);
+        let files = listed.filter(|e| e.file_type().is_some_and(|t| t.is_file() || t.is_symlink()));
+        let rel = |e: DirEntry| {
+            e.path()
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        let mut rels: Vec<String> = files.map(rel).collect();
+        rels.sort();
+        rels
     }
 
     /// The contract (D358) over one scratch root: each build writes the
