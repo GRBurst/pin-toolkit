@@ -262,7 +262,7 @@ Each key task updates, as the existing tests demand: the `KEYS` row (pin-core `k
   Stub: status `Ok`, no edits. Planted: insert the digest at `0` → property red. Size ≈ 45.
   files: crates/pin-core/src/oci/decide.rs · verify: TC plan_image && TC decide && ZERO_A · check: `grep -q 'pub async fn plan_image' crates/pin-core/src/oci/decide.rs && grep -q 'fn plan_image_matches_inline' crates/pin-core/src/oci/decide.rs` · depends: T1b
 
-- [ ] V1d2a.T19: `GitlabCi::resolve_use`, images (D389; §F.7). `resolve_use(ctx, u, p, d)` overrides the default: `Parsed::Image(r)` → `plan_image(ctx, r, d, &composed)` with `composed = u.value.as_ref().map(Composed::text)`; any other arm keeps `unresolved (internal: no project policy)` until T20/T21.
+- [x] V1d2a.T19: `GitlabCi::resolve_use`, images (D389; §F.7). `resolve_use(ctx, u, p, d)` overrides the default: `Parsed::Image(r)` → `plan_image(ctx, r, d, &composed)` with `composed = u.value.as_ref().map(Composed::text)`; any other arm keeps `unresolved (internal: no project policy)` until T20/T21.
   RED (`crates/pin-gitlab-ci/tests/resolve_use.rs`, fakes from `tests/common`): `resolve_use_pins_image` (`TAG` use `reg.example.com/app:$TAG` → one insertion at the composed end with the fake's digest), `resolve_use_update_moves_tag`, `resolve_use_off_skips_without_request` (fake registry sees no request).
   Stub: default plan. Planted: pass `Decision` with `style = Off` ignored → `resolve_use_off_skips_without_request` red. Size ≈ 20.
   files: crates/pin-gitlab-ci/src/lib.rs, crates/pin-gitlab-ci/tests/resolve_use.rs · verify: TG resolve_use && ZERO_A · check: `grep -q 'async fn resolve_use' crates/pin-gitlab-ci/src/lib.rs && grep -q 'fn resolve_use_pins_image' crates/pin-gitlab-ci/tests/resolve_use.rs` · depends: T18

@@ -14,13 +14,14 @@ use std::path::Path;
 
 use crate::discover::{PinTarget, discover, discover_with};
 use pin_core::files::ProjectFiles;
-use pin_core::oci::pin_inline_image;
-use pin_core::origin::{Project, Use};
+use pin_core::oci::{pin_inline_image, plan_image};
+use pin_core::origin::{Composed, Plan, Project, Use};
 use pin_core::plugin::{
-    Finding, KindSet, KindSpec, Plugin, PluginMeta, ProjectEnv, ScanError, Selection, Source,
+    Finding, KindSet, KindSpec, NO_POLICY, Plugin, PluginMeta, ProjectEnv, ScanError, Selection,
+    Source,
 };
-use pin_core::policy::Location;
-use pin_core::report::Skip;
+use pin_core::policy::{Decision, Location};
+use pin_core::report::{Notice, ReasonClass, Skip, Status};
 use pin_core::run::Ctx;
 
 /// The plugin id (the `what` of its rules, P §8.4).
@@ -145,6 +146,25 @@ impl Plugin for GitlabCi {
         project::parse_use(u, text, env)
     }
 
+    /// The plan of one use under the decision the pass took for its group
+    /// (D389): images through [`plan_image`]; components and includes
+    /// follow (V1d2a.T20, T21).
+    async fn resolve_use(
+        &self,
+        ctx: &Ctx,
+        u: &Use<PinTarget>,
+        p: &project::Parsed,
+        d: &Decision,
+    ) -> Plan {
+        let Ok(composed) = u.value.as_ref().map(Composed::text) else {
+            return unresolved(NO_VALUE);
+        };
+        match p {
+            project::Parsed::Image(r) => plan_image(ctx, r, d, &composed).await,
+            _ => unresolved(NO_POLICY),
+        }
+    }
+
     async fn resolve(&self, ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Finding {
         match t {
             PinTarget::Image {
@@ -165,6 +185,21 @@ impl Plugin for GitlabCi {
                 policy::unsupported(src, t, kind, reason)
             }
         }
+    }
+}
+
+/// The reason of a use whose value failed to compose (the pass resolves
+/// only uses that composed).
+const NO_VALUE: &str = "internal: the use has no composed value";
+
+/// A plan that decides nothing: `unresolved (<text>)`, an `error`-class reason.
+fn unresolved(text: &str) -> Plan {
+    Plan {
+        status: Status::Unresolved,
+        reason: Some(Skip::new(ReasonClass::Error, text)),
+        edits: Vec::new(),
+        comment: None,
+        notice: Notice::Plain,
     }
 }
 
