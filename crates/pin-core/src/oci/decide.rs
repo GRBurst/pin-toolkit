@@ -2,11 +2,14 @@
 //! plus the inline-image finding. Resolvers are reached only through the
 //! `Ctx` entry points (D38), so every error text is today's.
 
+use std::ops::Range;
+
 use crate::edit::Splice;
 use crate::moved::{Move, MoveClass, MoveFamily, Verdict};
 use crate::oci::registry::RegError;
 use crate::oci::splice::has_escape;
 use crate::oci::{ImageRef, splice_update, splice_value};
+use crate::origin::{Plan, TextEdit};
 use crate::plugin::{Finding, Source};
 use crate::policy::{Decision, Location, Style, Where};
 use crate::report::{Notice, ReasonClass, Skip, Status};
@@ -274,4 +277,345 @@ pub async fn pin_inline_image(
         None => {}
     }
     f
+}
+
+/// What to do with the image reference `r` written as `composed` (its
+/// unquoted value) under `d`: [`decide_image`] mapped to text edits of
+/// `composed` (V §5.2; the project pass routes them to the scalars). A pin
+/// inserts `@{digest}` at the end; a re-pin replaces the digest after the
+/// last `@` and keeps its reason and notice; an update replaces the tag
+/// (after the last `:` that follows the last `/`) with `{tag}@{digest}`.
+/// The digest is the one `decide_image` returned, never text of the value.
+pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -> Plan {
+    let len = composed.len();
+    match decide_image(ctx, r, d).await {
+        Ok(ImageDecision::Current) => plan(Status::Ok),
+        Ok(ImageDecision::Pin { digest }) => edited(Status::Pinned, len..len, format!("@{digest}")),
+        Ok(ImageDecision::Repin {
+            digest,
+            reason,
+            notice,
+        }) => match composed.rfind('@') {
+            Some(at) => Plan {
+                reason: Some(Skip::new(ReasonClass::Moved, reason)),
+                notice,
+                ..edited(Status::Pinned, at + 1..len, digest)
+            },
+            None => internal(NO_SEPARATOR),
+        },
+        Ok(ImageDecision::Update { tag, digest }) => match tag_start(composed) {
+            Some(at) => edited(Status::Updated, at..len, format!("{tag}@{digest}")),
+            None => internal(NO_TAG),
+        },
+        Ok(ImageDecision::Skip(s)) => declined(Status::Skipped, s),
+        Err(s) => declined(Status::Unresolved, s),
+    }
+}
+
+/// A value that disagrees with the reference parsed from it (no `@` to
+/// replace, no tag to bump).
+const NO_SEPARATOR: &str = "internal: no digest separator in the value";
+const NO_TAG: &str = "internal: no tag in the value";
+
+/// A plan with no edit, reason or comment.
+fn plan(status: Status) -> Plan {
+    Plan {
+        status,
+        reason: None,
+        edits: Vec::new(),
+        comment: None,
+        notice: Notice::Plain,
+    }
+}
+
+fn edited(status: Status, range: Range<usize>, with: String) -> Plan {
+    Plan {
+        edits: vec![TextEdit { range, with }],
+        ..plan(status)
+    }
+}
+
+fn declined(status: Status, s: Skip) -> Plan {
+    Plan {
+        reason: Some(s),
+        ..plan(status)
+    }
+}
+
+fn internal(text: &str) -> Plan {
+    declined(Status::Unresolved, Skip::new(ReasonClass::Error, text))
+}
+
+/// Where the tag starts: after the last `:` that follows the last `/`.
+fn tag_start(value: &str) -> Option<usize> {
+    let name = value.rfind('/').map_or(0, |slash| slash + 1);
+    value[name..].rfind(':').map(|colon| name + colon + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::oci::RegistryClient;
+    use crate::policy::{BaseSettings, Policy};
+    use crate::run::{ResolverEnv, UpdatePolicy};
+
+    const D1: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const D2: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    const OFF_RULE: &str = "pin.rules[0] in repo";
+
+    async fn head(s: &MockServer, repo_tag: &str, status: u16, digest: Option<&str>) {
+        let (repo, tag) = repo_tag.rsplit_once(':').unwrap();
+        let mut resp = ResponseTemplate::new(status);
+        if let Some(d) = digest {
+            resp = resp.insert_header("docker-content-digest", d);
+        }
+        Mock::given(method("HEAD"))
+            .and(path(format!("/v2/{repo}/manifests/{tag}")))
+            .respond_with(resp)
+            .mount(s)
+            .await;
+    }
+
+    async fn tags(s: &MockServer, repo: &str, tags: &[&str]) {
+        Mock::given(method("GET"))
+            .and(path(format!("/v2/{repo}/tags/list")))
+            .and(query_param("n", "1000"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "tags": tags })),
+            )
+            .mount(s)
+            .await;
+    }
+
+    /// alpine 3.20 / 3.20.1 / latest → D1, 3.24 → D2; ghcr.io `org/app` 1.0
+    /// → D1, 1.1 → D2; `mystery:1.0` → 404.
+    async fn server() -> MockServer {
+        let s = MockServer::start().await;
+        for t in ["3.20", "3.20.1", "latest"] {
+            head(&s, &format!("library/alpine:{t}"), 200, Some(D1)).await;
+        }
+        head(&s, "library/alpine:3.24", 200, Some(D2)).await;
+        head(&s, "library/mystery:1.0", 404, None).await;
+        head(&s, "org/app:1.0", 200, Some(D1)).await;
+        head(&s, "org/app:1.1", 200, Some(D2)).await;
+        tags(&s, "library/alpine", &["3.16", "3.20", "3.24"]).await;
+        tags(&s, "org/app", &["1.0", "1.1"]).await;
+        s
+    }
+
+    fn ctx(s: &MockServer) -> Ctx {
+        let client = RegistryClient::new(
+            Default::default(),
+            HashMap::from([
+                ("docker.io".to_string(), s.uri()),
+                ("ghcr.io".to_string(), s.uri()),
+            ]),
+        );
+        Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default()).with_oci(Ok(client))
+    }
+
+    fn update_on() -> UpdatePolicy {
+        UpdatePolicy {
+            enabled: true,
+            ..UpdatePolicy::for_tests()
+        }
+    }
+
+    fn decision(style: Style, update: UpdatePolicy) -> Decision {
+        Decision {
+            style,
+            update,
+            rule: OFF_RULE.into(),
+        }
+    }
+
+    /// The edits applied to `value`, end first (so earlier offsets hold).
+    fn apply(value: &str, plan: &Plan) -> String {
+        let mut out = value.to_string();
+        let mut edits: Vec<&TextEdit> = plan.edits.iter().collect();
+        edits.sort_by_key(|e| std::cmp::Reverse(e.range.start));
+        for e in edits {
+            out.replace_range(e.range.clone(), &e.with);
+        }
+        out
+    }
+
+    fn unquoted(token: &str) -> &str {
+        token.trim_matches(['"', '\''])
+    }
+
+    fn moved() -> String {
+        format!("sha256:{}", "0".repeat(64))
+    }
+
+    /// `ctx(s)` deciding `d` for every reference (no rules), so the per-file
+    /// path takes the decision the plan is given.
+    fn ctx_deciding(s: &MockServer, d: &Decision) -> Ctx {
+        let base = BaseSettings {
+            style: d.style,
+            update: d.update.clone(),
+        };
+        ctx(s).with_policy(Policy::new(base, Vec::new(), Default::default()))
+    }
+
+    /// The per-file finding and the plan for `token` (as written, quotes
+    /// included) under `d`.
+    async fn both(s: &MockServer, token: &str, d: &Decision) -> (Finding, Plan) {
+        let value = unquoted(token);
+        let text = format!("image: {token}\n");
+        let f = pin_inline_image(
+            &ctx_deciding(s, d),
+            "gitlab-ci",
+            &Source::new(Path::new("a.yml"), &text),
+            0,
+            7,
+            7 + token.len(),
+            value,
+            "image",
+        )
+        .await;
+        let r = ImageRef::parse(value).unwrap();
+        (f, plan_image(&ctx_deciding(s, d), &r, d, value).await)
+    }
+
+    /// Applying the plan's edits to the unquoted value gives the token the
+    /// per-file path writes, with the same status, reason and notice, for
+    /// every case of `oci_decide.rs`: pin, tagless, current, quiet and warn
+    /// re-pins, update, quoted, registry error.
+    #[tokio::test]
+    async fn plan_image_matches_inline() {
+        let s = server().await;
+        let z = moved();
+        let cases = [
+            ("alpine:3.20".to_string(), false),
+            ("alpine".to_string(), false),
+            ("\"alpine:3.20\"".to_string(), false),
+            (format!("alpine:3.20@{D1}"), false),
+            (format!("alpine:3.20@{z}"), false),
+            (format!("alpine:3.20.1@{z}"), false),
+            (format!("alpine@{z}"), false),
+            ("alpine:3.20".to_string(), true),
+            ("'alpine:3.20'".to_string(), true),
+            ("ghcr.io/org/app:1.0".to_string(), true),
+            ("mystery:1.0".to_string(), false),
+        ];
+        for (token, update) in cases {
+            let update = if update {
+                update_on()
+            } else {
+                UpdatePolicy::for_tests()
+            };
+            let d = decision(Style::Digest, update);
+            let (f, plan) = both(&s, &token, &d).await;
+            let what = format!("{token} (update {})", d.update.enabled);
+            let want = f.new.as_deref().map_or(unquoted(&token), unquoted);
+            assert_eq!(apply(unquoted(&token), &plan), want, "{what}");
+            assert_eq!(plan.status, f.status, "{what}");
+            assert_eq!(
+                plan.reason.as_ref().map(|r| r.text.as_str()),
+                f.reason.as_deref(),
+                "{what}"
+            );
+            assert_eq!(plan.notice, f.notice, "{what}");
+            assert_eq!(plan.comment, None, "{what}");
+            if matches!(f.status, Status::Skipped | Status::Unresolved) {
+                assert_eq!(plan.reason.map(|r| r.class), f.reason_class, "{what}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_image_pins_at_the_end() {
+        let s = server().await;
+        let r = ImageRef::parse("alpine:3.20").unwrap();
+        let d = decision(Style::Digest, UpdatePolicy::for_tests());
+        let plan = plan_image(&ctx(&s), &r, &d, "alpine:3.20").await;
+        assert_eq!(plan.status, Status::Pinned);
+        assert_eq!(
+            plan.edits,
+            [TextEdit {
+                range: 11..11,
+                with: format!("@{D1}")
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_image_update_edits_tag_range() {
+        let s = server().await;
+        let d = decision(Style::Digest, update_on());
+        for (value, range, with) in [
+            ("alpine:3.20", 7..11, format!("3.24@{D2}")),
+            ("ghcr.io/org/app:1.0", 16..19, format!("1.1@{D2}")),
+        ] {
+            let r = ImageRef::parse(value).unwrap();
+            let plan = plan_image(&ctx(&s), &r, &d, value).await;
+            assert_eq!(plan.status, Status::Updated, "{value}");
+            assert_eq!(plan.edits, [TextEdit { range, with }], "{value}");
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_image_repin_replaces_the_digest() {
+        let s = server().await;
+        let value = format!("alpine:3.20@{}", moved());
+        let r = ImageRef::parse(&value).unwrap();
+        let d = decision(Style::Digest, UpdatePolicy::for_tests());
+        let plan = plan_image(&ctx(&s), &r, &d, &value).await;
+        assert_eq!(plan.status, Status::Pinned);
+        assert_eq!(
+            plan.edits,
+            [TextEdit {
+                range: 12..value.len(),
+                with: D1.to_string()
+            }]
+        );
+        assert_eq!(plan.notice, Notice::Quiet);
+        let reason = plan.reason.expect("the move's reason is kept");
+        assert_eq!(reason.class, ReasonClass::Moved);
+        assert!(
+            reason.text.starts_with("tag moved: 3.20 was "),
+            "{reason:?}"
+        );
+    }
+
+    /// Under `style = off` the plan is `skipped` and no resolver is built.
+    #[tokio::test]
+    async fn plan_image_off_is_skipped() {
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
+        let r = ImageRef::parse("alpine:3.20").unwrap();
+        let d = decision(Style::Off, UpdatePolicy::for_tests());
+        let plan = plan_image(&ctx, &r, &d, "alpine:3.20").await;
+        assert_eq!(plan.status, Status::Skipped);
+        assert_eq!(
+            plan.reason,
+            Some(Skip::new(
+                ReasonClass::Off,
+                format!("pinning off by {OFF_RULE}")
+            ))
+        );
+        assert!(plan.edits.is_empty());
+        assert_eq!(ctx.resolvers_built(), Vec::<&str>::new());
+    }
+
+    /// A value that disagrees with the reference parsed from it (no `@`
+    /// to replace) is an internal error, never a wrong edit.
+    #[tokio::test]
+    async fn plan_image_value_without_separator_is_internal() {
+        let s = server().await;
+        let r = ImageRef::parse(&format!("alpine:3.20@{}", moved())).unwrap();
+        let d = decision(Style::Digest, UpdatePolicy::for_tests());
+        let plan = plan_image(&ctx(&s), &r, &d, "alpine:3.20").await;
+        assert_eq!(plan.status, Status::Unresolved);
+        assert!(plan.edits.is_empty());
+        let reason = plan.reason.expect("a reason");
+        assert_eq!(reason.class, ReasonClass::Error);
+        assert!(reason.text.starts_with("internal: "), "{reason:?}");
+    }
 }

@@ -255,7 +255,7 @@ Each key task updates, as the existing tests demand: the `KEYS` row (pin-core `k
 
 ### Lane R — plugin plans (`.worktrees/v1d2-r`; ∥ G, C, I, K)
 
-- [ ] V1d2a.T18: `oci::plan_image` (D389; outline item 1; §F.7). `pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -> Plan` in `oci/decide.rs` next to `pin_inline_image` (l.195, untouched): `d.style == Off` → skipped `pinning off by {rule}`; else `decide_image(ctx, r, d)`: `Current` → `Ok`, no edit; `Pin` → `TextEdit { range: end..end, with: "@sha256:<d>" }`; `Repin` → replace the digest range, reason and notice kept; `Update` → replace the tag range (and digest) as `splice_update` does; an error → unresolved with its reason. Ranges are in `composed` coordinates; the pass routes them (Part B).
+- [x] V1d2a.T18: `oci::plan_image` (D389; outline item 1; §F.7). `pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -> Plan` in `oci/decide.rs` next to `pin_inline_image` (l.195, untouched): `d.style == Off` → skipped `pinning off by {rule}`; else `decide_image(ctx, r, d)`: `Current` → `Ok`, no edit; `Pin` → `TextEdit { range: end..end, with: "@sha256:<d>" }`; `Repin` → replace the digest range, reason and notice kept; `Update` → replace the tag range (and digest) as `splice_update` does; an error → unresolved with its reason. Ranges are in `composed` coordinates; the pass routes them (Part B).
   RED (unit, `oci/decide.rs`):
   - `plan_image_matches_inline` (property over the cases of the existing `pin_inline_image` tests: applying the plan's edits to the unquoted value = `pin_inline_image`'s new token unquoted; same status, reason, notice);
   - `plan_image_off_is_skipped`, `plan_image_update_edits_tag_range`.

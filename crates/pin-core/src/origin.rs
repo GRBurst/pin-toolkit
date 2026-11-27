@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use crate::edit::Splice;
-use crate::report::Status;
+use crate::report::{Notice, Status};
 pub use crate::report::{ReasonClass, Skip};
 
 /// Index into the file table of a run (`run_project`: one entry per
@@ -188,7 +188,11 @@ pub struct Plan {
     pub status: Status,
     pub reason: Option<Skip>,
     pub edits: Vec<TextEdit>,
+    /// The version a component or include records after its edited scalar
+    /// (the pass writes `  # {comment}` there); no leading `  # `.
     pub comment: Option<String>,
+    /// How `reason` reaches a human when the plan pins (a moved tag, M4b-3).
+    pub notice: Notice,
 }
 
 /// A replacement of `range` of the decoded value with `with`.
@@ -783,6 +787,7 @@ mod tests {
                 with: "x".to_string(),
             }],
             comment: None,
+            notice: Notice::Plain,
         };
         assert_eq!(plan.edits[0].range, 1..2);
         assert_eq!(Class::Literal, Class::Literal);

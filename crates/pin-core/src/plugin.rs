@@ -421,6 +421,7 @@ pub trait Plugin: PluginMeta {
             reason: Some(Skip::new(ReasonClass::Error, NO_POLICY)),
             edits: Vec::new(),
             comment: None,
+            notice: Notice::Plain,
         }
     }
 }
