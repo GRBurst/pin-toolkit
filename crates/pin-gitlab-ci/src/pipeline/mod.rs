@@ -431,7 +431,7 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
 }
 
 /// The failure of every use once the budget is exceeded (M2, T43).
-fn over() -> Failed {
+pub(crate) fn over() -> Failed {
     let reason = Skip::new(ReasonClass::UnknownValue, budget::OVER);
     let (defs, as_seen) = (BTreeSet::new(), None);
     Failed {

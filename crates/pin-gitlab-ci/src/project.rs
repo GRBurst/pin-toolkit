@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use pin_core::files::ProjectFiles;
 use pin_core::oci::ImageRef;
-use pin_core::origin::{Composed, DefId, Failed, FileId, Part, Project, Use};
+use pin_core::origin::{Composed, DefId, Failed, FileId, Part, Project, Site, Use};
 use pin_core::plugin::{NO_POLICY, ProjectEnv, Selection};
 use pin_core::policy::Location;
 use pin_core::report::{ReasonClass, Skip};
@@ -15,7 +15,7 @@ use pin_core::yaml::{ScanOpts, scan};
 
 use crate::discover::{ComponentParts, PinTarget, discover_with, parse_component_ref};
 use crate::pipeline::entries::duplicate_entries;
-use crate::pipeline::{Inputs, Target, budget, evaluate_within};
+use crate::pipeline::{Inputs, Target, budget, evaluate_within, over};
 use crate::predefined::{self, Facts};
 use crate::{COMPONENT, INCLUDE, target_kind};
 
@@ -226,7 +226,56 @@ fn project_within(
         let nodes = text.and_then(|t| scan(t, ScanOpts::default()).ok());
         dups.extend((duplicate_entries(&nodes.unwrap_or_default()).into_iter()).map(|r| (file, r)));
     }
-    block_duplicates(join(ev.project, &targets), &targets, &dups)
+    let p = block_duplicates(join(ev.project, &targets), &targets, &dups);
+    match ev.over {
+        true => claim_over(p, files, sel),
+        false => p,
+    }
+}
+
+/// D373 amended (M2, T43): past the budget the pipelines not reached gave no
+/// uses. Every `$` target of a run file not yet claimed is claimed and skipped
+/// with the limit text, so neither pass writes it. Literal targets stay
+/// per-file: they read no variable (D376).
+fn claim_over(
+    mut p: Project<PinTarget>,
+    files: &dyn ProjectFiles,
+    sel: &Selection,
+) -> Project<PinTarget> {
+    for f in files.run_files() {
+        let Ok(text) = &f.text else { continue };
+        let Ok(found) = discover_with(text, &sel.image_paths) else {
+            continue;
+        };
+        for t in found.into_iter().filter(templated) {
+            if !p.claimed.insert((f.id, t.start())) {
+                continue;
+            }
+            let span = t.start()..t.end();
+            let at = Site::new(f.id, text, t.line(), span, t.value(), t.comment_ok());
+            p.uses.push(Use {
+                kind: target_kind(&t),
+                at,
+                context: String::new(),
+                value: Err(over()),
+                explicit: false,
+                target: t,
+            });
+        }
+    }
+    p
+}
+
+/// A target the model claims (D376): a `$` in its value, or in an include's
+/// project; templated helm charts stay per-file.
+fn templated(t: &PinTarget) -> bool {
+    match t {
+        PinTarget::IncludeRef { value, project, .. } => {
+            value.contains('$') || project.contains('$')
+        }
+        PinTarget::HelmOci { .. } => false,
+        _ => t.value().contains('$'),
+    }
 }
 
 /// N6 (D374): in an entry that repeats a key, the model's use (the last key)
@@ -587,6 +636,45 @@ mod tests {
         let p = joined(text);
         assert_eq!(target_values(&p), ["$A:1", "$A:1"]);
         assert_eq!(p.claimed.len(), 1);
+    }
+
+    /// 20 roots, each with a `$` image and a literal service, over one shared
+    /// include of 50 jobs: 10 000 units stop the model before the last root.
+    fn over_budget_roots() -> MemFiles {
+        let jobs: String = (0..50)
+            .map(|i| format!("j{i}: {{image: a:$X}}\n"))
+            .collect();
+        let big = format!("variables:\n  X: '1'\n{jobs}");
+        (0..20).fold(MemFiles::new().run("big.yml", &big), |f, r| {
+            let root = format!("include: big.yml\nk{r}:\n  image: b:$X\n  services: [db:1]\n");
+            f.run(&format!("r{r}.yml"), &root)
+        })
+    }
+
+    #[test]
+    fn over_budget_claims_every_dollar_target() {
+        // D373 amended (M2, T43): past the budget nothing is written. Every
+        // `$` target of a run file is claimed and skipped with the limit text,
+        // reached or not; literal targets stay per-file (legacy resolve).
+        let files = over_budget_roots();
+        let sel = Selection::from(KindSet::defaults(&KINDS));
+        let p = project_within(&files, &env(), &sel, 10_000);
+        assert!(p.uses.len() < 20 * 51, "the model stopped early");
+        for u in &p.uses {
+            let reason = u.value.as_ref().err().map(|f| f.reason.text.as_str());
+            assert_eq!(reason, Some(budget::OVER));
+        }
+        let blocked: BTreeSet<_> = p.occurrences.iter().map(|o| o.def).collect();
+        assert!(!p.defs.is_empty() && p.defs.iter().all(|d| blocked.contains(&d.id)));
+        for f in files.run_files() {
+            for t in discover(f.text.as_ref().unwrap()).unwrap() {
+                let (site, dollar) = ((f.id, t.start()), t.value().contains('$'));
+                let what = format!("{}@{}", f.rel, t.start());
+                assert_eq!(p.claimed.contains(&site), dollar, "claimed {what}");
+                let used = p.uses.iter().any(|u| (u.at.file, u.at.span.start) == site);
+                assert_eq!(used, dollar, "skipped {what}");
+            }
+        }
     }
 
     #[test]
