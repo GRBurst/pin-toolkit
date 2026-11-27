@@ -954,6 +954,15 @@ B.T1 first checks that `tests/common` fakes serve distinct digests per `repo:tag
 - L10 [open] Review file naming: one directory `2026-11-27-v1d2/` for both parts, files suffixed `-2a`/`-2b`; the plan review covers both parts once (A.T0), Part B gets a delta review only if B.T0 changes scope. Recommend: accept.
 - L11 [open] T45 M-4 (tracked-but-ignored files) stays a documented limit; a git-index listing would need `git` or a `gix` dependency (Cargo change). Recommend: document, decide in V1g.
 
+#### §L.1a Orchestrator decisions (2026-11-27)
+
+- L1 accepted: the Part A settings are visible and documented as "read by the pass (V1d-2b); until then they change no output", guarded by `no_variables_changes_no_literal_row`.
+- L2 accepted: `project-units` bounds 100k–20M. The default comes from Lane U's measurement and is recorded with its numbers.
+- L3, L5, L8, L9, L10, L11 accepted as recommended.
+- L4 accepted: consistent with D373 as amended in T43; literal per-file pins are unaffected by `exceeded`.
+- L6 accepted: one rule for unsafe ignore files everywhere. Links above the git root stay followed, because user-level excludes (e.g. `~/.config/git/ignore`) are often symlinks from dotfile managers such as Home Manager.
+- L7 accepted, provided today's binary does not read `info/exclude` through a `.git` file either (verify in Lane I; if it does, keep reading it through the M-C trusted-gitdir seam, D182). Not reading it would be a regression for worktree users.
+
 ### §M Suggested batches
 
 | Batch | Tasks | Notes |
