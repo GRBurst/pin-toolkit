@@ -109,7 +109,7 @@ All tests of this lane are pipeline unit tests (`crates/pin-gitlab-ci/src/pipeli
   Stub: non-variables keys ignored. Planted: skip the `default:` expansion for added keys → red. Size ≈ 35.
   files: crates/pin-gitlab-ci/src/pipeline/{merge.rs, occur.rs, mod.rs} · verify: TG conditional_added && TG pipeline && ZERO_A · check: `grep -q 'fn conditional_added_job_key_blocks_default' crates/pin-gitlab-ci/src/pipeline/mod.rs` · depends: T2b
 
-- [ ] V1d2a.T3b: R-3c: an added job key hiding an `extends`-chain value (D383; plan review H2; §F.2). `inherited_value(job, k)` looks in the job's `extends` chain (nearest first) before `default:`; an `AddedKey::Job(k)` whose without-value comes from the chain makes the variables it reads occur like T3a.
+- [x] V1d2a.T3b: R-3c: an added job key hiding an `extends`-chain value (D383; plan review H2; §F.2). `inherited_value(job, k)` looks in the job's `extends` chain (nearest first) before `default:`; an `AddedKey::Job(k)` whose without-value comes from the chain makes the variables it reads occur like T3a.
   RED (pipeline unit): `conditional_added_job_key_blocks_extends` (§G.1 R-3c: base `job: {extends: .tpl, script: …}`, `.tpl: {image: reg/lib:$TAG}`, over adds `job: {image: reg/app:$TAG}` → `TAG`'s group is not resolvable); guard `extends_value_used_without_conditional` (no conditional include → V1d-1 outcome).
   Stub: chain not consulted. Planted: `inherited_value` reads `default:` only → red. Size ≈ 30.
   files: crates/pin-gitlab-ci/src/pipeline/{merge.rs, occur.rs, mod.rs} · verify: TG conditional_added && TG pipeline && ZERO_A · check: `grep -q 'fn conditional_added_job_key_blocks_extends' crates/pin-gitlab-ci/src/pipeline/mod.rs` · depends: T3a

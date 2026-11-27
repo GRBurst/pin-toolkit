@@ -1690,6 +1690,32 @@ mod tests {
         assert!(group_at(&tag, ".gitlab-ci.yml:2").2.is_empty(), "{tag:?}");
     }
 
+    /// §G.1 R-3c: `over.yml` adds `image` to `job`; when `$X` is unset, `job`
+    /// takes `.tpl`'s image, `lib`, with its own `TAG` (the `hidden job .tpl`
+    /// use reads the global one).
+    const R3C_BASE: &str = ".tpl: {image: reg.example.com/lib:$TAG}\n\
+        job: {extends: .tpl, variables: {TAG: \"2.0\"}, script: [x]}\n";
+
+    #[test]
+    fn conditional_added_job_key_blocks_extends() {
+        let tag = shared(&r3_files(R3B_MAIN, R3C_BASE, R3B_OVER, true), "TAG");
+        assert_unmatched_blocks(&group_at(&tag, "base.yml:2"), "over.yml");
+        // `job`'s own image wins over the one `over.yml` adds to `.tpl`.
+        let base = "default: {image: reg.example.com/lib:$TAG}\n.tpl: {script: [y]}\n\
+            job: {extends: .tpl, variables: {TAG: \"2.0\"}, image: reg.example.com/app:$TAG}\n";
+        let over = ".tpl: {image: reg.example.com/app:$TAG}\n";
+        let tag = shared(&r3_files(R3B_MAIN, base, over, true), "TAG");
+        assert!(group_at(&tag, "base.yml:3").2.is_empty(), "{tag:?}");
+    }
+
+    #[test]
+    fn extends_value_used_without_conditional() {
+        // Guard: V1d-1 behaviour without `rules:`.
+        let tag = shared(&r3_files(R3B_MAIN, R3C_BASE, R3B_OVER, false), "TAG");
+        let job = group_at(&tag, "base.yml:2");
+        assert_eq!((job.1, job.2), (["job job".to_string()].into(), vec![]));
+    }
+
     #[test]
     fn added_bindings_budget() {
         // R-3 (§K R3): every job of `base.yml` reads 50 names that `over.yml`

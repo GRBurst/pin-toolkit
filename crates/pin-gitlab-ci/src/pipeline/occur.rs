@@ -406,7 +406,7 @@ pub(super) fn scan(
         shared.bind(&scope, Some(job), out);
         if let Some(u) = &unmatched {
             u.job(built, name, &scope, defs, out);
-            u.keys(&built.cfg, (name, job), &scope, &mut lists, out);
+            u.keys(built, (name, job), &scope, &mut lists, out);
         }
     }
 }
@@ -460,15 +460,37 @@ impl<'a> Unmatched<'a> {
         (!me.rels.is_empty()).then_some(me)
     }
 
-    /// R-3b (D383): a key a conditionally included file adds to `job` hides,
-    /// when its rule does not match, the value the job takes without it; what
-    /// that value reads in the job's scope occurs.
-    fn keys(&self, cfg: &Map, (n, job): (&str, &Map), sc: &Scope, ls: &mut Lists, out: &mut Scan) {
-        for (key, rel) in self.added.get(n).into_iter().flatten() {
-            if let Some(v) = inherited(cfg, job, key) {
-                let what = format!("not overridden when {rel} does not match");
-                let names = ls.names(v, Pos::Plain, out);
-                out.bind(&names, sc, &what);
+    /// R-3b/c (D383): a key a conditionally included file adds to a map of
+    /// `job`'s chain hides, when its rule does not match, the value the job
+    /// takes without it: the next map of the chain that has it, else
+    /// `default:`; what that value reads in the job's scope occurs.
+    fn keys(&self, b: &Built, (n, job): (&str, &Map), sc: &Scope, ls: &mut Lists, out: &mut Scan) {
+        let mut bind = |v: &Value, rel: &str, out: &mut Scan| {
+            let what = format!("not overridden when {rel} does not match");
+            let names = ls.names(v, Pos::Plain, out);
+            out.bind(&names, sc, &what);
+        };
+        // Nearest first: a key's first map decides whether it is added (open);
+        // the next map that has it, not added, gives the hidden value.
+        let (mut open, mut seen): (Vec<(&str, &str)>, _) = (Vec::new(), HashSet::new());
+        for (top, m) in chain(&b.pre, n, out) {
+            let added = self.added.get(top.as_str()).map_or(&[][..], Vec::as_slice);
+            for (k, v) in m.iter() {
+                let hit = added.iter().find(|(a, _)| *a == k);
+                let at = open
+                    .iter()
+                    .position(|(o, _)| *o == k)
+                    .filter(|_| hit.is_none());
+                if seen.insert(k) {
+                    open.extend(hit.copied());
+                } else if let Some(i) = at {
+                    bind(v, open.remove(i).1, out);
+                }
+            }
+        }
+        for (key, rel) in open {
+            if let Some(v) = inherited(&b.cfg, job, key) {
+                bind(v, rel, out);
             }
         }
     }
@@ -506,13 +528,13 @@ impl<'a> Unmatched<'a> {
     /// replaces one stops it: H-2 reads the replaced value.
     fn outer(
         &self,
-        (maps, replaced): (&[&Map], &HashSet<(FileId, usize)>),
+        (maps, replaced): (&[Link], &HashSet<(FileId, usize)>),
         name: &str,
         scope: &Scope,
         defs: &Defs,
         out: &mut Scan,
     ) -> Option<Site> {
-        for m in maps.iter().take_while(|_| out.tick()) {
+        for (_, m) in maps.iter().take_while(|_| out.tick()) {
             let Some(Value::Map(vars)) = m.get("variables") else {
                 continue;
             };
@@ -554,16 +576,21 @@ fn takes_default(job: &Map, key: &str) -> bool {
     }
 }
 
-/// The maps of `job`'s `extends` chain as merged (before `extends`), nearest
-/// first: the job, then each base, the last first, with its own chain; once each.
-fn chain<'p>(pre: &'p Map, job: &str, out: &mut Scan) -> Vec<&'p Map> {
+/// A map of a job's `extends` chain, by name.
+type Link<'p> = (String, &'p Map);
+
+/// The maps of `job`'s `extends` chain as merged (before `extends`), by name,
+/// nearest first: the job, then each base, the last first, with its own
+/// chain; once each.
+fn chain<'p>(pre: &'p Map, job: &str, out: &mut Scan) -> Vec<Link<'p>> {
     let (mut todo, mut seen, mut maps) = (vec![job.to_string()], HashSet::new(), Vec::new());
     while let Some(k) = todo.pop() {
-        let Some(Value::Map(m)) = pre.get(&k).filter(|_| out.tick() && seen.insert(k)) else {
+        let Some(Value::Map(m)) = pre.get(&k).filter(|_| out.tick() && seen.insert(k.clone()))
+        else {
             continue;
         };
         todo.extend(bases(m).and_then(Result::ok).unwrap_or_default());
-        maps.push(&**m);
+        maps.push((k, &**m));
     }
     maps
 }
