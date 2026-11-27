@@ -1,6 +1,9 @@
 //! Config layers end to end (spec §7.1, §7.2): repo file discovery,
 //! precedence repo < env < CLI, fatal repo files.
 
+#[cfg(all(feature = "gitlab-ci", feature = "helm"))]
+#[path = "../../pin-gitlab-ci/tests/common/mod.rs"]
+mod common;
 mod support;
 
 use std::collections::BTreeMap;
@@ -2713,5 +2716,106 @@ async fn show_gate_annotation() {
             );
             assert_eq!(after, before, "{label}: the state file is untouched");
         }
+    }
+}
+
+/// The `pin.rules` line of `config show --origin` for `argv` and `vars`.
+async fn rules_line(argv: &[&str], vars: &[(&str, &str)]) -> String {
+    let root = scratch_repo("no-variables-show");
+    let show = ["pin-toolkit", "config", "show", "--origin"];
+    let argv: Vec<&str> = show.iter().chain(argv).copied().collect();
+    let out = run_in(&root, &argv, vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{argv:?}");
+    show_line(&out, "pin.rules").unwrap_or_else(|| panic!("no pin.rules: {}", out.stdout))
+}
+
+/// The two rules `--no-variables` / `PIN_TOOLKIT_VARIABLES=false` add, with
+/// their origin comment (P §9.5).
+fn two_rules(origin: &str) -> String {
+    format!(
+        "pin.rules = [{{ where = \"variable\", style = \"off\" }}, \
+         {{ where = \"variable-part\", style = \"off\" }}]  # {origin}, {origin}"
+    )
+}
+
+/// PT-C14 (V1d2a.T14, P §9.5): `--no-variables` adds two `where` rules at
+/// the CLI layer, `PIN_TOOLKIT_VARIABLES=false` at the env layer;
+/// `PIN_TOOLKIT_VARIABLES=true` adds nothing.
+#[tokio::test]
+async fn config_show_no_variables() {
+    let none = "pin.rules = []  # default";
+    assert_eq!(rules_line(&["--no-variables"], &[]).await, two_rules("cli"));
+    let off = [("PIN_TOOLKIT_VARIABLES", "false")];
+    assert_eq!(rules_line(&[], &off).await, two_rules("env"));
+    let on = [("PIN_TOOLKIT_VARIABLES", "true")];
+    assert_eq!(rules_line(&[], &on).await, none);
+    assert_eq!(rules_line(&["--variables"], &[]).await, none);
+}
+
+/// PT-C14 with plan review L2: the rules follow the effective `variables`
+/// value, CLI over env.
+#[tokio::test]
+async fn cli_variables_overrides_env_false() {
+    let off = [("PIN_TOOLKIT_VARIABLES", "false")];
+    let none = "pin.rules = []  # default";
+    assert_eq!(rules_line(&["--variables"], &off).await, none);
+    let on = [("PIN_TOOLKIT_VARIABLES", "true")];
+    let line = rules_line(&["--no-variables"], &on).await;
+    assert_eq!(line, two_rules("cli"));
+}
+
+/// Guard (V1d2a.T14, §D.2a, §L.1a L1): Part A has no variable pass and
+/// the two rules match only variable subjects, so `--no-variables` changes
+/// no row: over the drift corpus files (gitlab-ci and helm), the exit
+/// code, stdout and every file are byte-identical with and without it.
+#[cfg(all(feature = "gitlab-ci", feature = "helm"))]
+#[tokio::test]
+async fn no_variables_changes_no_literal_row() {
+    const CORPUS: &[(&str, &[u8])] = &[
+        (
+            ".gitlab-ci.yml",
+            include_bytes!("../../pin-gitlab-ci/tests/fixtures/ci-e2e.yml"),
+        ),
+        (
+            "a/values.yaml",
+            include_bytes!("../../pin-helm/tests/fixtures/maps.yaml"),
+        ),
+        (
+            "b/ci.gitlab-ci.yml",
+            include_bytes!("../../pin-gitlab-ci/tests/fixtures/ci-anchors.yml"),
+        ),
+        (
+            "c/values.yaml",
+            include_bytes!("../../pin-helm/tests/fixtures/strings.yaml"),
+        ),
+        (
+            "d/u.gitlab-ci.yml",
+            include_bytes!("../../pin-gitlab-ci/tests/fixtures/ci-update.yml"),
+        ),
+    ];
+    let f = common::start_fakes().await;
+    // One fresh copy per run, at the same path: the records compare whole.
+    let record = async |flags: &[&str]| {
+        let root = support::Scratch(support::group("no-variables-corpus"));
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        for (rel, bytes) in CORPUS {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }
+        let argv: Vec<&str> = ["pin-toolkit"].iter().chain(flags).copied().collect();
+        let tune = support::fakes(f.registry.uri(), f.gitlab.uri());
+        let out = support::run_group(&root, &argv, &[], tune).await;
+        let files: Vec<Vec<u8>> = CORPUS
+            .iter()
+            .map(|(rel, _)| std::fs::read(root.join(rel)).unwrap())
+            .collect();
+        (out.code, out.stdout, files)
+    };
+    for flags in [&[][..], &["--json"], &["--update"]] {
+        let with: Vec<&str> = flags.iter().chain(&["--no-variables"]).copied().collect();
+        let (base, off) = (record(flags).await, record(&with).await);
+        assert!(base.2.iter().zip(CORPUS).any(|(now, (_, was))| now != was));
+        assert_eq!(base, off, "{flags:?}");
     }
 }

@@ -480,7 +480,8 @@ fn rule_of(
 /// any) and its `[[pin.rules]]`, sorted by key (layers of one rank by
 /// position). Each layer rule without a fixed label (`--pin {arg}`) is
 /// labelled with its index in its file as written, whatever its place in
-/// the order (D188 amended: T40 M2).
+/// the order (D188 amended: T40 M2). The layer that sets the effective
+/// `variables = false` gets [`variables_off`] before its own rules.
 fn fold_rules(layers: &[Layer]) -> Vec<Rule> {
     let defaults = defaults::RULES.iter().enumerate().map(|(i, d)| {
         let what = d.what.map(|(plugin, kind)| What {
@@ -492,6 +493,8 @@ fn fold_rules(layers: &[Layer]) -> Vec<Rule> {
         (0, rule)
     });
     let mut rules: Vec<(usize, Rule)> = defaults.collect();
+    let off_at = layers.iter().rposition(|l| l.variables.is_some());
+    let off_at = off_at.filter(|&i| layers[i].variables == Some(false));
     for (pos, l) in layers.iter().enumerate() {
         let (o, rank) = (l.origin, l.origin.rank());
         let base = l.base_settings();
@@ -499,6 +502,9 @@ fn fold_rules(layers: &[Layer]) -> Vec<Rule> {
             let label = l.style_label.clone().unwrap_or_else(|| o.base_label());
             let rule = rule_of(None, None, None, base, (rank, 0), label);
             rules.push((pos + 1, rule));
+        }
+        if off_at == Some(pos) {
+            rules.extend(variables_off(o).map(|r| (pos + 1, r)));
         }
         for s in l.rules.iter().flatten() {
             let at = (rank, s.index);
@@ -510,6 +516,23 @@ fn fold_rules(layers: &[Layer]) -> Vec<Rule> {
     }
     rules.sort_by_key(|(pos, r)| (r.key.0, *pos, r.key.1, r.key.2, r.key.3));
     rules.into_iter().map(|(_, r)| r).collect()
+}
+
+/// The two rules of `variables = false` at the layer `o` (P §9.5, D288):
+/// `where = "variable"` and `where = "variable-part"`, `style = "off"`,
+/// labelled `PIN_TOOLKIT_VARIABLES` (env) or `--no-variables` (CLI).
+fn variables_off(o: Origin) -> [Rule; 2] {
+    let key = keys::get(keys::name::VARIABLES).expect("a registry key");
+    let label = match o {
+        Origin::Env => key.env.unwrap_or_default(),
+        _ => key.flags.last().copied().unwrap_or_default(),
+    };
+    let off = Settings {
+        style: Some(Style::Off),
+        ..Settings::NONE
+    };
+    [Where::Variable, Where::VariablePart]
+        .map(|w| rule_of(None, Some(w), None, off, (o.rank(), 0), label.into()))
 }
 
 /// The moved-tag classes, each set or [`defaults`]' value; no rules, not
@@ -1938,6 +1961,50 @@ mod tests {
                     f.name
                 );
             }
+        }
+    }
+
+    /// V1d2a.T14 (P §9.5, §8.9): the two rules turn both variable
+    /// classes off under the label of the layer that set `variables =
+    /// false` (CLI over env, plan review L2); a literal subject keeps the
+    /// defaults, and `true` adds no rule.
+    #[test]
+    fn no_variables_rule_labels() {
+        let at = |origin: Origin, v: bool| Layer {
+            origin,
+            variables: Some(v),
+            ..Layer::default()
+        };
+        let decide = |layers: &[Layer], where_: Where| {
+            let cell = Subject {
+                plugin: "gitlab-ci",
+                kind: "image",
+                where_,
+                whose: Some(Whose::ThirdParty),
+            };
+            let d = cell_policy(&Effective::fold(layers)).decide(&cell);
+            (d.style, d.rule)
+        };
+        let off = |label: &str| (Style::Off, label.to_string());
+        let defaults = (Style::Digest, "defaults".to_string());
+        let rows = [
+            (vec![at(Origin::Env, false)], off("PIN_TOOLKIT_VARIABLES")),
+            (vec![at(Origin::Cli, false)], off("--no-variables")),
+            (
+                vec![at(Origin::Env, true), at(Origin::Cli, false)],
+                off("--no-variables"),
+            ),
+            (
+                vec![at(Origin::Env, false), at(Origin::Cli, true)],
+                defaults.clone(),
+            ),
+            (vec![at(Origin::Env, true)], defaults.clone()),
+        ];
+        for (layers, want) in rows {
+            for w in [Where::Variable, Where::VariablePart] {
+                assert_eq!(decide(&layers, w), want, "{w:?} {layers:?}");
+            }
+            assert_eq!(decide(&layers, Where::Literal), defaults, "{layers:?}");
         }
     }
 
