@@ -198,12 +198,47 @@ pub fn check<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<Outcome> {
     if let Some(off) = all_off(s, g) {
         return vec![Outcome::Off(off)];
     }
-    let Some(d) = g.def else { return Vec::new() };
     let mut out = Vec::new();
-    out.extend(rule1(s, r, d).map(Outcome::Conflict));
-    out.extend(rule2b(s, r, d).map(Outcome::Unresolvable));
-    out.extend(rule2(s, r, g, d).map(Outcome::AlsoUsed));
+    match g.def {
+        Some(d) => {
+            out.extend(rule1(s, r, d).map(Outcome::Conflict));
+            out.extend(rule2b(s, r, d).map(Outcome::Unresolvable));
+            out.extend(rule2(s, r, g, d).map(Outcome::AlsoUsed));
+        }
+        None => out.extend(rule4(s, g).map(Outcome::Conflict)),
+    }
     out
+}
+
+/// Rule 4 (V §5.6 rule 4, row 35b): a use-site group whose uses resolve to
+/// different artifacts, one per job (`<ref> (<context>)`).
+fn rule4<T>(s: &Scene<T>, g: &Group) -> Option<Skip> {
+    let p = s.project;
+    let reads: Vec<usize> = g
+        .uses
+        .iter()
+        .copied()
+        .filter(|&i| s.seen[i].off.is_none())
+        .collect();
+    let keys: Vec<_> = reads.iter().map(|&i| identity(s, i)).collect();
+    if keys.windows(2).all(|w| w[0] == w[1]) {
+        return None;
+    }
+    let entries: Vec<String> = reads
+        .iter()
+        .map(|&i| {
+            let u = &p.uses[i];
+            let written = u.value.as_ref().map_or(String::new(), |c| written(p, c));
+            format!("{written} ({})", u.context)
+        })
+        .collect();
+    Some(Skip::new(
+        ReasonClass::Shared,
+        format!(
+            "resolves to different artifacts per job: {}",
+            listed(&entries)
+        ),
+    ))
 }
 
 /// Rule 2b (V §5.6, VD37): the first use that cannot be composed and reads
@@ -822,6 +857,57 @@ mod tests {
             outcome_texts(&f)
                 .iter()
                 .all(|t| !t.contains("different artifacts"))
+        );
+    }
+    /// One use-site literal evaluated in one job: `(job, artifact)`.
+    fn site_use(f: &mut Fx, text: &str, job: &str, artifact: &str) -> usize {
+        let i = f.use_(0, 30, 4, vec![lit(0, 30, 4, text)]);
+        f.p.uses[i].context = job.to_string();
+        f.seen[i].artifact = Some(artifact.to_string());
+        i
+    }
+
+    #[test]
+    fn rule4_text() {
+        let mut f = Fx::default();
+        site_use(&mut f, "app:x-alpine", "job a", "reg/a:1");
+        site_use(&mut f, "app:x-alpine", "job b", "reg/b:1");
+        assert_eq!(
+            outcome_texts(&f),
+            vec![
+                "resolves to different artifacts per job: app:x-alpine (job a), app:x-alpine (job b)"
+            ]
+        );
+    }
+
+    #[test]
+    fn rule4_equal_artifacts_no_outcome() {
+        // Equal artifacts, different spellings: one artifact per site.
+        let mut f = Fx::default();
+        site_use(
+            &mut f,
+            "alpine:3.20",
+            "job a",
+            "docker.io/library/alpine:3.20",
+        );
+        site_use(
+            &mut f,
+            "docker.io/library/alpine:3.20",
+            "job b",
+            "docker.io/library/alpine:3.20",
+        );
+        assert!(outcome_texts(&f).is_empty());
+    }
+
+    #[test]
+    fn rule4_plus_n() {
+        let mut f = Fx::default();
+        for job in ["job a", "job b", "job c", "job d"] {
+            site_use(&mut f, "app:x", job, &format!("reg/{job}:1"));
+        }
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["resolves to different artifacts per job: app:x (job a), app:x (job b), … +2"]
         );
     }
 }

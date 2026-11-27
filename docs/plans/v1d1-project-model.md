@@ -161,7 +161,7 @@ All Lane S tests are unit tests in `crates/pin-core/src/share.rs` over hand-buil
   Stub: none emitted. Planted: failed uses compared by rule 1 → `rule2b_not_compared_by_rule1` red. Size ≈ 15.
   files: crates/pin-core/src/share.rs · verify: TC share && ZERO · check: `grep -q 'fn rule2b_text' crates/pin-core/src/share.rs` · depends: T13
 
-- [ ] V1d1.T15: Rule 4 (V §5.6 rule 4, row 35b; D361). A use-site group whose uses (one site, several contexts) have more than one `artifact` → `Outcome::Conflict` `resolves to different artifacts per job: <ref> (<context>), <ref> (<context>)[, … +n]`.
+- [x] V1d1.T15: Rule 4 (V §5.6 rule 4, row 35b; D361). A use-site group whose uses (one site, several contexts) have more than one `artifact` → `Outcome::Conflict` `resolves to different artifacts per job: <ref> (<context>), <ref> (<context>)[, … +n]`.
   RED: `rule4_text` (two jobs `job a`, `job b`), `rule4_equal_artifacts_no_outcome`, `rule4_plus_n`.
   Stub: none emitted. Planted: compare text instead of artifact → `rule4_equal_artifacts_no_outcome` red (fixture: equal artifacts, different spellings). Size ≈ 20.
   files: crates/pin-core/src/share.rs · verify: TC share && ZERO · check: `grep -q 'fn rule4_text' crates/pin-core/src/share.rs` · depends: T14
