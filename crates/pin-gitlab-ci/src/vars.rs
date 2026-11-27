@@ -223,6 +223,23 @@ impl Defs {
         self.add_with(name, s, ctx, None)
     }
 
+    /// D379: a definition that a conditional include overrides in some
+    /// pipeline is read there whenever the rule does not match; it is frozen.
+    pub(crate) fn freeze_shadowed(&mut self, shadowed: &BTreeMap<(FileId, usize), String>) {
+        for d in self.list.iter_mut().filter(|d| d.frozen.is_none()) {
+            let key = (d.at.file, d.at.span.start);
+            let Some(rel) = shadowed.get(&key) else {
+                continue;
+            };
+            let text = format!(
+                "${} is overridden by a conditionally included file ({rel})",
+                d.name
+            );
+            d.frozen = Some(Skip::new(ReasonClass::Frozen, text));
+            self.frozen_sites.insert(key);
+        }
+    }
+
     /// The scalar a definition reads.
     pub(crate) fn value(&self, id: DefId) -> &Scalar {
         &self.values[id.0 as usize]

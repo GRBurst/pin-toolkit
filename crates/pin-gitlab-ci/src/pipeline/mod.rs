@@ -117,6 +117,8 @@ struct Built {
     pipeline_error: Option<Skip>,
     /// Files reached through a `rules:` entry, transitively (D302).
     conditional: BTreeSet<FileId>,
+    /// D379: the value sites a conditional include overrides.
+    shadowed: BTreeMap<(FileId, usize), String>,
     /// Every file of the pipeline (`p.files`), loaded.
     models: Vec<Rc<FileModel>>,
     /// The names the parent pipelines forward into this one (VD19, D365); set
@@ -151,6 +153,7 @@ fn build(
         broken,
         pipeline_error,
         conditional: p.conditional,
+        shadowed: p.shadowed,
         models,
         forwarded: BTreeSet::new(),
     }
@@ -313,6 +316,8 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
     let mut explicit: BTreeSet<(FileId, usize)> = BTreeSet::new();
     // D375: the files of Orphan pipelines and of every other pipeline.
     let (mut orphan_files, mut other_files) = (BTreeSet::new(), BTreeSet::new());
+    // D379: what any pipeline's conditional includes override.
+    let mut shadowed: BTreeMap<(FileId, usize), String> = BTreeMap::new();
     loop {
         let (rel, kind) = match children.pop_front() {
             Some(c) => (c, RootKind::Child),
@@ -336,6 +341,9 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
             kind,
         });
         let mut built = build(&mut loader, files, inputs, &root);
+        for (site, rel) in std::mem::take(&mut built.shadowed) {
+            shadowed.entry(site).or_insert(rel);
+        }
         if kind == RootKind::Child {
             built.forwarded = forwarded.get(&rel).cloned().unwrap_or_default();
         }
@@ -373,6 +381,7 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
         }
     }
     // D368: the tail check sees the final definitions, whatever the root order.
+    defs.freeze_shadowed(&shadowed);
     let uses = std::mem::take(&mut out.project.uses);
     out.project.uses = uses
         .into_iter()

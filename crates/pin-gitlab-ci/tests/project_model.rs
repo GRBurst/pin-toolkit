@@ -638,3 +638,30 @@ fn anchored_services_list_is_policy_skip() {
         }
     }
 }
+
+/// M1 (T43, D379): a conditional include hides `base.yml`'s `TAG` from the
+/// merged map, but job `a` reads it whenever the rule does not match; the
+/// orphan `p2.yml` must not pin it for another artifact.
+#[test]
+fn conditional_include_shadow_blocks_base_def() {
+    let main = "include: [{local: base.yml}, {local: over.yml, rules: [{if: $X}]}]\n\
+        a: {image: reg.example.com/other:$TAG}\n";
+    let files = run_one(main)
+        .run("base.yml", "variables: {TAG: \"1.0\"}\n")
+        .run("over.yml", "variables: {TAG: \"2.0\"}\n")
+        .run(
+            "p2.yml",
+            "include: base.yml\nb: {image: reg.example.com/app:$TAG}\n",
+        );
+    let base: Vec<_> = rows(&files)
+        .into_iter()
+        .filter(|(at, _)| at == "base.yml:1")
+        .collect();
+    assert_eq!(
+        base,
+        [row(
+            "base.yml:1",
+            &["$TAG is overridden by a conditionally included file (over.yml)"]
+        )]
+    );
+}
