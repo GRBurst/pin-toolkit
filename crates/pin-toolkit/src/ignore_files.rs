@@ -12,6 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 /// The largest ignore file a walk reads (review M5).
@@ -89,16 +90,24 @@ pub(crate) struct NotRead {
 pub(crate) struct IgnoreOpts {
     /// The per-directory files: walk `[".ignore", ".gitignore"]`, FsFiles
     /// `[".gitignore"]`.
-    #[cfg_attr(test, allow(dead_code))] // build-up: V1d2a.T10a
     pub names: &'static [&'static str],
+    /// `.gitignore` (and later `info/exclude`, global) only when true and
+    /// some level is a repository level (the crate's `require_git`).
+    pub git: bool,
+    /// No level above it (test seam; `None` = up to `/`).
+    pub ceiling: Option<PathBuf>,
 }
 
 /// The ignore files of one walk below `root`, each read once (D381).
 pub(crate) struct IgnoreSet {
-    #[cfg_attr(test, allow(dead_code))] // build-up: V1d2a.T10a
     o: IgnoreOpts,
-    #[cfg_attr(test, allow(dead_code))] // build-up: V1d2a.T10a
     root: PathBuf,
+    /// The canonical root and its ancestors (the crate's `parents`), each
+    /// with whether a link there is followed: above the git root only.
+    canon: PathBuf,
+    parents: Vec<(PathBuf, bool)>,
+    /// Per directory: a repository level.
+    repo: Mutex<HashMap<PathBuf, bool>>,
     /// Per (directory, name); `None` = absent, refused or unbuildable.
     files: Memo<(PathBuf, &'static str)>,
     not_read: Mutex<Vec<NotRead>>,
@@ -107,9 +116,18 @@ pub(crate) struct IgnoreSet {
 
 impl IgnoreSet {
     pub(crate) fn new(root: &Path, o: IgnoreOpts) -> Self {
+        let canon = root.canonicalize().unwrap_or_default();
+        let own = canon.ancestors().position(holds_repo).map_or(1, |i| i + 1);
+        let below = |d: &Path| o.ceiling.as_ref().is_none_or(|c| d.starts_with(c));
+        let parents = canon.ancestors().enumerate().skip(1);
+        let parents = parents.take_while(|(_, d)| below(d));
+        let parents = parents.map(|(i, d)| (d.to_path_buf(), i >= own)).collect();
         Self {
             o,
             root: root.to_path_buf(),
+            canon,
+            parents,
+            repo: Mutex::default(),
             files: Mutex::default(),
             not_read: Mutex::default(),
             errors: Mutex::default(),
@@ -124,6 +142,49 @@ impl IgnoreSet {
     /// The invalid lines (path and line number), as the crate reports them.
     pub(crate) fn errors(&self) -> Vec<ignore::Error> {
         lock(&self.errors).clone()
+    }
+
+    /// Whether a walk skips `path` (an entry below the root), as the
+    /// `ignore` crate's `matched_ignore` decides it.
+    /// Levels: the entry's directory and its ancestors up to the root, then
+    /// the root's (`parents`). Per kind across levels, deepest first: the
+    /// first `.ignore` match; else the first `.gitignore` match up to the
+    /// first repository level. A whitelist match (`!x`) keeps the entry.
+    pub(crate) fn ignored(&self, path: &Path, is_dir: bool) -> bool {
+        let up = path.ancestors().skip(1);
+        let inside = up.take_while(|d| d.starts_with(&self.root));
+        let mut levels: Vec<Level> = inside.map(|d| (d, path, false)).collect();
+        let abs = path.strip_prefix(&self.root).map(|r| self.canon.join(r));
+        if let Ok(abs) = &abs {
+            let above = self.parents.iter();
+            levels.extend(above.map(|(d, follow)| (d.as_path(), abs.as_path(), *follow)));
+        }
+        let any_git = self.o.git && levels.iter().any(|&(d, ..)| self.is_repo(d));
+        let (mut saw_git, mut by_ignore, mut by_git) = (false, Match::None, Match::None);
+        for &level in &levels {
+            if by_ignore.is_none() {
+                by_ignore = self.matched(level, ".ignore", is_dir);
+            }
+            if any_git && !saw_git && by_git.is_none() {
+                by_git = self.matched(level, ".gitignore", is_dir);
+            }
+            saw_git = saw_git || (any_git && self.is_repo(level.0));
+        }
+        by_ignore.or(by_git).is_ignore()
+    }
+
+    /// How the file `name` of `level` matches; none when `name` is not read.
+    fn matched(&self, (dir, at, follow): Level, name: &'static str, is_dir: bool) -> Match<()> {
+        let read = self.o.names.contains(&name);
+        let m = read.then(|| self.matcher(dir, name, follow)).flatten();
+        m.map_or(Match::None, |m| m.matched(at, is_dir).map(|_| ()))
+    }
+
+    fn is_repo(&self, dir: &Path) -> bool {
+        let mut repo = lock(&self.repo);
+        *repo
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| holds_repo(dir))
     }
 
     /// The matcher of the ignore file `name` in `dir`, read once.
@@ -165,6 +226,16 @@ impl IgnoreSet {
     }
 }
 
+/// One level of [`IgnoreSet::ignored`]: the directory whose files apply,
+/// the path matched against them, whether a link there is followed.
+type Level<'a> = (&'a Path, &'a Path, bool);
+
+/// `dir` is a repository level: it holds a `.git` (a directory or a file,
+/// a link followed), as the crate's marker.
+fn holds_repo(dir: &Path) -> bool {
+    dir.join(".git").metadata().is_ok()
+}
+
 /// Matchers built once per key; `None` = absent, refused or unbuildable.
 type Memo<K> = Mutex<HashMap<K, Option<Arc<Gitignore>>>>;
 
@@ -172,15 +243,327 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The §G.2 trees and the `ignore` crate's listing with `walk.rs`'s options
+/// at `$B`: the oracle of decision 7 (D381; plan review M2), shared with the
+/// `walk.rs` and `project_files.rs` tests.
+#[cfg(test)]
+pub(crate) mod oracle {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A tree: its entries (a name ending in `/` is a directory; `{abs}` in
+    /// a text is the tree's scratch root) and the walk root within it.
+    pub(crate) struct Tree {
+        pub n: usize,
+        pub walk: &'static str,
+        pub entries: &'static [(&'static str, &'static str)],
+    }
+
+    const GIT: (&str, &str) = (".git/", "");
+
+    /// Trees (1)–(13); (14)–(26) are the same walked with `gitignore = false`.
+    pub(crate) fn trees() -> Vec<Tree> {
+        let t = |n, walk, entries| Tree { n, walk, entries };
+        vec![
+            t(
+                1,
+                "",
+                &[
+                    GIT,
+                    (".gitignore", "*.yml\n!keep.yml\n"),
+                    ("a.yml", ""),
+                    ("keep.yml", ""),
+                    ("d/b.yml", ""),
+                    ("d/keep.yml", ""),
+                    ("x.txt", ""),
+                ],
+            ),
+            t(
+                2,
+                "",
+                &[
+                    GIT,
+                    (".gitignore", "/top.yml\n"),
+                    ("top.yml", ""),
+                    ("d/top.yml", ""),
+                ],
+            ),
+            t(
+                3,
+                "",
+                &[
+                    GIT,
+                    (".gitignore", "build/\n"),
+                    ("build/a.yml", ""),
+                    ("d/build/b.yml", ""),
+                    ("x/build", ""),
+                ],
+            ),
+            t(
+                4,
+                "",
+                &[
+                    GIT,
+                    ("a/.gitignore", "*.yml\n"),
+                    ("a/b/.gitignore", "!x.yml\n"),
+                    ("a/y.yml", ""),
+                    ("a/b/x.yml", ""),
+                    ("a/b/y.yml", ""),
+                    ("z.yml", ""),
+                ],
+            ),
+            t(
+                5,
+                "",
+                &[
+                    GIT,
+                    (".ignore", "x.yml\n"),
+                    (".gitignore", "!x.yml\n"),
+                    ("x.yml", ""),
+                    ("y.yml", ""),
+                ],
+            ),
+            t(
+                6,
+                "",
+                &[
+                    GIT,
+                    (".ignore", "x.yml\n"),
+                    ("a/.gitignore", "!x.yml\n"),
+                    ("a/x.yml", ""),
+                    ("a/y.yml", ""),
+                ],
+            ),
+            t(
+                7,
+                "",
+                &[
+                    GIT,
+                    (".git/info/exclude", "secret.yml\n"),
+                    ("secret.yml", ""),
+                    ("d/secret.yml", ""),
+                    ("a.yml", ""),
+                ],
+            ),
+            t(
+                8,
+                "",
+                &[
+                    GIT,
+                    (".gitignore", "*.log\nsecret.yml\n"),
+                    ("secret.yml", ""),
+                    ("sub/.git/", ""),
+                    ("sub/.gitignore", "other.yml\n"),
+                    ("sub/secret.yml", ""),
+                    ("sub/other.yml", ""),
+                    ("sub/a.log", ""),
+                ],
+            ),
+            t(
+                9,
+                "wt",
+                &[
+                    ("main/.git/info/exclude", "secret.yml\n"),
+                    ("main/.git/worktrees/wt/commondir", "../..\n"),
+                    ("wt/.git", "gitdir: {abs}/main/.git/worktrees/wt\n"),
+                    ("wt/secret.yml", ""),
+                    ("wt/a.yml", ""),
+                ],
+            ),
+            t(
+                10,
+                "",
+                &[
+                    GIT,
+                    (".gitignore", "secret.yml\n"),
+                    ("secret.yml", ""),
+                    ("sub/.git", "gitdir: {abs}/mods/sub\n"),
+                    ("mods/sub/info/exclude", "secret.yml\n"),
+                    ("sub/secret.yml", ""),
+                    ("sub/a.yml", ""),
+                ],
+            ),
+            t(
+                11,
+                "sub",
+                &[
+                    GIT,
+                    (".gitignore", "ignored.yml\n/sub/anchored.yml\n"),
+                    ("sub/ignored.yml", ""),
+                    ("sub/a.yml", ""),
+                    ("sub/anchored.yml", ""),
+                    ("sub/d/ignored.yml", ""),
+                    ("sub/d/anchored.yml", ""),
+                ],
+            ),
+            t(
+                12,
+                "",
+                &[
+                    GIT,
+                    (".gitignore", "\u{feff}*.yml\r\n!keep.yml\r\n"),
+                    ("a.yml", ""),
+                    ("keep.yml", ""),
+                    ("x.txt", ""),
+                ],
+            ),
+            t(
+                13,
+                "",
+                &[
+                    GIT,
+                    (".gitignore", "secret.yml\n"),
+                    ("secret.yml", ""),
+                    ("sub/.jj/", ""),
+                    ("sub/secret.yml", ""),
+                    ("sub/a.yml", ""),
+                ],
+            ),
+        ]
+    }
+
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    /// Writes `tree` to a fresh `$CARGO_MANIFEST_DIR/.tmp/oracle-<n>-<pid>-<seq>/`
+    /// (never /tmp); its walk root.
+    pub(crate) fn build(tree: &Tree) -> PathBuf {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = format!("oracle-{}-{}-{seq}", tree.n, std::process::id());
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&base);
+        for (entry, text) in tree.entries {
+            let path = base.join(entry);
+            if entry.ends_with('/') {
+                std::fs::create_dir_all(&path).unwrap();
+                continue;
+            }
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text.replace("{abs}", base.to_str().unwrap())).unwrap();
+        }
+        match tree.walk {
+            "" => base,
+            walk => base.join(walk),
+        }
+    }
+
+    /// The files the crate lists below `root` with `walk.rs`'s options at
+    /// `$B`, relative to `root`.
+    pub(crate) fn crate_listing(root: &Path, gitignore: bool) -> BTreeSet<PathBuf> {
+        let walk = ignore::WalkBuilder::new(root)
+            .git_ignore(gitignore)
+            .git_global(gitignore)
+            .git_exclude(gitignore)
+            .hidden(false)
+            .filter_entry(|e| e.file_name() != ".git")
+            .build();
+        files(root, walk)
+    }
+
+    /// The regular files of `walk`, relative to `root`.
+    pub(crate) fn files(root: &Path, walk: ignore::Walk) -> BTreeSet<PathBuf> {
+        let files = walk
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_some_and(|t| t.is_file()));
+        files
+            .map(|e| e.path().strip_prefix(root).unwrap().to_path_buf())
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use std::sync::mpsc;
     use std::time::Duration;
 
-    fn set(root: &Path) -> IgnoreSet {
+    fn opts(git: bool) -> IgnoreOpts {
         let names = &[".ignore", ".gitignore"];
-        IgnoreSet::new(root, IgnoreOpts { names })
+        IgnoreOpts {
+            names,
+            git,
+            ceiling: None,
+        }
+    }
+
+    fn set(root: &Path) -> IgnoreSet {
+        IgnoreSet::new(root, opts(true))
+    }
+
+    /// The files a walk keeps below `root` with the crate's readers off and
+    /// `IgnoreSet` deciding (as `walk.rs` from V1d2a.T11 on).
+    fn kept(root: &Path, o: IgnoreOpts) -> BTreeSet<PathBuf> {
+        let set = Arc::new(IgnoreSet::new(root, o));
+        let keep = move |e: &ignore::DirEntry| {
+            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+            e.file_name() != ".git" && !set.ignored(e.path(), is_dir)
+        };
+        let mut walk = ignore::WalkBuilder::new(root);
+        walk.standard_filters(false).filter_entry(keep);
+        oracle::files(root, walk.build())
+    }
+
+    fn tree(n: usize) -> PathBuf {
+        oracle::build(oracle::trees().iter().find(|t| t.n == n).unwrap())
+    }
+
+    fn rels(names: &[&str]) -> BTreeSet<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn oracle_equals_walkbuilder_on_safe_trees() {
+        let safe = [1, 2, 3, 4, 5, 6, 8, 11, 12];
+        for t in oracle::trees().iter().filter(|t| safe.contains(&t.n)) {
+            for git in [true, false] {
+                let root = oracle::build(t);
+                let crate_listing = oracle::crate_listing(&root, git);
+                let n = t.n + if git { 0 } else { 13 };
+                assert_eq!(kept(&root, opts(git)), crate_listing, "tree ({n})");
+            }
+        }
+    }
+
+    #[test]
+    fn ignore_overrides_gitignore_across_levels() {
+        let root = tree(6);
+        let s = set(&root);
+        assert!(
+            s.ignored(&root.join("a/x.yml"), false),
+            "root .ignore over a/.gitignore"
+        );
+        assert!(!s.ignored(&root.join("a/y.yml"), false));
+    }
+
+    #[test]
+    fn deeper_negation_wins() {
+        let root = tree(4);
+        let s = set(&root);
+        assert!(
+            !s.ignored(&root.join("a/b/x.yml"), false),
+            "a/b's !x.yml wins"
+        );
+        assert!(
+            s.ignored(&root.join("a/b/y.yml"), false),
+            "a's *.yml applies below"
+        );
+    }
+
+    #[test]
+    fn outside_repo_reads_only_dot_ignore() {
+        let root = scratch("outside-repo");
+        std::fs::write(root.join(".gitignore"), "a.yml\n").unwrap();
+        std::fs::write(root.join(".ignore"), "b.yml\n").unwrap();
+        std::fs::write(root.join("a.yml"), "").unwrap();
+        std::fs::write(root.join("b.yml"), "").unwrap();
+        let o = IgnoreOpts {
+            ceiling: Some(root.clone()),
+            ..opts(true)
+        };
+        assert_eq!(kept(&root, o), rels(&[".gitignore", ".ignore", "a.yml"]));
     }
 
     fn is_ignored(m: &Option<Arc<Gitignore>>, path: &Path) -> bool {
