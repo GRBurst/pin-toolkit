@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::origin::{Class, Composed, DefId, Definition, FileId, Leaf, Project, Site, Use};
+use crate::origin::{Class, Composed, DefId, Definition, FileId, Leaf, Part, Project, Site, Use};
 use crate::report::{ReasonClass, Skip};
 
 /// What policy decided about one use, as plain data from the pass.
@@ -110,6 +110,147 @@ fn rank(c: Class) -> u8 {
         Class::Variable => 1,
         Class::VariablePart => 2,
     }
+}
+
+/// What the check reads: the project, the pass's decisions per use, and the
+/// file table (`in_run`, `display`: `f:l` and the names in texts).
+pub struct Scene<'a, T> {
+    pub project: &'a Project<T>,
+    pub seen: &'a [Seen],
+    pub in_run: &'a dyn Fn(FileId) -> bool,
+    pub display: &'a dyn Fn(FileId) -> String,
+}
+
+/// Built once per project: the `Ok` uses that read each definition.
+pub struct Reach {
+    uses: BTreeMap<DefId, Vec<usize>>,
+}
+
+impl Reach {
+    pub fn new<T>(p: &Project<T>) -> Reach {
+        let mut uses: BTreeMap<DefId, Vec<usize>> = BTreeMap::new();
+        for (i, u) in p.uses.iter().enumerate() {
+            if let Ok(c) = &u.value {
+                for d in c.defs() {
+                    uses.entry(d).or_default().push(i);
+                }
+            }
+        }
+        Reach { uses }
+    }
+}
+
+/// One sharing outcome of a group (`Skip` carries the reason text and class).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Every use of the group is `off` (VD35): alone.
+    Off(Skip),
+    /// Rules 1 and 4: different artifacts.
+    Conflict(Skip),
+    /// The definition is not in the run's files.
+    Context(Skip),
+    /// The group's mark: computed or frozen tail.
+    Marked(Skip),
+    /// Rule 2b: a use that cannot be composed reads the definition.
+    Unresolvable(Skip),
+    /// Rule 2: another reader of the definition.
+    AlsoUsed(Skip),
+    /// VD35: the uses are pinned in different styles.
+    Styles(Skip),
+}
+
+impl Outcome {
+    pub fn skip(&self) -> &Skip {
+        match self {
+            Outcome::Off(s)
+            | Outcome::Conflict(s)
+            | Outcome::Context(s)
+            | Outcome::Marked(s)
+            | Outcome::Unresolvable(s)
+            | Outcome::AlsoUsed(s)
+            | Outcome::Styles(s) => s,
+        }
+    }
+}
+
+/// The sharing outcomes of one group, in VD38 order (rules 1 and 4 so far).
+pub fn check<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<Outcome> {
+    let conflict = match g.def {
+        Some(d) => rule1(s, r, d),
+        None => None,
+    };
+    conflict.map(Outcome::Conflict).into_iter().collect()
+}
+
+/// Rule 1 (V §5.6): the non-dropped, non-`off` reads of `d` share one
+/// artifact and one tail site.
+fn rule1<T>(s: &Scene<T>, r: &Reach, d: DefId) -> Option<Skip> {
+    let p = s.project;
+    let mut reads: Vec<usize> = r
+        .uses
+        .get(&d)?
+        .iter()
+        .copied()
+        .filter(|&i| s.seen[i].dropped.is_none() && s.seen[i].off.is_none())
+        .collect();
+    reads.sort_by_key(|&i| use_key(&p.uses[i]));
+    let keys: Vec<_> = reads.iter().map(|&i| identity(s, i)).collect();
+    if keys.windows(2).all(|w| w[0] == w[1]) {
+        return None;
+    }
+    let entries: Vec<String> = reads.iter().map(|&i| entry(s, i)).collect();
+    Some(Skip::new(
+        ReasonClass::Shared,
+        format!("{} is used for different artifacts: {}", dollar(p, d), listed(&entries)),
+    ))
+}
+
+/// A use's artifact (`Seen.artifact`, else its composed text) and tail site.
+fn identity<T>(s: &Scene<T>, i: usize) -> Option<(String, FileId, usize)> {
+    let u = &s.project.uses[i];
+    let c = u.value.as_ref().ok()?;
+    let (site, _, _) = tail_site(s.project, u, c);
+    let text = s.seen[i].artifact.clone().unwrap_or_else(|| c.text());
+    Some((text, site.file, site.span.start))
+}
+
+/// A list entry: `<ref> (f:l)`.
+fn entry<T>(s: &Scene<T>, i: usize) -> String {
+    let u = &s.project.uses[i];
+    let written = u.value.as_ref().map_or(String::new(), |c| written(s.project, c));
+    format!("{written} ({})", loc(s, i))
+}
+
+/// `f:l` of a use: the file's display and its 1-based line.
+fn loc<T>(s: &Scene<T>, i: usize) -> String {
+    let at = &s.project.uses[i].at;
+    format!("{}:{}", (s.display)(at.file), at.line + 1)
+}
+
+/// A composed value as written: literals as they are, definitions as `$NAME`.
+fn written<T>(p: &Project<T>, c: &Composed) -> String {
+    c.parts
+        .iter()
+        .map(|part| match part {
+            Part::Literal { text, .. } => text.clone(),
+            Part::Var { def, .. } => dollar(p, *def),
+            Part::Computed { name, .. } => format!("${name}"),
+        })
+        .collect()
+}
+
+fn dollar<T>(p: &Project<T>, d: DefId) -> String {
+    format!("${}", def_of(p, d).map_or("?", |d| d.name.as_str()))
+}
+
+/// The first two entries, then `, … +n` for the rest.
+fn listed(entries: &[String]) -> String {
+    let mut out = entries.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+    let rest = entries.len().saturating_sub(2);
+    if rest > 0 {
+        out.push_str(&format!(", … +{rest}"));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -323,5 +464,112 @@ mod tests {
         let gs = groups(&f.p, &f.seen);
         assert_eq!(gs.len(), 1);
         assert_eq!(gs[0].mark, Some(frozen));
+    }
+
+    const FILES: [&str; 3] = [".gitlab-ci.yml", "ci/build.yml", "ctx.yml"];
+
+    fn in_run(f: FileId) -> bool {
+        f.0 != 2
+    }
+
+    fn display(f: FileId) -> String {
+        FILES[f.0 as usize].to_string()
+    }
+
+    /// The outcome texts of every group, in group order.
+    fn outcome_texts(f: &Fx) -> Vec<String> {
+        let scene = Scene {
+            project: &f.p,
+            seen: &f.seen,
+            in_run: &in_run,
+            display: &display,
+        };
+        let r = Reach::new(&f.p);
+        groups(&f.p, &f.seen)
+            .iter()
+            .flat_map(|g| check(&scene, &r, g))
+            .map(|o| o.skip().text.clone())
+            .collect()
+    }
+
+    fn tag_fx() -> (Fx, u32) {
+        let mut f = Fx::default();
+        let d = f.def("TAG", 0, 5);
+        (f, d)
+    }
+
+    /// `image: <prefix>$TAG` at `line`; TAG's value is `1.0` at line 5.
+    fn tag_use(f: &mut Fx, tag: u32, line: usize, prefix: &str) -> usize {
+        let parts = vec![lit(0, line, 4, prefix), var(tag, vec![lit(0, 5, 0, "1.0")])];
+        f.use_(0, line, 4, parts)
+    }
+
+    #[test]
+    fn rule1_same_artifact_no_outcome() {
+        let (mut f, d) = tag_fx();
+        tag_use(&mut f, d, 10, "");
+        tag_use(&mut f, d, 20, "");
+        assert!(outcome_texts(&f).is_empty());
+    }
+
+    #[test]
+    fn rule1_different_artifacts() {
+        let (mut f, d) = tag_fx();
+        let a = tag_use(&mut f, d, 10, "reg/app:");
+        let b = tag_use(&mut f, d, 20, "reg/worker:");
+        f.seen[a].artifact = Some("reg/app:1.0".to_string());
+        f.seen[b].artifact = Some("reg/worker:1.0".to_string());
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["$TAG is used for different artifacts: reg/app:$TAG (.gitlab-ci.yml:11), reg/worker:$TAG (.gitlab-ci.yml:21)"]
+        );
+    }
+
+    #[test]
+    fn rule1_other_tail_conflicts() {
+        let (mut f, d) = tag_fx();
+        tag_use(&mut f, d, 10, "app:");
+        let parts = vec![
+            lit(0, 20, 4, "app:"),
+            var(d, vec![lit(0, 5, 0, "1.0")]),
+            lit(0, 20, 20, "-alpine"),
+        ];
+        f.use_(0, 20, 4, parts);
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["$TAG is used for different artifacts: app:$TAG (.gitlab-ci.yml:11), app:$TAG-alpine (.gitlab-ci.yml:21)"]
+        );
+    }
+
+    #[test]
+    fn rule1_plus_n() {
+        let (mut f, d) = tag_fx();
+        for (line, prefix) in [(10, "a1:"), (20, "a2:"), (30, "a3:"), (40, "a4:")] {
+            tag_use(&mut f, d, line, prefix);
+        }
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["$TAG is used for different artifacts: a1:$TAG (.gitlab-ci.yml:11), a2:$TAG (.gitlab-ci.yml:21), … +2"]
+        );
+    }
+
+    #[test]
+    fn rule1_artifact_identity() {
+        // Equal artifacts, different spellings: one artifact.
+        let (mut f, d) = tag_fx();
+        let a = tag_use(&mut f, d, 10, "alpine:");
+        let b = tag_use(&mut f, d, 20, "docker.io/library/alpine:");
+        f.seen[a].artifact = Some("docker.io/library/alpine:1.0".to_string());
+        f.seen[b].artifact = Some("docker.io/library/alpine:1.0".to_string());
+        assert!(outcome_texts(&f).is_empty());
+    }
+
+    #[test]
+    fn rule1_off_uses_not_compared() {
+        let (mut f, d) = tag_fx();
+        tag_use(&mut f, d, 10, "app:");
+        let b = tag_use(&mut f, d, 20, "lib:");
+        f.seen[b].off = Some("pin.rules[0] in repo".to_string());
+        assert!(outcome_texts(&f).is_empty());
     }
 }
