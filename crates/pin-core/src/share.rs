@@ -192,22 +192,75 @@ impl Outcome {
     }
 }
 
-/// The sharing outcomes of one group, in VD38 order (rules 1 and 4 so far).
-/// A group whose uses are all `off` has that one outcome (VD35, row 66).
+/// The sharing outcomes of one group, every one that applies, in VD38
+/// order: all-off alone; then the conflict (rule 1 or 4); the context
+/// skip; the mark; rule 2b; rule 2; the styles (VD35).
 pub fn check<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<Outcome> {
     if let Some(off) = all_off(s, g) {
         return vec![Outcome::Off(off)];
     }
     let mut out = Vec::new();
-    match g.def {
-        Some(d) => {
-            out.extend(rule1(s, r, d).map(Outcome::Conflict));
-            out.extend(rule2b(s, r, d).map(Outcome::Unresolvable));
-            out.extend(rule2(s, r, g, d).map(Outcome::AlsoUsed));
-        }
-        None => out.extend(rule4(s, g).map(Outcome::Conflict)),
+    out.extend(conflict(s, r, g).map(Outcome::Conflict));
+    out.extend(context(s, g).map(Outcome::Context));
+    out.extend(g.mark.clone().map(Outcome::Marked));
+    if let Some(d) = g.def {
+        out.extend(rule2b(s, r, d).map(Outcome::Unresolvable));
+        out.extend(rule2(s, r, g, d).map(Outcome::AlsoUsed));
+        out.extend(styles(s, g, d).map(Outcome::Styles));
     }
     out
+}
+
+/// Rule 1 for a definition group, rule 4 for a use-site group.
+fn conflict<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Option<Skip> {
+    match g.def {
+        Some(d) => rule1(s, r, d),
+        None => rule4(s, g),
+    }
+}
+
+/// VD11-adjacent context skip (S12): the definition's site is outside the run.
+fn context<T>(s: &Scene<T>, g: &Group) -> Option<Skip> {
+    let d = g.def?;
+    if (s.in_run)(g.site.file) {
+        return None;
+    }
+    Some(Skip::new(
+        ReasonClass::Outside,
+        format!(
+            "{} is defined in {}, which is not in this run's files",
+            dollar(s.project, d),
+            (s.display)(g.site.file)
+        ),
+    ))
+}
+
+/// VD35: the group's decided styles differ; one entry per style, in first-use order.
+fn styles<T>(s: &Scene<T>, g: &Group, d: DefId) -> Option<Skip> {
+    let mut firsts: Vec<(&str, usize)> = Vec::new();
+    for &i in &g.uses {
+        let Some(style) = s.seen[i].style.as_deref() else {
+            continue;
+        };
+        if !firsts.iter().any(|(seen, _)| *seen == style) {
+            firsts.push((style, i));
+        }
+    }
+    if firsts.len() < 2 {
+        return None;
+    }
+    let entries: Vec<String> = firsts
+        .iter()
+        .map(|(style, i)| format!("{style} ({})", loc(s, *i)))
+        .collect();
+    Some(Skip::new(
+        ReasonClass::Shared,
+        format!(
+            "{} is pinned in different styles by its uses: {}",
+            dollar(s.project, d),
+            listed(&entries)
+        ),
+    ))
 }
 
 /// Rule 4 (V §5.6 rule 4, row 35b): a use-site group whose uses resolve to
@@ -392,6 +445,7 @@ fn listed(entries: &[String]) -> String {
 mod tests {
     use super::*;
     use crate::origin::{Definition, Failed, Occurrence, Part};
+    use std::collections::BTreeSet;
 
     /// A site by line and column: `span.start = line * 100 + col`.
     fn site(file: u32, line: usize, col: usize) -> Site {
@@ -909,5 +963,145 @@ mod tests {
             outcome_texts(&f),
             vec!["resolves to different artifacts per job: app:x (job a), app:x (job b), … +2"]
         );
+    }
+    /// TAG defined in ctx.yml (file 2, not in the run), frozen.
+    fn ctx_tag() -> (Fx, u32) {
+        let mut f = Fx::default();
+        let d = f.def("TAG", 2, 5);
+        (f, d)
+    }
+
+    fn ctx_use(f: &mut Fx, d: u32, line: usize, prefix: &str, artifact: &str) -> usize {
+        let parts = vec![lit(0, line, 4, prefix), var(d, vec![lit(2, 5, 0, "1.0")])];
+        let i = f.use_(0, line, 4, parts);
+        f.seen[i].artifact = Some(artifact.to_string());
+        i
+    }
+
+    #[test]
+    fn outcomes_in_vd38_order() {
+        let (mut f, d) = ctx_tag();
+        f.p.defs[d as usize].frozen = Some(Skip::new(
+            ReasonClass::Frozen,
+            "the definition is in a place the tool must not edit",
+        ));
+        ctx_use(&mut f, d, 10, "reg/app:", "reg/app:1");
+        ctx_use(&mut f, d, 20, "reg/worker:", "reg/worker:1");
+        f.failed(0, 30, 4, &[d]);
+        occ(&mut f, d, 0, 40, "pushed by script:");
+        assert_eq!(
+            outcome_texts(&f),
+            vec![
+                "$TAG is used for different artifacts: reg/app:$TAG (.gitlab-ci.yml:11), reg/worker:$TAG (.gitlab-ci.yml:21)",
+                "$TAG is defined in ctx.yml, which is not in this run's files",
+                "the definition is in a place the tool must not edit",
+                "$TAG is also used at .gitlab-ci.yml:31, which cannot be resolved ($CI_COMMIT_TAG is set at run time)",
+                "$TAG is also used at .gitlab-ci.yml:41 (pushed by script:)",
+            ]
+        );
+    }
+
+    #[test]
+    fn conflict_beats_context() {
+        // S25: two artifacts for a definition outside the run.
+        let (mut f, d) = ctx_tag();
+        ctx_use(&mut f, d, 10, "reg/app:", "reg/app:1");
+        ctx_use(&mut f, d, 20, "reg/worker:", "reg/worker:1");
+        let texts = outcome_texts(&f);
+        assert_eq!(texts.len(), 2);
+        assert!(texts[0].starts_with("$TAG is used for different artifacts"));
+        assert_eq!(
+            texts[1],
+            "$TAG is defined in ctx.yml, which is not in this run's files"
+        );
+    }
+
+    #[test]
+    fn context_text() {
+        // S12: a use of a definition outside the run.
+        let (mut f, d) = ctx_tag();
+        ctx_use(&mut f, d, 10, "reg/app:", "reg/app:1");
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["$TAG is defined in ctx.yml, which is not in this run's files"]
+        );
+    }
+
+    #[test]
+    fn styles_differ() {
+        let (mut f, d) = tag_fx();
+        // One artifact (no rule 1 conflict), two styles.
+        let a = tag_use(&mut f, d, 10, "app:");
+        let b = tag_use(&mut f, d, 20, "app:");
+        f.seen[a].style = Some("digest".to_string());
+        f.seen[b].style = Some("tag".to_string());
+        assert_eq!(
+            outcome_texts(&f),
+            vec![
+                "$TAG is pinned in different styles by its uses: digest (.gitlab-ci.yml:11), tag (.gitlab-ci.yml:21)"
+            ]
+        );
+    }
+
+    #[test]
+    fn prop_groups_partition() {
+        // Every non-dropped `Ok` use is in exactly one group; group sites are distinct.
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for _ in 0..300 {
+            let mut f = Fx::default();
+            let mut defs: Vec<(u32, u32, usize)> = Vec::new();
+            for k in 0..1 + next(4) as usize {
+                let file = next(3) as u32;
+                let line = 5 + k;
+                defs.push((f.def(&format!("D{k}"), file, line), file, line));
+            }
+            for n in 0..next(12) as usize {
+                let (file, line) = (next(3) as u32, 10 + n);
+                let mut parts = Vec::new();
+                for j in 0..1 + next(2) as usize {
+                    let at_col = 1 + j;
+                    parts.push(match next(3) {
+                        0 => lit(file, line, at_col, "x"),
+                        1 => {
+                            let (d, dfile, dline) = defs[next(defs.len() as u64) as usize];
+                            var(d, vec![lit(dfile, dline, 0, "v")])
+                        }
+                        _ => Part::Computed {
+                            name: "CI_X".to_string(),
+                            value: "c".to_string(),
+                        },
+                    });
+                }
+                if next(5) == 0 {
+                    let d = defs[0].0;
+                    f.failed(file, line, 0, &[d]);
+                } else {
+                    f.push(file, line, 0, Ok(Composed { parts }));
+                }
+                if next(5) == 0 {
+                    let last = f.seen.len() - 1;
+                    f.seen[last].dropped = Some("ignored".to_string());
+                }
+            }
+            let expected: Vec<usize> = (0..f.p.uses.len())
+                .filter(|&i| f.p.uses[i].value.is_ok() && f.seen[i].dropped.is_none())
+                .collect();
+            let gs = groups(&f.p, &f.seen);
+            let mut members: Vec<usize> = gs.iter().flat_map(|g| g.uses.clone()).collect();
+            members.sort_unstable();
+            assert_eq!(members, expected);
+            let sites: BTreeSet<(FileId, usize)> = gs
+                .iter()
+                .map(|g| (g.site.file, g.site.span.start))
+                .collect();
+            assert_eq!(sites.len(), gs.len());
+            outcome_texts(&f);
+        }
     }
 }
