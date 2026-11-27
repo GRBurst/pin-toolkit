@@ -19,8 +19,7 @@ use pin_core::origin::FileId;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
-/// The largest ignore file a walk reads (review M5).
-const IGNORE_MAX: u64 = 1 << 20;
+use crate::ignore_files::IGNORE_MAX;
 
 /// The first of the ignore files `names` in `dir` a walk must not read, and
 /// why: a link (git does not follow one either; it may name any host file),
