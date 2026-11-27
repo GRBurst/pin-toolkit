@@ -174,12 +174,25 @@ impl Outcome {
 }
 
 /// The sharing outcomes of one group, in VD38 order (rules 1 and 4 so far).
+/// A group whose uses are all `off` has that one outcome (VD35, row 66).
 pub fn check<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<Outcome> {
+    if let Some(off) = all_off(s, g) {
+        return vec![Outcome::Off(off)];
+    }
     let conflict = match g.def {
         Some(d) => rule1(s, r, d),
         None => None,
     };
     conflict.map(Outcome::Conflict).into_iter().collect()
+}
+
+/// `pinning off by <rule>` of the group's first use, when every use is off.
+fn all_off<T>(s: &Scene<T>, g: &Group) -> Option<Skip> {
+    let first = g.uses.first().and_then(|&i| s.seen[i].off.clone())?;
+    g.uses
+        .iter()
+        .all(|&i| s.seen[i].off.is_some())
+        .then(|| Skip::new(ReasonClass::Off, format!("pinning off by {first}")))
 }
 
 /// Rule 1 (V §5.6): the non-dropped, non-`off` reads of `d` share one
@@ -201,7 +214,11 @@ fn rule1<T>(s: &Scene<T>, r: &Reach, d: DefId) -> Option<Skip> {
     let entries: Vec<String> = reads.iter().map(|&i| entry(s, i)).collect();
     Some(Skip::new(
         ReasonClass::Shared,
-        format!("{} is used for different artifacts: {}", dollar(p, d), listed(&entries)),
+        format!(
+            "{} is used for different artifacts: {}",
+            dollar(p, d),
+            listed(&entries)
+        ),
     ))
 }
 
@@ -217,7 +234,10 @@ fn identity<T>(s: &Scene<T>, i: usize) -> Option<(String, FileId, usize)> {
 /// A list entry: `<ref> (f:l)`.
 fn entry<T>(s: &Scene<T>, i: usize) -> String {
     let u = &s.project.uses[i];
-    let written = u.value.as_ref().map_or(String::new(), |c| written(s.project, c));
+    let written = u
+        .value
+        .as_ref()
+        .map_or(String::new(), |c| written(s.project, c));
     format!("{written} ({})", loc(s, i))
 }
 
@@ -245,7 +265,12 @@ fn dollar<T>(p: &Project<T>, d: DefId) -> String {
 
 /// The first two entries, then `, … +n` for the rest.
 fn listed(entries: &[String]) -> String {
-    let mut out = entries.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+    let mut out = entries
+        .iter()
+        .take(2)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
     let rest = entries.len().saturating_sub(2);
     if rest > 0 {
         out.push_str(&format!(", … +{rest}"));
@@ -521,7 +546,9 @@ mod tests {
         f.seen[b].artifact = Some("reg/worker:1.0".to_string());
         assert_eq!(
             outcome_texts(&f),
-            vec!["$TAG is used for different artifacts: reg/app:$TAG (.gitlab-ci.yml:11), reg/worker:$TAG (.gitlab-ci.yml:21)"]
+            vec![
+                "$TAG is used for different artifacts: reg/app:$TAG (.gitlab-ci.yml:11), reg/worker:$TAG (.gitlab-ci.yml:21)"
+            ]
         );
     }
 
@@ -537,7 +564,9 @@ mod tests {
         f.use_(0, 20, 4, parts);
         assert_eq!(
             outcome_texts(&f),
-            vec!["$TAG is used for different artifacts: app:$TAG (.gitlab-ci.yml:11), app:$TAG-alpine (.gitlab-ci.yml:21)"]
+            vec![
+                "$TAG is used for different artifacts: app:$TAG (.gitlab-ci.yml:11), app:$TAG-alpine (.gitlab-ci.yml:21)"
+            ]
         );
     }
 
@@ -549,7 +578,9 @@ mod tests {
         }
         assert_eq!(
             outcome_texts(&f),
-            vec!["$TAG is used for different artifacts: a1:$TAG (.gitlab-ci.yml:11), a2:$TAG (.gitlab-ci.yml:21), … +2"]
+            vec![
+                "$TAG is used for different artifacts: a1:$TAG (.gitlab-ci.yml:11), a2:$TAG (.gitlab-ci.yml:21), … +2"
+            ]
         );
     }
 
@@ -571,5 +602,44 @@ mod tests {
         let b = tag_use(&mut f, d, 20, "lib:");
         f.seen[b].off = Some("pin.rules[0] in repo".to_string());
         assert!(outcome_texts(&f).is_empty());
+    }
+    #[test]
+    fn all_off_only_outcome() {
+        // Row 66 / S16: every use off is the only outcome, even with a conflict
+        // from two other readers of TAG (their group is not this one).
+        let (mut f, d) = tag_fx();
+        let a = tag_use(&mut f, d, 10, "app:");
+        let b = tag_use(&mut f, d, 20, "lib:");
+        f.seen[a].off = Some("pin.rules[0] in repo".to_string());
+        f.seen[b].off = Some("pin.rules[0] in repo".to_string());
+        let beta = vec![
+            lit(0, 30, 4, "x"),
+            var(d, vec![lit(0, 5, 0, "1.0")]),
+            lit(0, 30, 20, "-beta"),
+        ];
+        let gamma = vec![
+            lit(0, 40, 4, "y"),
+            var(d, vec![lit(0, 5, 0, "1.0")]),
+            lit(0, 40, 20, "-gamma"),
+        ];
+        f.use_(0, 30, 4, beta);
+        f.use_(0, 40, 4, gamma);
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["pinning off by pin.rules[0] in repo"]
+        );
+    }
+
+    #[test]
+    fn all_off_rule_of_first_use() {
+        let (mut f, d) = tag_fx();
+        let a = tag_use(&mut f, d, 10, "app:");
+        let b = tag_use(&mut f, d, 20, "lib:");
+        f.seen[a].off = Some("pin.rules[1] in repo".to_string());
+        f.seen[b].off = Some("pin.rules[0] in repo".to_string());
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["pinning off by pin.rules[1] in repo"]
+        );
     }
 }

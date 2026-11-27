@@ -146,7 +146,7 @@ All Lane S tests are unit tests in `crates/pin-core/src/share.rs` over hand-buil
   Stub: `check` → `vec![]`. Planted: compare composed text instead of `Seen.artifact` → `rule1_artifact_identity` red. Size ≈ 50.
   files: crates/pin-core/src/share.rs · verify: TC share && ZERO · check: `grep -q 'pub fn check<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<Outcome>' crates/pin-core/src/share.rs && grep -q 'fn rule1_plus_n' crates/pin-core/src/share.rs` · depends: T10
 
-- [ ] V1d1.T12: All-off and mixed-off groups (V §5.4 step 3, VD35, rows 65, 66; D361). All uses `off` → `[Outcome::Off]` with `pinning off by <rule>` and nothing else; a mixed group: each `off` use is a rule-2 candidate with `<what>` = `pinning off by <rule>` (emitted by T13).
+- [x] V1d1.T12: All-off and mixed-off groups (V §5.4 step 3, VD35, rows 65, 66; D361). All uses `off` → `[Outcome::Off]` with `pinning off by <rule>` and nothing else; a mixed group: each `off` use is a rule-2 candidate with `<what>` = `pinning off by <rule>` (emitted by T13).
   RED: `all_off_only_outcome` (row 66 / S16: exactly one outcome even with a conflict present), `all_off_rule_of_first_use`.
   Stub: no Off outcome. Planted: Off appended after rule 1 → `all_off_only_outcome` red. Size ≈ 15.
   files: crates/pin-core/src/share.rs · verify: TC share && ZERO · check: `grep -q 'fn all_off_only_outcome' crates/pin-core/src/share.rs` · depends: T11
