@@ -63,6 +63,18 @@ pub(crate) fn spend(n: usize) -> bool {
     })
 }
 
+/// Room for `n` more units, not spent; without it the budget counts as
+/// exceeded from then on.
+pub(crate) fn reserve(n: usize) -> bool {
+    METER.with(|m| match m.get() {
+        Some((spent, cap)) if spent.saturating_add(n) > cap => {
+            m.set(Some((usize::MAX, cap)));
+            false
+        }
+        _ => true,
+    })
+}
+
 /// The budget is exceeded: the caller stops its work.
 pub(crate) fn over() -> bool {
     !spend(0)

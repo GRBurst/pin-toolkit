@@ -73,6 +73,11 @@ impl<'f> Loader<'f> {
     fn read(&self, rel: &str) -> Result<Rc<FileModel>, LoadError> {
         let file = self.files.get(rel).ok_or(LoadError::NotFound)?;
         let text = file.text.clone().map_err(LoadError::Read)?;
+        // M2 (T43): parsed only when the budget holds the worst case, a node
+        // per two bytes (GitLab reads at most 2 MB per file).
+        if !budget::reserve(budget::NODE_UNITS * text.len() / 2) {
+            return Err(LoadError::Read(budget::OVER.into()));
+        }
         let docs = pin_core::yaml::tree(&text).map_err(|e| LoadError::Parse(e.msg))?;
         let config_index = config_doc(&docs);
         let config = config_index.and_then(|i| file_value(file.id, &text, &docs, i));
@@ -119,19 +124,32 @@ mod tests {
 
     #[test]
     fn load_stops_past_budget() {
-        // T43 M2: a parsed file spends by its nodes (a 100-item list is over
-        // 300 units), and past the budget no file is parsed or cached.
+        // T43 M2: a parsed file spends by its nodes, and past the budget no
+        // file is parsed or cached.
         let items = "a,".repeat(100);
         let files = MemFiles::new()
             .run("a.yml", &format!("x: [{items}]\n"))
             .run("b.yml", "job: {}\n");
         let mut l = Loader::new(&files);
-        let m = budget::Meter::start(300);
-        assert!(l.load("a.yml").is_ok() && budget::over());
+        let m = budget::Meter::start(1_000);
+        assert!(l.load("a.yml").is_ok());
+        assert!(!budget::reserve(601), "102 nodes are over 400 units");
         let refused = LoadError::Read(budget::OVER.into());
         assert_eq!(l.load("b.yml").unwrap_err(), refused);
         drop(m);
         assert!(l.load("b.yml").is_ok(), "not cached");
+    }
+
+    #[test]
+    fn load_refuses_file_over_room() {
+        // T43 M2: a file is parsed only when the budget can hold its worst
+        // case (2 units per byte); else it is refused and the budget is spent.
+        let files = MemFiles::new().run("a.yml", &format!("x: [{}]\n", "a,".repeat(30)));
+        let mut l = Loader::new(&files);
+        let _m = budget::Meter::start(100);
+        let refused = LoadError::Read(budget::OVER.into());
+        assert_eq!(l.load("a.yml").unwrap_err(), refused);
+        assert!(budget::over());
     }
 
     #[test]
