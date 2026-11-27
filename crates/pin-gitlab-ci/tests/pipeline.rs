@@ -647,14 +647,54 @@ fn trigger_cycle_still_evaluated() {
 
 #[test]
 fn vd3_main_not_run() {
-    // §8 (VD3): a `.gitlab-ci.yml` that is not a run file still gives its job a use.
-    let files = MemFiles::new().repo(
-        ".gitlab-ci.yml",
-        "variables:\n  X: a:1\nbuild:\n  image: $X\n",
-    );
+    // §8 (VD3, D367): a `.gitlab-ci.yml` that is not a run file is still a root
+    // and its variables reach the run file it includes; it gives no use itself.
+    let files = MemFiles::new()
+        .repo(
+            ".gitlab-ci.yml",
+            "variables:\n  X: a:1\ninclude: ci/build.yml\n",
+        )
+        .run("ci/build.yml", "build:\n  image: $X\n");
     check(
         files,
-        &lines(&[".gitlab-ci.yml:4 job build image: ok a:1 @ .gitlab-ci.yml:2"]),
+        &lines(&["ci/build.yml:2 job build image: ok a:1 @ .gitlab-ci.yml:2"]),
+    );
+}
+
+#[test]
+fn no_run_file_pipeline_has_no_uses() {
+    // D367: the `.gitlab-ci.yml` pipeline has no run file, so it gives no use;
+    // the other pipeline is unaffected. Both are still roots.
+    let files = MemFiles::new()
+        .repo(".gitlab-ci.yml", "build:\n  image: $X\n")
+        .run("a.yml", "variables:\n  Y: b:2\nbuild:\n  image: $Y\n");
+    let e = eval(&files);
+    assert_eq!(
+        roots(&files, &e),
+        lines(&["(.gitlab-ci.yml, Main)", "(a.yml, Orphan)"])
+    );
+    assert_eq!(
+        render(&files, &e),
+        lines(&["a.yml:4 job build image: ok b:2 @ a.yml:2"])
+    );
+}
+
+#[test]
+fn run_file_in_include_counts() {
+    // guard (D367): the unit is the pipeline: a root that is not a run file but
+    // includes one keeps its uses, those in its own file too.
+    let files = MemFiles::new()
+        .repo(
+            ".gitlab-ci.yml",
+            "variables:\n  X: a:1\ninclude: b.yml\nroot:\n  image: $X\n",
+        )
+        .run("b.yml", "build:\n  image: $X\n");
+    check(
+        files,
+        &lines(&[
+            "b.yml:2 job build image: ok a:1 @ .gitlab-ci.yml:2",
+            ".gitlab-ci.yml:5 job root image: ok a:1 @ .gitlab-ci.yml:2",
+        ]),
     );
 }
 

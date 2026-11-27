@@ -217,15 +217,18 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
         });
         let built = build(&mut loader, files, inputs, &root);
         children.extend(child_rels(&built.cfg));
-        uses_of(
-            &loader,
-            &built,
-            &root,
-            kind,
-            inputs,
-            &mut defs,
-            &mut out.project,
-        );
+        // D367: the unit is the pipeline; with no run file it gives no uses.
+        if built.models.iter().any(|m| m.in_run) {
+            uses_of(
+                &loader,
+                &built,
+                &root,
+                kind,
+                inputs,
+                &mut defs,
+                &mut out.project,
+            );
+        }
     }
     // D368: the tail check sees the final definitions, whatever the root order.
     let uses = std::mem::take(&mut out.project.uses);
