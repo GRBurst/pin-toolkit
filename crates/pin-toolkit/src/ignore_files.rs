@@ -47,6 +47,10 @@ const LINK: &str = "a symbolic link";
 const TOO_LARGE: &str = "larger than 1 MiB";
 const NOT_REGULAR: &str = "not a regular file";
 const UNREADABLE: &str = "not readable";
+const UNTRUSTED: &str = "gitdir not trusted";
+
+/// The key of a repository level's `info/exclude` among its files.
+const EXCLUDE: &str = "info/exclude";
 
 /// One handle on `path` that does not block (a FIFO without writer) and,
 /// unless `follow`, does not follow a link; `Ok(None)` when absent.
@@ -91,11 +95,14 @@ pub(crate) struct IgnoreOpts {
     /// The per-directory files: walk `[".ignore", ".gitignore"]`, FsFiles
     /// `[".gitignore"]`.
     pub names: &'static [&'static str],
-    /// `.gitignore` (and later `info/exclude`, global) only when true and
+    /// `.gitignore` and `info/exclude` (and later global) only when true and
     /// some level is a repository level (the crate's `require_git`).
     pub git: bool,
     /// No level above it (test seam; `None` = up to `/`).
     pub ceiling: Option<PathBuf>,
+    /// Whether a git directory behind a `.git` file may be read (D182):
+    /// `config::git_dir_trusted` in the run.
+    pub trusted: fn(&Path) -> bool,
 }
 
 /// The ignore files of one walk below `root`, each read once (D381).
@@ -148,8 +155,9 @@ impl IgnoreSet {
     /// `ignore` crate's `matched_ignore` decides it.
     /// Levels: the entry's directory and its ancestors up to the root, then
     /// the root's (`parents`). Per kind across levels, deepest first: the
-    /// first `.ignore` match; else the first `.gitignore` match up to the
-    /// first repository level. A whitelist match (`!x`) keeps the entry.
+    /// first `.ignore` match; else the first `.gitignore` match, else the
+    /// first `info/exclude` match, both up to the first repository level.
+    /// A whitelist match (`!x`) keeps the entry.
     pub(crate) fn ignored(&self, path: &Path, is_dir: bool) -> bool {
         let up = path.ancestors().skip(1);
         let inside = up.take_while(|d| d.starts_with(&self.root));
@@ -160,7 +168,8 @@ impl IgnoreSet {
             levels.extend(above.map(|(d, follow)| (d.as_path(), abs.as_path(), *follow)));
         }
         let any_git = self.o.git && levels.iter().any(|&(d, ..)| self.is_repo(d));
-        let (mut saw_git, mut by_ignore, mut by_git) = (false, Match::None, Match::None);
+        let (mut saw_git, mut by_ignore) = (false, Match::None);
+        let (mut by_git, mut by_exclude) = (Match::None, Match::None);
         for &level in &levels {
             if by_ignore.is_none() {
                 by_ignore = self.matched(level, ".ignore", is_dir);
@@ -168,14 +177,17 @@ impl IgnoreSet {
             if any_git && !saw_git && by_git.is_none() {
                 by_git = self.matched(level, ".gitignore", is_dir);
             }
+            if any_git && !saw_git && by_exclude.is_none() {
+                by_exclude = self.matched(level, EXCLUDE, is_dir);
+            }
             saw_git = saw_git || (any_git && self.is_repo(level.0));
         }
-        by_ignore.or(by_git).is_ignore()
+        by_ignore.or(by_git).or(by_exclude).is_ignore()
     }
 
     /// How the file `name` of `level` matches; none when `name` is not read.
     fn matched(&self, (dir, at, follow): Level, name: &'static str, is_dir: bool) -> Match<()> {
-        let read = self.o.names.contains(&name);
+        let read = name == EXCLUDE || self.o.names.contains(&name);
         let m = read.then(|| self.matcher(dir, name, follow)).flatten();
         m.map_or(Match::None, |m| m.matched(at, is_dir).map(|_| ()))
     }
@@ -191,8 +203,35 @@ impl IgnoreSet {
     fn matcher(&self, dir: &Path, name: &'static str, follow: bool) -> Option<Arc<Gitignore>> {
         let mut files = lock(&self.files);
         let key = (dir.to_path_buf(), name);
-        let built = || self.build(dir, &dir.join(name), follow).map(Arc::new);
-        files.entry(key).or_insert_with(built).clone()
+        let built = || match name {
+            EXCLUDE => self.build(dir, &self.exclude_path(dir)?, false),
+            _ => self.build(dir, &dir.join(name), follow),
+        };
+        files
+            .entry(key)
+            .or_insert_with(|| built().map(Arc::new))
+            .clone()
+    }
+
+    /// The `info/exclude` of the level `dir`, as the crate's
+    /// `resolve_git_commondir`: behind a `.git` directory, or the common dir
+    /// of a `.git` file's gitdir (none without `commondir`, a submodule).
+    /// A gitdir is read only when trusted (D182); a refusal is listed.
+    fn exclude_path(&self, dir: &Path) -> Option<PathBuf> {
+        use pin_core::git::Refused;
+        let dot_git = dir.join(".git");
+        if dot_git.is_dir() {
+            return Some(dot_git.join(EXCLUDE));
+        }
+        let reason = match pin_core::git::linked_git_dirs(dir, self.o.trusted) {
+            Ok(linked) => return Some(linked?.common?.join(EXCLUDE)),
+            Err(Refused::Untrusted) => UNTRUSTED,
+            Err(Refused::NotRegular) => NOT_REGULAR,
+            Err(Refused::TooLarge) => TOO_LARGE,
+        };
+        let path = dot_git;
+        lock(&self.not_read).push(NotRead { path, reason });
+        None
     }
 
     /// A matcher rooted at `dir` from the lines of the file `path`, a BOM
@@ -231,9 +270,9 @@ impl IgnoreSet {
 type Level<'a> = (&'a Path, &'a Path, bool);
 
 /// `dir` is a repository level: it holds a `.git` (a directory or a file,
-/// a link followed), as the crate's marker.
+/// a link followed) or a `.jj`, as the crate's markers.
 fn holds_repo(dir: &Path) -> bool {
-    dir.join(".git").metadata().is_ok()
+    dir.join(".git").metadata().is_ok() || dir.join(".jj").exists()
 }
 
 /// Matchers built once per key; `None` = absent, refused or unbuildable.
@@ -486,6 +525,7 @@ mod tests {
             names,
             git,
             ceiling: None,
+            trusted: |_| true,
         }
     }
 
@@ -516,8 +556,7 @@ mod tests {
 
     #[test]
     fn oracle_equals_walkbuilder_on_safe_trees() {
-        let safe = [1, 2, 3, 4, 5, 6, 8, 11, 12];
-        for t in oracle::trees().iter().filter(|t| safe.contains(&t.n)) {
+        for t in &oracle::trees() {
             for git in [true, false] {
                 let root = oracle::build(t);
                 let crate_listing = oracle::crate_listing(&root, git);
@@ -525,6 +564,43 @@ mod tests {
                 assert_eq!(kept(&root, opts(git)), crate_listing, "tree ({n})");
             }
         }
+    }
+
+    #[test]
+    fn info_exclude_through_git_file() {
+        let root = tree(9);
+        assert_eq!(kept(&root, opts(true)), rels(&["a.yml"]), "common exclude");
+    }
+
+    #[test]
+    fn untrusted_gitdir_exclude_not_read() {
+        let root = tree(9);
+        let s = IgnoreSet::new(
+            &root,
+            IgnoreOpts {
+                trusted: |_| false,
+                ..opts(true)
+            },
+        );
+        assert!(!s.ignored(&root.join("secret.yml"), false), "kept");
+        assert!(!s.ignored(&root.join("a.yml"), false));
+        let path = root.join(".git");
+        let reason = "gitdir not trusted";
+        assert_eq!(s.not_read(), vec![NotRead { path, reason }]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_info_exclude_not_read() {
+        let root = scratch("linked-exclude");
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::write(root.join("target"), "secret.yml\n").unwrap();
+        let path = root.join(".git/info/exclude");
+        std::os::unix::fs::symlink(root.join("target"), &path).unwrap();
+        let s = set(&root);
+        assert!(!s.ignored(&root.join("secret.yml"), false), "absent");
+        let reason = "a symbolic link";
+        assert_eq!(s.not_read(), vec![NotRead { path, reason }]);
     }
 
     #[test]
