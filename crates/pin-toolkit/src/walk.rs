@@ -139,52 +139,6 @@ fn issues(err: &ignore::Error, path: Option<&Path>, line: Option<u64>, out: &mut
     }
 }
 
-/// The largest ignore file a walk reads (review M5).
-const IGNORE_MAX: u64 = 1 << 20;
-
-/// The first of the ignore files `names` in `dir` a walk must not read, and
-/// why: a link (git does not follow one either; it may name any host file),
-/// not a regular file (a FIFO blocks the read, a device never ends) or
-/// larger than 1 MiB (review M5).
-pub(crate) fn unsafe_ignore(dir: &Path, names: &[&str]) -> Option<(PathBuf, &'static str)> {
-    refused(dir, names, false)
-}
-
-/// [`unsafe_ignore`], a link followed when `follow`.
-fn refused(dir: &Path, names: &[&str], follow: bool) -> Option<(PathBuf, &'static str)> {
-    names.iter().find_map(|name| {
-        let path = dir.join(name);
-        let m = if follow {
-            path.metadata()
-        } else {
-            path.symlink_metadata()
-        };
-        let m = m.ok()?;
-        let why = if m.file_type().is_symlink() {
-            "a symbolic link"
-        } else if !m.is_file() {
-            "not a regular file"
-        } else if m.len() > IGNORE_MAX {
-            "larger than 1 MiB"
-        } else {
-            return None;
-        };
-        Some((path, why))
-    })
-}
-
-/// [`unsafe_ignore`] for the root of a walk and its ancestors, whose ignore
-/// files the walk reads too. Above its git root (or above the root, outside
-/// a repo) they are the host's: a link there is followed (a dotfile manager
-/// links `~/.gitignore`), only what blocks or is too large is refused.
-pub(crate) fn unsafe_ignore_up(root: &Path, names: &[&str]) -> Option<(PathBuf, &'static str)> {
-    let root = root.canonicalize().ok()?;
-    let in_repo = |d: &Path| d.join(".git").symlink_metadata().is_ok();
-    let own = root.ancestors().position(in_repo).map_or(1, |i| i + 1);
-    let mut dirs = root.ancestors().enumerate();
-    dirs.find_map(|(i, dir)| refused(dir, names, i >= own))
-}
-
 /// The files under `dir` (`.ignore` files always respected; `.gitignore`,
 /// `.git/info/exclude` and git's global excludes only with `gitignore`;
 /// hidden files kept; `.git` skipped), normalised, and what could not be
