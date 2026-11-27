@@ -208,11 +208,14 @@ impl ProjectFiles for Overlay<'_> {
         &self.run
     }
 
+    /// A base hit that is a run file (an alias, e.g. a hard link) is the
+    /// overlay's copy: one id, one `&ProjectFile` (review L5).
     fn get(&self, rel: &str) -> Option<&ProjectFile> {
+        let run = |id: FileId| self.run.iter().find(|f| f.id == id);
         self.run
             .iter()
             .find(|f| f.rel == rel)
-            .or_else(|| self.base.get(rel))
+            .or_else(|| self.base.get(rel).map(|f| run(f.id).unwrap_or(f)))
     }
 
     fn file(&self, id: FileId) -> Option<&ProjectFile> {
@@ -366,6 +369,38 @@ mod tests {
         assert_eq!(o.run_files().len(), 1);
         assert_eq!(text_of(o.get("b.yml")), "z");
         assert_eq!(text_of(o.file(FileId(1))), "z");
+    }
+
+    /// A base that serves `alias.yml` as its first run file (a hard link,
+    /// as `FsFiles` serves one).
+    struct Aliased(MemFiles);
+
+    impl ProjectFiles for Aliased {
+        fn run_files(&self) -> &[ProjectFile] {
+            self.0.run_files()
+        }
+        fn get(&self, rel: &str) -> Option<&ProjectFile> {
+            match rel {
+                "alias.yml" => self.0.run_files().first(),
+                _ => self.0.get(rel),
+            }
+        }
+        fn file(&self, id: FileId) -> Option<&ProjectFile> {
+            self.0.file(id)
+        }
+        fn glob(&self, pattern: &str) -> Vec<String> {
+            self.0.glob(pattern)
+        }
+    }
+
+    /// One id, one `&ProjectFile`: an alias of an edited run file serves the
+    /// edited copy (review L5).
+    #[test]
+    fn overlay_alias_serves_edited() {
+        let base = Aliased(MemFiles::new().run("a.yml", "x"));
+        let o = Overlay::new(&base, &[edit(0, "y")]);
+        let got = o.get("alias.yml").expect("the alias is served");
+        assert!(std::ptr::eq(got, &o.run_files()[0]), "{got:?}");
     }
 
     /// D358: an overlay with no edits passes the contract; the base is leaked
