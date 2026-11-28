@@ -591,7 +591,7 @@ Owns `run/pass/merge.rs`. Tested on hand-built `Merged`/`Routed`/`Planned`/`Grou
 
 ### Lane W — rows, suffix, orphans (`.worktrees/v1d2b-w`; ∥ P, M, T, F)
 
-- [ ] V1d2b.T12: Step 9a: group rows (D401; V §5.4 step 9, §8; §F.13). `rows::group(project, group, outcome, edit, files) -> Option<Planned>`: one row per group at its edit site if that is a run file, else at the first use site in a run file (by route order, line, column), else none; kind = the first use's; reference = composed text; old/new = edit-site token before/after; `var = VarKeys { variable: Some(name) only at a definition edit site, uses: sorted deduped use sites, present when ≥ 1 differs from the row's site }`.
+- [x] V1d2b.T12: Step 9a: group rows (D401; V §5.4 step 9, §8; §F.13). `rows::group(project, group, outcome, edit, files) -> Option<Planned>`: one row per group at its edit site if that is a run file, else at the first use site in a run file (by route order, line, column), else none; kind = the first use's; reference = composed text; old/new = edit-site token before/after; `var = VarKeys { variable: Some(name) only at a definition edit site, uses: sorted deduped use sites, present when ≥ 1 differs from the row's site }`.
   RED (`run/pass/rows.rs`): `group_row_at_definition` (S1 shape: `variable = GO_IMAGE`, `uses` both sites), `uses_absent_when_all_at_site`, `use_site_row_has_no_variable` (S10: `$REG/app:1.2`), `context_edit_site_row_at_first_run_use` (S12/S25), `no_run_site_no_row`.
   Stub: `None`. Planted: `variable` at use-site rows → red. Size ≈ 45.
   files: crates/pin-core/src/run/pass/rows.rs · verify: TC rows && ZERO_B · check: `grep -q 'fn context_edit_site_row_at_first_run_use' crates/pin-core/src/run/pass/rows.rs` · depends: Fork B1
