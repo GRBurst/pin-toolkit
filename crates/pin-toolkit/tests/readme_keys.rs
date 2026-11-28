@@ -394,3 +394,44 @@ fn readme_prompt_example() {
         "README: the 0700 rule"
     );
 }
+
+/// V1d2a.T28: the README's "Behaviour changes (V1d)" entry names the ignore
+/// warning and every reason verbatim, taken from the constants in
+/// `ignore_files.rs` (not retyped here).
+#[test]
+fn readme_behaviour_v1d_mentions_ignore_warning() {
+    let src_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ignore_files.rs");
+    let src = std::fs::read_to_string(&src_path).expect("ignore_files.rs");
+    let reasons: Vec<&str> = [
+        "LINK",
+        "TOO_LARGE",
+        "NOT_REGULAR",
+        "UNREADABLE",
+        "UNTRUSTED",
+    ]
+    .iter()
+    .map(|name| {
+        let decl = format!("const {name}: &str = \"");
+        let start = src
+            .find(&decl)
+            .unwrap_or_else(|| panic!("no {decl} in ignore_files.rs"))
+            + decl.len();
+        let len = src[start..].find('"').expect("closing quote");
+        &src[start..start + len]
+    })
+    .collect();
+    let text = readme();
+    let entry = &text[text
+        .find("**Behaviour changes (V1d).**")
+        .expect("V1d entry")..];
+    assert!(
+        entry.contains("ignore file not read (<reason>)"),
+        "warning format missing"
+    );
+    for r in reasons {
+        assert!(
+            entry.contains(&format!("`{r}`")) || entry.contains(&format!("({r})")),
+            "reason {r:?} missing"
+        );
+    }
+}
