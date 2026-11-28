@@ -8,6 +8,9 @@
 //! `measure_bytes_per_unit` prints the table (release, `--ignored
 //! --nocapture`); `probe_peak_rss` runs one shape in one process and prints
 //! `VmHWM`. Filters: `BUDGET_SHAPES=a,b`, `BUDGET_CAPS=400000,...`.
+//!
+//! The whole pass before it is enabled (V1d2b.T19b, D408) runs each shape
+//! in its own process (`cost_in_child`), so each `VmHWM` is that pass's.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
@@ -20,6 +23,8 @@ use pin_core::origin::{Exceeded, Project};
 use pin_core::plugin::{KindSet, Plugin, ProjectEnv, Selection};
 use pin_gitlab_ci::discover::PinTarget;
 use pin_gitlab_ci::{GitlabCi, KINDS};
+
+mod common;
 
 /// Live and peak heap bytes of the process.
 struct Peak {
@@ -882,4 +887,343 @@ fn env_units_cap_the_model() {
     };
     let default = GitlabCi.project(&files, &unset, &sel).expect("a model");
     assert!(default.exceeded.is_none());
+}
+
+// ---- the whole pass before it is enabled (V1d2b.T19b, D408) ----
+
+/// A shape's files: the walked run files, then the repository files.
+struct Input {
+    runs: Vec<(String, String)>,
+    repos: Vec<(String, String)>,
+}
+
+/// The one pinnable group of every pass row: the post-check builds its
+/// second model while the first is alive.
+const PIN: (&str, &str) = (
+    "pin.yml",
+    "variables:\n  PIN_IMG: ghcr.io/o/pin:1.0\npin:\n  image: $PIN_IMG\n  script: [echo]\n",
+);
+
+impl Input {
+    /// `files` and the pinnable group's run file.
+    fn of(files: &MemFiles) -> Input {
+        let all = (0..).map_while(|i| files.file(pin_core::origin::FileId(i)));
+        let (mut runs, mut repos) = (Vec::new(), Vec::new());
+        for f in all {
+            let text = f.text.as_deref().expect("a shape's files are readable");
+            let side = if f.in_run { &mut runs } else { &mut repos };
+            side.push((f.rel.clone(), text.to_owned()));
+        }
+        runs.push((PIN.0.to_owned(), PIN.1.to_owned()));
+        Input { runs, repos }
+    }
+
+    /// The `MemFiles` of the pass's reader: the table's run files in its
+    /// order (its ids), then the repository files.
+    fn mem<'t>(&self, runs: impl IntoIterator<Item = (&'t str, &'t str)>) -> MemFiles {
+        let m = runs
+            .into_iter()
+            .fold(MemFiles::new(), |m, (r, t)| m.run(r, t));
+        (self.repos.iter()).fold(m, |m, (r, t)| m.repo(r, t))
+    }
+
+    fn files(&self) -> MemFiles {
+        self.mem(self.runs.iter().map(|(r, t)| (r.as_str(), t.as_str())))
+    }
+}
+
+/// What one pass cost: heap peak over the live bytes before it, the
+/// process's `VmHWM`.
+struct PassCost {
+    report: pin_core::report::Report,
+    heap: usize,
+    rss: usize,
+    secs: f64,
+}
+
+/// One pass (`run_project_in`, pin mode) over `input` at the default cap:
+/// the run files on disk under the crate's `.tmp/`, the reader a
+/// `MemFiles` of the table and `input`'s repository files, the fakes.
+fn pass_cost(
+    rt: &tokio::runtime::Runtime,
+    f: &common::Fakes,
+    name: &str,
+    input: &Input,
+) -> PassCost {
+    use pin_core::files::ProjectFile;
+    use pin_core::plugin::DynPlugin;
+    use pin_core::run::{Repo, Route, RunOptions, run_project_in};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!(".tmp/budget-pass-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (rel, text) in &input.runs {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    let plugin: &dyn DynPlugin = &GitlabCi;
+    let routes: Vec<Route> = (input.runs.iter())
+        .map(|(rel, _)| Route {
+            plugin,
+            sel: &sel,
+            path: dir.join(rel),
+            display: rel.clone(),
+        })
+        .collect();
+    let o = RunOptions {
+        dry_run: false,
+        check: false,
+        concurrency: 4,
+    };
+    let ctx = pass_ctx(f);
+    let read = |_: &std::path::Path, table: Vec<ProjectFile>, _: u32| {
+        let runs = table
+            .iter()
+            .map(|t| (t.rel.as_str(), t.text.as_deref().unwrap()));
+        let files: Box<dyn ProjectFiles + Sync> = Box::new(input.mem(runs));
+        Ok(files)
+    };
+    let env = ProjectEnv {
+        git_root: dir.clone(),
+        ..env(DEFAULT)
+    };
+    let repo = Repo {
+        root: &dir,
+        reader: &read,
+        env,
+    };
+    let base = A.live();
+    A.reset_peak();
+    let t = Instant::now();
+    let report = rt.block_on(run_project_in(&routes, &ctx, o, &repo));
+    let (heap, rss, secs) = (
+        A.peak() - base,
+        status_bytes("VmHWM:"),
+        t.elapsed().as_secs_f64(),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    PassCost {
+        report,
+        heap,
+        rss,
+        secs,
+    }
+}
+
+/// The fakes on a fresh ctx; the fake registry answers every host the
+/// shapes compose to (no test reaches the network).
+fn pass_ctx(f: &common::Fakes) -> pin_core::run::Ctx {
+    use pin_core::run::{Ctx, ResolverEnv, UpdatePolicy, now_unix};
+    let mut env = ResolverEnv::default();
+    env.gitlab.primary = "gitlab.example.com".into();
+    let hosts = ["docker.io", "ghcr.io", "registry.example.com"];
+    let registry = pin_core::oci::RegistryClient::new(
+        Default::default(),
+        hosts.map(|h| (h.to_string(), f.registry.uri())).into(),
+    );
+    Ctx::new(UpdatePolicy::for_tests(), now_unix(), env)
+        .with_oci(Ok(registry))
+        .with_gitlab("gitlab.example.com", Ok(common::gitlab_client(f)))
+}
+
+/// The row of the pinnable group.
+fn pin_row(r: &pin_core::report::Report) -> &pin_core::report::Row {
+    let mut rows = r.results.iter().filter(|row| row.file == PIN.0);
+    let row = rows
+        .next()
+        .unwrap_or_else(|| panic!("a row in {}: {r:?}", PIN.0));
+    assert!(rows.next().is_none(), "one row in {}: {r:?}", PIN.0);
+    row
+}
+
+/// The largest size of `shape` whose files with the pinnable group fit the
+/// default cap, and whether that size spends ≥ 90 % of it (`false` when
+/// the shape cannot reach the cap: its largest size is taken).
+fn at_cap(shape: &Shape) -> (usize, bool) {
+    let Fit {
+        fit, reaches_cap, ..
+    } = fit_size(shape, DEFAULT);
+    let mut n = fit.max(shape.from);
+    let files = |n| Input::of(&(shape.build)(n)).files();
+    while n > shape.from && project(&files(n), DEFAULT).exceeded.is_some() {
+        n -= (n / 100).max(1);
+    }
+    let at_90 = reaches_cap && project(&files(n), DEFAULT / 10 * 9).exceeded.is_some();
+    (n, at_90)
+}
+
+/// The process's `key` line of `/proc/self/status` (`VmHWM`, `VmRSS`), in
+/// bytes.
+fn status_bytes(key: &str) -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with(key)).unwrap();
+    let kb: usize = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+    kb * 1024
+}
+
+/// The text of an exceeded first model's rows (`exceeded_reason(Budget)`).
+const BUDGET_TEXT: &str = "the project model exceeds its limit (raise limits.project-units)";
+
+/// `hostile_2mb_file_stays_bounded`'s file, a job of `child_pass_cost`.
+const FLOW: &str = "flow2mb";
+
+fn flow_2mb() -> MemFiles {
+    MemFiles::new().run(MAIN, &format!("s: [{}]\n", "1,".repeat(1 << 20)))
+}
+
+/// What one pass cost in its own process.
+struct Cost {
+    heap: usize,
+    rss: usize,
+    secs: f64,
+    rows: usize,
+}
+
+/// The pass over `name` (a shape, or `FLOW`) at size `n` in its own
+/// process: the test binary again, running only `child_pass_cost`. M4 (d)
+/// as built (V1d2b.T19b): `VmHWM` is per process and monotonic, and the
+/// memory the sizing frees stays resident (fanout: 922 MB after it), so a
+/// pass measured in the sizing's process reads the sizing; resetting
+/// `VmHWM` (`/proc/self/clear_refs`) only brings it down to that RSS.
+fn cost_in_child(name: &str, n: usize) -> Cost {
+    let exe = std::env::current_exe().expect("the test binary");
+    let args = ["child_pass_cost", "--exact", "--ignored", "--nocapture"];
+    let out = std::process::Command::new(exe)
+        .args(args)
+        .env("BUDGET_PASS", format!("{name}:{n}"))
+        .output()
+        .expect("the test binary runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{name}: {stdout}\n{stderr}");
+    let line = (stdout.lines().find_map(|l| l.split_once("COST ")))
+        .unwrap_or_else(|| panic!("{name}: no cost in {stdout}"))
+        .1;
+    let field = |k: &str| {
+        (line
+            .split(' ')
+            .find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')))
+        .unwrap_or_else(|| panic!("{k} in {line}"))
+    };
+    Cost {
+        heap: field("heap").parse().unwrap(),
+        rss: field("rss").parse().unwrap(),
+        secs: field("secs").parse().unwrap(),
+        rows: field("rows").parse().unwrap(),
+    }
+}
+
+/// The child of `cost_in_child` (`BUDGET_PASS=<name>:<n>`): one pass over
+/// the job's files and the pinnable group; asserts the group's row and
+/// prints the cost.
+#[test]
+#[ignore = "release: one pass per process"]
+fn child_pass_cost() {
+    let Ok(job) = std::env::var("BUDGET_PASS") else {
+        return; // not asked for: `--ignored` runs every ignored test
+    };
+    let (name, n) = job.split_once(':').expect("<name>:<n>");
+    let input = Input::of(&match name {
+        FLOW => flow_2mb(),
+        _ => (SHAPES
+            .iter()
+            .find(|s| s.name == name)
+            .expect("a shape")
+            .build)(n.parse().unwrap()),
+    });
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let fakes = rt.block_on(common::start_fakes());
+    let c = pass_cost(&rt, &fakes, name, &input);
+    let pin = pin_row(&c.report);
+    if name == FLOW {
+        // the model exceeds: one model; the group's row names the cause
+        assert_eq!(pin.status, pin_core::report::Status::Skipped, "{pin:?}");
+        assert_eq!(pin.reason.as_deref(), Some(BUDGET_TEXT));
+    } else {
+        // pinned: the post-check built its second model with the first alive
+        assert_eq!(
+            pin.status,
+            pin_core::report::Status::Pinned,
+            "{name}: {pin:?}"
+        );
+        assert!(pin.var.is_some(), "{name}: the group's row");
+    }
+    let rows = c.report.results.len();
+    println!(
+        "COST heap={} rss={} secs={} rows={rows}",
+        c.heap, c.rss, c.secs
+    );
+}
+
+fn print_cost(name: &str, n: usize, at_90: bool, c: &Cost) {
+    println!(
+        "PASS {name:<10} n={n:>7} ≥90%={at_90:<5} heap {:>6.1} MB  VmHWM {:>6.1} MB  {:>5.2}s  rows {}",
+        mb(c.heap),
+        mb(c.rss),
+        c.secs,
+        c.rows,
+    );
+}
+
+/// Peak RSS of the pass (D408, M4 (c)).
+const TARGET_RSS: usize = 700_000_000;
+/// The 2 MiB flow file: one model keeps about 560 MB heap and 715 MB RSS
+/// (T30 residual (1)); D408 accepts 600 MB and 750 MB for this row only.
+const FLOW_HEAP: usize = 600_000_000;
+const FLOW_RSS: usize = 750_000_000;
+
+/// M4 (c): each hostile §G.4 shape at ≥ 90 % of the default cap, without
+/// exceeding it, with one pinnable group: the whole pass with the
+/// post-check (two models alive) stays ≤ 500 MB heap and ≤ 700 MB RSS,
+/// each in its own process (`cost_in_child`).
+#[test]
+#[ignore = "release"]
+fn pass_peak_memory_hostile_at_cap() {
+    let _lock = serial();
+    let mut misses = Vec::new();
+    for shape in shapes() {
+        let (n, at_90) = at_cap(shape);
+        let c = cost_in_child(shape.name, n);
+        print_cost(shape.name, n, at_90, &c);
+        if !at_90 {
+            misses.push(format!("{}: below 90 % of the cap at n={n}", shape.name));
+        }
+        if c.heap > TARGET_BYTES || c.rss > TARGET_RSS {
+            let (h, r) = (mb(c.heap), mb(c.rss));
+            misses.push(format!("{}: heap {h:.0} MB, VmHWM {r:.0} MB", shape.name));
+        }
+    }
+    assert!(misses.is_empty(), "{misses:#?}");
+}
+
+/// M4 (c), T30 residual (1): `hostile_2mb_file_stays_bounded`'s file and
+/// the pinnable group; the model exceeds, so one model and the group's row
+/// `skipped (<exceeded_reason>)` (asserted by the child); heap ≤ 600 MB,
+/// RSS ≤ 750 MB (D408).
+#[test]
+#[ignore = "release"]
+fn pass_peak_memory_2mb_flow_file() {
+    let _lock = serial();
+    let c = cost_in_child(FLOW, 1 << 20);
+    print_cost(FLOW, 1 << 20, false, &c);
+    assert!(c.heap <= FLOW_HEAP, "{:.0} MB", mb(c.heap));
+    assert!(c.rss <= FLOW_RSS, "VmHWM {:.0} MB", mb(c.rss));
+}
+
+/// M4 (d) as built: a pass's `VmHWM` is its own process's, not what the
+/// measuring process touched before it.
+#[test]
+#[ignore = "release"]
+fn vmhwm_is_per_shape() {
+    let _lock = serial();
+    const BIG: usize = 256 << 20;
+    let touched = std::hint::black_box(vec![1u8; BIG]);
+    assert!(
+        status_bytes("VmRSS:") >= BIG / 4 * 3,
+        "the allocation is touched"
+    );
+    let c = cost_in_child("deepchain", 1);
+    drop(touched);
+    assert!(c.rss < 64 << 20, "{:.0} MB", mb(c.rss));
 }
