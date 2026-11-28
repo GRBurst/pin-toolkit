@@ -43,6 +43,10 @@ pub(super) fn set_cap(cap: usize) {
     CAP.with(|c| c.set(cap));
 }
 
+/// The rel of a `!reference` binding several conditional files reach: no
+/// use's tail lies in it (T26 review F1).
+static SEVERAL: &str = "one of several conditionally included files";
+
 /// The `what` of the occurrences that `close` adds when the scan was cut.
 const STOPPED: &str = "the occurrence scan stopped at its limit";
 
@@ -491,32 +495,41 @@ pub(super) fn reference_reads<'a>(cfg: &'a Map, models: &'a [Rc<FileModel>]) -> 
 }
 
 /// H1 (T26): the sites of the scalars a `!reference` of a conditionally
-/// included file reaches, each with the first such file: a binding the tag
-/// puts there exists only when that file's rule matches. Every tag counts
-/// (conservative: a binding may come through an alias); each node once.
+/// included file reaches, each with that file, or `None` when several such
+/// files reach it: a binding the tag puts there exists only when that file's
+/// rule matches. Every tag counts (conservative: a binding may come through an
+/// alias); each node once per file, one unit each (review F1).
 pub(super) fn reference_bindings(
     cfg: &Map,
     models: &[Rc<FileModel>],
     conditional: &BTreeSet<FileId>,
-) -> HashMap<(FileId, usize), FileId> {
-    let (mut out, mut seen) = (HashMap::new(), HashSet::new());
+) -> HashMap<(FileId, usize), Option<FileId>> {
+    let mut out: HashMap<_, Option<FileId>> = HashMap::new();
     for m in models.iter().filter(|m| conditional.contains(&m.id)) {
+        let (mut seen, mut scalars) = (HashSet::new(), 0);
         for root in m.docs.iter().filter_map(|d| d.root.as_ref()) {
             visit(root, &mut Vec::new(), false, &mut |t, _| {
                 let Tree::Tagged { tag, args, .. } = t else {
                     return;
                 };
+                if tag != "!reference" {
+                    return;
+                }
                 let args: Vec<String> = args.iter().map(|w| w.value.clone()).collect();
-                let Some(target) = dig(cfg, &args).filter(|_| tag == "!reference") else {
+                let Some(target) = dig(cfg, &args) else {
                     return;
                 };
                 // Below `variables`, no position is a use: every scalar.
                 let mut at = vec![Seg::Key("variables")];
                 read_value(target, &mut at, &mut seen, &mut |s| {
-                    out.entry((s.site.file, s.site.span.start)).or_insert(m.id);
+                    scalars += 1;
+                    let by = out.entry((s.site.file, s.site.span.start));
+                    let by = by.or_insert(Some(m.id));
+                    *by = by.filter(|f| *f == m.id);
                 });
             });
         }
+        budget::spend(seen.len() + scalars);
     }
     out
 }
@@ -781,7 +794,7 @@ struct Unmatched<'a> {
     /// a map that an unconditional file has without them, and that file's rel.
     added: HashMap<&'a str, Vec<(&'a str, &'a str)>>,
     /// H1 (T26): the scalars a conditional file's `!reference` reaches.
-    bound: &'a HashMap<(FileId, usize), FileId>,
+    bound: &'a HashMap<(FileId, usize), Option<FileId>>,
 }
 
 impl<'a> Unmatched<'a> {
@@ -850,12 +863,13 @@ impl<'a> Unmatched<'a> {
     }
 
     /// H1 (T26): the rel of the conditional file whose `!reference` binds
-    /// `d`'s value.
+    /// `d`'s value, or [`SEVERAL`].
     fn bound_by(&self, defs: &Defs, d: DefId) -> Option<&'a str> {
         let at = &defs.value(d).site;
-        self.rels
-            .get(self.bound.get(&(at.file, at.span.start))?)
-            .copied()
+        match self.bound.get(&(at.file, at.span.start))? {
+            Some(f) => self.rels.get(f).copied(),
+            None => Some(SEVERAL),
+        }
     }
 
     /// H1 (T22): `u` reads a binding that exists or differs only when `rel`'s
@@ -867,7 +881,7 @@ impl<'a> Unmatched<'a> {
             Some(Leaf::Literal { at, .. }) => at.file,
             _ => u.at.file,
         };
-        if self.rels.get(&tail) != Some(&rel) {
+        if std::ptr::eq(rel, SEVERAL) || self.rels.get(&tail) != Some(&rel) {
             budget::spend(budget::copy_units(why.len()));
             out.failed.push(((u.at.file, u.at.span.start), why));
         }
@@ -1007,7 +1021,8 @@ impl<'a> Unmatched<'a> {
             for d in read {
                 let (name, replaced) = (defs.name(d), &built.shadowed.replaced);
                 let rel = self.rels.get(&defs.value(d).site.file).copied();
-                let rel = rel.or_else(|| self.bound_by(defs, d));
+                let bound = self.bound_by(defs, d);
+                let rel = rel.or(bound);
                 let global = inherit.filter(|_| read_by(self.global, name) == Some(d));
                 if let Some(r) = via(name).or(global).filter(|_| rel.is_none()) {
                     let why = format!("${name} is not overridden when {r} does not match");
@@ -1016,7 +1031,8 @@ impl<'a> Unmatched<'a> {
                 let Some(rel) = rel.or_else(|| via(name)) else {
                     continue;
                 };
-                if let Some(at) = self.outer((&maps, replaced), name, sc, defs, out) {
+                let chain = (&maps[..], replaced, bound.is_some());
+                if let Some(at) = self.outer(chain, name, sc, defs, out) {
                     let what = format!("not overridden when {rel} does not match");
                     budget::spend(2 * budget::copy_units(what.len()));
                     out.later.push((at, name.into(), u.at.clone(), what));
@@ -1028,18 +1044,24 @@ impl<'a> Unmatched<'a> {
     /// The value site of what a job (`maps`, its chain) reads for `name`
     /// without the conditionally included files: the chain's, nearest first,
     /// else the global definition when the job inherits it. A value that
-    /// replaces one stops it: H-2 reads the replaced value.
+    /// replaces one stops it: H-2 reads the replaced value. A `!reference`
+    /// does not when a conditional file's tag binds `name` (`bound`, T26
+    /// review F2).
     fn outer(
         &self,
-        (maps, replaced): (&[Link], &HashSet<(FileId, usize)>),
+        (maps, replaced, bound): (&[Link], &HashSet<(FileId, usize)>, bool),
         name: &str,
         scope: &Scope,
         defs: &Defs,
         out: &mut Scan,
     ) -> Option<Site> {
         for (_, m, via) in maps.iter().take_while(|_| out.tick()) {
-            let Some(v) = binding(m, name) else { continue };
-            let Value::Scalar(s) = v else { return None };
+            let s = match binding(m, name) {
+                None => continue,
+                Some(Value::Scalar(s)) => s,
+                Some(Value::Reference(_)) if bound => continue,
+                Some(_) => return None,
+            };
             if via.is_none() && !self.rels.contains_key(&s.site.file) {
                 return Some(s.site.clone());
             } else if replaced.contains(&(s.site.file, s.site.span.start)) {

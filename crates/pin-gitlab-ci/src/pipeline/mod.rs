@@ -129,7 +129,7 @@ struct Built {
     /// PI-r (D385): the scalars a `!reference` reads outside a use position.
     references: Vec<occur::RefRead>,
     /// H1 (T26): the scalars a conditional file's `!reference` reaches.
-    bound: HashMap<(FileId, usize), FileId>,
+    bound: HashMap<(FileId, usize), Option<FileId>>,
     /// Every file of the pipeline (`p.files`), loaded.
     models: Vec<Rc<FileModel>>,
     /// The names the parent pipelines forward into this one (VD19, D365); set
@@ -2281,6 +2281,52 @@ mod tests {
         let f = use_in(&r3_files(GLOBAL_TAG, base, REF_JOB, true), "job").expect_err("P8");
         let why = "a conditionally included file (over.yml) replaces an extends or !reference";
         assert_eq!(f.reason.text, why);
+    }
+
+    /// `base.yml`, then `a.yml` (rule `$A`) and `b.yml` (rule `$B`).
+    fn two_conditional(main: &str, base: &str, a: &str, b: &str) -> MemFiles {
+        let include = "include: [base.yml, {local: a.yml, rules: [{if: $A}]}, \
+            {local: b.yml, rules: [{if: $B}]}]\n";
+        (MemFiles::new().run(MAIN, &format!("{include}{main}")))
+            .repo("base.yml", base)
+            .repo("a.yml", a)
+            .repo("b.yml", b)
+    }
+
+    /// H1 (T26 review F1): two conditional files reach the same definition
+    /// through `!reference`; the use's tail lies in the one that does not
+    /// bind its job. Either order blocks.
+    #[test]
+    fn conditional_reference_binding_two_files() {
+        let base = ".v: {variables: {TAG: \"2.0\"}}\n";
+        let user = "x: {variables: !reference [.v, variables], script: [x]}\n\
+            job: {image: reg.example.com/app:$TAG-x}\n";
+        let binder = "job: {variables: !reference [.v, variables]}\n";
+        for (a, b) in [(user, binder), (binder, user)] {
+            let files = two_conditional(GLOBAL_TAG, base, a, b);
+            assert!(use_in(&files, "job").is_err(), "a = {a:?}");
+            assert_eq!(open_groups(&files), Vec::<String>::new(), "a = {a:?}");
+        }
+    }
+
+    /// H1 (T26 review F2): the definition the job reads when the conditional
+    /// file does not match is blocked for the `!reference` forms too.
+    #[test]
+    fn conditional_reference_binding_blocks_outer() {
+        let v = ".v: {variables: {TAG: \"2.0\"}}\n";
+        let base = format!("{v}job: {{image: reg.example.com/lib:$TAG}}\n");
+        let tpl = format!(
+            "{v}.tpl: {{script: [x]}}\njob: {{extends: .tpl, image: reg.example.com/lib:$TAG}}\n"
+        );
+        let per_var = "{variables: {TAG: !reference [.v, variables, TAG]}}\n";
+        for (base, over) in [
+            (&base, REF_JOB.to_string()),
+            (&base, format!("job: {per_var}")),
+            (&tpl, format!(".tpl: {per_var}")),
+        ] {
+            let tag = shared(&r3_files(P5_MAIN, base, &over, true), "TAG");
+            assert_unmatched_blocks(&group_at(&tag, ".gitlab-ci.yml:2"), "over.yml");
+        }
     }
 
     /// H2 (T22, G3): a `!reference` inside an anchored node reads `a`'s image
