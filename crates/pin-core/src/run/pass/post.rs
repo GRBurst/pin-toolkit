@@ -34,7 +34,8 @@ pub(crate) fn check<P: Plugin>(
 
 /// One round: the files of `read` with an edit (`E`) applied as they would
 /// be written, the second model built over them and compared with `first`;
-/// a failure blocks every file of `E`. `false`: it failed.
+/// a failing use blocks the files it blames, an unattributable one every
+/// file of `E` (B.T9b). `false`: it failed.
 fn round<P: Plugin>(
     p: &P,
     i: &PassIn<'_>,
@@ -59,11 +60,56 @@ fn round<P: Plugin>(
     let e: BTreeSet<FileId> = edited.iter().map(|(id, _)| *id).collect();
     let second = p.project(&Overlay::new(i.files, &edited), env, i.sel);
     let splices = Splices::of(m, &e);
-    let ok = second.is_some_and(|second| changed(first, &second, m, &splices).is_empty());
-    if !ok {
-        m.block(&e, CHANGED);
+    let blocked = match second {
+        Some(second) => blocked(first, &second, m, &splices, &e),
+        None => Some(e),
+    };
+    let Some(files) = blocked else {
+        return true;
+    };
+    m.block(&files, CHANGED);
+    false
+}
+
+/// The files the failing uses blame; `None`: no use fails.
+fn blocked<T>(
+    first: &Project<T>,
+    second: &Project<T>,
+    m: &Merged,
+    sp: &Splices,
+    e: &BTreeSet<FileId>,
+) -> Option<BTreeSet<FileId>> {
+    let failing = changed(first, second, m, sp);
+    let mut out = BTreeSet::new();
+    for c in &failing {
+        match blame(*c, first, second, sp) {
+            Some(files) => out.extend(files),
+            None => return Some(e.clone()),
+        }
     }
-    ok
+    (!failing.is_empty()).then_some(out)
+}
+
+/// The files of the splices, group or per-file, inside the scalars a
+/// failing use reads (B.T9b): its site and definitions, in the first model
+/// or, for a new use, in the second. `None`: it reads no splice.
+fn blame<T>(
+    c: Changed,
+    first: &Project<T>,
+    second: &Project<T>,
+    sp: &Splices,
+) -> Option<BTreeSet<FileId>> {
+    let (p, u, new) = match c {
+        Changed::First(k) => (first, &first.uses[k], false),
+        Changed::Second(j) => (second, &second.uses[j], true),
+    };
+    let old = |id, at| if new { sp.back(id, at) } else { at };
+    let read = scalars(p, u).filter(|s| {
+        let (start, end) = (old(s.file, s.span.start), old(s.file, s.span.end));
+        sp.inside(s.file, start, end).next().is_some()
+    });
+    let files: BTreeSet<FileId> = read.map(|s| s.file).collect();
+    (!files.is_empty()).then_some(files)
 }
 
 /// A use that fails the check: of the first model, or new in the second.
@@ -192,6 +238,22 @@ impl Splices {
             .checked_sub(1)
             .map_or(0, |k| f.written[k].1 + delta(&f.written[k].0));
         at.saturating_add_signed(before)
+    }
+
+    /// The inverse of [`Splices::shift`]: offset `at` of the edited file
+    /// `id` in the original; inside an inserted text, the splice's start.
+    fn back(&self, id: FileId, at: usize) -> usize {
+        let Some(f) = self.files.get(&id) else {
+            return at;
+        };
+        let new_end =
+            |(s, before): &(Splice, isize)| (s.start + s.text.len()).saturating_add_signed(*before);
+        let n = f.written.partition_point(|w| new_end(w) <= at);
+        let before = n
+            .checked_sub(1)
+            .map_or(0, |k| f.written[k].1 + delta(&f.written[k].0));
+        let old = at.saturating_add_signed(-before);
+        f.written.get(n).map_or(old, |(s, _)| old.min(s.start))
     }
 
     /// The routed group with a splice inside `at` (its end included).
@@ -601,5 +663,149 @@ mod tests {
         let out = run(&fake, &files, &first, m.clone());
         super::super::steps::budget(usize::MAX);
         assert_eq!(out, m);
+    }
+
+    const ONE: &str = "variables:\n  IMG1: reg.example.com/one:1.0\na:\n  image: $IMG1\nc:\n  image: $IMG1-slim\n";
+    const TWO: &str = "variables:\n  IMG2: reg.example.com/two:1.0\nb:\n  image: $IMG2\nd:\n  image: busybox:1.36\n";
+    const IMG1: &str = "reg.example.com/one:1.0";
+    const IMG2: &str = "reg.example.com/two:1.0";
+
+    fn one_two(one: &str, two: &str) -> MemFiles {
+        MemFiles::new().run("one.yml", one).run("two.yml", two)
+    }
+
+    /// `token` with its fake pin appended.
+    fn with_pin(token: &str) -> String {
+        format!("{token}@{}", fake_digest(token))
+    }
+
+    /// `a: $IMG1`, `c: $IMG1-slim` (both in `one.yml`) and `b: $IMG2`
+    /// (`two.yml`), the definitions written as given.
+    fn one_two_model(files: &MemFiles, img1: &str, img2: &str) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        let at = m.site("one.yml", img1);
+        let lit = m.lit(&at);
+        let d1 = m.def("IMG1", at, "global");
+        let a = m.site("one.yml", "$IMG1");
+        m.use_ok("image", a, "a", vec![var(d1, vec![lit.clone()])]);
+        let c = m.site("one.yml", "$IMG1-slim");
+        let slim = Part::Literal {
+            at: c.clone(),
+            range: 5..10,
+            text: "-slim".to_string(),
+        };
+        m.use_ok("image", c, "c", vec![var(d1, vec![lit]), slim]);
+        def_use(&mut m, "two.yml", "IMG2", img2, "$IMG2");
+        m.build()
+    }
+
+    /// B.T9b: `c` reads group 1's edit site and changes: only `one.yml` is
+    /// blocked; group 2 and `two.yml`'s per-file pin keep their edits.
+    #[test]
+    fn post_check_blames_only_the_reading_file() {
+        let files = one_two(ONE, TWO);
+        let (one_w, s1) = pinned(ONE, IMG1);
+        let (_, s2) = pinned(TWO, IMG2);
+        let (_, sb) = pinned(TWO, "busybox:1.36");
+        let two_w = crate::edit::apply(TWO, &[s2.clone(), sb.clone()]);
+        let fake = FakeModel::new(vec![
+            one_two_model(&files, IMG1, IMG2),
+            one_two_model(&one_two(&one_w, &two_w), &with_pin(IMG1), &with_pin(IMG2)),
+            one_two_model(&one_two(ONE, &two_w), IMG1, &with_pin(IMG2)),
+        ]);
+        let first = first_of(&fake, &files);
+        let g1 = routed(0, pin_plan(IMG1), vec![(FileId(0), s1)]);
+        let g2 = routed(1, pin_plan(IMG2), vec![(FileId(1), s2)]);
+        let m = merged(vec![g1, g2], vec![(FileId(1), pin(sb))]);
+        let out = run(&fake, &files, &first, m.clone());
+        assert_blocked(&out.routed[0]);
+        assert_eq!(out.routed[1], m.routed[1]);
+        assert_eq!(out.per_file, m.per_file);
+    }
+
+    const ONE_E: &str =
+        "variables:\n  IMG1: reg.example.com/one:1.0\na:\n  image: $IMG1\ne:\n  image: $BASE\n";
+    const THREE: &str = "variables:\n  BASE: alpine:3.20\n";
+
+    /// `a: $IMG1` and `e: $BASE` in `one.yml`, `BASE` defined in
+    /// `three.yml`.
+    fn base_model(files: &MemFiles, img1: &str, base: &str) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        def_use(&mut m, "one.yml", "IMG1", img1, "$IMG1");
+        let at = m.site("three.yml", base);
+        let lit = m.lit(&at);
+        let d = m.def("BASE", at, "global");
+        let e = m.site("one.yml", "$BASE");
+        m.use_ok("image", e, "e", vec![var(d, vec![lit])]);
+        m.build()
+    }
+
+    /// B.T9b: the changed use `e` reads a per-file splice in `three.yml`:
+    /// only that file is blocked, though `e` is written in `one.yml`,
+    /// which holds group 1's edit.
+    #[test]
+    fn per_file_pin_blames_its_file() {
+        let three =
+            |one: &str, three: &str| MemFiles::new().run("one.yml", one).run("three.yml", three);
+        let files = three(ONE_E, THREE);
+        let (one_w, s1) = pinned(ONE_E, IMG1);
+        let (three_w, sb) = pinned(THREE, "alpine:3.20");
+        let fake = FakeModel::new(vec![
+            base_model(&files, IMG1, "alpine:3.20"),
+            base_model(
+                &three(&one_w, &three_w),
+                &with_pin(IMG1),
+                &with_pin("alpine:3.20"),
+            ),
+            base_model(&three(&one_w, THREE), &with_pin(IMG1), "alpine:3.20"),
+        ]);
+        let first = first_of(&fake, &files);
+        let g1 = routed(0, pin_plan(IMG1), vec![(FileId(0), s1)]);
+        let m = merged(vec![g1], vec![(FileId(1), pin(sb))]);
+        let out = run(&fake, &files, &first, m.clone());
+        assert_eq!(out.routed, m.routed);
+        assert_pin_blocked(&out, FileId(1));
+    }
+
+    /// B.T9b: a changed use that reads no edited scalar blames nobody:
+    /// every file of `E` is blocked.
+    #[test]
+    fn unattributable_change_blocks_all() {
+        let model = |files: &MemFiles, go: &str, img2: &str| {
+            let mut m = Model::over(files);
+            def_use(&mut m, "ci.yml", "GO_IMAGE", go, "$GO_IMAGE");
+            def_use(&mut m, "ci.yml", "OTHER", "alpine:3.20", "$OTHER");
+            def_use(&mut m, "two.yml", "IMG2", img2, "$IMG2");
+            m.build()
+        };
+        let both = |ci: &str, two: &str| MemFiles::new().run("ci.yml", ci).run("two.yml", two);
+        let files = both(CI, TWO);
+        let (ci_w, s1) = pinned(CI, "golang:1.22");
+        let (two_w, s2) = pinned(TWO, IMG2);
+        let mut second = model(
+            &both(&ci_w, &two_w),
+            &with_pin("golang:1.22"),
+            &with_pin(IMG2),
+        );
+        recompose(&mut second, 1, "alpine:9.99");
+        let fake = FakeModel::new(vec![model(&files, "golang:1.22", IMG2), second]);
+        let first = first_of(&fake, &files);
+        let g1 = routed(0, pin_plan("golang:1.22"), vec![(FileId(0), s1)]);
+        let g2 = routed(1, pin_plan(IMG2), vec![(FileId(1), s2)]);
+        let out = run(&fake, &files, &first, merged(vec![g1, g2], Vec::new()));
+        assert_blocked(&out.routed[0]);
+        assert_blocked(&out.routed[1]);
+    }
+
+    /// Offsets through a pin of 2 bytes at 10: after it they move by 2,
+    /// and back; inside the inserted text they map to its start.
+    #[test]
+    fn shift_and_back_round_trip() {
+        let m = merged(Vec::new(), vec![(FileId(0), pin(Splice::insert(10, "@x")))]);
+        let sp = Splices::of(&m, &BTreeSet::from([FileId(0)]));
+        let id = FileId(0);
+        assert_eq!([5, 10, 20].map(|at| sp.shift(id, at)), [5, 12, 22]);
+        assert_eq!([5, 11, 12, 22].map(|at| sp.back(id, at)), [5, 10, 10, 20]);
+        assert_eq!(sp.shift(FileId(1), 20), 20);
     }
 }
