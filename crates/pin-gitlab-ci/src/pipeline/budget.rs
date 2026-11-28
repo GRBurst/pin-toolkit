@@ -40,6 +40,8 @@ const COPY_BYTES_PER_UNIT: usize = 64;
 
 /// The units of one occurrence beyond its copies (`occ_units`).
 const OCC_UNITS: usize = 14;
+/// The `what` bytes one unit of each of its two copies stands for.
+const OCC_WHAT_BYTES_PER_UNIT: usize = 16;
 
 /// The listing entries a glob tests in the time of one unit (M-1, T45).
 pub(crate) const ENTRIES_PER_UNIT: usize = 8;
@@ -64,13 +66,14 @@ pub(crate) fn copy_units(bytes: usize) -> usize {
     1 + bytes / COPY_BYTES_PER_UNIT
 }
 
-/// The units of one recorded occurrence, beyond the two copies of its `what`
-/// (T26 M1): about 400 bytes across two models (the harness's `occdense`), so
-/// with its copies it costs no more per unit than the worst shape (fanout,
-/// 23.5 B/unit for two models): occurrences mixed into any shape stay within
-/// the target.
-pub(crate) fn occ_units() -> usize {
-    OCC_UNITS
+/// The units of one recorded occurrence whose `what` is `bytes` long (T26
+/// M1): about 365 bytes across two models plus about 2.6 per byte of `what`
+/// (the occurrence and its key each keep it; the harness's `occdense` and
+/// `occlong`), so it costs no more per unit than the worst shape (fanout,
+/// 23.5 B/unit for two models; ≤ 24.3 at any length): occurrences mixed into
+/// any shape stay within the target.
+pub(crate) fn occ_units(bytes: usize) -> usize {
+    OCC_UNITS + 2 * (1 + bytes / OCC_WHAT_BYTES_PER_UNIT)
 }
 
 /// The reason of every use once the budget is exceeded.

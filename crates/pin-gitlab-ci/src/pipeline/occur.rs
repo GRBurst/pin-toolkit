@@ -137,8 +137,7 @@ impl Scan {
     fn emit(&mut self, def: DefId, at: &Site, what: &str) {
         let key = (def, at.file, at.span.start, what.to_string());
         if self.seen.insert(key) {
-            // M2 (T43): the occurrence and its key each keep `what`.
-            budget::spend(budget::occ_units() + 2 * budget::copy_units(what.len()));
+            budget::spend(budget::occ_units(what.len()));
             let (at, what) = (at.clone(), what.to_string());
             self.occ.push(Occurrence { def, at, what });
         }

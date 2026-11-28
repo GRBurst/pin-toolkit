@@ -185,6 +185,12 @@ pub const SHAPES: &[Shape] = &[
         build: occdense,
     },
     Shape {
+        name: "occlong",
+        from: 1,
+        max: 1 << 14,
+        build: occlong,
+    },
+    Shape {
         name: "aliasbomb",
         from: 1,
         max: 1 << 18,
@@ -341,10 +347,20 @@ fn occscan(n: usize) -> MemFiles {
 /// one job whose 20 script lines each read all of them (2000 occurrences per
 /// file; small files, so the loader's per-file reserve never decides).
 fn occdense(n: usize) -> MemFiles {
+    occ_packed(n, "script")
+}
+
+/// `occdense` under a 63-byte job key, the `what` of every occurrence (T26
+/// fix review F3).
+fn occlong(n: usize) -> MemFiles {
+    occ_packed(n, &"k".repeat(63))
+}
+
+fn occ_packed(n: usize, key: &str) -> MemFiles {
     let defs: String = (0..100).map(|k| format!("  V{k}: v\n")).collect();
     let reads: String = (0..100).map(|k| format!("$V{k} ")).collect();
     let script = format!("    - \"{reads}\"\n").repeat(20);
-    let text = format!("variables:\n{defs}d:\n  script:\n{script}");
+    let text = format!("variables:\n{defs}d:\n  {key}:\n{script}");
     (0..n).fold(MemFiles::new(), |f, i| f.run(&format!("r{i}.yml"), &text))
 }
 
