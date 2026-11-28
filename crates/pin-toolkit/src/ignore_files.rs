@@ -136,7 +136,11 @@ pub(crate) struct IgnoreSet {
 impl IgnoreSet {
     pub(crate) fn new(root: &Path, o: IgnoreOpts) -> Self {
         let canon = root.canonicalize().unwrap_or_default();
-        let own = canon.ancestors().position(holds_repo).map_or(1, |i| i + 1);
+        // L1 (T26): links are followed above the git root, which a checkout
+        // cannot plant (it can commit a `.jj`); else above a jj-only root.
+        let up = || canon.ancestors();
+        let own = (up().position(holds_git)).or_else(|| up().position(holds_repo));
+        let own = own.map_or(1, |i| i + 1);
         let below = |d: &Path| o.ceiling.as_ref().is_none_or(|c| d.starts_with(c));
         let parents = canon.ancestors().enumerate().skip(1);
         let parents = parents.take_while(|(_, d)| below(d));
@@ -152,6 +156,12 @@ impl IgnoreSet {
             not_read: Mutex::default(),
             errors: Mutex::default(),
         }
+    }
+
+    /// The matchers held (M2, T26).
+    #[cfg(test)]
+    fn live(&self) -> usize {
+        lock(&self.files).values().filter(|m| m.is_some()).count()
     }
 
     /// The files not read, in the order met.
@@ -172,6 +182,7 @@ impl IgnoreSet {
     /// first `info/exclude` match, both up to the first repository level;
     /// else the global excludes. A whitelist match (`!x`) keeps the entry.
     pub(crate) fn ignored(&self, path: &Path, is_dir: bool) -> bool {
+        self.evict(path);
         let up = path.ancestors().skip(1);
         let inside = up.take_while(|d| d.starts_with(&self.root));
         let mut levels: Vec<Level> = inside.map(|d| (d, path, false)).collect();
@@ -235,6 +246,14 @@ impl IgnoreSet {
             .or_insert_with(|| holds_repo(dir))
     }
 
+    /// M2 (T26): drops the matchers of the directories below the root that
+    /// `path` is not in. The walk is depth-first: it never comes back to a
+    /// directory it left, so at most the levels of one path stay.
+    fn evict(&self, path: &Path) {
+        let keep = |dir: &Path| !dir.starts_with(&self.root) || path.starts_with(dir);
+        lock(&self.files).retain(|(dir, _), _| keep(dir));
+    }
+
     /// The matcher of the ignore file `name` in `dir`, read once.
     fn matcher(&self, dir: &Path, name: &'static str, follow: bool) -> Option<Arc<Gitignore>> {
         let mut files = lock(&self.files);
@@ -288,7 +307,11 @@ impl IgnoreSet {
     fn build(&self, dir: &Path, path: &Path, follow: bool) -> Option<Gitignore> {
         let mut errors = Vec::new();
         let built = self.parse(dir, path, follow, &mut errors);
-        lock(&self.errors).extend(errors);
+        // L1 (T26): a followed file lies outside the repository: its lines
+        // are not echoed (as the global excludes).
+        if !follow {
+            lock(&self.errors).extend(errors);
+        }
         built
     }
 
@@ -332,7 +355,12 @@ type Level<'a> = (&'a Path, &'a Path, bool);
 /// `dir` is a repository level: it holds a `.git` (a directory or a file,
 /// a link followed) or a `.jj`, as the crate's markers.
 fn holds_repo(dir: &Path) -> bool {
-    dir.join(".git").metadata().is_ok() || dir.join(".jj").exists()
+    holds_git(dir) || dir.join(".jj").exists()
+}
+
+/// `dir` holds a `.git` (a directory or a file, a link followed).
+fn holds_git(dir: &Path) -> bool {
+    dir.join(".git").metadata().is_ok()
 }
 
 /// Matchers built once per key; `None` = absent, refused or unbuildable.
@@ -900,6 +928,56 @@ mod tests {
             same,
             "two lookups, one read: the second is the memo's matcher"
         );
+    }
+
+    /// L1 (T26): a `.jj` the repository commits at the walked root does not
+    /// move the follow boundary: `repo/.ignore`, a link, is refused; a
+    /// followed file above the repository has its invalid lines kept quiet.
+    #[cfg(unix)]
+    #[test]
+    fn jj_marker_does_not_enable_follow() {
+        let dir = scratch("jj-follow");
+        let (repo, sub) = (dir.join("repo"), dir.join("repo/sub"));
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(sub.join(".jj")).unwrap();
+        std::fs::write(sub.join("a.yml"), "").unwrap();
+        std::fs::write(dir.join("outside"), "*.yml\nline-two-{unclosed\n").unwrap();
+        std::os::unix::fs::symlink("../outside", repo.join(".ignore")).unwrap();
+        let s = set(&sub);
+        assert!(
+            !s.ignored(&sub.join("a.yml"), false),
+            "the link is not followed"
+        );
+        let path = repo.canonicalize().unwrap().join(".ignore");
+        let reason = "a symbolic link";
+        assert_eq!(s.not_read(), vec![NotRead { path, reason }]);
+        std::os::unix::fs::symlink("outside", dir.join(".ignore")).unwrap();
+        let s = set(&sub);
+        assert!(
+            s.ignored(&sub.join("a.yml"), false),
+            "above the repository: followed"
+        );
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
+    }
+
+    /// M2 (T26): a depth-first walk keeps only the matchers of the current
+    /// entry's levels, not one per directory met: 50 siblings, each with a
+    /// `.gitignore`.
+    #[test]
+    fn ignore_memo_bounded_by_depth() {
+        let (_, root) = repo_with_files("memo-depth");
+        let dirs: Vec<PathBuf> = (0..50).map(|i| root.join(format!("d{i}"))).collect();
+        for d in &dirs {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join(".gitignore"), "*.tmp\n").unwrap();
+        }
+        let s = set(&root);
+        let mut peak = 0;
+        for d in &dirs {
+            assert!(!s.ignored(d, true) && s.ignored(&d.join("x.tmp"), false));
+            peak = peak.max(s.live());
+        }
+        assert!(peak <= 2 + 2, "{peak} matchers alive at depth 2");
     }
 
     #[test]
