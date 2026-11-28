@@ -606,7 +606,7 @@ Owns `run/pass/merge.rs`. Tested on hand-built `Merged`/`Routed`/`Planned`/`Grou
   Stub: rows keep the plugin's text. Planted: one text for both causes → red. Size ≈ 10.
   files: crates/pin-core/src/run/pass/rows.rs · verify: TC rows && ZERO_B · check: `grep -q 'fn exceeded_failed_uses_name_the_cause' crates/pin-core/src/run/pass/rows.rs` · depends: T13
 
-- [ ] V1d2b.T14: Human suffix (D402; VD30; T43 N2; §F.13). `Report::render_human_rows` (`report.rs:312`) appends `  ($NAME used at {file}:{line}[, {file}:{line}][, … +{n} more])` (≤ 3 sites) to a row with `var.variable` and non-empty `uses`; name and files through `term::escape` (`term.rs:18`). JSON unchanged (the keys of V1d-1 D354).
+- [x] V1d2b.T14: Human suffix (D402; VD30; T43 N2; §F.13). `Report::render_human_rows` (`report.rs:312`) appends `  ($NAME used at {file}:{line}[, {file}:{line}][, … +{n} more])` (≤ 3 sites) to a row with `var.variable` and non-empty `uses`; name and files through `term::escape` (`term.rs:18`). JSON unchanged (the keys of V1d-1 D354).
   RED (`report.rs`): `human_suffix_three_sites`, `human_suffix_more`, `human_suffix_escapes_controls`, guard `json_has_no_suffix`.
   Stub: no suffix. Planted: no escape → red. Size ≈ 25.
   files: crates/pin-core/src/report.rs · verify: TC report && ZERO_B · check: `grep -q 'fn human_suffix_escapes_controls' crates/pin-core/src/report.rs` · depends: T5b

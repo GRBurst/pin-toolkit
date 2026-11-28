@@ -292,7 +292,8 @@ impl Report {
     /// more than one plugin ran ([`Report::ran`]), then one
     /// `project {root}: …` line per project when more than one is reported
     /// ([`Report::projects`], PD7), then the follow-ups:
-    /// `{file}:{line}  {plugin}:{kind}  {status}{ (reason)}  {old} -> {new or "-"}  # {reference}`
+    /// `{file}:{line}  {plugin}:{kind}  {status}{ (reason)}  {old} -> {new or "-"}  # {reference}{  ($NAME used at …)}`
+    /// (the suffix of a variable group's row, V §8: at most three sites)
     /// (a [`Notice::Quiet`] reason is left out: JSON only)
     /// `pinned: {n}, ok: {n}, updated: {n}, skipped: {n}, unresolved: {n}`
     /// `{plugin}: pinned: {n}, …`
@@ -319,8 +320,9 @@ impl Report {
                 _ => r.status.to_string(),
             };
             let new = r.new.as_deref().unwrap_or("-");
+            let used = r.var.as_ref().and_then(suffix).unwrap_or_default();
             out.push_str(&format!(
-                "{}:{}  {}:{}  {}  {} -> {}  # {}\n",
+                "{}:{}  {}:{}  {}  {} -> {}  # {}{}\n",
                 escape(&r.file),
                 r.line,
                 r.plugin,
@@ -328,7 +330,8 @@ impl Report {
                 status,
                 escape(&r.old),
                 escape(new),
-                escape(&r.reference)
+                escape(&r.reference),
+                used
             ));
         }
         out.push_str(&summary_line(&self.summary));
@@ -359,6 +362,25 @@ impl Report {
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("Report serializes to JSON")
     }
+}
+
+/// The human suffix of a variable group's row (V §8, VD30; D402):
+/// `  ($NAME used at {file}:{line}[, …])`, at most three sites, then
+/// `, … +{n} more`. `None` without a variable or without use sites. The
+/// name and the files are repository text: [`escape`]d.
+fn suffix(v: &VarKeys) -> Option<String> {
+    const SHOWN: usize = 3;
+    let name = v.variable.as_deref().filter(|_| !v.uses.is_empty())?;
+    let site = |u: &UseAt| format!("{}:{}", escape(&u.file), u.line);
+    let mut sites: Vec<String> = v.uses.iter().take(SHOWN).map(site).collect();
+    if v.uses.len() > SHOWN {
+        sites.push(format!("… +{} more", v.uses.len() - SHOWN));
+    }
+    Some(format!(
+        "  (${} used at {})",
+        escape(name),
+        sites.join(", ")
+    ))
 }
 
 /// `pinned: {n}, ok: {n}, updated: {n}, skipped: {n}, unresolved: {n}\n`
@@ -1356,5 +1378,82 @@ mod tests {
         let mut merged = Report::assemble(vec![], &[], vec![]);
         merged.absorb(one.clone());
         assert_eq!(merged, one);
+    }
+
+    /// A pinned group row of `variable` read at `sites` (file, line).
+    fn group_row(variable: Option<&str>, sites: &[(&str, usize)]) -> Row {
+        let keys = VarKeys {
+            variable: variable.map(String::from),
+            uses: sites.iter().map(|(f, l)| use_at(f, *l)).collect(),
+            resolved_anyway: vec![],
+        };
+        Row {
+            var: Some(keys),
+            ..row_of("p", Status::Pinned, None)
+        }
+    }
+
+    fn human_line(row: Row) -> String {
+        let human = Report::new(vec![row]).render_human();
+        human.lines().next().unwrap().to_string()
+    }
+
+    /// V §8, VD30: the human line of a variable group ends with its use
+    /// sites, up to three.
+    #[test]
+    fn human_suffix_three_sites() {
+        let row = group_row(Some("TAG"), &[("a.yml", 3), ("b.yml", 7), ("c.yml", 1)]);
+        let want = "f:1  p:k  pinned  r -> -  # r  ($TAG used at a.yml:3, b.yml:7, c.yml:1)";
+        assert_eq!(human_line(row), want);
+    }
+
+    /// More than three sites: the first three, then `… +n more`.
+    #[test]
+    fn human_suffix_more() {
+        let sites = [
+            ("a.yml", 1),
+            ("a.yml", 2),
+            ("a.yml", 3),
+            ("a.yml", 4),
+            ("b.yml", 5),
+        ];
+        let line = human_line(group_row(Some("TAG"), &sites));
+        assert!(
+            line.ends_with("  ($TAG used at a.yml:1, a.yml:2, a.yml:3, … +2 more)"),
+            "{line}"
+        );
+    }
+
+    /// T43 N2: the name and the files are repository text: escaped, so no
+    /// raw control character reaches the terminal.
+    #[test]
+    fn human_suffix_escapes_controls() {
+        let row = group_row(Some("T\u{1b}[31mAG"), &[("a\nb.yml", 3)]);
+        let line = human_line(row);
+        assert!(
+            line.ends_with("  ($T\\u{1b}[31mAG used at a\\u{a}b.yml:3)"),
+            "{line}"
+        );
+        assert!(!line.contains(['\u{1b}', '\r']), "{line:?}");
+    }
+
+    /// A row with no variable, or with no use sites, has no suffix.
+    #[test]
+    fn human_suffix_needs_variable_and_uses() {
+        let plain = "f:1  p:k  pinned  r -> -  # r";
+        assert_eq!(human_line(group_row(None, &[("a.yml", 3)])), plain);
+        assert_eq!(human_line(group_row(Some("TAG"), &[])), plain);
+        assert_eq!(human_line(row_of("p", Status::Pinned, None)), plain);
+    }
+
+    /// Guard (D354): the suffix is human only; JSON keeps its keys.
+    #[test]
+    fn json_has_no_suffix() {
+        let row = group_row(Some("TAG"), &[("a.yml", 3), ("b.yml", 7)]);
+        let json = Report::new(vec![row]).to_json();
+        assert!(!json.contains("used at"), "{json}");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["results"][0]["variable"], "TAG");
+        assert_eq!(v["results"][0]["uses"][1]["line"], 7);
     }
 }
