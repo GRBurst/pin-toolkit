@@ -31,6 +31,9 @@ pub(crate) const MAX_UNITS: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
 /// The units of one parsed node.
 const NODE_UNITS: usize = 20;
 
+/// The units one byte of a file reserves ([`file_units`]).
+const RESERVE_UNITS_PER_BYTE: usize = 9;
+
 /// The units of a map entry's key, plus one per [`KEY_BYTES_PER_UNIT`] bytes.
 const KEY_UNITS: usize = 2;
 const KEY_BYTES_PER_UNIT: usize = 24;
@@ -52,6 +55,15 @@ pub(crate) const ENTRIES_PER_UNIT: usize = 8;
 /// The units of one parsed node.
 pub(crate) fn node_units() -> usize {
     NODE_UNITS
+}
+
+/// The units a file of `bytes` must have room for before it is parsed (M2,
+/// T43; T30 M1). The worst density is a node per two bytes, 10 units a byte;
+/// the reserve takes 9, so that GitLab's 2 MiB fits the default (18.9 M of
+/// 19.5 M) and a flow sequence of 2-byte items (the densest text) is refused
+/// only between 1.95 and 2.17 MB, where it keeps ≤ 450 MB of heap.
+pub(crate) fn file_units(bytes: usize) -> usize {
+    RESERVE_UNITS_PER_BYTE.saturating_mul(bytes)
 }
 
 /// The units of a map key or a name that an entry copies (`bytes` long): a
@@ -115,22 +127,20 @@ pub(crate) fn spend(n: usize) -> bool {
     })
 }
 
-/// The nodes a parsed file may hold: the room left, at [`NODE_UNITS`] each.
-/// A file past it is not parsed to the end (V1d2a.T30 M1): its nodes are
-/// counted as the parser produces them, not guessed from its size.
-pub(crate) fn room_nodes() -> usize {
-    METER.with(|m| match m.get() {
-        Some((spent, cap)) => cap.saturating_sub(spent) / NODE_UNITS,
-        None => usize::MAX,
-    })
+/// The units the running evaluation may spend (0 outside one).
+pub(crate) fn cap() -> usize {
+    METER.with(|m| m.get().map_or(0, |(_, cap)| cap))
 }
 
-/// The budget counts as exceeded from now on.
-pub(crate) fn exhaust() {
-    METER.with(|m| {
-        if let Some((_, cap)) = m.get() {
+/// Room for `n` more units, not spent; without it the budget counts as
+/// exceeded from then on.
+pub(crate) fn reserve(n: usize) -> bool {
+    METER.with(|m| match m.get() {
+        Some((spent, cap)) if spent.saturating_add(n) > cap => {
             m.set(Some((usize::MAX, cap)));
+            false
         }
+        _ => true,
     })
 }
 

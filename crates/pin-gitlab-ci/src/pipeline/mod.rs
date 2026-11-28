@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use pin_core::files::ProjectFiles;
-use pin_core::origin::{Composed, Failed, FileId, Part, Project, Site, Use};
+use pin_core::origin::{Composed, Exceeded, Failed, FileId, Part, Project, Site, Use};
 use pin_core::plugin::ImagePaths;
 use pin_core::report::{ReasonClass, Skip};
 use pin_core::share::{TEXT_MAX, clip};
@@ -441,8 +441,12 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
     }
     // M2 (T43): past the budget, no use is read and every definition is blocked.
     // H2 (T26): so too past the scan's step cap, which left uses unchecked.
-    out.over = budget::over() || scan.cut();
-    out.project.exceeded = out.over;
+    out.project.exceeded = match (budget::over(), scan.cut()) {
+        (true, _) => Some(Exceeded::Budget),
+        (false, true) => Some(Exceeded::ScanCut),
+        (false, false) => None,
+    };
+    out.over = out.project.exceeded.is_some();
     if out.over {
         scan.halt();
     }
@@ -956,9 +960,7 @@ mod tests {
         let tpls: String = (0..100)
             .map(|i| format!(".t{i}: {{image: $A}}\n"))
             .collect();
-        // (T30 M1: the file's size alone no longer trips the budget, so the
-        // pad is large enough for the bytes the uses copy: 100 × 1 000 units.)
-        for (pad, over) in [(1, false), (64_000, true)] {
+        for (pad, over) in [(1, false), (6400, true)] {
             let pad = "x".repeat(pad);
             let inputs = [
                 format!("variables:\n  X: '1'\n.b: {{image: &b \"a:$X{pad}\"}}\n{jobs}"),
@@ -2214,7 +2216,16 @@ mod tests {
             !uses.is_empty() && uses.iter().all(|u| u.value.is_err()),
             "{uses:?}"
         );
-        assert!(ev.project.exceeded, "not exceeded");
+        assert_eq!(ev.project.exceeded, Some(Exceeded::ScanCut));
+    }
+
+    /// T30 M2: `exceeded` says which limit stopped the model.
+    #[test]
+    fn exceeded_names_its_budget() {
+        let files = MemFiles::new().run(MAIN, "variables: {V: x}\nj: {image: \"a:$V\"}\n");
+        let ev = evaluate_within(&files, &Inputs::default(), 1);
+        assert_eq!(ev.project.exceeded, Some(Exceeded::Budget));
+        assert_eq!(evaluate(&files, &Inputs::default()).project.exceeded, None);
     }
 
     /// H1 (T26): the base of the `!reference` shapes: `.v` holds `TAG`, `job`

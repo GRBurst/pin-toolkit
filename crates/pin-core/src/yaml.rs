@@ -20,7 +20,7 @@ use crate::plugin::ScanError;
 use crate::text::LineIndex;
 
 mod tree;
-pub use tree::{Doc, Entry, Key, Tree, Word, tree, tree_within};
+pub use tree::{Doc, Entry, Key, Tree, Word, tree};
 
 /// One step of a path from the document root.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

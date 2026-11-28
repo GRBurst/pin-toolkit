@@ -33,14 +33,25 @@ pub(super) enum Child {
 /// and `close` blocks every definition.
 const MAX_OCC_STEPS: usize = 2_000_000;
 
+/// The step cap of a scan started now (T30 M2): [`MAX_OCC_STEPS`] at the
+/// default of `limits.project-units`, and above it in proportion (one step per
+/// 9.75 units), so that a raised setting lifts the realistic shape (`flat`,
+/// §G.4: 0.097 steps per unit) too. One step per 8 units would raise the cap
+/// at the default by 22 % and `occdense` to 588 MB of two-model heap (D387).
+fn step_cap() -> usize {
+    let scaled =
+        budget::cap().saturating_mul(MAX_OCC_STEPS) / pin_core::keys::DEFAULT_PROJECT_UNITS;
+    MAX_OCC_STEPS.max(scaled)
+}
+
 // The step cap of the scans this thread starts; tests lower it (`set_cap`).
 #[cfg(test)]
-thread_local!(static CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_OCC_STEPS) });
+thread_local!(static CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
 
 /// Lowers the step cap of the scans this thread starts (tests).
 #[cfg(test)]
 pub(super) fn set_cap(cap: usize) {
-    CAP.with(|c| c.set(cap));
+    CAP.with(|c| c.set(Some(cap)));
 }
 
 /// The rel of a `!reference` binding several conditional files reach: no
@@ -78,9 +89,9 @@ pub(super) struct Scan {
 impl Default for Scan {
     fn default() -> Self {
         #[cfg(test)]
-        let cap = CAP.with(std::cell::Cell::get);
+        let cap = CAP.with(std::cell::Cell::get).unwrap_or_else(step_cap);
         #[cfg(not(test))]
-        let cap = MAX_OCC_STEPS;
+        let cap = step_cap();
         Self {
             cap,
             cut: false,
@@ -1918,6 +1929,18 @@ mod tests {
         assert_eq!(failsafe(&text, 10).0, want);
         // guard: under the cap the scan is exact (no fail-safe occurrence).
         assert_eq!(failsafe(&text, 1_000).0, []);
+    }
+
+    #[test]
+    fn step_cap_follows_the_units() {
+        // T30 M2: raising `limits.project-units` raises the step cap with it.
+        let cap = |units| {
+            let _m = budget::Meter::start(units);
+            Scan::default().cap
+        };
+        assert_eq!(cap(1_000), MAX_OCC_STEPS, "the floor");
+        assert_eq!(cap(pin_core::keys::DEFAULT_PROJECT_UNITS), MAX_OCC_STEPS);
+        assert_eq!(cap(39_000_000), 4_000_000, "twice the default");
     }
 
     #[test]

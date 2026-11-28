@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use pin_core::files::{MemFiles, ProjectFiles};
 use pin_core::git::Remote;
-use pin_core::origin::Project;
+use pin_core::origin::{Exceeded, Project};
 use pin_core::plugin::{KindSet, Plugin, ProjectEnv, Selection};
 use pin_gitlab_ci::discover::PinTarget;
 use pin_gitlab_ci::{GitlabCi, KINDS};
@@ -455,8 +455,12 @@ fn deepchain(n: usize) -> MemFiles {
 
 /// Does `shape` at size `n` exceed `cap`?
 fn exceeds(shape: &Shape, n: usize, cap: usize) -> bool {
-    let files = (shape.build)(n);
-    project(&files, cap).exceeded
+    cause_at(shape, n, cap).is_some()
+}
+
+/// The limit that `shape` at size `n` reaches within `cap`, if any.
+fn cause_at(shape: &Shape, n: usize, cap: usize) -> Option<Exceeded> {
+    project(&(shape.build)(n), cap).exceeded
 }
 
 /// The sizes around `cap` (about 2 % apart): the largest that fits (0 = even
@@ -500,14 +504,14 @@ pub fn fit_size(shape: &Shape, cap: usize) -> Fit {
 /// does not exceed. A shape sized by `fit_size` spends 80-100 % of `cap`.
 fn units_of(files: &MemFiles, cap: usize) -> usize {
     let near = cap / 5 * 4;
-    let (mut lo, mut hi) = if project(files, near).exceeded {
+    let (mut lo, mut hi) = if project(files, near).exceeded.is_some() {
         (near, cap)
     } else {
         (0, near)
     };
     while hi - lo > hi / 100 {
         let mid = (lo + hi) / 2;
-        if project(files, mid).exceeded {
+        if project(files, mid).exceeded.is_some() {
             lo = mid;
         } else {
             hi = mid;
@@ -695,7 +699,7 @@ fn probe_peak_rss() {
         .find(|l| l.starts_with("VmHWM"))
         .unwrap_or("VmHWM: ?");
     println!(
-        "PROBE {} cap={cap} n={n} models={models} exceeded={exceeded} secs={secs:.2} heap={:.1} MB {}",
+        "PROBE {} cap={cap} n={n} models={models} exceeded={exceeded:?} secs={secs:.2} heap={:.1} MB {}",
         shape.name,
         mb(heap),
         hwm.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -739,18 +743,81 @@ fn extends_heavy_2mb_fits_with_headroom() {
         .map(|f| f.text.as_ref().map_or(0, |t| t.len()))
         .sum();
     assert!((1_900_000..2_100_000).contains(&bytes), "{bytes} bytes");
-    assert!(!project(&files, DEFAULT / 5 * 4).exceeded);
+    assert!(project(&files, DEFAULT / 5 * 4).exceeded.is_none());
 }
 
 /// M1 (T30): GitLab reads 2 MiB of one `.gitlab-ci.yml`; the file is not
-/// refused before it is parsed, whatever its size.
+/// refused before it is parsed (the reserve is 9 units per byte: 18.9 M of
+/// the 19.5 M default).
 #[test]
 fn extends_heavy_2mb_single_file_fits() {
     let _lock = serial();
     let files = extends_heavy_in(12_000, 1);
     let bytes = files.run_files()[0].text.as_ref().map_or(0, |t| t.len());
     assert!((1_900_000..2_100_000).contains(&bytes), "{bytes} bytes");
-    assert!(!project(&files, DEFAULT).exceeded);
+    assert!(project(&files, DEFAULT).exceeded.is_none());
+}
+
+/// M2 (T30): the occurrence step cap follows the units, so raising
+/// `limits.project-units` lifts a realistic project over the default (a fixed
+/// step cap stopped `flat` at about 1.06 × the default whatever the setting).
+/// M1 (T30): the densest 2 MiB file (a node per two bytes) passes the reserve
+/// (9 units per byte) and exceeds the budget afterwards (1 M nodes are 21 M
+/// units). Its one model peaks at 560 MB of heap, about 520 MB at the old
+/// reserve of 10 units per byte (1.95 MB): the §G.4 `flowseq` shape splits
+/// the same nodes over four files and peaks at 398 MB, so the 500 MB target
+/// does not cover this single file (§L, B.T34).
+#[test]
+#[ignore = "release"]
+fn hostile_2mb_file_stays_bounded() {
+    let _lock = serial();
+    let files = MemFiles::new().run(MAIN, &format!("s: [{}]\n", "1,".repeat(1 << 20)));
+    let base = A.live();
+    A.reset_peak();
+    let kept = project(&files, DEFAULT);
+    let peak = A.peak() - base;
+    assert!(kept.exceeded.is_some(), "1 M nodes spend 21 M units");
+    assert!(peak <= 600_000_000, "{:.0} MB", mb(peak));
+}
+
+#[test]
+#[ignore = "release"]
+fn project_units_raise_lifts_flat() {
+    let _lock = serial();
+    let flat = SHAPES.iter().find(|s| s.name == "flat").unwrap();
+    let size = fit_size(flat, DEFAULT / 5 * 6).over; // about 1.2 × the default
+    let files = (flat.build)(size);
+    assert!(
+        project(&files, DEFAULT).exceeded.is_some(),
+        "over the default"
+    );
+    assert!(project(&files, 2 * DEFAULT).exceeded.is_none(), "n={size}");
+}
+
+/// M2 (T30): a shape that reaches a cap reaches the unit cap, not a step cap
+/// (a scan cut stopped `flat` and `fanout` at about 70 % of 1.5 × the default
+/// and `units_linear_across_caps` measured them there). `occscan` and
+/// `occdense` are shapes of the step cap itself (D387).
+#[test]
+#[ignore = "release"]
+fn shapes_reach_the_unit_cap() {
+    let _lock = serial();
+    for cap in [DEFAULT, 3 * DEFAULT / 2] {
+        for shape in SHAPES
+            .iter()
+            .filter(|s| !matches!(s.name, "occscan" | "occdense"))
+        {
+            let Fit {
+                over, reaches_cap, ..
+            } = fit_size(shape, cap);
+            let cause = cause_at(shape, over, cap);
+            assert!(
+                !reaches_cap || cause == Some(Exceeded::Budget),
+                "{} at {cap}: {cause:?}",
+                shape.name
+            );
+        }
+    }
 }
 
 #[test]
@@ -778,9 +845,23 @@ fn two_models_fit_the_target_at_default() {
     }
 }
 
+/// The 1-minute load average when it is above half the cores.
+fn busy_machine() -> Option<f64> {
+    let text = std::fs::read_to_string("/proc/loadavg").ok()?;
+    let load: f64 = text.split(' ').next()?.parse().ok()?;
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    (load > cores as f64 / 2.0).then_some(load)
+}
+
 #[test]
 #[ignore = "release"]
 fn timing_at_cap() {
+    // N4 (T30): wall time means nothing on a busy machine (loadavg 22 on 16
+    // cores turned 2.8 s into 11.2 s); the test says so and skips.
+    if let Some(load) = busy_machine() {
+        eprintln!("timing_at_cap skipped: load average {load} (more than half the cores)");
+        return;
+    }
     for shape in SHAPES {
         let secs = row(shape, DEFAULT).secs;
         assert!(secs <= 5.0, "{}: {secs:.1} s", shape.name);
@@ -793,12 +874,12 @@ fn timing_at_cap() {
 fn env_units_cap_the_model() {
     let _lock = serial();
     let files = extends_heavy_jobs(1_000);
-    assert!(project(&files, DEFAULT / 100).exceeded);
+    assert!(project(&files, DEFAULT / 100).exceeded.is_some());
     let sel = Selection::from(KindSet::defaults(&KINDS));
     let unset = ProjectEnv {
         units: None,
         ..env(0)
     };
     let default = GitlabCi.project(&files, &unset, &sel).expect("a model");
-    assert!(!default.exceeded);
+    assert!(default.exceeded.is_none());
 }

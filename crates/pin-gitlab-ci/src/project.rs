@@ -738,8 +738,9 @@ mod tests {
     fn project_reports_over() {
         let files = over_budget_roots();
         let sel = Selection::from(KindSet::defaults(&KINDS));
-        assert!(project_within(&files, &env(), &sel, 1).exceeded);
-        assert!(!project_within(&files, &env(), &sel, budget::MAX_UNITS).exceeded);
+        assert!(project_within(&files, &env(), &sel, 1).exceeded.is_some());
+        let whole = project_within(&files, &env(), &sel, budget::MAX_UNITS);
+        assert!(whole.exceeded.is_none());
     }
 
     #[test]
@@ -812,8 +813,8 @@ mod tests {
             units: Some(1),
             ..env()
         };
-        assert!(project(&files, &capped, &sel).exceeded);
-        assert!(!project(&files, &env(), &sel).exceeded);
+        assert!(project(&files, &capped, &sel).exceeded.is_some());
+        assert!(project(&files, &env(), &sel).exceeded.is_none());
     }
 
     /// One run file of `text` with its discovered targets, for `enforce_claims`.

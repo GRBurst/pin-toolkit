@@ -155,6 +155,16 @@ pub struct Occurrence {
     pub what: String,
 }
 
+/// The limit that stopped a project model (T30 M2): what a message names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exceeded {
+    /// The work budget ran out (M-3, T45): `limits.project-units` raises it.
+    Budget,
+    /// The occurrence scan reached its step cap, which follows the budget
+    /// above its default (2 M steps there, in proportion above it).
+    ScanCut,
+}
+
 /// Everything a reader found in one project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project<T> {
@@ -166,8 +176,8 @@ pub struct Project<T> {
     pub orphans: BTreeSet<FileId>,
     /// The model's work budget ran out (M-3, T45), or a step cap of its
     /// scans did (T26 H2): every use failed with the limit text and every
-    /// definition is blocked.
-    pub exceeded: bool,
+    /// definition is blocked. Which one it was is the cause (T30 M2).
+    pub exceeded: Option<Exceeded>,
 }
 
 impl<T> Default for Project<T> {
@@ -178,7 +188,7 @@ impl<T> Default for Project<T> {
             occurrences: Vec::new(),
             claimed: BTreeSet::new(),
             orphans: BTreeSet::new(),
-            exceeded: false,
+            exceeded: None,
         }
     }
 }
@@ -800,7 +810,7 @@ mod tests {
             }],
             claimed: BTreeSet::from([(FileId(0), 3)]),
             orphans: BTreeSet::new(),
-            exceeded: false,
+            exceeded: None,
         };
         assert_eq!(p.defs[0].name, "IMG");
         assert_eq!(p.uses[0].target, 7);
