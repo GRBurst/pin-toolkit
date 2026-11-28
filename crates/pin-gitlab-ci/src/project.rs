@@ -749,7 +749,7 @@ mod tests {
         // reached or not; literal targets stay per-file (legacy resolve).
         let files = over_budget_roots();
         let sel = Selection::from(KindSet::defaults(&KINDS));
-        let p = project_within(&files, &env(), &sel, 15_000);
+        let p = project_within(&files, &env(), &sel, 30_000);
         assert!(p.uses.len() < 20 * 51, "the model stopped early");
         for u in &p.uses {
             let reason = u.value.as_ref().err().map(|f| f.reason.text.as_str());

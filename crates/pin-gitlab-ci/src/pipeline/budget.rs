@@ -11,20 +11,35 @@
 
 use std::cell::Cell;
 
-/// The units one project evaluation may spend (T43, measured in release):
-/// every hostile shape stops within 1 s and 450 MB, a project of 2000 jobs ×
-/// 200 globals × 50 includes needs under half (about 1.1 M).
-pub(crate) const MAX_UNITS: usize = 2_500_000;
+/// The units one project evaluation may spend: the default of
+/// `limits.project-units`, chosen so that two models alive together (the
+/// post-check) peak at 500 MB on every hostile shape (D387).
+pub(crate) const MAX_UNITS: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
 
-/// The units of one parsed node: the file's tree and the value built from it
-/// keep about 700 bytes per node for the whole evaluation.
-const NODE_UNITS: usize = 4;
+// The weights (V1d2a.T24, D387; table in `tests/budget_memory.rs`): a unit
+// stands for at most 55 heap bytes on every hostile shape at its cap. What
+// sets each weight (release, counting allocator):
+// - a parsed node keeps about 600 bytes (a flow sequence of 2-byte items),
+//   (20 units: 30 B/unit): `NODE_UNITS`;
+// - a map entry keeps about 300 bytes (key, value and index) and a merge
+//   charges it five times: `KEY_UNITS` 2 → 10 units, 30 B/unit;
+// - a 4 KB key keeps about 3.3 KB: one unit per `KEY_BYTES_PER_UNIT` bytes,
+//   20 B/unit;
+// - the 2 MB extends-heavy config (12 000 jobs) needs 12.4 M units, 64 % of
+//   the default (`extends_heavy_2mb_fits_with_headroom` allows 80 %).
+
+/// The units of one parsed node.
+const NODE_UNITS: usize = 20;
+
+/// The units of a map entry's key, plus one per [`KEY_BYTES_PER_UNIT`] bytes.
+const KEY_UNITS: usize = 2;
+const KEY_BYTES_PER_UNIT: usize = 24;
+
+/// The text bytes one unit of a copied text stands for, beyond its entry.
+const COPY_BYTES_PER_UNIT: usize = 64;
 
 /// The listing entries a glob tests in the time of one unit (M-1, T45).
 pub(crate) const ENTRIES_PER_UNIT: usize = 8;
-
-/// The text bytes one unit stands for, beyond its entry.
-const BYTES_PER_UNIT: usize = 64;
 
 // The charge points (V1d2a.T23b, D387): every unit the model spends comes from
 // one of these four, so the weights live in this file and nowhere else.
@@ -34,21 +49,21 @@ pub(crate) fn node_units() -> usize {
     NODE_UNITS
 }
 
-/// The units of a map key or a name that an entry copies (`bytes` long): one,
-/// plus one per [`BYTES_PER_UNIT`], so a long key cannot multiply the memory
-/// one unit stands for.
+/// The units of a map key or a name that an entry copies (`bytes` long): a
+/// long key cannot multiply the memory one unit stands for.
 pub(crate) fn key_units(bytes: usize) -> usize {
-    1 + bytes / BYTES_PER_UNIT
+    KEY_UNITS + bytes / KEY_BYTES_PER_UNIT
 }
 
 /// The units of a text a record copies (a composed value, a reason, a
-/// context): the same weight as a key, with its own name.
+/// context).
 pub(crate) fn copy_units(bytes: usize) -> usize {
-    1 + bytes / BYTES_PER_UNIT
+    1 + bytes / COPY_BYTES_PER_UNIT
 }
 
-/// The units of one recorded occurrence, beyond the text it copies: none while
-/// the occurrence scan is bounded by its steps (`MAX_OCC_STEPS`) alone.
+/// The units of one recorded occurrence, beyond the text it copies: none. The
+/// occurrence scan is bounded by its steps (`MAX_OCC_STEPS`), and the harness's
+/// occurrence shape costs 2 B/unit for one model, 8 B/unit for two.
 pub(crate) fn occ_units() -> usize {
     0
 }

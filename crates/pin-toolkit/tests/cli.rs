@@ -200,6 +200,7 @@ fn helm_defaults() -> &'static str {
 async fn config_show_prints_defaults() {
     let root = repo("cli-config-show-defaults");
     let out = run_config(&root, &["pin-toolkit", "config", "show"], &[]).await;
+    let units = pin_core::keys::DEFAULT_PROJECT_UNITS;
     let want = format!(
         "# config.global-file = \"none\"\n\
          # config.repo-file = \"none\"\n\
@@ -233,7 +234,7 @@ async fn config_show_prints_defaults() {
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
          limits.response-mib = 32\n\
-         limits.project-units = 2500000\n\
+         limits.project-units = {units}\n\
          limits.http-timeout-secs = 30\n\
          limits.helper-timeout-secs = 30\n\
          limits.retry-attempts = 4\n\
@@ -280,7 +281,8 @@ async fn config_show_prints_global_and_repo_values() {
     let out = run_config(&root, &["pin-toolkit", "config", "show"], &vars).await;
     assert_eq!(out.code, 0, "stderr: {}", out.stderr);
     assert_eq!(out.stderr, "");
-    let mut want = String::from(
+    let units = pin_core::keys::DEFAULT_PROJECT_UNITS;
+    let mut want = format!(
         "# config.global-file = \"xdg/pin-toolkit/config.toml\"\n\
          # config.repo-file = \".pin-toolkit.toml\"\n\
          # state.remote-reads-file = \"none\"\n\
@@ -313,7 +315,7 @@ async fn config_show_prints_global_and_repo_values() {
          limits.tag-list-pages = 1000\n\
          limits.tag-list-mib = 64\n\
          limits.response-mib = 32\n\
-         limits.project-units = 2500000\n\
+         limits.project-units = {units}\n\
          limits.http-timeout-secs = 30\n\
          limits.helper-timeout-secs = 30\n\
          limits.retry-attempts = 4\n\
@@ -629,7 +631,10 @@ async fn config_show_origin_global_repo_env_cli() {
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
             "limits.response-mib = 32  # default",
-            "limits.project-units = 2500000  # default",
+            &format!(
+                "limits.project-units = {}  # default",
+                pin_core::keys::DEFAULT_PROJECT_UNITS
+            ),
             "limits.http-timeout-secs = 30  # default",
             "limits.helper-timeout-secs = 30  # default",
             "limits.retry-attempts = 4  # default",
@@ -733,7 +738,10 @@ async fn config_show_origin_cli_over_env_repo_global() {
             "limits.tag-list-pages = 1000  # default",
             "limits.tag-list-mib = 64  # default",
             "limits.response-mib = 32  # default",
-            "limits.project-units = 2500000  # default",
+            &format!(
+                "limits.project-units = {}  # default",
+                pin_core::keys::DEFAULT_PROJECT_UNITS
+            ),
         ],
         "{}",
         out.stdout

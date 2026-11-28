@@ -314,7 +314,7 @@
           "x-pin-merge": "last"
         },
         "project-units": {
-          "default": 2500000,
+          "default": 19500000,
           "description": "Max work units of one project model",
           "format": "uint64",
           "maximum": 20000000,

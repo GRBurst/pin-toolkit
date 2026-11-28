@@ -19,8 +19,8 @@ pub const DEFAULT_RESPONSE_MIB: u32 = 32;
 /// The largest `limits.tag-list-mib` and `limits.response-mib`.
 pub const MAX_LIMIT_MIB: u32 = 4096;
 /// The default `limits.project-units` (D387): the work units of one
-/// project model (V1d2a.T24 sets it from its measurement).
-pub const DEFAULT_PROJECT_UNITS: usize = 2_500_000;
+/// project model: two models alive together peak at 500 MB (V1d2a.T24).
+pub const DEFAULT_PROJECT_UNITS: usize = 19_500_000;
 /// The smallest `limits.project-units` (§L L2).
 pub const MIN_PROJECT_UNITS: usize = 100_000;
 /// The largest `limits.project-units` (§L L2: ≈ 1.1 GB at 55 bytes a unit).

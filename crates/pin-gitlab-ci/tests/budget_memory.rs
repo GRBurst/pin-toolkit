@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
-use pin_core::files::MemFiles;
+use pin_core::files::{MemFiles, ProjectFiles};
 use pin_core::git::Remote;
 use pin_core::origin::Project;
 use pin_core::plugin::{KindSet, Plugin, ProjectEnv, Selection};
@@ -413,14 +413,25 @@ fn exceeds(shape: &Shape, n: usize, cap: usize) -> bool {
     project(&files, cap).exceeded
 }
 
-/// The largest size within `cap` (about 2 %; 0 = even the first size
-/// exceeds it) and whether a larger one exceeds it at all.
-pub fn fit_size(shape: &Shape, cap: usize) -> (usize, bool) {
+/// The sizes around `cap` (about 2 % apart): the largest that fits (0 = even
+/// the first size exceeds it) and the smallest that exceeds it (the largest
+/// size when none does: `reaches_cap` is false then).
+pub struct Fit {
+    pub fit: usize,
+    pub over: usize,
+    pub reaches_cap: bool,
+}
+
+pub fn fit_size(shape: &Shape, cap: usize) -> Fit {
     let (mut lo, mut hi) = (0, shape.from);
     while !exceeds(shape, hi, cap) {
         lo = hi;
         if hi >= shape.max {
-            return (hi, false);
+            return Fit {
+                fit: hi,
+                over: hi,
+                reaches_cap: false,
+            };
         }
         hi = (hi * 2).min(shape.max);
     }
@@ -432,13 +443,22 @@ pub fn fit_size(shape: &Shape, cap: usize) -> (usize, bool) {
             lo = mid;
         }
     }
-    (lo, true)
+    Fit {
+        fit: lo,
+        over: hi,
+        reaches_cap: true,
+    }
 }
 
-/// The units the model spends on `files`: the least cap (within 1 %) that
-/// it does not exceed.
+/// The units the model spends on `files`: the least cap (within 1 %) that it
+/// does not exceed. A shape sized by `fit_size` spends 80-100 % of `cap`.
 fn units_of(files: &MemFiles, cap: usize) -> usize {
-    let (mut lo, mut hi) = (0, cap);
+    let near = cap / 5 * 4;
+    let (mut lo, mut hi) = if project(files, near).exceeded {
+        (near, cap)
+    } else {
+        (0, near)
+    };
     while hi - lo > hi / 100 {
         let mid = (lo + hi) / 2;
         if project(files, mid).exceeded {
@@ -450,10 +470,13 @@ fn units_of(files: &MemFiles, cap: usize) -> usize {
     hi
 }
 
-/// Peak heap bytes of one `project()` on `shape` sized to exceed `cap` (twice
-/// the fitting size; the model stops at the cap) and its seconds.
-pub fn one_peak(shape: &Shape, cap: usize, fit: usize) -> (usize, f64) {
-    let over = (shape.build)((2 * fit).clamp(shape.from, shape.max));
+/// Peak heap bytes of one `project()` on `shape` at size `over`, the smallest
+/// that exceeds `cap` (the model stops at the cap), and its seconds.
+/// `BUDGET_OVER_PCT=200` takes a larger input (memory past the cap grows with
+/// the input, not with the units).
+pub fn one_peak(shape: &Shape, cap: usize, over: usize) -> (usize, f64) {
+    let pct = std::env::var("BUDGET_OVER_PCT").map_or(100, |v| v.parse().expect("a percentage"));
+    let over = (shape.build)((over * pct / 100).clamp(shape.from, shape.max));
     let base = A.live();
     A.reset_peak();
     let t = Instant::now();
@@ -476,6 +499,7 @@ fn two_peak(files: &MemFiles, cap: usize) -> usize {
 }
 
 /// One shape at one cap (§F.8).
+#[derive(Clone)]
 pub struct Row {
     pub shape: &'static str,
     pub cap: usize,
@@ -491,8 +515,12 @@ pub struct Row {
 
 pub fn measure(shape: &Shape, cap: usize) -> Row {
     let _lock = serial();
-    let (fit, reaches_cap) = fit_size(shape, cap);
-    let (one, secs) = one_peak(shape, cap, fit);
+    let Fit {
+        fit,
+        over,
+        reaches_cap,
+    } = fit_size(shape, cap);
+    let (one, secs) = one_peak(shape, cap, over);
     let under = (shape.build)(fit.max(shape.from));
     let units = units_of(&under, cap);
     let two = two_peak(&under, cap);
@@ -506,6 +534,18 @@ pub fn measure(shape: &Shape, cap: usize) -> Row {
         two,
         secs,
     }
+}
+
+/// `measure`, once per shape and cap in this process (the tests share rows).
+fn row(shape: &Shape, cap: usize) -> Row {
+    static ROWS: Mutex<Vec<Row>> = Mutex::new(Vec::new());
+    let known = |r: &&Row| r.shape == shape.name && r.cap == cap;
+    let hit = ROWS.lock().unwrap().iter().find(known).cloned();
+    hit.unwrap_or_else(|| {
+        let r = measure(shape, cap);
+        ROWS.lock().unwrap().push(r.clone());
+        r
+    })
 }
 
 fn per_unit(bytes: usize, cap: usize) -> f64 {
@@ -574,7 +614,7 @@ fn allocator_counts_a_known_allocation() {
 fn measure_bytes_per_unit() {
     for cap in caps() {
         for shape in shapes() {
-            print_row(&measure(shape, cap));
+            print_row(&row(shape, cap));
         }
     }
 }
@@ -585,11 +625,11 @@ fn measure_bytes_per_unit() {
 #[test]
 #[ignore = "release: one shape per process"]
 fn probe_peak_rss() {
+    let Ok(name) = std::env::var("BUDGET_SHAPE") else {
+        return; // not asked for: `--ignored` runs every ignored test
+    };
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k}"));
-    let shape = SHAPES
-        .iter()
-        .find(|s| s.name == var("BUDGET_SHAPE"))
-        .unwrap();
+    let shape = SHAPES.iter().find(|s| s.name == name).expect("a shape");
     let (cap, n): (usize, usize) = (
         var("BUDGET_CAP").parse().unwrap(),
         var("BUDGET_N").parse().unwrap(),
@@ -614,4 +654,94 @@ fn probe_peak_rss() {
         mb(heap),
         hwm.split_whitespace().collect::<Vec<_>>().join(" "),
     );
+}
+
+// ---- the limits of D387 (V1d2a.T24) ----
+
+/// The default of `limits.project-units`, the budget of one model (D387).
+const DEFAULT: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
+/// The cap at which the debug test measures every shape.
+const LOW_CAP: usize = 400_000;
+/// A unit stands for at most this many heap bytes (D366 amended, D387).
+const MAX_BYTES_PER_UNIT: usize = 55;
+/// The peak heap of the post-check: two models alive (D387, H3c).
+const TARGET_BYTES: usize = 500_000_000;
+
+#[test]
+fn hostile_shapes_cost_at_most_55_bytes_per_unit() {
+    let _lock = serial();
+    for shape in SHAPES {
+        let size = fit_size(shape, LOW_CAP).over;
+        let (one, _) = one_peak(shape, LOW_CAP, size);
+        let per_unit = per_unit(one, LOW_CAP);
+        assert!(
+            per_unit <= MAX_BYTES_PER_UNIT as f64,
+            "{}: {per_unit:.1} B/unit",
+            shape.name
+        );
+    }
+}
+
+/// The T45 row: the 2 MB extends-heavy config (12 000 jobs) needs at most 80 %
+/// of the default, whatever the weights are; the default is chosen for two
+/// models (H3c), so this is where the two requirements meet.
+#[test]
+fn extends_heavy_2mb_fits_with_headroom() {
+    let _lock = serial();
+    let files = extends_heavy_jobs(12_000);
+    let bytes: usize = (files.run_files().iter())
+        .map(|f| f.text.as_ref().map_or(0, |t| t.len()))
+        .sum();
+    assert!((1_900_000..2_100_000).contains(&bytes), "{bytes} bytes");
+    assert!(!project(&files, DEFAULT / 5 * 4).exceeded);
+}
+
+#[test]
+#[ignore = "release"]
+fn units_linear_across_caps() {
+    for cap in [DEFAULT, 3 * DEFAULT / 2] {
+        for shape in SHAPES {
+            let one = row(shape, cap).one;
+            assert!(
+                one <= MAX_BYTES_PER_UNIT * cap,
+                "{} at {cap}: {:.1} B/unit",
+                shape.name,
+                per_unit(one, cap)
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "release"]
+fn two_models_fit_the_target_at_default() {
+    for shape in SHAPES {
+        let two = row(shape, DEFAULT).two;
+        assert!(two <= TARGET_BYTES, "{}: {:.0} MB", shape.name, mb(two));
+    }
+}
+
+#[test]
+#[ignore = "release"]
+fn timing_at_cap() {
+    for shape in SHAPES {
+        let secs = row(shape, DEFAULT).secs;
+        assert!(secs <= 5.0, "{}: {secs:.1} s", shape.name);
+    }
+}
+
+/// Guard (Lane K): `limits.project-units` reaches the model through
+/// `ProjectEnv.units`; without it the model takes the default.
+#[test]
+fn env_units_cap_the_model() {
+    let _lock = serial();
+    let files = extends_heavy_jobs(1_000);
+    assert!(project(&files, DEFAULT / 100).exceeded);
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    let unset = ProjectEnv {
+        units: None,
+        ..env(0)
+    };
+    let default = GitlabCi.project(&files, &unset, &sel).expect("a model");
+    assert!(!default.exceeded);
 }

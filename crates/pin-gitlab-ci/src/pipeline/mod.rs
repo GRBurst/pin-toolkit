@@ -958,7 +958,7 @@ mod tests {
             ];
             for text in inputs {
                 let files = MemFiles::new().run(MAIN, &text);
-                let ev = evaluate_within(&files, &Inputs::default(), 5_000);
+                let ev = evaluate_within(&files, &Inputs::default(), 40_000);
                 assert_eq!(ev.over, over, "{} bytes", pad.len());
             }
         }
@@ -969,7 +969,7 @@ mod tests {
         // M2 (T43): past the project budget the model stops, every use is
         // skipped with the limit text and every definition is blocked.
         let files = shared_include_roots();
-        let ev = evaluate_within(&files, &Inputs::default(), 15_000);
+        let ev = evaluate_within(&files, &Inputs::default(), 30_000);
         assert!(ev.over);
         assert!(ev.roots.len() < 20, "{}", ev.roots.len());
         assert!(!ev.project.uses.is_empty());
@@ -1088,11 +1088,14 @@ mod tests {
             .map(|j| format!("j{j}:\n  <<: *a\n"))
             .collect::<String>();
         let files = MemFiles::new().run(MAIN, &t);
-        for cap in (4_000..20_000).step_by(500) {
+        for cap in (20_000..40_000).step_by(500) {
             assert!(evaluate_within(&files, &Inputs::default(), cap).over);
             let spent = budget::spent();
             // At most one job's copy and merge past the check.
-            assert!(spent <= cap + 3 * n, "cap {cap}: {spent} units");
+            assert!(
+                spent <= cap + 3 * n * budget::key_units(0),
+                "cap {cap}: {spent} units"
+            );
         }
     }
 

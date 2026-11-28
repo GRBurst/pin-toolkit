@@ -709,7 +709,7 @@ mod tests {
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
-                "limits.project-units = 2500000",
+                &format!("limits.project-units = {}", keys::DEFAULT_PROJECT_UNITS),
                 "limits.http-timeout-secs = 30",
                 "limits.helper-timeout-secs = 30",
                 "limits.retry-attempts = 4",
@@ -781,7 +781,7 @@ mod tests {
                 "limits.tag-list-pages = 1000",
                 "limits.tag-list-mib = 64",
                 "limits.response-mib = 32",
-                "limits.project-units = 2500000",
+                &format!("limits.project-units = {}", keys::DEFAULT_PROJECT_UNITS),
                 "limits.http-timeout-secs = 30",
                 "limits.helper-timeout-secs = 30",
                 "limits.retry-attempts = 4",
@@ -1075,7 +1075,10 @@ mod tests {
                 "limits.tag-list-pages = 1000  # default",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 32  # default",
-                "limits.project-units = 2500000  # default",
+                &format!(
+                    "limits.project-units = {}  # default",
+                    keys::DEFAULT_PROJECT_UNITS
+                ),
                 "limits.http-timeout-secs = 30  # default",
                 "limits.helper-timeout-secs = 30  # default",
                 "limits.retry-attempts = 4  # default",
@@ -1255,7 +1258,10 @@ mod tests {
                 "limits.tag-list-pages = 2000  # global",
                 "limits.tag-list-mib = 64  # default",
                 "limits.response-mib = 16  # env",
-                "limits.project-units = 2500000  # default",
+                &format!(
+                    "limits.project-units = {}  # default",
+                    keys::DEFAULT_PROJECT_UNITS
+                ),
                 "limits.http-timeout-secs = 30  # default",
                 "limits.helper-timeout-secs = 30  # default",
                 "limits.retry-attempts = 4  # default",

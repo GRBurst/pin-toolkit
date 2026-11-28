@@ -1014,7 +1014,7 @@ gitignore = false        # = --no-gitignore
 tag-list-pages = 1000    # = --tag-list-pages
 tag-list-mib = 64        # = --tag-list-mib
 response-mib = 32        # = --response-mib
-project-units = 2500000  # = --project-units
+project-units = 19500000  # = --project-units
 
 [hosts."gitlab.example.com"]  # one table per host, a plain host with optional :port
 kind = "gitlab"          # "gitlab" | "helm-repo" | "oci"
@@ -1270,7 +1270,7 @@ repo-remote-reads.deny = []
 limits.tag-list-pages = 1000
 limits.tag-list-mib = 64
 limits.response-mib = 32
-limits.project-units = 2500000
+limits.project-units = 19500000
 limits.http-timeout-secs = 30
 limits.helper-timeout-secs = 30
 limits.retry-attempts = 4
@@ -1312,7 +1312,7 @@ R repo file, E environment, C command line.
 | `limits.tag-list-pages` | 1..=100000 | 1000 | G E C | `PIN_TOOLKIT_TAG_LIST_PAGES` | `--tag-list-pages` | last | R |
 | `limits.tag-list-mib` | 1..=4096 | 64 | G E C | `PIN_TOOLKIT_TAG_LIST_MIB` | `--tag-list-mib` | last | R |
 | `limits.response-mib` | 1..=4096 | 32 | G E C | `PIN_TOOLKIT_RESPONSE_MIB` | `--response-mib` | last | R |
-| `limits.project-units` | 100000..=20000000 | 2500000 | G E C | `PIN_TOOLKIT_PROJECT_UNITS` | `--project-units` | last | R |
+| `limits.project-units` | 100000..=20000000 | 19500000 | G E C | `PIN_TOOLKIT_PROJECT_UNITS` | `--project-units` | last | R |
 | `limits.http-timeout-secs` | 1..=3600 | 30 | G E | `PIN_TOOLKIT_HTTP_TIMEOUT_SECS` | — | last | R |
 | `limits.helper-timeout-secs` | 1..=600 | 30 | G E | `PIN_TOOLKIT_HELPER_TIMEOUT_SECS` | — | last | R |
 | `limits.retry-attempts` | 1..=10 | 4 | G E | `PIN_TOOLKIT_RETRY_ATTEMPTS` | — | last | R |

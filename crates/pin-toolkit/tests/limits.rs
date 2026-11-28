@@ -213,7 +213,11 @@ async fn config_show_project_units() {
     let root = repo("project-units-show");
     let key = "limits.project-units";
     let out = show(&root, &[], &[]).await;
-    assert_eq!(line(&out, key), "limits.project-units = 2500000  # default");
+    let default = pin_core::keys::DEFAULT_PROJECT_UNITS;
+    assert_eq!(
+        line(&out, key),
+        format!("limits.project-units = {default}  # default")
+    );
     let lines: Vec<&str> = out.stdout.lines().collect();
     let at = |k: &str| lines.iter().position(|l| l.starts_with(&format!("{k} = ")));
     assert_eq!(at(key), at("limits.response-mib").map(|i| i + 1));

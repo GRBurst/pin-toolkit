@@ -146,9 +146,13 @@ mod tests {
             .run("a.yml", &format!("x: [{items}]\n"))
             .run("b.yml", "job: {}\n");
         let mut l = Loader::new(&files);
-        let m = budget::Meter::start(1_000);
+        let node = budget::node_units();
+        let m = budget::Meter::start(250 * node);
         assert!(l.load("a.yml").is_ok());
-        assert!(!budget::reserve(601), "102 nodes are over 400 units");
+        assert!(
+            !budget::reserve(150 * node + 1),
+            "102 nodes spent 102 × {node} units"
+        );
         let refused = LoadError::Read(budget::OVER.into());
         assert_eq!(l.load("b.yml").unwrap_err(), refused);
         drop(m);
