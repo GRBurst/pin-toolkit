@@ -11,7 +11,7 @@ use crate::edit::Splice;
 use crate::origin::{DefId, Definition, FileId, Plan, Project, Site};
 use crate::plugin::{Finding, ProjectFiles, ScanError};
 use crate::report::{ReasonClass, Skip, Status};
-use crate::run::{OVERLAP, overlaps, unresolve};
+use crate::run::{self, INVALID, OVERLAP, overlaps, unresolve};
 use crate::share::{NAME_MAX, Seen, TEXT_MAX, clip};
 
 use super::{GroupPlan, Merged, Planned, Routed, UseState};
@@ -277,10 +277,50 @@ fn refusal(
     why.or_else(|| failed.contains(&g).then(|| BLOCKED.to_string()))
 }
 
-/// The write guards (`run::guard`) over every run file's merged findings,
-/// before the post-check; a mark on a group drops the whole group (B.T11c,
-/// delta review H4). Stub: nothing marked.
-pub(crate) fn guard(_m: &mut Merged, _files: &dyn ProjectFiles) {}
+/// The write guards (`run::guard`) over every file's merged findings,
+/// before the post-check (B.T11c, delta review H4): a mark on a per-file
+/// finding stays on it; a group whose synthetic finding is marked loses
+/// every splice with that reason (written whole or not at all), and a
+/// group that edits without being pinned or updated just loses its
+/// splices. A file without text writes nothing.
+pub(crate) fn guard(m: &mut Merged, files: &dyn ProjectFiles) {
+    let ids: BTreeSet<FileId> = (m.per_file.keys().copied())
+        .chain(
+            m.routed
+                .iter()
+                .flat_map(|r| r.splices.iter().map(|(f, _)| *f)),
+        )
+        .collect();
+    for id in ids {
+        let mut all = m.file_findings(id);
+        if all.iter().all(|f| f.edits.is_empty()) {
+            continue;
+        }
+        let Some((Ok(text), display)) = files.file(id).map(|f| (&f.text, &f.display)) else {
+            m.block(&BTreeSet::from([id]), INVALID);
+            continue;
+        };
+        run::guard(&mut all, text, display);
+        let mut all = all.into_iter();
+        if let Some(Ok(rows)) = m.per_file.get_mut(&id) {
+            for (p, f) in rows.iter_mut().zip(&mut all) {
+                p.finding = f;
+            }
+        }
+        let groups = m
+            .routed
+            .iter_mut()
+            .filter(|r| in_file(r, id).next().is_some());
+        for (r, f) in groups.zip(all) {
+            if f.status != r.plan.status {
+                let why = f.reason.unwrap_or_default();
+                drop_group(r, &Skip::new(ReasonClass::Error, why));
+            } else if f.edits.is_empty() {
+                r.splices.clear();
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -712,5 +752,79 @@ mod tests {
             &files,
         );
         assert_eq!(kept, m);
+    }
+
+    fn merged(rows: Vec<Planned>, routed: Vec<Routed>) -> Merged {
+        let per_file = BTreeMap::from([(CI, Ok(rows))]);
+        Merged { routed, per_file }
+    }
+
+    /// A splice at the `$TOOLS_IMAGE` use of `TOOLS`.
+    fn at_use(text: &str) -> Splice {
+        let at = TOOLS.find("$TOOLS_IMAGE").unwrap();
+        Splice::replace(at, at + "$TOOLS_IMAGE".len(), text)
+    }
+
+    /// D400 (review L2) through the pass: a finding that is not pinned or
+    /// updated writes nothing, nor does a group that is not.
+    #[test]
+    fn pass_skipped_finding_edits_not_written() {
+        let files = MemFiles::new().run("ci.yml", TOOLS);
+        let at = site(&files, "reg.example.com/tools:1.0");
+        let mut p = pin(TOOLS, &at, D1, None);
+        p.finding = p.finding.skipped(Skip::new(ReasonClass::Error, "x"));
+        let mut stray = routed(0, vec![at_use("y")]);
+        stray.plan = Plan::new(Status::Ok);
+        let mut m = merged(vec![p], vec![stray]);
+        guard(&mut m, &files);
+        let f = &rows(&m)[0].finding;
+        assert!(f.edits.is_empty(), "{f:?}");
+        assert_eq!(
+            (f.status, f.reason.as_deref()),
+            (Status::Skipped, Some("x"))
+        );
+        assert!(m.routed[0].splices.is_empty(), "{:?}", m.routed[0]);
+        assert_eq!(
+            (&m.routed[0].plan, &m.routed[0].row),
+            (&Plan::new(Status::Ok), &None)
+        );
+    }
+
+    /// D147 through the pass: a splice `apply` could not take is
+    /// `unresolved`; a group with one loses every splice (written whole or
+    /// not at all); a file without text writes nothing.
+    #[test]
+    fn pass_invalid_splice_unresolved() {
+        const INVALID: &str = "internal: invalid edit";
+        let files = MemFiles::new()
+            .run("ci.yml", TOOLS)
+            .unreadable("b.yml", "denied");
+        let at = site(&files, "reg.example.com/tools:1.0");
+        let mut bad = pin(TOOLS, &at, D1, None);
+        bad.finding.edits = vec![Splice::replace(TOOLS.len(), TOOLS.len() + 1, "x")];
+        let group = routed(0, vec![at_use("y"), Splice::replace(5, 4, "z")]);
+        let mut m = merged(vec![bad], vec![group]);
+        let lost = pin(TOOLS, &at, D2, None);
+        m.per_file.insert(FileId(1), Ok(vec![lost]));
+        guard(&mut m, &files);
+        assert_marked(&rows(&m)[0].finding, INVALID);
+        assert_dropped(&m.routed[0], INVALID);
+        let lost = &m.per_file[&FileId(1)].as_ref().unwrap()[0].finding;
+        assert_marked(lost, INVALID);
+    }
+
+    /// D147 through the pass: two per-file splices that overlap are both
+    /// marked; a group clear of them keeps its splices.
+    #[test]
+    fn pass_per_file_overlap_marked() {
+        let files = MemFiles::new().run("ci.yml", TOOLS);
+        let at = site(&files, "reg.example.com/tools:1.0");
+        let group = routed(0, vec![at_use("y")]);
+        let both = vec![pin(TOOLS, &at, D1, None), pin(TOOLS, &at, D2, None)];
+        let mut m = merged(both, vec![group.clone()]);
+        guard(&mut m, &files);
+        assert_marked(&rows(&m)[0].finding, OVERLAP);
+        assert_marked(&rows(&m)[1].finding, OVERLAP);
+        assert_eq!(m.routed, vec![group]);
     }
 }
