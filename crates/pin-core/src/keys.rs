@@ -23,8 +23,9 @@ pub const MAX_LIMIT_MIB: u32 = 4096;
 pub const DEFAULT_PROJECT_UNITS: usize = 19_500_000;
 /// The smallest `limits.project-units` (§L L2).
 pub const MIN_PROJECT_UNITS: usize = 100_000;
-/// The largest `limits.project-units` (§L L2: ≈ 1.1 GB at 55 bytes a unit).
-pub const MAX_PROJECT_UNITS: usize = 20_000_000;
+/// The largest `limits.project-units` (§L L2: an operator opts in knowingly;
+/// about 25 B of heap and 35 B of RSS a unit).
+pub const MAX_PROJECT_UNITS: usize = 100_000_000;
 /// The primary GitLab host when nothing names one.
 pub const DEFAULT_GITLAB_HOST: &str = "gitlab.com";
 /// The default `limits.http-timeout-secs` (per request).

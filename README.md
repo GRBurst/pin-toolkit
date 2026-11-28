@@ -1312,7 +1312,7 @@ R repo file, E environment, C command line.
 | `limits.tag-list-pages` | 1..=100000 | 1000 | G E C | `PIN_TOOLKIT_TAG_LIST_PAGES` | `--tag-list-pages` | last | R |
 | `limits.tag-list-mib` | 1..=4096 | 64 | G E C | `PIN_TOOLKIT_TAG_LIST_MIB` | `--tag-list-mib` | last | R |
 | `limits.response-mib` | 1..=4096 | 32 | G E C | `PIN_TOOLKIT_RESPONSE_MIB` | `--response-mib` | last | R |
-| `limits.project-units` | 100000..=20000000 | 19500000 | G E C | `PIN_TOOLKIT_PROJECT_UNITS` | `--project-units` | last | R |
+| `limits.project-units` | 100000..=100000000 | 19500000 | G E C | `PIN_TOOLKIT_PROJECT_UNITS` | `--project-units` | last | R |
 | `limits.http-timeout-secs` | 1..=3600 | 30 | G E | `PIN_TOOLKIT_HTTP_TIMEOUT_SECS` | — | last | R |
 | `limits.helper-timeout-secs` | 1..=600 | 30 | G E | `PIN_TOOLKIT_HELPER_TIMEOUT_SECS` | — | last | R |
 | `limits.retry-attempts` | 1..=10 | 4 | G E | `PIN_TOOLKIT_RETRY_ATTEMPTS` | — | last | R |
@@ -1398,7 +1398,10 @@ of the two keys decides, on the same layer the plugin key (so
 `--no-strict-resolution` beats a repository `plugins.gitlab-ci.strict-resolution = true`);
 `config show` lists it while it decides. `limits.project-units` (global
 file, environment and command line) caps the work units of one project
-model. They are shown and validated; until then they change no output.
+model; a unit costs about 25 B of heap and 35 B of RSS, so the default
+(19 500 000) keeps two models alive within about 0.5 GB of heap, and a larger
+value is an informed opt-in for large configs. They are shown and validated;
+until then they change no output.
 
 #### Merge rules
 
@@ -2098,7 +2101,7 @@ Some bounds are not settings, on purpose:
 - YAML: the tab-retry budget is 64 MiB (a CPU and memory guard against
   hostile input);
 - the maxima `limits.tag-list-pages` 100000, `limits.tag-list-mib` and
-  `limits.response-mib` 4096, `limits.project-units` 20000000, and
+  `limits.response-mib` 4096, `limits.project-units` 100000000, and
   `concurrency` 256 (the bounds of the
   settings above);
 - the Docker Hub API endpoints are fixed: a trust decision, not tuning.

@@ -156,14 +156,14 @@ async fn bad_limit_values_exit_2() {
 }
 
 /// V1d2a.T17 (D387, §L L2): `limits.project-units` is checked against
-/// `[100 000, 20 000 000]` in the global file, the env and on the command
+/// `[100 000, 100 000 000]` in the global file, the env and on the command
 /// line (exit 2, the layer named); both bounds are accepted.
 #[tokio::test]
 async fn project_units_bounds_checked() {
     let root = repo("project-units-bounds");
-    let range = "expected an integer from 100000 to 20000000";
+    let range = "expected an integer from 100000 to 100000000";
     let global = |v: &str| format!("version = 1\n[limits]\nproject-units = {v}\n");
-    for v in ["0", "99999", "20000001"] {
+    for v in ["0", "99999", "100000001"] {
         write(&root, "xdg/pin-toolkit/config.toml", &global(v));
         let out = show(&root, &[], &[]).await;
         assert_eq!(out.code, 2, "global {v}");
@@ -179,7 +179,7 @@ async fn project_units_bounds_checked() {
         let msg = format!("--project-units: {range}");
         assert!(out.stderr.contains(&msg), "cli {v}: {}", out.stderr);
     }
-    for v in ["100000", "20000000"] {
+    for v in ["100000", "100000000"] {
         write(&root, "xdg/pin-toolkit/config.toml", &global(v));
         let out = show(&root, &[], &[]).await;
         assert_eq!((out.code, out.stderr.as_str()), (0, ""), "global {v}");

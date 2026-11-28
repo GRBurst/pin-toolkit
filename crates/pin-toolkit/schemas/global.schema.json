@@ -317,7 +317,7 @@
           "default": 19500000,
           "description": "Max work units of one project model",
           "format": "uint64",
-          "maximum": 20000000,
+          "maximum": 100000000,
           "minimum": 100000,
           "type": "integer",
           "x-pin-class": "resource",
