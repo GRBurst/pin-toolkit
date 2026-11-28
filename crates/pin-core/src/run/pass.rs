@@ -11,10 +11,16 @@
 #![allow(dead_code)] // build-up: V1d2b.T21
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use tokio::sync::Semaphore;
 
 use crate::edit::Splice;
-use crate::origin::{Exceeded, FileId, Plan};
-use crate::plugin::{Finding, Plugin, ProjectEnv, ProjectFiles, ScanError, Selection};
+use crate::files::ProjectFile;
+use crate::origin::{Exceeded, FileId, Plan, Project};
+use crate::plugin::{
+    Finding, Plugin, ProjectEnv, ProjectFiles, ScanError, Selection, Source, join_all,
+};
 use crate::policy::{Decision, Location};
 use crate::report::{ReasonClass, Skip, Status, VarKeys};
 use crate::run::Ctx;
@@ -204,8 +210,126 @@ pub(crate) fn exceeded_reason(c: Exceeded) -> &'static str {
 
 /// The pass of plugin `p` over one project (V §5.4, D392): `None` when
 /// `p` has no project model; the caller then plans every file alone.
-pub(crate) async fn plan<P: Plugin>(_p: &P, _ctx: &Ctx, _i: PassIn<'_>) -> Option<PassOut> {
-    None
+pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<PassOut> {
+    let env = prescan::env(ctx, i.files, i.env).await;
+    let mut project = p.project(i.files, &env, i.sel)?;
+    let env = match prescan::again(ctx, i.files, &env).await {
+        Some(e) => {
+            project = rebuild(p, i.files, &e, i.sel, project)?;
+            e
+        }
+        None => env,
+    };
+    let (states, _parsed) = decide::uses(p, ctx, &project, &env, i.sel).await;
+    let groups = decide::check(&project, &states, i.files);
+    let sem = Semaphore::new(i.concurrency.max(1)); // VD15
+    let per_file = per_file(p, ctx, &i, &project.claimed, &sem).await;
+    let routed = route::edits(&project, &groups, Vec::new(), i.files);
+    let mut m = merge::merge(per_file, routed, &groups, &project, &states, i.files);
+    merge::guard(&mut m, i.files);
+    let drop_pins = |m: &mut Merged, failed: &BTreeSet<usize>| {
+        merge::def_pins(m, &project, &states, &groups, failed)
+    };
+    let m = post::check(p, &i, &env, &project, m, &drop_pins);
+    Some(rows::assemble(&project, &states, &groups, m, i.files))
+}
+
+/// The L10 re-evaluation (D404): the model again with `env`. Takes the
+/// first model by value and drops it before building, so one model is
+/// alive during the rebuild (plan review H3c).
+fn rebuild<P: Plugin>(
+    p: &P,
+    files: &dyn ProjectFiles,
+    env: &ProjectEnv,
+    sel: &Selection,
+    first: Project<P::Target>,
+) -> Option<Project<P::Target>> {
+    drop(first);
+    p.project(files, env, sel)
+}
+
+/// Step 5 for the targets the model did not claim (V §5.4 step 2, D373):
+/// every run file's selected targets, minus the ignored and the claimed,
+/// resolved one by one, at most `sem`'s permits in flight across all files
+/// (VD15). A file that does not scan is its own `Err`.
+async fn per_file<P: Plugin>(
+    p: &P,
+    ctx: &Ctx,
+    i: &PassIn<'_>,
+    claimed: &BTreeSet<(FileId, usize)>,
+    sem: &Semaphore,
+) -> BTreeMap<FileId, Result<Vec<Planned>, ScanError>> {
+    let mut out = BTreeMap::new();
+    let mut scanned = Vec::new();
+    for f in i.files.run_files() {
+        match scan(p, f, i.sel, claimed) {
+            Ok(s) => {
+                out.insert(f.id, Ok(Vec::new()));
+                scanned.push((f.id, s));
+            }
+            Err(e) => {
+                out.insert(f.id, Err(e));
+            }
+        }
+    }
+    let targets = scanned
+        .iter()
+        .flat_map(|(id, (src, ts))| ts.iter().map(move |t| (*id, src, t)));
+    let futures: Vec<_> = targets
+        .map(|(id, src, t)| async move {
+            let _permit = sem.acquire().await.expect("semaphore is never closed");
+            let finding = p.resolve(ctx, src, t).await;
+            (
+                id,
+                Planned {
+                    finding,
+                    var: None,
+                    col: column(p, src, t),
+                },
+            )
+        })
+        .collect();
+    for (id, planned) in join_all(futures).await {
+        if let Some(Ok(rows)) = out.get_mut(&id) {
+            rows.push(planned);
+        }
+    }
+    out
+}
+
+/// The targets of one run file that are planned per file, with the
+/// file's [`Source`]: scanned with the whole selection, without the ones
+/// `sel.ignore` matches and the ones the model claimed (D373).
+fn scan<'f, P: Plugin>(
+    p: &P,
+    f: &'f ProjectFile,
+    sel: &Selection,
+    claimed: &BTreeSet<(FileId, usize)>,
+) -> Result<(Source<'f>, Vec<P::Target>), ScanError> {
+    let text = f.text.as_deref().map_err(|e| ScanError {
+        line: None,
+        msg: e.clone(),
+    })?;
+    let path = Path::new(&f.rel);
+    let mut targets = p.scan_selected(path, text, sel)?;
+    targets.retain(|t| {
+        let ignored = p.ignore_key(t).is_some_and(|k| sel.ignore.matches(&k));
+        let claim = p
+            .target_start(t)
+            .is_some_and(|s| claimed.contains(&(f.id, s)));
+        !ignored && !claim
+    });
+    Ok((Source::shown(path, &f.display, text), targets))
+}
+
+/// The 0-based byte column of a target's token in its line (0 when the
+/// plugin gives no start).
+fn column<P: Plugin>(p: &P, src: &Source<'_>, t: &P::Target) -> usize {
+    let Some(start) = p.target_start(t) else {
+        return 0;
+    };
+    let line_start = src.lines.line_start(src.lines.line_of(start));
+    start - line_start.unwrap_or(0).min(start)
 }
 
 /// Test-only step budget of the pass's walks (§K R3), as pin-gitlab-ci's
@@ -352,5 +476,158 @@ mod tests {
                 .iter()
                 .all(|f| f.edits.is_empty())
         );
+    }
+}
+
+/// The driver [`plan`] on the fake plugin of `fake.rs`, over `MemFiles`
+/// (V1d2b.T3, T6).
+#[cfg(test)]
+mod driver {
+    use super::fake::{FakeModel, FakeTarget, Model, sel};
+    use super::*;
+    use crate::files::MemFiles;
+    use crate::run::{ResolverEnv, UpdatePolicy};
+    use std::sync::atomic::Ordering;
+
+    fn ctx() -> Ctx {
+        Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default())
+    }
+
+    /// The pass of `fake` over `files` with `concurrency` resolutions.
+    async fn run(fake: &FakeModel, files: &MemFiles, concurrency: usize) -> Option<PassOut> {
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let i = PassIn {
+            files,
+            env: &env,
+            sel: &sel,
+            concurrency,
+        };
+        plan(fake, &ctx(), i).await
+    }
+
+    /// `n` per-file targets (`image: app<k>:1`), one per line.
+    fn images(n: usize) -> String {
+        (0..n).map(|k| format!("image: app{k}:1\n")).collect()
+    }
+
+    /// The rows of file `id`.
+    fn rows(out: &PassOut, id: u32) -> &Vec<Planned> {
+        out.files[&FileId(id)].as_ref().expect("the file scans")
+    }
+
+    /// A model with a use of `token` (the `n`-th `image: ` token of `ci.yml`
+    /// is claimed through it).
+    fn claiming(files: &MemFiles, token: &str) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        let at = m.site("ci.yml", token);
+        let lit = m.lit(&at);
+        m.use_ok("image", at, "job", vec![lit]);
+        m.build()
+    }
+
+    /// Guard: a plugin without a project model has no pass.
+    #[tokio::test]
+    async fn project_none_is_none() {
+        let files = MemFiles::new().run("ci.yml", "image: a:1\n");
+        assert_eq!(run(&FakeModel::new(vec![]), &files, 4).await, None);
+    }
+
+    /// D373: a target whose `(file, start)` the model claimed is not
+    /// planned per file; the others are.
+    #[tokio::test]
+    async fn claimed_targets_not_resolved() {
+        let files = MemFiles::new().run("ci.yml", "image: $V\nimage: b:2\n");
+        let fake = FakeModel::new(vec![claiming(&files, "$V")]);
+        let out = run(&fake, &files, 4).await.expect("a pass");
+        assert_eq!(fake.calls.get().resolve, 1);
+        let rows = rows(&out, 0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].finding.old, "b:2");
+        assert_eq!(rows[0].finding.line, 1);
+    }
+
+    /// Unclaimed targets of every run file are resolved per file, rows in
+    /// target order, each with its token's column.
+    #[tokio::test]
+    async fn unclaimed_targets_resolved_per_file() {
+        let files = MemFiles::new()
+            .run("a.yml", "job:\n  image: a:1\n  x: {image: b:2}\n")
+            .run("b.yml", "image: c:3\n");
+        let fake = FakeModel::new(vec![Project::default()]);
+        let out = run(&fake, &files, 4).await.expect("a pass");
+        assert_eq!(fake.calls.get().resolve, 3);
+        let a = rows(&out, 0);
+        let seen: Vec<_> = a
+            .iter()
+            .map(|p| (p.finding.old.as_str(), p.finding.line, p.col))
+            .collect();
+        assert_eq!(seen, [("a:1", 1, 9), ("b:2", 2, 13)]);
+        assert!(a.iter().all(|p| p.var.is_none()));
+        assert_eq!(rows(&out, 1)[0].finding.old, "c:3");
+        assert_eq!(rows(&out, 1)[0].col, 7);
+        assert!(out.orphans.is_empty());
+    }
+
+    /// `sel.ignore` drops a target before it is resolved (D41).
+    #[tokio::test]
+    async fn ignored_targets_not_resolved() {
+        let files = MemFiles::new().run("ci.yml", "image: a:1\nimage: b:2\n");
+        let fake = FakeModel::new(vec![Project::default()]);
+        let (env, mut sel) = (ProjectEnv::default(), sel());
+        sel.ignore = crate::plugin::RefPatterns::new(["a:*".to_string()]);
+        let i = PassIn {
+            files: &files,
+            env: &env,
+            sel: &sel,
+            concurrency: 4,
+        };
+        let out = plan(&fake, &ctx(), i).await.expect("a pass");
+        assert_eq!(fake.calls.get().resolve, 1);
+        assert_eq!(rows(&out, 0)[0].finding.old, "b:2");
+    }
+
+    /// VD15: one semaphore for the whole pass, not one per file: 3 files of
+    /// 4 targets, concurrency 2 → at most 2 in flight (and 2 are reached).
+    #[tokio::test]
+    async fn one_semaphore_per_plugin_pass() {
+        let files = MemFiles::new()
+            .run("a.yml", &images(4))
+            .run("b.yml", &images(4))
+            .run("c.yml", &images(4));
+        let fake = FakeModel::new(vec![Project::default()]);
+        let out = run(&fake, &files, 2).await.expect("a pass");
+        assert_eq!(fake.calls.get().resolve, 12);
+        assert_eq!(fake.max_in_flight(), 2);
+        assert_eq!(out.files.len(), 3);
+        assert_eq!(fake.in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    /// A file that does not scan is that file's `Err`; the others are
+    /// planned.
+    #[tokio::test]
+    async fn scan_error_is_file_error() {
+        let files = MemFiles::new()
+            .run("a.yml", "image: a:1\n!bad\n")
+            .run("b.yml", "image: b:2\n");
+        let fake = FakeModel::new(vec![Project::default()]);
+        let out = run(&fake, &files, 4).await.expect("a pass");
+        let err = out.files[&FileId(0)].as_ref().unwrap_err();
+        assert_eq!(err.line, Some(2));
+        assert_eq!(rows(&out, 1).len(), 1);
+    }
+
+    /// H3c (D404): `rebuild` drops the first model before it builds the
+    /// second: at the second `project()` entry no model is alive.
+    #[test]
+    fn rebuild_drops_first_model() {
+        let files = MemFiles::new().run("ci.yml", "image: a:1\n");
+        let fake = FakeModel::new(vec![claiming(&files, "a:1")]);
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let first = fake.project(&files, &env, &sel).expect("a model");
+        assert_eq!(fake.live.load(Ordering::SeqCst), 1);
+        let second = rebuild(&fake, &files, &env, &sel, first).expect("a model");
+        assert_eq!(*fake.live_at_entry.lock().unwrap(), [0, 0]);
+        assert_eq!(fake.live.load(Ordering::SeqCst), 1);
+        assert_eq!(second.uses.len(), 1);
     }
 }
