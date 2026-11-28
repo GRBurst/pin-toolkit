@@ -16,15 +16,21 @@ use super::{Merged, PassIn, exceeded_reason};
 /// The reason of every edit a failed post-check blocks (V §5.4 step 7).
 const CHANGED: &str = "internal: edit changes another reference";
 
+/// Whether use `k` of the first model is one of group `g`'s uses
+/// (`GroupPlan.group.uses`; checkpoint 2b L1).
+pub(crate) type Member<'a> = dyn Fn(usize, usize) -> bool + 'a;
+
 /// Step 7 (D397, D399; §F.12): the post-check of every planned splice in
 /// the files a use reads, with a second round after `drop_pins` (bound to
-/// `merge::def_pins` by the driver).
+/// `merge::def_pins` by the driver). A use must compose to its group's
+/// planned text only when `member` says it is one of the group's uses.
 pub(crate) fn check<P: Plugin>(
     p: &P,
     i: &PassIn<'_>,
     env: &ProjectEnv,
     first: &Project<P::Target>,
     mut m: Merged,
+    member: &Member<'_>,
     drop_pins: &dyn Fn(&mut Merged, &BTreeSet<usize>),
 ) -> Merged {
     // An exceeded first model has no `Ok` use and so no group; its literal
@@ -33,14 +39,14 @@ pub(crate) fn check<P: Plugin>(
         return m;
     }
     let read = read_files(first);
-    let Err(blamed) = round(p, i, env, first, &mut m, &read) else {
+    let Err(blamed) = round(p, i, env, first, &mut m, &read, member) else {
         return m;
     };
     let failed = block(&mut m, &blamed);
     // Q1: the uses of the failed groups now read definitions outside a
     // passing group; then one more round over what remains (B.T10).
     drop_pins(&mut m, &failed);
-    if round(p, i, env, first, &mut m, &read).is_err() {
+    if round(p, i, env, first, &mut m, &read, member).is_err() {
         m.block(&read, CHANGED);
     }
     m
@@ -59,6 +65,7 @@ fn round<P: Plugin>(
     first: &Project<P::Target>,
     m: &mut Merged,
     read: &BTreeSet<FileId>,
+    member: &Member<'_>,
 ) -> Result<(), BTreeSet<FileId>> {
     let edited: Vec<(FileId, Arc<str>)> = (read.iter())
         .filter_map(|&id| {
@@ -81,7 +88,7 @@ fn round<P: Plugin>(
     }
     let splices = Splices::of(m, &e);
     let blocked = match second {
-        Some(second) => blocked(first, &second, m, &splices, &e),
+        Some(second) => blocked(first, &second, m, &splices, &e, member),
         None => Some(e),
     };
     blocked.map_or(Ok(()), Err)
@@ -103,8 +110,9 @@ fn blocked<T>(
     m: &Merged,
     sp: &Splices,
     e: &BTreeSet<FileId>,
+    member: &Member<'_>,
 ) -> Option<BTreeSet<FileId>> {
-    let failing = changed(first, second, m, sp);
+    let failing = changed(first, second, m, sp, member);
     let mut out = BTreeSet::new();
     for c in &failing {
         match blame(*c, first, second, sp) {
@@ -147,7 +155,13 @@ enum Changed {
 /// The uses that fail (V §5.4 step 7): (a) a use of an edited group that
 /// does not compose to its planned text; (b) any other use whose key, shifted
 /// through the splices, composes differently, is missing, or is new.
-fn changed<T>(first: &Project<T>, second: &Project<T>, m: &Merged, sp: &Splices) -> Vec<Changed> {
+fn changed<T>(
+    first: &Project<T>,
+    second: &Project<T>,
+    m: &Merged,
+    sp: &Splices,
+    member: &Member<'_>,
+) -> Vec<Changed> {
     let mut by_key: BTreeMap<(FileId, usize), VecDeque<usize>> = BTreeMap::new();
     for (j, u) in second.uses.iter().enumerate() {
         tick();
@@ -160,7 +174,7 @@ fn changed<T>(first: &Project<T>, second: &Project<T>, m: &Merged, sp: &Splices)
         let key = (u.at.file, sp.shift(u.at.file, u.at.span.start));
         let got = by_key.get_mut(&key).and_then(|q| q.pop_front());
         let got = got.map(|j| (&second.uses[j].context, composed(&second.uses[j])));
-        let want = expected(u, m, sp).map(|w| (&u.context, w));
+        let want = expected(k, u, m, sp, member).map(|w| (&u.context, w));
         if want.is_none() || got != want {
             out.push(Changed::First(k));
         }
@@ -169,10 +183,18 @@ fn changed<T>(first: &Project<T>, second: &Project<T>, m: &Merged, sp: &Splices)
     out
 }
 
-/// What use `u` must compose to after the edits: its planned text when its
-/// tail holds a splice of an edited group (the old text with the group's
-/// plan applied), else its old value. `None`: the plan does not apply.
-fn expected<T>(u: &Use<T>, m: &Merged, sp: &Splices) -> Option<Result<String, String>> {
+/// What use `k` (`u`) must compose to after the edits: its planned text
+/// when it is one of an edited group's uses and its tail holds that
+/// group's splice (the old text with the group's plan applied), else its
+/// old value (L1: a use outside the group keeps it). `None`: the plan does
+/// not apply.
+fn expected<T>(
+    k: usize,
+    u: &Use<T>,
+    m: &Merged,
+    sp: &Splices,
+    member: &Member<'_>,
+) -> Option<Result<String, String>> {
     let Ok(c) = &u.value else {
         return Some(composed(u));
     };
@@ -180,6 +202,8 @@ fn expected<T>(u: &Use<T>, m: &Merged, sp: &Splices) -> Option<Result<String, St
         Some(Leaf::Literal { at, .. }) => sp.group_in(at),
         _ => None,
     };
+    let group = group.filter(|&r| member(k, m.routed[r].group));
+
     match group {
         Some(r) => planned(&c.text(), &m.routed[r].plan.edits).map(Ok),
         None => Some(composed(u)),
@@ -448,7 +472,7 @@ mod tests {
             sel: &sel,
             concurrency: 1,
         };
-        check(fake, &i, &env, first, m, drop_pins)
+        check(fake, &i, &env, first, m, &|_, _| true, drop_pins)
     }
 
     fn run(fake: &FakeModel, files: &MemFiles, first: &Project<FakeTarget>, m: Merged) -> Merged {
@@ -530,6 +554,56 @@ mod tests {
         assert_eq!(run(&fake, &files, &first, m.clone()), m);
         assert_eq!(fake.calls.get().project, 2);
         assert_eq!(fake.seen.lock().unwrap()[1][&FileId(0)], written);
+    }
+
+    const TWO_READERS: &str =
+        "variables:\n  GO_IMAGE: golang:1.22\na:\n  image: $GO_IMAGE\nb:\n  image: $GO_IMAGE\n";
+
+    /// `a` and `b` (uses 0, 1) both reading `GO_IMAGE`, written as `go`.
+    fn two_readers(files: &MemFiles, go: &str) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        let at = m.site("ci.yml", go);
+        let lit = m.lit(&at);
+        let d = m.def("GO_IMAGE", at, "global");
+        for n in 0..2 {
+            let use_at = m.site_nth("ci.yml", "$GO_IMAGE", n);
+            m.use_ok("image", use_at, "GO_IMAGE", vec![var(d, vec![lit.clone()])]);
+        }
+        m.build()
+    }
+
+    /// Checkpoint 2b L1: use `b` reads group 0's splice but is not one of
+    /// its uses (a dropped or `off` use the share check missed): it must
+    /// keep its value, so the post-check fails it; membership comes from
+    /// the group's uses, not from the tail leaf.
+    #[test]
+    fn use_outside_group_reading_its_splice_fails() {
+        let files = MemFiles::new().run("ci.yml", TWO_READERS);
+        let (written, s) = pinned(TWO_READERS, "golang:1.22");
+        let edited = MemFiles::new().run("ci.yml", &written);
+        let go = format!("golang:1.22@{}", fake_digest("golang:1.22"));
+        let first = two_readers(&files, "golang:1.22");
+        let fake = FakeModel::new(vec![first, two_readers(&edited, &go)]);
+        let first = first_of(&fake, &files);
+        let group = routed(0, pin_plan("golang:1.22"), vec![(FileId(0), s)]);
+        let only_a = |k: usize, g: usize| g == 0 && k == 0;
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let i = PassIn {
+            files: &files,
+            env: &env,
+            sel: &sel,
+            concurrency: 1,
+        };
+        let m = check(
+            &fake,
+            &i,
+            &env,
+            &first,
+            merged(vec![group], vec![]),
+            &only_a,
+            &|_, _| {},
+        );
+        assert_blocked(&m.routed[0]);
     }
 
     const Q2: &str =

@@ -239,7 +239,9 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
     let drop_pins = |m: &mut Merged, failed: &BTreeSet<usize>| {
         merge::def_pins(m, &project, &states, &groups, failed)
     };
-    let m = post::check(p, &i, &env, &project, m, &drop_pins);
+    // L1 (checkpoint 2b): a group's members are its uses, not its leaves.
+    let member = |k: usize, g: usize| groups.get(g).is_some_and(|p| p.group.uses.contains(&k));
+    let m = post::check(p, &i, &env, &project, m, &member, &drop_pins);
     Some(rows::assemble(&project, &states, &groups, m, i.files))
 }
 
