@@ -51,8 +51,9 @@ const UNTRUSTED: &str = "gitdir not trusted";
 /// The key of a repository level's `info/exclude` among its files.
 const EXCLUDE: &str = "info/exclude";
 
-/// One handle on `path` that does not block (a FIFO without writer) and,
-/// unless `follow`, does not follow a link; `Ok(None)` when absent.
+/// One handle on `path` that does not block (a FIFO without writer), never
+/// becomes a controlling terminal (T26 N1) and, unless `follow`, does not
+/// follow a link; `Ok(None)` when absent.
 #[cfg(unix)]
 fn open(path: &Path, follow: bool) -> Result<Option<File>, &'static str> {
     use rustix::fs::{Mode, OFlags};
@@ -62,7 +63,7 @@ fn open(path: &Path, follow: bool) -> Result<Option<File>, &'static str> {
     } else {
         OFlags::NOFOLLOW
     };
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | link;
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC | link;
     match rustix::fs::open(path, flags, Mode::empty()) {
         Ok(fd) => Ok(Some(File::from(fd))),
         Err(Errno::NOENT | Errno::NOTDIR) => Ok(None),

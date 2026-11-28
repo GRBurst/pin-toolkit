@@ -317,7 +317,8 @@ fn open_checked(root: &Path, rel: &str, expected: (u64, u64)) -> io::Result<Opti
         };
         dir = next;
     }
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
     let Some(fd) = swapped(rustix::fs::openat(&dir, name, flags, Mode::empty()))? else {
         return Ok(None);
     };

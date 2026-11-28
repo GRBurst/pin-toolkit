@@ -239,11 +239,12 @@ fn read_capped(path: &Path) -> Result<Option<String>, Refused> {
 
 /// One read-only handle on the git file `path`, opened non-blocking: a FIFO
 /// swapped in after the type check does not block (T22 L2). Links are
-/// followed, as git does in `$GIT_DIR`. `None`: missing or unreadable.
+/// followed, as git does in `$GIT_DIR`; a tty never becomes the controlling
+/// terminal (T26 N1). `None`: missing or unreadable.
 #[cfg(unix)]
 fn open_git_file(path: &Path) -> Option<std::fs::File> {
     use rustix::fs::{Mode, OFlags};
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
     let fd = rustix::fs::open(path, flags, Mode::empty()).ok()?;
     Some(std::fs::File::from(fd))
 }
