@@ -1672,6 +1672,7 @@ async fn project_with(
     let (mut files, file_of) = file_table(routes, ident);
     let base = repo.and_then(|repo| read_repo(repo, routes, &files, ctx));
     let mut written: BTreeMap<FileId, Arc<str>> = BTreeMap::new(); // D291, for the pass
+    let mut orphans = Vec::new(); // VD61
     let mut ran: Vec<&'static str> = Vec::new();
     for r in routes {
         if !ran.contains(&r.plugin.id()) {
@@ -1699,18 +1700,22 @@ async fn project_with(
                 }
                 _ => None,
             };
+            orphans.extend(
+                pass.as_mut()
+                    .map(|p| std::mem::take(&mut p.orphans))
+                    .unwrap_or_default(),
+            );
             let mut planned = Vec::new();
             for i in round {
                 let r = &routes[i];
                 let from_pass = pass.as_mut().and_then(|p| p.files.remove(&file_of[i]));
                 let f = match (&files[entry(i)].text, from_pass) {
                     (Err(e), _) => Err(e.clone()),
-                    (Ok(_), Some(out)) => out
-                        .map(|rows| rows.into_iter().map(|p| p.finding).collect())
-                        .map_err(|e| parse_error(&r.path, e)),
-                    (Ok(t), None) => {
-                        plan_file(r.plugin, ctx, &r.path, &r.display, t, r.sel, &o).await
-                    }
+                    // Guarded inside the pass, before the post-check (H4, Q2).
+                    (Ok(_), Some(out)) => out.map_err(|e| parse_error(&r.path, e)),
+                    (Ok(t), None) => plan_file(r.plugin, ctx, &r.path, &r.display, t, r.sel, &o)
+                        .await
+                        .map(|f| f.into_iter().map(Planned::plain).collect()),
                 };
                 planned.push((i, f));
             }
@@ -1739,7 +1744,9 @@ async fn project_with(
             Err(e) => errors.push((routes[i].plugin.id(), e.entry(&routes[i].display))),
         }
     }
-    Report::assemble(rows, &ran, errors)
+    let mut report = Report::assemble(rows, &ran, errors);
+    report.orphans = orphans;
+    report
 }
 
 /// The file table as the pass reads it (D393): one [`ProjectFile`] per
@@ -1812,7 +1819,8 @@ pub async fn pin_file(
 ) -> Result<Vec<Row>, FileError> {
     let text = read_text(path)?;
     let findings = plan_file(p, ctx, path, display, &text, sel, o).await?;
-    finish_file(p, path, display, &text, findings, o).map(|(rows, _)| rows)
+    let planned = findings.into_iter().map(Planned::plain).collect();
+    finish_file(p, path, display, &text, planned, o).map(|(rows, _)| rows)
 }
 
 /// The text of `path`; a failure is the `Read` error.
@@ -1882,16 +1890,24 @@ pub(crate) fn guard(findings: &mut [Finding], text: &str, file: &str) {
 }
 
 /// Apply the planned edits to `text` unless `o.dry_run`/`o.check`, writing
-/// only if there is at least one splice, and turn the findings into rows.
-/// Also returns the bytes written (`None`: nothing written; D290, D291).
+/// once and only if there is at least one splice, and turn the findings
+/// into rows (variable keys from `Planned.var`; rows of one line ordered
+/// by `Planned.col`, stably). The edits go through [`apply_edits`] in the
+/// order given, so a pass's file is the text its post-check verified (H4,
+/// Q2). Also returns the bytes written (`None`: nothing written; D290,
+/// D291).
 fn finish_file(
     p: &dyn DynPlugin,
     path: &Path,
     display: &str,
     text: &str,
-    findings: Vec<Finding>,
+    planned: Vec<Planned>,
     o: &RunOptions,
 ) -> Result<(Vec<Row>, Option<String>), FileError> {
+    let (findings, keys): (Vec<Finding>, Vec<_>) = planned
+        .into_iter()
+        .map(|p| (p.finding, (p.var, p.col)))
+        .unzip();
     let mut written = None;
     if !o.dry_run && !o.check && findings.iter().any(|f| !f.edits.is_empty()) {
         let new = apply_edits(text, &findings);
@@ -1901,25 +1917,30 @@ fn finish_file(
         })?;
         written = Some(new);
     }
-    let rows = findings
-        .into_iter()
-        .map(|f| Row {
-            plugin: p.id(),
-            kind: f.kind,
-            file: display.to_string(),
-            line: f.line + 1,
-            reference: f.reference,
-            old: f.old,
-            new: f.new,
-            status: f.status,
-            reason: f.reason,
-            reason_class: f.reason_class,
-            var: None,
-            notice: f.notice,
-            follow_up: f.follow_up,
+    let mut rows: Vec<(usize, Row)> = (findings.into_iter().zip(keys))
+        .map(|(f, (var, col))| {
+            (
+                col,
+                Row {
+                    plugin: p.id(),
+                    kind: f.kind,
+                    file: display.to_string(),
+                    line: f.line + 1,
+                    reference: f.reference,
+                    old: f.old,
+                    new: f.new,
+                    status: f.status,
+                    reason: f.reason,
+                    reason_class: f.reason_class,
+                    var,
+                    notice: f.notice,
+                    follow_up: f.follow_up,
+                },
+            )
         })
         .collect();
-    Ok((rows, written))
+    rows.sort_by_key(|(col, r)| (r.line, *col));
+    Ok((rows.into_iter().map(|(_, r)| r).collect(), written))
 }
 
 /// `text` with every finding's edits applied, in [`ordered_splices`] order.
@@ -3930,6 +3951,7 @@ mod run_in_tests {
     use super::pass::fake::{FakeModel, sel};
     use super::*;
     use crate::files::MemFiles;
+    use crate::plugin::Plugin as _;
 
     /// What the test reader was called with: root, table, first free id.
     type Calls = RefCell<Vec<(PathBuf, Vec<ProjectFile>, u32)>>;
@@ -4152,6 +4174,156 @@ mod run_in_tests {
 
     const A: &str = "image: a:1\n";
     const B: &str = "x:\n  image: b:2\n";
+    /// A pin (line 1, token end at 10) and a group site `v1` (16..18).
+    const C: &str = "image: a:1\nref: v1\n";
+
+    fn keys() -> crate::report::VarKeys {
+        crate::report::VarKeys {
+            variable: Some("REF".into()),
+            uses: vec![crate::report::UseAt {
+                file: "a".into(),
+                line: 2,
+            }],
+            resolved_anyway: Vec::new(),
+        }
+    }
+
+    /// `rows` (FakeModel's pin on line 1 of [`C`]) plus a group row on
+    /// line 2 replacing `v1` with `v2`, with variable keys.
+    fn with_group(mut rows: Vec<Planned>) -> Vec<Planned> {
+        let group = Finding {
+            line: 1,
+            reference: "ref".into(),
+            old: "v1".into(),
+            new: Some("v2".into()),
+            edits: vec![Splice::replace(16, 18, "v2")],
+            ..rows[0].finding.clone()
+        };
+        let var = Some(keys());
+        rows.push(Planned {
+            finding: group,
+            var,
+            col: 5,
+        });
+        rows
+    }
+
+    /// The report of a written (not dry) run of `canned` over `a.yml` =
+    /// `text`, and the file's bytes afterwards.
+    async fn run_canned(test: &str, canned: &Canned, text: &str) -> (Report, String) {
+        let dir = scratch(test, &[("a.yml", text)]);
+        let s = sel();
+        let routes = [route(canned, &s, dir.0.join("a.yml"), "a")];
+        let read = |_: &Path, t: Vec<ProjectFile>, _: u32| one_file(t);
+        let repo = Repo {
+            root: &dir.0,
+            reader: &read,
+            env: ProjectEnv::default(),
+        };
+        let (ctx, _) = traced();
+        let report = run_project_in(&routes, &ctx, opts(false), &repo).await;
+        (
+            report,
+            std::fs::read_to_string(dir.0.join("a.yml")).unwrap(),
+        )
+    }
+
+    /// V §8: a row's variable keys come from `Planned.var`.
+    #[tokio::test]
+    async fn planned_var_reaches_row() {
+        let canned = Canned {
+            then: Box::new(|_, _, _, rows| with_group(rows)),
+            ..Canned::new()
+        };
+        let (report, _) = run_canned("var", &canned, C).await;
+        let vars: Vec<_> = report.results.iter().map(|r| r.var.clone()).collect();
+        assert_eq!(vars, [None, Some(keys())]);
+    }
+
+    /// Rows of one line are ordered by `Planned.col`, stably.
+    #[tokio::test]
+    async fn pass_rows_ordered_by_col_within_line() {
+        let canned = Canned {
+            then: Box::new(|_, _, _, rows| {
+                let at = |reference: &str, col| Planned {
+                    finding: Finding {
+                        reference: reference.into(),
+                        edits: Vec::new(),
+                        ..rows[0].finding.clone()
+                    },
+                    var: None,
+                    col,
+                };
+                vec![at("b", 9), at("a", 2), at("c", 9)]
+            }),
+            ..Canned::new()
+        };
+        let (report, _) = run_canned("col", &canned, A).await;
+        let refs: Vec<_> = report.results.iter().map(|r| &r.reference).collect();
+        assert_eq!(refs, ["a", "b", "c"]);
+    }
+
+    /// D290: a group splice and a per-file pin in one file are one write
+    /// holding both edits.
+    #[tokio::test]
+    async fn pass_file_written_once() {
+        let canned = Canned {
+            then: Box::new(|_, _, _, rows| with_group(rows)),
+            ..Canned::new()
+        };
+        let (report, bytes) = run_canned("once", &canned, C).await;
+        let d = pass::fake::fake_digest("a:1");
+        assert_eq!(bytes, format!("image: a:1@{d}\nref: v2\n"));
+        let want = [
+            ("a", 1, "pass", Status::Pinned),
+            ("a", 2, "pass", Status::Pinned),
+        ];
+        assert_eq!(row_states(&report), want);
+    }
+
+    /// VD61: the pass's orphans reach `Report.orphans`.
+    #[tokio::test]
+    async fn orphans_reach_report() {
+        let canned = Canned {
+            orphans: vec![("a".into(), 1)],
+            ..Canned::new()
+        };
+        let (report, _) = run_canned("orphans", &canned, A).await;
+        assert_eq!(report.orphans, [("a".to_string(), 1)]);
+    }
+
+    /// H4, Q2: the written file is the text the post-check saw. A group
+    /// splice, a per-file pin with its trailing comment and a per-file
+    /// comment insertion at the same offset; the stand-in post-check
+    /// applies them with `apply_edits` and hands the result to
+    /// FakeModel's `project()` (`seen`), as `post::check` does.
+    #[tokio::test]
+    async fn written_bytes_equal_post_checked_bytes() {
+        let canned = Canned {
+            then: Box::new(|fake, _, file, rows| {
+                let mut rows = with_group(rows);
+                let pin = &mut rows[0].finding;
+                pin.edits.push(Splice::insert(10, "  # pin"));
+                let note = Finding {
+                    reference: "note".into(),
+                    edits: vec![Splice::insert(10, "  # one")],
+                    ..pin.clone()
+                };
+                rows.insert(1, Planned::plain(note));
+                let found: Vec<Finding> = rows.iter().map(|p| p.finding.clone()).collect();
+                let checked = apply_edits(file.text.as_deref().unwrap(), &found);
+                let files = MemFiles::new().run(&file.rel, &checked);
+                let _ = fake.project(&files, &ProjectEnv::default(), &sel());
+                rows
+            }),
+            ..Canned::new()
+        };
+        let (_, bytes) = run_canned("checked", &canned, C).await;
+        let seen = canned.fake.seen.lock().unwrap();
+        assert_eq!(bytes, seen.last().unwrap()[&FileId(0)]);
+        let d = pass::fake::fake_digest("a:1");
+        assert_eq!(bytes, format!("image: a:1@{d}  # pin, one\nref: v2\n"));
+    }
 
     /// D393, T37 M2: one call per project; the table holds each file once
     /// (`id` = table index, `rel` under the root, the first route's display,
