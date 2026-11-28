@@ -349,9 +349,9 @@ mod tests {
     use super::*;
     use crate::edit::Splice;
     use crate::files::MemFiles;
-    use crate::origin::{Class, Part, Plan};
+    use crate::origin::{Class, Exceeded, Part, Plan};
     use crate::report::{ReasonClass, Skip, Status, UseAt, VarKeys};
-    use crate::run::pass::fake::{FakeTarget, Model, var};
+    use crate::run::pass::fake::{FAKE_OVER, FakeTarget, Model, exceeded, var};
     use crate::share::{NAME_MAX, Outcome, Seen, TEXT_MAX, groups};
 
     const DIGEST: &str = "@sha256:abc";
@@ -788,5 +788,40 @@ mod tests {
         let out = assemble(&p, &states, &[], merged, &files);
         crate::run::pass::steps::budget(usize::MAX);
         assert_eq!(out.files[&FileId(0)].as_ref().unwrap().len(), n);
+    }
+
+    /// T26 F5, T30 M2: every use of an exceeded model is `Err` with the
+    /// plugin's cause-less text; its row names the limit that was hit, one
+    /// text per cause (B.T5b).
+    #[test]
+    fn exceeded_failed_uses_name_the_cause() {
+        let files = MemFiles::new().run("ci.yml", TWO);
+        let mut texts = Vec::new();
+        for c in [Exceeded::Budget, Exceeded::ScanCut] {
+            let p = exceeded(two_failed(&files, "ci.yml", undefined(), undefined()), c);
+            let rows = failed(&p, &files);
+            let text = exceeded_reason(c);
+            let want = [(1, text.to_string()), (3, text.to_string())];
+            assert_eq!(reasons(&rows, FileId(0)), want);
+            assert!(
+                rows[&FileId(0)]
+                    .iter()
+                    .all(|r| r.finding.status == Status::Skipped)
+            );
+            texts.push(text);
+        }
+        assert_ne!(texts[0], texts[1]);
+        assert!(!texts.contains(&FAKE_OVER));
+    }
+
+    /// Guard: with no limit hit the rows keep the plugin's reasons.
+    #[test]
+    fn not_exceeded_keeps_reasons() {
+        let files = MemFiles::new().run("ci.yml", TWO);
+        let cycle = Skip::new(ReasonClass::UnknownValue, "variable cycle: $A -> $B -> $A");
+        let p = two_failed(&files, "ci.yml", undefined(), cycle.clone());
+        assert_eq!(p.exceeded, None);
+        let want = [(1, NOT_DEFINED.to_string()), (3, cycle.text)];
+        assert_eq!(reasons(&failed(&p, &files), FileId(0)), want);
     }
 }
