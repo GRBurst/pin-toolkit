@@ -1,0 +1,9 @@
+crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-components__pin__human.snap
+crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-components__pin__json.snap
+crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-images-edge__pin__human.snap
+crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-images-edge__pin__json.snap
+crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-include-components__pin__human.snap
+crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-include-components__pin__json.snap
+crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-pipeline__pin__human.snap
+crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-pipeline__pin__json.snap
+crates/pin-toolkit/tests/snapshots/verbosity__summary_e2e.snap
