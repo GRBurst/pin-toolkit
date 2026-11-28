@@ -4331,6 +4331,59 @@ mod run_in_tests {
         assert_eq!(bytes, format!("image: a:1@{d}  # pin, one\nref: v2\n"));
     }
 
+    /// Checkpoint 2b L5 (H4, Q2 through the real driver): FakeModel's own
+    /// `plan_project` (`pass::plan`) writes a group splice with its comment
+    /// and a per-file pin in one file; the written bytes are the text the
+    /// post-check's `project()` saw. (The frozen fake writes no per-file
+    /// comment; `written_bytes_equal_post_checked_bytes` covers that one.)
+    #[tokio::test]
+    async fn written_bytes_equal_checked_bytes_real_driver() {
+        use pass::fake::{Model, fake_digest, pin_plan, var};
+        const T: &str =
+            "variables:\n  IMG: reg.example.com/app:1\nj:\n  image: $IMG\nk:\n  image: b:2\n";
+        let (img, d, b) = (
+            "reg.example.com/app:1",
+            fake_digest("reg.example.com/app:1"),
+            fake_digest("b:2"),
+        );
+        let after =
+            format!("variables:\n  IMG: {img}@{d}  # 1\nj:\n  image: $IMG\nk:\n  image: b:2@{b}\n");
+        let model = |text: &str, value: &str| {
+            let files = MemFiles::new().run("a.yml", text);
+            let mut m = Model::over(&files);
+            let def_at = m.site("a.yml", value);
+            let lit = m.lit(&def_at);
+            let id = m.def("IMG", def_at, "global");
+            let at = m.site("a.yml", "$IMG");
+            m.use_ok("image", at, "j", vec![var(id, vec![lit])]);
+            m.build()
+        };
+        let models = vec![model(T, img), model(&after, &format!("{img}@{d}"))];
+        let plan = crate::origin::Plan {
+            comment: Some("1".into()),
+            ..pin_plan(img)
+        };
+        let fake = FakeModel::new(models).plan(0, plan);
+        let dir = scratch("real", &[("a.yml", T)]);
+        let s = sel();
+        let routes = [route(&fake, &s, dir.0.join("a.yml"), "a")];
+        let read = |_: &Path, t: Vec<ProjectFile>, _: u32| one_file(t);
+        let repo = Repo {
+            root: &dir.0,
+            reader: &read,
+            env: ProjectEnv::default(),
+        };
+        let (ctx, _) = traced();
+        let report = run_project_in(&routes, &ctx, opts(false), &repo).await;
+        let bytes = std::fs::read_to_string(dir.0.join("a.yml")).unwrap();
+        let states: Vec<Status> = report.results.iter().map(|r| r.status).collect();
+        assert_eq!(states, [Status::Pinned, Status::Pinned], "{report:?}");
+        assert_eq!(bytes, after);
+        let seen = fake.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "the pass and the post-check");
+        assert_eq!(bytes, seen.last().unwrap()[&FileId(0)]);
+    }
+
     /// D393, T37 M2: one call per project; the table holds each file once
     /// (`id` = table index, `rel` under the root, the first route's display,
     /// `in_run`, the text as read), `first_free` = its length.
