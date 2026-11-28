@@ -888,6 +888,32 @@ working as before:
   `config show` lines for the mode, the entries, the state file and the notice
   about remembered answers. JSON `schema_version` stays `1`.
 
+**Behaviour changes (V1d).** Ignore files: an in-repo `.gitignore`, `.ignore`
+or `.git/info/exclude` that is a symlink, a FIFO or device, unreadable, or
+larger than 1 MiB is not read. It counts as absent, and the run prints
+`pin-toolkit: warning: <path>: ignore file not read (<reason>)`, with the reasons
+`a symbolic link`, `not a regular file`, `larger than 1 MiB` and `not readable`.
+There is no error, no exit `2`, and no skipped directory. Before, a FIFO hung
+the walk, a huge or linked file was read, an unreadable file exited `2`, and a
+line that was not UTF-8 exited `2`. Now every line applies, decoded leniently.
+A worktree (a `.git` file) still reads `info/exclude`, through the same owner
+check as the origin; a git directory owned by another user gives
+`ignore file not read (gitdir not trusted)`. A `.git` symlink to a directory
+is read only when its target passes that check. Git's global excludes file is
+still followed when it is a link (e.g. Home Manager); a FIFO, a device or a
+file over 1 MiB is refused with the warning. Git's own files are opened without
+blocking and must be regular files. Normal trees do not change.
+
+New settings: `variables` (`--variables`, `--no-variables`,
+`PIN_TOOLKIT_VARIABLES`), `strict-resolution` (global and
+`plugins.gitlab-ci.strict-resolution`), and `limits.project-units` (default
+19 500 000, bounds 100 000 to 100 000 000; about 25 B of heap and 35 B of RSS
+per unit). They change a pin only with the variable pass (V1d-2b). Until then
+they change no pin, row or exit code, but the guard warning that a weakening
+`strict-resolution` prints, and the nested-project warning, already appear.
+The global file has a `[plugins]` table, which takes only
+`gitlab-ci.strict-resolution`; another key there is an error that names it.
+
 ## Configuration
 
 Settings come from five layers, each overriding the one before:
