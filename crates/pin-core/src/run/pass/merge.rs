@@ -11,12 +11,12 @@ use crate::edit::Splice;
 use crate::origin::{FileId, Plan, Project, Site};
 use crate::plugin::{Finding, ProjectFiles, ScanError};
 use crate::report::{ReasonClass, Skip};
-use crate::run::{OVERLAP, unresolve};
+use crate::run::{OVERLAP, overlaps, unresolve};
 
 use super::{GroupPlan, Merged, Planned, Routed, UseState};
 
 /// Step 8 (D400; §F.12): the per-file findings and the routed groups as
-/// one splice set: one edit per scalar.
+/// one splice set: one edit per scalar, then touching splices.
 pub(crate) fn merge<T>(
     per_file: BTreeMap<FileId, Result<Vec<Planned>, ScanError>>,
     routed: Vec<Routed>,
@@ -27,6 +27,7 @@ pub(crate) fn merge<T>(
 ) -> Merged {
     let mut m = Merged { routed, per_file };
     edit_sites(&mut m, groups, files);
+    touching(&mut m);
     m
 }
 
@@ -66,6 +67,39 @@ fn edit_sites(m: &mut Merged, groups: &[GroupPlan], files: &dyn ProjectFiles) {
             drop_group(&mut m.routed[k], &overlap());
         }
     }
+}
+
+/// L8: a group splice (value edit or comment insertion) and a per-file
+/// splice that overlap (`run.rs` `overlaps`) or touch conflict: both
+/// `unresolved (internal: overlapping edits)`, the group whole. Per-file
+/// splices are never compared with each other, so their comment insertions
+/// at one offset stay legal; comparing them one by one equals comparing
+/// the `coalesce_comments` result, which keeps their offset.
+fn touching(m: &mut Merged) {
+    let mut hit = BTreeSet::new();
+    for (&id, rows) in m.per_file.iter_mut() {
+        for p in rows.iter_mut().flatten() {
+            let mine = &p.finding.edits;
+            let clashes: Vec<usize> = (m.routed.iter().enumerate())
+                .filter(|(_, r)| {
+                    in_file(r, id).any(|g| mine.iter().any(|s| overlaps(s, g) || touch(s, g)))
+                })
+                .map(|(k, _)| k)
+                .collect();
+            if !clashes.is_empty() {
+                unresolve(&mut p.finding, overlap());
+                hit.extend(clashes);
+            }
+        }
+    }
+    for k in hit {
+        drop_group(&mut m.routed[k], &overlap());
+    }
+}
+
+/// Same insertion point, or one ends where the other starts (§F.12).
+fn touch(a: &Splice, b: &Splice) -> bool {
+    a.start == b.start || a.end == b.start || b.end == a.start
 }
 
 /// The token at `span` after the value edits among `edits` (comment
@@ -293,5 +327,90 @@ mod tests {
         assert_marked(&rows(&m)[0].finding, OVERLAP);
         assert_dropped(&m.routed[0], OVERLAP);
         assert!(m.file_findings(CI).iter().all(|f| f.edits.is_empty()));
+    }
+
+    const TWO: &str = "a:\n  image: reg.example.com/a:1\nb:\n  image: reg.example.com/b:1\n";
+
+    /// L8: a group splice that starts where a per-file splice ends, or at
+    /// its start, conflicts: both unresolved, the whole group dropped.
+    #[test]
+    fn touching_splices_conflict() {
+        let files = MemFiles::new().run("ci.yml", TWO);
+        let (a, b) = (
+            site(&files, "reg.example.com/a:1"),
+            site(&files, "reg.example.com/b:1"),
+        );
+        let far = Splice::insert(b.span.end, D2);
+        let after = routed(0, vec![Splice::insert(a.span.end, "x"), far]);
+        let per_file = vec![pin(TWO, &a, D1, None)];
+        let m = run(
+            &files,
+            per_file,
+            &[plan_at(b.clone(), vec![0])],
+            vec![after],
+        );
+        assert_marked(&rows(&m)[0].finding, OVERLAP);
+        assert_dropped(&m.routed[0], OVERLAP);
+        let before = routed(0, vec![Splice::insert(b.span.start, "x")]);
+        let (kept, at_b) = (pin(TWO, &a, D1, None), pin(TWO, &b, D1, None));
+        let groups = [plan_at(site(&files, "a:"), vec![0])];
+        let m = run(&files, vec![kept.clone(), at_b], &groups, vec![before]);
+        assert_eq!(rows(&m)[0], kept);
+        assert_marked(&rows(&m)[1].finding, OVERLAP);
+        assert_dropped(&m.routed[0], OVERLAP);
+    }
+
+    /// Disjoint, non-touching splices are kept as given.
+    #[test]
+    fn separate_splices_kept() {
+        let files = MemFiles::new().run("ci.yml", TWO);
+        let (a, b) = (
+            site(&files, "reg.example.com/a:1"),
+            site(&files, "reg.example.com/b:1"),
+        );
+        let group = routed(0, vec![Splice::insert(b.span.end, D2)]);
+        let per_file = vec![pin(TWO, &a, D1, Some("1"))];
+        let m = run(
+            &files,
+            per_file.clone(),
+            &[plan_at(b, vec![0])],
+            vec![group.clone()],
+        );
+        assert_eq!((rows(&m), &m.routed), (&per_file[..], &vec![group]));
+    }
+
+    const FLOW: &str = "a: {image: reg.example.com/a:1, ref: v1}\n";
+
+    /// L8: a group comment insertion and a per-file one at one offset
+    /// conflict, although their value edits are apart.
+    #[test]
+    fn group_and_per_file_comment_at_one_offset_conflict() {
+        let files = MemFiles::new().run("ci.yml", FLOW);
+        let (a, v) = (site(&files, "reg.example.com/a:1"), site(&files, "v1"));
+        let end = line_end(FLOW, &v);
+        let value = Splice::replace(v.span.start, v.span.end, "0123abcd");
+        let group = routed(0, vec![value, Splice::insert(end, "  # v1")]);
+        let per_file = vec![pin(FLOW, &a, D1, Some("1"))];
+        let m = run(&files, per_file, &[plan_at(v, vec![0])], vec![group]);
+        assert_marked(&rows(&m)[0].finding, OVERLAP);
+        assert_dropped(&m.routed[0], OVERLAP);
+    }
+
+    const PAIR: &str = "a: [reg.example.com/a:1, reg.example.com/b:1]\n";
+
+    /// Guard (L8): per-file comment insertions at one offset stay legal and
+    /// are written as one comment (`coalesce_comments`).
+    #[test]
+    fn per_file_comments_at_one_offset_still_coalesce() {
+        let files = MemFiles::new().run("ci.yml", PAIR);
+        let (a, b) = (
+            site(&files, "reg.example.com/a:1"),
+            site(&files, "reg.example.com/b:1"),
+        );
+        let per_file = vec![pin(PAIR, &a, D1, Some("1")), pin(PAIR, &b, D2, Some("2"))];
+        let m = run(&files, per_file.clone(), &[], vec![]);
+        assert_eq!(rows(&m), &per_file[..]);
+        let out = crate::run::apply_edits(PAIR, &m.file_findings(CI));
+        assert!(out.ends_with("]  # 1, 2\n"), "{out}");
     }
 }
