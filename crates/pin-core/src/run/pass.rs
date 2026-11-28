@@ -220,7 +220,7 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
         }
         None => env,
     };
-    let (states, _parsed) = decide::uses(p, ctx, &project, &env, i.sel).await;
+    let (states, _parsed) = decide::uses(p, ctx, &project, &env, i.sel, i.files).await;
     let groups = decide::check(&project, &states, i.files);
     let sem = Semaphore::new(i.concurrency.max(1)); // VD15
     let per_file = per_file(p, ctx, &i, &project.claimed, &sem).await;

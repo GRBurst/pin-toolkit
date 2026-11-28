@@ -3,25 +3,123 @@
 //! its group's class, then the share check and the leak guard per group.
 //! Lane P.
 
-use crate::origin::Project;
-use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, Selection};
-use crate::run::Ctx;
+use std::collections::BTreeMap;
 
+use crate::origin::{Class, Project, Use};
+use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, Selection};
+use crate::policy::{Style, Subject, Where, Whose};
+use crate::run::Ctx;
+use crate::share::{self, Seen};
+
+#[cfg(test)]
+use super::steps;
 use super::{GroupPlan, UseState};
 
 /// Step 3 (D396; §F.11): the state of every use of `project` (in use
 /// order) and its parse (`None`: dropped, failed or not parsed).
-/// Stub: every use `UseState::default()`, nothing parsed.
+///
+/// Drop first (VD9, VD10), then parse, then decide: the decision needs the
+/// class of the use's group (M4), and the groups need the drops.
+/// `files` gives the display path of the debug line (`decide_at`).
 pub(crate) async fn uses<P: Plugin>(
-    _p: &P,
-    _ctx: &Ctx,
+    p: &P,
+    ctx: &Ctx,
     project: &Project<P::Target>,
-    _env: &ProjectEnv,
-    _sel: &Selection,
+    env: &ProjectEnv,
+    sel: &Selection,
+    files: &dyn ProjectFiles,
 ) -> (Vec<UseState>, Vec<Option<P::Parsed>>) {
-    let states = project.uses.iter().map(|_| UseState::default()).collect();
-    let parsed = project.uses.iter().map(|_| None).collect();
+    let mut states = vec![UseState::default(); project.uses.len()];
+    let mut parsed: Vec<Option<P::Parsed>> = project.uses.iter().map(|_| None).collect();
+    let mut off_by: BTreeMap<&str, Option<String>> = BTreeMap::new();
+    for (i, u) in project.uses.iter().enumerate() {
+        #[cfg(test)]
+        steps::tick();
+        let off = off_by
+            .entry(u.kind)
+            .or_insert_with(|| kind_off(p, ctx, u.kind));
+        if let Some(why) = dropped(p, sel, u, off.as_deref()) {
+            states[i].seen.dropped = Some(why);
+            continue;
+        }
+        let Ok(c) = &u.value else { continue };
+        match p.parse_use(u, &c.text(), env) {
+            Ok(x) => {
+                states[i].location = p.location(&x);
+                states[i].seen.artifact = p.artifact(&x);
+                parsed[i] = Some(x);
+            }
+            Err(skip) => states[i].parse_err = Some(skip),
+        }
+    }
+    let seen: Vec<Seen> = states.iter().map(|s| s.seen.clone()).collect();
+    for g in share::groups(project, &seen) {
+        let where_ = where_of(g.class);
+        for &i in g.uses.iter().filter(|&&i| parsed[i].is_some()) {
+            #[cfg(test)]
+            steps::tick();
+            let u = &project.uses[i];
+            let shown = files.file(u.at.file).map_or("", |f| f.display.as_str());
+            let at = (shown, u.at.line);
+            let loc = states[i].location.as_ref();
+            let d = ctx.decide_at(at, p.id(), u.kind, where_, loc).await;
+            if d.style == Style::Off {
+                states[i].seen.off = Some(d.rule.clone());
+            } else {
+                states[i].seen.style = Some(d.style.as_str().to_string());
+            }
+            states[i].decision = Some(d);
+        }
+    }
     (states, parsed)
+}
+
+/// The text of a drop (VD9, VD10): the policy turns the use's kind off
+/// (`pinning off by <rule>`), or an `ignore` pattern matches the use as
+/// written or as composed (`ignored`).
+fn dropped<P: Plugin>(
+    p: &P,
+    sel: &Selection,
+    u: &Use<P::Target>,
+    off: Option<&str>,
+) -> Option<String> {
+    if let Some(rule) = off {
+        return Some(format!("pinning off by {rule}"));
+    }
+    if sel.ignore.is_empty() {
+        return None;
+    }
+    let written = p.ignore_key(&u.target);
+    let composed = u.value.as_ref().ok().map(|c| c.text());
+    let mut keys = written.iter().chain(composed.iter());
+    keys.any(|key| sel.ignore.matches(key))
+        .then(|| "ignored".to_string())
+}
+
+/// The label of the rule that switches the kind off, `None` when the kind
+/// is not off in every cell (`Policy::kind_off`; the cell of the label is
+/// the first one: `literal`, own).
+fn kind_off<P: Plugin>(p: &P, ctx: &Ctx, kind: &str) -> Option<String> {
+    let policy = ctx.policy();
+    if !policy.kind_off(p.id(), kind) {
+        return None;
+    }
+    let cell = Subject {
+        plugin: p.id(),
+        kind,
+        where_: Where::Literal,
+        whose: Some(Whose::Own),
+    };
+    Some(policy.decide(&cell).rule)
+}
+
+/// The `where` a group of class `c` is decided with (§F.11).
+fn where_of(c: Class) -> Where {
+    match c {
+        Class::Literal => Where::Literal,
+        Class::Variable => Where::Variable,
+        Class::VariablePart => Where::VariablePart,
+    }
 }
 
 /// Steps 4–4b (D396; VD38, VD47; §F.11): the groups of the surviving uses
@@ -33,4 +131,247 @@ pub(crate) fn check<T>(
     _files: &dyn ProjectFiles,
 ) -> Vec<GroupPlan> {
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use super::super::fake::{FakeModel, Model, artifact_of, sel, var};
+    use super::super::steps;
+    use super::*;
+    use crate::files::MemFiles;
+    use crate::origin::{Part, Project, Skip};
+    use crate::plugin::RefPatterns;
+    use crate::policy::{BaseSettings, Policy, Rule, Settings, Style, Trust, What};
+    use crate::report::ReasonClass;
+    use crate::run::{ResolverEnv, UpdatePolicy};
+
+    const RULE: &str = "pin.rules[0] in repo";
+
+    /// A rule `style = off` for `fake` (kind `kind` when given) with the
+    /// given `where` selector.
+    fn off_rule(kind: Option<&str>, where_: Option<Where>) -> Rule {
+        Rule {
+            what: Some(What {
+                plugin: "fake".into(),
+                kind: kind.map(str::to_string),
+            }),
+            where_,
+            whose: None,
+            set: Settings {
+                style: Some(Style::Off),
+                ..Settings::NONE
+            },
+            key: (0, 0, 0, 0),
+            label: RULE.into(),
+        }
+    }
+
+    fn ctx(rules: Vec<Rule>) -> Ctx {
+        let base = BaseSettings {
+            style: Style::Digest,
+            update: UpdatePolicy::for_tests(),
+        };
+        let policy = Policy::new(base, rules, Arc::new(Trust::default()));
+        Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default()).with_policy(policy)
+    }
+
+    type Decided = (Vec<UseState>, Vec<Option<super::super::fake::FakeParsed>>);
+
+    async fn decide(fake: &FakeModel, ctx: &Ctx, sel: &Selection, files: &MemFiles) -> Decided {
+        let project = fake.project(files, &ProjectEnv::default(), sel).unwrap();
+        uses(fake, ctx, &project, &ProjectEnv::default(), sel, files).await
+    }
+
+    /// `n` literal image uses, one per line of `ci.yml` (`image: app<k>:1`).
+    fn literals(n: usize) -> (MemFiles, Project<super::super::fake::FakeTarget>) {
+        let text: String = (0..n).map(|k| format!("image: app{k}:1\n")).collect();
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut m = Model::over(&files);
+        for k in 0..n {
+            let at = m.site("ci.yml", &format!("app{k}:1"));
+            let lit = m.lit(&at);
+            m.use_ok("image", at, "job", vec![lit]);
+        }
+        let p = m.build();
+        (files, p)
+    }
+
+    /// VD9, L2: a use of a kind the policy switches off is dropped with the
+    /// rule's text, not parsed; the other kinds are decided.
+    #[tokio::test]
+    async fn kind_off_use_dropped() {
+        let files = MemFiles::new().run("ci.yml", "a: s:1\nb: i:2\n");
+        let mut m = Model::over(&files);
+        let (a, b) = (m.site("ci.yml", "s:1"), m.site("ci.yml", "i:2"));
+        let (la, lb) = (m.lit(&a), m.lit(&b));
+        m.use_ok("service", a, "svc", vec![la]);
+        m.use_ok("image", b, "job", vec![lb]);
+        let fake = FakeModel::new(vec![m.build()]);
+        let ctx = ctx(vec![off_rule(Some("service"), None)]);
+        let (states, parsed) = decide(&fake, &ctx, &sel(), &files).await;
+        let drop = format!("pinning off by {RULE}");
+        assert_eq!(states[0].seen.dropped.as_deref(), Some(drop.as_str()));
+        assert_eq!(states[1].seen.dropped, None);
+        assert!(parsed[0].is_none() && parsed[1].is_some());
+        assert_eq!(fake.calls.get().parse_use, 1);
+        assert_eq!(states[0].decision, None);
+    }
+
+    /// VD10: an ignore pattern matches the composed reference or the value
+    /// as written, not only the one.
+    #[tokio::test]
+    async fn ignore_matches_composed_or_written() {
+        let text = "variables:\n  V: reg/app:1\njob:\n  image: $V\n  image: c:3\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let mut m = Model::over(&files);
+        let def_at = m.site("ci.yml", "reg/app:1");
+        let lit = m.lit(&def_at);
+        let d = m.def("V", def_at, "global");
+        let (a, c) = (m.site("ci.yml", "$V"), m.site("ci.yml", "c:3"));
+        let lc = m.lit(&c);
+        m.use_ok("image", a, "job", vec![var(d, vec![lit])]);
+        m.use_ok("image", c, "job", vec![lc]);
+        let fake = FakeModel::new(vec![m.build()]);
+        for pattern in ["reg/app:*", "$V"] {
+            let mut sel = sel();
+            sel.ignore = RefPatterns::new([pattern.to_string()]);
+            let (states, parsed) = decide(&fake, &ctx(vec![]), &sel, &files).await;
+            let ignored = Some("ignored".to_string());
+            assert_eq!(states[0].seen.dropped, ignored, "{pattern}");
+            assert_eq!(states[1].seen.dropped, None, "{pattern}");
+            assert!(parsed[0].is_none() && parsed[1].is_some(), "{pattern}");
+        }
+    }
+
+    /// One `parse_use` per use that is not dropped and composed; a refusal
+    /// is the use's `parse_err`.
+    #[tokio::test]
+    async fn parse_use_once_per_use() {
+        let files = MemFiles::new().run("ci.yml", "a: a:1\nb: b:2\nc: c:3\nd: $X\ne: s:5\n");
+        let mut m = Model::over(&files);
+        for (kind, token) in [("image", "a:1"), ("image", "b:2"), ("image", "c:3")] {
+            let at = m.site("ci.yml", token);
+            let lit = m.lit(&at);
+            m.use_ok(kind, at, "job", vec![lit]);
+        }
+        let x = m.site("ci.yml", "$X");
+        m.use_err(
+            "image",
+            x,
+            "job",
+            Skip::new(ReasonClass::UnknownValue, "$X is not defined"),
+            &[],
+        );
+        let s = m.site("ci.yml", "s:5");
+        let ls = m.lit(&s);
+        m.use_ok("service", s, "svc", vec![ls]);
+        let refused = Skip::new(ReasonClass::Error, "unparseable reference");
+        let fake = FakeModel::new(vec![m.build()]).parse_err(1, refused.clone());
+        let ctx = ctx(vec![off_rule(Some("service"), None)]);
+        let (states, parsed) = decide(&fake, &ctx, &sel(), &files).await;
+        // Uses 0..=2 are composed and kept, use 3 failed, use 4 is dropped.
+        assert_eq!(fake.calls.get().parse_use, 3);
+        assert_eq!(states[1].parse_err, Some(refused));
+        assert!(parsed[1].is_none() && parsed[0].is_some() && parsed[2].is_some());
+        assert_eq!(states[0].parse_err, None);
+        assert!(states[3].seen.dropped.is_none() && parsed[3].is_none());
+    }
+
+    /// M4 (T43): a use is decided with the class of its group, not its own:
+    /// `$IMG` (variable) and `reg/$IMG` (variable-part) share the definition
+    /// of `IMG`, so both are decided as `variable-part`.
+    #[tokio::test]
+    async fn decide_with_group_class() {
+        let text = "variables:\n  IMG: app:1\na:\n  image: $IMG\nb:\n  image: reg/$IMG\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let mut m = Model::over(&files);
+        let def_at = m.site("ci.yml", "app:1");
+        let lit = m.lit(&def_at);
+        let d = m.def("IMG", def_at, "global");
+        let (a, b) = (m.site("ci.yml", "$IMG"), m.site("ci.yml", "reg/$IMG"));
+        let reg = Part::Literal {
+            at: b.clone(),
+            range: 0..4,
+            text: "reg/".into(),
+        };
+        m.use_ok("image", a, "a", vec![var(d, vec![lit.clone()])]);
+        m.use_ok("image", b, "b", vec![reg, var(d, vec![lit])]);
+        let fake = FakeModel::new(vec![m.build()]);
+        let ctx = ctx(vec![off_rule(None, Some(Where::VariablePart))]);
+        let (states, _) = decide(&fake, &ctx, &sel(), &files).await;
+        for s in &states {
+            assert_eq!(s.seen.off.as_deref(), Some(RULE), "{s:?}");
+            assert_eq!(s.decision.as_ref().map(|d| d.style), Some(Style::Off));
+        }
+        // Guard: a rule for `variable` alone does not apply to the group.
+        let ctx = ctx_variable_only();
+        let (states, _) = decide(&fake, &ctx, &sel(), &files).await;
+        assert!(states.iter().all(|s| s.seen.off.is_none()), "{states:?}");
+    }
+
+    fn ctx_variable_only() -> Ctx {
+        ctx(vec![off_rule(None, Some(Where::Variable))])
+    }
+
+    /// Guard: `Seen.off` is the rule label and `style` is cleared when the
+    /// decision is `off`; a decided use keeps its style's name.
+    #[tokio::test]
+    async fn off_sets_seen_off_and_clears_style() {
+        let (files, p) = literals(1);
+        let fake = FakeModel::new(vec![p]);
+        let (states, _) = decide(&fake, &ctx(vec![]), &sel(), &files).await;
+        assert_eq!(states[0].seen.style.as_deref(), Some("digest"));
+        assert_eq!(states[0].seen.off, None);
+        let third_party = Rule {
+            whose: Some(Whose::ThirdParty),
+            ..off_rule(None, None)
+        };
+        let (states, _) = decide(&fake, &ctx(vec![third_party]), &sel(), &files).await;
+        assert_eq!(states[0].seen.off.as_deref(), Some(RULE));
+        assert_eq!(states[0].seen.style, None);
+        assert_eq!(
+            states[0].location.as_ref().map(|l| l.host.as_str()),
+            Some("docker.io")
+        );
+    }
+
+    /// T37 N8: every parsed use gets its artifact (and location); a use
+    /// that does not parse or is dropped gets none.
+    #[tokio::test]
+    async fn artifact_for_every_parsed_use() {
+        let (files, p) = literals(4);
+        let fake = FakeModel::new(vec![p]).parse_err(2, Skip::new(ReasonClass::Error, "x"));
+        let mut sel = sel();
+        sel.ignore = RefPatterns::new(["app3:1".to_string()]);
+        let (states, _) = decide(&fake, &ctx(vec![]), &sel, &files).await;
+        let calls = fake.calls.get();
+        assert_eq!((calls.parse_use, calls.artifact, calls.location), (3, 2, 2));
+        let artifacts: Vec<_> = states.iter().map(|s| s.seen.artifact.clone()).collect();
+        let a = |k: usize| Some(artifact_of(&format!("app{k}:1")));
+        assert_eq!(artifacts, [a(0), a(1), None, None]);
+    }
+
+    /// §K R3: the walk ticks at most twice per use (one drop pass, one
+    /// decision pass), however many uses share a group.
+    #[tokio::test]
+    async fn decide_budget() {
+        let files = MemFiles::new().run("ci.yml", &"image: $V\n".repeat(300));
+        let mut m = Model::over(&files);
+        let def_at = m.site("ci.yml", "$V");
+        let lit = m.lit(&def_at);
+        let d = m.def("V", def_at, "global");
+        for k in 0..300 {
+            let at = m.site_nth("ci.yml", "$V", k);
+            m.use_ok("image", at, "job", vec![var(d, vec![lit.clone()])]);
+        }
+        let fake = FakeModel::new(vec![m.build()]);
+        steps::budget(2 * 300);
+        let (states, _) = decide(&fake, &ctx(vec![]), &sel(), &files).await;
+        steps::budget(usize::MAX);
+        assert_eq!(states.len(), 300);
+        assert_eq!(fake.calls.parse_use.load(Ordering::SeqCst), 300);
+    }
 }
