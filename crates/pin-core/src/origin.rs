@@ -61,6 +61,27 @@ impl Site {
             comment_ok,
         }
     }
+
+    /// The tag a token records in its trailing comment (V §5.2 rev. 7 H1,
+    /// S62; D355): the comment of the line that holds the token's end is `#`,
+    /// blanks, one word, blanks. `None` otherwise, and for a block scalar.
+    /// `text` is the text of the token's file.
+    pub fn recorded_tag<'t>(&self, text: &'t str) -> Option<&'t str> {
+        let end = self.span.end;
+        if text.as_bytes().get(self.span.start) == Some(&b'|')
+            || text.as_bytes().get(self.span.start) == Some(&b'>')
+        {
+            return None;
+        }
+        let line = text.get(end..)?;
+        let line = &line[..line.find(['\n', '\r']).unwrap_or(line.len())];
+        let comment = line.trim_start_matches([' ', '\t']).strip_prefix('#')?;
+        if !comment.starts_with([' ', '\t']) {
+            return None;
+        }
+        let word = comment.trim_matches([' ', '\t']);
+        (!word.is_empty() && !word.contains([' ', '\t'])).then_some(word)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -447,24 +468,10 @@ impl<T> Use<T> {
 }
 
 impl<T> Use<T> {
-    /// The tag a use site records in its trailing comment (V §5.2 rev. 7 H1,
-    /// S62; D355): the comment of the line that holds the token's end is `#`,
-    /// blanks, one word, blanks. `None` otherwise, and for a block scalar.
+    /// The tag the use's own token records in its trailing comment
+    /// ([`Site::recorded_tag`]; V §5.2 rev. 7 H1, S62; D355).
     pub fn recorded_tag<'t>(&self, text: &'t str) -> Option<&'t str> {
-        let end = self.at.span.end;
-        if text.as_bytes().get(self.at.span.start) == Some(&b'|')
-            || text.as_bytes().get(self.at.span.start) == Some(&b'>')
-        {
-            return None;
-        }
-        let line = text.get(end..)?;
-        let line = &line[..line.find(['\n', '\r']).unwrap_or(line.len())];
-        let comment = line.trim_start_matches([' ', '\t']).strip_prefix('#')?;
-        if !comment.starts_with([' ', '\t']) {
-            return None;
-        }
-        let word = comment.trim_matches([' ', '\t']);
-        (!word.is_empty() && !word.contains([' ', '\t'])).then_some(word)
+        self.at.recorded_tag(text)
     }
 }
 
@@ -1097,6 +1104,19 @@ mod tests {
         let text = "key: \"app:\n  $TAG\" # 3.1\n";
         let u = use_at(text, "\"app:\n  $TAG\"", "app: $TAG");
         assert_eq!(u.recorded_tag(text), Some("3.1"));
+    }
+
+    /// B.T6: the tag is read at a site, whichever use or definition it
+    /// belongs to; `Use::recorded_tag` is the site of its own token.
+    #[test]
+    fn recorded_tag_of_a_site() {
+        let text = "image: a:$T@sha256:ab # 2.4.1\n";
+        let u = use_at(text, "a:$T@sha256:ab", "a:$T@sha256:ab");
+        assert_eq!(u.at.recorded_tag(text), Some("2.4.1"));
+        assert_eq!(u.at.recorded_tag(text), u.recorded_tag(text));
+        let text = "key: | # 1.0\n  app:$T\n";
+        let u = use_at(text, "| # 1.0\n  app:$T\n", "app:$T\n");
+        assert_eq!(u.at.recorded_tag(text), None);
     }
 
     #[test]

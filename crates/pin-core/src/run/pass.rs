@@ -11,13 +11,16 @@
 #![allow(dead_code)] // build-up: V1d2b.T21
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, poll_fn};
 use std::path::Path;
+use std::pin::pin;
+use std::task::Poll;
 
 use tokio::sync::Semaphore;
 
 use crate::edit::Splice;
 use crate::files::ProjectFile;
-use crate::origin::{Exceeded, FileId, Plan, Project};
+use crate::origin::{Exceeded, FileId, Leaf, Plan, Project, Use};
 use crate::plugin::{
     Finding, Plugin, ProjectEnv, ProjectFiles, ScanError, Selection, Source, join_all,
 };
@@ -220,11 +223,15 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
         }
         None => env,
     };
-    let (states, _parsed) = decide::uses(p, ctx, &project, &env, i.sel, i.files).await;
+    let (states, parsed) = decide::uses(p, ctx, &project, &env, i.sel, i.files).await;
     let groups = decide::check(&project, &states, i.files);
     let sem = Semaphore::new(i.concurrency.max(1)); // VD15
-    let per_file = per_file(p, ctx, &i, &project.claimed, &sem).await;
-    let routed = route::edits(&project, &groups, Vec::new(), i.files);
+    let (per_file, plans) = both(
+        per_file(p, ctx, &i, &project.claimed, &sem),
+        resolve(p, ctx, &project, &states, &parsed, &groups, i.files, &sem),
+    )
+    .await;
+    let routed = route::edits(&project, &groups, plans, i.files);
     let mut m = merge::merge(per_file, routed, &groups, &project, &states, i.files);
     merge::guard(&mut m, i.files);
     let drop_pins = |m: &mut Merged, failed: &BTreeSet<usize>| {
@@ -232,6 +239,80 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
     };
     let m = post::check(p, &i, &env, &project, m, &drop_pins);
     Some(rows::assemble(&project, &states, &groups, m, i.files))
+}
+
+/// Step 5 for the groups (V §5.4 step 5, D389, D395): one `resolve_use` per
+/// group with a representative, under `sem` like the per-file targets
+/// (VD15); `(group index, the representative's plan)`. A group with a share
+/// outcome has no representative and is not resolved (step 4a, resolving
+/// anyway, is V1d-3).
+#[allow(clippy::too_many_arguments)]
+async fn resolve<P: Plugin>(
+    p: &P,
+    ctx: &Ctx,
+    project: &Project<P::Target>,
+    states: &[UseState],
+    parsed: &[Option<P::Parsed>],
+    groups: &[GroupPlan],
+    files: &dyn ProjectFiles,
+    sem: &Semaphore,
+) -> Vec<(usize, Plan)> {
+    let reps = groups.iter().enumerate();
+    let futures: Vec<_> = reps
+        .filter_map(|(g, plan)| Some((g, plan.rep?)))
+        .map(|(g, rep)| async move {
+            let _permit = sem.acquire().await.expect("semaphore is never closed");
+            let u = &project.uses[rep];
+            let Some((x, d)) = parsed[rep].as_ref().zip(states[rep].decision.as_ref()) else {
+                let why = Skip::new(ReasonClass::Error, "internal: the use is not decided");
+                return (g, Plan::unresolved(why));
+            };
+            (g, p.resolve_use(ctx, u, x, d, recorded_tag(u, files)).await)
+        })
+        .collect();
+    join_all(futures).await
+}
+
+/// The tag a use records at the site of its version part, not at the use
+/// (T26 L2; D355): the composed tail leaf, when it is a literal, with the
+/// comment after its scalar (the pinned definition's, or the use's own
+/// token). A computed or missing tail records none; neither does a flow
+/// include, whose comment follows `}` and not the token (§J).
+fn recorded_tag<'f, T>(u: &Use<T>, files: &'f dyn ProjectFiles) -> Option<&'f str> {
+    let Leaf::Literal { at, .. } = u.value.as_ref().ok()?.tail()? else {
+        return None;
+    };
+    let text = files.file(at.file)?.text.as_deref().ok()?;
+    at.recorded_tag(text)
+}
+
+/// Drives `a` and `b` together on the current task until both are done
+/// (the crate's own `join_all` pattern; no new dependency).
+async fn both<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
+    let (mut a, mut b) = (pin!(a), pin!(b));
+    let (mut ra, mut rb) = (None, None);
+    poll_fn(|cx| {
+        if ra.is_none()
+            && let Poll::Ready(v) = a.as_mut().poll(cx)
+        {
+            ra = Some(v);
+        }
+        if rb.is_none()
+            && let Poll::Ready(v) = b.as_mut().poll(cx)
+        {
+            rb = Some(v);
+        }
+        if ra.is_some() && rb.is_some() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    (
+        ra.expect("a completed future has a result"),
+        rb.expect("a completed future has a result"),
+    )
 }
 
 /// The L10 re-evaluation (D404): the model again with `env`. Takes the
@@ -483,9 +564,10 @@ mod tests {
 /// (V1d2b.T3, T6).
 #[cfg(test)]
 mod driver {
-    use super::fake::{FakeModel, FakeTarget, Model, sel};
+    use super::fake::{FakeModel, FakeTarget, Model, computed, sel, var};
     use super::*;
     use crate::files::MemFiles;
+    use crate::origin::Part;
     use crate::run::{ResolverEnv, UpdatePolicy};
     use std::sync::atomic::Ordering;
 
@@ -629,5 +711,306 @@ mod driver {
         assert_eq!(*fake.live_at_entry.lock().unwrap(), [0, 0]);
         assert_eq!(fake.live.load(Ordering::SeqCst), 1);
         assert_eq!(second.uses.len(), 1);
+    }
+
+    /// The sha a pinned component or include records.
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// `n` uses of `$IMG` (defined as `reg.example.com/app:1`), one per
+    /// `image: $IMG` line of the text `shared_text(n)`.
+    fn shared_text(n: usize) -> String {
+        let jobs = "j:\n  image: $IMG\n".repeat(n);
+        format!("variables:\n  IMG: reg.example.com/app:1\n{jobs}")
+    }
+
+    fn shared(files: &MemFiles, n: usize) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        let def_at = m.site("ci.yml", "reg.example.com/app:1");
+        let lit = m.lit(&def_at);
+        let d = m.def("IMG", def_at, "global");
+        for k in 0..n {
+            let at = m.site_nth("ci.yml", "$IMG", k);
+            m.use_ok("image", at, "job", vec![var(d, vec![lit.clone()])]);
+        }
+        m.build()
+    }
+
+    /// Row 19 (D389): five uses of one definition are one group, resolved
+    /// once through its representative, the first use.
+    #[tokio::test]
+    async fn one_resolve_per_group() {
+        let files = MemFiles::new().run("ci.yml", &shared_text(5));
+        let fake = FakeModel::new(vec![shared(&files, 5)]);
+        run(&fake, &files, 4).await.expect("a pass");
+        assert_eq!(fake.calls.get().resolve_use, 1);
+        let asked = fake.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].0, 0);
+        // The plugin parsed each use once (step 3) and the pass no more.
+        assert_eq!(fake.calls.get().parse_use, 5);
+    }
+
+    /// VD63: the plugin is asked for the host the representative's
+    /// `location` names.
+    #[tokio::test]
+    async fn vd63_request_host_is_location() {
+        let files = MemFiles::new().run("ci.yml", &shared_text(2));
+        let fake = FakeModel::new(vec![shared(&files, 2)]);
+        run(&fake, &files, 4).await.expect("a pass");
+        let (_, _, asked) = fake.asked.lock().unwrap()[0].clone();
+        let parsed = fake.parse_use(
+            &shared(&files, 2).uses[0],
+            "reg.example.com/app:1",
+            &ProjectEnv::default(),
+        );
+        let location = fake.location(&parsed.unwrap()).expect("a location");
+        assert_eq!(asked.host, "reg.example.com");
+        assert_eq!(asked, location);
+    }
+
+    /// A plugin that records the decision `resolve_use` gets.
+    struct Spy {
+        inner: FakeModel,
+        asked: std::sync::Mutex<Vec<(usize, crate::policy::Decision)>>,
+    }
+
+    impl crate::plugin::PluginMeta for Spy {
+        fn id(&self) -> &'static str {
+            self.inner.id()
+        }
+        fn kinds(&self) -> &'static [crate::plugin::KindSpec] {
+            self.inner.kinds()
+        }
+    }
+
+    impl Plugin for Spy {
+        type Target = FakeTarget;
+        type Parsed = super::fake::FakeParsed;
+        fn scan(
+            &self,
+            path: &Path,
+            text: &str,
+            on: &crate::plugin::KindSet,
+        ) -> Result<Vec<FakeTarget>, ScanError> {
+            self.inner.scan(path, text, on)
+        }
+        fn target_start(&self, t: &FakeTarget) -> Option<usize> {
+            self.inner.target_start(t)
+        }
+        async fn resolve(
+            &self,
+            ctx: &Ctx,
+            src: &crate::plugin::Source<'_>,
+            t: &FakeTarget,
+        ) -> Finding {
+            self.inner.resolve(ctx, src, t).await
+        }
+        fn project(
+            &self,
+            files: &dyn ProjectFiles,
+            env: &ProjectEnv,
+            sel: &Selection,
+        ) -> Option<Project<FakeTarget>> {
+            self.inner.project(files, env, sel)
+        }
+        fn parse_use(
+            &self,
+            u: &Use<FakeTarget>,
+            text: &str,
+            env: &ProjectEnv,
+        ) -> Result<Self::Parsed, crate::report::Skip> {
+            self.inner.parse_use(u, text, env)
+        }
+        fn location(&self, p: &Self::Parsed) -> Option<crate::policy::Location> {
+            self.inner.location(p)
+        }
+        async fn resolve_use(
+            &self,
+            ctx: &Ctx,
+            u: &Use<FakeTarget>,
+            p: &Self::Parsed,
+            d: &crate::policy::Decision,
+            recorded: Option<&str>,
+        ) -> Plan {
+            self.asked.lock().unwrap().push((u.target.index, d.clone()));
+            self.inner.resolve_use(ctx, u, p, d, recorded).await
+        }
+    }
+
+    /// D389: the plugin gets the decision made for the representative with
+    /// its group's class (a rule for `variable` sets `min-age-days`).
+    #[tokio::test]
+    async fn resolve_gets_representative_decision() {
+        use crate::policy::{BaseSettings, Policy, Rule, Settings, Style, Trust, Where};
+        let files = MemFiles::new().run("ci.yml", &shared_text(3));
+        let spy = Spy {
+            inner: FakeModel::new(vec![shared(&files, 3)]),
+            asked: Default::default(),
+        };
+        let rule = Rule {
+            what: None,
+            where_: Some(Where::Variable),
+            whose: None,
+            set: Settings {
+                min_age_days: Some(7),
+                ..Settings::NONE
+            },
+            key: (0, 0, 0, 0),
+            label: "pin.rules[0] in repo".into(),
+        };
+        let base = BaseSettings {
+            style: Style::Digest,
+            update: UpdatePolicy::for_tests(),
+        };
+        let policy = Policy::new(base, vec![rule], std::sync::Arc::new(Trust::default()));
+        let ctx = ctx().with_policy(policy);
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let i = PassIn {
+            files: &files,
+            env: &env,
+            sel: &sel,
+            concurrency: 4,
+        };
+        plan(&spy, &ctx, i).await.expect("a pass");
+        let asked = spy.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].0, 0);
+        let want = ctx.decide("fake", "image", Where::Variable, None).await;
+        assert_eq!(want.update.min_age_days, 7);
+        assert_eq!(asked[0].1, want);
+    }
+
+    /// VD15: the groups and the per-file targets share one bound: three
+    /// groups and six targets with concurrency 2 → at most 2 in flight.
+    #[tokio::test]
+    async fn groups_and_targets_share_the_bound() {
+        let defs =
+            "variables:\n  A: r.example.com/a:1\n  B: r.example.com/b:1\n  C: r.example.com/c:1\n";
+        let jobs = "j:\n  image: $A\n  image: $B\n  image: $C\n";
+        let files = MemFiles::new()
+            .run("ci.yml", &format!("{defs}{jobs}"))
+            .run("b.yml", &images(6));
+        let mut m = Model::over(&files);
+        for (name, token, var_token) in [
+            ("A", "r.example.com/a:1", "$A"),
+            ("B", "r.example.com/b:1", "$B"),
+            ("C", "r.example.com/c:1", "$C"),
+        ] {
+            let def_at = m.site("ci.yml", token);
+            let lit = m.lit(&def_at);
+            let d = m.def(name, def_at, "global");
+            let at = m.site("ci.yml", var_token);
+            m.use_ok("image", at, "job", vec![var(d, vec![lit])]);
+        }
+        let fake = FakeModel::new(vec![m.build()]);
+        run(&fake, &files, 2).await.expect("a pass");
+        let calls = fake.calls.get();
+        assert_eq!((calls.resolve_use, calls.resolve), (3, 6));
+        assert_eq!(fake.max_in_flight(), 2);
+    }
+
+    /// A group with a share outcome is not resolved (row 57; step 4a,
+    /// resolving anyway, is V1d-3).
+    #[tokio::test]
+    async fn group_with_outcome_not_resolved() {
+        let files = MemFiles::new().run("ci.yml", &shared_text(2));
+        let mut p = shared(&files, 2);
+        p.defs[0].frozen = Some(crate::report::Skip::new(
+            crate::report::ReasonClass::UnknownValue,
+            "$IMG is set at run time",
+        ));
+        let fake = FakeModel::new(vec![p]);
+        run(&fake, &files, 4).await.expect("a pass");
+        assert_eq!(fake.calls.get().resolve_use, 0);
+    }
+
+    /// The recorded tag is read at the site of the version part (T26 L2):
+    /// the pinned definition's, not the use's.
+    #[tokio::test]
+    async fn recorded_tag_read_at_sha_site() {
+        let host = "h.example.com/g/p/c";
+        // `component: $C  # v2` with `C: "<host>@<sha>"  # v1`.
+        let text =
+            format!("variables:\n  C: \"{host}@{SHA}\"  # v1\njob:\n  component: $C  # v2\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut m = Model::over(&files);
+        let def_at = m.site("ci.yml", &format!("\"{host}@{SHA}\""));
+        let lit = m.lit(&def_at);
+        let d = m.def("C", def_at, "global");
+        let at = m.site("ci.yml", "$C");
+        m.use_ok("component", at, "job", vec![var(d, vec![lit])]);
+        let fake = FakeModel::new(vec![m.build()]);
+        run(&fake, &files, 4).await.expect("a pass");
+        assert_eq!(fake.asked.lock().unwrap()[0].1.as_deref(), Some("v1"));
+
+        // `component: <host>@$V  # v2` with `V: <sha>  # v1`.
+        let text = format!("variables:\n  V: {SHA}  # v1\njob:\n  component: {host}@$V  # v2\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut m = Model::over(&files);
+        let def_at = m.site("ci.yml", SHA);
+        let lit = m.lit(&def_at);
+        let d = m.def("V", def_at, "global");
+        let token = format!("{host}@$V");
+        let at = m.site("ci.yml", &token);
+        let head = Part::Literal {
+            at: at.clone(),
+            range: 0..host.len() + 1,
+            text: format!("{host}@"),
+        };
+        m.use_ok("component", at, "job", vec![head, var(d, vec![lit])]);
+        let fake = FakeModel::new(vec![m.build()]);
+        run(&fake, &files, 4).await.expect("a pass");
+        assert_eq!(fake.asked.lock().unwrap()[0].1.as_deref(), Some("v1"));
+    }
+
+    /// The recorded tag of use `n` of `text`'s only model `p`.
+    fn recorded(files: &MemFiles, p: &Project<FakeTarget>, n: usize) -> Option<String> {
+        recorded_tag(&p.uses[n], files).map(str::to_string)
+    }
+
+    /// Guard: a literal tail at the use's own site reads the use's comment.
+    #[test]
+    fn recorded_tag_at_use_site() {
+        let text = format!("job:\n  component: h.example.com/g/p/c@{SHA}  # v1\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut m = Model::over(&files);
+        let at = m.site("ci.yml", &format!("h.example.com/g/p/c@{SHA}"));
+        let lit = m.lit(&at);
+        m.use_ok("component", at, "job", vec![lit]);
+        assert_eq!(recorded(&files, &m.build(), 0).as_deref(), Some("v1"));
+    }
+
+    /// Guard: a computed tail has no site of its own: no recorded tag.
+    #[test]
+    fn computed_tail_passes_no_recorded_tag() {
+        let text = "job:\n  component: h.example.com/g/p/c@$CI_COMMIT_SHA  # v1\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let mut m = Model::over(&files);
+        let at = m.site("ci.yml", "h.example.com/g/p/c@$CI_COMMIT_SHA");
+        let head = Part::Literal {
+            at: at.clone(),
+            range: 0..21,
+            text: "h.example.com/g/p/c@".into(),
+        };
+        m.use_ok(
+            "component",
+            at,
+            "job",
+            vec![head, computed("CI_COMMIT_SHA", SHA)],
+        );
+        assert_eq!(recorded(&files, &m.build(), 0), None);
+    }
+
+    /// Guard (D355 shape; §J): the comment of a flow-style include follows
+    /// `}`, not the `ref` token: no recorded tag.
+    #[test]
+    fn flow_include_comment_is_not_the_recorded_tag() {
+        let text = format!("include: [{{project: g/p, ref: {SHA}}}]  # v1\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut m = Model::over(&files);
+        let at = m.site("ci.yml", SHA);
+        let lit = m.lit(&at);
+        m.use_ok("include", at, "include", vec![lit]);
+        assert_eq!(recorded(&files, &m.build(), 0), None);
     }
 }
