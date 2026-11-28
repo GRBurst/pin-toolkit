@@ -396,13 +396,13 @@ pub(super) fn alias_reads(m: &FileModel, out: &mut HashMap<(FileId, usize), Stri
                 *at = span.start.min(*at);
             }
         });
-        let anchors = anchor_nodes(root);
+        // H2 (T22): first alias first, so a nested anchor's walk is its own.
+        let mut aliases: Vec<_> = aliases.into_iter().collect();
+        aliases.sort_by_key(|(_, at)| *at);
+        let mut deep = Deep::new(root);
         for ((anchor, open), at) in aliases {
-            let Some(&target) = anchors.get(&anchor) else {
-                continue;
-            };
-            let mut path = open.unwrap_or(vec![Seg::Item]);
-            visit(target, &mut path, false, &mut |t, path| {
+            let path = open.unwrap_or(vec![Seg::Item]);
+            deep.enter(anchor, &path, &mut |t, path| {
                 #[cfg(test)]
                 steps::tick();
                 if let Tree::Scalar(s) = t
@@ -434,7 +434,8 @@ pub(super) fn reference_reads<'a>(cfg: &'a Map, models: &'a [Rc<FileModel>]) -> 
     let mut tags = Vec::new();
     for m in models {
         for root in m.docs.iter().filter_map(|d| d.root.as_ref()) {
-            visit(root, &mut Vec::new(), false, &mut |t, path| {
+            // H2 (T22): also at the paths aliases copy a tag to.
+            Deep::new(root).visit(root, &mut Vec::new(), &mut |t, path| {
                 if let Tree::Tagged {
                     tag, args, span, ..
                 } = t
@@ -563,6 +564,48 @@ fn anchor_nodes(root: &Tree) -> HashMap<usize, &Tree> {
         }
     }
     anchors
+}
+
+/// H2 (T22): `visit` through aliases, each anchor's node walked at most once
+/// per kind of path (`open`), so an alias bomb stays linear.
+struct Deep<'t> {
+    /// Each anchor's node, as `Doc::anchored` finds it (pre-order, first).
+    anchors: HashMap<usize, &'t Tree>,
+    /// The `(anchor, open path)` walks entered.
+    seen: HashSet<(usize, Option<Vec<Seg<'t>>>)>,
+}
+
+impl<'t> Deep<'t> {
+    fn new(root: &'t Tree) -> Self {
+        let (anchors, seen) = (anchor_nodes(root), HashSet::new());
+        Self { anchors, seen }
+    }
+
+    /// `f` on every leaf of `t` but an alias, which continues into its
+    /// anchor's node at the alias's path (`enter`).
+    fn visit(
+        &mut self,
+        t: &'t Tree,
+        path: &mut Vec<Seg<'t>>,
+        f: &mut dyn FnMut(&'t Tree, &[Seg<'t>]),
+    ) {
+        visit(t, path, false, &mut |t, path| match t {
+            Tree::Alias { anchor, .. } => self.enter(*anchor, path, f),
+            _ => f(t, path),
+        });
+    }
+
+    /// `visit` of `anchor`'s node at `path`, unless a walk of its kind ran.
+    fn enter(&mut self, anchor: usize, path: &[Seg<'t>], f: &mut dyn FnMut(&'t Tree, &[Seg<'t>])) {
+        let Some(&target) = self.anchors.get(&anchor) else {
+            return;
+        };
+        if self.seen.insert((anchor, open(path))) {
+            #[cfg(test)]
+            steps::tick();
+            self.visit(target, &mut path.to_vec(), f);
+        }
+    }
 }
 
 /// `f` on every leaf of `t` with its path; a merge key (`<<`, D299) adds no

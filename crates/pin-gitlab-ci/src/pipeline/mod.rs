@@ -1967,10 +1967,11 @@ mod tests {
         for p in 0..pipelines {
             files = files.run(&format!("p{p}.yml"), "include: f.yml\n");
         }
-        // Measured: 1 320 200 steps, 1 320 100 of them without the R-4
-        // records (building 1000 pipelines); one pass per read and definition
-        // pair is far above.
-        value::steps::budget(14 * (pipelines * aliases + aliases));
+        // Measured: 1 520 400 steps: 1 320 200 before H2 (T22), 1 320 100 of
+        // them without the R-4 records (building 1000 pipelines); H2's
+        // `!reference` scan enters each alias once per build of a pipeline
+        // (two each). One pass per read and definition pair is far above.
+        value::steps::budget(16 * (pipelines * aliases + aliases));
         let p = evaluate(&files, &Inputs::default()).project;
         assert_eq!(p.occurrences.len(), aliases);
     }
@@ -2188,5 +2189,84 @@ mod tests {
         let files = r3_files("", "x: {script: [x]}\n", over, true);
         let c = use_in(&files, "job").expect("own tail resolves");
         assert_eq!(c.text(), "reg.example.com/app:2.0-alpine");
+    }
+
+    /// H2 (T22, G3): a `!reference` inside an anchored node reads `a`'s image
+    /// at the path the alias copies it to, outside a use position.
+    #[test]
+    fn reference_in_aliased_anchor_blocks() {
+        let text = "variables: {REG: r1.example.com}\n\
+            a: {image: \"$REG/app:1.0\"}\n\
+            .x: &x {image: !reference [a, image]}\n\
+            b: {variables: *x, script: [docker pull $image]}\n";
+        let files = MemFiles::new().run(MAIN, text);
+        let f = use_in(&files, "a").expect_err("a's use is blocked");
+        let why = "the reference is also read through !reference at .gitlab-ci.yml:3";
+        assert_eq!(f.reason.text, why);
+        assert_none_pinned(&shared(&files, "REG"));
+    }
+
+    /// H2 (T22): `*i` nested in `&x`, copied by `*x` (plain, through `<<` and
+    /// into a matrix) outside a use position; the reason names the outer alias.
+    #[test]
+    fn nested_alias_of_use_site_blocks() {
+        let head = "variables: {REG: r1.example.com}\na: {image: &i \"$REG/app:1.0\"}\n";
+        let twins = [
+            (
+                ".x: &x {image: *i}",
+                "b: {variables: *x, script: [docker pull $image]}",
+            ),
+            (
+                ".x: &x {image: *i}",
+                "b: {variables: {<<: *x}, script: [docker pull $image]}",
+            ),
+            (
+                ".x: &x {services: [*i]}",
+                "b: {parallel: {matrix: [*x]}, script: [docker pull $services]}",
+            ),
+        ];
+        for (x, b) in twins {
+            let files = MemFiles::new().run(MAIN, &format!("{head}{x}\n{b}\n"));
+            let f = use_in(&files, "a").expect_err(b);
+            let why = "the reference is also read through an alias at .gitlab-ci.yml:4";
+            assert_eq!(f.reason.text, why, "{b}");
+            assert_none_pinned(&shared(&files, "REG"));
+        }
+    }
+
+    /// H2 (T22) guard: a nested alias that lands at a use position is a use.
+    #[test]
+    fn nested_alias_at_use_position_marks_nothing() {
+        let text = "variables: {REG: r1.example.com}\n\
+            a: {image: &i \"$REG/app:1.0\"}\n\
+            .x: &x {image: *i}\n\
+            c: {<<: *x, script: [x]}\n";
+        assert!(use_in(&MemFiles::new().run(MAIN, text), "a").is_ok());
+    }
+
+    #[test]
+    fn nested_alias_scan_budget() {
+        // H2 (T22): 25 levels of `.lk: &lk [*l(k-1), *l(k-1)]` above `&x`;
+        // each anchored node is walked once per kind of path, not per route.
+        let levels = 25;
+        let mut text = String::from("a: {image: &i reg.example.com/app:1.0}\n.x: &x {image: *i}\n");
+        text += ".l0: &l0 [*x, *x]\n";
+        for k in 1..levels {
+            text += &format!(".l{k}: &l{k} [*l{}, *l{}]\n", k - 1, k - 1);
+        }
+        text += &format!("b: {{script: *l{}}}\n", levels - 1);
+        let files = MemFiles::new().run(MAIN, &text);
+        let m = Loader::new(&files).load(MAIN).expect("loads");
+        let nodes = 3 * levels + 8;
+        value::steps::budget(8 * nodes);
+        let mut also = HashMap::new();
+        occur::alias_reads(&m, &mut also);
+        assert_eq!(also.len(), 1);
+        let Some(Value::Map(config)) = &m.config else {
+            panic!("no config")
+        };
+        let (cfg, _) = resolve_reached(config);
+        value::steps::budget(8 * nodes);
+        occur::reference_reads(&cfg, &[m]);
     }
 }
