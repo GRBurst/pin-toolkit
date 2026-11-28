@@ -90,7 +90,7 @@ impl<'f> Loader<'f> {
         let text = file.text.clone().map_err(LoadError::Read)?;
         // M2 (T43): parsed only when the budget holds the worst case, a node
         // per two bytes (GitLab reads at most 2 MB per file).
-        if !budget::reserve(budget::NODE_UNITS * text.len() / 2) {
+        if !budget::reserve(budget::node_units() * text.len() / 2) {
             return Err(LoadError::Read(budget::OVER.into()));
         }
         let docs = pin_core::yaml::tree(&text).map_err(|e| LoadError::Parse(e.msg))?;

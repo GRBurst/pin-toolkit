@@ -202,7 +202,7 @@ impl Vars {
     }
 
     pub(crate) fn insert(&mut self, name: String, binding: Binding) {
-        budget::spend(budget::units(name.len()));
+        budget::spend(budget::key_units(name.len()));
         self.own.insert(name, binding);
     }
 
@@ -671,13 +671,18 @@ pub(crate) fn job_scope(
         Inherit::Only(names) => Some(names),
     };
     // M2 (T43): every job copies its list of kept names.
-    budget::spend(keep.iter().flatten().map(|k| budget::units(k.len())).sum());
+    budget::spend(
+        keep.iter()
+            .flatten()
+            .map(|k| budget::key_units(k.len()))
+            .sum(),
+    );
     let kept = |k: &String| keep.as_ref().is_none_or(|keep| keep.contains(k));
     // Test-only: each fallback a job copies from the global scope is one step (L2).
     let fallback = (global.fallback.iter().filter(|(k, _)| kept(k))).map(|(k, id)| {
         #[cfg(test)]
         steps::tick();
-        budget::spend(budget::units(k.len()));
+        budget::spend(budget::key_units(k.len()));
         (k.clone(), *id)
     });
     let mut scope = Scope {

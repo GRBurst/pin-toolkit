@@ -62,7 +62,7 @@ impl Clone for Map {
         budget::spend(
             self.entries
                 .iter()
-                .map(|(k, _)| budget::units(k.len()))
+                .map(|(k, _)| budget::key_units(k.len()))
                 .sum(),
         );
         let (entries, index) = (self.entries.clone(), self.index.clone());
@@ -81,7 +81,7 @@ impl Map {
     pub(crate) fn insert(&mut self, key: String, value: Value) {
         #[cfg(test)]
         steps::probe();
-        budget::spend(budget::units(key.len()));
+        budget::spend(budget::key_units(key.len()));
         match self.index.get(&key) {
             Some(&i) => self.entries[i].1 = value,
             None => {
@@ -263,7 +263,7 @@ impl Ctx<'_> {
     }
 
     fn value(&mut self, t: &Tree) -> Value {
-        budget::spend(budget::NODE_UNITS);
+        budget::spend(budget::node_units());
         match t {
             Tree::Scalar(s) => {
                 let comment_ok = self.comment_ok(s.line);

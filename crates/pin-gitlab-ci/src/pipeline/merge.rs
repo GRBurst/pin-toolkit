@@ -280,7 +280,7 @@ fn overridden(
     if key == "extends" || reference(base) || items {
         out.opaque.get_or_insert_with(|| rel.to_owned());
     }
-    if budget::spend(1) {
+    if budget::spend(budget::copy_units(0)) {
         if let Value::Scalar(o) = over {
             out.replaced.insert((o.site.file, o.site.span.start));
         }

@@ -220,7 +220,7 @@ fn started_by(built: &Built, computed: &Computed, files: &dyn ProjectFiles) -> S
                     #[cfg(test)]
                     value::steps::tick();
                     // M2 (T43): one unit per name a trigger job forwards.
-                    if !budget::spend(1) {
+                    if !budget::spend(budget::key_units(0)) {
                         return out;
                     }
                     names.insert(var.clone());
@@ -476,15 +476,15 @@ fn spend_last(project: &Project<Target>) {
             f.as_seen.as_ref().map_or(&[][..], |c| &c.parts[..]),
         ),
     };
-    budget::spend(budget::units(u.context.len() + text) + part_units(parts));
+    budget::spend(budget::copy_units(u.context.len() + text) + part_units(parts));
 }
 
 /// The units of a use's parts, each by the text it copies (M2, T43).
 fn part_units(parts: &[Part]) -> usize {
     let units = |p: &Part| match p {
-        Part::Literal { text, .. } => budget::units(text.len()),
-        Part::Computed { value, .. } => budget::units(value.len()),
-        Part::Var { parts, .. } => 1 + part_units(parts),
+        Part::Literal { text, .. } => budget::copy_units(text.len()),
+        Part::Computed { value, .. } => budget::copy_units(value.len()),
+        Part::Var { parts, .. } => budget::copy_units(0) + part_units(parts),
     };
     parts.iter().map(units).sum()
 }

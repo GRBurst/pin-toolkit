@@ -1,6 +1,7 @@
 //! The work budget of one project evaluation (T43 M2, D366 amended): the map
 //! entries built or copied, the scope bindings and the uses all spend units by
-//! the text they copy ([`units`]), at most [`MAX_UNITS`]. Past it the loops stop and `evaluate` fails safe:
+//! the text they copy ([`key_units`], [`copy_units`]), at most [`MAX_UNITS`]. Past
+//! it the loops stop and `evaluate` fails safe:
 //! every use is skipped with [`OVER`] and every definition is blocked.
 //!
 //! The meter is per thread and lives as long as its [`Meter`]: map entries are
@@ -17,7 +18,7 @@ pub(crate) const MAX_UNITS: usize = 2_500_000;
 
 /// The units of one parsed node: the file's tree and the value built from it
 /// keep about 700 bytes per node for the whole evaluation.
-pub(crate) const NODE_UNITS: usize = 4;
+const NODE_UNITS: usize = 4;
 
 /// The listing entries a glob tests in the time of one unit (M-1, T45).
 pub(crate) const ENTRIES_PER_UNIT: usize = 8;
@@ -25,11 +26,31 @@ pub(crate) const ENTRIES_PER_UNIT: usize = 8;
 /// The text bytes one unit stands for, beyond its entry.
 const BYTES_PER_UNIT: usize = 64;
 
-/// The units of an entry that copies `bytes` of file text (a key, a name, a
-/// composed value): one, plus one per [`BYTES_PER_UNIT`], so a long text
-/// cannot multiply the memory one unit stands for.
-pub(crate) fn units(bytes: usize) -> usize {
+// The charge points (V1d2a.T23b, D387): every unit the model spends comes from
+// one of these four, so the weights live in this file and nowhere else.
+
+/// The units of one parsed node.
+pub(crate) fn node_units() -> usize {
+    NODE_UNITS
+}
+
+/// The units of a map key or a name that an entry copies (`bytes` long): one,
+/// plus one per [`BYTES_PER_UNIT`], so a long key cannot multiply the memory
+/// one unit stands for.
+pub(crate) fn key_units(bytes: usize) -> usize {
     1 + bytes / BYTES_PER_UNIT
+}
+
+/// The units of a text a record copies (a composed value, a reason, a
+/// context): the same weight as a key, with its own name.
+pub(crate) fn copy_units(bytes: usize) -> usize {
+    1 + bytes / BYTES_PER_UNIT
+}
+
+/// The units of one recorded occurrence, beyond the text it copies: none while
+/// the occurrence scan is bounded by its steps (`MAX_OCC_STEPS`) alone.
+pub(crate) fn occ_units() -> usize {
+    0
 }
 
 /// The reason of every use once the budget is exceeded.

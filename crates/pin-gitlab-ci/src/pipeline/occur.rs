@@ -115,7 +115,7 @@ impl Scan {
         let key = (def, at.file, at.span.start, what.to_string());
         if self.seen.insert(key) {
             // M2 (T43): the occurrence and its key each keep `what`.
-            budget::spend(2 * budget::units(what.len()));
+            budget::spend(budget::occ_units() + 2 * budget::copy_units(what.len()));
             let (at, what) = (at.clone(), what.to_string());
             self.occ.push(Occurrence { def, at, what });
         }
@@ -149,7 +149,7 @@ impl Scan {
     fn reach(&mut self, at: &Site, what: &'static str) {
         let key = (at.file, at.span.start);
         if let std::collections::btree_map::Entry::Vacant(e) = self.indirect.entry(key) {
-            budget::spend(1);
+            budget::spend(budget::copy_units(0));
             e.insert((at.clone(), what));
         }
     }
@@ -164,7 +164,7 @@ impl Scan {
         });
         for f in bound.chain(scope.fallback.values().copied()) {
             // M2 (T43): each binding visited spends a unit, plain ones too.
-            if !budget::spend(1) {
+            if !budget::spend(budget::key_units(0)) {
                 self.cut = true;
                 return;
             }
@@ -799,7 +799,7 @@ impl<'a> Unmatched<'a> {
             _ => u.at.file,
         };
         if self.rels.get(&tail) != Some(&rel) {
-            budget::spend(budget::units(why.len()));
+            budget::spend(budget::copy_units(why.len()));
             out.failed.push(((u.at.file, u.at.span.start), why));
         }
     }
@@ -948,7 +948,7 @@ impl<'a> Unmatched<'a> {
                 };
                 if let Some(at) = self.outer((&maps, replaced), name, sc, defs, out) {
                     let what = format!("not overridden when {rel} does not match");
-                    budget::spend(2 * budget::units(what.len()));
+                    budget::spend(2 * budget::copy_units(what.len()));
                     out.later.push((at, name.into(), u.at.clone(), what));
                 }
             }
