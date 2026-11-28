@@ -341,7 +341,8 @@ impl<'a> Lists<'a> {
     fn entry(&self, pos: Pos, key: &str, child: &Value) -> Option<Pos> {
         let target = matches!(child, Value::Scalar(s) if self.targets.contains(&Rc::as_ptr(s)));
         match (pos, key) {
-            (Pos::Image, "name") | (Pos::Include, "inputs") => None,
+            (Pos::Image, "name") => Some(Pos::Image),
+            (Pos::Include, "inputs") => None,
             (Pos::Include, "component" | "project" | "ref") if target => None,
             _ => Some(Pos::Plain),
         }
@@ -367,6 +368,16 @@ impl<'a> Lists<'a> {
                             what: Ref::Def(d),
                             at,
                         });
+                    }
+                } else if pos == Pos::Image && !s.value.contains('$') {
+                    // H1 (checkpoint 2b): a literal an alias or `!reference`
+                    // puts at an image position is no use (`job_targets`
+                    // needs a `$`), yet it reads the definition whose value
+                    // it is: an occurrence, so no group writes there.
+                    if s.aliased {
+                        scan.reach(&s.site, "read through an alias");
+                    } else if self.reached.contains(&site) {
+                        scan.reach(&s.site, "read through !reference");
                     }
                 }
                 return Rc::new(acc.list);
@@ -2019,5 +2030,43 @@ mod tests {
         let mut out = Scan::default();
         s.scan(&mut out);
         assert!(out.occ.is_empty());
+    }
+
+    /// Checkpoint 2b H1: a literal an alias or `!reference` puts at an
+    /// image position (`image`, `image.name`, a `services` item) is no use
+    /// but reads the definition whose value it is; a `$` there is a use.
+    #[test]
+    fn occ_alias_literal_at_image_position() {
+        let settled = |text: &str| {
+            let s = setup(text);
+            let mut out = Scan::default();
+            s.scan(&mut out);
+            out.settle(&s.defs);
+            rows(s, &out)
+        };
+        let alias = "read through an alias";
+        for (image, at) in [
+            ("image: *i", 6),
+            ("image: {name: *i}", 6),
+            ("services: [*i]", 6),
+        ] {
+            let text = format!(
+                ".x:\n  img: &i reg.example.com/app:1.0\nvariables:\n  IMG: *i\na:\n  {image}\n"
+            );
+            assert_eq!(
+                settled(&text),
+                [row("IMG", 1, 1, alias)],
+                "{image} (job at {at})"
+            );
+        }
+        let reference =
+            "a:\n  image: reg.example.com/app:1.0\nvariables:\n  IMG: !reference [a, image]\n";
+        assert_eq!(
+            settled(reference),
+            [row("IMG", 1, 1, "read through !reference")]
+        );
+        // guard: with a `$` the alias is a use (its own reads), no occurrence.
+        let used = ".x:\n  img: &i $REG/app:1.0\nvariables:\n  IMG: *i\na:\n  image: *i\n";
+        assert_eq!(settled(used), []);
     }
 }

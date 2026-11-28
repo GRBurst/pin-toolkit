@@ -22,7 +22,7 @@ use crate::edit::Splice;
 use crate::files::ProjectFile;
 use crate::origin::{Exceeded, FileId, Leaf, Plan, Project, Use};
 use crate::plugin::{
-    Finding, Plugin, ProjectEnv, ProjectFiles, ScanError, Selection, Source, join_all,
+    Finding, KindSet, Plugin, ProjectEnv, ProjectFiles, ScanError, Selection, Source, join_all,
 };
 use crate::policy::{Decision, Location};
 use crate::report::{ReasonClass, Skip, Status, VarKeys};
@@ -226,13 +226,15 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
     let (states, parsed) = decide::uses(p, ctx, &project, &env, i.sel, i.files).await;
     let groups = decide::check(&project, &states, i.files);
     let sem = Semaphore::new(i.concurrency.max(1)); // VD15
-    let (per_file, plans) = both(
+    let ((per_file, reserved), plans) = both(
         per_file(p, ctx, &i, &project.claimed, &sem),
         resolve(p, ctx, &project, &states, &parsed, &groups, i.files, &sem),
     )
     .await;
     let routed = route::edits(&project, &groups, plans, i.files);
-    let mut m = merge::merge(per_file, routed, &groups, &project, &states, i.files);
+    let mut m = merge::merge(
+        per_file, &reserved, routed, &groups, &project, &states, i.files,
+    );
     merge::guard(&mut m, i.files);
     let drop_pins = |m: &mut Merged, failed: &BTreeSet<usize>| {
         merge::def_pins(m, &project, &states, &groups, failed)
@@ -329,24 +331,35 @@ fn rebuild<P: Plugin>(
     p.project(files, env, sel)
 }
 
+/// The starts of the targets a run file's per-file scan filtered out
+/// (`ignore`, a kind off), each with its drop text (`ignored`, `pinning off
+/// by <rule>`): still read as written, so no group may write there
+/// (checkpoint 2b H1b; `merge::edit_sites`).
+pub(crate) type Reserved = BTreeMap<FileId, Vec<(usize, String)>>;
+
 /// Step 5 for the targets the model did not claim (V §5.4 step 2, D373):
 /// every run file's selected targets, minus the ignored and the claimed,
 /// resolved one by one, at most `sem`'s permits in flight across all files
-/// (VD15). A file that does not scan is its own `Err`.
+/// (VD15). A file that does not scan is its own `Err`. Also the targets
+/// filtered out, by file ([`Reserved`]).
 async fn per_file<P: Plugin>(
     p: &P,
     ctx: &Ctx,
     i: &PassIn<'_>,
     claimed: &BTreeSet<(FileId, usize)>,
     sem: &Semaphore,
-) -> BTreeMap<FileId, Result<Vec<Planned>, ScanError>> {
+) -> (BTreeMap<FileId, Result<Vec<Planned>, ScanError>>, Reserved) {
     let mut out = BTreeMap::new();
+    let mut reserved = Reserved::new();
     let mut scanned = Vec::new();
     for f in i.files.run_files() {
-        match scan(p, f, i.sel, claimed) {
-            Ok(s) => {
+        match scan(p, ctx, f, i.sel, claimed) {
+            Ok((src, ts, filtered)) => {
                 out.insert(f.id, Ok(Vec::new()));
-                scanned.push((f.id, s));
+                if !filtered.is_empty() {
+                    reserved.insert(f.id, filtered);
+                }
+                scanned.push((f.id, (src, ts)));
             }
             Err(e) => {
                 out.insert(f.id, Err(e));
@@ -375,32 +388,55 @@ async fn per_file<P: Plugin>(
             rows.push(planned);
         }
     }
-    out
+    (out, reserved)
 }
 
-/// The targets of one run file that are planned per file, with the
-/// file's [`Source`]: scanned with the whole selection, without the ones
-/// `sel.ignore` matches and the ones the model claimed (D373).
+/// One run file's per-file scan: its [`Source`], the targets planned per
+/// file (scanned with the whole selection, without the ones `sel.ignore`
+/// matches and the ones the model claimed, D373), and the starts of the
+/// unclaimed targets filtered out by `ignore` or by a kind that is off,
+/// with their drop texts (H1b).
+#[allow(clippy::type_complexity)]
 fn scan<'f, P: Plugin>(
     p: &P,
+    ctx: &Ctx,
     f: &'f ProjectFile,
     sel: &Selection,
     claimed: &BTreeSet<(FileId, usize)>,
-) -> Result<(Source<'f>, Vec<P::Target>), ScanError> {
+) -> Result<(Source<'f>, Vec<P::Target>, Vec<(usize, String)>), ScanError> {
     let text = f.text.as_deref().map_err(|e| ScanError {
         line: None,
         msg: e.clone(),
     })?;
     let path = Path::new(&f.rel);
+    let unclaimed = |s: &usize| !claimed.contains(&(f.id, *s));
+    let mut filtered = Vec::new();
+    for kind in p.kinds().iter().filter(|k| !sel.kinds.contains(k.id)) {
+        let mut only = KindSet::default();
+        only.set(kind.id, true);
+        let only = Selection {
+            kinds: only,
+            ..sel.clone()
+        };
+        let why = match decide::kind_off(p, ctx, kind.id) {
+            Some(rule) => format!("pinning off by {rule}"),
+            None => format!("kind {} not selected", kind.id),
+        };
+        let off = p.scan_selected(path, text, &only).unwrap_or_default();
+        let starts = off.iter().filter_map(|t| p.target_start(t));
+        filtered.extend(starts.filter(unclaimed).map(|s| (s, why.clone())));
+    }
     let mut targets = p.scan_selected(path, text, sel)?;
     targets.retain(|t| {
         let ignored = p.ignore_key(t).is_some_and(|k| sel.ignore.matches(&k));
-        let claim = p
-            .target_start(t)
-            .is_some_and(|s| claimed.contains(&(f.id, s)));
+        let start = p.target_start(t);
+        let claim = start.is_some_and(|s| !unclaimed(&s));
+        if let Some(s) = start.filter(|_| ignored && !claim) {
+            filtered.push((s, "ignored".to_string()));
+        }
         !ignored && !claim
     });
-    Ok((Source::shown(path, &f.display, text), targets))
+    Ok((Source::shown(path, &f.display, text), targets, filtered))
 }
 
 /// The 0-based byte column of a target's token in its line (0 when the

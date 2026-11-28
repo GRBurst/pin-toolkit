@@ -100,7 +100,7 @@ fn dropped<P: Plugin>(
 /// The label of the rule that switches the kind off, `None` when the kind
 /// is not off in every cell (`Policy::kind_off`; the cell of the label is
 /// the first one: `literal`, own).
-fn kind_off<P: Plugin>(p: &P, ctx: &Ctx, kind: &str) -> Option<String> {
+pub(super) fn kind_off<P: Plugin>(p: &P, ctx: &Ctx, kind: &str) -> Option<String> {
     let policy = ctx.policy();
     if !policy.kind_off(p.id(), kind) {
         return None;

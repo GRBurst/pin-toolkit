@@ -12,7 +12,9 @@ use common::*;
 use pin_core::files::{MemFiles, ProjectFile};
 use pin_core::oci::{ImageRef, RegistryClient};
 use pin_core::origin::Project;
-use pin_core::plugin::{DynPlugin, KindSet, Plugin, ProjectEnv, ProjectFiles, Selection};
+use pin_core::plugin::{
+    DynPlugin, KindSet, Plugin, ProjectEnv, ProjectFiles, RefPatterns, Selection,
+};
 use pin_core::report::{Report, Row, Status};
 use pin_core::run::{
     Ctx, Repo, ResolverEnv, Route, RunOptions, UpdatePolicy, now_unix, run_project, run_project_in,
@@ -121,13 +123,25 @@ async fn run(
     update: bool,
     pass: bool,
 ) -> (Report, Vec<String>) {
-    let dir = scratch(test, files);
     let sel = Selection::from(KindSet::defaults(&KINDS));
+    run_sel(f, test, files, update, pass, &sel).await
+}
+
+/// [`run`] with the selection `sel`.
+async fn run_sel(
+    f: &Fakes,
+    test: &str,
+    files: &[(&str, &str)],
+    update: bool,
+    pass: bool,
+    sel: &Selection,
+) -> (Report, Vec<String>) {
+    let dir = scratch(test, files);
     let plugin: &dyn DynPlugin = &GitlabCi;
     let routes: Vec<Route> = (files.iter())
         .map(|(rel, _)| Route {
             plugin,
-            sel: &sel,
+            sel,
             path: dir.0.join(rel),
             display: rel.to_string(),
         })
@@ -438,4 +452,71 @@ async fn vd16_property_over_fixtures() {
         groups_edited >= 4,
         "the property saw {groups_edited} edited groups"
     );
+}
+
+/// Checkpoint 2b H1a: an anchored literal that job `a` reads as its image
+/// through an alias (no `$`: not a use, no per-file target) is `IMG`'s
+/// value, and `b` composes `IMG` into another artifact. The group must not
+/// write `b`'s digest where `a` reads `reg.example.com/app:1.0`.
+const H1A: &str = ".x:\n  img: &i reg.example.com/app:1.0\nvariables:\n  IMG: *i\na:\n  image: *i\nb:\n  image: other.example.com/mirror/$IMG\n";
+/// Checkpoint 2b H1b: the anchor is job `a`'s own image, a per-file target
+/// that the selection filters out (`ignore`).
+const H1B: &str = "a:\n  image: &i reg.example.com/app:1.0\nvariables:\n  IMG: *i\nb:\n  image: other.example.com/mirror/$IMG\n";
+/// H1b with the anchor at a `services` item (the `service` kind off).
+const H1B_SERVICE: &str = "a:\n  services:\n    - &i reg.example.com/app:1.0\nvariables:\n  IMG: *i\nb:\n  image: other.example.com/mirror/$IMG\n";
+/// H1b with `IMG` read through `!reference` (and `ignore`).
+const H1B_REFERENCE: &str = "a:\n  image: reg.example.com/app:1.0\nvariables:\n  IMG: !reference [a, image]\nb:\n  image: other.example.com/mirror/$IMG\n";
+
+/// The selection of every kind but `off`, ignoring `ignore`.
+fn sel_with(off: Option<&'static str>, ignore: &[&str]) -> Selection {
+    let mut kinds = KindSet::defaults(&KINDS);
+    if let Some(k) = off {
+        kinds.set(k, false);
+    }
+    let mut sel = Selection::from(kinds);
+    sel.ignore = RefPatterns::new(ignore.iter().map(|p| p.to_string()));
+    sel
+}
+
+/// The pass over `text` with `sel` writes nothing, and `IMG`'s group row
+/// at line `site` is `skipped` with a reason (never `pinned`).
+async fn group_refused(test: &str, text: &str, sel: &Selection, site: usize) {
+    let fakes = start_fakes().await;
+    let (report, texts) = run_sel(&fakes, test, &[(CI, text)], false, true, sel).await;
+    assert_eq!(texts, [text], "{test}: written: {report:?}");
+    let row = (report.results.iter()).find(|r| {
+        r.line == site && r.var.as_ref().and_then(|v| v.variable.as_deref()) == Some("IMG")
+    });
+    let row = row.unwrap_or_else(|| panic!("{test}: no IMG row at {site}: {report:?}"));
+    assert_eq!(row.status, Status::Skipped, "{test}: {row:?}");
+    assert!(row.reason.is_some(), "{test}: {row:?}");
+}
+
+/// H1a (default settings): `a`'s alias read is an occurrence of `IMG`
+/// (rule 2), so the group is refused.
+#[tokio::test]
+async fn h1a_alias_literal_reader_of_prefixed_use() {
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    group_refused("h1a", H1A, &sel, 2).await;
+}
+
+/// H1b: the ignored per-file target at the edit site is reserved.
+#[tokio::test]
+async fn h1b_anchored_literal_ignored_not_written() {
+    let sel = sel_with(None, &["reg.example.com/app:*"]);
+    group_refused("h1b-ignore", H1B, &sel, 2).await;
+}
+
+/// H1b: the deselected `service` target at the edit site is reserved.
+#[tokio::test]
+async fn h1b_anchored_literal_kind_off_not_written() {
+    let sel = sel_with(Some("service"), &[]);
+    group_refused("h1b-kind", H1B_SERVICE, &sel, 3).await;
+}
+
+/// H1b: `IMG` reads the ignored image through `!reference`.
+#[tokio::test]
+async fn h1b_reference_literal_ignored_not_written() {
+    let sel = sel_with(None, &["reg.example.com/app:*"]);
+    group_refused("h1b-ref", H1B_REFERENCE, &sel, 2).await;
 }

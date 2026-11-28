@@ -14,7 +14,7 @@ use crate::report::{ReasonClass, Skip, Status};
 use crate::run::{self, INVALID, OVERLAP, overlaps, unresolve};
 use crate::share::{NAME_MAX, Seen, TEXT_MAX, clip};
 
-use super::{GroupPlan, Merged, Planned, Routed, UseState};
+use super::{GroupPlan, Merged, Planned, Reserved, Routed, UseState};
 
 /// The row of a group with a splice in a context file (delta review L1).
 const OUTSIDE_RUN: &str = "internal: edit outside the run files";
@@ -27,8 +27,10 @@ const BLOCKED: &str = "internal: edit changes another reference";
 /// one splice set: no splice outside the run files, one edit per scalar,
 /// no per-file pin at a definition an unpinned use reads, then touching
 /// splices.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn merge<T>(
     per_file: BTreeMap<FileId, Result<Vec<Planned>, ScanError>>,
+    reserved: &Reserved,
     routed: Vec<Routed>,
     groups: &[GroupPlan],
     project: &Project<T>,
@@ -37,7 +39,7 @@ pub(crate) fn merge<T>(
 ) -> Merged {
     let mut m = Merged { routed, per_file };
     outside_run(&mut m, files);
-    edit_sites(&mut m, groups, files);
+    edit_sites(&mut m, reserved, groups, files);
     def_pins(&mut m, project, states, groups, &BTreeSet::new());
     touching(&mut m);
     m
@@ -61,10 +63,28 @@ fn outside_run(m: &mut Merged, files: &dyn ProjectFiles) {
 /// skipped by route or failed in the post-check: its row names why; delta
 /// review M1) or gives the scalar the same new token (T43 N1: one edit,
 /// the group's row); else it and the group are
-/// `unresolved (internal: overlapping edits)` (delta review H2).
-fn edit_sites(m: &mut Merged, groups: &[GroupPlan], files: &dyn ProjectFiles) {
+/// `unresolved (internal: overlapping edits)` (delta review H2). A target
+/// the per-file scan filtered out at the edit site (`reserved`: ignored,
+/// kind off) is read as written: the group writes nothing, `skipped` in
+/// D378's wording (checkpoint 2b H1b).
+fn edit_sites(m: &mut Merged, reserved: &Reserved, groups: &[GroupPlan], files: &dyn ProjectFiles) {
     for (g, plan) in groups.iter().enumerate() {
         let site = &plan.group.site;
+        let held =
+            (reserved.get(&site.file).into_iter().flatten()).find(|(s, _)| site.span.contains(s));
+        if let Some((_, drop)) = held {
+            let shown = files.file(site.file).map_or("", |f| f.display.as_str());
+            let (shown, line) = (clip(shown, TEXT_MAX), site.line + 1);
+            let text = format!("the reference is also used in {shown}:{line} ({drop})");
+            let why = Skip::new(ReasonClass::Shared, text);
+            for r in m
+                .routed
+                .iter_mut()
+                .filter(|r| r.group == g && !r.splices.is_empty())
+            {
+                stop_group(r, &why);
+            }
+        }
         let text = files.file(site.file).and_then(|f| f.text.as_deref().ok());
         let k = m
             .routed
@@ -179,6 +199,14 @@ fn in_file(r: &Routed, id: FileId) -> impl Iterator<Item = &Splice> {
 fn drop_group(r: &mut Routed, why: &Skip) {
     r.splices.clear();
     r.plan = Plan::unresolved(why.clone());
+    r.row = Some(why.clone());
+}
+
+/// A group that writes nothing for a policy reason: every splice dropped,
+/// `skipped (<why>)` as its plan and row.
+fn stop_group(r: &mut Routed, why: &Skip) {
+    r.splices.clear();
+    r.plan = Plan::skipped(why.clone());
     r.row = Some(why.clone());
 }
 
@@ -409,6 +437,7 @@ mod tests {
         let per_file = BTreeMap::from([(CI, Ok(rows))]);
         merge(
             per_file,
+            &Reserved::new(),
             r,
             groups,
             &Project::<FakeTarget>::default(),
@@ -474,6 +503,39 @@ mod tests {
         let m = run(&files, per_file, &[plan_at(at, vec![0])], vec![group]);
         assert_marked(&rows(&m)[0].finding, OVERLAP);
         assert_dropped(&m.routed[0], OVERLAP);
+        assert!(m.file_findings(CI).iter().all(|f| f.edits.is_empty()));
+    }
+
+    /// Checkpoint 2b H1b: the per-file target at the edit site was filtered
+    /// out (`ignore`, a kind off): no finding there, but it is read as
+    /// written, so the group writes nothing and its row is `skipped` in
+    /// D378's wording.
+    #[test]
+    fn reserved_edit_site_group_not_written() {
+        let files = MemFiles::new().run("ci.yml", ANCHORED);
+        let at = site(&files, "reg.example.com/app:1.0");
+        let group = routed(0, vec![Splice::insert(at.span.end, D2)]);
+        let reserved = Reserved::from([(CI, vec![(at.span.start, "ignored".to_string())])]);
+        let per_file = BTreeMap::from([(CI, Ok(vec![]))]);
+        let groups = [plan_at(at.clone(), vec![0])];
+        let project = Project::<FakeTarget>::default();
+        let m = merge(
+            per_file,
+            &reserved,
+            vec![group],
+            &groups,
+            &project,
+            &[],
+            &files,
+        );
+        let r = &m.routed[0];
+        assert!(r.splices.is_empty(), "{r:?}");
+        assert_eq!(r.plan.status, Status::Skipped);
+        let want = format!(
+            "the reference is also used in ci.yml:{} (ignored)",
+            at.line + 1
+        );
+        assert_eq!(r.row.as_ref().map(|s| s.text.as_str()), Some(want.as_str()));
         assert!(m.file_findings(CI).iter().all(|f| f.edits.is_empty()));
     }
 
@@ -646,6 +708,7 @@ mod tests {
         let per_file = BTreeMap::from([(CI, Ok(vec![pin(FAILED, &at, D1, Some("1.0"))]))]);
         let m = merge(
             per_file,
+            &Reserved::new(),
             vec![],
             &[],
             &project,
@@ -715,7 +778,15 @@ mod tests {
             },
         ];
         m.routed.clear();
-        let m = merge(m.per_file, m.routed, &groups, &project, &states, &files);
+        let m = merge(
+            m.per_file,
+            &Reserved::new(),
+            m.routed,
+            &groups,
+            &project,
+            &states,
+            &files,
+        );
         let why = "the reference is also used in job b (pinning off by pin.rules[0] in repo)";
         assert_skipped(&rows(&m)[0].finding, why);
     }
@@ -745,6 +816,7 @@ mod tests {
         let states = [UseState::default(), UseState::default()];
         let kept = merge(
             m.per_file.clone(),
+            &Reserved::new(),
             m.routed.clone(),
             &groups,
             &project,
