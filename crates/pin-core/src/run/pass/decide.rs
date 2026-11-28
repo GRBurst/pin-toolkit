@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 use crate::origin::{Class, Project, Use};
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, Selection};
 use crate::policy::{Style, Subject, Where, Whose};
+use crate::report::Skip;
 use crate::run::Ctx;
-use crate::share::{self, Seen};
+use crate::share::{self, Group, Reach, Scene, Seen};
 
 #[cfg(test)]
 use super::steps;
@@ -123,14 +124,64 @@ fn where_of(c: Class) -> Where {
 }
 
 /// Steps 4–4b (D396; VD38, VD47; §F.11): the groups of the surviving uses
-/// with their outcomes, row and representative (a representative's parse
-/// error is `states[rep].parse_err`). Stub: no group.
+/// with their outcomes, row and representative.
+///
+/// A group's row is its first outcome (VD38 order; all of them are kept for
+/// the per-use rows). A group without an outcome is resolved through its
+/// first use by (file, line); that use's `parse_use` refusal skips the group
+/// instead (the leak guard: V1d-2 has no followed text, VD47's other half
+/// is V1e-1).
 pub(crate) fn check<T>(
-    _project: &Project<T>,
-    _states: &[UseState],
-    _files: &dyn ProjectFiles,
+    project: &Project<T>,
+    states: &[UseState],
+    files: &dyn ProjectFiles,
 ) -> Vec<GroupPlan> {
-    Vec::new()
+    let seen: Vec<Seen> = states.iter().map(|s| s.seen.clone()).collect();
+    let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
+    let display = |id| {
+        files
+            .file(id)
+            .map_or_else(String::new, |f| f.display.clone())
+    };
+    let scene = Scene {
+        project,
+        seen: &seen,
+        in_run: &in_run,
+        display: &display,
+    };
+    let reach = Reach::new(project);
+    let plan = |group: Group| {
+        #[cfg(test)]
+        steps::tick();
+        let outcomes = share::check(&scene, &reach, &group);
+        let (row, rep) = match outcomes.first() {
+            Some(first) => (Some(first.skip().clone()), None),
+            None => leak_guard(&group, states),
+        };
+        GroupPlan {
+            group,
+            outcomes,
+            row,
+            rep,
+        }
+    };
+    share::groups(project, &seen)
+        .into_iter()
+        .map(plan)
+        .collect()
+}
+
+/// The leak guard of a group without outcome: its representative (the
+/// first use, `Group.uses` being in (file, line) order), or the refusal of
+/// its `parse_use` as the group's row.
+fn leak_guard(g: &Group, states: &[UseState]) -> (Option<Skip>, Option<usize>) {
+    let Some(&rep) = g.uses.first() else {
+        return (None, None);
+    };
+    match &states[rep].parse_err {
+        Some(refused) => (Some(refused.clone()), None),
+        None => (None, Some(rep)),
+    }
 }
 
 #[cfg(test)]
@@ -138,7 +189,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
-    use super::super::fake::{FakeModel, Model, artifact_of, sel, var};
+    use super::super::fake::{FakeModel, Model, artifact_of, computed, sel, var};
     use super::super::steps;
     use super::*;
     use crate::files::MemFiles;
@@ -147,6 +198,7 @@ mod tests {
     use crate::policy::{BaseSettings, Policy, Rule, Settings, Style, Trust, What};
     use crate::report::ReasonClass;
     use crate::run::{ResolverEnv, UpdatePolicy};
+    use crate::share::Outcome;
 
     const RULE: &str = "pin.rules[0] in repo";
 
@@ -373,5 +425,196 @@ mod tests {
         steps::budget(usize::MAX);
         assert_eq!(states.len(), 300);
         assert_eq!(fake.calls.parse_use.load(Ordering::SeqCst), 300);
+    }
+
+    /// States for `p` as `decide::uses` leaves them before anything is
+    /// decided: default seen, nothing parsed.
+    fn blank(p: &Project<super::super::fake::FakeTarget>) -> Vec<UseState> {
+        vec![UseState::default(); p.uses.len()]
+    }
+
+    const IMG_CI: &str = "variables:\n  IMG: reg/a:1\na:\n  image: $IMG\nb:\n  image: $IMG\n";
+
+    /// `$IMG` (defined at `reg/a:1`) read by the `n` `$IMG` tokens of
+    /// `ci.yml`, latest first when `reverse`.
+    fn shared(
+        files: &MemFiles,
+        n: usize,
+        reverse: bool,
+    ) -> Project<super::super::fake::FakeTarget> {
+        let mut m = Model::over(files);
+        let def_at = m.site("ci.yml", "reg/a:1");
+        let lit = m.lit(&def_at);
+        let d = m.def("IMG", def_at, "global");
+        let order: Vec<usize> = if reverse {
+            (0..n).rev().collect()
+        } else {
+            (0..n).collect()
+        };
+        for k in order {
+            let at = m.site_nth("ci.yml", "$IMG", k);
+            m.use_ok(
+                "image",
+                at,
+                &format!("job{k}"),
+                vec![var(d, vec![lit.clone()])],
+            );
+        }
+        m.build()
+    }
+
+    /// Row 66 (S35): a group whose uses are all off has one outcome, at
+    /// its edit site, and is not resolved.
+    #[test]
+    fn all_off_group_one_outcome_at_edit_site() {
+        let files = MemFiles::new().run("ci.yml", IMG_CI);
+        let p = shared(&files, 2, false);
+        let mut states = blank(&p);
+        states
+            .iter_mut()
+            .for_each(|s| s.seen.off = Some(RULE.to_string()));
+        let groups = check(&p, &states, &files);
+        assert_eq!(groups.len(), 1);
+        let g = &groups[0];
+        let off = Skip::new(ReasonClass::Off, format!("pinning off by {RULE}"));
+        assert_eq!(g.outcomes, [Outcome::Off(off.clone())]);
+        assert_eq!(g.row, Some(off));
+        assert_eq!(g.rep, None);
+        assert_eq!(g.group.site, p.defs[0].at);
+    }
+
+    /// Row 57 (VD38): rule 1's conflict comes before the context skip, and
+    /// the group's row is the first outcome; both are kept.
+    #[test]
+    fn conflict_beats_context() {
+        let files = MemFiles::new()
+            .run("ci.yml", "a:\n  image: $IMG\nb:\n  image: $IMG\n")
+            .repo("ctx.yml", "variables:\n  IMG: reg/a:1\n");
+        let mut m = Model::over(&files);
+        let def_at = m.site("ctx.yml", "reg/a:1");
+        let lit = m.lit(&def_at);
+        let d = m.def("IMG", def_at, "global");
+        for k in 0..2 {
+            let at = m.site_nth("ci.yml", "$IMG", k);
+            m.use_ok("image", at, "job", vec![var(d, vec![lit.clone()])]);
+        }
+        let p = m.build();
+        let mut states = blank(&p);
+        states[1].seen.artifact = Some("reg/other".to_string());
+        let g = &check(&p, &states, &files)[0];
+        assert!(
+            matches!(g.outcomes[..], [Outcome::Conflict(_), Outcome::Context(_)]),
+            "{:?}",
+            g.outcomes
+        );
+        let row = g.row.as_ref().expect("a row");
+        assert!(
+            row.text.starts_with("$IMG is used for different artifacts"),
+            "{row:?}"
+        );
+        assert_eq!(Some(row), g.outcomes.first().map(Outcome::skip));
+        assert_eq!(g.rep, None);
+    }
+
+    /// V §5.4 step 3: a computed tail has nothing to edit; a frozen
+    /// definition gives its own reason; both skip the group.
+    #[test]
+    fn computed_tail_text() {
+        let files = MemFiles::new().run("ci.yml", "a:\n  image: reg/$X\n");
+        let mut m = Model::over(&files);
+        let at = m.site("ci.yml", "reg/$X");
+        let reg = Part::Literal {
+            at: at.clone(),
+            range: 0..4,
+            text: "reg/".into(),
+        };
+        m.use_ok("image", at, "job", vec![reg, computed("X", "v")]);
+        let p = m.build();
+        let g = &check(&p, &blank(&p), &files)[0];
+        let text = "the reference ends in $X (computed; nothing to edit)";
+        assert_eq!(g.row.as_ref().map(|s| s.text.as_str()), Some(text));
+        assert_eq!(g.rep, None);
+        assert_eq!(g.group.site, p.uses[0].at);
+    }
+
+    /// A frozen definition's reason is the group's row.
+    #[test]
+    fn frozen_tail_text() {
+        let files = MemFiles::new().run("ci.yml", IMG_CI);
+        let mut p = shared(&files, 1, false);
+        let frozen = Skip::new(ReasonClass::UnknownValue, "$IMG is set at run time");
+        p.defs[0].frozen = Some(frozen.clone());
+        let g = &check(&p, &blank(&p), &files)[0];
+        assert_eq!(g.outcomes, [Outcome::Marked(frozen.clone())]);
+        assert_eq!((g.row.clone(), g.rep), (Some(frozen), None));
+    }
+
+    /// Guard: a clean group has no outcome and is resolved through its first
+    /// use.
+    #[test]
+    fn clean_group_is_resolved() {
+        let files = MemFiles::new().run("ci.yml", IMG_CI);
+        let p = shared(&files, 2, false);
+        let g = &check(&p, &blank(&p), &files)[0];
+        assert_eq!((g.outcomes.len(), g.row.clone(), g.rep), (0, None, Some(0)));
+    }
+
+    /// VD47 (V1d-2: no followed text): the representative is the first use
+    /// by (file, line), not by project order.
+    #[test]
+    fn representative_is_first_use() {
+        let files = MemFiles::new().run("ci.yml", IMG_CI);
+        let p = shared(&files, 2, true);
+        // Use 0 is the later token (line 6), use 1 the earlier (line 4).
+        assert!(p.uses[0].at.line > p.uses[1].at.line);
+        let g = &check(&p, &blank(&p), &files)[0];
+        assert_eq!(g.group.uses, [1, 0]);
+        assert_eq!(g.rep, Some(1));
+    }
+
+    /// The representative's `parse_use` refusal skips the group with that
+    /// reason; another use's refusal does not.
+    #[test]
+    fn parse_error_skips_group() {
+        let files = MemFiles::new().run("ci.yml", IMG_CI);
+        let p = shared(&files, 2, false);
+        let refused = Skip::new(ReasonClass::Error, "unparseable reference");
+        let mut states = blank(&p);
+        states[0].parse_err = Some(refused.clone());
+        let g = &check(&p, &states, &files)[0];
+        assert_eq!(
+            (g.row.clone(), g.rep, g.outcomes.len()),
+            (Some(refused.clone()), None, 0)
+        );
+        let mut states = blank(&p);
+        states[1].parse_err = Some(refused);
+        let g = &check(&p, &states, &files)[0];
+        assert_eq!((g.row.clone(), g.rep), (None, Some(0)));
+    }
+
+    /// §K R3: the walk ticks at most 4 times per use and occurrence.
+    #[test]
+    fn check_budget() {
+        let text = format!(
+            "variables:\n  IMG: reg/a:1\n{}",
+            "j:\n  image: $IMG\n".repeat(300)
+        );
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut p = shared(&files, 300, false);
+        for k in 0..100 {
+            let at = p.uses[k].at.clone();
+            let def = p.defs[0].id;
+            p.occurrences.push(crate::origin::Occurrence {
+                def,
+                at,
+                what: "x".into(),
+            });
+        }
+        let states = blank(&p);
+        steps::budget(4 * (300 + 100));
+        let groups = check(&p, &states, &files);
+        steps::budget(usize::MAX);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].group.uses.len(), 300);
     }
 }
