@@ -38,6 +38,9 @@ const KEY_BYTES_PER_UNIT: usize = 24;
 /// The text bytes one unit of a copied text stands for, beyond its entry.
 const COPY_BYTES_PER_UNIT: usize = 64;
 
+/// The units of one occurrence beyond its copies (`occ_units`).
+const OCC_UNITS: usize = 14;
+
 /// The listing entries a glob tests in the time of one unit (M-1, T45).
 pub(crate) const ENTRIES_PER_UNIT: usize = 8;
 
@@ -61,11 +64,13 @@ pub(crate) fn copy_units(bytes: usize) -> usize {
     1 + bytes / COPY_BYTES_PER_UNIT
 }
 
-/// The units of one recorded occurrence, beyond the text it copies: none. The
-/// occurrence scan is bounded by its steps (`MAX_OCC_STEPS`), and the harness's
-/// occurrence shape costs 2 B/unit for one model, 8 B/unit for two.
+/// The units of one recorded occurrence, beyond the two copies of its `what`
+/// (T26 M1): about 400 bytes across two models (the harness's `occdense`), so
+/// with its copies it costs no more per unit than the worst shape (fanout,
+/// 23.5 B/unit for two models): occurrences mixed into any shape stay within
+/// the target.
 pub(crate) fn occ_units() -> usize {
-    0
+    OCC_UNITS
 }
 
 /// The reason of every use once the budget is exceeded.

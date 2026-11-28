@@ -179,6 +179,12 @@ pub const SHAPES: &[Shape] = &[
         build: occscan,
     },
     Shape {
+        name: "occdense",
+        from: 1,
+        max: 1 << 14,
+        build: occdense,
+    },
+    Shape {
         name: "aliasbomb",
         from: 1,
         max: 1 << 18,
@@ -329,6 +335,17 @@ fn occscan(n: usize) -> MemFiles {
         .map(|j| format!("j{j}:\n  script:\n    - \"echo {reads}\"\n"))
         .collect();
     MemFiles::new().run(MAIN, &format!("variables:\n{defs}{jobs}"))
+}
+
+/// Occurrences packed densely (T26 M1): `n` run files, each 100 globals and
+/// one job whose 20 script lines each read all of them (2000 occurrences per
+/// file; small files, so the loader's per-file reserve never decides).
+fn occdense(n: usize) -> MemFiles {
+    let defs: String = (0..100).map(|k| format!("  V{k}: v\n")).collect();
+    let reads: String = (0..100).map(|k| format!("$V{k} ")).collect();
+    let script = format!("    - \"{reads}\"\n").repeat(20);
+    let text = format!("variables:\n{defs}d:\n  script:\n{script}");
+    (0..n).fold(MemFiles::new(), |f, i| f.run(&format!("r{i}.yml"), &text))
 }
 
 /// Nine levels of anchors, each a list of ten aliases of the level below
