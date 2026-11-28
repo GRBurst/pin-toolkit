@@ -2096,7 +2096,7 @@ mod tests {
     /// H1 (T22): a use whose tail is a literal outside the conditionally
     /// included file, but which reads a binding that exists or differs only
     /// when its rule matches: `(shape, main, base, over, reason)`.
-    const H1_SHAPES: [H1Shape; 5] = [
+    const H1_SHAPES: [H1Shape; 8] = [
         (
             "A",
             "job: {image: reg.example.com/app:$TAG-alpine}\n",
@@ -2133,6 +2133,27 @@ mod tests {
                 job: {extends: .tpl, image: reg.example.com/app:$TAG-x}\n",
             ".t: {variables: {TAG: \"2.0\"}}\n",
             "$TAG is defined in a conditionally included file (over.yml)",
+        ),
+        (
+            "J2",
+            "variables: {TAG: \"1.0\"}\n",
+            ".v: {variables: {TAG: \"2.0\"}}\njob: {image: reg.example.com/app:$TAG-x}\n",
+            "job: {extends: .v}\n",
+            "$TAG is not overridden when over.yml does not match",
+        ),
+        (
+            "J3",
+            "",
+            ".v: {variables: {TAG: \"2.0\"}}\njob: {image: reg.example.com/app:$TAG-x}\n",
+            "job: {extends: .v}\n",
+            "$TAG is not overridden when over.yml does not match",
+        ),
+        (
+            "I",
+            "variables: {TAG: \"1.0\"}\n",
+            "job: {inherit: {variables: false}, image: reg.example.com/app:$TAG-x}\n",
+            "job: {inherit: {variables: true}}\n",
+            "$TAG is not overridden when over.yml does not match",
         ),
     ];
 

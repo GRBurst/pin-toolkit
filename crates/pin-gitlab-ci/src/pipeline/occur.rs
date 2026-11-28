@@ -652,7 +652,7 @@ pub(super) fn scan(
         }
         shared.bind(&scope, Some(job), out);
         if let Some(u) = &unmatched {
-            u.job(built, name, &scope, defs, out);
+            u.job(built, (name, job), &scope, defs, out);
             u.keys(built, (name, job), &scope, &mut lists, out);
         }
     }
@@ -852,13 +852,23 @@ impl<'a> Unmatched<'a> {
     /// A use of `job` that reads a definition from a conditionally included
     /// file reads, when its rule does not match, the definition below it
     /// (found by `Scan::settle`: a later pipeline may define it, D368).
-    fn job(&self, built: &'a Built, job: &str, scope: &Scope, defs: &Defs, out: &mut Scan) {
+    /// H1 (T22): a use that reads a binding an added `extends:` or a
+    /// conditional `inherit:` decides fails (as `conditional_read`).
+    fn job(
+        &self,
+        built: &'a Built,
+        (job, map): (&str, &Map),
+        sc: &Scope,
+        defs: &Defs,
+        out: &mut Scan,
+    ) {
         let Some(uses) = self.uses.get(format!("job {job}").as_str()) else {
             return;
         };
         let maps = self.chain(&built.pre, job, out);
         // R-3x: a binding of a map an added `extends:` reaches.
         let via = |name: &str| maps.iter().find(|l| binding(l.1, name).is_some())?.2;
+        let inherit = self.inherit_rel(map, out);
         for u in uses {
             let read = u
                 .value
@@ -867,10 +877,15 @@ impl<'a> Unmatched<'a> {
             for d in read {
                 let (name, replaced) = (defs.name(d), &built.shadowed.replaced);
                 let rel = self.rels.get(&defs.value(d).site.file).copied();
+                let global = inherit.filter(|_| read_by(self.global, name) == Some(d));
+                if let Some(r) = via(name).or(global).filter(|_| rel.is_none()) {
+                    let why = format!("${name} is not overridden when {r} does not match");
+                    self.conditional_read(u, r, why, out);
+                }
                 let Some(rel) = rel.or_else(|| via(name)) else {
                     continue;
                 };
-                if let Some(at) = self.outer((&maps, replaced), name, scope, defs, out) {
+                if let Some(at) = self.outer((&maps, replaced), name, sc, defs, out) {
                     let what = format!("not overridden when {rel} does not match");
                     budget::spend(2 * budget::units(what.len()));
                     out.later.push((at, name.into(), u.at.clone(), what));
