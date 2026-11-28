@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::edit::{Splice, apply, coalesce_comments};
+use crate::files::Overlay;
 #[cfg(feature = "gitlab")]
 use crate::gitlab::{GitLabClient, GitLabHosts};
 use crate::moved::MovedPolicy;
@@ -28,7 +29,9 @@ use crate::oci::registry::{Creds, RegError, RegistryClient};
 #[cfg(feature = "oci")]
 use crate::oci::{ChartRef, ImageRef};
 use crate::origin::FileId;
-use crate::plugin::{DynPlugin, Finding, ProjectEnv, ProjectFile, ProjectFiles, Selection};
+use crate::plugin::{
+    DynPlugin, Finding, ProjectEnv, ProjectFile, ProjectFiles, ScanError, Selection,
+};
 use crate::policy::own_path::OwnPathInputs;
 use crate::policy::{
     Decision, Location, OwnPath, Policy, ProjectPath, RegistryPrefix, Subject, Where, Whose,
@@ -1667,7 +1670,8 @@ async fn project_with(
     repo: Option<&Repo<'_>>,
 ) -> Report {
     let (mut files, file_of) = file_table(routes, ident);
-    let _base = repo.and_then(|repo| read_repo(repo, routes, &files, ctx));
+    let base = repo.and_then(|repo| read_repo(repo, routes, &files, ctx));
+    let mut written: BTreeMap<FileId, Arc<str>> = BTreeMap::new(); // D291, for the pass
     let mut ran: Vec<&'static str> = Vec::new();
     for r in routes {
         if !ran.contains(&r.plugin.id()) {
@@ -1678,12 +1682,35 @@ async fn project_with(
     let entry = |i: usize| file_of[i].0 as usize; // the table index of route i
     for id in &ran {
         for round in rounds(routes, &file_of, id) {
+            let mut pass = match (repo, &base) {
+                (Some(repo), Some(base)) => {
+                    let r = &routes[round[0]];
+                    let edited: Vec<(FileId, Arc<str>)> =
+                        written.iter().map(|(k, t)| (*k, Arc::clone(t))).collect();
+                    let files = Overlay::new(&**base, &edited);
+                    let (sel, concurrency) = (r.sel, o.concurrency);
+                    let i = PassIn {
+                        files: &files,
+                        env: &repo.env,
+                        sel,
+                        concurrency,
+                    };
+                    r.plugin.plan_project(ctx, i).await
+                }
+                _ => None,
+            };
             let mut planned = Vec::new();
             for i in round {
                 let r = &routes[i];
-                let f = match &files[entry(i)].text {
-                    Ok(t) => plan_file(r.plugin, ctx, &r.path, &r.display, t, r.sel, &o).await,
-                    Err(e) => Err(e.clone()),
+                let from_pass = pass.as_mut().and_then(|p| p.files.remove(&file_of[i]));
+                let f = match (&files[entry(i)].text, from_pass) {
+                    (Err(e), _) => Err(e.clone()),
+                    (Ok(_), Some(out)) => out
+                        .map(|rows| rows.into_iter().map(|p| p.finding).collect())
+                        .map_err(|e| parse_error(&r.path, e)),
+                    (Ok(t), None) => {
+                        plan_file(r.plugin, ctx, &r.path, &r.display, t, r.sel, &o).await
+                    }
                 };
                 planned.push((i, f));
             }
@@ -1693,8 +1720,11 @@ async fn project_with(
                 // `Err` entry is never planned on.
                 let text = files[k].text.as_deref().unwrap_or_default();
                 let out = f.and_then(|f| finish_file(r.plugin, &r.path, &r.display, text, f, &o));
-                slots[i] = Some(out.map(|(rows, written)| {
-                    if let Some(w) = written {
+                slots[i] = Some(out.map(|(rows, bytes)| {
+                    if let Some(w) = bytes {
+                        if base.is_some() {
+                            written.insert(file_of[i], Arc::from(w.as_str()));
+                        }
                         files[k].text = Ok(w); // D291: a later name plans on the written bytes
                     }
                     rows
@@ -1809,14 +1839,19 @@ async fn plan_file(
     let mut findings = p
         .plan_shown(ctx, path, display, text, sel, o.concurrency)
         .await
-        .map_err(|e| FileError::Parse {
-            path: file.clone(),
-            line: e.line,
-            msg: e.msg,
-        })?;
+        .map_err(|e| parse_error(path, e))?;
     findings.sort_by_key(|f| f.line);
     guard(&mut findings, text, &file);
     Ok(findings)
+}
+
+/// The `Parse` error of a failed scan of `path`.
+fn parse_error(path: &Path, e: ScanError) -> FileError {
+    FileError::Parse {
+        path: path.display().to_string(),
+        line: e.line,
+        msg: e.msg,
+    }
 }
 
 /// The write guard over the findings of one file's `text` (`file` names it
@@ -3954,6 +3989,165 @@ mod run_in_tests {
             calls.borrow_mut().push((root.to_path_buf(), table, first));
             Ok(Box::new(MemFiles::new()))
         }
+    }
+
+    /// What a [`Canned`] pass does with one file's rows before handing
+    /// them over: the fake, the files the pass saw, the file, its rows.
+    type Then = dyn Fn(&FakeModel, &dyn ProjectFiles, &ProjectFile, Vec<Planned>) -> Vec<Planned>;
+
+    /// A plugin with a project pass, standing in for the driver (`pass::plan`
+    /// is Lane P's and a stub here): `plan_project` plans every run file of
+    /// `i.files` on the text the pass sees with FakeModel's per-file plan,
+    /// marks each row kind `pass`, runs `then` over them and reports
+    /// `orphans`; `plan_shown` is FakeModel's.
+    struct Canned {
+        fake: FakeModel,
+        then: Box<Then>,
+        orphans: Vec<(String, usize)>,
+    }
+
+    impl Canned {
+        fn new() -> Self {
+            Self {
+                fake: FakeModel::default(),
+                then: Box::new(|_, _, _, rows| rows),
+                orphans: Vec::new(),
+            }
+        }
+    }
+
+    impl crate::plugin::PluginMeta for Canned {
+        fn id(&self) -> &'static str {
+            "canned"
+        }
+
+        fn kinds(&self) -> &'static [crate::plugin::KindSpec] {
+            self.fake.kinds()
+        }
+    }
+
+    impl DynPlugin for Canned {
+        fn plan_shown<'a>(
+            &'a self,
+            ctx: &'a Ctx,
+            path: &'a Path,
+            display: &'a str,
+            text: &'a str,
+            sel: &'a Selection,
+            concurrency: usize,
+        ) -> crate::plugin::LocalBoxFuture<'a, Result<Vec<Finding>, crate::plugin::ScanError>>
+        {
+            self.fake
+                .plan_shown(ctx, path, display, text, sel, concurrency)
+        }
+
+        fn plan_project<'a>(
+            &'a self,
+            ctx: &'a Ctx,
+            i: PassIn<'a>,
+        ) -> crate::plugin::LocalBoxFuture<'a, Option<PassOut>> {
+            Box::pin(async move {
+                let mut files = BTreeMap::new();
+                for f in i.files.run_files() {
+                    let text = f.text.as_deref().unwrap_or_default();
+                    let path = Path::new(&f.rel);
+                    let found = self.fake.plan_shown(ctx, path, &f.display, text, i.sel, 1);
+                    let rows = found.await.map(|found| {
+                        let pass = |f: Finding| Planned::plain(Finding { kind: "pass", ..f });
+                        (self.then)(
+                            &self.fake,
+                            i.files,
+                            f,
+                            found.into_iter().map(pass).collect(),
+                        )
+                    });
+                    files.insert(f.id, rows);
+                }
+                let orphans = self.orphans.clone();
+                Some(PassOut { files, orphans })
+            })
+        }
+    }
+
+    /// Each row as `(file, line, kind, status)`.
+    fn row_states(report: &Report) -> Vec<(&str, usize, &str, Status)> {
+        let rows = report.results.iter();
+        rows.map(|r| (r.file.as_str(), r.line, r.kind, r.status))
+            .collect()
+    }
+
+    /// D394: the pass's rows replace `plan_file`'s for the round's routes;
+    /// its results for a file without a route of its plugin are discarded,
+    /// and a plugin whose pass is `None` plans per file.
+    #[tokio::test]
+    async fn pass_rows_replace_per_file_rows() {
+        let dir = scratch("replace", &[("a.yml", A), ("sub/b.yml", B)]);
+        let (canned, fake, s) = (Canned::new(), FakeModel::default(), sel());
+        let routes = [
+            route(&canned, &s, dir.0.join("a.yml"), "a"),
+            route(&fake, &s, dir.0.join("sub/b.yml"), "b"),
+        ];
+        let read = |_: &Path, t: Vec<ProjectFile>, _: u32| -> ReadOut {
+            let m = t.iter().fold(MemFiles::new(), |m, f| {
+                m.run(&f.rel, f.text.as_deref().unwrap())
+            });
+            Ok(Box::new(m))
+        };
+        let repo = Repo {
+            root: &dir.0,
+            reader: &read,
+            env: ProjectEnv::default(),
+        };
+        let (ctx, _) = traced();
+        let report = run_project_in(&routes, &ctx, opts(true), &repo).await;
+        let want = [
+            ("a", 1, "pass", Status::Pinned),
+            ("b", 2, "image", Status::Pinned),
+        ];
+        assert_eq!(row_states(&report), want);
+        let per_file = per_file(&routes).await;
+        assert_eq!(row_states(&per_file)[0], ("a", 1, "image", Status::Pinned));
+    }
+
+    /// The reader for a project of one file `a.yml` read from `dir`.
+    fn one_file(t: Vec<ProjectFile>) -> ReadOut {
+        let f = &t[0];
+        Ok(Box::new(
+            MemFiles::new().run(&f.rel, f.text.as_deref().unwrap()),
+        ))
+    }
+
+    /// D291: an alias of a file is a second round; the pass of round 2
+    /// plans on round 1's written bytes, so the pin it sees is `ok` and
+    /// the file is pinned once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn alias_round_plans_on_written_bytes() {
+        let dir = scratch("alias", &[("a.yml", A)]);
+        std::os::unix::fs::symlink("a.yml", dir.0.join("link.yml")).unwrap();
+        let (canned, s) = (Canned::new(), sel());
+        let routes = [
+            route(&canned, &s, dir.0.join("a.yml"), "a"),
+            route(&canned, &s, dir.0.join("link.yml"), "link"),
+        ];
+        let read = |_: &Path, t: Vec<ProjectFile>, _: u32| one_file(t);
+        let repo = Repo {
+            root: &dir.0,
+            reader: &read,
+            env: ProjectEnv::default(),
+        };
+        let (ctx, _) = traced();
+        let report = run_project_in(&routes, &ctx, opts(false), &repo).await;
+        let want = [
+            ("a", 1, "pass", Status::Pinned),
+            ("link", 1, "pass", Status::Ok),
+        ];
+        assert_eq!(row_states(&report), want);
+        let pinned = format!("image: a:1@{}\n", pass::fake::fake_digest("a:1"));
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join("a.yml")).unwrap(),
+            pinned
+        );
     }
 
     const A: &str = "image: a:1\n";
