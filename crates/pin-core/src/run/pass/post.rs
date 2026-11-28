@@ -11,7 +11,7 @@ use crate::origin::{DefId, Definition, FileId, Leaf, Project, Site, TextEdit, Us
 use crate::plugin::{Plugin, ProjectEnv};
 use crate::run::apply_edits;
 
-use super::{Merged, PassIn};
+use super::{Merged, PassIn, exceeded_reason};
 
 /// The reason of every edit a failed post-check blocks (V §5.4 step 7).
 const CHANGED: &str = "internal: edit changes another reference";
@@ -25,17 +25,33 @@ pub(crate) fn check<P: Plugin>(
     env: &ProjectEnv,
     first: &Project<P::Target>,
     mut m: Merged,
-    _drop_pins: &dyn Fn(&mut Merged, &BTreeSet<usize>),
+    drop_pins: &dyn Fn(&mut Merged, &BTreeSet<usize>),
 ) -> Merged {
+    // An exceeded first model has no `Ok` use and so no group; its literal
+    // per-file pins stay without a second model (D397, M4a).
+    if first.exceeded.is_some() {
+        return m;
+    }
     let read = read_files(first);
-    round(p, i, env, first, &mut m, &read);
+    let Err(blamed) = round(p, i, env, first, &mut m, &read) else {
+        return m;
+    };
+    let failed = block(&mut m, &blamed);
+    // Q1: the uses of the failed groups now read definitions outside a
+    // passing group; then one more round over what remains (B.T10).
+    drop_pins(&mut m, &failed);
+    if round(p, i, env, first, &mut m, &read).is_err() {
+        m.block(&read, CHANGED);
+    }
     m
 }
 
 /// One round: the files of `read` with an edit (`E`) applied as they would
 /// be written, the second model built over them and compared with `first`;
-/// a failing use blocks the files it blames, an unattributable one every
-/// file of `E` (B.T9b). `false`: it failed.
+/// `Err`: the files to block, those the failing uses blame, or every file
+/// of `E` for an unattributable one (B.T9b). An exceeded second model
+/// blocks `E` with its cause (B.T10). The second model is dropped on
+/// return, before another round builds one (M4b).
 fn round<P: Plugin>(
     p: &P,
     i: &PassIn<'_>,
@@ -43,7 +59,7 @@ fn round<P: Plugin>(
     first: &Project<P::Target>,
     m: &mut Merged,
     read: &BTreeSet<FileId>,
-) -> bool {
+) -> Result<(), BTreeSet<FileId>> {
     let edited: Vec<(FileId, Arc<str>)> = (read.iter())
         .filter_map(|&id| {
             let findings = m.file_findings(id);
@@ -55,20 +71,29 @@ fn round<P: Plugin>(
         })
         .collect();
     if edited.is_empty() {
-        return true;
+        return Ok(());
     }
     let e: BTreeSet<FileId> = edited.iter().map(|(id, _)| *id).collect();
     let second = p.project(&Overlay::new(i.files, &edited), env, i.sel);
+    if let Some(c) = second.as_ref().and_then(|s| s.exceeded) {
+        m.block(&e, &format!("internal: {}", exceeded_reason(c)));
+        return Ok(());
+    }
     let splices = Splices::of(m, &e);
     let blocked = match second {
         Some(second) => blocked(first, &second, m, &splices, &e),
         None => Some(e),
     };
-    let Some(files) = blocked else {
-        return true;
-    };
-    m.block(&files, CHANGED);
-    false
+    blocked.map_or(Ok(()), Err)
+}
+
+/// Blocks `files` (`Merged::block`); the groups that lost their splices.
+fn block(m: &mut Merged, files: &BTreeSet<FileId>) -> BTreeSet<usize> {
+    let had: Vec<bool> = m.routed.iter().map(|r| !r.splices.is_empty()).collect();
+    m.block(files, CHANGED);
+    let lost = m.routed.iter().zip(had);
+    let lost = lost.filter(|(r, had)| *had && r.splices.is_empty());
+    lost.map(|(r, _)| r.group).collect()
 }
 
 /// The files the failing uses blame; `None`: no use fails.
@@ -326,11 +351,13 @@ mod tests {
     use super::*;
     use crate::edit::Splice;
     use crate::files::MemFiles;
-    use crate::origin::{Composed, FileId, Part, Plan};
+    use crate::origin::{Composed, Exceeded, FileId, Part, Plan};
     use crate::plugin::Finding;
     use crate::report::{Notice, ReasonClass, Skip, Status};
-    use crate::run::pass::fake::{FakeModel, FakeTarget, Model, fake_digest, pin_plan, sel, var};
-    use crate::run::pass::{Planned, Routed};
+    use crate::run::pass::fake::{
+        FakeModel, FakeTarget, Model, exceeded, fake_digest, pin_plan, sel, var,
+    };
+    use crate::run::pass::{Planned, Routed, UseState};
 
     const CHANGED: &str = "internal: edit changes another reference";
 
@@ -807,5 +834,134 @@ mod tests {
         assert_eq!([5, 10, 20].map(|at| sp.shift(id, at)), [5, 12, 22]);
         assert_eq!([5, 11, 12, 22].map(|at| sp.back(id, at)), [5, 10, 10, 20]);
         assert_eq!(sp.shift(FileId(1), 20), 20);
+    }
+
+    const OTHER_FILE: &str = "c:\n  image: alpine:3.20\n";
+
+    /// The files of `post_check_blames_only_the_reading_file` plus
+    /// `other.yml`, which no use reads, with a per-file pin; round 1 fails
+    /// for group 0 (`c` changes); `round2` makes the model of round 2.
+    fn rounds(
+        round2: impl FnOnce(Project<FakeTarget>) -> Project<FakeTarget>,
+    ) -> (MemFiles, FakeModel, Merged) {
+        let files = one_two(ONE, TWO).run("other.yml", OTHER_FILE);
+        let (one_w, s1) = pinned(ONE, IMG1);
+        let (_, s2) = pinned(TWO, IMG2);
+        let (_, sb) = pinned(TWO, "busybox:1.36");
+        let (_, so) = pinned(OTHER_FILE, "alpine:3.20");
+        let two_w = crate::edit::apply(TWO, &[s2.clone(), sb.clone()]);
+        let fake = FakeModel::new(vec![
+            one_two_model(&files, IMG1, IMG2),
+            one_two_model(&one_two(&one_w, &two_w), &with_pin(IMG1), &with_pin(IMG2)),
+            round2(one_two_model(&one_two(ONE, &two_w), IMG1, &with_pin(IMG2))),
+        ]);
+        let g1 = routed(0, pin_plan(IMG1), vec![(FileId(0), s1)]);
+        let g2 = routed(1, pin_plan(IMG2), vec![(FileId(1), s2)]);
+        let pins = vec![(FileId(1), pin(sb)), (FileId(2), pin(so))];
+        (files, fake, merged(vec![g1, g2], pins))
+    }
+
+    /// B.T10: round 2 fails too: no edit in a file a use reads (groups and
+    /// per-file pins); the pin in `other.yml` stays.
+    #[test]
+    fn second_failure_drops_all_project_edits() {
+        let (files, fake, m) = rounds(|mut p| {
+            recompose(&mut p, 2, "reg.example.com/two:9.9");
+            p
+        });
+        let first = first_of(&fake, &files);
+        let out = run(&fake, &files, &first, m.clone());
+        assert_eq!(fake.calls.get().project, 3);
+        assert_blocked(&out.routed[0]);
+        assert_blocked(&out.routed[1]);
+        assert_pin_blocked(&out, FileId(1));
+        assert_eq!(out.per_file[&FileId(2)], m.per_file[&FileId(2)]);
+    }
+
+    /// B.T10: round 2 passes: the groups that did not fail keep their
+    /// edits.
+    #[test]
+    fn second_round_keeps_good_groups() {
+        let (files, fake, m) = rounds(|p| p);
+        let first = first_of(&fake, &files);
+        let out = run(&fake, &files, &first, m.clone());
+        assert_eq!(fake.calls.get().project, 3);
+        assert_blocked(&out.routed[0]);
+        assert_eq!(out.routed[1], m.routed[1]);
+        assert_eq!(out.per_file, m.per_file);
+    }
+
+    /// B.T10, Q1: before round 2, `drop_pins` gets exactly round 1's failed
+    /// groups.
+    #[test]
+    fn round_two_calls_drop_pins_with_failed_groups() {
+        let (files, fake, m) = rounds(|p| p);
+        let first = first_of(&fake, &files);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let record =
+            |_: &mut Merged, failed: &BTreeSet<usize>| calls.borrow_mut().push(failed.clone());
+        run_with(&fake, &files, &first, m, &record);
+        assert_eq!(calls.into_inner(), [BTreeSet::from([0])]);
+    }
+
+    /// B.T10, M4b: round 1's model is dropped before round 2 builds one: at
+    /// every `project()` entry at most one model (the first) is alive.
+    #[test]
+    fn round_two_drops_round_one_model() {
+        let (files, fake, m) = rounds(|p| p);
+        let first = first_of(&fake, &files);
+        run(&fake, &files, &first, m);
+        assert_eq!(*fake.live_at_entry.lock().unwrap(), [0, 1, 1]);
+    }
+
+    /// B.T10 (T26 F5, T30 M2): an exceeded post-check model verifies
+    /// nothing: every group and per-file edit of `E` is unresolved with
+    /// the cause's text; the pin in `other.yml` (outside `R`) stays.
+    #[test]
+    fn post_check_exceeded_unresolves_every_group() {
+        for c in [Exceeded::Budget, Exceeded::ScanCut] {
+            let files = one_two(ONE, TWO).run("other.yml", OTHER_FILE);
+            let (_, fake, m) = rounds(|p| p);
+            let mut models = fake.models.into_inner().unwrap();
+            let second = models.remove(1).unwrap();
+            models.insert(1, exceeded(second, c));
+            let fake = FakeModel::new(models.into());
+            let first = first_of(&fake, &files);
+            let out = run(&fake, &files, &first, m.clone());
+            let why = format!("internal: {}", exceeded_reason(c));
+            for r in &out.routed {
+                assert!(r.splices.is_empty(), "{r:?}");
+                assert_eq!(r.row, Some(Skip::new(ReasonClass::Error, why.clone())));
+            }
+            let pin = &out.per_file[&FileId(1)].as_ref().unwrap()[0].finding;
+            assert_eq!(
+                (pin.status, pin.reason.as_deref()),
+                (Status::Unresolved, Some(&why[..]))
+            );
+            assert_eq!(out.per_file[&FileId(2)], m.per_file[&FileId(2)]);
+            assert_eq!(
+                fake.calls.get().project,
+                2,
+                "no round after an exceeded model"
+            );
+        }
+    }
+
+    /// Guard (D397, M4a): an exceeded first model resolves no group (no
+    /// `Ok` use), and its literal per-file pins stay without a second
+    /// model.
+    #[test]
+    fn exceeded_model_resolves_no_group() {
+        let files = one_two(ONE, TWO);
+        let model = exceeded(one_two_model(&files, IMG1, IMG2), Exceeded::Budget);
+        let states = vec![UseState::default(); model.uses.len()];
+        let groups = super::super::decide::check(&model, &states, &files);
+        assert!(groups.iter().all(|g| g.rep.is_none()), "{groups:?}");
+        let fake = FakeModel::new(vec![model]);
+        let first = first_of(&fake, &files);
+        let (_, sb) = pinned(TWO, "busybox:1.36");
+        let m = merged(Vec::new(), vec![(FileId(1), pin(sb))]);
+        assert_eq!(run(&fake, &files, &first, m.clone()), m);
+        assert_eq!(fake.calls.get().project, 1);
     }
 }
