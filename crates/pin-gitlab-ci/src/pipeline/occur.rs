@@ -1990,6 +1990,25 @@ mod tests {
     }
 
     #[test]
+    fn occurrences_spend_units() {
+        // T30 (T27 gap): an occurrence costs at least the 14 units of the T26
+        // M1 weight (`budget_memory`'s `occdense`); charged 0, the 600 reads
+        // below spend only what their bindings do.
+        let many: String = (0..600)
+            .map(|i| format!("j{i}:\n  script: [echo $V]\n"))
+            .collect();
+        let s = setup(&format!("variables:\n  V: x\n{many}"));
+        let mut out = Scan::default();
+        {
+            let _m = budget::Meter::start(usize::MAX / 2);
+            s.scan(&mut out);
+        }
+        let (spent, n) = (budget::spent(), out.occ.len());
+        assert!(!out.cut && n >= 600, "{n} occurrences, cut {}", out.cut);
+        assert!(spent >= 14 * n, "{spent} units for {n} occurrences");
+    }
+
+    #[test]
     fn occ_jobs_times_lists_linear() {
         // B2: 200 jobs share one anchored `script:` list of 50 names: the list
         // is built once, each job binds its entries (one step each).
