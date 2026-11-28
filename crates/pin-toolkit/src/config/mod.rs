@@ -3152,6 +3152,19 @@ mod tests {
         assert_eq!(got, want);
     }
 
+    /// N1 (T30): `guard_weakened` names the last flag of a guard key, so a
+    /// `--x`/`--no-x` pair lists `--no-x` last.
+    #[test]
+    fn guard_pairs_list_the_weakening_flag_last() {
+        for c in GUARD_CHECKS {
+            let flags = keys::get(c.name).expect("a registry key").flags;
+            if let [first, .., last] = flags {
+                let weakening = first.replacen("--", "--no-", 1);
+                assert_eq!(*last, weakening, "{}: {flags:?}", c.name);
+            }
+        }
+    }
+
     /// D177 (M-P.T15a): the keys one folded config lets more through than
     /// another, in registry order, `pin.update-major` first; none for equal
     /// or stronger values, and the other way round.

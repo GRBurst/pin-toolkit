@@ -253,6 +253,13 @@ impl IgnoreSet {
     fn evict(&self, path: &Path) {
         let keep = |dir: &Path| !dir.starts_with(&self.root) || path.starts_with(dir);
         lock(&self.files).retain(|(dir, _), _| keep(dir));
+        lock(&self.repo).retain(|dir, _| keep(dir)); // N2 (T30)
+    }
+
+    /// The repository levels remembered (N2, T30).
+    #[cfg(test)]
+    fn live_repo(&self) -> usize {
+        lock(&self.repo).len()
     }
 
     /// The matcher of the ignore file `name` in `dir`, read once.
@@ -973,12 +980,19 @@ mod tests {
             std::fs::write(d.join(".gitignore"), "*.tmp\n").unwrap();
         }
         let s = set(&root);
-        let mut peak = 0;
+        let (mut peak, mut levels) = (0, 0);
         for d in &dirs {
             assert!(!s.ignored(d, true) && s.ignored(&d.join("x.tmp"), false));
             peak = peak.max(s.live());
+            levels = levels.max(s.live_repo());
         }
         assert!(peak <= 2 + 2, "{peak} matchers alive at depth 2");
+        // N2 (T30): the repository levels follow the matchers (the ancestors
+        // above the root stay).
+        assert!(
+            levels <= s.parents.len() + 2 + 2,
+            "{levels} levels remembered"
+        );
     }
 
     #[test]
