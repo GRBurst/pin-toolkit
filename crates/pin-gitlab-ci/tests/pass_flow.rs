@@ -4,13 +4,16 @@
 
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use common::*;
 use pin_core::files::{MemFiles, ProjectFile};
-use pin_core::plugin::{DynPlugin, KindSet, ProjectEnv, ProjectFiles, Selection};
-use pin_core::report::Report;
+use pin_core::oci::{ImageRef, RegistryClient};
+use pin_core::origin::Project;
+use pin_core::plugin::{DynPlugin, KindSet, Plugin, ProjectEnv, ProjectFiles, Selection};
+use pin_core::report::{Report, Row, Status};
 use pin_core::run::{
     Ctx, Repo, ResolverEnv, Route, RunOptions, UpdatePolicy, now_unix, run_project, run_project_in,
 };
@@ -41,16 +44,50 @@ fn scratch(test: &str, files: &[(&str, &str)]) -> Scratch {
     Scratch(dir)
 }
 
-fn ctx(f: &Fakes, update: bool) -> Ctx {
+/// The fakes on a fresh ctx; the fake registry also answers `hosts` (the
+/// hosts the uses compose to), so no test reaches the network.
+fn ctx(f: &Fakes, update: bool, hosts: &BTreeSet<String>) -> Ctx {
     let update = UpdatePolicy {
         enabled: update,
         ..UpdatePolicy::for_tests()
     };
     let mut env = ResolverEnv::default();
     env.gitlab.primary = HOST.into();
+    let all = MAPPED_HOSTS
+        .iter()
+        .map(|h| h.to_string())
+        .chain(hosts.iter().cloned());
+    let registry = RegistryClient::new(
+        Default::default(),
+        all.map(|h| (h, f.registry.uri())).collect(),
+    );
     Ctx::new(update, now_unix(), env)
-        .with_oci(Ok(registry_client(f)))
+        .with_oci(Ok(registry))
         .with_gitlab(HOST, Ok(gitlab_client(f)))
+}
+
+/// `files` as the run files of a `MemFiles`, in order.
+fn mem_of(files: &[(&str, &str)]) -> MemFiles {
+    (files.iter()).fold(MemFiles::new(), |m, (rel, text)| m.run(rel, text))
+}
+
+/// The model of `files` (the first model of a pass over them).
+fn model_of(files: &MemFiles) -> Option<Project<impl Sized>> {
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    GitlabCi.project(files, &project_env(Path::new(".")), &sel)
+}
+
+/// The registry hosts the uses of `files` compose to.
+fn hosts_of(files: &[(&str, &str)]) -> BTreeSet<String> {
+    let mem = mem_of(files);
+    let Some(p) = model_of(&mem) else {
+        return BTreeSet::new();
+    };
+    (p.uses.iter())
+        .filter_map(|u| u.value.as_ref().ok())
+        .filter_map(|c| ImageRef::parse(&c.text()).ok())
+        .map(|r| r.host_str().to_string())
+        .collect()
 }
 
 fn project_env(root: &Path) -> ProjectEnv {
@@ -100,7 +137,7 @@ async fn run(
         check: false,
         concurrency: 4,
     };
-    let ctx = ctx(f, update);
+    let ctx = ctx(f, update, &hosts_of(files));
     let read = |_: &Path, t: Vec<ProjectFile>, _: u32| mem(t);
     let report = if pass {
         let repo = Repo {
@@ -135,4 +172,270 @@ async fn group_comment_rule_equals_per_file() {
     assert!(written.contains("  # foo  # 1.0.0\n"), "{written}");
     let twin_want = written.replace("gitlab.com/", "$CI_SERVER_FQDN/");
     assert_eq!(twin.1[0], twin_want, "{:?}", twin.0);
+}
+
+/// The pass over `files` in pin mode: the report and the texts after it.
+async fn pass(f: &Fakes, test: &str, files: &[(&str, &str)]) -> (Report, Vec<String>) {
+    run(f, test, files, false, true).await
+}
+
+/// The fake registry's digest of `repo:reference`.
+fn digest(repo_reference: &str) -> String {
+    format!("sha256:{}", fake_hex(repo_reference, 64))
+}
+
+/// `(file, line, status)` of every row, in report order.
+fn states(r: &Report) -> Vec<(&str, usize, Status)> {
+    (r.results.iter())
+        .map(|row| (row.file.as_str(), row.line, row.status))
+        .collect()
+}
+
+/// The group variable of `row` and its use sites, sorted.
+fn var_of(row: &Row) -> (Option<&str>, Vec<(&str, usize)>) {
+    let Some(v) = &row.var else {
+        return (None, Vec::new());
+    };
+    let mut uses: Vec<_> = v.uses.iter().map(|u| (u.file.as_str(), u.line)).collect();
+    uses.sort();
+    (v.variable.as_deref(), uses)
+}
+
+/// S1: one shared image variable, used in the root and in a local include.
+const S1: &str = "variables:\n  GO_IMAGE: ghcr.io/teamc/golang:1.26\ninclude:\n  - local: ci/build.yml\ntest:\n  image: $GO_IMAGE\n";
+const S1_BUILD: &str = "build:\n  image: $GO_IMAGE\n";
+/// S3: a tag variable (`variable-part`, on by default).
+const S3: &str = "variables:\n  TAG: \"1.2.0\"\nbuild:\n  image: ghcr.io/teama/app:$TAG\n";
+/// S4: one tag for two artifacts, and a literal pin beside it.
+const S4: &str = "variables:\n  TAG: \"1.2.0\"\na:\n  image: ghcr.io/teama/app:$TAG\nb:\n  image: ghcr.io/teama/worker:$TAG\nc:\n  image: ghcr.io/teama/other:3.0\n";
+/// S6: a name defined nowhere in the CI files.
+const S6: &str = "build:\n  image: $DEV_MODEL_VERSION_IMAGE\n";
+/// S7: a job variable overrides the top-level one of the same name.
+const S7: &str = "variables:\n  IMG: ghcr.io/org/app:1.0\na:\n  image: $IMG\nb:\n  variables:\n    IMG: ghcr.io/org/tool:2.0\n  image: $IMG\n";
+/// §G.5: one tag for `app:1.0` and `app:1.0-slim` (rule 1 refuses; the
+/// post-check is the backstop).
+const G5: &str = "variables:\n  TAG: \"1.0\"\nj1:\n  image: ghcr.io/reg/app:$TAG\nj2:\n  image: ghcr.io/reg/app:$TAG-slim\n";
+
+/// S1: one row `pinned` at the definition, `variable = GO_IMAGE`, `uses` =
+/// both sites; only the definition's bytes change.
+#[tokio::test]
+async fn s01_shared_image_variable() {
+    let fakes = start_fakes().await;
+    let files = [(CI, S1), ("ci/build.yml", S1_BUILD)];
+    let (report, texts) = pass(&fakes, "s01", &files).await;
+    assert_eq!(states(&report), [(CI, 2, Status::Pinned)], "{report:?}");
+    let want = (Some("GO_IMAGE"), vec![(CI, 6), ("ci/build.yml", 2)]);
+    assert_eq!(var_of(&report.results[0]), want);
+    let old = "ghcr.io/teamc/golang:1.26";
+    let pinned = format!("{old}@{}", digest("teamc/golang:1.26"));
+    assert_eq!(report.results[0].new.as_deref(), Some(pinned.as_str()));
+    assert_eq!(texts, [S1.replace(old, &pinned), S1_BUILD.to_string()]);
+}
+
+/// S3: pinned at `TAG`: `"1.2.0@sha256:<d>"`.
+#[tokio::test]
+async fn s03_tag_variable_part() {
+    let fakes = start_fakes().await;
+    let (report, texts) = pass(&fakes, "s03", &[(CI, S3)]).await;
+    assert_eq!(states(&report), [(CI, 2, Status::Pinned)], "{report:?}");
+    assert_eq!(var_of(&report.results[0]), (Some("TAG"), vec![(CI, 4)]));
+    let pinned = format!("\"1.2.0@{}\"", digest("teama/app:1.2.0"));
+    assert_eq!(texts, [S3.replace("\"1.2.0\"", &pinned)]);
+}
+
+/// S4: `unresolved ($TAG is used for different artifacts: …)` at `TAG`,
+/// nothing written for it; the literal pin beside it is unaffected.
+#[tokio::test]
+async fn s04_two_artifacts_unresolved() {
+    let fakes = start_fakes().await;
+    let (report, texts) = pass(&fakes, "s04", &[(CI, S4)]).await;
+    let want = [(CI, 2, Status::Unresolved), (CI, 8, Status::Pinned)];
+    assert_eq!(states(&report), want, "{report:?}");
+    let reason = report.results[0].reason.as_deref().unwrap_or_default();
+    assert!(
+        reason.starts_with("$TAG is used for different artifacts"),
+        "{reason}"
+    );
+    assert_eq!(var_of(&report.results[0]).0, Some("TAG"));
+    let other = "ghcr.io/teama/other:3.0";
+    let pinned = format!("{other}@{}", digest("teama/other:3.0"));
+    assert_eq!(texts, [S4.replace(other, &pinned)]);
+}
+
+/// S6 (delta review H1): an undefined name → one `skipped` row at the use
+/// site with row 15's text (through `rows::failed`); nothing written.
+#[tokio::test]
+async fn s06_undefined_skipped() {
+    let fakes = start_fakes().await;
+    let (report, texts) = pass(&fakes, "s06", &[(CI, S6)]).await;
+    assert_eq!(states(&report), [(CI, 2, Status::Skipped)], "{report:?}");
+    let reason = "$DEV_MODEL_VERSION_IMAGE is not defined in the CI files \
+                  (a settings, group, instance or run-time variable)";
+    assert_eq!(report.results[0].reason.as_deref(), Some(reason));
+    assert_eq!(texts, [S6]);
+}
+
+/// S7: the job's definition is pinned for that job; the top-level one for
+/// the other jobs.
+#[tokio::test]
+async fn s07_job_override() {
+    let fakes = start_fakes().await;
+    let (report, texts) = pass(&fakes, "s07", &[(CI, S7)]).await;
+    let want = [(CI, 2, Status::Pinned), (CI, 7, Status::Pinned)];
+    assert_eq!(states(&report), want, "{report:?}");
+    assert_eq!(var_of(&report.results[0]), (Some("IMG"), vec![(CI, 4)]));
+    assert_eq!(var_of(&report.results[1]), (Some("IMG"), vec![(CI, 8)]));
+    let mut want = S7.to_string();
+    for (old, repo) in [
+        ("ghcr.io/org/app:1.0", "org/app:1.0"),
+        ("ghcr.io/org/tool:2.0", "org/tool:2.0"),
+    ] {
+        want = want.replace(old, &format!("{old}@{}", digest(repo)));
+    }
+    assert_eq!(texts, [want]);
+}
+
+/// The S-shapes of this file, one project each.
+fn shapes() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+    vec![
+        ("s01", vec![(CI, S1), ("ci/build.yml", S1_BUILD)]),
+        ("s03", vec![(CI, S3)]),
+        ("s04", vec![(CI, S4)]),
+        ("s06", vec![(CI, S6)]),
+        ("s07", vec![(CI, S7)]),
+        ("g5", vec![(CI, G5)]),
+    ]
+}
+
+/// S15 (D293): run 2 over run 1's bytes changes no byte; every row is `ok`,
+/// `skipped` or an unresolved row run 1 had (same site and cause).
+#[tokio::test]
+async fn s15_second_run_edits_nothing() {
+    let fakes = start_fakes().await;
+    for (name, files) in shapes() {
+        let (one, texts) = pass(&fakes, &format!("s15-{name}-1"), &files).await;
+        let again: Vec<(&str, &str)> = (files.iter().zip(&texts))
+            .map(|((rel, _), t)| (*rel, t.as_str()))
+            .collect();
+        let (two, texts2) = pass(&fakes, &format!("s15-{name}-2"), &again).await;
+        assert_eq!(texts2, texts, "{name}: run 2 wrote: {two:?}");
+        // The same unresolved rows: site and cause. The text after the
+        // cause quotes the uses' values, which run 1 may have pinned (§G.5:
+        // `app:$TAG-slim` pinned at its own token, `TAG` still refused).
+        let unresolved = |r: &Report| -> BTreeSet<(String, usize, String)> {
+            let cause = |row: &Row| {
+                let reason = row.reason.as_deref().unwrap_or_default();
+                reason.split(": ").next().unwrap_or_default().to_string()
+            };
+            (r.results.iter())
+                .filter(|row| row.status == Status::Unresolved)
+                .map(|row| (row.file.clone(), row.line, cause(row)))
+                .collect()
+        };
+        for row in &two.results {
+            let fine = matches!(
+                row.status,
+                Status::Ok | Status::Skipped | Status::Unresolved
+            );
+            assert!(fine, "{name}: run 2 row {row:?}");
+        }
+        assert_eq!(unresolved(&two), unresolved(&one), "{name}");
+    }
+}
+
+/// A use's identity across the two models: file, 1-based line, kind and
+/// its rank among those (edits never add a line break).
+type UseKey = (String, usize, &'static str, usize);
+
+/// Every use of `files`' model with its composed text (`Err`: the reason).
+fn uses_of(files: &MemFiles) -> BTreeMap<UseKey, Result<String, String>> {
+    let Some(p) = model_of(files) else {
+        return BTreeMap::new();
+    };
+    let mut rank: BTreeMap<(String, usize, &'static str), usize> = BTreeMap::new();
+    (p.uses.iter())
+        .map(|u| {
+            let rel = files.rel(u.at.file).unwrap_or_default().to_string();
+            let at = (rel, u.at.line + 1, u.kind);
+            let n = rank.entry(at.clone()).or_default();
+            let key = (at.0, at.1, at.2, *n);
+            *n += 1;
+            let value = u.value.as_ref().map(|c| c.text());
+            (key, value.map_err(|f| f.reason.text.clone()))
+        })
+        .collect()
+}
+
+/// The `(file, line)` sites a run edited: each pinned or updated row's own
+/// site and its group's use sites.
+fn edited_sites(r: &Report) -> BTreeSet<(String, usize)> {
+    let edited = |row: &&Row| matches!(row.status, Status::Pinned | Status::Updated);
+    (r.results.iter().filter(edited))
+        .flat_map(|row| {
+            let uses = row.var.iter().flat_map(|v| &v.uses);
+            let uses = uses.map(|u| (u.file.clone(), u.line));
+            std::iter::once((row.file.clone(), row.line)).chain(uses)
+        })
+        .collect()
+}
+
+/// VD16: for every fixture with `$` (and the shapes above, §G.5 among
+/// them), run 1's edits change no use outside the edited groups: each
+/// other use composes to the same text in a second model over the written
+/// bytes, and no use appears or vanishes; inside them, every edited row is
+/// `ok` on run 2 (the uses compose to pinned references). Derived from the
+/// two models and the reports, no literal.
+#[tokio::test]
+async fn vd16_property_over_fixtures() {
+    let fakes = start_fakes().await;
+    let fixtures = fixtures();
+    let mut inputs: Vec<(String, Vec<(&str, &str)>)> = (fixtures.iter())
+        .filter(|fx| fx.text.contains('$'))
+        .map(|fx| (fx.stem.clone(), vec![(fx.name.as_str(), fx.text.as_str())]))
+        .collect();
+    assert!(inputs.len() >= 7, "fixtures with `$`: {}", inputs.len());
+    inputs.extend(shapes().into_iter().map(|(n, f)| (n.to_string(), f)));
+    let mut groups_edited = 0;
+    for (name, files) in &inputs {
+        let first = uses_of(&mem_of(files));
+        let (report, texts) = pass(&fakes, &format!("vd16-{name}"), files).await;
+        let written: Vec<(&str, &str)> = (files.iter().zip(&texts))
+            .map(|((rel, _), t)| (*rel, t.as_str()))
+            .collect();
+        let second = uses_of(&mem_of(&written));
+        let edited = edited_sites(&report);
+        let outside = |k: &UseKey| !edited.contains(&(k.0.clone(), k.1));
+        for (k, v) in first.iter().filter(|(k, _)| outside(k)) {
+            assert_eq!(
+                second.get(k),
+                Some(v),
+                "{name}: use {k:?} changed: {report:?}"
+            );
+        }
+        for k in second.keys().filter(|k| outside(k)) {
+            assert!(first.contains_key(k), "{name}: new use {k:?}");
+        }
+        // Inside the edited groups each use composes to its planned text:
+        // a pinned reference, so run 2 finds every edited row `ok` there.
+        let (again, _) = pass(&fakes, &format!("vd16-{name}-2"), &written).await;
+        let ok: BTreeSet<_> = (again.results.iter())
+            .filter(|r| r.status == Status::Ok)
+            .map(|r| (r.file.as_str(), r.line))
+            .collect();
+        let pinned = |r: &&Row| matches!(r.status, Status::Pinned | Status::Updated);
+        for row in report.results.iter().filter(pinned) {
+            let at = (row.file.as_str(), row.line);
+            assert!(
+                ok.contains(&at),
+                "{name}: {row:?} not `ok` on run 2: {again:?}"
+            );
+        }
+        groups_edited += (report.results.iter())
+            .filter(|r| r.var.is_some() && matches!(r.status, Status::Pinned | Status::Updated))
+            .count();
+    }
+    assert!(
+        groups_edited >= 4,
+        "the property saw {groups_edited} edited groups"
+    );
 }
