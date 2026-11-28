@@ -564,7 +564,7 @@ mod tests {
 /// (V1d2b.T3, T6).
 #[cfg(test)]
 mod driver {
-    use super::fake::{FakeModel, FakeTarget, Model, computed, sel, var};
+    use super::fake::{FakeModel, FakeTarget, Model, computed, fake_digest, sel, var};
     use super::*;
     use crate::files::MemFiles;
     use crate::origin::Part;
@@ -615,17 +615,35 @@ mod driver {
     }
 
     /// D373: a target whose `(file, start)` the model claimed is not
-    /// planned per file; the others are.
+    /// planned per file; the others are. The claimed target's row is its
+    /// group's (resolved through `resolve_use`); the second model reads the
+    /// written bytes, so the post-check passes.
     #[tokio::test]
     async fn claimed_targets_not_resolved() {
         let files = MemFiles::new().run("ci.yml", "image: $V\nimage: b:2\n");
-        let fake = FakeModel::new(vec![claiming(&files, "$V")]);
+        let group = format!("$V@{}", fake_digest("$V"));
+        let pin = format!("b:2@{}", fake_digest("b:2"));
+        let written = MemFiles::new().run("ci.yml", &format!("image: {group}\nimage: {pin}\n"));
+        let fake = FakeModel::new(vec![claiming(&files, "$V"), claiming(&written, &group)]);
         let out = run(&fake, &files, 4).await.expect("a pass");
         assert_eq!(fake.calls.get().resolve, 1);
-        let rows = rows(&out, 0);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].finding.old, "b:2");
-        assert_eq!(rows[0].finding.line, 1);
+        assert_eq!(fake.calls.get().resolve_use, 1);
+        let seen: Vec<_> = rows(&out, 0)
+            .iter()
+            .map(|p| {
+                (
+                    p.finding.line,
+                    p.finding.old.as_str(),
+                    p.finding.status,
+                    p.finding.new.as_deref(),
+                )
+            })
+            .collect();
+        let want = [
+            (0, "$V", Status::Pinned, Some(group.as_str())),
+            (1, "b:2", Status::Pinned, Some(pin.as_str())),
+        ];
+        assert_eq!(seen, want);
     }
 
     /// Unclaimed targets of every run file are resolved per file, rows in
