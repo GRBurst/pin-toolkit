@@ -1092,6 +1092,9 @@ fn cost_in_child(name: &str, n: usize) -> Cost {
     let out = std::process::Command::new(exe)
         .args(args)
         .env("BUDGET_PASS", format!("{name}:{n}"))
+        // checkpoint 2b L4: glibc arenas per thread move RSS with the core
+        // count; two arenas (and two workers, `child_pass_cost`) on any host
+        .env("MALLOC_ARENA_MAX", "2")
         .output()
         .expect("the test binary runs");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1132,7 +1135,12 @@ fn child_pass_cost() {
             .expect("a shape")
             .build)(n.parse().unwrap()),
     });
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    // two workers, not one per CPU: the RSS does not follow the host (L4)
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
     let fakes = rt.block_on(common::start_fakes());
     let c = pass_cost(&rt, &fakes, name, &input);
     let pin = pin_row(&c.report);
