@@ -147,7 +147,11 @@ impl Merged {
     /// whole or not at all) with the same reason as its row and plan.
     pub(crate) fn block(&mut self, files: &BTreeSet<FileId>, reason: &str) {
         let why = Skip::new(ReasonClass::Error, reason);
-        for (_, rows) in self.per_file.iter_mut().filter(|(id, _)| files.contains(id)) {
+        for (_, rows) in self
+            .per_file
+            .iter_mut()
+            .filter(|(id, _)| files.contains(id))
+        {
             for p in rows.iter_mut().flatten() {
                 if !p.finding.edits.is_empty() {
                     super::unresolve(&mut p.finding, why.clone());
@@ -309,7 +313,10 @@ mod tests {
         assert_eq!(two, [P2, G2, H2].map(|(at, t)| vec![splice(at, t)]));
         assert!(m.file_findings(FileId(3)).is_empty());
         // The one write path applies both kinds of splice.
-        assert_eq!(crate::run::apply_edits("0123456789", &one), "0@p11234@g156789");
+        assert_eq!(
+            crate::run::apply_edits("0123456789", &one),
+            "0@p11234@g156789"
+        );
     }
 
     const P2: (usize, &str) = (9, "@p2");
@@ -340,6 +347,10 @@ mod tests {
         assert_eq!(m.per_file[&FileId(2)], merged().per_file[&FileId(2)]);
         let two = edits_of(&m.file_findings(FileId(2)));
         assert_eq!(two, [P2, H2].map(|(at, t)| vec![splice(at, t)]));
-        assert!(m.file_findings(FileId(1)).iter().all(|f| f.edits.is_empty()));
+        assert!(
+            m.file_findings(FileId(1))
+                .iter()
+                .all(|f| f.edits.is_empty())
+        );
     }
 }
