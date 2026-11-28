@@ -88,12 +88,14 @@ impl<'f> Loader<'f> {
     fn read(&self, rel: &str) -> Result<Rc<FileModel>, LoadError> {
         let file = self.files.get(rel).ok_or(LoadError::NotFound)?;
         let text = file.text.clone().map_err(LoadError::Read)?;
-        // M2 (T43): parsed only when the budget holds the worst case, a node
-        // per two bytes (GitLab reads at most 2 MB per file).
-        if !budget::reserve(budget::node_units() * text.len() / 2) {
+        // M2 (T43): the parse stops at the nodes the budget has room for, and
+        // the budget is spent (T30 M1: a node per two bytes at most, so a
+        // 2 MiB file of a usual density fits the default).
+        let parsed = pin_core::yaml::tree_within(&text, budget::room_nodes());
+        let Some(docs) = parsed.map_err(|e| LoadError::Parse(e.msg))? else {
+            budget::exhaust();
             return Err(LoadError::Read(budget::OVER.into()));
-        }
-        let docs = pin_core::yaml::tree(&text).map_err(|e| LoadError::Parse(e.msg))?;
+        };
         let config_index = config_doc(&docs);
         let config = config_index.and_then(|i| file_value(file.id, &text, &docs, i));
         Ok(Rc::new(FileModel {
@@ -150,9 +152,10 @@ mod tests {
         let m = budget::Meter::start(250 * node);
         assert!(l.load("a.yml").is_ok());
         assert!(
-            !budget::reserve(150 * node + 1),
-            "102 nodes spent 102 × {node} units"
+            budget::room_nodes() < 150,
+            "the nodes of a.yml spent {node} units each"
         );
+        budget::spend(250 * node);
         let refused = LoadError::Read(budget::OVER.into());
         assert_eq!(l.load("b.yml").unwrap_err(), refused);
         drop(m);
@@ -161,8 +164,8 @@ mod tests {
 
     #[test]
     fn load_refuses_file_over_room() {
-        // T43 M2: a file is parsed only when the budget can hold its worst
-        // case (2 units per byte); else it is refused and the budget is spent.
+        // T43 M2: a file with more nodes than the budget has room for is
+        // refused, and the budget is spent.
         let files = MemFiles::new().run("a.yml", &format!("x: [{}]\n", "a,".repeat(30)));
         let mut l = Loader::new(&files);
         let _m = budget::Meter::start(100);

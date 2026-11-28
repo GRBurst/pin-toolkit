@@ -115,15 +115,22 @@ pub(crate) fn spend(n: usize) -> bool {
     })
 }
 
-/// Room for `n` more units, not spent; without it the budget counts as
-/// exceeded from then on.
-pub(crate) fn reserve(n: usize) -> bool {
+/// The nodes a parsed file may hold: the room left, at [`NODE_UNITS`] each.
+/// A file past it is not parsed to the end (V1d2a.T30 M1): its nodes are
+/// counted as the parser produces them, not guessed from its size.
+pub(crate) fn room_nodes() -> usize {
     METER.with(|m| match m.get() {
-        Some((spent, cap)) if spent.saturating_add(n) > cap => {
+        Some((spent, cap)) => cap.saturating_sub(spent) / NODE_UNITS,
+        None => usize::MAX,
+    })
+}
+
+/// The budget counts as exceeded from now on.
+pub(crate) fn exhaust() {
+    METER.with(|m| {
+        if let Some((_, cap)) = m.get() {
             m.set(Some((usize::MAX, cap)));
-            false
         }
-        _ => true,
     })
 }
 

@@ -265,6 +265,11 @@ fn flat(n: usize) -> MemFiles {
 /// `extends: [.base, .rules-a]` with 3 variables and a 4-line script (about
 /// 165 bytes of file per job: 12 000 jobs are 2 MB).
 pub fn extends_heavy_jobs(jobs: usize) -> MemFiles {
+    extends_heavy_in(jobs, 20)
+}
+
+/// `extends_heavy_jobs` over `parts` included files (one part: all in `MAIN`).
+fn extends_heavy_in(jobs: usize, parts: usize) -> MemFiles {
     let globals: String = (0..60)
         .map(|i| format!("  G{i}: \"value-{i}\"\n"))
         .collect();
@@ -272,28 +277,36 @@ pub fn extends_heavy_jobs(jobs: usize) -> MemFiles {
         .map(|i| format!("    - if: '$CI_COMMIT_BRANCH == \"b{i}\"'\n      when: on_success\n"))
         .collect();
     let bvars: String = (0..20).map(|i| format!("    B{i}: \"b-{i}\"\n")).collect();
-    let incs: String = (0..20)
+    let incs: String = (0..parts)
         .map(|k| format!("  - local: ci/p{k}.yml\n"))
         .collect();
+    let include = if parts > 1 {
+        format!("include:\n{incs}")
+    } else {
+        String::new()
+    };
     let main = format!(
         "variables:\n{globals}  REG: registry.example.com/g\n  TAG: \"1.2.3\"\n\
          .rules-a:\n  rules:\n{rules}.base:\n  image: $REG/base:$TAG\n  before_script: [echo a, echo b]\n  \
          cache: {{key: k, paths: [.cache/]}}\n  artifacts: {{paths: [out/], expire_in: 1 week}}\n  variables:\n{bvars}\
-         include:\n{incs}"
+         {include}"
     );
-    let mut files = MemFiles::new().run(MAIN, &main);
-    for k in 0..20 {
-        let mut t = String::new();
-        for j in 0..jobs / 20 {
-            t += &format!(
+    let mut bodies = vec![String::new(); parts];
+    for (k, t) in bodies.iter_mut().enumerate() {
+        for j in 0..jobs / parts {
+            *t += &format!(
                 "job{k}_{j}:\n  extends: [.base, .rules-a]\n  variables:\n    J1: \"$G{}\"\n    J2: x-{j}\n    J3: y\n  \
                  script:\n    - echo $J1\n    - make build\n    - make test\n    - echo done\n",
                 j % 60
             );
         }
-        files = files.run(&format!("ci/p{k}.yml"), &t);
     }
-    files
+    match parts {
+        1 => MemFiles::new().run(MAIN, &(main + &bodies[0])),
+        _ => (bodies.iter().enumerate()).fold(MemFiles::new().run(MAIN, &main), |f, (k, t)| {
+            f.run(&format!("ci/p{k}.yml"), t)
+        }),
+    }
 }
 
 fn extends_heavy(n: usize) -> MemFiles {
@@ -727,6 +740,17 @@ fn extends_heavy_2mb_fits_with_headroom() {
         .sum();
     assert!((1_900_000..2_100_000).contains(&bytes), "{bytes} bytes");
     assert!(!project(&files, DEFAULT / 5 * 4).exceeded);
+}
+
+/// M1 (T30): GitLab reads 2 MiB of one `.gitlab-ci.yml`; the file is not
+/// refused before it is parsed, whatever its size.
+#[test]
+fn extends_heavy_2mb_single_file_fits() {
+    let _lock = serial();
+    let files = extends_heavy_in(12_000, 1);
+    let bytes = files.run_files()[0].text.as_ref().map_or(0, |t| t.len());
+    assert!((1_900_000..2_100_000).contains(&bytes), "{bytes} bytes");
+    assert!(!project(&files, DEFAULT).exceeded);
 }
 
 #[test]

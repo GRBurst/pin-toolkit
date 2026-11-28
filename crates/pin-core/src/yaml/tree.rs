@@ -145,6 +145,12 @@ impl Tree {
 
 /// The tree of `text`, one [`Doc`] per document. Errors are scan's.
 pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError> {
+    tree_within(text, usize::MAX).map(Option::unwrap_or_default)
+}
+
+/// [`tree`], unless `text` holds more than `max_nodes` nodes (keys, scalars,
+/// collections, aliases): `None`, and the tree is not built past the limit.
+pub fn tree_within(text: &str, max_nodes: usize) -> Result<Option<Vec<Doc>>, ScanError> {
     if let Some(e) = bare_cr(text) {
         return Err(e);
     }
@@ -170,14 +176,26 @@ pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError> {
         docs: Vec::new(),
         hidden: None,
     };
+    let mut nodes = 0;
     for item in Parser::new_from_str(&src) {
         let (ev, span) = item.map_err(|e| ScanError {
             line: Some(e.marker().line()),
             msg: format!("invalid YAML: {}", e.info()),
         })?; // unreachable: parse() accepted src
+        let node = matches!(
+            ev,
+            Event::Scalar(..)
+                | Event::MappingStart(..)
+                | Event::SequenceStart(..)
+                | Event::Alias(_)
+        );
+        nodes += usize::from(node);
+        if nodes > max_nodes {
+            return Ok(None);
+        }
         b.event(ev, &span)?;
     }
-    Ok(b.docs)
+    Ok(Some(b.docs))
 }
 
 /// A collection being built.
@@ -517,6 +535,15 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn tree_within_stops_past_the_node_limit() {
+        // T30 M1: the nodes are the keys, scalars, collections and aliases.
+        let text = "a: [x, y]\n"; // map, key, seq, x, y
+        assert_eq!(tree_within(text, 5).unwrap(), Some(docs(text)));
+        assert_eq!(tree_within(text, 4).unwrap(), None);
+        assert!(tree_within("a: [\n", 1).is_err(), "a parse error stays one");
     }
 
     #[test]

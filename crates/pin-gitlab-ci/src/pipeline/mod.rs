@@ -956,7 +956,9 @@ mod tests {
         let tpls: String = (0..100)
             .map(|i| format!(".t{i}: {{image: $A}}\n"))
             .collect();
-        for (pad, over) in [(1, false), (6400, true)] {
+        // (T30 M1: the file's size alone no longer trips the budget, so the
+        // pad is large enough for the bytes the uses copy: 100 × 1 000 units.)
+        for (pad, over) in [(1, false), (64_000, true)] {
             let pad = "x".repeat(pad);
             let inputs = [
                 format!("variables:\n  X: '1'\n.b: {{image: &b \"a:$X{pad}\"}}\n{jobs}"),
