@@ -2,17 +2,17 @@
 //! its edit site, skipped and failed rows per use site, orphans, and the
 //! order of a file's rows. Lane W.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::edit::{self, Splice};
 use crate::files::ProjectFile;
 use crate::origin::{DefId, FileId, Project, Site};
 use crate::plugin::{Finding, ProjectFiles};
 use crate::report::{Notice, ReasonClass, Skip, Status, UseAt, VarKeys};
-use crate::share::{NAME_MAX, Outcome, clip};
+use crate::share::{NAME_MAX, Outcome, TEXT_MAX, clip};
 use crate::text::LineIndex;
 
-use super::{GroupPlan, Merged, PassOut, Planned, Routed, UseState};
+use super::{GroupPlan, Merged, PassOut, Planned, Routed, UseState, exceeded_reason};
 
 /// The file table as the rows read it: displays, token texts and columns
 /// (each file's line index built once, so a column costs no scan).
@@ -220,6 +220,10 @@ fn var_keys<T>(
         .uses
         .iter()
         .map(|&i| &project.uses[i].at)
+        .inspect(|_| {
+            #[cfg(test)]
+            super::steps::tick();
+        })
         .map(|at| UseAt {
             file: table.display(at.file),
             line: at.line + 1,
@@ -241,30 +245,103 @@ fn var_keys<T>(
     })
 }
 
+/// The one row builder of skipped and failed uses (§F.13, D401): one
+/// `skipped` row per distinct (use site, reason) for each `(use index,
+/// reason)`, at the use site, in run files only (no dedup by site alone:
+/// two reasons at one site are two rows). Reasons are clipped (M4).
+fn skips<T>(
+    project: &Project<T>,
+    table: &mut Table<'_>,
+    uses: Vec<(usize, Skip)>,
+) -> BTreeMap<FileId, Vec<Planned>> {
+    let mut seen: BTreeSet<(FileId, usize, String)> = BTreeSet::new();
+    let mut out: BTreeMap<FileId, Vec<Planned>> = BTreeMap::new();
+    for (i, why) in uses {
+        let u = &project.uses[i];
+        let why = Skip::new(why.class, clip(&why.text, TEXT_MAX));
+        let key = (u.at.file, u.at.span.start, why.text.clone());
+        if !table.in_run(u.at.file) || !seen.insert(key) {
+            continue;
+        }
+        let written = table.token(&u.at);
+        let finding = base(u.kind, u.at.line, written, written).skipped(why);
+        let col = table.col(&u.at);
+        let var = None;
+        out.entry(u.at.file)
+            .or_default()
+            .push(Planned { finding, var, col });
+    }
+    out
+}
+
+/// Every `Err` use `keep` accepts with its reason: the plugin's own, or the
+/// cause of the limit when the model exceeded one (B.T5b: with `exceeded`
+/// set every `Err` use is the budget's; pin-core cannot tell the plugin's
+/// text, which names no cause).
+fn failed_uses<T>(project: &Project<T>, keep: &dyn Fn(usize) -> bool) -> Vec<(usize, Skip)> {
+    let failed = project.uses.iter().enumerate().filter_map(|(i, u)| {
+        #[cfg(test)]
+        super::steps::tick();
+        let f = u.value.as_ref().err().filter(|_| keep(i))?;
+        let text = match project.exceeded {
+            Some(c) => exceeded_reason(c).to_string(),
+            None => f.reason.text.clone(),
+        };
+        Some((i, Skip::new(f.reason.class, text)))
+    });
+    failed.collect()
+}
+
 /// Steps 9–10 (D401–D403; §F.13): the rows of every run file (per-file,
-/// group, skip and failed rows, ordered by line and column) and the
-/// orphans. Stub: the per-file rows only.
+/// group and failed rows) and the orphans. A file that does not scan keeps
+/// its error: its rows are not added.
 pub(crate) fn assemble<T>(
-    _project: &Project<T>,
-    _states: &[UseState],
-    _groups: &[GroupPlan],
+    project: &Project<T>,
+    states: &[UseState],
+    groups: &[GroupPlan],
     m: Merged,
-    _files: &dyn ProjectFiles,
+    files: &dyn ProjectFiles,
 ) -> PassOut {
+    let mut table = Table::new(files);
+    let Merged {
+        routed,
+        mut per_file,
+    } = m;
+    let by_group: BTreeMap<usize, &Routed> = routed.iter().map(|r| (r.group, r)).collect();
+    let mut added: BTreeMap<FileId, Vec<Planned>> = BTreeMap::new();
+    for (gi, gp) in groups.iter().enumerate() {
+        #[cfg(test)]
+        super::steps::tick();
+        let row = group(project, gp, by_group.get(&gi).copied(), &mut table);
+        if let Some((id, row)) = row {
+            added.entry(id).or_default().push(row);
+        }
+    }
+    // A dropped use (pinning off, ignored) has no row, as per file.
+    let kept = |i: usize| states.get(i).is_none_or(|s| s.seen.dropped.is_none());
+    for (id, rows) in skips(project, &mut table, failed_uses(project, &kept)) {
+        added.entry(id).or_default().extend(rows);
+    }
+    for (id, rows) in added {
+        if let Ok(have) = per_file.entry(id).or_insert_with(|| Ok(Vec::new())) {
+            have.extend(rows);
+        }
+    }
     PassOut {
-        files: m.per_file,
+        files: per_file,
         orphans: Vec::new(),
     }
 }
 
-/// One `skipped` row per distinct (use site, reason) for every `Err` use
-/// in a run file (delta review H1; `exceeded_reason(c)` when the model
-/// exceeded, B.T5b). Stub: none.
+/// One `skipped` row per distinct (use site, reason) for every `Err` use in
+/// a run file (delta review H1; `exceeded_reason(c)` when the model
+/// exceeded, B.T5b), by file.
 pub(crate) fn failed<T>(
-    _project: &Project<T>,
-    _files: &dyn ProjectFiles,
+    project: &Project<T>,
+    files: &dyn ProjectFiles,
 ) -> BTreeMap<FileId, Vec<Planned>> {
-    BTreeMap::new()
+    let mut table = Table::new(files);
+    skips(project, &mut table, failed_uses(project, &|_| true))
 }
 
 #[cfg(test)]
@@ -275,7 +352,7 @@ mod tests {
     use crate::origin::{Class, Part, Plan};
     use crate::report::{ReasonClass, Skip, Status, UseAt, VarKeys};
     use crate::run::pass::fake::{FakeTarget, Model, var};
-    use crate::share::{Outcome, Seen, groups};
+    use crate::share::{NAME_MAX, Outcome, Seen, TEXT_MAX, groups};
 
     const DIGEST: &str = "@sha256:abc";
 
@@ -525,5 +602,191 @@ mod tests {
         let (_, row) = group(&p, &gp[0], Some(&odd), &mut t).unwrap();
         assert_eq!(row.finding.status, Status::Skipped);
         assert_eq!(row.finding.new, None);
+    }
+
+    const NOT_DEFINED: &str =
+        "$X is not defined in the CI files (a settings, group, instance or run-time variable)";
+
+    fn undefined() -> Skip {
+        Skip::new(ReasonClass::UnknownValue, NOT_DEFINED)
+    }
+
+    /// The rows of file `id` as (0-based line, reason).
+    fn reasons(rows: &BTreeMap<FileId, Vec<Planned>>, id: FileId) -> Vec<(usize, String)> {
+        let rows = rows.get(&id).map(Vec::as_slice).unwrap_or_default();
+        let reason = |p: &Planned| p.finding.reason.clone().unwrap_or_default();
+        rows.iter().map(|p| (p.finding.line, reason(p))).collect()
+    }
+
+    const TWO: &str = "a:\n  image: $X\nb:\n  image: $X\n";
+
+    /// Two uses of `TWO` in file `rel` that fail with `a` and `b`, one at
+    /// each site.
+    fn two_failed(files: &MemFiles, rel: &str, a: Skip, b: Skip) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        for (n, (job, why)) in [("a", a), ("b", b)].into_iter().enumerate() {
+            m.use_err("image", m.site_nth(rel, "$X", n), job, why, &[]);
+        }
+        m.build()
+    }
+
+    /// An undefined `$X` is claimed and in no group: its row is `skipped`
+    /// with the use's own reason, at the use site, the token as written
+    /// (H1); two failed uses with one reason at one site are one row.
+    #[test]
+    fn failed_use_row_at_use_site() {
+        let files = MemFiles::new().run("ci.yml", TWO);
+        let p = two_failed(&files, "ci.yml", undefined(), undefined());
+        let rows = failed(&p, &files);
+        assert_eq!(rows.len(), 1);
+        let want = [(1, NOT_DEFINED.to_string()), (3, NOT_DEFINED.to_string())];
+        assert_eq!(reasons(&rows, FileId(0)), want);
+        let first = &rows[&FileId(0)][0];
+        let f = &first.finding;
+        assert_eq!((f.status, f.kind), (Status::Skipped, "image"));
+        assert_eq!(f.reason_class, Some(ReasonClass::UnknownValue));
+        assert_eq!((f.reference.as_str(), f.old.as_str()), ("$X", "$X"));
+        assert_eq!((f.new.as_deref(), f.edits.len()), (None, 0));
+        assert_eq!((first.col, first.var.is_none()), ("  image: ".len(), true));
+        let mut m = Model::over(&files);
+        for job in ["a", "b"] {
+            m.use_err("image", m.site("ci.yml", "$X"), job, undefined(), &[]);
+        }
+        let rows = failed(&m.build(), &files);
+        assert_eq!(reasons(&rows, FileId(0)).len(), 1);
+    }
+
+    /// A use in a context file gets no row (V §5.4 step 9).
+    #[test]
+    fn failed_use_in_context_file_no_row() {
+        let files = MemFiles::new().run("ci.yml", "x: 1\n").repo("ctx.yml", TWO);
+        let p = two_failed(&files, "ctx.yml", undefined(), undefined());
+        assert!(failed(&p, &files).is_empty());
+    }
+
+    /// One row per distinct (use site, reason): the same reason at two
+    /// sites is two rows, two reasons at one site are two rows.
+    #[test]
+    fn skip_rows_per_use_site_and_reason() {
+        let files = MemFiles::new().run("ci.yml", TWO);
+        let p = two_failed(&files, "ci.yml", undefined(), undefined());
+        let other = Skip::new(ReasonClass::Policy, "other");
+        let uses = vec![(0, undefined()), (1, undefined()), (1, other)];
+        let rows = skips(&p, &mut Table::new(&files), uses);
+        let want = [(1, NOT_DEFINED), (3, NOT_DEFINED), (3, "other")];
+        let got = reasons(&rows, FileId(0));
+        assert_eq!(got, want.map(|(l, r)| (l, r.to_string())));
+    }
+
+    /// Plan review L7, V §5.4 step 9: two contexts at one site with two
+    /// different reasons are two rows (no dedup by site alone).
+    #[test]
+    fn same_site_two_contexts_two_rows() {
+        let files = MemFiles::new().run("ci.yml", TWO);
+        let mut m = Model::over(&files);
+        let at = m.site("ci.yml", "$X");
+        let cycle = Skip::new(ReasonClass::UnknownValue, "variable cycle: $A -> $B -> $A");
+        m.use_err("image", at.clone(), "a", undefined(), &[]);
+        m.use_err("image", at, "b", cycle.clone(), &[]);
+        let rows = failed(&m.build(), &files);
+        let want = [(1, NOT_DEFINED.to_string()), (1, cycle.text)];
+        assert_eq!(reasons(&rows, FileId(0)), want);
+    }
+
+    /// Guard: two contexts at one site with one reason are one row.
+    #[test]
+    fn same_site_same_reason_one_row() {
+        let files = MemFiles::new().run("ci.yml", TWO);
+        let mut m = Model::over(&files);
+        let at = m.site("ci.yml", "$X");
+        for job in ["a", "b"] {
+            m.use_err("image", at.clone(), job, undefined(), &[]);
+        }
+        let p = m.build();
+        let rows = skips(
+            &p,
+            &mut Table::new(&files),
+            vec![(0, undefined()), (1, undefined())],
+        );
+        assert_eq!(reasons(&rows, FileId(0)).len(), 1);
+    }
+
+    /// M4 (T43): a long `Failed.reason` and a long definition name are cut
+    /// (TEXT_MAX 200, NAME_MAX 64 chars) and end in `…`.
+    #[test]
+    fn long_names_clipped() {
+        let files = MemFiles::new().run("ci.yml", TWO);
+        let long = Skip::new(ReasonClass::UnknownValue, "r".repeat(300));
+        let p = two_failed(&files, "ci.yml", long, undefined());
+        let rows = failed(&p, &files);
+        let reason = rows[&FileId(0)][0].finding.reason.clone().unwrap();
+        assert_eq!(reason.chars().count(), TEXT_MAX + 1);
+        assert!(reason.ends_with('…'));
+        let files = MemFiles::new().run("ci.yml", GO);
+        let mut p = s1(&files);
+        p.defs[0].name = "N".repeat(100);
+        let gp = plans(&p);
+        let routed = pinned(0, FileId(0), GO.find("golang:1.22").unwrap() + 11);
+        let (_, row) = group(&p, &gp[0], Some(&routed), &mut Table::new(&files)).unwrap();
+        let name = row.var.unwrap().variable.unwrap();
+        assert_eq!(name.chars().count(), NAME_MAX + 1);
+        assert!(name.ends_with('…'));
+    }
+
+    /// The group row, the failed use's row and the per-file row of one file
+    /// come out together, ordered by line; no row appears twice.
+    #[test]
+    fn assemble_adds_group_and_failed_rows() {
+        let text = format!("{GO}c:\n  image: $X\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut m = Model::over(&files);
+        let def_at = m.site("ci.yml", "golang:1.22");
+        let lit = m.lit(&def_at);
+        let d = m.def("GO_IMAGE", def_at, "global");
+        for n in 0..2 {
+            let at = m.site_nth("ci.yml", "$GO_IMAGE", n);
+            m.use_ok("image", at, "j", vec![var(d, vec![lit.clone()])]);
+        }
+        m.use_err("image", m.site("ci.yml", "$X"), "c", undefined(), &[]);
+        let p = m.build();
+        let gp = plans(&p);
+        let routed = vec![pinned(0, FileId(0), GO.find("golang:1.22").unwrap() + 11)];
+        let per_file = BTreeMap::from([(FileId(0), Ok(Vec::new()))]);
+        let states = vec![UseState::default(); p.uses.len()];
+        let out = assemble(&p, &states, &gp, Merged { routed, per_file }, &files);
+        let rows = out.files[&FileId(0)].as_ref().unwrap();
+        let lines: Vec<(usize, Status)> = rows
+            .iter()
+            .map(|r| (r.finding.line, r.finding.status))
+            .collect();
+        assert_eq!(lines, [(1, Status::Pinned), (7, Status::Skipped)]);
+    }
+
+    /// §K R3: the rows walk the uses and groups a bounded number of times.
+    #[test]
+    fn rows_budget() {
+        let n = 40;
+        let text = "a:\n  image: $X\n".repeat(n);
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut m = Model::over(&files);
+        for k in 0..n {
+            m.use_err(
+                "image",
+                m.site_nth("ci.yml", "$X", k),
+                "j",
+                undefined(),
+                &[],
+            );
+        }
+        let p = m.build();
+        let states = vec![UseState::default(); n];
+        let merged = Merged {
+            routed: Vec::new(),
+            per_file: BTreeMap::new(),
+        };
+        crate::run::pass::steps::budget(2 * n); // 2 × (uses + groups), no groups here
+        let out = assemble(&p, &states, &[], merged, &files);
+        crate::run::pass::steps::budget(usize::MAX);
+        assert_eq!(out.files[&FileId(0)].as_ref().unwrap().len(), n);
     }
 }
