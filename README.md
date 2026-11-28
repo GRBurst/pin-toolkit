@@ -303,7 +303,7 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `--repo-root` | walk the project root instead of the current directory (takes no PATHS; see [Which files are pinned](#which-files-are-pinned) and [Projects](#projects)) |
 | `--image-path <PATH>` | also pin the image-valued key at this dot path (gitlab-ci; repeatable; see [Pinning image inputs](#pinning-image-inputs-image-paths)) |
 | `--gitignore`, `--no-gitignore` | `--no-gitignore` also walks git-ignored files (`.gitignore`, `.git/info/exclude`, git's global excludes); `[walk] gitignore = false` and `PIN_TOOLKIT_GITIGNORE=false` do the same; `.ignore` files still hide |
-| `--strict-resolution`, `--no-strict-resolution` | `--no-strict-resolution` resolves the project model leniently, as GitLab does (e.g. an include glob that matches no file includes nothing instead of blocking); `strict-resolution = false` in a config file and `PIN_TOOLKIT_STRICT_RESOLUTION=false` do the same. Lenient is weaker: a variable or flag that sets it is named on stderr ([Guards, and what weakens them](#guards-and-what-weakens-them)). Read by the variable pass (V1d-2b); until then it changes no output |
+| `--strict-resolution`, `--no-strict-resolution` | `--no-strict-resolution` resolves the project model leniently, as GitLab does (e.g. an include glob that matches no file includes nothing instead of blocking); `strict-resolution = false` in a config file and `PIN_TOOLKIT_STRICT_RESOLUTION=false` do the same. Lenient is weaker: a variable or flag that sets it is named on stderr ([Guards, and what weakens them](#guards-and-what-weakens-them)). Read by the variable pass (V1d-2b); until then it changes no pin, row or exit code, and only the warnings name it: that guard warning (also counted in the summary and in JSON `warnings[]`) and, for a nested project whose config weakens it, the nested-project warning |
 | `--gitlab-host <H>` | primary GitLab host (default: `PIN_TOOLKIT_GITLAB_HOST`, the global file's `gitlab-host` (ignored in CI), `GITLAB_URI`, `CI_SERVER_HOST`, `gitlab.com`; see [GitLab hosts and auth](#gitlab-hosts-and-auth)) |
 | `--trusted-registry <ENTRY>` | a registry prefix `host[:port][/path]` that is ours, repeatable (`trusted-registries`, env `PIN_TOOLKIT_TRUSTED_REGISTRIES`; see [Trust](#trust)) |
 | `--own-path-api`, `--no-own-path-api` | ask the GitLab projects API for the project's own registry path when no offline step gives it (`own-path-api`, default off; see [Remote reads](#remote-reads)) |
@@ -1401,7 +1401,8 @@ file, environment and command line) caps the work units of one project
 model; a unit costs about 25 B of heap and 35 B of RSS, so the default
 (19 500 000) keeps two models alive within about 0.5 GB of heap, and a larger
 value is an informed opt-in for large configs. They are shown and validated;
-until then they change no output.
+until then they change no pin, row or exit code (a weakening `strict-resolution`
+still gets the guard warning and, in a nested project, the nested-project warning).
 
 #### Merge rules
 

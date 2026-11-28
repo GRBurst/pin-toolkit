@@ -2823,6 +2823,43 @@ async fn no_variables_changes_no_literal_row() {
     }
 }
 
+/// T30 L2 (§D.1a (6)): `--no-strict-resolution` changes no pin, row or exit
+/// code before the variable pass reads it; it adds exactly one warning (the
+/// guard warning, stderr and JSON `warnings[]`).
+#[cfg(feature = "gitlab-ci")]
+#[tokio::test]
+async fn no_strict_resolution_warns_only() {
+    let f = common::start_fakes().await;
+    let record = async |flags: &[&str]| {
+        let root = support::Scratch(support::group("no-strict-warns"));
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let bytes = include_bytes!("../../pin-gitlab-ci/tests/fixtures/ci-e2e.yml");
+        std::fs::write(root.join(".gitlab-ci.yml"), bytes).unwrap();
+        let argv: Vec<&str> = ["pin-toolkit", "--json"]
+            .iter()
+            .chain(flags)
+            .copied()
+            .collect();
+        let tune = support::fakes(f.registry.uri(), f.gitlab.uri());
+        let out = support::run_group(&root, &argv, &[], tune).await;
+        let doc: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        let file = std::fs::read(root.join(".gitlab-ci.yml")).unwrap();
+        (out.code, doc, out.stderr, file)
+    };
+    let (base, weak) = (record(&[]).await, record(&["--no-strict-resolution"]).await);
+    assert_eq!((&base.0, &base.3), (&weak.0, &weak.3));
+    assert_eq!(base.1["rows"], weak.1["rows"]);
+    let added =
+        weak.1["warnings"].as_array().unwrap().len() - base.1["warnings"].as_array().unwrap().len();
+    assert_eq!(added, 1, "{}", weak.1["warnings"]);
+    assert_eq!(
+        weak.2.matches("weakens strict-resolution").count(),
+        1,
+        "{}",
+        weak.2
+    );
+}
+
 /// The `strict-resolution` line of `config show --origin` with the global
 /// file under `xdg`.
 async fn strict_line(root: &Path, xdg: &str, argv: &[&str], extra: &[(&str, &str)]) -> String {
