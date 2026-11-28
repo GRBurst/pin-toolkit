@@ -884,13 +884,20 @@ fn undated_pair_rank(u: Undated, unknown: AgePolicy) -> u8 {
     }
 }
 
+/// Lenient resolution lets a no-match include glob pass (D348): `e` is
+/// weaker by the global key or by a plugin's effective key (D349, T22 L1).
+fn strict_weaker(e: &Effective, l: &Effective) -> bool {
+    let mut ids = e.plugins.keys().chain(l.plugins.keys());
+    (!e.strict_resolution && l.strict_resolution)
+        || ids.any(|id| !e.strict_resolution_of(id) && l.strict_resolution_of(id))
+}
+
 /// The [`GuardCheck`]s, in registry order (`guard_checks_cover_the_guard_keys`).
 const GUARD_CHECKS: &[GuardCheck] = &[
     GuardCheck {
         name: keys::name::STRICT_RESOLUTION,
         set: |l| l.strict_resolution.is_some(),
-        // Lenient resolution lets a no-match include glob pass (D348).
-        weaker: |e, l| !e.strict_resolution && l.strict_resolution,
+        weaker: strict_weaker,
     },
     GuardCheck {
         name: keys::name::PIN_MIN_AGE_DAYS,
@@ -3173,6 +3180,26 @@ mod tests {
         assert_eq!(guards_weaker(&loose, &strict), want);
         assert_eq!(guards_weaker(&strict, &loose), Vec::<&str>::new());
         assert_eq!(guards_weaker(&strict, &strict), Vec::<&str>::new());
+    }
+
+    /// T22 L1 (D210, D349): a nested project's lenient plugin key is as weak
+    /// as the global key for that plugin, so it is named; a strict one is not.
+    #[test]
+    fn nested_plugin_strict_weaker_named() {
+        let with = |v: bool| {
+            let mut l = Layer::default();
+            let p = PluginLayer {
+                strict_resolution: Some(v),
+                ..PluginLayer::default()
+            };
+            l.plugins.insert("gitlab-ci".into(), p);
+            Effective::fold(&[l])
+        };
+        let start = Effective::fold(&[Layer::default()]);
+        let named = [keys::name::STRICT_RESOLUTION];
+        assert_eq!(guards_weaker(&with(false), &start), named);
+        assert_eq!(guards_weaker(&start, &with(false)), Vec::<&str>::new());
+        assert_eq!(guards_weaker(&with(true), &start), Vec::<&str>::new());
     }
 
     /// A rule with these selectors (key and label left to the fold).
