@@ -35,6 +35,10 @@ use crate::policy::{
 use crate::report::{ErrorEntry, Notice, ReasonClass, Report, Row, Skip, Status};
 use crate::secret::{Redacted, redact};
 
+mod pass;
+pub(crate) use pass::plan;
+pub use pass::{PassIn, PassOut, Planned};
+
 /// `pin.release-age-unknown` (spec §6.8): what the release-age guard does when
 /// a registry has no timestamps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

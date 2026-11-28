@@ -104,6 +104,11 @@ impl Plugin for GitlabCi {
         })
     }
 
+    /// The token's start: the claim key of the project model (D373).
+    fn target_start(&self, t: &PinTarget) -> Option<usize> {
+        Some(t.start())
+    }
+
     /// M2: `discover_with(text, image_paths)` filtered by kind, so the
     /// `image` kind switch also drops the `image-paths` targets.
     fn scan_selected(

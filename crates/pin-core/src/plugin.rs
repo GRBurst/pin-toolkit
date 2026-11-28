@@ -17,7 +17,7 @@ use crate::git::Remote;
 use crate::origin::{Plan, Project, Use};
 use crate::policy::{Decision, Location};
 use crate::report::{Notice, ReasonClass, Skip, Status};
-use crate::run::Ctx;
+use crate::run::{Ctx, PassIn, PassOut};
 use crate::text::LineIndex;
 
 /// A boxed future that need not be `Send` (futures are joined, never spawned).
@@ -377,6 +377,13 @@ pub trait Plugin: PluginMeta {
     fn ignore_key(&self, _t: &Self::Target) -> Option<String> {
         None
     }
+    /// Byte offset of a target's token in its file (`Site.span.start`):
+    /// the key of the claim join (D373), so the pass plans no target its
+    /// model claimed. `None`: never claimed (a plugin with a project model
+    /// returns it).
+    fn target_start(&self, _t: &Self::Target) -> Option<usize> {
+        None
+    }
     /// `src` is the scanned file (one [`LineIndex`] per file).
     async fn resolve(&self, ctx: &Ctx, src: &Source<'_>, t: &Self::Target) -> Finding;
     /// The project model (V §5.3); `None`: the plugin has none and every
@@ -458,6 +465,15 @@ pub trait DynPlugin: PluginMeta {
                 .await
         })
     }
+
+    /// The project pass (V §5.4, D392) over the run files of `i`: their
+    /// rows, or `None` when the plugin has no project model (its files are
+    /// then planned one by one).
+    fn plan_project<'a>(
+        &'a self,
+        ctx: &'a Ctx,
+        i: PassIn<'a>,
+    ) -> LocalBoxFuture<'a, Option<PassOut>>;
 }
 
 impl<P: Plugin> DynPlugin for P {
@@ -488,6 +504,14 @@ impl<P: Plugin> DynPlugin for P {
                 .collect();
             Ok(join_all(futures).await)
         })
+    }
+
+    fn plan_project<'a>(
+        &'a self,
+        ctx: &'a Ctx,
+        i: PassIn<'a>,
+    ) -> LocalBoxFuture<'a, Option<PassOut>> {
+        Box::pin(crate::run::plan(self, ctx, i))
     }
 }
 
