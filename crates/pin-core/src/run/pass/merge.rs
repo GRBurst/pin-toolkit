@@ -8,30 +8,37 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::edit::Splice;
-use crate::origin::{FileId, Plan, Project, Site};
+use crate::origin::{DefId, Definition, FileId, Plan, Project, Site};
 use crate::plugin::{Finding, ProjectFiles, ScanError};
-use crate::report::{ReasonClass, Skip};
+use crate::report::{ReasonClass, Skip, Status};
 use crate::run::{OVERLAP, overlaps, unresolve};
+use crate::share::{NAME_MAX, Seen, TEXT_MAX, clip};
 
 use super::{GroupPlan, Merged, Planned, Routed, UseState};
 
 /// The row of a group with a splice in a context file (delta review L1).
 const OUTSIDE_RUN: &str = "internal: edit outside the run files";
 
+/// The post-check's failure text (D399), for a group in `def_pins`'s
+/// `failed` that has no row yet.
+const BLOCKED: &str = "internal: edit changes another reference";
+
 /// Step 8 (D400; §F.12): the per-file findings and the routed groups as
 /// one splice set: no splice outside the run files, one edit per scalar,
-/// then touching splices.
+/// no per-file pin at a definition an unpinned use reads, then touching
+/// splices.
 pub(crate) fn merge<T>(
     per_file: BTreeMap<FileId, Result<Vec<Planned>, ScanError>>,
     routed: Vec<Routed>,
     groups: &[GroupPlan],
-    _project: &Project<T>,
-    _states: &[UseState],
+    project: &Project<T>,
+    states: &[UseState],
     files: &dyn ProjectFiles,
 ) -> Merged {
     let mut m = Merged { routed, per_file };
     outside_run(&mut m, files);
     edit_sites(&mut m, groups, files);
+    def_pins(&mut m, project, states, groups, &BTreeSet::new());
     touching(&mut m);
     m
 }
@@ -179,16 +186,95 @@ fn overlap() -> Skip {
     Skip::new(ReasonClass::Error, OVERLAP)
 }
 
-/// Q1 of §L.3 (D378, D400): a per-file pin at a definition read by a use
-/// outside a passing group (failed, dropped, `off`, a group without
-/// splices, or a group in `failed`) is dropped. Stub: nothing dropped.
+/// Q1 of §L.3 (D378, D400): a per-file pin at a definition that is no
+/// group's edit site becomes `skipped` in D378's wording, its edits and
+/// comment insertion dropped, when a use reading the definition is outside
+/// a group that passes: failed, dropped or `off`, of a group that writes
+/// nothing and says why, or of a group in `failed` (the post-check's,
+/// B.T10). The first such use names it: failed before dropped/`off` before
+/// group, then project order. `merge` calls it with `failed = ∅`.
 pub(crate) fn def_pins<T>(
-    _m: &mut Merged,
-    _project: &Project<T>,
-    _states: &[UseState],
-    _groups: &[GroupPlan],
-    _failed: &BTreeSet<usize>,
+    m: &mut Merged,
+    project: &Project<T>,
+    states: &[UseState],
+    groups: &[GroupPlan],
+    failed: &BTreeSet<usize>,
 ) {
+    let sites: BTreeSet<_> = (groups.iter().map(|g| &g.group.site))
+        .map(|s| (s.file, s.span.start))
+        .collect();
+    let pinned = |d: &&Definition| {
+        let rows = m.per_file.get(&d.at.file).and_then(|r| r.as_ref().ok());
+        let pin = rows.is_some_and(|r| r.iter().any(|p| edits_in(&p.finding, &d.at)));
+        pin && !sites.contains(&(d.at.file, d.at.span.start))
+    };
+    let defs: Vec<&Definition> = project.defs.iter().filter(pinned).collect();
+    if defs.is_empty() {
+        return;
+    }
+    let reads: Vec<BTreeSet<DefId>> = (project.uses.iter())
+        .map(|u| {
+            u.value
+                .as_ref()
+                .map_or_else(|f| f.defs.clone(), |c| c.defs())
+        })
+        .collect();
+    let group_of: BTreeMap<usize, usize> = (groups.iter().enumerate())
+        .flat_map(|(g, p)| p.group.uses.iter().map(move |&i| (i, g)))
+        .collect();
+    let cannot = |r: &str| format!(", which cannot be resolved ({})", clip(r, TEXT_MAX));
+    let outside = |i: usize| -> Option<(u8, String)> {
+        let seen = states.get(i).map(|s| &s.seen);
+        let off = |s: &Seen| s.off.as_ref().map(|r| format!("pinning off by {r}"));
+        match (
+            &project.uses[i].value,
+            seen.and_then(|s| s.dropped.clone().or_else(|| off(s))),
+        ) {
+            (Err(f), _) => Some((0, cannot(&f.reason.text))),
+            (Ok(_), Some(what)) => Some((1, format!(" ({})", clip(&what, TEXT_MAX)))),
+            (Ok(_), None) => {
+                refusal(&m.routed, groups, *group_of.get(&i)?, failed).map(|r| (2, cannot(&r)))
+            }
+        }
+    };
+    let mut drops = Vec::new();
+    for d in defs {
+        let first = (0..reads.len()).filter(|&i| reads[i].contains(&d.id));
+        let first = first
+            .filter_map(|i| Some((outside(i)?, i)))
+            .min_by_key(|((r, _), i)| (*r, *i));
+        if let Some(((_, why), i)) = first {
+            let ctx = clip(&project.uses[i].context, NAME_MAX);
+            let text = format!("the reference is also used in {ctx}{why}");
+            drops.push((&d.at, Skip::new(ReasonClass::Shared, text)));
+        }
+    }
+    for (at, why) in drops {
+        let rows = m.per_file.get_mut(&at.file).into_iter().flatten().flatten();
+        for p in rows.filter(|p| edits_in(&p.finding, at)) {
+            unresolve(&mut p.finding, why.clone());
+            p.finding = p.finding.clone().skipped(why.clone());
+        }
+    }
+}
+
+/// Why group `g` writes nothing (its row, or its plan's reason when that is
+/// no pin), or the post-check's text when it is in `failed`; `None`: it
+/// passes.
+fn refusal(
+    routed: &[Routed],
+    groups: &[GroupPlan],
+    g: usize,
+    failed: &BTreeSet<usize>,
+) -> Option<String> {
+    let r = routed.iter().find(|r| r.group == g);
+    let pin = |r: &&Routed| matches!(r.plan.status, Status::Ok | Status::Pinned | Status::Updated);
+    let planned = r.filter(|r| !pin(r)).and_then(|r| r.plan.reason.as_ref());
+    let row = r
+        .and_then(|r| r.row.as_ref())
+        .or(groups.get(g)?.row.as_ref());
+    let why = row.or(planned).map(|s| s.text.clone());
+    why.or_else(|| failed.contains(&g).then(|| BLOCKED.to_string()))
 }
 
 /// The write guards (`run::guard`) over every run file's merged findings,
@@ -204,8 +290,8 @@ mod tests {
     use crate::origin::{Class, Plan, Site};
     use crate::plugin::Finding;
     use crate::report::{Notice, ReasonClass, Skip, Status};
-    use crate::run::pass::fake::{FakeTarget, Model};
-    use crate::share::Group;
+    use crate::run::pass::fake::{FakeTarget, Model, var};
+    use crate::share::{Group, Seen};
 
     const OVERLAP: &str = "internal: overlapping edits";
     const D1: &str = "@sha256:d1";
@@ -494,5 +580,137 @@ mod tests {
             .push((at.file, Splice::insert(at.span.end, D1)));
         let m = run(&files, vec![], &[plan_at(at, vec![0])], vec![group]);
         assert_dropped(&m.routed[0], "internal: edit outside the run files");
+    }
+
+    const FAILED: &str =
+        "variables:\n  TOOLS_IMAGE: reg.example.com/tools:1.0\nb:\n  image: $TOOLS_IMAGE-$UNDEF\n";
+
+    fn assert_skipped(f: &Finding, why: &str) {
+        let got = (f.status, f.reason.as_deref(), f.reason_class);
+        assert_eq!(got, (Status::Skipped, Some(why), Some(ReasonClass::Shared)));
+        assert!(f.edits.is_empty() && f.new.is_none(), "{f:?}");
+    }
+
+    /// Q1 of §L.3 (D378): the only reader of the pinned definition cannot
+    /// be composed, so the definition is not pinned per file.
+    #[test]
+    fn def_pin_read_by_failed_use_dropped() {
+        let files = MemFiles::new().run("ci.yml", FAILED);
+        let mut model = Model::over(&files);
+        let at = model.site("ci.yml", "reg.example.com/tools:1.0");
+        let d = model.def("TOOLS_IMAGE", at.clone(), "global");
+        let undef = Skip::new(ReasonClass::UnknownValue, "$UNDEF is not defined");
+        let b = model.site("ci.yml", "$TOOLS_IMAGE-$UNDEF");
+        model.use_err("image", b, "job b", undef, &[d]);
+        let project = model.build();
+        let per_file = BTreeMap::from([(CI, Ok(vec![pin(FAILED, &at, D1, Some("1.0"))]))]);
+        let m = merge(
+            per_file,
+            vec![],
+            &[],
+            &project,
+            &[UseState::default()],
+            &files,
+        );
+        let why =
+            "the reference is also used in job b, which cannot be resolved ($UNDEF is not defined)";
+        assert_skipped(&rows(&m)[0].finding, why);
+    }
+
+    const READERS: &str = "variables:\n  TOOLS_IMAGE: reg.example.com/tools:1.0\na:\n  image: $TOOLS_IMAGE-slim\nb:\n  image: $TOOLS_IMAGE-dev\n";
+
+    /// `READERS` with jobs `a` and `b` reading `TOOLS_IMAGE`, the
+    /// definition's site, a group per use (its edit site the use's), and a
+    /// per-file pin of the definition.
+    fn readers(files: &MemFiles) -> (Project<FakeTarget>, [GroupPlan; 2], Merged) {
+        let mut model = Model::over(files);
+        let at = model.site("ci.yml", "reg.example.com/tools:1.0");
+        let lit = model.lit(&at);
+        let d = model.def("TOOLS_IMAGE", at.clone(), "global");
+        let (a, b) = (
+            model.site("ci.yml", "$TOOLS_IMAGE-slim"),
+            model.site("ci.yml", "$TOOLS_IMAGE-dev"),
+        );
+        model.use_ok("image", a.clone(), "job a", vec![var(d, vec![lit.clone()])]);
+        model.use_ok("image", b.clone(), "job b", vec![var(d, vec![lit])]);
+        let routed = vec![
+            routed(0, vec![Splice::insert(a.span.end, D2)]),
+            routed(1, vec![Splice::insert(b.span.end, D2)]),
+        ];
+        let per_file = BTreeMap::from([(CI, Ok(vec![pin(READERS, &at, D1, None)]))]);
+        let groups = [plan_at(a, vec![0]), plan_at(b, vec![1])];
+        (model.build(), groups, Merged { routed, per_file })
+    }
+
+    /// Q1 of §L.3 (D378): an `off` reader keeps the definition from being
+    /// pinned per file; it names the row before a reader whose group is
+    /// refused (dropped/`off` before unpinned group), whatever their order.
+    #[test]
+    fn def_pin_read_by_dropped_use_dropped() {
+        let files = MemFiles::new().run("ci.yml", READERS);
+        let (project, [a, b], mut m) = readers(&files);
+        let conflict = Skip::new(ReasonClass::Shared, "$TOOLS_IMAGE is read as two artifacts");
+        let off = Skip::new(ReasonClass::Off, "pinning off by pin.rules[0] in repo");
+        let groups = [
+            GroupPlan {
+                row: Some(conflict),
+                rep: None,
+                ..a
+            },
+            GroupPlan {
+                row: Some(off),
+                rep: None,
+                ..b
+            },
+        ];
+        let seen = Seen {
+            off: Some("pin.rules[0] in repo".into()),
+            ..Seen::default()
+        };
+        let states = [
+            UseState::default(),
+            UseState {
+                seen,
+                ..UseState::default()
+            },
+        ];
+        m.routed.clear();
+        let m = merge(m.per_file, m.routed, &groups, &project, &states, &files);
+        let why = "the reference is also used in job b (pinning off by pin.rules[0] in repo)";
+        assert_skipped(&rows(&m)[0].finding, why);
+    }
+
+    /// Q1 of §L.3, B.T10: between post-check rounds, the uses of a group
+    /// that failed count as outside a passing group.
+    #[test]
+    fn def_pin_read_by_post_check_failed_group_dropped() {
+        let files = MemFiles::new().run("ci.yml", READERS);
+        let (project, groups, mut m) = readers(&files);
+        let states = [UseState::default(), UseState::default()];
+        let before = m.clone();
+        def_pins(&mut m, &project, &states, &groups, &BTreeSet::new());
+        assert_eq!(m, before);
+        def_pins(&mut m, &project, &states, &groups, &BTreeSet::from([1]));
+        let why = "the reference is also used in job b, which cannot be resolved (internal: edit changes another reference)";
+        assert_skipped(&rows(&m)[0].finding, why);
+        assert_eq!(m.routed, before.routed);
+    }
+
+    /// Guard (Q1): a definition read only by uses of passing groups keeps
+    /// its per-file pin (the post-check verifies it, B.T9a).
+    #[test]
+    fn def_pin_read_only_by_passing_groups_kept() {
+        let files = MemFiles::new().run("ci.yml", READERS);
+        let (project, groups, m) = readers(&files);
+        let states = [UseState::default(), UseState::default()];
+        let kept = merge(
+            m.per_file.clone(),
+            m.routed.clone(),
+            &groups,
+            &project,
+            &states,
+            &files,
+        );
+        assert_eq!(kept, m);
     }
 }
