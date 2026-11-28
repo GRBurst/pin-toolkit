@@ -164,8 +164,9 @@ pub struct Project<T> {
     pub claimed: BTreeSet<(FileId, usize)>,
     /// The files reached only from Orphan roots (VD61, D375).
     pub orphans: BTreeSet<FileId>,
-    /// The model's work budget ran out (M-3, T45): every use failed with the
-    /// limit text and every definition is blocked.
+    /// The model's work budget ran out (M-3, T45), or a step cap of its
+    /// scans did (T26 H2): every use failed with the limit text and every
+    /// definition is blocked.
     pub exceeded: bool,
 }
 

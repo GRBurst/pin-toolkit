@@ -104,8 +104,9 @@ pub enum Target {
 pub struct Evaluated {
     pub roots: Vec<Root>,
     pub project: Project<Target>,
-    /// The work budget ran out (T43 M2): every use failed, every definition
-    /// is blocked, and the pipelines not reached gave no uses.
+    /// The work budget ran out (T43 M2) or the occurrence scan reached its
+    /// step cap (T26 H2): every use failed, every definition is blocked, and
+    /// the pipelines not reached gave no uses.
     pub over: bool,
 }
 

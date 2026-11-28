@@ -151,6 +151,7 @@ impl FsFiles {
             },
         ));
         let keep = Arc::clone(&set);
+        // Sequential and depth-first: `IgnoreSet` evicts by it (T26 M2).
         let walk = WalkBuilder::new(&self.root)
             .standard_filters(false)
             .filter_entry(move |e| {

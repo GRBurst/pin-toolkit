@@ -163,7 +163,8 @@ fn walk(dir: &Path, gitignore: bool) -> (Vec<PathBuf>, Vec<Issue>) {
         },
     ));
     let keep = Arc::clone(&set);
-    // The crate's own ignore readers are off (`standard_filters`).
+    // The crate's own ignore readers are off (`standard_filters`). The walk
+    // stays sequential and depth-first: `IgnoreSet` evicts by it (T26 M2).
     let entries = WalkBuilder::new(dir)
         .standard_filters(false)
         .filter_entry(move |e| {
