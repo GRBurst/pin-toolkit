@@ -252,22 +252,34 @@ impl IgnoreSet {
     /// The `info/exclude` of the level `dir`, as the crate's
     /// `resolve_git_commondir`: behind a `.git` directory, or the common dir
     /// of a `.git` file's gitdir (none without `commondir`, a submodule).
-    /// A gitdir is read only when trusted (D182); a refusal is listed.
+    /// A gitdir is read only when trusted (D182), also a `.git` link's
+    /// target directory (T22 L3); a refusal is listed.
     fn exclude_path(&self, dir: &Path) -> Option<PathBuf> {
         use pin_core::git::Refused;
         let dot_git = dir.join(".git");
-        if dot_git.is_dir() {
+        let reason = if !dot_git.is_dir() {
+            match pin_core::git::linked_git_dirs(dir, self.o.trusted) {
+                Ok(linked) => return Some(linked?.common?.join(EXCLUDE)),
+                Err(Refused::Untrusted) => UNTRUSTED,
+                Err(Refused::NotRegular) => NOT_REGULAR,
+                Err(Refused::TooLarge) => TOO_LARGE,
+            }
+        } else if self.dir_readable(&dot_git) {
             return Some(dot_git.join(EXCLUDE));
-        }
-        let reason = match pin_core::git::linked_git_dirs(dir, self.o.trusted) {
-            Ok(linked) => return Some(linked?.common?.join(EXCLUDE)),
-            Err(Refused::Untrusted) => UNTRUSTED,
-            Err(Refused::NotRegular) => NOT_REGULAR,
-            Err(Refused::TooLarge) => TOO_LARGE,
+        } else {
+            UNTRUSTED
         };
         let path = dot_git;
         lock(&self.not_read).push(NotRead { path, reason });
         None
+    }
+
+    /// A `.git` directory is read as it is (plan decision 1); a `.git` link
+    /// to a directory is a gitdir elsewhere, read only when its target is
+    /// trusted (D182, T22 L3).
+    fn dir_readable(&self, dot_git: &Path) -> bool {
+        let linked = dot_git.symlink_metadata().is_ok_and(|m| m.is_symlink());
+        !linked || dot_git.canonicalize().is_ok_and(|t| (self.o.trusted)(&t))
     }
 
     /// A matcher rooted at `dir` from the lines of the file `path`, a BOM
@@ -738,6 +750,37 @@ mod tests {
         let path = root.join(".git");
         let reason = "gitdir not trusted";
         assert_eq!(s.not_read(), vec![NotRead { path, reason }]);
+    }
+
+    /// T22 L3 (D182): a `.git` link to a directory is a gitdir elsewhere:
+    /// its `info/exclude` is read only when the link's target is trusted.
+    #[cfg(unix)]
+    #[test]
+    fn linked_dot_git_dir_needs_trust() {
+        let dir = scratch("linked-dot-git");
+        let root = dir.join("root");
+        std::fs::create_dir_all(dir.join("gitdir/info")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(dir.join("gitdir/info/exclude"), "secret.yml\n").unwrap();
+        std::fs::write(root.join("secret.yml"), "").unwrap();
+        std::os::unix::fs::symlink(dir.join("gitdir"), root.join(".git")).unwrap();
+        let with = |trusted: fn(&Path) -> bool| {
+            let o = IgnoreOpts {
+                trusted,
+                ..opts(true)
+            };
+            IgnoreSet::new(&root, o)
+        };
+        let refused = with(|_| false);
+        assert!(
+            !refused.ignored(&root.join("secret.yml"), false),
+            "not read"
+        );
+        let (path, reason) = (root.join(".git"), "gitdir not trusted");
+        assert_eq!(refused.not_read(), vec![NotRead { path, reason }]);
+        let target = with(|p| p.ends_with("gitdir"));
+        assert!(target.ignored(&root.join("secret.yml"), false), "read");
+        assert_eq!(target.not_read(), vec![]);
     }
 
     #[cfg(unix)]
