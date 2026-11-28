@@ -1739,18 +1739,27 @@ async fn plan_file(
             msg: e.msg,
         })?;
     findings.sort_by_key(|f| f.line);
+    guard(&mut findings, text, &file);
+    Ok(findings)
+}
+
+/// The write guard over the findings of one file's `text` (`file` names it
+/// in the debug check): the edits of non-pinned/updated findings cleared,
+/// the invalid or overlapping ones unresolved, and the reason class checked.
+/// The per-file path and the project pass guard the same way (H4).
+pub(crate) fn guard(findings: &mut [Finding], text: &str, file: &str) {
     // Only pinned/updated findings edit the file (review L2); dropped before
     // the overlap check so a stray edit cannot mark a real pin.
-    for f in &mut findings {
+    for f in findings.iter_mut() {
         if !matches!(f.status, Status::Pinned | Status::Updated) {
             f.edits.clear();
         }
     }
-    mark_invalid(&mut findings, text);
-    mark_overlaps(&mut findings);
+    mark_invalid(findings, text);
+    mark_overlaps(findings);
     // Mid review N1: checked before the write, so a violating plugin panics
     // (debug builds) without leaving a modified file behind.
-    for f in &findings {
+    for f in findings.iter() {
         debug_assert_eq!(
             matches!(f.status, Status::Skipped | Status::Unresolved),
             f.reason_class.is_some(),
@@ -1759,7 +1768,6 @@ async fn plan_file(
             f.reason
         );
     }
-    Ok(findings)
 }
 
 /// Apply the planned edits to `text` unless `o.dry_run`/`o.check`, writing
@@ -1773,10 +1781,9 @@ fn finish_file(
     findings: Vec<Finding>,
     o: &RunOptions,
 ) -> Result<(Vec<Row>, Option<String>), FileError> {
-    let splices = ordered_splices(&findings);
     let mut written = None;
-    if !o.dry_run && !o.check && !splices.is_empty() {
-        let new = apply(text, &splices);
+    if !o.dry_run && !o.check && findings.iter().any(|f| !f.edits.is_empty()) {
+        let new = apply_edits(text, &findings);
         std::fs::write(path, &new).map_err(|e| FileError::Write {
             path: path.display().to_string(),
             msg: e.to_string(),
@@ -1802,6 +1809,12 @@ fn finish_file(
         })
         .collect();
     Ok((rows, written))
+}
+
+/// `text` with every finding's edits applied, in [`ordered_splices`] order.
+/// The one write path of the per-file run and the project pass (H4).
+pub(crate) fn apply_edits(text: &str, findings: &[Finding]) -> String {
+    apply(text, &ordered_splices(findings))
 }
 
 /// Every finding's splices, findings stably ordered by `(line, first edit
