@@ -1080,6 +1080,7 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest",
+ "rustix",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",

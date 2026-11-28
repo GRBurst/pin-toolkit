@@ -91,3 +91,8 @@ required-features = ["gitlab", "test-support"]
 [[test]]
 name = "own_path"
 required-features = ["oci", "gitlab", "test-support"]
+
+[target.'cfg(unix)'.dependencies]
+# T22 L2: a git file is opened non-blocking (`git::open_git_file`); no
+# hard-coded per-target flags (as V1d-1 L5).
+rustix = { workspace = true, features = ["fs"] }

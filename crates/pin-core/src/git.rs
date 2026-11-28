@@ -203,7 +203,7 @@ pub fn linked_git_dirs(
 /// metadata (`fstat`) shows a regular file of at most [`GIT_FILE_CAP`]
 /// bytes, read through a cap (T38 L2). A path that is not a regular file
 /// (a FIFO, a device, also behind a symlink) is refused before the open,
-/// which would block on a FIFO. Missing, unreadable or not UTF-8:
+/// and the open does not block ([`open_git_file`]). Missing, unreadable or not UTF-8:
 /// `Ok(None)`, as before.
 fn read_capped(path: &Path) -> Result<Option<String>, Refused> {
     use std::io::Read;
@@ -220,7 +220,7 @@ fn read_capped(path: &Path) -> Result<Option<String>, Refused> {
         return Ok(None);
     };
     regular(&meta)?;
-    let Ok(file) = std::fs::File::open(path) else {
+    let Some(file) = open_git_file(path) else {
         return Ok(None);
     };
     let Ok(meta) = file.metadata() else {
@@ -235,6 +235,23 @@ fn read_capped(path: &Path) -> Result<Option<String>, Refused> {
         return Err(Refused::TooLarge);
     }
     Ok(String::from_utf8(bytes).ok())
+}
+
+/// One read-only handle on the git file `path`, opened non-blocking: a FIFO
+/// swapped in after the type check does not block (T22 L2). Links are
+/// followed, as git does in `$GIT_DIR`. `None`: missing or unreadable.
+#[cfg(unix)]
+fn open_git_file(path: &Path) -> Option<std::fs::File> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let fd = rustix::fs::open(path, flags, Mode::empty()).ok()?;
+    Some(std::fs::File::from(fd))
+}
+
+/// [`open_git_file`] off Unix (no FIFOs in the tree).
+#[cfg(not(unix))]
+fn open_git_file(path: &Path) -> Option<std::fs::File> {
+    std::fs::File::open(path).ok()
 }
 
 /// The first `url` of the `[remote "origin"]` section (key case-insensitive,
@@ -578,6 +595,33 @@ mod tests {
         for dir in [pointer, wt] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// T22 L2: opening a git file never blocks, also on a FIFO swapped in
+    /// after the type check (the walk reaches it at every `.git` file level).
+    #[cfg(unix)]
+    #[test]
+    fn git_file_open_does_not_block_on_fifo() {
+        let fifo = tmp("fifo-open").join("commondir");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("skipped: no mkfifo");
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let file = open_git_file(&path);
+            let _ = tx.send(file.and_then(|f| f.metadata().ok()).map(|m| m.is_file()));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        if got.is_err() {
+            // Release the blocked open: a writer completes it.
+            let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
+        }
+        assert_eq!(got, Ok(Some(false)), "opened at once, not a regular file");
+        assert_eq!(read_capped(&fifo), Err(Refused::NotRegular));
+        let _ = std::fs::remove_dir_all(fifo.parent().unwrap());
     }
 
     /// T38 L2: every git file of the origin read (`.git` file, `commondir`,
