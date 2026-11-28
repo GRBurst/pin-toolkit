@@ -13,7 +13,8 @@ use pin_core::files::{MemFiles, ProjectFile};
 use pin_core::oci::{ImageRef, RegistryClient};
 use pin_core::origin::Project;
 use pin_core::plugin::{
-    DynPlugin, KindSet, Plugin, ProjectEnv, ProjectFiles, RefPatterns, Selection,
+    DynPlugin, Finding, KindSet, KindSpec, Plugin, PluginMeta, ProjectEnv, ProjectFiles,
+    RefPatterns, ScanError, Selection, Source,
 };
 use pin_core::report::{Report, Row, Status};
 use pin_core::run::{
@@ -519,4 +520,109 @@ async fn h1b_anchored_literal_kind_off_not_written() {
 async fn h1b_reference_literal_ignored_not_written() {
     let sel = sel_with(None, &["reg.example.com/app:*"]);
     group_refused("h1b-ref", H1B_REFERENCE, &sel, 2).await;
+}
+
+/// A plugin without a project model; it finds nothing (M1's other plugin).
+struct Other;
+
+impl PluginMeta for Other {
+    fn id(&self) -> &'static str {
+        "other"
+    }
+
+    fn kinds(&self) -> &'static [KindSpec] {
+        &[]
+    }
+}
+
+impl Plugin for Other {
+    type Target = ();
+    type Parsed = ();
+
+    fn scan(&self, _: &Path, _: &str, _: &KindSet) -> Result<Vec<()>, ScanError> {
+        Ok(Vec::new())
+    }
+
+    async fn resolve(&self, _: &Ctx, _: &Source<'_>, _: &()) -> Finding {
+        unreachable!("Other finds no target")
+    }
+}
+
+/// M1's foreign file: a pinnable variable in a job (an Orphan pipeline
+/// for gitlab-ci, its group named by the orphan note), a top-level image
+/// (a per-file target) and `pad` bytes of comment (budget units).
+fn foreign(pad: usize) -> String {
+    let head = "variables:\n  IMG: reg.example.com/foreign:1.0\nj:\n  image: $IMG\n\
+                image: reg.example.com/lit:1.0\n";
+    format!("{head}# {}\n", "x".repeat(pad))
+}
+
+/// Checkpoint 2b M1: a file routed to another plugin is no run file of
+/// gitlab-ci's pass: with `units` set, its bytes do not exhaust the
+/// budget (S3's group stays pinned); it gives no orphan note and no
+/// registry request for its targets.
+async fn foreign_run(test: &str, pad: usize, units: Option<usize>) -> (Report, String, Fakes) {
+    let fakes = start_fakes().await;
+    let other_text = foreign(pad);
+    let files = [(CI, S3), ("values.yaml", other_text.as_str())];
+    let dir = scratch(test, &files);
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    let none = Selection::from(KindSet::default());
+    let (ci, other): (&dyn DynPlugin, &dyn DynPlugin) = (&GitlabCi, &Other);
+    let routes = vec![
+        Route {
+            plugin: ci,
+            sel: &sel,
+            path: dir.0.join(CI),
+            display: CI.to_string(),
+        },
+        Route {
+            plugin: other,
+            sel: &none,
+            path: dir.0.join("values.yaml"),
+            display: "values.yaml".to_string(),
+        },
+    ];
+    let o = RunOptions {
+        dry_run: false,
+        check: false,
+        concurrency: 4,
+    };
+    let hosts = BTreeSet::from(["reg.example.com".to_string()]);
+    let ctx = ctx(&fakes, false, &hosts);
+    let read = |_: &Path, t: Vec<ProjectFile>, _: u32| mem(t);
+    let repo = Repo {
+        root: &dir.0,
+        reader: &read,
+        env: ProjectEnv {
+            units,
+            ..project_env(&dir.0)
+        },
+    };
+    let report = run_project_in(&routes, &ctx, o, &repo).await;
+    let ci_text = std::fs::read_to_string(dir.0.join(CI)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("values.yaml")).unwrap(),
+        other_text
+    );
+    (report, ci_text, fakes)
+}
+
+#[tokio::test]
+async fn foreign_files_are_not_run_files_of_the_pass() {
+    let pinned = S3.replace(
+        "\"1.2.0\"",
+        &format!("\"1.2.0@{}\"", digest("teama/app:1.2.0")),
+    );
+    let (report, ci_text, fakes) = foreign_run("m1", 0, None).await;
+    assert_eq!(ci_text, pinned, "{report:?}");
+    assert_eq!(report.orphans, [], "{report:?}");
+    let asked: Vec<String> = (fakes.registry.received_requests().await.unwrap().iter())
+        .map(|r| r.url.path().to_string())
+        .filter(|p| p.contains("foreign") || p.contains("lit"))
+        .collect();
+    assert_eq!(asked, Vec::<String>::new());
+    // The budget: S3 fits 60 000 units, 20 KB of foreign bytes would not.
+    let (report, ci_text, _) = foreign_run("m1-units", 20_000, Some(60_000)).await;
+    assert_eq!(ci_text, pinned, "{report:?}");
 }

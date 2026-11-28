@@ -2,6 +2,7 @@
 //! D296). [`ProjectFiles`] is the contract; [`include_glob`] is GitLab's
 //! include-glob conversion, shared by every implementation.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use regex::Regex;
@@ -206,28 +207,59 @@ impl ProjectFiles for MemFiles {
 
 /// The run's files with the texts of the edited run files replaced; every
 /// other file is the base's (V §5.4 step 7, D359). Context files are never
-/// written, so an edit of a non-run id is ignored.
+/// written, so an edit of a non-run id is ignored. [`Overlay::scoped`]
+/// keeps only some run files as run files (one plugin's, checkpoint 2b M1).
 #[cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
 pub struct Overlay<'a> {
     base: &'a dyn ProjectFiles,
     run: Vec<ProjectFile>,
+    /// The base's run files outside the scope, as context files
+    /// (`in_run = false`), edits applied.
+    other: Vec<ProjectFile>,
 }
 
 #[cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
 impl<'a> Overlay<'a> {
     pub fn new(base: &'a dyn ProjectFiles, edited: &[(FileId, Arc<str>)]) -> Self {
-        let run = base
-            .run_files()
-            .iter()
-            .map(|f| match edited.iter().find(|(id, _)| *id == f.id) {
+        Self::scoped(base, edited, None)
+    }
+
+    /// [`Overlay::new`] whose run files are the base's run files in `run`
+    /// (`None`: all): a pass sees only its own plugin's files as run files
+    /// (checkpoint 2b M1). Every other base run file stays readable by
+    /// `get` and `file` as a context file (`in_run = false`), one id, one
+    /// `&ProjectFile`.
+    pub fn scoped(
+        base: &'a dyn ProjectFiles,
+        edited: &[(FileId, Arc<str>)],
+        run: Option<&BTreeSet<FileId>>,
+    ) -> Self {
+        let (mut ins, mut other) = (Vec::new(), Vec::new());
+        for f in base.run_files() {
+            let mut f = match edited.iter().find(|(id, _)| *id == f.id) {
                 Some((_, text)) => ProjectFile {
                     text: Ok(text.clone()),
                     ..f.clone()
                 },
                 None => f.clone(),
-            })
-            .collect();
-        Self { base, run }
+            };
+            if run.is_some_and(|r| !r.contains(&f.id)) {
+                f.in_run = false;
+                other.push(f);
+            } else {
+                ins.push(f);
+            }
+        }
+        Self {
+            base,
+            run: ins,
+            other,
+        }
+    }
+
+    /// The overlay's own copy of a base run file.
+    fn own(&self, pick: impl Fn(&ProjectFile) -> bool) -> Option<&ProjectFile> {
+        self.run.iter().chain(&self.other).find(|f| pick(f))
     }
 }
 
@@ -240,18 +272,14 @@ impl ProjectFiles for Overlay<'_> {
     /// A base hit that is a run file (an alias, e.g. a hard link) is the
     /// overlay's copy: one id, one `&ProjectFile` (review L5).
     fn get(&self, rel: &str) -> Option<&ProjectFile> {
-        let run = |id: FileId| self.run.iter().find(|f| f.id == id);
-        self.run
-            .iter()
-            .find(|f| f.rel == rel)
-            .or_else(|| self.base.get(rel).map(|f| run(f.id).unwrap_or(f)))
+        self.own(|f| f.rel == rel).or_else(|| {
+            let f = self.base.get(rel)?;
+            Some(self.own(|o| o.id == f.id).unwrap_or(f))
+        })
     }
 
     fn file(&self, id: FileId) -> Option<&ProjectFile> {
-        self.run
-            .iter()
-            .find(|f| f.id == id)
-            .or_else(|| self.base.file(id))
+        self.own(|f| f.id == id).or_else(|| self.base.file(id))
     }
 
     fn glob(&self, pattern: &str) -> Globbed {
@@ -397,6 +425,23 @@ mod tests {
         assert_eq!(text_of(o.file(FileId(1))), "z");
         assert_eq!(o.glob("*.yml"), base.glob("*.yml"));
         assert!(o.get("../a.yml").is_none());
+    }
+
+    /// Checkpoint 2b M1: a scoped overlay's run files are the scope's; the
+    /// other run files are context files (`in_run = false`, edits applied),
+    /// one `&ProjectFile` per id through `get` and `file`.
+    #[test]
+    fn overlay_scoped_keeps_other_run_files_as_context() {
+        let base = MemFiles::new().run("a.yml", "x").run("b.yml", "y");
+        let scope = BTreeSet::from([FileId(0)]);
+        let o = Overlay::scoped(&base, &[edit(1, "y2")], Some(&scope));
+        let rels: Vec<&str> = o.run_files().iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(rels, ["a.yml"]);
+        let b = o.get("b.yml").expect("b.yml stays readable");
+        assert!(!b.in_run);
+        assert_eq!(text_of(Some(b)), "y2");
+        assert!(std::ptr::eq(b, o.file(FileId(1)).unwrap()));
+        assert!(o.get("a.yml").unwrap().in_run);
     }
 
     #[test]

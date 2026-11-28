@@ -1688,7 +1688,13 @@ async fn project_with(
                     let r = &routes[round[0]];
                     let edited: Vec<(FileId, Arc<str>)> =
                         written.iter().map(|(k, t)| (*k, Arc::clone(t))).collect();
-                    let files = Overlay::new(&**base, &edited);
+                    // M1 (checkpoint 2b): only this plugin's files are
+                    // the pass's run files; the others are context files.
+                    let own: BTreeSet<FileId> = (0..routes.len())
+                        .filter(|&i| routes[i].plugin.id() == *id)
+                        .map(|i| file_of[i])
+                        .collect();
+                    let files = Overlay::scoped(&**base, &edited, Some(&own));
                     let (sel, concurrency) = (r.sel, o.concurrency);
                     let i = PassIn {
                         files: &files,
