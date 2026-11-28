@@ -2,18 +2,358 @@
 //! routed through every use of its group to the edit site, and the
 //! comment written at the version part's scalar. Lane T.
 
-use crate::origin::{Plan, Project};
+use crate::edit::Splice;
+use crate::origin::{FileId, Leaf, Plan, Project, TextEdit, Use};
 use crate::plugin::ProjectFiles;
+use crate::report::{ReasonClass, Skip, Status};
 
 use super::{GroupPlan, Routed};
 
 /// Step 6 (D398; §F.12): one `Routed` per resolved group; `plans` holds
-/// `(group index, the representative's plan)`. Stub: no group routed.
+/// `(group index, the representative's plan)`. A plan that writes is
+/// routed through every use of its group; a refusal sets the row and
+/// plan and keeps no splice.
 pub(crate) fn edits<T>(
-    _project: &Project<T>,
-    _groups: &[GroupPlan],
-    _plans: Vec<(usize, Plan)>,
-    _files: &dyn ProjectFiles,
+    project: &Project<T>,
+    groups: &[GroupPlan],
+    plans: Vec<(usize, Plan)>,
+    files: &dyn ProjectFiles,
 ) -> Vec<Routed> {
-    Vec::new()
+    let one = |(group, plan): (usize, Plan)| {
+        let splices = match route(project, &groups[group], &plan, files) {
+            Ok(splices) => splices,
+            Err(why) => return refused(group, why),
+        };
+        debug_assert!(
+            (splices.iter()).all(|(f, _)| files.file(*f).is_some_and(|f| f.in_run)),
+            "a resolved group edits a context file"
+        );
+        let row = None;
+        Routed {
+            group,
+            plan,
+            splices,
+            row,
+        }
+    };
+    plans.into_iter().map(one).collect()
+}
+
+fn refused(group: usize, why: Refusal) -> Routed {
+    let (plan, row) = match why {
+        Refusal::Skip(s) => (Plan::skipped(s.clone()), s),
+        Refusal::Internal(s) => (Plan::unresolved(s.clone()), s),
+    };
+    let splices = Vec::new();
+    Routed {
+        group,
+        plan,
+        splices,
+        row: Some(row),
+    }
+}
+
+/// Why a group's plan is not written: a policy skip or an internal error.
+enum Refusal {
+    Skip(Skip),
+    Internal(Skip),
+}
+
+fn internal(text: &str) -> Refusal {
+    Refusal::Internal(Skip::new(ReasonClass::Error, format!("internal: {text}")))
+}
+
+/// The splices of `plan` for group `g`: the same for every use, else
+/// `internal: uses route differently` (V §5.4 step 6).
+fn route<T>(
+    project: &Project<T>,
+    g: &GroupPlan,
+    plan: &Plan,
+    files: &dyn ProjectFiles,
+) -> Result<Vec<(FileId, Splice)>, Refusal> {
+    let writes = matches!(plan.status, Status::Pinned | Status::Updated);
+    if !writes || plan.edits.is_empty() && plan.comment.is_none() {
+        return Ok(Vec::new());
+    }
+    let site = &g.group.site;
+    let token = text_of(files, site.file).and_then(|t| t.get(site.span.clone()));
+    if token.is_some_and(has_escape) {
+        let s = Skip::new(ReasonClass::Policy, "edit site has escapes");
+        return Err(Refusal::Skip(s));
+    }
+    let mut first: Option<Vec<(FileId, Splice)>> = None;
+    for &i in &g.group.uses {
+        let splices = use_splices(&project.uses[i], &plan.edits, files)?;
+        match &first {
+            None => first = Some(splices),
+            Some(f) if *f == splices => {}
+            Some(_) => return Err(internal("uses route differently")),
+        }
+    }
+    Ok(first.unwrap_or_default())
+}
+
+/// `edits` through one use: `Composed::splice`, or `Use::splice_end` for an
+/// insertion at the end of a value whose tail is the use's own token.
+fn use_splices<T>(
+    u: &Use<T>,
+    edits: &[TextEdit],
+    files: &dyn ProjectFiles,
+) -> Result<Vec<(FileId, Splice)>, Refusal> {
+    let Ok(c) = &u.value else {
+        return Err(internal("the use has no value"));
+    };
+    let len = c.text().len();
+    let own_tail = matches!(c.tail(), Some(Leaf::Literal { at, .. }) if *at == u.at);
+    let one = |e: &TextEdit| {
+        if own_tail && e.range == (len..len) {
+            let text = text_of(files, u.at.file).unwrap_or_default();
+            u.splice_end(text, &e.with)
+        } else {
+            c.splice(e.range.clone(), &e.with)
+        }
+    };
+    edits
+        .iter()
+        .map(|e| one(e).map_err(|err| internal(&err)))
+        .collect()
+}
+
+fn text_of(files: &dyn ProjectFiles, id: FileId) -> Option<&str> {
+    files.file(id)?.text.as_deref().ok()
+}
+
+/// A quoted token whose value may differ from its bytes: a `\` in double
+/// quotes, a `''` in single quotes (row 36).
+fn has_escape(token: &str) -> bool {
+    let inner = token.get(1..token.len().saturating_sub(1)).unwrap_or("");
+    match token.as_bytes().first() {
+        Some(b'"') => inner.contains('\\'),
+        Some(b'\'') => inner.contains("''"),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::{Splice, apply};
+    use crate::files::MemFiles;
+    use crate::origin::{FileId, Part, TextEdit};
+    use crate::report::{ReasonClass, Skip, Status};
+    use crate::run::pass::fake::{FakeTarget, Model, fake_digest, pin_plan, var};
+    use crate::share::{self, Seen};
+
+    /// The groups of `p` as step 5 leaves them: every group resolved by its
+    /// first use, no outcome.
+    fn groups_of(p: &Project<FakeTarget>) -> Vec<GroupPlan> {
+        let seen = vec![Seen::default(); p.uses.len()];
+        let groups = share::groups(p, &seen).into_iter();
+        let plan = |group: share::Group| GroupPlan {
+            rep: group.uses.first().copied(),
+            group,
+            outcomes: Vec::new(),
+            row: None,
+        };
+        groups.map(plan).collect()
+    }
+
+    /// Routes `plan` for the only group of `p`.
+    fn route_one(p: &Project<FakeTarget>, files: &MemFiles, plan: Plan) -> Routed {
+        let groups = groups_of(p);
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        let mut routed = edits(p, &groups, vec![(0, plan)], files);
+        assert_eq!(routed.len(), 1, "one Routed per resolved group");
+        routed.remove(0)
+    }
+
+    /// `ci.yml` after the routed splices.
+    fn written(files: &MemFiles, r: &Routed) -> String {
+        let text = files.get("ci.yml").unwrap().text.as_deref().unwrap();
+        assert!(r.splices.iter().all(|(f, _)| *f == FileId(0)));
+        let splices: Vec<Splice> = r.splices.iter().map(|(_, s)| s.clone()).collect();
+        apply(text, &splices)
+    }
+
+    fn assert_refused(r: &Routed, class: ReasonClass, text: &str) {
+        assert!(r.splices.is_empty(), "{r:?}");
+        assert_eq!(r.row, Some(Skip::new(class, text)), "{r:?}");
+        assert_eq!(r.plan.reason, r.row);
+    }
+
+    const S1: &str =
+        "variables:\n  GO_IMAGE: golang:1.22\na:\n  image: $GO_IMAGE\nb:\n  image: $GO_IMAGE\n";
+
+    /// S1: two uses of `GO_IMAGE` route the pin to one splice at the
+    /// definition.
+    #[test]
+    fn uses_route_to_same_splice() {
+        let files = MemFiles::new().run("ci.yml", S1);
+        let mut m = Model::over(&files);
+        let def_at = m.site("ci.yml", "golang:1.22");
+        let lit = m.lit(&def_at);
+        let d = m.def("GO_IMAGE", def_at, "global");
+        for n in 0..2 {
+            let at = m.site_nth("ci.yml", "$GO_IMAGE", n);
+            m.use_ok("image", at, "job", vec![var(d, vec![lit.clone()])]);
+        }
+        let p = m.build();
+        let r = route_one(&p, &files, pin_plan("golang:1.22"));
+        assert_eq!(r.row, None);
+        assert_eq!(r.splices.len(), 1, "{:?}", r.splices);
+        let pin = format!("golang:1.22@{}", fake_digest("golang:1.22"));
+        assert_eq!(written(&files, &r), S1.replacen("golang:1.22", &pin, 1));
+    }
+
+    const TAG: &str = "variables:\n  TAG: \"1.0\"\na:\n  image: reg.example.com/app:$TAG\nb:\n  image: registry.example.com/app:$TAG\n";
+
+    /// Uses of one edit site whose prefixes differ: the representative's
+    /// insertion at its end lands elsewhere in the other use.
+    #[test]
+    fn differing_routes_internal() {
+        let files = MemFiles::new().run("ci.yml", TAG);
+        let mut m = Model::over(&files);
+        let tag_at = m.site("ci.yml", "\"1.0\"");
+        let tag = m.lit(&tag_at);
+        let d = m.def("TAG", tag_at, "global");
+        for prefix in ["reg.example.com/app:", "registry.example.com/app:"] {
+            let at = m.site("ci.yml", &format!("{prefix}$TAG"));
+            let head = Part::Literal {
+                at: at.clone(),
+                range: 0..prefix.len(),
+                text: prefix.to_string(),
+            };
+            m.use_ok("image", at, "job", vec![head, var(d, vec![tag.clone()])]);
+        }
+        let p = m.build();
+        let r = route_one(&p, &files, pin_plan("reg.example.com/app:1.0"));
+        let why = "internal: uses route differently";
+        assert_refused(&r, ReasonClass::Error, why);
+        assert_eq!(r.plan.status, Status::Unresolved);
+    }
+
+    /// A definition `IMG` written at `at` with the decoded value `value`,
+    /// and one use `$IMG` of it.
+    fn img_model(
+        files: &MemFiles,
+        token: &str,
+        value: &str,
+        verbatim: bool,
+    ) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        let mut at = m.site("ci.yml", token);
+        if !verbatim {
+            at.verbatim = None;
+        }
+        let lit = Part::Literal {
+            at: at.clone(),
+            range: 0..value.len(),
+            text: value.to_string(),
+        };
+        let d = m.def("IMG", at, "global");
+        let use_at = m.site("ci.yml", "$IMG");
+        m.use_ok("image", use_at, "a", vec![var(d, vec![lit])]);
+        m.build()
+    }
+
+    /// Row 36 (D331): an escape in the edit site's token is a policy skip,
+    /// decided before any splice.
+    #[test]
+    fn edit_site_escape_row36() {
+        let text = "variables:\n  IMG: \"reg.example.com/a\\u0070p:1.0\"\na:\n  image: $IMG\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let value = "reg.example.com/app:1.0";
+        let p = img_model(&files, "\"reg.example.com/a\\u0070p:1.0\"", value, false);
+        let r = route_one(&p, &files, pin_plan(value));
+        assert_refused(&r, ReasonClass::Policy, "edit site has escapes");
+        assert_eq!(r.plan.status, Status::Skipped);
+    }
+
+    /// A site that is not verbatim without an escape (a reader's error):
+    /// `NOT_VERBATIM` stays an internal text.
+    #[test]
+    fn not_verbatim_is_internal() {
+        let text = "variables:\n  IMG: reg.example.com/app:1.0\na:\n  image: $IMG\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let value = "reg.example.com/app:1.0";
+        let p = img_model(&files, value, value, false);
+        let r = route_one(&p, &files, pin_plan(value));
+        let why = "internal: the value is not written verbatim";
+        assert_refused(&r, ReasonClass::Error, why);
+        assert_eq!(r.plan.status, Status::Unresolved);
+    }
+
+    const ONE_TAG: &str = "variables:\n  TAG: \"1.0\"\nb:\n  image: reg.example.com/app:$TAG\n";
+
+    /// VD13: `--update` on `app:$TAG` edits `TAG`'s scalar (the tail leaf),
+    /// inside its quotes.
+    #[test]
+    fn tag_edit_in_tail_leaf() {
+        let files = MemFiles::new().run("ci.yml", ONE_TAG);
+        let mut m = Model::over(&files);
+        let tag_at = m.site("ci.yml", "\"1.0\"");
+        let tag = m.lit(&tag_at);
+        let d = m.def("TAG", tag_at, "global");
+        let prefix = "reg.example.com/app:";
+        let at = m.site("ci.yml", "reg.example.com/app:$TAG");
+        let head = Part::Literal {
+            at: at.clone(),
+            range: 0..prefix.len(),
+            text: prefix.to_string(),
+        };
+        m.use_ok("image", at, "b", vec![head, var(d, vec![tag])]);
+        let p = m.build();
+        let new = format!("1.1@{}", fake_digest("reg.example.com/app:1.1"));
+        let plan = Plan {
+            edits: vec![TextEdit {
+                range: 20..23,
+                with: new.clone(),
+            }],
+            ..Plan::new(Status::Updated)
+        };
+        let r = route_one(&p, &files, plan);
+        assert_eq!(r.row, None);
+        let want = ONE_TAG.replace("\"1.0\"", &format!("\"{new}\""));
+        assert_eq!(written(&files, &r), want);
+    }
+
+    const SPAN: &str = "variables:\n  V: \"1.0\"\nb:\n  image: reg.example.com/app:$V-alpine\n";
+
+    /// Row 50 (VD13): a tag spanning parts (`app:$V-alpine`) is pinned at the
+    /// end of the use's own token, never written across the parts.
+    #[test]
+    fn tag_spanning_parts_pins_not_updates() {
+        let files = MemFiles::new().run("ci.yml", SPAN);
+        let mut m = Model::over(&files);
+        let v_at = m.site("ci.yml", "\"1.0\"");
+        let v = m.lit(&v_at);
+        let d = m.def("V", v_at, "global");
+        let token = "reg.example.com/app:$V-alpine";
+        let at = m.site("ci.yml", token);
+        let (head, tail) = ("reg.example.com/app:", "-alpine");
+        let lit = |range: std::ops::Range<usize>, text: &str| Part::Literal {
+            at: at.clone(),
+            range,
+            text: text.to_string(),
+        };
+        let parts = vec![lit(0..20, head), var(d, vec![v]), lit(22..29, tail)];
+        m.use_ok("image", at, "b", parts);
+        let p = m.build();
+        let composed = "reg.example.com/app:1.0-alpine";
+        let r = route_one(&p, &files, pin_plan(composed));
+        assert_eq!(r.row, None);
+        let pinned = format!("{token}@{}", fake_digest(composed));
+        assert_eq!(written(&files, &r), SPAN.replace(token, &pinned));
+        // An update of the tag across the parts is never written.
+        let update = Plan {
+            edits: vec![TextEdit {
+                range: 20..30,
+                with: "1.1-alpine".to_string(),
+            }],
+            ..Plan::new(Status::Updated)
+        };
+        let r = route_one(&p, &files, update);
+        let why = "internal: the range crosses parts of the value";
+        assert_refused(&r, ReasonClass::Error, why);
+    }
 }
