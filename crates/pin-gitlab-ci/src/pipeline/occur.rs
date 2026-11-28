@@ -396,8 +396,9 @@ pub(super) fn alias_reads(m: &FileModel, out: &mut HashMap<(FileId, usize), Stri
                 *at = span.start.min(*at);
             }
         });
+        let anchors = anchor_nodes(root);
         for ((anchor, open), at) in aliases {
-            let Some(target) = doc.anchored(anchor) else {
+            let Some(&target) = anchors.get(&anchor) else {
                 continue;
             };
             let mut path = open.unwrap_or(vec![Seg::Item]);
@@ -545,6 +546,23 @@ fn at_use(path: &[Seg]) -> Option<bool> {
         (_, [] | [Key("services")]) => Some(false),
         _ => None,
     }
+}
+
+/// Each anchor's node in `root`, as `Doc::anchored` finds it (pre-order, the
+/// first), in one walk.
+fn anchor_nodes(root: &Tree) -> HashMap<usize, &Tree> {
+    let (mut anchors, mut todo) = (HashMap::new(), vec![root]);
+    while let Some(t) = todo.pop() {
+        if let Some(a) = t.anchor() {
+            anchors.entry(a).or_insert(t);
+        }
+        match t {
+            Tree::Map { entries, .. } => todo.extend(entries.iter().rev().map(|e| &e.value)),
+            Tree::Seq { items, .. } => todo.extend(items.iter().rev()),
+            _ => {}
+        }
+    }
+    anchors
 }
 
 /// `f` on every leaf of `t` with its path; a merge key (`<<`, D299) adds no
