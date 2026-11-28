@@ -66,7 +66,9 @@ fn outside_run(m: &mut Merged, files: &dyn ProjectFiles) {
 /// `unresolved (internal: overlapping edits)` (delta review H2). A target
 /// the per-file scan filtered out at the edit site (`reserved`: ignored,
 /// kind off) is read as written: the group writes nothing, `skipped` in
-/// D378's wording (checkpoint 2b H1b).
+/// D378's wording (checkpoint 2b H1b). A per-file `skipped`/`unresolved`
+/// finding without edits there is read as written too: the group writes
+/// nothing and its row carries the finding's status and reason (L2).
 fn edit_sites(m: &mut Merged, reserved: &Reserved, groups: &[GroupPlan], files: &dyn ProjectFiles) {
     for (g, plan) in groups.iter().enumerate() {
         let site = &plan.group.site;
@@ -96,7 +98,7 @@ fn edit_sites(m: &mut Merged, reserved: &Reserved, groups: &[GroupPlan], files: 
         let theirs = k.map(|k| token_after(text, &site.span, in_file(&m.routed[k], site.file)));
         let col = site.span.start - text[..site.span.start].rfind('\n').map_or(0, |i| i + 1);
         let at = |f: &Finding, c: usize| f.line == site.line && c == col || edits_in(f, site);
-        let mut clash = false;
+        let (mut clash, mut kept) = (false, None);
         rows.retain_mut(|p| {
             if !at(&p.finding, p.col) {
                 return true;
@@ -104,6 +106,10 @@ fn edit_sites(m: &mut Merged, reserved: &Reserved, groups: &[GroupPlan], files: 
             let Some(theirs) = &theirs else {
                 return false;
             };
+            if let Some(why) = as_written(&p.finding) {
+                kept.get_or_insert(why);
+                return false;
+            }
             let mine = token_after(text, &site.span, p.finding.edits.iter());
             let same = theirs.is_some() && *theirs == mine;
             if !same {
@@ -112,10 +118,23 @@ fn edit_sites(m: &mut Merged, reserved: &Reserved, groups: &[GroupPlan], files: 
             }
             !same
         });
-        if let (true, Some(k)) = (clash, k) {
-            drop_group(&mut m.routed[k], &overlap());
+        match (clash, kept, k) {
+            (true, _, Some(k)) => drop_group(&mut m.routed[k], &overlap()),
+            (false, Some((Status::Skipped, why)), Some(k)) => stop_group(&mut m.routed[k], &why),
+            (false, Some((_, why)), Some(k)) => drop_group(&mut m.routed[k], &why),
+            _ => {}
         }
     }
+}
+
+/// Checkpoint 2b L2: a per-file `skipped` or `unresolved` finding without
+/// edits keeps its scalar as written; its status and reason become the
+/// group's one row (the finding itself is dropped).
+fn as_written(f: &Finding) -> Option<(Status, Skip)> {
+    let problem = matches!(f.status, Status::Skipped | Status::Unresolved);
+    let class = f.reason_class.unwrap_or(ReasonClass::Error);
+    let why = Skip::new(class, f.reason.clone().unwrap_or_default());
+    (problem && f.edits.is_empty()).then_some((f.status, why))
 }
 
 /// L8: a group splice (value edit or comment insertion) and a per-file
@@ -537,6 +556,47 @@ mod tests {
         );
         assert_eq!(r.row.as_ref().map(|s| s.text.as_str()), Some(want.as_str()));
         assert!(m.file_findings(CI).iter().all(|f| f.edits.is_empty()));
+    }
+
+    /// Checkpoint 2b L2: a per-file finding without edits at a group's
+    /// edit site (`skipped`, or `unresolved` after a registry error) keeps
+    /// the scalar as written: the group writes nothing and its one row
+    /// carries the finding's status and reason, not the internal overlap.
+    #[test]
+    fn edit_less_finding_at_edit_site_carries_its_reason() {
+        let files = MemFiles::new().run("ci.yml", ANCHORED);
+        let at = site(&files, "reg.example.com/app:1.0");
+        let cases = [
+            (
+                Status::Skipped,
+                Skip::new(ReasonClass::Off, "pinning off by pin: off"),
+            ),
+            (
+                Status::Unresolved,
+                Skip::new(ReasonClass::Error, "registry error: 503"),
+            ),
+        ];
+        for (status, why) in cases {
+            let group = routed(0, vec![Splice::insert(at.span.end, D2)]);
+            let mut row = pin(ANCHORED, &at, D1, None);
+            row.finding.edits.clear();
+            row.finding.new = None;
+            row.finding = match status {
+                Status::Skipped => row.finding.skipped(why.clone()),
+                _ => row.finding.unresolved(why.clone()),
+            };
+            let m = run(
+                &files,
+                vec![row],
+                &[plan_at(at.clone(), vec![0])],
+                vec![group],
+            );
+            assert!(rows(&m).is_empty(), "{:?}", rows(&m));
+            let r = &m.routed[0];
+            assert!(r.splices.is_empty(), "{r:?}");
+            assert_eq!(r.plan.status, status);
+            assert_eq!(r.row.as_ref(), Some(&why));
+        }
     }
 
     const TWO: &str = "a:\n  image: reg.example.com/a:1\nb:\n  image: reg.example.com/b:1\n";

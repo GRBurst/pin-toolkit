@@ -121,7 +121,7 @@ fn status_mentions_are_the_known_ones() {
     assert_eq!(got, KNOWN_MENTIONS, "{got:#?}");
 }
 
-const KNOWN_MENTIONS: [(&str, &str); 17] = [
+const KNOWN_MENTIONS: [(&str, &str); 19] = [
     // read: the summary counts
     (
         "crates/pin-core/src/diag.rs",
@@ -181,6 +181,16 @@ const KNOWN_MENTIONS: [(&str, &str); 17] = [
     (
         "crates/pin-core/src/report.rs",
         r#"Status::Unresolved => self.unresolved += 1,"#,
+    ),
+    // read: an edit-less finding's status becomes its group's (checkpoint 2b L2)
+    (
+        "crates/pin-core/src/run/pass/merge.rs",
+        r#"(false, Some((Status::Skipped, why)), Some(k)) => stop_group(&mut m.routed[k], &why),"#,
+    ),
+    // read: which per-file findings keep their scalar as written (L2)
+    (
+        "crates/pin-core/src/run/pass/merge.rs",
+        r#"let problem = matches!(f.status, Status::Skipped | Status::Unresolved);"#,
     ),
     // read: the pin_file invariant
     (
