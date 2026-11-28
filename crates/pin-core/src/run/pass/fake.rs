@@ -1,0 +1,668 @@
+//! The one fake plugin of the pass's unit tests (B.T1b; frozen from Fork B1
+//! to Join B1, delta review M3): hand-built project models over the texts
+//! of a `MemFiles`, the calls the pass makes, and the models alive.
+//!
+//! Per-file scan: every `image: <token>` (a plain token, ended by a blank,
+//! `,`, `}`, `]` or `#`) is a target of kind `image`; a file holding
+//! `!bad` does not scan. `resolve` pins a target to [`fake_digest`] of its
+//! token (`ok` when it already holds `@sha256:`, `skipped` when it holds
+//! `$`). `resolve_use` records its arguments in `asked` and returns
+//! `plans[use index]`, else [`pin_plan`] of the use's composed text.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::future::poll_fn;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
+
+use crate::edit::Splice;
+use crate::origin::{
+    Composed, DefId, Definition, Exceeded, Failed, FileId, Occurrence, Part, Plan, Project, Site,
+    TextEdit, Use,
+};
+use crate::plugin::{
+    Finding, KindSet, KindSpec, Plugin, PluginMeta, ProjectEnv, ProjectFiles, ScanError, Selection,
+    Source,
+};
+use crate::policy::{Decision, Location, LocationKind};
+use crate::report::{Notice, ReasonClass, Skip, Status};
+use crate::run::Ctx;
+
+pub(crate) const FAKE_KINDS: [KindSpec; 1] = [KindSpec {
+    id: "image",
+    help: "an image",
+}];
+
+/// The text of every use of an exceeded model, as pin-gitlab-ci's `OVER`:
+/// it names no cause.
+pub(crate) const FAKE_OVER: &str = "the project model exceeds its limit";
+
+/// Every fake kind on, nothing ignored.
+pub(crate) fn sel() -> Selection {
+    Selection::from(KindSet::defaults(&FAKE_KINDS))
+}
+
+/// A target: a per-file scan target, or the target of a use.
+#[derive(Debug, Clone)]
+pub(crate) struct FakeTarget {
+    /// A use's index in its model; a scan target's ordinal in its file.
+    pub index: usize,
+    /// Byte offset of the token: `Site.span.start`, the claim key (D373).
+    pub start: usize,
+    /// The token as written, quotes stripped.
+    pub value: String,
+    /// The model the use belongs to, while it is alive (`live`).
+    alive: Option<Arc<Alive>>,
+}
+
+impl PartialEq for FakeTarget {
+    fn eq(&self, other: &Self) -> bool {
+        (self.index, self.start, &self.value) == (other.index, other.start, &other.value)
+    }
+}
+
+impl Eq for FakeTarget {}
+
+/// One model alive: decrements `live` when the last of its targets drops.
+#[derive(Debug)]
+struct Alive(Arc<AtomicUsize>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// What `parse_use` makes of a use: its index and composed text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FakeParsed {
+    pub index: usize,
+    pub text: String,
+}
+
+/// Call counters of the fake.
+#[derive(Debug, Default)]
+pub(crate) struct Counters {
+    pub project: AtomicUsize,
+    pub parse_use: AtomicUsize,
+    pub location: AtomicUsize,
+    pub artifact: AtomicUsize,
+    pub resolve_use: AtomicUsize,
+    pub resolve: AtomicUsize,
+}
+
+/// A snapshot of [`Counters`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Calls {
+    pub project: usize,
+    pub parse_use: usize,
+    pub location: usize,
+    pub artifact: usize,
+    pub resolve_use: usize,
+    pub resolve: usize,
+}
+
+impl Counters {
+    pub(crate) fn get(&self) -> Calls {
+        let n = |c: &AtomicUsize| c.load(Ordering::SeqCst);
+        Calls {
+            project: n(&self.project),
+            parse_use: n(&self.parse_use),
+            location: n(&self.location),
+            artifact: n(&self.artifact),
+            resolve_use: n(&self.resolve_use),
+            resolve: n(&self.resolve),
+        }
+    }
+}
+
+/// The fake plugin (id `fake`).
+#[derive(Debug, Default)]
+pub(crate) struct FakeModel {
+    /// Successive `project()` results; the last one repeats; empty: `None`.
+    pub models: Mutex<VecDeque<Project<FakeTarget>>>,
+    /// The plan `resolve_use` returns per use index (else [`pin_plan`]).
+    pub plans: BTreeMap<usize, Plan>,
+    /// `parse_use` refuses these use indexes with this skip.
+    pub parse_errs: BTreeMap<usize, Skip>,
+    /// Every `resolve_use` call: use index, recorded tag, and the
+    /// `location` of the parsed use (the host the request goes to, VD63).
+    pub asked: Mutex<Vec<(usize, Option<String>, Location)>>,
+    pub calls: Counters,
+    /// `resolve` and `resolve_use` calls in flight now, and at most.
+    pub in_flight: AtomicUsize,
+    pub max_in_flight: AtomicUsize,
+    /// Models alive: `+1` when `project()` returns one, `-1` when the last
+    /// of its use targets drops (clones included; a model without uses
+    /// drops at once).
+    pub live: Arc<AtomicUsize>,
+    /// `live` at each `project()` entry.
+    pub live_at_entry: Mutex<Vec<usize>>,
+    /// The run files' texts at each `project()` entry.
+    pub seen: Mutex<Vec<BTreeMap<FileId, String>>>,
+}
+
+impl FakeModel {
+    /// A fake whose `project()` returns `models` in order, the last one
+    /// repeating (`None` when empty).
+    pub(crate) fn new(models: Vec<Project<FakeTarget>>) -> Self {
+        Self {
+            models: Mutex::new(models.into()),
+            ..Self::default()
+        }
+    }
+
+    /// `resolve_use` of use `index` returns `plan`.
+    pub(crate) fn plan(mut self, index: usize, plan: Plan) -> Self {
+        self.plans.insert(index, plan);
+        self
+    }
+
+    /// `parse_use` of use `index` fails with `s`.
+    pub(crate) fn parse_err(mut self, index: usize, s: Skip) -> Self {
+        self.parse_errs.insert(index, s);
+        self
+    }
+
+    /// The most resolutions that were in flight at once.
+    pub(crate) fn max_in_flight(&self) -> usize {
+        self.max_in_flight.load(Ordering::SeqCst)
+    }
+
+    /// One resolution in flight across two yields.
+    async fn flight(&self) {
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+        yield_once().await;
+        yield_once().await;
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Pending once (the waker is woken), then ready.
+async fn yield_once() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+impl PluginMeta for FakeModel {
+    fn id(&self) -> &'static str {
+        "fake"
+    }
+
+    fn kinds(&self) -> &'static [KindSpec] {
+        &FAKE_KINDS
+    }
+}
+
+impl Plugin for FakeModel {
+    type Target = FakeTarget;
+    type Parsed = FakeParsed;
+
+    fn scan(&self, _path: &Path, text: &str, on: &KindSet) -> Result<Vec<FakeTarget>, ScanError> {
+        if let Some(at) = text.find("!bad") {
+            let line = text[..at].matches('\n').count() + 1;
+            let msg = "fake: the file does not parse".to_string();
+            return Err(ScanError {
+                line: Some(line),
+                msg,
+            });
+        }
+        if !on.contains("image") {
+            return Ok(Vec::new());
+        }
+        let key = "image: ";
+        let targets = text.match_indices(key).map(|(at, _)| {
+            let start = at + key.len();
+            let len = text[start..]
+                .find([' ', '\t', '\r', '\n', ',', '}', ']', '#'])
+                .unwrap_or(text.len() - start);
+            (start, text[start..start + len].to_string())
+        });
+        let targets = targets.filter(|(_, value)| !value.is_empty());
+        Ok(targets
+            .enumerate()
+            .map(|(index, (start, value))| FakeTarget {
+                index,
+                start,
+                value,
+                alive: None,
+            })
+            .collect())
+    }
+
+    fn ignore_key(&self, t: &FakeTarget) -> Option<String> {
+        Some(t.value.clone())
+    }
+
+    fn target_start(&self, t: &FakeTarget) -> Option<usize> {
+        Some(t.start)
+    }
+
+    async fn resolve(&self, _ctx: &Ctx, src: &Source<'_>, t: &FakeTarget) -> Finding {
+        self.calls.resolve.fetch_add(1, Ordering::SeqCst);
+        self.flight().await;
+        let f = Finding {
+            line: src.lines.line_of(t.start),
+            kind: "image",
+            reference: t.value.clone(),
+            old: t.value.clone(),
+            new: None,
+            status: Status::Ok,
+            reason: None,
+            reason_class: None,
+            edits: Vec::new(),
+            follow_up: None,
+            notice: Notice::Plain,
+        };
+        if t.value.contains('$') {
+            return f.skipped(Skip::new(ReasonClass::Policy, "templated reference"));
+        }
+        if t.value.contains("@sha256:") {
+            return f;
+        }
+        let pin = format!("@{}", fake_digest(&t.value));
+        Finding {
+            new: Some(format!("{}{pin}", t.value)),
+            status: Status::Pinned,
+            edits: vec![Splice::insert(t.start + t.value.len(), pin)],
+            ..f
+        }
+    }
+
+    fn project(
+        &self,
+        files: &dyn ProjectFiles,
+        _env: &ProjectEnv,
+        _sel: &Selection,
+    ) -> Option<Project<FakeTarget>> {
+        self.calls.project.fetch_add(1, Ordering::SeqCst);
+        let live = self.live.load(Ordering::SeqCst);
+        self.live_at_entry.lock().unwrap().push(live);
+        let texts = files.run_files().iter().filter_map(|f| {
+            let text = f.text.as_ref().ok()?;
+            Some((f.id, text.to_string()))
+        });
+        self.seen.lock().unwrap().push(texts.collect());
+        let mut models = self.models.lock().unwrap();
+        let mut p = if models.len() > 1 {
+            models.pop_front()?
+        } else {
+            models.front()?.clone()
+        };
+        self.live.fetch_add(1, Ordering::SeqCst);
+        let alive = Arc::new(Alive(Arc::clone(&self.live)));
+        for u in &mut p.uses {
+            u.target.alive = Some(Arc::clone(&alive));
+        }
+        Some(p)
+    }
+
+    fn parse_use(
+        &self,
+        u: &Use<FakeTarget>,
+        text: &str,
+        _env: &ProjectEnv,
+    ) -> Result<FakeParsed, Skip> {
+        self.calls.parse_use.fetch_add(1, Ordering::SeqCst);
+        if let Some(s) = self.parse_errs.get(&u.target.index) {
+            return Err(s.clone());
+        }
+        Ok(FakeParsed {
+            index: u.target.index,
+            text: text.to_string(),
+        })
+    }
+
+    fn location(&self, p: &FakeParsed) -> Option<Location> {
+        self.calls.location.fetch_add(1, Ordering::SeqCst);
+        Some(location_of(&p.text))
+    }
+
+    fn artifact(&self, p: &FakeParsed) -> Option<String> {
+        self.calls.artifact.fetch_add(1, Ordering::SeqCst);
+        Some(artifact_of(&p.text))
+    }
+
+    async fn resolve_use(
+        &self,
+        _ctx: &Ctx,
+        u: &Use<FakeTarget>,
+        p: &FakeParsed,
+        _d: &Decision,
+        recorded: Option<&str>,
+    ) -> Plan {
+        self.calls.resolve_use.fetch_add(1, Ordering::SeqCst);
+        let asked = (
+            u.target.index,
+            recorded.map(str::to_owned),
+            location_of(&p.text),
+        );
+        self.asked.lock().unwrap().push(asked);
+        self.flight().await;
+        match self.plans.get(&u.target.index) {
+            Some(plan) => plan.clone(),
+            None => pin_plan(&p.text),
+        }
+    }
+}
+
+/// A distinct, deterministic `sha256:<64 hex>` per `reference`.
+pub(crate) fn fake_digest(reference: &str) -> String {
+    let fnv = |k: u8| {
+        let bytes = std::iter::once(k).chain(reference.bytes());
+        bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    let hex: String = (0..4).map(|k| format!("{:016x}", fnv(k))).collect();
+    format!("sha256:{hex}")
+}
+
+/// The default plan of a use composed as `text`: `ok` when it holds
+/// `@sha256:`, else pinned by appending `@` + [`fake_digest`] of `text`.
+pub(crate) fn pin_plan(text: &str) -> Plan {
+    if text.contains("@sha256:") {
+        return Plan::new(Status::Ok);
+    }
+    let edit = TextEdit {
+        range: text.len()..text.len(),
+        with: format!("@{}", fake_digest(text)),
+    };
+    Plan {
+        edits: vec![edit],
+        ..Plan::new(Status::Pinned)
+    }
+}
+
+/// The registry location of `text` (digest dropped): the host before the
+/// first `/` when it has a `.` or `:`, else `docker.io`; the path without
+/// the tag.
+pub(crate) fn location_of(text: &str) -> Location {
+    let name = artifact_of(text);
+    let (host, path) = match name.split_once('/') {
+        Some((h, rest)) if h.contains(['.', ':']) => (h.to_string(), rest.to_string()),
+        _ => ("docker.io".to_string(), name.clone()),
+    };
+    let path = match path.rsplit_once(':') {
+        Some((p, _tag)) => p.to_string(),
+        None => path,
+    };
+    Location {
+        host,
+        port: None,
+        path,
+        kind: LocationKind::Registry,
+    }
+}
+
+/// The artifact of `text`: the reference without its digest.
+pub(crate) fn artifact_of(text: &str) -> String {
+    text.split('@').next().unwrap_or(text).to_string()
+}
+
+/// A hand-built `Project<FakeTarget>` over the texts of `files`.
+pub(crate) struct Model<'f> {
+    files: &'f dyn ProjectFiles,
+    p: Project<FakeTarget>,
+}
+
+impl<'f> Model<'f> {
+    pub(crate) fn over(files: &'f dyn ProjectFiles) -> Self {
+        Self {
+            files,
+            p: Project::default(),
+        }
+    }
+
+    /// The site of the `n`-th (0-based) occurrence of `token` in file
+    /// `rel` (quotes included when quoted; one line, no escapes):
+    /// `verbatim` = the bytes inside the quotes, `comment_ok` unless the
+    /// token's line holds `{` or `[`.
+    pub(crate) fn site_nth(&self, rel: &str, token: &str, n: usize) -> Site {
+        let f = self
+            .files
+            .get(rel)
+            .unwrap_or_else(|| panic!("no file {rel}"));
+        let text = f.text.as_deref().expect("a readable file");
+        let start = match text.match_indices(token).nth(n) {
+            Some((at, _)) => at,
+            None => panic!("{rel}: no occurrence {n} of {token:?}"),
+        };
+        let line = text[..start].matches('\n').count();
+        let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+        let line_end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+        let comment_ok = !text[line_start..line_end].contains(['{', '[']);
+        let value = token.trim_matches(['"', '\'']);
+        Site::new(
+            f.id,
+            text,
+            line,
+            start..start + token.len(),
+            value,
+            comment_ok,
+        )
+    }
+
+    /// [`Model::site_nth`] of the first occurrence.
+    pub(crate) fn site(&self, rel: &str, token: &str) -> Site {
+        self.site_nth(rel, token, 0)
+    }
+
+    /// The text of `at`'s token in its file, quotes stripped.
+    pub(crate) fn value(&self, at: &Site) -> String {
+        let f = self.files.file(at.file).expect("a known file");
+        let text = f.text.as_deref().expect("a readable file");
+        text[at.span.clone()].trim_matches(['"', '\'']).to_string()
+    }
+
+    /// The whole value of `at` as one literal part.
+    pub(crate) fn lit(&self, at: &Site) -> Part {
+        let text = self.value(at);
+        Part::Literal {
+            at: at.clone(),
+            range: 0..text.len(),
+            text,
+        }
+    }
+
+    /// A definition `name` written at `at`, in `scope`.
+    pub(crate) fn def(&mut self, name: &str, at: Site, scope: &str) -> DefId {
+        let id = DefId(self.p.defs.len() as u32);
+        self.p.defs.push(Definition {
+            id,
+            name: name.to_string(),
+            at,
+            scope: scope.to_string(),
+            frozen: None,
+        });
+        id
+    }
+
+    /// A use of `kind` at `at` composed of `parts`; its index. Its target
+    /// joins the per-file target at `at`, so `(file, start)` is claimed
+    /// (D373).
+    pub(crate) fn use_ok(
+        &mut self,
+        kind: &'static str,
+        at: Site,
+        context: &str,
+        parts: Vec<Part>,
+    ) -> usize {
+        self.push_use(kind, at, context, Ok(Composed { parts }))
+    }
+
+    /// A use that cannot be composed: `reason`, read through `defs`
+    /// (claimed like [`Model::use_ok`]).
+    pub(crate) fn use_err(
+        &mut self,
+        kind: &'static str,
+        at: Site,
+        context: &str,
+        reason: Skip,
+        defs: &[DefId],
+    ) -> usize {
+        let failed = Failed {
+            reason,
+            defs: defs.iter().copied().collect(),
+            as_seen: None,
+        };
+        self.push_use(kind, at, context, Err(failed))
+    }
+
+    fn push_use(
+        &mut self,
+        kind: &'static str,
+        at: Site,
+        context: &str,
+        value: Result<Composed, Failed>,
+    ) -> usize {
+        let index = self.p.uses.len();
+        let target = FakeTarget {
+            index,
+            start: at.span.start,
+            value: self.value(&at),
+            alive: None,
+        };
+        self.p.claimed.insert((at.file, at.span.start));
+        self.p.uses.push(Use {
+            kind,
+            at,
+            context: context.to_string(),
+            value,
+            explicit: false,
+            target,
+        });
+        index
+    }
+
+    /// A mention of `def` at `at` that is not a use (`what`: its kind).
+    pub(crate) fn occurrence(&mut self, def: DefId, at: Site, what: &str) {
+        let what = what.to_string();
+        self.p.occurrences.push(Occurrence { def, at, what });
+    }
+
+    /// `file` is reached only from orphan roots (VD61).
+    pub(crate) fn orphan(&mut self, file: FileId) {
+        self.p.orphans.insert(file);
+    }
+
+    pub(crate) fn build(self) -> Project<FakeTarget> {
+        self.p
+    }
+}
+
+/// A part read through definition `def`.
+pub(crate) fn var(def: DefId, parts: Vec<Part>) -> Part {
+    Part::Var { def, parts }
+}
+
+/// A computed part (`$NAME` with a value the model knows).
+pub(crate) fn computed(name: &str, value: &str) -> Part {
+    Part::Computed {
+        name: name.to_string(),
+        value: value.to_string(),
+    }
+}
+
+/// `p` as an exceeded model (B.T5b, B.T10): `exceeded = Some(c)` and every
+/// use `Err` with [`FAKE_OVER`], no definitions read (as pin-gitlab-ci).
+pub(crate) fn exceeded(mut p: Project<FakeTarget>, c: Exceeded) -> Project<FakeTarget> {
+    p.exceeded = Some(c);
+    for u in &mut p.uses {
+        u.value = Err(Failed {
+            reason: Skip::new(ReasonClass::UnknownValue, FAKE_OVER),
+            defs: Default::default(),
+            as_seen: None,
+        });
+    }
+    p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::MemFiles;
+    use crate::run::{ResolverEnv, UpdatePolicy};
+
+    const CI: &str = "variables:\n  GO_IMAGE: golang:1.22\na:\n  image: $GO_IMAGE\n";
+
+    /// One model of `CI`: `GO_IMAGE` and its use in `a`.
+    fn model(files: &MemFiles) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        let def_at = m.site("ci.yml", "golang:1.22");
+        let lit = m.lit(&def_at);
+        let d = m.def("GO_IMAGE", def_at, "global");
+        let at = m.site("ci.yml", "$GO_IMAGE");
+        m.use_ok("image", at, "a", vec![var(d, vec![lit])]);
+        m.build()
+    }
+
+    /// Guard (M3): `project()` returns the models in order, the last one
+    /// repeats; `live` counts the models alive at each entry.
+    #[test]
+    fn fake_models_in_order_last_repeats() {
+        let files = MemFiles::new().run("ci.yml", CI);
+        let first = model(&files);
+        let mut second = model(&files);
+        second.uses.push(second.uses[0].clone());
+        let fake = FakeModel::new(vec![first, second]);
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let a = fake.project(&files, &env, &sel).unwrap();
+        assert_eq!(a.uses.len(), 1);
+        drop(a);
+        let b = fake.project(&files, &env, &sel).unwrap();
+        let c = fake.project(&files, &env, &sel).unwrap();
+        assert_eq!((b.uses.len(), c.uses.len()), (2, 2));
+        assert_eq!(*fake.live_at_entry.lock().unwrap(), [0, 0, 1]);
+        assert_eq!(fake.live.load(Ordering::SeqCst), 2);
+        drop((b, c));
+        assert_eq!(fake.live.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.calls.get().project, 3);
+        assert_eq!(fake.seen.lock().unwrap()[0][&FileId(0)], CI);
+        assert!(FakeModel::new(vec![]).project(&files, &env, &sel).is_none());
+    }
+
+    /// Guard (M3): `resolve_use` records the use index, the recorded tag
+    /// and the location of the parsed use, and returns its plan.
+    #[tokio::test]
+    async fn fake_records_resolve_use_arguments() {
+        let files = MemFiles::new().run("ci.yml", CI);
+        let p = model(&files);
+        let fake = FakeModel::new(vec![]).plan(0, Plan::new(Status::Ok));
+        let parsed = fake
+            .parse_use(
+                &p.uses[0],
+                "reg.example.com/app:1.0",
+                &ProjectEnv::default(),
+            )
+            .unwrap();
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
+        let d = ctx
+            .decide("fake", "image", crate::policy::Where::Variable, None)
+            .await;
+        let plan = fake
+            .resolve_use(&ctx, &p.uses[0], &parsed, &d, Some("v1"))
+            .await;
+        assert_eq!(plan, Plan::new(Status::Ok));
+        let asked = fake.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        let (index, recorded, loc) = &asked[0];
+        assert_eq!((*index, recorded.as_deref()), (0, Some("v1")));
+        assert_eq!(
+            (loc.host.as_str(), loc.path.as_str()),
+            ("reg.example.com", "app")
+        );
+        assert_eq!(fake.calls.get().resolve_use, 1);
+    }
+}

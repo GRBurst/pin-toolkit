@@ -9,12 +9,16 @@ use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use pin_core::oci::{ImageRef, manifest_digest};
 use pin_core::run::ResolverEnv;
 use pin_toolkit::config::Owner;
 use pin_toolkit::terminal::Terminal;
 use pin_toolkit::{Output, Process, execute};
+use wiremock::matchers::path_regex;
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 /// A fresh scratch repo `.tmp/{name}-{pid}/` with an empty `.git/`.
 pub fn repo(name: &str) -> PathBuf {
@@ -346,4 +350,178 @@ pub fn no_summary(stderr: &str) -> String {
         .split_inclusive('\n')
         .filter(|l| !l.starts_with("pin-toolkit: summary: "))
         .collect()
+}
+
+/// The registry hosts [`run_pass_repo`] maps to its fake (§G.1 shapes:
+/// `reg` = `reg.example.com`). Any other host would reach the network.
+pub const PASS_HOSTS: [&str; 7] = [
+    "docker.io",
+    "ghcr.io",
+    "reg.example.com",
+    "r1.example.com",
+    "r2.example.com",
+    "registry.example.com",
+    "other.example.com",
+];
+
+/// The digest the fake of [`run_pass_repo`] serves for the image
+/// `reference` (`host/repo:tag`; Docker Hub names as the registry API sees
+/// them): distinct per host, repository and tag (V1d2b.T1b: the fakes of
+/// pin-gitlab-ci's `tests/common` derive the digest from `repo:tag` only,
+/// so `r1.example.com/app:1.0` and `r2.example.com/app:1.0` would share one).
+pub fn digest_of(reference: &str) -> String {
+    let r = ImageRef::parse(reference).unwrap_or_else(|e| panic!("{reference}: {e}"));
+    served(r.host_str(), &r.api_repo(), r.effective_tag())
+}
+
+fn served(host: &str, repo: &str, tag: &str) -> String {
+    manifest_digest(format!("{host}/{repo}:{tag}").as_bytes())
+}
+
+/// The registry fake of [`run_pass_repo`]: `/h/{host}/v2/{repo}/manifests/{tag}`
+/// answers [`digest_of`] `{host}/{repo}:{tag}`; everything else is 404
+/// (also GitLab, mapped to `/gitlab`).
+struct PerHost;
+
+impl Respond for PerHost {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let path = req.url.path();
+        let found = path.strip_prefix("/h/").and_then(|rest| {
+            let (host, rest) = rest.split_once("/v2/")?;
+            let (repo, tag) = rest.split_once("/manifests/")?;
+            Some(served(host, repo, tag))
+        });
+        match found {
+            Some(digest) => {
+                ResponseTemplate::new(200).insert_header("docker-content-digest", digest)
+            }
+            None => ResponseTemplate::new(404),
+        }
+    }
+}
+
+/// Writes `files` (rel, text) into a fresh scratch repo, runs
+/// `pin-toolkit <args…>` there against a registry fake serving
+/// [`digest_of`] for every host of [`PASS_HOSTS`] (GitLab answers 404), and
+/// returns the output and every file of `files` after the run. Builds its
+/// own runtime: call it from a `#[test]`, not a `#[tokio::test]`.
+pub fn run_pass_repo(files: &[(&str, &str)], args: &[&str]) -> (Output, BTreeMap<String, String>) {
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    let root = scratch_repo(&format!("pass-{}", RUNS.fetch_add(1, Ordering::SeqCst)));
+    for (rel, text) in files {
+        write(&root, rel, text);
+    }
+    let argv: Vec<&str> = std::iter::once("pin-toolkit")
+        .chain(args.iter().copied())
+        .collect();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let out = rt.block_on(async {
+        let server = MockServer::start().await;
+        Mock::given(path_regex(r"^/h/.+$"))
+            .respond_with(PerHost)
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let tune = move |env: &mut ResolverEnv| {
+            for host in PASS_HOSTS {
+                let base = format!("{uri}/h/{host}");
+                env.base_urls.registry.insert(host.to_string(), base);
+            }
+            let gitlab = format!("{uri}/gitlab");
+            env.base_urls
+                .gitlab
+                .insert("gitlab.com".to_string(), gitlab);
+        };
+        run_tuned(&root, &argv, &[], tune).await
+    });
+    let after = files
+        .iter()
+        .map(|(rel, _)| {
+            let text = std::fs::read_to_string(root.join(rel)).unwrap();
+            (rel.to_string(), text)
+        })
+        .collect();
+    (out, after)
+}
+
+/// D407 (§F.14): every line that differs between `before` and `after`
+/// (file → text) is listed in `readers` as (file, 1-based line, the
+/// composed reference of every job reading it); they are one artifact,
+/// and every digest added on that line is [`digest_of`] it. Lines not
+/// listed are unchanged; no file and no line is added or removed. Image
+/// digests only: a listed line must gain a `sha256:` digest.
+pub fn assert_no_wrong_digest(
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+    readers: &[(&str, usize, &[&str])],
+) {
+    if let Err(e) = check_no_wrong_digest(before, after, readers) {
+        panic!("assert_no_wrong_digest: {e}");
+    }
+}
+
+/// [`assert_no_wrong_digest`] as a result: the first violation.
+pub fn check_no_wrong_digest(
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+    readers: &[(&str, usize, &[&str])],
+) -> Result<(), String> {
+    if !before.keys().eq(after.keys()) {
+        let (b, a): (Vec<_>, Vec<_>) = (before.keys().collect(), after.keys().collect());
+        return Err(format!("the files differ: {b:?} before, {a:?} after"));
+    }
+    for (file, old) in before {
+        let (old, new): (Vec<&str>, Vec<&str>) =
+            (old.split('\n').collect(), after[file].split('\n').collect());
+        if old.len() != new.len() {
+            return Err(format!(
+                "{file}: {} lines before, {} after",
+                old.len(),
+                new.len()
+            ));
+        }
+        for (i, (o, n)) in old
+            .iter()
+            .zip(&new)
+            .enumerate()
+            .filter(|(_, (o, n))| o != n)
+        {
+            let line = i + 1;
+            let here = |(f, l, _): &&(&str, usize, &[&str])| *f == file && *l == line;
+            let Some((_, _, refs)) = readers.iter().find(here) else {
+                return Err(format!(
+                    "{file}:{line} changed and is not listed: {o:?} -> {n:?}"
+                ));
+            };
+            let Some(first) = refs.first() else {
+                return Err(format!("{file}:{line} is listed without a reader"));
+            };
+            if let Some(other) = refs.iter().find(|r| *r != first) {
+                return Err(format!("{file}:{line} is read as {first} and as {other}"));
+            }
+            let added: Vec<&str> = digests(n).filter(|d| !o.contains(d)).collect();
+            if added.is_empty() {
+                return Err(format!(
+                    "{file}:{line} changed without a digest: {o:?} -> {n:?}"
+                ));
+            }
+            let want = digest_of(first);
+            if let Some(bad) = added.iter().find(|d| **d != want) {
+                return Err(format!(
+                    "{file}:{line}: {bad} is not the digest of {first} ({want})"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The `sha256:<64 hex>` digests in `line`.
+fn digests(line: &str) -> impl Iterator<Item = &str> {
+    line.match_indices("sha256:")
+        .filter_map(|(at, _)| line.get(at..at + 71))
+        .filter(|d| d[7..].bytes().all(|b| b.is_ascii_hexdigit()))
 }

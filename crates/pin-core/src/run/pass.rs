@@ -21,6 +21,8 @@ use crate::run::Ctx;
 use crate::share::{Group, Outcome, Seen};
 
 mod decide;
+#[cfg(test)]
+pub(crate) mod fake;
 mod merge;
 mod post;
 mod prescan;
@@ -104,6 +106,15 @@ pub(crate) struct Routed {
     pub splices: Vec<(FileId, Splice)>,
     /// The group's row when routing refused it (its splices are empty).
     pub row: Option<Skip>,
+}
+
+/// The pass's splice set from step 8 on (Q2 of §L.3): the routed groups
+/// and every run file's per-file findings, which the write guards, the
+/// post-check and the rows see together.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Merged {
+    pub routed: Vec<Routed>,
+    pub per_file: BTreeMap<FileId, Result<Vec<Planned>, ScanError>>,
 }
 
 /// The one source of the exceeded texts (T26 F5, T30 M2; wording §L.1c
