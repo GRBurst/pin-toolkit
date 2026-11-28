@@ -151,3 +151,16 @@ Recorded when V1d-1 closed (plan `docs/plans/v1d1-project-model.md`; spec close-
 - **Decisions:** D378 (use-site groups blocked by failed, dropped or `off` uses at the site) and D379 (conditional overrides frozen) are recorded in the main spec §12. D380–D409 are free for V1d-2.
 - **Process:** a shared `CARGO_TARGET_DIR` across worktrees is unsafe (workspace package hashes are path-relative); each lane uses its own target directory, removed after its join (plan §L.1a L4). V1d-2 follows the same rule.
 - **Gate at V1d-1 head `2002395`:** pin-toolkit 2259 passed / 0 failed; `--no-default-features` 382; `+helm` 389; `+gitlab-ci` 619; pin-helm 59; NIX green at T44.
+
+## 8. V1d-2a close-out (T29; Part A items done)
+
+Part A (branch `v1d2`, plan `docs/plans/v1d2-pass.md` §Part A, D380–D391; main spec §12 and §14.1 "V1d-2a close-out"). Items of §2 that Part A finishes, with their pointers:
+
+- **1** (`resolve_use`, images, components, includes): planned and built, unwired (`resolve_use(…, d)` D389; `oci::plan_image`; components N8, D390). The pass that calls it is V1d2b.T3–T9.
+- **2** (`ProjectEnv`): `project_env::build` (D391; V1d2a.T25). The `registry_image` pre-scan is Part B (V1d2b.T16).
+- **3** (keys): `variables`/`--no-variables`/`PIN_TOOLKIT_VARIABLES`, `strict-resolution` (global and plugin), `limits.project-units` built and shown (D388; V1d2a.T13–T17). Read by the pass from V1d2b.T21.
+- **18** (budget, the timing run): memory-honest units and the 19 500 000 default (D387; V1d2a.T23a, T23b, T24, T26 M1, T30 M1/M2). The whole-pass timing and memory run is V1d2b.T34.
+- **19** (reviews): checkpoint review V1d2a.T22, security review V1d2a.T26, acceptance sweep V1d2a.T27, final review V1d2a.T30 (approve-with-fixes, fixed).
+- **20** (README, decision 7 half): the "Behaviour changes (V1d)" Part A entry (V1d2a.T28; `ignore file not read` warning, the settings). Part B extends it (V1d2b.T37).
+
+Not done in Part A: items 4–17, 21 and the Part B half of 20 (V1d2b).
