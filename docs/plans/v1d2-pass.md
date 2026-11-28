@@ -1340,6 +1340,8 @@ The R-3 shapes below share `include: [base.yml, {local: over.yml, rules: [{if: $
 - Q5 [open] Delta plan review: T0 changed scope beyond file:line (new tasks B.T5b, B.T21b, B.T23c, B.T24d, B.T24e, B.T32b; changed B.T1a, T6, T8, T10, T21, T25, T26, T34). The T0 rule asks the orchestrator for an Opus delta review before T1a.
 - Q6 [planner decision] B.T5b split from B.T5 by size (≈ 45 + ≈ 15 lines); B.T32 split into T32a (tests) and T32b (production); the X2 twins of T22 H1 and the other V1d-2a routes form B.T24d/B.T24e, because B.T24c is full.
 
+- Orchestrator (2026-11-28): Q1 accepted (both texts), Q2 accepted, Q3 accepted (server() unchanged), Q4 accepted (B.T32b in B2, Lane S), Q5 yes: Opus delta plan review before T1a → `.superpowers/sdd/2026-11-27-v1d2/plan-review-2b-delta.md`, findings applied before T1a.
+
 #### §L.2 Plan review resolution (2026-11-27)
 
 Review: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-27-v1d2/plan-review.md` (approve-with-fixes, 3H/9M/8L/1N). Every finding applied; none kept as it was.
