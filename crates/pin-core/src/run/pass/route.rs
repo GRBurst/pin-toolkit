@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::edit::{Splice, comment_insert, version_comment};
+use crate::git::is_commit_sha;
 use crate::origin::{FileId, Leaf, Plan, Project, Site, TextEdit, Use};
 use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
@@ -98,6 +99,8 @@ fn route<T>(
     }
     let mut splices = first.unwrap_or_default();
     if let Some(t) = &plan.comment {
+        let rep = g.rep.and_then(|i| project.uses[i].value.as_ref().ok());
+        let recorded = rep.is_some_and(|c| replaces_commit(&c.text(), &plan.edits));
         let lines = text.map(|text| {
             (
                 text,
@@ -106,22 +109,37 @@ fn route<T>(
                     .or_insert_with(|| LineIndex::new(text)),
             )
         });
-        splices.push((site.file, comment(site, lines, t)?));
+        splices.push((site.file, comment(site, lines, t, recorded)?));
     }
     Ok(splices)
 }
 
+/// Whether `edits` replace a commit in `composed`: only then is the comment
+/// after the version part the tag it records (gitlab-ci `policy.rs`
+/// `current`); after any other token it is user text.
+fn replaces_commit(composed: &str, edits: &[TextEdit]) -> bool {
+    let old = |e: &TextEdit| composed.get(e.range.clone());
+    edits.iter().any(|e| old(e).is_some_and(is_commit_sha))
+}
+
 /// The edit writing `t` on the line of the edit site, the composed tail
 /// leaf (the site the recorded tag is read at), by the per-file rule
-/// (gitlab-ci `policy.rs` `written`): a version comment there is replaced,
-/// else `  # t` is appended, also after a foreign comment. Not
-/// `trailing_comment`: it refuses every line that holds a `#`.
-fn comment(site: &Site, text: Option<(&str, &LineIndex)>, t: &str) -> Result<Splice, Refusal> {
+/// (gitlab-ci `policy.rs` `written`), so both paths write the same bytes:
+/// the version comment there is replaced when it is the `recorded` tag of
+/// a commit, else `  # t` is appended, also after a foreign comment of one
+/// word (user text is never dropped). Not `trailing_comment`: it refuses
+/// every line that holds a `#`.
+fn comment(
+    site: &Site,
+    text: Option<(&str, &LineIndex)>,
+    t: &str,
+    recorded: bool,
+) -> Result<Splice, Refusal> {
     let (line, end) = (site.line, site.span.end);
     let place = text.filter(|_| site.comment_ok).and_then(|(text, lines)| {
         match version_comment(text, lines, line, end) {
-            Some(r) => Some(Splice::replace(r.start, r.end, t)),
-            None => comment_insert(lines, line, end, t),
+            Some(r) if recorded => Some(Splice::replace(r.start, r.end, t)),
+            _ => comment_insert(lines, line, end, t),
         }
     });
     let no_place = || Skip::new(ReasonClass::Policy, "no safe place for comment");
@@ -520,6 +538,20 @@ mod tests {
         let r = route_one(&p, &files, plan);
         assert_eq!(r.row, None);
         let want = format!("include:\n  - project: g/p\n    ref: {SHA}  # keep me  # v1.2.3\n");
+        assert_eq!(written(&files, &r), want);
+    }
+
+    /// Join B1: a one-word comment after an unpinned token is user text,
+    /// not a recorded tag: kept, the version appended (as per file).
+    #[test]
+    fn one_word_comment_after_unpinned_token_kept() {
+        let text = "include:\n  - project: g/p\n    ref: v1.2.3  # foo\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let p = tail_model(&files, "g/p", "v1.2.3");
+        let plan = sha_plan(Status::Pinned, 0..6, SHA, Some("v1.2.3"));
+        let r = route_one(&p, &files, plan);
+        assert_eq!(r.row, None);
+        let want = format!("include:\n  - project: g/p\n    ref: {SHA}  # foo  # v1.2.3\n");
         assert_eq!(written(&files, &r), want);
     }
 }
