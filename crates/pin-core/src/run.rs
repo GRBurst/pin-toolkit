@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use std::hash::Hash;
+use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use std::rc::Rc;
@@ -27,7 +28,7 @@ use crate::oci::registry::{Creds, RegError, RegistryClient};
 #[cfg(feature = "oci")]
 use crate::oci::{ChartRef, ImageRef};
 use crate::origin::FileId;
-use crate::plugin::{DynPlugin, Finding, Selection};
+use crate::plugin::{DynPlugin, Finding, ProjectEnv, ProjectFile, ProjectFiles, Selection};
 use crate::policy::own_path::OwnPathInputs;
 use crate::policy::{
     Decision, Location, OwnPath, Policy, ProjectPath, RegistryPrefix, Subject, Where, Whose,
@@ -1515,6 +1516,8 @@ pub async fn run(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
 /// or pass) plans on them. The table index is its [`FileId`].
 struct RunFile {
     text: Result<String, FileError>,
+    /// Its first route: the path the table reads, the display it shows.
+    first: usize,
 }
 
 /// What tells two routes apart as one physical file (D291, L1, L2): the
@@ -1595,6 +1598,7 @@ fn file_table(routes: &[Route<'_>], ident: fn(&Path) -> Ident) -> (Vec<RunFile>,
         .into_iter()
         .map(|i| RunFile {
             text: read_text(&routes[i].path),
+            first: i,
         })
         .collect();
     (files, file_of)
@@ -1619,7 +1623,32 @@ fn rounds(routes: &[Route<'_>], file_of: &[FileId], id: &str) -> Vec<Vec<usize>>
 /// one pass per plugin (first-route order) that plans its files and then
 /// writes each once (per round); rows and errors come back in route order.
 pub async fn run_project(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
-    project_with(routes, ctx, o, stat_ident).await
+    project_with(routes, ctx, o, stat_ident, None).await
+}
+
+/// Reads one project's files for the pass (D393): the root, the file table
+/// (`id` = table index, `in_run`, the texts as read) and the first id free
+/// for on-demand reads. `Err`: the project runs per file.
+pub type RepoReader<'a> =
+    dyn Fn(&Path, Vec<ProjectFile>, u32) -> io::Result<Box<dyn ProjectFiles + Sync>> + 'a;
+
+/// A project's repository as the pass needs it (D393).
+pub struct Repo<'a> {
+    pub root: &'a Path,
+    pub reader: &'a RepoReader<'a>,
+    pub env: ProjectEnv,
+}
+
+/// [`run_project`] with the project pass (D393): the file table is read
+/// once through `repo.reader`; a plugin with a project model plans each
+/// round in one pass.
+pub async fn run_project_in(
+    routes: &[Route<'_>],
+    ctx: &Ctx,
+    o: RunOptions,
+    repo: &Repo<'_>,
+) -> Report {
+    project_with(routes, ctx, o, stat_ident, Some(repo)).await
 }
 
 /// [`run_project`] with the identity off Unix everywhere (L1): routes share
@@ -1627,7 +1656,7 @@ pub async fn run_project(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Repo
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub async fn run_project_path_identity(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
-    project_with(routes, ctx, o, path_ident).await
+    project_with(routes, ctx, o, path_ident, None).await
 }
 
 async fn project_with(
@@ -1635,8 +1664,10 @@ async fn project_with(
     ctx: &Ctx,
     o: RunOptions,
     ident: fn(&Path) -> Ident,
+    repo: Option<&Repo<'_>>,
 ) -> Report {
     let (mut files, file_of) = file_table(routes, ident);
+    let _base = repo.and_then(|repo| read_repo(repo, routes, &files, ctx));
     let mut ran: Vec<&'static str> = Vec::new();
     for r in routes {
         if !ran.contains(&r.plugin.id()) {
@@ -1679,6 +1710,51 @@ async fn project_with(
         }
     }
     Report::assemble(rows, &ran, errors)
+}
+
+/// The file table as the pass reads it (D393): one [`ProjectFile`] per
+/// entry (`id` = table index, `rel` and display of its first route, the
+/// text as read), read once through `repo.reader` with
+/// `first_free` = the table length (T37 M2). `None`, with a debug line,
+/// when a route is outside the root or the reader fails (L8): the project
+/// then runs per file.
+fn read_repo(
+    repo: &Repo<'_>,
+    routes: &[Route<'_>],
+    files: &[RunFile],
+    ctx: &Ctx,
+) -> Option<Box<dyn ProjectFiles + Sync>> {
+    let trace = &ctx.env.net.trace;
+    let file = |(k, f): (usize, &RunFile)| {
+        let r = &routes[f.first];
+        Some(ProjectFile {
+            id: FileId(k as u32),
+            rel: rel_path(repo.root, &r.path)?,
+            display: r.display.clone(),
+            in_run: true,
+            text: (f.text.as_deref().map(Arc::from)).map_err(|e| e.entry(&r.display).message),
+        })
+    };
+    let table: Option<Vec<ProjectFile>> = files.iter().enumerate().map(file).collect();
+    let Some(table) = table else {
+        trace.emit(|| "pass: a file is outside the project root; per file".into());
+        return None;
+    };
+    let first_free = table.len() as u32;
+    (repo.reader)(repo.root, table, first_free)
+        .map_err(|e| trace.emit(|| format!("pass: project files not readable: {e}")))
+        .ok()
+}
+
+/// `path` under `root`, `/`-joined; `None` outside `root`, at `root`
+/// itself, or not UTF-8.
+fn rel_path(root: &Path, path: &Path) -> Option<String> {
+    let parts = path.strip_prefix(root).ok()?.components().map(|c| match c {
+        std::path::Component::Normal(s) => s.to_str(),
+        _ => None,
+    });
+    let parts = parts.collect::<Option<Vec<_>>>()?;
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 const OVERLAP: &str = "internal: overlapping edits";
@@ -3807,5 +3883,184 @@ mod identity_tests {
         let (first, file_of) = entries(&[a, b, c]);
         assert_eq!(first, [0, 1]);
         assert_eq!(file_of.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1, 0]);
+    }
+}
+
+/// The seam of the project pass (D393; B.T17, B.T18a, B.T18b): `run_project_in`
+/// over a test reader and `FakeModel` (the names hold `run_` for `TC run_`).
+#[cfg(test)]
+mod run_in_tests {
+    use std::cell::RefCell;
+
+    use super::pass::fake::{FakeModel, sel};
+    use super::*;
+    use crate::files::MemFiles;
+
+    /// What the test reader was called with: root, table, first free id.
+    type Calls = RefCell<Vec<(PathBuf, Vec<ProjectFile>, u32)>>;
+
+    /// A scratch directory under the crate's `.tmp/`, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(test: &str, files: &[(&str, &str)]) -> Scratch {
+        let dir = PathBuf::from(format!(".tmp/run-in-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (name, text) in files {
+            let p = dir.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        Scratch(dir)
+    }
+
+    fn opts(dry_run: bool) -> RunOptions {
+        RunOptions {
+            dry_run,
+            check: false,
+            concurrency: 4,
+        }
+    }
+
+    /// A ctx whose trace lines go to the returned sink.
+    fn traced() -> (Ctx, Arc<Mutex<Vec<String>>>) {
+        let mut ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
+        let lines: Arc<Mutex<Vec<String>>> = Default::default();
+        let sink = Arc::clone(&lines);
+        ctx.env.net.trace =
+            crate::net::Trace::to(move |l| sink.lock().unwrap().push(l.to_string()));
+        (ctx, lines)
+    }
+
+    fn route<'a>(p: &'a dyn DynPlugin, s: &'a Selection, path: PathBuf, d: &str) -> Route<'a> {
+        Route {
+            plugin: p,
+            sel: s,
+            path,
+            display: d.to_string(),
+        }
+    }
+
+    type ReadOut = io::Result<Box<dyn ProjectFiles + Sync>>;
+
+    /// A reader that records its calls and serves an empty `MemFiles`.
+    fn recording(calls: &Calls) -> impl Fn(&Path, Vec<ProjectFile>, u32) -> ReadOut + '_ {
+        move |root, table, first| {
+            calls.borrow_mut().push((root.to_path_buf(), table, first));
+            Ok(Box::new(MemFiles::new()))
+        }
+    }
+
+    const A: &str = "image: a:1\n";
+    const B: &str = "x:\n  image: b:2\n";
+
+    /// D393, T37 M2: one call per project; the table holds each file once
+    /// (`id` = table index, `rel` under the root, the first route's display,
+    /// `in_run`, the text as read), `first_free` = its length.
+    #[tokio::test]
+    async fn reader_gets_table_ids_and_first_free() {
+        let dir = scratch("table", &[("a.yml", A), ("sub/b.yml", B)]);
+        let (fake, s) = (FakeModel::default(), sel());
+        let routes = [
+            route(&fake, &s, dir.0.join("a.yml"), "A"),
+            route(&fake, &s, dir.0.join("sub/b.yml"), "B"),
+            route(&fake, &s, dir.0.join("a.yml"), "A again"),
+        ];
+        let calls = Calls::default();
+        let read = recording(&calls);
+        let repo = Repo {
+            root: &dir.0,
+            reader: &read,
+            env: ProjectEnv::default(),
+        };
+        let (ctx, _) = traced();
+        run_project_in(&routes, &ctx, opts(true), &repo).await;
+        let file = |id, rel: &str, display: &str, text: &str| ProjectFile {
+            id: FileId(id),
+            rel: rel.to_string(),
+            display: display.to_string(),
+            in_run: true,
+            text: Ok(Arc::from(text)),
+        };
+        let table = vec![file(0, "a.yml", "A", A), file(1, "sub/b.yml", "B", B)];
+        assert_eq!(*calls.borrow(), [(dir.0.clone(), table, 2)]);
+    }
+
+    /// Guard: `run_project` has no repository; a reader is never asked.
+    #[tokio::test]
+    async fn reader_never_called_without_repo() {
+        let dir = scratch("norepo", &[("a.yml", A)]);
+        let (fake, s) = (FakeModel::default(), sel());
+        let routes = [route(&fake, &s, dir.0.join("a.yml"), "a.yml")];
+        let calls = Calls::default();
+        let _read = recording(&calls);
+        let (ctx, _) = traced();
+        let report = run_project(&routes, &ctx, opts(true)).await;
+        assert!(calls.borrow().is_empty());
+        assert_eq!(report.results.len(), 1);
+    }
+
+    /// The rows of `run_project` over `routes` (dry run: nothing written).
+    async fn per_file(routes: &[Route<'_>]) -> Report {
+        let (ctx, _) = traced();
+        run_project(routes, &ctx, opts(true)).await
+    }
+
+    /// A route outside the root: no pass for the project (debug line), the
+    /// rows are `run_project`'s.
+    #[tokio::test]
+    async fn path_outside_root_falls_back_per_file() {
+        let dir = scratch("outside", &[("a.yml", A), ("sub/b.yml", B)]);
+        let (fake, s) = (FakeModel::default(), sel());
+        let routes = [
+            route(&fake, &s, dir.0.join("sub/b.yml"), "b"),
+            route(&fake, &s, dir.0.join("a.yml"), "a"),
+        ];
+        let calls = Calls::default();
+        let read = recording(&calls);
+        let root = dir.0.join("sub");
+        let repo = Repo {
+            root: &root,
+            reader: &read,
+            env: ProjectEnv::default(),
+        };
+        let (ctx, lines) = traced();
+        let report = run_project_in(&routes, &ctx, opts(true), &repo).await;
+        assert!(calls.borrow().is_empty());
+        assert_eq!(report, per_file(&routes).await);
+        let want = "pass: a file is outside the project root; per file";
+        assert_eq!(*lines.lock().unwrap(), [want]);
+    }
+
+    /// L8: the reader fails → per file, with the debug line.
+    #[tokio::test]
+    async fn reader_error_falls_back_per_file() {
+        let dir = scratch("readerr", &[("a.yml", A), ("sub/b.yml", B)]);
+        let (fake, s) = (FakeModel::default(), sel());
+        let routes = [
+            route(&fake, &s, dir.0.join("a.yml"), "a"),
+            route(&fake, &s, dir.0.join("sub/b.yml"), "b"),
+        ];
+        let calls = Calls::default();
+        let read = |root: &Path, table: Vec<ProjectFile>, first: u32| -> ReadOut {
+            calls.borrow_mut().push((root.to_path_buf(), table, first));
+            Err(io::Error::other("boom"))
+        };
+        let repo = Repo {
+            root: &dir.0,
+            reader: &read,
+            env: ProjectEnv::default(),
+        };
+        let (ctx, lines) = traced();
+        let report = run_project_in(&routes, &ctx, opts(true), &repo).await;
+        assert_eq!(calls.borrow().len(), 1);
+        assert_eq!(report, per_file(&routes).await);
+        let want = "pass: project files not readable: boom";
+        assert_eq!(*lines.lock().unwrap(), [want]);
     }
 }
