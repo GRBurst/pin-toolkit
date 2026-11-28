@@ -33,6 +33,16 @@ pub(super) enum Child {
 /// and `close` blocks every definition.
 const MAX_OCC_STEPS: usize = 2_000_000;
 
+// The step cap of the scans this thread starts; tests lower it (`set_cap`).
+#[cfg(test)]
+thread_local!(static CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_OCC_STEPS) });
+
+/// Lowers the step cap of the scans this thread starts (tests).
+#[cfg(test)]
+pub(super) fn set_cap(cap: usize) {
+    CAP.with(|c| c.set(cap));
+}
+
 /// The `what` of the occurrences that `close` adds when the scan was cut.
 const STOPPED: &str = "the occurrence scan stopped at its limit";
 
@@ -63,8 +73,12 @@ pub(super) struct Scan {
 
 impl Default for Scan {
     fn default() -> Self {
+        #[cfg(test)]
+        let cap = CAP.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let cap = MAX_OCC_STEPS;
         Self {
-            cap: MAX_OCC_STEPS,
+            cap,
             cut: false,
             occ: Vec::new(),
             reads: BTreeMap::new(),
@@ -91,6 +105,11 @@ impl Scan {
     /// H1 (T22): the use sites that fail, with their reasons, first first.
     pub(super) fn take_failed(&mut self) -> Vec<((FileId, usize), String)> {
         std::mem::take(&mut self.failed)
+    }
+
+    /// The scan stopped at its cap or the budget: some uses went unchecked.
+    pub(super) fn cut(&self) -> bool {
+        self.cut
     }
 
     /// Stops the scan: the project budget ran out (M2, T43), and `close`

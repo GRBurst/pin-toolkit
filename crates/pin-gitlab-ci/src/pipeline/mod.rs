@@ -439,7 +439,8 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
         also.entry(site).or_insert(why);
     }
     // M2 (T43): past the budget, no use is read and every definition is blocked.
-    out.over = budget::over();
+    // H2 (T26): so too past the scan's step cap, which left uses unchecked.
+    out.over = budget::over() || scan.cut();
     out.project.exceeded = out.over;
     if out.over {
         scan.halt();
@@ -2196,6 +2197,21 @@ mod tests {
         let files = r3_files("", "x: {script: [x]}\n", over, true);
         let c = use_in(&files, "job").expect("own tail resolves");
         assert_eq!(c.text(), "reg.example.com/app:2.0-alpine");
+    }
+
+    /// H2 (T26): a scan cut at its step cap leaves no use open: the project
+    /// counts as exceeded and every use fails (J2, its check never reached).
+    #[test]
+    fn occ_cut_fails_every_use() {
+        let &(_, main, base, over, _) = H1_SHAPES.iter().find(|s| s.0 == "J2").expect("J2");
+        occur::set_cap(1);
+        let ev = evaluate(&r3_files(main, base, over, true), &Inputs::default());
+        let uses = &ev.project.uses;
+        assert!(
+            !uses.is_empty() && uses.iter().all(|u| u.value.is_err()),
+            "{uses:?}"
+        );
+        assert!(ev.project.exceeded, "not exceeded");
     }
 
     /// H1 (T26): the base of the `!reference` shapes: `.v` holds `TAG`, `job`
