@@ -2,25 +2,29 @@
 //! routed through every use of its group to the edit site, and the
 //! comment written at the version part's scalar. Lane T.
 
-use crate::edit::Splice;
-use crate::origin::{FileId, Leaf, Plan, Project, TextEdit, Use};
+use std::collections::BTreeMap;
+
+use crate::edit::{Splice, comment_insert, version_comment};
+use crate::origin::{FileId, Leaf, Plan, Project, Site, TextEdit, Use};
 use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
+use crate::text::LineIndex;
 
 use super::{GroupPlan, Routed};
 
 /// Step 6 (D398; §F.12): one `Routed` per resolved group; `plans` holds
 /// `(group index, the representative's plan)`. A plan that writes is
-/// routed through every use of its group; a refusal sets the row and
-/// plan and keeps no splice.
+/// routed through every use of its group, its comment written at the
+/// edit site; a refusal sets the row and plan and keeps no splice.
 pub(crate) fn edits<T>(
     project: &Project<T>,
     groups: &[GroupPlan],
     plans: Vec<(usize, Plan)>,
     files: &dyn ProjectFiles,
 ) -> Vec<Routed> {
+    let mut lines = BTreeMap::new();
     let one = |(group, plan): (usize, Plan)| {
-        let splices = match route(project, &groups[group], &plan, files) {
+        let splices = match route(project, &groups[group], &plan, files, &mut lines) {
             Ok(splices) => splices,
             Err(why) => return refused(group, why),
         };
@@ -70,13 +74,15 @@ fn route<T>(
     g: &GroupPlan,
     plan: &Plan,
     files: &dyn ProjectFiles,
+    lines: &mut BTreeMap<FileId, LineIndex>,
 ) -> Result<Vec<(FileId, Splice)>, Refusal> {
     let writes = matches!(plan.status, Status::Pinned | Status::Updated);
     if !writes || plan.edits.is_empty() && plan.comment.is_none() {
         return Ok(Vec::new());
     }
     let site = &g.group.site;
-    let token = text_of(files, site.file).and_then(|t| t.get(site.span.clone()));
+    let text = text_of(files, site.file);
+    let token = text.and_then(|t| t.get(site.span.clone()));
     if token.is_some_and(has_escape) {
         let s = Skip::new(ReasonClass::Policy, "edit site has escapes");
         return Err(Refusal::Skip(s));
@@ -90,7 +96,36 @@ fn route<T>(
             Some(_) => return Err(internal("uses route differently")),
         }
     }
-    Ok(first.unwrap_or_default())
+    let mut splices = first.unwrap_or_default();
+    if let Some(t) = &plan.comment {
+        let lines = text.map(|text| {
+            (
+                text,
+                &*lines
+                    .entry(site.file)
+                    .or_insert_with(|| LineIndex::new(text)),
+            )
+        });
+        splices.push((site.file, comment(site, lines, t)?));
+    }
+    Ok(splices)
+}
+
+/// The edit writing `t` on the line of the edit site, the composed tail
+/// leaf (the site the recorded tag is read at), by the per-file rule
+/// (gitlab-ci `policy.rs` `written`): a version comment there is replaced,
+/// else `  # t` is appended, also after a foreign comment. Not
+/// `trailing_comment`: it refuses every line that holds a `#`.
+fn comment(site: &Site, text: Option<(&str, &LineIndex)>, t: &str) -> Result<Splice, Refusal> {
+    let (line, end) = (site.line, site.span.end);
+    let place = text.filter(|_| site.comment_ok).and_then(|(text, lines)| {
+        match version_comment(text, lines, line, end) {
+            Some(r) => Some(Splice::replace(r.start, r.end, t)),
+            None => comment_insert(lines, line, end, t),
+        }
+    });
+    let no_place = || Skip::new(ReasonClass::Policy, "no safe place for comment");
+    place.ok_or_else(|| Refusal::Skip(no_place()))
 }
 
 /// `edits` through one use: `Composed::splice`, or `Use::splice_end` for an
@@ -355,5 +390,136 @@ mod tests {
         let r = route_one(&p, &files, update);
         let why = "internal: the range crosses parts of the value";
         assert_refused(&r, ReasonClass::Error, why);
+    }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    const SHA_NEW: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+    /// A plan replacing `range` of the composed value with `with`, recording
+    /// `comment`.
+    fn sha_plan(
+        status: Status,
+        range: std::ops::Range<usize>,
+        with: &str,
+        comment: Option<&str>,
+    ) -> Plan {
+        let with = with.to_string();
+        Plan {
+            edits: vec![TextEdit { range, with }],
+            comment: comment.map(str::to_string),
+            ..Plan::new(status)
+        }
+    }
+
+    /// One use at `use_token` whose whole value is the scalar `tail` (its
+    /// own token when equal).
+    fn tail_model(files: &MemFiles, use_token: &str, tail: &str) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        let tail_at = m.site("ci.yml", tail);
+        let lit = m.lit(&tail_at);
+        let at = m.site("ci.yml", use_token);
+        m.use_ok("include", at, "include", vec![lit]);
+        m.build()
+    }
+
+    const S8: &str = "variables:\n  VERSION: 1.2.0\na:\n  include:\n    - component: gitlab.example.com/g/p/c@$VERSION\n";
+
+    /// S8: the comment goes on the line of the version part's scalar (the
+    /// definition `VERSION`), not on the use's line.
+    #[test]
+    fn component_comment_at_edit_line() {
+        let files = MemFiles::new().run("ci.yml", S8);
+        let mut m = Model::over(&files);
+        let v_at = m.site("ci.yml", "1.2.0");
+        let v = m.lit(&v_at);
+        let d = m.def("VERSION", v_at, "global");
+        let head = "gitlab.example.com/g/p/c@";
+        let at = m.site("ci.yml", "gitlab.example.com/g/p/c@$VERSION");
+        let lit = Part::Literal {
+            at: at.clone(),
+            range: 0..head.len(),
+            text: head.to_string(),
+        };
+        m.use_ok("component", at, "include", vec![lit, var(d, vec![v])]);
+        let p = m.build();
+        let plan = sha_plan(Status::Pinned, 25..30, SHA, Some("1.2.0"));
+        let r = route_one(&p, &files, plan);
+        assert_eq!(r.row, None);
+        let want = S8.replace("VERSION: 1.2.0", &format!("VERSION: {SHA}  # 1.2.0"));
+        assert_eq!(written(&files, &r), want);
+    }
+
+    const REF: &str = "include:\n  - project: g/p\n    ref: v1.2.3\n    file: ci.yml\n";
+
+    /// An include's `ref` records its tag on its own line.
+    #[test]
+    fn include_ref_comment() {
+        let files = MemFiles::new().run("ci.yml", REF);
+        let p = tail_model(&files, "g/p", "v1.2.3");
+        let plan = sha_plan(Status::Pinned, 0..6, SHA, Some("v1.2.3"));
+        let r = route_one(&p, &files, plan);
+        assert_eq!(r.row, None);
+        let want = REF.replace("ref: v1.2.3", &format!("ref: {SHA}  # v1.2.3"));
+        assert_eq!(written(&files, &r), want);
+    }
+
+    /// A comment needed on a flow mapping's line: the group is skipped and
+    /// keeps no edit (as the per-file rule).
+    #[test]
+    fn no_safe_place_for_comment() {
+        let text = "include: [{project: g/p, ref: v1.2.3}]\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let p = tail_model(&files, "g/p", "v1.2.3");
+        let plan = sha_plan(Status::Pinned, 0..6, SHA, Some("v1.2.3"));
+        let r = route_one(&p, &files, plan);
+        assert_refused(&r, ReasonClass::Policy, "no safe place for comment");
+        assert_eq!(r.plan.status, Status::Skipped);
+    }
+
+    /// The component pinned at `sha` recording `1.2.0`.
+    fn pinned_component(sha: &str) -> String {
+        format!("a:\n  component: gitlab.example.com/g/p/c@{sha}  # 1.2.0\n")
+    }
+
+    /// `--update` of a recorded tag: the comment item is replaced, no
+    /// second `#` (not `trailing_comment`, which refuses the line).
+    #[test]
+    fn update_replaces_recorded_tag_at_edit_site() {
+        let text = pinned_component(SHA);
+        let files = MemFiles::new().run("ci.yml", &text);
+        let token = format!("gitlab.example.com/g/p/c@{SHA}");
+        let p = tail_model(&files, &token, &token);
+        let plan = sha_plan(Status::Updated, 25..65, SHA_NEW, Some("1.3.0"));
+        let r = route_one(&p, &files, plan);
+        assert_eq!(r.row, None);
+        let want = format!("a:\n  component: gitlab.example.com/g/p/c@{SHA_NEW}  # 1.3.0\n");
+        assert_eq!(written(&files, &r), want);
+    }
+
+    /// Guard: a re-pin (no plan comment) keeps the recorded comment and
+    /// adds no comment splice.
+    #[test]
+    fn repin_keeps_recorded_comment() {
+        let text = pinned_component(SHA);
+        let files = MemFiles::new().run("ci.yml", &text);
+        let token = format!("gitlab.example.com/g/p/c@{SHA}");
+        let p = tail_model(&files, &token, &token);
+        let r = route_one(&p, &files, sha_plan(Status::Pinned, 25..65, SHA_NEW, None));
+        assert_eq!(r.splices.len(), 1, "{:?}", r.splices);
+        assert_eq!(written(&files, &r), pinned_component(SHA_NEW));
+    }
+
+    /// A foreign comment stays; the version is appended after it, as the
+    /// per-file path writes it.
+    #[test]
+    fn comment_appended_after_foreign_comment() {
+        let text = "include:\n  - project: g/p\n    ref: v1.2.3  # keep me\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let p = tail_model(&files, "g/p", "v1.2.3");
+        let plan = sha_plan(Status::Pinned, 0..6, SHA, Some("v1.2.3"));
+        let r = route_one(&p, &files, plan);
+        assert_eq!(r.row, None);
+        let want = format!("include:\n  - project: g/p\n    ref: {SHA}  # keep me  # v1.2.3\n");
+        assert_eq!(written(&files, &r), want);
     }
 }
