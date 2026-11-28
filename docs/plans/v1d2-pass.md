@@ -49,6 +49,29 @@ Invariants (both parts):
 |---|---|---|
 | H1–H3, M1–M9, L1–L8, N1 | every task and note named in §L.2 | applied 2026-11-27 (plan review `…/2026-11-27-v1d2/plan-review.md`, approve-with-fixes; orchestrator decisions on H1–H3, M3, M4); one line per finding in §L.2 |
 
+### Checkpoint review resolution (T22)
+
+Review `…/2026-11-27-v1d2/checkpoint-review-2a.md` (fixes-first, HEAD `b1a8108`). Commits `V1d2a.T22 fix: <id>`. No snapshot changed. WIRE0 holds: nothing new is called in the run, except the non-blocking open (L2) and the `.git` link trust check (L3) on the walk/origin paths.
+
+| Id | Finding | Resolution | Commit | Tests (RED → green) |
+|---|---|---|---|---|
+| H1 (a) | a use-site tail reads a definition in a conditionally included file (shapes A, P5-suffix, B, F, K) → an open group, wrong digest | `occur.rs` `Unmatched::defined_in` and `conditional_read`: the use fails through the `also` map (`Scan::take_failed` → `evaluate_within`) with `$NAME is defined in a conditionally included file (<rel>)`, unless the use's tail lies in that file; `Failed.defs = c.defs()`, so rule 2b blocks the definition groups | 58c4f14 | `conditional_read_at_use_tail_blocks` (`H1_SHAPES`), guard `conditional_file_own_tail_resolves`; `nested_conditional_override_blocks` and `tests/project_model.rs` `conditional_override_reader_blocks` gained a second reader, because the reading use now fails itself |
+| H1 (b) | the same through a binding that `Unmatched` treats as conditional: an added `extends:` (J2, J3) or an added `inherit:` (I) | `Unmatched::job`: `via(name)` / `inherit_rel` → `conditional_read` with `$NAME is not overridden when <rel> does not match`, recorded per (job, name) even with no outer definition (J3) | bf8946b | the same test, shapes J2, J3 and I (planted: drop (b) → J2 and J3 red) |
+| H2 | PI through an anchored node: `!reference` (G3) and nested aliases (plain, `<<`, matrix) were seen only at the anchor's own path | `occur.rs` `Deep` (`visit` that follows `Tree::Alias` into `anchor_nodes`, memoised per `(anchor, open(path))`, `steps::tick` per walk entered), used by `alias_reads` (aliases sorted by offset) and `reference_reads` | 5a5be93, bf6cf25 | `reference_in_aliased_anchor_blocks`, `nested_alias_of_use_site_blocks` (3 twins), guard `nested_alias_at_use_position_marks_nothing`, budget `nested_alias_scan_budget` (planted: memo off → red); `recorded_reads_budget` raised from 14× to 16× (measured 1 520 400 steps; the `!reference` scan enters each alias once per build) |
+| M1 | a commit-pinned component or include → `ok` with no request: M4b-2, M4b-3 and `--update` lost | `Plugin::resolve_use(…, d, recorded: Option<&str>)` (pin-core default + gitlab-ci; pin-helm does not implement it); `policy.rs` `use_current` builds `Current` as `current()` does (shared `usable_comment`); `component_plan(ctx, parts, d, recorded)`, `include_plan(ctx, (host, project, reference), d, recorded)`; `ref_outcome` mirrors `written`: a re-pin with a recorded tag has `comment: None`, an update gives the new tag; `Plan.comment` doc: written in place of the recorded tag | 759c5af | `tests/resolve_use.rs` parity with the per-file path (status, reason, notice, commit, comment edit, request count): `component_commit_with_recorded_tag_matches_per_file` and `include_commit_with_recorded_tag_matches_per_file` (matching tag → `ok` after 1 request; branch now elsewhere → re-pinned; exact tag moved → blocked), `component_commit_update_bumps` |
+| L1 | the D210 nested-project guard ignored `[plugins.<id>] strict-resolution` | `config/mod.rs` `strict_weaker`: weaker by the global key or by any plugin's `strict_resolution_of` (one `GuardCheck`, named `strict-resolution`: the plugin key has no env/CLI, `guard_checks_cover_the_guard_keys`) | 486638e | `nested_plugin_strict_weaker_named` |
+| L2 | `git.rs` `read_capped` could block on a FIFO swapped in after the check | `open_git_file`: `O_RDONLY\|O_NONBLOCK\|O_CLOEXEC` (rustix), then the `fstat` regular-file and cap checks. Links are still followed, as git does in `$GIT_DIR`; the T38 assertion is unchanged and there is no `O_NOFOLLOW` (orchestrator). **Dependency:** pin-core gains a unix-only `rustix` (`fs`); `Cargo.lock` gains one line (`"rustix"` in pin-core's list), with no new crate, version or feature. This is the same decision as V1d-1 L5: no hard-coded per-target flags | 4a5e377 | `git_file_open_does_not_block_on_fifo` (RED: a 5 s timeout with `File::open`) |
+| L3 | a `.git` symlink to a directory skipped the D182 owner check | `ignore_files.rs` `dir_readable`: a `.git` link is read only when its canonical target is `trusted`, else `ignore file not read (gitdir not trusted)`; a real `.git` directory is unchanged (plan decision 1) | 5b2c436 | `linked_dot_git_dir_needs_trust` |
+| L4 | `FsFiles::not_read()` is filled but read nowhere | deferred to Part B: B.T0 carries it, and B.T32 checks it at the binary (one warning, D405) | — | — |
+
+Part B carry (B.T0 adds these to its "Plan review fixes" table):
+- **H1:** binary twins for X2 (shapes A, B and J2 through a conditional include). B.T24c is full at 6 tests, so B.T0 adds them as a new X2 task.
+- **H1 residual:** when `MAX_OCC_STEPS` cuts a scan, `Unmatched::job` (b) does not run. `close()` blocks the definitions, but a literal-tail use-site group can stay open (a pre-existing class); the pass must treat an exceeded scan as blocking every use.
+- **M1:**
+  - B.T6 passes `uses[rep].recorded_tag(<text of uses[rep].at.file>)`, and the driver writes `Plan.comment` in place of the recorded tag.
+  - Known divergence: `Use::recorded_tag` (D355) needs the comment right after the token. A flow include `{ project: p, ref: <sha> }  # v1` therefore gets no recorded tag and stays `ok` with no request. The per-file path reads that comment. The outcome is conservative: no edit.
+- **L4:** the run reports `FsFiles::not_read()` (deduped with the walk's warning, D405); B.T32 asserts it.
+
 # Part A — V1d-2a: foundations (branch `v1d2`)
 
 ## V1d-2a: decision 7, entry gates, budget units, settings, plugin plans (≈ 900 production lines, ≈ 2300 test lines; 38 tasks T0–T30 with the splits T1a/b, T2a/b, T3a–c, T10a–c, T23a/b). (branch: v1d2; depends: V1d-1)
@@ -307,7 +330,7 @@ Each key task updates, as the existing tests demand: the `KEYS` row (pin-core `k
 
 **Join A1** (orchestrator): merge Lanes G, C, I, K, R into `v1d2`; GATE, DRIFT, ZERO_A; remove the five worktrees, branches and target directories.
 
-- [ ] V1d2a.T22: CHECKPOINT REVIEW (review card, Sonnet high, read-only). Diff `$B..v1d2` after Join A1 against Lanes G/C/I/K/R's tasks, §C D381–D390 and §F: entry gates (P5, R-3t, R-3e, R-3b, R-3c, R-3x, R-3i, P6, PI, PI-r shapes reproduce the red when the fix is reverted in a scratch copy under `.tmp/`), decision 7 oracle coverage (26 trees, the named deviations, the worktree `info/exclude` through D182), M4's helm guard, keys vs P §9.5 and D349, `plan_image` property. Output `…/2026-11-27-v1d2/checkpoint-review-2a.md`; high findings become fix tasks before Fork A2.
+- [x] V1d2a.T22: CHECKPOINT REVIEW (review card, Sonnet high, read-only). Diff `$B..v1d2` after Join A1 against Lanes G/C/I/K/R's tasks, §C D381–D390 and §F: entry gates (P5, R-3t, R-3e, R-3b, R-3c, R-3x, R-3i, P6, PI, PI-r shapes reproduce the red when the fix is reverted in a scratch copy under `.tmp/`), decision 7 oracle coverage (26 trees, the named deviations, the worktree `info/exclude` through D182), M4's helm guard, keys vs P §9.5 and D349, `plan_image` property. Output `…/2026-11-27-v1d2/checkpoint-review-2a.md`; high findings become fix tasks before Fork A2.
   files: none · verify: — · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-27-v1d2/checkpoint-review-2a.md` · depends: Join A1
 
 **Fork A2** (orchestrator): two lane worktrees from `v1d2`: `.worktrees/v1d2-u` (Lane U), `-e` (E).
@@ -406,7 +429,7 @@ Unit tests in the named file with `run/pass/fake.rs`'s `FakeModel` (V1d2b.T1b; n
   Stub: every group `Ok`. Planted: context before conflict → `conflict_beats_context` red. Size ≈ 45.
   files: crates/pin-core/src/run/pass/decide.rs · verify: TC decide && ZERO_B · check: `grep -q 'fn conflict_beats_context' crates/pin-core/src/run/pass/decide.rs` · depends: T4
 
-- [ ] V1d2b.T6: Step 5: one `resolve_use` per surviving group (D389, D395; VD15, VD63; §F.10). In `pass::plan`, groups whose `GroupPlan.outcome` is `Ok(rep)` call `p.resolve_use(ctx, &uses[rep], &parsed[rep], &decision[rep])` under the shared semaphore, concurrently with the per-file targets (`join` of both sets).
+- [ ] V1d2b.T6: Step 5: one `resolve_use` per surviving group (D389, D395; VD15, VD63; §F.10). In `pass::plan`, groups whose `GroupPlan.outcome` is `Ok(rep)` call `p.resolve_use(ctx, &uses[rep], &parsed[rep], &decision[rep], uses[rep].recorded_tag(text))` (`text` = the file text of `uses[rep].at.file`; T22 M1) under the shared semaphore, concurrently with the per-file targets (`join` of both sets).
   RED (`run/pass.rs`): `one_resolve_per_group` (5 uses, 1 group → 1 call, row 19), `resolve_gets_representative_decision`, `groups_and_targets_share_the_bound` (max in flight across both = concurrency), `vd63_request_host_is_location` (the fake records the host it was asked for = `location(parsed).host`).
   Stub: no group resolved. Planted: resolve every use → `one_resolve_per_group` red. Size ≈ 30. Lane end: GATE.
   files: crates/pin-core/src/run/pass.rs · verify: TC pass && V_CORE && ZERO_B · check: `grep -q 'fn one_resolve_per_group' crates/pin-core/src/run/pass.rs` · depends: T5
@@ -556,7 +579,7 @@ Tests in `crates/pin-toolkit/tests/variables_sources.rs`, as Lane A.
 - [ ] V1d2b.T31: S50 (and its CI variant: no request; repo-only `gitlab-hosts` → skipped own path unknown), S65 (no request, verbose note; gitlab.com offline; CI with the job's value), S67 (a), (c), (d) (fixture `registry-key`; (d): whole-name pre-scan, no request caused by `CI_REGISTRY_USER`), L10 (`CI_REGISTRY_IMAGE` only in an included context file → one request, pinned). Planted: pre-scan by substring → `s67d_` red; drop the whole-name `CI_REGISTRY_IMAGE` → `s50_` skipped (red).
   files: crates/pin-toolkit/tests/variables_sources.rs · verify: TT variables_sources · check: `grep -q 'fn s67d_' crates/pin-toolkit/tests/variables_sources.rs` · depends: T30
 
-- [ ] V1d2b.T32: S51 and row 72 (summary note verbatim; `variables` for > 1; also when nothing else is summarised; `--no-summary`/`-q` print none; JSON unchanged), `strict-resolution` at the binary (default strict: no-match glob blocks; `--no-strict-resolution`, `PIN_TOOLKIT_STRICT_RESOLUTION=false`, repo `plugins.gitlab-ci.strict-resolution = false` resolve; CLI `--strict-resolution` beats the repo plugin key per D349), the decision-7 warning through the pass (an unsafe in-repo `.gitignore` → one warning line, not two: D405). Planted: orphan note only with other summary lines → `s51_` red (V §10); no dedup → two warnings (red). Lane end: V_TK.
+- [ ] V1d2b.T32: S51 and row 72 (summary note verbatim; `variables` for > 1; also when nothing else is summarised; `--no-summary`/`-q` print none; JSON unchanged), `strict-resolution` at the binary (default strict: no-match glob blocks; `--no-strict-resolution`, `PIN_TOOLKIT_STRICT_RESOLUTION=false`, repo `plugins.gitlab-ci.strict-resolution = false` resolve; CLI `--strict-resolution` beats the repo plugin key per D349), the decision-7 warning through the pass (an unsafe in-repo `.gitignore` → one warning line, not two: D405; T22 L4: `FsFiles::not_read()` is reported by the run, which this test proves). Planted: orphan note only with other summary lines → `s51_` red (V §10); no dedup → two warnings (red). Lane end: V_TK.
   files: crates/pin-toolkit/tests/variables_sources.rs · verify: TT variables_sources && V_TK && VAR0 · check: `grep -q 'fn s51_' crates/pin-toolkit/tests/variables_sources.rs && grep -q 'fn strict_resolution_' crates/pin-toolkit/tests/variables_sources.rs` · depends: T31
 
 ### Lane D — drift corpora, debug trace, timing (`.worktrees/v1d2b-d`; ∥ X1, X2, A, S)
@@ -601,7 +624,7 @@ Tests in `crates/pin-toolkit/tests/variables_sources.rs`, as Lane A.
 |---|---|---|
 | `Selection` (no `Default`) | `crates/pin-core/src/plugin.rs:228`, `From<KindSet>` l.238 | + `strict` (A.T1a) |
 | `ProjectEnv` | `plugin.rs:335` | + `units` (A.T1a); built by `project_env::build` (A.T25) |
-| `Plugin` / `resolve_use` | `plugin.rs:352`–413, l.404 | + `d: &Decision` (A.T1a, D389) |
+| `Plugin` / `resolve_use` | `plugin.rs:352`–413, l.404 | + `d: &Decision` (A.T1a, D389), + `recorded: Option<&str>` (T22 M1) |
 | `git::origin`, `config_path`, `accept`, `read_capped`, `Refused` | `crates/pin-core/src/git.rs:118, ~135, 131, ~178, 95` | `linked_git_dirs` extracted (A.T1b, D182) |
 | `git_trusted`, `entry_owner`, `Effective.gitlab_hosts` | `crates/pin-toolkit/src/config/mod.rs:1252, 1213, 184` | `git_dir_trusted` (A.T1b); hosts in order (A.T25) |
 | `ignore` 0.4.34 `matched_ignore`, `resolve_git_commondir`, `build_with_cwd`, `has_jj`; `GitignoreBuilder::add`, `gitconfig_excludes_path` | `.cargo-home/registry/src/*/ignore-0.4.34/src/dir.rs:585–720, ~1092, 847, 386`; `gitignore.rs:408, 586` | the oracle's semantics (A.T10a–c) |
@@ -821,7 +844,7 @@ pub struct ProjectEnv {
     /// `None` = the plugin's default.
     pub units: Option<usize>,
 }
-async fn resolve_use(&self, _ctx: &Ctx, _u: &Use<Self::Target>, _p: &Self::Parsed, _d: &Decision) -> Plan;
+async fn resolve_use(&self, _ctx: &Ctx, _u: &Use<Self::Target>, _p: &Self::Parsed, _d: &Decision, _recorded: Option<&str>) -> Plan;
 ```
 
 **F.2 R-3** (`merge.rs`, `occur.rs`).
@@ -934,14 +957,13 @@ Key::new(name::LIMITS_PROJECT_UNITS, int(MIN_PROJECT_UNITS as u64, MAX_PROJECT_U
 
 ```rust
 pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -> Plan;
-pub(crate) async fn component_plan(ctx: &Ctx, at: (&str, usize), parts: &ComponentParts, d: &Decision) -> Plan;
-pub(crate) async fn include_plan(ctx: &Ctx, at: (&str, usize), host: &str, project: &str, reference: &str, d: &Decision) -> Plan;
-async fn resolve_use(&self, ctx: &Ctx, u: &Use<Target>, p: &Parsed, d: &Decision) -> Plan {
-    let at = (/* display of u.at.file */, u.at.line);
+pub(crate) async fn component_plan(ctx: &Ctx, parts: &ComponentParts, d: &Decision, recorded: Option<&str>) -> Plan; // as built (T22 M1)
+pub(crate) async fn include_plan(ctx: &Ctx, (host, project, reference): (&str, &str, &str), d: &Decision, recorded: Option<&str>) -> Plan; // as built (T22 M1)
+async fn resolve_use(&self, ctx: &Ctx, u: &Use<Target>, p: &Parsed, d: &Decision, recorded: Option<&str>) -> Plan {
     match p {
         Parsed::Image(r) => plan_image(ctx, r, d, &composed_text(u)).await,
-        Parsed::Component(parts) => policy::component_plan(ctx, at, parts, d).await,
-        Parsed::Include { host, project, reference } => policy::include_plan(ctx, at, host, project, reference, d).await,
+        Parsed::Component(parts) => policy::component_plan(ctx, parts, d, recorded).await,
+        Parsed::Include { host, project, reference } => policy::include_plan(ctx, (host, project, reference), d, recorded).await,
     }
 }
 ```
