@@ -64,6 +64,18 @@ pub fn names_registry_vars(files: &dyn ProjectFiles) -> bool {
         .any(names_registry)
 }
 
+/// [`names_registry_vars`] over the files `ids` instead of the run files
+/// (L10, D404: the context files a model read). Unknown ids and
+/// unreadable files are skipped.
+pub fn names_registry_vars_in(
+    files: &dyn ProjectFiles,
+    ids: impl IntoIterator<Item = FileId>,
+) -> bool {
+    ids.into_iter()
+        .filter_map(|id| files.file(id)?.text.as_deref().ok())
+        .any(names_registry)
+}
+
 fn names_registry(text: &str) -> bool {
     let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let bytes = text.as_bytes();
@@ -488,6 +500,23 @@ mod tests {
             .unreadable("b.yml", "EACCES")
             .repo("c.yml", "image: $CI_REGISTRY_IMAGE");
         assert!(!names_registry_vars(&m));
+    }
+
+    /// L10: only the given ids count, by whole name; unknown ids and
+    /// unreadable files name nothing.
+    #[test]
+    fn files_naming_registry_in_given_ids() {
+        let m = MemFiles::new()
+            .run("a.yml", "image: $CI_REGISTRY_IMAGE")
+            .repo("b.yml", "x: $CI_REGISTRY_USER")
+            .repo("c.yml", "x: ${CI_REGISTRY}/p")
+            .unreadable("d.yml", "EACCES");
+        let named = |ids: &[u32]| names_registry_vars_in(&m, ids.iter().map(|&i| FileId(i)));
+        assert!(named(&[0]));
+        assert!(named(&[1, 2]));
+        assert!(!named(&[1]));
+        assert!(!named(&[1, 3, 9]));
+        assert!(!named(&[]));
     }
 
     #[test]

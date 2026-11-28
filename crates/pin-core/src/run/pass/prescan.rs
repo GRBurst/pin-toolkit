@@ -2,22 +2,139 @@
 //! registry path is asked only when a file the model reads names
 //! `CI_REGISTRY_IMAGE` or `CI_REGISTRY` as a whole word. Lane F.
 
+use crate::files::{names_registry_vars, names_registry_vars_in};
+use crate::origin::FileId;
 use crate::plugin::{ProjectEnv, ProjectFiles};
 use crate::run::Ctx;
 
 /// The env the first model is built with (D320, VD60): with the own
-/// registry path when a run file names the registry. Stub: `env` as given.
-pub(crate) async fn env(_ctx: &Ctx, _files: &dyn ProjectFiles, env: &ProjectEnv) -> ProjectEnv {
-    env.clone()
+/// registry path when a run file names the registry; no request otherwise.
+pub(crate) async fn env(ctx: &Ctx, files: &dyn ProjectFiles, env: &ProjectEnv) -> ProjectEnv {
+    let mut env = env.clone();
+    if names_registry_vars(files) {
+        env.registry_image = Some(ctx.own_registry_path().await);
+    }
+    env
 }
 
-/// L10 (D404): the env to build the model again with, when a context file
-/// the model read names the registry and `env` has no registry path.
-/// Stub: never.
+/// L10 (D404): the env to build the model again with, when `env` has no
+/// registry path and a context file the model read names the registry.
+/// Those files hold the ids after the run files' (`file(id)` from the first
+/// free id until `None`).
 pub(crate) async fn again(
-    _ctx: &Ctx,
-    _files: &dyn ProjectFiles,
-    _env: &ProjectEnv,
+    ctx: &Ctx,
+    files: &dyn ProjectFiles,
+    env: &ProjectEnv,
 ) -> Option<ProjectEnv> {
-    None
+    if env.registry_image.is_some() {
+        return None;
+    }
+    let first_free = files.run_files().iter().map(|f| f.id.0 + 1).max();
+    let read = (first_free.unwrap_or(0)..)
+        .map(FileId)
+        .take_while(|&id| files.file(id).is_some());
+    if !names_registry_vars_in(files, read) {
+        return None;
+    }
+    let registry_image = Some(ctx.own_registry_path().await);
+    Some(ProjectEnv {
+        registry_image,
+        ..env.clone()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::MemFiles;
+    use crate::git::Remote;
+    use crate::policy::OwnPathInputs;
+    use crate::run::{ProjectSettings, ResolverEnv, TrustLine, UpdatePolicy};
+
+    const PATH: &str = "registry.gitlab.com/group/app";
+
+    /// A project on gitlab.com: its own path is known without a request,
+    /// and the derivation records one trust line (the count of "fetches").
+    fn ctx() -> Ctx {
+        let own = OwnPathInputs {
+            origin: Some(Remote {
+                host: "gitlab.com".into(),
+                port: None,
+                path: "group/app".into(),
+            }),
+            ..OwnPathInputs::default()
+        };
+        let s = ProjectSettings {
+            own,
+            ..ProjectSettings::for_tests(UpdatePolicy::for_tests())
+        };
+        Ctx::for_run(s, 0, ResolverEnv::default())
+    }
+
+    fn fetches(ctx: &Ctx) -> usize {
+        let lines = ctx.take_trust_lines();
+        assert!(lines.iter().all(|l| matches!(l, TrustLine::Known { .. })));
+        lines.len()
+    }
+
+    /// D320, VD60: a run file naming the registry → the env carries the
+    /// own path, asked once; the L10 check then asks nothing more.
+    #[tokio::test]
+    async fn run_file_naming_registry_fetches_once() {
+        let ctx = ctx();
+        let files = MemFiles::new().run("a.yml", "image: $CI_REGISTRY_IMAGE/app:1\n");
+        let got = env(&ctx, &files, &ProjectEnv::default()).await;
+        assert_eq!(got.registry_image, Some(Ok(PATH.to_string())));
+        assert_eq!(again(&ctx, &files, &got).await, None);
+        assert_eq!(fetches(&ctx), 1);
+    }
+
+    /// L10 (D404): only a context file the model read names the registry →
+    /// `again` gives the env with the own path (the driver evaluates once
+    /// more).
+    #[tokio::test]
+    async fn context_file_naming_registry_reevaluates() {
+        let ctx = ctx();
+        let files = MemFiles::new()
+            .run("a.yml", "include: b.yml\n")
+            .repo("b.yml", "x:\n  image: ${CI_REGISTRY}/group/app:1\n");
+        let first = env(&ctx, &files, &ProjectEnv::default()).await;
+        assert_eq!(first.registry_image, None);
+        assert_eq!(fetches(&ctx), 0);
+        let want = ProjectEnv {
+            registry_image: Some(Ok(PATH.to_string())),
+            ..first.clone()
+        };
+        assert_eq!(again(&ctx, &files, &first).await, Some(want));
+        assert_eq!(fetches(&ctx), 1);
+    }
+
+    /// S67(d)'s plant: `CI_REGISTRY_USER` names no registry path (L6).
+    #[tokio::test]
+    async fn bare_substring_does_not_fetch() {
+        let ctx = ctx();
+        let files = MemFiles::new()
+            .run("a.yml", "x:\n  script: echo $CI_REGISTRY_USER\n")
+            .repo("b.yml", "y: $CI_REGISTRY_USER $MY_CI_REGISTRY\n");
+        let got = env(&ctx, &files, &ProjectEnv::default()).await;
+        assert_eq!(got, ProjectEnv::default());
+        assert_eq!(again(&ctx, &files, &got).await, None);
+        assert_eq!(fetches(&ctx), 0);
+    }
+
+    /// Guard: no name anywhere → no request, the env unchanged.
+    #[tokio::test]
+    async fn no_name_no_request() {
+        let ctx = ctx();
+        let files = MemFiles::new()
+            .run("a.yml", "image: alpine:3\n")
+            .repo("b.yml", "image: busybox\n");
+        let given = ProjectEnv {
+            units: Some(7),
+            ..ProjectEnv::default()
+        };
+        assert_eq!(env(&ctx, &files, &given).await, given);
+        assert_eq!(again(&ctx, &files, &given).await, None);
+        assert_eq!(fetches(&ctx), 0);
+    }
 }
