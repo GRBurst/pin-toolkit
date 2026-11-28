@@ -15,8 +15,12 @@ use crate::run::{OVERLAP, overlaps, unresolve};
 
 use super::{GroupPlan, Merged, Planned, Routed, UseState};
 
+/// The row of a group with a splice in a context file (delta review L1).
+const OUTSIDE_RUN: &str = "internal: edit outside the run files";
+
 /// Step 8 (D400; §F.12): the per-file findings and the routed groups as
-/// one splice set: one edit per scalar, then touching splices.
+/// one splice set: no splice outside the run files, one edit per scalar,
+/// then touching splices.
 pub(crate) fn merge<T>(
     per_file: BTreeMap<FileId, Result<Vec<Planned>, ScanError>>,
     routed: Vec<Routed>,
@@ -26,14 +30,30 @@ pub(crate) fn merge<T>(
     files: &dyn ProjectFiles,
 ) -> Merged {
     let mut m = Merged { routed, per_file };
+    outside_run(&mut m, files);
     edit_sites(&mut m, groups, files);
     touching(&mut m);
     m
 }
 
+/// Delta review L1 (spec step 8: a context file is never written): a group
+/// with a splice outside the run files is dropped whole, in release builds
+/// too (`route::edits` only `debug_assert`s it).
+fn outside_run(m: &mut Merged, files: &dyn ProjectFiles) {
+    let why = Skip::new(ReasonClass::Error, OUTSIDE_RUN);
+    let run = |id: &FileId| files.file(*id).is_some_and(|f| f.in_run);
+    for r in &mut m.routed {
+        if !r.splices.iter().all(|(id, _)| run(id)) {
+            drop_group(r, &why);
+        }
+    }
+}
+
 /// A per-file finding on a group's edit site (D400): dropped with its
-/// comment insertion when it gives the scalar the group's new token (T43
-/// N1: one edit, the group's row), else it and the group are
+/// comment insertion when the group has no splices (refused, all-off,
+/// skipped by route or failed in the post-check: its row names why; delta
+/// review M1) or gives the scalar the same new token (T43 N1: one edit,
+/// the group's row); else it and the group are
 /// `unresolved (internal: overlapping edits)` (delta review H2).
 fn edit_sites(m: &mut Merged, groups: &[GroupPlan], files: &dyn ProjectFiles) {
     for (g, plan) in groups.iter().enumerate() {
@@ -43,11 +63,10 @@ fn edit_sites(m: &mut Merged, groups: &[GroupPlan], files: &dyn ProjectFiles) {
             .routed
             .iter()
             .position(|r| r.group == g && !r.splices.is_empty());
-        let (Some(text), Some(k), Some(Ok(rows))) = (text, k, m.per_file.get_mut(&site.file))
-        else {
+        let (Some(text), Some(Ok(rows))) = (text, m.per_file.get_mut(&site.file)) else {
             continue;
         };
-        let theirs = token_after(text, &site.span, in_file(&m.routed[k], site.file));
+        let theirs = k.map(|k| token_after(text, &site.span, in_file(&m.routed[k], site.file)));
         let col = site.span.start - text[..site.span.start].rfind('\n').map_or(0, |i| i + 1);
         let at = |f: &Finding, c: usize| f.line == site.line && c == col || edits_in(f, site);
         let mut clash = false;
@@ -55,15 +74,18 @@ fn edit_sites(m: &mut Merged, groups: &[GroupPlan], files: &dyn ProjectFiles) {
             if !at(&p.finding, p.col) {
                 return true;
             }
+            let Some(theirs) = &theirs else {
+                return false;
+            };
             let mine = token_after(text, &site.span, p.finding.edits.iter());
-            let same = theirs.is_some() && theirs == mine;
+            let same = theirs.is_some() && *theirs == mine;
             if !same {
                 unresolve(&mut p.finding, overlap());
                 clash = true;
             }
             !same
         });
-        if clash {
+        if let (true, Some(k)) = (clash, k) {
             drop_group(&mut m.routed[k], &overlap());
         }
     }
@@ -412,5 +434,65 @@ mod tests {
         assert_eq!(rows(&m), &per_file[..]);
         let out = crate::run::apply_edits(PAIR, &m.file_findings(CI));
         assert!(out.ends_with("]  # 1, 2\n"), "{out}");
+    }
+
+    const REFUSED: &str = "variables:\n  TOOLS_IMAGE: reg.example.com/tools:1.0\na:\n  image: $TOOLS_IMAGE\nb:\n  image: $TOOLS_IMAGE-slim\n";
+
+    /// Delta review M1: rule 1 refuses `TOOLS_IMAGE`'s group, so its
+    /// definition is not pinned per file either; the group's row stays.
+    #[test]
+    fn image_paths_def_refused_group_not_written() {
+        let files = MemFiles::new().run("ci.yml", REFUSED);
+        let at = site(&files, "reg.example.com/tools:1.0");
+        let rule1 = Skip::new(ReasonClass::Shared, "$TOOLS_IMAGE is read as two artifacts");
+        let refused = GroupPlan {
+            row: Some(rule1),
+            rep: None,
+            ..plan_at(at.clone(), vec![0, 1])
+        };
+        let per_file = vec![pin(REFUSED, &at, D1, Some("1.0"))];
+        let m = run(&files, per_file, &[refused], vec![]);
+        assert!(rows(&m).is_empty(), "{:?}", rows(&m));
+        assert!(m.routed.is_empty());
+    }
+
+    /// Delta review M1: a group that failed its check has no splices; the
+    /// per-file pin at its edit site goes too.
+    #[test]
+    fn image_paths_def_post_check_failed_group_not_written() {
+        let files = MemFiles::new().run("ci.yml", REFUSED);
+        let at = site(&files, "reg.example.com/tools:1.0");
+        let blocked = Skip::new(
+            ReasonClass::Error,
+            "internal: edit changes another reference",
+        );
+        let failed = Routed {
+            plan: Plan::unresolved(blocked.clone()),
+            row: Some(blocked),
+            ..routed(0, vec![])
+        };
+        let per_file = vec![pin(REFUSED, &at, D1, None)];
+        let m = run(
+            &files,
+            per_file,
+            &[plan_at(at, vec![0])],
+            vec![failed.clone()],
+        );
+        assert!(rows(&m).is_empty(), "{:?}", rows(&m));
+        assert_eq!(m.routed, vec![failed]);
+    }
+
+    /// Delta review L1: a group splice in a context file is dropped in
+    /// release builds too, with the group's other splices.
+    #[test]
+    fn context_file_splice_dropped_internal() {
+        let files = MemFiles::new().run("ci.yml", TOOLS).repo("ctx.yml", TOOLS);
+        let at = Model::over(&files).site("ctx.yml", "reg.example.com/tools:1.0");
+        let mut group = routed(0, vec![Splice::insert(5, "x")]);
+        group
+            .splices
+            .push((at.file, Splice::insert(at.span.end, D1)));
+        let m = run(&files, vec![], &[plan_at(at, vec![0])], vec![group]);
+        assert_dropped(&m.routed[0], "internal: edit outside the run files");
     }
 }
