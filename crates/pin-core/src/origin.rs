@@ -63,9 +63,11 @@ impl Site {
     }
 
     /// The tag a token records in its trailing comment (V §5.2 rev. 7 H1,
-    /// S62; D355): the comment of the line that holds the token's end is `#`,
-    /// blanks, one word, blanks. `None` otherwise, and for a block scalar.
-    /// `text` is the text of the token's file.
+    /// S62; D355): on the line that holds the token's end, a comment
+    /// follows the token (blanks between) and the line's version comment
+    /// by the per-file rule (`edit::version_in`; checkpoint 2b L3) is the
+    /// tag. `None` otherwise, and for a block scalar. `text` is the text of
+    /// the token's file.
     pub fn recorded_tag<'t>(&self, text: &'t str) -> Option<&'t str> {
         let end = self.span.end;
         if text.as_bytes().get(self.span.start) == Some(&b'|')
@@ -73,14 +75,12 @@ impl Site {
         {
             return None;
         }
-        let line = text.get(end..)?;
-        let line = &line[..line.find(['\n', '\r']).unwrap_or(line.len())];
-        let comment = line.trim_start_matches([' ', '\t']).strip_prefix('#')?;
-        if !comment.starts_with([' ', '\t']) {
+        let rest = text.get(end..)?;
+        let seg = &rest[..rest.find(['\n', '\r']).unwrap_or(rest.len())];
+        if !seg.trim_start_matches([' ', '\t']).starts_with('#') {
             return None;
         }
-        let word = comment.trim_matches([' ', '\t']);
-        (!word.is_empty() && !word.contains([' ', '\t'])).then_some(word)
+        crate::edit::version_in(seg).map(|r| &seg[r])
     }
 }
 
@@ -1082,8 +1082,46 @@ mod tests {
     fn recorded_tag_none_without_comment() {
         let text = "image: a:$T\n";
         assert_eq!(use_at(text, "a:$T", "a:$T").recorded_tag(text), None);
-        let text = "image: a:$T #2.4.1\n";
+        let text = "image: a:$T#2.4.1\n";
         assert_eq!(use_at(text, "a:$T", "a:$T").recorded_tag(text), None);
+        // the per-file rule reads a comment without a blank after `#` (L3)
+        let text = "image: a:$T #2.4.1\n";
+        assert_eq!(
+            use_at(text, "a:$T", "a:$T").recorded_tag(text),
+            Some("2.4.1")
+        );
+    }
+
+    /// Checkpoint 2b L3: the pass's recorded tag and the per-file/route
+    /// version comment are one rule (`edit::version_in`): over the shared
+    /// shapes both read the same item, or both none.
+    #[test]
+    fn recorded_tag_is_the_version_comment() {
+        let rows: &[(&str, Option<&str>)] = &[
+            ("1.0.0", Some("1.0.0")),
+            ("v1.2.3", Some("v1.2.3")),
+            ("feature/x", Some("feature/x")),
+            ("  2.4.1  ", Some("2.4.1")),
+            ("\"v1\"", None),
+            ("'v1'", None),
+            ("v1,2", None),
+            ("main, dev", None),
+            ("{v1}", None),
+            ("[v1]", None),
+            ("a#b", None),
+            ("keep this note", None),
+            ("", None),
+            ("note # 1.0", Some("1.0")),
+        ];
+        let token = "a:$T@sha256:ab";
+        for &(c, want) in rows {
+            let text = format!("image: {token}  # {c}\n");
+            let u = use_at(&text, token, token);
+            let lines = crate::text::LineIndex::new(&text);
+            let end = u.at.span.end;
+            let comment = crate::edit::version_comment(&text, &lines, 0, end).map(|r| &text[r]);
+            assert_eq!((u.recorded_tag(&text), comment), (want, want), "{c:?}");
+        }
     }
 
     #[test]

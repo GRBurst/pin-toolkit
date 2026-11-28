@@ -124,18 +124,31 @@ pub fn existing_comment(
     line: usize,
     token_end: usize,
 ) -> Option<std::ops::Range<usize>> {
+    let seg = after_token(text, lines, line, token_end)?;
+    comment_body(seg).map(|r| token_end + r.start..token_end + r.end)
+}
+
+/// The bytes after the token ending at `token_end` up to the end of `line`.
+fn after_token<'t>(
+    text: &'t str,
+    lines: &LineIndex,
+    line: usize,
+    token_end: usize,
+) -> Option<&'t str> {
     let line_end = lines.line_end(line)?;
-    if token_end > line_end {
-        return None;
-    }
-    let seg = &text.as_bytes()[token_end..line_end];
-    let hash = (1..seg.len())
+    (token_end <= line_end).then(|| &text[token_end..line_end])
+}
+
+/// [`existing_comment`]'s rule within `seg`, the bytes after a token up to
+/// its line end; the range is relative to `seg`.
+fn comment_body(seg: &str) -> Option<std::ops::Range<usize>> {
+    let b = seg.as_bytes();
+    let hash = (1..b.len())
         .rev()
-        .find(|&i| seg[i] == b'#' && matches!(seg[i - 1], b' ' | b'\t'))?;
-    let body_start = token_end + hash + 1;
-    let body = &text[body_start..line_end];
-    let start = body_start + (body.len() - body.trim_start_matches([' ', '\t']).len());
-    let end = (body_start + body.trim_end().len()).max(start);
+        .find(|&i| b[i] == b'#' && matches!(b[i - 1], b' ' | b'\t'))?;
+    let body = &seg[hash + 1..];
+    let start = hash + 1 + (body.len() - body.trim_start_matches([' ', '\t']).len());
+    let end = (hash + 1 + body.trim_end().len()).max(start);
     Some(start..end)
 }
 
@@ -147,8 +160,17 @@ pub fn version_comment(
     line: usize,
     token_end: usize,
 ) -> Option<std::ops::Range<usize>> {
-    let r = existing_comment(text, lines, line, token_end)?;
-    let b = &text[r.clone()];
+    let seg = after_token(text, lines, line, token_end)?;
+    version_in(seg).map(|r| token_end + r.start..token_end + r.end)
+}
+
+/// [`version_comment`] within `seg`, the bytes after a token up to its line
+/// end (range relative to `seg`): the one rule of the per-file version
+/// comment, the route's replacement and the pass's recorded tag
+/// (`Site::recorded_tag`; checkpoint 2b L3).
+pub fn version_in(seg: &str) -> Option<std::ops::Range<usize>> {
+    let r = comment_body(seg)?;
+    let b = &seg[r.clone()];
     (!b.is_empty()
         && !b
             .chars()
