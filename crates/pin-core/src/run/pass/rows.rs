@@ -292,6 +292,45 @@ fn failed_uses<T>(project: &Project<T>, keep: &dyn Fn(usize) -> bool) -> Vec<(us
     failed.collect()
 }
 
+/// Step 10 (D403, VD61; §F.13): the definitions in orphan-root files whose
+/// group was pinned or updated (it has splices and no refusal), as
+/// (display, 1-based line), sorted: the end-of-run note names them (S51).
+fn orphans<T>(
+    project: &Project<T>,
+    groups: &[GroupPlan],
+    routed: &[Routed],
+    files: &dyn ProjectFiles,
+) -> Vec<(String, usize)> {
+    if project.orphans.is_empty() {
+        return Vec::new();
+    }
+    let written = routed.iter().filter(|r| {
+        let changed = matches!(r.plan.status, Status::Pinned | Status::Updated);
+        changed && r.row.is_none() && !r.splices.is_empty()
+    });
+    let sites: BTreeSet<(FileId, usize)> = written
+        .filter_map(|r| groups.get(r.group))
+        .map(|g| (g.group.site.file, g.group.site.span.start))
+        .collect();
+    let listed = project.defs.iter().filter(|d| {
+        project.orphans.contains(&d.at.file) && sites.contains(&(d.at.file, d.at.span.start))
+    });
+    let display = |d: &crate::origin::Definition| {
+        let name = files.file(d.at.file).map(|f| f.display.clone());
+        (name.unwrap_or_default(), d.at.line + 1)
+    };
+    let mut out: Vec<(String, usize)> = listed.map(display).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// A file's rows by (line, column), stably (D401; §F.13): flow style puts
+/// several rows on one line.
+fn order(rows: &mut [Planned]) {
+    rows.sort_by_key(|p| (p.finding.line, p.col));
+}
+
 /// Steps 9–10 (D401–D403; §F.13): the rows of every run file (per-file,
 /// group and failed rows) and the orphans. A file that does not scan keeps
 /// its error: its rows are not added.
@@ -327,9 +366,11 @@ pub(crate) fn assemble<T>(
             have.extend(rows);
         }
     }
+    per_file.values_mut().flatten().for_each(|rows| order(rows));
+    let orphans = orphans(project, groups, &routed, files);
     PassOut {
         files: per_file,
-        orphans: Vec::new(),
+        orphans,
     }
 }
 
@@ -823,5 +864,122 @@ mod tests {
         assert_eq!(p.exceeded, None);
         let want = [(1, NOT_DEFINED.to_string()), (3, cycle.text)];
         assert_eq!(reasons(&failed(&p, &files), FileId(0)), want);
+    }
+
+    /// `.gitlab-ci.yml` (file 0) and the orphan root `tpl.yml` (file 1)
+    /// with `IMG` defined and read there.
+    const TPL: &str = "variables:\n  IMG: reg/app:1.0\nbuild:\n  image: $IMG\n";
+
+    fn orphan_model(files: &MemFiles, orphan: bool) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        let def_at = m.site("tpl.yml", "reg/app:1.0");
+        let lit = m.lit(&def_at);
+        let d = m.def("IMG", def_at, "global");
+        let at = m.site("tpl.yml", "$IMG");
+        m.use_ok("image", at, "build", vec![var(d, vec![lit])]);
+        if orphan {
+            m.orphan(FileId(1));
+        }
+        m.build()
+    }
+
+    fn orphan_files() -> MemFiles {
+        MemFiles::new().run("ci.yml", "x: 1\n").run("tpl.yml", TPL)
+    }
+
+    fn pinned_tpl() -> Vec<Routed> {
+        vec![pinned(0, FileId(1), TPL.find("reg/app:1.0").unwrap() + 11)]
+    }
+
+    /// S51, row 72: a pinned definition in an orphan root's file is listed
+    /// (display path, 1-based line).
+    #[test]
+    fn orphan_pinned_definition_listed() {
+        let files = orphan_files();
+        let p = orphan_model(&files, true);
+        let got = orphans(&p, &plans(&p), &pinned_tpl(), &files);
+        assert_eq!(got, [("tpl.yml".to_string(), 2)]);
+        let states = vec![UseState::default(); p.uses.len()];
+        let m = Merged {
+            routed: pinned_tpl(),
+            per_file: BTreeMap::new(),
+        };
+        let out = assemble(&p, &states, &plans(&p), m, &files);
+        assert_eq!(out.orphans, [("tpl.yml".to_string(), 2)]);
+    }
+
+    /// Only pinned or updated definitions count: a skipped group, an `ok`
+    /// group and a refused one are not listed (listing every orphan
+    /// definition is noise).
+    #[test]
+    fn orphan_unpinned_not_listed() {
+        let files = orphan_files();
+        let p = orphan_model(&files, true);
+        let gp = plans(&p);
+        assert!(
+            orphans(&p, &gp, &[], &files).is_empty(),
+            "no route: skipped"
+        );
+        let ok = Routed {
+            plan: Plan::new(Status::Ok),
+            splices: Vec::new(),
+            ..pinned_tpl().remove(0)
+        };
+        assert!(orphans(&p, &gp, &[ok], &files).is_empty());
+        let why = Skip::new(
+            ReasonClass::Error,
+            "internal: edit changes another reference",
+        );
+        let blocked = Routed {
+            row: Some(why),
+            splices: Vec::new(),
+            ..pinned_tpl().remove(0)
+        };
+        assert!(orphans(&p, &gp, &[blocked], &files).is_empty());
+    }
+
+    /// A pinned definition in a file that is not an orphan root's is not
+    /// listed.
+    #[test]
+    fn non_orphan_not_listed() {
+        let files = orphan_files();
+        let p = orphan_model(&files, false);
+        assert!(orphans(&p, &plans(&p), &pinned_tpl(), &files).is_empty());
+    }
+
+    fn row_at(line: usize, col: usize, reference: &str) -> Planned {
+        let finding = base("image", line, reference, reference);
+        let finding = finding.skipped(Skip::new(ReasonClass::Policy, "p"));
+        Planned {
+            finding,
+            var: None,
+            col,
+        }
+    }
+
+    /// V §5.4 step 9: a file's rows come in line order, then column order
+    /// (flow style puts several on one line); equal keys keep their order.
+    #[test]
+    fn rows_ordered_line_column() {
+        let mut rows = vec![
+            row_at(4, 9, "late"),
+            row_at(2, 30, "b"),
+            row_at(2, 5, "a"),
+            row_at(2, 30, "b2"),
+            row_at(1, 0, "first"),
+        ];
+        order(&mut rows);
+        let refs: Vec<&str> = rows.iter().map(|r| r.finding.reference.as_str()).collect();
+        assert_eq!(refs, ["first", "a", "b", "b2", "late"]);
+        let files = MemFiles::new().run("ci.yml", "x: 1\n");
+        let per_file =
+            BTreeMap::from([(FileId(0), Ok(vec![row_at(3, 9, "y"), row_at(3, 2, "x")]))]);
+        let m = Merged {
+            routed: Vec::new(),
+            per_file,
+        };
+        let out = assemble(&Project::<FakeTarget>::default(), &[], &[], m, &files);
+        let rows = out.files[&FileId(0)].as_ref().unwrap();
+        assert_eq!(rows[0].finding.reference, "x");
     }
 }
