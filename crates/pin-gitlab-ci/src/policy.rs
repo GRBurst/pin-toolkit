@@ -116,10 +116,34 @@ fn current<'a>(src: &'a Source<'_>, t: &PinTarget, token: &'a str) -> Option<Cur
     }
     let r = version_comment(src.text, &src.lines, t.line(), t.end())?;
     let v = &src.text[r.clone()];
-    (!is_commit_sha(v) && !v.contains('$') && !is_catalog_managed(v)).then_some(Current {
+    usable_comment(v).then_some(Current {
         version: v,
         pinned: Some(token),
         comment: Some(r),
+    })
+}
+
+/// A version comment after a commit names a version to decide: not itself
+/// a commit, templated or catalog-managed.
+fn usable_comment(v: &str) -> bool {
+    !is_commit_sha(v) && !v.contains('$') && !is_catalog_managed(v)
+}
+
+/// [`Current`] of a plan's `token` (M1): a commit is read with the tag its
+/// use records (`recorded`, D355) as [`current`] reads the version comment.
+fn use_current<'a>(token: &'a str, recorded: Option<&'a str>) -> Option<Current<'a>> {
+    if !is_commit_sha(token) {
+        return Some(Current {
+            version: token,
+            pinned: None,
+            comment: None,
+        });
+    }
+    let version = recorded.filter(|v| usable_comment(v))?;
+    Some(Current {
+        version,
+        pinned: Some(token),
+        comment: None,
     })
 }
 
@@ -428,12 +452,12 @@ fn component_gate(ctx: &Ctx, parts: &ComponentParts, d: &Decision) -> Option<Ski
 }
 
 /// The plan that writes `sha` over `range` of the composed value and records
-/// `version` after the scalar; `note` = a moved tag's reason and notice.
+/// `comment` after the scalar; `note` = a moved tag's reason and notice.
 fn pin_plan(
     status: Status,
     range: Range<usize>,
     sha: String,
-    version: &str,
+    comment: Option<&str>,
     note: Option<(String, Notice)>,
 ) -> Plan {
     let (reason, notice) = match note {
@@ -444,7 +468,7 @@ fn pin_plan(
         status,
         reason,
         edits: vec![TextEdit { range, with: sha }],
-        comment: Some(version.to_string()),
+        comment: comment.map(str::to_string),
         notice,
     }
 }
@@ -454,25 +478,25 @@ fn pin_plan(
 /// the host GitLab uses, so it meets the same host gate and the same
 /// credential, looked up by host, as a literal one (N8). The edit replaces
 /// the version at the end of the composed `host/project/name@version` with
-/// the commit; `comment` is the tag. A commit SHA as version is `ok`: a plan
-/// has no file text, so no version comment to verify (the per-file path
-/// reads it).
-pub(crate) async fn component_plan(ctx: &Ctx, parts: &ComponentParts, d: &Decision) -> Plan {
+/// the commit; `comment` is the tag. A commit as version is decided by the
+/// tag the use records (`recorded`, D355) as the per-file path decides its
+/// version comment (M4b-2, M4b-3, `--update`; M1); without one it is `ok`.
+pub(crate) async fn component_plan(
+    ctx: &Ctx,
+    parts: &ComponentParts,
+    d: &Decision,
+    recorded: Option<&str>,
+) -> Plan {
     if let Some(skip) = component_gate(ctx, parts, d) {
         return Plan::skipped(skip);
     }
-    if is_commit_sha(&parts.version) {
+    let Some(cur) = use_current(&parts.version, recorded) else {
         return Plan::new(Status::Ok);
-    }
-    if is_catalog_managed(&parts.version) {
+    };
+    if cur.pinned.is_none() && is_catalog_managed(cur.version) {
         let skip = Skip::new(ReasonClass::Policy, "catalog-managed version");
         return Plan::skipped(skip);
     }
-    let cur = Current {
-        version: &parts.version,
-        pinned: None,
-        comment: None,
-    };
     let full = full_name(parts);
     let host = Some(parts.host.as_str());
     let decided = decide_ref(
@@ -485,13 +509,15 @@ pub(crate) async fn component_plan(ctx: &Ctx, parts: &ComponentParts, d: &Decisi
         &cur,
     );
     let at = full.len() + 1;
-    ref_outcome(decided.await, at..at + parts.version.len(), cur.version)
+    ref_outcome(decided.await, at..at + parts.version.len(), &cur)
 }
 
 /// The plan of a decided reference: `range` of the composed value (the
 /// version, the `ref`) takes the commit, the comment records the tag
-/// (`version`, or the tag an update moves to).
-fn ref_outcome(decided: Result<RefDecision, Skip>, range: Range<usize>, version: &str) -> Plan {
+/// (`cur.version` unless the use records it already, or the tag an update
+/// moves to), as [`written`] does.
+fn ref_outcome(decided: Result<RefDecision, Skip>, range: Range<usize>, cur: &Current) -> Plan {
+    let version = cur.pinned.is_none().then_some(cur.version);
     match decided {
         Err(e) => Plan::unresolved(e),
         Ok(RefDecision::Current) => Plan::new(Status::Ok),
@@ -501,7 +527,7 @@ fn ref_outcome(decided: Result<RefDecision, Skip>, range: Range<usize>, version:
             version: tag,
             sha,
             note,
-        }) => pin_plan(Status::Updated, range, sha, &tag, note),
+        }) => pin_plan(Status::Updated, range, sha, Some(&tag), note),
     }
 }
 
@@ -543,33 +569,28 @@ pub(crate) async fn resolve_include(
 /// The plan for the include of `project`@`reference` on `host` under `d`
 /// (D390): the edit replaces the `ref` scalar, the end of the composed
 /// `project@ref`, with the commit; `comment` is the ref. A commit as ref is
-/// `ok`, a `$` in the ref `skipped`, both without a request.
+/// decided like a component's (`recorded`, M1), a `$` in the ref `skipped`
+/// without a request.
 pub(crate) async fn include_plan(
     ctx: &Ctx,
-    host: &str,
-    project: &str,
-    reference: &str,
+    (host, project, reference): (&str, &str, &str),
     d: &Decision,
+    recorded: Option<&str>,
 ) -> Plan {
     if d.style == Style::Off {
         return Plan::skipped(Skip::new(ReasonClass::Off, off_reason(d)));
     }
-    if is_commit_sha(reference) {
+    let Some(cur) = use_current(reference, recorded) else {
         return Plan::new(Status::Ok);
-    }
-    if reference.contains('$') {
+    };
+    if cur.pinned.is_none() && reference.contains('$') {
         let skip = Skip::new(ReasonClass::Policy, "templated reference");
         return Plan::skipped(skip);
     }
-    let cur = Current {
-        version: reference,
-        pinned: None,
-        comment: None,
-    };
     let full = format!("{host}/{project}");
     let decided = decide_ref(ctx, &d.update, &ctx.moved, Some(host), project, &full, &cur);
     let at = project.len() + 1;
-    ref_outcome(decided.await, at..at + reference.len(), reference)
+    ref_outcome(decided.await, at..at + reference.len(), &cur)
 }
 
 #[cfg(test)]

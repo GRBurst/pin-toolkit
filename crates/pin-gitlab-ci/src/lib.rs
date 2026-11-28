@@ -154,18 +154,21 @@ impl Plugin for GitlabCi {
         u: &Use<PinTarget>,
         p: &project::Parsed,
         d: &Decision,
+        recorded: Option<&str>,
     ) -> Plan {
         let Ok(composed) = u.value.as_ref().map(Composed::text) else {
             return unresolved(NO_VALUE);
         };
         match p {
             project::Parsed::Image(r) => plan_image(ctx, r, d, &composed).await,
-            project::Parsed::Component(parts) => policy::component_plan(ctx, parts, d).await,
+            project::Parsed::Component(parts) => {
+                policy::component_plan(ctx, parts, d, recorded).await
+            }
             project::Parsed::Include {
                 host,
                 project,
                 reference,
-            } => policy::include_plan(ctx, host, project, reference, d).await,
+            } => policy::include_plan(ctx, (host, project, reference), d, recorded).await,
         }
     }
 

@@ -189,7 +189,8 @@ pub struct Plan {
     pub reason: Option<Skip>,
     pub edits: Vec<TextEdit>,
     /// The version a component or include records after its edited scalar
-    /// (the pass writes `  # {comment}` there); no leading `  # `.
+    /// (the pass writes `  # {comment}` there, in place of the tag the use
+    /// records, D355); no leading `  # `. `None` leaves the comment as is.
     pub comment: Option<String>,
     /// How `reason` reaches a human when the plan pins (a moved tag, M4b-3).
     pub notice: Notice,

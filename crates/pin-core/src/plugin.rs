@@ -408,13 +408,15 @@ pub trait Plugin: PluginMeta {
         None
     }
     /// The plan for one use (V §5.3); called by the pass (V1d-2, D353)
-    /// with the decision the pass made once for the use's group (D389).
+    /// with the decision the pass made once for the use's group (D389) and
+    /// the tag the use records ([`Use::recorded_tag`], D355).
     async fn resolve_use(
         &self,
         _ctx: &Ctx,
         _u: &Use<Self::Target>,
         _p: &Self::Parsed,
         _d: &Decision,
+        _recorded: Option<&str>,
     ) -> Plan {
         Plan {
             status: Status::Unresolved,
@@ -781,7 +783,7 @@ mod project_default_tests {
             update: UpdatePolicy::for_tests(),
             rule: "defaults".into(),
         };
-        let plan = Bare.resolve_use(&ctx, &a_use(), &(), &d).await;
+        let plan = Bare.resolve_use(&ctx, &a_use(), &(), &d, None).await;
         assert_eq!(plan.status, Status::Unresolved);
         assert_eq!(plan.reason, Some(Skip::new(ReasonClass::Error, NO_POLICY)));
         assert!(plan.edits.is_empty());

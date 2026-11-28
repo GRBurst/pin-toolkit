@@ -14,7 +14,7 @@ use pin_core::files::MemFiles;
 use pin_core::git::Remote;
 use pin_core::oci::RegistryClient;
 use pin_core::origin::{Plan, TextEdit};
-use pin_core::plugin::{DynPlugin, KindSet, Plugin, ProjectEnv, Selection};
+use pin_core::plugin::{DynPlugin, Finding, KindSet, Plugin, ProjectEnv, Selection};
 use pin_core::policy::{Decision, Style};
 use pin_core::report::{ReasonClass, Status};
 use pin_core::run::{Ctx, GitlabEnv, ResolverEnv, UpdatePolicy};
@@ -50,7 +50,8 @@ fn digest_decision() -> Decision {
     decision(Style::Digest, UpdatePolicy::for_tests())
 }
 
-/// The plan for the first use of the run file `text`, under `d` on `ctx`.
+/// The plan for the first use of the run file `text`, under `d` on `ctx`,
+/// with the tag the use records (D355).
 async fn plan_first(ctx: &Ctx, text: &str, d: &Decision) -> Plan {
     let files = MemFiles::new().run(".gitlab-ci.yml", text);
     let sel = Selection::from(KindSet::defaults(&KINDS));
@@ -58,7 +59,9 @@ async fn plan_first(ctx: &Ctx, text: &str, d: &Decision) -> Plan {
     let u = &model.uses[0];
     let composed = u.value.as_ref().expect("a composed value").text();
     let parsed = GitlabCi.parse_use(u, &composed, &env()).expect("parses");
-    GitlabCi.resolve_use(ctx, u, &parsed, d).await
+    GitlabCi
+        .resolve_use(ctx, u, &parsed, d, u.recorded_tag(text))
+        .await
 }
 
 /// A registry client for `reg.example.com`, `docker.io` and `ghcr.io`, all
@@ -320,4 +323,124 @@ async fn include_commit_ref_is_ok_without_request() {
     assert!(plan.edits.is_empty() && plan.comment.is_none());
     let seen = fakes.gitlab.received_requests().await.unwrap_or_default();
     assert!(seen.is_empty(), "{seen:?}");
+}
+
+// ---- a commit as version: the recorded tag decides (M1; M4b-2, M4b-3) ----
+
+/// A commit no fake answers: a tag recorded beside it has moved.
+const SHA0: &str = "e3262fdd0914fa823210cdb79a8c421e2cef79d8";
+
+/// The commit the fake GitLab answers for project `p` (URL-encoded) at `r`.
+fn commit(p: &str, r: &str) -> String {
+    fake_hex(&format!("{p}@{r}"), 40)
+}
+
+/// A fresh run on primary `gitlab.example.com` (fresh memos, so each path
+/// asks for itself); `update` = `--update`.
+fn ctx_on(f: &Fakes, update: bool) -> (Ctx, Decision) {
+    let update = UpdatePolicy {
+        enabled: update,
+        ..UpdatePolicy::for_tests()
+    };
+    let mut env = ResolverEnv::default();
+    env.gitlab.primary = "gitlab.example.com".into();
+    let ctx =
+        Ctx::new(update.clone(), 0, env).with_gitlab("gitlab.example.com", Ok(gitlab_client(f)));
+    (ctx, decision(Style::Digest, update))
+}
+
+async fn asked(f: &Fakes) -> usize {
+    f.gitlab.received_requests().await.unwrap_or_default().len()
+}
+
+/// `text` with the computed parts written out (the per-file twin: the
+/// per-file path skips a `$` host).
+fn literal(text: &str) -> String {
+    text.replace("$CI_SERVER_FQDN", "gitlab.example.com")
+        .replace("$CI_PROJECT_NAMESPACE", "Group")
+}
+
+/// The per-file finding of the first target of `text`'s [`literal`] twin and
+/// the plan of `text`'s first use given the tag the use records (as the pass
+/// passes it, D355), each with the number of requests it made.
+async fn both_paths(f: &Fakes, text: &str, update: bool) -> ((Finding, usize), (Plan, usize)) {
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    let (ctx, _) = ctx_on(f, update);
+    let before = asked(f).await;
+    let found = GitlabCi
+        .plan(&ctx, Path::new(".gitlab-ci.yml"), &literal(text), &sel, 1)
+        .await
+        .expect("the CI file parses");
+    let per_file = asked(f).await - before;
+    let (ctx, d) = ctx_on(f, update);
+    let plan = plan_first(&ctx, text, &d).await;
+    let by_use = asked(f).await - before - per_file;
+    ((found[0].clone(), per_file), (plan, by_use))
+}
+
+/// Both paths agree on status, reason, notice, the commit written, whether
+/// the comment changes and the requests made; the status is `want`.
+async fn assert_parity(f: &Fakes, text: &str, update: bool, want: Status) {
+    let ((found, per_file), (plan, by_use)) = both_paths(f, text, update).await;
+    assert_eq!(found.status, want, "{text:?}: {:?}", found.reason);
+    assert_eq!(plan.status, want, "{text:?}: {:?}", plan.reason);
+    let reason = plan.reason.as_ref().map(|r| r.text.as_str());
+    assert_eq!(reason, found.reason.as_deref(), "{text:?}");
+    assert_eq!(plan.notice, found.notice, "{text:?}");
+    let written = plan.edits.first().map(|e| e.with.as_str());
+    assert_eq!(written.is_some(), found.new.is_some(), "{text:?}");
+    if let (Some(w), Some(new)) = (written, &found.new) {
+        assert!(new.ends_with(w), "{text:?}: {new} vs {w}");
+    }
+    let comment_edit = found.edits.len() > 1;
+    assert_eq!(plan.comment.is_some(), comment_edit, "{text:?}");
+    assert_eq!(by_use, per_file, "{text:?}: requests");
+}
+
+/// M1: a component pinned to a commit with a recorded tag is decided like
+/// the per-file path: the tag still at the commit → `ok` after one request;
+/// a branch now elsewhere → re-pinned to the branch's commit (M4b-2); an
+/// exact tag now elsewhere → blocked as moved (M4b-3).
+#[tokio::test]
+async fn component_commit_with_recorded_tag_matches_per_file() {
+    let fakes = start_fakes().await;
+    let head = "include:\n  - component: $CI_SERVER_FQDN/g/p/name@";
+    let at = commit("g%2Fp", "1.0.0");
+    for (tail, want) in [
+        (format!("{at}  # 1.0.0\n"), Status::Ok),
+        (format!("{SHA0}  # main\n"), Status::Pinned),
+        (format!("{SHA0}  # 1.0.0\n"), Status::Unresolved),
+    ] {
+        assert_parity(&fakes, &format!("{head}{tail}"), false, want).await;
+    }
+}
+
+/// M1: `--update` bumps a commit-pinned component to the newer tag's commit
+/// and the comment to that tag, like the per-file path.
+#[tokio::test]
+async fn component_commit_update_bumps() {
+    let fakes = start_fakes().await;
+    let at = commit("g%2Fp", "1.0.0");
+    let text = format!("include:\n  - component: $CI_SERVER_FQDN/g/p/name@{at}  # 1.0.0\n");
+    assert_parity(&fakes, &text, true, Status::Updated).await;
+    let (ctx, d) = ctx_on(&fakes, true);
+    let plan = plan_first(&ctx, &text, &d).await;
+    assert_eq!(plan.edits[0].with, commit("g%2Fp", "1.2.0"));
+    assert_eq!(plan.comment.as_deref(), Some("1.2.0"));
+}
+
+/// M1: the same for an include `ref:` pinned to a commit.
+#[tokio::test]
+async fn include_commit_with_recorded_tag_matches_per_file() {
+    let fakes = start_fakes().await;
+    let head = "include:\n  - project: $CI_PROJECT_NAMESPACE/shared\n    ref: ";
+    let at = commit("Group%2Fshared", "v1.2.3");
+    for (tail, want) in [
+        (format!("{at}  # v1.2.3\n"), Status::Ok),
+        (format!("{SHA0}  # main\n"), Status::Pinned),
+        (format!("{SHA0}  # v1.2.3\n"), Status::Unresolved),
+    ] {
+        let text = format!("{head}{tail}    file: ci.yml\n");
+        assert_parity(&fakes, &text, false, want).await;
+    }
 }
