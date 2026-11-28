@@ -70,8 +70,9 @@ pub(crate) fn copy_units(bytes: usize) -> usize {
 /// M1): about 365 bytes across two models plus about 2.6 per byte of `what`
 /// (the occurrence and its key each keep it; the harness's `occdense` and
 /// `occlong`), so it costs no more per unit than the worst shape (fanout,
-/// 23.5 B/unit for two models; ≤ 24.3 at any length): occurrences mixed into
-/// any shape stay within the target.
+/// 23.5 B/unit for two models; by this estimate about 25 at worst, at 15
+/// bytes; measured 21–24): occurrences mixed into any shape stay within the
+/// target.
 pub(crate) fn occ_units(bytes: usize) -> usize {
     OCC_UNITS + 2 * (1 + bytes / OCC_WHAT_BYTES_PER_UNIT)
 }

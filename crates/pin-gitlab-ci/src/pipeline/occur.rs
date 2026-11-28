@@ -505,6 +505,9 @@ pub(super) fn reference_bindings(
 ) -> HashMap<(FileId, usize), Option<FileId>> {
     let mut out: HashMap<_, Option<FileId>> = HashMap::new();
     for m in models.iter().filter(|m| conditional.contains(&m.id)) {
+        if budget::over() {
+            break; // every use fails anyway
+        }
         let (mut seen, mut scalars) = (HashSet::new(), 0);
         for root in m.docs.iter().filter_map(|d| d.root.as_ref()) {
             visit(root, &mut Vec::new(), false, &mut |t, _| {
