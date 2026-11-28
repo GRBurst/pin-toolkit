@@ -471,6 +471,37 @@ pub(super) fn reference_reads<'a>(cfg: &'a Map, models: &'a [Rc<FileModel>]) -> 
     out
 }
 
+/// H1 (T26): the sites of the scalars a `!reference` of a conditionally
+/// included file reaches, each with the first such file: a binding the tag
+/// puts there exists only when that file's rule matches. Every tag counts
+/// (conservative: a binding may come through an alias); each node once.
+pub(super) fn reference_bindings(
+    cfg: &Map,
+    models: &[Rc<FileModel>],
+    conditional: &BTreeSet<FileId>,
+) -> HashMap<(FileId, usize), FileId> {
+    let (mut out, mut seen) = (HashMap::new(), HashSet::new());
+    for m in models.iter().filter(|m| conditional.contains(&m.id)) {
+        for root in m.docs.iter().filter_map(|d| d.root.as_ref()) {
+            visit(root, &mut Vec::new(), false, &mut |t, _| {
+                let Tree::Tagged { tag, args, .. } = t else {
+                    return;
+                };
+                let args: Vec<String> = args.iter().map(|w| w.value.clone()).collect();
+                let Some(target) = dig(cfg, &args).filter(|_| tag == "!reference") else {
+                    return;
+                };
+                // Below `variables`, no position is a use: every scalar.
+                let mut at = vec![Seg::Key("variables")];
+                read_value(target, &mut at, &mut seen, &mut |s| {
+                    out.entry((s.site.file, s.site.span.start)).or_insert(m.id);
+                });
+            });
+        }
+    }
+    out
+}
+
 /// `f` on every scalar of `v` (read at `path`) that is not at a use position;
 /// each map or sequence once per kind of position (`seen`, as `open`).
 fn read_value<'a>(
@@ -730,6 +761,8 @@ struct Unmatched<'a> {
     /// R-3b: by top-level key, the keys a conditionally included file adds to
     /// a map that an unconditional file has without them, and that file's rel.
     added: HashMap<&'a str, Vec<(&'a str, &'a str)>>,
+    /// H1 (T26): the scalars a conditional file's `!reference` reaches.
+    bound: &'a HashMap<(FileId, usize), FileId>,
 }
 
 impl<'a> Unmatched<'a> {
@@ -766,6 +799,7 @@ impl<'a> Unmatched<'a> {
             uses,
             global,
             added,
+            bound: &built.bound,
         };
         (!me.rels.is_empty()).then_some(me)
     }
@@ -779,14 +813,30 @@ impl<'a> Unmatched<'a> {
                 .as_ref()
                 .map_or_else(|_| BTreeSet::new(), Composed::defs);
             for d in read {
-                let Some(rel) = self.rels.get(&defs.value(d).site.file) else {
+                let name = defs.name(d);
+                let (rel, why) = if let Some(r) = self.rels.get(&defs.value(d).site.file) {
+                    (
+                        *r,
+                        format!("is defined in a conditionally included file ({r})"),
+                    )
+                } else if let Some(r) = self.bound_by(defs, d) {
+                    (r, format!("is not overridden when {r} does not match"))
+                } else {
                     continue;
                 };
-                let name = defs.name(d);
-                let why = format!("${name} is defined in a conditionally included file ({rel})");
+                let why = format!("${name} {why}");
                 self.conditional_read(u, rel, why, out);
             }
         }
+    }
+
+    /// H1 (T26): the rel of the conditional file whose `!reference` binds
+    /// `d`'s value.
+    fn bound_by(&self, defs: &Defs, d: DefId) -> Option<&'a str> {
+        let at = &defs.value(d).site;
+        self.rels
+            .get(self.bound.get(&(at.file, at.span.start))?)
+            .copied()
     }
 
     /// H1 (T22): `u` reads a binding that exists or differs only when `rel`'s
@@ -938,6 +988,7 @@ impl<'a> Unmatched<'a> {
             for d in read {
                 let (name, replaced) = (defs.name(d), &built.shadowed.replaced);
                 let rel = self.rels.get(&defs.value(d).site.file).copied();
+                let rel = rel.or_else(|| self.bound_by(defs, d));
                 let global = inherit.filter(|_| read_by(self.global, name) == Some(d));
                 if let Some(r) = via(name).or(global).filter(|_| rel.is_none()) {
                     let why = format!("${name} is not overridden when {r} does not match");

@@ -128,6 +128,8 @@ struct Built {
     reached: HashSet<(FileId, usize)>,
     /// PI-r (D385): the scalars a `!reference` reads outside a use position.
     references: Vec<occur::RefRead>,
+    /// H1 (T26): the scalars a conditional file's `!reference` reaches.
+    bound: HashMap<(FileId, usize), FileId>,
     /// Every file of the pipeline (`p.files`), loaded.
     models: Vec<Rc<FileModel>>,
     /// The names the parent pipelines forward into this one (VD19, D365); set
@@ -162,6 +164,7 @@ fn build(loader: &mut Loader, inputs: &Inputs, root: &Rc<FileModel>) -> Built {
         .filter_map(|rel| loader.load(rel).ok())
         .collect();
     let references = occur::reference_reads(&cfg, &models);
+    let bound = occur::reference_bindings(&cfg, &models, &p.conditional);
     apply_default(&mut cfg);
     Built {
         pre,
@@ -172,6 +175,7 @@ fn build(loader: &mut Loader, inputs: &Inputs, root: &Rc<FileModel>) -> Built {
         shadowed: p.shadowed,
         reached,
         references,
+        bound,
         models,
         forwarded: BTreeSet::new(),
     }
@@ -2192,6 +2196,75 @@ mod tests {
         let files = r3_files("", "x: {script: [x]}\n", over, true);
         let c = use_in(&files, "job").expect("own tail resolves");
         assert_eq!(c.text(), "reg.example.com/app:2.0-alpine");
+    }
+
+    /// H1 (T26): the base of the `!reference` shapes: `.v` holds `TAG`, `job`
+    /// reads it at a literal tail in `base.yml`.
+    const V_JOB: &str =
+        ".v: {variables: {TAG: \"2.0\"}}\njob: {image: reg.example.com/app:$TAG-x}\n";
+    const REF_WHY: &str = "$TAG is not overridden when over.yml does not match";
+    const GLOBAL_TAG: &str = "variables: {TAG: \"1.0\"}\n";
+    const REF_JOB: &str = "job: {variables: !reference [.v, variables]}\n";
+
+    /// H1 (T26): a binding a conditionally included file adds through a
+    /// `!reference` to unconditional definitions: `(shape, main, base, over)`.
+    const REF_SHAPES: [(&str, &str, &str, &str); 6] = [
+        ("P2", GLOBAL_TAG, V_JOB, REF_JOB),
+        (
+            "P2b",
+            GLOBAL_TAG,
+            V_JOB,
+            "job: {variables: {TAG: !reference [.v, variables, TAG]}}\n",
+        ),
+        (
+            "P2c",
+            GLOBAL_TAG,
+            ".tpl: {script: [x]}\n.v: {variables: {TAG: \"2.0\"}}\n\
+                job: {extends: .tpl, image: reg.example.com/app:$TAG-x}\n",
+            ".tpl: {variables: !reference [.v, variables]}\n",
+        ),
+        (
+            "P2e",
+            GLOBAL_TAG,
+            ".v: {variables: {TAG: \"2.0\"}}\n\
+                job: {variables: {A: a}, image: reg.example.com/app:$TAG-x}\n",
+            REF_JOB,
+        ),
+        (
+            "P2g",
+            "",
+            "variables: {TAG: \"1.0\"}\n.v: {variables: {TAG: \"2.0\"}}\n\
+                job: {image: reg.example.com/app:$TAG-x}\n",
+            "variables: !reference [.v, variables]\n",
+        ),
+        ("P2h", "", V_JOB, REF_JOB),
+    ];
+
+    #[test]
+    fn conditional_reference_binding_blocks() {
+        let gaps: Vec<String> = (REF_SHAPES.iter())
+            .filter_map(|&(shape, main, base, over)| h1_gap(&(shape, main, base, over, REF_WHY)))
+            .collect();
+        assert!(gaps.is_empty(), "{gaps:#?}");
+    }
+
+    /// H1 (T26) guards: an unconditional include (P2i) resolves; a tail in
+    /// the conditional file resolves; a replaced `!reference` (P8) keeps its
+    /// reason.
+    #[test]
+    fn conditional_reference_binding_guards() {
+        let files = r3_files(GLOBAL_TAG, V_JOB, REF_JOB, false);
+        let c = use_in(&files, "job").expect("P2i resolves");
+        assert_eq!(c.text(), "reg.example.com/app:2.0-x");
+        let own =
+            "job: {variables: !reference [.v, variables], image: reg.example.com/app:$TAG-y}\n";
+        let c = use_in(&r3_files(GLOBAL_TAG, V_JOB, own, true), "job").expect("own tail");
+        assert_eq!(c.text(), "reg.example.com/app:2.0-y");
+        let base = ".w: {variables: {TAG: \"3.0\"}}\n.v: {variables: {TAG: \"2.0\"}}\n\
+            job: {variables: !reference [.w, variables], image: reg.example.com/app:$TAG-x}\n";
+        let f = use_in(&r3_files(GLOBAL_TAG, base, REF_JOB, true), "job").expect_err("P8");
+        let why = "a conditionally included file (over.yml) replaces an extends or !reference";
+        assert_eq!(f.reason.text, why);
     }
 
     /// H2 (T22, G3): a `!reference` inside an anchored node reads `a`'s image
