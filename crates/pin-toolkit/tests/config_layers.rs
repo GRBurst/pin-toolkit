@@ -2826,7 +2826,7 @@ async fn no_variables_changes_no_literal_row() {
 /// T30 L2 (§D.1a (6)): `--no-strict-resolution` changes no pin, row or exit
 /// code before the variable pass reads it; it adds exactly one warning (the
 /// guard warning, stderr and JSON `warnings[]`).
-#[cfg(feature = "gitlab-ci")]
+#[cfg(all(feature = "gitlab-ci", feature = "helm"))]
 #[tokio::test]
 async fn no_strict_resolution_warns_only() {
     let f = common::start_fakes().await;
