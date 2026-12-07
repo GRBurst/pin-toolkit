@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::origin::{Class, Composed, DefId, Definition, FileId, Leaf, Part, Project, Site, Use};
+use crate::origin::{
+    Class, Composed, DefId, Definition, FileId, Leaf, Occurrence, Part, Project, Site, Use,
+};
 use crate::report::{ReasonClass, Skip};
 
 /// M4 (T43): the longest name (`$NAME`, a use's context) and the longest
@@ -196,6 +198,22 @@ impl Reach {
             sites,
             defs_at,
         }
+    }
+
+    /// F4 (VD11 narrowed): occurrence `o` of one of `ds` reads the value
+    /// `g` pins: at a use of `g` (through the definition that use's scalar
+    /// is, `$E`) it reads that use's value; through another definition it
+    /// reads that definition's value, which the uses do not show (never);
+    /// else it reads the edit site's value, the group's when every use
+    /// reads it whole (`whole`).
+    fn same_value(&self, o: &Occurrence, g: &Group, ds: &[DefId], whole: bool) -> bool {
+        let key = (o.at.file, o.at.span.start);
+        let at_use = self.sites.get(&key).into_iter().flatten();
+        if at_use.into_iter().any(|i| g.uses.contains(i)) {
+            return true;
+        }
+        let through = self.defs_at.get(&key).into_iter().flatten();
+        whole && !through.into_iter().any(|e| !ds.contains(e))
     }
 
     /// H1 (T43): every definition on the group's edit site, the group's own
@@ -420,15 +438,17 @@ fn rule2b<T>(s: &Scene<T>, r: &Reach, ds: &[DefId]) -> Option<Skip> {
 
 /// Rule 2 (V §5.6 rule 2, VD11): the first other reader of one of `ds` in
 /// `(file, line, span.start)` order: an occurrence (waived by an explicit
-/// use of the group), a dropped use or an `off` use.
+/// use of the group only when it reads the group's value, F4), a dropped
+/// use or an `off` use.
 fn rule2<T>(s: &Scene<T>, r: &Reach, g: &Group, ds: &[DefId]) -> Option<Skip> {
     let p = s.project;
     let explicit = g.uses.iter().any(|&i| p.uses[i].explicit);
+    let whole = explicit && reads_whole(p, g, ds);
     let mut cands: Vec<(Site, String, DefId)> = Vec::new();
     for &d in ds {
-        if !explicit {
-            for &o in r.occ.get(&d).into_iter().flatten() {
-                let o = &p.occurrences[o];
+        for &o in r.occ.get(&d).into_iter().flatten() {
+            let o = &p.occurrences[o];
+            if !(explicit && r.same_value(o, g, ds, whole)) {
                 cands.push((o.at.clone(), o.what.clone(), d));
             }
         }
@@ -451,6 +471,26 @@ fn rule2<T>(s: &Scene<T>, r: &Reach, g: &Group, ds: &[DefId]) -> Option<Skip> {
             loc_at(s, &at)
         ),
     ))
+}
+
+/// F4: every use of `g` reads one of `ds` (the definitions on the edit
+/// site) whole: the value it composes is that definition's value.
+fn reads_whole<T>(p: &Project<T>, g: &Group, ds: &[DefId]) -> bool {
+    g.uses.iter().all(|&i| match &p.uses[i].value {
+        Ok(c) => var_of(&c.parts, ds).is_some_and(|v| v.text() == c.text()),
+        Err(_) => false,
+    })
+}
+
+/// The value of the outermost `Var` of one of `ds` in `parts`.
+fn var_of(parts: &[Part], ds: &[DefId]) -> Option<Composed> {
+    parts.iter().find_map(|part| match part {
+        Part::Var { def, parts } if ds.contains(def) => Some(Composed {
+            parts: parts.clone(),
+        }),
+        Part::Var { parts, .. } => var_of(parts, ds),
+        _ => None,
+    })
 }
 
 /// `pinning off by <rule>` of the group's first use, when every use is off.
@@ -1003,21 +1043,68 @@ mod tests {
         );
     }
 
+    /// VD11: the explicit use reads TAG whole, so the script reads the
+    /// value the group pins: waived.
     #[test]
     fn rule2_explicit_waives_occurrences() {
         let (mut f, d) = tag_fx();
-        let a = tag_use(&mut f, d, 10, "app:");
+        let a = tag_use(&mut f, d, 10, "");
         f.p.uses[a].explicit = true;
         occ(&mut f, d, 0, 3, "pushed by script:");
         assert!(outcome_texts(&f).is_empty());
     }
 
+    /// F4: the explicit use composes `app:1.0`, the script reads `1.0`: a
+    /// reader of another value is never waived.
     #[test]
-    fn rule2_explicit_keeps_off_uses() {
+    fn rule2_explicit_other_value_reader_refuses() {
         let (mut f, d) = tag_fx();
         let a = tag_use(&mut f, d, 10, "app:");
         f.p.uses[a].explicit = true;
-        let b = tag_use(&mut f, d, 20, "lib:");
+        occ(&mut f, d, 0, 3, "pushed by script:");
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["$TAG is also used at .gitlab-ci.yml:4 (pushed by script:)"]
+        );
+    }
+
+    /// F4: a reader through the definition at the explicit use's own scalar
+    /// (`$E`, read only through the environment) reads the use's value,
+    /// whatever it composes: waived.
+    #[test]
+    fn rule2_explicit_reader_through_use_waived() {
+        let (mut f, d) = tag_fx();
+        let a = tag_use(&mut f, d, 10, "app:");
+        f.p.uses[a].explicit = true;
+        occ(&mut f, d, 0, 10, "$E, read only through the environment");
+        assert!(outcome_texts(&f).is_empty());
+    }
+
+    /// F4: a reader through another definition (`$E`) reads E's value,
+    /// which the group's uses do not show: never waived.
+    #[test]
+    fn rule2_explicit_reader_through_other_definition_refuses() {
+        let (mut f, d) = tag_fx();
+        let e = f.def("E", 0, 7);
+        let a = tag_use(&mut f, d, 10, "");
+        f.p.uses[a].explicit = true;
+        f.p.occurrences.push(Occurrence {
+            def: DefId(d),
+            at: f.p.defs[e as usize].at.clone(),
+            what: "$E".to_string(),
+        });
+        assert_eq!(
+            outcome_texts(&f),
+            vec!["$TAG is also used at .gitlab-ci.yml:8 ($E)"]
+        );
+    }
+
+    #[test]
+    fn rule2_explicit_keeps_off_uses() {
+        let (mut f, d) = tag_fx();
+        let a = tag_use(&mut f, d, 10, "");
+        f.p.uses[a].explicit = true;
+        let b = tag_use(&mut f, d, 20, "");
         f.seen[b].off = Some(OFF.to_string());
         occ(&mut f, d, 0, 3, "pushed by script:");
         assert_eq!(

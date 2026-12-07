@@ -575,6 +575,52 @@ async fn f3_image_path_literal_keeps_its_pin() {
     assert_eq!(states(&report), [(CI, 2, Status::Pinned)], "{report:?}");
 }
 
+/// F4 (rule2 image-path waiver): `MIRROR` is a declared image path, an
+/// explicit use of `IMG`'s group that composes another artifact; `c` uses
+/// the same. The declaration waives no reader that reads another value:
+/// `TOOLS_IMAGE` reads `reg.example.com/app:1.0` through the alias.
+const F4_MIRROR: &str = ".x:\n  img: &i reg.example.com/app:1.0\nvariables:\n  TOOLS_IMAGE: *i\n  IMG: *i\n  MIRROR: other.example.com/mirror/$IMG\nc:\n  image: other.example.com/mirror/$IMG\n";
+/// F4 with H1a's reader, job `a`'s image through the alias.
+const F4_H1A: &str = ".x:\n  img: &i reg.example.com/app:1.0\nvariables:\n  IMG: *i\n  MIRROR: other.example.com/mirror/$IMG\na:\n  image: *i\nc:\n  image: other.example.com/mirror/$IMG\n";
+
+/// The selection with the image paths `paths`.
+fn sel_paths(paths: &[&str]) -> Selection {
+    let mut sel = sel_with(None, &[]);
+    sel.image_paths = ImagePaths::parse_all(paths.iter().copied()).unwrap();
+    sel
+}
+
+/// F4: an explicit use composing another value waives no alias reader.
+#[tokio::test]
+async fn f4_image_path_use_of_other_value_beside_image_path_reader() {
+    let sel = sel_paths(&["variables.TOOLS_IMAGE", "variables.MIRROR"]);
+    group_refused("f4-mirror", F4_MIRROR, &sel, 2).await;
+}
+
+/// F4: the same with H1a's image reader.
+#[tokio::test]
+async fn f4_image_path_use_of_other_value_beside_image_reader() {
+    group_refused("f4-h1a", F4_H1A, &sel_paths(&["variables.MIRROR"]), 2).await;
+}
+
+/// F4 guard (VD11's case): the declared `TOOLS_IMAGE` and `b` read `IMG`
+/// whole, so the script's `$IMG` reads the value the group pins: waived,
+/// pinned with `app:1.0`'s digest.
+#[tokio::test]
+async fn f4_image_path_use_reading_whole_still_pins() {
+    let fakes = start_fakes().await;
+    let text = "variables:\n  IMG: reg.example.com/app:1.0\n  TOOLS_IMAGE: $IMG\na:\n  script: [docker pull $IMG]\nb:\n  image: $IMG\n";
+    let sel = sel_paths(&["variables.TOOLS_IMAGE"]);
+    let (report, texts) = run_sel(&fakes, "f4-whole", &[(CI, text)], false, true, &sel).await;
+    let want = format!("reg.example.com/app:1.0@{}", digest("app:1.0"));
+    assert_eq!(
+        texts[0],
+        text.replace("reg.example.com/app:1.0", &want),
+        "{report:?}"
+    );
+    assert_eq!(states(&report), [(CI, 2, Status::Pinned)], "{report:?}");
+}
+
 /// A plugin without a project model; it finds nothing (M1's other plugin).
 struct Other;
 
