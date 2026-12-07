@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use pin_core::origin::{Composed, DefId, Definition, FileId, Leaf, Occurrence, Site, Use};
+use pin_core::plugin::ImagePaths;
 
 use super::entries::{EntryUse, entry_uses};
 use super::load::FileModel;
@@ -18,7 +19,7 @@ use super::{Built, Target, budget};
 use crate::vars::{Binding, Defs, Scope, Tok, lex};
 use pin_core::share::{TEXT_MAX, clip};
 use pin_core::text::LineIndex;
-use pin_core::yaml::Tree;
+use pin_core::yaml::{PathSeg, Tree};
 
 /// Where a trigger job's `trigger:` leads (§F.9, D365, D371): the child
 /// pipeline read, a child that cannot be read and why, or a downstream
@@ -730,6 +731,7 @@ pub(super) fn scan(
     built: &Built,
     uses: &[Use<Target>],
     explicit: &BTreeSet<(FileId, usize)>,
+    paths: &ImagePaths,
     scope: &mut dyn FnMut(Option<&str>) -> Rc<Scope>,
     defs: &Defs,
     out: &mut Scan,
@@ -759,6 +761,7 @@ pub(super) fn scan(
             }
         };
     }
+    path_reads(&built.cfg, paths, &built.reached, out);
     let global = scope(None, out);
     for (key, value) in built.cfg.iter().filter(|(k, v)| read_at_top(k, v)) {
         let names = lists.names(value, Pos::Plain, out);
@@ -1391,6 +1394,52 @@ fn read_at_top(key: &str, value: &Value) -> bool {
     }
 }
 
+/// F3 (X1 lane, D385): a `$`-free scalar an alias or `!reference` puts at a
+/// configured `image-paths` position under `variables:` (global, or of a
+/// top-level key) is read as an image, as at `image:` (checkpoint 2b H1,
+/// `Lists::names`), though the scan lists no `variables:` (they define): an
+/// occurrence of the definitions whose value it is (settled with D384's site
+/// reads). One step per variable; none without `image-paths`.
+fn path_reads(cfg: &Map, paths: &ImagePaths, reached: &HashSet<(FileId, usize)>, out: &mut Scan) {
+    if paths.is_empty() {
+        return;
+    }
+    let of_keys = cfg.iter().filter(|(k, _)| *k != "variables");
+    let of_keys = of_keys.filter_map(|(k, v)| match v {
+        Value::Map(m) => Some((Some(k), m.get("variables")?)),
+        _ => None,
+    });
+    let blocks = cfg.get("variables").map(|v| (None, v)).into_iter();
+    let key = |k: &str| PathSeg::Key(k.to_string());
+    for (top, vars) in blocks.chain(of_keys) {
+        let Value::Map(vars) = vars else { continue };
+        for (name, v) in vars.iter() {
+            if !out.tick() {
+                return;
+            }
+            let mut path: Vec<PathSeg> = top.map(key).into_iter().collect();
+            path.extend([key("variables"), key(name)]);
+            // The expanded form: `NAME: {value: …, description: …}`.
+            let v = match v {
+                Value::Map(m) => {
+                    path.push(key("value"));
+                    m.get("value")
+                }
+                v => Some(v),
+            };
+            let Some(Value::Scalar(s)) = v else { continue };
+            if s.value.contains('$') || !paths.matches(&path) {
+                continue;
+            }
+            if s.aliased {
+                out.reach(&s.site, "read through an alias");
+            } else if reached.contains(&(s.site.file, s.site.span.start)) {
+                out.reach(&s.site, "read through !reference");
+            }
+        }
+    }
+}
+
 /// The position of a top-level key of a job: `image` and `services` hold the
 /// targets, unless the job triggers (it has none, `uses::job_targets`).
 fn job_pos(trigger: bool, key: &str) -> Pos {
@@ -1411,7 +1460,6 @@ mod tests {
     use crate::pipeline::{Inputs, MAIN, RootKind, Scopes, build, uses_of};
     use pin_core::files::MemFiles;
     use pin_core::origin::Project;
-    use pin_core::plugin::ImagePaths;
     use std::collections::BTreeMap;
 
     /// One pipeline built from `.gitlab-ci.yml`, with the scopes `uses_of` kept
@@ -1419,6 +1467,7 @@ mod tests {
     struct Setup {
         built: Built,
         explicit: BTreeSet<(FileId, usize)>,
+        paths: ImagePaths,
         defs: Defs,
         global: Rc<Scope>,
         jobs: BTreeMap<String, Rc<Scope>>,
@@ -1460,6 +1509,7 @@ mod tests {
         Setup {
             built,
             explicit,
+            paths: inputs.image_paths,
             defs,
             global,
             jobs,
@@ -1478,6 +1528,7 @@ mod tests {
                 &self.built,
                 uses,
                 &self.explicit,
+                &self.paths,
                 &mut scope,
                 &self.defs,
                 out,
@@ -2068,5 +2119,35 @@ mod tests {
         // guard: with a `$` the alias is a use (its own reads), no occurrence.
         let used = ".x:\n  img: &i $REG/app:1.0\nvariables:\n  IMG: *i\na:\n  image: *i\n";
         assert_eq!(settled(used), []);
+    }
+
+    /// F3 (X1 lane, image-paths alias): a literal an alias or `!reference`
+    /// puts at a configured `image-paths` position under `variables:` (which
+    /// the scan does not list) is read as an image: an occurrence of each
+    /// definition whose value it is, as at `image:` (H1 above).
+    #[test]
+    fn occ_alias_literal_at_image_path() {
+        let settled = |text: &str, paths: &[&str]| {
+            let s = setup_with(text, paths);
+            let mut out = Scan::default();
+            s.scan(&mut out);
+            out.settle(&s.defs);
+            rows(s, &out)
+        };
+        let both = |what: &str| [row("IMG", 1, 1, what), row("TOOLS_IMAGE", 1, 1, what)];
+        let tools = ["variables.TOOLS_IMAGE"];
+        let alias =
+            ".x:\n  img: &i reg.example.com/app:1.0\nvariables:\n  TOOLS_IMAGE: *i\n  IMG: *i\n";
+        assert_eq!(settled(alias, &tools), both("read through an alias"));
+        let reference = ".x:\n  img: reg.example.com/app:1.0\nvariables:\n  TOOLS_IMAGE: !reference [.x, img]\n  IMG: !reference [.x, img]\n";
+        assert_eq!(settled(reference, &tools), both("read through !reference"));
+        // A job's variable, in the expanded form.
+        let job = ".x:\n  img: &i reg.example.com/app:1.0\nvariables:\n  IMG: *i\nj:\n  variables:\n    TOOLS_IMAGE: {value: *i}\n  script: [x]\n";
+        let expanded = ["*.variables.TOOLS_IMAGE.value"];
+        assert_eq!(settled(job, &expanded), both("read through an alias"),);
+        // guards: an undeclared variable reads nothing; a `$` is a use.
+        assert_eq!(settled(alias, &[]), []);
+        let used = ".x:\n  img: &i $REG/app:1.0\nvariables:\n  TOOLS_IMAGE: *i\n  IMG: *i\n";
+        assert_eq!(settled(used, &tools), []);
     }
 }

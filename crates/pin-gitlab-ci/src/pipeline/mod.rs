@@ -426,7 +426,8 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
             };
             let child =
                 |job: &Map, sc: &Scope| trigger_child(job, sc, &defs, &inputs.computed, files);
-            occur::scan(&built, new, &explicit, &mut scope, &defs, &mut scan);
+            let paths = &inputs.image_paths;
+            occur::scan(&built, new, &explicit, paths, &mut scope, &defs, &mut scan);
             occur::forwarding(&built, &mut scope, &child, &mut scan);
         }
     }

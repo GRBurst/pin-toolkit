@@ -13,8 +13,8 @@ use pin_core::files::{MemFiles, ProjectFile};
 use pin_core::oci::{ImageRef, RegistryClient};
 use pin_core::origin::Project;
 use pin_core::plugin::{
-    DynPlugin, Finding, KindSet, KindSpec, Plugin, PluginMeta, ProjectEnv, ProjectFiles,
-    RefPatterns, ScanError, Selection, Source,
+    DynPlugin, Finding, ImagePaths, KindSet, KindSpec, Plugin, PluginMeta, ProjectEnv,
+    ProjectFiles, RefPatterns, ScanError, Selection, Source,
 };
 use pin_core::report::{Report, Row, Status};
 use pin_core::run::{
@@ -520,6 +520,59 @@ async fn h1b_anchored_literal_kind_off_not_written() {
 async fn h1b_reference_literal_ignored_not_written() {
     let sel = sel_with(None, &["reg.example.com/app:*"]);
     group_refused("h1b-ref", H1B_REFERENCE, &sel, 2).await;
+}
+
+/// F3 (X1 lane, image-paths alias): `variables.TOOLS_IMAGE` is a configured
+/// image path that reads the anchored literal through an alias (no `$`: no
+/// use, no per-file target). `IMG` reads it too, and `b` composes `IMG` into
+/// another artifact: the group must not write the mirror's digest where
+/// `TOOLS_IMAGE` reads `reg.example.com/app:1.0`.
+const F3_ALIAS: &str = ".x:\n  img: &i reg.example.com/app:1.0\nvariables:\n  TOOLS_IMAGE: *i\n  IMG: *i\nb:\n  image: other.example.com/mirror/$IMG\n";
+/// F3 with both variables reading `.x.img` through `!reference`.
+const F3_REFERENCE: &str = ".x:\n  img: reg.example.com/app:1.0\nvariables:\n  TOOLS_IMAGE: !reference [.x, img]\n  IMG: !reference [.x, img]\nb:\n  image: other.example.com/mirror/$IMG\n";
+
+/// [`sel_with`] plus the `image-paths` entry `variables.TOOLS_IMAGE`.
+fn sel_tools(ignore: &[&str]) -> Selection {
+    let mut sel = sel_with(None, ignore);
+    sel.image_paths = ImagePaths::parse_all(["variables.TOOLS_IMAGE"]).unwrap();
+    sel
+}
+
+/// F3: the image path's alias read is an occurrence of `IMG`: refused.
+#[tokio::test]
+async fn f3_image_path_alias_reader_of_prefixed_use() {
+    group_refused("f3-alias", F3_ALIAS, &sel_tools(&[]), 2).await;
+}
+
+/// F3: the same through `!reference`.
+#[tokio::test]
+async fn f3_image_path_reference_reader_of_prefixed_use() {
+    group_refused("f3-ref", F3_REFERENCE, &sel_tools(&[]), 2).await;
+}
+
+/// F3: `ignore` filters no per-file target there (there is none), so no
+/// reserved site stops the group; the read still does.
+#[tokio::test]
+async fn f3_image_path_alias_reader_ignored() {
+    let sel = sel_tools(&["reg.example.com/app:*"]);
+    group_refused("f3-ignore", F3_ALIAS, &sel, 2).await;
+}
+
+/// F3 guard: a literal at the image path is its own per-file target, not an
+/// alias read: one edit, pinned with its own digest (T43 N1).
+#[tokio::test]
+async fn f3_image_path_literal_keeps_its_pin() {
+    let fakes = start_fakes().await;
+    let text = "variables:\n  TOOLS_IMAGE: reg.example.com/app:1.0\na:\n  image: $TOOLS_IMAGE\n";
+    let sel = sel_tools(&[]);
+    let (report, texts) = run_sel(&fakes, "f3-literal", &[(CI, text)], false, true, &sel).await;
+    let want = format!("reg.example.com/app:1.0@{}", digest("app:1.0"));
+    assert_eq!(
+        texts[0],
+        text.replace("reg.example.com/app:1.0", &want),
+        "{report:?}"
+    );
+    assert_eq!(states(&report), [(CI, 2, Status::Pinned)], "{report:?}");
 }
 
 /// A plugin without a project model; it finds nothing (M1's other plugin).
