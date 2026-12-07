@@ -794,3 +794,216 @@ async fn l10_context_file_registry_one_request() {
     assert_eq!(ran.after["vars.yml"], context);
     assert_eq!(ran.asked, [PROJECT], "one request");
 }
+
+// ---- orphans (S51, row 72) ----
+
+const ORPHAN_NOTE: &str = "pin-toolkit: summary: note: 1 variable pinned in files no pipeline \
+     here includes; other projects that include them are not checked";
+const GO_DEF: &str = "variables:\n  GO_IMAGE: ghcr.io/teamc/golang:1.26\ngo:\n  image: $GO_IMAGE\n";
+
+/// A scratch repo whose only run file is the template `templates/go.yml`
+/// that no pipeline includes (named on the command line: its name matches
+/// no gitlab-ci glob).
+fn orphan_template(extra: &[&'static str]) -> Case<'static> {
+    Case {
+        files: vec![("templates/go.yml", GO_DEF)],
+        args: ["gitlab-ci", "templates/go.yml"]
+            .iter()
+            .chain(extra)
+            .copied()
+            .collect(),
+        ..Case::default()
+    }
+}
+
+/// S51 (VD61, row 72): an orphan template defines `GO_IMAGE` for its own
+/// job: the definition is pinned, and the end-of-run block holds the note
+/// naming the file and line, also when nothing else is summarised.
+#[tokio::test]
+async fn s51_orphan_note() {
+    let ran = go(&orphan_template(&[]), &harness().await).await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    let d = digest("teamc/golang:1.26");
+    let want = format!(
+        "templates/go.yml:2  gitlab-ci:image  pinned  ghcr.io/teamc/golang:1.26 -> \
+         ghcr.io/teamc/golang:1.26@{d}  # ghcr.io/teamc/golang:1.26  \
+         ($GO_IMAGE used at templates/go.yml:4)"
+    );
+    assert_eq!(rows(&ran.out), [want.as_str()], "{}", ran.out.stdout);
+    let pinned = GO_DEF.replace("1.26\n", &format!("1.26@{d}\n"));
+    assert_eq!(ran.after["templates/go.yml"], pinned);
+    let block = format!(
+        "pin-toolkit: summary: 0 skipped, 0 unresolved, 0 warnings\n{ORPHAN_NOTE}: \
+         templates/go.yml:2\n"
+    );
+    assert_eq!(ran.out.stderr, block);
+}
+
+/// S51: `variable` for 1 and `variables` for more, sites sorted.
+#[tokio::test]
+async fn s51_orphan_note_counts_variables() {
+    let node = "variables:\n  NODE_IMAGE: ghcr.io/teamc/node:20\nnode:\n  image: $NODE_IMAGE\n";
+    let files = vec![
+        ("templates/go.gitlab-ci.yml", GO_DEF),
+        ("templates/node.gitlab-ci.yml", node),
+    ];
+    let ran = go(
+        &Case {
+            files,
+            ..Case::default()
+        },
+        &harness().await,
+    )
+    .await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    let note = ran.out.stderr.lines().last().unwrap_or_default();
+    let want = "pin-toolkit: summary: note: 2 variables pinned in files no pipeline here includes; \
+                other projects that include them are not checked: \
+                templates/go.gitlab-ci.yml:2, templates/node.gitlab-ci.yml:2";
+    assert_eq!(note, want, "{}", ran.out.stderr);
+}
+
+/// S51: `--no-summary` and `-q` print no note; the JSON report has no
+/// orphan key and the note is no warning.
+#[tokio::test]
+async fn s51_orphan_note_switches_and_json() {
+    let f = harness().await;
+    for switch in ["--no-summary", "-q"] {
+        let ran = go(&orphan_template(&[switch]), &f).await;
+        assert_eq!(ran.out.code, 0, "{switch}: {}", ran.out.stderr);
+        assert_eq!(ran.out.stderr, "", "{switch}");
+        assert!(
+            ran.after["templates/go.yml"].contains("@sha256:"),
+            "{switch}: pinned"
+        );
+    }
+    let ran = go(&orphan_template(&["--json"]), &f).await;
+    let v: serde_json::Value = serde_json::from_str(&ran.out.stdout).expect(&ran.out.stdout);
+    let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    let want = [
+        "follow_ups",
+        "plugins",
+        "projects",
+        "results",
+        "schema_version",
+        "summary",
+        "warnings",
+    ];
+    assert_eq!(keys, want);
+    assert_eq!(v["warnings"], serde_json::json!([]));
+    assert!(ran.out.stderr.contains(ORPHAN_NOTE), "{}", ran.out.stderr);
+}
+
+// ---- strict-resolution at the binary (D348, D349) ----
+
+/// An include glob that matches nothing, and a variable that needs the
+/// pipeline's includes to resolve.
+const GLOB_CI: &str = "variables:\n  GO_IMAGE: ghcr.io/teamc/golang:1.26\ninclude:\n  \
+                       - local: \"ci/*.yml\"\na:\n  image: $GO_IMAGE\n";
+
+fn glob_case<'a>() -> Case<'a> {
+    Case {
+        files: vec![(".gitlab-ci.yml", GLOB_CI)],
+        ..Case::default()
+    }
+}
+
+const BLOCKED: &str = ".gitlab-ci.yml:6  gitlab-ci:image  skipped (include ci/*.yml cannot be \
+     followed (no file matches))  $GO_IMAGE -> -  # $GO_IMAGE";
+
+fn resolved_row() -> String {
+    format!(
+        ".gitlab-ci.yml:2  gitlab-ci:image  pinned  ghcr.io/teamc/golang:1.26 -> \
+         ghcr.io/teamc/golang:1.26@{}  # ghcr.io/teamc/golang:1.26  \
+         ($GO_IMAGE used at .gitlab-ci.yml:6)",
+        digest("teamc/golang:1.26")
+    )
+}
+
+/// D348: strict by default: an include glob that matches nothing blocks the
+/// pipeline's variable uses (GitLab would include nothing; the tool cannot
+/// tell a typo from that), so the use is skipped and nothing is written.
+#[tokio::test]
+async fn strict_resolution_default_blocks_no_match_glob() {
+    let ran = go(&glob_case(), &harness().await).await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    assert_eq!(rows(&ran.out), [BLOCKED], "{}", ran.out.stdout);
+    assert_eq!(ran.after[".gitlab-ci.yml"], GLOB_CI);
+    assert_eq!(support::no_summary(&ran.out.stderr), "");
+}
+
+/// D348: `--no-strict-resolution`, `PIN_TOOLKIT_STRICT_RESOLUTION=false` and
+/// the repository's plugin key or global key resolve; each weakening is
+/// named by one warning, and a repository's (B.T21b) names the file.
+#[tokio::test]
+async fn strict_resolution_off_resolves_with_one_warning() {
+    let f = harness().await;
+    let repo = "pin-toolkit: warning: .pin-toolkit.toml: strict-resolution = false (repository \
+                config): an include glob that matches nothing includes nothing\n";
+    let guard = "weakens strict-resolution below the defaults and config files\n";
+    let cases: [(&str, Case, String); 4] = [
+        (
+            "flag",
+            Case {
+                args: vec!["--no-strict-resolution"],
+                ..glob_case()
+            },
+            format!("pin-toolkit: warning: --no-strict-resolution {guard}"),
+        ),
+        (
+            "env",
+            Case {
+                vars: vec![("PIN_TOOLKIT_STRICT_RESOLUTION", "false")],
+                ..glob_case()
+            },
+            format!("pin-toolkit: warning: PIN_TOOLKIT_STRICT_RESOLUTION {guard}"),
+        ),
+        (
+            "repo plugin key",
+            Case {
+                repo_config: Some("[plugins.gitlab-ci]\nstrict-resolution = false\n"),
+                ..glob_case()
+            },
+            repo.to_string(),
+        ),
+        (
+            "repo global key",
+            Case {
+                repo_config: Some("strict-resolution = false\n"),
+                ..glob_case()
+            },
+            repo.to_string(),
+        ),
+    ];
+    for (name, case, warning) in cases {
+        let ran = go(&case, &f).await;
+        assert_eq!(ran.out.code, 0, "{name}: {}", ran.out.stderr);
+        assert_eq!(
+            rows(&ran.out),
+            [resolved_row()],
+            "{name}: {}",
+            ran.out.stdout
+        );
+        let pinned = GLOB_CI.replace("1.26\n", &format!("1.26@{}\n", digest("teamc/golang:1.26")));
+        assert_eq!(ran.after[".gitlab-ci.yml"], pinned, "{name}");
+        assert_eq!(support::no_summary(&ran.out.stderr), warning, "{name}");
+    }
+}
+
+/// D349: the highest layer of `strict-resolution` and the plugin key
+/// decides: the CLI's `--strict-resolution` beats the repository's plugin
+/// key `false`, so the glob blocks again, and the repository is not the
+/// one that chose, so no lenient warning.
+#[tokio::test]
+async fn strict_resolution_cli_beats_repo_plugin_key() {
+    let case = Case {
+        repo_config: Some("[plugins.gitlab-ci]\nstrict-resolution = false\n"),
+        args: vec!["--strict-resolution"],
+        ..glob_case()
+    };
+    let ran = go(&case, &harness().await).await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    assert_eq!(rows(&ran.out), [BLOCKED], "{}", ran.out.stdout);
+    assert_eq!(ran.after[".gitlab-ci.yml"], GLOB_CI);
+    assert_eq!(support::no_summary(&ran.out.stderr), "");
+}
