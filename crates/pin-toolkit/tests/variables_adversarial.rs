@@ -12,6 +12,7 @@ mod common;
 mod support;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pin_core::oci::manifest_digest;
@@ -84,6 +85,18 @@ impl Respond for PerHost {
 /// `$CI_PROJECT_NAMESPACE` = `Group`), with GitLab at pin-gitlab-ci's fake (`common`: a tag-looking ref is a tag, anything
 /// else a branch; ref `r` of project `p` is at `fake_hex("p@r", 40)`).
 fn run_shape_gitlab(files: &[(&str, &str)], args: &[&str]) -> Ran {
+    run_prepped(files, args, |root| {
+        support::origin(root, "https://gitlab.com/Group/app.git");
+        let hosts = "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"gitlab.com\"]\n";
+        support::write(root, ".pin-toolkit.toml", hosts);
+    })
+}
+
+/// [`run_shape`] with the fakes of [`run_shape_gitlab`], after `prep`
+/// readies the scratch root (an origin, a config, a locked directory, a
+/// link). What `prep` returns is held over the run and dropped before the
+/// files are read back.
+fn run_prepped<T>(files: &[(&str, &str)], args: &[&str], prep: impl FnOnce(&Path) -> T) -> Ran {
     static RUNS: AtomicUsize = AtomicUsize::new(0);
     let n = RUNS.fetch_add(1, Ordering::SeqCst);
     let root = support::scratch_repo(&format!("adv-gl-{n}"));
@@ -93,9 +106,7 @@ fn run_shape_gitlab(files: &[(&str, &str)], args: &[&str]) -> Ran {
     for (f, t) in &before {
         support::write(&root, f, t);
     }
-    support::origin(&root, "https://gitlab.com/Group/app.git");
-    let hosts = "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"gitlab.com\"]\n";
-    support::write(&root, ".pin-toolkit.toml", hosts);
+    let held = prep(&root);
     let argv: Vec<&str> = std::iter::once("pin-toolkit")
         .chain(args.iter().copied())
         .collect();
@@ -122,6 +133,7 @@ fn run_shape_gitlab(files: &[(&str, &str)], args: &[&str]) -> Ran {
         };
         support::run_tuned(&root, &argv, &[], tune).await
     });
+    drop(held);
     let after = (before.keys())
         .map(|f| (f.clone(), std::fs::read_to_string(root.join(f)).unwrap()))
         .collect();
@@ -180,6 +192,9 @@ impl Ran {
             *ci = ci.replace(&line, &pinned);
         }
         let (stdout, stderr) = (&self.out.stdout, &self.out.stderr);
+        if std::env::var_os("ADV_SHOW").is_some() {
+            eprintln!("stdout:\n{stdout}\nstderr:\n{stderr}");
+        }
         assert_no_wrong_digest(&base, &self.after, &all);
         assert_eq!(self.after, expected, "stdout:\n{stdout}\nstderr:\n{stderr}");
         assert_eq!(self.out.code, code, "stdout:\n{stdout}\nstderr:\n{stderr}");
@@ -620,4 +635,140 @@ fn adv_l2_recorded_tag_at_sha_site() {
     ran.expect_full(&[], &[(CI, &text)], &[], 0, NOT_FOLLOWED);
     let why = "skipped (no editable position: the value comes from an anchor or !reference)";
     ran.row(".gitlab-ci.yml:1", &format!("gitlab-ci:component  {why}"));
+}
+
+/// The control job's row when no group can be written in the file and
+/// its use is skipped (an include that cannot be followed).
+const NOT_FOLLOWABLE: Ctl = Ctl::Row("gitlab-ci:image  skipped (include ");
+
+/// R-2 P7 (strict default): `.gitlab/ci/*.yml` (§G.1's `ci/*.yml`, moved
+/// into the run's files) is listed while `.gitlab/ci/sub/` cannot be read,
+/// so the include is not followed and `a.yml`'s `TAG` (read as `lib` by
+/// `b` and as `app` by `job`) is not written. The walk reports the
+/// directory (exit 2).
+#[test]
+fn adv_r2_incomplete_glob() {
+    let main = "include: '.gitlab/ci/*.yml'\nb:\n  image: reg.example.com/lib:$TAG\n";
+    let a = "variables:\n  TAG: \"1.0\"\njob:\n  image: reg.example.com/app:$TAG\n";
+    let sub = "c:\n  script:\n    - x\n";
+    let (fa, fc) = (".gitlab/ci/a.yml", ".gitlab/ci/sub/c.yml");
+    let mut locked = true;
+    let ran = run_prepped(&[(CI, main), (fa, a), (fc, sub)], GL, |root| {
+        let guard = support::lock(&root.join(".gitlab/ci/sub"));
+        locked = guard.is_some();
+        guard
+    });
+    if !locked {
+        return;
+    }
+    let readers: &[(&str, usize, &[&str])] = &[(fa, 2, &[LIB, APP])];
+    ran.expect_full(&[], &[(CI, main)], readers, 2, NOT_FOLLOWABLE);
+    let why = "skipped (include .gitlab/ci/*.yml cannot be followed (the repository listing is incomplete))";
+    ran.row(".gitlab-ci.yml:3", &format!("gitlab-ci:image  {why}"));
+}
+
+/// D348 at the binary: a glob that matches nothing is an include that
+/// cannot be followed by default; with `--no-strict-resolution` it
+/// includes nothing (as GitLab) and `TAG` resolves.
+#[test]
+fn adv_r2_lenient_no_match() {
+    let main =
+        "include: 'ci/*.yml'\nvariables:\n  TAG: \"1.0\"\na:\n  image: reg.example.com/app:$TAG\n";
+    let ran = run_shape(&[(CI, main)], GL);
+    ran.expect_full(&[], &[(CI, main)], &[(CI, 3, &[APP])], 0, NOT_FOLLOWABLE);
+    let why = "skipped (include ci/*.yml cannot be followed (no file matches))";
+    ran.row(".gitlab-ci.yml:5", &format!("gitlab-ci:image  {why}"));
+    let ran = run_shape(&[(CI, main)], &["--no-strict-resolution", "gitlab-ci"]);
+    let want = main.replace("\"1.0\"", &format!("\"1.0@{}\"", digest_of(APP)));
+    ran.expect(&[(CI, &want)], &[(CI, 3, &[APP])], 0);
+}
+
+/// R-4 P6 (D384), both root orders: `f.yml`'s `TAG` is a definition only
+/// in the pipeline without `g.yml` (read as `app` by `a`), and `*t` copies
+/// it into `b`'s matrix in the other (`lib:1.0`); nothing is written there.
+#[test]
+fn adv_r4_alias_read_in_earlier_pipeline() {
+    let f = "variables:\n  TAG: &t \"1.0\"\nb:\n  parallel:\n    matrix:\n      - VER: [*t]\n  image: reg.example.com/lib:$VER\n";
+    let g = "variables:\n  TAG: \"2.0\"\n";
+    let main = "include:\n  - local: .gitlab/ci/f.yml\n  - local: .gitlab/ci/g.yml\n";
+    let other = "include:\n  - local: .gitlab/ci/f.yml\na:\n  image: reg.example.com/app:$TAG\nb:\n  parallel:\n    matrix:\n      - VER: [\"2\"]\n";
+    let (ff, fg, lib2) = (
+        ".gitlab/ci/f.yml",
+        ".gitlab/ci/g.yml",
+        "reg.example.com/lib:2",
+    );
+    for (first, second) in [(main, other), (other, main)] {
+        let files = [(CI, first), ("o.gitlab-ci.yml", second), (ff, f), (fg, g)];
+        let ran = run_shape(&files, GL);
+        let o = if first == main { "o.gitlab-ci.yml" } else { CI };
+        let readers: &[(&str, usize, &[&str])] = &[(ff, 2, &[APP, LIB]), (o, 8, &[lib2])];
+        ran.expect(&[(CI, first)], readers, 0);
+        let why = "skipped ($TAG is also used at .gitlab/ci/f.yml:2 (";
+        ran.row(".gitlab/ci/f.yml:2", &format!("gitlab-ci:image  {why}"));
+    }
+}
+
+/// Two pipelines (`.gitlab-ci.yml`, the orphan root `p2.gitlab-ci.yml`)
+/// share `base.yml`'s `TAG`: pinned once when both read `app:1.0`,
+/// unresolved (different artifacts) when the second reads `lib:1.0`.
+#[test]
+fn adv_orphan_shared_include() {
+    let base = "variables:\n  TAG: \"1.0\"\n";
+    let inc = "include:\n  - local: .gitlab/ci/base.yml\n";
+    let main = format!("{inc}a:\n  image: reg.example.com/app:$TAG\n");
+    let fb = ".gitlab/ci/base.yml";
+    for (img, readers) in [(APP, &[APP][..]), (LIB, &[APP, LIB][..])] {
+        let p2 = format!("{inc}b:\n  image: {}$TAG\n", img.trim_end_matches("1.0"));
+        let files = [(CI, main.as_str()), ("p2.gitlab-ci.yml", &p2), (fb, base)];
+        let ran = run_shape(&files, GL);
+        let want = match readers.len() {
+            1 => base.replace("\"1.0\"", &format!("\"1.0@{}\"", digest_of(APP))),
+            _ => base.to_string(),
+        };
+        let code = u8::from(readers.len() > 1);
+        ran.expect(&[(CI, &main), (fb, &want)], &[(fb, 2, readers)], code);
+        if code == 1 {
+            let why = "unresolved ($TAG is used for different artifacts: reg.example.com/app:$TAG (.gitlab-ci.yml:4), reg.example.com/lib:$TAG (p2.gitlab-ci.yml:4))";
+            ran.row(".gitlab/ci/base.yml:2", &format!("gitlab-ci:image  {why}"));
+        }
+    }
+}
+
+/// Row 44 (§G.1 Trigger): the parent's `TAG` is forwarded to the child
+/// pipeline, which reads it as `lib`; nothing is written, the parent's row
+/// names the trigger and the child's says it is forwarded.
+#[test]
+fn adv_trigger_forwarding() {
+    let main = "variables:\n  TAG: \"1.0\"\ndeploy:\n  trigger:\n    include: .gitlab/ci/child.yml\n    forward:\n      yaml_variables: true\nbuild:\n  image: reg.example.com/app:$TAG\n";
+    let child = "job:\n  image: reg.example.com/lib:$TAG\n";
+    let fc = ".gitlab/ci/child.yml";
+    let ran = run_shape(&[(CI, main), (fc, child)], GL);
+    ran.expect(&[(CI, main)], &[(CI, 2, &[APP, LIB])], 0);
+    let why = "skipped ($TAG is also used at .gitlab-ci.yml:5 (forwarded to child pipeline .gitlab/ci/child.yml))";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+    let why = "skipped ($TAG is forwarded from the parent pipeline (not modelled))";
+    ran.row(".gitlab/ci/child.yml:2", &format!("gitlab-ci:image  {why}"));
+}
+
+/// A.T12 R-6 (D382): `.gitlab/ci/.gitignore` is a link to a file listing
+/// `over.yml`. The link is not read (one decision-7 warning), so the glob
+/// includes `over.yml` as GitLab does and `TAG` is `2.0`: never written at
+/// `a.yml` with `1.0`'s digest.
+#[test]
+fn adv_r6_unsafe_gitignore_glob() {
+    let main = "include:\n  - local: '.gitlab/ci/*.yml'\na:\n  image: reg.example.com/app:$TAG\n";
+    let a = "variables:\n  TAG: \"1.0\"\n";
+    let over = "variables:\n  TAG: \"2.0\"\n";
+    let (fa, fo) = (".gitlab/ci/a.yml", ".gitlab/ci/over.yml");
+    let ran = run_prepped(&[(CI, main), (fa, a), (fo, over)], GL, |root| {
+        support::write(root, "pats", "over.yml\n");
+        let link = root.join(".gitlab/ci/.gitignore");
+        std::os::unix::fs::symlink(root.join("pats"), link).unwrap();
+    });
+    let app2 = "reg.example.com/app:2.0";
+    let want = over.replace("\"2.0\"", &format!("\"2.0@{}\"", digest_of(app2)));
+    ran.expect(&[(CI, main), (fo, &want)], &[(fo, 2, &[app2])], 0);
+    let warning = ".gitlab/ci/.gitignore: ignore file not read (a symbolic link)";
+    let stderr = &ran.out.stderr;
+    assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
 }
