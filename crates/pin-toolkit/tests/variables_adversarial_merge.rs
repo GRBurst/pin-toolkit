@@ -90,11 +90,43 @@ impl Run {
     /// `assert_no_wrong_digest` with `readers` plus the control's line;
     /// (3) the exit code; and the control's row `pinned`.
     fn check(&self, code: u8, edits: &[(&str, &str, &str)], readers: &[(&str, usize, &[&str])]) {
-        let report = self.report();
-        let mut want = self.before.clone();
         let ctl = format!("CTL_IMAGE: {CTL_REF}");
         let pinned = format!("{ctl}@{}", digest_of(CTL_REF));
-        want.insert(MAIN.to_string(), self.before[MAIN].replace(&ctl, &pinned));
+        let mut all = vec![(MAIN, &ctl[..], &pinned[..])];
+        all.extend_from_slice(edits);
+        self.check_files(code, &all, readers);
+        let row = format!("{MAIN}:{}  gitlab-ci:image  pinned  ", self.ctl_line());
+        let report = self.report();
+        assert!(self.rows().iter().any(|r| r.starts_with(&row)), "{report}");
+    }
+
+    /// [`Run::check`] for a shape where no group can be written (every use
+    /// fails): `edits` only (literal pins), and the control's row, at its
+    /// use, is exactly `skipped (<reason>)`, a text only the pass gives it.
+    fn check_blocked(
+        &self,
+        code: u8,
+        edits: &[(&str, &str, &str)],
+        readers: &[(&str, usize, &[&str])],
+        reason: &str,
+    ) {
+        self.check_files(code, edits, readers);
+        let line = self.ctl_line() + 1; // a failed use's row is at the use
+        let row = format!(
+            "{MAIN}:{line}  gitlab-ci:image  skipped ({reason})  $CTL_IMAGE -> -  # $CTL_IMAGE"
+        );
+        let report = self.report();
+        assert!(self.rows().contains(&&row[..]), "{row}\n{report}");
+    }
+
+    fn check_files(
+        &self,
+        code: u8,
+        edits: &[(&str, &str, &str)],
+        readers: &[(&str, usize, &[&str])],
+    ) {
+        let report = self.report();
+        let mut want = self.before.clone();
         for &(file, old, new) in edits {
             let text = &want[file];
             assert_eq!(text.matches(old).count(), 1, "{file}: {old:?} not unique");
@@ -104,14 +136,11 @@ impl Run {
         for (file, text) in &want {
             assert_eq!(&self.after[file], text, "{file}\n{report}");
         }
-        let line = self.ctl_line();
         let ctl_reader: &[&str] = &[CTL_REF];
-        let mut all = vec![(MAIN, line, ctl_reader)];
+        let mut all = vec![(MAIN, self.ctl_line(), ctl_reader)];
         all.extend_from_slice(readers);
         assert_no_wrong_digest(&self.before, &self.after, &all);
         assert_eq!(self.out.code, code, "{report}");
-        let row = format!("{MAIN}:{line}  gitlab-ci:image  pinned  ");
-        assert!(self.rows().iter().any(|r| r.starts_with(&row)), "{report}");
     }
 
     /// The report rows of gitlab-ci.
@@ -244,4 +273,96 @@ fn adv_m1_conditional_include_shadow() {
     );
     let why = "$TAG is overridden by a conditionally included file (over.yml)";
     r.assert_row("base.yml:2", "skipped", why);
+}
+
+// ---------------------------------------------------------------- T24b
+
+const APP2: &str = "reg.example.com/app:2.0";
+
+/// T45 R-1: a replaced `extends` or `!reference` hides what it reads, so
+/// every use of the pipeline fails (the control's too).
+const GATED: &str = "a conditionally included file (over.yml) replaces an extends or !reference";
+const LIB2: &str = "reg.example.com/lib:2.0";
+
+/// R-1 P1 (review-t45): `over.yml` replaces `.tpl`'s image `lib:$TAG` by
+/// `app:$TAG`; `job` extends `.tpl` with its own `TAG`, so unmatched it
+/// pulls `lib:2.0`, matched `app:2.0`. (`other` reads an undefined `TAG`.)
+#[test]
+fn adv_r1_conditional_template_override() {
+    let main = format!(
+        "{R3_INCLUDE}other:\n  image: reg.example.com/app:$TAG\n\
+         job:\n  extends: .tpl\n  variables:\n    TAG: \"2.0\"\n"
+    );
+    let base = ".tpl:\n  image: reg.example.com/lib:$TAG\n";
+    let over = ".tpl:\n  image: reg.example.com/app:$TAG\n";
+    let r = run(&[(MAIN, &main), ("base.yml", base), ("over.yml", over)]);
+    let tag: &[&str] = &[APP2, LIB2];
+    r.check(0, &[], &[(MAIN, 11, tag)]);
+    r.assert_not_pinned(".gitlab-ci.yml:11");
+}
+
+/// R-1 P2 (review-t45 l.86): `over.yml` replaces the `default:`
+/// `before_script` `[echo $TAG]`; unmatched, it reads `job`'s own `TAG`,
+/// which `job`'s image reads as `app:2.0`.
+#[test]
+fn adv_r1_default_before_script() {
+    let main = format!(
+        "{R3_INCLUDE}job:\n  variables:\n    TAG: \"2.0\"\n  image: reg.example.com/app:$TAG\n"
+    );
+    let base = "default:\n  before_script:\n    - echo $TAG\n";
+    let over = "default:\n  before_script:\n    - echo hi\n";
+    let r = run(&[(MAIN, &main), ("base.yml", base), ("over.yml", over)]);
+    let tag: &[&str] = &[APP2, SCRIPT];
+    r.check(0, &[], &[(MAIN, 8, tag)]);
+    r.assert_not_pinned(".gitlab-ci.yml:8");
+}
+
+/// R-1 P3 (review-t45 l.87): `over.yml` replaces `b`'s
+/// `script: !reference [.s, script]`; unmatched, `b` runs `.s`'s
+/// `echo $TAG`, which reads the global `TAG` that `a` reads as `app`. The
+/// pipeline is gated.
+#[test]
+fn adv_r1_reference_replaced() {
+    let main =
+        format!("{R3_INCLUDE}variables:\n  TAG: \"1.0\"\na:\n  image: reg.example.com/app:$TAG\n");
+    let base = "b:\n  script: !reference [.s, script]\n.s:\n  script:\n    - echo $TAG\n";
+    let over = "b:\n  script:\n    - echo hi\n";
+    let r = run(&[(MAIN, &main), ("base.yml", base), ("over.yml", over)]);
+    let tag: &[&str] = &[APP1, SCRIPT];
+    r.check_blocked(0, &[], &[(MAIN, 7, tag)], GATED);
+    r.assert_not_pinned(".gitlab-ci.yml:7");
+}
+
+/// R-1 P4 (review-t45 l.88): `over.yml` replaces `b`'s `extends: .s` by
+/// `extends: .t`; with `b`'s own `TAG`, unmatched `b` pulls `.s`'s
+/// `lib:2.0`, matched `.t`'s `app:2.0`. The pipeline is gated.
+#[test]
+fn adv_r1_extends_replaced() {
+    let main = format!("{R3_INCLUDE}b:\n  variables:\n    TAG: \"2.0\"\n");
+    let base = "b:\n  extends: .s\n.s:\n  image: reg.example.com/lib:$TAG\n\
+        .t:\n  image: reg.example.com/app:$TAG\n";
+    let over = "b:\n  extends: .t\n";
+    let r = run(&[(MAIN, &main), ("base.yml", base), ("over.yml", over)]);
+    let tag: &[&str] = &[APP2, LIB2];
+    r.check_blocked(0, &[], &[(MAIN, 8, tag)], GATED);
+    r.assert_not_pinned(".gitlab-ci.yml:8");
+    r.assert_row("base.yml:4", "skipped", GATED);
+}
+
+/// S7 through `extends`: `b` takes `TAG` from `.tpl`, which overrides the
+/// global `TAG` for `b` only. Each definition is pinned for its own reader:
+/// the global one with `app:1.0`'s digest, `.tpl`'s with `lib:2.0`'s.
+#[test]
+fn adv_extends_job_override() {
+    let main = "variables:\n  TAG: \"1.0\"\na:\n  image: reg.example.com/app:$TAG\n\
+        .tpl:\n  variables:\n    TAG: \"2.0\"\nb:\n  extends: .tpl\n  image: reg.example.com/lib:$TAG\n";
+    let r = run(&[(MAIN, main)]);
+    let global = format!("TAG: \"1.0@{}\"", digest_of(APP1));
+    let tpl = format!("TAG: \"2.0@{}\"", digest_of(LIB2));
+    let edits = [
+        (MAIN, "TAG: \"1.0\"", &global[..]),
+        (MAIN, "TAG: \"2.0\"", &tpl[..]),
+    ];
+    let (app, lib): (&[&str], &[&str]) = (&[APP1], &[LIB2]);
+    r.check(0, &edits, &[(MAIN, 2, app), (MAIN, 7, lib)]);
 }
