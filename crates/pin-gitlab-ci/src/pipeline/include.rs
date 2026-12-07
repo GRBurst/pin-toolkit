@@ -261,14 +261,14 @@ pub(crate) fn render(u: &Unfollowable, merged: &Map) -> Skip {
         Cause::Empty => "empty file".to_owned(),
         Cause::NotMapping => "not a mapping".to_owned(),
         Cause::Outside => "outside the repository".to_owned(),
-        Cause::Unknown(s) => s.text.clone(),
-        Cause::Unsupported(t) => unsupported_text(t).text,
+        Cause::Unknown(s) => s.text.to_string(),
+        Cause::Unsupported(t) => unsupported_text(t).text.into_owned(),
         Cause::Cycle => "include cycle".to_owned(),
         Cause::Budget => "more than 150 includes".to_owned(),
         Cause::NoMatch => "no file matches".to_owned(),
         Cause::Incomplete(_) => "the repository listing is incomplete".to_owned(),
         Cause::Invalid => "not a valid include entry".to_owned(),
-        Cause::Var(x) => include_var(x, merged).text,
+        Cause::Var(x) => include_var(x, merged).text.into_owned(),
     };
     Skip::new(
         ReasonClass::Follow,

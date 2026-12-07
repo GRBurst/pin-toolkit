@@ -2,6 +2,7 @@
 //! its edit site, skipped and failed rows per use site, orphans, and the
 //! order of a file's rows. Lane W.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::edit::{self, Splice};
@@ -254,11 +255,14 @@ fn skips<T>(
     table: &mut Table<'_>,
     uses: Vec<(usize, Skip)>,
 ) -> BTreeMap<FileId, Vec<Planned>> {
-    let mut seen: BTreeSet<(FileId, usize, String)> = BTreeSet::new();
+    let mut seen: BTreeSet<(FileId, usize, Cow<'static, str>)> = BTreeSet::new();
     let mut out: BTreeMap<FileId, Vec<Planned>> = BTreeMap::new();
     for (i, why) in uses {
         let u = &project.uses[i];
-        let why = Skip::new(why.class, clip(&why.text, TEXT_MAX));
+        let why = match why.text.chars().nth(TEXT_MAX) {
+            Some(_) => Skip::new(why.class, clip(&why.text, TEXT_MAX)),
+            None => why, // a fixed text stays shared (T26 N4)
+        };
         let key = (u.at.file, u.at.span.start, why.text.clone());
         if !table.in_run(u.at.file) || !seen.insert(key) {
             continue;
@@ -284,7 +288,7 @@ fn failed_uses<T>(project: &Project<T>, keep: &dyn Fn(usize) -> bool) -> Vec<(us
         super::steps::tick();
         let f = u.value.as_ref().err().filter(|_| keep(i))?;
         let text = match project.exceeded {
-            Some(c) => exceeded_reason(c).to_string(),
+            Some(c) => exceeded_reason(c).into(),
             None => f.reason.text.clone(),
         };
         Some((i, Skip::new(f.reason.class, text)))
@@ -564,7 +568,7 @@ mod tests {
         assert_eq!(file, FileId(0));
         let f = &row.finding;
         assert_eq!((f.line, f.status), (2, Status::Skipped));
-        assert_eq!(f.reason.as_deref(), Some(why.text.as_str()));
+        assert_eq!(f.reason.as_deref(), Some(&*why.text));
         assert_eq!(f.reason_class, Some(ReasonClass::Outside));
         assert_eq!((f.old.as_str(), f.new.as_deref()), ("$GO_IMAGE", None));
         assert!(f.edits.is_empty());
@@ -636,7 +640,7 @@ mod tests {
         let (_, row) = group(&p, &gp[0], Some(&blocked), &mut t).unwrap();
         let f = &row.finding;
         assert_eq!(f.status, Status::Unresolved);
-        assert_eq!(f.reason.as_deref(), Some(why.text.as_str()));
+        assert_eq!(f.reason.as_deref(), Some(&*why.text));
         assert_eq!((f.new.as_deref(), f.edits.len()), (None, 0));
         let odd = Routed {
             plan: Plan::new(Status::Pinned),
@@ -657,7 +661,7 @@ mod tests {
     /// The rows of file `id` as (0-based line, reason).
     fn reasons(rows: &BTreeMap<FileId, Vec<Planned>>, id: FileId) -> Vec<(usize, String)> {
         let rows = rows.get(&id).map(Vec::as_slice).unwrap_or_default();
-        let reason = |p: &Planned| p.finding.reason.clone().unwrap_or_default();
+        let reason = |p: &Planned| p.finding.reason.as_deref().unwrap_or_default().to_string();
         rows.iter().map(|p| (p.finding.line, reason(p))).collect()
     }
 
@@ -732,7 +736,7 @@ mod tests {
         m.use_err("image", at.clone(), "a", undefined(), &[]);
         m.use_err("image", at, "b", cycle.clone(), &[]);
         let rows = failed(&m.build(), &files);
-        let want = [(1, NOT_DEFINED.to_string()), (1, cycle.text)];
+        let want = [(1, NOT_DEFINED.to_string()), (1, cycle.text.to_string())];
         assert_eq!(reasons(&rows, FileId(0)), want);
     }
 
@@ -857,6 +861,23 @@ mod tests {
         assert!(!texts.contains(&FAKE_OVER));
     }
 
+    /// T26 N4 (V1d2b.T34): the rows of an exceeded model share their fixed
+    /// reason text instead of one copy per row (a dense run file has ~1.4 M).
+    #[test]
+    fn exceeded_rows_share_the_reason() {
+        let files = MemFiles::new().run("ci.yml", TWO);
+        let p = exceeded(
+            two_failed(&files, "ci.yml", undefined(), undefined()),
+            Exceeded::Budget,
+        );
+        let rows = failed(&p, &files);
+        assert_eq!(rows[&FileId(0)].len(), 2);
+        for r in &rows[&FileId(0)] {
+            let shared = matches!(r.finding.reason, Some(Cow::Borrowed(_)));
+            assert!(shared, "{:?}", r.finding.reason);
+        }
+    }
+
     /// Guard: with no limit hit the rows keep the plugin's reasons.
     #[test]
     fn not_exceeded_keeps_reasons() {
@@ -864,7 +885,7 @@ mod tests {
         let cycle = Skip::new(ReasonClass::UnknownValue, "variable cycle: $A -> $B -> $A");
         let p = two_failed(&files, "ci.yml", undefined(), cycle.clone());
         assert_eq!(p.exceeded, None);
-        let want = [(1, NOT_DEFINED.to_string()), (3, cycle.text)];
+        let want = [(1, NOT_DEFINED.to_string()), (3, cycle.text.to_string())];
         assert_eq!(reasons(&failed(&p, &files), FileId(0)), want);
     }
 

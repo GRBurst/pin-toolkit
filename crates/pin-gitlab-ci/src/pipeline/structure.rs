@@ -604,7 +604,7 @@ mod tests {
         ext.errors
             .iter()
             .find(|(k, _)| k == key)
-            .map(|(_, e)| e.text.as_str())
+            .map(|(_, e)| &*e.text)
     }
 
     /// `j` extends a chain of `n` hops (`n` entries with `extends`); the leaf
@@ -694,7 +694,7 @@ mod tests {
 
     fn broken_text(m: &Map, path: &[&str]) -> Option<String> {
         match at(m, path) {
-            Some(Value::Broken(s)) => Some(s.text.clone()),
+            Some(Value::Broken(s)) => Some(s.text.to_string()),
             _ => None,
         }
     }
@@ -759,7 +759,7 @@ mod tests {
         let m = cfg("z:\n  - !reference [.n1]\n  - !reference [.n2]\na: !reference [.n3]\n");
         let r = resolve_refs(&m);
         assert_eq!(
-            first_broken(&r).map(|s| s.text),
+            first_broken(&r).map(|s| s.text.into_owned()),
             Some("!reference: [.n1] not found".to_string())
         );
     }
@@ -773,12 +773,12 @@ mod tests {
         );
         let mut r = resolve_refs(&m);
         assert_eq!(
-            first_broken(&r).map(|s| s.text),
+            first_broken(&r).map(|s| s.text.into_owned()),
             Some("!reference: [.nope] not found".to_string())
         );
         apply_default(&mut r);
         assert_eq!(
-            first_broken(&r).map(|s| s.text),
+            first_broken(&r).map(|s| s.text.into_owned()),
             Some("!reference: [.missing] not found".to_string()),
             "after apply_default the walk would see the wrong failure"
         );
@@ -901,7 +901,7 @@ mod tests {
         fn go(v: &Value, seen: &mut HashSet<*const ()>, out: &mut BTreeSet<String>) {
             match v {
                 Value::Broken(s) => {
-                    out.insert(s.text.clone());
+                    out.insert(s.text.to_string());
                 }
                 Value::Map(m) if seen.insert(Rc::as_ptr(m) as *const ()) => {
                     m.iter().for_each(|(_, w)| go(w, seen, out))
@@ -925,7 +925,7 @@ mod tests {
         let r = resolve_refs(&cfg(&reference_fan_out(6)));
         assert!(broken_texts(&r).contains("!reference resolution too large"));
         assert_eq!(
-            first_broken(&r).map(|s| s.text),
+            first_broken(&r).map(|s| s.text.into_owned()),
             Some("!reference: [.n10x0] not found".to_string())
         );
     }
@@ -961,7 +961,7 @@ mod tests {
             Some("!reference: [.nope] not found".to_string())
         );
         assert_eq!(
-            first_broken(&r).map(|s| s.text),
+            first_broken(&r).map(|s| s.text.into_owned()),
             Some("!reference: [.nope] not found".to_string())
         );
     }

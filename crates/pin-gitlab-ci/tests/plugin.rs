@@ -932,7 +932,7 @@ async fn default_git_exact_blocks() {
         let f = resolve_one(&component_ctx(&fakes), &text).await;
         assert_eq!(f.status, Status::Unresolved, "{text:?}");
         assert_eq!(
-            f.reason,
+            f.reason.as_deref().map(str::to_string),
             Some(format!(
                 "{} — possible supply-chain attack; verify it, then re-run with --accept-moved",
                 moved_head("g%2Fp", v)
@@ -972,7 +972,7 @@ async fn default_git_floating_is_quiet() {
         assert_eq!(f.new.as_deref(), Some(new.as_str()), "{text:?}");
         assert_eq!(f.notice, Notice::Quiet, "{text:?}");
         assert_eq!(
-            f.reason,
+            f.reason.as_deref().map(str::to_string),
             Some(format!(
                 "{}; re-pinned (moved-tags.floating = quiet)",
                 moved_head("g%2Fp", "main")
@@ -996,7 +996,7 @@ async fn git_floating_version_tag_is_quiet() {
     );
     assert_eq!(f.notice, Notice::Quiet);
     assert_eq!(
-        f.reason,
+        f.reason.as_deref().map(str::to_string),
         Some(format!(
             "{}; re-pinned (moved-tags.floating = quiet)",
             moved_head("g%2Fp", "v1")
@@ -1040,7 +1040,7 @@ async fn git_rule_and_accept() {
     assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
     assert_eq!(f.notice, Notice::Warn);
     assert_eq!(
-        f.reason,
+        f.reason.as_deref().map(str::to_string),
         Some(format!(
             "{}; re-pinned (moved-tags.rules[0])",
             moved_head("g%2Fp", "v1.2.3")
@@ -1050,7 +1050,7 @@ async fn git_rule_and_accept() {
     assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
     assert_eq!(f.notice, Notice::Quiet);
     assert_eq!(
-        f.reason,
+        f.reason.as_deref().map(str::to_string),
         Some(format!(
             "{}; re-pinned (moved-tags.rules[1])",
             moved_head("g%2Fp", "1.0.0")
@@ -1064,7 +1064,7 @@ async fn git_rule_and_accept() {
     assert_eq!(f.status, Status::Pinned, "{:?}", f.reason);
     assert_eq!(f.notice, Notice::Warn);
     assert_eq!(
-        f.reason,
+        f.reason.as_deref().map(str::to_string),
         Some(format!(
             "{}; re-pinned (--accept-moved)",
             moved_head("g%2Fp", "1.0.0")
@@ -1395,7 +1395,7 @@ async fn update_tag_list_error() {
     .await;
     let e = gitlab_client(&fakes).tags("g/broken").await.unwrap_err();
     assert_eq!(f.status, Status::Unresolved);
-    assert_eq!(f.reason, Some(format!("tag list: {e}")));
+    assert_eq!(f.reason.as_deref(), Some(format!("tag list: {e}").as_str()));
     assert!(
         f.reason
             .as_deref()
@@ -1564,7 +1564,7 @@ async fn update_away_from_moved_exact_is_unresolved() {
     let f = resolve_one(&update_ctx(&fakes, false), &text).await;
     assert_eq!(f.status, Status::Unresolved, "{:?}", f.reason);
     assert_eq!(
-        f.reason,
+        f.reason.as_deref().map(str::to_string),
         Some(format!(
             "{} — possible supply-chain attack; verify it, then re-run with --accept-moved",
             moved_head("g%2Fp", "1.1.0")
@@ -1592,7 +1592,7 @@ async fn update_away_from_moved_exact_accepted_warns() {
         Some("tag moved: 1.1.0 was e3262fdd0914, now a49a65de7a43; updated to 1.2.0")
     );
     assert_eq!(
-        f.reason,
+        f.reason.as_deref().map(str::to_string),
         Some(format!(
             "{}; updated to 1.2.0",
             moved_head("g%2Fp", "1.1.0")
@@ -1613,7 +1613,7 @@ async fn update_away_from_moved_floating_is_quiet() {
     assert_moved_updated(&f, &text);
     assert_eq!(f.notice, Notice::Quiet);
     assert_eq!(
-        f.reason,
+        f.reason.as_deref().map(str::to_string),
         Some(format!(
             "{}; updated to 1.2.0",
             moved_head("g%2Fp", "1.1.0")
@@ -1631,7 +1631,7 @@ async fn update_age_blocked_moved_exact_is_unresolved() {
     let f = resolve_one(&ctx, &text).await;
     assert_eq!(f.status, Status::Unresolved, "{:?}", f.reason);
     assert_eq!(
-        f.reason,
+        f.reason.as_deref().map(str::to_string),
         Some(format!(
             "{} — possible supply-chain attack; verify it, then re-run with --accept-moved",
             moved_head("g%2Fp", "1.1.0")
@@ -1661,7 +1661,7 @@ async fn update_age_blocked_moved_warn_repins_current() {
     );
     assert_eq!(f.notice, Notice::Warn);
     assert_eq!(
-        f.reason,
+        f.reason.as_deref().map(str::to_string),
         Some(format!(
             "{}; re-pinned (moved-tags.git-exact = warn)",
             moved_head("g%2Fp", "1.1.0")
@@ -1923,7 +1923,7 @@ async fn release_dates_match_oracle() {
                             }
                             Pick::Blocked(r) => {
                                 assert_eq!(f.status, Status::Skipped, "{row}");
-                                assert_eq!(f.reason, Some(r), "{row}");
+                                assert_eq!(f.reason.as_deref(), Some(r.as_str()), "{row}");
                             }
                             Pick::Keep => {
                                 assert_eq!(f.status, Status::Pinned, "{row}: {:?}", f.reason);

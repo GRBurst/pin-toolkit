@@ -230,7 +230,7 @@ mod tests {
 
     fn assert_refused(r: &Routed, class: ReasonClass, text: &str) {
         assert!(r.splices.is_empty(), "{r:?}");
-        assert_eq!(r.row, Some(Skip::new(class, text)), "{r:?}");
+        assert_eq!(r.row, Some(Skip::new(class, text.to_string())), "{r:?}");
         assert_eq!(r.plan.reason, r.row);
     }
 

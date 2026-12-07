@@ -948,7 +948,7 @@ mod swap_tests {
             old: old.to_string(),
             new: Some(new.to_string()),
             status,
-            reason: Some(reason.to_string()),
+            reason: Some(reason.to_string().into()),
             reason_class: None,
             var: None,
             notice: Default::default(),

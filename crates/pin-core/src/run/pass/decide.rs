@@ -532,7 +532,7 @@ mod tests {
         let p = m.build();
         let g = &check(&p, &blank(&p), &files)[0];
         let text = "the reference ends in $X (computed; nothing to edit)";
-        assert_eq!(g.row.as_ref().map(|s| s.text.as_str()), Some(text));
+        assert_eq!(g.row.as_ref().map(|s| &*s.text), Some(text));
         assert_eq!(g.rep, None);
         assert_eq!(g.group.site, p.uses[0].at);
     }

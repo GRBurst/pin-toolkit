@@ -320,7 +320,7 @@ fn refusal(
     let row = r
         .and_then(|r| r.row.as_ref())
         .or(groups.get(g)?.row.as_ref());
-    let why = row.or(planned).map(|s| s.text.clone());
+    let why = row.or(planned).map(|s| s.text.to_string());
     why.or_else(|| failed.contains(&g).then(|| BLOCKED.to_string()))
 }
 
@@ -480,8 +480,11 @@ mod tests {
     /// A group is written whole or not at all.
     fn assert_dropped(r: &Routed, why: &str) {
         assert!(r.splices.is_empty(), "{r:?}");
-        assert_eq!(r.row, Some(Skip::new(ReasonClass::Error, why)));
-        assert_eq!(r.plan, Plan::unresolved(Skip::new(ReasonClass::Error, why)));
+        assert_eq!(r.row, Some(Skip::new(ReasonClass::Error, why.to_string())));
+        assert_eq!(
+            r.plan,
+            Plan::unresolved(Skip::new(ReasonClass::Error, why.to_string()))
+        );
     }
 
     const TOOLS: &str =
@@ -554,7 +557,7 @@ mod tests {
             "the reference is also used in ci.yml:{} (ignored)",
             at.line + 1
         );
-        assert_eq!(r.row.as_ref().map(|s| s.text.as_str()), Some(want.as_str()));
+        assert_eq!(r.row.as_ref().map(|s| &*s.text), Some(want.as_str()));
         assert!(m.file_findings(CI).iter().all(|f| f.edits.is_empty()));
     }
 

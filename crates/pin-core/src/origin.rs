@@ -937,7 +937,7 @@ mod tests {
         assert!(
             matches!(&c.parts[1], Part::Var { def, parts } if *def == DefId(1) && parts.len() == 1)
         );
-        assert_eq!(def.frozen.as_ref().map(|s| s.text.as_str()), Some("x"));
+        assert_eq!(def.frozen.as_ref().map(|s| &*s.text), Some("x"));
         let leaf = Leaf::Literal {
             at: &at,
             range: 0..4,

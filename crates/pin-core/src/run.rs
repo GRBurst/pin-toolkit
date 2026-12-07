@@ -2567,10 +2567,7 @@ mod resolver_tests {
             .await
             .unwrap_err();
         let got = ctx.lookup_failure(Some("other.example"), d45.clone());
-        assert_eq!(
-            (got.class, got.text.as_str()),
-            (ReasonClass::Trust, d45.as_str())
-        );
+        assert_eq!((got.class, &*got.text), (ReasonClass::Trust, d45.as_str()));
         // any other text on that host → error
         let other = ctx.lookup_failure(
             Some("other.example"),

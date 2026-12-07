@@ -856,7 +856,7 @@ mod tests {
         groups(&f.p, &f.seen)
             .iter()
             .flat_map(|g| check(&scene, &r, g))
-            .map(|o| o.skip().text.clone())
+            .map(|o| o.skip().text.to_string())
             .collect()
     }
 

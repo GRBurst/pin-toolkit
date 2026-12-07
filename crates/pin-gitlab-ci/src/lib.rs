@@ -205,7 +205,7 @@ impl Plugin for GitlabCi {
 const NO_VALUE: &str = "internal: the use has no composed value";
 
 /// A plan that decides nothing: `unresolved (<text>)`, an `error`-class reason.
-fn unresolved(text: &str) -> Plan {
+fn unresolved(text: &'static str) -> Plan {
     Plan::unresolved(Skip::new(ReasonClass::Error, text))
 }
 

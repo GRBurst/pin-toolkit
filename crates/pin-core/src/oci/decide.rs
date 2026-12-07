@@ -254,7 +254,7 @@ pub async fn pin_inline_image(
             reason,
             notice,
         }) => {
-            f.reason = Some(reason);
+            f.reason = Some(reason.into());
             f.notice = notice;
             (Status::Pinned, Some(splice_value(token, &r, &digest)))
         }
@@ -324,7 +324,7 @@ fn edited(status: Status, range: Range<usize>, with: String) -> Plan {
     }
 }
 
-fn internal(text: &str) -> Plan {
+fn internal(text: &'static str) -> Plan {
     Plan::unresolved(Skip::new(ReasonClass::Error, text))
 }
 
@@ -500,7 +500,7 @@ mod tests {
             assert_eq!(apply(unquoted(&token), &plan), want, "{what}");
             assert_eq!(plan.status, f.status, "{what}");
             assert_eq!(
-                plan.reason.as_ref().map(|r| r.text.as_str()),
+                plan.reason.as_ref().map(|r| &*r.text),
                 f.reason.as_deref(),
                 "{what}"
             );

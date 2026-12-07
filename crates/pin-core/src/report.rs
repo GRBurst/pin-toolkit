@@ -1,5 +1,6 @@
 //! Result records and report rendering (human + JSON).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
@@ -65,7 +66,7 @@ pub struct Row {
     /// Present for skipped/unresolved; also moved-tag notices on
     /// pinned/updated rows (M4b-3).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+    pub reason: Option<Cow<'static, str>>,
     /// The skip's class (VD56, P §10.4); set with `reason` on skipped and
     /// unresolved rows only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -466,11 +467,13 @@ impl ReasonClass {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skip {
     pub class: ReasonClass,
-    pub text: String,
+    /// Borrowed for a fixed text: a dense file repeats one reason per row
+    /// (T26 N4).
+    pub text: Cow<'static, str>,
 }
 
 impl Skip {
-    pub fn new(class: ReasonClass, text: impl Into<String>) -> Self {
+    pub fn new(class: ReasonClass, text: impl Into<Cow<'static, str>>) -> Self {
         Skip {
             class,
             text: text.into(),

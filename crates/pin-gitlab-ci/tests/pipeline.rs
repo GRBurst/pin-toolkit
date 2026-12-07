@@ -1870,7 +1870,7 @@ fn failed_defs(files: &MemFiles, e: &Evaluated) -> Vec<(String, Vec<String>)> {
         .map(|u| match &u.value {
             Ok(_) => ("ok".to_string(), Vec::new()),
             Err(f) => (
-                f.reason.text.clone(),
+                f.reason.text.to_string(),
                 f.defs.iter().map(|d| name_of(*d)).collect(),
             ),
         })

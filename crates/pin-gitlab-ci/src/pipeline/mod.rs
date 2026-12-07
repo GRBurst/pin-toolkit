@@ -470,7 +470,7 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
         .iter_mut()
         .filter_map(|d| d.frozen.as_mut())
     {
-        f.text = clip(&f.text, TEXT_MAX);
+        f.text = clip(&f.text, TEXT_MAX).into();
     }
     out.project.occurrences = occur::close(&out.project.uses, scan, &out.project.defs);
     out
@@ -833,7 +833,7 @@ mod tests {
             .defs
             .iter()
             .find(|d| d.name == name)
-            .and_then(|d| d.frozen.as_ref().map(|s| s.text.clone()))
+            .and_then(|d| d.frozen.as_ref().map(|s| s.text.to_string()))
     }
 
     #[test]
@@ -985,7 +985,7 @@ mod tests {
         assert!(ev.roots.len() < 20, "{}", ev.roots.len());
         assert!(!ev.project.uses.is_empty());
         for u in &ev.project.uses {
-            let reason = u.value.as_ref().err().map(|f| f.reason.text.as_str());
+            let reason = u.value.as_ref().err().map(|f| &*f.reason.text);
             assert_eq!(reason, Some(budget::OVER));
         }
         let blocked: BTreeSet<_> = ev.project.occurrences.iter().map(|o| o.def).collect();

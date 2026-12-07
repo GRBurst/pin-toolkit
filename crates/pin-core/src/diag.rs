@@ -281,7 +281,7 @@ mod tests {
             old: "o".into(),
             new: None,
             status,
-            reason: class.map(|c| c.as_str().to_string()),
+            reason: class.map(|c| c.as_str().into()),
             reason_class: class,
             var: None,
             follow_up: None,

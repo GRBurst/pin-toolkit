@@ -1412,19 +1412,13 @@ mod tests {
         let mut defs = Defs::default();
         let id = defs.add_with("A", s, &cx, Some(Skip::new(ReasonClass::Frozen, "o")));
         assert_eq!(
-            defs.list[id.0 as usize]
-                .frozen
-                .as_ref()
-                .map(|k| k.text.as_str()),
+            defs.list[id.0 as usize].frozen.as_ref().map(|k| &*k.text),
             Some("o")
         );
         let mut plain = Defs::default();
         let id = plain.add("A", s, &cx);
         assert_eq!(
-            plain.list[id.0 as usize]
-                .frozen
-                .as_ref()
-                .map(|k| k.text.as_str()),
+            plain.list[id.0 as usize].frozen.as_ref().map(|k| &*k.text),
             Some("c")
         );
     }
@@ -1443,7 +1437,7 @@ mod tests {
     }
 
     fn policy(text: &str) -> Binding {
-        Binding::Unreadable(Skip::new(ReasonClass::Policy, text))
+        Binding::Unreadable(Skip::new(ReasonClass::Policy, text.to_string()))
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! with splices); the core owns resolvers ([`Ctx`]), edits, I/O and the
 //! report.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::future::{Future, poll_fn};
 use std::path::{Path, PathBuf};
@@ -262,7 +263,8 @@ pub struct Finding {
     pub old: String,
     pub new: Option<String>,
     pub status: Status,
-    pub reason: Option<String>,
+    /// Borrowed for a fixed text (T26 N4: one per row of a dense file).
+    pub reason: Option<Cow<'static, str>>,
     /// Set with `reason` by [`Finding::skipped`]/[`Finding::unresolved`]; `None` on ok/pinned/updated rows, also when they carry a moved-tag or `--version` reason.
     pub reason_class: Option<ReasonClass>,
     /// Empty unless pinned/updated.

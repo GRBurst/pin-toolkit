@@ -134,8 +134,8 @@ const UPDATE_NOT_APPLIED: &str = "update not applied: --version not editable";
 fn stuck_note(mut f: Finding, stuck: bool) -> Finding {
     if stuck && matches!(f.status, Status::Pinned) {
         f.reason = Some(match f.reason.take() {
-            Some(r) => format!("{r}; {UPDATE_NOT_APPLIED}"),
-            None => UPDATE_NOT_APPLIED.to_string(),
+            Some(r) => format!("{r}; {UPDATE_NOT_APPLIED}").into(),
+            None => UPDATE_NOT_APPLIED.into(),
         });
     }
     f
@@ -148,7 +148,7 @@ fn noted(mut f: Finding, note: Option<(String, Notice)>) -> Finding {
     if let Some((reason, notice)) = note
         && matches!(f.status, Status::Pinned | Status::Updated)
     {
-        f.reason = Some(reason);
+        f.reason = Some(reason.into());
         f.notice = notice;
     }
     f
@@ -190,7 +190,7 @@ fn written(
         if let Some(v) = tok {
             words.push((v.dec, p.clone()));
         }
-        f.reason = Some(format!("--version {old} -> {p}"));
+        f.reason = Some(format!("--version {old} -> {p}").into());
     }
     edits.sort_by_key(|e| e.start);
     if guard_edits(src.text, t, &edits, &words).is_err() {

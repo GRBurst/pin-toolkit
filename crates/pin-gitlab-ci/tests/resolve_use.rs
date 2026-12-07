@@ -127,7 +127,7 @@ async fn resolve_use_off_skips_without_request() {
     let plan = plan_first(&ctx_with_registry(&fakes), text, &d).await;
     assert_eq!(plan.status, Status::Skipped);
     assert_eq!(
-        plan.reason.map(|r| r.text),
+        plan.reason.map(|r| r.text.into_owned()),
         Some(format!("pinning off by {RULE}"))
     );
     assert!(plan.edits.is_empty());
@@ -227,7 +227,7 @@ async fn computed_host_not_in_gitlab_hosts_skipped_like_literal() {
     assert_eq!(found[0].status, Status::Skipped);
     assert_eq!(plan.status, Status::Skipped);
     let reason = plan.reason.expect("a reason");
-    assert_eq!(Some(reason.text.as_str()), found[0].reason.as_deref());
+    assert_eq!(Some(&*reason.text), found[0].reason.as_deref());
     assert_eq!(Some(reason.class), found[0].reason_class);
     assert_eq!(reason.class, ReasonClass::Trust);
     assert!(api.received_requests().await.unwrap_or_default().is_empty());
@@ -384,7 +384,7 @@ async fn assert_parity(f: &Fakes, text: &str, update: bool, want: Status) {
     let ((found, per_file), (plan, by_use)) = both_paths(f, text, update).await;
     assert_eq!(found.status, want, "{text:?}: {:?}", found.reason);
     assert_eq!(plan.status, want, "{text:?}: {:?}", plan.reason);
-    let reason = plan.reason.as_ref().map(|r| r.text.as_str());
+    let reason = plan.reason.as_ref().map(|r| &*r.text);
     assert_eq!(reason, found.reason.as_deref(), "{text:?}");
     assert_eq!(plan.notice, found.notice, "{text:?}");
     let written = plan.edits.first().map(|e| e.with.as_str());

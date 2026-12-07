@@ -267,7 +267,7 @@ async fn templated_image_is_skipped_not_unresolved() {
     let reasons: Vec<_> = report
         .results
         .iter()
-        .map(|r| r.reason.clone().unwrap_or_default())
+        .map(|r| r.reason.as_deref().unwrap_or_default().to_string())
         .collect();
     assert!(reasons.contains(&"unparseable reference".to_string()));
     assert_eq!(std::fs::read_to_string(&p).unwrap(), original);

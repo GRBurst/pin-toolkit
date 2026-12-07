@@ -150,7 +150,7 @@ impl Merged {
     /// group with a splice there loses all its splices (a group is written
     /// whole or not at all) with the same reason as its row and plan.
     pub(crate) fn block(&mut self, files: &BTreeSet<FileId>, reason: &str) {
-        let why = Skip::new(ReasonClass::Error, reason);
+        let why = Skip::new(ReasonClass::Error, reason.to_string());
         for (_, rows) in self
             .per_file
             .iter_mut()

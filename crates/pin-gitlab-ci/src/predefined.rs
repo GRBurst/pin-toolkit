@@ -233,7 +233,7 @@ mod tests {
 
     fn err(c: &Computed, name: &str) -> String {
         match c.get(name) {
-            Some(Err(s)) => s.text,
+            Some(Err(s)) => s.text.into_owned(),
             other => panic!("{name}: {other:?}"),
         }
     }

@@ -564,7 +564,7 @@ async fn inline_moved_quiet_finding() {
     assert_eq!(f.new, Some(token));
     assert_eq!(f.notice, Notice::Quiet);
     assert_eq!(
-        f.reason,
+        f.reason.as_deref().map(str::to_string),
         Some(format!(
             "tag moved: 3.20 was sha256:000000000000, now {}; re-pinned (moved-tags.floating = quiet)",
             short_id(D1)

@@ -158,7 +158,7 @@ async fn resolve_map(ctx: &Ctx, src: &Source<'_>, m: &ImageMap) -> Finding {
             reason,
             notice,
         }) => {
-            f.reason = Some(reason);
+            f.reason = Some(reason.into());
             f.notice = notice;
             (Status::Pinned, None, digest)
         }

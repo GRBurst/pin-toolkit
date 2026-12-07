@@ -177,7 +177,7 @@ component: gitlab.com/g/p/name
     let reasons: Vec<_> = report
         .results
         .iter()
-        .map(|r| r.reason.clone().unwrap_or_default())
+        .map(|r| r.reason.as_deref().unwrap_or_default().to_string())
         .collect();
     assert!(reasons.contains(&"host not enabled: ghcr.io".to_string()));
     assert!(reasons.contains(&"catalog-managed version".to_string()));

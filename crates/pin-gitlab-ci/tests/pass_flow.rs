@@ -376,7 +376,7 @@ fn uses_of(files: &MemFiles) -> BTreeMap<UseKey, Result<String, String>> {
             let key = (at.0, at.1, at.2, *n);
             *n += 1;
             let value = u.value.as_ref().map(|c| c.text());
-            (key, value.map_err(|f| f.reason.text.clone()))
+            (key, value.map_err(|f| f.reason.text.to_string()))
         })
         .collect()
 }

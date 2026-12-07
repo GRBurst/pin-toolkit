@@ -416,6 +416,7 @@ mod tests {
     use pin_core::origin::{Composed, FileId, Part, Site};
     use pin_core::plugin::{KindSet, Selection};
 
+    use std::borrow::Cow;
     use std::cell::Cell;
 
     use super::*;
@@ -769,7 +770,7 @@ mod tests {
         let p = project_within(&files, &env(), &sel, 30_000);
         assert!(p.uses.len() < 20 * 51, "the model stopped early");
         for u in &p.uses {
-            let reason = u.value.as_ref().err().map(|f| f.reason.text.as_str());
+            let reason = u.value.as_ref().err().map(|f| &*f.reason.text);
             assert_eq!(reason, Some(budget::OVER));
         }
         let blocked: BTreeSet<_> = p.occurrences.iter().map(|o| o.def).collect();
@@ -803,8 +804,10 @@ mod tests {
         let used: Vec<usize> = p.uses.iter().map(|u| u.at.span.start).collect();
         assert_eq!(used, starts);
         for u in &p.uses {
-            let reason = u.value.as_ref().err().map(|f| f.reason.text.as_str());
+            let reason = u.value.as_ref().err().map(|f| &*f.reason.text);
             assert_eq!(reason, Some(budget::OVER));
+            let shared = |f: &Failed| matches!(f.reason.text, Cow::Borrowed(_));
+            assert!(u.value.as_ref().is_err_and(shared), "one text, shared");
         }
     }
 

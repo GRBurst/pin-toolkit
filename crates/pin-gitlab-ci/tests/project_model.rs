@@ -268,7 +268,7 @@ fn analyse(files: &MemFiles, off: impl Fn(&Use<PinTarget>) -> Option<&'static st
             let texts = check(&scene, &reach, g);
             (
                 at(&g.site),
-                texts.iter().map(|o| o.skip().text.clone()).collect(),
+                texts.iter().map(|o| o.skip().text.to_string()).collect(),
             )
         })
         .collect();
@@ -276,7 +276,7 @@ fn analyse(files: &MemFiles, off: impl Fn(&Use<PinTarget>) -> Option<&'static st
         .uses
         .iter()
         .filter_map(|u| Some((u, u.value.as_ref().err()?)));
-    rows.extend(failed.map(|(u, f)| (at(&u.at), vec![f.reason.text.clone()])));
+    rows.extend(failed.map(|(u, f)| (at(&u.at), vec![f.reason.text.to_string()])));
     Analysis {
         project: p,
         groups: gs,

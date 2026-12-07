@@ -84,7 +84,7 @@ impl From<Done> for Status {
 
 pub(crate) fn with(mut f: Finding, status: Done, reason: Option<String>) -> Finding {
     f.status = status.into();
-    f.reason = reason;
+    f.reason = reason.map(Into::into);
     f
 }
 
@@ -215,7 +215,7 @@ async fn decide_ref(
         .await
         .map_err(|e| {
             let s = ctx.lookup_failure(host, e);
-            Skip::new(s.class, comment_hint(s.text, cur))
+            Skip::new(s.class, comment_hint(s.text.into_owned(), cur))
         })?;
     let full_ref = format!("{full}@{}", cur.version);
     let mv = cur.pinned.filter(|p| *p != sha).map(|old| Move {
@@ -330,7 +330,7 @@ fn written(
         .collect();
     f.new = Some(new_token);
     if let Some((reason, notice)) = note {
-        f.reason = Some(reason);
+        f.reason = Some(reason.into());
         f.notice = notice;
     }
     f
