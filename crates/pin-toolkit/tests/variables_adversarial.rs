@@ -772,3 +772,122 @@ fn adv_r6_unsafe_gitignore_glob() {
     let stderr = &ran.out.stderr;
     assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
 }
+
+/// V1d-1 checkpoint H1 (D377; twin of `conditional_fallback_reads_transitively`):
+/// `worker`'s `TAG` is `$BASE` unless `rules:variables` sets it, so `BASE`
+/// is read as `worker:1.0` too; nothing is written at `BASE`.
+#[test]
+fn adv_cp_h1_conditional_fallback_reads() {
+    let text = "variables:\n  BASE: \"1.0\"\n  TAG: \"$BASE\"\napp:\n  image: reg.example.com/app:$BASE\nworker:\n  rules:\n    - if: $X\n      variables:\n        TAG: \"2\"\n  image: reg.example.com/worker:$TAG\n";
+    let ran = run_shape(&[(CI, text)], GL);
+    let worker = "reg.example.com/worker:1.0";
+    let readers: &[(&str, usize, &[&str])] = &[(CI, 2, &[APP, worker]), (CI, 3, &[worker])];
+    ran.expect(&[(CI, text)], readers, 0);
+    let why = "skipped ($BASE is also used at .gitlab-ci.yml:11, which cannot be resolved ($TAG is set by rules:variables (.gitlab-ci.yml:10)))";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+}
+
+/// Checkpoint H1, matrix form (twin of `matrix_fallback_reads_transitively`):
+/// the matrix `TAG` falls back to `$BASE`; nothing is written at `BASE`.
+#[test]
+fn adv_cp_h1_matrix_fallback_reads() {
+    let text = "variables:\n  BASE: \"1.0\"\n  TAG: \"$BASE\"\napp:\n  image: reg.example.com/app:$BASE\nworker:\n  parallel:\n    matrix:\n      - TAG: [\"2\", \"3\"]\n  image: reg.example.com/worker:$TAG\n";
+    let ran = run_shape(&[(CI, text)], GL);
+    let worker = "reg.example.com/worker:1.0";
+    let readers: &[(&str, usize, &[&str])] = &[(CI, 2, &[APP, worker]), (CI, 3, &[worker])];
+    ran.expect(&[(CI, text)], readers, 0);
+    let why = "skipped ($BASE is also used at .gitlab-ci.yml:10, which cannot be resolved ($TAG comes from parallel:matrix))";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+}
+
+/// T22 H1 (b) shape I (`inherit_rel`): `job` cuts the global variables in
+/// `base.yml`, the conditionally included `over.yml` restores them; the
+/// global `TAG` is not written.
+#[test]
+fn adv_h1i_inherit_true_conditional() {
+    let main = "include:\n  - local: .gitlab/ci/base.yml\n  - local: .gitlab/ci/over.yml\n    rules:\n      - if: $X\nvariables:\n  TAG: \"1.0\"\n";
+    let base = "job:\n  inherit:\n    variables: false\n  image: reg.example.com/app:$TAG-x\n";
+    let over = "job:\n  inherit:\n    variables: true\n";
+    let (fb, fo) = (".gitlab/ci/base.yml", ".gitlab/ci/over.yml");
+    let ran = run_shape(&[(CI, main), (fb, base), (fo, over)], GL);
+    ran.expect(&[(CI, main)], &[(CI, 7, &["reg.example.com/app:1.0-x"])], 0);
+    let why = "skipped ($TAG is not overridden when .gitlab/ci/over.yml does not match)";
+    ran.row(".gitlab/ci/base.yml:4", &format!("gitlab-ci:image  {why}"));
+}
+
+/// Delta review H2: `a`'s anchored literal is read through `*i` by
+/// `IMG`, which `b` composes under another host; `a`'s line is not written
+/// with `other.example.com/…`'s digest (overlapping edits).
+#[test]
+fn adv_anchored_literal_read_by_composed_use() {
+    let text = "a:\n  image: &i reg.example.com/app:1.0\nvariables:\n  IMG: *i\nb:\n  image: other.example.com/$IMG\n";
+    let ran = run_shape(&[(CI, text)], GL);
+    let composed = "other.example.com/reg.example.com/app:1.0";
+    ran.expect(&[(CI, text)], &[(CI, 2, &[APP, composed])], 1);
+    let why = "unresolved (internal: overlapping edits)";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+    assert!(
+        !ran.after[CI].contains(&digest_of(composed)),
+        "{}",
+        ran.after[CI]
+    );
+}
+
+/// The repo config of delta review M1: `variables.TOOLS_IMAGE` is an
+/// image path.
+const TOOLS_PATH: &str =
+    "version = 1\n[plugins.gitlab-ci]\nimage-paths = [\"variables.TOOLS_IMAGE\"]\n";
+
+/// [`run_prepped`] with `config` as `.pin-toolkit.toml`.
+fn run_config(files: &[(&str, &str)], args: &[&str], config: &str) -> Ran {
+    run_prepped(files, args, |root| {
+        support::write(root, ".pin-toolkit.toml", config)
+    })
+}
+
+/// Delta review M1: `TOOLS_IMAGE` is an image path and a definition read
+/// as `tools:1.0` and `tools:1.0-slim`; rule 1 refuses the group and its
+/// line is not written (no per-file pin there either): one row. `b`'s
+/// use keeps its own pin at its tail (`-slim@<tools:1.0-slim>`).
+#[test]
+fn adv_image_paths_def_refused_group_not_written() {
+    let text = "variables:\n  TOOLS_IMAGE: reg.example.com/tools:1.0\na:\n  image: $TOOLS_IMAGE\nb:\n  image: $TOOLS_IMAGE-slim\n";
+    let ran = run_config(&[(CI, text)], GL, TOOLS_PATH);
+    let (tools, slim) = (
+        "reg.example.com/tools:1.0",
+        "reg.example.com/tools:1.0-slim",
+    );
+    let want = text.replace("-slim\n", &format!("-slim@{}\n", digest_of(slim)));
+    let readers: &[(&str, usize, &[&str])] = &[(CI, 2, &[tools, slim]), (CI, 6, &[slim])];
+    ran.expect(&[(CI, &want)], readers, 1);
+    let at = ".gitlab-ci.yml:2  ";
+    let rows = ran.out.stdout.lines().filter(|l| l.starts_with(at)).count();
+    assert_eq!(rows, 1, "{}", ran.out.stdout);
+    let why = "unresolved ($TOOLS_IMAGE is used for different artifacts: $TOOLS_IMAGE (.gitlab-ci.yml:4), $TOOLS_IMAGE-slim (.gitlab-ci.yml:6))";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+}
+
+/// Delta review M1: the image-path definition's only reader `b` cannot be
+/// resolved (`$UNDEF`): its line is not written and its row names `b`.
+#[test]
+fn adv_image_paths_def_read_by_failed_use_not_written() {
+    let text =
+        "variables:\n  TOOLS_IMAGE: reg.example.com/tools:1.0\nb:\n  image: $TOOLS_IMAGE-$UNDEF\n";
+    let ran = run_config(&[(CI, text)], GL, TOOLS_PATH);
+    let b = "image of b: reg.example.com/tools:1.0-$UNDEF";
+    ran.expect(
+        &[(CI, text)],
+        &[(CI, 2, &["reg.example.com/tools:1.0", b])],
+        0,
+    );
+    let undef =
+        "$UNDEF is not defined in the CI files (a settings, group, instance or run-time variable)";
+    let why = format!(
+        "skipped (the reference is also used in job b, which cannot be resolved ({undef}))"
+    );
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+    ran.row(
+        ".gitlab-ci.yml:4",
+        &format!("gitlab-ci:image  skipped ({undef})"),
+    );
+}
