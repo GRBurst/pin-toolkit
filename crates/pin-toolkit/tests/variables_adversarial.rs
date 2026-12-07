@@ -579,7 +579,6 @@ const NOT_FOLLOWED: Ctl = Ctl::Row("gitlab-ci:image  skipped (include ");
 /// blocked (moved); the branch `main` now elsewhere → re-pinned, comment
 /// kept. The bytes equal those of the literal host (per file).
 #[test]
-#[ignore = "V1d2b X1 finding F1: an include/component ref edit is blocked by the post-check (internal: edit changes another reference) when another use's reason quotes the include"]
 fn adv_m1_component_commit_recorded_tag() {
     let main = common::fake_hex("g%2Fp@main", 40);
     for (tag, new, code) in [("1.2.0", SHA_OLD, 1), ("main", main.as_str(), 0)] {
@@ -601,7 +600,6 @@ fn adv_m1_component_commit_recorded_tag() {
 /// plan's `ref: $R` with `R` in `variables:` is row 38: GitLab does not
 /// expand a CI-file variable in `include:`.)
 #[test]
-#[ignore = "V1d2b X1 finding F1: an include/component ref edit is blocked by the post-check (internal: edit changes another reference) when another use's reason quotes the include"]
 fn adv_m1_include_commit_recorded_tag() {
     let main = common::fake_hex("Group%2Fshared@main", 40);
     let text = format!(
@@ -979,7 +977,6 @@ fn adv_reference_literal_ignored_not_written() {
 /// through `!reference`, and `b` composes `IMG` (the same literal) under a
 /// mirror host. The H1 fix covers `image:` positions only.
 #[test]
-#[ignore = "V1d2b X1 finding F2: an alias or !reference read at a configured image-paths position is no occurrence; IMG's group writes other.example.com/mirror/…'s digest at .x.img, which TOOLS_IMAGE reads as reg.example.com/app:1.0"]
 fn adv_image_path_literal_reader_of_prefixed_use() {
     let alias = ".x:\n  img: &i reg.example.com/app:1.0\nvariables:\n  TOOLS_IMAGE: *i\n  IMG: *i\nb:\n  image: other.example.com/mirror/$IMG\n";
     let reference = ".x:\n  img: reg.example.com/app:1.0\nvariables:\n  TOOLS_IMAGE: !reference [.x, img]\n  IMG: !reference [.x, img]\nb:\n  image: other.example.com/mirror/$IMG\n";

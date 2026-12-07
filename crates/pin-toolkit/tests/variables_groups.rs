@@ -996,7 +996,6 @@ fn row50_tag_spanning_parts_is_pinned_without_update() {
 /// `unresolved (internal: the range crosses parts of the value)`, exit 1
 /// (`route.rs`); the spec row and VD13 say pin only.
 #[test]
-#[ignore = "red: row 50 under --update is unresolved (internal: the range crosses parts of the value), spec: pinned"]
 fn row50_update_spanning_parts_pins_only() {
     let tags = ["1.2.0-alpine", "1.3.0-alpine", "1.3.0"];
     let s = look(&[(CI, ROW50_CI)], &["gitlab-ci", "--update"], &[], &tags);
