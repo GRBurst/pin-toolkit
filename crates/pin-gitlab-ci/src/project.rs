@@ -8,7 +8,7 @@ use std::ops::Range;
 use pin_core::files::ProjectFiles;
 use pin_core::oci::ImageRef;
 use pin_core::origin::{Composed, DefId, Failed, FileId, Part, Project, Site, Use};
-use pin_core::plugin::{NO_POLICY, ProjectEnv, Selection};
+use pin_core::plugin::{NO_POLICY, ProjectEnv, ScanError, Selection};
 use pin_core::policy::Location;
 use pin_core::report::{ReasonClass, Skip};
 use pin_core::yaml::{ScanOpts, scan};
@@ -222,7 +222,7 @@ fn project_within(
             continue;
         }
         let text = files.file(file).and_then(|f| f.text.as_ref().ok());
-        let found = text.and_then(|t| discover_with(t, &sel.image_paths).ok());
+        let found = text.and_then(|t| discover_in(t, sel).ok());
         targets.insert(file, found.unwrap_or_default());
         let nodes = text.and_then(|t| scan(t, ScanOpts::default()).ok());
         dups.extend((duplicate_entries(&nodes.unwrap_or_default()).into_iter()).map(|r| (file, r)));
@@ -231,7 +231,7 @@ fn project_within(
     if ev.over {
         p = claim_over(p, files, sel);
     }
-    enforce_claims(&mut p, &targets, files, sel);
+    enforce_claims(&mut p, &targets, files, sel, ev.over);
     p
 }
 
@@ -246,7 +246,7 @@ fn claim_over(
 ) -> Project<PinTarget> {
     for f in files.run_files() {
         let Ok(text) = &f.text else { continue };
-        let Ok(found) = discover_with(text, &sel.image_paths) else {
+        let Ok(found) = discover_in(text, sel) else {
             continue;
         };
         for t in found.into_iter().filter(templated) {
@@ -257,6 +257,17 @@ fn claim_over(
         }
     }
     p
+}
+
+#[cfg(test)]
+thread_local!(static DISCOVERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// The targets of `text` with the selection's image paths (counted under
+/// test: T26 N4, a dense run file costs ~1 KB per target per discovery).
+fn discover_in(text: &str, sel: &Selection) -> Result<Vec<PinTarget>, ScanError> {
+    #[cfg(test)]
+    DISCOVERS.with(|n| n.set(n.get() + 1));
+    discover_with(text, &sel.image_paths)
 }
 
 /// The use of a `$` target the model did not reach, failed with `failure`.
@@ -280,17 +291,20 @@ const NOT_MODELLED: &str = "internal: reference not modelled";
 /// The claim invariant at run time (D386): every `$` target of a modelled file
 /// or of a run file, whether or not a pipeline gave it a use, that no use
 /// claimed becomes a claimed use that fails, so no per-file pin guesses at a
-/// variable. The cut-offs of `claim_over` are claimed by then.
+/// variable. The cut-offs of `claim_over` are claimed by then: `over`, it
+/// claimed every `$` target of every run file, so a run file without a use
+/// is not discovered again (T26 N4: ~1 KB per target of a dense file).
 fn enforce_claims(
     p: &mut Project<PinTarget>,
     targets: &BTreeMap<FileId, Vec<PinTarget>>,
     files: &dyn ProjectFiles,
     sel: &Selection,
+    over: bool,
 ) {
-    let unused = (files.run_files().iter()).filter(|f| !targets.contains_key(&f.id));
+    let unused = (files.run_files().iter()).filter(|f| !over && !targets.contains_key(&f.id));
     let discovered: Vec<(FileId, Vec<PinTarget>)> = unused
         .filter_map(|f| {
-            let found = discover_with(f.text.as_ref().ok()?, &sel.image_paths);
+            let found = discover_in(f.text.as_ref().ok()?, sel);
             Some((f.id, found.ok()?))
         })
         .collect();
@@ -401,6 +415,8 @@ mod tests {
     use pin_core::files::{MemFiles, ProjectFiles};
     use pin_core::origin::{Composed, FileId, Part, Site};
     use pin_core::plugin::{KindSet, Selection};
+
+    use std::cell::Cell;
 
     use super::*;
     use crate::discover::discover;
@@ -769,6 +785,29 @@ mod tests {
         }
     }
 
+    /// T26 N4 (V1d2b.T34): past the budget a run file without a use is
+    /// discovered once (by `claim_over`), not again by `enforce_claims`,
+    /// and every `$` target still becomes one use with the limit text.
+    #[test]
+    fn over_budget_discovers_a_file_without_use_once() {
+        let text = "a:\n  image: $A\n  services: [$A, $B, c:1]\n";
+        let files = MemFiles::new().run(".gitlab-ci.yml", text);
+        let sel = Selection::from(KindSet::defaults(&KINDS));
+        DISCOVERS.with(|n| n.set(0));
+        let p = project_within(&files, &env(), &sel, 1);
+        assert_eq!(DISCOVERS.with(Cell::get), 1);
+        let starts: Vec<usize> = (discover(text).unwrap().iter())
+            .filter(|t| t.value().contains('$'))
+            .map(PinTarget::start)
+            .collect();
+        let used: Vec<usize> = p.uses.iter().map(|u| u.at.span.start).collect();
+        assert_eq!(used, starts);
+        for u in &p.uses {
+            let reason = u.value.as_ref().err().map(|f| f.reason.text.as_str());
+            assert_eq!(reason, Some(budget::OVER));
+        }
+    }
+
     /// E42b: past the budget the claim scan reads the selection's image
     /// paths, so a `$` target at a configured path is claimed too.
     #[test]
@@ -834,6 +873,7 @@ mod tests {
             &targets,
             &files,
             &Selection::from(KindSet::defaults(&KINDS)),
+            false,
         );
         let start = targets[&id][0].start();
         assert_eq!(p.claimed, BTreeSet::from([(id, start)]));
@@ -855,7 +895,7 @@ mod tests {
         let id = files.run_files()[0].id;
         let mut p = Project::default();
         let sel = Selection::from(KindSet::defaults(&KINDS));
-        enforce_claims(&mut p, &BTreeMap::new(), &files, &sel);
+        enforce_claims(&mut p, &BTreeMap::new(), &files, &sel, false);
         let start = discover(text).unwrap()[0].start();
         assert_eq!(p.claimed, BTreeSet::from([(id, start)]));
         let [u] = &p.uses[..] else {
@@ -877,6 +917,7 @@ mod tests {
             &targets,
             &files,
             &Selection::from(KindSet::defaults(&KINDS)),
+            false,
         );
         assert!(p.uses.is_empty(), "{:?}", p.uses);
         assert_eq!(p.claimed, BTreeSet::from([(id, first)]));
