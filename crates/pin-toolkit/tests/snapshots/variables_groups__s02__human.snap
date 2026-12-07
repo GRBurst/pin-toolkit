@@ -1,0 +1,9 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: human
+---
+exit 0
+--- stdout
+.gitlab-ci.yml:2  gitlab-ci:image  ok  registry.example.com/teamc-docker-virtual/portal-e2e:pw1.50.0@sha256:848176ce208fad78092da6f4bde38866c1c89b1579624f7f113cb46e6bce09a3 -> -  # registry.example.com/teamc-docker-virtual/portal-e2e:pw1.50.0@sha256:848176ce208fad78092da6f4bde38866c1c89b1579624f7f113cb46e6bce09a3  ($E2E_IMAGE used at .gitlab-ci.yml:4)
+pinned: 0, ok: 1, updated: 0, skipped: 0, unresolved: 0
+--- stderr

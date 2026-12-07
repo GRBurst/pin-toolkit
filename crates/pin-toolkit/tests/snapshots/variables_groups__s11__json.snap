@@ -1,0 +1,61 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: "&self.json"
+---
+{
+  "follow_ups": [],
+  "plugins": {
+    "gitlab-ci": {
+      "errors": [],
+      "summary": {
+        "ok": 0,
+        "pinned": 0,
+        "skipped": 0,
+        "unresolved": 0,
+        "updated": 1
+      }
+    }
+  },
+  "projects": [
+    {
+      "group_files": [],
+      "repo_file": null,
+      "root": ".",
+      "summary": {
+        "ok": 0,
+        "pinned": 0,
+        "skipped": 0,
+        "unresolved": 0,
+        "updated": 1
+      }
+    }
+  ],
+  "results": [
+    {
+      "file": ".gitlab-ci.yml",
+      "kind": "image",
+      "line": 2,
+      "new": "1.3.0@sha256:91fb30f8e32aad00e17190dad7de8e4d612aae35fc309d51cee55339615e8170",
+      "old": "1.2.0",
+      "plugin": "gitlab-ci",
+      "reference": "registry.example.com/teama-docker-dev-local/app:1.2.0",
+      "status": "updated",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 4
+        }
+      ],
+      "variable": "TAG"
+    }
+  ],
+  "schema_version": 1,
+  "summary": {
+    "ok": 0,
+    "pinned": 0,
+    "skipped": 0,
+    "unresolved": 0,
+    "updated": 1
+  },
+  "warnings": []
+}

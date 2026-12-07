@@ -728,7 +728,7 @@ Control (delta review M2): a "nothing written at A" assertion also passes with t
 
 Tests in `crates/pin-toolkit/tests/variables_groups.rs`, named `s<NN>_…`/`row<NN>_…`; human + JSON outputs and edited files as insta snapshots where V §10 asks (new snapshots: additions, not fenced), exit codes asserted. Each task's planted violations are the spec's (V §10) where one exists.
 
-- [ ] V1d2b.T27: S1, S2, S3, S10, S11, S15, row 19 (V §6.8; §E). Planted: flip the `variable-part` default → `s03_` red (V §10).
+- [x] V1d2b.T27: S1, S2, S3, S10, S11, S15, row 19 (V §6.8; §E). Planted: flip the `variable-part` default → `s03_` red (V §10).
   files: crates/pin-toolkit/tests/variables_groups.rs · verify: TT variables_groups · check: `grep -q 'fn s15_second_run_edits_nothing' crates/pin-toolkit/tests/variables_groups.rs` · depends: Fork B2
 
 - [ ] V1d2b.T28: S4, S5, S18, S19, S20, S25, rows 16, 17, 35b, 53, 54, 55, 57. Planted: drop the occurrence rule → `s05_` writes `APP_VERSION` (red); drop `Failed.defs` → `s20_` writes `V` (red); skips before rule 1 → `row57_` red.

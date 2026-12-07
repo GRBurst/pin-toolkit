@@ -5,8 +5,274 @@
 
 mod support;
 
-use support::{digest_of, run_pass_repo};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use pin_core::run::ResolverEnv;
+use pin_toolkit::Output;
+use support::{PASS_HOSTS, digest_of, run_pass_repo, run_tuned, scratch_repo, write};
+use wiremock::matchers::path_regex;
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+/// The fake registry of [`run_with`]: `/h/{host}/v2/{repo}/manifests/{tag}`
+/// answers [`digest_of`] `{host}/{repo}:{tag}`, and `…/tags/list` the
+/// tags of `tags` (for `--update`); everything else is 404.
+struct Registry {
+    tags: Vec<String>,
+}
+
+impl Respond for Registry {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let path = req.url.path();
+        let Some((host, rest)) = path.strip_prefix("/h/").and_then(|r| r.split_once("/v2/")) else {
+            return ResponseTemplate::new(404);
+        };
+        if let Some((repo, tag)) = rest.split_once("/manifests/") {
+            let digest = digest_of(&format!("{host}/{repo}:{tag}"));
+            return ResponseTemplate::new(200).insert_header("docker-content-digest", digest);
+        }
+        match rest.strip_suffix("/tags/list") {
+            Some(_) => {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "tags": self.tags }))
+            }
+            None => ResponseTemplate::new(404),
+        }
+    }
+}
+
+/// What one run of the binary left behind: its output and every file of
+/// the shape after the run.
+struct Ran {
+    out: Output,
+    files: BTreeMap<String, String>,
+    /// The path of every request the registry fake received.
+    requests: Vec<String>,
+}
+
+/// [`run_pass_repo`] with an env (`vars`) and a tag list for `--update`:
+/// `pin-toolkit gitlab-ci <args>` over `files` (§G.1 shapes) in a fresh
+/// scratch repo, against the registry fake.
+fn run_with(files: &[(&str, &str)], args: &[&str], vars: &[(&str, &str)], tags: &[&str]) -> Ran {
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    let root = scratch_repo(&format!("groups-{}", RUNS.fetch_add(1, Ordering::SeqCst)));
+    for (rel, text) in files {
+        write(&root, rel, text);
+    }
+    let argv: Vec<&str> = std::iter::once("pin-toolkit")
+        .chain(args.iter().copied())
+        .collect();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (out, requests) = rt.block_on(async {
+        let server = MockServer::start().await;
+        let registry = Registry {
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+        };
+        Mock::given(path_regex(r"^/h/.+$"))
+            .respond_with(registry)
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let tune = move |env: &mut ResolverEnv| {
+            for host in PASS_HOSTS {
+                env.base_urls
+                    .registry
+                    .insert(host.to_string(), format!("{uri}/h/{host}"));
+            }
+            env.base_urls
+                .gitlab
+                .insert("gitlab.com".to_string(), format!("{uri}/gitlab"));
+        };
+        let out = run_tuned(&root, &argv, vars, tune).await;
+        let seen = server.received_requests().await.unwrap_or_default();
+        (
+            out,
+            seen.iter()
+                .map(|r| r.url.path().to_string())
+                .collect::<Vec<_>>(),
+        )
+    });
+    let files = (files.iter())
+        .map(|(rel, _)| {
+            (
+                rel.to_string(),
+                std::fs::read_to_string(root.join(rel)).unwrap(),
+            )
+        })
+        .collect();
+    Ran {
+        out,
+        files,
+        requests,
+    }
+}
+
+const CI: &str = ".gitlab-ci.yml";
+/// `{H}` in a fixture stands for this repository path.
+const H: &str = "registry.example.com/teama-docker-dev-local";
+
+fn pinned(reference: &str) -> String {
+    format!("{reference}@{}", digest_of(reference))
+}
+
+/// One scenario, run twice over fresh copies of the fixture: for the human
+/// output (and the files it leaves) and for `--json` (its rows).
+struct Scene {
+    human: Ran,
+    before: BTreeMap<String, String>,
+    rows: Vec<serde_json::Value>,
+    json: String,
+}
+
+/// Runs `pin-toolkit <args>` over `files` (`{H}` expanded), human and `--json`.
+fn look(files: &[(&str, &str)], args: &[&str], vars: &[(&str, &str)], tags: &[&str]) -> Scene {
+    let files: Vec<(&str, String)> = files
+        .iter()
+        .map(|(rel, text)| (*rel, text.replace("{H}", H)))
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(rel, text)| (*rel, text.as_str()))
+        .collect();
+    let human = run_with(&files, args, vars, tags);
+    let mut json_args = args.to_vec();
+    json_args.insert(1, "--json");
+    let json = run_with(&files, &json_args, vars, tags);
+    assert_eq!(
+        human.out.code, json.out.code,
+        "{}\n{}",
+        human.out.stderr, json.out.stderr
+    );
+    assert_eq!(human.files, json.files);
+    let doc: serde_json::Value = serde_json::from_str(&json.out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", json.out.stdout));
+    let rows = doc["results"].as_array().expect("results").clone();
+    let pretty = serde_json::to_string_pretty(&doc).unwrap();
+    let before = files
+        .iter()
+        .map(|(rel, text)| (rel.to_string(), text.to_string()))
+        .collect();
+    Scene {
+        human,
+        before,
+        rows,
+        json: pretty,
+    }
+}
+
+/// [`look`], and the run's human output, JSON and edited files as insta
+/// snapshots `variables_groups__{name}__{human,json,files}`.
+fn scenario(
+    name: &str,
+    files: &[(&str, &str)],
+    args: &[&str],
+    vars: &[(&str, &str)],
+    tags: &[&str],
+) -> Scene {
+    let scene = look(files, args, vars, tags);
+    scene.snapshots(name);
+    scene
+}
+
+impl Scene {
+    fn snapshots(&self, name: &str) {
+        let out = &self.human.out;
+        let human = format!(
+            "exit {}\n--- stdout\n{}--- stderr\n{}",
+            out.code, out.stdout, out.stderr
+        );
+        insta::assert_snapshot!(format!("{name}__human"), human);
+        insta::assert_snapshot!(format!("{name}__json"), &self.json);
+        let mut edits = String::new();
+        for (file, before) in &self.before {
+            match &self.human.files[file] {
+                after if after == before => edits.push_str(&format!("=== {file}: unchanged\n")),
+                after => edits.push_str(&format!("=== {file}\n{after}")),
+            }
+        }
+        insta::assert_snapshot!(format!("{name}__files"), edits);
+    }
+
+    fn code(&self) -> u8 {
+        self.human.out.code
+    }
+
+    fn before(&self, file: &str) -> &str {
+        &self.before[file]
+    }
+
+    fn after(&self, file: &str) -> &str {
+        &self.human.files[file]
+    }
+
+    /// No file of the fixture was changed.
+    fn untouched(&self) -> bool {
+        self.before == self.human.files
+    }
+
+    /// The row at `file:line`; exactly one exists.
+    fn row(&self, at: &str) -> &serde_json::Value {
+        let hits: Vec<_> = (self.rows.iter())
+            .filter(|r| format!("{}:{}", r["file"].as_str().unwrap(), r["line"]) == at)
+            .collect();
+        assert_eq!(hits.len(), 1, "rows at {at}: {}", self.human.out.stdout);
+        hits[0]
+    }
+
+    /// The row at `at` (`file:line`) has this status and reason, in the
+    /// JSON and in its human line.
+    fn expect(&self, at: &str, status: &str, reason: Option<&str>) {
+        let row = self.row(at);
+        assert_eq!(row["status"], status, "{}", self.human.out.stdout);
+        assert_eq!(row["reason"].as_str(), reason, "{}", self.human.out.stdout);
+        let why = reason.map(|r| format!(" ({r})")).unwrap_or_default();
+        let line = format!(
+            "{at}  {}:{}  {status}{why}  ",
+            row["plugin"].as_str().unwrap(),
+            row["kind"].as_str().unwrap()
+        );
+        assert!(
+            self.human.out.stdout.lines().any(|l| l.starts_with(&line)),
+            "no `{line}` in:\n{}",
+            self.human.out.stdout
+        );
+    }
+
+    /// The variable and the use sites (`file:line`) the row at `at` names.
+    fn group(&self, at: &str) -> (String, Vec<String>) {
+        let row = self.row(at);
+        let uses = row["uses"].as_array().expect("uses").iter();
+        let uses = uses
+            .map(|u| format!("{}:{}", u["file"].as_str().unwrap(), u["line"]))
+            .collect();
+        (
+            row["variable"].as_str().expect("variable").to_string(),
+            uses,
+        )
+    }
+
+    /// The run again over the files this one left behind.
+    fn again(&self, args: &[&str]) -> Scene {
+        let files: Vec<(&str, &str)> = self
+            .human
+            .files
+            .iter()
+            .map(|(f, t)| (f.as_str(), t.as_str()))
+            .collect();
+        look(&files, args, &[], &[])
+    }
+}
+
+// Fixtures the scenarios share (`{H}`: see [`H`]); line numbers are asserted below.
+/// S1's definition, `include`d use second.
+const S1_CI: &str = "include:\n  - local: .gitlab/ci/b.yml\nvariables:\n  GO_IMAGE: registry.example.com/teamc-docker-virtual/golang:1.26\na:\n  image: $GO_IMAGE\n";
+const S1_B: &str = "b:\n  image: $GO_IMAGE\n";
+const S3_CI: &str = "variables:\n  TAG: \"1.2.0\"\na:\n  image: {H}/app:$TAG\n";
+const S5_CI: &str = "variables:\n  APP_VERSION: \"1.2.0\"\na:\n  image: {H}/app:$APP_VERSION\n  script:\n    - echo $APP_VERSION\n";
+const S10_CI: &str =
+    "variables:\n  REG: {H}\n  TAG: \"1.2.0\"\n  IMG: \"$REG/app:$TAG\"\na:\n  image: $IMG\n";
 /// V1d2b.T21 (S1 minimal): the binary runs the project pass. Two uses of
 /// one image variable pin its definition once, as one row; the use sites
 /// keep their bytes.
@@ -28,5 +294,184 @@ fn pass_enabled_pins_definition() {
             && rows[0].ends_with(suffix),
         "{}",
         out.stdout
+    );
+}
+
+fn uses(sites: &[&str]) -> Vec<String> {
+    sites.iter().map(|s| s.to_string()).collect()
+}
+
+/// V1d2b.T27 (S1): one image variable, two jobs, one of them in a local
+/// include. One row `pinned` at the definition, naming both uses; only the
+/// definition's bytes change.
+#[test]
+fn s01_shared_image_variable() {
+    let files = [(CI, S1_CI), (".gitlab/ci/b.yml", S1_B)];
+    let s = scenario("s01", &files, &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:4", "pinned", None);
+    let uses = uses(&[".gitlab-ci.yml:6", ".gitlab/ci/b.yml:2"]);
+    assert_eq!(s.group(".gitlab-ci.yml:4"), ("GO_IMAGE".to_string(), uses));
+    let old = "registry.example.com/teamc-docker-virtual/golang:1.26";
+    assert_eq!(s.after(CI), s.before(CI).replace(old, &pinned(old)));
+    assert_eq!(s.after(".gitlab/ci/b.yml"), S1_B);
+}
+
+/// V1d2b.T27 (S2): a definition that already carries the current digest is
+/// `ok` at the definition; nothing is written.
+#[test]
+fn s02_already_pinned_ok() {
+    let image = "registry.example.com/teamc-docker-virtual/portal-e2e:pw1.50.0";
+    let ci = format!(
+        "variables:\n  E2E_IMAGE: {}\na:\n  image: $E2E_IMAGE\n",
+        pinned(image)
+    );
+    let s = scenario("s02", &[(CI, &ci)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:2", "ok", None);
+    assert_eq!(
+        s.group(".gitlab-ci.yml:2"),
+        ("E2E_IMAGE".to_string(), uses(&[".gitlab-ci.yml:4"]))
+    );
+    assert!(s.untouched());
+}
+
+/// V1d2b.T27 (S3): the tag is a variable (class `variable-part`, on by
+/// default): the definition gains the digest, the use keeps its bytes.
+#[test]
+fn s03_tag_variable_part() {
+    let s = scenario("s03", &[(CI, S3_CI)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:2", "pinned", None);
+    assert_eq!(
+        s.group(".gitlab-ci.yml:2"),
+        ("TAG".to_string(), uses(&[".gitlab-ci.yml:4"]))
+    );
+    let row = s.row(".gitlab-ci.yml:2");
+    let digest = digest_of(&format!("{H}/app:1.2.0"));
+    assert_eq!(
+        (row["old"].as_str(), row["new"].as_str()),
+        (Some("1.2.0"), Some(format!("1.2.0@{digest}").as_str()))
+    );
+    assert_eq!(
+        s.after(CI),
+        s.before(CI)
+            .replace("\"1.2.0\"", &format!("\"1.2.0@{digest}\""))
+    );
+}
+
+/// V1d2b.T27 (S10): `IMG: "$REG/app:$TAG"` read only by the image is part of
+/// one reference: pinned at `TAG`, where the reference ends (VD36).
+#[test]
+fn s10_composed_definition_tag() {
+    let s = scenario("s10", &[(CI, S10_CI)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:3", "pinned", None);
+    assert_eq!(
+        s.group(".gitlab-ci.yml:3"),
+        ("TAG".to_string(), uses(&[".gitlab-ci.yml:6"]))
+    );
+    let digest = digest_of(&format!("{H}/app:1.2.0"));
+    assert_eq!(
+        s.after(CI),
+        s.before(CI)
+            .replace("\"1.2.0\"", &format!("\"1.2.0@{digest}\""))
+    );
+}
+
+/// V1d2b.T27 (S11): `--update` on S3 moves the tag at its definition.
+#[test]
+fn s11_update_at_tag() {
+    let s = scenario(
+        "s11",
+        &[(CI, S3_CI)],
+        &["gitlab-ci", "--update"],
+        &[],
+        &["1.2.0", "1.3.0"],
+    );
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:2", "updated", None);
+    let digest = digest_of(&format!("{H}/app:1.3.0"));
+    assert_eq!(
+        s.row(".gitlab-ci.yml:2")["new"].as_str(),
+        Some(format!("1.3.0@{digest}").as_str())
+    );
+    assert_eq!(
+        s.after(CI),
+        s.before(CI)
+            .replace("\"1.2.0\"", &format!("\"1.3.0@{digest}\""))
+    );
+}
+
+/// V1d2b.T27 (S15): a second run over what the first one left changes
+/// nothing, and every row is `ok` or `skipped`.
+#[test]
+fn s15_second_run_edits_nothing() {
+    let fixtures: [(&str, bool, Vec<(&str, &str)>); 4] = [
+        ("s01", true, vec![(CI, S1_CI), (".gitlab/ci/b.yml", S1_B)]),
+        ("s03", true, vec![(CI, S3_CI)]),
+        ("s10", true, vec![(CI, S10_CI)]),
+        ("s05", false, vec![(CI, S5_CI)]),
+    ];
+    for (name, edits, files) in fixtures {
+        let first = look(&files, &["gitlab-ci"], &[], &[]);
+        assert_eq!(first.code(), 0, "{name}: {}", first.human.out.stderr);
+        assert_eq!(
+            !first.untouched(),
+            edits,
+            "{name}: {}",
+            first.human.out.stdout
+        );
+        let second = first.again(&["gitlab-ci"]);
+        assert_eq!(second.code(), 0, "{name}: {}", second.human.out.stderr);
+        assert!(second.untouched(), "{name}: the second run edited a file");
+        assert!(
+            !second.rows.is_empty(),
+            "{name}: {}",
+            second.human.out.stdout
+        );
+        for row in &second.rows {
+            assert!(
+                ["ok", "skipped"].contains(&row["status"].as_str().unwrap()),
+                "{name}: {row}"
+            );
+        }
+        if name == "s01" {
+            second.snapshots("s15");
+        }
+    }
+}
+
+/// V1d2b.T27 (row 19): `$G` in five jobs is one row with five uses, and the
+/// registry is asked once.
+#[test]
+fn row19_one_lookup_five_uses() {
+    let jobs: String = (1..=5).map(|n| format!("j{n}:\n  image: $G\n")).collect();
+    let ci = format!("variables:\n  G: {{H}}/g:1\n{jobs}");
+    let s = look(&[(CI, &ci)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:2", "pinned", None);
+    let sites: Vec<String> = (0..5)
+        .map(|n| format!(".gitlab-ci.yml:{}", 4 + 2 * n))
+        .collect();
+    assert_eq!(s.group(".gitlab-ci.yml:2"), ("G".to_string(), sites));
+    let row = (s.human.out.stdout.lines())
+        .find(|l| l.contains("  gitlab-ci:image  "))
+        .unwrap();
+    assert!(
+        row.ends_with(
+            "($G used at .gitlab-ci.yml:4, .gitlab-ci.yml:6, .gitlab-ci.yml:8, … +2 more)"
+        ),
+        "{row}"
+    );
+    assert_eq!(
+        s.human.requests,
+        ["/h/registry.example.com/v2/teama-docker-dev-local/g/manifests/1"]
     );
 }

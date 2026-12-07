@@ -1,0 +1,11 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: edits
+---
+=== .gitlab-ci.yml
+variables:
+  REG: registry.example.com/teama-docker-dev-local
+  TAG: "1.2.0@sha256:8793489176dae8af4523a52f7538daa3885c7291f86677c7094a0324af961465"
+  IMG: "$REG/app:$TAG"
+a:
+  image: $IMG

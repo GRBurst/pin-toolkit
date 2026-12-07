@@ -1,0 +1,65 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: "&self.json"
+---
+{
+  "follow_ups": [],
+  "plugins": {
+    "gitlab-ci": {
+      "errors": [],
+      "summary": {
+        "ok": 0,
+        "pinned": 1,
+        "skipped": 0,
+        "unresolved": 0,
+        "updated": 0
+      }
+    }
+  },
+  "projects": [
+    {
+      "group_files": [],
+      "repo_file": null,
+      "root": ".",
+      "summary": {
+        "ok": 0,
+        "pinned": 1,
+        "skipped": 0,
+        "unresolved": 0,
+        "updated": 0
+      }
+    }
+  ],
+  "results": [
+    {
+      "file": ".gitlab-ci.yml",
+      "kind": "image",
+      "line": 4,
+      "new": "registry.example.com/teamc-docker-virtual/golang:1.26@sha256:30aff5ef8d721da966d0aade4e61a55d4740afb2e7f8a81e9bb6edcefb0c288e",
+      "old": "registry.example.com/teamc-docker-virtual/golang:1.26",
+      "plugin": "gitlab-ci",
+      "reference": "registry.example.com/teamc-docker-virtual/golang:1.26",
+      "status": "pinned",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 6
+        },
+        {
+          "file": ".gitlab/ci/b.yml",
+          "line": 2
+        }
+      ],
+      "variable": "GO_IMAGE"
+    }
+  ],
+  "schema_version": 1,
+  "summary": {
+    "ok": 0,
+    "pinned": 1,
+    "skipped": 0,
+    "unresolved": 0,
+    "updated": 0
+  },
+  "warnings": []
+}

@@ -1,0 +1,12 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: edits
+---
+=== .gitlab-ci.yml
+include:
+  - local: .gitlab/ci/b.yml
+variables:
+  GO_IMAGE: registry.example.com/teamc-docker-virtual/golang:1.26@sha256:30aff5ef8d721da966d0aade4e61a55d4740afb2e7f8a81e9bb6edcefb0c288e
+a:
+  image: $GO_IMAGE
+=== .gitlab/ci/b.yml: unchanged

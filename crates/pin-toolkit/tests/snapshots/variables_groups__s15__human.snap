@@ -1,0 +1,9 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: human
+---
+exit 0
+--- stdout
+.gitlab-ci.yml:4  gitlab-ci:image  ok  registry.example.com/teamc-docker-virtual/golang:1.26@sha256:30aff5ef8d721da966d0aade4e61a55d4740afb2e7f8a81e9bb6edcefb0c288e -> -  # registry.example.com/teamc-docker-virtual/golang:1.26@sha256:30aff5ef8d721da966d0aade4e61a55d4740afb2e7f8a81e9bb6edcefb0c288e  ($GO_IMAGE used at .gitlab-ci.yml:6, .gitlab/ci/b.yml:2)
+pinned: 0, ok: 1, updated: 0, skipped: 0, unresolved: 0
+--- stderr
