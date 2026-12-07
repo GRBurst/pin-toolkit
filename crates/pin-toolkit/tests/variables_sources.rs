@@ -15,7 +15,7 @@ use common::{Fakes, fake_hex, start_fakes};
 use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
 use support::{Scratch, fakes, origin, repo, run_tuned, scratch_repo, write};
-use wiremock::matchers::path_regex;
+use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 /// The scratch repo of one run: its files, remote and configs.
@@ -101,6 +101,19 @@ async fn go(c: &Case<'_>, f: &Fakes) -> Ran {
 
 fn read(root: &Scratch, rel: &str) -> String {
     std::fs::read_to_string(Path::new(&**root).join(rel)).unwrap()
+}
+
+/// A GitLab fake answering the projects API of `project` (encoded path)
+/// with `prefix`; anything else is 404.
+async fn projects_api(project: &str, prefix: &str) -> MockServer {
+    let server = MockServer::start().await;
+    let body = serde_json::json!({ "container_registry_image_prefix": prefix });
+    Mock::given(method("GET"))
+        .and(path(format!("/projects/{project}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    server
 }
 
 fn rows(out: &Output) -> Vec<&str> {
@@ -421,4 +434,363 @@ async fn row51_pushed_reference_is_never_a_target() {
                 ($PUSH_ARGS))  1.0 -> -  # reg.example.com/app:1.0  ($TAG used at .gitlab-ci.yml:5)";
     assert_eq!(rows(&ran.out), [want], "{}", ran.out.stdout);
     assert_eq!(ran.after[".gitlab-ci.yml"], text);
+}
+
+// ---- the own registry path (V1d2b.T31) ----
+
+const TOOLS: &str = "a:\n  image: $CI_REGISTRY_IMAGE/tools:1.2\n";
+const PREFIX: &str = "registry.example.com/teama/app";
+const PROJECT: &str = "/projects/teama%2Fapp";
+const NO_PATH: &str = "skipped ($CI_REGISTRY_IMAGE cannot be computed here (own registry path \
+                       unknown (own-path-api = false)))";
+/// A GitLab CI job of `teama/app` on the primary host.
+const JOB: [(&str, &str); 5] = [
+    ("CI", "true"),
+    ("GITLAB_CI", "true"),
+    ("CI_PROJECT_PATH", "teama/app"),
+    ("CI_SERVER_HOST", "gitlab.example.com"),
+    ("CI_REGISTRY_IMAGE", PREFIX),
+];
+
+/// The registry fake of the harness (a digest per `repo:ref`) and a projects
+/// API answering `prefix` for `project`.
+async fn with_api(project: &str, prefix: &str) -> Fakes {
+    Fakes {
+        registry: start_fakes().await.registry,
+        gitlab: projects_api(project, prefix).await,
+    }
+}
+
+/// The digest the harness's registry serves for `repo:ref` (no host).
+fn digest(repo_ref: &str) -> String {
+    format!("sha256:{}", fake_hex(repo_ref, 64))
+}
+
+/// The row of a `pinned` line-`line` use of `old` (`new` with its digest),
+/// the reference as composed in the comment.
+fn pinned_row(line: usize, old: &str, new: &str, composed: &str) -> String {
+    format!(
+        ".gitlab-ci.yml:{line}  gitlab-ci:image  pinned  {old} -> {old}@{d}  # {composed}",
+        d = digest(new)
+    )
+}
+
+/// S50 (V §10): `$CI_REGISTRY_IMAGE/tools:1.2` on the primary host with
+/// `--own-path-api`: one projects API request, pinned at the use site, the
+/// variable text kept.
+#[tokio::test]
+async fn s50_own_registry_api() {
+    let f = with_api("teama%2Fapp", PREFIX).await;
+    let case = Case {
+        args: vec!["--own-path-api"],
+        ..at_primary(vec![(".gitlab-ci.yml", TOOLS)])
+    };
+    let ran = go(&case, &f).await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    let old = "$CI_REGISTRY_IMAGE/tools:1.2";
+    let want = pinned_row(
+        2,
+        old,
+        "teama/app/tools:1.2",
+        "registry.example.com/teama/app/tools:1.2",
+    );
+    assert_eq!(rows(&ran.out), [want.as_str()], "{}", ran.out.stdout);
+    let pinned = format!("a:\n  image: {old}@{}\n", digest("teama/app/tools:1.2"));
+    assert_eq!(ran.after[".gitlab-ci.yml"], pinned);
+    assert_eq!(ran.asked, [PROJECT]);
+    assert_eq!(support::no_summary(&ran.out.stderr), "");
+}
+
+/// S50's CI variant: the job's `CI_REGISTRY_IMAGE` (matching path and
+/// host) gives the same output with no projects API request.
+#[tokio::test]
+async fn s50_ci_variant_no_request() {
+    let f = with_api("teama%2Fapp", PREFIX).await;
+    let local = Case {
+        args: vec!["--own-path-api"],
+        ..at_primary(vec![(".gitlab-ci.yml", TOOLS)])
+    };
+    let ci = Case {
+        vars: JOB.to_vec(),
+        ..local.clone()
+    };
+    let (a, b) = (
+        go(&local, &f).await,
+        go(&ci, &with_api("teama%2Fapp", PREFIX).await).await,
+    );
+    assert_eq!(a.asked, [PROJECT]);
+    assert_eq!(b.asked, Vec::<String>::new(), "no request in CI");
+    assert!(
+        a.after[".gitlab-ci.yml"].contains("@sha256:"),
+        "{}",
+        a.out.stdout
+    );
+    assert_eq!(
+        (&b.out.code, &b.out.stdout, &b.out.stderr, &b.after),
+        (&a.out.code, &a.out.stdout, &a.out.stderr, &a.after)
+    );
+}
+
+/// S50, origin on a host only the repository's `gitlab-hosts` adds: the
+/// own path is unknown (no request to that host), one warning, the use is
+/// skipped with its reason.
+#[tokio::test]
+async fn s50_repo_only_host_own_path_unknown() {
+    let f = with_api("teama%2Fapp", PREFIX).await;
+    let case = Case {
+        files: vec![(".gitlab-ci.yml", TOOLS)],
+        origin: Some(ORIGIN),
+        repo_config: Some("[plugins.gitlab-ci]\ngitlab-hosts = [\"gitlab.example.com\"]\n"),
+        args: vec!["--own-path-api"],
+        ..Case::default()
+    };
+    let ran = go(&case, &f).await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    let reason = "gitlab.example.com is not the primary GitLab host or bound in the global [hosts]";
+    let why = format!(
+        "skipped ($CI_REGISTRY_IMAGE cannot be computed here (own registry path unknown ({reason})))"
+    );
+    let want = format!(
+        ".gitlab-ci.yml:2  gitlab-ci:image  {why}  $CI_REGISTRY_IMAGE/tools:1.2 -> -  \
+         # $CI_REGISTRY_IMAGE/tools:1.2"
+    );
+    assert_eq!(rows(&ran.out), [want.as_str()], "{}", ran.out.stdout);
+    assert_eq!(ran.after[".gitlab-ci.yml"], TOOLS);
+    assert!(ran.asked.is_empty(), "{:?}", ran.asked);
+    let warning = format!(
+        "pin-toolkit: warning: own registry path of . unknown ({reason}); only \
+         trusted-registries count\n"
+    );
+    assert_eq!(support::no_summary(&ran.out.stderr), warning);
+}
+
+/// S65 (row 85, VD67): without the switch a self-managed origin asks
+/// nothing and skips with `own-path-api = false`; the reason is a `-v`
+/// note, never the trust warning. On gitlab.com the path is derived
+/// offline; in a CI job the job's value is used; neither asks the API.
+#[tokio::test]
+async fn s65_own_path_api_off() {
+    let f = with_api("teama%2Fapp", PREFIX).await;
+    let local = at_primary(vec![(".gitlab-ci.yml", TOOLS)]);
+    let ran = go(&local, &f).await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    let want = format!(
+        ".gitlab-ci.yml:2  gitlab-ci:image  {NO_PATH}  $CI_REGISTRY_IMAGE/tools:1.2 -> -  \
+         # $CI_REGISTRY_IMAGE/tools:1.2"
+    );
+    assert_eq!(rows(&ran.out), [want.as_str()], "{}", ran.out.stdout);
+    assert_eq!(ran.after[".gitlab-ci.yml"], TOOLS);
+    assert!(ran.asked.is_empty(), "{:?}", ran.asked);
+    assert_eq!(support::no_summary(&ran.out.stderr), "", "no trust warning");
+
+    let verbose = Case {
+        args: vec!["-v"],
+        ..local.clone()
+    };
+    let ran = go(&verbose, &f).await;
+    let note = "pin-toolkit: note: own registry path of . unknown (own-path-api = false)\n";
+    assert!(ran.out.stderr.contains(note), "{}", ran.out.stderr);
+    assert!(
+        !ran.out.stderr.contains("pin-toolkit: warning:"),
+        "{}",
+        ran.out.stderr
+    );
+
+    let com = Case {
+        origin: Some("https://gitlab.com/teama/app.git"),
+        global: None,
+        ..local.clone()
+    };
+    let ran = go(&com, &f).await;
+    let composed = "registry.gitlab.com/teama/app/tools:1.2";
+    let want = pinned_row(
+        2,
+        "$CI_REGISTRY_IMAGE/tools:1.2",
+        "teama/app/tools:1.2",
+        composed,
+    );
+    assert_eq!(rows(&ran.out), [want.as_str()], "{}", ran.out.stdout);
+    assert_eq!(support::no_summary(&ran.out.stderr), "");
+    assert!(ran.asked.is_empty(), "{:?}", ran.asked);
+
+    let ci = Case {
+        vars: JOB.to_vec(),
+        ..local
+    };
+    let ran = go(&ci, &f).await;
+    let want = pinned_row(
+        2,
+        "$CI_REGISTRY_IMAGE/tools:1.2",
+        "teama/app/tools:1.2",
+        &format!("{PREFIX}/tools:1.2"),
+    );
+    assert_eq!(rows(&ran.out), [want.as_str()], "{}", ran.out.stdout);
+    assert!(ran.asked.is_empty(), "{:?}", ran.asked);
+}
+
+// ---- S67: the global `registry` key (fixture `registry-key`) ----
+
+const KEYED: &str =
+    "a:\n  image: $CI_REGISTRY_IMAGE/tools:1.2\nb:\n  image: $CI_REGISTRY/teama/base:2.0\n";
+const KEY_ORIGIN: &str = "https://gitlab.example.com/TeamA/App.git";
+const KEYED_REGISTRY: &str = "registry.example.com:5050";
+
+/// The global config of the fixture: the primary host with a `registry`.
+fn registry_key() -> String {
+    format!(
+        "{PRIMARY}[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\n\
+         registry = \"{KEYED_REGISTRY}\"\n"
+    )
+}
+
+fn keyed<'a>(global: Option<&'a str>) -> Case<'a> {
+    Case {
+        files: vec![(".gitlab-ci.yml", KEYED)],
+        origin: Some(KEY_ORIGIN),
+        global,
+        ..Case::default()
+    }
+}
+
+/// The two rows of [`KEYED`] when both uses are pinned under the registry
+/// `host`.
+fn keyed_rows(host: &str) -> [String; 2] {
+    [
+        pinned_row(
+            2,
+            "$CI_REGISTRY_IMAGE/tools:1.2",
+            "teama/app/tools:1.2",
+            &format!("{host}/teama/app/tools:1.2"),
+        ),
+        pinned_row(
+            4,
+            "$CI_REGISTRY/teama/base:2.0",
+            "teama/base:2.0",
+            &format!("{host}/teama/base:2.0"),
+        ),
+    ]
+}
+
+/// S67 (VD72, row 89): a global `[hosts]` `registry` names the own path
+/// without a request: both uses are pinned at the use site, and the GitLab
+/// fake's log is empty.
+#[tokio::test]
+async fn s67_registry_key_offline() {
+    let f = with_api("teama%2Fapp", PREFIX).await;
+    let global = registry_key();
+    let ran = go(&keyed(Some(&global)), &f).await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    assert_eq!(
+        rows(&ran.out),
+        keyed_rows(KEYED_REGISTRY),
+        "{}",
+        ran.out.stdout
+    );
+    let pinned = KEYED
+        .replace("1.2\n", &format!("1.2@{}\n", digest("teama/app/tools:1.2")))
+        .replace("2.0\n", &format!("2.0@{}\n", digest("teama/base:2.0")));
+    assert_eq!(ran.after[".gitlab-ci.yml"], pinned);
+    assert!(ran.asked.is_empty(), "{:?}", ran.asked);
+}
+
+/// S67 (a): no `registry` key: S65's skip, and `$CI_REGISTRY` on a
+/// self-managed host cannot be computed.
+#[tokio::test]
+async fn s67a_no_registry_key() {
+    let f = with_api("teama%2Fapp", PREFIX).await;
+    let ran = go(&keyed(Some(PRIMARY)), &f).await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    let skip = "skipped ($CI_REGISTRY cannot be computed here (self-managed registry host))";
+    let want = [
+        format!(
+            ".gitlab-ci.yml:2  gitlab-ci:image  {NO_PATH}  $CI_REGISTRY_IMAGE/tools:1.2 -> -  \
+             # $CI_REGISTRY_IMAGE/tools:1.2"
+        ),
+        format!(
+            ".gitlab-ci.yml:4  gitlab-ci:image  {skip}  $CI_REGISTRY/teama/base:2.0 -> -  \
+             # $CI_REGISTRY/teama/base:2.0"
+        ),
+    ];
+    assert_eq!(rows(&ran.out), want, "{}", ran.out.stdout);
+    assert_eq!(ran.after[".gitlab-ci.yml"], KEYED);
+    assert!(ran.asked.is_empty(), "{:?}", ran.asked);
+}
+
+/// S67 (c): in a CI job (no named global config) the key is not read; the
+/// job's `CI_REGISTRY_IMAGE` gives the same path, so the rows equal the
+/// local run's (VD72).
+#[tokio::test]
+async fn s67c_ci_job_value() {
+    let f = with_api("teama%2Fapp", PREFIX).await;
+    let global = registry_key();
+    let local = go(&keyed(Some(&global)), &f).await;
+    let job = [
+        ("CI", "true"),
+        ("GITLAB_CI", "true"),
+        ("CI_PROJECT_PATH", "TeamA/App"),
+        ("CI_SERVER_HOST", "gitlab.example.com"),
+        ("CI_REGISTRY_IMAGE", "registry.example.com:5050/teama/app"),
+    ];
+    let ci = Case {
+        vars: job.to_vec(),
+        ..keyed(None)
+    };
+    let ran = go(&ci, &f).await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    assert_eq!(
+        rows(&ran.out),
+        keyed_rows(KEYED_REGISTRY),
+        "{}",
+        ran.out.stdout
+    );
+    assert_eq!(rows(&ran.out), rows(&local.out));
+    assert_eq!(ran.after, local.after);
+    assert!(ran.asked.is_empty(), "{:?}", ran.asked);
+}
+
+/// S67 (d) (review r8 L6, VD72): files naming only `$CI_REGISTRY_USER` and
+/// `$CI_REGISTRY_PASSWORD` do not need the own path: with `--own-path-api`
+/// the pre-scan (whole names) asks nothing, and the rows equal the run
+/// without the switch.
+#[tokio::test]
+async fn s67d_prescan_matches_whole_names_only() {
+    let f = with_api("teama%2Fapp", PREFIX).await;
+    let login = "a:\n  image: alpine:3.20\n  script:\n    - docker login -u \"$CI_REGISTRY_USER\" \
+                 -p \"$CI_REGISTRY_PASSWORD\" registry.example.com:5050\n";
+    let off = Case {
+        files: vec![(".gitlab-ci.yml", login)],
+        ..keyed(Some(PRIMARY))
+    };
+    let on = Case {
+        args: vec!["--own-path-api"],
+        ..off.clone()
+    };
+    let (a, b) = (go(&off, &f).await, go(&on, &f).await);
+    assert!(b.asked.is_empty(), "the pre-scan asked: {:?}", b.asked);
+    assert_eq!(rows(&b.out).len(), 1, "{}", b.out.stdout);
+    assert_eq!((&b.out.stdout, &b.after), (&a.out.stdout, &a.after));
+    assert_eq!(support::no_summary(&b.out.stderr), "");
+}
+
+/// L10 (D404): `CI_REGISTRY_IMAGE` only in an included context file (not a
+/// run file): the pre-scan finds no name, the model reads the file, and the
+/// pass asks once and evaluates again; the use is pinned.
+#[tokio::test]
+async fn l10_context_file_registry_one_request() {
+    let f = with_api("teama%2Fapp", PREFIX).await;
+    let root = "include:\n  - local: vars.yml\na:\n  image: $REG/tools:1.2\n";
+    let context = "variables:\n  REG: $CI_REGISTRY_IMAGE\n";
+    let case = Case {
+        args: vec!["--own-path-api"],
+        ..at_primary(vec![(".gitlab-ci.yml", root), ("vars.yml", context)])
+    };
+    let ran = go(&case, &f).await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    let composed = format!("{PREFIX}/tools:1.2");
+    let want = pinned_row(4, "$REG/tools:1.2", "teama/app/tools:1.2", &composed);
+    assert_eq!(rows(&ran.out), [want.as_str()], "{}", ran.out.stdout);
+    let pinned = root.replace("1.2\n", &format!("1.2@{}\n", digest("teama/app/tools:1.2")));
+    assert_eq!(ran.after[".gitlab-ci.yml"], pinned);
+    assert_eq!(ran.after["vars.yml"], context);
+    assert_eq!(ran.asked, [PROJECT], "one request");
 }
