@@ -7,12 +7,19 @@
 //! (V1d2b.T1b).
 #![cfg(all(unix, feature = "gitlab-ci"))]
 
+#[path = "../../pin-gitlab-ci/tests/common/mod.rs"]
+mod common;
 mod support;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use pin_core::oci::manifest_digest;
+use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
 use support::{assert_no_wrong_digest, check_no_wrong_digest, digest_of, run_pass_repo};
+use wiremock::matchers::path_regex;
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 const APP: &str = "reg.example.com/app:1.0";
 const LIB: &str = "reg.example.com/lib:1.0";
@@ -53,6 +60,81 @@ fn run_shape(files: &[(&str, &str)], args: &[&str]) -> Ran {
     Ran { before, out, after }
 }
 
+/// The registry of [`run_shape_gitlab`]: `support::run_pass_repo`'s
+/// (`/h/{host}/v2/{repo}/manifests/{tag}` answers `digest_of`).
+struct PerHost;
+
+impl Respond for PerHost {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let found = (req.url.path().strip_prefix("/h/")).and_then(|rest| {
+            let (host, rest) = rest.split_once("/v2/")?;
+            let (repo, tag) = rest.split_once("/manifests/")?;
+            Some(manifest_digest(format!("{host}/{repo}:{tag}").as_bytes()))
+        });
+        match found {
+            Some(d) => ResponseTemplate::new(200).insert_header("docker-content-digest", d),
+            None => ResponseTemplate::new(404),
+        }
+    }
+}
+
+/// [`run_shape`] in a repository whose `origin` is
+/// `https://gitlab.com/Group/app.git` and whose config lists `gitlab.com`
+/// in `gitlab-hosts` (D339: `$CI_SERVER_FQDN` = `gitlab.com`,
+/// `$CI_PROJECT_NAMESPACE` = `Group`), with GitLab at pin-gitlab-ci's fake (`common`: a tag-looking ref is a tag, anything
+/// else a branch; ref `r` of project `p` is at `fake_hex("p@r", 40)`).
+fn run_shape_gitlab(files: &[(&str, &str)], args: &[&str]) -> Ran {
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    let n = RUNS.fetch_add(1, Ordering::SeqCst);
+    let root = support::scratch_repo(&format!("adv-gl-{n}"));
+    let before: BTreeMap<String, String> = (files.iter())
+        .map(|(f, t)| (f.to_string(), with_ctl(f, t)))
+        .collect();
+    for (f, t) in &before {
+        support::write(&root, f, t);
+    }
+    support::origin(&root, "https://gitlab.com/Group/app.git");
+    let hosts = "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"gitlab.com\"]\n";
+    support::write(&root, ".pin-toolkit.toml", hosts);
+    let argv: Vec<&str> = std::iter::once("pin-toolkit")
+        .chain(args.iter().copied())
+        .collect();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let out = rt.block_on(async {
+        let fakes = common::start_fakes().await;
+        let registry = MockServer::start().await;
+        Mock::given(path_regex(r"^/h/.+$"))
+            .respond_with(PerHost)
+            .mount(&registry)
+            .await;
+        let (uri, gitlab) = (registry.uri(), fakes.gitlab.uri());
+        let tune = move |env: &mut ResolverEnv| {
+            for host in support::PASS_HOSTS {
+                let base = format!("{uri}/h/{host}");
+                env.base_urls.registry.insert(host.to_string(), base);
+            }
+            env.base_urls
+                .gitlab
+                .insert("gitlab.com".to_string(), gitlab);
+        };
+        support::run_tuned(&root, &argv, &[], tune).await
+    });
+    let after = (before.keys())
+        .map(|f| (f.clone(), std::fs::read_to_string(root.join(f)).unwrap()))
+        .collect();
+    Ran { before, out, after }
+}
+
+/// How the control job ends: pinned at its definition, or (a shape where
+/// no group can be written) with its use's row, `<kind>  <status> (…`.
+enum Ctl<'a> {
+    Pinned,
+    Row(&'a str),
+}
+
 impl Ran {
     /// D407 and the exact bytes: (2) every changed line is one of
     /// `readers` (author-derived: every job reading it, with its composed
@@ -60,24 +142,50 @@ impl Ran {
     /// not named unchanged; `.gitlab-ci.yml` given without the control job,
     /// whose `CTL_IMAGE` line must be pinned), (3) the exit code.
     fn expect(&self, want: &[(&str, &str)], readers: &[(&str, usize, &[&str])], code: u8) {
-        let ctl: &[&str] = &[CTL_IMAGE];
+        self.expect_full(&[], want, readers, code, Ctl::Pinned);
+    }
+
+    /// [`Ran::expect`] where the `(old, new)` text edits `moved` (a
+    /// component's or include's commit, not an image) are expected (D407
+    /// reads the files before with them applied), and the control job ends
+    /// as `ctl` says.
+    fn expect_full(
+        &self,
+        moved: &[(&str, &str)],
+        want: &[(&str, &str)],
+        readers: &[(&str, usize, &[&str])],
+        code: u8,
+        ctl: Ctl,
+    ) {
+        let mut base = self.before.clone();
+        for text in base.values_mut() {
+            for (old, new) in moved {
+                *text = text.replace(old, new);
+            }
+        }
         let at = self.before[CI]
             .lines()
             .position(|l| l.contains("CTL_IMAGE: "));
+        let at = at.expect("the control job") + 1;
         let mut all = readers.to_vec();
-        all.push((CI, at.expect("the control job") + 1, ctl));
         let mut expected = self.before.clone();
         for (f, t) in want {
             expected.insert(f.to_string(), with_ctl(f, t));
         }
-        let line = format!("CTL_IMAGE: {CTL_IMAGE}\n");
-        let pinned = format!("CTL_IMAGE: {CTL_IMAGE}@{}\n", digest_of(CTL_IMAGE));
-        let ci = expected.get_mut(CI).unwrap();
-        *ci = ci.replace(&line, &pinned);
+        if let Ctl::Pinned = ctl {
+            all.push((CI, at, &[CTL_IMAGE]));
+            let line = format!("CTL_IMAGE: {CTL_IMAGE}\n");
+            let pinned = format!("CTL_IMAGE: {CTL_IMAGE}@{}\n", digest_of(CTL_IMAGE));
+            let ci = expected.get_mut(CI).unwrap();
+            *ci = ci.replace(&line, &pinned);
+        }
         let (stdout, stderr) = (&self.out.stdout, &self.out.stderr);
-        assert_no_wrong_digest(&self.before, &self.after, &all);
+        assert_no_wrong_digest(&base, &self.after, &all);
         assert_eq!(self.after, expected, "stdout:\n{stdout}\nstderr:\n{stderr}");
         assert_eq!(self.out.code, code, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        if let Ctl::Row(head) = ctl {
+            self.row(&format!("{CI}:{}", at + 1), head);
+        }
     }
 
     /// Some row at `at` (`<file>:<line>`) starts `<at>  <head>`, and no
@@ -389,4 +497,127 @@ fn adv_rule4_matrix_per_job() {
         ".gitlab-ci.yml:2",
         "gitlab-ci:image  unresolved (resolves to different artifacts per job: ",
     );
+}
+
+// V1d2b.T23c: Part A routes: anchors, earlier pipelines, recorded tags
+// (D407; V1d2b.T0: T22 H2, A.T4b, T22 M1, T26 L2).
+
+/// T22 H2 G3 (twin of `reference_in_aliased_anchor_blocks`): a
+/// `!reference` to `a`'s image sits at a use position inside the anchored
+/// `.x`, which `*x` copies into `b`'s `variables` (no use position).
+#[test]
+fn adv_h2_reference_in_aliased_anchor() {
+    let text = "variables:\n  REG: r1.example.com\na:\n  image: \"$REG/app:1.0\"\n.x: &x\n  image: !reference [a, image]\nb:\n  variables: *x\n  script:\n    - docker pull $image\n";
+    let ran = run_shape(&[(CI, text)], &["gitlab-ci"]);
+    let r: &[&str] = &["r1.example.com/app:1.0", "variable image of b"];
+    ran.expect(&[(CI, text)], &[(CI, 4, r)], 0);
+    let why = "skipped (the reference is also read through !reference at .gitlab-ci.yml:";
+    ran.row(".gitlab-ci.yml:4", &format!("gitlab-ci:image  {why}"));
+}
+
+/// T22 H2 (twin of `nested_alias_of_use_site_blocks`): `*i` nested in
+/// `&x`, copied by `*x` plainly, through `<<` and into a matrix, outside a
+/// use position; `a`'s use is blocked in each.
+#[test]
+fn adv_h2_nested_alias_of_use_site() {
+    let head = "variables:\n  REG: r1.example.com\na:\n  image: &i \"$REG/app:1.0\"\n";
+    let twins = [
+        ".x: &x\n  image: *i\nb:\n  variables: *x\n  script:\n    - docker pull $image\n",
+        ".x: &x\n  image: *i\nb:\n  variables:\n    <<: *x\n  script:\n    - docker pull $image\n",
+        ".x: &x\n  services:\n    - *i\nb:\n  parallel:\n    matrix:\n      - *x\n  script:\n    - docker pull $services\n",
+    ];
+    for tail in twins {
+        let text = format!("{head}{tail}");
+        let ran = run_shape(&[(CI, &text)], &["gitlab-ci"]);
+        let r: &[&str] = &["r1.example.com/app:1.0", "variable of b"];
+        ran.expect(&[(CI, &text)], &[(CI, 4, r)], 0);
+        let why = "skipped (the reference is also read through an alias at .gitlab-ci.yml:";
+        ran.row(".gitlab-ci.yml:4", &format!("gitlab-ci:image  {why}"));
+    }
+}
+
+/// A.T4b (R-4, D384): `f.yml`'s `TAG` is read by `b`'s `!reference` in
+/// the main pipeline and as `app` by `a` of a later (orphan) pipeline.
+#[test]
+fn adv_r4_reference_read_in_earlier_pipeline() {
+    let f = ".vars:\n  variables:\n    TAG: \"1.0\"\nb:\n  script:\n    - !reference [.vars, variables, TAG]\n";
+    let other = "include:\n  - local: .gitlab/ci/f.yml\na:\n  extends: .vars\n  image: reg.example.com/app:$TAG\nb:\n  script:\n    - x\n";
+    let main = "include:\n  - local: .gitlab/ci/f.yml\n";
+    let (fp, op) = (".gitlab/ci/f.yml", "o.gitlab-ci.yml");
+    let ran = run_shape(&[(CI, main), (fp, f), (op, other)], &["gitlab-ci"]);
+    ran.expect(&[(CI, main)], &[(fp, 3, &[APP, "script of b: 1.0"])], 0);
+    ran.row(".gitlab/ci/f.yml:3", "gitlab-ci:image  skipped (");
+}
+
+/// The arguments of the GitLab runs.
+const GL: &[&str] = &["gitlab-ci"];
+
+/// A commit no ref of the GitLab fake is at.
+const SHA_OLD: &str = "e3262fdd0914fa823210cdb79a8c421e2cef79d8";
+
+/// The control job's row when an include is not followed (no group can
+/// be written in the file).
+const NOT_FOLLOWED: Ctl = Ctl::Row("gitlab-ci:image  skipped (include ");
+
+/// T22 M1: a component pinned to a commit with a recorded tag, its host
+/// `$CI_SERVER_FQDN` (a pass use): the exact tag `1.2.0` now elsewhere →
+/// blocked (moved); the branch `main` now elsewhere → re-pinned, comment
+/// kept. The bytes equal those of the literal host (per file).
+#[test]
+#[ignore = "V1d2b X1 finding F1: an include/component ref edit is blocked by the post-check (internal: edit changes another reference) when another use's reason quotes the include"]
+fn adv_m1_component_commit_recorded_tag() {
+    let main = common::fake_hex("g%2Fp@main", 40);
+    for (tag, new, code) in [("1.2.0", SHA_OLD, 1), ("main", main.as_str(), 0)] {
+        let text = format!("include:\n  - component: $CI_SERVER_FQDN/g/p/c@{SHA_OLD}  # {tag}\n");
+        let ran = run_shape_gitlab(&[(CI, &text)], GL);
+        let want = text.replace(SHA_OLD, new);
+        ran.expect_full(&[(SHA_OLD, new)], &[(CI, &want)], &[], code, NOT_FOLLOWED);
+        let literal = text.replace("$CI_SERVER_FQDN", "gitlab.com");
+        let per_file = run_shape_gitlab(&[(CI, &literal)], GL);
+        let same = ran.after[CI].replace("$CI_SERVER_FQDN", "gitlab.com");
+        assert_eq!(same, per_file.after[CI], "{tag}: {}", per_file.out.stdout);
+        assert_eq!(per_file.out.code, code, "{tag}: {}", per_file.out.stdout);
+    }
+}
+
+/// T22 M1: an include `ref:` pinned to a commit with a recorded tag, its
+/// project `$CI_PROJECT_NAMESPACE/shared` (a pass use): the branch `main`
+/// now elsewhere → the `ref` re-pinned at its line, comment kept. (The
+/// plan's `ref: $R` with `R` in `variables:` is row 38: GitLab does not
+/// expand a CI-file variable in `include:`.)
+#[test]
+#[ignore = "V1d2b X1 finding F1: an include/component ref edit is blocked by the post-check (internal: edit changes another reference) when another use's reason quotes the include"]
+fn adv_m1_include_commit_recorded_tag() {
+    let main = common::fake_hex("Group%2Fshared@main", 40);
+    let text = format!(
+        "include:\n  - project: $CI_PROJECT_NAMESPACE/shared\n    ref: {SHA_OLD}  # main\n    file: ci.yml\n"
+    );
+    let ran = run_shape_gitlab(&[(CI, &text)], GL);
+    let want = text.replace(SHA_OLD, &main);
+    ran.expect_full(&[(SHA_OLD, &main)], &[(CI, &want)], &[], 0, NOT_FOLLOWED);
+}
+
+/// T26 L2 at the binary: `component: $C  # 1.2.0` with `C:
+/// "$CI_SERVER_FQDN/g/p/c@<sha>"  # main`. GitLab does not expand a
+/// CI-file variable in `include:` (row 38), so neither tag is read and
+/// nothing is written (the recorded tag at the version part's site is
+/// B.T6's unit `recorded_tag_read_at_sha_site`). The alias twin (`.c: &c
+/// "…@<sha>"  # main`, `component: *c  # 1.2.0`) has no editable position.
+#[test]
+fn adv_l2_recorded_tag_at_sha_site() {
+    let text = format!(
+        "include:\n  - component: $C  # 1.2.0\nvariables:\n  C: \"$CI_SERVER_FQDN/g/p/c@{SHA_OLD}\"  # main\n"
+    );
+    let ran = run_shape_gitlab(&[(CI, &text)], GL);
+    ran.expect_full(&[], &[(CI, &text)], &[], 0, NOT_FOLLOWED);
+    let why =
+        "skipped ($C in include: (CI-file variables do not apply here; GitLab reads it as empty))";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:component  {why}"));
+    let text = format!(
+        ".c: &c \"$CI_SERVER_FQDN/g/p/c@{SHA_OLD}\"  # main\ninclude:\n  - component: *c  # 1.2.0\n"
+    );
+    let ran = run_shape_gitlab(&[(CI, &text)], GL);
+    ran.expect_full(&[], &[(CI, &text)], &[], 0, NOT_FOLLOWED);
+    let why = "skipped (no editable position: the value comes from an anchor or !reference)";
+    ran.row(".gitlab-ci.yml:1", &format!("gitlab-ci:component  {why}"));
 }
