@@ -741,7 +741,7 @@ Tests in `crates/pin-toolkit/tests/variables_groups.rs`, named `s<NN>_…`/`row<
 
 Tests in `crates/pin-toolkit/tests/variables_sources.rs`, as Lane A.
 
-- [ ] V1d2b.T30: S6, S8 (list and single-map forms; `$CI_SERVER_FQDN`, `${CI_SERVER_FQDN}`, `$CI_SERVER_HOST`; G1 replaced, D409), S9, S13 (this repository's `.gitlab-ci.yml` copied into the scratch repo: skipped, `--check` exit 0), S26, rows 36, 37, 38, 44, 51. Planted: per-file `templated host` kept for claimed components → `s08_` red.
+- [x] V1d2b.T30: S6, S8 (list and single-map forms; `$CI_SERVER_FQDN`, `${CI_SERVER_FQDN}`, `$CI_SERVER_HOST`; G1 replaced, D409), S9, S13 (this repository's `.gitlab-ci.yml` copied into the scratch repo: skipped, `--check` exit 0), S26, rows 36, 37, 38, 44, 51. Planted: per-file `templated host` kept for claimed components → `s08_` red.
   files: crates/pin-toolkit/tests/variables_sources.rs · verify: TT variables_sources · check: `grep -q 'fn s08_' crates/pin-toolkit/tests/variables_sources.rs && grep -q 'fn row38_' crates/pin-toolkit/tests/variables_sources.rs` · depends: Fork B2
 
 - [ ] V1d2b.T31: S50 (and its CI variant: no request; repo-only `gitlab-hosts` → skipped own path unknown), S65 (no request, verbose note; gitlab.com offline; CI with the job's value), S67 (a), (c), (d) (fixture `registry-key`; (d): whole-name pre-scan, no request caused by `CI_REGISTRY_USER`), L10 (`CI_REGISTRY_IMAGE` only in an included context file → one request, pinned). Planted: pre-scan by substring → `s67d_` red; drop the whole-name `CI_REGISTRY_IMAGE` → `s50_` skipped (red).
