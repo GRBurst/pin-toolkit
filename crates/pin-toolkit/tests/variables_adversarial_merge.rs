@@ -17,8 +17,11 @@ mod support;
 
 use std::collections::BTreeMap;
 
+use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
-use support::{assert_no_wrong_digest, digest_of, run_pass_repo};
+use support::{assert_no_wrong_digest, digest_of, run_pass_repo, run_tuned, scratch_repo, write};
+use wiremock::matchers::path_regex;
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 const MAIN: &str = ".gitlab-ci.yml";
 
@@ -55,6 +58,15 @@ fn run(files: &[(&str, &str)]) -> Run {
 
 /// [`run`] with `extra` arguments before the file list.
 fn run_with(files: &[(&str, &str)], extra: &[&str]) -> Run {
+    run_by(files, extra, run_pass_repo)
+}
+
+/// Writes the files, runs the args and returns the output and the files
+/// after (`support::run_pass_repo` or [`run_gitlab_repo`]).
+type Exec = fn(&[(&str, &str)], &[&str]) -> (Output, BTreeMap<String, String>);
+
+/// [`run_with`] through `exec`.
+fn run_by(files: &[(&str, &str)], extra: &[&str], exec: Exec) -> Run {
     assert_eq!(files[0].0, MAIN);
     let files: Vec<(String, String)> = (files.iter())
         .map(|&(rel, text)| match rel == MAIN {
@@ -66,7 +78,7 @@ fn run_with(files: &[(&str, &str)], extra: &[&str]) -> Run {
     let mut args = vec!["gitlab-ci"];
     args.extend(extra);
     args.extend(refs.iter().map(|(r, _)| *r));
-    let (out, after) = run_pass_repo(&refs, &args);
+    let (out, after) = exec(&refs, &args);
     let before = files.into_iter().collect();
     Run { out, before, after }
 }
@@ -818,5 +830,220 @@ fn adv_scan_cut_writes_no_group_edit() {
         let ok = row.contains(&format!("  skipped ({SCAN_CUT})  "))
             || row.starts_with(".gitlab-ci.yml:6  gitlab-ci:image  pinned  ");
         assert!(ok, "{row}\n{}", r.report());
+    }
+}
+
+// ---------------------------------------------------------------- T26
+
+/// `exceeded_reason(Budget)` (pin-core `run/pass.rs`).
+const BUDGET: &str = "the project model exceeds its limit (raise limits.project-units)";
+
+const TOOLS: &str = "reg.example.com/tools:1.0";
+
+/// N1 (T43, D400): `variables.TOOLS_IMAGE` is an image path, so its literal
+/// is a per-file target, and the group of `$TOOLS_IMAGE` edits the same
+/// scalar with the same new token: one edit, one row (the group's).
+#[test]
+fn adv_n1_image_paths_literal_def_one_edit() {
+    let main = format!("variables:\n  TOOLS_IMAGE: {TOOLS}\njob:\n  image: $TOOLS_IMAGE\n");
+    let r = run_with(&[(MAIN, &main)], &["--image-path", "variables.TOOLS_IMAGE"]);
+    let pinned = format!("TOOLS_IMAGE: {TOOLS}@{}", digest_of(TOOLS));
+    let edits = [(MAIN, &format!("TOOLS_IMAGE: {TOOLS}")[..], &pinned[..])];
+    let tools: &[&str] = &[TOOLS];
+    r.check(0, &edits, &[(MAIN, 2, tools)]);
+    let at: Vec<&str> = (r.rows().into_iter())
+        .filter(|l| l.starts_with(".gitlab-ci.yml:2  "))
+        .collect();
+    let row = format!(
+        ".gitlab-ci.yml:2  gitlab-ci:image  pinned  {TOOLS} -> {TOOLS}@{}  # {TOOLS}  \
+        ($TOOLS_IMAGE used at .gitlab-ci.yml:4)",
+        digest_of(TOOLS)
+    );
+    assert_eq!(at, [&row[..]], "{}", r.report());
+}
+
+/// Touching splices (D400): the per-file target `TOOLS_IMAGE` (an image
+/// path) and the group of `$TOOLS_IMAGE`, read by `job` behind a mirror
+/// prefix, insert at the same point (the scalar's end) with different
+/// tokens (`tools:1.0`'s digest; the mirrored name's): both rows
+/// `unresolved (internal: overlapping edits)`, nothing written there.
+#[test]
+fn adv_touching_splices() {
+    let main = format!(
+        "variables:\n  TOOLS_IMAGE: {TOOLS}\njob:\n  image: other.example.com/mirror/$TOOLS_IMAGE\n"
+    );
+    let r = run_with(&[(MAIN, &main)], &["--image-path", "variables.TOOLS_IMAGE"]);
+    let mirror = "other.example.com/mirror/reg.example.com/tools:1.0";
+    let readers: &[&str] = &[TOOLS, mirror];
+    r.check(1, &[], &[(MAIN, 2, readers)]);
+    let at: Vec<&str> = (r.rows().into_iter())
+        .filter(|l| l.starts_with(".gitlab-ci.yml:2  "))
+        .collect();
+    let overlap = "  unresolved (internal: overlapping edits)  ";
+    assert!(
+        at.len() == 2 && at.iter().all(|l| l.contains(overlap)),
+        "{}",
+        r.report()
+    );
+}
+
+/// Row 36 (D398): the group's edit site `IMG` holds an escape (`\u0070` is
+/// `p`): `skipped (edit site has escapes)`, nothing written there.
+#[test]
+fn adv_escaped_edit_site() {
+    let main = "variables:\n  IMG: \"reg.example.com/a\\u0070p:1.0\"\na:\n  image: $IMG\n";
+    let r = run(&[(MAIN, main)]);
+    let app: &[&str] = &[APP1];
+    r.check(0, &[], &[(MAIN, 2, app)]);
+    r.assert_row(".gitlab-ci.yml:4", "skipped", "edit site has escapes");
+    r.assert_not_pinned(".gitlab-ci.yml:2");
+}
+
+/// §G.5 (VD16): `TAG` is read as `app:1.0` and `app:1.0-slim`; rule 1
+/// refuses the group, and with rule 1 off the post-check does (`internal:
+/// edit changes another reference`): either way nothing is written at `TAG`
+/// and its row is `unresolved`. Only both off write a wrong digest. `j2`'s
+/// use, whose tail (`-slim`) it holds, is pinned there for `app:1.0-slim`.
+#[test]
+fn adv_post_check_refusal() {
+    let main = "variables:\n  TAG: \"1.0\"\nj1:\n  image: reg.example.com/app:$TAG\n\
+        j2:\n  image: reg.example.com/app:$TAG-slim\n";
+    let r = run(&[(MAIN, main)]);
+    let slim = "reg.example.com/app:1.0-slim";
+    let j2 = "image: reg.example.com/app:$TAG-slim";
+    let pinned = format!("{j2}@{}", digest_of(slim));
+    let readers: [(&str, usize, &[&str]); 2] = [(MAIN, 2, &[APP1, slim]), (MAIN, 6, &[slim])];
+    r.check(1, &[(MAIN, j2, &pinned)], &readers);
+    let hit = |l: &&str| l.starts_with(".gitlab-ci.yml:2  gitlab-ci:image  unresolved (");
+    assert!(r.rows().iter().any(hit), "{}", r.report());
+    r.assert_not_pinned(".gitlab-ci.yml:2");
+}
+
+/// D397: under `--project-units 100000` the model (with 8 `occdense` files;
+/// measured: 2 exceed the limit, 1 does not) exceeds its limit: the
+/// literal `lit` is still pinned, no group is written, every variable row
+/// is `skipped (<exceeded_reason(Budget)>)`, naming `limits.project-units`.
+#[test]
+fn adv_exceeded_writes_no_group_edit() {
+    let main = "variables:\n  TAG: \"1.0\"\njob:\n  image: reg.example.com/app:$TAG\n\
+        lit:\n  image: reg.example.com/lit:1.0\n";
+    let bulk = occdense(8);
+    let mut files = vec![(MAIN, main)];
+    files.extend(bulk.iter().map(|(r, t)| (&r[..], &t[..])));
+    let r = run_with(&files, &["--project-units", "100000"]);
+    let lit = "reg.example.com/lit:1.0";
+    let pinned = format!("image: {lit}@{}", digest_of(lit));
+    let edits = [(MAIN, "image: reg.example.com/lit:1.0", &pinned[..])];
+    let readers: [(&str, usize, &[&str]); 2] = [(MAIN, 2, &[APP1]), (MAIN, 6, &[lit])];
+    r.check_blocked(0, &edits, &readers, BUDGET);
+    r.assert_row(".gitlab-ci.yml:4", "skipped", BUDGET);
+    for row in r.rows() {
+        let ok = row.contains(&format!("  skipped ({BUDGET})  "))
+            || row.starts_with(".gitlab-ci.yml:6  gitlab-ci:image  pinned  ");
+        assert!(ok, "{row}\n{}", r.report());
+    }
+}
+
+/// The commit the GitLab fake of [`run_gitlab_repo`] gives tag `1.2.0` of
+/// `g/p`.
+const COMPONENT_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// The fake of [`run_gitlab_repo`]: the registry as `run_pass_repo`'s
+/// (`/h/{host}/v2/{repo}/manifests/{tag}` -> `digest_of`), and GitLab
+/// (`gitlab.example.com` at `/gitlab`) knowing tag `1.2.0` of `g/p` alone.
+struct Fake;
+
+impl Respond for Fake {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let path = req.url.path();
+        if path == "/gitlab/projects/g%2Fp/repository/tags/1.2.0" {
+            let body = serde_json::json!({ "commit": { "id": COMPONENT_SHA } });
+            return ResponseTemplate::new(200).set_body_json(body);
+        }
+        let found = path.strip_prefix("/h/").and_then(|rest| {
+            let (host, rest) = rest.split_once("/v2/")?;
+            let (repo, tag) = rest.split_once("/manifests/")?;
+            Some(digest_of(&format!("{host}/{repo}:{tag}")))
+        });
+        match found {
+            Some(d) => ResponseTemplate::new(200).insert_header("docker-content-digest", d),
+            None => ResponseTemplate::new(404),
+        }
+    }
+}
+
+/// `support::run_pass_repo` against [`Fake`] (`reg.example.com` only).
+fn run_gitlab_repo(files: &[(&str, &str)], args: &[&str]) -> (Output, BTreeMap<String, String>) {
+    let root = scratch_repo("x2-gitlab");
+    for (rel, text) in files {
+        write(&root, rel, text);
+    }
+    let argv: Vec<&str> = std::iter::once("pin-toolkit")
+        .chain(args.iter().copied())
+        .collect();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let out = rt.block_on(async {
+        let server = MockServer::start().await;
+        Mock::given(path_regex(".*"))
+            .respond_with(Fake)
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let tune = move |env: &mut ResolverEnv| {
+            let reg = format!("{uri}/h/reg.example.com");
+            env.base_urls
+                .registry
+                .insert("reg.example.com".to_string(), reg);
+            let gitlab = format!("{uri}/gitlab");
+            env.base_urls
+                .gitlab
+                .insert("gitlab.example.com".to_string(), gitlab);
+        };
+        run_tuned(&root, &argv, &[], tune).await
+    });
+    let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap();
+    let after = files
+        .iter()
+        .map(|(rel, _)| (rel.to_string(), read(rel)))
+        .collect();
+    (out, after)
+}
+
+/// S8 (D409, D398): a component on the computed host `$CI_SERVER_FQDN` is
+/// pinned by the pass at its version part's scalar, the use itself; the
+/// recorded tag goes on that line (`@<sha40>  # 1.2.0`), after a foreign
+/// comment, which stays. The host is explicit (`--gitlab-host`). In a
+/// file of its own (an orphan pipeline): no failed use names the
+/// component (finding F1).
+#[test]
+fn adv_component_comment_line() {
+    let comp = "include:\n  - component: $CI_SERVER_FQDN/g/p/c@1.2.0\n  \
+        - component: $CI_SERVER_FQDN/g/p/d@1.2.0  # keep me\n";
+    let files = [(MAIN, ""), ("comp.yml", comp)];
+    let host = ["--gitlab-host", "gitlab.example.com"];
+    let Run {
+        out,
+        mut before,
+        after,
+    } = run_by(&files, &host, run_gitlab_repo);
+    let want = comp
+        .replace("c@1.2.0", &format!("c@{COMPONENT_SHA}  # 1.2.0"))
+        .replace(
+            "d@1.2.0  # keep me",
+            &format!("d@{COMPONENT_SHA}  # keep me  # 1.2.0"),
+        );
+    before.insert("comp.yml".to_string(), want);
+    let r = Run { out, before, after };
+    r.check(0, &[], &[]);
+    for at in ["comp.yml:2", "comp.yml:3"] {
+        let row = format!("{at}  gitlab-ci:component  pinned  ");
+        assert!(
+            r.rows().iter().any(|l| l.starts_with(&row)),
+            "{at}\n{}",
+            r.report()
+        );
     }
 }
