@@ -275,8 +275,17 @@ pub fn extends_heavy_jobs(jobs: usize) -> MemFiles {
 
 /// `extends_heavy_jobs` over `parts` included files (one part: all in `MAIN`).
 fn extends_heavy_in(jobs: usize, parts: usize) -> MemFiles {
+    extends_heavy_uses(jobs, parts, 0)
+}
+
+/// `extends_heavy_in` with `uses` jobs whose `image: $IMG_<n>` reads the
+/// global `IMG_<n>` (V1d2b.T34: the 200 variable uses; none at `uses` 0).
+fn extends_heavy_uses(jobs: usize, parts: usize, uses: usize) -> MemFiles {
     let globals: String = (0..60)
         .map(|i| format!("  G{i}: \"value-{i}\"\n"))
+        .collect();
+    let imgs: String = (0..uses)
+        .map(|i| format!("  IMG_{i}: \"ghcr.io/o/app{i}:1.0\"\n"))
         .collect();
     let rules: String = (0..35)
         .map(|i| format!("    - if: '$CI_COMMIT_BRANCH == \"b{i}\"'\n      when: on_success\n"))
@@ -291,7 +300,7 @@ fn extends_heavy_in(jobs: usize, parts: usize) -> MemFiles {
         String::new()
     };
     let main = format!(
-        "variables:\n{globals}  REG: registry.example.com/g\n  TAG: \"1.2.3\"\n\
+        "variables:\n{globals}{imgs}  REG: registry.example.com/g\n  TAG: \"1.2.3\"\n\
          .rules-a:\n  rules:\n{rules}.base:\n  image: $REG/base:$TAG\n  before_script: [echo a, echo b]\n  \
          cache: {{key: k, paths: [.cache/]}}\n  artifacts: {{paths: [out/], expire_in: 1 week}}\n  variables:\n{bvars}\
          {include}"
@@ -299,8 +308,14 @@ fn extends_heavy_in(jobs: usize, parts: usize) -> MemFiles {
     let mut bodies = vec![String::new(); parts];
     for (k, t) in bodies.iter_mut().enumerate() {
         for j in 0..jobs / parts {
+            let u = k * (jobs / parts) + j;
+            let image = if u < uses {
+                format!("  image: $IMG_{u}\n")
+            } else {
+                String::new()
+            };
             *t += &format!(
-                "job{k}_{j}:\n  extends: [.base, .rules-a]\n  variables:\n    J1: \"$G{}\"\n    J2: x-{j}\n    J3: y\n  \
+                "job{k}_{j}:\n  extends: [.base, .rules-a]\n{image}  variables:\n    J1: \"$G{}\"\n    J2: x-{j}\n    J3: y\n  \
                  script:\n    - echo $J1\n    - make build\n    - make test\n    - echo done\n",
                 j % 60
             );
@@ -312,6 +327,21 @@ fn extends_heavy_in(jobs: usize, parts: usize) -> MemFiles {
             f.run(&format!("ci/p{k}.yml"), t)
         }),
     }
+}
+
+/// V1d2b.T34 (D408): the 2 MB extends-heavy config (12 000 jobs over 20
+/// includes) with 200 `image: $IMG_<n>` uses and their globals.
+fn large_config() -> MemFiles {
+    extends_heavy_uses(12_000, 20, 200)
+}
+
+/// V1d2b.T34 (T26 N4): one 4 MiB run file `services: [$A, …]`, past the cap.
+fn dense_services() -> MemFiles {
+    let uses = "$A,".repeat((4 << 20) / 3);
+    MemFiles::new().run(
+        MAIN,
+        &format!("variables:\n  A: ghcr.io/o/a:1.0\nsvc:\n  image: $A\n  services: [{uses}]\n"),
+    )
 }
 
 fn extends_heavy(n: usize) -> MemFiles {
@@ -1071,6 +1101,9 @@ const BUDGET_TEXT: &str = "the project model exceeds its limit (raise limits.pro
 
 /// `hostile_2mb_file_stays_bounded`'s file, a job of `child_pass_cost`.
 const FLOW: &str = "flow2mb";
+/// `large_config` and `dense_services` (V1d2b.T34): one child each.
+const LARGE: &str = "large";
+const DENSE: &str = "dense";
 
 fn flow_2mb() -> MemFiles {
     MemFiles::new().run(MAIN, &format!("s: [{}]\n", "1,".repeat(1 << 20)))
@@ -1133,6 +1166,8 @@ fn child_pass_cost() {
     let (name, n) = job.split_once(':').expect("<name>:<n>");
     let input = Input::of(&match name {
         FLOW => flow_2mb(),
+        LARGE => large_config(),
+        DENSE => dense_services(),
         _ => (SHAPES
             .iter()
             .find(|s| s.name == name)
@@ -1148,7 +1183,7 @@ fn child_pass_cost() {
     let fakes = rt.block_on(common::start_fakes());
     let c = pass_cost(&rt, &fakes, name, &input);
     let pin = pin_row(&c.report);
-    if name == FLOW {
+    if name == FLOW || name == DENSE {
         // the model exceeds: one model; the group's row names the cause
         assert_eq!(pin.status, pin_core::report::Status::Skipped, "{pin:?}");
         assert_eq!(pin.reason.as_deref(), Some(BUDGET_TEXT));
@@ -1238,4 +1273,30 @@ fn vmhwm_is_per_shape() {
     let c = cost_in_child("deepchain", 1);
     drop(touched);
     assert!(c.rss < 64 << 20, "{:.0} MB", mb(c.rss));
+}
+
+/// V1d2b.T34 (D408, §L.1a L2): the 2 MB extends-heavy config with 200
+/// variable uses, the whole pass (pre-scan, model, post-check model) in its
+/// own process: heap ≤ 500 MB and VmHWM ≤ 700 MB.
+#[test]
+#[ignore = "release"]
+fn pass_peak_memory_large_config() {
+    let _lock = serial();
+    let c = cost_in_child(LARGE, 0);
+    print_cost(LARGE, 0, false, &c);
+    assert!(c.heap <= TARGET_BYTES, "{:.0} MB", mb(c.heap));
+    assert!(c.rss <= TARGET_RSS, "VmHWM {:.0} MB", mb(c.rss));
+}
+
+/// V1d2b.T34 (T26 N4): one 4 MiB run file `services: [$A, …]` past the cap
+/// (the model exceeds: the group's row is skipped, asserted by the child):
+/// heap ≤ 500 MB and VmHWM ≤ 700 MB.
+#[test]
+#[ignore = "release"]
+fn pass_peak_memory_dense_services_file() {
+    let _lock = serial();
+    let c = cost_in_child(DENSE, 0);
+    print_cost(DENSE, 0, false, &c);
+    assert!(c.heap <= TARGET_BYTES, "{:.0} MB", mb(c.heap));
+    assert!(c.rss <= TARGET_RSS, "VmHWM {:.0} MB", mb(c.rss));
 }

@@ -101,7 +101,8 @@ impl Corpus {
     fn variables(tag: &str) -> Corpus {
         let root = Scratch(group(&format!("drift-{tag}")));
         let home = Scratch(group(&format!("drift-home-{tag}")));
-        let projects: [(&str, &[(&str, &[u8])]); 3] = [
+        type Files = &'static [(&'static str, &'static [u8])];
+        let projects: [(&str, Files); 3] = [
             ("p3", &[("p3/.gitlab-ci.yml", VARIABLES)]),
             (
                 "p4",
