@@ -1,0 +1,80 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: "&self.json"
+---
+{
+  "follow_ups": [],
+  "plugins": {
+    "gitlab-ci": {
+      "errors": [],
+      "summary": {
+        "ok": 0,
+        "pinned": 1,
+        "skipped": 1,
+        "unresolved": 0,
+        "updated": 0
+      }
+    }
+  },
+  "projects": [
+    {
+      "group_files": [],
+      "repo_file": ".pin-toolkit.toml",
+      "root": ".",
+      "summary": {
+        "ok": 0,
+        "pinned": 1,
+        "skipped": 1,
+        "unresolved": 0,
+        "updated": 0
+      }
+    }
+  ],
+  "results": [
+    {
+      "file": ".gitlab-ci.yml",
+      "kind": "image",
+      "line": 2,
+      "new": "registry.example.com/teama-docker-dev-local/golang:1.26@sha256:cf02404cbdfdc88d3091c7646d824c83a21598f770398fd69ddac38fc352fa15",
+      "old": "registry.example.com/teama-docker-dev-local/golang:1.26",
+      "plugin": "gitlab-ci",
+      "reference": "registry.example.com/teama-docker-dev-local/golang:1.26",
+      "status": "pinned",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 5
+        }
+      ],
+      "variable": "GO_IMAGE"
+    },
+    {
+      "file": ".gitlab-ci.yml",
+      "kind": "image",
+      "line": 3,
+      "new": null,
+      "old": "1.2.0",
+      "plugin": "gitlab-ci",
+      "reason": "pinning off by pin.rules[0] in repo",
+      "reason_class": "off",
+      "reference": "registry.example.com/teama-docker-dev-local/app:1.2.0",
+      "status": "skipped",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 7
+        }
+      ],
+      "variable": "TAG"
+    }
+  ],
+  "schema_version": 1,
+  "summary": {
+    "ok": 0,
+    "pinned": 1,
+    "skipped": 1,
+    "unresolved": 0,
+    "updated": 0
+  },
+  "warnings": []
+}

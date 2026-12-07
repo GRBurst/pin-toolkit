@@ -1,0 +1,10 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: human
+---
+exit 0
+--- stdout
+.gitlab-ci.yml:2  gitlab-ci:image  pinned  1.0 -> 1.0@sha256:e599fc3a72e3bccf783d9ae37f94b427f17db7fe440db6f73ed0721a826326b7  # registry.example.com/teama-docker-dev-local/app:1.0  ($TAG used at .gitlab-ci.yml:4)
+.gitlab-ci.yml:7  gitlab-ci:image  pinned  2.0 -> 2.0@sha256:66af8d079e7e35906905b16037f481fb52a9db60605b31670b7e10dce492a7e9  # registry.example.com/teama-docker-dev-local/app:2.0  ($TAG used at .gitlab-ci.yml:8)
+pinned: 2, ok: 0, updated: 0, skipped: 0, unresolved: 0
+--- stderr

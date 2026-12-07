@@ -1,0 +1,102 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: "&self.json"
+---
+{
+  "follow_ups": [],
+  "plugins": {
+    "gitlab-ci": {
+      "errors": [],
+      "summary": {
+        "ok": 0,
+        "pinned": 2,
+        "skipped": 2,
+        "unresolved": 0,
+        "updated": 0
+      }
+    }
+  },
+  "projects": [
+    {
+      "group_files": [],
+      "repo_file": null,
+      "root": ".",
+      "summary": {
+        "ok": 0,
+        "pinned": 2,
+        "skipped": 2,
+        "unresolved": 0,
+        "updated": 0
+      }
+    }
+  ],
+  "results": [
+    {
+      "file": ".gitlab-ci.yml",
+      "kind": "image",
+      "line": 3,
+      "new": null,
+      "old": "registry.example.com/teama-docker-dev-local/golang:1.26",
+      "plugin": "gitlab-ci",
+      "reason": "pinning off by PIN_TOOLKIT_VARIABLES",
+      "reason_class": "off",
+      "reference": "registry.example.com/teama-docker-dev-local/golang:1.26",
+      "status": "skipped",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 6
+        }
+      ],
+      "variable": "GO_IMAGE"
+    },
+    {
+      "file": ".gitlab-ci.yml",
+      "kind": "image",
+      "line": 4,
+      "new": null,
+      "old": "1.2.0",
+      "plugin": "gitlab-ci",
+      "reason": "pinning off by PIN_TOOLKIT_VARIABLES",
+      "reason_class": "off",
+      "reference": "registry.example.com/teama-docker-dev-local/app:1.2.0",
+      "status": "skipped",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 8
+        }
+      ],
+      "variable": "TAG"
+    },
+    {
+      "file": ".gitlab-ci.yml",
+      "kind": "image",
+      "line": 10,
+      "new": "$REG/app:1.2@sha256:9e1c6fc59f5f61c77070921c564c3e4d1f24903272bf92167195d538dee4732f",
+      "old": "$REG/app:1.2",
+      "plugin": "gitlab-ci",
+      "reference": "registry.example.com/teama-docker-dev-local/app:1.2",
+      "status": "pinned"
+    },
+    {
+      "file": ".gitlab-ci.yml",
+      "kind": "image",
+      "line": 12,
+      "new": "registry.example.com/teama-docker-dev-local/lit:3.0@sha256:9212f56fedcd237c00edcae5b95d1f08f12d86aa7e257388764877acb84c1d33",
+      "old": "registry.example.com/teama-docker-dev-local/lit:3.0",
+      "plugin": "gitlab-ci",
+      "reference": "registry.example.com/teama-docker-dev-local/lit:3.0",
+      "status": "pinned"
+    }
+  ],
+  "schema_version": 1,
+  "summary": {
+    "ok": 0,
+    "pinned": 2,
+    "skipped": 2,
+    "unresolved": 0,
+    "updated": 0
+  },
+  "warnings": []
+}

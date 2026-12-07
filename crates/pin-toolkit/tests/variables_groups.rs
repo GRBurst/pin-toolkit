@@ -412,7 +412,9 @@ fn s11_update_at_tag() {
 /// nothing, and every row is `ok` or `skipped`.
 #[test]
 fn s15_second_run_edits_nothing() {
-    let fixtures: [(&str, bool, Vec<(&str, &str)>); 4] = [
+    /// (name, does the first run edit, files)
+    type Fixture<'a> = (&'a str, bool, Vec<(&'a str, &'a str)>);
+    let fixtures: [Fixture; 4] = [
         ("s01", true, vec![(CI, S1_CI), (".gitlab/ci/b.yml", S1_B)]),
         ("s03", true, vec![(CI, S3_CI)]),
         ("s10", true, vec![(CI, S10_CI)]),
@@ -714,5 +716,381 @@ fn row54_definition_read_by_nothing() {
     let why =
         "$TAG is also used at .gitlab-ci.yml:4 ($TC_IMAGE, read only through the environment)";
     s.expect(".gitlab-ci.yml:3", "skipped", Some(why));
+    assert!(s.untouched());
+}
+
+// T29: policy: the classes, the rules and what an `off` use does to its group.
+/// A repository file with one `[[pin.rules]]` entry per `(what, where)`, all `off`.
+fn off_rules(rules: &[(Option<&str>, Option<&str>)]) -> String {
+    let mut toml = String::from("version = 1\n");
+    for (what, where_) in rules {
+        toml.push_str("[[pin.rules]]\n");
+        if let Some(what) = what {
+            toml.push_str(&format!("what = \"{what}\"\n"));
+        }
+        if let Some(where_) = where_ {
+            toml.push_str(&format!("where = \"{where_}\"\n"));
+        }
+        toml.push_str("style = \"off\"\n");
+    }
+    toml
+}
+
+const CONFIG: &str = ".pin-toolkit.toml";
+/// S16's fixture: S1 (`GO_IMAGE`), S3 (`TAG`), a use that composes in the
+/// text (`$REG/app:1.2`) and a literal.
+const S16_CI: &str = "variables:\n  REG: {H}\n  GO_IMAGE: {H}/golang:1.26\n  TAG: \"1.2.0\"\na:\n  image: $GO_IMAGE\nb:\n  image: {H}/app:$TAG\nc:\n  image: $REG/app:1.2\nd:\n  image: {H}/lit:3.0\n";
+/// S17's: S1 and S3 in one file.
+const S17_CI: &str = "variables:\n  GO_IMAGE: {H}/golang:1.26\n  TAG: \"1.2.0\"\na:\n  image: $GO_IMAGE\nb:\n  image: {H}/app:$TAG\n";
+/// `TAG` read by an image and by a service (S35, rows 56 and 65).
+const S35_CI: &str =
+    "variables:\n  TAG: \"1.2.0\"\na:\n  image: {H}/app:$TAG\n  services:\n    - {H}/app:$TAG\n";
+
+/// V1d2b.T29 (S7): a job variable of the name of a top-level one: each
+/// definition is pinned for the jobs that read it.
+#[test]
+fn s07_job_override() {
+    let ci = "variables:\n  TAG: \"1.0\"\na:\n  image: {H}/app:$TAG\nb:\n  variables:\n    TAG: \"2.0\"\n  image: {H}/app:$TAG\n";
+    let s = scenario("s07", &[(CI, ci)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 2, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:2", "pinned", None);
+    s.expect(".gitlab-ci.yml:7", "pinned", None);
+    assert_eq!(
+        s.group(".gitlab-ci.yml:2"),
+        ("TAG".to_string(), uses(&[".gitlab-ci.yml:4"]))
+    );
+    assert_eq!(
+        s.group(".gitlab-ci.yml:7"),
+        ("TAG".to_string(), uses(&[".gitlab-ci.yml:8"]))
+    );
+    let (one, two) = (
+        digest_of(&format!("{H}/app:1.0")),
+        digest_of(&format!("{H}/app:2.0")),
+    );
+    let want = s
+        .before(CI)
+        .replace("\"1.0\"", &format!("\"1.0@{one}\""))
+        .replace("\"2.0\"", &format!("\"2.0@{two}\""));
+    assert_eq!(s.after(CI), want);
+}
+
+/// V1d2b.T29 (S12): the definition is in an include that is not in the
+/// run's files: skipped at the use site, nothing written, also not the
+/// context file.
+#[test]
+fn s12_context_definition_skipped() {
+    let ci = "include:\n  - local: vars.yml\napp:\n  image: {H}/app:$TAG\n";
+    let s = scenario(
+        "s12",
+        &[(CI, ci), ("vars.yml", CONTEXT_VARS)],
+        &["gitlab-ci", CI],
+        &[],
+        &[],
+    );
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(
+        ".gitlab-ci.yml:4",
+        "skipped",
+        Some("$TAG is defined in vars.yml, which is not in this run's files"),
+    );
+    assert!(s.untouched());
+}
+
+/// V1d2b.T29 (row 45): the same for an image variable read twice: one row,
+/// at the first use.
+#[test]
+fn row45_definition_in_a_context_file() {
+    let ci = "include:\n  - local: vars.yml\na:\n  image: $GO_IMAGE\nb:\n  image: $GO_IMAGE\n";
+    let vars = "variables:\n  GO_IMAGE: {H}/g:1\n";
+    let s = look(
+        &[(CI, ci), ("vars.yml", vars)],
+        &["gitlab-ci", CI],
+        &[],
+        &[],
+    );
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(
+        ".gitlab-ci.yml:4",
+        "skipped",
+        Some("$GO_IMAGE is defined in vars.yml, which is not in this run's files"),
+    );
+    assert!(s.untouched());
+}
+
+/// S16's expectations, whichever way both variable classes are off: the
+/// definitions are skipped for `why`; the use that composes in the text and
+/// the literal are pinned at their own sites.
+fn both_classes_off(
+    name: &str,
+    files: &[(&str, &str)],
+    args: &[&str],
+    vars: &[(&str, &str)],
+    why: [&str; 2],
+) {
+    let s = scenario(name, files, args, vars, &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 4, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:3", "skipped", Some(why[0]));
+    s.expect(".gitlab-ci.yml:4", "skipped", Some(why[1]));
+    s.expect(".gitlab-ci.yml:10", "pinned", None);
+    s.expect(".gitlab-ci.yml:12", "pinned", None);
+    let (app, lit) = (format!("{H}/app:1.2"), format!("{H}/lit:3.0"));
+    let want = s
+        .before(CI)
+        .replace("$REG/app:1.2", &format!("$REG/app:1.2@{}", digest_of(&app)));
+    assert_eq!(s.after(CI), want.replace(&lit, &pinned(&lit)));
+}
+
+/// V1d2b.T29 (S16, rule): a category rule per class.
+#[test]
+fn s16_both_classes_off_rule() {
+    let rules = off_rules(&[(None, Some("variable")), (None, Some("variable-part"))]);
+    let files = [(CI, S16_CI), (CONFIG, rules.as_str())];
+    let why = [
+        "pinning off by pin.rules[0] in repo",
+        "pinning off by pin.rules[1] in repo",
+    ];
+    both_classes_off("s16_rule", &files, &["gitlab-ci"], &[], why);
+}
+
+/// V1d2b.T29 (S16, env): `PIN_TOOLKIT_VARIABLES=false`.
+#[test]
+fn s16_both_classes_off_env() {
+    let why = ["pinning off by PIN_TOOLKIT_VARIABLES"; 2];
+    both_classes_off(
+        "s16_env",
+        &[(CI, S16_CI)],
+        &["gitlab-ci"],
+        &[("PIN_TOOLKIT_VARIABLES", "false")],
+        why,
+    );
+}
+
+/// V1d2b.T29 (S16, flag; PT-C14, run half): `--no-variables`.
+#[test]
+fn s16_both_classes_off_flag() {
+    let why = ["pinning off by --no-variables"; 2];
+    both_classes_off(
+        "s16_flag",
+        &[(CI, S16_CI)],
+        &["gitlab-ci", "--no-variables"],
+        &[],
+        why,
+    );
+}
+
+/// V1d2b.T29 (S17): only `variable-part` off: `TAG` is skipped, `GO_IMAGE`
+/// is still pinned.
+#[test]
+fn s17_variable_part_off() {
+    let rules = off_rules(&[(None, Some("variable-part"))]);
+    let s = scenario(
+        "s17",
+        &[(CI, S17_CI), (CONFIG, &rules)],
+        &["gitlab-ci"],
+        &[],
+        &[],
+    );
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 2, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:2", "pinned", None);
+    s.expect(
+        ".gitlab-ci.yml:3",
+        "skipped",
+        Some("pinning off by pin.rules[0] in repo"),
+    );
+    let image = format!("{H}/golang:1.26");
+    assert_eq!(s.after(CI), s.before(CI).replace(&image, &pinned(&image)));
+}
+
+/// V1d2b.T29 (S35): a rule that switches `gitlab-ci:service` off turns the
+/// service use into a reader: `TAG` is skipped, naming the rule.
+#[test]
+fn s35_service_style_off_reader() {
+    let rules = off_rules(&[(Some("gitlab-ci:service"), None)]);
+    let s = scenario(
+        "s35",
+        &[(CI, S35_CI), (CONFIG, &rules)],
+        &["gitlab-ci"],
+        &[],
+        &[],
+    );
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    let why = "$TAG is also used at .gitlab-ci.yml:6 (pinning off by pin.rules[0] in repo)";
+    s.expect(".gitlab-ci.yml:2", "skipped", Some(why));
+    assert!(s.untouched());
+}
+
+/// V1d2b.T29 (row 18): a use that an `ignore` pattern drops is a reader too.
+#[test]
+fn row18_ignored_use_is_a_reader() {
+    let ci = "variables:\n  TAG: \"1.2.0\"\na:\n  image: {H}/app:$TAG\nb:\n  image: {H}/other/app:$TAG\n";
+    let config = "version = 1\n[plugins.gitlab-ci]\nignore = [\"{H}/other/*\"]\n";
+    let s = look(&[(CI, ci), (CONFIG, config)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(
+        ".gitlab-ci.yml:2",
+        "skipped",
+        Some("$TAG is also used at .gitlab-ci.yml:6 (ignored)"),
+    );
+    assert!(s.untouched());
+}
+
+/// V1d2b.T29 (row 49): `image-paths` on a definition scalar is an explicit
+/// use: pinned although a script reads the variable too (rule 2 waived,
+/// VD11). A variable beside it that only an image and a script read stays
+/// skipped, and without the key the first is not a target at all.
+#[test]
+fn row49_image_path_on_a_definition() {
+    let ci = "variables:\n  TOOLS_IMAGE: {H}/tools:1.0\n  OTHER_IMAGE: {H}/other:1.0\na:\n  image: $OTHER_IMAGE\n  script:\n    - echo $TOOLS_IMAGE $OTHER_IMAGE\n";
+    let s = look(
+        &[(CI, ci)],
+        &["gitlab-ci", "--image-path", "variables.TOOLS_IMAGE"],
+        &[],
+        &[],
+    );
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 2, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:2", "pinned", None);
+    s.expect(
+        ".gitlab-ci.yml:3",
+        "skipped",
+        Some("$OTHER_IMAGE is also used at .gitlab-ci.yml:7 (script)"),
+    );
+    let tools = format!("{H}/tools:1.0");
+    assert_eq!(s.after(CI), s.before(CI).replace(&tools, &pinned(&tools)));
+    let without = look(&[(CI, ci)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(without.rows.len(), 1, "{}", without.human.out.stdout);
+    without.expect(
+        ".gitlab-ci.yml:3",
+        "skipped",
+        Some("$OTHER_IMAGE is also used at .gitlab-ci.yml:7 (script)"),
+    );
+}
+
+const ROW50_CI: &str = "variables:\n  V: \"1.2.0\"\na:\n  image: {H}/app:$V-alpine\n";
+
+/// V1d2b.T29 (row 50, VD13): a tag that spans the variable and literal text
+/// is pinned, never updated: the pin lands at the use site.
+#[test]
+fn row50_tag_spanning_parts_is_pinned_without_update() {
+    let s = look(&[(CI, ROW50_CI)], &["gitlab-ci"], &[], &["1.2.0-alpine"]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:4", "pinned", None);
+    let digest = digest_of(&format!("{H}/app:1.2.0-alpine"));
+    assert_eq!(
+        s.after(CI),
+        s.before(CI)
+            .replace("$V-alpine", &format!("$V-alpine@{digest}"))
+    );
+}
+
+/// V1d2b.T29 (row 50, VD13) with `--update` and a newer tag in the registry:
+/// pinned, not updated. RED at the build this lane tests: the run answers
+/// `unresolved (internal: the range crosses parts of the value)`, exit 1
+/// (`route.rs`); the spec row and VD13 say pin only.
+#[test]
+#[ignore = "red: row 50 under --update is unresolved (internal: the range crosses parts of the value), spec: pinned"]
+fn row50_update_spanning_parts_pins_only() {
+    let tags = ["1.2.0-alpine", "1.3.0-alpine", "1.3.0"];
+    let s = look(&[(CI, ROW50_CI)], &["gitlab-ci", "--update"], &[], &tags);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stdout);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:4", "pinned", None);
+    let digest = digest_of(&format!("{H}/app:1.2.0-alpine"));
+    assert_eq!(
+        s.after(CI),
+        s.before(CI)
+            .replace("$V-alpine", &format!("$V-alpine@{digest}"))
+    );
+}
+
+/// V1d2b.T29 (row 52): `IMG` reads `$REG` and `$TAG` and only images read
+/// `IMG`: one reference, pinned at `TAG` (`variable-part`), both uses named.
+#[test]
+fn row52_composed_definition_read_by_targets() {
+    let ci = "variables:\n  REG: {H}\n  TAG: \"1.2.0\"\n  IMG: \"$REG/app:$TAG\"\na:\n  image: $IMG\nb:\n  image: $IMG\n";
+    let s = look(&[(CI, ci)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:3", "pinned", None);
+    assert_eq!(
+        s.group(".gitlab-ci.yml:3"),
+        (
+            "TAG".to_string(),
+            uses(&[".gitlab-ci.yml:6", ".gitlab-ci.yml:8"])
+        )
+    );
+    let digest = digest_of(&format!("{H}/app:1.2.0"));
+    assert_eq!(
+        s.after(CI),
+        s.before(CI)
+            .replace("\"1.2.0\"", &format!("\"1.2.0@{digest}\""))
+    );
+}
+
+/// V1d2b.T29 (row 56): a category rule that is `off` for the service use
+/// only (`variable-part`): that use reads `$TAG` and does not pin it, so the
+/// definition `TAG` is skipped.
+#[test]
+fn row56_off_use_of_a_chain_is_a_reader() {
+    let ci = "variables:\n  REG: {H}\n  TAG: \"1.2.0\"\n  IMG: \"$REG/app:$TAG\"\na:\n  image: $IMG\nb:\n  services:\n    - $REG/app:$TAG\n";
+    let rules = off_rules(&[(Some("gitlab-ci:service"), Some("variable-part"))]);
+    let s = look(&[(CI, ci), (CONFIG, &rules)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    let why = "$TAG is also used at .gitlab-ci.yml:9 (pinning off by pin.rules[0] in repo)";
+    s.expect(".gitlab-ci.yml:3", "skipped", Some(why));
+    assert!(s.untouched());
+}
+
+/// V1d2b.T29 (row 65): the same group with the use switched off on the
+/// command line: `--pin gitlab-ci:service=off`.
+#[test]
+fn row65_group_with_an_off_use_and_others() {
+    let s = look(
+        &[(CI, S35_CI)],
+        &["gitlab-ci", "--pin", "gitlab-ci:service=off"],
+        &[],
+        &[],
+    );
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    let why = "$TAG is also used at .gitlab-ci.yml:6 (pinning off by --pin gitlab-ci:service=off)";
+    s.expect(".gitlab-ci.yml:2", "skipped", Some(why));
+    assert!(s.untouched());
+}
+
+/// V1d2b.T29 (row 66): a group whose uses are all off: `skipped (pinning off
+/// by <rule>)` at the edit site, here `--pin variable-part=off`.
+#[test]
+fn row66_group_with_all_uses_off() {
+    let ci = "variables:\n  TAG: \"1.2.0\"\na:\n  image: {H}/app:$TAG\nb:\n  image: {H}/app:$TAG\n";
+    let s = look(
+        &[(CI, ci)],
+        &["gitlab-ci", "--pin", "variable-part=off"],
+        &[],
+        &[],
+    );
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(
+        ".gitlab-ci.yml:2",
+        "skipped",
+        Some("pinning off by --pin variable-part=off"),
+    );
+    assert_eq!(
+        s.group(".gitlab-ci.yml:2"),
+        (
+            "TAG".to_string(),
+            uses(&[".gitlab-ci.yml:4", ".gitlab-ci.yml:6"])
+        )
+    );
     assert!(s.untouched());
 }

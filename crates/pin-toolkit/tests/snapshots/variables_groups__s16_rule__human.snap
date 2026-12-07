@@ -1,0 +1,14 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: human
+---
+exit 0
+--- stdout
+.gitlab-ci.yml:3  gitlab-ci:image  skipped (pinning off by pin.rules[0] in repo)  registry.example.com/teama-docker-dev-local/golang:1.26 -> -  # registry.example.com/teama-docker-dev-local/golang:1.26  ($GO_IMAGE used at .gitlab-ci.yml:6)
+.gitlab-ci.yml:4  gitlab-ci:image  skipped (pinning off by pin.rules[1] in repo)  1.2.0 -> -  # registry.example.com/teama-docker-dev-local/app:1.2.0  ($TAG used at .gitlab-ci.yml:8)
+.gitlab-ci.yml:10  gitlab-ci:image  pinned  $REG/app:1.2 -> $REG/app:1.2@sha256:9e1c6fc59f5f61c77070921c564c3e4d1f24903272bf92167195d538dee4732f  # registry.example.com/teama-docker-dev-local/app:1.2
+.gitlab-ci.yml:12  gitlab-ci:image  pinned  registry.example.com/teama-docker-dev-local/lit:3.0 -> registry.example.com/teama-docker-dev-local/lit:3.0@sha256:9212f56fedcd237c00edcae5b95d1f08f12d86aa7e257388764877acb84c1d33  # registry.example.com/teama-docker-dev-local/lit:3.0
+pinned: 2, ok: 0, updated: 0, skipped: 2, unresolved: 0
+--- stderr
+pin-toolkit: summary: 2 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: off: 2 skipped (pinning off by configuration)

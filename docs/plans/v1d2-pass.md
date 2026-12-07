@@ -734,7 +734,7 @@ Tests in `crates/pin-toolkit/tests/variables_groups.rs`, named `s<NN>_…`/`row<
 - [x] V1d2b.T28: S4, S5, S18, S19, S20, S25, rows 16, 17, 35b, 53, 54, 55, 57. Planted: drop the occurrence rule → `s05_` writes `APP_VERSION` (red); drop `Failed.defs` → `s20_` writes `V` (red); skips before rule 1 → `row57_` red.
   files: crates/pin-toolkit/tests/variables_groups.rs · verify: TT variables_groups · check: `grep -q 'fn s20_' crates/pin-toolkit/tests/variables_groups.rs && grep -q 'fn row57_' crates/pin-toolkit/tests/variables_groups.rs` · depends: T27
 
-- [ ] V1d2b.T29: S7, S12, S16 (rule, `PIN_TOOLKIT_VARIABLES=false`, `--no-variables`), S17, S35, rows 18, 45, 49, 50, 52, 56, 65, 66; PT-C14's run half (`--no-variables` row text `skipped (pinning off by --no-variables)`). Planted: skip the pass when both classes are off → `s16_` loses the `$REG/app:1.2` pin (red); drop off uses → `row56_`/mixed-off writes `TAG` (red); write a context file → `s12_` red. Lane end: V_TK.
+- [x] V1d2b.T29: S7, S12, S16 (rule, `PIN_TOOLKIT_VARIABLES=false`, `--no-variables`), S17, S35, rows 18, 45, 49, 50, 52, 56, 65, 66; PT-C14's run half (`--no-variables` row text `skipped (pinning off by --no-variables)`). Planted: skip the pass when both classes are off → `s16_` loses the `$REG/app:1.2` pin (red); drop off uses → `row56_`/mixed-off writes `TAG` (red); write a context file → `s12_` red. Lane end: V_TK.
   files: crates/pin-toolkit/tests/variables_groups.rs · verify: TT variables_groups && V_TK && VAR0 · check: `grep -q 'fn s16_' crates/pin-toolkit/tests/variables_groups.rs && grep -q 'fn row66_' crates/pin-toolkit/tests/variables_groups.rs` · depends: T28
 
 ### Lane S — binary acceptance: sources, components, registry, orphans (`.worktrees/v1d2b-s`; ∥ X1, X2, A, D)

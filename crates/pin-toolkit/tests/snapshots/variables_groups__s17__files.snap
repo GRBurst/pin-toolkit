@@ -1,0 +1,13 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: edits
+---
+=== .gitlab-ci.yml
+variables:
+  GO_IMAGE: registry.example.com/teama-docker-dev-local/golang:1.26@sha256:cf02404cbdfdc88d3091c7646d824c83a21598f770398fd69ddac38fc352fa15
+  TAG: "1.2.0"
+a:
+  image: $GO_IMAGE
+b:
+  image: registry.example.com/teama-docker-dev-local/app:$TAG
+=== .pin-toolkit.toml: unchanged

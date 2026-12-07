@@ -1,0 +1,12 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: human
+---
+exit 0
+--- stdout
+.gitlab-ci.yml:2  gitlab-ci:image  pinned  registry.example.com/teama-docker-dev-local/golang:1.26 -> registry.example.com/teama-docker-dev-local/golang:1.26@sha256:cf02404cbdfdc88d3091c7646d824c83a21598f770398fd69ddac38fc352fa15  # registry.example.com/teama-docker-dev-local/golang:1.26  ($GO_IMAGE used at .gitlab-ci.yml:5)
+.gitlab-ci.yml:3  gitlab-ci:image  skipped (pinning off by pin.rules[0] in repo)  1.2.0 -> -  # registry.example.com/teama-docker-dev-local/app:1.2.0  ($TAG used at .gitlab-ci.yml:7)
+pinned: 1, ok: 0, updated: 0, skipped: 1, unresolved: 0
+--- stderr
+pin-toolkit: summary: 1 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: off: 1 skipped (pinning off by configuration)
