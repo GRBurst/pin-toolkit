@@ -461,7 +461,13 @@ async fn run_mode(
         // A prepared project's config loaded (`prepare`).
         let eff = pr.project.loaded.as_ref().map_or(&run_eff, |l| &l.eff);
         let env = project_env::build(&pr.project.root, &gitlab, eff, pr.project.origin.clone());
-        let r = run_one(&routes, &ctx, options, &pr.project.root, env).await;
+        let (r, unread) = run_one(&routes, &ctx, options, &pr.project.root, env).await;
+        // D405: the ignore files the pass's listing did not read; the walk's
+        // own warning for the same file is the same diagnostic (`settle`).
+        for n in &unread {
+            let w = not_read_warning(&p.cwd, &pr.project.root, n);
+            diag.warn(WarnClass::Config, Some(w.file), w.line, w.message);
+        }
         stderr::trust(&pr.project.display, ctx.take_trust_lines(), diag);
         if !routes.is_empty() {
             reported.insert(&pr.project.root, r.summary.clone());
@@ -787,7 +793,8 @@ fn resolver_env(
 }
 
 /// One project's run through the project pass (D393): its files read by
-/// [`project_files::FsFiles`], on demand and confined to `root`.
+/// [`project_files::FsFiles`], on demand and confined to `root`. With the
+/// report come the ignore files its listing did not read (D405).
 #[cfg(unix)]
 async fn run_one(
     routes: &[Route<'_>],
@@ -795,18 +802,47 @@ async fn run_one(
     options: RunOptions,
     root: &Path,
     env: ProjectEnv,
-) -> Report {
+) -> (Report, Vec<ignore_files::NotRead>) {
     use pin_core::files::{ProjectFile, ProjectFiles};
+    let built: Mutex<Vec<Arc<project_files::FsFiles>>> = Mutex::default();
     let reader = |root: &Path, run: Vec<ProjectFile>, first: u32| {
-        project_files::FsFiles::new(root, run, first)
-            .map(|f| Box::new(f) as Box<dyn ProjectFiles + Sync>)
+        let files = Arc::new(project_files::FsFiles::new(root, run, first)?);
+        let mut built = built.lock().unwrap_or_else(PoisonError::into_inner);
+        built.push(Arc::clone(&files));
+        Ok(Box::new(Tracked(files)) as Box<dyn ProjectFiles + Sync>)
     };
     let repo = pin_core::run::Repo {
         root,
         reader: &reader,
         env,
     };
-    pin_core::run::run_project_in(routes, ctx, options, &repo).await
+    let report = pin_core::run::run_project_in(routes, ctx, options, &repo).await;
+    let built = built.lock().unwrap_or_else(PoisonError::into_inner);
+    (report, built.iter().flat_map(|f| f.not_read()).collect())
+}
+
+/// An [`project_files::FsFiles`] the run loop keeps a handle to, to read
+/// its `not_read()` after the run (D405).
+#[cfg(unix)]
+struct Tracked(Arc<project_files::FsFiles>);
+
+#[cfg(unix)]
+impl pin_core::files::ProjectFiles for Tracked {
+    fn run_files(&self) -> &[pin_core::files::ProjectFile] {
+        self.0.run_files()
+    }
+
+    fn get(&self, rel: &str) -> Option<&pin_core::files::ProjectFile> {
+        self.0.get(rel)
+    }
+
+    fn glob(&self, pattern: &str) -> pin_core::files::Globbed {
+        self.0.glob(pattern)
+    }
+
+    fn file(&self, id: pin_core::origin::FileId) -> Option<&pin_core::files::ProjectFile> {
+        self.0.file(id)
+    }
 }
 
 /// Off Unix every file is pinned on its own (§L L3 of the V1d-2 plan).
@@ -817,8 +853,26 @@ async fn run_one(
     options: RunOptions,
     _root: &Path,
     _env: ProjectEnv,
-) -> Report {
-    pin_core::run::run_project(routes, ctx, options).await
+) -> (Report, Vec<ignore_files::NotRead>) {
+    (
+        pin_core::run::run_project(routes, ctx, options).await,
+        Vec::new(),
+    )
+}
+
+/// An ignore file `FsFiles` of the project at `root` did not read (D405), as
+/// the issue the walk emits for the same file (`walk.rs`, D381): the path
+/// shown relative to `cwd`, `ignore file not read (<reason>)`. `FsFiles`
+/// walks the canonical root, the walk and the user see `root` as given, so
+/// the path is re-rooted first and one file is one warning once settled.
+fn not_read_warning(cwd: &Path, root: &Path, n: &ignore_files::NotRead) -> walk::WalkWarning {
+    let canonical = root.canonicalize().ok();
+    let inside = canonical.and_then(|c| n.path.strip_prefix(c).ok().map(|rel| root.join(rel)));
+    walk::WalkWarning {
+        file: walk::shown(cwd, inside.as_deref().unwrap_or(&n.path)),
+        line: None,
+        message: format!("ignore file not read ({})", n.reason),
+    }
 }
 
 /// One project's routes: each routed input with its plugin and selection
@@ -1013,6 +1067,67 @@ pub fn main_with(p: Process) -> Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fresh scratch folder under `.tmp/`.
+    #[cfg(unix)]
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp")
+            .join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A repo (a `.git/`) at `dir` whose `.gitignore` is a symlink.
+    #[cfg(unix)]
+    fn linked_gitignore(dir: &Path) {
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join("ignore.txt"), "*.log\n").unwrap();
+        std::os::unix::fs::symlink("ignore.txt", dir.join(".gitignore")).unwrap();
+    }
+
+    /// D405 (T22 L4): an ignore file `FsFiles` did not read is the issue the
+    /// walk emits for the same file, as shown to the user.
+    #[cfg(unix)]
+    #[test]
+    fn not_read_maps_to_walk_issue() {
+        let root = scratch("not_read_maps_to_walk_issue");
+        linked_gitignore(&root);
+        let found = walk::inputs(&root, &root, &[], walk::WalkOpts::default());
+        let n = ignore_files::NotRead {
+            path: root.join(".gitignore"),
+            reason: "a symbolic link",
+        };
+        assert_eq!(found.warnings, [not_read_warning(&root, &root, &n)]);
+        // Not under the project: shown as given, relative to the cwd.
+        let outside = ignore_files::NotRead {
+            path: root.parent().unwrap().join("global-ignore"),
+            reason: "not readable",
+        };
+        let w = not_read_warning(&root, &root, &outside);
+        assert_eq!(w.file, "../global-ignore");
+        assert_eq!(w.message, "ignore file not read (not readable)");
+    }
+
+    /// `FsFiles` names its files under the canonical root: through a
+    /// symlinked project root they still show as the walk shows them, so
+    /// the two warnings of one file stay one.
+    #[cfg(unix)]
+    #[test]
+    fn not_read_under_a_symlinked_root_matches_the_walk() {
+        let base = scratch("not_read_symlinked_root");
+        linked_gitignore(&base.join("real"));
+        let link = base.join("link");
+        std::os::unix::fs::symlink("real", &link).unwrap();
+        let found = walk::inputs(&link, &link, &[], walk::WalkOpts::default());
+        let n = ignore_files::NotRead {
+            path: base.join("real").canonicalize().unwrap().join(".gitignore"),
+            reason: "a symbolic link",
+        };
+        assert_eq!(found.warnings, [not_read_warning(&link, &link, &n)]);
+        assert_eq!(found.warnings[0].file, ".gitignore");
+    }
 
     fn entry(file: &str, line: Option<usize>, message: &str) -> ErrorEntry {
         ErrorEntry {

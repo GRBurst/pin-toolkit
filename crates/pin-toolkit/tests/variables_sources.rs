@@ -22,6 +22,8 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 #[derive(Default, Clone)]
 struct Case<'a> {
     files: Vec<(&'a str, &'a str)>,
+    /// Symlinks (name, target), made after the files.
+    links: Vec<(&'a str, &'a str)>,
     origin: Option<&'a str>,
     /// The body of `.pin-toolkit.toml`, after `version = 1`.
     repo_config: Option<&'a str>,
@@ -56,6 +58,9 @@ async fn go(c: &Case<'_>, f: &Fakes) -> Ran {
     let root = scratch_repo(&format!("sources-{n}"));
     for (rel, text) in &c.files {
         write(&root, rel, text);
+    }
+    for (name, target) in &c.links {
+        std::os::unix::fs::symlink(target, Path::new(&*root).join(name)).unwrap();
     }
     if let Some(url) = c.origin {
         origin(&root, url);
@@ -1006,4 +1011,58 @@ async fn strict_resolution_cli_beats_repo_plugin_key() {
     assert_eq!(rows(&ran.out), [BLOCKED], "{}", ran.out.stdout);
     assert_eq!(ran.after[".gitlab-ci.yml"], GLOB_CI);
     assert_eq!(support::no_summary(&ran.out.stderr), "");
+}
+
+// ---- the ignore files FsFiles did not read (D405, V1d2b.T32b) ----
+
+/// An include glob (so `FsFiles` lists the repository) and a repository
+/// whose `.gitignore` is a symlink: decision 7 reads no unsafe ignore file.
+fn linked_gitignore<'a>(args: &[&'a str]) -> Case<'a> {
+    Case {
+        files: vec![
+            (
+                ".gitlab-ci.yml",
+                "include:\n  - local: \"ci/*.yml\"\njob:\n  image: alpine:3.20\n",
+            ),
+            ("ci/a.yml", "x: 1\n"),
+            ("ignore.txt", "*.log\n"),
+        ],
+        links: vec![(".gitignore", "ignore.txt")],
+        args: args.to_vec(),
+        ..Case::default()
+    }
+}
+
+const UNSAFE_GITIGNORE: &str =
+    "pin-toolkit: warning: .gitignore: ignore file not read (a symbolic link)\n";
+
+/// D405: a run that names its file walks no directory, so only `FsFiles`
+/// (listing the repository for the include glob) meets the unsafe
+/// `.gitignore`: its `not_read()` is the run's warning, in stderr and in
+/// the JSON `warnings`.
+#[tokio::test]
+async fn fs_not_read_reported() {
+    let f = harness().await;
+    let named = linked_gitignore(&["gitlab-ci", ".gitlab-ci.yml"]);
+    let ran = go(&named, &f).await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    assert_eq!(support::no_summary(&ran.out.stderr), UNSAFE_GITIGNORE);
+    let json = Case {
+        args: [named.args.clone(), vec!["--json"]].concat(),
+        ..named
+    };
+    let v: serde_json::Value = serde_json::from_str(&go(&json, &f).await.out.stdout).unwrap();
+    let message = "ignore file not read (a symbolic link)";
+    let want = serde_json::json!([{ "class": "config", "file": ".gitignore", "message": message }]);
+    assert_eq!(v["warnings"], want);
+}
+
+/// Decision 7 through the pass: the walk and `FsFiles` both meet the same
+/// symlinked `.gitignore`; the two issues are one (the shown path is the
+/// same), so `settle` keeps exactly one line.
+#[tokio::test]
+async fn decision7_warning_once_through_pass() {
+    let ran = go(&linked_gitignore(&[]), &harness().await).await;
+    assert_eq!(ran.out.code, 0, "{}", ran.out.stderr);
+    assert_eq!(support::no_summary(&ran.out.stderr), UNSAFE_GITIGNORE);
 }
