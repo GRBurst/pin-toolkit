@@ -316,3 +316,77 @@ fn adv_h1_realistic_python_matrix() {
     let why = "skipped ($PY is also used at ";
     ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
 }
+
+// V1d2b.T23b: `!reference` and matrix (D407; plan review M5, M6).
+
+/// W5 (V1d-1): `.vars`'s `A` is `a`'s `B` through `!reference` (read as
+/// `lib`) and `c`'s `A` through `extends` (read as `app`).
+#[test]
+fn adv_w5_reference_variable() {
+    let text = ".vars:\n  variables:\n    A: \"1.0\"\na:\n  variables:\n    B: !reference [.vars, variables, A]\n  image: reg.example.com/lib:$B\nc:\n  extends: .vars\n  image: reg.example.com/app:$A\n";
+    let ran = run_shape(&[(CI, text)], &["gitlab-ci"]);
+    ran.expect(&[(CI, text)], &[(CI, 3, &[LIB, APP])], 1);
+    ran.row(".gitlab-ci.yml:3", "gitlab-ci:image  unresolved ");
+}
+
+/// `variables: {TAG: "1.0"}` and `a: {image: reg/app:$TAG}`: the head of
+/// the `!reference` shapes, `TAG`'s scalar at line 2.
+const REF_HEAD: &str = "variables:\n  TAG: \"1.0\"\na:\n  image: reg.example.com/app:$TAG\n";
+
+/// H-1 PC2 (V1d-1 T45): a script line is `!reference [variables, TAG]`.
+#[test]
+fn adv_h1_script_reference() {
+    let text = format!("{REF_HEAD}b:\n  script:\n    - !reference [variables, TAG]\n");
+    let ran = run_shape(&[(CI, &text)], &["gitlab-ci"]);
+    ran.expect(&[(CI, &text)], &[(CI, 2, &[APP, "script of b: 1.0"])], 0);
+    ran.row(
+        ".gitlab-ci.yml:2",
+        "gitlab-ci:image  skipped ($TAG is also used at ",
+    );
+}
+
+/// H-1 PC3 (V1d-1 final review l.75): `b`'s matrix value is
+/// `!reference [variables, TAG]`, composed into `lib`.
+#[test]
+fn adv_h1_matrix_reference() {
+    let text = format!(
+        "{REF_HEAD}b:\n  parallel:\n    matrix:\n      - VER: !reference [variables, TAG]\n  image: reg.example.com/lib:$VER\n"
+    );
+    let ran = run_shape(&[(CI, &text)], &["gitlab-ci"]);
+    ran.expect(&[(CI, &text)], &[(CI, 2, &[APP, LIB])], 0);
+    ran.row(
+        ".gitlab-ci.yml:2",
+        "gitlab-ci:image  skipped ($TAG is also used at ",
+    );
+}
+
+/// PI-r (§G.1, M6; twin of V1d2a.T5's `reference_of_use_site_blocks`):
+/// `b`'s script is `a`'s image through `!reference`, where `b`'s own `REG`
+/// composes `r2…`: `a`'s use is blocked.
+#[test]
+fn adv_pi_reference_of_use_site() {
+    let text = "variables:\n  REG: r1.example.com\na:\n  image: \"$REG/app:1.0\"\nb:\n  variables:\n    REG: r2.example.com\n  script:\n    - !reference [a, image]\n";
+    let ran = run_shape(&[(CI, text)], &["gitlab-ci"]);
+    let r: &[&str] = &["r1.example.com/app:1.0", "r2.example.com/app:1.0"];
+    ran.expect(&[(CI, text)], &[(CI, 4, r)], 0);
+    ran.row(".gitlab-ci.yml:4", "gitlab-ci:image  skipped (");
+}
+
+/// Rule 4 (row 35b): one use site, the template's image, read by `a`
+/// (`TAG` 1.0) and by each job of `b`'s matrix (`TAG` 2.0).
+#[test]
+fn adv_rule4_matrix_per_job() {
+    let text = ".tpl:\n  image: reg.example.com/app:$TAG-alpine\na:\n  extends: .tpl\n  variables:\n    TAG: \"1.0\"\nb:\n  extends: .tpl\n  variables:\n    TAG: \"2.0\"\n  parallel:\n    matrix:\n      - ARCH: [amd64, arm64]\n";
+    let ran = run_shape(&[(CI, text)], &["gitlab-ci"]);
+    let r: &[&str] = &[
+        "reg.example.com/app:1.0-alpine",
+        "reg.example.com/app:2.0-alpine",
+    ];
+    let one: &[&str] = &["reg.example.com/app:1.0-alpine"];
+    let two: &[&str] = &["reg.example.com/app:2.0-alpine"];
+    ran.expect(&[(CI, text)], &[(CI, 2, r), (CI, 6, one), (CI, 10, two)], 1);
+    ran.row(
+        ".gitlab-ci.yml:2",
+        "gitlab-ci:image  unresolved (resolves to different artifacts per job: ",
+    );
+}
