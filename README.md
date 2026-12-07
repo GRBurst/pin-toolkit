@@ -289,21 +289,21 @@ pin-toolkit config show [--origin]           # the effective configuration
 | `-v`, `--verbose` | also print the notes on stderr (`pin-toolkit: note: …`: quiet moved tags, project and trust notes) and every site of the summary; stdout is unchanged |
 | `-q`, `--quiet` | print only the error lines on stderr, and hide `ok` and `skipped` rows on stdout (totals unchanged); not with `-v` (see [Verbosity and the summary](#verbosity-and-the-summary)) |
 | `--summary`, `--no-summary` | print (default) or do not print the end-of-run summary block on stderr (`summary`, `PIN_TOOLKIT_SUMMARY`) |
-| `--concurrency <N>` | max resolutions in flight per file (default and bounds: [Settings reference](#settings-reference); every default: [`config show`](#config-show)) |
+| `--concurrency <N>` | max resolutions in flight per plugin pass (default and bounds: [Settings reference](#settings-reference); every default: [`config show`](#config-show)) |
 | `--tag-list-pages <N>` | max pages per tag list (`limits.tag-list-pages`; default and bounds: [Settings reference](#settings-reference)) |
 | `--tag-list-mib <N>` | max MiB of all pages of one tag list (`limits.tag-list-mib`; default and bounds: [Settings reference](#settings-reference)) |
 | `--response-mib <N>` | max MiB per response body (`limits.response-mib`; default and bounds: [Settings reference](#settings-reference)) |
-| `--project-units <N>` | max work units of one project model (`limits.project-units`; default and bounds: [Settings reference](#settings-reference)). Read by the variable pass (V1d-2b); until then it changes no output |
+| `--project-units <N>` | max work units of one project model (`limits.project-units`; default and bounds: [Settings reference](#settings-reference)). Past it the project model stops and every CI variable reference is skipped ([CI variables](#ci-variables), Limits) |
 | `--only <P,…>` | run only these plugins |
 | `--skip <P,…>` | do not run these plugins |
 | `--pin <[SELECTOR=]STYLE>` | how references are pinned, repeatable: `--pin off` for every reference, or `--pin SELECTOR=STYLE` for the ones a selector matches (e.g. `--pin gitlab-ci:service=off`, `--pin third-party=off`); see [Pinning policy](#pinning-policy) |
-| `--variables`, `--no-variables` | `--no-variables` leaves references held by CI variables unpinned: two rules `where = "variable"` and `where = "variable-part"` with `style = "off"`, shown by `config show` as `pin.rules` of the `cli` layer; `PIN_TOOLKIT_VARIABLES=false` does the same at the `env` layer. Read by the variable pass (V1d-2b); until then it changes no output |
+| `--variables`, `--no-variables` | `--no-variables` leaves references held by CI variables unpinned: two rules `where = "variable"` and `where = "variable-part"` with `style = "off"`, shown by `config show` as `pin.rules` of the `cli` layer; `PIN_TOOLKIT_VARIABLES=false` does the same at the `env` layer. A reference whose pin lands in its own text (`image: $REG/app:1.2`) is still pinned ([CI variables](#ci-variables)) |
 | `--config <FILE>` | repository config file for every project (default: each project's own `.pin-toolkit.toml` at its root); the [global config file](#global-config-file) is read separately |
 | `--no-config` | read neither the repository config nor the [global config file](#global-config-file) |
 | `--repo-root` | walk the project root instead of the current directory (takes no PATHS; see [Which files are pinned](#which-files-are-pinned) and [Projects](#projects)) |
 | `--image-path <PATH>` | also pin the image-valued key at this dot path (gitlab-ci; repeatable; see [Pinning image inputs](#pinning-image-inputs-image-paths)) |
 | `--gitignore`, `--no-gitignore` | `--no-gitignore` also walks git-ignored files (`.gitignore`, `.git/info/exclude`, git's global excludes); `[walk] gitignore = false` and `PIN_TOOLKIT_GITIGNORE=false` do the same; `.ignore` files still hide |
-| `--strict-resolution`, `--no-strict-resolution` | `--no-strict-resolution` resolves the project model leniently, as GitLab does (e.g. an include glob that matches no file includes nothing instead of blocking); `strict-resolution = false` in a config file and `PIN_TOOLKIT_STRICT_RESOLUTION=false` do the same. Lenient is weaker: a variable or flag that sets it is named on stderr ([Guards, and what weakens them](#guards-and-what-weakens-them)). Read by the variable pass (V1d-2b); until then it changes no pin, row or exit code, and only the warnings name it: that guard warning (also counted in the summary and in JSON `warnings[]`) and, for a nested project whose config weakens it, the nested-project warning |
+| `--strict-resolution`, `--no-strict-resolution` | `--no-strict-resolution` resolves the project model leniently, as GitLab does (e.g. an include glob that matches no file includes nothing instead of blocking); `strict-resolution = false` in a config file and `PIN_TOOLKIT_STRICT_RESOLUTION=false` do the same. Lenient is weaker: a variable or flag that sets it is named on stderr ([Guards, and what weakens them](#guards-and-what-weakens-them)): the guard warning (also counted in the summary and in JSON `warnings[]`), the warning for a repository file that sets it, and, for a nested project whose config weakens it, the nested-project warning |
 | `--gitlab-host <H>` | primary GitLab host (default: `PIN_TOOLKIT_GITLAB_HOST`, the global file's `gitlab-host` (ignored in CI), `GITLAB_URI`, `CI_SERVER_HOST`, `gitlab.com`; see [GitLab hosts and auth](#gitlab-hosts-and-auth)) |
 | `--trusted-registry <ENTRY>` | a registry prefix `host[:port][/path]` that is ours, repeatable (`trusted-registries`, env `PIN_TOOLKIT_TRUSTED_REGISTRIES`; see [Trust](#trust)) |
 | `--own-path-api`, `--no-own-path-api` | ask the GitLab projects API for the project's own registry path when no offline step gives it (`own-path-api`, default off; see [Remote reads](#remote-reads)) |
@@ -382,6 +382,13 @@ pin-toolkit: warning: ignoring unknown environment variable PIN_TOOLKIT_NOPE
 - Sites are `file:line` of the rows; at `default` the first three are shown
   and the rest as `… +n more`; at `verbose` and `debug` all. `off` has no sites.
 - The warnings come after the class lines, in their stderr form.
+- When a variable was pinned in a file that no pipeline of the project
+  includes (a template or component that other projects include), a last line
+  says so, and names the lines of the pinned definitions:
+  `pin-toolkit: summary: note: 1 variable pinned in files no pipeline here includes; other projects that include them are not checked: templates/go.yml:2`
+  (`variables` for more than one; three sites at `default`). It is part of the
+  summary block: `--no-summary` and `-q` hide it, and it is no warning and not
+  in the JSON.
 
 | Class (`reason_class` in JSON) | Printed explanation |
 |---|---|
@@ -546,8 +553,7 @@ each by its own rules:
   not hide it. A start-project rule the nested project lacks shows up as
   the `its config weakens …` line, not as a line for a rule. The combinations
   include `where = "variable"` and `variable-part`, so a nested rule on
-  them can warn although every reference in this build is `literal`. The
-  start project's own rules never warn, and a project's rules are not
+  them can warn. The start project's own rules never warn, and a project's rules are not
   compared with its own `[pin]`.
 - **Who may configure a project (Unix).** A `.pin-toolkit.toml` is read only
   when you or root own it, or when you or root own the `.git` entry of its
@@ -646,6 +652,13 @@ JSON (`--json`, stdout), schema version 1:
   `--config`), `null` for none, `--no-config` or an ignored file; `summary`
   holds that project's counts; `group_files` stays empty until group config
   files exist. `projects` is always present, `[]` when nothing was found.
+- A row of a CI variable (see [CI variables](#ci-variables)) has two more keys
+  where they apply, both absent otherwise: `variable`, the name of the
+  variable, only on the row at its definition; and `uses`, the
+  `{"file", "line"}` of every line that reads it, present only when a reading
+  line differs from the row's own line. The human row
+  ends with `  ($TAG used at ci.yml:12, ci.yml:30)`: three sites at most, then
+  `… +n more`.
 - `warnings` is always present, `[]` when there is nothing to report. Each
   entry is `{"class", "file", "line", "message"}` with `file` and `line` only
   when known; `class` is `config`, `trust`, `moved` or `follow` (`other` is reserved and
@@ -904,15 +917,70 @@ still followed when it is a link (e.g. Home Manager); a FIFO, a device or a
 file over 1 MiB is refused with the warning. Git's own files are opened without
 blocking and must be regular files. Normal trees do not change.
 
-New settings: `variables` (`--variables`, `--no-variables`,
-`PIN_TOOLKIT_VARIABLES`), `strict-resolution` (global and
-`plugins.gitlab-ci.strict-resolution`), and `limits.project-units` (default
-19 500 000, bounds 100 000 to 100 000 000; about 25 B of heap and 35 B of RSS
-per unit). They change a pin only with the variable pass (V1d-2b). Until then
-they change no pin, row or exit code, but the guard warning that a weakening
-`strict-resolution` prints, and the nested-project warning, already appear.
+**CI variables are resolved.** A reference held by a CI variable
+(`image: $GO_IMAGE`, `image: reg.example.com/app:$TAG`, a component or an
+include whose host, project or ref is a variable) used to be skipped
+(`unparseable reference`, `templated reference` or `templated host`). It is
+now read through the project's pipelines, looked up, and pinned where its
+value is defined. Details, row
+texts and limits are in [CI variables](#ci-variables); the changes are:
+
+- **Classes.** A pin lands in one of three places, the `where` of a
+  [rule](#pinning-policy): `literal` (the reference's own text), `variable`
+  (a variable that holds the whole reference) and `variable-part` (a variable
+  that holds part of it, such as the tag). `--no-variables` or
+  `PIN_TOOLKIT_VARIABLES=false` turns the last two off.
+- **The reader rule.** A variable is written only if every read of it is a
+  pull of the same artifact. A variable that is also read elsewhere (a
+  `script:`, a pushed tag, a reference to another image) is skipped, and one
+  used for two artifacts is `unresolved`. A `variable-part` pin has a caveat:
+  a variable that CI/CD settings, a group, a trigger or a dotenv report
+  defines outranks the value in the YAML, and a script that reads the variable
+  from the environment is invisible to the tool. See the caveat in
+  [CI variables](#ci-variables).
+- **Rows and JSON.** A pin lands in a definition, so its row sits at the
+  definition: `variable` (the name) and `uses` (every line that reads it) are
+  new keys of the JSON row, and the human row ends with
+  `  ($TAG used at ci.yml:12, ci.yml:30)` (three sites, then `… +n more`).
+  Rows of references that could not be resolved are `skipped` rows at their own
+  line. `schema_version` stays `1`.
+- **Orphan note.** A variable pinned in a file that no pipeline here includes
+  adds a line to the end-of-run summary, because other projects that include
+  that file are not checked.
+- **Settings in effect.** `variables` (`--variables`, `--no-variables`,
+  `PIN_TOOLKIT_VARIABLES`), `strict-resolution` (global and
+  `plugins.gitlab-ci.strict-resolution`; `--strict-resolution`) and
+  `limits.project-units` (default 19 500 000, bounds 100 000 to 100 000 000;
+  about 25 B of heap and 35 B of RSS per unit) now change what is pinned.
+  `strict-resolution = true` (the default) blocks a pipeline whose include
+  glob matches no file; a repository config that sets it to `false` prints a
+  warning naming the file. There is no `--strict` flag: the setting is
+  `strict-resolution`. Past `limits.project-units` the project model
+  stops and every variable reference is skipped. The default fits a 2 MB
+  extends-heavy configuration, as one file or as many; one file above about
+  2.17 MB is refused.
+- **Components.** `component: $CI_SERVER_FQDN/…` and `$CI_SERVER_HOST/…`, as an
+  include item and as a root key, are pinned at the use site, with the same
+  host check and credentials as a literal host. On gitlab.com (also in a
+  gitlab.com CI job) the host is not known to the tool unless
+  `gitlab-hosts` lists gitlab.com, so such a component stays unpinned
+  (`skipped ($CI_SERVER_FQDN cannot be computed here (GitLab host not
+  configured))`). A commit-pinned include in flow style with a variable in it,
+  whose version comment follows the closing `}`, is left as it is: that
+  comment is not read as the recorded tag.
+- **Ignore files.** An include glob lists the project with the same ignore
+  rules as the walk, and the warning `ignore file not read (<reason>)` also
+  comes from that listing (once per file, together with the walk's). A run
+  that names its files walks no directory, so there the listing is the only
+  place the file is met. A file that is tracked but ignored (`git add -f`) is
+  not seen by an include glob.
+- **Elsewhere.** `--concurrency` bounds each plugin pass, not each file. Off
+  Unix the pass does not run and every file is pinned on its own; a note says
+  so.
+
 The global file has a `[plugins]` table, which takes only
 `gitlab-ci.strict-resolution`; another key there is an error that names it.
+
 
 ## Configuration
 
@@ -1130,10 +1198,11 @@ style = "off"                       # never touch project includes
     `include` and `helm-oci` of gitlab-ci and `values-image` of helm
     (`pin-toolkit plugins` lists them; the planned kinds of a plugin are
     accepted too); an unknown plugin or kind exits `2`.
-  - `where` is how the reference is written in the file: `literal`,
-    `variable` or `variable-part`. Every reference in this build is
-    `literal`, so a rule with `variable` or `variable-part` is accepted
-    and matches nothing yet. `input-default` and `recipe` are reserved
+  - `where` is where the pin of the reference lands: `literal` (the
+    reference's own text; every reference without a CI variable), `variable`
+    (a CI variable that holds the whole reference) or `variable-part` (a CI
+    variable that holds part of it, such as the tag), see
+    [CI variables](#ci-variables). `input-default` and `recipe` are reserved
     (exit `2`).
   - `whose` is `own` or `third-party`: whether the reference's registry (or,
     for a component or include, its GitLab project) is own, see
@@ -1416,7 +1485,7 @@ file only**: `pin.own`, `moved-tags.rules`, `plugins.<id>.run`/`files`/`ignore`,
 `--image-path` have a flag but no env variable; `pin.style` has no flag of
 its own, `--pin STYLE` sets it.
 
-**Read by the variable pass (V1d-2b)**: `variables` (environment and
+**The variable pass** reads `variables` (environment and
 command line only) and `strict-resolution` (every layer; `false` resolves
 the project model leniently, as GitLab does). `plugins.gitlab-ci.strict-resolution`
 (global and repository files) sets it for GitLab CI alone: the higher layer
@@ -1426,9 +1495,11 @@ of the two keys decides, on the same layer the plugin key (so
 file, environment and command line) caps the work units of one project
 model; a unit costs about 25 B of heap and 35 B of RSS, so the default
 (19 500 000) keeps two models alive within about 0.5 GB of heap, and a larger
-value is an informed opt-in for large configs. They are shown and validated;
-until then they change no pin, row or exit code (a weakening `strict-resolution`
-still gets the guard warning and, in a nested project, the nested-project warning).
+value is an informed opt-in for large configs. What each one changes is in
+[CI variables](#ci-variables). A weakening `strict-resolution` is named on
+stderr: the guard warning for an environment variable or flag, a warning for
+a repository file that sets it, and, in a nested project, the nested-project
+warning.
 
 #### Merge rules
 
@@ -2096,6 +2167,16 @@ file; the rule that a CI job reads it only when named comes with M-G.
   `pin-toolkit: warning: PIN_TOOLKIT_CONFIG bypasses .pin-toolkit.toml and weakens pin.min-age-days`.
   `--config` or the variable naming that same file bypasses nothing; a
   committed file that does not parse adds no keys.
+- `strict-resolution` (default on) makes a pipeline whose include glob
+  matches no file unresolvable, because the tool cannot tell a typo from
+  GitLab's reading (it includes nothing). Turning it off (`--no-strict-resolution`,
+  `PIN_TOOLKIT_STRICT_RESOLUTION=false`) is named like the other guards. A
+  `.pin-toolkit.toml` that decides it is off (`strict-resolution = false` or
+  `plugins.gitlab-ci.strict-resolution = false`, with no higher layer
+  setting either key) prints `pin-toolkit: warning: .pin-toolkit.toml: strict-resolution = false
+  (repository config): an include glob that matches nothing includes nothing`
+  (JSON `warnings[]`, class `config`, with the file). A value from the global
+  file is not named.
 - A repository file is committed and reviewed with the code, so it cannot
   bind a credential or set the primary host.
 - `style = "off"` (in `[pin]`, in a rule or as `--pin off`) and the rules
@@ -2210,7 +2291,7 @@ Unavailable`; other statuses and network errors are not retried.
   usual message (`…429 Too Many Requests at /v2/…`,
   `gitlab api: rate limited (429), retry later`, …).
 - Worst case for one request: 60 s of waits plus 4 × the 30 s request
-  timeout. Up to `--concurrency` lookups per file (default: [Settings reference](#settings-reference)) run at
+  timeout. Up to `--concurrency` lookups per plugin pass (default: [Settings reference](#settings-reference)) run at
   once; for a registry with a strict limit, lower it
   (`--concurrency 1`).
 
@@ -2602,16 +2683,26 @@ Skipped targets are left untouched and keep the exit code `0`:
 - **templated host** — a component whose host is a CI variable, in either
   form: `component: $CI_SERVER_FQDN/…` (GitLab's documented form for the
   instance's own components), or the include item
-  `- component: $CI_SERVER_HOST/…`: `skipped (templated host)`. Not
-  resolved yet: no client is built and no request is sent for it.
-- **templated references** — a ref value containing `$` (e.g.
-  `ref: ${CI_REF}`), or a component with a literal host and a `$` in its
-  path or version (e.g. `gitlab.com/g/p/c@$[[ inputs.version ]]`):
-  `skipped (templated reference)`. No request is sent.
+  `- component: $CI_SERVER_HOST/…`. Where the [variable pass](#ci-variables)
+  runs, this is pinned at the use site (or skipped with the pass's reason).
+  Only where the pass does not run (off Unix) it is
+  `skipped (templated host)`; no client is built and no request is sent.
+- **templated references** — a value with a `$`, e.g. `ref: ${CI_REF}`, or a
+  component with a literal host and a `$` in its path or version
+  (`gitlab.com/g/p/c@$[[ inputs.version ]]`). The variable pass gives each its
+  own reason, for example `skipped ($CI_REF is set at run time)` and
+  `skipped ($[[ inputs.version ]] interpolation (step 2))`
+  ([CI variables](#ci-variables), Why a reference is skipped). Only off
+  Unix is it `skipped (templated reference)`. No request is sent.
 - **unparseable references** — an image value that does not parse as an
-  image reference (e.g. `$CI_REGISTRY_IMAGE:1`), or a component with no
+  image reference (e.g. `%REGISTRY%/app:1`), or a component with no
   `@`, too few path segments, or an empty version:
-  `skipped (unparseable reference)`.
+  `skipped (unparseable reference)`. A CI variable reference such as
+  `$CI_REGISTRY_IMAGE:1` is read first: it is pinned when its value is known
+  (`$CI_REGISTRY_IMAGE` is, for example, on gitlab.com), and otherwise skipped
+  with the reason the value is unknown (`$CI_REGISTRY_IMAGE cannot be computed
+  here (own registry path unknown (…))`); `unparseable reference` is then
+  only the answer for a composed value that is not an image.
 - **escaped characters** — a double-quoted image value with a `\` escape
   (`image: "nginx\x3a1.25"`) is never rewritten, since the edit works on the
   bytes as written and the decision on the decoded value:
@@ -2719,6 +2810,232 @@ other targets in the file are still written:
   `$XDG_CONFIG_HOME/pin-toolkit/config.toml` when set, else
   `$HOME/.config/pin-toolkit/config.toml` (or `~/.config/…` when neither
   variable is set to an absolute path)
+
+### CI variables
+
+Most pulled references in real pipelines are not written out:
+`image: $GO_IMAGE`, `image: registry.example.com/app:$TAG`,
+`component: $CI_SERVER_FQDN/g/p/c@1.2.0`. The gitlab-ci plugin reads the
+project's pipelines the way GitLab merges them, works out the value such a
+reference has, looks that reference up, and writes the pin **where the value is
+defined**. It covers `image:`, `services:`, the keys named by
+[`image-paths`](#pinning-image-inputs-image-paths), and the references of
+components and classic includes. A pipeline is `.gitlab-ci.yml` with the local
+files it includes (`include: local:`, plain paths and globs); a CI file that
+no pipeline includes (a template for other projects) is read as a pipeline of
+its own. A reference without a `$` is pinned in place, as it always was.
+
+Off Unix the variable pass does not run: every file is pinned on its own, as
+before, and a note says so (`pin-toolkit: note: CI variables are resolved on
+Unix only; this run pins per file`, shown with `-v`).
+
+#### Where the pin goes
+
+| Class (`where`) | The value is… | Example | Written |
+|---|---|---|---|
+| `literal` | in the reference's own text | `image: $REG/app:1.2` | `image: $REG/app:1.2@sha256:…` (`REG` is untouched) |
+| `variable` | a variable that holds the whole reference | `GO_IMAGE: reg.example.com/golang:1.26` read by `image: $GO_IMAGE` | `GO_IMAGE: reg.example.com/golang:1.26@sha256:…` |
+| `variable-part` | a variable that holds part of it | `TAG: "1.2.0"` read by `image: reg.example.com/app:$TAG` | `TAG: "1.2.0@sha256:…"` |
+
+The pin goes to the scalar that holds the last character of the reference.
+When a reference is built from several variables (`IMG: "$REG/app:$TAG"`,
+`image: $IMG`), that is the last variable's value (`TAG`). The class is the
+`where` of the [pinning rules](#pinning-policy): `--no-variables` (or
+`PIN_TOOLKIT_VARIABLES=false`) adds rules that turn `variable` and
+`variable-part` off, so those references are `skipped (pinning off by
+--no-variables)` (`… by PIN_TOOLKIT_VARIABLES` for the variable), while `literal` references are still pinned.
+`pin.rules` selects them one by one the same way (`where = "variable-part"`,
+`style = "off"`).
+
+Several references that read one variable and compose to one artifact are one
+group, looked up once and written once. A second run finds the pinned
+definition and reports `ok`. `--update` moves the tag at its definition
+(`TAG: "1.3.0@sha256:…"`). A tag that spans a variable and literal text
+(`image: reg.example.com/app:$V-alpine`) cannot be updated by editing one
+place, so the update falls back to a pin: the current tag is pinned at the
+reference (`…:$V-alpine@sha256:…`), plain `pinned`, no reason.
+
+#### A row
+
+The row sits at the edit site, the definition for `variable` and
+`variable-part`:
+
+```console
+.gitlab-ci.yml:2  gitlab-ci:image  pinned  1.2.0 -> 1.2.0@sha256:8793…  # registry.example.com/teama/app:1.2.0  ($TAG used at .gitlab-ci.yml:4)
+```
+
+`old` and `new` are the scalar at the row's line (`1.2.0` and the pinned
+value), and the reference after `#` is the composed one that was looked up. The
+suffix names the variable and up to three reading lines, then `… +n more`.
+In JSON the row has `"variable": "TAG"` and `"uses": [{"file": …, "line": 4}, …]`
+with every reading line. A row at a reference (class `literal`) has no
+`variable`, and `uses` appears only when a reading line differs from the row's
+own (a template that several jobs share is one reference, so it has none). A group whose definition is
+in a file outside the run (a context file) is reported at its first reading
+line in the run. `--check` and `--dry-run` run the whole pass and write
+nothing; a group that would be pinned makes `--check` exit `1`.
+
+#### Which variables are written (the reader rule)
+
+A definition is written only if **every read of it is a pull of the same
+artifact**. A read is any `$NAME` in the project's pipelines. A pull of a
+different artifact is a conflict (`unresolved`, exit `1`, nothing written);
+any other read blocks (`skipped`). Where the read sits does not matter.
+
+| Row | Meaning |
+|---|---|
+| `unresolved ($TAG is used for different artifacts: <ref> (f:l), <ref> (f:l), … +n)` | one variable, two artifacts (`app:$TAG`, `worker:$TAG`) |
+| `unresolved (resolves to different artifacts per job: <ref> (job a), <ref> (job b))` | a template whose variable differs between the jobs that use it |
+| `skipped ($APP_VERSION is also used at f:l (script))` | another reader: a `script:` (a pushed tag included), a use that is `off` (`(pinning off by <rule>)`) or `(ignored)`, or another variable that reads it and is itself read by a non-image (`($PUSH_ARGS)`) or by nothing in the files, so only through the environment (`($TC_IMAGE, read only through the environment)`) |
+| `skipped ($NAME is also used at f:l, which cannot be resolved (<reason>))` | a reader that could not be resolved, so the tool does not know what it pulls |
+| `skipped ($NAME is also used at f:l (read through an alias))` or `(read through !reference)` | a YAML alias or `!reference` reads the same scalar |
+| `skipped ($NAME is defined in f, which is not in this run's files)` | the definition is in a file the run does not write (class `outside`) |
+| `skipped ($NAME is pinned in different styles by its uses: …)` | rules give the readers different styles |
+
+An alias or `!reference` that reads an image position counts as a reader even
+when its value has no `$`. With `.x: {img: &i reg.example.com/app:1.0}`,
+`IMG: *i`, `a: {image: *i}` and `b: {image: other.example.com/mirror/$IMG}`,
+the literal at the anchor is also `a`'s image, so it is not written for `b`:
+`skipped ($IMG is also used at f:l (read through an alias))`. This holds at the
+places `image-paths` names under `variables:` too (`TOOLS_IMAGE: *i`). A use
+whose own scalar is read through an alias elsewhere is `skipped (the reference
+is also read through an alias at f:l)` (`…through !reference at f:l`).
+
+Listing a variable's scalar in `image-paths` declares it an image, and then
+readers of it that only read the same value do not block it (`docker pull
+$IMG` beside `image: $IMG`). The waiver applies only to readers that see the
+group's value: a reader of another value, or one that reads through another
+variable, still blocks.
+
+**What the tool cannot see: `variable-part` is the risky class.** A variable
+that CI/CD settings, a group, the instance, a trigger or a dotenv report
+defines outranks the value in the YAML, so the pinned definition may be dead
+while the row says `pinned`. A reader that uses only the environment (a
+`make` target, `./build.sh`, `docker build --build-arg TAG`, testcontainers)
+is invisible: with `variable-part` on, the digest in `TAG: "1.2.0@sha256:…"`
+reaches it and breaks a pushed tag or a version string. A variable read by
+nothing in the files that reads another variable (`PUSH_ARGS`) counts as such
+a reader. A `variable` definition is lower risk: a reader gets a valid
+reference to the same artifact. Switch `variable-part` off
+(`where = "variable-part"`, `style = "off"`) where scripts read partial values
+from the environment. The tool also cannot see other projects that include a
+template of this one (the orphan note below).
+
+#### Why a reference is skipped
+
+Every reference that cannot be resolved gets its own `skipped (<reason>)` row
+at its own line, one per distinct line and reason, in run files only. The
+common reasons:
+
+| Reason | Meaning |
+|---|---|
+| `$NAME is not defined in the CI files (a settings, group, instance or run-time variable)` | no file defines it; `$NAME is not defined in <f> or its includes (no file in this repository includes <f>)` for a template |
+| `$CI_COMMIT_TAG is set at run time` | a `CI_*` or `GITLAB_*` value that only the job knows |
+| `$CI_REGISTRY_IMAGE cannot be computed here (own registry path unknown (…))`, `$CI_SERVER_FQDN cannot be computed here (GitLab host not configured)` | a predefined value the tool cannot derive offline: see [the own registry path](#trust) and the computed hosts below |
+| `$NAME in include: (CI-file variables do not apply here; GitLab reads it as empty)` | GitLab does not expand a `variables:` entry of the CI file in `include:`, so `@$VER` is skipped |
+| `$[[ inputs.version ]] interpolation (step 2)`, `$$ escape (not modelled)`, `unsupported expansion …` | syntax the tool does not evaluate |
+| `unquoted 1.20 is read by GitLab as … (quote it)` | an unquoted YAML scalar GitLab reads as another type |
+| `$NAME comes from parallel:matrix`, `$NAME is set by rules:variables (f:l)`, `$NAME has expand: false and contains $` | a value that differs per run |
+| `$NAME is overridden by a conditionally included file (<f>)`, `$NAME is not overridden when <f> does not match`, `$NAME has options: (the value must stay one of them)` | a definition the tool must not edit, or one a conditional include may change (`frozen`, `policy`) |
+| `the reference ends in $NAME (computed; nothing to edit)`, `edit site has escapes`, `no safe place for comment` | the pin has no place to go |
+| `no editable position: the value comes from an anchor or !reference` | the scalar is not written at the use |
+| `include <label> is not followed in this version`, `include <label> cannot be followed (<why>)` | the pipeline is incomplete, see Includes below (class `follow`) |
+| `the project model exceeds its limit (raise limits.project-units)` | see Limits |
+| `unresolved (internal: …)` | the tool's own check refused the edit: `edit changes another reference`, `uses route differently`, `overlapping edits`, `edit outside the run files` (a splice would land in a file the run does not write), `reference not modelled`; exit `1`, nothing is written for it |
+
+A reference that the pass cannot model at all is never guessed: a per-file pin
+at a `$` reference would be a guess, so it is `unresolved (internal: reference
+not modelled)`. A per-file pin that would land at a definition any reference
+reads from outside a passing group (a variable in `image-paths` whose group
+was refused or failed) is dropped, and the row says why in the wording above.
+
+#### The check after planning
+
+Before anything is written the tool applies every planned edit in memory,
+reads the project again and compares. Every reference of an edited group must
+read as the planned text, and every other reference must read as before. A
+reference that resolved before and no longer does (or conversely), or that
+resolves to something else, fails the check. A reference that could not be
+resolved before and still cannot is unchanged, whatever its reason says, so it
+never blocks an edit. A failing file loses its edits: its rows are
+`unresolved (internal: edit changes another reference)`, and the check runs once
+more over what remains. If it fails again, no edit is written to the files
+that references read.
+
+#### Includes, and `strict-resolution`
+
+Only local files are read. A pipeline that holds an include of another project,
+a `remote:`, a `template:` or a `component:` item is incomplete in this
+version: the file may define or redefine variables, so every variable reference
+in that pipeline is `skipped (include <label> is not followed in this version)`
+(class `follow`). The include item itself is still pinned. An include that
+cannot be read (`not found`, `empty file`, `not a mapping`, `include cycle`,
+more than 150 includes, `outside the repository`) skips the pipeline's
+variable references the same way, with `include <label> cannot be followed
+(<why>)`.
+
+A glob that matches no file is such a case by default (`no file matches`):
+GitLab includes nothing, but the tool cannot tell a typo from that.
+`strict-resolution = false` (`--no-strict-resolution`,
+`PIN_TOOLKIT_STRICT_RESOLUTION=false`, or `plugins.gitlab-ci.strict-resolution`)
+reads it as GitLab does; that is the weaker setting and it is named on stderr
+([Guards](#guards-and-what-weakens-them)).
+
+A glob lists the project's files with the walk's ignore rules
+([Which files are pinned](#which-files-are-pinned)), so a file that is tracked
+but ignored (`git add -f`) is not seen by it, and an ignore file that is not
+read gives the same `ignore file not read (<reason>)` warning once.
+
+#### Components and includes with a variable
+
+A component whose host is `$CI_SERVER_FQDN` or `$CI_SERVER_HOST` (also
+`${CI_SERVER_FQDN}`), as an include item, a single mapping or a root key, is
+pinned at the use site with the variable text kept
+(`component: $CI_SERVER_FQDN/g/p/c@<sha>  # 1.2.0`). The computed host goes
+through the same gates and credential lookup as a literal host. The host is
+known when the primary GitLab host is not gitlab.com, or when the origin's
+host is in `plugins.gitlab-ci.gitlab-hosts`. On gitlab.com (a gitlab.com CI job
+as well) it is not known, so `$CI_SERVER_FQDN/…` stays unpinned
+(`$CI_SERVER_FQDN cannot be computed here (GitLab host not configured)`) unless
+`gitlab-hosts` lists gitlab.com: the choice errs to not guessing. An include
+`project: $CI_PROJECT_NAMESPACE/shared` with `ref:` is pinned at the `ref`.
+A commit-pinned include in flow style whose version comment follows the
+closing `}` is left as it is: that comment is not read as the recorded tag,
+so the include is `ok` and nothing is requested.
+
+#### Orphans
+
+A variable pinned in a file that no pipeline of the project includes ends the
+run with the summary note described under
+[Verbosity and the summary](#verbosity-and-the-summary): other projects that
+include the template are not checked.
+
+#### Limits
+
+`limits.project-units` (default 19 500 000, bounds 100 000 to 100 000 000) caps
+the work of one project model: nodes, copies and recorded reads each cost
+units, about 25 B of heap and 35 B of RSS per unit. The default fits a 2 MB
+extends-heavy configuration (about two thirds of it), as one file or as many
+includes. A file reserves 9 units per byte before it is parsed, so one file
+above about 2.17 MB (the setting ÷ 9 bytes; it scales with the setting) is
+refused; GitLab itself allows 2 MiB. The scan for other readers has a step cap
+that is proportional to the setting; a project that needs more is skipped too.
+
+Past a limit the model stops and every variable reference of the project is
+skipped, with the cause named: `skipped (the project model exceeds its limit
+(raise limits.project-units))` for the budget and `… exceeds its scan limit …`
+for the scan. No variable is written. A reference with no `$` is not affected
+and is pinned as usual. If the second model of the check exceeds, every edited
+group is `unresolved (internal: the project model exceeds …)` and no variable
+edit is written.
+
+Past the limit every `$` reference in a run file still gets its own `skipped`
+row (as before the variable pass), so a file of a million references makes a
+million rows: a 4 MiB `services: [$A, …]` list gave 1.4 million rows and about
+2.4 GB of peak memory. Keep such a generated file out of `files`.
+
+`--concurrency` bounds the lookups of one plugin pass (the group lookups and the
+per-file lookups of a plugin together), not each file.
 
 ### Helm charts in scripts (helm-oci)
 

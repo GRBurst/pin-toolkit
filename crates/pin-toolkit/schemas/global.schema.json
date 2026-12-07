@@ -637,7 +637,7 @@
   "properties": {
     "concurrency": {
       "default": 4,
-      "description": "Max resolutions in flight per file",
+      "description": "Max resolutions in flight per plugin pass",
       "format": "uint64",
       "maximum": 256,
       "minimum": 1,

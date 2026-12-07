@@ -386,7 +386,7 @@ pub static KEYS: &[Key] = &[
         int(1, MAX_CONCURRENCY),
         Dflt::Int(DEFAULT_CONCURRENCY),
         GEC,
-        "Max resolutions in flight per file",
+        "Max resolutions in flight per plugin pass",
     )
     .env("PIN_TOOLKIT_CONCURRENCY")
     .flags(&["--concurrency"])

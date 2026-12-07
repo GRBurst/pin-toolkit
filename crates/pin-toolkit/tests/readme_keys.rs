@@ -435,3 +435,30 @@ fn readme_behaviour_v1d_mentions_ignore_warning() {
         );
     }
 }
+
+/// V1d2b.T37: the "Behaviour changes (V1d)" entry says that variables are
+/// resolved: it names the switch, the report keys and the settings, and the
+/// README keeps no sentence that says the settings do nothing yet.
+#[test]
+fn readme_behaviour_v1d_mentions_variables() {
+    let text = readme();
+    let start = text
+        .find("**Behaviour changes (V1d).**")
+        .expect("V1d entry");
+    let entry = &text[start..];
+    let entry = &entry[..entry.find("\n## ").unwrap_or(entry.len())];
+    for name in [
+        "--no-variables",
+        "`variable`",
+        "`uses`",
+        "strict-resolution",
+        "limits.project-units",
+        "variable-part",
+    ] {
+        assert!(entry.contains(name), "the V1d entry does not name {name}");
+    }
+    let lower = text.to_lowercase();
+    for stale in ["until then", "(v1d-2b)"] {
+        assert!(!lower.contains(stale), "the README still says {stale:?}");
+    }
+}
