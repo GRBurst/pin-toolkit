@@ -1006,3 +1006,48 @@ fn adv_include_ref_reader_of_tag_not_written() {
         }
     }
 }
+
+/// The include entries of security review 2b's H1 (T35a): a `$` project and
+/// a literal one share one `ref:` through an anchor.
+const P1_GROUP: &str = "  - project: $CI_PROJECT_ROOT_NAMESPACE/ci-templates\n";
+const P1_PLATFORM: &str = "  - project: platform/ci-templates\n";
+
+/// H1 (T35a, security review 2b P1): the `$` entry anchors its `ref:` and the
+/// literal `platform` entry reads it through an alias. The alias is a reader,
+/// so the `$` entry's use fails (PI) and nothing is written: `Group`'s commit
+/// would land where `platform` reads it.
+#[test]
+fn adv_include_ref_alias_reader_of_computed_project() {
+    let text = format!(
+        "include:\n{P1_GROUP}    ref: &tpl v3.1.0\n    file: /build.yml\n{P1_PLATFORM}    ref: *tpl\n    file: /deploy.yml\n"
+    );
+    let ran = run_shape_gitlab(&[(CI, &text)], GL);
+    ran.expect_full(&[], &[(CI, &text)], &[], 0, NOT_FOLLOWED);
+    let why = "skipped (the reference is also read through an alias at .gitlab-ci.yml:6)";
+    ran.row(".gitlab-ci.yml:3", &format!("gitlab-ci:include  {why}"));
+}
+
+/// H1 (T35a, security review 2b P1R): the literal `platform` entry anchors its
+/// `ref:` and the `$` entry reads it through an alias. The `$` entry's use
+/// sits at the anchor's site, yet it must not take `platform`'s per-file
+/// target (no editable position): `Group`'s commit is never written there.
+#[test]
+fn adv_include_ref_alias_use_claims_literal_entry() {
+    let text = format!(
+        "include:\n{P1_PLATFORM}    ref: &tpl v3.1.0\n    file: /deploy.yml\n{P1_GROUP}    ref: *tpl\n    file: /build.yml\n"
+    );
+    let ran = run_shape_gitlab(&[(CI, &text)], GL);
+    let group = common::fake_hex("Group%2Fci-templates@v3.1.0", 40);
+    let platform = common::fake_hex("platform%2Fci-templates@v3.1.0", 40);
+    let out = format!("{}\n{}", ran.out.stdout, ran.out.stderr);
+    assert!(!ran.after[CI].contains(&group), "{out}");
+    let line = ran.after[CI].lines().nth(2).unwrap().to_string();
+    let kept = [
+        "    ref: &tpl v3.1.0",
+        &format!("    ref: &tpl {platform}  # v3.1.0"),
+    ];
+    assert!(kept.contains(&line.as_str()), "{line:?}\n{out}");
+    let why = "skipped (no editable position: the value comes from an anchor or !reference)";
+    let row = format!(".gitlab-ci.yml:3  gitlab-ci:include  {why}");
+    assert!(ran.out.stdout.lines().any(|l| l.starts_with(&row)), "{out}");
+}

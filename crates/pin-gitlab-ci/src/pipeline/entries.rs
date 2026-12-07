@@ -208,6 +208,9 @@ mod tests {
             "include:\n  - project: $X/y\n    ref:\n    file: a.yml\n",
             "include:\n  - project: g/x\n    ref: ''\n",
             "include:\n  - [a, b]\n  - ~\n",
+            // guard (H1, T35a): a `!reference` at an entry key is no scalar: no use
+            ".r: {ref: v1}\ninclude:\n  - project: $X/y\n    ref: !reference [.r, ref]\n",
+            "include:\n  - component: !reference [.c, component]\n",
             "job: {script: [x]}\n",
         ];
         for text in cases {

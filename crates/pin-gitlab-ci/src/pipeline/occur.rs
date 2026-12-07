@@ -447,11 +447,15 @@ pub(super) fn alias_reads(m: &FileModel, out: &mut HashMap<(FileId, usize), Stri
         let mut deep = Deep::new(root);
         for ((anchor, open), at) in aliases {
             let path = open.unwrap_or(vec![Seg::Item]);
+            // H1 (T35a): an alias directly at an include entry's `component`,
+            // `project` or `ref` reads its anchor's scalar, which belongs to
+            // another entry (or none): a reader, not that scalar's use.
+            let direct = entry_key(&path);
             deep.enter(anchor, &path, &mut |t, path| {
                 #[cfg(test)]
                 steps::tick();
                 if let Tree::Scalar(s) = t
-                    && at_use(path) != Some(true)
+                    && (direct || at_use(path) != Some(true))
                 {
                     let e = first.entry(s.span.start).or_insert(at);
                     *e = at.min(*e);
@@ -606,6 +610,13 @@ fn open<'t>(path: &[Seg<'t>]) -> Option<Vec<Seg<'t>>> {
         top.into_iter().for_each(|s| *s = Seg::Key(""));
         open
     })
+}
+
+/// `path` is an include entry's `component`, `project` or `ref` (`at_use`).
+fn entry_key(path: &[Seg]) -> bool {
+    use Seg::{Item, Key};
+    matches!(path, [Key("include"), Key(k)] | [Key("include"), Item, Key(k)]
+        if matches!(*k, "component" | "project" | "ref"))
 }
 
 /// A step of a path in a file's tree.

@@ -128,7 +128,8 @@ const DUPLICATE_KEYS: &str = "the include entry has duplicate keys";
 /// The claim join (V §5.4 step 2, D373): each use takes the per-file target
 /// with its `(file, start)` and kind, and `claimed` holds the joined sites. A
 /// use without one carries `Unsupported` and fails, still blocking the
-/// definitions it read (VD37).
+/// definitions it read (VD37). A borrowed include entry (H1, T35a) sits at
+/// its anchor's site, which may be another entry's target: it joins none.
 pub(crate) fn join(
     p: Project<Target>,
     targets: &BTreeMap<FileId, Vec<PinTarget>>,
@@ -140,7 +141,10 @@ pub(crate) fn join(
     let uses = (p.uses.into_iter())
         .map(|u| {
             let site = (u.at.file, u.at.span.start);
-            let found = by_site.get(&(site.0, site.1, u.kind));
+            let borrowed = u.target == Target::Borrowed;
+            let found = (!borrowed)
+                .then(|| by_site.get(&(site.0, site.1, u.kind)))
+                .flatten();
             claimed.extend(found.map(|_| site));
             with_target(u, found.map(|t| (*t).clone()))
         })
@@ -722,6 +726,20 @@ mod tests {
         assert!(
             matches!(&p.uses[0].target, PinTarget::Unsupported { reason, .. } if *reason == NO_TARGET)
         );
+        assert!(p.claimed.is_empty());
+    }
+
+    #[test]
+    fn join_borrowed_entry_claims_no_other_entry() {
+        // H1 (T35a, P1R): the `$` entry's `ref:` is an alias of the literal
+        // entry's; its use sits at that entry's target and must not take it.
+        let text = "include:\n  - project: g/lit\n    ref: &r v1\n    file: a.yml\n  - project: $X/p\n    ref: *r\n    file: b.yml\n";
+        let p = joined(text);
+        assert_eq!(p.uses.len(), 1);
+        assert!(
+            matches!(&p.uses[0].target, PinTarget::Unsupported { reason, .. } if *reason == NO_TARGET)
+        );
+        assert!(p.uses[0].value.is_err());
         assert!(p.claimed.is_empty());
     }
 

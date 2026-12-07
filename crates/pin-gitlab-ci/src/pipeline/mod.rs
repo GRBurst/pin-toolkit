@@ -97,6 +97,10 @@ pub enum Target {
     Component,
     /// The `{project}@{ref}` of an include entry (V1c, row 39).
     IncludeRef,
+    /// An include entry whose `component`, `project` or `ref` scalar an alias
+    /// put there (H1, T35a): its site is the anchor's, maybe another entry's,
+    /// so it joins no per-file target (`project::join`).
+    Borrowed,
 }
 
 /// The pipelines of a project and the uses of the `.gitlab-ci.yml` pipeline.
@@ -759,6 +763,11 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
                     )
                 }
             };
+            let borrowed = match &e {
+                EntryUse::Component { s, .. } => s.aliased,
+                EntryUse::Project { project, reference } => project.aliased || reference.aliased,
+            };
+            let target = if borrowed { Target::Borrowed } else { target };
             let value = match &unread {
                 Some(failed) => Err(failed.clone()),
                 None => finish(value, [gate.as_ref(), None, None]),
@@ -1430,14 +1439,23 @@ mod tests {
     #[test]
     fn entry_uses_shared_ref_two_projects() {
         // H2 (T28): two projects share one `ref:` scalar; each pair is its own use.
+        // H1 (T35a): the alias reads `a`'s `ref:` (PI fails `a`'s use) and `b`'s
+        // use is borrowed (it joins no target); neither composes.
         let text = "include:\n  - project: $CI_PROJECT_NAMESPACE/a\n    ref: &v v1.2.3\n    file: ci.yml\n  - project: $CI_PROJECT_NAMESPACE/b\n    ref: *v\n    file: ci.yml\n";
         assert_eq!(
             entry_use_rows(text),
             [
-                (Target::IncludeRef, 2, "Group/a@v1.2.3".to_string()),
-                (Target::IncludeRef, 2, "Group/b@v1.2.3".to_string())
+                (Target::IncludeRef, 2, String::new()),
+                (Target::Borrowed, 2, String::new())
             ]
         );
+        let files = MemFiles::new().run(MAIN, text);
+        let ev = evaluate(&files, &Inputs::new(entry_computed()));
+        let why = "the reference is also read through an alias at .gitlab-ci.yml:6";
+        let Err(f) = &ev.project.uses[0].value else {
+            panic!("{:?}", ev.project.uses[0]);
+        };
+        assert_eq!(f.reason.text, why);
     }
 
     #[test]
@@ -2035,6 +2053,33 @@ mod tests {
     fn anchor_without_alias_resolves() {
         let text = "variables: {TAG: \"1\"}\na: {image: &i reg.example.com/app:$TAG}\n";
         assert!(use_in(&MemFiles::new().run(MAIN, text), "a").is_ok());
+    }
+
+    #[test]
+    fn include_entry_alias_reads_its_anchor() {
+        // H1 (T35a): an alias directly at an entry's `ref`, `project` or
+        // `component` reads the anchor's scalar; an alias of a whole entry copies
+        // it (guard: no reader).
+        let reads = |text: &str| {
+            let files = MemFiles::new().run(MAIN, text);
+            let m = Loader::new(&files).load(MAIN).expect("loads");
+            let mut also = HashMap::new();
+            occur::alias_reads(&m, &mut also);
+            also.into_values().collect::<Vec<_>>()
+        };
+        let why = |l: usize| {
+            vec![format!(
+                "the reference is also read through an alias at .gitlab-ci.yml:{l}"
+            )]
+        };
+        let r = "include:\n  - project: g/a\n    ref: &v v1\n  - project: g/b\n    ref: *v\n";
+        assert_eq!(reads(r), why(5));
+        let p = "include:\n  - project: &p g/a\n    ref: v1\n  - project: *p\n    ref: v2\n";
+        assert_eq!(reads(p), why(4));
+        let c = ".c: &c $X/g/p/c@1\ninclude:\n  - component: *c\n";
+        assert_eq!(reads(c), why(3));
+        let whole = "include:\n  - &i\n    project: $X/s\n    ref: v1\n  - *i\n";
+        assert!(reads(whole).is_empty());
     }
 
     #[test]
