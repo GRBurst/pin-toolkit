@@ -679,3 +679,25 @@ async fn f1_commit_repin_beside_failed_use() {
     let include = format!("  - project: g/p\n    ref: {sha}  # main\n    file: /t.yml\n");
     f1_failed_use_beside_include_edit("f1-repin", &include).await;
 }
+
+/// F2 (row 50, VD13; library twin of the binary test of the same name):
+/// `app:$V-alpine` under `--update` with a newer `-alpine` tag. The tag
+/// spans `$V` and `-alpine`, so the update is not offered: the current tag
+/// is pinned at the use site, as without `--update`; one row `pinned`, no
+/// reason.
+#[tokio::test]
+async fn row50_update_spanning_parts_pins_only() {
+    let fakes = start_fakes().await;
+    let tags = serde_json::json!({ "tags": ["1.2.0-alpine", "1.3.0-alpine", "1.3.0"] });
+    wiremock::Mock::given(wiremock::matchers::path("/v2/teama/app/tags/list"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(tags))
+        .with_priority(1)
+        .mount(&fakes.registry)
+        .await;
+    let ci = "variables:\n  V: \"1.2.0\"\na:\n  image: ghcr.io/teama/app:$V-alpine\n";
+    let (report, texts) = run(&fakes, "row50", &[(CI, ci)], true, true).await;
+    assert_eq!(states(&report), [(CI, 4, Status::Pinned)], "{report:?}");
+    assert_eq!(report.results[0].reason, None, "{report:?}");
+    let pinned = format!("$V-alpine@{}", digest("teama/app:1.2.0-alpine"));
+    assert_eq!(texts, [ci.replace("$V-alpine", &pinned)]);
+}

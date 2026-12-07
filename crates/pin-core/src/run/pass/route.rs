@@ -373,7 +373,10 @@ mod tests {
     const SPAN: &str = "variables:\n  V: \"1.0\"\nb:\n  image: reg.example.com/app:$V-alpine\n";
 
     /// Row 50 (VD13): a tag spanning parts (`app:$V-alpine`) is pinned at the
-    /// end of the use's own token, never written across the parts.
+    /// end of the use's own token, never written across the parts. An update
+    /// across them does not reach route: the driver resolves the group again
+    /// without update (`pass::crosses`, F2); route refuses one only as an
+    /// internal guard.
     #[test]
     fn tag_spanning_parts_pins_not_updates() {
         let files = MemFiles::new().run("ci.yml", SPAN);
@@ -397,7 +400,7 @@ mod tests {
         assert_eq!(r.row, None);
         let pinned = format!("{token}@{}", fake_digest(composed));
         assert_eq!(written(&files, &r), SPAN.replace(token, &pinned));
-        // An update of the tag across the parts is never written.
+        // Guard: an update of the tag across the parts is never written.
         let update = Plan {
             edits: vec![TextEdit {
                 range: 20..30,

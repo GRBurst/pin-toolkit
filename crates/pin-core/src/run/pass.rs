@@ -15,13 +15,13 @@ use tokio::sync::Semaphore;
 
 use crate::edit::Splice;
 use crate::files::ProjectFile;
-use crate::origin::{Exceeded, FileId, Leaf, Plan, Project, Use};
+use crate::origin::{CROSSES, Exceeded, FileId, Leaf, Plan, Project, TextEdit, Use};
 use crate::plugin::{
     Finding, KindSet, Plugin, ProjectEnv, ProjectFiles, ScanError, Selection, Source, join_all,
 };
 use crate::policy::{Decision, Location};
 use crate::report::{ReasonClass, Skip, Status, VarKeys};
-use crate::run::Ctx;
+use crate::run::{Ctx, UpdatePolicy};
 use crate::share::{Group, Outcome, Seen};
 
 mod decide;
@@ -266,10 +266,37 @@ async fn resolve<P: Plugin>(
                 let why = Skip::new(ReasonClass::Error, "internal: the use is not decided");
                 return (g, Plan::unresolved(why));
             };
-            (g, p.resolve_use(ctx, u, x, d, recorded_tag(u, files)).await)
+            let recorded = recorded_tag(u, files);
+            let planned = p.resolve_use(ctx, u, x, d, recorded).await;
+            if !crosses(project, &groups[g], &planned) {
+                return (g, planned);
+            }
+            // Row 50 (VD13): the update is not offered; the current tag is
+            // pinned, as without `--update`.
+            let update = UpdatePolicy {
+                enabled: false,
+                ..d.update.clone()
+            };
+            let d = Decision {
+                update,
+                ..d.clone()
+            };
+            (g, p.resolve_use(ctx, u, x, &d, recorded).await)
         })
         .collect();
     join_all(futures).await
+}
+
+/// Whether `plan` is an update whose tag range crosses parts of the value
+/// of a use of group `g` (row 50, VD13: `app:$V-alpine`). Only a tag that
+/// lies wholly in one leaf is updated.
+fn crosses<T>(project: &Project<T>, g: &GroupPlan, plan: &Plan) -> bool {
+    let crossing = |u: &Use<T>, e: &TextEdit| match &u.value {
+        Ok(c) => c.splice(e.range.clone(), &e.with) == Err(CROSSES.to_string()),
+        Err(_) => false,
+    };
+    let mut uses = g.group.uses.iter().map(|&k| &project.uses[k]);
+    plan.status == Status::Updated && uses.any(|u| plan.edits.iter().any(|e| crossing(u, e)))
 }
 
 /// The tag a use records at the site of its version part, not at the use
@@ -819,10 +846,12 @@ mod driver {
         assert_eq!(asked, location);
     }
 
-    /// A plugin that records the decision `resolve_use` gets.
+    /// A plugin that records the decision `resolve_use` gets; `update` is
+    /// its plan while the decision allows updates.
     struct Spy {
         inner: FakeModel,
         asked: std::sync::Mutex<Vec<(usize, crate::policy::Decision)>>,
+        update: Option<Plan>,
     }
 
     impl crate::plugin::PluginMeta for Spy {
@@ -884,7 +913,10 @@ mod driver {
             recorded: Option<&str>,
         ) -> Plan {
             self.asked.lock().unwrap().push((u.target.index, d.clone()));
-            self.inner.resolve_use(ctx, u, p, d, recorded).await
+            match &self.update {
+                Some(plan) if d.update.enabled => plan.clone(),
+                _ => self.inner.resolve_use(ctx, u, p, d, recorded).await,
+            }
         }
     }
 
@@ -897,6 +929,7 @@ mod driver {
         let spy = Spy {
             inner: FakeModel::new(vec![shared(&files, 3)]),
             asked: Default::default(),
+            update: None,
         };
         let rule = Rule {
             what: None,
@@ -929,6 +962,77 @@ mod driver {
         let want = ctx.decide("fake", "image", Where::Variable, None).await;
         assert_eq!(want.update.min_age_days, 7);
         assert_eq!(asked[0].1, want);
+    }
+
+    const SPAN: &str = "variables:\n  V: \"1.0\"\nb:\n  image: reg.example.com/app:$V-alpine\n";
+
+    /// `b: reg.example.com/app:$V-alpine<pin>` over `files`: the tag spans
+    /// `$V` and the literal tail at the use site (row 50).
+    fn span(files: &MemFiles, pin: &str) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        let v_at = m.site("ci.yml", "\"1.0\"");
+        let v = m.lit(&v_at);
+        let d = m.def("V", v_at, "global");
+        let tail = format!("-alpine{pin}");
+        let token = format!("reg.example.com/app:$V{tail}");
+        let at = m.site("ci.yml", &token);
+        let lit = |range: std::ops::Range<usize>, text: &str| Part::Literal {
+            at: at.clone(),
+            range,
+            text: text.to_string(),
+        };
+        let head = lit(0..20, "reg.example.com/app:");
+        let parts = vec![head, var(d, vec![v]), lit(22..token.len(), &tail)];
+        m.use_ok("image", at.clone(), "b", parts);
+        m.build()
+    }
+
+    /// F2 (row 50, VD13): an update whose tag range crosses parts of the
+    /// value is not offered: the group is resolved again without update
+    /// and the current tag pinned at the use site, with no reason.
+    #[tokio::test]
+    async fn update_crossing_parts_pins_only() {
+        let files = MemFiles::new().run("ci.yml", SPAN);
+        let pin = format!("@{}", fake_digest("reg.example.com/app:1.0-alpine"));
+        let written = SPAN.replace("-alpine", &format!("-alpine{pin}"));
+        let edited = MemFiles::new().run("ci.yml", &written);
+        let update = Plan {
+            edits: vec![crate::origin::TextEdit {
+                range: 20..30,
+                with: "1.1-alpine".to_string(),
+            }],
+            ..Plan::new(Status::Updated)
+        };
+        let spy = Spy {
+            inner: FakeModel::new(vec![span(&files, ""), span(&edited, &pin)]),
+            asked: Default::default(),
+            update: Some(update),
+        };
+        let update = UpdatePolicy {
+            enabled: true,
+            ..UpdatePolicy::for_tests()
+        };
+        let ctx = Ctx::new(update, 0, ResolverEnv::default());
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let i = PassIn {
+            files: &files,
+            env: &env,
+            sel: &sel,
+            concurrency: 1,
+        };
+        let out = plan(&spy, &ctx, i).await.expect("a pass");
+        let asked = spy.asked.lock().unwrap().clone();
+        let enabled: Vec<_> = asked.iter().map(|(_, d)| d.update.enabled).collect();
+        assert_eq!(enabled, [true, false]);
+        let row = &rows(&out, 0)[..];
+        assert_eq!(row.len(), 1, "{row:?}");
+        let f = &row[0].finding;
+        assert_eq!(
+            (f.line, f.status, &f.reason),
+            (3, Status::Pinned, &None),
+            "{f:?}"
+        );
+        assert_eq!(spy.inner.seen.lock().unwrap()[1][&FileId(0)], written);
     }
 
     /// VD15: the groups and the per-file targets share one bound: three
