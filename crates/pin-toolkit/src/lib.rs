@@ -29,9 +29,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use pin_core::diag::{Diagnostic, Diagnostics, Level, Severity, WarnClass, settle};
 use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
+use pin_core::plugin::ProjectEnv;
 use pin_core::plugin::{DynPlugin, Selection};
 use pin_core::report::{ErrorEntry, Report, Status, Summary};
-use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, now_unix, run_project};
+use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, now_unix};
 use pin_core::term::escape;
 
 use crate::cli::{Cli, Mode};
@@ -424,6 +425,7 @@ async fn run_mode(
             .map(|h| pin_core::run::normalise_host(&h)),
     );
     tune(&mut renv);
+    let gitlab = renv.gitlab.clone();
     // One context: the memo and the clients are the run's (P §5.9, D164).
     let run_trust = projects::trust_inputs(&run_eff, &run_eff, None, &renv.gitlab.primary, &p.env);
     let run_settings = projects::settings(&run_eff, &BTreeSet::new(), run_trust).map_err(Fatal)?;
@@ -437,10 +439,19 @@ async fn run_mode(
     // D166: the reported projects, a config error's with a zero summary.
     let failed = config_errors.iter().map(|(pr, _)| pr.root.as_path());
     let mut reported: BTreeMap<&Path, Summary> = failed.map(|r| (r, Summary::default())).collect();
+    #[cfg(not(unix))]
+    diag.note(
+        None,
+        None,
+        "CI variables are resolved on Unix only; this run pins per file",
+    );
     for pr in prepared {
         ctx.set_project(pr.settings);
         let routes = routes_of(&pr.plan, pr.routed.routes);
-        let r = run_project(&routes, &ctx, options).await;
+        // A prepared project's config loaded (`prepare`).
+        let eff = pr.project.loaded.as_ref().map_or(&run_eff, |l| &l.eff);
+        let env = project_env::build(&pr.project.root, &gitlab, eff, pr.project.origin.clone());
+        let r = run_one(&routes, &ctx, options, &pr.project.root, env).await;
         stderr::trust(&pr.project.display, ctx.take_trust_lines(), diag);
         if !routes.is_empty() {
             reported.insert(&pr.project.root, r.summary.clone());
@@ -763,6 +774,41 @@ fn resolver_env(
         renv.net.trace = debug;
     }
     Ok(renv)
+}
+
+/// One project's run through the project pass (D393): its files read by
+/// [`project_files::FsFiles`], on demand and confined to `root`.
+#[cfg(unix)]
+async fn run_one(
+    routes: &[Route<'_>],
+    ctx: &Ctx,
+    options: RunOptions,
+    root: &Path,
+    env: ProjectEnv,
+) -> Report {
+    use pin_core::files::{ProjectFile, ProjectFiles};
+    let reader = |root: &Path, run: Vec<ProjectFile>, first: u32| {
+        project_files::FsFiles::new(root, run, first)
+            .map(|f| Box::new(f) as Box<dyn ProjectFiles + Sync>)
+    };
+    let repo = pin_core::run::Repo {
+        root,
+        reader: &reader,
+        env,
+    };
+    pin_core::run::run_project_in(routes, ctx, options, &repo).await
+}
+
+/// Off Unix every file is pinned on its own (§L L3 of the V1d-2 plan).
+#[cfg(not(unix))]
+async fn run_one(
+    routes: &[Route<'_>],
+    ctx: &Ctx,
+    options: RunOptions,
+    _root: &Path,
+    _env: ProjectEnv,
+) -> Report {
+    pin_core::run::run_project(routes, ctx, options).await
 }
 
 /// One project's routes: each routed input with its plugin and selection

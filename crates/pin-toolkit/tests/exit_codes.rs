@@ -257,7 +257,7 @@ async fn exit_code_table() {
     code("14", &out, 0);
     assert_eq!(
         out.stdout,
-        ".gitlab-ci.yml:1  gitlab-ci:image  skipped (unparseable reference)  $CI_REGISTRY_IMAGE:1 -> -  # $CI_REGISTRY_IMAGE:1\n\
+        ".gitlab-ci.yml:1  gitlab-ci:image  skipped ($CI_REGISTRY_IMAGE cannot be computed here (own registry path unknown (no origin remote)))  $CI_REGISTRY_IMAGE:1 -> -  # $CI_REGISTRY_IMAGE:1\n\
          pinned: 0, ok: 0, updated: 0, skipped: 1, unresolved: 0\n",
         "row 14"
     );

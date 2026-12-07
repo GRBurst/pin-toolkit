@@ -626,7 +626,7 @@ async fn moved_tag_classes() {
     let moved = format!("pin-toolkit: summary: moved: 1 unresolved ({hint}): .gitlab-ci.yml:7");
     assert_eq!(lines[1], moved, "{}", out.stderr);
     assert!(
-        lines[2].starts_with("pin-toolkit: summary: policy: "),
+        lines[2].starts_with("pin-toolkit: summary: follow: "),
         "{}",
         out.stderr
     );

@@ -35,8 +35,8 @@ expression: redact(&stdout)
       "old": "${APP_IMAGE}:${CI_COMMIT_SHORT_SHA}",
       "new": null,
       "status": "skipped",
-      "reason": "unparseable reference",
-      "reason_class": "policy"
+      "reason": "$APP_IMAGE is not defined in ci-images-edge.yml or its includes (no file in this repository includes ci-images-edge.yml)",
+      "reason_class": "unknown-value"
     },
     {
       "plugin": "gitlab-ci",

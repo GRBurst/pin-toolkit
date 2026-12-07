@@ -2,7 +2,6 @@
 //! pin-core file table holds them (never read here), other files read once on
 //! demand, confined to the project root and capped.
 #![cfg(unix)]
-#![cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
 
 use std::collections::HashMap;
 use std::fs::{File, Metadata};
@@ -189,6 +188,7 @@ impl FsFiles {
 
     /// The ignore files the `glob` listing did not read (D381): each counts
     /// as absent.
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1d2b.T32b
     pub(crate) fn not_read(&self) -> Vec<NotRead> {
         self.not_read.get().cloned().unwrap_or_default()
     }

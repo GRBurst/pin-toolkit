@@ -14,7 +14,7 @@ expression: redact(&stdout)
       "old": "$[[ inputs.tag ]]",
       "new": null,
       "status": "skipped",
-      "reason": "unparseable reference",
+      "reason": "document 2 of ci-multidoc.yml is not read by GitLab",
       "reason_class": "policy"
     },
     {

@@ -18,8 +18,7 @@ use std::task::Poll;
 
 use crate::edit::Splice;
 use crate::origin::{
-    Composed, DefId, Definition, Exceeded, Failed, FileId, Occurrence, Part, Plan, Project, Site,
-    TextEdit, Use,
+    Composed, DefId, Definition, Exceeded, Failed, FileId, Part, Plan, Project, Site, TextEdit, Use,
 };
 use crate::plugin::{
     Finding, KindSet, KindSpec, Plugin, PluginMeta, ProjectEnv, ProjectFiles, ScanError, Selection,
@@ -544,12 +543,6 @@ impl<'f> Model<'f> {
             target,
         });
         index
-    }
-
-    /// A mention of `def` at `at` that is not a use (`what`: its kind).
-    pub(crate) fn occurrence(&mut self, def: DefId, at: Site, what: &str) {
-        let what = what.to_string();
-        self.p.occurrences.push(Occurrence { def, at, what });
     }
 
     /// `file` is reached only from orphan roots (VD61).

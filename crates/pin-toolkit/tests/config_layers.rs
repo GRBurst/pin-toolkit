@@ -337,6 +337,10 @@ async fn only_and_subcommand_rules() {
     write(&root, ".gitlab-ci.yml", "image: $CI_REGISTRY_IMAGE:1\n");
     let known = "(known: gitlab-ci, helm, github-actions)";
     let conflict = "pin-toolkit: --only/--skip cannot be combined with a plugin subcommand\n";
+    // V1d2b.T21: the pass asks the own registry path for `$CI_REGISTRY_IMAGE`
+    // (D320 prescan); the repo has no origin remote (§6.5, S65).
+    let own = "pin-toolkit: warning: own registry path of . unknown (no origin remote); only \
+               trusted-registries count\n";
     // (argv, env, code, stderr)
     type Row<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], u8, String);
     let rows: Vec<Row> = vec![
@@ -383,7 +387,7 @@ async fn only_and_subcommand_rules() {
             &["pin-toolkit", "--skip", "github-actions"],
             &[],
             0,
-            String::new(),
+            own.into(),
         ),
         (
             &["pin-toolkit", "gitlab-ci", "--skip", "x"],
@@ -408,13 +412,13 @@ async fn only_and_subcommand_rules() {
             &["pin-toolkit", "gitlab-ci", "--dry-run"],
             &[("PIN_TOOLKIT_SKIP", "gitlab-ci")],
             0,
-            String::new(),
+            own.into(),
         ),
         (
             &["pin-ci"],
             &[("PIN_TOOLKIT_ONLY", "github-actions")],
             0,
-            String::new(),
+            own.into(),
         ),
         // ... and apply without one.
         (
@@ -436,7 +440,10 @@ async fn only_and_subcommand_rules() {
         } else {
             assert!(
                 out.stdout.starts_with(".gitlab-ci.yml:1  ")
-                    && out.stdout.contains("skipped (unparseable reference)"),
+                    && out.stdout.contains(
+                        "skipped ($CI_REGISTRY_IMAGE cannot be computed here \
+                         (own registry path unknown (no origin remote)))",
+                    ),
                 "{argv:?} {vars:?}: gitlab-ci ran: {}",
                 out.stdout
             );

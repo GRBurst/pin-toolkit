@@ -209,7 +209,6 @@ impl ProjectFiles for MemFiles {
 /// other file is the base's (V §5.4 step 7, D359). Context files are never
 /// written, so an edit of a non-run id is ignored. [`Overlay::scoped`]
 /// keeps only some run files as run files (one plugin's, checkpoint 2b M1).
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
 pub struct Overlay<'a> {
     base: &'a dyn ProjectFiles,
     run: Vec<ProjectFile>,
@@ -218,7 +217,6 @@ pub struct Overlay<'a> {
     other: Vec<ProjectFile>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
 impl<'a> Overlay<'a> {
     pub fn new(base: &'a dyn ProjectFiles, edited: &[(FileId, Arc<str>)]) -> Self {
         Self::scoped(base, edited, None)
@@ -263,7 +261,6 @@ impl<'a> Overlay<'a> {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d-2
 impl ProjectFiles for Overlay<'_> {
     fn run_files(&self) -> &[ProjectFile] {
         &self.run

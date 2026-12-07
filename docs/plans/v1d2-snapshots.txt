@@ -7,3 +7,6 @@ crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-include-components__pin
 crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-pipeline__pin__human.snap
 crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-pipeline__pin__json.snap
 crates/pin-toolkit/tests/snapshots/verbosity__summary_e2e.snap
+# V1d2b.T21 amendment (orchestrator S-A): B.T2 grep missed `$[[`; doc 2 not read by GitLab (pass reason)
+crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-multidoc__pin__human.snap
+crates/pin-toolkit/tests/snapshots/fixture_snapshots__ci-multidoc__pin__json.snap

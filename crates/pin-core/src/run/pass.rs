@@ -5,11 +5,6 @@
 //! the write guards), `post` (step 7) and `rows` (steps 9–10). The types
 //! here are the vocabulary the steps share (§F.10 of the V1d-2 plan).
 
-// Every step is a stub until its lane fills it, and an item unused in one
-// lane's tests is used in another's: the pass is checked whole once it
-// is enabled.
-#![allow(dead_code)] // build-up: V1d2b.T21
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, poll_fn};
 use std::path::Path;

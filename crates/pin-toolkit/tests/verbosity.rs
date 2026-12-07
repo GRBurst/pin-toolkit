@@ -371,8 +371,8 @@ fn no_summary_drops_only_summary_lines() {
     }
 }
 
-/// §G.3 fixture: a skipped `off` component (rule), a skipped `policy`
-/// include (templated reference), an unresolved `error` image (the fake
+/// §G.3 fixture: a skipped `off` component (rule), a skipped
+/// `unknown-value` include (`$CI_COMMIT_REF_NAME`, V1d2b.T21), an unresolved `error` image (the fake
 /// registry answers 404 for `mystery`) and a pinned image.
 fn summary_repo(name: &str) -> std::path::PathBuf {
     let root = repo(name);
@@ -403,7 +403,7 @@ const NOPE_WARNING: &str =
 
 /// PT-V9 end to end (P §10.6, D221–D223): the block on stderr after the
 /// error lines: header, one line per class in summary order (`error`,
-/// `policy`, `off`; `off` without sites), then the warning, last.
+/// `unknown-value`, `off`; `off` without sites), then the warning, last.
 #[tokio::test]
 async fn summary_e2e() {
     let f = start_fakes().await;
@@ -418,7 +418,7 @@ async fn summary_e2e() {
         "{classes:?}"
     );
     assert!(
-        lines[2].starts_with("pin-toolkit: summary: policy: "),
+        lines[2].starts_with("pin-toolkit: summary: unknown-value: "),
         "{classes:?}"
     );
     assert!(
@@ -495,7 +495,7 @@ async fn summary_verbose_and_empty() {
         .collect();
     write(&root, ".gitlab-ci.yml", &ci);
     let class =
-        "pin-toolkit: summary: policy: 5 skipped (the tool's rules leave this reference alone): ";
+        "pin-toolkit: summary: unknown-value: 5 skipped (the value is not known before run time): ";
     let default = dry_run(&f, &root, &[], &[]).await;
     let want = format!("{class}.gitlab-ci.yml:2, .gitlab-ci.yml:4, .gitlab-ci.yml:6, … +2 more\n");
     assert!(default.stderr.contains(&want), "{}", default.stderr);

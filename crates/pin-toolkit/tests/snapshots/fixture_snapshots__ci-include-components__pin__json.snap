@@ -78,8 +78,8 @@ expression: redact(&stdout)
       "old": "$CI_SERVER_FQDN/g/p/self@1.0.0",
       "new": null,
       "status": "skipped",
-      "reason": "templated host",
-      "reason_class": "policy"
+      "reason": "$CI_SERVER_FQDN cannot be computed here (GitLab host not configured)",
+      "reason_class": "unknown-value"
     },
     {
       "plugin": "gitlab-ci",

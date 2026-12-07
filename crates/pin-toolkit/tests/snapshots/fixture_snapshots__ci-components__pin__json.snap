@@ -56,8 +56,8 @@ expression: redact(&stdout)
       "old": "$CI_COMMIT_REF_NAME",
       "new": null,
       "status": "skipped",
-      "reason": "templated reference",
-      "reason_class": "policy"
+      "reason": "$CI_COMMIT_REF_NAME is set at run time",
+      "reason_class": "unknown-value"
     },
     {
       "plugin": "gitlab-ci",

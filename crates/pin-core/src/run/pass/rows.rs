@@ -376,7 +376,9 @@ pub(crate) fn assemble<T>(
 
 /// One `skipped` row per distinct (use site, reason) for every `Err` use in
 /// a run file (delta review H1; `exceeded_reason(c)` when the model
-/// exceeded, B.T5b), by file.
+/// exceeded, B.T5b), by file. The driver reaches these rows through
+/// [`assemble`]; this wrapper serves the tests.
+#[cfg(test)]
 pub(crate) fn failed<T>(
     project: &Project<T>,
     files: &dyn ProjectFiles,

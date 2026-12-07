@@ -8,7 +8,7 @@ ci-include-components.yml:9  gitlab-ci:component  pinned  gitlab.com/g/p/kept@1.
 ci-include-components.yml:13  gitlab-ci:include  pinned  main -> 5b0d6dd77c40c7fdb58e102ab44cb15acd1af5b5  # main
 ci-include-components.yml:15  gitlab-ci:component  skipped (catalog-managed version)  gitlab.com/g/p/cat@~latest -> -  # gitlab.com/g/p/cat@~latest
 ci-include-components.yml:16  gitlab-ci:component  skipped (catalog-managed version)  gitlab.com/g/p/partial@1.0 -> -  # gitlab.com/g/p/partial@1.0
-ci-include-components.yml:17  gitlab-ci:component  skipped (templated host)  $CI_SERVER_FQDN/g/p/self@1.0.0 -> -  # $CI_SERVER_FQDN/g/p/self@1.0.0
+ci-include-components.yml:17  gitlab-ci:component  skipped ($CI_SERVER_FQDN cannot be computed here (GitLab host not configured))  $CI_SERVER_FQDN/g/p/self@1.0.0 -> -  # $CI_SERVER_FQDN/g/p/self@1.0.0
 ci-include-components.yml:18  gitlab-ci:component  skipped (host not enabled: other.example.com)  other.example.com/g/p/foreign@1.0.0 -> -  # other.example.com/g/p/foreign@1.0.0
 ci-include-components.yml:19  gitlab-ci:component  ok  gitlab.com/g/p/sha@e3262fdd0914fa823210cdb79a8c421e2cef79d8 -> -  # gitlab.com/g/p/sha@e3262fdd0914fa823210cdb79a8c421e2cef79d8
 ci-include-components.yml:20  gitlab-ci:component  unresolved (g/missing:1.0.0 not found (no tag or branch))  gitlab.com/g/missing/x@1.0.0 -> -  # gitlab.com/g/missing/x@1.0.0

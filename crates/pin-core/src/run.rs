@@ -1421,7 +1421,8 @@ pub fn now_unix() -> i64 {
 pub struct RunOptions {
     pub dry_run: bool,
     pub check: bool,
-    /// Max resolutions in flight per file (`0` behaves as `1`).
+    /// Max resolutions in flight per file, and per plugin pass of a
+    /// project (VD15; `0` behaves as `1`).
     pub concurrency: usize,
 }
 
