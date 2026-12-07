@@ -11,9 +11,94 @@ mod support;
 
 use std::collections::BTreeMap;
 
-use support::{check_no_wrong_digest, digest_of, run_pass_repo};
+use pin_toolkit::Output;
+use support::{assert_no_wrong_digest, check_no_wrong_digest, digest_of, run_pass_repo};
 
 const APP: &str = "reg.example.com/app:1.0";
+const LIB: &str = "reg.example.com/lib:1.0";
+const CI: &str = ".gitlab-ci.yml";
+
+/// The control job (delta review M2), appended to every `.gitlab-ci.yml`:
+/// a job-scoped `variable`-class group that only the pass pins, at its
+/// definition. With the pass off its line stays as written.
+const CTL: &str =
+    "ctl:\n  variables:\n    CTL_IMAGE: reg.example.com/ctl:1.0\n  image: $CTL_IMAGE\n";
+const CTL_IMAGE: &str = "reg.example.com/ctl:1.0";
+
+/// One run of a shape: the files before (`.gitlab-ci.yml` with [`CTL`]),
+/// the output and the files after.
+struct Ran {
+    before: BTreeMap<String, String>,
+    out: Output,
+    after: BTreeMap<String, String>,
+}
+
+/// `text` with the control job when `file` is the CI file.
+fn with_ctl(file: &str, text: &str) -> String {
+    match file {
+        CI => format!("{text}{CTL}"),
+        _ => text.to_string(),
+    }
+}
+
+/// Writes `files` (`.gitlab-ci.yml` gains [`CTL`]) and runs
+/// `pin-toolkit <args…>` over them (`support::run_pass_repo`).
+fn run_shape(files: &[(&str, &str)], args: &[&str]) -> Ran {
+    let owned: Vec<(&str, String)> = (files.iter()).map(|(f, t)| (*f, with_ctl(f, t))).collect();
+    let given: Vec<(&str, &str)> = owned.iter().map(|(f, t)| (*f, t.as_str())).collect();
+    let (out, after) = run_pass_repo(&given, args);
+    let before = (owned.into_iter())
+        .map(|(f, t)| (f.to_string(), t))
+        .collect();
+    Ran { before, out, after }
+}
+
+impl Ran {
+    /// D407 and the exact bytes: (2) every changed line is one of
+    /// `readers` (author-derived: every job reading it, with its composed
+    /// reference) or the control line, (1) every file equals `want` (files
+    /// not named unchanged; `.gitlab-ci.yml` given without the control job,
+    /// whose `CTL_IMAGE` line must be pinned), (3) the exit code.
+    fn expect(&self, want: &[(&str, &str)], readers: &[(&str, usize, &[&str])], code: u8) {
+        let ctl: &[&str] = &[CTL_IMAGE];
+        let at = self.before[CI]
+            .lines()
+            .position(|l| l.contains("CTL_IMAGE: "));
+        let mut all = readers.to_vec();
+        all.push((CI, at.expect("the control job") + 1, ctl));
+        let mut expected = self.before.clone();
+        for (f, t) in want {
+            expected.insert(f.to_string(), with_ctl(f, t));
+        }
+        let line = format!("CTL_IMAGE: {CTL_IMAGE}\n");
+        let pinned = format!("CTL_IMAGE: {CTL_IMAGE}@{}\n", digest_of(CTL_IMAGE));
+        let ci = expected.get_mut(CI).unwrap();
+        *ci = ci.replace(&line, &pinned);
+        let (stdout, stderr) = (&self.out.stdout, &self.out.stderr);
+        assert_no_wrong_digest(&self.before, &self.after, &all);
+        assert_eq!(self.after, expected, "stdout:\n{stdout}\nstderr:\n{stderr}");
+        assert_eq!(self.out.code, code, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    }
+
+    /// Some row at `at` (`<file>:<line>`) starts `<at>  <head>`, and no
+    /// row there is `pinned` or `updated`.
+    fn row(&self, at: &str, head: &str) {
+        let stdout = &self.out.stdout;
+        let rows: Vec<&str> = (stdout.lines())
+            .filter(|l| l.starts_with(&format!("{at}  ")))
+            .collect();
+        let want = format!("{at}  {head}");
+        assert!(
+            rows.iter().any(|r| r.starts_with(&want)),
+            "no row {want:?}:\n{stdout}"
+        );
+        let written = |r: &&&str| r.contains("  pinned  ") || r.contains("  updated  ");
+        assert!(
+            !rows.iter().any(|r| written(&r)),
+            "written at {at}:\n{stdout}"
+        );
+    }
+}
 
 fn files(text: &str) -> BTreeMap<String, String> {
     BTreeMap::from([(".gitlab-ci.yml".to_string(), text.to_string())])
@@ -82,4 +167,66 @@ fn run_pass_repo_serves_digest_of() {
     let readers: &[(&str, usize, &[&str])] =
         &[(".gitlab-ci.yml", 2, &[r1]), (".gitlab-ci.yml", 4, &[r2])];
     assert_eq!(check_no_wrong_digest(&files(text), &after, readers), Ok(()));
+}
+
+// V1d2b.T22: aliases (D407).
+
+/// W1 (V1d-1): one anchored scalar read through two variables by two
+/// artifacts. Pinning `A` would give `lib` the `app` digest.
+#[test]
+fn adv_w1_alias_shared_definition() {
+    let text = "variables:\n  A: &v \"1.0\"\n  B: *v\na:\n  image: reg.example.com/app:$A\nb:\n  image: reg.example.com/lib:$B\n";
+    let ran = run_shape(&[(CI, text)], &["gitlab-ci"]);
+    ran.expect(&[(CI, text)], &[(CI, 2, &[APP, LIB])], 1);
+    let why = "unresolved ($A is used for different artifacts: reg.example.com/app:$A (.gitlab-ci.yml:5), reg.example.com/lib:$B (.gitlab-ci.yml:7))";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+}
+
+/// W2 (V1d-1): the anchored image is also read by a script through the
+/// alias `B`: `A` is skipped, not pinned.
+#[test]
+fn adv_w2_alias_read_by_script() {
+    let text = "variables:\n  A: &v reg.example.com/app:1.0\n  B: *v\na:\n  image: $A\nb:\n  script:\n    - echo $B\n";
+    let ran = run_shape(&[(CI, text)], &["gitlab-ci"]);
+    ran.expect(&[(CI, text)], &[(CI, 2, &[APP, "script of b: echo $B"])], 0);
+    let why = "skipped ($B is also used at .gitlab-ci.yml:8 (script))";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+}
+
+/// W3b/W4 (V1d-1): the anchored `IMG` is aliased into `b`'s services,
+/// where `b`'s own `REG` composes `r2…`; `a` reads `r1…`.
+#[test]
+fn adv_w3b_services_alias_other_scope() {
+    let text = "variables:\n  REG: r1.example.com\n  IMG: &img \"$REG/app:1.0\"\na:\n  image: $IMG\nb:\n  variables:\n    REG: r2.example.com\n  services:\n    - *img\n";
+    let ran = run_shape(&[(CI, text)], &["gitlab-ci"]);
+    let r: &[&str] = &["r1.example.com/app:1.0", "r2.example.com/app:1.0"];
+    ran.expect(&[(CI, text)], &[(CI, 3, r)], 0);
+    let why = "skipped (the reference is also used in job b, which cannot be resolved (no editable position: the value comes from an anchor or !reference))";
+    ran.row(".gitlab-ci.yml:3", &format!("gitlab-ci:image  {why}"));
+}
+
+/// W3c (V1d-1): the template's anchored image is `IMG`'s value (read by
+/// `a` with the global `REG`) and `c`'s image through `extends` (with
+/// `c`'s `REG`).
+#[test]
+fn adv_w3c_template_alias_extends_override() {
+    let text = "a:\n  image: $IMG\n.tpl:\n  image: &img \"$REG/app:1.0\"\nvariables:\n  REG: r1.example.com\n  IMG: *img\nc:\n  extends: .tpl\n  variables:\n    REG: r2.example.com\n";
+    let ran = run_shape(&[(CI, text)], &["gitlab-ci"]);
+    let r: &[&str] = &["r1.example.com/app:1.0", "r2.example.com/app:1.0"];
+    ran.expect(&[(CI, text)], &[(CI, 4, r)], 0);
+    let why = "skipped (the reference is also used in job c, which cannot be resolved (the reference is also read through an alias at .gitlab-ci.yml:7))";
+    ran.row(".gitlab-ci.yml:4", &format!("gitlab-ci:image  {why}"));
+}
+
+/// T45 PI (V1d-1): `a`'s use site is anchored and aliased into `b`'s
+/// matrix, read by `b`'s script: an edit at `a` changes `b` too, so `a`'s
+/// use is blocked (V1d2a.T5's mark).
+#[test]
+fn adv_pi_alias_of_use_site() {
+    let text = "variables:\n  REG: r1.example.com\na:\n  image: &i \"$REG/app:1.0\"\nb:\n  parallel:\n    matrix:\n      - IMG:\n          - *i\n  script:\n    - docker pull $IMG\n";
+    let ran = run_shape(&[(CI, text)], &["gitlab-ci"]);
+    let r: &[&str] = &["r1.example.com/app:1.0", "script of b: docker pull $IMG"];
+    ran.expect(&[(CI, text)], &[(CI, 4, r)], 0);
+    let why = "skipped (the reference is also read through an alias at .gitlab-ci.yml:9)";
+    ran.row(".gitlab-ci.yml:4", &format!("gitlab-ci:image  {why}"));
 }
