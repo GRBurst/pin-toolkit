@@ -2933,3 +2933,108 @@ async fn config_show_plugin_strict_resolution() {
     let cli = "strict-resolution = true  # cli";
     assert_eq!(show_line(&out, "strict-resolution").as_deref(), Some(cli));
 }
+
+// ---- T26 N5: a repository-chosen lenient strict-resolution (V1d2b.T21b) ----
+
+/// A no-match include glob and one row that needs no lookup.
+#[cfg(feature = "gitlab-ci")]
+const LENIENT_CI: &str = "include:\n  - local: \"ci/*.yml\"\njob:\n  image: $X\n";
+
+/// The repository's lenient `strict-resolution` (D349: the global key or
+/// the gitlab-ci key).
+#[cfg(feature = "gitlab-ci")]
+const LENIENT: [&str; 2] = [
+    "version = 1\nstrict-resolution = false\n",
+    "version = 1\n[plugins.gitlab-ci]\nstrict-resolution = false\n",
+];
+
+/// `pin-toolkit --dry-run [--json]` in a repo with `ci` and the
+/// optional repository config `repo_cfg`.
+#[cfg(feature = "gitlab-ci")]
+async fn lenient_run(
+    name: &str,
+    repo_cfg: Option<&str>,
+    argv: &[&str],
+    vars: &[(&str, &str)],
+) -> pin_toolkit::Output {
+    let root = repo(name);
+    write(&root, ".gitlab-ci.yml", LENIENT_CI);
+    if let Some(text) = repo_cfg {
+        write(&root, ".pin-toolkit.toml", text);
+    }
+    let argv: Vec<&str> = ["pin-toolkit", "--dry-run"]
+        .iter()
+        .chain(argv)
+        .copied()
+        .collect();
+    let out = run_in(&root, &argv, vars).await;
+    std::fs::remove_dir_all(root).unwrap();
+    out
+}
+
+/// T26 N5 (D349, D128): `strict-resolution = false` from the repository
+/// config, by either key, prints one warning per run (stderr, summary
+/// count, JSON `warnings[]`); rows and exit code are those of the same
+/// lenient value from the global file.
+#[cfg(feature = "gitlab-ci")]
+#[tokio::test]
+async fn repo_lenient_strict_resolution_warns() {
+    let line = "pin-toolkit: warning: .pin-toolkit.toml: strict-resolution = false (repository \
+                config): an include glob that matches nothing includes nothing\n";
+    for (i, cfg) in LENIENT.iter().enumerate() {
+        let out = lenient_run(&format!("repo-lenient-{i}"), Some(cfg), &[], &[]).await;
+        assert_eq!(no_summary(&out.stderr), line, "{cfg}");
+        assert!(out.stderr.contains(", 1 warning\n"), "{}", out.stderr);
+        let root = repo(&format!("repo-lenient-global-{i}"));
+        let xdg = global_file(&root, cfg);
+        let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+        let global = lenient_run(&format!("repo-lenient-g-{i}"), None, &[], &vars).await;
+        assert_eq!(
+            (out.code, &out.stdout),
+            (global.code, &global.stdout),
+            "{cfg}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        let json = lenient_run(
+            &format!("repo-lenient-json-{i}"),
+            Some(cfg),
+            &["--json"],
+            &[],
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+        let warned = serde_json::json!([{
+            "class": "config", "file": ".pin-toolkit.toml",
+            "message": "strict-resolution = false (repository config): an include glob that \
+                        matches nothing includes nothing",
+        }]);
+        assert_eq!(v["warnings"], warned, "{cfg}");
+    }
+}
+
+/// T26 N5 guard: the same lenient value from the global (user) file
+/// prints nothing.
+#[cfg(feature = "gitlab-ci")]
+#[tokio::test]
+async fn global_lenient_strict_resolution_silent() {
+    for (i, cfg) in LENIENT.iter().enumerate() {
+        let root = repo(&format!("global-lenient-{i}"));
+        let xdg = global_file(&root, cfg);
+        let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+        let out = lenient_run(&format!("global-lenient-run-{i}"), None, &[], &vars).await;
+        assert_eq!(no_summary(&out.stderr), "", "{cfg}");
+        assert!(out.stderr.contains(", 0 warnings\n"), "{}", out.stderr);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// T26 N5 guard: a CLI weakening keeps its guard warning (D128) and adds
+/// no second line.
+#[cfg(feature = "gitlab-ci")]
+#[tokio::test]
+async fn cli_lenient_strict_resolution_guard_only() {
+    let out = lenient_run("cli-lenient", None, &["--no-strict-resolution"], &[]).await;
+    let guard = "pin-toolkit: warning: --no-strict-resolution weakens strict-resolution below \
+                 the defaults and config files\n";
+    assert_eq!(no_summary(&out.stderr), guard);
+}

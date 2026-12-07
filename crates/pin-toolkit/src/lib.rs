@@ -306,6 +306,16 @@ async fn run_mode(
     // The start project's first; the other projects' follow the walk
     // (D169: every line once per run).
     projects::config_warnings(p, cli, &start, diag);
+    // T26 N5: the start project's repository-chosen lenient resolution,
+    // once per run (nested projects: D177/D210).
+    let lenient = start
+        .loaded
+        .as_ref()
+        .ok()
+        .and_then(config::repo_lenient_strict);
+    if let Some((file, text)) = lenient {
+        diag.warn(WarnClass::Config, Some(file), None, text);
+    }
     // F3: the CA files are read now (never by `config show`, D50); an
     // unreadable or invalid one is fatal before any request.
     renv.tls.host_cas = host_cas(&run_eff)?;

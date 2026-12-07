@@ -1126,6 +1126,27 @@ pub fn guard_weakened(layers: &[(Origin, Layer)]) -> Vec<String> {
     out
 }
 
+/// T26 N5 (D349, D128): the warning (file, text) when the repository
+/// layer decides gitlab-ci's `strict-resolution = false`: its global or
+/// its plugin key, whichever a layer sets last. The global file stays
+/// silent; env and CLI keep their guard warning ([`guard_weakened`]).
+pub fn repo_lenient_strict(loaded: &Loaded) -> Option<(String, String)> {
+    const ID: &str = "gitlab-ci";
+    let sets = |l: &Layer| {
+        l.strict_resolution.is_some()
+            || (l.plugins.get(ID)).is_some_and(|p| p.strict_resolution.is_some())
+    };
+    let decides = loaded.layers.iter().rev().find(|(_, l)| sets(l));
+    if loaded.eff.strict_resolution_of(ID) || !matches!(decides, Some((Origin::Repo, _))) {
+        return None;
+    }
+    let text = format!(
+        "{} = false (repository config): an include glob that matches nothing includes nothing",
+        keys::name::STRICT_RESOLUTION
+    );
+    Some((loaded.repo_file.clone()?, text))
+}
+
 /// The stderr warning when `--no-config`, `--config` or `PIN_TOOLKIT_CONFIG`
 /// (the one that chose, in that order) bypasses an existing
 /// `<root>/.pin-toolkit.toml` (final review L1, D131): it names the source
