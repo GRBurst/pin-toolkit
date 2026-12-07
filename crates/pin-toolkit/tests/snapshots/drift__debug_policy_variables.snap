@@ -1,0 +1,18 @@
+---
+source: crates/pin-toolkit/tests/drift.rs
+expression: "policy_lines(&v, &out)"
+---
+pin-toolkit: debug: policy p3/.gitlab-ci.yml:16 gitlab-ci:image where=variable whose=- -> style=digest update=off major=off min-age-days=0 (defaults)
+pin-toolkit: debug: policy p3/.gitlab-ci.yml:21 gitlab-ci:image where=variable whose=- -> style=digest update=off major=off min-age-days=0 (defaults)
+pin-toolkit: debug: policy p3/.gitlab-ci.yml:26 gitlab-ci:image where=variable-part whose=- -> style=digest update=off major=off min-age-days=0 (defaults)
+pin-toolkit: debug: policy p3/.gitlab-ci.yml:29 gitlab-ci:image where=variable whose=- -> style=digest update=off major=off min-age-days=0 (defaults)
+pin-toolkit: debug: policy p3/.gitlab-ci.yml:34 gitlab-ci:image where=variable-part whose=- -> style=digest update=off major=off min-age-days=0 (defaults)
+pin-toolkit: debug: policy p3/.gitlab-ci.yml:37 gitlab-ci:image where=literal whose=- -> style=digest update=off major=off min-age-days=0 (defaults)
+pin-toolkit: debug: policy p3/.gitlab-ci.yml:40 gitlab-ci:image where=literal whose=- -> style=digest update=off major=off min-age-days=0 (defaults)
+pin-toolkit: debug: policy p4/.gitlab-ci.yml:16 gitlab-ci:image where=variable whose=- -> style=off update=off major=off min-age-days=0 (pin.rules[0] in repo)
+pin-toolkit: debug: policy p4/.gitlab-ci.yml:21 gitlab-ci:image where=variable whose=- -> style=off update=off major=off min-age-days=0 (pin.rules[0] in repo)
+pin-toolkit: debug: policy p4/.gitlab-ci.yml:26 gitlab-ci:image where=variable-part whose=- -> style=off update=off major=off min-age-days=0 (pin.rules[1] in repo)
+pin-toolkit: debug: policy p4/.gitlab-ci.yml:29 gitlab-ci:image where=variable whose=- -> style=off update=off major=off min-age-days=0 (pin.rules[0] in repo)
+pin-toolkit: debug: policy p4/.gitlab-ci.yml:34 gitlab-ci:image where=variable-part whose=- -> style=off update=off major=off min-age-days=0 (pin.rules[1] in repo)
+pin-toolkit: debug: policy p4/.gitlab-ci.yml:37 gitlab-ci:image where=literal whose=- -> style=digest update=off major=off min-age-days=0 (defaults)
+pin-toolkit: debug: policy p4/.gitlab-ci.yml:40 gitlab-ci:image where=literal whose=- -> style=digest update=off major=off min-age-days=0 (defaults)

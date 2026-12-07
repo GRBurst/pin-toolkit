@@ -1,0 +1,323 @@
+---
+source: crates/pin-toolkit/tests/drift.rs
+expression: text.clone()
+---
+exit: 0
+--- stdout ---
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p3/.gitlab-ci.yml",
+      "line": 8,
+      "reference": "ghcr.io/teamc/golang:1.26",
+      "old": "ghcr.io/teamc/golang:1.26",
+      "new": "ghcr.io/teamc/golang:1.26@sha256:0802bb886a1599f143eceaefcb8d4e68c160f7815d653615ef63b057084f745d",
+      "status": "pinned",
+      "variable": "GO_IMAGE",
+      "uses": [
+        {
+          "file": "p3/.gitlab-ci.yml",
+          "line": 16
+        },
+        {
+          "file": "p3/.gitlab-ci.yml",
+          "line": 21
+        }
+      ]
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p3/.gitlab-ci.yml",
+      "line": 10,
+      "reference": "ghcr.io/teamc/app:1.2",
+      "old": "1.2",
+      "new": "1.2@sha256:5c30dc43b73250b4e16a3e4c8a66a6ab2a2948b9847040c5700a20c849b136dd",
+      "status": "pinned",
+      "variable": "TAG",
+      "uses": [
+        {
+          "file": "p3/.gitlab-ci.yml",
+          "line": 26
+        }
+      ]
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p3/.gitlab-ci.yml",
+      "line": 11,
+      "reference": "ghcr.io/teamc/app:2.0",
+      "old": "ghcr.io/teamc/app:2.0",
+      "new": null,
+      "status": "skipped",
+      "reason": "$APP_VERSION is also used at p3/.gitlab-ci.yml:31 (script)",
+      "reason_class": "shared",
+      "variable": "APP_VERSION",
+      "uses": [
+        {
+          "file": "p3/.gitlab-ci.yml",
+          "line": 29
+        }
+      ]
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p3/.gitlab-ci.yml",
+      "line": 12,
+      "reference": "ghcr.io/teamc/app:3.1",
+      "old": "3.1",
+      "new": "3.1@sha256:c2b1a98ac68f22fff639b6d826a6f5dcd92f4c8d81df39dcb706b3d94bb1d026",
+      "status": "pinned",
+      "variable": "TAG2",
+      "uses": [
+        {
+          "file": "p3/.gitlab-ci.yml",
+          "line": 34
+        }
+      ]
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p3/.gitlab-ci.yml",
+      "line": 37,
+      "reference": "ghcr.io/teamc/app:1.2",
+      "old": "$REG/app:1.2",
+      "new": "$REG/app:1.2@sha256:5c30dc43b73250b4e16a3e4c8a66a6ab2a2948b9847040c5700a20c849b136dd",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p3/.gitlab-ci.yml",
+      "line": 40,
+      "reference": "alpine:3.19",
+      "old": "alpine:3.19",
+      "new": "alpine:3.19@sha256:f98e9facd486e52305ef06ab5eabcb4fd3dfe27b7f1bcb6e3109eb2aeba8d119",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p4/.gitlab-ci.yml",
+      "line": 8,
+      "reference": "ghcr.io/teamc/golang:1.26",
+      "old": "ghcr.io/teamc/golang:1.26",
+      "new": null,
+      "status": "skipped",
+      "reason": "pinning off by pin.rules[0] in repo",
+      "reason_class": "off",
+      "variable": "GO_IMAGE",
+      "uses": [
+        {
+          "file": "p4/.gitlab-ci.yml",
+          "line": 16
+        },
+        {
+          "file": "p4/.gitlab-ci.yml",
+          "line": 21
+        }
+      ]
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p4/.gitlab-ci.yml",
+      "line": 10,
+      "reference": "ghcr.io/teamc/app:1.2",
+      "old": "1.2",
+      "new": null,
+      "status": "skipped",
+      "reason": "pinning off by pin.rules[1] in repo",
+      "reason_class": "off",
+      "variable": "TAG",
+      "uses": [
+        {
+          "file": "p4/.gitlab-ci.yml",
+          "line": 26
+        }
+      ]
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p4/.gitlab-ci.yml",
+      "line": 11,
+      "reference": "ghcr.io/teamc/app:2.0",
+      "old": "ghcr.io/teamc/app:2.0",
+      "new": null,
+      "status": "skipped",
+      "reason": "pinning off by pin.rules[0] in repo",
+      "reason_class": "off",
+      "variable": "APP_VERSION",
+      "uses": [
+        {
+          "file": "p4/.gitlab-ci.yml",
+          "line": 29
+        }
+      ]
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p4/.gitlab-ci.yml",
+      "line": 12,
+      "reference": "ghcr.io/teamc/app:3.1",
+      "old": "3.1",
+      "new": null,
+      "status": "skipped",
+      "reason": "pinning off by pin.rules[1] in repo",
+      "reason_class": "off",
+      "variable": "TAG2",
+      "uses": [
+        {
+          "file": "p4/.gitlab-ci.yml",
+          "line": 34
+        }
+      ]
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p4/.gitlab-ci.yml",
+      "line": 37,
+      "reference": "ghcr.io/teamc/app:1.2",
+      "old": "$REG/app:1.2",
+      "new": "$REG/app:1.2@sha256:5c30dc43b73250b4e16a3e4c8a66a6ab2a2948b9847040c5700a20c849b136dd",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": "p4/.gitlab-ci.yml",
+      "line": 40,
+      "reference": "alpine:3.19",
+      "old": "alpine:3.19",
+      "new": "alpine:3.19@sha256:f98e9facd486e52305ef06ab5eabcb4fd3dfe27b7f1bcb6e3109eb2aeba8d119",
+      "status": "pinned"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "component",
+      "file": "p5/.gitlab-ci.yml",
+      "line": 4,
+      "reference": "$CI_SERVER_FQDN/g/p/name@1.2.0",
+      "old": "$CI_SERVER_FQDN/g/p/name@1.2.0",
+      "new": null,
+      "status": "skipped",
+      "reason": "$CI_SERVER_FQDN cannot be computed here (GitLab host not configured)",
+      "reason_class": "unknown-value"
+    }
+  ],
+  "summary": {
+    "pinned": 7,
+    "ok": 0,
+    "updated": 0,
+    "skipped": 6,
+    "unresolved": 0
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 7,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 6,
+        "unresolved": 0
+      },
+      "errors": []
+    },
+    "helm": {
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 0,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": [],
+  "warnings": [
+    {
+      "class": "config",
+      "message": "project p4: its pin.rules[0] weakens pin.style compared with the start project .; its own config applies to its files"
+    },
+    {
+      "class": "config",
+      "message": "project p4: its pin.rules[1] weakens pin.style compared with the start project .; its own config applies to its files"
+    }
+  ],
+  "projects": [
+    {
+      "root": "p3",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 5,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 1,
+        "unresolved": 0
+      }
+    },
+    {
+      "root": "p4",
+      "group_files": [],
+      "repo_file": "p4/.pin-toolkit.toml",
+      "summary": {
+        "pinned": 2,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 4,
+        "unresolved": 0
+      }
+    },
+    {
+      "root": "p5",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 1,
+        "unresolved": 0
+      }
+    }
+  ]
+}
+
+--- stderr ---
+pin-toolkit: summary: 6 skipped, 0 unresolved, 2 warnings
+pin-toolkit: summary: shared: 1 skipped (a variable is also read elsewhere): p3/.gitlab-ci.yml:11
+pin-toolkit: summary: unknown-value: 1 skipped (the value is not known before run time): p5/.gitlab-ci.yml:4
+pin-toolkit: summary: off: 4 skipped (pinning off by configuration)
+pin-toolkit: warning: project p4: its pin.rules[0] weakens pin.style compared with the start project .; its own config applies to its files
+pin-toolkit: warning: project p4: its pin.rules[1] weakens pin.style compared with the start project .; its own config applies to its files
+
+--- files ---
+p3/.gitlab-ci.yml: changed
+-8:   GO_IMAGE: ghcr.io/teamc/golang:1.26
++8:   GO_IMAGE: ghcr.io/teamc/golang:1.26@sha256:0802bb886a1599f143eceaefcb8d4e68c160f7815d653615ef63b057084f745d
+-10:   TAG: "1.2"
++10:   TAG: "1.2@sha256:5c30dc43b73250b4e16a3e4c8a66a6ab2a2948b9847040c5700a20c849b136dd"
+-12:   TAG2: "3.1"
++12:   TAG2: "3.1@sha256:c2b1a98ac68f22fff639b6d826a6f5dcd92f4c8d81df39dcb706b3d94bb1d026"
+-37:   image: $REG/app:1.2
++37:   image: $REG/app:1.2@sha256:5c30dc43b73250b4e16a3e4c8a66a6ab2a2948b9847040c5700a20c849b136dd
+-40:   image: alpine:3.19
++40:   image: alpine:3.19@sha256:f98e9facd486e52305ef06ab5eabcb4fd3dfe27b7f1bcb6e3109eb2aeba8d119
+p4/.gitlab-ci.yml: changed
+-37:   image: $REG/app:1.2
++37:   image: $REG/app:1.2@sha256:5c30dc43b73250b4e16a3e4c8a66a6ab2a2948b9847040c5700a20c849b136dd
+-40:   image: alpine:3.19
++40:   image: alpine:3.19@sha256:f98e9facd486e52305ef06ab5eabcb4fd3dfe27b7f1bcb6e3109eb2aeba8d119
+p4/.pin-toolkit.toml: unchanged
+p5/.gitlab-ci.yml: unchanged

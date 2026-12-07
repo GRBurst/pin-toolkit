@@ -757,7 +757,7 @@ Tests in `crates/pin-toolkit/tests/variables_sources.rs`, as Lane A.
 
 ### Lane D — drift corpora, debug trace, timing (`.worktrees/v1d2b-d`; ∥ X1, X2, A, S)
 
-- [ ] V1d2b.T33: Drift corpus 2 and the D289 multiset (D406; outline items 14, 16; S14). `tests/drift.rs` (**existing harness extended**, reason D406): corpus 1 (today's, variables-free) stays byte-identical (S14; its snapshots untouched); corpus 2 = `ci-variables.yml` (§G.6: S1, S3, S5, S10, S16-off rule variant, a component with a computed host) with snapshots recorded once here (human, JSON, files) and reviewed against the S rows (quoted in the commit body); `drift_debug_policy_lines` gains corpus 2: the pass's decision lines as a sorted multiset at `--concurrency 1` (D289).
+- [x] V1d2b.T33: Drift corpus 2 and the D289 multiset (D406; outline items 14, 16; S14). `tests/drift.rs` (**existing harness extended**, reason D406): corpus 1 (today's, variables-free) stays byte-identical (S14; its snapshots untouched); corpus 2 = `ci-variables.yml` (§G.6: S1, S3, S5, S10, S16-off rule variant, a component with a computed host) with snapshots recorded once here (human, JSON, files) and reviewed against the S rows (quoted in the commit body); `drift_debug_policy_lines` gains corpus 2: the pass's decision lines as a sorted multiset at `--concurrency 1` (D289).
   Planted: a second `decide_at` per use in the pass → the multiset red.
   files: crates/pin-toolkit/tests/drift.rs, crates/pin-toolkit/tests/fixtures/drift/ci-variables.yml (path as the corpus files), new drift snapshots · verify: DRIFT && VAR0 · check: `grep -q 'ci-variables.yml' crates/pin-toolkit/tests/drift.rs` · depends: Fork B2
 

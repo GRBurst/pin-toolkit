@@ -53,6 +53,14 @@ const FULL: &[(&str, &[u8])] = &[
 const LINK: &str = "p2/z/values.yaml";
 const LINK_TARGET: &str = "p2/values.yaml";
 
+/// Drift corpus 2 (D406, §G.6): `p3` has the CI variables file with the
+/// pass on; `p4` is the same file with both `variable` rules off in its
+/// `.pin-toolkit.toml` (S16, the rule class); `p5` is the component with a
+/// computed host, alone in its file.
+const VARIABLES: &[u8] = include_bytes!("fixtures/drift/ci-variables.yml");
+const COMPONENT: &[u8] = include_bytes!("fixtures/drift/ci-variables-component.yml");
+const VARIABLES_OFF: &[u8] = b"version = 1\n[pin]\nrules = [{ where = \"variable\", style = \"off\" }, { where = \"variable-part\", style = \"off\" }]\n";
+
 /// One fresh copy of the corpus under a scratch group folder, with the
 /// scratch HOME and XDG dirs in a separate group folder (never inside the
 /// corpus). Both folders are removed on drop.
@@ -85,6 +93,34 @@ impl Corpus {
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::fs::hard_link(root.join(LINK_TARGET), &link).unwrap();
         files.push((LINK.to_string(), MAPS.to_vec()));
+        files.sort();
+        Corpus { root, home, files }
+    }
+
+    /// Corpus 2 (D406): one fresh copy of `p3`, `p4` and `p5` under a scratch group.
+    fn variables(tag: &str) -> Corpus {
+        let root = Scratch(group(&format!("drift-{tag}")));
+        let home = Scratch(group(&format!("drift-home-{tag}")));
+        let projects: [(&str, &[(&str, &[u8])]); 3] = [
+            ("p3", &[("p3/.gitlab-ci.yml", VARIABLES)]),
+            (
+                "p4",
+                &[
+                    ("p4/.gitlab-ci.yml", VARIABLES),
+                    ("p4/.pin-toolkit.toml", VARIABLES_OFF),
+                ],
+            ),
+            ("p5", &[("p5/.gitlab-ci.yml", COMPONENT)]),
+        ];
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        for (p, rels) in projects {
+            std::fs::create_dir_all(root.join(p).join(".git")).unwrap();
+            for (rel, bytes) in rels {
+                let path = root.join(rel);
+                std::fs::write(&path, bytes).unwrap();
+                files.push((rel.to_string(), bytes.to_vec()));
+            }
+        }
         files.sort();
         Corpus { root, home, files }
     }
@@ -350,6 +386,15 @@ async fn drift_debug_policy_lines() {
     let f = start_fakes().await;
     let c = Corpus::new("debug", false);
     let out = c.run(&f, &["--debug", "--concurrency", "1"]).await;
+    insta::assert_snapshot!("debug_policy", policy_lines(&c, &out));
+    // corpus 2 (D406): the pass's decision lines, one per use and group
+    let v = Corpus::variables("debug-variables");
+    let out = v.run(&f, &["--debug", "--concurrency", "1"]).await;
+    insta::assert_snapshot!("debug_policy_variables", policy_lines(&v, &out));
+}
+
+/// The sorted `policy` trace lines of `out`, paths redacted.
+fn policy_lines(c: &Corpus, out: &Output) -> String {
     let mut lines: Vec<String> = out
         .stderr
         .lines()
@@ -358,7 +403,49 @@ async fn drift_debug_policy_lines() {
         .collect();
     assert!(!lines.is_empty(), "no policy lines: {}", out.stderr);
     lines.sort();
-    insta::assert_snapshot!("debug_policy", lines.join("\n"));
+    lines.join("\n")
+}
+
+/// D406, §G.6: corpus 2 (CI variables) in each writing mode and its dry
+/// run, human and JSON, with the files' bytes; `--check` is asserted equal
+/// to `--dry-run`. A run starts from a fresh copy.
+#[tokio::test]
+async fn drift_variables_corpus() {
+    let f = start_fakes().await;
+    let modes = [
+        ("pin", None),
+        ("update", Some("--update")),
+        ("dry-run", Some("--dry-run")),
+        ("check", Some("--check")),
+    ];
+    let formats = [("human", None), ("json", Some("--json"))];
+    let mut dry_run: Vec<(String, String)> = Vec::new();
+    for (mode, mode_flag) in modes {
+        for (format, format_flag) in formats {
+            let name = format!("variables__{mode}__{format}");
+            let flags: Vec<&str> = [mode_flag, format_flag].into_iter().flatten().collect();
+            let c = Corpus::variables(&name);
+            let out = c.run(&f, &flags).await;
+            let text = c.record(&name, &out);
+            if mode == "check" {
+                let dry = name.replacen("check", "dry-run", 1);
+                let (_, d) = dry_run.iter().find(|(n, _)| *n == dry).unwrap();
+                // --check exits 1 where the dry run would edit (the pins
+                // are pending); the rest of the record is the dry run's
+                let (code, body) = text.split_once('\n').unwrap();
+                let (dry_code, dry_body) = d.split_once('\n').unwrap();
+                assert!(
+                    (code, dry_code) == ("exit: 1", "exit: 0") && body == dry_body,
+                    "{name}: --check differs from {dry}"
+                );
+                continue;
+            }
+            insta::assert_snapshot!(name.clone(), text.clone());
+            if mode == "dry-run" {
+                dry_run.push((name, text));
+            }
+        }
+    }
 }
 
 /// Corpus guard: within project p1 the plugins interleave in file order

@@ -1,0 +1,40 @@
+# Drift corpus 2 (D406, §G.6): CI variables. S1 (GO_IMAGE used twice), S3
+# (TAG as the tag part of app:$TAG), S5 (APP_VERSION also in a script),
+# S10 (a definition that composes a tag), a literal-tag use, one literal
+# image (per-file). No include: an include that is not followed skips every
+# use of its file, so the component is a file of its own
+# (ci-variables-component.yml).
+variables:
+  GO_IMAGE: ghcr.io/teamc/golang:1.26
+  REG: ghcr.io/teamc
+  TAG: "1.2"
+  APP_VERSION: ghcr.io/teamc/app:2.0
+  TAG2: "3.1"
+  IMG: "$REG/app:$TAG2"
+
+build-a:
+  image: $GO_IMAGE
+  script:
+    - go build
+
+build-b:
+  image: $GO_IMAGE
+  script:
+    - go test
+
+s3:
+  image: $REG/app:$TAG
+
+s5:
+  image: $APP_VERSION
+  script:
+    - echo $APP_VERSION
+
+s10:
+  image: $IMG
+
+s16:
+  image: $REG/app:1.2
+
+literal:
+  image: alpine:3.19

@@ -1,0 +1,4 @@
+# Drift corpus 2 (D406, §G.6): a component with a computed host, in a file
+# of its own (an include that is not followed skips the uses of its file).
+include:
+  - component: $CI_SERVER_FQDN/g/p/name@1.2.0
