@@ -626,3 +626,56 @@ async fn foreign_files_are_not_run_files_of_the_pass() {
     let (report, ci_text, _) = foreign_run("m1-units", 20_000, Some(60_000)).await;
     assert_eq!(ci_text, pinned, "{report:?}");
 }
+
+/// F1 (X1 lane): `$IMG` fails in both models with a reason that quotes the
+/// include ref (`include <ref> is not followed in this version`). An edit
+/// of that ref changes only the reason, so the post-check (D399) must not
+/// count the failed use as changed: the include and the literal image are
+/// written as per file, the failed use keeps its `skipped` row.
+async fn f1_failed_use_beside_include_edit(test: &str, include: &str) {
+    let fakes = start_fakes().await;
+    let text = format!("include:\n{include}build:\n  image: $IMG\ntest:\n  image: python:3.12\n");
+    let files = [(CI, text.as_str())];
+    let (per_file, want) = run(&fakes, &format!("{test}-file"), &files, false, false).await;
+    let (report, texts) = pass(&fakes, test, &files).await;
+    assert_ne!(
+        want[0], text,
+        "{test}: the per-file path writes: {per_file:?}"
+    );
+    assert_eq!(texts, want, "{test}: {report:?}");
+    let unresolved = report
+        .results
+        .iter()
+        .filter(|r| r.status == Status::Unresolved);
+    assert_eq!(unresolved.count(), 0, "{test}: {report:?}");
+    let failed = report
+        .results
+        .iter()
+        .find(|r| r.line == 4 + include.lines().count() - 1);
+    let failed = failed.unwrap_or_else(|| panic!("{test}: no $IMG row: {report:?}"));
+    assert_eq!(failed.status, Status::Skipped, "{test}: {failed:?}");
+    let reason = failed.reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("is not followed"), "{test}: {reason}");
+}
+
+/// F1: the component's first pin.
+#[tokio::test]
+async fn f1_component_pin_beside_failed_use() {
+    let include = "  - component: gitlab.com/g/p/c@1.0.0\n";
+    f1_failed_use_beside_include_edit("f1-component", include).await;
+}
+
+/// F1: a project include's tag ref pinned.
+#[tokio::test]
+async fn f1_project_ref_pin_beside_failed_use() {
+    let include = "  - project: g/p\n    ref: v1.2.3\n    file: /t.yml\n";
+    f1_failed_use_beside_include_edit("f1-project", include).await;
+}
+
+/// F1: a commit recorded as `# main` re-pinned to main's commit.
+#[tokio::test]
+async fn f1_commit_repin_beside_failed_use() {
+    let sha = fake_hex("f1-old-commit", 40);
+    let include = format!("  - project: g/p\n    ref: {sha}  # main\n    file: /t.yml\n");
+    f1_failed_use_beside_include_edit("f1-repin", &include).await;
+}

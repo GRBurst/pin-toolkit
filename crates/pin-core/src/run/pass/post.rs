@@ -194,7 +194,7 @@ fn expected<T>(
     m: &Merged,
     sp: &Splices,
     member: &Member<'_>,
-) -> Option<Result<String, String>> {
+) -> Option<Result<String, ()>> {
     let Ok(c) = &u.value else {
         return Some(composed(u));
     };
@@ -210,12 +210,12 @@ fn expected<T>(
     }
 }
 
-/// A use's value as compared: its text, or why it has none.
-fn composed<T>(u: &Use<T>) -> Result<String, String> {
-    match &u.value {
-        Ok(c) => Ok(c.text()),
-        Err(f) => Err(f.reason.text.clone()),
-    }
+/// A use's value as compared: its text, or `Err` when it fails. A use that
+/// fails before and after the edits is unchanged, whatever the reason's
+/// text or class (F1, D399): it gets no edit, and `def_pins` already drops
+/// the per-file pins at the definitions it reads.
+fn composed<T>(u: &Use<T>) -> Result<String, ()> {
+    u.value.as_ref().map(|c| c.text()).map_err(|_| ())
 }
 
 /// `text` with `edits` applied (ranges of `text`, not overlapping).
@@ -688,6 +688,77 @@ mod tests {
         let out = run(&fake, &files, &first, merged(vec![group], Vec::new()));
         assert_blocked(&out.routed[0]);
         assert_eq!(out.routed[0].plan.status, Status::Unresolved);
+    }
+
+    const FAILED: &str =
+        "variables:\n  GO_IMAGE: golang:1.22\na:\n  image: $GO_IMAGE\nb:\n  image: $IMG\n";
+
+    /// `a: $GO_IMAGE` (use 0, `GO_IMAGE` written as `go`) and `b: $IMG`
+    /// (use 1): failed with `b`'s reason, or composed as `b`'s text.
+    fn failed_beside(files: &MemFiles, go: &str, b: Result<&str, Skip>) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        def_use(&mut m, "ci.yml", "GO_IMAGE", go, "$GO_IMAGE");
+        let at = m.site("ci.yml", "$IMG");
+        let reason = b.clone().err().unwrap_or(Skip::new(ReasonClass::Error, ""));
+        m.use_err("image", at, "b", reason, &[]);
+        let mut p = m.build();
+        if let Ok(text) = b {
+            recompose(&mut p, 1, text);
+        }
+        p
+    }
+
+    /// `FAILED` with `GO_IMAGE` pinned: the files, both models and the group.
+    fn failed_case(
+        before: Result<&str, Skip>,
+        after: Result<&str, Skip>,
+    ) -> (MemFiles, FakeModel, Routed) {
+        let files = MemFiles::new().run("ci.yml", FAILED);
+        let (text, s) = pinned(FAILED, "golang:1.22");
+        let edited = MemFiles::new().run("ci.yml", &text);
+        let go = format!("golang:1.22@{}", fake_digest("golang:1.22"));
+        let fake = FakeModel::new(vec![
+            failed_beside(&files, "golang:1.22", before),
+            failed_beside(&edited, &go, after),
+        ]);
+        let group = routed(0, pin_plan("golang:1.22"), vec![(FileId(0), s)]);
+        (files, fake, group)
+    }
+
+    /// F1 (D399 amended): a use that fails before and after the edits is
+    /// unchanged, whatever its reason's text or class (an include ref the
+    /// reason quotes was pinned); the group keeps its splices.
+    #[test]
+    fn failed_use_failing_otherwise_is_unchanged() {
+        let before = Skip::new(ReasonClass::Follow, "include g/p@1.0.0 is not followed");
+        let same_class = Skip::new(ReasonClass::Follow, "include g/p@6daf17a is not followed");
+        let other_class = Skip::new(ReasonClass::Error, "another reason");
+        for after in [same_class, other_class] {
+            let (files, fake, group) = failed_case(Err(before.clone()), Err(after));
+            let first = first_of(&fake, &files);
+            let m = merged(vec![group], Vec::new());
+            assert_eq!(run(&fake, &files, &first, m.clone()), m);
+        }
+    }
+
+    /// F1 guard: an edit that makes a failed use resolve changes it.
+    #[test]
+    fn failed_use_resolving_is_changed() {
+        let before = Skip::new(ReasonClass::Follow, "include g/p@1.0.0 is not followed");
+        let (files, fake, group) = failed_case(Err(before), Ok("alpine:3.20"));
+        let first = first_of(&fake, &files);
+        let out = run(&fake, &files, &first, merged(vec![group], Vec::new()));
+        assert_blocked(&out.routed[0]);
+    }
+
+    /// F1 guard: an edit that makes a resolved use fail changes it.
+    #[test]
+    fn resolved_use_failing_is_changed() {
+        let after = Skip::new(ReasonClass::Follow, "include g/p@1.0.0 is not followed");
+        let (files, fake, group) = failed_case(Ok("alpine:3.20"), Err(after));
+        let first = first_of(&fake, &files);
+        let out = run(&fake, &files, &first, merged(vec![group], Vec::new()));
+        assert_blocked(&out.routed[0]);
     }
 
     /// (a): the edited group's use does not compose to its planned text
