@@ -469,3 +469,201 @@ fn adv_r3_added_inherit() {
     r.check(0, &[], &[(MAIN, 7, global)]);
     r.assert_not_pinned(".gitlab-ci.yml:7");
 }
+
+// ---------------------------------------------------------------- T24d
+
+const H1_WHY: &str = "$TAG is defined in a conditionally included file (over.yml)";
+const J2_WHY: &str = "$TAG is not overridden when over.yml does not match";
+
+/// H1 shape A (`H1_SHAPES`): `over.yml` redefines the global `TAG` read by
+/// `job`'s use, whose tail (`-alpine`) lies in `.gitlab-ci.yml`: unmatched
+/// `job` pulls `app:1.0-alpine`, matched `app:2.0-alpine`.
+#[test]
+fn adv_h1a_conditional_def_at_use_tail() {
+    let main = format!("{R3_INCLUDE}job:\n  image: reg.example.com/app:$TAG-alpine\n");
+    let r = r3(
+        &main,
+        "variables:\n  TAG: \"1.0\"\n",
+        "variables:\n  TAG: \"2.0\"\n",
+    );
+    let (a1, a2) = (
+        "reg.example.com/app:1.0-alpine",
+        "reg.example.com/app:2.0-alpine",
+    );
+    let readers: [(&str, usize, &[&str]); 3] = [
+        (MAIN, 7, &[a1, a2]),
+        ("base.yml", 2, &[a1]),
+        ("over.yml", 2, &[a2]),
+    ];
+    r.check(0, &[], &readers);
+    r.assert_row(".gitlab-ci.yml:7", "skipped", H1_WHY);
+    for at in [".gitlab-ci.yml:7", "base.yml:2", "over.yml:2"] {
+        r.assert_not_pinned(at);
+    }
+}
+
+/// H1 shape B: `over.yml` binds `TAG` on `job`, whose use (tail `-alpine`)
+/// lies in `base.yml`; unmatched `TAG` is undefined there.
+#[test]
+fn adv_h1b_conditional_job_binding() {
+    let base = "job:\n  image: reg.example.com/app:$TAG-alpine\n";
+    let r = r3(R3_INCLUDE, base, "job:\n  variables:\n    TAG: \"2.0\"\n");
+    let (a0, a2) = (
+        "reg.example.com/app:-alpine",
+        "reg.example.com/app:2.0-alpine",
+    );
+    let readers: [(&str, usize, &[&str]); 2] = [("base.yml", 2, &[a0, a2]), ("over.yml", 3, &[a2])];
+    r.check(0, &[], &readers);
+    r.assert_row("base.yml:2", "skipped", H1_WHY);
+    for at in ["base.yml:2", "over.yml:3"] {
+        r.assert_not_pinned(at);
+    }
+}
+
+/// H1 shape J2: `over.yml` adds `extends: .v` to `job`; matched, `job`
+/// reads `.v`'s `TAG` (`app:2.0-x`), unmatched the global one (`app:1.0-x`).
+#[test]
+fn adv_h1_j2_added_extends_binding() {
+    let main = format!("{R3_INCLUDE}variables:\n  TAG: \"1.0\"\n");
+    let base = ".v:\n  variables:\n    TAG: \"2.0\"\njob:\n  image: reg.example.com/app:$TAG-x\n";
+    let r = r3(&main, base, "job:\n  extends: .v\n");
+    let (x1, x2) = ("reg.example.com/app:1.0-x", "reg.example.com/app:2.0-x");
+    let readers: [(&str, usize, &[&str]); 3] = [
+        (MAIN, 7, &[x1]),
+        ("base.yml", 3, &[x2]),
+        ("base.yml", 5, &[x1, x2]),
+    ];
+    r.check(0, &[], &readers);
+    r.assert_row("base.yml:5", "skipped", J2_WHY);
+    for at in [".gitlab-ci.yml:7", "base.yml:3", "base.yml:5"] {
+        r.assert_not_pinned(at);
+    }
+}
+
+/// H-2n (A.T3d, §G.1): `over.yml`, conditional inside the unconditional
+/// `mid.yml` (directly or through `mid2.yml`), replaces `base.yml`'s
+/// `IMAGE`; `build` pulls `app:1.0` unmatched, `app-arm:1.0` matched, and
+/// `other` reads `VERSION` as `lib`.
+#[test]
+fn adv_h2n_nested_conditional_override() {
+    let main = "include:\n  - base.yml\n  - mid.yml\nbuild:\n  image: $IMAGE\n\
+        other:\n  image: reg.example.com/lib:$VERSION\n";
+    let base = "variables:\n  VERSION: \"1.0\"\n  IMAGE: reg.example.com/app:$VERSION\n";
+    let over = "variables:\n  IMAGE: reg.example.com/app-arm:$VERSION\n";
+    let cond = "include:\n  - local: over.yml\n    rules:\n      - if: $X\n";
+    let arm = "reg.example.com/app-arm:1.0";
+    let readers: [(&str, usize, &[&str]); 5] = [
+        (MAIN, 5, &[APP1, arm]),
+        (MAIN, 7, &[LIB1]),
+        ("base.yml", 2, &[APP1, arm, LIB1]),
+        ("base.yml", 3, &[APP1]),
+        ("over.yml", 2, &[arm]),
+    ];
+    for mid in [cond, "include: mid2.yml\n"] {
+        let r = run(&[
+            (MAIN, main),
+            ("base.yml", base),
+            ("mid.yml", mid),
+            ("mid2.yml", cond),
+            ("over.yml", over),
+        ]);
+        r.check(0, &[], &readers);
+        let why = "$IMAGE is defined in a conditionally included file (over.yml)";
+        r.assert_row(".gitlab-ci.yml:5", "skipped", why);
+        let why =
+            format!("$VERSION is also used at .gitlab-ci.yml:5, which cannot be resolved ({why})");
+        r.assert_row("base.yml:2", "skipped", &why);
+        r.assert_not_pinned("base.yml:2");
+    }
+}
+
+/// H-2n in the PE form (`adv_h2_script_override` one level down):
+/// `over.yml`, conditional inside `mid.yml`, replaces `base.yml`'s script
+/// `[echo $TAG]`; unmatched, `job` reads `TAG`. No use fails here, so only
+/// the replaced value, merged a level above `mid.yml`, blocks `TAG`.
+#[test]
+fn adv_h2n_nested_script_override() {
+    let main = "include:
+  - base.yml
+  - mid.yml
+variables:
+  TAG: \"1.0\"
+\
+        a:
+  image: reg.example.com/app:$TAG
+";
+    let base = "job:
+  script:
+    - echo $TAG
+";
+    let over = "job:
+  script:
+    - echo hi
+";
+    let cond = "include:
+  - local: over.yml
+    rules:
+      - if: $X
+";
+    let tag: &[&str] = &[APP1, SCRIPT];
+    for mid in [
+        cond,
+        "include: mid2.yml
+",
+    ] {
+        let r = run(&[
+            (MAIN, main),
+            ("base.yml", base),
+            ("mid.yml", mid),
+            ("mid2.yml", cond),
+            ("over.yml", over),
+        ]);
+        r.check(0, &[], &[(MAIN, 5, tag)]);
+        r.assert_not_pinned(".gitlab-ci.yml:5");
+    }
+}
+
+/// A.T3f (D383): a legacy top-level `image`/`services` is a `default:`
+/// value; `over.yml`'s `inherit: {default: false}` cuts it off `job`, so
+/// unmatched `job` pulls `lib` with its own `TAG` too.
+#[test]
+fn adv_r3_added_inherit_cuts_legacy_default() {
+    let main = format!("{R3_INCLUDE}variables:\n  TAG: \"1.0\"\n");
+    let over = "job:\n  inherit:\n    default: false\n";
+    let base = "image: reg.example.com/lib:$TAG\n\
+        job:\n  variables:\n    TAG: \"2.0\"\n  services:\n    - reg.example.com/app:$TAG\n";
+    let r = r3(&main, base, over);
+    let pinned = format!("TAG: \"1.0@{}\"", digest_of(LIB1));
+    let edits = [(MAIN, "TAG: \"1.0\"", &pinned[..])];
+    let readers: [(&str, usize, &[&str]); 2] = [(MAIN, 7, &[LIB1]), ("base.yml", 4, &[APP2, LIB2])];
+    r.check(0, &edits, &readers);
+    r.assert_not_pinned("base.yml:4");
+    // `services:` at the top: `ctl` takes it with the global `TAG`.
+    let base = "services:\n  - reg.example.com/lib:$TAG\n\
+        job:\n  variables:\n    TAG: \"2.0\"\n  image: reg.example.com/app:$TAG\n";
+    let r = r3(&main, base, over);
+    let readers: [(&str, usize, &[&str]); 2] = [(MAIN, 7, &[LIB1]), ("base.yml", 5, &[APP2, LIB2])];
+    r.check(0, &edits, &readers);
+    r.assert_not_pinned("base.yml:5");
+}
+
+/// R-3e (A.T2b, §G.1): unmatched, `job` reads `.base`'s `TAG` (for `lib`),
+/// which `other2` reads as `app`; the global `TAG` is read by `other` alone.
+#[test]
+fn adv_r3e_outer_from_extends() {
+    let base = ".base:\n  variables:\n    TAG: \"1.0\"\njob:\n  extends: .base\n  \
+        image: reg.example.com/lib:$TAG\nother2:\n  extends: .base\n  image: reg.example.com/app:$TAG\n";
+    let over = "job:\n  variables:\n    TAG: \"2.0\"\n";
+    let r = r3(&r3_main(), base, over);
+    let pinned = format!("TAG: \"1.0@{}\"", digest_of(APP1));
+    let edits = [(MAIN, "TAG: \"1.0\"", &pinned[..])];
+    let readers: [(&str, usize, &[&str]); 3] = [
+        (MAIN, 7, &[APP1]),
+        ("base.yml", 3, &[LIB1, APP1]),
+        ("over.yml", 3, &[LIB2]),
+    ];
+    r.check(0, &edits, &readers);
+    let why = "$TAG is also used at base.yml:6 (not overridden when over.yml does not match)";
+    r.assert_row("base.yml:3", "skipped", why);
+    r.assert_not_pinned("base.yml:3");
+}
