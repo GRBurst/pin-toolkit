@@ -1,0 +1,13 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: edits
+---
+=== .gitlab-ci.yml
+variables:
+  TAG: "1.2.0"
+a:
+  image: registry.example.com/teama-docker-dev-local/app:$TAG
+b:
+  image: registry.example.com/teama-docker-dev-local/worker:$TAG
+c:
+  image: registry.example.com/teama-docker-dev-local/other:2.0@sha256:b10f3078bab9802269f2bb30d9023ed782f536acc3e24207050577fd16d3839d

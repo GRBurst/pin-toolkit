@@ -475,3 +475,244 @@ fn row19_one_lookup_five_uses() {
         ["/h/registry.example.com/v2/teama-docker-dev-local/g/manifests/1"]
     );
 }
+
+// T28: groups that are not pinned, and why.
+/// S4's `TAG`: two artifacts; `c` is a literal beside them.
+const S4_CI: &str = "variables:\n  TAG: \"1.2.0\"\na:\n  image: {H}/app:$TAG\nb:\n  image: {H}/worker:$TAG\nc:\n  image: {H}/other:2.0\n";
+const S18_CI: &str = "variables:\n  TAG: \"1.2.0\"\n  PUSH_ARGS: \"--destination {H}/app:$TAG\"\na:\n  image: {H}/app:$TAG\n  script:\n    - kaniko $PUSH_ARGS\n";
+const S19_CI: &str =
+    "variables:\n  TAG: \"1.2.0\"\n  TC_IMAGE: \"{H}/app:$TAG\"\na:\n  image: {H}/app:$TAG\n";
+const S20_CI: &str =
+    "variables:\n  V: \"1.2.0\"\na:\n  image: {H}/app:$V-$CI_COMMIT_TAG\nb:\n  image: {H}/app:$V\n";
+/// S25 and row 57: the definitions live in a context file.
+const CONTEXT_CI: &str = "include:\n  - local: vars.yml\napp:\n  image: {H}/app:$TAG\nworker:\n  image: {H}/worker:$TAG\n";
+const CONTEXT_VARS: &str = "variables:\n  TAG: \"1.2.0\"\n";
+
+/// V1d2b.T28 (S4): one variable, two artifacts: `unresolved` at the
+/// definition, nothing written for it, the literal beside it still pinned,
+/// exit 1.
+#[test]
+fn s04_two_artifacts_unresolved() {
+    let s = scenario("s04", &[(CI, S4_CI)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 1, "{}", s.human.out.stderr);
+    let why = format!(
+        "$TAG is used for different artifacts: {H}/app:$TAG (.gitlab-ci.yml:4), {H}/worker:$TAG (.gitlab-ci.yml:6)"
+    );
+    s.expect(".gitlab-ci.yml:2", "unresolved", Some(&why));
+    s.expect(".gitlab-ci.yml:8", "pinned", None);
+    let literal = format!("{H}/other:2.0");
+    assert_eq!(
+        s.after(CI),
+        s.before(CI).replace(&literal, &pinned(&literal))
+    );
+}
+
+/// V1d2b.T28 (row 16): the group row of S4 on its own: the variable, both
+/// uses, no new text; the file is not touched.
+#[test]
+fn row16_one_variable_two_artifacts() {
+    let ci =
+        "variables:\n  TAG: \"1.2.0\"\na:\n  image: {H}/app:$TAG\nb:\n  image: {H}/worker:$TAG\n";
+    let s = look(&[(CI, ci)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 1, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    let why = format!(
+        "$TAG is used for different artifacts: {H}/app:$TAG (.gitlab-ci.yml:4), {H}/worker:$TAG (.gitlab-ci.yml:6)"
+    );
+    s.expect(".gitlab-ci.yml:2", "unresolved", Some(&why));
+    assert_eq!(
+        s.group(".gitlab-ci.yml:2"),
+        (
+            "TAG".to_string(),
+            uses(&[".gitlab-ci.yml:4", ".gitlab-ci.yml:6"])
+        )
+    );
+    assert!(s.row(".gitlab-ci.yml:2")["new"].is_null());
+    assert!(s.untouched());
+}
+
+/// V1d2b.T28 (S5): a variable that an image and a script both read is
+/// `skipped`, naming the other reader; nothing is written.
+#[test]
+fn s05_also_used_skipped() {
+    let s = scenario("s05", &[(CI, S5_CI)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(
+        ".gitlab-ci.yml:2",
+        "skipped",
+        Some("$APP_VERSION is also used at .gitlab-ci.yml:6 (script)"),
+    );
+    assert_eq!(
+        s.group(".gitlab-ci.yml:2"),
+        ("APP_VERSION".to_string(), uses(&[".gitlab-ci.yml:4"]))
+    );
+    assert!(s.untouched());
+}
+
+/// V1d2b.T28 (row 17): the Ex1 shape: the image tag is also the tag of a
+/// build and a push in `script`.
+#[test]
+fn row17_also_read_by_a_push_tag() {
+    let ci = "variables:\n  APP_VERSION: \"1.2.0\"\nbuild:\n  image: {H}/app:$APP_VERSION\n  script:\n    - docker build -t {H}/app:$APP_VERSION .\n    - docker push {H}/app:$APP_VERSION\n";
+    let s = look(&[(CI, ci)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(
+        ".gitlab-ci.yml:2",
+        "skipped",
+        Some("$APP_VERSION is also used at .gitlab-ci.yml:6 (script)"),
+    );
+    assert!(s.untouched());
+}
+
+/// V1d2b.T28 (S18): `PUSH_ARGS` reads `$TAG` and a script reads
+/// `PUSH_ARGS`: `TAG` is also used there.
+#[test]
+fn s18_push_args_reader() {
+    let s = scenario("s18", &[(CI, S18_CI)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(
+        ".gitlab-ci.yml:2",
+        "skipped",
+        Some("$TAG is also used at .gitlab-ci.yml:3 ($PUSH_ARGS)"),
+    );
+    assert!(s.untouched());
+}
+
+/// V1d2b.T28 (S19): `TC_IMAGE` reads `$TAG` and nothing reads `TC_IMAGE`:
+/// it is read through the environment.
+#[test]
+fn s19_env_only_reader() {
+    let s = scenario("s19", &[(CI, S19_CI)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    let why =
+        "$TAG is also used at .gitlab-ci.yml:3 ($TC_IMAGE, read only through the environment)";
+    s.expect(".gitlab-ci.yml:2", "skipped", Some(why));
+    assert!(s.untouched());
+}
+
+/// V1d2b.T28 (S20): a sibling use that cannot be resolved blocks the
+/// definition; the sibling is skipped for its own reason; nothing is written.
+#[test]
+fn s20_unresolvable_sibling() {
+    let s = scenario("s20", &[(CI, S20_CI)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 2, "{}", s.human.out.stdout);
+    let why = "$V is also used at .gitlab-ci.yml:4, which cannot be resolved ($CI_COMMIT_TAG is set at run time)";
+    s.expect(".gitlab-ci.yml:2", "skipped", Some(why));
+    s.expect(
+        ".gitlab-ci.yml:4",
+        "skipped",
+        Some("$CI_COMMIT_TAG is set at run time"),
+    );
+    assert!(s.untouched());
+}
+
+/// V1d2b.T28 (row 55): the same for a service that reads `$V` beside an
+/// image that does.
+#[test]
+fn row55_unresolvable_service_sibling() {
+    let ci = "variables:\n  V: \"1.2.0\"\na:\n  image: {H}/app:$V\n  services:\n    - {H}/db:$V-$CI_COMMIT_SHA\n";
+    let s = look(&[(CI, ci)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 2, "{}", s.human.out.stdout);
+    let why = "$V is also used at .gitlab-ci.yml:6, which cannot be resolved ($CI_COMMIT_SHA is set at run time)";
+    s.expect(".gitlab-ci.yml:2", "skipped", Some(why));
+    s.expect(
+        ".gitlab-ci.yml:6",
+        "skipped",
+        Some("$CI_COMMIT_SHA is set at run time"),
+    );
+    assert_eq!(s.row(".gitlab-ci.yml:6")["kind"], "service");
+    assert!(s.untouched());
+}
+
+/// V1d2b.T28 (S25): the conflict wins over the context skip: `TAG` is
+/// defined in a file outside the run, two artifacts read it: `unresolved`
+/// at the first use in the run.
+#[test]
+fn s25_conflict_in_context() {
+    let files = [(CI, CONTEXT_CI), ("vars.yml", CONTEXT_VARS)];
+    let s = scenario("s25", &files, &["gitlab-ci", CI], &[], &[]);
+    assert_eq!(s.code(), 1, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    let why = format!(
+        "$TAG is used for different artifacts: {H}/app:$TAG (.gitlab-ci.yml:4), {H}/worker:$TAG (.gitlab-ci.yml:6)"
+    );
+    s.expect(".gitlab-ci.yml:4", "unresolved", Some(&why));
+    assert!(s.untouched());
+}
+
+/// V1d2b.T28 (row 57): conflict and context at once, and a frozen
+/// definition (the `options` form) in the context file: both are
+/// `unresolved`, never `skipped` (VD38).
+#[test]
+fn row57_conflict_beats_context_and_frozen() {
+    let ci = format!("{CONTEXT_CI}x:\n  image: {{H}}/x:$F\ny:\n  image: {{H}}/y:$F\n");
+    let vars = format!("{CONTEXT_VARS}  F:\n    value: \"1\"\n    options: [\"1\", \"2\"]\n");
+    let s = look(
+        &[(CI, &ci), ("vars.yml", &vars)],
+        &["gitlab-ci", CI],
+        &[],
+        &[],
+    );
+    assert_eq!(s.code(), 1, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 2, "{}", s.human.out.stdout);
+    let tag = format!(
+        "$TAG is used for different artifacts: {H}/app:$TAG (.gitlab-ci.yml:4), {H}/worker:$TAG (.gitlab-ci.yml:6)"
+    );
+    let frozen = format!(
+        "$F is used for different artifacts: {H}/x:$F (.gitlab-ci.yml:8), {H}/y:$F (.gitlab-ci.yml:10)"
+    );
+    s.expect(".gitlab-ci.yml:4", "unresolved", Some(&tag));
+    s.expect(".gitlab-ci.yml:8", "unresolved", Some(&frozen));
+    assert!(s.untouched());
+}
+
+/// V1d2b.T28 (row 35b): one template use, jobs that set `TAG` differently:
+/// `unresolved` at the template's use site (rule 4); nothing is written.
+#[test]
+fn row35b_template_use_per_job_artifacts() {
+    let ci = ".tpl:\n  image: {H}/app:$TAG-alpine\na:\n  extends: .tpl\n  variables:\n    TAG: \"1.0\"\nb:\n  extends: .tpl\n  variables:\n    TAG: \"2.0\"\n";
+    let s = look(&[(CI, ci)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 1, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    let why = format!(
+        "resolves to different artifacts per job: {H}/app:1.0-alpine (job a), {H}/app:2.0-alpine (job b)"
+    );
+    s.expect(".gitlab-ci.yml:2", "unresolved", Some(&why));
+    assert!(s.untouched());
+}
+
+/// V1d2b.T28 (row 53): `PUSH_ARGS` read by a script and by `after_script`
+/// (`${…}` form): `TAG` is also used at the definition of `PUSH_ARGS`.
+#[test]
+fn row53_definition_read_by_a_non_target() {
+    let ci = "variables:\n  TAG: \"1.2.0\"\n  PUSH_ARGS: \"--destination {H}/app:$TAG\"\napp:\n  image: {H}/app:$TAG\n  script:\n    - docker build $PUSH_ARGS .\n  after_script:\n    - echo ${PUSH_ARGS}\n";
+    let s = look(&[(CI, ci)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(
+        ".gitlab-ci.yml:2",
+        "skipped",
+        Some("$TAG is also used at .gitlab-ci.yml:3 ($PUSH_ARGS)"),
+    );
+    assert!(s.untouched());
+}
+
+/// V1d2b.T28 (row 54): the same, job-level definitions, `TC_IMAGE` read by
+/// nothing in the files (testcontainers).
+#[test]
+fn row54_definition_read_by_nothing() {
+    let ci = "app:\n  variables:\n    TAG: \"1.2.0\"\n    TC_IMAGE: \"{H}/app:$TAG\"\n  image: {H}/app:$TAG\n";
+    let s = look(&[(CI, ci)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    let why =
+        "$TAG is also used at .gitlab-ci.yml:4 ($TC_IMAGE, read only through the environment)";
+    s.expect(".gitlab-ci.yml:3", "skipped", Some(why));
+    assert!(s.untouched());
+}

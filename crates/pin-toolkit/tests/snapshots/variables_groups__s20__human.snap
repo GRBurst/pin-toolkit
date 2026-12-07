@@ -1,0 +1,13 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: human
+---
+exit 0
+--- stdout
+.gitlab-ci.yml:2  gitlab-ci:image  skipped ($V is also used at .gitlab-ci.yml:4, which cannot be resolved ($CI_COMMIT_TAG is set at run time))  1.2.0 -> -  # registry.example.com/teama-docker-dev-local/app:1.2.0  ($V used at .gitlab-ci.yml:6)
+.gitlab-ci.yml:4  gitlab-ci:image  skipped ($CI_COMMIT_TAG is set at run time)  registry.example.com/teama-docker-dev-local/app:$V-$CI_COMMIT_TAG -> -  # registry.example.com/teama-docker-dev-local/app:$V-$CI_COMMIT_TAG
+pinned: 0, ok: 0, updated: 0, skipped: 2, unresolved: 0
+--- stderr
+pin-toolkit: summary: 2 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: shared: 1 skipped (a variable is also read elsewhere): .gitlab-ci.yml:2
+pin-toolkit: summary: unknown-value: 1 skipped (the value is not known before run time): .gitlab-ci.yml:4

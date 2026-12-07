@@ -1,0 +1,12 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: human
+---
+exit 1
+--- stdout
+.gitlab-ci.yml:2  gitlab-ci:image  unresolved ($TAG is used for different artifacts: registry.example.com/teama-docker-dev-local/app:$TAG (.gitlab-ci.yml:4), registry.example.com/teama-docker-dev-local/worker:$TAG (.gitlab-ci.yml:6))  1.2.0 -> -  # registry.example.com/teama-docker-dev-local/app:1.2.0  ($TAG used at .gitlab-ci.yml:4, .gitlab-ci.yml:6)
+.gitlab-ci.yml:8  gitlab-ci:image  pinned  registry.example.com/teama-docker-dev-local/other:2.0 -> registry.example.com/teama-docker-dev-local/other:2.0@sha256:b10f3078bab9802269f2bb30d9023ed782f536acc3e24207050577fd16d3839d  # registry.example.com/teama-docker-dev-local/other:2.0
+pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 1
+--- stderr
+pin-toolkit: summary: 0 skipped, 1 unresolved, 0 warnings
+pin-toolkit: summary: shared: 1 unresolved (a variable is also read elsewhere): .gitlab-ci.yml:2

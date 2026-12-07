@@ -1,0 +1,75 @@
+---
+source: crates/pin-toolkit/tests/variables_groups.rs
+expression: "&self.json"
+---
+{
+  "follow_ups": [],
+  "plugins": {
+    "gitlab-ci": {
+      "errors": [],
+      "summary": {
+        "ok": 0,
+        "pinned": 0,
+        "skipped": 2,
+        "unresolved": 0,
+        "updated": 0
+      }
+    }
+  },
+  "projects": [
+    {
+      "group_files": [],
+      "repo_file": null,
+      "root": ".",
+      "summary": {
+        "ok": 0,
+        "pinned": 0,
+        "skipped": 2,
+        "unresolved": 0,
+        "updated": 0
+      }
+    }
+  ],
+  "results": [
+    {
+      "file": ".gitlab-ci.yml",
+      "kind": "image",
+      "line": 2,
+      "new": null,
+      "old": "1.2.0",
+      "plugin": "gitlab-ci",
+      "reason": "$V is also used at .gitlab-ci.yml:4, which cannot be resolved ($CI_COMMIT_TAG is set at run time)",
+      "reason_class": "shared",
+      "reference": "registry.example.com/teama-docker-dev-local/app:1.2.0",
+      "status": "skipped",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 6
+        }
+      ],
+      "variable": "V"
+    },
+    {
+      "file": ".gitlab-ci.yml",
+      "kind": "image",
+      "line": 4,
+      "new": null,
+      "old": "registry.example.com/teama-docker-dev-local/app:$V-$CI_COMMIT_TAG",
+      "plugin": "gitlab-ci",
+      "reason": "$CI_COMMIT_TAG is set at run time",
+      "reason_class": "unknown-value",
+      "reference": "registry.example.com/teama-docker-dev-local/app:$V-$CI_COMMIT_TAG",
+      "status": "skipped"
+    }
+  ],
+  "schema_version": 1,
+  "summary": {
+    "ok": 0,
+    "pinned": 0,
+    "skipped": 2,
+    "unresolved": 0,
+    "updated": 0
+  },
+  "warnings": []
+}
