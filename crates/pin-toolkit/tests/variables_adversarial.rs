@@ -230,3 +230,89 @@ fn adv_pi_alias_of_use_site() {
     let why = "skipped (the reference is also read through an alias at .gitlab-ci.yml:9)";
     ran.row(".gitlab-ci.yml:4", &format!("gitlab-ci:image  {why}"));
 }
+
+// V1d2b.T23a: aliases in H-1's readers (D407; plan review M5).
+
+/// `variables: {TAG: &t "1.0"}` and `a: {image: reg/app:$TAG}`: the head
+/// of the H-1 shapes (T45 H-1), `TAG`'s scalar at line 2.
+const H1_HEAD: &str = "variables:\n  TAG: &t \"1.0\"\na:\n  image: reg.example.com/app:$TAG\n";
+
+/// H-1 PA (V1d-1 T45): `TAG`'s anchored scalar is a matrix value of `b`,
+/// whose image composes `lib`: pinning `TAG` gives `lib` the `app` digest.
+#[test]
+fn adv_h1_matrix_alias_of_definition() {
+    let text = format!(
+        "{H1_HEAD}b:\n  parallel:\n    matrix:\n      - VER:\n          - *t\n  image: reg.example.com/lib:$VER\n"
+    );
+    let ran = run_shape(&[(CI, &text)], &["gitlab-ci"]);
+    ran.expect(&[(CI, &text)], &[(CI, 2, &[APP, LIB])], 0);
+    let why = "skipped ($TAG is also used at ";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+}
+
+/// H-1 PB (V1d-1 T45): the alias is a `rules:variables` value of `b`.
+#[test]
+fn adv_h1_rules_variables_alias() {
+    let text = format!(
+        "{H1_HEAD}b:\n  rules:\n    - if: $X\n      variables:\n        VER: *t\n  image: reg.example.com/lib:$VER\n"
+    );
+    let ran = run_shape(&[(CI, &text)], &["gitlab-ci"]);
+    ran.expect(&[(CI, &text)], &[(CI, 2, &[APP, LIB])], 0);
+    let why = "skipped ($TAG is also used at ";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+}
+
+/// H-1 PC (V1d-1 final review l.74): the alias is a script line of `b`.
+#[test]
+fn adv_h1_script_alias() {
+    let text = format!("{H1_HEAD}b:\n  script:\n    - *t\n");
+    let ran = run_shape(&[(CI, &text)], &["gitlab-ci"]);
+    ran.expect(&[(CI, &text)], &[(CI, 2, &[APP, "script of b: 1.0"])], 0);
+    let why = "skipped ($TAG is also used at ";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+}
+
+/// H-1 PG (V1d-1 T45): the alias is a service's `variables` value (the
+/// service container's environment); the service's own literal image is
+/// pinned per file.
+#[test]
+fn adv_h1_services_variables_alias() {
+    let text = format!(
+        "{H1_HEAD}b:\n  script:\n    - x\n  services:\n    - name: reg.example.com/db:2.0\n      variables:\n        DB_TAG: *t\n"
+    );
+    let ran = run_shape(&[(CI, &text)], &["gitlab-ci"]);
+    let db = "reg.example.com/db:2.0";
+    let want = text.replace(db, &format!("{db}@{}", digest_of(db)));
+    let readers: &[(&str, usize, &[&str])] = &[
+        (CI, 2, &[APP, "service variable DB_TAG of b"]),
+        (CI, 9, &[db]),
+    ];
+    ran.expect(&[(CI, &want)], readers, 0);
+    let why = "skipped ($TAG is also used at ";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+}
+
+/// H-1 PH (V1d-1 T45): the alias is an include input, interpolated into
+/// the included file's image (`lib`).
+#[test]
+fn adv_h1_include_inputs_alias() {
+    let text = format!("{H1_HEAD}include:\n  - local: t.yml\n    inputs:\n      ver: *t\n");
+    let t =
+        "spec:\n  inputs:\n    ver:\n---\nlib:\n  image: reg.example.com/lib:$[[ inputs.ver ]]\n";
+    let ran = run_shape(&[(CI, &text), ("t.yml", t)], &["gitlab-ci"]);
+    ran.expect(&[(CI, &text)], &[(CI, 2, &[APP, LIB])], 0);
+    let why = "skipped ($TAG is also used at ";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+}
+
+/// H-1 realistic (V1d-1 T45): one Python version anchored for the matrix
+/// of `test` (`python:3.12-slim`) and `build`'s image (`python:3.12`).
+#[test]
+fn adv_h1_realistic_python_matrix() {
+    let text = "variables:\n  PY: &py \"3.12\"\ntest:\n  parallel:\n    matrix:\n      - V:\n          - *py\n          - \"3.11\"\n  image: python:$V-slim\nbuild:\n  image: python:$PY\n";
+    let ran = run_shape(&[(CI, text)], &["gitlab-ci"]);
+    let r: &[&str] = &["python:3.12", "python:3.12-slim"];
+    ran.expect(&[(CI, text)], &[(CI, 2, r)], 0);
+    let why = "skipped ($PY is also used at ";
+    ran.row(".gitlab-ci.yml:2", &format!("gitlab-ci:image  {why}"));
+}
