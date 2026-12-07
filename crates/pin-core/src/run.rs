@@ -1744,7 +1744,9 @@ async fn project_with(
             }
         }
     }
-    let (mut rows, mut errors) = (Vec::new(), Vec::new());
+    // T26 N4: exact, so the next file's rows do not double a dense file's
+    let total = (slots.iter().flatten().flatten()).map(Vec::len).sum();
+    let (mut rows, mut errors) = (Vec::with_capacity(total), Vec::new());
     for (i, slot) in slots.into_iter().enumerate() {
         match slot.expect("every route belongs to a pass") {
             Ok(file_rows) => rows.extend(file_rows),

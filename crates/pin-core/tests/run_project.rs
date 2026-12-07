@@ -288,6 +288,21 @@ async fn project_rows_in_route_order() {
     assert_eq!(plugins, ["fa", "fb", "fa"]);
 }
 
+/// T26 N4 (V1d2b.T34): the report holds its rows without spare capacity,
+/// whatever the number of routes (a dense run file has ~1.4 M rows; a
+/// doubling on the next file's rows kept ~370 MB unused).
+#[tokio::test]
+async fn project_rows_hold_no_spare_capacity() {
+    let dir = scratch("capacity", &[("x", TEXT), ("y", TEXT), ("z", TEXT)]);
+    let fa = fake("fa", vec![pinned(None)]);
+    let sel: Selection = KindSet::defaults(&KINDS).into();
+    let routes = ["x", "y", "z"].map(|f| route(&fa, &sel, dir.join(f), f));
+    let report = run_project(&routes, &ctx(), opts()).await;
+
+    assert_eq!(report.results.len(), 3);
+    assert_eq!(report.results.capacity(), report.results.len());
+}
+
 /// R4: every file error is recorded under its own plugin, in route order
 /// within the plugin, whichever pass it came from. fa fails to read x and
 /// to parse z; fb fails to read y (the second pass).
