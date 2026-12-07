@@ -652,10 +652,14 @@ fn caps() -> Vec<usize> {
 #[test]
 fn allocator_counts_a_known_allocation() {
     let _lock = serial();
-    let base = A.live();
+    // Other test-harness threads allocate and free concurrently (the
+    // counter is process-wide): read the base after the reset and allow a
+    // few KiB of their frees in between (a 34-byte miss was seen).
     A.reset_peak();
+    let base = A.live();
     let v = std::hint::black_box(vec![1u8; 1 << 20]);
-    assert!(A.peak() - base >= 1 << 20, "{} bytes", A.peak() - base);
+    let grew = A.peak().saturating_sub(base);
+    assert!(grew >= (1 << 20) - (1 << 12), "{grew} bytes");
     drop(v);
     assert!(
         A.live() < base + (1 << 16),
