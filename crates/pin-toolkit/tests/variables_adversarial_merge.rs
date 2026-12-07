@@ -366,3 +366,106 @@ fn adv_extends_job_override() {
     let (app, lib): (&[&str], &[&str]) = (&[APP1], &[LIB2]);
     r.check(0, &edits, &[(MAIN, 2, app), (MAIN, 7, lib)]);
 }
+
+// ---------------------------------------------------------------- T24c
+
+/// The R-3 main file (§G.1): the header, the global `TAG` (line 7) and
+/// `other: {image: reg/app:$TAG}`.
+fn r3_main() -> String {
+    format!("{R3_INCLUDE}variables:\n  TAG: \"1.0\"\nother:\n  image: reg.example.com/app:$TAG\n")
+}
+
+/// Runs the R-3 shape `main`, `base.yml`, `over.yml`.
+fn r3(main: &str, base: &str, over: &str) -> Run {
+    run(&[(MAIN, main), ("base.yml", base), ("over.yml", over)])
+}
+
+/// R-3 P5: `over.yml` adds `TAG` to `job`; unmatched, `job` reads the
+/// global `TAG` for `lib`, which `other` reads as `app`. Matched, `job`
+/// reads `over.yml`'s `TAG` for `lib:2.0`.
+#[test]
+fn adv_r3_conditional_added_binding() {
+    let base = "job:\n  image: reg.example.com/lib:$TAG\n";
+    let over = "job:\n  variables:\n    TAG: \"2.0\"\n";
+    let r = r3(&r3_main(), base, over);
+    let (global, own): (&[&str], &[&str]) = (&[APP1, LIB1], &[LIB2]);
+    r.check(0, &[], &[(MAIN, 7, global), ("over.yml", 3, own)]);
+    r.assert_not_pinned(".gitlab-ci.yml:7");
+}
+
+/// R-3b: `over.yml` adds an image to `job`; unmatched, `job` takes the
+/// `default:` image `lib` with its own `TAG`, which the added image reads
+/// as `app`. The global `TAG` is read only by the `default:` image as
+/// written (`lib:1.0`; no job takes it with that `TAG`): pinned so.
+#[test]
+fn adv_r3_conditional_added_key_hides_default() {
+    let main = format!("{R3_INCLUDE}variables:\n  TAG: \"1.0\"\n");
+    let base = "default:\n  image: reg.example.com/lib:$TAG\n\
+        job:\n  variables:\n    TAG: \"2.0\"\n  script:\n    - x\n";
+    let over = "job:\n  image: reg.example.com/app:$TAG\n";
+    let r = r3(&main, base, over);
+    let (own, global): (&[&str], &[&str]) = (&[APP2, LIB2], &[LIB1]);
+    let pinned = format!("TAG: \"1.0@{}\"", digest_of(LIB1));
+    let edits = [(MAIN, "TAG: \"1.0\"", &pinned[..])];
+    r.check(0, &edits, &[("base.yml", 5, own), (MAIN, 7, global)]);
+    r.assert_not_pinned("base.yml:5");
+}
+
+/// R-3c: `over.yml` adds an image to `job`; unmatched, `job` takes
+/// `.tpl`'s image `lib` with its own `TAG`, which the added image reads as
+/// `app`.
+#[test]
+fn adv_r3_added_job_key_blocks_extends() {
+    let base = ".tpl:\n  image: reg.example.com/lib:$TAG\n\
+        job:\n  extends: .tpl\n  variables:\n    TAG: \"2.0\"\n  script:\n    - x\n";
+    let over = "job:\n  image: reg.example.com/app:$TAG\n";
+    let r = r3(&r3_main(), base, over);
+    let (own, global): (&[&str], &[&str]) = (&[APP2, LIB2], &[APP1]);
+    r.check(1, &[], &[("base.yml", 6, own), (MAIN, 7, global)]);
+    r.assert_not_pinned("base.yml:6");
+}
+
+/// R-3t: `over.yml` binds `TAG` on the template `.tpl`; unmatched, `job`
+/// (extending it) reads the global `TAG` for `lib`.
+#[test]
+fn adv_r3_added_template_binding() {
+    let base =
+        ".tpl:\n  script:\n    - x\njob:\n  extends: .tpl\n  image: reg.example.com/lib:$TAG\n";
+    let over = ".tpl:\n  variables:\n    TAG: \"2.0\"\n";
+    let r = r3(&r3_main(), base, over);
+    let (global, own): (&[&str], &[&str]) = (&[APP1, LIB1], &[LIB2]);
+    r.check(0, &[], &[(MAIN, 7, global), ("over.yml", 3, own)]);
+    r.assert_not_pinned(".gitlab-ci.yml:7");
+}
+
+/// R-3x: `over.yml` adds `extends: .app` to `job`; unmatched, `job` takes
+/// the `default:` image `lib` with its own `TAG`. R-3xv: the added chain
+/// supplies `TAG` (`.vars`), so unmatched `job` reads the global one.
+#[test]
+fn adv_r3_added_extends() {
+    let base = "default:\n  image: reg.example.com/lib:$TAG\n.app:\n  image: reg.example.com/app:$TAG\n\
+        job:\n  variables:\n    TAG: \"2.0\"\n  script:\n    - x\n";
+    let r = r3(&r3_main(), base, "job:\n  extends: .app\n");
+    let (own, global): (&[&str], &[&str]) = (&[APP2, LIB2], &[APP1]);
+    r.check(1, &[], &[("base.yml", 7, own), (MAIN, 7, global)]);
+    r.assert_not_pinned("base.yml:7");
+
+    let base = ".vars:\n  variables:\n    TAG: \"2.0\"\njob:\n  image: reg.example.com/lib:$TAG\n";
+    let r = r3(&r3_main(), base, "job:\n  extends: .vars\n");
+    let (global, vars): (&[&str], &[&str]) = (&[APP1, LIB1], &[LIB2]);
+    r.check(0, &[], &[(MAIN, 7, global), ("base.yml", 3, vars)]);
+    r.assert_not_pinned(".gitlab-ci.yml:7");
+}
+
+/// R-3i: `over.yml` adds `inherit: {variables: false}` to `job`; matched,
+/// `job`'s `$TAG` is undefined, unmatched it reads the global `TAG` for
+/// `lib`, which `other` reads as `app`.
+#[test]
+fn adv_r3_added_inherit() {
+    let base = "job:\n  image: reg.example.com/lib:$TAG\n";
+    let over = "job:\n  inherit:\n    variables: false\n";
+    let r = r3(&r3_main(), base, over);
+    let global: &[&str] = &[APP1, LIB1];
+    r.check(0, &[], &[(MAIN, 7, global)]);
+    r.assert_not_pinned(".gitlab-ci.yml:7");
+}
