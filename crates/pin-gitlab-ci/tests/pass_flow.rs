@@ -621,6 +621,26 @@ async fn f4_image_path_use_reading_whole_still_pins() {
     assert_eq!(states(&report), [(CI, 2, Status::Pinned)], "{report:?}");
 }
 
+/// H2 (T35b, security review 2b P2): the declared `TOOLS_IMAGE` composes
+/// `$PFX$IMG`; in the global scope `PFX` is empty, so its text equals `IMG`'s,
+/// but `j` sets `PFX` and its script reads `TOOLS_IMAGE`: another artifact.
+/// The use is not whole (two parts), so the waiver does not apply: refused.
+#[tokio::test]
+async fn f4_explicit_use_with_per_job_prefix_refuses() {
+    let text = "variables:\n  PFX: \"\"\n  IMG: reg.example.com/app:1.0\n  TOOLS_IMAGE: $PFX$IMG\nj:\n  variables:\n    PFX: other.example.com/mirror/\n  script:\n    - docker pull $TOOLS_IMAGE\n";
+    let sel = sel_paths(&["variables.TOOLS_IMAGE"]);
+    group_refused("f4-p2", text, &sel, 3).await;
+}
+
+/// H2 (T35b, P2B): `IMG` itself holds `${PFX}`, which `j` sets; the
+/// declared `TOOLS_IMAGE: $IMG` reads it whole by text, not structurally.
+#[tokio::test]
+async fn f4_explicit_def_with_inner_var_refuses() {
+    let text = "variables:\n  PFX: \"\"\n  IMG: ${PFX}reg.example.com/app:1.0\n  TOOLS_IMAGE: $IMG\nj:\n  variables:\n    PFX: other.example.com/mirror/\n  script:\n    - docker pull $IMG\n";
+    let sel = sel_paths(&["variables.TOOLS_IMAGE"]);
+    group_refused("f4-p2b", text, &sel, 3).await;
+}
+
 /// A plugin without a project model; it finds nothing (M1's other plugin).
 struct Other;
 
