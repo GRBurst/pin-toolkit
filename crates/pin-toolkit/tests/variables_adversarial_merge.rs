@@ -667,3 +667,156 @@ fn adv_r3e_outer_from_extends() {
     r.assert_row("base.yml:3", "skipped", why);
     r.assert_not_pinned("base.yml:3");
 }
+
+// ---------------------------------------------------------------- T24e
+
+/// A.T2c (D368): `t.yml`'s `.base` `TAG` is read, when `over.yml` does
+/// not match, by `job` (`lib`), and by `x` of the orphan pipeline `p2.yml`
+/// (`app`), evaluated after `.gitlab-ci.yml`.
+#[test]
+fn adv_r3_outer_in_later_pipeline() {
+    let t = ".base:\n  variables:\n    TAG: \"1.0\"\n";
+    let base = "include: t.yml\njob:\n  extends: .base\n  image: reg.example.com/lib:$TAG\n";
+    let p2 = "include: t.yml\nx:\n  extends: .base\n  image: reg.example.com/app:$TAG\n";
+    let over = "job:\n  variables:\n    TAG: \"2.0\"\n";
+    let r = run(&[
+        (MAIN, R3_INCLUDE),
+        ("base.yml", base),
+        ("over.yml", over),
+        ("p2.yml", p2),
+        ("t.yml", t),
+    ]);
+    let readers: [(&str, usize, &[&str]); 2] =
+        [("t.yml", 3, &[LIB1, APP1]), ("over.yml", 3, &[LIB2])];
+    r.check(0, &[], &readers);
+    let why = "$TAG is also used at base.yml:4 (not overridden when over.yml does not match)";
+    r.assert_row("t.yml:3", "skipped", why);
+    r.assert_not_pinned("t.yml:3");
+}
+
+/// `.gitlab-ci.yml` of T26 H1 F1: the global `TAG` (line 10) and two
+/// conditionally included files, `a.yml` (`$A`) and `b.yml` (`$B`).
+const TWO_INCLUDE: &str = "include:\n  - base.yml\n  - local: a.yml\n    rules:\n      - if: $A\n  \
+    - local: b.yml\n    rules:\n      - if: $B\nvariables:\n  TAG: \"1.0\"\n";
+
+/// T26 H1 F1: one `!reference [.v, variables]` site (`.v`'s `TAG`) is
+/// reached from both conditional files: `x` in the file of `job`'s use
+/// (line 6), `job`'s binding in the other. With the user's file alone,
+/// `job` reads the global `TAG` (`app:1.0-x`), with both `.v`'s
+/// (`app:2.0-x`). Both include orders.
+#[test]
+fn adv_t26h1_reference_binding_two_files() {
+    let base = ".v:\n  variables:\n    TAG: \"2.0\"\n";
+    let user = "x:\n  variables: !reference [.v, variables]\n  script:\n    - x\n\
+        job:\n  image: reg.example.com/app:$TAG-x\n";
+    let binder = "job:\n  variables: !reference [.v, variables]\n";
+    let (x1, x2) = ("reg.example.com/app:1.0-x", "reg.example.com/app:2.0-x");
+    for (a, b, at) in [(user, binder, "a.yml"), (binder, user, "b.yml")] {
+        let r = run(&[
+            (MAIN, TWO_INCLUDE),
+            ("base.yml", base),
+            ("a.yml", a),
+            ("b.yml", b),
+        ]);
+        let readers: [(&str, usize, &[&str]); 3] = [
+            (MAIN, 10, &[x1]),
+            ("base.yml", 3, &[x2]),
+            (at, 6, &[x1, x2]),
+        ];
+        r.check(0, &[], &readers);
+        let why = "$TAG is not overridden when one of several conditionally included files does not match";
+        r.assert_row(&format!("{at}:6"), "skipped", why);
+        for at in [".gitlab-ci.yml:10", "base.yml:3", &format!("{at}:6")] {
+            r.assert_not_pinned(at);
+        }
+    }
+}
+
+/// T26 H1 F2, shape P2b: `over.yml` binds `job`'s `TAG` through
+/// `!reference [.v, variables, TAG]`; unmatched, `job` reads the global
+/// `TAG` for `lib`, which `other` reads as `app`.
+#[test]
+fn adv_t26h1_reference_binding_outer() {
+    let base = ".v:\n  variables:\n    TAG: \"2.0\"\njob:\n  image: reg.example.com/lib:$TAG\n";
+    let over = "job:\n  variables:\n    TAG: !reference [.v, variables, TAG]\n";
+    let r = r3(&r3_main(), base, over);
+    let readers: [(&str, usize, &[&str]); 3] = [
+        (MAIN, 7, &[APP1, LIB1]),
+        ("base.yml", 3, &[LIB2]),
+        ("base.yml", 5, &[LIB1, LIB2]),
+    ];
+    r.check(0, &[], &readers);
+    let why = "$TAG is also used at base.yml:5 (not overridden when over.yml does not match)";
+    r.assert_row(".gitlab-ci.yml:7", "skipped", why);
+    for at in [".gitlab-ci.yml:7", "base.yml:3", "base.yml:5"] {
+        r.assert_not_pinned(at);
+    }
+}
+
+/// T26 H1 probe form P2: `over.yml` binds `job`'s variables through
+/// `!reference [.v, variables]`; matched, `job` reads `.v`'s `TAG`
+/// (`app:2.0-x`), unmatched the global one (`app:1.0-x`).
+#[test]
+fn adv_t26h1_reference_binding_probe() {
+    let main = format!("{R3_INCLUDE}variables:\n  TAG: \"1.0\"\n");
+    let base = ".v:\n  variables:\n    TAG: \"2.0\"\njob:\n  image: reg.example.com/app:$TAG-x\n";
+    let r = r3(
+        &main,
+        base,
+        "job:\n  variables: !reference [.v, variables]\n",
+    );
+    let (x1, x2) = ("reg.example.com/app:1.0-x", "reg.example.com/app:2.0-x");
+    let readers: [(&str, usize, &[&str]); 3] = [
+        (MAIN, 7, &[x1]),
+        ("base.yml", 3, &[x2]),
+        ("base.yml", 5, &[x1, x2]),
+    ];
+    r.check(0, &[], &readers);
+    r.assert_row("base.yml:5", "skipped", J2_WHY);
+    for at in [".gitlab-ci.yml:7", "base.yml:3", "base.yml:5"] {
+        r.assert_not_pinned(at);
+    }
+}
+
+/// `exceeded_reason(ScanCut)` (pin-core `run/pass.rs`).
+const SCAN_CUT: &str = "the project model exceeds its scan limit (raise limits.project-units)";
+
+/// `occdense` (`pin-gitlab-ci/tests/budget_memory.rs`, a step-cap shape of
+/// `shapes_reach_the_unit_cap`), copied: `n` run files, each 100 globals
+/// and one job whose 20 script lines each read all of them.
+fn occdense(n: usize) -> Vec<(String, String)> {
+    let defs: String = (0..100).map(|k| format!("  V{k}: v\n")).collect();
+    let reads: String = (0..100).map(|k| format!("$V{k} ")).collect();
+    let script = format!("    - \"{reads}\"\n").repeat(20);
+    let text = format!("variables:\n{defs}d:\n  script:\n{script}");
+    (0..n)
+        .map(|i| (format!("r{i}.yml"), text.clone()))
+        .collect()
+}
+
+/// T26 H2 (D397): 650 `occdense` files stay under the default unit cap
+/// while the occurrence scan passes its step cap (measured: 400 files fit,
+/// 500 to 800 cut the scan, 1100 exceed the units). The project counts as
+/// exceeded: the literal `lit` is still pinned, no group is written, every
+/// variable row is `skipped (<exceeded_reason(ScanCut)>)`.
+#[test]
+#[ignore = "release: scan-cut shape"]
+fn adv_scan_cut_writes_no_group_edit() {
+    let main = "variables:\n  TAG: \"1.0\"\njob:\n  image: reg.example.com/app:$TAG\n\
+        lit:\n  image: reg.example.com/lit:1.0\n";
+    let bulk = occdense(650);
+    let mut files = vec![(MAIN, main)];
+    files.extend(bulk.iter().map(|(r, t)| (&r[..], &t[..])));
+    let r = run(&files);
+    let lit = "reg.example.com/lit:1.0";
+    let pinned = format!("image: {lit}@{}", digest_of(lit));
+    let edits = [(MAIN, "image: reg.example.com/lit:1.0", &pinned[..])];
+    let readers: [(&str, usize, &[&str]); 2] = [(MAIN, 2, &[APP1]), (MAIN, 6, &[lit])];
+    r.check_blocked(0, &edits, &readers, SCAN_CUT);
+    r.assert_row(".gitlab-ci.yml:4", "skipped", SCAN_CUT);
+    for row in r.rows() {
+        let ok = row.contains(&format!("  skipped ({SCAN_CUT})  "))
+            || row.starts_with(".gitlab-ci.yml:6  gitlab-ci:image  pinned  ");
+        assert!(ok, "{row}\n{}", r.report());
+    }
+}
