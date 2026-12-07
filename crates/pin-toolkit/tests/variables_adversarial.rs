@@ -891,3 +891,121 @@ fn adv_image_paths_def_read_by_failed_use_not_written() {
         &format!("gitlab-ci:image  skipped ({undef})"),
     );
 }
+
+// ---- V1d2b.T25c: checkpoint 2b H1 twins (D407; D385, D400) ----
+
+/// The artifact `b` composes in the checkpoint 2b H1 shapes.
+const MIRROR: &str = "other.example.com/mirror/reg.example.com/app:1.0";
+/// The repo config of H1b: `reg.example.com/app:*` is ignored.
+const IGNORE_APP: &str = "version = 1\n[plugins.gitlab-ci]\nignore = [\"reg.example.com/app:*\"]\n";
+
+impl Ran {
+    /// Checkpoint 2b H1: nothing but the control job is written (`a`'s
+    /// line `site` keeps `reg.example.com/app:1.0`, `b`'s use line `use_at`
+    /// is read as [`MIRROR`]), `MIRROR`'s digest is nowhere, and `IMG`'s
+    /// group row at `site` is `skipped (why)`.
+    fn h1_refused(&self, text: &str, site: usize, use_at: usize, why: &str) {
+        self.h1_unwritten(text, site, use_at, &format!("({why})"));
+    }
+
+    /// [`Ran::h1_refused`] with the row's reason only starting with `why`.
+    fn h1_unwritten(&self, text: &str, site: usize, use_at: usize, why: &str) {
+        let readers: &[(&str, usize, &[&str])] =
+            &[(CI, site, &[APP, MIRROR]), (CI, use_at, &[MIRROR])];
+        self.expect(&[(CI, text)], readers, 0);
+        assert!(
+            !self.after[CI].contains(&digest_of(MIRROR)),
+            "{}",
+            self.after[CI]
+        );
+        self.row(
+            &format!(".gitlab-ci.yml:{site}"),
+            &format!("gitlab-ci:image  skipped {why}"),
+        );
+    }
+}
+
+/// H1a (default settings): `a` reads the anchored literal through `*i`
+/// (no `$`), and `b` composes `IMG` under a mirror host.
+#[test]
+fn adv_alias_literal_reader_of_prefixed_use() {
+    let text = ".x:\n  img: &i reg.example.com/app:1.0\nvariables:\n  IMG: *i\na:\n  image: *i\nb:\n  image: other.example.com/mirror/$IMG\n";
+    let ran = run_shape(&[(CI, text)], GL);
+    ran.h1_refused(
+        text,
+        2,
+        8,
+        "$IMG is also used at .gitlab-ci.yml:2 (read through an alias)",
+    );
+}
+
+/// H1b: the anchor is `a`'s own image, which the repo config ignores.
+#[test]
+fn adv_anchored_literal_ignored_not_written() {
+    let text = "a:\n  image: &i reg.example.com/app:1.0\nvariables:\n  IMG: *i\nb:\n  image: other.example.com/mirror/$IMG\n";
+    let ran = run_config(&[(CI, text)], GL, IGNORE_APP);
+    ran.h1_refused(
+        text,
+        2,
+        6,
+        "the reference is also used in .gitlab-ci.yml:2 (ignored)",
+    );
+}
+
+/// H1b: the anchor is a `services` item of `a`, the `service` kind off.
+#[test]
+fn adv_anchored_literal_kind_off_not_written() {
+    let text = "a:\n  services:\n    - &i reg.example.com/app:1.0\nvariables:\n  IMG: *i\nb:\n  image: other.example.com/mirror/$IMG\n";
+    let ran = run_shape(
+        &[(CI, text)],
+        &["--pin", "gitlab-ci:service=off", "gitlab-ci"],
+    );
+    ran.h1_refused(text, 3, 7, "the reference is also used in .gitlab-ci.yml:3 (pinning off by --pin gitlab-ci:service=off)");
+}
+
+/// H1b: `IMG` reads `a`'s ignored image through `!reference`; rule 2
+/// (the `!reference` read is an occurrence) refuses the group before the
+/// reserved site does (both layers hold it, §L.4).
+#[test]
+fn adv_reference_literal_ignored_not_written() {
+    let text = "a:\n  image: reg.example.com/app:1.0\nvariables:\n  IMG: !reference [a, image]\nb:\n  image: other.example.com/mirror/$IMG\n";
+    let ran = run_config(&[(CI, text)], GL, IGNORE_APP);
+    let why = "$IMG is also used at .gitlab-ci.yml:2 (read through !reference)";
+    ran.h1_refused(text, 2, 6, why);
+}
+
+/// Main's open question (T25c), image-path form: the configured image path
+/// `variables.TOOLS_IMAGE` reads `.x.img`'s literal through an alias, then
+/// through `!reference`, and `b` composes `IMG` (the same literal) under a
+/// mirror host. The H1 fix covers `image:` positions only.
+#[test]
+#[ignore = "V1d2b X1 finding F2: an alias or !reference read at a configured image-paths position is no occurrence; IMG's group writes other.example.com/mirror/…'s digest at .x.img, which TOOLS_IMAGE reads as reg.example.com/app:1.0"]
+fn adv_image_path_literal_reader_of_prefixed_use() {
+    let alias = ".x:\n  img: &i reg.example.com/app:1.0\nvariables:\n  TOOLS_IMAGE: *i\n  IMG: *i\nb:\n  image: other.example.com/mirror/$IMG\n";
+    let reference = ".x:\n  img: reg.example.com/app:1.0\nvariables:\n  TOOLS_IMAGE: !reference [.x, img]\n  IMG: !reference [.x, img]\nb:\n  image: other.example.com/mirror/$IMG\n";
+    for text in [alias, reference] {
+        let ran = run_config(&[(CI, text)], GL, TOOLS_PATH);
+        ran.h1_unwritten(text, 2, 7, "(");
+    }
+}
+
+/// Main's open question (T25c), include form: the include's `ref` reads
+/// `TAG`'s literal through an alias (then both through `!reference`), and
+/// `a` reads `TAG` as its image's tag. The include is not followed, so
+/// `a`'s use is skipped, and neither the image's digest nor the include's
+/// commit is written at `TAG`'s line (strict and lenient).
+#[test]
+fn adv_include_ref_reader_of_tag_not_written() {
+    let alias = "variables:\n  TAG: &r \"1.0\"\ninclude:\n  - project: g/p\n    ref: *r\n    file: /x.yml\na:\n  image: reg.example.com/app:$TAG\n";
+    let reference = ".refs:\n  tag: \"1.0\"\nvariables:\n  TAG: !reference [.refs, tag]\ninclude:\n  - project: g/p\n    ref: !reference [.refs, tag]\n    file: /x.yml\na:\n  image: reg.example.com/app:$TAG\n";
+    let reader: &[&str] = &[APP, "include ref of g/p: 1.0"];
+    for (text, site, use_at) in [(alias, 2, 8), (reference, 2, 10)] {
+        for args in [GL, &["--no-strict-resolution", "gitlab-ci"]] {
+            let ran = run_shape_gitlab(&[(CI, text)], args);
+            let readers: &[(&str, usize, &[&str])] = &[(CI, site, reader), (CI, use_at, &[APP])];
+            ran.expect_full(&[], &[(CI, text)], readers, 0, NOT_FOLLOWABLE);
+            let why = "gitlab-ci:image  skipped (include g/p";
+            ran.row(&format!(".gitlab-ci.yml:{use_at}"), why);
+        }
+    }
+}
