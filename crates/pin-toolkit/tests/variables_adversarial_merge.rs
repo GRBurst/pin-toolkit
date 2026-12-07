@@ -174,6 +174,14 @@ impl Run {
         );
     }
 
+    /// The exit-1 cause of a shape: rule 1 refuses the group at `at`.
+    fn assert_different_artifacts(&self, at: &str) {
+        let head =
+            format!("{at}  gitlab-ci:image  unresolved ($TAG is used for different artifacts: ");
+        let hit = |r: &&str| r.starts_with(&head);
+        assert!(self.rows().iter().any(hit), "{head}\n{}", self.report());
+    }
+
     /// No row at `at` is `pinned` or `updated`.
     fn assert_not_pinned(&self, at: &str) {
         let head = format!("{at}  gitlab-ci:");
@@ -435,6 +443,7 @@ fn adv_r3_added_job_key_blocks_extends() {
     let (own, global): (&[&str], &[&str]) = (&[APP2, LIB2], &[APP1]);
     r.check(1, &[], &[("base.yml", 6, own), (MAIN, 7, global)]);
     r.assert_not_pinned("base.yml:6");
+    r.assert_different_artifacts(".gitlab-ci.yml:7");
 }
 
 /// R-3t: `over.yml` binds `TAG` on the template `.tpl`; unmatched, `job`
@@ -461,6 +470,7 @@ fn adv_r3_added_extends() {
     let (own, global): (&[&str], &[&str]) = (&[APP2, LIB2], &[APP1]);
     r.check(1, &[], &[("base.yml", 7, own), (MAIN, 7, global)]);
     r.assert_not_pinned("base.yml:7");
+    r.assert_different_artifacts(".gitlab-ci.yml:7");
 
     let base = ".vars:\n  variables:\n    TAG: \"2.0\"\njob:\n  image: reg.example.com/lib:$TAG\n";
     let r = r3(&r3_main(), base, "job:\n  extends: .vars\n");
@@ -552,6 +562,18 @@ fn adv_h1_j2_added_extends_binding() {
     }
 }
 
+/// The two H-2n spellings: `mid.yml` includes `over.yml` when `$X` is set,
+/// directly or through `mid2.yml` (passed only when it is included).
+fn h2n_files<'a>(main: &'a str, base: &'a str, over: &'a str) -> [Vec<(&'a str, &'a str)>; 2] {
+    const COND: &str = "include:\n  - local: over.yml\n    rules:\n      - if: $X\n";
+    let head = [(MAIN, main), ("base.yml", base), ("over.yml", over)];
+    let mut direct = head.to_vec();
+    direct.push(("mid.yml", COND));
+    let mut nested = head.to_vec();
+    nested.extend([("mid.yml", "include: mid2.yml\n"), ("mid2.yml", COND)]);
+    [direct, nested]
+}
+
 /// H-2n (A.T3d, §G.1): `over.yml`, conditional inside the unconditional
 /// `mid.yml` (directly or through `mid2.yml`), replaces `base.yml`'s
 /// `IMAGE`; `build` pulls `app:1.0` unmatched, `app-arm:1.0` matched, and
@@ -562,7 +584,6 @@ fn adv_h2n_nested_conditional_override() {
         other:\n  image: reg.example.com/lib:$VERSION\n";
     let base = "variables:\n  VERSION: \"1.0\"\n  IMAGE: reg.example.com/app:$VERSION\n";
     let over = "variables:\n  IMAGE: reg.example.com/app-arm:$VERSION\n";
-    let cond = "include:\n  - local: over.yml\n    rules:\n      - if: $X\n";
     let arm = "reg.example.com/app-arm:1.0";
     let readers: [(&str, usize, &[&str]); 5] = [
         (MAIN, 5, &[APP1, arm]),
@@ -571,14 +592,8 @@ fn adv_h2n_nested_conditional_override() {
         ("base.yml", 3, &[APP1]),
         ("over.yml", 2, &[arm]),
     ];
-    for mid in [cond, "include: mid2.yml\n"] {
-        let r = run(&[
-            (MAIN, main),
-            ("base.yml", base),
-            ("mid.yml", mid),
-            ("mid2.yml", cond),
-            ("over.yml", over),
-        ]);
+    for files in h2n_files(main, base, over) {
+        let r = run(&files);
         r.check(0, &[], &readers);
         let why = "$IMAGE is defined in a conditionally included file (over.yml)";
         r.assert_row(".gitlab-ci.yml:5", "skipped", why);
@@ -595,41 +610,13 @@ fn adv_h2n_nested_conditional_override() {
 /// the replaced value, merged a level above `mid.yml`, blocks `TAG`.
 #[test]
 fn adv_h2n_nested_script_override() {
-    let main = "include:
-  - base.yml
-  - mid.yml
-variables:
-  TAG: \"1.0\"
-\
-        a:
-  image: reg.example.com/app:$TAG
-";
-    let base = "job:
-  script:
-    - echo $TAG
-";
-    let over = "job:
-  script:
-    - echo hi
-";
-    let cond = "include:
-  - local: over.yml
-    rules:
-      - if: $X
-";
+    let main = "include:\n  - base.yml\n  - mid.yml\nvariables:\n  TAG: \"1.0\"\n\
+        a:\n  image: reg.example.com/app:$TAG\n";
+    let base = "job:\n  script:\n    - echo $TAG\n";
+    let over = "job:\n  script:\n    - echo hi\n";
     let tag: &[&str] = &[APP1, SCRIPT];
-    for mid in [
-        cond,
-        "include: mid2.yml
-",
-    ] {
-        let r = run(&[
-            (MAIN, main),
-            ("base.yml", base),
-            ("mid.yml", mid),
-            ("mid2.yml", cond),
-            ("over.yml", over),
-        ]);
+    for files in h2n_files(main, base, over) {
+        let r = run(&files);
         r.check(0, &[], &[(MAIN, 5, tag)]);
         r.assert_not_pinned(".gitlab-ci.yml:5");
     }
@@ -666,11 +653,13 @@ fn adv_r3e_outer_from_extends() {
     let base = ".base:\n  variables:\n    TAG: \"1.0\"\njob:\n  extends: .base\n  \
         image: reg.example.com/lib:$TAG\nother2:\n  extends: .base\n  image: reg.example.com/app:$TAG\n";
     let over = "job:\n  variables:\n    TAG: \"2.0\"\n";
-    let r = r3(&r3_main(), base, over);
-    let pinned = format!("TAG: \"1.0@{}\"", digest_of(APP1));
-    let edits = [(MAIN, "TAG: \"1.0\"", &pinned[..])];
+    let main = r3_main().replace("1.0", "9.9"); // §G.1: apart from `.base`'s
+    let r = r3(&main, base, over);
+    let app9 = "reg.example.com/app:9.9";
+    let pinned = format!("TAG: \"9.9@{}\"", digest_of(app9));
+    let edits = [(MAIN, "TAG: \"9.9\"", &pinned[..])];
     let readers: [(&str, usize, &[&str]); 3] = [
-        (MAIN, 7, &[APP1]),
+        (MAIN, 7, &[app9]),
         ("base.yml", 3, &[LIB1, APP1]),
         ("over.yml", 3, &[LIB2]),
     ];
