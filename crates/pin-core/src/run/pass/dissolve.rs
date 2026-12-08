@@ -80,7 +80,8 @@ fn key(at: &Site) -> (FileId, usize) {
 /// there is in a dissolved group (so composed and kept: `share::groups`)
 /// and no definition has its value there (its readers are not the site's
 /// uses, §G.2 F5). A dissolved group with a site that formed none keeps
-/// its step-4 row: its flag is cleared.
+/// its step-4 row: its flag is cleared, which fails its other sites in
+/// turn (a worklist: each site and group once).
 #[cfg_attr(not(test), allow(dead_code))] // build-up: V1d3.T10
 fn sites<T>(
     project: &Project<T>,
@@ -101,11 +102,22 @@ fn sites<T>(
     }
     let def_at: BTreeSet<_> = project.defs.iter().map(|d| key(&d.at)).collect();
     let live = |u: &usize, d: &[bool]| group_of[*u].is_some_and(|g| d[g]);
-    let failed: Vec<_> = (at_site.iter())
+    let mut failed: BTreeSet<_> = (at_site.iter())
         .filter(|(s, us)| def_at.contains(s) || !us.iter().all(|u| live(u, dissolved)))
-        .flat_map(|(_, us)| us.iter().filter_map(|&u| group_of[u]))
+        .map(|(s, _)| *s)
         .collect();
-    failed.into_iter().for_each(|g| dissolved[g] = false);
+    let mut work: Vec<_> = failed.iter().copied().collect();
+    while let Some(s) = work.pop() {
+        for g in at_site[&s].iter().filter_map(|&u| group_of[u]) {
+            if std::mem::take(&mut dissolved[g]) {
+                for k in groups[g].group.uses.iter().map(|&v| key(&uses[v].at)) {
+                    if at_site.contains_key(&k) && failed.insert(k) {
+                        work.push(k);
+                    }
+                }
+            }
+        }
+    }
     (at_site.into_iter())
         .filter(|(_, us)| us.iter().all(|u| live(u, dissolved)))
         .map(|(_, us)| SiteDraft {
@@ -511,6 +523,46 @@ mod tests {
         let mut dissolved = [true];
         let got = sites(&d.project, &d.groups, &mut dissolved, &in_run);
         assert_eq!((got, dissolved), (Vec::new(), [false]));
+    }
+
+    /// D415 fixpoint: the top `TAG` keeps its row (a failed use shares
+    /// its `reg/worker` site), so `.base` (read with both `TAG`s) fails,
+    /// so job `b`'s `TAG` keeps its row, so its `reg/db` site forms none.
+    #[tokio::test]
+    async fn dissolved_group_unforms_its_other_sites() {
+        let b = "  variables:\n    TAG: \"2.0\"\n  services:\n    - reg/db:$TAG\n";
+        let tail = "c:\n  image: reg/worker:$TAG\n";
+        let ci = format!(
+            ".base:\n  image: reg/app:$TAG\na:\n  extends: .base\nb:\n  extends: .base\n{b}{tail}"
+        );
+        let files = corpus("ctx.yml", &ci, "");
+        let mut m = Model::over(&files);
+        let (top_at, b_at) = (m.site("ctx.yml", "1.0"), m.site("ci.yml", "2.0"));
+        let (top_lit, b_lit) = (m.lit(&top_at), m.lit(&b_at));
+        let top = m.def("TAG", top_at, "global");
+        let own = m.def("TAG", b_at, "b");
+        let reads = [
+            ("reg/app:", "a", top, &top_lit),
+            ("reg/app:", "b", own, &b_lit),
+            ("reg/db:", "b", own, &b_lit),
+            ("reg/worker:", "c", top, &top_lit),
+        ];
+        for (pfx, job, d, lit) in reads {
+            let at = m.site("ci.yml", &format!("{pfx}$TAG"));
+            let parts = vec![prefix(&at, pfx), var(d, vec![lit.clone()])];
+            m.use_ok("image", at, job, parts);
+        }
+        let at = m.site("ci.yml", "reg/worker:$TAG");
+        m.use_err(
+            "image",
+            at,
+            "d",
+            Skip::new(ReasonClass::Error, "unresolved"),
+            &[top],
+        );
+        let mut dissolved = [true, true];
+        let got = drafts(m.build(), &files, &mut dissolved).await;
+        assert_eq!((got, dissolved), (Vec::new(), [false, false]));
     }
 
     /// Budget (hostile input): `U(S)` comes from one pass over the uses,
