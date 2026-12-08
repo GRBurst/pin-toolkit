@@ -953,3 +953,102 @@ fn s55_variants() {
     assert_eq!(out.stdout, off.stdout);
     assert_eq!(after[CI], off_after[CI]);
 }
+
+/// T28 (S56, row 77, case B; D410): the image use site is pinned, the
+/// definition and the `script:` push line are byte-identical, so the pushed
+/// tag is unchanged; the row is `pinned` with `resolved_anyway`.
+#[test]
+fn s56_row77_pinned_at_image_site() {
+    let files = files_with(
+        &S56,
+        "[pin.resolve-anyway]\nother-readers-match = \"APP_VERSION\"\n",
+    );
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let want = format!(
+        "variables:\n  APP_VERSION: \"1.2.0\"\na:\n  image: {}  # 1.2.0\n  script:\n    - docker push {H}/app:$APP_VERSION-$CI_COMMIT_TAG\n",
+        format_args!(
+            "{H}/app:$APP_VERSION@{}",
+            digest_of(&format!("{H}/app:1.2.0"))
+        )
+    );
+    assert_eq!(after[CI], want);
+    let seen: Vec<_> = (rows(&out.stdout).iter())
+        .map(|r| (r["status"].clone(), r["resolved_anyway"].clone()))
+        .collect();
+    let want = (
+        serde_json::json!("pinned"),
+        serde_json::json!(["other-readers"]),
+    );
+    assert_eq!(seen, [want], "{}", out.stdout);
+}
+
+/// T28 (S56 variants, row 77; D410): S18 (`PUSH_ARGS` reads `$TAG`): the
+/// image use site is pinned, `TAG` and `PUSH_ARGS` unchanged; S19 (an
+/// env-only reader `TC_IMAGE`): the image is pinned, `TC_IMAGE` unchanged;
+/// S20 (a sibling use that cannot be resolved): `reg/app:$V` pinned at its
+/// own site, the other use stays `skipped ($CI_COMMIT_TAG …)`. The S35 off
+/// service is `t26b_off_service_unchanged_under_anyway` (T26b).
+#[test]
+fn s56_variants() {
+    let case_b = "[pin.resolve-anyway]\nother-readers-match = \"TAG\"\n";
+    let files = files_with(&S18, case_b);
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let want = format!(
+        "variables:\n  TAG: \"1.2.0\"\n  PUSH_ARGS: \"--destination {H}/app:$TAG\"\na:\n  image: {}  # 1.2.0\n  script:\n    - kaniko $PUSH_ARGS\n",
+        format_args!("{H}/app:$TAG@{}", digest_of(&format!("{H}/app:1.2.0")))
+    );
+    assert_eq!(after[CI], want);
+
+    let case_b = "[pin.resolve-anyway]\nother-readers-match = \"TAG\"\n";
+    let files = files_with(&S19, case_b);
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let want = format!(
+        "variables:\n  TAG: \"1.2.0\"\n  TC_IMAGE: \"{H}/app:$TAG\"\na:\n  image: {}  # 1.2.0\n",
+        format_args!("{H}/app:$TAG@{}", digest_of(&format!("{H}/app:1.2.0")))
+    );
+    assert_eq!(after[CI], want, "{}", out.stdout);
+
+    let files = files_with(&S20, ANYWAY_ALL);
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    let want = format!(
+        "variables:\n  V: \"1.2.0\"\na:\n  image: {H}/app:$V-$CI_COMMIT_TAG\nb:\n  image: {}  # 1.2.0\n",
+        format_args!("{H}/app:$V@{}", digest_of(&format!("{H}/app:1.2.0")))
+    );
+    assert_eq!(after[CI], want, "{}", out.stdout);
+    let seen: Vec<_> = (rows(&out.stdout).iter())
+        .map(|r| (r["status"].clone(), r["reason"].clone()))
+        .collect();
+    let skip = serde_json::json!("skipped");
+    let kept = serde_json::json!("pinned");
+    assert_eq!(seen.len(), 2, "{}", out.stdout);
+    assert_eq!(seen[0].0, skip, "{}", out.stdout);
+    assert_eq!(seen[1].0, kept, "{}", out.stdout);
+}
+
+/// T28 (S57, row 77; S37 and S38): the downstream project `teama/b` is
+/// forwarded `$APP_VERSION` (opaque in this version). With
+/// `other-readers-match = "APP_VERSION"` A's image is pinned at its use
+/// site under `  # 1.2.0`, A's `APP_VERSION` unchanged, so B receives the
+/// same forwarded text; the run never writes B (not in the run's files).
+/// S38 (the same, with a branch the run cannot read) likewise.
+#[test]
+fn s57_row77_downstream_reader_unchanged() {
+    let table = "[pin.resolve-anyway]\nother-readers-match = \"APP_VERSION\"\n";
+    for corpus in [&S57, &S38] {
+        let files = files_with(corpus, table);
+        let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+        assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+        let digest = digest_of(&format!("{H}/app:1.2.0"));
+        let orig = files_of(corpus)[0].1.clone();
+        let want = orig.replace(
+            &format!("{H}/app:$APP_VERSION\n"),
+            &format!("{H}/app:$APP_VERSION@{digest}  # 1.2.0\n"),
+        );
+        assert_ne!(want, orig, "{}: the use site was not found", corpus.name);
+        assert_eq!(after[CI], want, "{}", corpus.name);
+        assert_eq!(after.len(), 2, "{}: {:?}", corpus.name, after.keys());
+    }
+}
