@@ -959,6 +959,27 @@ texts and limits are in [CI variables](#ci-variables); the changes are:
   stops and every variable reference is skipped. The default fits a 2 MB
   extends-heavy configuration, as one file or as many; one file above about
   2.17 MB is refused.
+- **Resolve anyway (opt-in).** A variable whose pin would change what another
+  reader pulls is skipped by default. A repository turns a case on in
+  [`[pin.resolve-anyway]`](#resolve-anyway): case A (one variable, several
+  artifacts), case B (a script or a push also reads it) or case C (its
+  definition is in a file outside the run). The pin then goes to each use
+  site and keeps the variable: `image: reg/app:$TAG` becomes
+  `image: reg/app:$TAG@sha256:<digest>  # 2.4.1`. The definition is never
+  written, so every other reader keeps its value. The row is `pinned`, with
+  `resolved_anyway` in JSON (for example `["different-artifacts"]`) and the
+  human suffix `(resolved anyway: different-artifacts; $SVC_VERSION)`. A line
+  with another comment already on it is refused: `skipped (no safe place for
+  comment)`.
+- **Recorded tag.** The trailing `# <tag>` names the tag the digest belongs
+  to. When `TAG` is bumped, a later run re-pins the use and replaces the
+  comment with the new tag, with or without the table. It does so only when
+  the recorded tag still resolves to the pinned digest. Otherwise the moved-tag
+  guard decides, as for any pin.
+- **Notes at `-v`.** Each variable that was found but not resolved gets a
+  note, also with `--debug` or `verbosity = "verbose"`:
+  `pin-toolkit: note: .gitlab-ci.yml:4: $APP_VERSION not resolved ($APP_VERSION
+  is also used at .gitlab-ci.yml:30 (script))`. Default output does not change.
 - **Components.** `component: $CI_SERVER_FQDN/…` and `$CI_SERVER_HOST/…`, as an
   include item and as a root key, are pinned at the use site, with the same
   host check and credentials as a literal host. On gitlab.com (also in a
@@ -2587,6 +2608,49 @@ $ pin-toolkit
 pinned: 1, ok: 0, updated: 0, skipped: 0, unresolved: 1
 pin-toolkit: warning: .gitlab-ci.yml:2: tag moved: 3.20.1 was sha256:000000000000, now sha256:988c95f23779; re-pinned (moved-tags.image-exact = warn)
 ```
+
+### Resolve anyway
+
+Resolve anyway pins a variable's uses where they are written, not where the
+variable is defined. Every case is off until a repository's
+`.pin-toolkit.toml` turns it on. No environment variable and no flag sets
+it. The cases and the written form are in [CI variables](#ci-variables).
+
+```toml
+[pin.resolve-anyway]
+different-artifacts = false                  # case A
+different-artifacts-match = "SVC_VERSION"    # anchored: the whole name must match
+other-readers = false                       # case B
+other-readers-match = ""                     # empty: matches no name
+outside-run = false                         # case C
+outside-run-match = ""
+followed-definition = false                 # case D: parsed and shown, no effect yet
+followed-definition-match = ""
+unseen-include = false                      # case E: parsed and shown, no effect yet
+unseen-include-match = ""
+
+[moved-tags]
+rules = [
+  { match = '^docker\.io/library/', action = "quiet" },  # unanchored: a search in the reference
+]
+```
+
+- **`-match` is anchored.** It is a case-sensitive regex over a whole
+  variable name: `^(?:<regex>)$`. `TAG` does not match `IMAGE_TAG`. The
+  moved-tags `match` is different: an unanchored search over the full
+  reference, so it needs `^` and `$` to anchor itself.
+- **Keys.** Each case has a switch (`<case>`) and a regex (`<case>-match`),
+  ten keys in all. `true` turns a case on for every name. A regex turns it on
+  for the names it matches.
+- **Where.** Only the repository file sets these keys. A global config
+  does not. Group files do not set them yet.
+- **Left as is.** A bad regex exits `2` and names the key, not the pattern.
+  The tool cannot see a value that CI/CD settings, a trigger or a dotenv file
+  sets at run time, so a pin can keep an old digest. A case-B pin pulls the
+  pinned digest, not a new image pushed under the same tag.
+- **Accepted residual.** A hand-written `# <tag>` comment on such a pin can be
+  read as the recorded tag, so a later bump may re-pin from it without the
+  moved-tag guard.
 
 ### Components & includes
 
