@@ -122,7 +122,7 @@ fn tail_site<T>(p: &Project<T>, u: &Use<T>, c: &Composed) -> (Site, Option<DefId
 
 /// N3 (T37): ids are table indices in practice (O(1)); the scan keeps any
 /// other numbering correct.
-fn def_of<T>(p: &Project<T>, id: DefId) -> Option<&Definition> {
+pub(crate) fn def_of<T>(p: &Project<T>, id: DefId) -> Option<&Definition> {
     let direct = p.defs.get(id.0 as usize).filter(|d| d.id == id);
     direct.or_else(|| p.defs.iter().find(|d| d.id == id))
 }
