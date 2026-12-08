@@ -809,7 +809,7 @@ pub trait Plugin: PluginMeta {
     /// Policy for one group (called once per edit site), via `Ctx` only (D38). Called
     /// only when `project` returned `Some`; the default is
     /// `unresolved (internal: no project policy)`. rev. 4: receives the parsed value.
-    async fn resolve_use(&self, ctx: &Ctx, u: &Use<Self::Target>, p: &Self::Parsed) -> Plan;
+    async fn resolve_use(&self, ctx: &Ctx, u: &Use<Self::Target>, p: &Self::Parsed, d: &Decision, recorded: Option<&str>) -> Plan;
 }
 
 pub struct ProjectFile {
@@ -939,6 +939,8 @@ parses `.git` (a directory, or a `gitdir:` file followed through `commondir`) an
 discarded (VD24).
 
 **As built (V1d-1, D350–D353).** `parse_use(&self, u, text, env: &ProjectEnv)`: an include's host is `env.gitlab_primary`. `Plugin::artifact(&Parsed) -> Option<String>` is rule 1's identity; `None` compares the composed text. `ProjectEnv` lives in `pin_core::plugin` with `Default`; `gitlab_hosts` is a `Vec<String>` in config order (D339; this amends the `BTreeSet` above). `DynPlugin` and gitlab-ci's `resolve_use` come with V1d-2 (D353).
+
+**As built (V1d-2b, D389, D398, T22 M1).** `resolve_use(ctx, u, p, d, recorded)`: the pass decides once per use (`Decision`, D389) and passes the representative's decision. `recorded` is the representative's recorded tag (`Use::recorded_tag`, the version comment, D398 L3), so a variable-composed pinned component keeps the comment and moved-tag checks (T22 M1). When the representative's `Updated` edit crosses parts of a value, it is resolved again with `update.enabled = false` and pinned (row 50, D398 F2). `oci::plan_image` is the image sibling of `pin_inline_image` and shares `decide_image` (D389).
 
 ### 5.4 The project pass (replaces the per-file loop of `run`, spec §6.3)
 
@@ -1115,6 +1117,11 @@ texts.
 A write failure behaves as today: the file's rows are replaced by its error entry.
 
 **As built (V1d-1, D355, D360, D366, D368, D373).** Step 2 (claims): the claim join is by `(FileId, start)` and kind (D373). A use with no joined target fails with `no editable position: the value comes from an anchor or !reference` (class `policy`) and still blocks its definitions. Past the budget every `$` target is claimed and fails with `the project model exceeds its limit`; `Project.exceeded` is set (D373 amended T45 M-3). Step 3: a group is keyed by its tail leaf's site, its class is the strongest class of its uses (D360). Step 4a: `splice_end` refuses block scalars (D355; the rev. 7 L5 rule stands, rev. 6's freedom is superseded). `tail_check` runs once after the loop over the final `Defs` (D368).
+
+**As built (V1d-2b, D392–D403, D397–D400, D409).** `pass::plan` (`crates/pin-core/src/run/pass.rs`) runs the steps of this section in this order: the pre-scan (`prescan::env`, then `prescan::again`, which rebuilds the model once when a run file names a registry variable, D404); step 3 `decide::uses` (drop, parse, decide: D396); step 4 `decide::check` (share outcomes, then the leak guard); step 5 `resolve` (one `resolve_use` per group, the per-file targets under one semaphore, VD15, D395); step 6 `route::edits`; step 8 `merge::merge` and `merge::guard`; step 7 `post::check` on that guarded set, with the `merge::def_pins` callback (D399); steps 9–10 `rows::assemble` (D403). Step 4a (resolve anyway) is V1d-3. Two order differences from the numbering above: the post-check runs after the merge, because it must check what is written (D399), and routing runs before the merge.
+- *Exceeded (D397, D409).* A model past its unit budget or its occurrence step cap (`Project.exceeded`: `Budget` or `ScanCut`) resolves no group and writes no group edit. Its uses are `Err(OVER)` and get `skipped (<exceeded_reason>)` rows that name the cause: `the project model exceeds its limit (raise limits.project-units)` for `Budget`; `the project model exceeds its scan limit (raise limits.project-units)` for `ScanCut` (the occurrence step cap scales with the same setting). Per-file targets without `$` are unaffected. A post-check model that exceeds makes every edited group `unresolved (internal: <exceeded_reason>)`. Accepted (security review 2b, L2): a literal per-file pin that an alias reads stays in an exceeded project, as with `--no-variables`; README "Behaviour changes (V1d)" documents it.
+- *Touching and reserved sites (D400).* In the merge, a group splice and a per-file splice that overlap or touch give both `internal: overlapping edits`. A per-file finding at a group's edit site is dropped with its comment only when its token equals the group's token; at the edit site of a refused or failed group it is dropped, and the group's row names the refusal. A per-file target the per-file scan filtered out at a group's edit site reserves the site: the group writes nothing (`skipped (the reference is also used in …)`). A definition that an unpinned use reads is not pinned per file, and the pin's drop gets a `skipped` row (the Q1 drop). A group splice in a non-run file is `unresolved (internal: edit outside the run files)`. `run.rs` `overlaps` is unchanged.
+- *Post-check and routing (D398, D399).* Uses compare by what they resolve to: a use `Err` before and after is unchanged whatever its reason (F1); a use is checked against a group only when it is one of the group's uses (L1). A group whose update crosses parts of a value is pinned (row 50, F2). The recorded tag and the version comment are one rule, `edit::version_in` (L3).
 
 ### 5.5 Edit sites: where the pin goes
 
@@ -2068,6 +2075,8 @@ written. Changes:
 
 ---
 
+**As built (V1d-2b, D401–D403, D402, D409).** One group row per group, at its edit site in a run file, else at its first run use site; a skipped or refused group has no per-use rows. Every `Err` use in a run file gets one `skipped (<reason>)` row per distinct (use site, reason) (`rows::failed`, D401). `variable` is set only at definition edit sites, so a use-site group row has no `variable`, and its other run-file sites appear only in JSON `uses` (N1, optional, not changed). The human suffix (≤ 3 sites, `… +n more`, D402) and the `uses` texts are escaped; `Use.context`, `Definition.name` and `Occurrence.what` go through `share::clip`. The orphan note (D403) lists the pinned or updated definitions in orphan files. `resolved_anyway` is not built (V1d-3). Past the budget every row names its cause (D397, D409).
+
 ## 9. Configuration and CLI
 
 Every default below lives in the policy design's central defaults table (P §7, §9.5; *owner*,
@@ -2681,7 +2690,7 @@ and the default `allow` is the behaviour before the gate, so no milestone opens 
 |---|---|
 | §2 Goals/anti-goals | add VG1–VG6 and the anti-goals of §2 here |
 | §4 C1/C2 | `$VAR` → resolved per §6.8 (was `skipped (unparseable reference)`) |
-| §4 C3b/C4 | computed `CI_*` in include entries (§6.6). C3b's "`$CI_SERVER_FQDN`/`$CI_SERVER_HOST` host maps to the configured GitLab host" becomes "is computed as in VD23 (resolve-set entry matching the origin host, else an explicit primary, else unknown → skipped); the variable text is kept"; G1 itself handles literal hosts only and reports a `$`-host component as `skipped (templated host)` (G1's D73), which V1c replaces in both forms (§6.6) |
+| §4 C3b/C4 | computed `CI_*` in include entries (§6.6). C3b's "`$CI_SERVER_FQDN`/`$CI_SERVER_HOST` host maps to the configured GitLab host" becomes "is computed as in VD23 (resolve-set entry matching the origin host, else an explicit primary, else unknown → skipped); the variable text is kept"; G1 itself handles literal hosts only and reports a `$`-host component as `skipped (templated host)` (G1's D73), which V1c replaces in both forms (§6.6); V1d-2b (D409) replaces it through the model's entry uses in both forms, and the per-file text stays only where the pass does not run (off Unix, D393) |
 | §4 (new) | external `project`/`component` includes and downstream `trigger: project` pipelines are followed as read-only context (§6.1, §6.3); the reader rule (§5.6); the leak guard (VD47); (rev. 4) the file host (VD59), `check-upstream` (VD58), the report rule (VD62); `$CI_REGISTRY_IMAGE` from the derived own path (VD60); (rev. 6) resolve anyway and its use-site form (§5.9, VD64, VD65), local only by default with one switch per remote read (VD66, VD67), the not-resolved notes (VD68); (rev. 8) a repository's remote reads behind the personal gate and only to allowed hosts (VD71, P §9.10, §9.11), `$CI_REGISTRY_IMAGE` and `$CI_REGISTRY` from the global `registry` key (VD72) |
 | §6.2 | `pin_core::origin` (with `Failed`, `Class`, (rev. 4) `Skip`), `Plugin::{externals, project, parse_use, resolve_use, location}` with (rev. 4) the associated type `Parsed` (VD63), `ProjectFiles` (with `external`), `Want`, `External`, `ProjectEnv` (with `follow`, `sources`, `group_dirs`, (rev. 4) `check_upstream`, `registry_image`, (rev. 6) `api_includes`, `api_sources`, `api_downstream`, (rev. 8) `remote_read_hosts`; no env map), (rev. 6) `Failed.as_seen`, `Use::splice_end`, `pin_core::git::read_at` (`gix`); (rev. 4) `pin_core::registry_host` (P PD47) |
 | §6.3 | `run_project`: one pass per (project, plugin); follow phase; leak guard; one read per file per run, one write per run file |

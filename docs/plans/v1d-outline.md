@@ -12,7 +12,9 @@ Status: binding outline (main Q2, 2026-11-26). V1d-1 is planned in full in `docs
 
 Each part is mergeable alone: V1d-1 changes nothing visible; V1d-2 is complete without resolve anyway (the cases keep their V1d-2 rows); V1d-3 only adds opt-in behaviour and removes test-only code.
 
-## 2. V1d-2 — the pass and its output (≈ 40 tasks)
+## 2. V1d-2 — the pass and its output (≈ 40 tasks) — **done**
+
+Closed by V1d2b.T38 (Part A head `e76b3ff`, contained in `main` and `v1d2b`; Part B head `8f6bed6` on `v1d2b` at T37). The rows of §5 name the task that closed them ("V1d2a.Tn" = Part A, "V1d2b.Tn" = Part B; decisions D380–D409). Items 1–21 below are as built, with the step order and the amendments in V §5.4, §8 and the main spec §12 and §14.1 ("V1d-2 close-out").
 
 Lane 0: plan review (Opus); scaffold (`pin_core::run` pass module, toolkit `ProjectEnv` builder module); **snapshot inventory** task (below).
 
@@ -77,43 +79,43 @@ Acceptance: S55, S56, S58, S61 (a), (b), (d), (e), (f), S62, S66; rows 76–78, 
 | Carry-over (source) | Part |
 |---|---|
 | Legacy `run` + `run_routes.rs` deleted (V1a, D287) | V1d-3 |
-| VD15 concurrency per pass (V1a, D286) | V1d-2 |
-| `--no-variables` (V1a, D288) | V1d-2 |
-| Debug trace multiset (V1a, D289) | V1d-2 |
+| VD15 concurrency per pass (V1a, D286) | V1d-2: V1d2b.T3, T6 (D395) |
+| `--no-variables` (V1a, D288) | V1d-2: V1d2a.T13–T14; V1d2b.T29 (PT-C14) |
+| Debug trace multiset (V1a, D289) | V1d-2: V1d2b.T33 (D406) |
 | Group class from the uses' `class()` (V1a, D283) | V1d-1 (D360) |
-| Group rows merged in (line, column) order (V1a, D285) | V1d-2 |
+| Group rows merged in (line, column) order (V1a, D285) | V1d-2: V1d2b.T12 |
 | One file under two names (D291), cross-plugin rows (D292), S15 rule (D293) | V1d-2 (kept by the pass) |
-| FS `ProjectFiles` + contract tests (V1b) | V1d-1 (D357, D358; `file(id)`); V1d-2 builds it from the file table (§2 item 5) |
+| FS `ProjectFiles` + contract tests (V1b) | V1d-1 (D357, D358; `file(id)`); V1d-2 builds it from the file table (§2 item 5): V1d2b.T17, T21 (D357, D393) |
 | `Plugin::project` + `DynPlugin` (V1b) | V1d-1 (`Plugin`, D350); V1d-2 (`DynPlugin`, D353) |
 | Claiming, occurrences (V1b; D307–D309) | V1d-1 (D363–D366, D373) |
-| Rows (V1b) | V1d-2 |
+| Rows (V1b) | V1d-2: V1d2b.T12–T15 |
 | Skip pipelines without run files (V1b) | V1d-1 (D367) |
-| No dedup by `(at, context)` (V1b) | V1d-2 |
+| No dedup by `(at, context)` (V1b) | V1d-2: V1d2b.T13 |
 | Budget cut-off file unclaimed (V1b L7, D308) | V1d-1 (D373); V1d-2 run-time invariant |
 | Child root uses reading forwarded names skipped (VD19, row 44); queue entries carry names (M4) | V1d-1 (D365) |
 | Every whole-tree walk memoised + budget test (V1b §K R4) | V1d-1 (D366); V1d-2 for new pass walks |
 | Final L3 (`$` in `trigger:include` path) and L4 (rejected/missing trigger path) | V1d-1 (D371) |
 | Checkpoint N (`extends` on keywords, `[.a, null]`) | V1d-1 (D372) |
-| D300 no-match glob + owner round 9 switch | V1d-1 model (D348); V1d-2 keys `strict-resolution` (D349) |
-| Performance on very large configs (e2e timing) | V1d-2 |
-| `ProjectEnv` → `Facts` (D319) | V1d-1 (T35); V1d-2 builds `ProjectEnv` |
-| `names_registry_vars` → `own_registry_path` → `registry_image` (D320) | V1d-2 |
+| D300 no-match glob + owner round 9 switch | V1d-1 model (D348); V1d-2 keys `strict-resolution` (D349): V1d2a.T15–T16; V1d2b.T21b, T32a |
+| Performance on very large configs (e2e timing) | V1d-2: V1d2b.T34 (regression bound, D408; main §14.1) |
+| `ProjectEnv` → `Facts` (D319) | V1d-1 (T35); V1d-2 builds `ProjectEnv`: V1d2a.T1a, T25 (D391) |
+| `names_registry_vars` → `own_registry_path` → `registry_image` (D320) | V1d-2: V1d2b.T16 (D404) |
 | `Computed` from `predefined::computed` | V1d-1 (T35) |
 | `Inputs.image_paths` filled (D334) | V1d-1 (T35) |
-| G1 `skipped (templated host)` replaced by entry uses; V §16 C3b amended | V1d-2 |
+| G1 `skipped (templated host)` replaced by entry uses; V §16 C3b amended | V1d-2: V1d2b.T30 (S8), D409 |
 | Join by kind, one spelling (L9) | V1d-1 (D369) |
-| Pre-scan scope (L10) | V1d-2 |
-| Computed component host trust (N8) | V1d-2 |
+| Pre-scan scope (L10) | V1d-2: V1d2b.T16, T31 (D404) |
+| Computed component host trust (N8) | V1d-2: V1d2a.T20, T26 (D390) |
 | Newer predefined names run-time (N5 of V1c) | V1g |
 | `gitlab_hosts` config order (D339) | V1d-1 (D350) |
 | Frozen tails, row 34 | V1d-1 (T10) |
-| Row-36 text vs `NOT_VERBATIM` (L2) | V1d-2 |
+| Row-36 text vs `NOT_VERBATIM` (L2) | V1d-2: V1d2b.T7 (D398) |
 | Literal include entries through the model (L9) | stays per-file (D376) |
 | Typed plain `ref:` (final N5) | V1d-1 (D370) |
 | Duplicate keys, claim join (N6) | V1d-1 (D374) |
 | `tail_check` root order (T28 L3) | V1d-1 (D368) |
 | In-list anchors: two entry uses at one site | V1d-1 (D366 B1, T22a, T39a) |
-| M-O orphan feed (`Report.orphans`, `summary_orphan_note`) | V1d-1 producer (D375); V1d-2 wiring |
+| M-O orphan feed (`Report.orphans`, `summary_orphan_note`) | V1d-1 producer (D375); V1d-2 wiring: V1d2b.T15, T18b (D403) |
 | `project:` includes without `ref:`; following `project`/`component` (D301); downstream `CI_REGISTRY_IMAGE` | V1e-1 |
 | Conditional bindings shadowing a definition (plan review H2; VD17 × VD37) | V1d-1 (D377) |
 | `default:` / legacy top-level keys read in jobs (plan review H1) | V1d-1 (D363) |
@@ -124,17 +126,17 @@ Acceptance: S55, S56, S58, S61 (a), (b), (d), (e), (f), S62, S66; rows 76–78, 
 | `UseAt` lacks V §8's `"external": true` | V1e-1 (followed files) |
 | **T45 binding:** memory-honest budget units (final review M-2, D366 amended T45): weigh merge copies, long keys and parse nodes so every shape costs ≤ ≈ 55 B/unit and the cap stays ≤ 500 MB and ≲ 5 s; then raise `MAX_UNITS` so a 2 MB extends-heavy config fits with headroom (today ≈ 0.93 MB). The default only goes up after this. A configurable `[limits] project-units` key: global only, env and CLI per the K rules, bounds-checked, shown in `config show` (owner rule: sensible internals are configurable) | V1d-2 |
 | **T45 binding:** M5 aligned with git (final review L-2, orchestrator decision): an in-repo ignore file that is a link, FIFO, device or > 1 MiB is not read but treated as absent with `pin-toolkit: warning: <path>: ignore file not read (<reason>)`; no error, no exit 2, no directory skip; in `walk.rs` and `FsFiles` (own per-directory ignore matching instead of the `ignore` crate's file reads; with the shared builder row above). Amend D357's M5 text | V1d-2 |
-| N1 (T43): touching splices overlap: a literal per-file `image-paths` target on a definition and the definition group edit one scalar; the overlap rule treats same-span **and touching** splices; RED `image_paths_literal_def_one_edit` | V1d-2 (§2 item 9) |
-| N2 (T43): the VD30 suffix (`$NAME used at f:l…`) and `uses` pass through `term::escape` | V1d-2 (§2 item 12) |
-| M4 clip (T43): model fields `Use.context`, `Definition.name`, `Occurrence.what` are unclipped; every new V1d-2 text built from them uses `share::clip` | V1d-2 |
+| N1 (T43): touching splices overlap: a literal per-file `image-paths` target on a definition and the definition group edit one scalar; the overlap rule treats same-span **and touching** splices; RED `image_paths_literal_def_one_edit` | V1d-2 (§2 item 9): V1d2b.T11′ (D400) |
+| N2 (T43): the VD30 suffix (`$NAME used at f:l…`) and `uses` pass through `term::escape` | V1d-2 (§2 item 12): V1d2b.T14 (D402) |
+| M4 clip (T43): model fields `Use.context`, `Definition.name`, `Occurrence.what` are unclipped; every new V1d-2 text built from them uses `share::clip` | V1d-2: V1d2b.T13 (D402) |
 | N4 (T43): settings, CI/CD and dotenv variables outrank YAML definitions (spec-level limit) | V1d-2 close-out names it |
-| M2 residuals (T43; T30 M1): one file above ≈ 2.17 MB (cap / 9 bytes) refused (GitLab 2 MiB); `project()` runs twice in the pass (budget per run) | V1d-2 (with the units row) |
-| M5 residuals (T43): stat/open TOCTOU (needs a live local writer); a `.git` file whose `gitdir:` points at `info/exclude`; global excludes are the host's | V1d-2 (security review) |
+| M2 residuals (T43; T30 M1): one file above ≈ 2.17 MB (cap / 9 bytes) refused (GitLab 2 MiB); `project()` runs twice in the pass (budget per run) | V1d-2 (with the units row): V1d2a.T30 (D366, D387); one file above ≈ 2.17 MB is refused (main §14.1) |
+| M5 residuals (T43): stat/open TOCTOU (needs a live local writer); a `.git` file whose `gitdir:` points at `info/exclude`; global excludes are the host's | V1d-2 (security review): security review 2b, accepted (main §14.1) |
 | **T45 binding blocker (review R-3, pre-existing):** a conditional include that **adds** a binding (`over.yml`: `job: {variables: {TAG: "2.0"}}` over a global `TAG`) is not modelled: with the rule unmatched `job` reads the outer `TAG`, which another job pins (`lib:1.0@<app digest>`). Record added `variables:` keys and bind the name in the outer scope as an occurrence (`not overridden when <rel> does not match`); the same for an added job key that hides a `default:` value. RED `conditional_added_binding_blocks_outer`. V1d-2 must not enable the pass before it is green | V1d-2 |
 | **T45 binding (review R-4):** H-1's `Defs::at_site` sees only definitions registered so far; an alias read in an earlier pipeline of a definition a later pipeline registers is missed. Record site reads during the scan and resolve them in `close` (the D368 pattern). RED `alias_read_in_earlier_pipeline_blocks` | V1d-2 |
-| T45 review R-6: `fs_glob_refuses_unsafe_gitignore` asserts only empty `rels`; assert `incomplete` too (with the M5 row above) | V1d-2 |
-| T45 M-4 limit: the glob listing omits tracked-but-ignored files (`git add -f`) and honours the host's excludes; option: list through the git index | V1d-2 |
-| T45 H-1 residual PI: an alias of a **use** site read by another field (`b: {parallel: {matrix: [{IMG: [*i]}]}}` with `*i` = `a`'s image scalar) is no occurrence; the post-check or the overlap rule must refuse the edit | V1d-2 (§2 items 9–10) |
+| T45 review R-6: `fs_glob_refuses_unsafe_gitignore` asserts only empty `rels`; assert `incomplete` too (with the M5 row above) | V1d-2: V1d2a.T12 (D382); V1d2b.T25 (`adv_r6_unsafe_gitignore_glob`) |
+| T45 M-4 limit: the glob listing omits tracked-but-ignored files (`git add -f`) and honours the host's excludes; option: list through the git index | V1d-2: documented in README (V1d2b.T37); the git-index option stays open (main §14.1) |
+| T45 H-1 residual PI: an alias of a **use** site read by another field (`b: {parallel: {matrix: [{IMG: [*i]}]}}` with `*i` = `a`'s image scalar) is no occurrence; the post-check or the overlap rule must refuse the edit | V1d-2 (§2 items 9–10): V1d2b.T9a, T22 (PI) |
 
 ## 6. Decision ranges
 
