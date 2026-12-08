@@ -153,7 +153,8 @@ pub(crate) fn check<T>(
     let plan = |group: Group| {
         #[cfg(test)]
         steps::tick();
-        let outcomes = share::check(&scene, &reach, &group);
+        let tagged = share::check_cases(&scene, &reach, &group);
+        let (outcomes, cases): (Vec<_>, Vec<_>) = tagged.into_iter().unzip();
         let (row, rep) = match outcomes.first() {
             Some(first) => (Some(first.skip().clone()), None),
             None => leak_guard(&group, states),
@@ -162,6 +163,7 @@ pub(crate) fn check<T>(
             outcomes,
             row,
             rep,
+            cases,
             ..GroupPlan::new(group)
         }
     };
@@ -514,6 +516,31 @@ mod tests {
         );
         assert_eq!(Some(row), g.outcomes.first().map(Outcome::skip));
         assert_eq!(g.rep, None);
+    }
+
+    /// D413: step 4 keeps each outcome's case next to it (`cases[k]` is
+    /// the case of `outcomes[k]`): rule 1 is A, the context skip C.
+    #[test]
+    fn check_fills_cases() {
+        use crate::policy::anyway::AnywayCase::{DifferentArtifacts, OutsideRun};
+        let files = MemFiles::new()
+            .run("ci.yml", "a:\n  image: $IMG\nb:\n  image: $IMG\n")
+            .repo("ctx.yml", "variables:\n  IMG: reg/a:1\n");
+        let mut m = Model::over(&files);
+        let def_at = m.site("ctx.yml", "reg/a:1");
+        let lit = m.lit(&def_at);
+        let d = m.def("IMG", def_at, "global");
+        for k in 0..2 {
+            let at = m.site_nth("ci.yml", "$IMG", k);
+            m.use_ok("image", at, "job", vec![var(d, vec![lit.clone()])]);
+        }
+        let p = m.build();
+        let mut states = blank(&p);
+        states[1].seen.artifact = Some("reg/other".to_string());
+        let g = &check(&p, &states, &files)[0];
+        assert_eq!(g.cases, [Some(DifferentArtifacts), Some(OutsideRun)]);
+        let g = &check(&p, &blank(&p), &files)[0];
+        assert_eq!(g.cases, [Some(OutsideRun)]);
     }
 
     /// V §5.4 step 3: a computed tail has nothing to edit; a frozen

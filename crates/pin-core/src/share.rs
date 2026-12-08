@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use crate::origin::{
     Class, Composed, DefId, Definition, FileId, Leaf, Occurrence, Part, Project, Site, Use,
 };
+use crate::policy::anyway::AnywayCase;
 use crate::report::{ReasonClass, Skip};
 
 /// M4 (T43): the longest name (`$NAME`, a use's context) and the longest
@@ -269,22 +270,37 @@ impl Outcome {
 /// order: all-off alone; then the conflict (rule 1 or 4); the context
 /// skip; the mark; rule 2b; rule 2; the styles (VD35).
 pub fn check<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<Outcome> {
+    check_cases(s, r, g).into_iter().map(|(o, _)| o).collect()
+}
+
+/// [`check`] with each outcome's resolve-anyway case (V §5.9; D413): rule 1
+/// and the styles are A, rules 2b and 2 B, a definition outside the run C;
+/// every other outcome (rule 4, all-off, the mark, D378's site checks, a
+/// use site outside the run) is none.
+pub fn check_cases<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<(Outcome, Option<AnywayCase>)> {
+    use AnywayCase::{DifferentArtifacts as A, OtherReaders as B, OutsideRun as C};
     if let Some(off) = all_off(s, g) {
-        return vec![Outcome::Off(off)];
+        return vec![(Outcome::Off(off), None)];
     }
+    let case = |c| move |skip| (skip, c);
     // H1 (T43): the rules read every definition and every use at the site,
     // so the outcome does not depend on which use comes first.
     let ds = r.defs_at(g);
     let name = ds.first().copied();
     let mut out = Vec::new();
-    out.extend(conflict(s, r, g, &ds).map(Outcome::Conflict));
-    out.extend(context(s, g, name).map(Outcome::Context));
-    out.extend(g.mark.clone().map(Outcome::Marked));
-    let failed = rule2b(s, r, &ds).or_else(|| site_failed(s, r, g));
-    out.extend(failed.map(Outcome::Unresolvable));
-    let other = rule2(s, r, g, &ds).or_else(|| site_other(s, r, g));
-    out.extend(other.map(Outcome::AlsoUsed));
-    out.extend(name.and_then(|d| styles(s, g, d)).map(Outcome::Styles));
+    let conflict = conflict(s, r, g, &ds);
+    out.extend(conflict.map(|(skip, c)| (Outcome::Conflict(skip), c)));
+    let context = context(s, g, name).map(case(name.map(|_| C)));
+    out.extend(context.map(|(skip, c)| (Outcome::Context(skip), c)));
+    out.extend(g.mark.clone().map(|skip| (Outcome::Marked(skip), None)));
+    let failed = rule2b(s, r, &ds).map(case(Some(B)));
+    let failed = failed.or_else(|| site_failed(s, r, g).map(case(None)));
+    out.extend(failed.map(|(skip, c)| (Outcome::Unresolvable(skip), c)));
+    let other = rule2(s, r, g, &ds).map(case(Some(B)));
+    let other = other.or_else(|| site_other(s, r, g).map(case(None)));
+    out.extend(other.map(|(skip, c)| (Outcome::AlsoUsed(skip), c)));
+    let styles = name.and_then(|d| styles(s, g, d));
+    out.extend(styles.map(|skip| (Outcome::Styles(skip), Some(A))));
     out
 }
 
@@ -334,11 +350,17 @@ fn site_other<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Option<Skip> {
     })
 }
 
-/// Rule 1 for a group on a definition, rule 4 for a use-site group.
-fn conflict<T>(s: &Scene<T>, r: &Reach, g: &Group, ds: &[DefId]) -> Option<Skip> {
+/// Rule 1 for a group on a definition (case A), rule 4 for a use-site
+/// group (no case).
+fn conflict<T>(
+    s: &Scene<T>,
+    r: &Reach,
+    g: &Group,
+    ds: &[DefId],
+) -> Option<(Skip, Option<AnywayCase>)> {
     match ds.first() {
-        Some(&d) => rule1(s, r, g, ds, d),
-        None => rule4(s, g),
+        Some(&d) => rule1(s, r, g, ds, d).map(|skip| (skip, Some(AnywayCase::DifferentArtifacts))),
+        None => rule4(s, g).map(|skip| (skip, None)),
     }
 }
 
@@ -856,17 +878,26 @@ mod tests {
         FILES[f.0 as usize].to_string()
     }
 
-    /// The outcome texts of every group, in group order.
-    fn outcome_texts(f: &Fx) -> Vec<String> {
-        let scene = Scene {
+    fn scene(f: &Fx) -> Scene<'_, ()> {
+        Scene {
             project: &f.p,
             seen: &f.seen,
             in_run: &in_run,
             display: &display,
-        };
+        }
+    }
+
+    /// The outcome texts of every group, in group order. Every fixture also
+    /// checks that `check` is the projection of `check_cases` (D413).
+    fn outcome_texts(f: &Fx) -> Vec<String> {
+        let scene = scene(f);
         let r = Reach::new(&f.p);
-        groups(&f.p, &f.seen)
-            .iter()
+        let gs = groups(&f.p, &f.seen);
+        for g in &gs {
+            let tagged = check_cases(&scene, &r, g).into_iter().map(|(o, _)| o);
+            assert_eq!(check(&scene, &r, g), tagged.collect::<Vec<_>>());
+        }
+        gs.iter()
             .flat_map(|g| check(&scene, &r, g))
             .map(|o| o.skip().text.to_string())
             .collect()
@@ -1495,6 +1526,120 @@ mod tests {
                 "$TAG is pinned in different styles by its uses: digest (.gitlab-ci.yml:11), tag (.gitlab-ci.yml:21)"
             ]
         );
+    }
+
+    type Tags = Vec<(&'static str, Option<AnywayCase>)>;
+
+    /// The outcome kinds of every group with their cases, in group order.
+    fn tags(f: &Fx) -> Tags {
+        let scene = scene(f);
+        let r = Reach::new(&f.p);
+        let kind = |o: &Outcome| match o {
+            Outcome::Off(_) => "off",
+            Outcome::Conflict(_) => "conflict",
+            Outcome::Context(_) => "context",
+            Outcome::Marked(_) => "marked",
+            Outcome::Unresolvable(_) => "unresolvable",
+            Outcome::AlsoUsed(_) => "also-used",
+            Outcome::Styles(_) => "styles",
+        };
+        groups(&f.p, &f.seen)
+            .iter()
+            .flat_map(|g| check_cases(&scene, &r, g))
+            .map(|(o, c)| (kind(&o), c))
+            .collect()
+    }
+
+    /// One fixture per row of D413's tagging list: its name, the project
+    /// and the expected `(outcome, case)` list.
+    fn tagging_fixtures() -> Vec<(&'static str, Fx, Tags)> {
+        use AnywayCase::{DifferentArtifacts as A, OtherReaders as B, OutsideRun as C};
+        let mut out: Vec<(&'static str, Fx, Tags)> = Vec::new();
+        let (mut f, d) = tag_fx();
+        let a = tag_use(&mut f, d, 10, "reg/app:");
+        let b = tag_use(&mut f, d, 20, "reg/worker:");
+        f.seen[a].artifact = Some("reg/app:1.0".to_string());
+        f.seen[b].artifact = Some("reg/worker:1.0".to_string());
+        out.push(("rule 1", f, vec![("conflict", Some(A))]));
+        let (mut f, d) = tag_fx();
+        let a = tag_use(&mut f, d, 10, "app:");
+        let b = tag_use(&mut f, d, 20, "app:");
+        f.seen[a].style = Some("digest".to_string());
+        f.seen[b].style = Some("tag".to_string());
+        out.push(("styles", f, vec![("styles", Some(A))]));
+        let (mut f, d) = ctx_tag();
+        ctx_use(&mut f, d, 10, "reg/app:", "reg/app:1");
+        out.push(("context, defined", f, vec![("context", Some(C))]));
+        let (mut f, d) = tag_fx();
+        tag_use(&mut f, d, 10, "reg/app:");
+        f.failed(0, 20, 4, &[d]);
+        out.push(("rule 2b", f, vec![("unresolvable", Some(B))]));
+        let (mut f, d) = tag_fx();
+        tag_use(&mut f, d, 10, "app:");
+        occ(&mut f, d, 0, 3, "pushed by script:");
+        out.push(("rule 2", f, vec![("also-used", Some(B))]));
+        let (mut f, d) = tag_fx();
+        tag_use(&mut f, d, 10, "app:");
+        let b = tag_use(&mut f, d, 20, "lib:");
+        f.seen[b].off = Some(OFF.to_string());
+        out.push(("rule 2, off use", f, vec![("also-used", Some(B))]));
+        let (mut f, d) = tag_fx();
+        tag_use(&mut f, d, 10, "app:");
+        f.p.occurrences.push(Occurrence {
+            def: DefId(d),
+            at: site(0, 3, 4),
+            what: "forwarded to downstream project g/down".to_string(),
+            opaque: true,
+        });
+        out.push(("rule 2, downstream", f, vec![("also-used", Some(B))]));
+        let mut f = Fx::default();
+        job_use(&mut f, "ra", "job a");
+        job_use(&mut f, "rb", "job b");
+        out.push(("rule 4", f, vec![("conflict", None)]));
+        let (mut f, d) = tag_fx();
+        for line in [10, 20] {
+            let i = tag_use(&mut f, d, line, "app:");
+            f.seen[i].off = Some(OFF.to_string());
+        }
+        out.push(("all off", f, vec![("off", None)]));
+        let (mut f, d) = tag_fx();
+        let frozen = Skip::new(ReasonClass::Frozen, "frozen");
+        f.p.defs[d as usize].frozen = Some(frozen);
+        tag_use(&mut f, d, 10, "app:");
+        out.push(("mark", f, vec![("marked", None)]));
+        let mut f = Fx::default();
+        job_use(&mut f, "r1", "job a");
+        f.failed(0, 30, 4, &[]);
+        out.push(("site failed", f, vec![("unresolvable", None)]));
+        let mut f = Fx::default();
+        job_use(&mut f, "r1", "job a");
+        let b = job_use(&mut f, "r1", "job b");
+        f.seen[b].dropped = Some("ignored".to_string());
+        out.push(("site other", f, vec![("also-used", None)]));
+        let mut f = Fx::default();
+        f.use_(2, 10, 4, vec![lit(2, 10, 4, "reg/app:1")]);
+        out.push(("context, no definition", f, vec![("context", None)]));
+        out
+    }
+
+    /// D413 (V §5.9 table): rule 1 and styles are case A, rules 2 and 2b
+    /// case B, a definition outside the run case C; rule 4, all-off, a mark,
+    /// D378's site checks and a use site outside the run are no case.
+    #[test]
+    fn check_cases_tags_rules() {
+        for (name, f, want) in tagging_fixtures() {
+            assert_eq!(tags(&f), want, "{name}");
+        }
+    }
+
+    /// Guard (D413): `check` is the projection of `check_cases` (also
+    /// asserted by `outcome_texts` for every fixture above).
+    #[test]
+    fn check_is_projection_of_check_cases() {
+        for (name, f, _) in tagging_fixtures() {
+            let texts = outcome_texts(&f);
+            assert_eq!(texts.len(), tags(&f).len(), "{name}");
+        }
     }
 
     #[test]
