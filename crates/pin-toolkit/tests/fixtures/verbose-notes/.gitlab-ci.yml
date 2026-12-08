@@ -1,6 +1,3 @@
-include:
-  - project: teama/shared-ci
-    file: ci/unread.yml
 variables:
   GO_IMAGE: registry.example.com/teamc-docker-virtual/golang:1.26
   APP_VERSION: "1.2.0"
@@ -21,8 +18,6 @@ release:
   image: registry.example.com/teama-docker-dev-local/app:$TAG
 pushed:
   image: reg/x:$CI_COMMIT_TAG
-remote:
-  image: $REG/app:$T
 push:
   script:
     - docker push registry.example.com/teama-docker-dev-local/app:$APP_VERSION-$CI_COMMIT_TAG

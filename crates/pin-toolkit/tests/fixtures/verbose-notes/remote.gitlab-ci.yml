@@ -1,0 +1,7 @@
+# A second pipeline (an orphan root, V §6.1): its project include is not
+# read, so only its own variable uses are skipped (VD5, row 82).
+include:
+  - project: teama/shared-ci
+    file: ci/unread.yml
+remote:
+  image: $REG/app:$T

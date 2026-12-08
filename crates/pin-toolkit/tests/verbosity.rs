@@ -948,9 +948,13 @@ async fn debug_overrides_quiet() {
     std::fs::remove_dir_all(xdg).unwrap();
 }
 
-/// The `verbose-notes` fixture (S66, row 86): the run file and the include
-/// it does not follow (`ci/unread.yml`, read by no run here).
+/// The `verbose-notes` fixture (S66, row 86): the run file, a second
+/// pipeline (`remote.gitlab-ci.yml`, an orphan root) with the include it
+/// does not follow, and that include's file (`ci/unread.yml`, read by no
+/// run here). The unread include is not in `.gitlab-ci.yml`'s pipeline, so
+/// VD5 (row 82) skips only `$REG/app:$T`.
 const VERBOSE_CI: &str = include_str!("fixtures/verbose-notes/.gitlab-ci.yml");
+const VERBOSE_REMOTE: &str = include_str!("fixtures/verbose-notes/remote.gitlab-ci.yml");
 const VERBOSE_UNREAD: &str = include_str!("fixtures/verbose-notes/ci/unread.yml");
 
 /// The A3 note lines of `stderr` (VD68: `pin-toolkit: note: <file>:<line>:
@@ -965,37 +969,72 @@ fn notes_of(stderr: &str) -> Vec<String> {
 
 /// S66 (row 86, VD68; D422): at `-v`, `--debug` and `verbosity = "verbose"`
 /// (global file) every variable found but not resolved gets one note per
-/// (site, name, reason) with its reason; the default stderr has none; the
-/// global level equals `-v`; stdout and JSON equal across levels.
+/// (site, name, reason) with its reason; `GO_IMAGE` is pinned and gets
+/// none; the default stderr has none; the global level equals `-v`; stdout
+/// and JSON equal across levels.
 #[tokio::test]
 async fn s66_row86_verbose_notes() {
+    let f = start_fakes().await;
     let g = group("verbosity-s66");
     write(&g, ".gitlab-ci.yml", VERBOSE_CI);
+    write(&g, "remote.gitlab-ci.yml", VERBOSE_REMOTE);
     write(&g, "ci/unread.yml", VERBOSE_UNREAD);
     let argv = ["pin-toolkit", "--dry-run"];
-    let dflt = run_group(&g, &argv, &[], |_| {}).await;
+    let dflt = run_group(&g, &argv, &[], example_tune(&f)).await;
     assert!(notes_of(&dflt.stderr).is_empty(), "{}", dflt.stderr);
-    let verbose = run_group(&g, &[&argv[..], &["-v"]].concat(), &[], |_| {}).await;
-    let debug = run_group(&g, &[&argv[..], &["--debug"]].concat(), &[], |_| {}).await;
+    let go = ".gitlab-ci.yml:2  gitlab-ci:image  pinned  ";
+    let pinned = dflt.stdout.lines().any(|l| l.starts_with(go));
+    assert!(pinned, "GO_IMAGE pinned: {}", dflt.stdout);
+    let verbose = run_group(&g, &[&argv[..], &["-v"]].concat(), &[], example_tune(&f)).await;
+    let debug = run_group(
+        &g,
+        &[&argv[..], &["--debug"]].concat(),
+        &[],
+        example_tune(&f),
+    )
+    .await;
     let notes = notes_of(&verbose.stderr);
-    let reason = "include teama/shared-ci:ci/unread.yml is not followed in this version";
+    let include = "include teama/shared-ci:ci/unread.yml is not followed in this version";
+    let artifacts = "$TAG is used for different artifacts: \
+                     registry.example.com/teama-docker-dev-local/tools:$TAG (.gitlab-ci.yml:10), \
+                     registry.example.com/teama-docker-dev-local/app:$TAG (.gitlab-ci.yml:18)";
+    let undefined = "$DEV_MODEL_VERSION_IMAGE is not defined in the CI files \
+                     (a settings, group, instance or run-time variable)";
     let want = [
-        (5, "GO_IMAGE"),
-        (6, "APP_VERSION"),
-        (7, "TAG"),
-        (9, "DEV_MODEL_VERSION_IMAGE"),
-        (23, "CI_COMMIT_TAG"),
-        (25, "REG"),
-        (25, "T"),
+        (
+            ".gitlab-ci.yml:3",
+            "APP_VERSION",
+            "$APP_VERSION is also used at .gitlab-ci.yml:8 (script)",
+        ),
+        (".gitlab-ci.yml:4", "TAG", artifacts),
+        (".gitlab-ci.yml:6", "DEV_MODEL_VERSION_IMAGE", undefined),
+        (
+            ".gitlab-ci.yml:20",
+            "CI_COMMIT_TAG",
+            "$CI_COMMIT_TAG is set at run time",
+        ),
+        ("remote.gitlab-ci.yml:7", "REG", include),
+        ("remote.gitlab-ci.yml:7", "T", include),
     ]
-    .map(|(line, name)| {
-        format!("pin-toolkit: note: .gitlab-ci.yml:{line}: ${name} not resolved ({reason})")
-    });
+    .map(|(at, name, reason)| format!("pin-toolkit: note: {at}: ${name} not resolved ({reason})"));
     assert_eq!(notes, want, "{}", verbose.stderr);
+    assert!(!verbose.stderr.contains("$GO_IMAGE"), "{}", verbose.stderr);
     assert_eq!(notes_of(&debug.stderr), want);
     assert_eq!(verbose.stdout, dflt.stdout);
-    let json = run_group(&g, &[&argv[..], &["--json"]].concat(), &[], |_| {}).await;
-    let json_v = run_group(&g, &[&argv[..], &["--json", "-v"]].concat(), &[], |_| {}).await;
+    let json = run_group(
+        &g,
+        &[&argv[..], &["--json"]].concat(),
+        &[],
+        example_tune(&f),
+    )
+    .await;
+    let json_v = run_group(
+        &g,
+        &[&argv[..], &["--json", "-v"]].concat(),
+        &[],
+        example_tune(&f),
+    )
+    .await;
     assert_eq!(json.stdout, json_v.stdout);
 
     let xdg = repo("verbosity-s66-xdg");
@@ -1005,7 +1044,7 @@ async fn s66_row86_verbose_notes() {
         "version = 1\nverbosity = \"verbose\"\n",
     );
     let vars = [("XDG_CONFIG_HOME", xdg.to_str().unwrap())];
-    let global = run_group(&g, &argv, &vars, |_| {}).await;
+    let global = run_group(&g, &argv, &vars, example_tune(&f)).await;
     assert_eq!(no_summary(&global.stderr), no_summary(&verbose.stderr));
     std::fs::remove_dir_all(g).unwrap();
     std::fs::remove_dir_all(xdg).unwrap();
