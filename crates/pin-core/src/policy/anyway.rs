@@ -2,6 +2,8 @@
 //! variable's uses at their use sites, per case for every name (`<key>`) or
 //! for the names an anchored regex matches (`<key>-match`). Pure data.
 
+use crate::moved::regex_reason;
+
 /// The resolve-anyway cases (V §5.9), in the table's order A–E.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AnywayCase {
@@ -59,7 +61,7 @@ impl AnywaySettings {
                 "" => None,
                 re => Some(
                     regex::Regex::new(&format!("^(?:{re})$"))
-                        .map_err(|_| (AnywayCase::ALL[i], "invalid regex".to_string()))?,
+                        .map_err(|e| (AnywayCase::ALL[i], regex_reason(&e)))?,
                 ),
             };
             cases[i] = Anyway { all, matching };
@@ -134,6 +136,15 @@ mod tests {
         let mut spec = [(false, ""); 5];
         spec[AnywayCase::FollowedDefinition as usize] = (false, "(");
         let e = AnywaySettings::new(spec).unwrap_err();
-        assert_eq!(e, (AnywayCase::FollowedDefinition, "invalid regex".into()));
+        assert_eq!(e.0, AnywayCase::FollowedDefinition);
+    }
+
+    #[test]
+    fn anyway_invalid_regex_names_case() {
+        let mut spec = [(false, ""); 5];
+        spec[AnywayCase::OtherReaders as usize] = (false, "((");
+        let e = AnywaySettings::new(spec).unwrap_err();
+        assert_eq!(e, (AnywayCase::OtherReaders, "unclosed group".into()));
+        assert!(!e.1.contains("(("), "{e:?}");
     }
 }

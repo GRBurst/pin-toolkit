@@ -138,7 +138,7 @@ pub enum Verdict {
 /// non-empty line without `error: ` — a syntax error ends in
 /// `error: unclosed group` below the pattern and a caret; the size limit is
 /// one line.
-fn regex_reason(e: &regex::Error) -> String {
+pub(crate) fn regex_reason(e: &regex::Error) -> String {
     let text = e.to_string();
     let last = text
         .lines()
