@@ -178,7 +178,7 @@ impl Plugin for GitlabCi {
     }
 
     /// The plan of one use under the decision the pass took for its group
-    /// (D389): images through [`plan_image`]; components and includes
+    /// (D389): images through [`plan_image`](pin_core::oci::plan_image); components and includes
     /// follow (V1d2a.T20, T21).
     async fn resolve_use(
         &self,
