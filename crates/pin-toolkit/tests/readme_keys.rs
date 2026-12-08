@@ -538,3 +538,31 @@ fn readme_behaviour_v1d_mentions_resolve_anyway() {
         }
     }
 }
+
+/// T45c (final review 3 L2; D431, D437–D440): the V1d entry documents the
+/// stale-pin row, its exit code, that it needs no table, and its reasons;
+/// the skip lists name it beside the reasons it carries.
+#[test]
+fn readme_documents_stale_pin_row() {
+    let text = readme();
+    let entry = v1d_entry(&text);
+    for name in [
+        "unresolved (stale pin sha256:<12 hex> kept: <reason>)",
+        "exit `1`",
+        "without `[pin.resolve-anyway]`",
+        "one comment on this line for tags",
+        "put the images on separate lines",
+        "in a context file",
+        "edit site has escapes",
+        "tag moved",
+    ] {
+        assert!(entry.contains(name), "the V1d entry does not name {name}");
+    }
+    for heading in ["#### What gets skipped", "#### Why a reference is skipped"] {
+        let sec = section(&text, heading);
+        assert!(
+            sec.contains("stale pin"),
+            "`{heading}` does not name the stale pin"
+        );
+    }
+}

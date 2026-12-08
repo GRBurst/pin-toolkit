@@ -975,7 +975,23 @@ texts and limits are in [CI variables](#ci-variables); the changes are:
   to. When `TAG` is bumped, a later run re-pins the use and replaces the
   comment with the new tag, with or without the table. It does so only when
   the recorded tag still resolves to the pinned digest. Otherwise the moved-tag
-  guard decides, as for any pin.
+  guard decides, as for any pin. A pin it cannot rewrite gets the stale-pin
+  row below.
+- **Stale pins.** A held pin whose recorded tag has moved on (the variable
+  now composes another tag) but that the tool cannot rewrite is never kept
+  silently. Its row is `unresolved (stale pin sha256:<12 hex> kept: <reason>)`,
+  with exit `1`, and `--check` exits `1` as well.
+  The row also appears without `[pin.resolve-anyway]`. The reasons are
+  `one comment on this line for tags 3.12 and 3.13;
+  put the images on separate lines` (one `# <tag>` comment ends a line whose
+  images now compose different tags, so nothing on the line is written),
+  `in a context file` (the use sits in a file the run reads but does not
+  write, such as an included template outside the run) and
+  `edit site has escapes` (a quoted token with a `\` escape). Any other
+  refusal of the edit is named the same way, for example
+  `no safe place for comment`. When the moved-tag guard blocks such a pin
+  (`moved-tags … = "block"`), the row is the guard's own
+  `unresolved (tag moved: …)`, the row the same pin gets in a run file.
 - **Notes at `-v`.** Each variable that was found but not resolved gets a
   note, also with `--debug` or `verbosity = "verbose"`:
   `pin-toolkit: note: .gitlab-ci.yml:4: $APP_VERSION not resolved ($APP_VERSION
@@ -2800,6 +2816,11 @@ Skipped targets are left untouched and keep the exit code `0`:
   same flow mapping (a flow include whose `file:` value continues on the
   next line): nothing is written for it,
   `skipped (no safe place for comment)`.
+- **stale pins** — when a refused edit (`edit site has escapes`,
+  `no safe place for comment`, a use in a context file) would have replaced a
+  held digest whose recorded tag moved on, the row is not a skip but
+  `unresolved (stale pin sha256:<12 hex> kept: <reason>)`, exit `1`; see
+  Behaviour changes (V1d) above.
 - **release age** — see [Release age guard](#release-age-guard).
 
 On a flow line with several includes where only some are pinned, the
@@ -3028,6 +3049,7 @@ common reasons:
 | `$NAME comes from parallel:matrix`, `$NAME is set by rules:variables (f:l)`, `$NAME has expand: false and contains $` | a value that differs per run |
 | `$NAME is overridden by a conditionally included file (<f>)`, `$NAME is not overridden when <f> does not match`, `$NAME has options: (the value must stay one of them)` | a definition the tool must not edit, or one a conditional include may change (`frozen`, `policy`) |
 | `the reference ends in $NAME (computed; nothing to edit)`, `edit site has escapes`, `no safe place for comment` | the pin has no place to go |
+| `unresolved (stale pin sha256:<12 hex> kept: <reason>)` | a held pin whose recorded tag moved on cannot be rewritten, for `<reason>`: `one comment on this line for tags 3.12 and 3.13; put the images on separate lines`, `in a context file`, `edit site has escapes`, `no safe place for comment`; exit `1`, also without `[pin.resolve-anyway]` |
 | `no editable position: the value comes from an anchor or !reference` | the scalar is not written at the use |
 | `include <label> is not followed in this version`, `include <label> cannot be followed (<why>)` | the pipeline is incomplete, see Includes below (class `follow`) |
 | `the project model exceeds its limit (raise limits.project-units)` | see Limits |
