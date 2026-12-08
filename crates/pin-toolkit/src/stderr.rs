@@ -5,6 +5,7 @@
 use pin_core::diag::{Diagnostic, Diagnostics, Level, Severity, WarnClass, line, summary_block};
 use pin_core::report::{Notice, Report};
 use pin_core::run::TrustLine;
+use pin_core::term::escape;
 
 use crate::cli::Cli;
 
@@ -36,6 +37,16 @@ pub fn moved(report: &Report, diag: &Diagnostics) {
             Notice::Quiet => diag.note(file, line, reason.clone()),
             Notice::Plain => {}
         }
+    }
+}
+
+/// VD68 (PT-V13): one note `<file>:<line>: $NAME not resolved (<reason>)`
+/// per variable note of the run, the name escaped, the reason the use's
+/// row reason verbatim; notes show at `verbose` and above only.
+pub fn var_notes(report: &Report, diag: &Diagnostics) {
+    for n in &report.var_notes {
+        let text = format!("${} not resolved ({})", escape(&n.name), n.reason);
+        diag.note(Some(n.file.clone()), Some(n.line), text);
     }
 }
 

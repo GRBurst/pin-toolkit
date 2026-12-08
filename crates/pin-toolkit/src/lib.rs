@@ -495,6 +495,7 @@ async fn run_mode(
     report.projects = Some(projects::reports(&projects, reported));
     // D237: every diagnostic is pushed before the output is rendered.
     stderr::moved(&report, diag);
+    stderr::var_notes(&report, diag);
     // The run's one settle (D221, D237): the JSON `warnings` and the stderr
     // tail come from this one vector, whatever the level (P §10.4).
     let settled = settle(diag.take());

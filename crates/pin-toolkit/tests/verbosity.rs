@@ -123,7 +123,9 @@ async fn verbose_notes() {
     write(&g, ".pin-toolkit.toml", "version = 1\n");
     write(&g, "sub/.gitlab-ci.yml", "image: $X\n");
     let want = "pin-toolkit: note: project .: group none; repo .pin-toolkit.toml\n\
-                pin-toolkit: note: project sub: group none; repo none\n";
+                pin-toolkit: note: project sub: group none; repo none\n\
+                pin-toolkit: note: sub/.gitlab-ci.yml:1: $X not resolved ($X is not defined in \
+                the CI files (a settings, group, instance or run-time variable))\n";
     let argv = ["pin-toolkit", "--dry-run"];
     let out = run_group(&g, &argv, &[], |_| {}).await;
     assert_eq!(
@@ -148,6 +150,65 @@ async fn verbose_notes() {
     let stderr = no_summary(&out.stderr);
     assert_eq!((out.code, stderr.as_str()), (0, want), "global verbose");
     std::fs::remove_dir_all(g).unwrap();
+    std::fs::remove_dir_all(xdg).unwrap();
+}
+
+/// The lines of `stderr` that note a variable (VD68), in order, whatever
+/// their label.
+fn var_note_lines(stderr: &str) -> Vec<&str> {
+    let notes = stderr.lines().filter(|l| l.contains(" not resolved ("));
+    notes.collect()
+}
+
+/// T25 (VD68, PT-V13, row 86): one note `<file>:<line>: $NAME not
+/// resolved (<reason>)` per site and name, sorted, at `-v`, `--debug` and
+/// `verbosity = "verbose"` only; the default and quiet stderr hold none,
+/// and the JSON stdout is equal at every level.
+#[tokio::test]
+async fn variable_notes_at_verbose() {
+    let root = repo("verbosity-var-notes");
+    let ci = "b:\n  image: $B\na:\n  image: $A\nc:\n  image: $A\n";
+    write(&root, ".gitlab-ci.yml", ci);
+    let xdg = repo("verbosity-var-notes-xdg");
+    let global = "version = 1\nverbosity = \"verbose\"\n";
+    write(&xdg, "pin-toolkit/config.toml", global);
+    let verbose = [("XDG_CONFIG_HOME", xdg.to_str().unwrap())];
+    let note = |line: usize, name: &str| {
+        format!(
+            "pin-toolkit: note: .gitlab-ci.yml:{line}: ${name} not resolved (${name} is not \
+             defined in the CI files (a settings, group, instance or run-time variable))"
+        )
+    };
+    let want = [note(2, "B"), note(4, "A")];
+    // (flags, the global `verbosity = "verbose"`, noted)
+    let levels: [(&[&str], bool, bool); 5] = [
+        (&[], false, false),
+        (&["-q"], false, false),
+        (&["-v"], false, true),
+        (&["--debug"], false, true),
+        (&[], true, true),
+    ];
+    let mut json = Vec::new();
+    for (flags, global, noted) in levels {
+        let vars: &[(&str, &str)] = if global { &verbose } else { &[] };
+        let notes: &[String] = if noted { &want } else { &[] };
+        let argv: Vec<&str> = ["pin-toolkit", "--dry-run"]
+            .iter()
+            .chain(flags)
+            .copied()
+            .collect();
+        let out = run_group(&root, &argv, vars, |_| {}).await;
+        assert_eq!(
+            var_note_lines(&out.stderr),
+            notes,
+            "{flags:?}: {}",
+            out.stderr
+        );
+        let argv: Vec<&str> = argv.into_iter().chain(["--json"]).collect();
+        json.push(run_group(&root, &argv, vars, |_| {}).await.stdout);
+    }
+    assert!(json.windows(2).all(|w| w[0] == w[1]), "{json:?}");
+    std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(xdg).unwrap();
 }
 
