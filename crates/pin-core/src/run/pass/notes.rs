@@ -1,15 +1,13 @@
 //! The A3 notes (VD68, row 86; D422): the variables a use reads that were
 //! not resolved because the use was not looked up. Lane N (T19, T20).
 
-#![cfg_attr(not(test), allow(dead_code))] // build-up: V1d3.T19
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::origin::{DefId, Definition, Part, Project, Site};
 use crate::plugin::{Plugin, ProjectFiles};
-use crate::report::VarNote;
+use crate::report::{Skip, VarNote};
 
-use super::{GroupPlan, UseState};
+use super::{GroupPlan, UseState, exceeded_reason};
 
 /// What the walk learnt per definition (§F.7, D422): a definition read by
 /// many uses is walked once.
@@ -120,15 +118,90 @@ pub(crate) fn read<P: Plugin>(
     out.into_iter().collect()
 }
 
-/// One note per (site, name, reason), sorted (C5, §F.7).
+/// The notes of the run (VD68, A3; §F.7): for every run-file use that was
+/// not looked up (no group representative covers it), each name it reads
+/// that is not resolved. A name read through a definition in a run file
+/// is noted at that definition; any other name at the first use (project
+/// order) that reads it. One note per (site, name, reason), sorted (C5).
 pub(crate) fn notes<P: Plugin>(
-    _p: &P,
-    _project: &Project<P::Target>,
-    _states: &[UseState],
-    _groups: &[GroupPlan],
-    _files: &dyn ProjectFiles,
+    p: &P,
+    project: &Project<P::Target>,
+    states: &[UseState],
+    groups: &[GroupPlan],
+    files: &dyn ProjectFiles,
 ) -> Vec<VarNote> {
-    Vec::new()
+    let n = project.uses.len();
+    let mut looked = vec![false; n];
+    let mut row: Vec<Option<&Skip>> = vec![None; n];
+    for g in groups {
+        for &u in &g.group.uses {
+            looked[u] |= g.rep.is_some();
+            if !g.dissolved && row[u].is_none() {
+                row[u] = g.row.as_ref();
+            }
+        }
+    }
+    let mut memo = Memo::default();
+    let mut first: BTreeSet<(String, Option<DefId>)> = BTreeSet::new();
+    let mut out: BTreeSet<VarNote> = BTreeSet::new();
+    for u in 0..n {
+        #[cfg(test)]
+        super::steps::tick();
+        let at = &project.uses[u].at;
+        let in_run = files.file(at.file).is_some_and(|f| f.in_run);
+        if !in_run || looked[u] {
+            continue;
+        }
+        let state = states.get(u);
+        let reason = match (&project.uses[u].value, project.exceeded) {
+            (Err(_), Some(c)) => Some(exceeded_reason(c).to_string()),
+            (Err(f), None) => Some(f.reason.text.to_string()),
+            (Ok(_), _) => state
+                .and_then(|s| s.parse_err.as_ref())
+                .or(row[u])
+                .map(|r| r.text.to_string())
+                .or_else(|| state.and_then(|s| s.seen.dropped.clone())),
+        };
+        let Some(reason) = reason else { continue };
+        for (name, def) in read(p, project, files, u, &mut memo) {
+            let site = def.and_then(|d| run_def_site(project, files, d));
+            match site {
+                Some((file, line)) => {
+                    out.insert(VarNote {
+                        file,
+                        line,
+                        name,
+                        reason: reason.clone(),
+                    });
+                }
+                None => {
+                    if !first.insert((name.clone(), def)) {
+                        continue;
+                    }
+                    let file = files.file(at.file).map(|f| f.display.clone());
+                    let file = file.unwrap_or_default();
+                    out.insert(VarNote {
+                        file,
+                        line: at.line + 1,
+                        name,
+                        reason: reason.clone(),
+                    });
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// The display and 1-based line of definition `d`, when it is in a run file.
+fn run_def_site<T>(
+    project: &Project<T>,
+    files: &dyn ProjectFiles,
+    d: DefId,
+) -> Option<(String, usize)> {
+    let at = &def_at(project, d)?.at;
+    let file = files.file(at.file).filter(|f| f.in_run)?;
+    Some((file.display.clone(), at.line + 1))
 }
 
 #[cfg(test)]
@@ -138,6 +211,7 @@ mod tests {
     use crate::report::{ReasonClass, Skip};
     use crate::run::pass::fake::{FakeModel, FakeTarget, Model, var};
     use crate::run::pass::steps;
+    use crate::share::{Seen, groups};
 
     /// `u`'s names and definitions, as the walk reads them.
     fn names_of(
@@ -285,5 +359,160 @@ mod tests {
             last.contains(&("V50".to_string(), Some(defs[49]))),
             "{last:?}"
         );
+    }
+
+    fn states_of(n: usize) -> Vec<UseState> {
+        (0..n)
+            .map(|_| UseState {
+                seen: Seen::default(),
+                decision: None,
+                location: None,
+                parse_err: None,
+            })
+            .collect()
+    }
+
+    /// The groups of `p` as the pass plans them: first use represents.
+    fn groups_of(p: &Project<FakeTarget>, states: &[UseState]) -> Vec<GroupPlan> {
+        let seen: Vec<Seen> = states.iter().map(|s| s.seen.clone()).collect();
+        let plan = |g: crate::share::Group| GroupPlan {
+            rep: g.uses.first().copied(),
+            ..GroupPlan::new(g)
+        };
+        groups(p, &seen).into_iter().map(plan).collect()
+    }
+
+    fn run_notes(
+        files: &MemFiles,
+        p: &Project<FakeTarget>,
+        states: &[UseState],
+        groups: &[GroupPlan],
+    ) -> Vec<VarNote> {
+        notes(&FakeModel::default(), p, states, groups, files)
+    }
+
+    fn note(line: usize, name: &str, reason: &str) -> VarNote {
+        VarNote {
+            file: "ci.yml".to_string(),
+            line,
+            name: name.to_string(),
+            reason: reason.to_string(),
+        }
+    }
+
+    const APP_DEF: &str = "variables:\n  APP: \"1.0\"\na:\n  image: $APP\n";
+
+    /// VD68: a run-file definition read by a use that was not looked up
+    /// is noted at the definition's line, with the use's reason.
+    #[test]
+    fn notes_site_is_definition_in_run_file() {
+        let files = MemFiles::new().run("ci.yml", APP_DEF);
+        let mut m = Model::over(&files);
+        let app = m.def("APP", m.site("ci.yml", "\"1.0\""), "global");
+        let at = m.site("ci.yml", "$APP");
+        let reason = Skip::new(ReasonClass::Error, "no pin");
+        m.use_err("image", at, "a", reason, &[app]);
+        let p = m.build();
+        let states = states_of(1);
+        let gs = groups_of(&p, &states);
+        let want = vec![note(2, "APP", "no pin")];
+        assert_eq!(run_notes(&files, &p, &states, &gs), want);
+    }
+
+    /// VD68: an undefined name is noted once, at the first use (project
+    /// order) that reads it, with that use's reason.
+    #[test]
+    fn notes_undefined_name_at_first_use() {
+        let text = "a:\n  image: $X\nb:\n  image: $X\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let mut m = Model::over(&files);
+        for (n, reason) in ["r1", "r2"].into_iter().enumerate() {
+            let at = m.site_nth("ci.yml", "$X", n);
+            m.use_err("image", at, "a", Skip::new(ReasonClass::Error, reason), &[]);
+        }
+        let p = m.build();
+        let states = states_of(2);
+        let gs = groups_of(&p, &states);
+        let want = vec![note(2, "X", "r1")];
+        assert_eq!(run_notes(&files, &p, &states, &gs), want);
+    }
+
+    /// A use whose group has a representative is looked up: no note. The
+    /// same use without one (its group's row) is noted.
+    #[test]
+    fn notes_none_when_looked_up() {
+        let files = MemFiles::new().run("ci.yml", "a:\n  image: $X\n");
+        let mut m = Model::over(&files);
+        let at = m.site("ci.yml", "$X");
+        let lit = m.lit(&at);
+        m.use_ok("image", at, "a", vec![lit]);
+        let p = m.build();
+        let states = states_of(1);
+        let mut gs = groups_of(&p, &states);
+        assert!(run_notes(&files, &p, &states, &gs).is_empty());
+        gs[0].rep = None;
+        gs[0].row = Some(Skip::new(ReasonClass::Outside, "outside"));
+        let want = vec![note(2, "X", "outside")];
+        assert_eq!(run_notes(&files, &p, &states, &gs), want);
+    }
+
+    /// One note per (site, name, reason): the same reason twice gives one
+    /// note, another reason a second one.
+    #[test]
+    fn notes_deduped_per_site_name_reason() {
+        let text = format!("{APP_DEF}  script: $APP\nb:\n  image: $APP\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut m = Model::over(&files);
+        let app = m.def("APP", m.site("ci.yml", "\"1.0\""), "global");
+        for (n, reason) in ["r", "r", "s"].into_iter().enumerate() {
+            let at = m.site_nth("ci.yml", "$APP", n);
+            m.use_err(
+                "image",
+                at,
+                "a",
+                Skip::new(ReasonClass::Error, reason),
+                &[app],
+            );
+        }
+        let p = m.build();
+        let states = states_of(3);
+        let gs = groups_of(&p, &states);
+        let want = vec![note(2, "APP", "r"), note(2, "APP", "s")];
+        assert_eq!(run_notes(&files, &p, &states, &gs), want);
+    }
+
+    /// L10: a use that is off (dropped by its rule) is noted too, with the
+    /// reason it was dropped for.
+    #[test]
+    fn notes_off_use_noted() {
+        let files = MemFiles::new().run("ci.yml", APP_DEF);
+        let mut m = Model::over(&files);
+        let app = m.def("APP", m.site("ci.yml", "\"1.0\""), "global");
+        let at = m.site("ci.yml", "$APP");
+        let lit = m.lit(&m.site("ci.yml", "\"1.0\""));
+        m.use_ok("image", at, "a", vec![var(app, vec![lit])]);
+        let p = m.build();
+        let mut states = states_of(1);
+        states[0].seen.dropped = Some("pinning off by rule".to_string());
+        let gs = groups_of(&p, &states);
+        let want = vec![note(2, "APP", "pinning off by rule")];
+        assert_eq!(run_notes(&files, &p, &states, &gs), want);
+    }
+
+    /// The definition is in the run, its only reader is in a context file
+    /// (not read): the note is never reached (not found).
+    #[test]
+    fn notes_unread_use_not_found() {
+        let files = MemFiles::new()
+            .run("ci.yml", "variables:\n  APP: \"1.0\"\n")
+            .repo("ctx.yml", "a:\n  image: $APP\n");
+        let mut m = Model::over(&files);
+        let app = m.def("APP", m.site("ci.yml", "\"1.0\""), "global");
+        let at = m.site("ctx.yml", "$APP");
+        m.use_err("image", at, "a", Skip::new(ReasonClass::Error, "x"), &[app]);
+        let p = m.build();
+        let states = states_of(1);
+        let gs = groups_of(&p, &states);
+        assert!(run_notes(&files, &p, &states, &gs).is_empty());
     }
 }
