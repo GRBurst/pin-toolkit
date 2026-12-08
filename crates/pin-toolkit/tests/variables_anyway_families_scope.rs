@@ -380,3 +380,174 @@ fn fam_waiver_e3_recorded_repin() {
     }
     fails.done();
 }
+
+// ------------------------------------------------------ F6 stopped scans
+
+/// `exceeded_reason(Budget)` and `exceeded_reason(ScanCut)` (pin-core
+/// `run/pass.rs`).
+const BUDGET: &str = "the project model exceeds its limit (raise limits.project-units)";
+const SCAN_CUT: &str = "the project model exceeds its scan limit (raise limits.project-units)";
+
+/// `occdense` (`pin-gitlab-ci/tests/budget_memory.rs`), copied: `n` run
+/// files, each 100 globals and one job whose 20 script lines each read all
+/// of them.
+fn occdense(n: usize) -> Vec<(String, String)> {
+    let defs: String = (0..100).map(|k| format!("  V{k}: v\n")).collect();
+    let reads: String = (0..100).map(|k| format!("$V{k} ")).collect();
+    let script = format!("    - \"{reads}\"\n").repeat(20);
+    let text = format!("variables:\n{defs}d:\n  script:\n{script}");
+    (0..n)
+        .map(|i| (format!("r{i}.gitlab-ci.yml"), text.clone()))
+        .collect()
+}
+
+/// F6's E1/E2 shape: an image read with `$TAG` also echoed (other-readers).
+const F6: &str = "variables:\n  TAG: \"1.0\"\na:\n  image: reg.example.com/app:$TAG\n  script:\n    - echo $TAG\n";
+
+/// How a project is stopped: the bulk files and extra arguments, and the
+/// reason every variable row names.
+type Stop = (
+    &'static str,
+    Vec<(String, String)>,
+    &'static [&'static str],
+    &'static str,
+);
+
+/// `Budget` via the lowest `--project-units` (8 `occdense` files).
+fn budget() -> Stop {
+    (
+        "Budget",
+        occdense(8),
+        &["--project-units", "100000"],
+        BUDGET,
+    )
+}
+
+/// `ScanCut` at the default units (650 `occdense` files, T26 H2).
+fn scan_cut() -> Stop {
+    ("ScanCut", occdense(650), &[], SCAN_CUT)
+}
+
+/// Runs `main` (`.gitlab-ci.yml`) with every A–C key on in `mode`, once
+/// stopped by `stop` and once alone; asserts the stopped run (nothing
+/// written, the lane control included, rows name the cause) and returns
+/// both.
+fn stopped(
+    fails: &mut Fails,
+    main: &str,
+    stop: &Stop,
+    mode: &str,
+    extra: &[&str],
+    want: &[&str],
+) -> (Ran, Ran) {
+    let (cause, bulk, args, _) = stop;
+    let mut files = vec![(CI, main)];
+    files.extend(bulk.iter().map(|(f, t)| (f.as_str(), t.as_str())));
+    let r = run(&files, "", true, extra, args);
+    let alone = run(&[(CI, main)], "", true, extra, &[]);
+    let what = format!("F6 {cause} {mode}");
+    let want: Vec<String> = want.iter().map(|x| x.to_string()).collect();
+    fails.eq(&format!("{what} rows"), r.rows(), want, &r);
+    fails.eq(
+        &format!("{what} bytes"),
+        r.after.clone(),
+        r.before.clone(),
+        &r,
+    );
+    fails.eq(&format!("{what} exit"), r.out.code, 0, &r);
+    (r, alone)
+}
+
+/// F6 × E1/E2 in both modes for `stop`: stopped, nothing written and no
+/// comment; alone, the same shape is pinned anyway at its site (default)
+/// with one comment — the table is on, and the stop is what refuses.
+fn f6_e12(fails: &mut Fails, stop: &Stop) {
+    for (mode, extra) in MODES {
+        let want = format!(".gitlab-ci.yml:4 image skipped ({})", stop.3);
+        let (r, alone) = stopped(fails, F6, stop, mode, extra, &[&want]);
+        fails.eq(
+            &format!("F6 {} {mode} comments", stop.0),
+            comments(&r),
+            BTreeMap::new(),
+            &r,
+        );
+        let pinned = Expect {
+            rows: vec![".gitlab-ci.yml:4 image pinned anyway other-readers".to_string()],
+            edits: vec![edit(
+                CI,
+                "app:$TAG\n",
+                &format!("app:$TAG@{}  # 1.0\n", dg("app", "1.0")),
+            )],
+            readers: vec![(CI, 4, vec![img("app", "1.0")])],
+        };
+        let want = match mode {
+            "default" => pinned,
+            _ => rows_only(&[&format!(".gitlab-ci.yml:2 image {OFF}")], Vec::new()),
+        };
+        fails.cell(&format!("F6 alone ({})", stop.0), &alone, mode, &want);
+    }
+}
+
+/// F6 × E3 for `stop`: `TAG` bumped to `1.1` under an anyway pin of `1.0`;
+/// stopped, nothing written and the rows name the cause; alone, re-pinned.
+fn f6_e3(fails: &mut Fails, stop: &Stop) {
+    let (old, new) = (dg("app", "1.0"), dg("app", "1.1"));
+    let main = format!(
+        "variables:\n  TAG: \"1.1\"\na:\n  image: reg.example.com/app:$TAG@{old}  # 1.0\n  script:\n    - echo $TAG\n"
+    );
+    for (mode, extra) in MODES {
+        let want = format!(".gitlab-ci.yml:4 image skipped ({})", stop.3);
+        let (_, alone) = stopped(fails, &main, stop, mode, extra, &[&want]);
+        let want = Expect {
+            rows: vec![".gitlab-ci.yml:4 image pinned".to_string()],
+            edits: vec![edit(
+                CI,
+                &format!("@{old}  # 1.0\n"),
+                &format!("@{new}  # 1.1\n"),
+            )],
+            readers: vec![(CI, 4, vec![img("app", "1.1")])],
+        };
+        fails.cell(&format!("F6 alone ({})", stop.0), &alone, mode, &want);
+    }
+}
+
+/// T39, §G.2 F6 × E1 (site pin), `Budget` (lowest `[limits]
+/// project-units`), both modes, every A–C key on: nothing written (the
+/// lane control included), every row names the cause.
+#[test]
+fn fam_stopped_e1_site_pin() {
+    let mut fails = Fails::default();
+    f6_e12(&mut fails, &budget());
+    fails.done();
+}
+
+/// T39, §G.2 F6 × E2 (site comment), `Budget`: no comment.
+#[test]
+fn fam_stopped_e2_site_comment() {
+    let mut fails = Fails::default();
+    f6_e12(&mut fails, &budget());
+    fails.done();
+}
+
+/// T39, §G.2 F6 × E3 (recorded-tag re-pin), `Budget`: nothing written,
+/// rows name the cause.
+#[test]
+fn fam_stopped_e3_recorded_repin() {
+    let mut fails = Fails::default();
+    f6_e3(&mut fails, &budget());
+    fails.done();
+}
+
+/// T39, §G.2 F6 × E1, E2, E3 with `ScanCut` (650 `occdense` files at the
+/// default units; a release-only shape, as T26's; about 60 s in debug).
+/// The §G.2 plant (`pipeline/mod.rs` keeps the uses' values instead of
+/// `Err(over())`) reaches only this stop: under `Budget` the meter has
+/// already failed the compositions.
+#[test]
+#[ignore = "release: scan-cut shape"]
+fn fam_stopped_scan_cut_e1_e2_e3() {
+    let mut fails = Fails::default();
+    f6_e12(&mut fails, &scan_cut());
+    f6_e3(&mut fails, &scan_cut());
+    fails.done();
+}
