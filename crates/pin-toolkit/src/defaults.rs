@@ -65,6 +65,10 @@ pub const RULES: &[DefaultRule] = &[];
 /// valid `RegistryPrefix` (test).
 pub const PIN_OWN: &[&str] = &[];
 
+/// `pin.resolve-anyway` (P §8.10, D410): cases A–E, each `(<key>,
+/// <key>-match)`; every case off, no regex.
+pub const RESOLVE_ANYWAY: [(bool, &str); 5] = [(false, ""); 5];
+
 /// `trusted-registries` (P §11.2): none configured; the derived own
 /// registry path is added per project. Every entry is a valid
 /// `RegistryPrefix` (test).

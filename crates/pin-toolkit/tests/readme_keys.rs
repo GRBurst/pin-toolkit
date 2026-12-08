@@ -38,6 +38,7 @@ fn values(kind: Kind) -> String {
         Kind::Ids => "plugin ids".into(),
         Kind::Entries => "entries".into(),
         Kind::Const(n) => format!("const {n}"),
+        Kind::Regex => "regex".into(),
     }
 }
 

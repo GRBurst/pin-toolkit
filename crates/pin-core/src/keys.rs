@@ -75,6 +75,8 @@ pub enum Kind {
     Globs,
     /// A list of strings.
     Strings,
+    /// A regular expression matched whole against a name (`^(?:…)$`).
+    Regex,
     /// The ordered `moved-tags.rules` list.
     Rules,
     /// A list of plugin ids.
@@ -223,6 +225,22 @@ pub mod name {
     pub const PIN_RELEASE_AGE_UNDATED: &str = "pin.release-age-undated";
     pub const PIN_OWN: &str = "pin.own";
     pub const PIN_RULES: &str = "pin.rules";
+    pub const PIN_RESOLVE_ANYWAY_DIFFERENT_ARTIFACTS: &str =
+        "pin.resolve-anyway.different-artifacts";
+    pub const PIN_RESOLVE_ANYWAY_DIFFERENT_ARTIFACTS_MATCH: &str =
+        "pin.resolve-anyway.different-artifacts-match";
+    pub const PIN_RESOLVE_ANYWAY_OTHER_READERS: &str = "pin.resolve-anyway.other-readers";
+    pub const PIN_RESOLVE_ANYWAY_OTHER_READERS_MATCH: &str =
+        "pin.resolve-anyway.other-readers-match";
+    pub const PIN_RESOLVE_ANYWAY_OUTSIDE_RUN: &str = "pin.resolve-anyway.outside-run";
+    pub const PIN_RESOLVE_ANYWAY_OUTSIDE_RUN_MATCH: &str = "pin.resolve-anyway.outside-run-match";
+    pub const PIN_RESOLVE_ANYWAY_FOLLOWED_DEFINITION: &str =
+        "pin.resolve-anyway.followed-definition";
+    pub const PIN_RESOLVE_ANYWAY_FOLLOWED_DEFINITION_MATCH: &str =
+        "pin.resolve-anyway.followed-definition-match";
+    pub const PIN_RESOLVE_ANYWAY_UNSEEN_INCLUDE: &str = "pin.resolve-anyway.unseen-include";
+    pub const PIN_RESOLVE_ANYWAY_UNSEEN_INCLUDE_MATCH: &str =
+        "pin.resolve-anyway.unseen-include-match";
     /// The table (a prefix, no trailing dot; plan-review N1).
     pub const MOVED_TAGS: &str = "moved-tags";
     pub const MOVED_TAGS_GIT_EXACT: &str = "moved-tags.git-exact";
@@ -739,6 +757,86 @@ pub static KEYS: &[Key] = &[
     )
     .flags(&["--pin"])
     .merge(Merge::Concat),
+    Key::new(
+        name::PIN_RESOLVE_ANYWAY_DIFFERENT_ARTIFACTS,
+        Kind::Bool,
+        Dflt::Bool(false),
+        R,
+        "Resolve anyway, case A (different artifacts): pin a variable's uses at their use sites for every name (repository file only)",
+    )
+    .show(Show::Hidden),
+    Key::new(
+        name::PIN_RESOLVE_ANYWAY_DIFFERENT_ARTIFACTS_MATCH,
+        Kind::Regex,
+        Dflt::Str(""),
+        R,
+        "Resolve anyway, case A (different artifacts): the names this whole-name, case-sensitive regex matches; empty = none",
+    )
+    .show(Show::Hidden),
+    Key::new(
+        name::PIN_RESOLVE_ANYWAY_OTHER_READERS,
+        Kind::Bool,
+        Dflt::Bool(false),
+        R,
+        "Resolve anyway, case B (other readers): pin a variable's uses at their use sites for every name (repository file only)",
+    )
+    .show(Show::Hidden),
+    Key::new(
+        name::PIN_RESOLVE_ANYWAY_OTHER_READERS_MATCH,
+        Kind::Regex,
+        Dflt::Str(""),
+        R,
+        "Resolve anyway, case B (other readers): the names this whole-name, case-sensitive regex matches; empty = none",
+    )
+    .show(Show::Hidden),
+    Key::new(
+        name::PIN_RESOLVE_ANYWAY_OUTSIDE_RUN,
+        Kind::Bool,
+        Dflt::Bool(false),
+        R,
+        "Resolve anyway, case C (outside the run): pin a variable's uses at their use sites for every name (repository file only)",
+    )
+    .show(Show::Hidden),
+    Key::new(
+        name::PIN_RESOLVE_ANYWAY_OUTSIDE_RUN_MATCH,
+        Kind::Regex,
+        Dflt::Str(""),
+        R,
+        "Resolve anyway, case C (outside the run): the names this whole-name, case-sensitive regex matches; empty = none",
+    )
+    .show(Show::Hidden),
+    Key::new(
+        name::PIN_RESOLVE_ANYWAY_FOLLOWED_DEFINITION,
+        Kind::Bool,
+        Dflt::Bool(false),
+        R,
+        "Resolve anyway, case D (followed definition): pin a variable's uses at their use sites for every name (parsed and shown; inert until V1e-1) (repository file only)",
+    )
+    .show(Show::Hidden),
+    Key::new(
+        name::PIN_RESOLVE_ANYWAY_FOLLOWED_DEFINITION_MATCH,
+        Kind::Regex,
+        Dflt::Str(""),
+        R,
+        "Resolve anyway, case D (followed definition): the names this whole-name, case-sensitive regex matches; empty = none (parsed and shown; inert until V1e-1)",
+    )
+    .show(Show::Hidden),
+    Key::new(
+        name::PIN_RESOLVE_ANYWAY_UNSEEN_INCLUDE,
+        Kind::Bool,
+        Dflt::Bool(false),
+        R,
+        "Resolve anyway, case E (unseen include): pin a variable's uses at their use sites for every name (parsed and shown; inert until V1e-1) (repository file only)",
+    )
+    .show(Show::Hidden),
+    Key::new(
+        name::PIN_RESOLVE_ANYWAY_UNSEEN_INCLUDE_MATCH,
+        Kind::Regex,
+        Dflt::Str(""),
+        R,
+        "Resolve anyway, case E (unseen include): the names this whole-name, case-sensitive regex matches; empty = none (parsed and shown; inert until V1e-1)",
+    )
+    .show(Show::Hidden),
     moved(
         name::MOVED_TAGS_GIT_EXACT,
         "PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT",
@@ -1102,6 +1200,38 @@ mod tests {
         "plugins.helm.values.tag-digest",
         "version",
     ];
+
+    /// Resolve anyway (P §8.10, D410, D411): ten rows, A–E, repository layer
+    /// only, no env, not sensitive; each row's `-match` follows its key.
+    #[test]
+    fn resolve_anyway_keys_registered() {
+        let names = [
+            "pin.resolve-anyway.different-artifacts",
+            "pin.resolve-anyway.different-artifacts-match",
+            "pin.resolve-anyway.other-readers",
+            "pin.resolve-anyway.other-readers-match",
+            "pin.resolve-anyway.outside-run",
+            "pin.resolve-anyway.outside-run-match",
+            "pin.resolve-anyway.followed-definition",
+            "pin.resolve-anyway.followed-definition-match",
+            "pin.resolve-anyway.unseen-include",
+            "pin.resolve-anyway.unseen-include-match",
+        ];
+        let at: Vec<usize> = names
+            .iter()
+            .map(|n| {
+                KEYS.iter()
+                    .position(|k| k.name == *n)
+                    .unwrap_or_else(|| panic!("{n}"))
+            })
+            .collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
+        for n in names {
+            let k = get(n).unwrap();
+            assert_eq!(k.layers, Layers::REPO, "{n}");
+            assert_eq!((k.env, k.class), (None, Class::None), "{n}");
+        }
+    }
 
     /// The non-vacuity guard of every property over `KEYS`.
     fn non_vacuous() {
