@@ -16,8 +16,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::diag::{Diagnostics, WarnClass};
 use crate::edit::{Splice, apply, coalesce_comments};
 use crate::files::Overlay;
+use crate::follow::NotRead;
 #[cfg(feature = "gitlab")]
 use crate::gitlab::{GitLabClient, GitLabHosts};
 use crate::moved::MovedPolicy;
@@ -39,6 +41,7 @@ use crate::report::{ErrorEntry, Notice, ReasonClass, Report, Row, Skip, Status, 
 use crate::secret::{Redacted, redact};
 
 mod pass;
+mod remote;
 pub(crate) use pass::plan;
 pub use pass::{PassIn, PassOut, Planned};
 
@@ -824,7 +827,21 @@ pub struct Ctx {
     oci: OnceCell<Result<RegistryClient, String>>,
     #[cfg(feature = "gitlab")]
     gitlab: OnceCell<Result<GitLabHosts, String>>,
+    /// The run's diagnostics (D216, D447): the follow phase's warnings.
+    diag: Option<Arc<Diagnostics>>,
+    /// The `(label, text)` pairs warned about (D447).
+    warned: Mutex<BTreeSet<(String, String)>>,
+    /// The untrusted hosts followed text was sent to (D448, L5).
+    followed_sent: Mutex<BTreeSet<String>>,
+    /// One read per `(host, project, ref as sent, file)` and run (§F.4).
+    #[allow(dead_code)] // build-up: V1e1a.T10
+    files: Mutex<HashMap<FileKey, FileSlot>>,
 }
+
+/// A followed file's memo key: host, project, ref as sent, file (§F.4).
+type FileKey = (String, String, String, String);
+/// A followed file's one read (§F.4).
+type FileSlot = Arc<tokio::sync::OnceCell<Result<Arc<str>, NotRead>>>;
 
 impl Ctx {
     /// [`Ctx::for_run`] with [`ProjectSettings::for_tests`]`(update)`.
@@ -855,7 +872,55 @@ impl Ctx {
             oci: OnceCell::new(),
             #[cfg(feature = "gitlab")]
             gitlab: OnceCell::new(),
+            diag: None,
+            warned: Mutex::default(),
+            followed_sent: Mutex::default(),
+            files: Mutex::default(),
         }
+    }
+
+    /// The run's diagnostics collector (D216, D447).
+    pub fn with_diagnostics(self, d: Arc<Diagnostics>) -> Self {
+        Self {
+            diag: Some(d),
+            ..self
+        }
+    }
+
+    /// One `follow` warning `include <label> <text>` per `(label, text)`
+    /// and run (D447); nothing without a collector.
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1a.T12
+    pub(crate) fn warn_follow_once(&self, label: &str, text: &str) {
+        let Some(diag) = &self.diag else { return };
+        let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
+        if warned.insert((label.to_string(), text.to_string())) {
+            diag.warn(
+                WarnClass::Follow,
+                None,
+                None,
+                format!("include {label} {text}"),
+            );
+        }
+    }
+
+    /// `host` received followed text and is not trusted (D448).
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1a.T22
+    pub(crate) fn record_followed_sent(&self, host: &str) {
+        let sent = self.followed_sent.lock();
+        sent.unwrap_or_else(PoisonError::into_inner)
+            .insert(host.to_string());
+    }
+
+    /// The untrusted hosts followed text was sent to, sorted (L5, D448).
+    pub fn followed_sent(&self) -> Vec<String> {
+        let sent = self.followed_sent.lock();
+        let sent = sent.unwrap_or_else(PoisonError::into_inner);
+        sent.iter().cloned().collect()
+    }
+
+    /// `send-followed-text` of the current project's policy (D448).
+    pub fn send_followed_text(&self) -> bool {
+        self.policy.send_followed_text()
     }
 
     /// The run's moved-tag guard (M4b-3): rules compiled by the front end.
@@ -3042,6 +3107,59 @@ mod tests {
         ctx.env.net.trace =
             crate::net::Trace::to(move |l| sink.lock().unwrap().push(l.to_string()));
         lines
+    }
+
+    /// D447: one `follow` warning per (label, text).
+    #[test]
+    fn warn_follow_once_dedups() {
+        let diag = Arc::new(Diagnostics::default());
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default())
+            .with_diagnostics(Arc::clone(&diag));
+        ctx.warn_follow_once("project:a/b:x.yml", "could not be read (HTTP 500)");
+        ctx.warn_follow_once("project:a/b:x.yml", "could not be read (HTTP 500)");
+        ctx.warn_follow_once("project:a/b:y.yml", "could not be read (HTTP 500)");
+        let got = diag.take();
+        let msgs: Vec<(WarnClass, &str)> = got.iter().map(|d| (d.class, &*d.message)).collect();
+        assert_eq!(
+            msgs,
+            [
+                (
+                    WarnClass::Follow,
+                    "include project:a/b:x.yml could not be read (HTTP 500)"
+                ),
+                (
+                    WarnClass::Follow,
+                    "include project:a/b:y.yml could not be read (HTTP 500)"
+                ),
+            ]
+        );
+        assert!(got.iter().all(|d| d.file.is_none() && d.line.is_none()));
+        // Without a collector nothing is recorded and nothing fails.
+        let bare = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
+        bare.warn_follow_once("project:a/b:x.yml", "could not be read (HTTP 500)");
+    }
+
+    /// D448: the hosts followed text was sent to, sorted, once each.
+    #[test]
+    fn followed_sent_sorted() {
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
+        assert!(ctx.followed_sent().is_empty());
+        for h in ["z.example.com", "a.example.com", "z.example.com"] {
+            ctx.record_followed_sent(h);
+        }
+        assert_eq!(ctx.followed_sent(), ["a.example.com", "z.example.com"]);
+    }
+
+    /// guard (D448): `send-followed-text` is off unless set.
+    #[test]
+    fn policy_send_followed_text_default_off() {
+        let ctx = policy_ctx(vec![], Trust::default());
+        assert!(!ctx.send_followed_text());
+        assert!(!ctx.policy().send_followed_text());
+        let on = ctx.policy().clone().with_send_followed_text(true);
+        assert!(on.send_followed_text());
+        let ctx = ctx.with_policy(on);
+        assert!(ctx.send_followed_text());
     }
 
     fn policy_ctx(rules: Vec<Rule>, trust: Trust) -> Ctx {

@@ -15,6 +15,9 @@ pub struct Policy {
     trust: Arc<Trust>,
     /// `[pin.resolve-anyway]` (V §5.9); every case off by default.
     anyway: AnywaySettings,
+    /// `send-followed-text` (D448): followed text may go to registries
+    /// that are not trusted; off by default.
+    send_followed_text: bool,
 }
 
 impl Policy {
@@ -26,7 +29,19 @@ impl Policy {
             rules,
             trust,
             anyway: AnywaySettings::default(),
+            send_followed_text: false,
         }
+    }
+
+    /// This policy with `send-followed-text` set to `on` (D448).
+    pub fn with_send_followed_text(mut self, on: bool) -> Self {
+        self.send_followed_text = on;
+        self
+    }
+
+    /// `send-followed-text` (D448).
+    pub fn send_followed_text(&self) -> bool {
+        self.send_followed_text
     }
 
     /// This policy with the resolve-anyway settings `a`.
