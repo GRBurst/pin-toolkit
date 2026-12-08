@@ -4,4 +4,491 @@
 //! binary level in both modes with every A–C key on.
 #![cfg(all(unix, feature = "gitlab-ci"))]
 
+#[path = "../../pin-gitlab-ci/tests/common/mod.rs"]
+mod common;
 mod support;
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use pin_core::run::ResolverEnv;
+use pin_toolkit::Output;
+use support::{
+    ANYWAY_ALL, PASS_HOSTS, check_no_wrong_digest, comments_added, ctl_anyway, digest_of,
+};
+use wiremock::matchers::path_regex;
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+const CI: &str = ".gitlab-ci.yml";
+const CONFIG: &str = ".pin-toolkit.toml";
+const MODES: [(&str, &[&str]); 2] = [("default", &[]), ("no_variables", &["--no-variables"])];
+/// Every run's GitLab host (project includes resolve against the fake).
+const HOSTS: &str = "[plugins.gitlab-ci]\ngitlab-hosts = [\"gitlab.com\"]\n";
+
+/// The registry fake: [`digest_of`] for every manifest, where each
+/// `(tag, of)` alias serves `of`'s digest; else 404.
+struct Registry {
+    aliases: Vec<(String, String)>,
+}
+
+impl Respond for Registry {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let path = req.url.path();
+        let found = path.strip_prefix("/h/").and_then(|rest| {
+            let (host, rest) = rest.split_once("/v2/")?;
+            let (repo, tag) = rest.split_once("/manifests/")?;
+            let tag = (self.aliases.iter())
+                .find_map(|(t, of)| (t == tag).then_some(of.as_str()))
+                .unwrap_or(tag);
+            Some(digest_of(&format!("{host}/{repo}:{tag}")))
+        });
+        match found {
+            Some(d) => ResponseTemplate::new(200).insert_header("docker-content-digest", d),
+            None => ResponseTemplate::new(404),
+        }
+    }
+}
+
+/// One run: the files before and after, and the output.
+struct Ran {
+    before: BTreeMap<String, String>,
+    after: BTreeMap<String, String>,
+    out: Output,
+}
+
+/// `pin-toolkit gitlab-ci --json <mode> <extra>` over `files`, the lane
+/// control's file and a repository config (`version = 1`, the GitLab host,
+/// `config`, and with `anyway` every A–C key on), against the registry
+/// fake (`aliases`) and the GitLab fake of `tests/common`.
+fn run(files: &[(&str, &str)], config: &str, anyway: bool, mode: &[&str], extra: &[&str]) -> Ran {
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    let n = RUNS.fetch_add(1, Ordering::SeqCst);
+    let root = support::scratch_repo(&format!("fam-{n}"));
+    let table = if anyway { ANYWAY_ALL } else { "" };
+    let config = format!("version = 1\n{HOSTS}{config}{table}");
+    let ctl = ctl_anyway();
+    let mut before: BTreeMap<String, String> = (files.iter())
+        .map(|(f, t)| (f.to_string(), t.to_string()))
+        .collect();
+    before.insert(ctl.file.0.to_string(), ctl.file.1.to_string());
+    for (f, t) in &before {
+        support::write(&root, f, t);
+    }
+    support::write(&root, CONFIG, &config);
+    support::origin(&root, "https://gitlab.com/Group/app.git");
+    let argv: Vec<&str> = (["pin-toolkit", "gitlab-ci", "--json"].into_iter())
+        .chain(mode.iter().copied())
+        .chain(extra.iter().copied())
+        .collect();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let out = rt.block_on(async {
+        let fakes = common::start_fakes().await;
+        let registry = MockServer::start().await;
+        Mock::given(path_regex(r"^/h/.+$"))
+            .respond_with(Registry {
+                aliases: Vec::new(),
+            })
+            .mount(&registry)
+            .await;
+        let (uri, gitlab) = (registry.uri(), fakes.gitlab.uri());
+        let tune = move |env: &mut ResolverEnv| {
+            for host in PASS_HOSTS {
+                let base = format!("{uri}/h/{host}");
+                env.base_urls.registry.insert(host.to_string(), base);
+            }
+            env.base_urls
+                .gitlab
+                .insert("gitlab.com".to_string(), gitlab);
+        };
+        support::run_tuned(&root, &argv, &[], tune).await
+    });
+    let after = (before.keys())
+        .map(|f| (f.clone(), std::fs::read_to_string(root.join(f)).unwrap()))
+        .collect();
+    Ran { before, after, out }
+}
+
+impl Ran {
+    /// Every JSON row outside the lane control's file, as `<file>:<line>
+    /// <kind> <status>[ (<reason>)][ anyway <keys>]`, in output order.
+    fn rows(&self) -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_str(&self.out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}{}", self.out.stdout, self.out.stderr));
+        let s = |v: &serde_json::Value| v.as_str().unwrap_or("-").to_string();
+        let ctl = ctl_anyway().file.0;
+        (v["results"].as_array().expect("results").iter())
+            .filter(|r| r["file"] != ctl)
+            .map(|r| {
+                let mut row = format!(
+                    "{}:{} {} {}",
+                    s(&r["file"]),
+                    r["line"],
+                    s(&r["kind"]),
+                    s(&r["status"])
+                );
+                if let Some(why) = r["reason"].as_str() {
+                    row.push_str(&format!(" ({why})"));
+                }
+                if let Some(keys) = r["resolved_anyway"].as_array() {
+                    let keys: Vec<String> = keys.iter().map(s).collect();
+                    row.push_str(&format!(" anyway {}", keys.join(",")));
+                }
+                row
+            })
+            .collect()
+    }
+
+    /// The changed lines of every file: `<file>:<line>: <before> -> <after>`.
+    fn changed(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (f, old) in &self.before {
+            let new = &self.after[f];
+            for (i, (o, n)) in old.split('\n').zip(new.split('\n')).enumerate() {
+                if o != n {
+                    out.push(format!("{f}:{}: {o:?} -> {n:?}", i + 1));
+                }
+            }
+        }
+        out
+    }
+
+    fn report(&self) -> String {
+        format!(
+            "code {}\nrows:\n  {}\nchanged:\n  {}\nstderr:\n{}",
+            self.out.code,
+            self.rows().join("\n  "),
+            self.changed().join("\n  "),
+            self.out.stderr
+        )
+    }
+}
+
+/// `reg.example.com/<repo>:<tag>`.
+fn img(repo: &str, tag: &str) -> String {
+    format!("reg.example.com/{repo}:{tag}")
+}
+
+/// The digest the registry fake serves for `reg.example.com/<repo>:<tag>`.
+fn dg(repo: &str, tag: &str) -> String {
+    digest_of(&img(repo, tag))
+}
+
+/// One edit a cell expects: `from` (found once in `file`) becomes `to`;
+/// `image` when it adds an image digest (D407 checks it), else a commit.
+struct Edit {
+    file: &'static str,
+    from: String,
+    to: String,
+    image: bool,
+}
+
+/// An image edit.
+fn edit(file: &'static str, from: &str, to: &str) -> Edit {
+    let (from, to, image) = (from.to_string(), to.to_string(), true);
+    Edit {
+        file,
+        from,
+        to,
+        image,
+    }
+}
+
+/// What a cell expects of one run in one mode.
+struct Expect {
+    /// Every row outside the lane control ([`Ran::rows`]), in order.
+    rows: Vec<String>,
+    /// `before` with these edits is `after` (the lane control aside).
+    edits: Vec<Edit>,
+    /// `(file, line, references)`: every reader of each line the shape
+    /// may change (D407; a line read differently is never written).
+    readers: Vec<(&'static str, usize, Vec<String>)>,
+}
+
+/// An expectation with nothing written.
+fn rows_only(rows: &[&str], readers: Vec<(&'static str, usize, Vec<String>)>) -> Expect {
+    Expect {
+        rows: rows.iter().map(|r| r.to_string()).collect(),
+        edits: Vec::new(),
+        readers,
+    }
+}
+
+/// Asserts `want` on `r`, a run with every A–C key on in `mode`: the exact
+/// rows; the exact bytes, with the §G.3 lane control pinned at its use
+/// sites in default mode (unchanged with `--no-variables`); no wrong
+/// digest with every listed reader (D407); exit 1 iff a row is
+/// unresolved.
+fn check_cell(what: &str, r: &Ran, mode: &str, want: &Expect) -> Option<String> {
+    let mut failed = Vec::new();
+    if r.rows() != want.rows {
+        failed.push(format!("rows: want {:#?}", want.rows));
+    }
+    let mut after = r.before.clone();
+    for e in &want.edits {
+        let text = after.get_mut(e.file).expect("edited file");
+        assert_eq!(text.matches(&e.from).count(), 1, "{what}: {:?}", e.from);
+        *text = text.replacen(&e.from, &e.to, 1);
+    }
+    let ctl = ctl_anyway();
+    if mode == "default" {
+        after.insert(ctl.file.0.to_string(), ctl.pinned);
+    }
+    if r.after != after {
+        failed.push(format!("bytes: want {after:#?}"));
+    }
+    let mut images = r.after.clone();
+    for e in want.edits.iter().filter(|e| !e.image) {
+        let text = images.get_mut(e.file).expect("edited file");
+        *text = text.replacen(&e.to, &e.from, 1);
+    }
+    let ctl_readers = [(4, img("ctl-a", "1.0")), (6, img("ctl-b", "1.0"))];
+    let readers: Vec<(&str, usize, Vec<&str>)> = (want.readers.iter())
+        .map(|(f, l, refs)| (*f, *l, refs.iter().map(String::as_str).collect()))
+        .chain(
+            ctl_readers
+                .iter()
+                .map(|(l, x)| (ctl.file.0, *l, vec![x.as_str()])),
+        )
+        .collect();
+    let readers: Vec<(&str, usize, &[&str])> = (readers.iter())
+        .map(|(f, l, refs)| (*f, *l, &refs[..]))
+        .collect();
+    if let Err(e) = check_no_wrong_digest(&r.before, &images, &readers) {
+        failed.push(format!("wrong digest: {e}"));
+    }
+    let unresolved = want.rows.iter().any(|x| x.contains(" unresolved"));
+    if r.out.code != u8::from(unresolved) {
+        failed.push(format!("exit code: want {}", u8::from(unresolved)));
+    }
+    let report = format!("{what} {mode}: {}\n{}", failed.join("\n"), r.report());
+    (!failed.is_empty()).then_some(report)
+}
+
+/// The failures of a test's cells, reported together at its end (each
+/// cell's planted violation is then seen in every shape it reaches).
+#[derive(Default)]
+struct Fails(Vec<String>);
+
+impl Fails {
+    fn cell(&mut self, what: &str, r: &Ran, mode: &str, want: &Expect) {
+        self.0.extend(check_cell(what, r, mode, want));
+    }
+
+    fn eq<T: PartialEq + std::fmt::Debug>(&mut self, what: &str, got: T, want: T, r: &Ran) {
+        if got != want {
+            let report = r.report();
+            self.0
+                .push(format!("{what}: got {got:?}, want {want:?}\n{report}"));
+        }
+    }
+
+    fn done(self) {
+        assert!(self.0.is_empty(), "{}", self.0.join("\n\n"));
+    }
+}
+
+/// E2: the comments `r` added or changed per file (`comments_added`),
+/// files without a change left out.
+fn comments(r: &Ran) -> BTreeMap<String, Vec<(usize, String)>> {
+    let ctl = ctl_anyway().file.0;
+    (r.before.iter())
+        .filter(|(f, _)| *f != ctl)
+        .map(|(f, b)| (f.clone(), comments_added(b, &r.after[f])))
+        .filter(|(_, c)| !c.is_empty())
+        .collect()
+}
+
+/// `(file, [(line, comment)])` pairs as a map.
+fn comment_map(of: &[(&str, &[(usize, &str)])]) -> BTreeMap<String, Vec<(usize, String)>> {
+    (of.iter())
+        .map(|(f, c)| {
+            let c = c.iter().map(|(l, t)| (*l, t.to_string())).collect();
+            (f.to_string(), c)
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------ F1 aliases
+
+/// F1 (a): `.tpl: &img` read as `image: *img` by job a (top `TAG`) and by
+/// job b (`TAG: "2.0"`).
+const F1A: &str = ".tpl: &img reg.example.com/app:$TAG\nvariables:\n  TAG: \"1.0\"\na:\n  image: *img\nb:\n  variables:\n    TAG: \"2.0\"\n  image: *img\n";
+/// F1 (b): `FULL: *img` (a definition at the anchored scalar) pulled by a
+/// script.
+const F1B: &str = ".tpl: &img reg.example.com/app:$TAG\nvariables:\n  TAG: \"1.0\"\n  FULL: *img\na:\n  image: *img\n  script: [docker pull $FULL]\n";
+/// F1 (c): `<<: *base` of `{image: reg/app:$TAG}` into job a (top `TAG`)
+/// and job b (`TAG: "2.0"`); the script makes each `TAG` case B.
+const F1C: &str = "variables:\n  TAG: \"1.0\"\n.base: &base\n  image: reg.example.com/app:$TAG\n  script: [echo $TAG]\na:\n  <<: *base\nb:\n  <<: *base\n  variables:\n    TAG: \"2.0\"\n";
+/// F1 (d), H-1: the anchored use read again by `services: [*img]` in the
+/// same job, same `TAG` (case B by the script).
+const F1D: &str = "variables:\n  TAG: \"1.0\"\na:\n  image: &img reg.example.com/app:$TAG\n  services: [*img]\n  script: [echo $TAG]\n";
+/// F1 (e): `<<: *base` into two jobs that read the same `TAG`: one scalar,
+/// two uses composing one artifact (case B by the script).
+const F1E: &str = "variables:\n  TAG: \"1.0\"\n.base: &base\n  image: reg.example.com/app:$TAG\n  script: [echo $TAG]\na:\n  <<: *base\nb:\n  <<: *base\n";
+
+/// The F1 row of a use read through an alias (refused at parse).
+const NO_POSITION: &str =
+    "skipped (no editable position: the value comes from an anchor or !reference)";
+
+/// The E1/E2 shapes of F1 with each mode's expectation.
+fn f1_cells(mode: &str) -> Vec<(&'static str, &'static str, Expect)> {
+    let default = mode == "default";
+    let off = "skipped (pinning off by --no-variables)";
+    let (a10, a20) = (img("app", "1.0"), img("app", "2.0"));
+    let c = match default {
+        true => vec![format!(
+            ".gitlab-ci.yml:4 image unresolved (resolves to different artifacts per job: {a10} (job a), {a20} (job b))"
+        )],
+        false => vec![
+            format!(".gitlab-ci.yml:2 image {off}"),
+            format!(".gitlab-ci.yml:11 image {off}"),
+        ],
+    };
+    let c = Expect {
+        rows: c,
+        edits: Vec::new(),
+        readers: vec![(CI, 4, vec![a10.clone(), a20.clone()])],
+    };
+    let d_image = match default {
+        true => format!(
+            ".gitlab-ci.yml:2 image skipped ($TAG is also used at .gitlab-ci.yml:4, which cannot be resolved ({}))",
+            &NO_POSITION["skipped (".len()..NO_POSITION.len() - 1]
+        ),
+        false => format!(".gitlab-ci.yml:2 image {off}"),
+    };
+    let d_service = format!(".gitlab-ci.yml:4 service {NO_POSITION}");
+    let pinned = format!("  image: {a10}@{}  # 1.0\n", dg("app", "1.0"));
+    let e = match default {
+        true => Expect {
+            rows: vec![".gitlab-ci.yml:4 image pinned anyway other-readers".to_string()],
+            edits: vec![edit(
+                CI,
+                &format!("  image: {a10}\n").replace("1.0", "$TAG"),
+                &pinned.replace(":1.0@", ":$TAG@"),
+            )],
+            readers: vec![(CI, 4, vec![a10.clone()])],
+        },
+        false => rows_only(&[&format!(".gitlab-ci.yml:2 image {off}")], Vec::new()),
+    };
+    let alias = format!(".gitlab-ci.yml:1 image {NO_POSITION}");
+    vec![
+        (
+            "a",
+            F1A,
+            rows_only(&[&alias], vec![(CI, 1, vec![a10.clone(), a20.clone()])]),
+        ),
+        (
+            "b",
+            F1B,
+            rows_only(&[&alias], vec![(CI, 1, vec![a10.clone()])]),
+        ),
+        ("c", F1C, c),
+        (
+            "d",
+            F1D,
+            rows_only(&[&d_image, &d_service], vec![(CI, 4, vec![a10.clone()])]),
+        ),
+        ("e", F1E, e),
+    ]
+}
+
+/// T34, §G.2 F1 × E1 (site pin), both modes, every A–C key on. An alias
+/// read (`image: *img`, (a), (b), (d)) is refused at parse (`no editable
+/// position`), so its site holds a use outside every group and forms no
+/// site group (D415): nothing written, rows as keys-off — for (d) the plan
+/// expected one pin; the refusal is stricter, and safe. (c) the merge key
+/// gives job a and job b one scalar composing `app:1.0` and `app:2.0`:
+/// the site group's rule 4 row, nothing written. (e) one scalar, two jobs,
+/// one artifact: one pin, one row.
+#[test]
+fn fam_alias_e1_site_pin() {
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for (shape, text, want) in f1_cells(mode) {
+            let r = run(&[(CI, text)], "", true, extra, &[]);
+            fails.cell(&format!("F1 ({shape})"), &r, mode, &want);
+        }
+    }
+    fails.done();
+}
+
+/// T34, §G.2 F1 × E2 (site comment): no comment on (a)–(d); exactly one
+/// `  # 1.0` on (e)'s shared line, for its two readers.
+#[test]
+fn fam_alias_e2_site_comment() {
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for (shape, text, want) in f1_cells(mode) {
+            let r = run(&[(CI, text)], "", true, extra, &[]);
+            let what = format!("F1 ({shape}) {mode}");
+            let want_comments = match (shape, mode) {
+                ("e", "default") => comment_map(&[(CI, &[(4, "  # 1.0")])]),
+                _ => BTreeMap::new(),
+            };
+            fails.eq(&format!("{what} comments"), comments(&r), want_comments, &r);
+            fails.eq(&format!("{what} rows"), r.rows(), want.rows, &r);
+        }
+    }
+    fails.done();
+}
+
+/// F1 E3 (a′): the plan's input, `.tpl: &img …:$TAG@<1.0>  # 1.0` read
+/// through aliases by job a (`TAG` `a`) and job b (`TAG` `b`).
+fn f1a3(a: &str, b: &str) -> String {
+    format!(
+        ".tpl: &img reg.example.com/app:$TAG@{}  # 1.0\nvariables:\n  TAG: \"{a}\"\na:\n  image: *img\nb:\n  variables:\n    TAG: \"{b}\"\n  image: *img\n",
+        dg("app", "1.0")
+    )
+}
+
+/// F1 E3 (c′): the merge-key form, `.base: &base {image: …:$TAG@<1.0>  #
+/// 1.0}` merged into job a (`TAG` `a`) and job b (`TAG` `b`).
+fn f1c3(a: &str, b: &str) -> String {
+    format!(
+        "variables:\n  TAG: \"{a}\"\n.base: &base\n  image: reg.example.com/app:$TAG@{}  # 1.0\na:\n  <<: *base\nb:\n  <<: *base\n  variables:\n    TAG: \"{b}\"\n",
+        dg("app", "1.0")
+    )
+}
+
+/// T34, §G.2 F1 × E3 (recorded-tag re-pin), both modes. (a′) is refused at
+/// parse (alias reads). (c′): one literal scalar read by job a and job b
+/// with different `TAG`s: rule 4 across jobs on the literal group, nothing
+/// written, whether job a's tag is the recorded one (`1.0`/`2.0`) or the
+/// bumped one (`2.0`/`1.0`: a re-pin would hand job b `app:2.0`'s digest).
+#[test]
+fn fam_alias_e3_recorded_repin() {
+    let held = dg("app", "1.0");
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for (a, b) in [("2.0", "1.0"), ("1.0", "2.0")] {
+            let text = f1a3(a, b);
+            let r = run(&[(CI, &text)], "", true, extra, &[]);
+            let alias = format!(".gitlab-ci.yml:1 image {NO_POSITION}");
+            let readers = vec![(CI, 1, vec![img("app", a), img("app", b)])];
+            fails.cell(
+                &format!("F1 (a′) {a}/{b}"),
+                &r,
+                mode,
+                &rows_only(&[&alias], readers),
+            );
+            let text = f1c3(a, b);
+            let r = run(&[(CI, &text)], "", true, extra, &[]);
+            let row = format!(
+                ".gitlab-ci.yml:4 image unresolved (resolves to different artifacts per job: {}@{held} (job a), {}@{held} (job b))",
+                img("app", a),
+                img("app", b)
+            );
+            let readers = vec![(CI, 4, vec![img("app", a), img("app", b)])];
+            fails.cell(
+                &format!("F1 (c′) {a}/{b}"),
+                &r,
+                mode,
+                &rows_only(&[&row], readers),
+            );
+        }
+    }
+    fails.done();
+}
