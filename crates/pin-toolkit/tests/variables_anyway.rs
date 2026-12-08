@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
 use support::{
-    ANYWAY_OFF, PASS_HOSTS, ceiling, ctl_anyway, digest_of, run_pass_repo, run_tuned, scratch_repo,
-    write,
+    ANYWAY_ALL, ANYWAY_OFF, PASS_HOSTS, ceiling, ctl_anyway, digest_of, run_pass_repo, run_tuned,
+    scratch_repo, write,
 };
 use wiremock::matchers::path_regex;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -712,5 +712,40 @@ fn t26a_flow_neighbour_comment_is_not_recorded() {
         let (out, after) = run_json(&files, &[], &["--accept-moved"]);
         assert_eq!(out.code, 0, "{held}: {}{}", out.stdout, out.stderr);
         assert_eq!(after[CI], text.replace(&old, &new), "{held}");
+    }
+}
+
+/// T26b (checkpoint 3 M1, P5; D428): S35 with every anyway key on, the
+/// service switched off by `what = "gitlab-ci:service"` alone or scoped
+/// `where = "variable-part"`: the service stays unchanged and its row is
+/// no pin, in both modes; the image is pinned at its site (default mode).
+#[test]
+fn t26b_off_service_unchanged_under_anyway() {
+    let scoped = "version = 1\n[[pin.rules]]\nwhat = \"gitlab-ci:service\"\nwhere = \"variable-part\"\nstyle = \"off\"\n";
+    let pinned = format!(
+        "  image: {H}/app:$TAG@{}  # 1.2.0\n",
+        digest_of(&format!("{H}/app:1.2.0"))
+    );
+    let service = format!("  services:\n    - {H}/app:$TAG\n");
+    for (rules, config) in [("what", S35.files[1].1), ("where", scoped)] {
+        let mut files = files_of(&S35);
+        files[1].1 = format!("{config}{ANYWAY_ALL}");
+        for (mode, extra) in MODES {
+            let (out, after) = run_json(&files, extra, &[]);
+            let ci = &after[CI];
+            assert!(ci.contains(&service), "{rules} {mode}: {ci}");
+            let pins = (rows(&out.stdout).iter())
+                .filter(|r| r["status"] == "pinned")
+                .map(|r| r["kind"].as_str().unwrap_or("-").to_string())
+                .collect::<Vec<_>>();
+            assert!(
+                !pins.iter().any(|k| k.contains("service")),
+                "{rules} {mode}: {}",
+                out.stdout
+            );
+            if mode == "default" {
+                assert!(ci.contains(&pinned), "{rules}: {ci}\n{}", out.stdout);
+            }
+        }
     }
 }

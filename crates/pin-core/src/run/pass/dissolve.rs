@@ -165,8 +165,8 @@ fn sites<T>(
 /// checked as literal groups. Every use is re-decided in its `literal`
 /// cell, update off (VD13: the tag is not in the tail leaf); step 4's
 /// check then runs on those decisions (rule 4 across jobs, D378, all-off,
-/// styles; the leak guard last). A resolved site group carries its rep's
-/// literal decision (C7).
+/// styles; the leak guard last). A use off in its step-4 cell stays off
+/// (D428). A resolved site group carries its rep's literal decision (C7).
 async fn site_groups<P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -185,6 +185,11 @@ async fn site_groups<P: Plugin>(
         decide::decide_use(p, ctx, &project.uses[u], Where::Literal, state, files).await;
         if let Some(d) = state.decision.as_mut() {
             d.update.enabled = false;
+        }
+        // D428: a use step 4 turned off stays off in its site group.
+        if let Some(rule) = &states[u].seen.off {
+            state.seen.off = Some(rule.clone());
+            state.seen.style = None;
         }
     }
     let group = |d: &SiteDraft| Group {
@@ -799,6 +804,35 @@ mod tests {
         let text = "the reference is also used in job b (pinning off by pin.rules[0] in repo)";
         let want = Skip::new(ReasonClass::Shared, text);
         assert_eq!((plans[0].row.clone(), plans[0].rep), (Some(want), None));
+    }
+
+    /// T26b (checkpoint 3 M1, P5; D428): a use step 4 turned off (here by a
+    /// `where = "variable-part"` rule the `literal` cell does not match)
+    /// stays off in its site group: the all-off row, or the reader named.
+    #[tokio::test]
+    async fn site_group_keeps_step4_off() {
+        let off = Settings {
+            style: Some(Style::Off),
+            ..Settings::NONE
+        };
+        let shared = "the reference is also used in job b (pinning off by pin.rules[0] in repo)";
+        for (kind, want) in [
+            (
+                None,
+                Skip::new(ReasonClass::Off, "pinning off by pin.rules[0] in repo"),
+            ),
+            (Some("services"), Skip::new(ReasonClass::Shared, shared)),
+        ] {
+            let (files, mut p) = s61(false);
+            p.uses[1].kind = "services";
+            let rules = vec![rule(0, kind, Some(Where::VariablePart), off)];
+            let ctx = ctx_with(rules, OFF);
+            let fake = FakeModel::new(vec![p.clone()]);
+            let (d, plans) = site_plans(&fake, &ctx, p, &files).await;
+            assert!(d.states[1].seen.off.is_some(), "{kind:?}: off at step 4");
+            let got = (plans[0].row.clone(), plans[0].rep);
+            assert_eq!(got, (Some(want), None), "{kind:?}");
+        }
     }
 
     /// V §5.6: the leak guard comes last: the rep's parse refusal is the
