@@ -1138,3 +1138,207 @@ fn s58_s25_one_key_reason() {
     );
     assert_eq!(seen[0], skip, "{}", out.stdout);
 }
+
+/// `files` with `ANYWAY_ALL` (every A–C key on) in the repository config
+/// (`version = 1` added when there is none).
+fn with_all_keys(files: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+    let mut files = files.to_vec();
+    match files.iter_mut().find(|(rel, _)| *rel == CONFIG) {
+        Some((_, text)) => text.push_str(ANYWAY_ALL),
+        None => files.push((CONFIG, format!("version = 1\n{ANYWAY_ALL}"))),
+    }
+    files
+}
+
+/// Runs `args` (JSON and human) over `files` with every key on and with
+/// no table: the keys-on run must equal the keys-off run in stdout and in
+/// every file of `files` but the repository config (a shape that is not a case, S61 / row 81).
+fn same_as_off(name: &str, files: &[(&'static str, String)], args: &[&str]) -> String {
+    for json in [false, true] {
+        let mut args: Vec<&str> = args.to_vec();
+        if json {
+            args.push("--json");
+        }
+        let (off, off_after) = run(files, &args);
+        let (on, on_after) = run(&with_all_keys(files), &args);
+        let mut on_stdout = on.stdout.clone();
+        if !files.iter().any(|(rel, _)| *rel == CONFIG) {
+            // The config exists only for the table: JSON `repo_file` is null (as T24).
+            on_stdout = on_stdout.replace(&format!("\"{CONFIG}\""), "null");
+        }
+        assert_eq!(on.code, off.code, "{name} json={json}: {}", on.stdout);
+        assert_eq!(on_stdout, off.stdout, "{name} json={json}");
+        for (rel, text) in off_after.iter().filter(|(rel, _)| rel.as_str() != CONFIG) {
+            assert_eq!(&on_after[rel], text, "{name} json={json}: {rel}");
+        }
+    }
+    let (off, _) = run(files, &["gitlab-ci"]);
+    off.stdout
+}
+
+/// T30 (S61 (a), rule 4; D414): a template `image: …/app:$TAG-alpine`
+/// extended by two jobs with different `TAG`: `resolves to different
+/// artifacts per job` at the shared site, nothing written, rows as without
+/// the setting.
+#[test]
+fn s61a_template_two_tags_unresolved_per_job() {
+    let files = files_of(&S61A);
+    let human = same_as_off("s61a", &[(CI, files[0].1.clone())], &["gitlab-ci"]);
+    assert!(
+        human.contains("unresolved (resolves to different artifacts per job: "),
+        "{human}"
+    );
+    let (out, after) = run(&with_all_keys(&files), &["gitlab-ci"]);
+    assert_eq!(after[CI], files[0].1);
+    assert_eq!(out.code, 1, "{}", out.stdout);
+}
+
+/// T30 (S61 (b), row 42; D414): `TAG` frozen by a conditional include (a
+/// `rules:` include entry). Every key on: the frozen skip is unchanged,
+/// the file set and bytes unchanged, equal to the keys-off run.
+#[test]
+fn s61b_frozen_never_anyway() {
+    let files = files_of(&S61B);
+    let human = same_as_off("s61b", &files, &["gitlab-ci"]);
+    assert!(!human.contains("resolved anyway"), "{human}");
+    let (_, after) = run(&with_all_keys(&files), &["gitlab-ci"]);
+    assert_eq!(after[CI], files[0].1);
+}
+
+/// T30 (S61 (d)): the definition already holds `1.2.0@sha256:<old>` and a
+/// `script:` reads it (rule 2): the digest stays in the definition, the
+/// rows equal the keys-off run, and no use is pinned at its site.
+#[test]
+fn s61d_digest_in_definition_rule2_stays() {
+    let files = files_of(&S61D);
+    same_as_off("s61d", &files, &["gitlab-ci"]);
+    let (out, after) = run(&with_all_keys(&files), &["gitlab-ci", "--json"]);
+    assert_eq!(after[CI], files[0].1, "{}", out.stdout);
+    assert!(
+        rows(&out.stdout)
+            .iter()
+            .all(|r| r["resolved_anyway"].is_null()),
+        "{}",
+        out.stdout
+    );
+}
+
+/// A row-81 shape: its files and the arguments of its run.
+type Shape = (
+    &'static str,
+    Vec<(&'static str, String)>,
+    &'static [&'static str],
+);
+
+/// T30 (row 81, not cases; §5.9): one shape per row, every key on: the
+/// output and every file equal the keys-off run ([`same_as_off`]). Rule 4
+/// and S61 are other tests; the leak guard (case D, S59) is inert until
+/// V1e-1 and has no shape here.
+#[test]
+fn row81_not_cases() {
+    let shapes: [Shape; 10] = [
+        (
+            "frozen typed (expand: false)",
+            vec![(
+                CI,
+                format!(
+                    "variables:\n  TAG:\n    value: \"1.0\"\n    expand: false\na:\n  image: {H}/app:$TAG\n"
+                ),
+            )],
+            &["gitlab-ci"],
+        ),
+        (
+            "rules:variables (VD17)",
+            vec![(
+                CI,
+                format!(
+                    "variables:\n  TAG: \"1.0\"\na:\n  rules:\n    - variables:\n        TAG: \"2.0\"\n  image: {H}/app:$TAG\n"
+                ),
+            )],
+            &["gitlab-ci"],
+        ),
+        (
+            "parallel:matrix (VD18)",
+            vec![(
+                CI,
+                format!(
+                    "variables:\n  TAG: \"1.0\"\na:\n  parallel:\n    matrix:\n      - TAG: [\"1.0\", \"2.0\"]\n  image: {H}/app:$TAG\n"
+                ),
+            )],
+            &["gitlab-ci"],
+        ),
+        (
+            "run-time and undefined",
+            vec![(
+                CI,
+                format!(
+                    "a:\n  image: {H}/app:$CI_COMMIT_TAG\nb:\n  image: {H}/app:$UNDEFINED_TAG\n"
+                ),
+            )],
+            &["gitlab-ci"],
+        ),
+        (
+            "child-forwarded (VD19)",
+            vec![
+                (
+                    CI,
+                    "variables:\n  TAG: \"1.0\"\ndeploy:\n  trigger:\n    include: child.yml\n"
+                        .to_string(),
+                ),
+                ("child.yml", format!("c:\n  image: {H}/app:$TAG\n")),
+            ],
+            &["gitlab-ci"],
+        ),
+        (
+            "unfollowable local include",
+            vec![(
+                CI,
+                format!(
+                    "include:\n  - local: missing.yml\nvariables:\n  TAG: \"1.0\"\na:\n  image: {H}/app:$TAG\n"
+                ),
+            )],
+            &["gitlab-ci"],
+        ),
+        (
+            "computed tail",
+            vec![(
+                CI,
+                format!(
+                    "variables:\n  TAG: \"1.0\"\n  SUF: \"-alpine\"\na:\n  image: {H}/app:$TAG$SUF\n"
+                ),
+            )],
+            &["gitlab-ci"],
+        ),
+        (
+            "no run-file use site",
+            vec![
+                (CI, "variables:\n  TAG: \"1.0\"\n".to_string()),
+                ("other.yml", format!("a:\n  image: {H}/app:$TAG\n")),
+            ],
+            &["gitlab-ci", CI],
+        ),
+        (
+            "off by rule",
+            vec![
+                (
+                    CI,
+                    format!("variables:\n  TAG: \"1.0\"\na:\n  image: {H}/app:$TAG\n"),
+                ),
+                (
+                    ".pin-toolkit.toml",
+                    "version = 1\n[[pin.rules]]\nwhat = \"gitlab-ci:image\"\nstyle = \"off\"\n"
+                        .to_string(),
+                ),
+            ],
+            &["gitlab-ci"],
+        ),
+        (
+            "--no-variables",
+            files_of(&S55),
+            &["gitlab-ci", "--no-variables"],
+        ),
+    ];
+    for (name, files, args) in &shapes {
+        same_as_off(name, files, args);
+    }
+}
