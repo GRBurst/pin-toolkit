@@ -296,8 +296,9 @@ pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -
 /// composed tag ([`ImageRef::effective_tag`], `latest` when untagged) makes
 /// the pinned digest another tag's (`plan_bumped`) only when it is the
 /// tag the digest was taken for: `repo:<recorded>` serves the held digest
-/// today (D427, checkpoint 3 H1); else it is user text and the moved-tag
-/// guard decides, writing no comment. An equal one leaves the guard to
+/// today (D427, checkpoint 3 H1) and the composed tag, the comment it
+/// writes, is one tag token (D78, T26e); else the moved-tag guard decides,
+/// writing no comment. An equal one leaves the guard to
 /// decide; `--accept-moved` then writes the comment.
 pub async fn plan_image_recorded(
     ctx: &Ctx,
@@ -309,6 +310,7 @@ pub async fn plan_image_recorded(
     let tag = r.effective_tag();
     let recorded = recorded.filter(|w| tag_ok(w));
     if let (Some(held), Some(w)) = (r.digest.as_deref(), recorded.filter(|w| *w != tag))
+        && tag_ok(tag)
         && taken_for(ctx, r, w, held).await
     {
         return plan_bumped(ctx, r, d, composed).await;
@@ -795,6 +797,24 @@ mod tests {
         assert_eq!(plan.notice, Notice::Warn);
         assert_eq!(plan.reason.map(|r| r.class), Some(ReasonClass::Moved));
         assert_eq!(recorded_plan(&ctx, &value, None).await.comment, None);
+    }
+
+    /// T26e (checkpoint 3 L4; D78): a composed tag outside the tag grammar
+    /// (`ImageRef` checks only its charset) is never written as the re-pin
+    /// comment: the verified record does not bump it, the guard decides as
+    /// without the record.
+    #[tokio::test]
+    async fn bump_comment_is_a_valid_tag() {
+        let s = server_recorded().await;
+        let long = "5".repeat(129);
+        for tag in ["-5.0", ".5.0", long.as_str()] {
+            head(&s, &format!("org/app:{tag}"), 200, Some(D2)).await;
+            let value = format!("ghcr.io/org/app:{tag}@{D1}");
+            let ctx = ctx(&s).with_moved(blocking(false));
+            let plan = recorded_plan(&ctx, &value, Some("2.4.1")).await;
+            assert_eq!(plan, recorded_plan(&ctx, &value, None).await, "{tag}");
+            assert_eq!(plan.comment, None, "{tag}");
+        }
     }
 
     /// D427 (checkpoint 3 H1): a differing record whose tag does not serve
