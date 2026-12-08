@@ -752,6 +752,62 @@ fn t45b_blocked_stale_pin_is_never_silent() {
     fails.done();
 }
 
+/// T45e: `reg.example.com/probe:$T` holding probe 3.12's pin `# 3.12`,
+/// escaped in the run file (`escaped`, D438) or in `tpl.yml` read as a
+/// context file (`context`, D437), with `T` at `t`.
+fn n2_shape(shape: &str, t: &str) -> Vec<(&'static str, String)> {
+    let p = format!("@{}", dg("probe", "3.12"));
+    let vars = format!("variables:\n  T: \"{t}\"\n");
+    match shape {
+        "escaped" => vec![(
+            CI,
+            format!("{vars}a: {{image: \"reg.example.com/\\x70robe:$T{p}\"}}  # 3.12\n"),
+        )],
+        _ => vec![
+            (
+                CI,
+                format!("include: [tpl.yml]\n{vars}a:\n  extends: .t\n  script: [x]\n"),
+            ),
+            (
+                "tpl.yml",
+                format!(".t: {{image: reg.example.com/probe:$T{p}}}  # 3.12\n"),
+            ),
+        ],
+    }
+}
+
+/// T45e (final review 3 N2; D437, D438 request scope), both modes, table
+/// on and off: a context-file or escaped pin whose record equals its
+/// composed tag (`T` 3.12) costs no manifest request for its repository;
+/// a differing record (`T` 3.13) costs exactly one resolution, the one an
+/// explicit run of the use makes (D427): one request for the composed tag
+/// and one for the recorded tag, none repeated.
+#[test]
+fn t45e_context_and_escaped_pins_request_scope() {
+    let probe = |r: &Ran| -> Vec<String> {
+        let mut got: Vec<String> = (r.requests.iter())
+            .filter_map(|p| p.strip_prefix("/h/reg.example.com/v2/probe/manifests/"))
+            .map(str::to_string)
+            .collect();
+        got.sort();
+        got
+    };
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for table in [true, false] {
+            for shape in ["escaped", "context"] {
+                let what = format!("{mode} table {table} {shape}");
+                let equal = run(&refs(&n2_shape(shape, "3.12")), "", table, extra, &[]);
+                fails.eq(&format!("{what}: equal"), probe(&equal), vec![], &equal);
+                let differs = run(&refs(&n2_shape(shape, "3.13")), "", table, extra, &[]);
+                let want = vec!["3.12".to_string(), "3.13".to_string()];
+                fails.eq(&format!("{what}: differs"), probe(&differs), want, &differs);
+            }
+        }
+    }
+    fails.done();
+}
+
 /// T41b (security review 3 L1): a flow line holding a per-file literal
 /// (`busybox:1.36`, a foreign line) beside an anyway use of `$T`, and a
 /// second anyway use of `$T` on its own line.

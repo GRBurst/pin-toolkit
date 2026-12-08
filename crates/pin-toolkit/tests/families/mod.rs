@@ -48,11 +48,14 @@ impl Respond for Registry {
     }
 }
 
-/// One run: the files before and after, and the output.
+/// One run: the files before and after, the output, and the path of every
+/// manifest request the registry fake received, in order
+/// (`/h/<host>/v2/<repo>/manifests/<tag>`).
 pub struct Ran {
     pub before: BTreeMap<String, String>,
     pub after: BTreeMap<String, String>,
     pub out: Output,
+    pub requests: Vec<String>,
 }
 
 /// `pin-toolkit gitlab-ci --json <mode> <extra>` over `files`, the lane
@@ -108,12 +111,21 @@ pub fn run(
                 .gitlab
                 .insert("gitlab.com".to_string(), gitlab);
         };
-        support::run_tuned(&root, &argv, &[], tune).await
+        let out = support::run_tuned(&root, &argv, &[], tune).await;
+        let got = registry.received_requests().await.unwrap_or_default();
+        let requests = got.iter().map(|r| r.url.path().to_string()).collect();
+        (out, requests)
     });
+    let (out, requests) = out;
     let after = (before.keys())
         .map(|f| (f.clone(), std::fs::read_to_string(root.join(f)).unwrap()))
         .collect();
-    Ran { before, after, out }
+    Ran {
+        before,
+        after,
+        out,
+        requests,
+    }
 }
 
 impl Ran {
