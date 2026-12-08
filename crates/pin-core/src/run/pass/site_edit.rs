@@ -88,7 +88,7 @@ pub(crate) fn comment(site: &Site, text: &str, tag: &str) -> Result<Option<Splic
 
 /// The tag grammar `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}` (`oci/chart.rs`
 /// `tag_ok`, which the `oci` feature gates).
-fn tag_token(s: &str) -> bool {
+pub(super) fn tag_token(s: &str) -> bool {
     let mut b = s.bytes();
     s.len() <= 128
         && b.next()

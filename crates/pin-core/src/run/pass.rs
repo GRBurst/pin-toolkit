@@ -348,7 +348,12 @@ async fn resolve<P: Plugin>(
             // record leaves a tag in the line comment.
             let reads = p.reads_record(u, x);
             let on_line = on_line.flatten().zip(recorded).filter(|_| reads);
-            let read = |plan: &Plan| on_line.map(|(at, r)| (at, r, stale::replaced_pin(u, plan)));
+            // D439: the composed tag, echoed only as one tag token (D78).
+            let composed = p.composed_tag(x).filter(|t| site_edit::tag_token(t));
+            let read = |plan: &Plan| {
+                let held = stale::replaced_pin(u, plan);
+                on_line.map(|(at, r)| (at, r, held, composed.clone()))
+            };
             let own = |mut plan: Plan| {
                 plan.comment = plan.comment.filter(|_| !lent);
                 plan
@@ -382,9 +387,10 @@ async fn resolve<P: Plugin>(
 /// the comment's offset ([`recorded_tag`]).
 type LinePlace = (FileId, usize);
 
-/// A use's read of its line comment: where, the recorded tag, and the
-/// held digest its plan replaces ([`stale::replaced_pin`]).
-type LineRead<'f> = (LinePlace, &'f str, Option<String>);
+/// A use's read of its line comment: where, the recorded tag, the held
+/// digest its plan replaces ([`stale::replaced_pin`]), and the tag it
+/// composes (`Plugin::composed_tag`, a tag token, D439).
+type LineRead<'f> = (LinePlace, &'f str, Option<String>, Option<String>);
 
 /// §L L13 (T24b): the tokens reading one line comment as their tag must
 /// leave it one tag, the comment a plan writes or else the recorded one;
@@ -393,34 +399,59 @@ type LineRead<'f> = (LinePlace, &'f str, Option<String>);
 /// (security review 3 M1): a refused plan that replaces a held digest (a
 /// bump or a moved re-pin) leaves a pin its tag no longer serves, so its
 /// row is `unresolved (stale pin <digest> kept: no safe place for
-/// comment)` (exit 1), never a quiet skip.
+/// comment)` (exit 1), never a quiet skip. D439 (final review 3 M1):
+/// when the readers compose different tags, that row names them and the
+/// remedy ([`shared_comment`]).
 fn one_line_tag(plans: &mut [(usize, Plan)], on_line: &[Option<LineRead<'_>>]) {
-    let mut lines: BTreeMap<LinePlace, (Vec<usize>, BTreeSet<String>)> = BTreeMap::new();
+    type Line<'a> = (Vec<usize>, BTreeSet<String>, BTreeSet<Option<&'a str>>);
+    let mut lines: BTreeMap<LinePlace, Line<'_>> = BTreeMap::new();
     for (k, read) in on_line.iter().enumerate() {
-        let Some((at, recorded, _)) = read else {
+        let Some((at, recorded, _, composed)) = read else {
             continue;
         };
         let plan = &plans[k].1;
         let writes = matches!(plan.status, Status::Pinned | Status::Updated);
         let written = plan.comment.as_deref().filter(|_| writes);
         let left = written.unwrap_or(recorded);
-        let (members, tags) = lines.entry(*at).or_default();
+        let (members, tags, composes) = lines.entry(*at).or_default();
         members.push(k);
         tags.insert(left.to_string());
+        composes.insert(composed.as_deref());
     }
-    let shared = lines.into_values().filter(|(_, tags)| tags.len() > 1);
-    for k in shared.flat_map(|(members, _)| members) {
-        let plan = &mut plans[k].1;
-        let stale = on_line[k].as_ref().and_then(|(_, _, held)| held.as_deref());
-        match stale {
-            Some(held) if matches!(plan.status, Status::Pinned | Status::Updated) => {
-                *plan = Plan::unresolved(stale::stale_pin(held, site_edit::NO_COMMENT));
+    let shared = lines.into_values().filter(|(_, tags, _)| tags.len() > 1);
+    for (members, _, composes) in shared {
+        let why = shared_comment(&composes);
+        for k in members {
+            let plan = &mut plans[k].1;
+            let stale = on_line[k]
+                .as_ref()
+                .and_then(|(_, _, held, _)| held.as_deref());
+            match stale {
+                Some(held) if matches!(plan.status, Status::Pinned | Status::Updated) => {
+                    *plan = Plan::unresolved(stale::stale_pin(held, &why));
+                }
+                _ if matches!(plan.status, Status::Ok | Status::Pinned | Status::Updated) => {
+                    *plan = Plan::skipped(Skip::new(ReasonClass::Policy, site_edit::NO_COMMENT));
+                }
+                _ => {}
             }
-            _ if matches!(plan.status, Status::Ok | Status::Pinned | Status::Updated) => {
-                *plan = Plan::skipped(Skip::new(ReasonClass::Policy, site_edit::NO_COMMENT));
-            }
-            _ => {}
         }
+    }
+}
+
+/// D439 (final review 3 M1): why a stale pin on a shared line comment is
+/// kept. When the line's readers compose different tags, each known (a tag
+/// token, D78), the row names them and the remedy: `one comment on this
+/// line for tags 3.12 and 3.13; put the images on separate lines`; else
+/// the generic `no safe place for comment`. Nothing else is echoed.
+fn shared_comment(composes: &BTreeSet<Option<&str>>) -> String {
+    let tags: Option<Vec<&str>> = composes.iter().copied().collect();
+    match tags.as_deref() {
+        Some([init @ .., last]) if !init.is_empty() => format!(
+            "one comment on this line for tags {} and {last}; put the images on separate lines",
+            init.join(", ")
+        ),
+        _ => site_edit::NO_COMMENT.to_string(),
     }
 }
 
@@ -701,6 +732,20 @@ pub(crate) mod steps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D439: the shared-comment reason names every composed tag, sorted;
+    /// one unknown or a single tag keeps the generic text.
+    #[test]
+    fn shared_comment_names_composed_tags() {
+        let of = |t: &[Option<&'static str>]| shared_comment(&t.iter().copied().collect());
+        let fix = "; put the images on separate lines";
+        let two = format!("one comment on this line for tags 3.12 and 3.13{fix}");
+        assert_eq!(of(&[Some("3.13"), Some("3.12")]), two);
+        let three = format!("one comment on this line for tags 1, 2 and 3{fix}");
+        assert_eq!(of(&[Some("3"), Some("1"), Some("2")]), three);
+        assert_eq!(of(&[Some("3.12"), None]), site_edit::NO_COMMENT);
+        assert_eq!(of(&[Some("3.12")]), site_edit::NO_COMMENT);
+    }
 
     /// Guard (T26 F5, T30 M2): each cause has its own text, and both name
     /// the setting that raises the limit.

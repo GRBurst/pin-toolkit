@@ -442,6 +442,12 @@ pub trait Plugin: PluginMeta {
     fn record_differs(&self, _u: &Use<Self::Target>, _p: &Self::Parsed, _recorded: &str) -> bool {
         false
     }
+    /// The tag `p` composes, the one its record must name (an image's
+    /// effective tag); `None` when the plugin cannot tell. D439: the row
+    /// of a line comment shared by different tags names them.
+    fn composed_tag(&self, _p: &Self::Parsed) -> Option<String> {
+        None
+    }
     /// The variable names `text` reads, without `$`, in order, deduped
     /// (VD68).
     fn names_in(&self, _text: &str) -> Vec<String> {

@@ -579,7 +579,8 @@ fn verdicts(out: &Output) -> Vec<(serde_json::Value, serde_json::Value)> {
 /// pinned, without the moved reason. One line tag shared by tokens of
 /// different composed tags (`A` bumped beside `B`) is refused, nothing
 /// written: the bump keeps a stale pin, so its row is `unresolved` naming
-/// it (D431, security review 3 M1), `B`'s is skipped.
+/// it (D431, security review 3 M1) with both tags and the remedy (D439),
+/// `B`'s is skipped.
 #[test]
 fn s62_flow_line_bump_repins() {
     let mut files = files_with(&S55, S55_MATCH);
@@ -604,7 +605,10 @@ fn s62_flow_line_bump_repins() {
     assert_eq!(after[CI], text);
     assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
     let held = digest_of(&format!("{H}/api:1.0"));
-    let stale = format!("stale pin {} kept: no safe place for comment", &held[..19]);
+    let stale = format!(
+        "stale pin {} kept: one comment on this line for tags 1.0 and 1.1; put the images on separate lines",
+        &held[..19]
+    );
     let bumped = (serde_json::json!("unresolved"), serde_json::json!(stale));
     let reason = serde_json::json!("no safe place for comment");
     let want = (serde_json::json!("skipped"), reason);

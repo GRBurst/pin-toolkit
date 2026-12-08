@@ -189,6 +189,14 @@ impl Plugin for GitlabCi {
         }
     }
 
+    /// D439: an image's composed tag (`effective_tag`, as `resolve_use`).
+    fn composed_tag(&self, p: &project::Parsed) -> Option<String> {
+        match p {
+            project::Parsed::Image(r) => Some(r.effective_tag().to_string()),
+            project::Parsed::Component(_) | project::Parsed::Include { .. } => None,
+        }
+    }
+
     /// VD68: the `$NAME` and `${NAME}` names of `text`, in order, deduped
     /// (`$$X` is a literal `$`).
     fn names_in(&self, text: &str) -> Vec<String> {

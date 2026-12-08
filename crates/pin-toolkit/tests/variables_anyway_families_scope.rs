@@ -645,6 +645,41 @@ fn t41a_partial_bump_names_the_stale_pin() {
     fails.done();
 }
 
+/// T45a (final review 3 M1; D439), both modes, table on and off: the
+/// review's `$A/$B` shape. The line's one `# 3.12` cannot record python's
+/// new tag `3.13` beside alpine's `3.12`, so python's row names the cause
+/// and the remedy, not the generic `no safe place for comment`; exit 1,
+/// `--check` exit 1, nothing written; alpine keeps the generic skip.
+#[test]
+fn t45a_shared_comment_row_names_tags_and_remedy() {
+    let text = format!(
+        "variables:\n  A: \"3.12\"\n  B: \"3.13\"\na:\n  services: [reg.example.com/alpine:$A{}, reg.example.com/python:$B{}]  # 3.12\n  script: [x]\n",
+        at("alpine", "3.12"),
+        at("python", "3.12")
+    );
+    let stale = &dg("python", "3.12")[..19];
+    let want = [
+        ".gitlab-ci.yml:5 service skipped (no safe place for comment)".to_string(),
+        format!(
+            ".gitlab-ci.yml:5 service unresolved (stale pin {stale} kept: one comment on this line for tags 3.12 and 3.13; put the images on separate lines)"
+        ),
+    ];
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for table in [true, false] {
+            let what = format!("{mode} table {table}");
+            let r = run(&[(CI, &text)], "", table, extra, &[]);
+            fails.eq(&format!("{what}: rows"), r.rows(), want.to_vec(), &r);
+            fails.eq(&format!("{what}: rc"), r.out.code, 1, &r);
+            let bytes = own(&r)[CI].clone();
+            fails.eq(&format!("{what}: bytes"), bytes, text.clone(), &r);
+            let check = run(&[(CI, &text)], "", table, extra, &["--check"]);
+            fails.eq(&format!("{what}: --check rc"), check.out.code, 1, &check);
+        }
+    }
+    fails.done();
+}
+
 /// T41b (security review 3 L1): a flow line holding a per-file literal
 /// (`busybox:1.36`, a foreign line) beside an anyway use of `$T`, and a
 /// second anyway use of `$T` on its own line.
