@@ -8,9 +8,9 @@ Status: binding outline (main Q2, 2026-11-26). V1d-1 is planned in full in `docs
 |---|---|---|---|---|
 | V1d-1 | `v1d` (from `main` = `e0fcb09`, V1b and V1c merged) | plugin contract, project model of pin-gitlab-ci (claims, occurrences, forwarding, model residuals), `FsFiles`, pure share check, unused types for V1d-2/3 | zero drift | D347–D379 |
 | V1d-2 | `v1d2` (from `v1d`) | the pass in the binary: groups, decisions, share check, leak guard, `resolve_use`, edit routing, post-check, rows and JSON keys, orphan note, settings (`ProjectEnv`, `--no-variables`, strictness keys), VD15 | output changes for files with variables; zero drift for files without | D380–D409 |
-| V1d-3 | `v1d3` (from `v1d2`) | resolve anyway (step 4a, cases A–C), site groups, `splice_end` pins, `# <tag>` comments, recorded tag, A3 notes, legacy `run` deleted | output changes only with `[pin.resolve-anyway]` set or `-v` | D410–D429, D431–D438 (T41 fixes) |
+| V1d-3 | `v1d3` (from `v1d2`) | resolve anyway (step 4a, cases A–C), site groups, `splice_end` pins, `# <tag>` comments, recorded tag, A3 notes, legacy `run` deleted | output changes only with `[pin.resolve-anyway]` set or `-v`, plus the stale-pin safety rows D431, D437, D438 (exit 1) | D410–D429, D431–D438 (T41 fixes) |
 
-Each part is mergeable alone: V1d-1 changes nothing visible; V1d-2 is complete without resolve anyway (the cases keep their V1d-2 rows); V1d-3 only adds opt-in behaviour and removes test-only code.
+Each part is mergeable alone: V1d-1 changes nothing visible; V1d-2 is complete without resolve anyway (the cases keep their V1d-2 rows); V1d-3 adds opt-in behaviour, the stale-pin safety rows (D431, D437, D438: a refusal that would replace a held digest is `unresolved`, exit 1, with no table needed) and removes test-only code.
 
 ## 2. V1d-2 — the pass and its output (≈ 40 tasks) — **done**
 
@@ -60,7 +60,7 @@ Closed by V1d3.T44 (plan `docs/plans/v1d3-resolve-anyway.md`; T44 close-out tick
 7. A3 notes (VD68, P6-5, PT-V13): with `-v`, one note per variable found but not resolved: `pin-toolkit: note: {file}:{line}: ${NAME} not resolved ({reason})`; S66 fixture `verbose-notes`; row 86; default output and JSON unchanged.
 8. Delete the legacy `run` and `crates/pin-core/tests/run_routes.rs` (D287); `run_project_parity.rs` keeps its non-oracle checks or is retired with a named reason.
 9. Security review if any new value is written from file text (the comment tag) — recommended: yes (one reviewer, D78 focus).
-10. README "Behaviour changes (V1d)" extended (resolve anyway, `-v` notes); close-out: D410–D429, §14.1 "V1d-3 close-out", V §15.1 row 10 **Built**.
+10. README "Behaviour changes (V1d)" extended (resolve anyway, `-v` notes); close-out: D410–D438, §14.1 "V1d-3 close-out", V §15.1 row 10 **Built**.
 
 Acceptance: S55, S56, S58, S61 (a), (b), (d), (e), (f), S62, S66; rows 76–78, 81, 86, 87, 88 (covered by S62 and S61 (e)/(f)); PT-C21, PT-V13; BUILDS shows no build reaches a deleted symbol.
 
