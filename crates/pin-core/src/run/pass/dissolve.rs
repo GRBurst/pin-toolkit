@@ -3,12 +3,16 @@
 //! dissolved into site groups, one per use site, checked as literal
 //! groups. Lane C (T6–T10).
 
-use crate::origin::{FileId, Project};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::origin::{FileId, Project, Site};
 use crate::plugin::{Plugin, ProjectFiles};
 use crate::policy::anyway::AnywayCase;
 use crate::run::Ctx;
 use crate::share;
 
+#[cfg(test)]
+use super::steps;
 use super::{GroupPlan, UseState};
 
 /// Step 4a (§F.2): `groups` with the dissolved ones flagged and one site
@@ -55,6 +59,63 @@ fn dissolvable<P: Plugin>(
         && uses.iter().all(|&u| pinnable(u))
 }
 
+/// A site whose every use belongs to a dissolved group (D415, §F.4): the
+/// use scalar's site, every use of the project there (project order) and
+/// the dissolved groups they belong to.
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d3.T10
+#[derive(Debug, Clone, PartialEq)]
+struct SiteDraft {
+    site: Site,
+    uses: Vec<usize>,
+    groups: BTreeSet<usize>,
+}
+
+/// A site's key: its file and start.
+fn key(at: &Site) -> (FileId, usize) {
+    (at.file, at.span.start)
+}
+
+/// D415 (V §5.4 step 4a, §F.4): one draft per run-file use site of a
+/// dissolved group (site order), formed when every use of the project
+/// there is in a dissolved group (so composed and kept: `share::groups`)
+/// and no definition has its value there (its readers are not the site's
+/// uses, §G.2 F5). A dissolved group with a site that formed none keeps
+/// its step-4 row: its flag is cleared.
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d3.T10
+fn sites<T>(
+    project: &Project<T>,
+    groups: &[GroupPlan],
+    dissolved: &mut [bool],
+    in_run: &dyn Fn(FileId) -> bool,
+) -> Vec<SiteDraft> {
+    let uses = &project.uses;
+    let mut at_site: BTreeMap<(FileId, usize), Vec<usize>> = BTreeMap::new();
+    for (u, x) in uses.iter().enumerate().filter(|(_, x)| in_run(x.at.file)) {
+        #[cfg(test)]
+        steps::tick();
+        at_site.entry(key(&x.at)).or_default().push(u);
+    }
+    let mut group_of = vec![None; uses.len()];
+    for (g, gp) in groups.iter().enumerate() {
+        gp.group.uses.iter().for_each(|&u| group_of[u] = Some(g));
+    }
+    let def_at: BTreeSet<_> = project.defs.iter().map(|d| key(&d.at)).collect();
+    let live = |u: &usize, d: &[bool]| group_of[*u].is_some_and(|g| d[g]);
+    let failed: Vec<_> = (at_site.iter())
+        .filter(|(s, us)| def_at.contains(s) || !us.iter().all(|u| live(u, dissolved)))
+        .flat_map(|(_, us)| us.iter().filter_map(|&u| group_of[u]))
+        .collect();
+    failed.into_iter().for_each(|g| dissolved[g] = false);
+    (at_site.into_iter())
+        .filter(|(_, us)| us.iter().all(|u| live(u, dissolved)))
+        .map(|(_, us)| SiteDraft {
+            site: uses[us[0]].at.clone(),
+            groups: us.iter().filter_map(|&u| group_of[u]).collect(),
+            uses: us,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -63,7 +124,7 @@ mod tests {
     use super::super::fake::{FakeModel, FakeParsed, FakeTarget, Model, sel, var};
     use super::*;
     use crate::files::MemFiles;
-    use crate::origin::{Exceeded, Part, Site};
+    use crate::origin::{Exceeded, Failed, Part, Site};
     use crate::plugin::ProjectEnv;
     use crate::policy::anyway::AnywaySettings;
     use crate::policy::{BaseSettings, Policy, Rule, Style, Trust};
@@ -147,6 +208,7 @@ mod tests {
 
     struct Decided {
         project: Project<FakeTarget>,
+        states: Vec<UseState>,
         groups: Vec<GroupPlan>,
         parsed: Vec<Option<FakeParsed>>,
     }
@@ -163,6 +225,7 @@ mod tests {
         let groups = decide::check(&project, &states, files);
         Decided {
             project,
+            states,
             groups,
             parsed,
         }
@@ -314,5 +377,161 @@ mod tests {
         let mut p = p;
         p.exceeded = Some(Exceeded::Budget);
         assert!(!dissolves(p, &files, on(&[A]), 0).await);
+    }
+
+    /// `sites` over `project` decided with every key off, the groups
+    /// flagged as `dissolved`.
+    async fn drafts(
+        project: Project<FakeTarget>,
+        files: &MemFiles,
+        dissolved: &mut [bool],
+    ) -> Vec<SiteDraft> {
+        let fake = FakeModel::new(vec![project.clone()]);
+        let d = decided(&fake, &ctx(OFF), project, files).await;
+        assert_eq!(d.groups.len(), dissolved.len(), "{:?}", d.groups);
+        let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
+        sites(&d.project, &d.groups, dissolved, &in_run)
+    }
+
+    /// S61 (e)/(f): `.base` with `image: reg/app:$TAG`, extended by jobs
+    /// `a` and `b` (two uses at one site); `TAG` from `ctx.yml`. With
+    /// `override_b`, job `b` reads its own `TAG: "2.0"` (f).
+    fn s61(override_b: bool) -> (MemFiles, Project<FakeTarget>) {
+        let b_vars = if override_b {
+            "  variables:\n    TAG: \"2.0\"\n"
+        } else {
+            ""
+        };
+        let ci = format!(
+            ".base:\n  image: reg/app:$TAG\na:\n  extends: .base\nb:\n  extends: .base\n{b_vars}"
+        );
+        let files = corpus("ctx.yml", &ci, "");
+        let mut m = Model::over(&files);
+        let top = m.site("ctx.yml", "1.0");
+        let top_lit = m.lit(&top);
+        let d = m.def("TAG", top, "global");
+        let at = m.site("ci.yml", "reg/app:$TAG");
+        let parts = vec![prefix(&at, "reg/app:"), var(d, vec![top_lit])];
+        m.use_ok("image", at.clone(), "a", parts.clone());
+        let parts_b = if override_b {
+            let b_at = m.site("ci.yml", "2.0");
+            let b_lit = m.lit(&b_at);
+            let db = m.def("TAG", b_at, "b");
+            vec![prefix(&at, "reg/app:"), var(db, vec![b_lit])]
+        } else {
+            parts
+        };
+        m.use_ok("image", at, "b", parts_b);
+        let p = m.build();
+        (files, p)
+    }
+
+    /// S61 (e), row 88: two jobs extending `.base` are one site: one
+    /// draft at the template's scalar holding both uses.
+    #[tokio::test]
+    async fn site_group_per_site_not_per_use() {
+        let (files, p) = s61(false);
+        let at = p.uses[0].at.clone();
+        let mut dissolved = [true];
+        let got = drafts(p, &files, &mut dissolved).await;
+        let want = SiteDraft {
+            site: at,
+            uses: vec![0, 1],
+            groups: BTreeSet::from([0]),
+        };
+        assert_eq!(got, vec![want]);
+        assert_eq!(dissolved, [true]);
+    }
+
+    /// S61 (f) second half: a site forms only when every group with a use
+    /// there is dissolved; else both groups keep their step-4 rows.
+    #[tokio::test]
+    async fn site_group_needs_every_group_dissolved() {
+        let (files, p) = s61(true);
+        for flags in [[true, false], [false, true]] {
+            let mut dissolved = flags;
+            let got = drafts(p.clone(), &files, &mut dissolved).await;
+            assert_eq!(got, Vec::new(), "{flags:?}");
+            assert_eq!(dissolved, [false, false], "{flags:?}");
+        }
+        let mut dissolved = [true, true];
+        let got = drafts(p, &files, &mut dissolved).await;
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].uses.clone(), got[0].groups.clone()),
+            (vec![0, 1], BTreeSet::from([0, 1]))
+        );
+    }
+
+    /// §G.2 F5 (image-paths): a use at `IMG`'s value reads `TAG`; a site
+    /// where a definition has its value never forms (that definition's
+    /// readers are not the site's uses), and the group keeps its row.
+    #[tokio::test]
+    async fn site_group_refuses_definition_value_site() {
+        let ci = "variables:\n  TAG: \"1.0\"\n  IMG: reg/app:$TAG\n";
+        let files = MemFiles::new().run("ci.yml", ci);
+        let mut m = Model::over(&files);
+        let tag_at = m.site("ci.yml", "1.0");
+        let lit = m.lit(&tag_at);
+        let tag = m.def("TAG", tag_at, "global");
+        let img_at = m.site("ci.yml", "reg/app:$TAG");
+        m.def("IMG", img_at.clone(), "global");
+        let parts = vec![prefix(&img_at, "reg/app:"), var(tag, vec![lit])];
+        m.use_ok("image", img_at, "variables", parts);
+        let mut dissolved = [true];
+        assert_eq!(drafts(m.build(), &files, &mut dissolved).await, Vec::new());
+        assert_eq!(dissolved, [false]);
+    }
+
+    /// D415 (§G.2 F4): a site with a failed or dropped use forms no draft;
+    /// its dissolved group keeps its row, so its other sites form none
+    /// either (their uses are no longer in a dissolved group).
+    #[tokio::test]
+    async fn dissolved_group_keeps_row_when_a_site_fails() {
+        let (files, mut failed) = s25();
+        let mut err = failed.uses[1].clone();
+        let defs = err.value.as_ref().expect("composed").defs();
+        let reason = Skip::new(ReasonClass::Error, "unresolved");
+        err.context = "c".into();
+        err.value = Err(Failed {
+            reason,
+            defs,
+            as_seen: None,
+        });
+        failed.uses.push(err);
+        let mut dissolved = [true];
+        assert_eq!(drafts(failed, &files, &mut dissolved).await, Vec::new());
+        assert_eq!(dissolved, [false]);
+        let (files, p) = s61(false);
+        let fake = FakeModel::new(vec![p.clone()]);
+        let mut d = decided(&fake, &ctx(OFF), p, &files).await;
+        d.states[1].seen.dropped = Some("ignored".into());
+        d.groups[0].group.uses = vec![0];
+        let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
+        let mut dissolved = [true];
+        let got = sites(&d.project, &d.groups, &mut dissolved, &in_run);
+        assert_eq!((got, dissolved), (Vec::new(), [false]));
+    }
+
+    /// Budget (hostile input): `U(S)` comes from one pass over the uses,
+    /// one step per use, not a scan of every use per site.
+    #[tokio::test]
+    async fn site_formation_ticks_once_per_use() {
+        let n = 40;
+        let ci: String = (0..n)
+            .map(|k| format!("j{k}:\n  image: reg/app-{k}:$TAG\n"))
+            .collect();
+        let files = corpus("ctx.yml", &ci, "");
+        let pfx: Vec<String> = (0..n).map(|k| format!("reg/app-{k}:")).collect();
+        let uses: Vec<(&str, &str)> = pfx.iter().map(|x| ("ci.yml", x.as_str())).collect();
+        let p = tag_model(&files, "ctx.yml", &uses);
+        let fake = FakeModel::new(vec![p.clone()]);
+        let d = decided(&fake, &ctx(OFF), p, &files).await;
+        let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
+        let mut dissolved = [true];
+        steps::budget(n);
+        let got = sites(&d.project, &d.groups, &mut dissolved, &in_run);
+        steps::budget(usize::MAX);
+        assert_eq!(got.len(), n);
     }
 }
