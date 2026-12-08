@@ -180,11 +180,12 @@ async fn assert_recorded_ignored(f: &Fakes, text: &str) {
 
 /// S62: the anyway-pin shape (the tail leaf is the use's own scalar, the
 /// tag read through `TAG`) after a bump: a fresh pin of `2.5.0` and its
-/// comment, no moved reason.
+/// comment, no moved reason. The held digest is `2.4.1`'s, which the
+/// registry still serves (D427: the record is verified).
 #[tokio::test]
 async fn resolve_use_image_recorded_tag_repins() {
     let fakes = start_fakes().await;
-    let old = old();
+    let old = digest_of("app", "2.4.1");
     let text = format!(
         "variables:\n  TAG: \"2.5.0\"\njob:\n  image: reg.example.com/app:$TAG@{old}  # 2.4.1\n"
     );

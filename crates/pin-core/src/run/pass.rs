@@ -264,9 +264,13 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
     let groups = dissolve::step4a(p, ctx, &project, &states, &parsed, groups, i.files).await;
     let notes = notes::notes(p, &project, &states, &groups, i.files); // VD68
     let sem = Semaphore::new(i.concurrency.max(1)); // VD15
+    let scans = scans(p, ctx, &i, &project.claimed);
+    let foreign = foreign_lines(p, &scans);
     let ((per_file, reserved), plans) = both(
-        per_file(p, ctx, &i, &project.claimed, &sem),
-        resolve(p, ctx, &project, &states, &parsed, &groups, i.files, &sem),
+        per_file(p, ctx, scans, &sem),
+        resolve(
+            p, ctx, &project, &states, &parsed, &groups, i.files, &foreign, &sem,
+        ),
     )
     .await;
     let routed = route::edits(&project, &groups, plans, i.files);
@@ -293,7 +297,9 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
 /// (VD15); `(group index, the representative's plan)`, the tokens of one
 /// line comment settled ([`one_line_tag`]). A group with a share
 /// outcome has no representative and is not resolved (step 4a, resolving
-/// anyway, is V1d-3).
+/// anyway, is V1d-3). On a `foreign` line ([`foreign_lines`]) the line
+/// comment is a per-file target's: no use records its tag there or
+/// writes one (T26a, D427).
 #[allow(clippy::too_many_arguments)]
 async fn resolve<P: Plugin>(
     p: &P,
@@ -303,6 +309,7 @@ async fn resolve<P: Plugin>(
     parsed: &[Option<P::Parsed>],
     groups: &[GroupPlan],
     files: &dyn ProjectFiles,
+    foreign: &BTreeSet<(FileId, usize)>,
     sem: &Semaphore,
 ) -> Vec<(usize, Plan)> {
     let reps = groups.iter().enumerate();
@@ -320,9 +327,18 @@ async fn resolve<P: Plugin>(
                 let why = Skip::new(ReasonClass::Error, "internal: the use is not decided");
                 return ((g, Plan::unresolved(why)), None);
             };
-            let (recorded, on_line) = recorded_tag(u, files, p.recorded_on_line(x)).unzip();
+            let on = p.recorded_on_line(x);
+            let lent = on && on_foreign_line(u, files, foreign);
+            let (recorded, on_line) = match lent {
+                true => (None, None),
+                false => recorded_tag(u, files, on).unzip(),
+            };
             let on_line = on_line.flatten().zip(recorded);
-            let planned = p.resolve_use(ctx, u, x, d, recorded).await;
+            let own = |mut plan: Plan| {
+                plan.comment = plan.comment.filter(|_| !lent);
+                plan
+            };
+            let planned = own(p.resolve_use(ctx, u, x, d, recorded).await);
             if !crosses(project, &groups[g], &planned) {
                 return ((g, planned), on_line);
             }
@@ -336,7 +352,10 @@ async fn resolve<P: Plugin>(
                 update,
                 ..d.clone()
             };
-            ((g, p.resolve_use(ctx, u, x, &d, recorded).await), on_line)
+            (
+                (g, own(p.resolve_use(ctx, u, x, &d, recorded).await)),
+                on_line,
+            )
         })
         .collect();
     let (mut plans, on_line): (Vec<_>, Vec<_>) = join_all(futures).await.into_iter().unzip();
@@ -408,6 +427,42 @@ fn recorded_tag<'f, T>(
     Some((&text[r.clone()], Some((at.file, r.start))))
 }
 
+/// H1 (T26a, D427): whether the line ending `u`'s tail token holds a
+/// per-file target ([`foreign_lines`]), whose comment the line's is.
+fn on_foreign_line<T>(
+    u: &Use<T>,
+    files: &dyn ProjectFiles,
+    foreign: &BTreeSet<(FileId, usize)>,
+) -> bool {
+    let tail = u.value.as_ref().ok().and_then(|c| c.tail());
+    let Some(Leaf::Literal { at, .. }) = tail else {
+        return false;
+    };
+    let text = files.file(at.file).and_then(|f| f.text.as_deref().ok());
+    text.is_some_and(|text| foreign.contains(&(at.file, line_end(text, at.span.end))))
+}
+
+/// H1 (T26a, D427; checkpoint 3 P11): the lines of the run files that
+/// hold a target the model did not claim (planned per file, or filtered
+/// out), as (file, offset of the line end): a comment there belongs to
+/// that token, never to a use beside it.
+fn foreign_lines<P: Plugin>(p: &P, scans: &Scans<'_, P::Target>) -> BTreeSet<(FileId, usize)> {
+    let (_, reserved, scanned) = scans;
+    let mut out = BTreeSet::new();
+    for (id, (src, ts)) in scanned {
+        let starts = ts.iter().filter_map(|t| p.target_start(t));
+        let filtered = reserved.get(id).into_iter().flatten().map(|(s, _)| *s);
+        out.extend(starts.chain(filtered).map(|s| (*id, line_end(src.text, s))));
+    }
+    out
+}
+
+/// The offset of the end of the line holding offset `at` of `text`.
+fn line_end(text: &str, at: usize) -> usize {
+    let rest = text.get(at..).unwrap_or_default();
+    at + rest.find(['\n', '\r']).unwrap_or(rest.len())
+}
+
 /// Drives `a` and `b` together on the current task until both are done
 /// (the crate's own `join_all` pattern; no new dependency).
 async fn both<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
@@ -465,27 +520,10 @@ pub(crate) type Reserved = BTreeMap<FileId, Vec<(usize, String)>>;
 async fn per_file<P: Plugin>(
     p: &P,
     ctx: &Ctx,
-    i: &PassIn<'_>,
-    claimed: &BTreeSet<(FileId, usize)>,
+    scans: Scans<'_, P::Target>,
     sem: &Semaphore,
 ) -> (BTreeMap<FileId, Result<Vec<Planned>, ScanError>>, Reserved) {
-    let mut out = BTreeMap::new();
-    let mut reserved = Reserved::new();
-    let mut scanned = Vec::new();
-    for f in i.files.run_files() {
-        match scan(p, ctx, f, i.sel, claimed) {
-            Ok((src, ts, filtered)) => {
-                out.insert(f.id, Ok(Vec::new()));
-                if !filtered.is_empty() {
-                    reserved.insert(f.id, filtered);
-                }
-                scanned.push((f.id, (src, ts)));
-            }
-            Err(e) => {
-                out.insert(f.id, Err(e));
-            }
-        }
-    }
+    let (mut out, reserved, scanned) = scans;
     let targets = scanned
         .iter()
         .flat_map(|(id, (src, ts))| ts.iter().map(move |t| (*id, src, t)));
@@ -509,6 +547,41 @@ async fn per_file<P: Plugin>(
         }
     }
     (out, reserved)
+}
+
+/// Every run file's per-file scan ([`scan`]): its rows (empty, or the
+/// scan error), the filtered starts, and each scanned file's source and
+/// targets.
+type Scans<'f, T> = (
+    BTreeMap<FileId, Result<Vec<Planned>, ScanError>>,
+    Reserved,
+    Vec<(FileId, (Source<'f>, Vec<T>))>,
+);
+
+fn scans<'f, P: Plugin>(
+    p: &P,
+    ctx: &Ctx,
+    i: &PassIn<'f>,
+    claimed: &BTreeSet<(FileId, usize)>,
+) -> Scans<'f, P::Target> {
+    let mut out = BTreeMap::new();
+    let mut reserved = Reserved::new();
+    let mut scanned = Vec::new();
+    for f in i.files.run_files() {
+        match scan(p, ctx, f, i.sel, claimed) {
+            Ok((src, ts, filtered)) => {
+                out.insert(f.id, Ok(Vec::new()));
+                if !filtered.is_empty() {
+                    reserved.insert(f.id, filtered);
+                }
+                scanned.push((f.id, (src, ts)));
+            }
+            Err(e) => {
+                out.insert(f.id, Err(e));
+            }
+        }
+    }
+    (out, reserved, scanned)
 }
 
 /// One run file's per-file scan: its [`Source`], the targets planned per
@@ -1098,7 +1171,18 @@ mod driver {
             ..GroupPlan::new(group)
         };
         let (parsed, sem) = ([Some(x.unwrap())], Semaphore::new(1));
-        resolve(&spy, &ctx, &project, &states, &parsed, &[gp], &files, &sem).await;
+        resolve(
+            &spy,
+            &ctx,
+            &project,
+            &states,
+            &parsed,
+            &[gp],
+            &files,
+            &BTreeSet::new(),
+            &sem,
+        )
+        .await;
         assert_eq!(*spy.asked.lock().unwrap(), [(0, own)]);
     }
 

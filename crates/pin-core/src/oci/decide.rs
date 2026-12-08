@@ -294,8 +294,11 @@ pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -
 /// [`plan_image`] given the tag the use records after its pin (D420; V
 /// §5.7, S62). A recorded tag (one tag token) that differs from the
 /// composed tag ([`ImageRef::effective_tag`], `latest` when untagged) makes
-/// the pinned digest another tag's: `plan_bumped`. An equal one leaves
-/// the moved-tag guard to decide; `--accept-moved` then writes the comment.
+/// the pinned digest another tag's (`plan_bumped`) only when it is the
+/// tag the digest was taken for: `repo:<recorded>` serves the held digest
+/// today (D427, checkpoint 3 H1); else it is user text and the moved-tag
+/// guard decides, writing no comment. An equal one leaves the guard to
+/// decide; `--accept-moved` then writes the comment.
 pub async fn plan_image_recorded(
     ctx: &Ctx,
     r: &ImageRef,
@@ -305,10 +308,12 @@ pub async fn plan_image_recorded(
 ) -> Plan {
     let tag = r.effective_tag();
     let recorded = recorded.filter(|w| tag_ok(w));
-    if r.digest.is_some() && recorded.is_some_and(|w| w != tag) {
+    if let (Some(held), Some(w)) = (r.digest.as_deref(), recorded.filter(|w| *w != tag))
+        && taken_for(ctx, r, w, held).await
+    {
         return plan_bumped(ctx, r, d, composed).await;
     }
-    let accepted = recorded.is_some() && ctx.moved.spec().accept;
+    let accepted = recorded == Some(tag) && ctx.moved.spec().accept;
     let len = composed.len();
     match decide_image(ctx, r, d).await {
         Ok(ImageDecision::Current) => Plan::new(Status::Ok),
@@ -333,6 +338,17 @@ pub async fn plan_image_recorded(
         Ok(ImageDecision::Skip(s)) => Plan::skipped(s),
         Err(s) => Plan::unresolved(s),
     }
+}
+
+/// D427: `held` is the digest of `r`'s repository at tag `w` today (one
+/// more request, on a differing record only); an error is no.
+async fn taken_for(ctx: &Ctx, r: &ImageRef, w: &str, held: &str) -> bool {
+    let recorded = ImageRef {
+        tag: Some(w.to_string()),
+        digest: None,
+        ..r.clone()
+    };
+    ctx.oci_digest(&recorded).await.is_ok_and(|d| d == held)
 }
 
 /// S62 (D420): the pin `r` holds the digest of the tag it records, not of
@@ -779,5 +795,27 @@ mod tests {
         assert_eq!(plan.notice, Notice::Warn);
         assert_eq!(plan.reason.map(|r| r.class), Some(ReasonClass::Moved));
         assert_eq!(recorded_plan(&ctx, &value, None).await.comment, None);
+    }
+
+    /// D427 (checkpoint 3 H1): a differing record whose tag does not serve
+    /// the held digest today (`approved`: 404; `2.4.2`: another digest) is
+    /// user text: the guard's verdict as without the record, under `warn`
+    /// and `block`; an accepted move writes no comment over it.
+    #[tokio::test]
+    async fn recorded_tag_unverified_keeps_moved_verdict() {
+        let s = server_recorded().await;
+        head(&s, "org/app:2.4.2", 200, Some(D2)).await;
+        let value = bumped();
+        for w in ["approved", "2.4.2"] {
+            for ctx in [ctx(&s), ctx(&s).with_moved(blocking(false))] {
+                let plan = recorded_plan(&ctx, &value, Some(w)).await;
+                assert_eq!(plan, recorded_plan(&ctx, &value, None).await, "{w}");
+                assert_eq!(plan.reason.map(|r| r.class), Some(ReasonClass::Moved));
+            }
+            let ctx = ctx(&s).with_moved(blocking(true));
+            let plan = recorded_plan(&ctx, &value, Some(w)).await;
+            assert_eq!(plan.status, Status::Pinned, "{w}: {:?}", plan.reason);
+            assert_eq!(plan.comment, None, "{w}");
+        }
     }
 }

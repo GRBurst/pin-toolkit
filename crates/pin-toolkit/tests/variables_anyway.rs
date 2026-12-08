@@ -597,3 +597,120 @@ fn s62_no_comment_accept_moved_writes_tag() {
         format!("variables:\n  TAG: \"2.4.1\"\njob:\n  image: {H}/app:$TAG@{new}  # 2.4.1\n");
     assert_eq!(after[CI], want, "{}", out.stdout);
 }
+
+/// Moved tags blocked for every class (checkpoint 3's H1 shapes run so).
+const BLOCK: &str = "version = 1\n[moved-tags]\nimage-exact = \"block\"\nfloating = \"block\"\n";
+
+/// `pin-toolkit gitlab-ci --json <extra>` over `files` in `mode`.
+fn run_json(
+    files: &[(&str, String)],
+    mode: &[&str],
+    extra: &[&str],
+) -> (Output, BTreeMap<String, String>) {
+    let args: Vec<&str> = (["gitlab-ci", "--json"].into_iter())
+        .chain(mode.iter().copied())
+        .chain(extra.iter().copied())
+        .collect();
+    run(files, &args)
+}
+
+/// The `(status, reason_class)` of every JSON row of `out`.
+fn classes(out: &Output) -> Vec<(String, String)> {
+    let s = |v: &serde_json::Value| v.as_str().unwrap_or("-").to_string();
+    (rows(&out.stdout).iter())
+        .map(|r| (s(&r["status"]), s(&r["reason_class"])))
+        .collect()
+}
+
+/// T26a (checkpoint 3 H1, P4; D427): a one-word comment after an anyway
+/// pin that is not the tag its digest was taken for (`repo:<word>` does
+/// not serve the held digest) is no record: under `block` the moved
+/// verdict (exit 1, nothing written), as without the comment; with
+/// `--accept-moved` the digest is re-pinned and the user's comment kept.
+/// `--no-variables`: nothing written, nothing pinned.
+#[test]
+fn t26a_foreign_word_keeps_moved_verdict() {
+    let old = digest_of(&format!("{H}/app:2.3.0"));
+    let new = digest_of(&format!("{H}/app:2.4.1"));
+    for word in ["approved", "2.4.1.3", "TODO"] {
+        let text =
+            format!("variables:\n  TAG: \"2.4.1\"\njob:\n  image: {H}/app:$TAG@{old}  # {word}\n");
+        let files = [(CI, text.clone()), (CONFIG, BLOCK.to_string())];
+        for (mode, extra) in MODES {
+            let (out, after) = run_json(&files, extra, &[]);
+            assert_eq!(after[CI], text, "{word} {mode}: {}", out.stdout);
+            let seen = classes(&out);
+            assert!(
+                seen.iter().all(|(s, _)| s != "pinned"),
+                "{word} {mode}: {seen:?}"
+            );
+            if mode == "default" {
+                assert_eq!(out.code, 1, "{word}: {}", out.stdout);
+                let moved = ("unresolved".to_string(), "moved".to_string());
+                assert_eq!(seen, [moved], "{word}");
+            }
+        }
+        let (out, after) = run_json(&files, &[], &["--accept-moved"]);
+        assert_eq!(out.code, 0, "{word}: {}{}", out.stdout, out.stderr);
+        assert_eq!(after[CI], text.replace(&old, &new), "{word}");
+    }
+}
+
+/// T26a (D427, the positive half): the comment names the tag the held
+/// digest was taken for (`app:2.3.0` serves it), so the bumped `TAG`
+/// re-pins under `block` in both modes (S62 holds without the table):
+/// pinned, the comment now `# 2.4.1`, exit 0.
+#[test]
+fn t26a_recorded_tag_taken_for_the_digest_repins() {
+    let old = digest_of(&format!("{H}/app:2.3.0"));
+    let new = digest_of(&format!("{H}/app:2.4.1"));
+    let text = |d: &str, tag: &str| {
+        format!("variables:\n  TAG: \"2.4.1\"\njob:\n  image: {H}/app:$TAG@{d}  # {tag}\n")
+    };
+    let files = [(CI, text(&old, "2.3.0")), (CONFIG, BLOCK.to_string())];
+    for (mode, extra) in MODES {
+        let (out, after) = run_json(&files, extra, &[]);
+        assert_eq!(out.code, 0, "{mode}: {}{}", out.stdout, out.stderr);
+        assert_eq!(after[CI], text(&new, "2.4.1"), "{mode}");
+        let want = (serde_json::json!("pinned"), serde_json::Value::Null);
+        assert_eq!(verdicts(&out), [want], "{mode}: {}", out.stdout);
+    }
+}
+
+/// T26a (checkpoint 3 H1, P11; D427): a literal's comment on a flow line
+/// is never the recorded tag of the anyway pin beside it. `busybox:$B`
+/// held at `1.35` (the comment's tag does not verify) and at `3.20`
+/// (`busybox:3.20` serves the held digest: only the line rule refuses
+/// the loan): under `block` busybox keeps the moved verdict, the line is
+/// unchanged; with `--accept-moved` busybox is re-pinned and the line's
+/// `# 3.20` stays alpine's (no comment written). `--no-variables`:
+/// nothing written.
+#[test]
+fn t26a_flow_neighbour_comment_is_not_recorded() {
+    let alpine = format!("{H}/alpine:3.20@{}", digest_of(&format!("{H}/alpine:3.20")));
+    let new = digest_of(&format!("{H}/busybox:1.36"));
+    for held in ["1.35", "3.20"] {
+        let old = digest_of(&format!("{H}/busybox:{held}"));
+        let text = format!(
+            "variables:\n  B: \"1.36\"\njob:\n  services: [{alpine}, {H}/busybox:$B@{old}]  # 3.20\n"
+        );
+        let files = [(CI, text.clone()), (CONFIG, BLOCK.to_string())];
+        for (mode, extra) in MODES {
+            let (out, after) = run_json(&files, extra, &[]);
+            assert_eq!(after[CI], text, "{held} {mode}: {}", out.stdout);
+            let seen = classes(&out);
+            assert!(
+                seen.iter().all(|(s, _)| s != "pinned"),
+                "{held} {mode}: {seen:?}"
+            );
+            if mode == "default" {
+                assert_eq!(out.code, 1, "{held}: {}", out.stdout);
+                let moved = ("unresolved".to_string(), "moved".to_string());
+                assert!(seen.contains(&moved), "{held}: {seen:?}");
+            }
+        }
+        let (out, after) = run_json(&files, &[], &["--accept-moved"]);
+        assert_eq!(out.code, 0, "{held}: {}{}", out.stdout, out.stderr);
+        assert_eq!(after[CI], text.replace(&old, &new), "{held}");
+    }
+}
