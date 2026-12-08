@@ -11,13 +11,14 @@ use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
 use crate::text::LineIndex;
 
-use super::{GroupPlan, Routed, site_edit};
+use super::{GroupPlan, Routed, site_edit, stale};
 
 /// Step 6 (D398; §F.12): one `Routed` per resolved group; `plans` holds
 /// `(group index, the representative's plan)`. A plan that writes is
 /// routed through every use of its group, its comment written at the
-/// edit site; a refusal sets the row and plan and keeps no splice. The
-/// comments of one line are settled last ([`per_line`]).
+/// edit site; a refusal sets the row and plan and keeps no splice (a
+/// re-pin's policy refusal names the stale pin, D438). The comments of
+/// one line are settled last ([`per_line`]).
 pub(crate) fn edits<T>(
     project: &Project<T>,
     groups: &[GroupPlan],
@@ -44,7 +45,7 @@ pub(crate) fn edits<T>(
         };
         let (splices, comment) = match routed {
             Ok(routed) => routed,
-            Err(why) => return (refused(group, why), None),
+            Err(why) => return (refused(project, groups, group, &plan, why), None),
         };
         debug_assert!(
             (splices.iter()).all(|(f, _)| files.file(*f).is_some_and(|f| f.in_run)),
@@ -60,7 +61,7 @@ pub(crate) fn edits<T>(
         (r, comment)
     };
     let mut out: Vec<(Routed, Option<Splice>)> = plans.into_iter().map(one).collect();
-    per_line(groups, &mut out);
+    per_line(project, groups, &mut out);
     out.into_iter().map(|(r, _)| r).collect()
 }
 
@@ -76,7 +77,7 @@ type Written = (Vec<(FileId, Splice)>, Option<Splice>);
 /// site group on a line another group comments too; equal replacements of
 /// one recorded comment collapse to one, different ones are each refused.
 /// Never `coalesce_comments`' `# a, b`: a recorded tag stays one word.
-fn per_line(groups: &[GroupPlan], out: &mut [Commented]) {
+fn per_line<T>(project: &Project<T>, groups: &[GroupPlan], out: &mut [Commented]) {
     let mut lines: BTreeMap<(FileId, usize), Vec<usize>> = BTreeMap::new();
     for (k, (r, c)) in out.iter().enumerate() {
         let site = &groups[r.group].group.site;
@@ -88,10 +89,10 @@ fn per_line(groups: &[GroupPlan], out: &mut [Commented]) {
         let is_site = |k: &usize| !groups[out[*k].0.group].anyway.is_empty();
         let (sites, others): (Vec<usize>, Vec<usize>) = members.into_iter().partition(is_site);
         let refuse = !others.is_empty() || !same(out, &sites);
-        settle(out, &sites, refuse);
+        settle(project, groups, out, &sites, refuse);
         let replaces = |k: &usize| out[*k].1.as_ref().is_some_and(|c| c.start < c.end);
         let replaces: Vec<usize> = others.into_iter().filter(replaces).collect();
-        settle(out, &replaces, !same(out, &replaces));
+        settle(project, groups, out, &replaces, !same(out, &replaces));
     }
 }
 
@@ -101,11 +102,17 @@ fn same(out: &[Commented], members: &[usize]) -> bool {
 
 /// `members` write one comment: each is refused when `refuse`, else the
 /// first keeps it and the others drop theirs.
-fn settle(out: &mut [Commented], members: &[usize], refuse: bool) {
+fn settle<T>(
+    project: &Project<T>,
+    groups: &[GroupPlan],
+    out: &mut [Commented],
+    members: &[usize],
+    refuse: bool,
+) {
     for (n, &k) in members.iter().enumerate() {
         let (r, c) = &mut out[k];
         if refuse {
-            *r = refused(r.group, Refusal::Skip(no_place()));
+            *r = refused(project, groups, r.group, &r.plan, Refusal::Skip(no_place()));
         } else if n > 0 {
             r.splices.retain(|(_, s)| Some(s) != c.as_ref());
         }
@@ -116,10 +123,28 @@ fn no_place() -> Skip {
     Skip::new(ReasonClass::Policy, site_edit::NO_COMMENT)
 }
 
-fn refused(group: usize, why: Refusal) -> Routed {
-    let (plan, row) = match why {
-        Refusal::Skip(s) => (Plan::skipped(s.clone()), s),
-        Refusal::Internal(s) => (Plan::unresolved(s.clone()), s),
+/// Group `group` refused `why` instead of writing `plan`. D438 (spot check 3
+/// L-pre, D431's rule): a policy refusal of a plan that replaces a held
+/// digest (`stale::held` of the representative: a bump or a moved re-pin)
+/// keeps a pin its tag no longer serves, so it is `unresolved (stale pin
+/// <12> kept: <why>)`, never a quiet skip; a first pin's stays `skipped`.
+fn refused<T>(
+    project: &Project<T>,
+    groups: &[GroupPlan],
+    group: usize,
+    plan: &Plan,
+    why: Refusal,
+) -> Routed {
+    let held = groups[group]
+        .rep
+        .and_then(|i| stale::held(&project.uses[i], plan));
+    let (plan, row) = match (why, held) {
+        (Refusal::Skip(s), Some(held)) => {
+            let s = stale::stale_pin(&held, &s.text);
+            (Plan::unresolved(s.clone()), s)
+        }
+        (Refusal::Skip(s), None) => (Plan::skipped(s.clone()), s),
+        (Refusal::Internal(s), _) => (Plan::unresolved(s.clone()), s),
     };
     let splices = Vec::new();
     Routed {
@@ -862,10 +887,38 @@ mod tests {
     }
 
     /// §L L13 caveat: one line tag shared by tokens of different composed
-    /// tags: each re-pin refused.
+    /// tags: each re-pin refused, naming the digest it keeps (D438).
     #[test]
     fn repin_comments_different_refused() {
         let (_, r) = flow_repins(["2.5.0", "2.6.0"]);
-        r.iter().for_each(assert_no_place);
+        let why = "stale pin sha256:111111111111 kept: no safe place for comment";
+        for r in &r {
+            assert_refused(r, ReasonClass::Policy, why);
+            assert_eq!(r.plan.status, Status::Unresolved);
+        }
+    }
+
+    /// D438 (spot check 3 L-pre): a re-pin whose comment has no place is
+    /// `unresolved` naming the held digest; the same refusal of a first pin
+    /// stays `skipped`.
+    #[test]
+    fn refused_repin_names_the_stale_pin() {
+        let line = format!("  image: reg.example.com/app:$TAG@{OLD}  # 2.4.1");
+        let (files, p, plan) = repin(&line, Some("2.5.0"));
+        let mut groups = groups_of(&p);
+        groups[0].group.site.comment_ok = false;
+        let r = edits(&p, &groups, vec![(0, plan)], &files, &BTreeSet::new());
+        let why = "stale pin sha256:111111111111 kept: no safe place for comment";
+        assert_refused(&r[0], ReasonClass::Policy, why);
+        assert_eq!(r[0].plan.status, Status::Unresolved);
+        let first = Plan {
+            edits: vec![TextEdit {
+                range: 97..97,
+                with: "@x".to_string(),
+            }],
+            ..sha_plan(Status::Pinned, 26..97, NEW, Some("2.5.0"))
+        };
+        let r = edits(&p, &groups, vec![(0, first)], &files, &BTreeSet::new());
+        assert_no_place(&r[0]);
     }
 }
