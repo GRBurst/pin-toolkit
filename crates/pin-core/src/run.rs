@@ -1769,6 +1769,7 @@ fn read_repo(
             display: r.display.clone(),
             in_run: true,
             text: (f.text.as_deref().map(Arc::from)).map_err(|e| e.entry(&r.display).message),
+            external: None,
         })
     };
     let table: Option<Vec<ProjectFile>> = files.iter().enumerate().map(file).collect();
@@ -4409,6 +4410,7 @@ mod run_in_tests {
             display: display.to_string(),
             in_run: true,
             text: Ok(Arc::from(text)),
+            external: None,
         };
         let table = vec![file(0, "a.yml", "A", A), file(1, "sub/b.yml", "B", B)];
         assert_eq!(*calls.borrow(), [(dir.0.clone(), table, 2)]);

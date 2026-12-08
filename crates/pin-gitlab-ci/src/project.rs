@@ -603,6 +603,7 @@ mod tests {
             }),
             registry_image: Some(Ok("registry.example.com/group/proj".into())),
             units: None,
+            ..ProjectEnv::default()
         }
     }
 

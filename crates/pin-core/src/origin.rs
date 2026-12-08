@@ -15,6 +15,17 @@ pub use crate::report::{ReasonClass, Skip};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileId(pub u32);
 
+impl FileId {
+    /// The first id of a followed (external) file (D446): followed files
+    /// hold `EXTERNAL_BASE + n`, never a run or repository read id.
+    pub const EXTERNAL_BASE: u32 = 1 << 31;
+
+    /// A followed file's id (D446).
+    pub fn is_external(self) -> bool {
+        self.0 >= Self::EXTERNAL_BASE
+    }
+}
+
 /// A scalar token in a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Site {

@@ -12,7 +12,7 @@ use crate::registry_host::host_key;
 /// all-digit segment as a project ID, Lane A review L4, D203), each
 /// `[A-Za-z0-9_.-]+` and neither `.` nor `..` (so no `%`, no empty segment,
 /// no leading or trailing `/`). Case is kept as written.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProjectPath(String);
 
 impl ProjectPath {

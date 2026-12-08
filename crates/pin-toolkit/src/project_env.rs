@@ -31,6 +31,7 @@ pub(crate) fn build(
         origin,
         registry_image: None,
         units: units_from_limits(eff),
+        ..ProjectEnv::default()
     }
 }
 

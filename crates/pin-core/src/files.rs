@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use regex::Regex;
 
+use crate::follow::External;
 use crate::origin::FileId;
 
 /// One file of the project: a walked run file or an on-demand repository read.
@@ -20,6 +21,9 @@ pub struct ProjectFile {
     pub in_run: bool,
     /// The text, or the read error that stands in for it.
     pub text: Result<Arc<str>, String>,
+    /// What a followed file was read as (D446); `None` for repository
+    /// files.
+    pub external: Option<External>,
 }
 
 /// The run's files plus on-demand reads of other repository files.
@@ -40,6 +44,10 @@ pub trait ProjectFiles {
     fn glob(&self, pattern: &str) -> Globbed;
     /// The file with this id: a run file, or one an earlier `get` returned.
     fn file(&self, id: FileId) -> Option<&ProjectFile>;
+    /// The followed file read for `e` (D446); `None`: not followed.
+    fn external(&self, _e: &External) -> Option<&ProjectFile> {
+        None
+    }
     /// The first id after the table's run files (every plugin's): the files
     /// read on demand hold it and the later ids. A scoped [`Overlay`]
     /// answers its base's (security review 2b L3).
@@ -171,6 +179,7 @@ impl MemFiles {
             display: rel.to_owned(),
             in_run,
             text,
+            external: None,
         };
         if in_run {
             self.walked.push(file.clone());

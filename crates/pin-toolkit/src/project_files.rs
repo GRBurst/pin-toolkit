@@ -275,6 +275,7 @@ impl ProjectFiles for FsFiles {
             display: rel.to_owned(),
             in_run: false,
             text,
+            external: None,
         };
         Some(self.arena.put(k, file))
     }
@@ -438,6 +439,7 @@ mod tests {
             display: rel.to_owned(),
             in_run: true,
             text: Ok(Arc::from(text)),
+            external: None,
         }
     }
 
@@ -1126,6 +1128,7 @@ mod tests {
             display: format!("f{k}.yml"),
             in_run: false,
             text: Err(String::new()),
+            external: None,
         }
     }
 

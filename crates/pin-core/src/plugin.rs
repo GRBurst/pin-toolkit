@@ -14,9 +14,10 @@ use tokio::sync::Semaphore;
 
 use crate::edit::Splice;
 pub use crate::files::{ProjectFile, ProjectFiles};
+use crate::follow::{Scope, Want};
 use crate::git::Remote;
 use crate::origin::{Plan, Project, Use};
-use crate::policy::{Decision, Location};
+use crate::policy::{Decision, Location, RemoteReads};
 use crate::report::{Notice, ReasonClass, Skip, Status};
 use crate::run::{Ctx, PassIn, PassOut};
 use crate::text::LineIndex;
@@ -336,8 +337,9 @@ pub trait PluginMeta {
     fn kinds(&self) -> &'static [KindSpec];
 }
 
-/// What a project's model needs besides its files (V §5.3).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a project's model needs besides its files (V §5.3). `Default`:
+/// BA's defaults with `follow` on (D456).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectEnv {
     pub git_root: PathBuf,
     pub gitlab_primary: String,
@@ -350,6 +352,30 @@ pub struct ProjectEnv {
     /// The project model's work budget (`limits.project-units`, D387);
     /// `None` = the plugin's default.
     pub units: Option<usize>,
+    /// `plugins.<id>.follow`: external includes are followed (D456).
+    pub follow: bool,
+    /// `api-includes`: followed files are read through the GitLab Files
+    /// API (D456).
+    pub api_includes: bool,
+    /// The hosts and project paths remote reads may go to (M-C, D456).
+    pub remote_reads: RemoteReads,
+}
+
+impl Default for ProjectEnv {
+    fn default() -> Self {
+        Self {
+            git_root: PathBuf::new(),
+            gitlab_primary: String::new(),
+            gitlab_explicit: false,
+            gitlab_hosts: Vec::new(),
+            origin: None,
+            registry_image: None,
+            units: None,
+            follow: true,
+            api_includes: false,
+            remote_reads: RemoteReads::default(),
+        }
+    }
 }
 
 /// The reason of every project default (D350): a plugin without a
@@ -397,6 +423,21 @@ pub trait Plugin: PluginMeta {
         _sel: &Selection,
     ) -> Option<Project<Self::Target>> {
         None
+    }
+    /// The external includes to read (D506): `Scope::Run` walks the run
+    /// files' includes, `Scope::Followed(ids)` only those followed files.
+    fn externals(
+        &self,
+        _files: &dyn ProjectFiles,
+        _env: &ProjectEnv,
+        _scope: Scope<'_>,
+    ) -> Vec<Want> {
+        vec![]
+    }
+    /// A fetched external file is usable (D460); `Err` is the
+    /// `could not be read` tail.
+    fn external_ok(&self, _text: &str) -> Result<(), String> {
+        Ok(())
     }
     /// One parse per use (VD63); `text` is the use's composed value.
     fn parse_use(
