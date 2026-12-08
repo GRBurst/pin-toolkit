@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use crate::edit::Splice;
 use crate::moved::{Move, MoveClass, MoveFamily, Verdict};
+use crate::oci::chart::tag_ok;
 use crate::oci::registry::RegError;
 use crate::oci::splice::has_escape;
 use crate::oci::{ImageRef, splice_update, splice_value};
@@ -13,7 +14,7 @@ use crate::origin::{Plan, TextEdit};
 use crate::plugin::{Finding, Source};
 use crate::policy::{Decision, Location, Style, Where};
 use crate::report::{Notice, ReasonClass, Skip, Status};
-use crate::run::{AgePolicy, Ctx};
+use crate::run::{AgePolicy, Ctx, UpdatePolicy};
 use crate::ver::age::is_old_enough;
 use crate::ver::docker as versioning;
 
@@ -287,6 +288,27 @@ pub async fn pin_inline_image(
 /// (after the last `:` that follows the last `/`) with `{tag}@{digest}`.
 /// The digest is the one `decide_image` returned, never text of the value.
 pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -> Plan {
+    plan_image_recorded(ctx, r, d, composed, None).await
+}
+
+/// [`plan_image`] given the tag the use records after its pin (D420; V
+/// §5.7, S62). A recorded tag (one tag token) that differs from the
+/// composed tag ([`ImageRef::effective_tag`], `latest` when untagged) makes
+/// the pinned digest another tag's: [`plan_bumped`]. An equal one leaves
+/// the moved-tag guard to decide; `--accept-moved` then writes the comment.
+pub async fn plan_image_recorded(
+    ctx: &Ctx,
+    r: &ImageRef,
+    d: &Decision,
+    composed: &str,
+    recorded: Option<&str>,
+) -> Plan {
+    let tag = r.effective_tag();
+    let recorded = recorded.filter(|w| tag_ok(w));
+    if r.digest.is_some() && recorded.is_some_and(|w| w != tag) {
+        return plan_bumped(ctx, r, d, composed).await;
+    }
+    let accepted = recorded.is_some() && ctx.moved.spec().accept;
     let len = composed.len();
     match decide_image(ctx, r, d).await {
         Ok(ImageDecision::Current) => Plan::new(Status::Ok),
@@ -299,6 +321,7 @@ pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -
             Some(at) => Plan {
                 reason: Some(Skip::new(ReasonClass::Moved, reason)),
                 notice,
+                comment: accepted.then(|| tag.to_string()),
                 ..edited(Status::Pinned, at + 1..len, digest)
             },
             None => internal(NO_SEPARATOR),
@@ -312,10 +335,45 @@ pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -
     }
 }
 
+/// S62 (D420): the pin `r` holds the digest of the tag it records, not of
+/// its composed tag, so it is decided as unpinned, never bumped (VD13), and
+/// re-pinned after the last `@` with the composed tag as its comment: a
+/// normal pin, never a moved verdict.
+async fn plan_bumped(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -> Plan {
+    let unpinned = ImageRef {
+        digest: None,
+        ..r.clone()
+    };
+    let update = UpdatePolicy {
+        enabled: false,
+        ..d.update.clone()
+    };
+    let d = Decision {
+        update,
+        ..d.clone()
+    };
+    match decide_image(ctx, &unpinned, &d).await {
+        Ok(ImageDecision::Pin { digest }) => match composed.rfind('@') {
+            Some(at) => Plan {
+                comment: Some(r.effective_tag().to_string()),
+                ..edited(Status::Pinned, at + 1..composed.len(), digest)
+            },
+            None => internal(NO_SEPARATOR),
+        },
+        Ok(ImageDecision::Skip(s)) => Plan::skipped(s),
+        Err(s) => Plan::unresolved(s),
+        Ok(ImageDecision::Current | ImageDecision::Repin { .. } | ImageDecision::Update { .. }) => {
+            internal(NOT_A_PIN)
+        }
+    }
+}
+
 /// A value that disagrees with the reference parsed from it (no `@` to
 /// replace, no tag to bump).
 const NO_SEPARATOR: &str = "internal: no digest separator in the value";
 const NO_TAG: &str = "internal: no tag in the value";
+/// An unpinned reference without `--update` decided other than pinned.
+const NOT_A_PIN: &str = "internal: the unpinned reference was not pinned";
 
 fn edited(status: Status, range: Range<usize>, with: String) -> Plan {
     Plan {
@@ -343,6 +401,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use crate::moved::{MoveAction, MovedPolicy, MovedSpec};
     use crate::oci::registry::RegistryClient;
     use crate::policy::{BaseSettings, Policy};
     use crate::run::{ResolverEnv, UpdatePolicy};
@@ -599,5 +658,126 @@ mod tests {
         let reason = plan.reason.expect("a reason");
         assert_eq!(reason.class, ReasonClass::Error);
         assert!(reason.text.starts_with("internal: "), "{reason:?}");
+    }
+
+    // ---- the recorded tag (D420; V §5.7, S62, row 87) ----
+
+    /// [`server`] plus ghcr.io `org/app` 2.4.1 and `latest` → D1, 2.5.0 → D2.
+    async fn server_recorded() -> MockServer {
+        let s = server().await;
+        head(&s, "org/app:2.4.1", 200, Some(D1)).await;
+        head(&s, "org/app:latest", 200, Some(D1)).await;
+        head(&s, "org/app:2.5.0", 200, Some(D2)).await;
+        s
+    }
+
+    /// The moved-tag guard at `block` for every class; `accept` =
+    /// `--accept-moved`.
+    fn blocking(accept: bool) -> MovedPolicy {
+        MovedPolicy::compile(MovedSpec {
+            image_exact: MoveAction::Block,
+            floating: MoveAction::Block,
+            accept,
+            ..MovedSpec::for_tests()
+        })
+        .expect("no rules")
+    }
+
+    /// The plan of `value` (no `--update`) given the tag its use records.
+    async fn recorded_plan(ctx: &Ctx, value: &str, recorded: Option<&str>) -> Plan {
+        let r = ImageRef::parse(value).unwrap();
+        let d = decision(Style::Digest, UpdatePolicy::for_tests());
+        plan_image_recorded(ctx, &r, &d, value, recorded).await
+    }
+
+    /// `2.5.0` pinned to the digest of `2.4.1` (D1), the old tag recorded.
+    fn bumped() -> String {
+        format!("ghcr.io/org/app:2.5.0@{D1}")
+    }
+
+    /// S62: the composed tag `2.5.0` differs from the recorded `2.4.1`, so
+    /// the old digest belongs to another tag: a fresh pin of `2.5.0` after
+    /// the `@` and its comment, no moved reason, no warning.
+    #[tokio::test]
+    async fn recorded_tag_differs_repins_with_comment() {
+        let s = server_recorded().await;
+        let value = bumped();
+        let plan = recorded_plan(&ctx(&s), &value, Some("2.4.1")).await;
+        assert_eq!(plan.status, Status::Pinned, "{:?}", plan.reason);
+        let range = value.len() - D1.len()..value.len();
+        let with = D2.to_string();
+        assert_eq!(plan.edits, [TextEdit { range, with }]);
+        assert_eq!(plan.comment.as_deref(), Some("2.5.0"));
+        assert_eq!((plan.reason, plan.notice), (None, Notice::Plain));
+    }
+
+    /// S62 under `image-exact = "block"`: a bump never meets the guard,
+    /// which blocks the same pin without its record.
+    #[tokio::test]
+    async fn recorded_tag_differs_repins_under_block() {
+        let s = server_recorded().await;
+        let ctx = ctx(&s).with_moved(blocking(false));
+        let value = bumped();
+        let unrecorded = recorded_plan(&ctx, &value, None).await;
+        assert_eq!(unrecorded.status, Status::Unresolved);
+        let plan = recorded_plan(&ctx, &value, Some("2.4.1")).await;
+        assert_eq!(plan.status, Status::Pinned, "{:?}", plan.reason);
+        assert_eq!(plan.comment.as_deref(), Some("2.5.0"));
+        assert_eq!(plan.reason, None);
+    }
+
+    /// Row 87: the recorded tag equals the composed one and the digest
+    /// moved → the guard's verdict (default `warn`, and `block`), exactly
+    /// as without the record.
+    #[tokio::test]
+    async fn recorded_tag_equal_keeps_moved_verdict() {
+        let s = server_recorded().await;
+        let value = bumped();
+        for ctx in [ctx(&s), ctx(&s).with_moved(blocking(false))] {
+            let plan = recorded_plan(&ctx, &value, Some("2.5.0")).await;
+            assert_eq!(plan, recorded_plan(&ctx, &value, None).await);
+            assert_eq!(plan.reason.map(|r| r.class), Some(ReasonClass::Moved));
+        }
+    }
+
+    /// Plan review M2: an untagged reference composes the tag `latest`, so
+    /// a recorded `latest` is the same tag: the guard decides (no re-pin on
+    /// every run).
+    #[tokio::test]
+    async fn recorded_tag_latest_equals_untagged() {
+        let s = server_recorded().await;
+        let value = format!("ghcr.io/org/app@{D2}");
+        let plan = recorded_plan(&ctx(&s), &value, Some("latest")).await;
+        assert_eq!(plan, recorded_plan(&ctx(&s), &value, None).await);
+        assert_eq!(plan.comment, None);
+    }
+
+    /// A record that is not one tag token (tag grammar) is no record.
+    #[tokio::test]
+    async fn recorded_tag_not_one_word_keeps_verdict() {
+        let s = server_recorded().await;
+        let value = bumped();
+        let want = recorded_plan(&ctx(&s), &value, None).await;
+        let long = "1".repeat(129);
+        for w in ["", "2.4.1 x", "a#b", ".2.4.1", long.as_str()] {
+            let plan = recorded_plan(&ctx(&s), &value, Some(w)).await;
+            assert_eq!(plan, want, "{w:?}");
+        }
+    }
+
+    /// S62 variant: `--accept-moved` with the tag recorded writes the
+    /// comment of the accepted re-pin; without a record nothing changes
+    /// (`plan_image`).
+    #[tokio::test]
+    async fn accepted_move_writes_comment() {
+        let s = server_recorded().await;
+        let ctx = ctx(&s).with_moved(blocking(true));
+        let value = bumped();
+        let plan = recorded_plan(&ctx, &value, Some("2.5.0")).await;
+        assert_eq!(plan.status, Status::Pinned, "{:?}", plan.reason);
+        assert_eq!(plan.comment.as_deref(), Some("2.5.0"));
+        assert_eq!(plan.notice, Notice::Warn);
+        assert_eq!(plan.reason.map(|r| r.class), Some(ReasonClass::Moved));
+        assert_eq!(recorded_plan(&ctx, &value, None).await.comment, None);
     }
 }
