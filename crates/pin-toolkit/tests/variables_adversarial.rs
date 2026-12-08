@@ -1166,3 +1166,39 @@ fn adv_include_ref_alias_use_claims_literal_entry() {
     let row = format!(".gitlab-ci.yml:3  gitlab-ci:include  {why}");
     assert!(ran.out.stdout.lines().any(|l| l.starts_with(&row)), "{out}");
 }
+
+/// S-L1 (V1d3.T23, D424; record-only): a trigger include entry whose `ref:`
+/// is `!reference [include, ref]`, read from a top-level `include:` that is a
+/// **single mapping**, (i) of the same project, (ii) of another one. Nothing
+/// is built for it: GitLab deletes `:include` before it resolves tags
+/// (`Gitlab::Ci::Config::External::Processor#perform` ends with
+/// `remove_include_keyword!`, and `lib/gitlab/ci/config.rb` `build_config`
+/// runs `Tags::Resolver` on that result), so `!reference [include, ref]` is
+/// a config error in GitLab and the pinned commit is never consumed; and
+/// our scan's `Node::Tagged` carries no arguments (`pin-core/src/yaml.rs`),
+/// so the rule could not be built per file (D376) without touching the scan.
+/// This documents today's output, in both modes: the entry is pinned at its
+/// `ref` with the tag as comment, the `!reference` line is left as written
+/// and has no row, and the control job's use is skipped (the include is not
+/// followed).
+#[test]
+fn sl1_reference_of_single_mapping_include_ref() {
+    let sha = common::fake_hex("gitlab-org%2Fcli@v1.36.0", 40);
+    let (old, new) = ("  ref: v1.36.0\n", format!("  ref: {sha}  # v1.36.0\n"));
+    for project in ["gitlab-org/cli", "other/proj"] {
+        let text = format!(
+            "include:\n  project: gitlab-org/cli\n{old}  file: /x.yml\nchild:\n  trigger:\n    include:\n      - project: {project}\n        ref: !reference [include, ref]\n        file: /child.yml\n"
+        );
+        let want = text.replace(old, &new);
+        for args in [GL, &["--no-variables", "gitlab-ci"]] {
+            let ran = run_shape_gitlab(&[(CI, &text)], args);
+            let out = format!("{project} {args:?}\n{}\n{}", ran.out.stdout, ran.out.stderr);
+            ran.expect_full(&[(old, &new)], &[(CI, &want)], &[], 0, NOT_FOLLOWED);
+            let row =
+                format!(".gitlab-ci.yml:3  gitlab-ci:include  pinned  v1.36.0 -> {sha}  # v1.36.0");
+            assert!(ran.out.stdout.lines().any(|l| l == row), "{out}");
+            // No row at the `!reference` line (9): the entry is not a use.
+            assert!(!ran.out.stdout.contains(".gitlab-ci.yml:9 "), "{out}");
+        }
+    }
+}
