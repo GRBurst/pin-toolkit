@@ -186,8 +186,9 @@ fn refuse(r: &mut Routed, plan: Plan, why: Skip) {
 }
 
 /// A splice of site group `gp` in file `f` is its own (D417, D418): an
-/// insertion of its digest pin inside its site's token (`splice_end`
-/// writes there), or of its `  # <tag>` after the token on its line
+/// insertion of its digest pin at its representative's `splice_end`
+/// offset (D436, security review 3 N2: nowhere else in the token), or of
+/// its `  # <tag>` after the token on its line
 /// (`comment` puts it at the end of the line's content; T26f: no line
 /// break in the file text between the token and the comment).
 fn own_splice<T>(
@@ -199,12 +200,18 @@ fn own_splice<T>(
 ) -> bool {
     let site = &gp.group.site;
     let tag = gp.tag.as_deref().map(|t| format!("  # {t}"));
-    let pin = || site.span.start <= s.start && s.start <= site.span.end && digest_pin(&s.text);
+    let text = files.file(f).and_then(|x| x.text.as_deref().ok());
+    let rep = gp.rep.map(|i| &project.uses[i]);
+    let end = || {
+        rep.zip(text)
+            .and_then(|(u, t)| u.splice_end(t, &s.text).ok())
+    };
+    let pin = || digest_pin(&s.text) && end().is_some_and(|(_, e)| e.start == s.start);
     let comment = || {
         s.start >= site.span.end
             && tag.as_deref() == Some(&s.text[..])
             && on_line(project, site, s.start)
-            && (files.file(f).and_then(|x| x.text.as_deref().ok()))
+            && text
                 .and_then(|t| t.get(site.span.end..s.start))
                 .is_some_and(|gap| !gap.contains(['\n', '\r']))
     };
@@ -763,6 +770,31 @@ pub(super) mod tests {
         let comment = Splice::insert(end_of(text, "TAG: 2.4.1"), "  # 2.4.1");
         let splices = vec![pin_at(end_of(text, token)), comment];
         assert_changed(&guarded(&files, &p, &[gp], vec![writes(0, splices)])[0]);
+    }
+
+    /// T41f (security review 3 N2, D436): the pin is the digest at
+    /// `Use::splice_end`'s offset only; one inserted anywhere else inside
+    /// the site's token (its start, inside `$TAG`) drops the group.
+    #[test]
+    fn anyway_guard_refuses_pin_inside_own_token() {
+        let text = "variables:\n  TAG: 2.4.1\na:\n  image: reg.example.com/app:$TAG\n";
+        let app = "reg.example.com/app:$TAG";
+        let files = MemFiles::new().run("ci.yml", text);
+        let p = uses_model(&files, &[("TAG", "2.4.1")], &[app]);
+        let gp = site_group_at(&p, 0, Some("2.4.1"));
+        let own = end_of(text, app);
+        let ok = writes(0, vec![pin_at(own)]);
+        let kept = guarded(&files, &p, std::slice::from_ref(&gp), vec![ok.clone()]);
+        assert_eq!(kept, vec![ok]);
+        for at in [own - app.len(), own - 2] {
+            let out = guarded(
+                &files,
+                &p,
+                std::slice::from_ref(&gp),
+                vec![writes(0, vec![pin_at(at)])],
+            );
+            assert_changed(&out[0]);
+        }
     }
 
     /// (c): a splice that is neither the group's pin at its own site nor its
