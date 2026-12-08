@@ -61,14 +61,16 @@ pub struct AnywaySettings {
 impl AnywaySettings {
     /// `spec[i]` = `(<key>, <key>-match)` of `AnywayCase::ALL[i]`; `""` = no
     /// regex. `Err` names the case whose regex does not compile (never the
-    /// pattern).
+    /// pattern), alone or anchored: D435 (security review 3 N1), so
+    /// `X)|(.*` cannot break out of `^(?:…)$` and match every name.
     pub fn new(spec: [(bool, &str); 5]) -> Result<Self, (AnywayCase, String)> {
         let mut cases: [Anyway; 5] = Default::default();
         for (i, (all, re)) in spec.into_iter().enumerate() {
             let matching = match re {
                 "" => None,
                 re => Some(
-                    regex::Regex::new(&format!("^(?:{re})$"))
+                    (regex::Regex::new(re))
+                        .and_then(|_| regex::Regex::new(&format!("^(?:{re})$")))
                         .map_err(|e| (AnywayCase::ALL[i], regex_reason(&e)))?,
                 ),
             };
@@ -156,6 +158,18 @@ mod tests {
         spec[AnywayCase::FollowedDefinition as usize] = (false, "(");
         let e = AnywaySettings::new(spec).unwrap_err();
         assert_eq!(e.0, AnywayCase::FollowedDefinition);
+    }
+
+    /// T41e (security review 3 N1, D435): a pattern that compiles only
+    /// inside the anchor (`X)|(.*` → `^(?:X)|(.*)$`, every name) is
+    /// refused, naming its case and not the pattern.
+    #[test]
+    fn anyway_match_compiled_alone_first() {
+        let mut spec = [(false, ""); 5];
+        spec[AnywayCase::DifferentArtifacts as usize] = (false, "X)|(.*");
+        let e = AnywaySettings::new(spec).unwrap_err();
+        assert_eq!(e.0, AnywayCase::DifferentArtifacts);
+        assert!(!e.1.contains("X)|(.*"), "{e:?}");
     }
 
     #[test]

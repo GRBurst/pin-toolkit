@@ -3135,3 +3135,19 @@ async fn config_show_resolve_anyway() {
         ]
     );
 }
+
+/// T41e (security review 3 N1, D435): `-match = 'X)|(.*'` compiles only
+/// inside the anchor (`^(?:X)|(.*)$`, every name); it is a config error
+/// naming the key, never the pattern, exit 2.
+#[tokio::test]
+async fn anyway_match_breaking_the_anchor_is_a_config_error() {
+    let (code, stdout, stderr) = show_with_repo(
+        "resolve-anyway-anchor",
+        "version = 1\n[pin.resolve-anyway]\ndifferent-artifacts-match = 'X)|(.*'\n",
+    )
+    .await;
+    assert_eq!((code, stdout.as_str()), (2, ""), "{stderr}");
+    let key = "pin.resolve-anyway.different-artifacts-match: invalid regex (";
+    assert!(stderr.contains(key), "{stderr}");
+    assert!(!stderr.contains("X)|(.*"), "{stderr}");
+}
