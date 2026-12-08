@@ -1118,13 +1118,7 @@ fn s58_s25_needs_both_cases() {
 /// is not enabled gives the reason). `different-artifacts-match = "TAG"`
 /// alone: `skipped ($TAG is defined in vars.yml, which is not in this run's
 /// files)` at line 4, nothing written.
-///
-/// BUG (T29, not fixed here): the row reads `unresolved ($TAG is used for
-/// different artifacts: …app:$TAG (.gitlab-ci.yml:4), …worker:$TAG
-/// (.gitlab-ci.yml:6))`, the base S25 row. The conflict is resolved for
-/// `TAG` by the enabled case, so the outside-run reason should apply.
 #[test]
-#[ignore = "BUG: S25 with only different-artifacts-match gives the base unresolved row, not the outside-run skip (S58, VD64)"]
 fn s58_s25_one_key_reason() {
     let one = "[pin.resolve-anyway]\ndifferent-artifacts-match = \"TAG\"\n";
     let (out, _) = run(&files_with(&S25, one), &["gitlab-ci", "--json"]);

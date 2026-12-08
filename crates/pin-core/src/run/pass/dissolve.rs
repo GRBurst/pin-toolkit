@@ -9,6 +9,7 @@ use crate::origin::{Class, FileId, Project, Site};
 use crate::plugin::{Plugin, ProjectFiles};
 use crate::policy::Where;
 use crate::policy::anyway::AnywayCase;
+use crate::report::Skip;
 use crate::run::Ctx;
 use crate::share::{self, Group};
 
@@ -30,6 +31,11 @@ pub(crate) async fn step4a<P: Plugin>(
     mut groups: Vec<GroupPlan>,
     files: &dyn ProjectFiles,
 ) -> Vec<GroupPlan> {
+    for gp in &mut groups {
+        if let Some(why) = first_not_enabled(ctx, project, gp) {
+            gp.row = Some(why);
+        }
+    }
     let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
     let can = |gp: &GroupPlan| dissolvable(p, ctx, project, gp, parsed, &in_run);
     let mut dissolved: Vec<bool> = groups.iter().map(can).collect();
@@ -64,6 +70,19 @@ pub(crate) async fn step4a<P: Plugin>(
     let appended: Vec<GroupPlan> = drafts.iter().zip(plans).map(site_group).collect();
     groups.extend(appended);
     groups
+}
+
+/// V §5.4 step 4a (S58, VD64): the reason of the first case of definition
+/// group `gp` that is not enabled for its name. `None` (the group keeps its
+/// step-4 row) when every outcome is enabled, or when one is not a case
+/// (row 81: the row as without the setting). With every key off this is
+/// the first outcome, the step-4 row.
+fn first_not_enabled<T>(ctx: &Ctx, project: &Project<T>, gp: &GroupPlan) -> Option<Skip> {
+    let def = gp.group.def.and_then(|d| share::def_of(project, d))?;
+    let cases: Option<Vec<AnywayCase>> = gp.cases.iter().copied().collect();
+    let enabled = |c: &AnywayCase| ctx.policy().anyway(*c, &def.name);
+    let (outcome, _) = (gp.outcomes.iter().zip(&cases?)).find(|(_, c)| !enabled(c))?;
+    Some(outcome.skip().clone())
 }
 
 /// D414 (V §5.4 step 4a, §5.9): `gp` is a definition group whose every
@@ -965,6 +984,28 @@ mod tests {
         );
         let dissolved = &out[0];
         assert_eq!((&dissolved.decision, &dissolved.tag), (&None, &None));
+    }
+
+    /// S58, VD64 (V §5.4 step 4a): a group that is not dissolved gets the
+    /// row of its first outcome that is not enabled. S25 with A alone: the
+    /// C skip; with C alone: the A conflict (its step-4 row).
+    #[tokio::test]
+    async fn step4a_row_is_first_outcome_not_enabled() {
+        let (files, p) = s25();
+        for (spec, want) in [(on(&[A]), 1), (on(&[C]), 0)] {
+            let (d, out) = step4a_of(p.clone(), &files, spec).await;
+            let want = d.groups[0].outcomes[want].skip().clone();
+            assert_eq!(out.len(), 1, "{spec:?}");
+            assert!(!out[0].dissolved, "{spec:?}");
+            assert_eq!(out[0].row, Some(want), "{spec:?}");
+        }
+        // Row 81: an outcome that is not a case (the frozen mark after C)
+        // keeps the step-4 row, as without the setting.
+        let mut p = p;
+        p.defs[0].frozen = Some(Skip::new(ReasonClass::Frozen, "frozen"));
+        let (d, out) = step4a_of(p, &files, on(&[A, C])).await;
+        assert_eq!(d.groups[0].cases.last(), Some(&None));
+        assert_eq!(out[0].row, d.groups[0].row);
     }
 
     /// Guard (opt-in): with every key off `step4a` returns the step-4
