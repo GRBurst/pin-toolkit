@@ -829,3 +829,83 @@ fn t41g_context_file_stale_pin_is_unresolved() {
     }
     fails.done();
 }
+
+/// T41h (spot check 3 L-pre): an escaped token holding alpine's 3.12 pin
+/// after `T` moved to `3.13`, alone (`flow = false`) or in a flow list
+/// beside `$REG/busybox`.
+fn l_pre(flow: bool) -> String {
+    let a = at("alpine", "3.12");
+    let image = match flow {
+        false => format!("a: {{image: \"reg.example.com/\\x61lpine:$T{a}\"}}  # 3.12\n"),
+        true => format!(
+            "a:\n  services: [$REG/busybox:1.36, \"reg.example.com/\\x61lpine:$T{a}\"]  # 3.12\n  script: [x]\n"
+        ),
+    };
+    format!("variables:\n  T: \"3.13\"\n  REG: reg.example.com\n{image}")
+}
+
+/// T41h: the L-pre token in an included file, read by `a` in the run file.
+fn l_pre_context() -> [(&'static str, String); 2] {
+    let ci = "include: [tpl.yml]\nvariables:\n  T: \"3.13\"\na:\n  extends: .t\n  script: [x]\n";
+    let a = at("alpine", "3.12");
+    let tpl = format!(".t: {{image: \"reg.example.com/\\x61lpine:$T{a}\"}}  # 3.12\n");
+    [(CI, ci.to_string()), ("tpl.yml", tpl)]
+}
+
+/// T41h (L-pre), both modes, table on and off: the escape refusal of a
+/// re-pin that would replace the held 3.12 digest is the D431 row
+/// `unresolved (stale pin <12> kept: edit site has escapes)`, exit 1,
+/// `--check` exit 1, nothing written to the escaped token; a first pin
+/// at the escaped token (`$T-slim`: the token is the edit site) stays
+/// `skipped (edit site has escapes)` (default mode; no row is unresolved in either mode). Exit codes in
+/// default mode without the table include the lane control's rows.
+#[test]
+fn t41h_escape_refusal_of_a_repin_names_the_stale_pin() {
+    let stale = &dg("alpine", "3.12")[..19];
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for table in [true, false] {
+            for flow in [false, true] {
+                let what = format!("{mode} table {table} flow {flow}");
+                let kind = if flow { "service" } else { "image" };
+                let want =
+                    format!("{kind} unresolved (stale pin {stale} kept: edit site has escapes)");
+                let text = l_pre(flow);
+                let r = run(&[(CI, &text)], "", table, extra, &[]);
+                let row = r.rows().iter().any(|row| row.ends_with(&want));
+                fails.eq(&format!("{what}: the stale-pin row"), row, true, &r);
+                fails.eq(&format!("{what}: rc"), r.out.code, 1, &r);
+                let kept = own(&r)[CI].contains(&format!("\\x61lpine:$T{}", at("alpine", "3.12")));
+                fails.eq(&format!("{what}: token kept"), kept, true, &r);
+                let check = run(&[(CI, &text)], "", table, extra, &["--check"]);
+                fails.eq(&format!("{what}: --check rc"), check.out.code, 1, &check);
+            }
+            let first =
+                "variables:\n  T: \"3.13\"\na: {image: \"reg.example.com/\\x61lpine:$T-slim\"}\n";
+            let r = run(&[(CI, first)], "", table, extra, &[]);
+            let what = format!("{mode} table {table} first pin");
+            let unresolved = r.rows().iter().any(|row| row.contains(" unresolved"));
+            fails.eq(&format!("{what}: unresolved"), unresolved, false, &r);
+            if mode == "default" {
+                let skip = ".gitlab-ci.yml:3 image skipped (edit site has escapes)";
+                let row = r.rows().contains(&skip.to_string());
+                fails.eq(&format!("{what}: skipped"), row, true, &r);
+            }
+            let what = format!("{mode} table {table} context file");
+            let files = l_pre_context();
+            let r = run(&refs(&files), "", table, extra, &[]);
+            let want =
+                format!("tpl.yml:1 image unresolved (stale pin {stale} kept: in a context file)");
+            fails.eq(
+                &format!("{what}: the stale-pin row"),
+                r.rows().contains(&want),
+                true,
+                &r,
+            );
+            fails.eq(&format!("{what}: rc"), r.out.code, 1, &r);
+            let tpl = own(&r)["tpl.yml"].clone();
+            fails.eq(&format!("{what}: tpl.yml"), tpl, files[1].1.clone(), &r);
+        }
+    }
+    fails.done();
+}

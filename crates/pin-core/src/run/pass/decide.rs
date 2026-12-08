@@ -127,7 +127,7 @@ pub(super) fn kind_off<P: Plugin>(p: &P, ctx: &Ctx, kind: &str) -> Option<String
 }
 
 /// The `where` a group of class `c` is decided with (§F.11).
-fn where_of(c: Class) -> Where {
+pub(super) fn where_of(c: Class) -> Where {
     match c {
         Class::Literal => Where::Literal,
         Class::Variable => Where::Variable,

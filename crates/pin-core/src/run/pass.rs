@@ -277,7 +277,9 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
         ),
     )
     .await;
-    let context = stale::context_rows(p, ctx, &project, &states, &parsed, i.files, &sem).await;
+    let mut context = stale::context_rows(p, ctx, &project, &states, &parsed, i.files, &sem).await;
+    let failed = stale::failed(p, ctx, &mut project, &states, &env, i.files, &sem).await;
+    context.extend(failed.context);
     let routed = route::edits(&project, &groups, plans, i.files, &foreign);
     let mut m = merge::merge(
         per_file, &reserved, routed, &groups, &project, &states, i.files,
@@ -293,7 +295,7 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
         (groups.get(g)).is_some_and(|p| !p.dissolved && p.group.uses.contains(&k))
     };
     let m = post::check(p, &i, &env, &project, m, &member, &drop_pins);
-    let out = rows::assemble(&project, &states, &groups, m, i.files);
+    let out = rows::assemble(&project, &states, &groups, m, i.files, &failed.run);
     Some(PassOut {
         notes,
         context,

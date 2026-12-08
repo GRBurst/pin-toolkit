@@ -277,11 +277,14 @@ fn var_keys<T>(
 /// The one row builder of skipped and failed uses (§F.13, D401): one
 /// `skipped` row per distinct (use site, reason) for each `(use index,
 /// reason)`, at the use site, in run files only (no dedup by site alone:
-/// two reasons at one site are two rows). Reasons are clipped (M4).
+/// two reasons at one site are two rows). Reasons are clipped (M4). A use
+/// in `stale` (D438) keeps that held digest although its tag moved: its
+/// row is `unresolved (stale pin <12> kept: <reason>)` instead.
 fn skips<T>(
     project: &Project<T>,
     table: &mut Table<'_>,
     uses: Vec<(usize, Skip)>,
+    stale: &BTreeMap<usize, String>,
 ) -> BTreeMap<FileId, Vec<Planned>> {
     let mut seen: BTreeSet<(FileId, usize, Cow<'static, str>)> = BTreeSet::new();
     let mut out: BTreeMap<FileId, Vec<Planned>> = BTreeMap::new();
@@ -296,7 +299,11 @@ fn skips<T>(
             continue;
         }
         let written = table.token(&u.at);
-        let finding = base(u.kind, u.at.line, written, written).skipped(why);
+        let finding = base(u.kind, u.at.line, written, written);
+        let finding = match stale.get(&i) {
+            Some(held) => finding.unresolved(super::stale::stale_pin(held, &why.text)),
+            None => finding.skipped(why),
+        };
         let col = table.col(&u.at);
         let var = None;
         out.entry(u.at.file)
@@ -365,13 +372,15 @@ fn order(rows: &mut [Planned]) {
 
 /// Steps 9–10 (D401–D403; §F.13): the rows of every run file (per-file,
 /// group and failed rows) and the orphans. A file that does not scan keeps
-/// its error: its rows are not added.
+/// its error: its rows are not added. `stale`: the failed uses keeping a
+/// stale pin (D438), by use index.
 pub(crate) fn assemble<T>(
     project: &Project<T>,
     states: &[UseState],
     groups: &[GroupPlan],
     m: Merged,
     files: &dyn ProjectFiles,
+    stale: &BTreeMap<usize, String>,
 ) -> PassOut {
     let mut table = Table::new(files);
     let Merged {
@@ -390,7 +399,7 @@ pub(crate) fn assemble<T>(
     }
     // A dropped use (pinning off, ignored) has no row, as per file.
     let kept = |i: usize| states.get(i).is_none_or(|s| s.seen.dropped.is_none());
-    for (id, rows) in skips(project, &mut table, failed_uses(project, &kept)) {
+    for (id, rows) in skips(project, &mut table, failed_uses(project, &kept), stale) {
         added.entry(id).or_default().extend(rows);
     }
     for (id, rows) in added {
@@ -418,7 +427,12 @@ pub(crate) fn failed<T>(
     files: &dyn ProjectFiles,
 ) -> BTreeMap<FileId, Vec<Planned>> {
     let mut table = Table::new(files);
-    skips(project, &mut table, failed_uses(project, &|_| true))
+    skips(
+        project,
+        &mut table,
+        failed_uses(project, &|_| true),
+        &BTreeMap::new(),
+    )
 }
 
 #[cfg(test)]
@@ -748,10 +762,35 @@ mod tests {
         let p = two_failed(&files, "ci.yml", undefined(), undefined());
         let other = Skip::new(ReasonClass::Policy, "other");
         let uses = vec![(0, undefined()), (1, undefined()), (1, other)];
-        let rows = skips(&p, &mut Table::new(&files), uses);
+        let rows = skips(&p, &mut Table::new(&files), uses, &BTreeMap::new());
         let want = [(1, NOT_DEFINED), (3, NOT_DEFINED), (3, "other")];
         let got = reasons(&rows, FileId(0));
         assert_eq!(got, want.map(|(l, r)| (l, r.to_string())));
+    }
+
+    /// D438: a failed use keeping a stale pin is `unresolved (stale pin
+    /// <12> kept: <its reason>)`; the others stay `skipped`.
+    #[test]
+    fn stale_failed_use_is_unresolved() {
+        let files = MemFiles::new().run("ci.yml", TWO);
+        let p = two_failed(&files, "ci.yml", undefined(), undefined());
+        let stale = BTreeMap::from([(1, format!("sha256:{}", "1".repeat(64)))]);
+        let uses = vec![(0, undefined()), (1, undefined())];
+        let rows = skips(&p, &mut Table::new(&files), uses, &stale);
+        let got: Vec<_> = (rows[&FileId(0)].iter())
+            .map(|r| {
+                (
+                    r.finding.status,
+                    r.finding.reason.clone().unwrap().to_string(),
+                )
+            })
+            .collect();
+        let stale = format!("stale pin sha256:111111111111 kept: {NOT_DEFINED}");
+        let want = [
+            (Status::Skipped, NOT_DEFINED.to_string()),
+            (Status::Unresolved, stale),
+        ];
+        assert_eq!(got, want);
     }
 
     /// Plan review L7, V §5.4 step 9: two contexts at one site with two
@@ -783,6 +822,7 @@ mod tests {
             &p,
             &mut Table::new(&files),
             vec![(0, undefined()), (1, undefined())],
+            &BTreeMap::new(),
         );
         assert_eq!(reasons(&rows, FileId(0)).len(), 1);
     }
@@ -829,7 +869,14 @@ mod tests {
         let routed = vec![pinned(0, FileId(0), GO.find("golang:1.22").unwrap() + 11)];
         let per_file = BTreeMap::from([(FileId(0), Ok(Vec::new()))]);
         let states = vec![UseState::default(); p.uses.len()];
-        let out = assemble(&p, &states, &gp, Merged { routed, per_file }, &files);
+        let out = assemble(
+            &p,
+            &states,
+            &gp,
+            Merged { routed, per_file },
+            &files,
+            &BTreeMap::new(),
+        );
         let rows = out.files[&FileId(0)].as_ref().unwrap();
         let lines: Vec<(usize, Status)> = rows
             .iter()
@@ -861,7 +908,7 @@ mod tests {
             per_file: BTreeMap::new(),
         };
         crate::run::pass::steps::budget(2 * n); // 2 × (uses + groups), no groups here
-        let out = assemble(&p, &states, &[], merged, &files);
+        let out = assemble(&p, &states, &[], merged, &files, &BTreeMap::new());
         crate::run::pass::steps::budget(usize::MAX);
         assert_eq!(out.files[&FileId(0)].as_ref().unwrap().len(), n);
     }
@@ -956,7 +1003,7 @@ mod tests {
             routed: pinned_tpl(),
             per_file: BTreeMap::new(),
         };
-        let out = assemble(&p, &states, &plans(&p), m, &files);
+        let out = assemble(&p, &states, &plans(&p), m, &files, &BTreeMap::new());
         assert_eq!(out.orphans, [("tpl.yml".to_string(), 2)]);
     }
 
@@ -1030,7 +1077,14 @@ mod tests {
             routed: Vec::new(),
             per_file,
         };
-        let out = assemble(&Project::<FakeTarget>::default(), &[], &[], m, &files);
+        let out = assemble(
+            &Project::<FakeTarget>::default(),
+            &[],
+            &[],
+            m,
+            &files,
+            &BTreeMap::new(),
+        );
         let rows = out.files[&FileId(0)].as_ref().unwrap();
         assert_eq!(rows[0].finding.reference, "x");
     }

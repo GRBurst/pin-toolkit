@@ -2,16 +2,21 @@
 //! longer serves its composed tag is never kept silently. Its row is
 //! `unresolved (stale pin <sha256:12 hex> kept: <why>)` (exit 1, `--check`
 //! exit 1), whether the line comment cannot hold one tag (D431), routing
-//! refuses the re-pin (D438) or the use sits in a context file (D437).
+//! refuses the re-pin or the model refused its edit site (D438), or the
+//! use sits in a context file (D437).
+
+use std::collections::BTreeMap;
 
 use tokio::sync::Semaphore;
 
+use crate::files::ProjectFile;
 use crate::moved::short_id;
-use crate::origin::{Plan, Project, Use};
-use crate::plugin::{Finding, Plugin, ProjectFiles, join_all};
+use crate::origin::{Failed, Plan, Project, Use};
+use crate::plugin::{Finding, Plugin, ProjectEnv, ProjectFiles, join_all};
 use crate::report::{Notice, ReasonClass, Skip, Status};
 use crate::run::Ctx;
 
+use super::decide::{decide_use, where_of};
 use super::{Planned, UseState, recorded_tag};
 
 /// The reason of a context-file use whose held pin is stale (D437).
@@ -74,31 +79,118 @@ pub(super) async fn context_rows<P: Plugin>(
         .map(|(u, x, d, recorded, file)| async move {
             let _permit = sem.acquire().await.expect("semaphore is never closed");
             let plan = p.resolve_use(ctx, u, x, d, Some(recorded)).await;
-            let held = held(u, &plan)?;
-            let text = file.text.as_deref().ok()?;
-            let range = u.at.verbatim.clone().unwrap_or_else(|| u.at.span.clone());
-            let written = text.get(range).unwrap_or_default().to_string();
-            let start = u.at.span.start.min(text.len());
-            let col = start - text[..start].rfind('\n').map_or(0, |n| n + 1);
-            let finding = Finding {
-                line: u.at.line,
-                kind: u.kind,
-                reference: u.value.as_ref().map(|c| c.text()).unwrap_or_default(),
-                old: written,
-                new: None,
-                status: Status::Ok,
-                reason: None,
-                reason_class: None,
-                edits: Vec::new(),
-                follow_up: None,
-                notice: Notice::Plain,
-            }
-            .unresolved(stale_pin(&held, IN_CONTEXT));
-            let var = None;
-            Some((file.display.clone(), Planned { finding, var, col }))
+            context_row(u, file, &held(u, &plan)?)
         })
         .collect();
     let mut rows: Vec<(String, Planned)> = join_all(futures).await.into_iter().flatten().collect();
     rows.sort_by(|(a, x), (b, y)| (a, x.finding.line, x.col).cmp(&(b, y.finding.line, y.col)));
     rows
+}
+
+/// The D437 row of context-file use `u` (in `file`) keeping `held`.
+fn context_row<T>(u: &Use<T>, file: &ProjectFile, held: &str) -> Option<(String, Planned)> {
+    let text = file.text.as_deref().ok()?;
+    let range = u.at.verbatim.clone().unwrap_or_else(|| u.at.span.clone());
+    let written = text.get(range).unwrap_or_default().to_string();
+    let start = u.at.span.start.min(text.len());
+    let col = start - text[..start].rfind('\n').map_or(0, |n| n + 1);
+    let finding = Finding {
+        line: u.at.line,
+        kind: u.kind,
+        reference: u.value.as_ref().map(|c| c.text()).unwrap_or_default(),
+        old: written,
+        new: None,
+        status: Status::Ok,
+        reason: None,
+        reason_class: None,
+        edits: Vec::new(),
+        follow_up: None,
+        notice: Notice::Plain,
+    }
+    .unresolved(stale_pin(held, IN_CONTEXT));
+    let var = None;
+    Some((file.display.clone(), Planned { finding, var, col }))
+}
+
+/// What D438 found among the failed uses: the held digest of each in a run
+/// file by use index (its `skipped` row becomes the stale-pin row), and
+/// the D437 rows of those in context files.
+#[derive(Debug, Default)]
+pub(super) struct FailedStale {
+    pub(super) run: BTreeMap<usize, String>,
+    pub(super) context: Vec<(String, Planned)>,
+}
+
+/// D438 (spot check 3 L-pre): a use whose value the model refused for a
+/// policy reason (an escaped edit site, D331) but composed (`as_seen`)
+/// is checked as [`context_rows`] checks a context pin, on the value as
+/// seen: when it consumes its record and records a tag other than its
+/// composed one (no request), it is decided and resolved through
+/// `resolve_use` (the run's memo, under `sem`); a plan that would replace
+/// the held digest makes its row `unresolved (stale pin <12> kept:
+/// <reason>)` in a run file and D437's in a context file. Dropped uses
+/// and an exceeded model are left alone. Each candidate's value is lent
+/// its `as_seen` for the check and restored before returning.
+pub(super) async fn failed<P: Plugin>(
+    p: &P,
+    ctx: &Ctx,
+    project: &mut Project<P::Target>,
+    states: &[UseState],
+    env: &ProjectEnv,
+    files: &dyn ProjectFiles,
+    sem: &Semaphore,
+) -> FailedStale {
+    if project.exceeded.is_some() {
+        return FailedStale::default();
+    }
+    let mut lent: Vec<(usize, Failed)> = Vec::new();
+    for (i, u) in project.uses.iter_mut().enumerate() {
+        let kept = states.get(i).is_some_and(|s| s.seen.dropped.is_none());
+        let seen = match &u.value {
+            Err(f) if kept && f.reason.class == ReasonClass::Policy => f.as_seen.clone(),
+            _ => None,
+        };
+        if let Some(c) = seen
+            && let Err(f) = std::mem::replace(&mut u.value, Ok(c))
+        {
+            lent.push((i, f));
+        }
+    }
+    let seen: &Project<P::Target> = project;
+    let futures: Vec<_> = (lent.iter())
+        .map(|&(i, _)| async move {
+            let u = &seen.uses[i];
+            let c = u.value.as_ref().ok()?;
+            let x = p.parse_use(u, &c.text(), env).ok()?;
+            let (recorded, _) = recorded_tag(u, files, p.recorded_on_line(&x))?;
+            if !(p.reads_record(u, &x) && p.record_differs(u, &x, recorded)) {
+                return None;
+            }
+            let mut state = states.get(i)?.clone();
+            state.location = p.location(&x);
+            decide_use(p, ctx, u, where_of(c.class()?), &mut state, files).await;
+            let d = state
+                .decision
+                .as_ref()
+                .filter(|_| state.seen.off.is_none())?;
+            let _permit = sem.acquire().await.expect("semaphore is never closed");
+            let plan = p.resolve_use(ctx, u, &x, d, Some(recorded)).await;
+            Some((i, held(u, &plan)?))
+        })
+        .collect();
+    let found: Vec<(usize, String)> = join_all(futures).await.into_iter().flatten().collect();
+    let mut out = FailedStale::default();
+    for (i, held) in found {
+        let u = &project.uses[i];
+        match files.file(u.at.file) {
+            Some(f) if !f.in_run => out.context.extend(context_row(u, f, &held)),
+            _ => {
+                out.run.insert(i, held);
+            }
+        }
+    }
+    for (i, f) in lent {
+        project.uses[i].value = Err(f);
+    }
+    out
 }
