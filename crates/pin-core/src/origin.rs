@@ -195,6 +195,10 @@ pub struct Project<T> {
     pub claimed: BTreeSet<(FileId, usize)>,
     /// The files reached only from Orphan roots (VD61, D375).
     pub orphans: BTreeSet<FileId>,
+    /// M1 (T39c): the sites of `image-paths` scalars without `$` (declared
+    /// images, per-file targets, no uses): rule 2's waiver counts one at a
+    /// group's edit site as an explicit use (VD11).
+    pub declared: BTreeSet<(FileId, usize)>,
     /// The model's work budget ran out (M-3, T45), or a step cap of its
     /// scans did (T26 H2): every use failed with the limit text and every
     /// definition is blocked. Which one it was is the cause (T30 M2).
@@ -209,6 +213,7 @@ impl<T> Default for Project<T> {
             occurrences: Vec::new(),
             claimed: BTreeSet::new(),
             orphans: BTreeSet::new(),
+            declared: BTreeSet::new(),
             exceeded: None,
         }
     }
@@ -817,6 +822,7 @@ mod tests {
             }],
             claimed: BTreeSet::from([(FileId(0), 3)]),
             orphans: BTreeSet::new(),
+            declared: BTreeSet::new(),
             exceeded: None,
         };
         assert_eq!(p.defs[0].name, "IMG");

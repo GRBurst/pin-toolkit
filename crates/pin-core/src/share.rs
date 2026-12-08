@@ -446,7 +446,10 @@ fn rule2b<T>(s: &Scene<T>, r: &Reach, ds: &[DefId]) -> Option<Skip> {
 /// use or an `off` use.
 fn rule2<T>(s: &Scene<T>, r: &Reach, g: &Group, ds: &[DefId]) -> Option<Skip> {
     let p = s.project;
-    let explicit = g.uses.iter().any(|&i| p.uses[i].explicit);
+    // M1 (T39c): an `image-paths` literal at the edit site declares the
+    // group's value an image as an explicit use does (it is no use: no `$`).
+    let declared = p.declared.contains(&(g.site.file, g.site.span.start));
+    let explicit = declared || g.uses.iter().any(|&i| p.uses[i].explicit);
     let whole = explicit && reads_whole(p, g, ds);
     let mut cands: Vec<(Site, String, DefId)> = Vec::new();
     for &d in ds {

@@ -40,7 +40,7 @@ use structure::{
     KEYWORDS, apply_default, children, extend_all, first_broken, forwards_variables, jobs,
     resolve_reached, trigger_paths, trigger_project,
 };
-use uses::{file_targets, job_targets};
+use uses::{declared_images, file_targets, job_targets};
 use value::{Map, Scalar, Value, file_value};
 
 /// The repository's CI file (V §6.1).
@@ -635,6 +635,9 @@ fn uses_of(
     }
     let empty = Map::default();
     for m in &built.models {
+        project
+            .declared
+            .extend(declared_images(m, &inputs.image_paths));
         for (target_kind, explicit, s) in file_targets(m, &inputs.image_paths) {
             if budget::over() {
                 break;

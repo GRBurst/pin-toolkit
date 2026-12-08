@@ -641,6 +641,20 @@ async fn f4_explicit_def_with_inner_var_refuses() {
     group_refused("f4-p2b", text, &sel, 3).await;
 }
 
+/// M1 (T39c) guard: `image-paths` names `IMG`'s own literal (declared, no
+/// use), but the group's use does not read `IMG` whole (another artifact;
+/// a per-job prefix), so the script still blocks: refused.
+#[tokio::test]
+async fn f4_declared_definition_with_use_not_whole_refuses() {
+    let sel = sel_paths(&["variables.IMG"]);
+    let head = "variables:\n  PFX: \"\"\n  IMG: reg.example.com/app:1.0\na:\n  script: [docker pull $IMG]\n";
+    let mirror = format!("{head}b:\n  image: other.example.com/mirror/$IMG\n");
+    group_refused("m1-mirror", &mirror, &sel, 3).await;
+    let prefix =
+        format!("{head}b:\n  variables:\n    PFX: other.example.com/mirror/\n  image: $PFX$IMG\n");
+    group_refused("m1-prefix", &prefix, &sel, 3).await;
+}
+
 /// A plugin without a project model; it finds nothing (M1's other plugin).
 struct Other;
 

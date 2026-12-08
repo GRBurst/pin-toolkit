@@ -155,6 +155,7 @@ pub(crate) fn join(
         occurrences: p.occurrences,
         claimed,
         orphans: p.orphans,
+        declared: p.declared,
         exceeded: p.exceeded,
     }
 }

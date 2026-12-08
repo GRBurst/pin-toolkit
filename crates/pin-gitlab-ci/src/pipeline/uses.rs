@@ -2,9 +2,10 @@
 
 use std::rc::Rc;
 
+use pin_core::origin::FileId;
 use pin_core::plugin::ImagePaths;
 use pin_core::text::LineIndex;
-use pin_core::yaml::PathSeg;
+use pin_core::yaml::{PathSeg, ScalarRef};
 
 use super::load::FileModel;
 use super::value::{Map, Scalar, Value, file_scalars};
@@ -46,17 +47,36 @@ pub(crate) fn file_targets(
         if let Some(kind) = image_kind(&s.path) {
             return s.value.contains('$').then_some((kind, false));
         }
-        if !s.value.contains('$') || !extra.matches(&s.path) {
-            return None;
-        }
-        let claimed = is_component_path(&s.path)
-            || matches!(&s.path[..], [pre @ .., PathSeg::Key(_)] if is_include_mapping(pre))
-            || !script::helm_targets(&m.text, &lines, s).is_empty();
-        (!claimed).then_some((IMAGE, true))
+        (s.value.contains('$') && image_path(m, &lines, extra, s)).then_some((IMAGE, true))
     })
     .into_iter()
     .map(|((kind, explicit), s)| (kind, explicit, s))
     .collect()
+}
+
+/// M1 (T39c): the sites of a file's `image-paths` scalars without `$`:
+/// declared images that discover pins per file (no use; `Project.declared`).
+pub(crate) fn declared_images(m: &FileModel, extra: &ImagePaths) -> Vec<(FileId, usize)> {
+    if extra.is_empty() {
+        return Vec::new();
+    }
+    let lines = LineIndex::new(&m.text);
+    let literal = |s: &ScalarRef| image_kind(&s.path).is_none() && !s.value.contains('$');
+    file_scalars(m.id, &m.text, &m.docs, |s| {
+        (literal(s) && image_path(m, &lines, extra, s)).then_some(())
+    })
+    .into_iter()
+    .map(|((), s)| (s.site.file, s.site.span.start))
+    .collect()
+}
+
+/// `s` is an `image-paths` target: `extra` names it and no earlier kind of
+/// discover claims it (component, include mapping, helm).
+fn image_path(m: &FileModel, lines: &LineIndex, extra: &ImagePaths, s: &ScalarRef) -> bool {
+    extra.matches(&s.path)
+        && !(is_component_path(&s.path)
+            || matches!(&s.path[..], [pre @ .., PathSeg::Key(_)] if is_include_mapping(pre))
+            || !script::helm_targets(&m.text, lines, s).is_empty())
 }
 
 /// `v` as a scalar, or its `name` key when it is a map.

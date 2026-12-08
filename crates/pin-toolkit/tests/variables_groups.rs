@@ -973,6 +973,34 @@ fn row49_image_path_on_a_definition() {
     );
 }
 
+/// M1 (T39c, final review 2b; README's waiver example): `image-paths`
+/// names `IMG`'s own scalar and `b` reads `IMG` whole, so `docker pull $IMG`
+/// reads the value the group pins: waived, pinned once at the definition.
+/// Without the key the script still blocks.
+#[test]
+fn row49_image_path_on_the_definition_an_image_reads() {
+    let ci =
+        "variables:\n  IMG: {H}/app:1.0\na:\n  script: [docker pull $IMG]\nb:\n  image: $IMG\n";
+    let s = look(
+        &[(CI, ci)],
+        &["gitlab-ci", "--image-path", "variables.IMG"],
+        &[],
+        &[],
+    );
+    assert_eq!(s.code(), 0, "{}", s.human.out.stderr);
+    assert_eq!(s.rows.len(), 1, "{}", s.human.out.stdout);
+    s.expect(".gitlab-ci.yml:2", "pinned", None);
+    let app = format!("{H}/app:1.0");
+    assert_eq!(s.after(CI), s.before(CI).replace(&app, &pinned(&app)));
+    let without = look(&[(CI, ci)], &["gitlab-ci"], &[], &[]);
+    assert_eq!(without.rows.len(), 1, "{}", without.human.out.stdout);
+    without.expect(
+        ".gitlab-ci.yml:2",
+        "skipped",
+        Some("$IMG is also used at .gitlab-ci.yml:4 (script)"),
+    );
+}
+
 const ROW50_CI: &str = "variables:\n  V: \"1.2.0\"\na:\n  image: {H}/app:$V-alpine\n";
 
 /// V1d2b.T29 (row 50, VD13): a tag that spans the variable and literal text
