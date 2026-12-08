@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use super::anyway::{AnywayCase, AnywaySettings};
 use super::{BaseSettings, Decision, Rule, Style, Subject, Trust, Where, Whose};
 
 /// One project's pinning policy.
@@ -12,13 +13,31 @@ pub struct Policy {
     base: BaseSettings,
     rules: Vec<Rule>,
     trust: Arc<Trust>,
+    /// `[pin.resolve-anyway]` (V §5.9); every case off by default.
+    anyway: AnywaySettings,
 }
 
 impl Policy {
     /// `rules` in any order: sorted (stably) by their precedence key.
     pub fn new(base: BaseSettings, mut rules: Vec<Rule>, trust: Arc<Trust>) -> Self {
         rules.sort_by_key(|r| r.key);
-        Self { base, rules, trust }
+        Self {
+            base,
+            rules,
+            trust,
+            anyway: AnywaySettings::default(),
+        }
+    }
+
+    /// This policy with the resolve-anyway settings `a`.
+    pub fn with_anyway(mut self, a: AnywaySettings) -> Self {
+        self.anyway = a;
+        self
+    }
+
+    /// `case` may pin the uses of variable `name` at their use sites.
+    pub fn anyway(&self, case: AnywayCase, name: &str) -> bool {
+        self.anyway.enabled(case, name)
     }
 
     pub fn base(&self) -> &BaseSettings {
@@ -127,6 +146,18 @@ mod tests {
 
     fn policy(rules: Vec<Rule>) -> Policy {
         Policy::new(base(), rules, Arc::default())
+    }
+
+    /// `Policy::anyway` is its settings' `enabled`; off without them.
+    #[test]
+    fn policy_anyway_delegates() {
+        let mut spec = [(false, ""); 5];
+        spec[AnywayCase::OtherReaders as usize] = (false, "TAG");
+        let p = policy(vec![]).with_anyway(AnywaySettings::new(spec).unwrap());
+        assert!(p.anyway(AnywayCase::OtherReaders, "TAG"));
+        assert!(!p.anyway(AnywayCase::OtherReaders, "TAGS"));
+        assert!(!p.anyway(AnywayCase::DifferentArtifacts, "TAG"));
+        assert!(!policy(vec![]).anyway(AnywayCase::OtherReaders, "TAG"));
     }
 
     fn subject<'a>(plugin: &'a str, kind: &'a str, whose: Option<Whose>) -> Subject<'a> {

@@ -525,3 +525,73 @@ fn digests(line: &str) -> impl Iterator<Item = &str> {
         .filter_map(|(at, _)| line.get(at..at + 71))
         .filter(|d| d[7..].bytes().all(|b| b.is_ascii_hexdigit()))
 }
+
+/// A repository config (`.pin-toolkit.toml`) turning resolve-anyway cases
+/// A–C on for every name (V §5.9; §G.2: "every A–C key on").
+pub const ANYWAY_ALL: &str =
+    "[pin.resolve-anyway]\ndifferent-artifacts = true\nother-readers = true\noutside-run = true\n";
+
+/// A repository config with the six A–C keys off (`<key> = false`,
+/// `<key>-match = ""`): an off-state of the opt-in property (T24).
+pub const ANYWAY_OFF: &str = "[pin.resolve-anyway]\ndifferent-artifacts = false\ndifferent-artifacts-match = \"\"\nother-readers = false\nother-readers-match = \"\"\noutside-run = false\noutside-run-match = \"\"\n";
+
+/// `stderr` without the A3 notes (VD68: `pin-toolkit: note: <file>:<line>:
+/// $NAME not resolved (<reason>)`), every other line kept as given (R3:
+/// a `-v` expectation from before the notes equals `no_var_notes` of now).
+pub fn no_var_notes(stderr: &str) -> String {
+    let note = r"^pin-toolkit: note: .*: \$[A-Za-z_][A-Za-z0-9_]* not resolved \(";
+    let note = regex::Regex::new(note).unwrap();
+    stderr
+        .split_inclusive('\n')
+        .filter(|l| !note.is_match(l))
+        .collect()
+}
+
+/// E2 (§G.2): every line (1-based, paired by index) whose comment differs
+/// between `before` and `after`, with its comment in `after` ("" when it
+/// lost it). A line's comment runs from the blanks before its first `#`
+/// that starts the line or follows a blank to the line's end, so a site
+/// comment reads `"  # 2.4.1"`; quotes are not parsed.
+pub fn comments_added(before: &str, after: &str) -> Vec<(usize, String)> {
+    let comment = |line: &str| {
+        let bytes = line.as_bytes();
+        let hash = (0..bytes.len())
+            .find(|&i| bytes[i] == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()));
+        let start = hash.map_or(line.len(), |i| line[..i].trim_end().len());
+        line[start..].to_string()
+    };
+    (before.split('\n').zip(after.split('\n')).enumerate())
+        .filter(|(_, (b, a))| comment(b) != comment(a))
+        .map(|(i, (_, a))| (i + 1, comment(a)))
+        .collect()
+}
+
+/// The §G.3 lane control (X1, X2, S; [`ctl_anyway`]).
+pub struct CtlAnyway {
+    /// `(rel, text)`: its own pipeline (an orphan root beside a test's
+    /// `.gitlab-ci.yml`, sharing nothing with it) where `CTL_TAG` is read
+    /// by two artifacts (case A). Add it to a run's files; a run naming
+    /// paths must name it too.
+    pub file: (&'static str, &'static str),
+    /// `file`'s text after a default-mode run with [`ANYWAY_ALL`]: both
+    /// uses pinned at their sites ([`digest_of`]) with `  # 1.0`.
+    pub pinned: String,
+}
+
+/// The §G.3 lane control: without the `[pin.resolve-anyway]` table its
+/// file stays unchanged, so a test asserting [`CtlAnyway::pinned`] turns
+/// red when the table is dropped.
+pub fn ctl_anyway() -> CtlAnyway {
+    const TEXT: &str = "variables:\n  CTL_TAG: \"1.0\"\nctl-a:\n  image: reg.example.com/ctl-a:$CTL_TAG\nctl-b:\n  image: reg.example.com/ctl-b:$CTL_TAG\n";
+    let mut pinned = TEXT.to_string();
+    for job in ["ctl-a", "ctl-b"] {
+        let at = format!("reg.example.com/{job}:$CTL_TAG\n");
+        let digest = digest_of(&format!("reg.example.com/{job}:1.0"));
+        let with = format!("reg.example.com/{job}:$CTL_TAG@{digest}  # 1.0\n");
+        pinned = pinned.replace(&at, &with);
+    }
+    CtlAnyway {
+        file: ("ctl.gitlab-ci.yml", TEXT),
+        pinned,
+    }
+}

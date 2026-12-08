@@ -4191,6 +4191,7 @@ mod run_in_tests {
                 line: 2,
             }],
             resolved_anyway: Vec::new(),
+            names: Vec::new(),
         }
     }
 

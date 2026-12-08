@@ -243,6 +243,7 @@ fn var_keys<T>(
         variable,
         uses,
         resolved_anyway: Vec::new(),
+        names: Vec::new(),
     })
 }
 
@@ -482,6 +483,7 @@ mod tests {
             variable: Some("GO_IMAGE".to_string()),
             uses: vec![at("ci.yml", 4), at("ci.yml", 6)],
             resolved_anyway: Vec::new(),
+            names: Vec::new(),
         };
         assert_eq!(row.var, Some(keys));
     }

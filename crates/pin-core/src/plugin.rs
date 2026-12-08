@@ -416,6 +416,17 @@ pub trait Plugin: PluginMeta {
     fn artifact(&self, _p: &Self::Parsed) -> Option<String> {
         None
     }
+    /// The tag a resolve-anyway pin records (V §5.9): `Some` only for a use
+    /// a use-site digest can pin (an image without a digest); `latest` when
+    /// untagged.
+    fn pin_tag(&self, _p: &Self::Parsed) -> Option<String> {
+        None
+    }
+    /// The variable names `text` reads, without `$`, in order, deduped
+    /// (VD68).
+    fn names_in(&self, _text: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// The plan for one use (V §5.3); called by the pass (V1d-2, D353)
     /// with the decision the pass made once for the use's group (D389) and
     /// the tag the use records ([`Use::recorded_tag`], D355).

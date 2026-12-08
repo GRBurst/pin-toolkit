@@ -103,6 +103,24 @@ pub struct VarKeys {
     pub uses: Vec<UseAt>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resolved_anyway: Vec<&'static str>,
+    /// The variable names a resolve-anyway pin read, without `$`, sorted
+    /// (the human suffix, V §5.9); never serialised.
+    #[serde(skip)]
+    pub names: Vec<String>,
+}
+
+/// A variable not resolved for a use that was not looked up (VD68, A3):
+/// printed as a note at verbose, never serialised.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VarNote {
+    /// As displayed.
+    pub file: String,
+    /// 1-based.
+    pub line: usize,
+    /// Without `$`.
+    pub name: String,
+    /// The use's row reason, verbatim.
+    pub reason: String,
 }
 
 /// A per-file failure (read, parse, write): the file is not processed, the
@@ -142,6 +160,10 @@ pub struct Report {
     /// `(file, line)`; filled by V1d, never serialised.
     #[serde(skip)]
     pub orphans: Vec<(String, usize)>,
+    /// The A3 notes (VD68): variables not resolved for uses that were not
+    /// looked up; filled by the pass, never serialised.
+    #[serde(skip)]
+    pub var_notes: Vec<VarNote>,
     /// Plugins that had at least one routed file (review-2 L7): the
     /// human per-plugin summary lines appear when more than one ran. An
     /// entry in `plugins` holding only errors recorded outside the run
@@ -238,6 +260,7 @@ impl Report {
             follow_ups,
             warnings: None,
             orphans: Vec::new(),
+            var_notes: Vec::new(),
             ran: ran_set,
             projects: None,
         }
@@ -253,6 +276,7 @@ impl Report {
         self.results.sort_by(|a, b| a.file.cmp(&b.file));
         self.ran.extend(other.ran);
         self.orphans.extend(other.orphans);
+        self.var_notes.extend(other.var_notes);
         for (id, p) in other.plugins {
             self.plugins.entry(id).or_default().errors.extend(p.errors);
         }
@@ -938,6 +962,7 @@ mod tests {
             variable: Some("TAG".into()),
             uses: vec![use_at("a.yml", 3), use_at("b.yml", 7)],
             resolved_anyway: vec![],
+            names: Vec::new(),
         }));
         assert_eq!(v["variable"], "TAG");
         assert_eq!(
@@ -956,6 +981,7 @@ mod tests {
             variable: None,
             uses: vec![],
             resolved_anyway: vec!["different-artifacts"],
+            names: Vec::new(),
         }));
         assert_eq!(
             v["resolved_anyway"],
@@ -973,8 +999,37 @@ mod tests {
             variable: None,
             uses: vec![],
             resolved_anyway: vec![],
+            names: Vec::new(),
         }));
         assert_eq!(empty, json_of(None));
+    }
+
+    /// Guard (V1d3.T1b): `var_notes` and `VarKeys.names` never reach the
+    /// JSON; `absorb` appends `var_notes` in call order.
+    #[test]
+    fn report_json_ignores_var_notes_and_names() {
+        let keys = |names: Vec<String>| VarKeys {
+            variable: None,
+            uses: vec![],
+            resolved_anyway: vec!["other-readers"],
+            names,
+        };
+        let named = json_of(Some(keys(vec!["TAG".into()])));
+        assert_eq!(named, json_of(Some(keys(Vec::new()))));
+        let note = |line| VarNote {
+            file: "a.yml".into(),
+            line,
+            name: "TAG".into(),
+            reason: "why".into(),
+        };
+        let mut a = Report::assemble(vec![], &[], vec![]);
+        let plain = serde_json::to_value(&a).unwrap();
+        a.var_notes.push(note(1));
+        assert_eq!(serde_json::to_value(&a).unwrap(), plain);
+        let mut b = Report::assemble(vec![], &[], vec![]);
+        b.var_notes.push(note(2));
+        a.absorb(b);
+        assert_eq!(a.var_notes, vec![note(1), note(2)]);
     }
 
     /// Guard (zero drift): `var: None` adds no key to a row.
@@ -1389,6 +1444,7 @@ mod tests {
             variable: variable.map(String::from),
             uses: sites.iter().map(|(f, l)| use_at(f, *l)).collect(),
             resolved_anyway: vec![],
+            names: Vec::new(),
         };
         Row {
             var: Some(keys),

@@ -333,6 +333,31 @@ impl Plugin for FakeModel {
         Some(artifact_of(&p.text))
     }
 
+    /// The text after the last `:` past the last `/`, else `latest`;
+    /// `None` with a digest (`@`).
+    fn pin_tag(&self, p: &FakeParsed) -> Option<String> {
+        if p.text.contains('@') {
+            return None;
+        }
+        let name = p.text.rsplit('/').next().unwrap_or(&p.text);
+        let tag = name.rsplit_once(':').map_or("latest", |(_, t)| t);
+        Some(tag.to_string())
+    }
+
+    /// `$NAME` and `${NAME}`, in order, deduped.
+    fn names_in(&self, text: &str) -> Vec<String> {
+        let name = regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+            .unwrap();
+        let mut names: Vec<String> = Vec::new();
+        for c in name.captures_iter(text) {
+            let n = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
+            if !names.iter().any(|x| x == n) {
+                names.push(n.to_string());
+            }
+        }
+        names
+    }
+
     async fn resolve_use(
         &self,
         _ctx: &Ctx,
@@ -657,5 +682,26 @@ mod tests {
             ("reg.example.com", "app")
         );
         assert_eq!(fake.calls.get().resolve_use, 1);
+    }
+
+    /// `pin_tag`: the tag of a parsed text without `@` (`latest` when
+    /// untagged; a port is not a tag); `names_in`: `$NAME` and `${NAME}` in
+    /// order, deduped.
+    #[test]
+    fn fake_pin_tag_and_names() {
+        let fake = FakeModel::default();
+        let tag = |text: &str| {
+            let p = FakeParsed {
+                index: 0,
+                text: text.into(),
+            };
+            fake.pin_tag(&p)
+        };
+        assert_eq!(tag("reg.example.com/app:2.4.1").as_deref(), Some("2.4.1"));
+        assert_eq!(tag("reg.example.com:5000/app").as_deref(), Some("latest"));
+        assert_eq!(tag("app").as_deref(), Some("latest"));
+        assert_eq!(tag("reg.example.com/app:1@sha256:abc"), None);
+        let names = fake.names_in("${REG}/app:$TAG-$A_1$TAG x$");
+        assert_eq!(names, ["REG", "TAG", "A_1"]);
     }
 }
