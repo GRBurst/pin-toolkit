@@ -843,6 +843,10 @@ impl pin_core::files::ProjectFiles for Tracked {
     fn file(&self, id: pin_core::origin::FileId) -> Option<&pin_core::files::ProjectFile> {
         self.0.file(id)
     }
+
+    fn first_read(&self) -> pin_core::origin::FileId {
+        self.0.first_read()
+    }
 }
 
 /// Off Unix every file is pinned on its own (§L L3 of the V1d-2 plan).

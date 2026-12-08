@@ -19,8 +19,9 @@ pub(crate) async fn env(ctx: &Ctx, files: &dyn ProjectFiles, env: &ProjectEnv) -
 
 /// L10 (D404): the env to build the model again with, when `env` has no
 /// registry path and a context file the model read names the registry.
-/// Those files hold the ids after the run files' (`file(id)` from the first
-/// free id until `None`).
+/// Those files hold the ids after every plugin's run files (`file(id)` from
+/// [`ProjectFiles::first_read`] until `None`; L3 of security review 2b: not
+/// after this plugin's alone).
 pub(crate) async fn again(
     ctx: &Ctx,
     files: &dyn ProjectFiles,
@@ -29,8 +30,7 @@ pub(crate) async fn again(
     if env.registry_image.is_some() {
         return None;
     }
-    let first_free = files.run_files().iter().map(|f| f.id.0 + 1).max();
-    let read = (first_free.unwrap_or(0)..)
+    let read = (files.first_read().0..)
         .map(FileId)
         .take_while(|&id| files.file(id).is_some());
     if !names_registry_vars_in(files, read) {
@@ -46,7 +46,9 @@ pub(crate) async fn again(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::MemFiles;
+    use std::collections::BTreeSet;
+
+    use crate::files::{MemFiles, Overlay};
     use crate::git::Remote;
     use crate::policy::OwnPathInputs;
     use crate::run::{ProjectSettings, ResolverEnv, TrustLine, UpdatePolicy};
@@ -106,6 +108,28 @@ mod tests {
             ..first.clone()
         };
         assert_eq!(again(&ctx, &files, &first).await, Some(want));
+        assert_eq!(fetches(&ctx), 1);
+    }
+
+    /// L3 (T35d, security review 2b): in a scoped overlay (checkpoint 2b M1)
+    /// another plugin's run file is a context file, yet the model did not
+    /// read it: naming the registry there asks nothing. A file the model
+    /// read (after every run file) still does.
+    #[tokio::test]
+    async fn other_plugins_run_file_is_not_scanned() {
+        let ctx = ctx();
+        let other = "image: $CI_REGISTRY_IMAGE/app:1\n";
+        let base = MemFiles::new()
+            .run("a.yml", "include: c.yml\n")
+            .run("b.yml", other);
+        let own = BTreeSet::from([FileId(0)]);
+        let files = Overlay::scoped(&base, &[], Some(&own));
+        let first = env(&ctx, &files, &ProjectEnv::default()).await;
+        assert_eq!(again(&ctx, &files, &first).await, None);
+        assert_eq!(fetches(&ctx), 0);
+        let base = base.repo("c.yml", other);
+        let files = Overlay::scoped(&base, &[], Some(&own));
+        assert!(again(&ctx, &files, &first).await.is_some());
         assert_eq!(fetches(&ctx), 1);
     }
 

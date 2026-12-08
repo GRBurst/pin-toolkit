@@ -40,6 +40,18 @@ pub trait ProjectFiles {
     fn glob(&self, pattern: &str) -> Globbed;
     /// The file with this id: a run file, or one an earlier `get` returned.
     fn file(&self, id: FileId) -> Option<&ProjectFile>;
+    /// The first id after the table's run files (every plugin's): the files
+    /// read on demand hold it and the later ids. A scoped [`Overlay`]
+    /// answers its base's (security review 2b L3).
+    fn first_read(&self) -> FileId {
+        FileId(
+            self.run_files()
+                .iter()
+                .map(|f| f.id.0 + 1)
+                .max()
+                .unwrap_or(0),
+        )
+    }
 }
 
 /// What [`ProjectFiles::glob`] found (T45).
@@ -281,6 +293,10 @@ impl ProjectFiles for Overlay<'_> {
 
     fn glob(&self, pattern: &str) -> Globbed {
         self.base.glob(pattern)
+    }
+
+    fn first_read(&self) -> FileId {
+        self.base.first_read()
     }
 }
 
