@@ -3043,3 +3043,60 @@ async fn cli_lenient_strict_resolution_guard_only() {
                  the defaults and config files\n";
     assert_eq!(no_summary(&out.stderr), guard);
 }
+
+/// PT-C21 (P §8.10, D410–D412): `[pin.resolve-anyway]` is repository-only;
+/// `-match` is an anchored regex; a bad regex or an unknown key is fatal,
+/// naming the key and never the pattern; without the table every case is
+/// off, with or without a repository file.
+#[tokio::test]
+async fn resolve_anyway_keys() {
+    use pin_core::policy::anyway::AnywayCase::{DifferentArtifacts, OtherReaders};
+    let root = repo("resolve-anyway-keys");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[pin.resolve-anyway]\ndifferent-artifacts-match = \"^APP_VERSION$\"\n",
+    );
+    let eff = load_in(&root, &root, &["pin-toolkit"], &[]).unwrap();
+    assert!(eff.anyway.enabled(DifferentArtifacts, "APP_VERSION"));
+    assert!(!eff.anyway.enabled(DifferentArtifacts, "APP_VERSION_X"));
+    assert!(!eff.anyway.enabled(OtherReaders, "APP_VERSION"));
+    let bare = repo("resolve-anyway-absent");
+    let eff = load_in(&bare, &bare, &["pin-toolkit"], &[]).unwrap();
+    assert!(!eff.anyway.any(), "no repo file: every case off");
+    write(
+        &bare,
+        ".pin-toolkit.toml",
+        "version = 1\n[pin]\nupdate = true\n",
+    );
+    let eff = load_in(&bare, &bare, &["pin-toolkit"], &[]).unwrap();
+    assert!(!eff.anyway.any(), "no table: every case off");
+
+    let bad = repo("resolve-anyway-regex");
+    write(
+        &bad,
+        ".pin-toolkit.toml",
+        "version = 1\n[pin.resolve-anyway]\nother-readers-match = \"((\"\n",
+    );
+    let e = load_in(&bad, &bad, &["pin-toolkit"], &[]).unwrap_err();
+    let want = "pin.resolve-anyway.other-readers-match: invalid regex (";
+    assert!(e.0.contains(want) && !e.0.contains("(("), "{}", e.0);
+
+    let (code, stdout, stderr) = show_with_repo(
+        "resolve-anyway-readers",
+        "version = 1\n[pin.resolve-anyway]\nreaders = true\n",
+    )
+    .await;
+    assert_eq!((code, stdout.as_str()), (2, ""), "{stderr}");
+    assert!(stderr.contains("unknown field `readers`"), "{stderr}");
+
+    let root = repo("resolve-anyway-global");
+    let xdg = global_file(
+        &root,
+        "version = 1\n[pin.resolve-anyway]\ndifferent-artifacts = true\n",
+    );
+    let show = ["pin-toolkit", "config", "show"];
+    let out = run_in(&root, &show, &[("XDG_CONFIG_HOME", xdg.as_str())]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    assert!(out.stderr.contains("unknown field `pin`"), "{}", out.stderr);
+}

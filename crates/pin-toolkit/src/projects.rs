@@ -273,7 +273,8 @@ pub fn settings(
     // position within a rank: equal while each rank has one layer with
     // rules (Lane A review N6).
     debug_assert!(eff.rules.is_sorted_by_key(|r| r.key));
-    let policy = Policy::new(defaults::PIN, eff.rules.clone(), Arc::new(trust));
+    let policy = Policy::new(defaults::PIN, eff.rules.clone(), Arc::new(trust))
+        .with_anyway(eff.anyway.clone());
     Ok(ProjectSettings {
         policy: Arc::new(policy),
         moved,

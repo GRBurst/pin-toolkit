@@ -10,6 +10,7 @@ use pin_core::diag::Level;
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
+use pin_core::policy::anyway::AnywaySettings;
 use pin_core::policy::remote_gate::{Entry, GateMode, ModeSource};
 use pin_core::policy::{
     PathPrefix, Policy, RegistryPrefix, RemoteReads, Rule, Settings, Style, Subject, What, Where,
@@ -100,6 +101,9 @@ pub struct Layer {
     /// `[pin] release-age-releases` / `release-age-undated` (D83, D84).
     pub releases: Option<bool>,
     pub undated: Option<Undated>,
+    /// `[pin.resolve-anyway]` (repo only; V §5.9, D410): the whole table
+    /// of the nearest layer that sets it.
+    pub anyway: Option<AnywaySettings>,
     /// `[moved-tags]` (repo, env, CLI; D81): the class settings, the
     /// rules (a higher layer's list replaces the lower ones) and
     /// `--accept-moved`.
@@ -256,6 +260,8 @@ pub(crate) fn apply(eff: &Effective, renv: &mut ResolverEnv) {
 pub struct Effective {
     /// `pin.style` of the base settings (P §8.1).
     pub style: Style,
+    /// `[pin.resolve-anyway]` (V §5.9, D410): every case off unless set.
+    pub anyway: AnywaySettings,
     /// `pin.own`: registry prefixes whose references are own, not ours
     /// (P §8.1, PN4).
     pub own: Vec<RegistryPrefix>,
@@ -331,6 +337,7 @@ impl Effective {
         let d = &defaults::PIN.update;
         Self {
             style: acc.style.unwrap_or(defaults::PIN.style),
+            anyway: acc.anyway.unwrap_or_default(),
             own: acc.own.unwrap_or_else(|| {
                 let entry = |e: &&str| RegistryPrefix::parse_entry(e).ok();
                 defaults::PIN_OWN.iter().filter_map(entry).collect()
@@ -618,6 +625,7 @@ impl Layer {
         over(&mut self.unknown_age, &h.unknown_age);
         over(&mut self.releases, &h.releases);
         over(&mut self.undated, &h.undated);
+        over(&mut self.anyway, &h.anyway);
         over(&mut self.moved_git_exact, &h.moved_git_exact);
         over(&mut self.moved_image_exact, &h.moved_image_exact);
         over(&mut self.moved_floating, &h.moved_floating);
@@ -1001,6 +1009,7 @@ fn sets(set: &Settings, key: &str) -> bool {
 /// without trust: `whose` comes with each cell.
 fn cell_policy(eff: &Effective) -> Policy {
     Policy::new(defaults::PIN, eff.rules.clone(), Default::default())
+        .with_anyway(eff.anyway.clone())
 }
 
 /// D210 (revised: T38 M1; D177 extended): where the nested project `eff`

@@ -43,9 +43,16 @@ struct Anyway {
     matching: Option<regex::Regex>,
 }
 
+impl PartialEq for Anyway {
+    fn eq(&self, o: &Self) -> bool {
+        let src = |a: &Anyway| a.matching.as_ref().map(|re| re.as_str().to_owned());
+        self.all == o.all && src(self) == src(o)
+    }
+}
+
 /// The settings of every case, indexed by `AnywayCase as usize`; the
 /// default enables nothing.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AnywaySettings {
     cases: [Anyway; 5],
 }

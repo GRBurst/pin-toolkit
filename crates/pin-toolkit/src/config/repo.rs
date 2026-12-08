@@ -9,6 +9,7 @@ use std::path::Path;
 use pin_core::keys::{self, Key, Layers, name};
 use pin_core::moved::{MoveAction, MovedPolicy, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
+use pin_core::policy::anyway::AnywaySettings;
 use pin_core::policy::{Settings, Style, What, Where, Whose};
 use pin_core::run::{AgePolicy, Undated};
 use schemars::JsonSchema;
@@ -106,6 +107,47 @@ struct PinTable {
     release_age_unknown: Option<AgeValue>,
     release_age_releases: Option<bool>,
     release_age_undated: Option<UndatedValue>,
+    resolve_anyway: Option<ResolveAnywayTable>,
+}
+
+/// `[pin.resolve-anyway]` (V §5.9, D410–D412, P §8.10): per case a bool
+/// and an anchored `-match` regex; repository file only.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct ResolveAnywayTable {
+    different_artifacts: Option<bool>,
+    different_artifacts_match: Option<String>,
+    other_readers: Option<bool>,
+    other_readers_match: Option<String>,
+    outside_run: Option<bool>,
+    outside_run_match: Option<String>,
+    followed_definition: Option<bool>,
+    followed_definition_match: Option<String>,
+    unseen_include: Option<bool>,
+    unseen_include_match: Option<String>,
+}
+
+/// One case's `(<key>, <key>-match)`; unset = off, no regex.
+fn anyway_row(all: Option<bool>, re: &Option<String>) -> (bool, &str) {
+    (all.unwrap_or(false), re.as_deref().unwrap_or(""))
+}
+
+/// The settings of `[pin.resolve-anyway]`, in the table's case order; the
+/// error names the `-match` key, never the pattern (D412).
+fn resolve_anyway(t: &ResolveAnywayTable) -> Result<AnywaySettings, String> {
+    let spec = [
+        anyway_row(t.different_artifacts, &t.different_artifacts_match),
+        anyway_row(t.other_readers, &t.other_readers_match),
+        anyway_row(t.outside_run, &t.outside_run_match),
+        anyway_row(t.followed_definition, &t.followed_definition_match),
+        anyway_row(t.unseen_include, &t.unseen_include_match),
+    ];
+    AnywaySettings::new(spec).map_err(|(case, reason)| {
+        format!(
+            "pin.resolve-anyway.{}-match: invalid regex ({reason})",
+            case.key()
+        )
+    })
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -309,6 +351,12 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         layer.unknown_age = p.release_age_unknown.map(Into::into);
         layer.releases = p.release_age_releases;
         layer.undated = p.release_age_undated.map(Into::into);
+        layer.anyway = p
+            .resolve_anyway
+            .as_ref()
+            .map(resolve_anyway)
+            .transpose()
+            .map_err(fatal)?;
     }
     if let Some(m) = file.moved {
         layer.moved_git_exact = m.git_exact.map(Into::into);

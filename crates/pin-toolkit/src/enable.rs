@@ -151,7 +151,8 @@ fn runs(eff: &Effective, id: &str) -> bool {
 /// [`pin_core::keys::name::HELM_VALUES_TAG_DIGEST`] (D142).
 pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
     let mut kinds = KindSet::defaults(p.kinds());
-    let policy = Policy::new(defaults::PIN, eff.rules.clone(), Arc::default());
+    let policy = Policy::new(defaults::PIN, eff.rules.clone(), Arc::default())
+        .with_anyway(eff.anyway.clone());
     for spec in p.kinds() {
         if policy.kind_off(p.id(), spec.id) {
             kinds.set(spec.id, false);
