@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
 use support::{
-    ANYWAY_ALL, ANYWAY_OFF, PASS_HOSTS, ceiling, ctl_anyway, digest_of, run_pass_repo, run_tuned,
-    scratch_repo, write,
+    ANYWAY_ALL, ANYWAY_OFF, PASS_HOSTS, ceiling, comments_added, ctl_anyway, digest_of,
+    run_pass_repo, run_tuned, scratch_repo, write,
 };
 use wiremock::matchers::path_regex;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -836,4 +836,120 @@ fn t26c_accepted_move_on_shared_line_writes_no_comment() {
         let seen = classes(&out);
         assert!(seen.iter().all(|(s, _)| s == "ok"), "{mode}: {seen:?}");
     }
+}
+
+/// S55 with `different-artifacts-match = "SVC_VERSION"`, `s55` shape, as
+/// block-sequence bytes: one comment per line.
+fn s55_block_pinned(tag: &str) -> String {
+    let pin = |app: &str| {
+        let digest = digest_of(&format!("{H}/{app}:{tag}"));
+        format!("{H}/{app}:$SVC_VERSION@{digest}")
+    };
+    format!(
+        "variables:\n  SVC_VERSION: \"{tag}\"\njob:\n  services:\n    - {}  # {tag}\n    - {}  # {tag}\n",
+        pin("api"),
+        pin("worker")
+    )
+}
+
+/// T27 (S55, row 76, case A; D410, D418): the main shape. Both services
+/// are pinned at their use sites on one flow line under one `  # 2.4.1`
+/// (exactly one comment line changes), the definition is byte-identical,
+/// and both rows read `pinned` with `resolved_anyway`.
+#[test]
+fn s55_row76_flow_line_one_comment() {
+    let files = files_with(&S55, S55_MATCH);
+    let before = files_of(&S55)[0].1.clone();
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], s55_pinned("2.4.1"));
+    assert_eq!(
+        comments_added(&before, &after[CI]),
+        [(4, "  # 2.4.1".to_string())]
+    );
+    let keys: Vec<_> = (rows(&out.stdout).iter())
+        .map(|r| {
+            (
+                r["line"].clone(),
+                r["status"].clone(),
+                r["resolved_anyway"].clone(),
+            )
+        })
+        .collect();
+    let want = |line: u64| {
+        (
+            serde_json::json!(line),
+            serde_json::json!("pinned"),
+            serde_json::json!(["different-artifacts"]),
+        )
+    };
+    assert_eq!(keys, [want(4), want(4)], "{}", out.stdout);
+}
+
+/// T27 (S55 variants, row 76): a block sequence gives one `# 2.4.1` per
+/// line; two services with different tags on one flow line are both
+/// skipped; `different-artifacts-match = "SVC"` (not a whole name) acts as
+/// no setting, `different-artifacts = true` as the match; `--no-variables`
+/// with the table changes nothing.
+#[test]
+fn s55_variants() {
+    // Block sequence: one comment per line.
+    let files = files_with(&S55_BLOCK, S55_MATCH);
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], s55_block_pinned("2.4.1"));
+    let want = (serde_json::json!("pinned"), serde_json::Value::Null);
+    assert_eq!(verdicts(&out), [want.clone(), want], "{}", out.stdout);
+
+    // The two services on one flow line with different tags (`A`, `B`,
+    // each read by a second artifact): both skipped, nothing written for
+    // them.
+    let shared = format!(
+        "variables:\n  A: \"2.4.1\"\n  B: \"2.5.0\"\njob:\n  services: [{H}/api:$A, {H}/worker:$B]\nother:\n  image: {H}/tool:$A\nlater:\n  image: {H}/tool2:$B\n"
+    );
+    let files = [
+        (CI, shared.clone()),
+        (
+            CONFIG,
+            "version = 1\n[pin.resolve-anyway]\ndifferent-artifacts = true\n".to_string(),
+        ),
+    ];
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    let services: Vec<_> = (rows(&out.stdout).into_iter())
+        .filter(|r| r["kind"] == "service")
+        .map(|r| (r["status"].clone(), r["reason"].clone()))
+        .collect();
+    let skipped = serde_json::json!("no safe place for comment");
+    let skip = (serde_json::json!("skipped"), skipped);
+    assert_eq!(services, [skip.clone(), skip], "{}", out.stdout);
+    let line4 = after[CI].lines().nth(3).unwrap();
+    assert_eq!(line4, shared.lines().nth(3).unwrap());
+
+    // A `-match` that is not a whole name: as no setting.
+    let plain = run(&files_of(&S55), &["gitlab-ci"]);
+    let split = run(
+        &files_with(
+            &S55,
+            "[pin.resolve-anyway]\ndifferent-artifacts-match = \"SVC\"\n",
+        ),
+        &["gitlab-ci"],
+    );
+    assert_eq!(split.0.stdout, plain.0.stdout);
+    assert_eq!(split.1[CI], plain.1[CI]);
+
+    // `different-artifacts = true` is as the match for this name.
+    let all = run(
+        &files_with(&S55, "[pin.resolve-anyway]\ndifferent-artifacts = true\n"),
+        &["gitlab-ci"],
+    );
+    let matched = run(&files_with(&S55, S55_MATCH), &["gitlab-ci"]);
+    assert_eq!(all.0.stdout, matched.0.stdout);
+    assert_eq!(all.1[CI], matched.1[CI]);
+
+    // Variables off: the table changes nothing.
+    let files = files_with(&S55, S55_MATCH);
+    let (out, after) = run(&files, &["gitlab-ci", "--no-variables"]);
+    let (off, off_after) = run(&files_of(&S55), &["gitlab-ci", "--no-variables"]);
+    assert_eq!(out.stdout, off.stdout);
+    assert_eq!(after[CI], off_after[CI]);
 }
