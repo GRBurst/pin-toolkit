@@ -426,6 +426,8 @@ fn ctl_anyway_is_case_a_in_the_run() {
 /// `tags` for every `…/tags/list` (for `--update`), else 404.
 struct Tagged {
     tags: Vec<String>,
+    /// `(tag, of)`: `tag` serves the digest of tag `of` (an alias).
+    aliases: Vec<(String, String)>,
 }
 
 impl Respond for Tagged {
@@ -435,6 +437,9 @@ impl Respond for Tagged {
             return ResponseTemplate::new(404);
         };
         if let Some((repo, tag)) = rest.split_once("/manifests/") {
+            let tag = (self.aliases.iter())
+                .find_map(|(t, of)| (t == tag).then_some(of.as_str()))
+                .unwrap_or(tag);
             let digest = digest_of(&format!("{host}/{repo}:{tag}"));
             return ResponseTemplate::new(200).insert_header("docker-content-digest", digest);
         }
@@ -453,6 +458,16 @@ fn run_tags(
     args: &[&str],
     tags: &[&str],
 ) -> (Output, BTreeMap<String, String>) {
+    run_registry(files, args, tags, &[])
+}
+
+/// [`run_tags`] where each `(tag, of)` of `aliases` serves `of`'s digest.
+fn run_registry(
+    files: &[(&str, String)],
+    args: &[&str],
+    tags: &[&str],
+    aliases: &[(&str, &str)],
+) -> (Output, BTreeMap<String, String>) {
     static RUNS: AtomicUsize = AtomicUsize::new(0);
     let root = scratch_repo(&format!("anyway-{}", RUNS.fetch_add(1, Ordering::SeqCst)));
     for (rel, text) in files {
@@ -468,8 +483,11 @@ fn run_tags(
     let out = rt.block_on(async {
         let server = MockServer::start().await;
         let tags = tags.iter().map(|t| t.to_string()).collect();
+        let aliases = (aliases.iter())
+            .map(|(t, of)| (t.to_string(), of.to_string()))
+            .collect();
         Mock::given(path_regex(r"^/h/.+$"))
-            .respond_with(Tagged { tags })
+            .respond_with(Tagged { tags, aliases })
             .mount(&server)
             .await;
         let uri = server.uri();
@@ -712,6 +730,25 @@ fn t26a_flow_neighbour_comment_is_not_recorded() {
         let (out, after) = run_json(&files, &[], &["--accept-moved"]);
         assert_eq!(out.code, 0, "{held}: {}{}", out.stdout, out.stderr);
         assert_eq!(after[CI], text.replace(&old, &new), "{held}");
+    }
+}
+
+/// T26h (spot check L-a, S3): `TAG` `3` whose digest the held pin already
+/// is, with the comment `# latest` (an alias serving the same digest):
+/// nothing to do. Row `ok`, the file unchanged (no bump, the user's word
+/// stays), exit 0, under `block` in both modes.
+#[test]
+fn t26h_alias_comment_on_a_current_pin_is_ok() {
+    let held = digest_of(&format!("{H}/app:3"));
+    let text = format!("variables:\n  TAG: \"3\"\njob:\n  image: {H}/app:$TAG@{held}  # latest\n");
+    let files = [(CI, text.clone()), (CONFIG, BLOCK.to_string())];
+    for (mode, extra) in MODES {
+        let args: Vec<&str> = [&["gitlab-ci", "--json"], extra].concat();
+        let (out, after) = run_registry(&files, &args, &[], &[("latest", "3")]);
+        assert_eq!(out.code, 0, "{mode}: {}{}", out.stdout, out.stderr);
+        assert_eq!(after[CI], text, "{mode}");
+        let want = (serde_json::json!("ok"), serde_json::Value::Null);
+        assert_eq!(verdicts(&out), [want], "{mode}: {}", out.stdout);
     }
 }
 

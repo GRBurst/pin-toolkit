@@ -296,10 +296,14 @@ pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -
 /// composed tag ([`ImageRef::effective_tag`], `latest` when untagged) makes
 /// the pinned digest another tag's (`plan_bumped`) only when it is the
 /// tag the digest was taken for: `repo:<recorded>` serves the held digest
-/// today (D427, checkpoint 3 H1) and the composed tag, the comment it
-/// writes, is one tag token (D78, T26e); else the moved-tag guard decides,
-/// writing no comment. An equal one leaves the guard to
-/// decide; `--accept-moved` then writes the comment.
+/// today and the composed tag does not (D427, T26h), and the composed tag,
+/// the comment it writes, is one tag token (D78, T26e); else the moved-tag
+/// guard decides, writing no comment (a composed tag already serving the
+/// held digest is `ok`). The check proves the record serves the digest
+/// today, not that the digest was taken for it (T26g, residual risk: a
+/// hand-written alias comment re-pins as a fresh pin of the composed tag).
+/// An equal record leaves the guard to decide; `--accept-moved` then
+/// writes the comment.
 pub async fn plan_image_recorded(
     ctx: &Ctx,
     r: &ImageRef,
@@ -311,6 +315,7 @@ pub async fn plan_image_recorded(
     let recorded = recorded.filter(|w| tag_ok(w));
     if let (Some(held), Some(w)) = (r.digest.as_deref(), recorded.filter(|w| *w != tag))
         && tag_ok(tag)
+        && !taken_for(ctx, r, tag, held).await
         && taken_for(ctx, r, w, held).await
     {
         return plan_bumped(ctx, r, d, composed).await;
@@ -814,6 +819,19 @@ mod tests {
             let plan = recorded_plan(&ctx, &value, Some("2.4.1")).await;
             assert_eq!(plan, recorded_plan(&ctx, &value, None).await, "{tag}");
             assert_eq!(plan.comment, None, "{tag}");
+        }
+    }
+
+    /// T26h (spot check L-a; S3): the composed tag already serves the held
+    /// digest, so a record naming an alias of it (`latest` serves it too)
+    /// is no bump: `ok`, nothing written, the user's comment stays.
+    #[tokio::test]
+    async fn composed_tag_serving_the_held_digest_is_ok() {
+        let s = server_recorded().await;
+        let value = format!("ghcr.io/org/app:2.4.1@{D1}");
+        for ctx in [ctx(&s), ctx(&s).with_moved(blocking(false))] {
+            let plan = recorded_plan(&ctx, &value, Some("latest")).await;
+            assert_eq!(plan, Plan::new(Status::Ok));
         }
     }
 
