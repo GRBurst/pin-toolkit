@@ -1,0 +1,76 @@
+---
+source: crates/pin-toolkit/tests/variables_anyway.rs
+expression: "golden(corpus, extra)"
+---
+$ pin-toolkit gitlab-ci
+exit 0
+--- stdout
+.gitlab-ci.yml:7  gitlab-ci:image  skipped ($TAG is defined in over.yml, which is not in this run's files)  registry.example.com/teama-docker-dev-local/app:$TAG -> -  # registry.example.com/teama-docker-dev-local/app:2.0
+pinned: 0, ok: 0, updated: 0, skipped: 1, unresolved: 0
+--- stderr
+pin-toolkit: summary: 1 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: outside: 1 skipped (the definition is not in this run's files): .gitlab-ci.yml:7
+=== .gitlab-ci.yml: unchanged
+=== base.yml: unchanged
+=== over.yml: unchanged
+$ pin-toolkit gitlab-ci --json
+exit 0
+--- stdout
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": ".gitlab-ci.yml",
+      "line": 7,
+      "reference": "registry.example.com/teama-docker-dev-local/app:2.0",
+      "old": "registry.example.com/teama-docker-dev-local/app:$TAG",
+      "new": null,
+      "status": "skipped",
+      "reason": "$TAG is defined in over.yml, which is not in this run's files",
+      "reason_class": "outside"
+    }
+  ],
+  "summary": {
+    "pinned": 0,
+    "ok": 0,
+    "updated": 0,
+    "skipped": 1,
+    "unresolved": 0
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 1,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": [],
+  "warnings": [],
+  "projects": [
+    {
+      "root": ".",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 1,
+        "unresolved": 0
+      }
+    }
+  ]
+}
+--- stderr
+pin-toolkit: summary: 1 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: outside: 1 skipped (the definition is not in this run's files): .gitlab-ci.yml:7
+=== .gitlab-ci.yml: unchanged
+=== base.yml: unchanged
+=== over.yml: unchanged

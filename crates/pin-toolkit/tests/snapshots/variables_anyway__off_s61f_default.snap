@@ -1,0 +1,121 @@
+---
+source: crates/pin-toolkit/tests/variables_anyway.rs
+expression: "golden(corpus, extra)"
+---
+$ pin-toolkit gitlab-ci
+exit 0
+--- stdout
+.gitlab-ci.yml:2  gitlab-ci:image  skipped ($TAG is also used at .gitlab-ci.yml:8 (script))  1.0 -> -  # registry.example.com/teama-docker-dev-local/app:1.0  ($TAG used at .gitlab-ci.yml:4)
+.gitlab-ci.yml:12  gitlab-ci:image  pinned  2.0 -> 2.0@sha256:66af8d079e7e35906905b16037f481fb52a9db60605b31670b7e10dce492a7e9  # registry.example.com/teama-docker-dev-local/app:2.0  ($TAG used at .gitlab-ci.yml:4)
+pinned: 1, ok: 0, updated: 0, skipped: 1, unresolved: 0
+--- stderr
+pin-toolkit: summary: 1 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: shared: 1 skipped (a variable is also read elsewhere): .gitlab-ci.yml:2
+=== .gitlab-ci.yml
+variables:
+  TAG: "1.0"
+.base:
+  image: registry.example.com/teama-docker-dev-local/app:$TAG
+a:
+  extends: .base
+  script:
+    - echo $TAG
+b:
+  extends: .base
+  variables:
+    TAG: "2.0@sha256:66af8d079e7e35906905b16037f481fb52a9db60605b31670b7e10dce492a7e9"
+$ pin-toolkit gitlab-ci --json
+exit 0
+--- stdout
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": ".gitlab-ci.yml",
+      "line": 2,
+      "reference": "registry.example.com/teama-docker-dev-local/app:1.0",
+      "old": "1.0",
+      "new": null,
+      "status": "skipped",
+      "reason": "$TAG is also used at .gitlab-ci.yml:8 (script)",
+      "reason_class": "shared",
+      "variable": "TAG",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 4
+        }
+      ]
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": ".gitlab-ci.yml",
+      "line": 12,
+      "reference": "registry.example.com/teama-docker-dev-local/app:2.0",
+      "old": "2.0",
+      "new": "2.0@sha256:66af8d079e7e35906905b16037f481fb52a9db60605b31670b7e10dce492a7e9",
+      "status": "pinned",
+      "variable": "TAG",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 4
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "pinned": 1,
+    "ok": 0,
+    "updated": 0,
+    "skipped": 1,
+    "unresolved": 0
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 1,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 1,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": [],
+  "warnings": [],
+  "projects": [
+    {
+      "root": ".",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 1,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 1,
+        "unresolved": 0
+      }
+    }
+  ]
+}
+--- stderr
+pin-toolkit: summary: 1 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: shared: 1 skipped (a variable is also read elsewhere): .gitlab-ci.yml:2
+=== .gitlab-ci.yml
+variables:
+  TAG: "1.0"
+.base:
+  image: registry.example.com/teama-docker-dev-local/app:$TAG
+a:
+  extends: .base
+  script:
+    - echo $TAG
+b:
+  extends: .base
+  variables:
+    TAG: "2.0@sha256:66af8d079e7e35906905b16037f481fb52a9db60605b31670b7e10dce492a7e9"

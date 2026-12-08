@@ -1,0 +1,94 @@
+---
+source: crates/pin-toolkit/tests/variables_anyway.rs
+expression: "golden(corpus, extra)"
+---
+$ pin-toolkit gitlab-ci --no-variables
+exit 0
+--- stdout
+.gitlab-ci.yml:2  gitlab-ci:image  skipped (pinning off by --no-variables)  1.2.0 -> -  # registry.example.com/teama-docker-dev-local/app:1.2.0  ($V used at .gitlab-ci.yml:6)
+.gitlab-ci.yml:4  gitlab-ci:image  skipped ($CI_COMMIT_TAG is set at run time)  registry.example.com/teama-docker-dev-local/app:$V-$CI_COMMIT_TAG -> -  # registry.example.com/teama-docker-dev-local/app:$V-$CI_COMMIT_TAG
+pinned: 0, ok: 0, updated: 0, skipped: 2, unresolved: 0
+--- stderr
+pin-toolkit: summary: 2 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: unknown-value: 1 skipped (the value is not known before run time): .gitlab-ci.yml:4
+pin-toolkit: summary: off: 1 skipped (pinning off by configuration)
+=== .gitlab-ci.yml: unchanged
+$ pin-toolkit gitlab-ci --no-variables --json
+exit 0
+--- stdout
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": ".gitlab-ci.yml",
+      "line": 2,
+      "reference": "registry.example.com/teama-docker-dev-local/app:1.2.0",
+      "old": "1.2.0",
+      "new": null,
+      "status": "skipped",
+      "reason": "pinning off by --no-variables",
+      "reason_class": "off",
+      "variable": "V",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 6
+        }
+      ]
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": ".gitlab-ci.yml",
+      "line": 4,
+      "reference": "registry.example.com/teama-docker-dev-local/app:$V-$CI_COMMIT_TAG",
+      "old": "registry.example.com/teama-docker-dev-local/app:$V-$CI_COMMIT_TAG",
+      "new": null,
+      "status": "skipped",
+      "reason": "$CI_COMMIT_TAG is set at run time",
+      "reason_class": "unknown-value"
+    }
+  ],
+  "summary": {
+    "pinned": 0,
+    "ok": 0,
+    "updated": 0,
+    "skipped": 2,
+    "unresolved": 0
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 2,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": [],
+  "warnings": [],
+  "projects": [
+    {
+      "root": ".",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 2,
+        "unresolved": 0
+      }
+    }
+  ]
+}
+--- stderr
+pin-toolkit: summary: 2 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: unknown-value: 1 skipped (the value is not known before run time): .gitlab-ci.yml:4
+pin-toolkit: summary: off: 1 skipped (pinning off by configuration)
+=== .gitlab-ci.yml: unchanged

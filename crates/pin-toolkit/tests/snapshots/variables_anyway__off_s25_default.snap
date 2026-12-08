@@ -1,0 +1,84 @@
+---
+source: crates/pin-toolkit/tests/variables_anyway.rs
+expression: "golden(corpus, extra)"
+---
+$ pin-toolkit gitlab-ci .gitlab-ci.yml
+exit 1
+--- stdout
+.gitlab-ci.yml:4  gitlab-ci:image  unresolved ($TAG is used for different artifacts: registry.example.com/teama-docker-dev-local/app:$TAG (.gitlab-ci.yml:4), registry.example.com/teama-docker-dev-local/worker:$TAG (.gitlab-ci.yml:6))  registry.example.com/teama-docker-dev-local/app:$TAG -> -  # registry.example.com/teama-docker-dev-local/app:1.2.0
+pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 1
+--- stderr
+pin-toolkit: summary: 0 skipped, 1 unresolved, 0 warnings
+pin-toolkit: summary: shared: 1 unresolved (a variable is also read elsewhere): .gitlab-ci.yml:4
+=== .gitlab-ci.yml: unchanged
+=== vars.yml: unchanged
+$ pin-toolkit gitlab-ci .gitlab-ci.yml --json
+exit 1
+--- stdout
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": ".gitlab-ci.yml",
+      "line": 4,
+      "reference": "registry.example.com/teama-docker-dev-local/app:1.2.0",
+      "old": "registry.example.com/teama-docker-dev-local/app:$TAG",
+      "new": null,
+      "status": "unresolved",
+      "reason": "$TAG is used for different artifacts: registry.example.com/teama-docker-dev-local/app:$TAG (.gitlab-ci.yml:4), registry.example.com/teama-docker-dev-local/worker:$TAG (.gitlab-ci.yml:6)",
+      "reason_class": "shared",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 4
+        },
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 6
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "pinned": 0,
+    "ok": 0,
+    "updated": 0,
+    "skipped": 0,
+    "unresolved": 1
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 0,
+        "unresolved": 1
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": [],
+  "warnings": [],
+  "projects": [
+    {
+      "root": ".",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 0,
+        "unresolved": 1
+      }
+    }
+  ]
+}
+--- stderr
+pin-toolkit: summary: 0 skipped, 1 unresolved, 0 warnings
+pin-toolkit: summary: shared: 1 unresolved (a variable is also read elsewhere): .gitlab-ci.yml:4
+=== .gitlab-ci.yml: unchanged
+=== vars.yml: unchanged

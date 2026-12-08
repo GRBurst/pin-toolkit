@@ -1,0 +1,99 @@
+---
+source: crates/pin-toolkit/tests/variables_anyway.rs
+expression: "golden(corpus, extra)"
+---
+$ pin-toolkit gitlab-ci --no-variables
+exit 0
+--- stdout
+.gitlab-ci.yml:2  gitlab-ci:service  skipped (pinning off by --no-variables)  2.4.1 -> -  # registry.example.com/teama-docker-dev-local/api:2.4.1  ($A used at .gitlab-ci.yml:5)
+.gitlab-ci.yml:3  gitlab-ci:service  skipped (pinning off by --no-variables)  2.5.0 -> -  # registry.example.com/teama-docker-dev-local/worker:2.5.0  ($B used at .gitlab-ci.yml:5)
+pinned: 0, ok: 0, updated: 0, skipped: 2, unresolved: 0
+--- stderr
+pin-toolkit: summary: 2 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: off: 2 skipped (pinning off by configuration)
+=== .gitlab-ci.yml: unchanged
+$ pin-toolkit gitlab-ci --no-variables --json
+exit 0
+--- stdout
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "service",
+      "file": ".gitlab-ci.yml",
+      "line": 2,
+      "reference": "registry.example.com/teama-docker-dev-local/api:2.4.1",
+      "old": "2.4.1",
+      "new": null,
+      "status": "skipped",
+      "reason": "pinning off by --no-variables",
+      "reason_class": "off",
+      "variable": "A",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 5
+        }
+      ]
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "service",
+      "file": ".gitlab-ci.yml",
+      "line": 3,
+      "reference": "registry.example.com/teama-docker-dev-local/worker:2.5.0",
+      "old": "2.5.0",
+      "new": null,
+      "status": "skipped",
+      "reason": "pinning off by --no-variables",
+      "reason_class": "off",
+      "variable": "B",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 5
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "pinned": 0,
+    "ok": 0,
+    "updated": 0,
+    "skipped": 2,
+    "unresolved": 0
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 2,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": [],
+  "warnings": [],
+  "projects": [
+    {
+      "root": ".",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 2,
+        "unresolved": 0
+      }
+    }
+  ]
+}
+--- stderr
+pin-toolkit: summary: 2 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: off: 2 skipped (pinning off by configuration)
+=== .gitlab-ci.yml: unchanged

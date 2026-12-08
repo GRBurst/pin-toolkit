@@ -1,0 +1,79 @@
+---
+source: crates/pin-toolkit/tests/variables_anyway.rs
+expression: "golden(corpus, extra)"
+---
+$ pin-toolkit gitlab-ci
+exit 1
+--- stdout
+.gitlab-ci.yml:2  gitlab-ci:service  unresolved ($SVC_VERSION is used for different artifacts: registry.example.com/teama-docker-dev-local/api:$SVC_VERSION (.gitlab-ci.yml:4), registry.example.com/teama-docker-dev-local/worker:$SVC_VERSION (.gitlab-ci.yml:4))  2.4.1 -> -  # registry.example.com/teama-docker-dev-local/api:2.4.1  ($SVC_VERSION used at .gitlab-ci.yml:4)
+pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 1
+--- stderr
+pin-toolkit: summary: 0 skipped, 1 unresolved, 0 warnings
+pin-toolkit: summary: shared: 1 unresolved (a variable is also read elsewhere): .gitlab-ci.yml:2
+=== .gitlab-ci.yml: unchanged
+$ pin-toolkit gitlab-ci --json
+exit 1
+--- stdout
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "service",
+      "file": ".gitlab-ci.yml",
+      "line": 2,
+      "reference": "registry.example.com/teama-docker-dev-local/api:2.4.1",
+      "old": "2.4.1",
+      "new": null,
+      "status": "unresolved",
+      "reason": "$SVC_VERSION is used for different artifacts: registry.example.com/teama-docker-dev-local/api:$SVC_VERSION (.gitlab-ci.yml:4), registry.example.com/teama-docker-dev-local/worker:$SVC_VERSION (.gitlab-ci.yml:4)",
+      "reason_class": "shared",
+      "variable": "SVC_VERSION",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 4
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "pinned": 0,
+    "ok": 0,
+    "updated": 0,
+    "skipped": 0,
+    "unresolved": 1
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 0,
+        "unresolved": 1
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": [],
+  "warnings": [],
+  "projects": [
+    {
+      "root": ".",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 0,
+        "unresolved": 1
+      }
+    }
+  ]
+}
+--- stderr
+pin-toolkit: summary: 0 skipped, 1 unresolved, 0 warnings
+pin-toolkit: summary: shared: 1 unresolved (a variable is also read elsewhere): .gitlab-ci.yml:2
+=== .gitlab-ci.yml: unchanged

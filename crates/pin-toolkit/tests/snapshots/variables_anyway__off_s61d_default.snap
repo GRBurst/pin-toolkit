@@ -1,0 +1,79 @@
+---
+source: crates/pin-toolkit/tests/variables_anyway.rs
+expression: "golden(corpus, extra)"
+---
+$ pin-toolkit gitlab-ci
+exit 0
+--- stdout
+.gitlab-ci.yml:2  gitlab-ci:image  skipped ($TAG is also used at .gitlab-ci.yml:6 (script))  1.2.0@sha256:1111111111111111111111111111111111111111111111111111111111111111 -> -  # registry.example.com/teama-docker-dev-local/app:1.2.0@sha256:1111111111111111111111111111111111111111111111111111111111111111  ($TAG used at .gitlab-ci.yml:4)
+pinned: 0, ok: 0, updated: 0, skipped: 1, unresolved: 0
+--- stderr
+pin-toolkit: summary: 1 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: shared: 1 skipped (a variable is also read elsewhere): .gitlab-ci.yml:2
+=== .gitlab-ci.yml: unchanged
+$ pin-toolkit gitlab-ci --json
+exit 0
+--- stdout
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": ".gitlab-ci.yml",
+      "line": 2,
+      "reference": "registry.example.com/teama-docker-dev-local/app:1.2.0@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "old": "1.2.0@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "new": null,
+      "status": "skipped",
+      "reason": "$TAG is also used at .gitlab-ci.yml:6 (script)",
+      "reason_class": "shared",
+      "variable": "TAG",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 4
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "pinned": 0,
+    "ok": 0,
+    "updated": 0,
+    "skipped": 1,
+    "unresolved": 0
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 1,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": [],
+  "warnings": [],
+  "projects": [
+    {
+      "root": ".",
+      "group_files": [],
+      "repo_file": null,
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 1,
+        "unresolved": 0
+      }
+    }
+  ]
+}
+--- stderr
+pin-toolkit: summary: 1 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: shared: 1 skipped (a variable is also read elsewhere): .gitlab-ci.yml:2
+=== .gitlab-ci.yml: unchanged
