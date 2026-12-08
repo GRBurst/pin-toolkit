@@ -1052,3 +1052,89 @@ fn s57_row77_downstream_reader_unchanged() {
         assert_eq!(after.len(), 2, "{}: {:?}", corpus.name, after.keys());
     }
 }
+
+/// `text` with each `{H}/<app>:$<var>` line of `uses` (a `(line, app, var)`
+/// triple per use site) extended by its digest at the use site and the
+/// comment `  # <tag>`.
+fn at_use_sites(text: &str, tag: &str, uses: &[&str]) -> String {
+    let mut text = text.to_string();
+    for app in uses {
+        let from = format!("{H}/{app}:$TAG\n");
+        let to = format!(
+            "{H}/{app}:$TAG@{}  # {tag}\n",
+            digest_of(&format!("{H}/{app}:{tag}"))
+        );
+        assert!(text.contains(&from), "{from} not in {text}");
+        text = text.replace(&from, &to);
+    }
+    text
+}
+
+/// T29 (S58, row 78, case C; S12): `TAG` is defined in `vars.yml`, outside
+/// the run. With `outside-run-match = "TAG"` the use site is pinned under
+/// `  # 1.2.0`; the context file is byte-identical.
+#[test]
+fn s58_row78_outside_run_pinned_at_use_site() {
+    let files = files_with(&S58, "[pin.resolve-anyway]\noutside-run-match = \"TAG\"\n");
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let orig = files_of(&S58);
+    let want = at_use_sites(&orig[0].1, "1.2.0", &["app"]);
+    assert_eq!(after[CI], want);
+    assert_eq!(after["vars.yml"], orig[1].1, "the context file changed");
+    let seen = verdicts(&out);
+    let pinned = (serde_json::json!("pinned"), serde_json::Value::Null);
+    assert_eq!(seen, [pinned], "{}", out.stdout);
+}
+
+/// T29 (S25; S58): `TAG` for two artifacts, defined outside the run.
+/// Only `different-artifacts-match = "TAG"`: nothing is written and no use
+/// is pinned (the reason row is [`s58_s25_one_key_reason`]). Both keys: one
+/// pin per run use site under `  # 1.2.0`, `vars.yml` unchanged.
+#[test]
+fn s58_s25_needs_both_cases() {
+    let orig = files_of(&S25);
+    let one = "[pin.resolve-anyway]\ndifferent-artifacts-match = \"TAG\"\n";
+    let (out, after) = run(&files_with(&S25, one), &["gitlab-ci", "--json"]);
+    assert_eq!(after[CI], orig[0].1, "{}", out.stdout);
+    assert!(
+        verdicts(&out).iter().all(|(s, _)| s != "pinned"),
+        "{}",
+        out.stdout
+    );
+
+    let both =
+        "[pin.resolve-anyway]\ndifferent-artifacts-match = \"TAG\"\noutside-run-match = \"TAG\"\n";
+    let (out, after) = run(&files_with(&S25, both), &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let want = at_use_sites(&orig[0].1, "1.2.0", &["app", "worker"]);
+    assert_eq!(after[CI], want);
+    assert_eq!(after["vars.yml"], orig[1].1);
+    let pinned = (serde_json::json!("pinned"), serde_json::Value::Null);
+    assert_eq!(verdicts(&out), [pinned.clone(), pinned], "{}", out.stdout);
+}
+
+/// T29 (S58 row, S25 with one key; VD64: the first case that applies and
+/// is not enabled gives the reason). `different-artifacts-match = "TAG"`
+/// alone: `skipped ($TAG is defined in vars.yml, which is not in this run's
+/// files)` at line 4, nothing written.
+///
+/// BUG (T29, not fixed here): the row reads `unresolved ($TAG is used for
+/// different artifacts: …app:$TAG (.gitlab-ci.yml:4), …worker:$TAG
+/// (.gitlab-ci.yml:6))`, the base S25 row. The conflict is resolved for
+/// `TAG` by the enabled case, so the outside-run reason should apply.
+#[test]
+#[ignore = "BUG: S25 with only different-artifacts-match gives the base unresolved row, not the outside-run skip (S58, VD64)"]
+fn s58_s25_one_key_reason() {
+    let one = "[pin.resolve-anyway]\ndifferent-artifacts-match = \"TAG\"\n";
+    let (out, _) = run(&files_with(&S25, one), &["gitlab-ci", "--json"]);
+    let seen: Vec<_> = (rows(&out.stdout).iter())
+        .map(|r| (r["line"].clone(), r["status"].clone(), r["reason"].clone()))
+        .collect();
+    let skip = (
+        serde_json::json!(4),
+        serde_json::json!("skipped"),
+        serde_json::json!("$TAG is defined in vars.yml, which is not in this run's files"),
+    );
+    assert_eq!(seen[0], skip, "{}", out.stdout);
+}
