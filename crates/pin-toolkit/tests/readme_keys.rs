@@ -463,3 +463,78 @@ fn readme_behaviour_v1d_mentions_variables() {
         assert!(!lower.contains(stale), "the README still says {stale:?}");
     }
 }
+
+/// The "Behaviour changes (V1d)" entry: from its bold lead to the next `## `.
+fn v1d_entry(text: &str) -> &str {
+    let start = text
+        .find("**Behaviour changes (V1d).**")
+        .expect("V1d entry");
+    let entry = &text[start..];
+    &entry[..entry.find("\n## ").unwrap_or(entry.len())]
+}
+
+/// The `### ` section `heading` (a whole line): up to the next `### ` or `## `.
+fn section<'a>(text: &'a str, heading: &str) -> &'a str {
+    let line = format!("\n{heading}\n");
+    let start = text
+        .find(&line)
+        .unwrap_or_else(|| panic!("README has no `{heading}` section"))
+        + 1;
+    let rest = &text[start + heading.len()..];
+    let end = rest
+        .find("\n### ")
+        .into_iter()
+        .chain(rest.find("\n## "))
+        .min()
+        .unwrap_or(rest.len());
+    &text[start..start + heading.len() + end]
+}
+
+/// V1d3.T43: the V1d entry names resolve anyway (the table, the use-site
+/// pins, the recorded tag, the JSON key and the verbose notes). The
+/// "Resolve anyway" section names the anchored `-match` beside the
+/// unanchored moved-tags `match`, the ten keys, and the accepted residual.
+#[test]
+fn readme_behaviour_v1d_mentions_resolve_anyway() {
+    let text = readme();
+    let entry = v1d_entry(&text);
+    for name in [
+        "[pin.resolve-anyway]",
+        "resolved_anyway",
+        "not resolved",
+        "-v",
+        "# <tag>",
+    ] {
+        assert!(entry.contains(name), "the V1d entry does not name {name}");
+    }
+
+    let sec = section(&text, "### Resolve anyway");
+    assert!(sec.contains("-match"), "the section does not name `-match`");
+    assert!(
+        sec.contains("anchored"),
+        "the section does not say `anchored`"
+    );
+    assert!(
+        sec.contains("[moved-tags]") && sec.contains("match = "),
+        "the section does not show the moved-tags `match` beside `-match`"
+    );
+    assert!(
+        sec.contains("hand-written"),
+        "the section does not state the hand-written comment residual"
+    );
+    for case in [
+        "different-artifacts",
+        "other-readers",
+        "outside-run",
+        "followed-definition",
+        "unseen-include",
+    ] {
+        for key in [case.to_string(), format!("{case}-match")] {
+            let line = format!("{key} = ");
+            assert!(
+                sec.lines().any(|l| l.trim_start().starts_with(&line)),
+                "the section lacks the key `{key}`"
+            );
+        }
+    }
+}
