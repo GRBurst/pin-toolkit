@@ -671,6 +671,8 @@ fn base_view(out: &Out) -> Out {
 
 **Open for main after the plan review (recommended as written):** L7 new user texts: `limit_summary` (D504), `overflow_summary` and the cap of 50 (D505), `yaml_error` (D510), `PATTERN` (D513). L8 D501 reads main's H1 rule "no request unless `send-followed-text`" as the group rule (trusted destination **or** `send-followed-text`), as "follows the same guard rule as a group" says; if a stale lookup must never go out without `send-followed-text`, even to a trusted registry, T23b drops the trusted branch.
 
+**Main's answers to the review-fix questions (2026-12-08):** L8: the group rule holds for stale lookups too (trusted destination or `send-followed-text`), no stricter special case. L7 texts accepted as written. Direct plan edits are fine (no `amend_plan` in this flow).
+
 ### §M Suggested batches
 
 | Batch | Tasks | Agent |
