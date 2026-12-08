@@ -376,6 +376,7 @@ pub(crate) fn assemble<T>(
     PassOut {
         files: per_file,
         orphans,
+        notes: Vec::new(),
     }
 }
 
@@ -411,9 +412,7 @@ mod tests {
         let gs = groups(p, &seen);
         let plan = |g: crate::share::Group| GroupPlan {
             rep: g.uses.first().copied(),
-            group: g,
-            outcomes: Vec::new(),
-            row: None,
+            ..GroupPlan::new(g)
         };
         gs.into_iter().map(plan).collect()
     }

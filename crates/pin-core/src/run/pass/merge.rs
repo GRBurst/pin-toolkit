@@ -430,15 +430,13 @@ mod tests {
     fn plan_at(site: Site, uses: Vec<usize>) -> GroupPlan {
         GroupPlan {
             rep: uses.first().copied(),
-            group: Group {
+            ..GroupPlan::new(Group {
                 site,
                 def: None,
                 class: Class::Variable,
                 uses,
                 mark: None,
-            },
-            outcomes: vec![],
-            row: None,
+            })
         }
     }
 

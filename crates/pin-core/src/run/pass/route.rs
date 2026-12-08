@@ -204,9 +204,7 @@ mod tests {
         let groups = share::groups(p, &seen).into_iter();
         let plan = |group: share::Group| GroupPlan {
             rep: group.uses.first().copied(),
-            group,
-            outcomes: Vec::new(),
-            row: None,
+            ..GroupPlan::new(group)
         };
         groups.map(plan).collect()
     }

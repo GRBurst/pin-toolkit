@@ -159,10 +159,10 @@ pub(crate) fn check<T>(
             None => leak_guard(&group, states),
         };
         GroupPlan {
-            group,
             outcomes,
             row,
             rep,
+            ..GroupPlan::new(group)
         }
     };
     share::groups(project, &seen)

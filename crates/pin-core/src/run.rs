@@ -1674,6 +1674,7 @@ async fn project_with(
     let base = repo.and_then(|repo| read_repo(repo, routes, &files, ctx));
     let mut written: BTreeMap<FileId, Arc<str>> = BTreeMap::new(); // D291, for the pass
     let mut orphans = Vec::new(); // VD61
+    let mut var_notes = Vec::new(); // VD68
     let mut ran: Vec<&'static str> = Vec::new();
     for r in routes {
         if !ran.contains(&r.plugin.id()) {
@@ -1710,6 +1711,11 @@ async fn project_with(
             orphans.extend(
                 pass.as_mut()
                     .map(|p| std::mem::take(&mut p.orphans))
+                    .unwrap_or_default(),
+            );
+            var_notes.extend(
+                pass.as_mut()
+                    .map(|p| std::mem::take(&mut p.notes))
                     .unwrap_or_default(),
             );
             let mut planned = Vec::new();
@@ -1755,6 +1761,7 @@ async fn project_with(
     }
     let mut report = Report::assemble(rows, &ran, errors);
     report.orphans = orphans;
+    report.var_notes = var_notes;
     report
 }
 
@@ -4092,7 +4099,12 @@ mod run_in_tests {
                     files.insert(f.id, rows);
                 }
                 let orphans = self.orphans.clone();
-                Some(PassOut { files, orphans })
+                let notes = Vec::new();
+                Some(PassOut {
+                    files,
+                    orphans,
+                    notes,
+                })
             })
         }
     }

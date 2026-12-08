@@ -19,8 +19,9 @@ use crate::origin::{CROSSES, Exceeded, FileId, Leaf, Plan, Project, TextEdit, Us
 use crate::plugin::{
     Finding, KindSet, Plugin, ProjectEnv, ProjectFiles, ScanError, Selection, Source, join_all,
 };
+use crate::policy::anyway::AnywayCase;
 use crate::policy::{Decision, Location};
-use crate::report::{ReasonClass, Skip, Status, VarKeys};
+use crate::report::{ReasonClass, Skip, Status, VarKeys, VarNote};
 use crate::run::{Ctx, UpdatePolicy};
 use crate::share::{Group, Outcome, Seen};
 
@@ -52,6 +53,8 @@ pub struct PassOut {
     /// The orphan definitions the pass pinned (display path, 1-based
     /// line; VD61).
     pub orphans: Vec<(String, usize)>,
+    /// The A3 notes (VD68), sorted and deduped (C5).
+    pub notes: Vec<VarNote>,
 }
 
 /// One row as the pass plans it: the finding (its edits included), the
@@ -98,6 +101,40 @@ pub(crate) struct GroupPlan {
     pub row: Option<Skip>,
     /// The use resolved for the group (step 5); `None`: not resolved.
     pub rep: Option<usize>,
+    /// Per outcome: the resolve-anyway case it is (V §5.9), `None` for an
+    /// outcome no case covers; filled by step 4 (T6).
+    pub cases: Vec<Option<AnywayCase>>,
+    /// Non-empty: a site group (C1), pinned anyway for these cases, A–E
+    /// order.
+    pub anyway: Vec<AnywayCase>,
+    /// A site group's variable names, sorted, deduped, without `$` (C1).
+    pub names: Vec<String>,
+    /// Dissolved into site groups by step 4a: no row, no rep (C2).
+    pub dissolved: bool,
+    /// A site group's own decision (C7): step 5 resolves with it instead
+    /// of its representative's.
+    pub decision: Option<Decision>,
+    /// A site group's comment tag (C3).
+    pub tag: Option<String>,
+}
+
+impl GroupPlan {
+    /// `group` with no outcome, row or representative and no
+    /// resolve-anyway state (C1, C2).
+    pub(crate) fn new(group: Group) -> Self {
+        Self {
+            group,
+            outcomes: Vec::new(),
+            row: None,
+            rep: None,
+            cases: Vec::new(),
+            anyway: Vec::new(),
+            names: Vec::new(),
+            dissolved: false,
+            decision: None,
+            tag: None,
+        }
+    }
 }
 
 /// One resolved group after routing (D398).
@@ -261,7 +298,12 @@ async fn resolve<P: Plugin>(
         .map(|(g, rep)| async move {
             let _permit = sem.acquire().await.expect("semaphore is never closed");
             let u = &project.uses[rep];
-            let Some((x, d)) = parsed[rep].as_ref().zip(states[rep].decision.as_ref()) else {
+            // C7: a site group's own decision, else its representative's.
+            let d = groups[g]
+                .decision
+                .as_ref()
+                .or(states[rep].decision.as_ref());
+            let Some((x, d)) = parsed[rep].as_ref().zip(d) else {
                 let why = Skip::new(ReasonClass::Error, "internal: the use is not decided");
                 return (g, Plan::unresolved(why));
             };
@@ -961,6 +1003,48 @@ mod driver {
         let want = ctx.decide("fake", "image", Where::Variable, None).await;
         assert_eq!(want.update.min_age_days, 7);
         assert_eq!(asked[0].1, want);
+    }
+
+    /// C7 (plan review H2): step 5 resolves a group with its own decision
+    /// when it has one (a site group's literal, update-off decision), not
+    /// with its representative's state.
+    #[tokio::test]
+    async fn resolve_takes_group_decision() {
+        let files = MemFiles::new().run("ci.yml", &shared_text(1));
+        let project = shared(&files, 1);
+        let spy = Spy {
+            inner: FakeModel::new(vec![]),
+            asked: Default::default(),
+            update: None,
+        };
+        let ctx = ctx();
+        let base = ctx
+            .decide("fake", "image", crate::policy::Where::Variable, None)
+            .await;
+        let with = |enabled: bool, rule: &str| Decision {
+            update: UpdatePolicy {
+                enabled,
+                ..base.update.clone()
+            },
+            rule: rule.into(),
+            ..base.clone()
+        };
+        let (state, own) = (with(true, "variable"), with(false, "literal"));
+        let states = [UseState {
+            decision: Some(state),
+            ..UseState::default()
+        }];
+        let text = "reg.example.com/app:1";
+        let x = spy.parse_use(&project.uses[0], text, &ProjectEnv::default());
+        let group = crate::share::groups(&project, &[Seen::default()]).remove(0);
+        let gp = GroupPlan {
+            rep: Some(0),
+            decision: Some(own.clone()),
+            ..GroupPlan::new(group)
+        };
+        let (parsed, sem) = ([Some(x.unwrap())], Semaphore::new(1));
+        resolve(&spy, &ctx, &project, &states, &parsed, &[gp], &files, &sem).await;
+        assert_eq!(*spy.asked.lock().unwrap(), [(0, own)]);
     }
 
     const SPAN: &str = "variables:\n  V: \"1.0\"\nb:\n  image: reg.example.com/app:$V-alpine\n";
