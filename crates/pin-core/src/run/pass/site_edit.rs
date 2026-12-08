@@ -4,7 +4,7 @@
 //! own site. Lane R (T11–T14b).
 
 use crate::edit::Splice;
-use crate::origin::{FileId, Plan, Project};
+use crate::origin::{FileId, Plan, Project, Site};
 use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
 
@@ -33,13 +33,52 @@ pub(crate) fn route<T>(
         (Status::Pinned, [e], Some(len)) if e.range == (len..len) && digest_pin(&e.with) => &e.with,
         _ => return Err(internal("the plan is not a digest pin")),
     };
-    let (Some(u), Some(_tag)) = (rep, &gp.tag) else {
+    let (Some(u), Some(tag)) = (rep, &gp.tag) else {
         return Err(internal("the site group has no tag"));
     };
     let text = files.file(u.at.file).and_then(|f| f.text.as_deref().ok());
     let text = text.ok_or_else(|| internal("the site's file is not readable"))?;
     let pin = u.splice_end(text, digest);
-    Ok(vec![pin.map_err(|e| Skip::new(ReasonClass::Policy, e))?])
+    let mut out = vec![pin.map_err(|e| Skip::new(ReasonClass::Policy, e))?];
+    out.extend(comment(&u.at, text, tag)?.map(|c| (u.at.file, c)));
+    Ok(out)
+}
+
+/// The row of a site group whose comment has no safe place (D418).
+pub(crate) const NO_COMMENT: &str = "no safe place for comment";
+
+/// The site group's `  # <tag>` on the line of its scalar (§F.6; D418,
+/// VD70, L12): after the token, the rest of the line holds no `#` → the
+/// comment goes at the end of the line's content (after a flow `]`); it
+/// is exactly `# <tag>` → `None` (kept). Anything else, `!comment_ok`, a
+/// token spanning lines or a tag outside the tag grammar (D78) → `skipped
+/// (no safe place for comment)`, and the site's pin is dropped with it.
+pub(crate) fn comment(site: &Site, text: &str, tag: &str) -> Result<Option<Splice>, Skip> {
+    let refuse = || Skip::new(ReasonClass::Policy, NO_COMMENT);
+    let token = text.get(site.span.clone()).ok_or_else(refuse)?;
+    if !site.comment_ok || !tag_token(tag) || token.contains(['\n', '\r']) {
+        return Err(refuse());
+    }
+    let rest = &text[site.span.end..];
+    let rest = rest[..rest.find('\n').unwrap_or(rest.len())].trim_end_matches([' ', '\t', '\r']);
+    match rest.contains('#') {
+        false => Ok(Some(Splice::insert(
+            site.span.end + rest.len(),
+            format!("  # {tag}"),
+        ))),
+        true if rest.trim_start_matches([' ', '\t']) == format!("# {tag}") => Ok(None),
+        true => Err(refuse()),
+    }
+}
+
+/// The tag grammar `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}` (`oci/chart.rs`
+/// `tag_ok`, which the `oci` feature gates).
+fn tag_token(s: &str) -> bool {
+    let mut b = s.bytes();
+    s.len() <= 128
+        && b.next()
+            .is_some_and(|f| f.is_ascii_alphanumeric() || f == b'_')
+        && b.all(|x| x.is_ascii_alphanumeric() || matches!(x, b'_' | b'.' | b'-'))
 }
 
 /// `@sha256:<64 lowercase hex>`, the only text a site pin writes (D78).
@@ -69,7 +108,7 @@ mod tests {
 
     /// Use `use_token` of `ci.yml` reading `defs` (`(name, token)`, each a
     /// whole literal) by `$NAME` or `${NAME}`, its other bytes literal at
-    /// the use (`index` of its use is 0).
+    /// the use (`index` of its use is 0; its comment is allowed).
     fn model(files: &MemFiles, defs: &[(&str, &str)], use_token: &str) -> Project<FakeTarget> {
         let mut m = Model::over(files);
         let defs: Vec<(&str, Part, crate::origin::DefId)> = (defs.iter())
@@ -79,7 +118,12 @@ mod tests {
                 (name, lit, m.def(name, at, "global"))
             })
             .collect();
-        let at = m.site("ci.yml", use_token);
+        // The fake refuses comments on a line with `{`; `${NAME}` is not
+        // a flow mapping.
+        let at = Site {
+            comment_ok: true,
+            ..m.site("ci.yml", use_token)
+        };
         let value = m.value(&at);
         let lit = |range: std::ops::Range<usize>| Part::Literal {
             at: at.clone(),
@@ -280,6 +324,147 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The site of `token` in `text` (`ci.yml`), `comment_ok` as given.
+    fn site_in(files: &MemFiles, token: &str, comment_ok: bool) -> Site {
+        let site = Model::over(files).site("ci.yml", token);
+        Site { comment_ok, ..site }
+    }
+
+    /// `text` with `comment`'s splice for `token` applied; `None`: no
+    /// splice; `Err`: refused.
+    fn commented(text: &str, token: &str, ok: bool, tag: &str) -> Result<Option<String>, Skip> {
+        let files = MemFiles::new().run("ci.yml", text);
+        let c = comment(&site_in(&files, token, ok), text, tag)?;
+        Ok(c.map(|s| apply(text, &[s])))
+    }
+
+    fn assert_no_comment(out: Result<Option<String>, Skip>) {
+        assert_eq!(out, Err(Skip::new(ReasonClass::Policy, NO_COMMENT)));
+    }
+
+    const FLOW: &str = "a:\n  services: [reg.example.com/api:$V, reg.example.com/worker:$V]\n";
+
+    /// VD65, L12: `  # <tag>` at the end of the line's content: after the
+    /// token, after a flow `]`, before trailing blanks and a CR.
+    #[test]
+    fn site_comment_at_line_end() {
+        let block = "a:\n  image: reg.example.com/app:$TAG\nb: 1\n";
+        let want = "a:\n  image: reg.example.com/app:$TAG  # 2.4.1\nb: 1\n";
+        let token = "reg.example.com/app:$TAG";
+        assert_eq!(
+            commented(block, token, true, "2.4.1"),
+            Ok(Some(want.into()))
+        );
+        let want = FLOW.replace("$V]", "$V]  # 2.4.1");
+        let first = "reg.example.com/api:$V";
+        assert_eq!(commented(FLOW, first, true, "2.4.1"), Ok(Some(want)));
+        let crlf = "a:\r\n  image: \"reg.example.com/app:$TAG\" \t\r\n";
+        let want = "a:\r\n  image: \"reg.example.com/app:$TAG\"  # latest \t\r\n";
+        let quoted = "\"reg.example.com/app:$TAG\"";
+        assert_eq!(
+            commented(crlf, quoted, true, "latest"),
+            Ok(Some(want.into()))
+        );
+    }
+
+    /// An existing comment equal to `# <tag>` is kept: no splice.
+    #[test]
+    fn site_comment_equal_kept() {
+        let text = "a:\n  image: reg.example.com/app:$TAG   # 2.4.1\n";
+        let token = "reg.example.com/app:$TAG";
+        assert_eq!(commented(text, token, true, "2.4.1"), Ok(None));
+    }
+
+    /// H1: any other `#` after the token refuses (user text is never
+    /// joined, a quoted `#` never guessed at).
+    #[test]
+    fn site_comment_foreign_refused() {
+        let token = "reg.example.com/app:$TAG";
+        for rest in [
+            "  # 2.4.0",
+            "  # keep me",
+            "  #2.4.1",
+            "  # 2.4.1 # x",
+            " \"#\"",
+        ] {
+            let text = format!("a:\n  image: {token}{rest}\n");
+            assert_no_comment(commented(&text, token, true, "2.4.1"));
+        }
+        let flow = FLOW.replace("$V]", "$V]  # 2.4.1");
+        assert_no_comment(commented(&flow, "reg.example.com/api:$V", true, "2.4.1"));
+    }
+
+    /// D78: only a tag of the tag grammar is written.
+    #[test]
+    fn site_comment_tag_validated() {
+        let text = "a:\n  image: reg.example.com/app:$TAG\n";
+        let token = "reg.example.com/app:$TAG";
+        let long = "a".repeat(129);
+        for tag in ["a#b", "a b", long.as_str(), "", "-x", "a\nb: 1"] {
+            assert_no_comment(commented(text, token, true, tag));
+        }
+        let ok = "a".repeat(128);
+        assert!(matches!(commented(text, token, true, &ok), Ok(Some(_))));
+    }
+
+    /// `!comment_ok` (a line ending inside a multi-line token) refuses;
+    /// so does a token spanning lines, whose last line is not its site's.
+    #[test]
+    fn site_comment_not_ok_refused() {
+        let text = "a:\n  image: reg.example.com/app:$TAG\n";
+        assert_no_comment(commented(text, "reg.example.com/app:$TAG", false, "2.4.1"));
+        let text = "a:\n  image: \"reg.example.com/\n    app:$TAG\"\n";
+        let token = "\"reg.example.com/\n    app:$TAG\"";
+        assert_no_comment(commented(text, token, true, "2.4.1"));
+    }
+
+    /// A routed site group writes its pin, then its comment; a refused
+    /// comment drops the pin with it.
+    #[test]
+    fn site_route_pin_then_comment() {
+        let (text, defs, token) = shapes().remove(0);
+        let files = MemFiles::new().run("ci.yml", &text);
+        let (p, out) = route_shape(&files, &defs, token);
+        let splices: Vec<Splice> = out.unwrap().into_iter().map(|(_, s)| s).collect();
+        let d = fake_digest(&composed(&p));
+        let want = text.replace(token, &format!("{token}@{d}  # 2.4.1"));
+        assert_eq!(apply(&text, &splices), want);
+        let foreign = text.replace(token, &format!("{token}  # keep me"));
+        let files = MemFiles::new().run("ci.yml", &foreign);
+        let (_, out) = route_shape(&files, &defs, token);
+        assert_eq!(out, Err(Skip::new(ReasonClass::Policy, NO_COMMENT)));
+    }
+
+    /// The tag grammar here is `oci/chart.rs` `tag_ok`'s.
+    #[cfg(feature = "oci")]
+    #[test]
+    fn tag_token_agrees_with_tag_ok() {
+        let (max, over) = ("a".repeat(128), "a".repeat(129));
+        let table = [
+            "",
+            "a",
+            "latest",
+            "2.4.1",
+            "_x",
+            "-x",
+            ".x",
+            "x-",
+            "a#b",
+            "a b",
+            "a/b",
+            "a:b",
+            "a@b",
+            "v1.0-rc_1",
+            "ä",
+            "a\n",
+            &max,
+            &over,
+        ];
+        for t in table {
+            assert_eq!(tag_token(t), crate::oci::chart::tag_ok(t), "{t:?}");
         }
     }
 }
