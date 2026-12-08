@@ -3,12 +3,14 @@
 //! comment at the end of its line, and the guard that keeps them at their
 //! own site. Lane R (T11–T14b).
 
+use std::collections::BTreeMap;
+
 use crate::edit::Splice;
 use crate::origin::{FileId, Plan, Project, Site};
 use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
 
-use super::{GroupPlan, Merged};
+use super::{GroupPlan, Merged, Routed};
 
 /// Step 6 for a site group (§F.6, C3; D417, D78): the splices of its one
 /// site (the pin, then the comment) or why it is not written. A writing
@@ -101,17 +103,68 @@ const CHANGED: &str = "internal: edit changes another reference";
 /// then drop as a unit.
 pub(crate) fn guard(m: &mut Merged, project: &Project<impl Sized>, groups: &[GroupPlan]) {
     for r in &mut m.routed {
-        let Some(gp) = groups.get(r.group).filter(|g| !g.anyway.is_empty()) else {
+        let Some(gp) = site_of(groups, r.group) else {
             continue;
         };
         let own = (r.splices.iter()).all(|(f, s)| own_splice(project, gp, *f, s));
         if !own || r.splices.iter().any(|(f, s)| in_definition(project, *f, s)) {
             let why = Skip::new(ReasonClass::Error, CHANGED);
-            r.splices.clear();
-            r.plan = Plan::unresolved(why.clone());
-            r.row = Some(why);
+            refuse(r, Plan::unresolved(why.clone()), why);
         }
     }
+    line_units(m, groups);
+}
+
+/// §F.10 (plan review M4): the site groups of one comment line drop as a
+/// unit. T13 gives a line's coalesced `  # <tag>` to one of them; when one
+/// was refused or dropped while another still writes, every writing or
+/// refused one gets the first refused one's row and status (routed
+/// order), so no digest stays without its comment. A site group that
+/// writes nothing and was not refused (row `None`) is no member. The key
+/// is the site's line, the line of its token's end for every site group
+/// that writes (`comment` refuses a token spanning lines).
+fn line_units(m: &mut Merged, groups: &[GroupPlan]) {
+    let mut lines: BTreeMap<(FileId, usize), Vec<usize>> = BTreeMap::new();
+    for (i, r) in m.routed.iter().enumerate() {
+        if let Some(gp) = site_of(groups, r.group) {
+            let at = &gp.group.site;
+            lines.entry((at.file, at.line)).or_default().push(i);
+        }
+    }
+    for members in lines.into_values() {
+        let rows = members.iter().map(|&i| &m.routed[i]);
+        let refused = |r: &Routed| r.splices.is_empty().then(|| r.row.clone()).flatten();
+        let first = rows
+            .clone()
+            .find_map(|r| Some((refused(r)?, r.plan.status)));
+        let writes = rows.clone().any(|r| !r.splices.is_empty());
+        let Some((why, status)) = first.filter(|_| writes) else {
+            continue;
+        };
+        let plan = Plan {
+            reason: Some(why.clone()),
+            ..Plan::new(status)
+        };
+        for i in members {
+            let r = &mut m.routed[i];
+            if !r.splices.is_empty() || r.row.is_some() {
+                refuse(r, plan.clone(), why.clone());
+            }
+        }
+    }
+}
+
+/// Group `g` when it is a site group (C1).
+fn site_of(groups: &[GroupPlan], g: usize) -> Option<&GroupPlan> {
+    groups.get(g).filter(|gp| !gp.anyway.is_empty())
+}
+
+/// `r` writes nothing: no splice, `plan` (which says `why`), `why` its
+/// row.
+fn refuse(r: &mut Routed, plan: Plan, why: Skip) {
+    r.splices.clear();
+    r.plan = plan;
+    r.row = Some(why);
 }
 
 /// A splice of site group `gp` in file `f` is its own (D417, D418): an
@@ -159,7 +212,6 @@ pub(super) mod tests {
     use crate::files::MemFiles;
     use crate::origin::{Class, Part, TextEdit};
     use crate::policy::anyway::AnywayCase;
-    use crate::run::pass::Routed;
     use crate::run::pass::fake::{FakeTarget, Model, fake_digest, pin_plan, var};
     use crate::share::Group;
 
@@ -685,5 +737,80 @@ pub(super) mod tests {
         let mut elsewhere = writes(1, vec![pin_at(own)]);
         elsewhere.splices[0].0 = FileId(1);
         assert_changed(&guarded(&p, &groups, vec![elsewhere])[0]);
+    }
+
+    /// S55's flow line (site groups 0, 1) and a block line (site group 2).
+    const LINES: &str =
+        "variables:\n  V: \"2.4.1\"\nsvc: [reg/api:$V, reg/worker:$V]\nb:\n  image: reg/app:$V\n";
+
+    /// [`LINES`]' site groups as T13 routes them: on the flow line, 0 holds
+    /// the coalesced comment and 1 only its pin; 2 its pin and comment.
+    fn lines() -> (Project<FakeTarget>, Vec<GroupPlan>, Vec<Routed>) {
+        let files = MemFiles::new().run("ci.yml", LINES);
+        let tokens = ["reg/api:$V", "reg/worker:$V", "reg/app:$V"];
+        let p = uses_model(&files, &[("V", "\"2.4.1\"")], &tokens);
+        let groups = (0..3)
+            .map(|k| site_group_at(&p, k, Some("2.4.1")))
+            .collect();
+        let [api, worker, app] = tokens.map(|t| end_of(LINES, t));
+        let comment = |at: usize| Splice::insert(at, "  # 2.4.1");
+        let routed = vec![
+            writes(0, vec![pin_at(api), comment(end_of(LINES, "$V]"))]),
+            writes(1, vec![pin_at(worker)]),
+            writes(2, vec![pin_at(app), comment(app)]),
+        ];
+        (p, groups, routed)
+    }
+
+    /// Routed group `group` that an earlier guard dropped: `plan` and `why`.
+    fn dropped(group: usize, plan: fn(Skip) -> Plan, why: &Skip) -> Routed {
+        Routed {
+            group,
+            plan: plan(why.clone()),
+            splices: Vec::new(),
+            row: Some(why.clone()),
+        }
+    }
+
+    /// §F.10, plan review M4: the non-holder dropped by an overlap drops the
+    /// holder of the line's comment, with the same row.
+    #[test]
+    fn line_unit_drops_comment_holder_with_partner() {
+        let (p, groups, mut routed) = lines();
+        let why = Skip::new(ReasonClass::Error, "internal: overlapping edits");
+        routed[1] = dropped(1, Plan::unresolved, &why);
+        let out = guarded(&p, &groups, routed.clone());
+        assert_eq!(out[0], dropped(0, Plan::unresolved, &why));
+        assert_eq!(out[1..], routed[1..]);
+    }
+
+    /// §F.10: the holder dropped drops its partner, as the holder's status.
+    #[test]
+    fn line_unit_drops_partner_with_holder() {
+        let (p, groups, mut routed) = lines();
+        let why = Skip::new(ReasonClass::Policy, "policy says no");
+        routed[0] = dropped(0, Plan::skipped, &why);
+        let out = guarded(&p, &groups, routed.clone());
+        assert_eq!(out[1], dropped(1, Plan::skipped, &why));
+        assert_eq!(out[0], routed[0]);
+        assert_eq!(out[2], routed[2]);
+    }
+
+    /// Guard: a line where every site group writes keeps them all; a drop on
+    /// one line leaves the others; a site group that writes nothing and was
+    /// not refused (row `None`) drops no partner.
+    #[test]
+    fn line_unit_keeps_other_lines() {
+        let (p, groups, routed) = lines();
+        assert_eq!(guarded(&p, &groups, routed.clone()), routed);
+        let mut one = routed.clone();
+        one[2] = dropped(2, Plan::unresolved, &Skip::new(ReasonClass::Error, CHANGED));
+        assert_eq!(guarded(&p, &groups, one.clone()), one);
+        let mut quiet = routed.clone();
+        quiet[1] = Routed {
+            plan: Plan::new(Status::Ok),
+            ..writes(1, Vec::new())
+        };
+        assert_eq!(guarded(&p, &groups, quiet.clone()), quiet);
     }
 }
