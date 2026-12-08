@@ -137,11 +137,6 @@ async fn resolve_use_off_skips_without_request() {
 
 // ---- the recorded tag of an image (D420; S62; plan review M2) ----
 
-/// A digest no fake answers: the pin of another tag.
-fn old() -> String {
-    format!("sha256:{}", "0".repeat(64))
-}
-
 /// The plan for the first use of `text` and the tag the pass reads for it
 /// (`run/pass.rs` `recorded_tag`: the comment after the scalar of its
 /// literal tail leaf); the plan is given that tag when `recorded`.
@@ -206,7 +201,9 @@ async fn resolve_use_image_recorded_tag_repins() {
 #[tokio::test]
 async fn resolve_use_image_tag_in_tail_ignores_recorded() {
     let fakes = start_fakes().await;
-    let old = old();
+    // The held digest is the record's (`0.9`), which D427 verifies: only
+    // the shape (the tag in the tail leaf) keeps the moved verdict.
+    let old = digest_of("app", "0.9");
     for text in [
         format!(
             "variables:\n  IMG: \"reg.example.com/app:1.0@{old}\"  # 0.9\njob:\n  image: $IMG\n"
@@ -224,7 +221,8 @@ async fn resolve_use_image_tag_in_tail_ignores_recorded() {
 #[tokio::test]
 async fn resolve_use_definition_tail_ignores_recorded() {
     let fakes = start_fakes().await;
-    let old = old();
+    // The held digest is the record's (`1.0`), which D427 verifies.
+    let old = digest_of("app", "1.0");
     let text = format!(
         "variables:\n  TAG: \"2.0\"\n  IMG: reg.example.com/app:$TAG@{old}  # 1.0\njob:\n  image: $IMG\n"
     );
