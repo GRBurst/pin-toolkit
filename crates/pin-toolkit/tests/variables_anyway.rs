@@ -1442,3 +1442,162 @@ fn row88_splice_end_err_skips_only_that_site() {
     );
     assert_eq!(seen, [pinned, block], "{}", out.stdout);
 }
+
+/// S55 with `SVC_VERSION` bumped to `tag` after S55's pins at `2.4.1`.
+fn s55_bumped(tag: &str) -> Vec<(&'static str, String)> {
+    let mut files = files_with(&S55, S55_MATCH);
+    files[0].1 = s55_pinned("2.4.1");
+    files[0].1 = files[0].1.replace("\"2.4.1\"", &format!("\"{tag}\""));
+    files
+}
+
+/// A single-line use `image: …/app:$TAG@<digest of tag>  # <tag>` with
+/// `TAG: "<tag>"`.
+fn single_line(tag: &str) -> String {
+    let digest = digest_of(&format!("{H}/app:{tag}"));
+    format!("variables:\n  TAG: \"{tag}\"\njob:\n  image: {H}/app:$TAG@{digest}  # {tag}\n")
+}
+
+/// T32 (S62 second run; row 87): S55's output on a second run: no edits,
+/// both rows `ok`, no `resolved_anyway`.
+#[test]
+fn s62_second_run_no_edits() {
+    let files = files_with(&S55, S55_MATCH);
+    let mut again = files.clone();
+    again[0].1 = s55_pinned("2.4.1");
+    let (out, after) = run(&again, &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], s55_pinned("2.4.1"));
+    let ok = (serde_json::json!("ok"), serde_json::Value::Null);
+    assert_eq!(verdicts(&out), [ok.clone(), ok], "{}", out.stdout);
+    assert!(
+        rows(&out.stdout)
+            .iter()
+            .all(|r| r["resolved_anyway"].is_null())
+    );
+}
+
+/// T32 (S62 row 87, bump): `SVC_VERSION` `2.5.0` after the pins at `2.4.1`:
+/// `--check` exits 1 and writes nothing; a run writes both new digests and
+/// one `# 2.5.0`, the rows are `pinned` with no moved reason, with
+/// `moved-tags` `image-exact = "block"` too (exit 0 after the run).
+#[test]
+fn s62_row87_bump_repins() {
+    let bumped = s55_bumped("2.5.0");
+    let (check, after) = run(&bumped, &["gitlab-ci", "--check", "--json"]);
+    assert_eq!(check.code, 1, "{}{}", check.stdout, check.stderr);
+    assert_eq!(after[CI], bumped[0].1);
+
+    let (out, after) = run(&bumped, &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], s55_pinned("2.5.0"));
+    let pinned = (serde_json::json!("pinned"), serde_json::Value::Null);
+    assert_eq!(
+        verdicts(&out),
+        [pinned.clone(), pinned.clone()],
+        "{}",
+        out.stdout
+    );
+
+    let mut blocked = s55_bumped("2.5.0");
+    let config = format!("{BLOCK}{S55_MATCH}");
+    blocked
+        .iter_mut()
+        .find(|(rel, _)| *rel == CONFIG)
+        .unwrap()
+        .1 = config;
+    let (out, after) = run(&blocked, &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], s55_pinned("2.5.0"));
+    assert_eq!(verdicts(&out), [pinned.clone(), pinned], "{}", out.stdout);
+}
+
+/// T32 (S62, moved verdicts; §5.7): the S55 pins at `2.4.1` whose digest
+/// is the registry's answer for `2.5.0` (the registry now serves another
+/// digest for `2.4.1`). Under `block`, with the comment kept: the moved
+/// verdict, nothing written; without the comment: the moved verdict too;
+/// `--accept-moved` writes the comment `# 2.4.1` (the recorded tag, D420).
+/// With the table removed (`block` kept) the pins are still maintained:
+/// the moved verdict, nothing new written.
+#[test]
+fn s62_moved_verdicts() {
+    let other = digest_of(&format!("{H}/api:2.5.0"));
+    let kept = s55_pinned("2.4.1").replace(&digest_of(&format!("{H}/api:2.4.1")), &other);
+    let bare = kept.replace("  # 2.4.1", "");
+    let block = format!("{BLOCK}{S55_MATCH}");
+    let moved = ("unresolved".to_string(), "moved".to_string());
+    let ok = ("ok".to_string(), "-".to_string());
+
+    let files = [(CI, kept.clone()), (CONFIG, block.clone())];
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(after[CI], kept, "{}", out.stdout);
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert_eq!(classes(&out), [moved.clone(), ok.clone()], "{}", out.stdout);
+
+    let files = [(CI, bare.clone()), (CONFIG, block.clone())];
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(after[CI], bare, "{}", out.stdout);
+    assert_eq!(classes(&out), [moved.clone(), ok.clone()], "{}", out.stdout);
+
+    let files = [(CI, kept.clone()), (CONFIG, block)];
+    let (out, after) = run(&files, &["gitlab-ci", "--json", "--accept-moved"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], s55_pinned("2.4.1"), "{}", out.stdout);
+
+    let gone = [(CI, kept.clone()), (CONFIG, BLOCK.to_string())];
+    let (out, after) = run(&gone, &["gitlab-ci", "--json"]);
+    assert_eq!(after[CI], kept, "{}", out.stdout);
+    assert_eq!(classes(&out), [moved, ok], "{}", out.stdout);
+}
+
+/// T32 (S62, `--update`; plan): `--update` with a newer tag served does not
+/// offer a tag edit: the definition is unchanged, both rows `ok`.
+#[test]
+fn s62_update_not_offered() {
+    let files = [
+        (CI, s55_pinned("2.4.1")),
+        (CONFIG, format!("version = 1\n{S55_MATCH}")),
+    ];
+    let (out, after) = run_tags(
+        &files,
+        &["gitlab-ci", "--update", "--json"],
+        &["2.4.1", "2.5.0"],
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], s55_pinned("2.4.1"));
+    let ok = (serde_json::json!("ok"), serde_json::Value::Null);
+    assert_eq!(verdicts(&out), [ok.clone(), ok], "{}", out.stdout);
+}
+
+/// T32 (S62, single-line and block bumps; plan review H3): a bump of
+/// `2.4.1` → `2.5.0` re-pins each use in place and replaces its comment:
+/// exactly one `# 2.5.0` per line, no `2.4.1` left, never both; a third
+/// run edits nothing. The block sequence of S55 (default mode) and a
+/// single-line `image: …/app:$TAG@<digest>  # 2.4.1`, in both modes.
+#[test]
+fn s62_single_line_bump_replaces_comment() {
+    let table = format!("version = 1\n{S55_MATCH}");
+    let block = s55_block_pinned("2.4.1");
+    let block_bumped = block.replace("SVC_VERSION: \"2.4.1\"", "SVC_VERSION: \"2.5.0\"");
+    let files = [(CI, block_bumped), (CONFIG, table.clone())];
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], s55_block_pinned("2.5.0"), "{}", out.stdout);
+    assert!(!after[CI].contains("2.4.1"), "{}", after[CI]);
+    let third = [(CI, after[CI].clone()), (CONFIG, table)];
+    let (out, again) = run(&third, &["gitlab-ci", "--json"]);
+    assert_eq!(again[CI], after[CI], "{}", out.stdout);
+    assert_eq!(out.code, 0, "{}", out.stdout);
+
+    let line = single_line("2.4.1").replace("TAG: \"2.4.1\"", "TAG: \"2.5.0\"");
+    for (mode, extra) in MODES {
+        let args: Vec<&str> = [&["gitlab-ci", "--json"], extra].concat();
+        let (out, after) = run(&[(CI, line.clone())], &args);
+        assert_eq!(after[CI], single_line("2.5.0"), "{mode}: {}", out.stdout);
+        let got = &after[CI];
+        assert_eq!(got.matches("# 2.5.0").count(), 1, "{mode}: {got}");
+        assert!(!got.contains("2.4.1"), "{mode}: {got}");
+        let (_, again) = run(&[(CI, got.clone())], &args);
+        assert_eq!(&again[CI], got, "{mode}");
+    }
+}
