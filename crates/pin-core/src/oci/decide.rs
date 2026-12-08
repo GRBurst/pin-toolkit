@@ -294,7 +294,7 @@ pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -
 /// [`plan_image`] given the tag the use records after its pin (D420; V
 /// §5.7, S62). A recorded tag (one tag token) that differs from the
 /// composed tag ([`ImageRef::effective_tag`], `latest` when untagged) makes
-/// the pinned digest another tag's: [`plan_bumped`]. An equal one leaves
+/// the pinned digest another tag's: `plan_bumped`. An equal one leaves
 /// the moved-tag guard to decide; `--accept-moved` then writes the comment.
 pub async fn plan_image_recorded(
     ctx: &Ctx,
