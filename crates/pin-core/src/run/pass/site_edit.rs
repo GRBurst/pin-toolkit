@@ -91,10 +91,66 @@ fn internal(text: &str) -> Skip {
     Skip::new(ReasonClass::Error, format!("internal: {text}"))
 }
 
-/// Step 7 (c) (§F.6, §F.10): every splice of a site group is its own
-/// site's pin or comment, never inside a definition; the site groups of
-/// one comment line drop as a unit.
-pub(crate) fn guard(_m: &mut Merged, _project: &Project<impl Sized>, _groups: &[GroupPlan]) {}
+/// The row of a site group the guard refuses (D419).
+const CHANGED: &str = "internal: edit changes another reference";
+
+/// Step 7 (c) (§F.6, §F.10; D419): every splice of a site group is its
+/// own site's pin or comment, and none touches a definition's value;
+/// else the group writes nothing and its row is `unresolved (internal:
+/// edit changes another reference)`. The site groups of one comment line
+/// then drop as a unit.
+pub(crate) fn guard(m: &mut Merged, project: &Project<impl Sized>, groups: &[GroupPlan]) {
+    for r in &mut m.routed {
+        let Some(gp) = groups.get(r.group).filter(|g| !g.anyway.is_empty()) else {
+            continue;
+        };
+        let own = (r.splices.iter()).all(|(f, s)| own_splice(project, gp, *f, s));
+        if !own || r.splices.iter().any(|(f, s)| in_definition(project, *f, s)) {
+            let why = Skip::new(ReasonClass::Error, CHANGED);
+            r.splices.clear();
+            r.plan = Plan::unresolved(why.clone());
+            r.row = Some(why);
+        }
+    }
+}
+
+/// A splice of site group `gp` in file `f` is its own (D417, D418): an
+/// insertion of its digest pin inside its site's token (`splice_end`
+/// writes there), or of its `  # <tag>` after the token on its line
+/// (`comment` puts it at the end of the line's content).
+fn own_splice<T>(project: &Project<T>, gp: &GroupPlan, f: FileId, s: &Splice) -> bool {
+    let site = &gp.group.site;
+    let tag = gp.tag.as_deref().map(|t| format!("  # {t}"));
+    let pin = || site.span.start <= s.start && s.start <= site.span.end && digest_pin(&s.text);
+    let comment = || {
+        s.start >= site.span.end
+            && tag.as_deref() == Some(&s.text[..])
+            && on_line(project, site, s.start)
+    };
+    f == site.file && s.start == s.end && (pin() || comment())
+}
+
+/// Offset `at` past `site` is still on its line as far as the model sees
+/// (the guard has no file text): inside no other token of the project and
+/// before every token of a later line.
+fn on_line<T>(project: &Project<T>, site: &Site, at: usize) -> bool {
+    let uses = project.uses.iter().map(|u| &u.at);
+    let mut tokens = uses.chain(project.defs.iter().map(|d| &d.at));
+    tokens.all(|t| {
+        t.file != site.file
+            || t.span == site.span
+            || at < t.span.start
+            || (at > t.span.end && t.line <= site.line)
+    })
+}
+
+/// `s` touches the value of a definition: its range meets the token's
+/// span taken as the closed interval `[start, end]` (plan review M3: an
+/// insertion at the end of a plain scalar extends it).
+fn in_definition<T>(project: &Project<T>, f: FileId, s: &Splice) -> bool {
+    let meets = |d: &Site| d.file == f && s.start <= d.span.end && d.span.start <= s.end;
+    project.defs.iter().any(|d| meets(&d.at))
+}
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -103,6 +159,7 @@ pub(super) mod tests {
     use crate::files::MemFiles;
     use crate::origin::{Class, Part, TextEdit};
     use crate::policy::anyway::AnywayCase;
+    use crate::run::pass::Routed;
     use crate::run::pass::fake::{FakeTarget, Model, fake_digest, pin_plan, var};
     use crate::share::Group;
 
@@ -488,5 +545,145 @@ pub(super) mod tests {
         for t in table {
             assert_eq!(tag_token(t), crate::oci::chart::tag_ok(t), "{t:?}");
         }
+    }
+
+    /// What [`guard`] leaves of `routed` over `groups` of `p`.
+    fn guarded(p: &Project<FakeTarget>, groups: &[GroupPlan], routed: Vec<Routed>) -> Vec<Routed> {
+        let mut m = Merged {
+            routed,
+            per_file: std::collections::BTreeMap::new(),
+        };
+        guard(&mut m, p, groups);
+        m.routed
+    }
+
+    /// Group `group` pinned with `splices` in `ci.yml`.
+    fn writes(group: usize, splices: Vec<Splice>) -> Routed {
+        let splices = splices.into_iter().map(|s| (FileId(0), s)).collect();
+        Routed {
+            group,
+            plan: Plan::new(Status::Pinned),
+            splices,
+            row: None,
+        }
+    }
+
+    /// The end of the first `token` of `text`.
+    fn end_of(text: &str, token: &str) -> usize {
+        text.find(token).unwrap() + token.len()
+    }
+
+    /// A digest pin inserted at `at`.
+    fn pin_at(at: usize) -> Splice {
+        Splice::insert(at, format!("@{}", fake_digest("x")))
+    }
+
+    fn assert_changed(r: &Routed) {
+        let why = Skip::new(ReasonClass::Error, CHANGED);
+        assert!(r.splices.is_empty(), "{r:?}");
+        assert_eq!(r.row, Some(why.clone()));
+        assert_eq!(r.plan, Plan::unresolved(why));
+    }
+
+    /// Guard: what `route` writes for a site group (its pin, then its
+    /// comment) passes the guard unchanged, in every T11 shape.
+    #[test]
+    fn anyway_guard_keeps_own_pin_and_comment() {
+        for (text, defs, token) in shapes() {
+            let files = MemFiles::new().run("ci.yml", &text);
+            let (p, out) = route_shape(&files, &defs, token);
+            let gp = site_group(&p, Some("2.4.1"));
+            let r = writes(0, out.unwrap().into_iter().map(|(_, s)| s).collect());
+            assert_eq!(r.splices.len(), 2, "{token}");
+            assert_eq!(guarded(&p, &[gp], vec![r.clone()]), vec![r], "{token}");
+        }
+    }
+
+    /// (c): a site group's splice inside a definition drops the group's
+    /// splices with `unresolved (internal: edit changes another
+    /// reference)`; a group that is not a site group may write there.
+    #[test]
+    fn anyway_guard_refuses_definition_splice() {
+        let (text, defs, token) = shapes().remove(0);
+        let files = MemFiles::new().run("ci.yml", &text);
+        let p = model(&files, &defs, token);
+        let plain = GroupPlan {
+            anyway: Vec::new(),
+            ..site_group_at(&p, 0, None)
+        };
+        let groups = [site_group_at(&p, 0, Some("2.4.1")), plain];
+        let value = text.find("2.4.1").unwrap();
+        let own = pin_at(end_of(&text, token));
+        for bad in [
+            vec![Splice::replace(value, value + 5, "2.5.0")],
+            vec![own.clone(), Splice::insert(value + 1, "@x")],
+            vec![own, pin_at(value + 5)],
+        ] {
+            let out = guarded(
+                &p,
+                &groups,
+                vec![writes(0, bad.clone()), writes(1, bad.clone())],
+            );
+            assert_changed(&out[0]);
+            assert_eq!(out[1], writes(1, bad));
+        }
+    }
+
+    /// Plan review M3: a definition's value span is the closed interval
+    /// `[start, end]`: an insertion at the end of the plain `TAG: 2.4.1`
+    /// changes it, as the use's own pin (a site at that token) or as its
+    /// comment.
+    #[test]
+    fn anyway_guard_refuses_append_at_plain_definition_end() {
+        let text = "variables:\n  TAG: 2.4.1\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let p = uses_model(&files, &[("TAG", "2.4.1")], &["2.4.1"]);
+        let gp = site_group_at(&p, 0, Some("2.4.1"));
+        let out = guarded(
+            &p,
+            &[gp],
+            vec![writes(0, vec![pin_at(end_of(text, "2.4.1"))])],
+        );
+        assert_changed(&out[0]);
+
+        let text = "a:\n  image: reg.example.com/app:$TAG\nvariables:\n  TAG: 2.4.1\n";
+        let token = "reg.example.com/app:$TAG";
+        let files = MemFiles::new().run("ci.yml", text);
+        let p = uses_model(&files, &[("TAG", "2.4.1")], &[token]);
+        let gp = site_group_at(&p, 0, Some("2.4.1"));
+        let comment = Splice::insert(end_of(text, "TAG: 2.4.1"), "  # 2.4.1");
+        let splices = vec![pin_at(end_of(text, token)), comment];
+        assert_changed(&guarded(&p, &[gp], vec![writes(0, splices)])[0]);
+    }
+
+    /// (c): a splice that is neither the group's pin at its own site nor its
+    /// own comment drops the group; the other site group keeps its pin.
+    #[test]
+    fn anyway_guard_refuses_foreign_site() {
+        let text = "variables:\n  TAG: 2.4.1\na:\n  image: reg.example.com/app:$TAG\nb:\n  image: reg.example.com/lib:$TAG\n";
+        let (app, lib) = ("reg.example.com/app:$TAG", "reg.example.com/lib:$TAG");
+        let files = MemFiles::new().run("ci.yml", text);
+        let p = uses_model(&files, &[("TAG", "2.4.1")], &[app, lib]);
+        let groups = [1, 0].map(|k| site_group_at(&p, k, Some("2.4.1")));
+        let (own, theirs) = (end_of(text, app), end_of(text, lib));
+        let comment = |tag: &str| Splice::insert(own, format!("  # {tag}"));
+        for bad in [
+            vec![pin_at(theirs)],
+            vec![pin_at(own), Splice::insert(theirs, "  # 2.4.1")],
+            vec![pin_at(own), comment("9.9.9")],
+            vec![Splice::insert(own, "@latest")],
+            vec![Splice::replace(own - 4, own, "@sha256:")],
+        ] {
+            let out = guarded(
+                &p,
+                &groups,
+                vec![writes(1, bad), writes(0, vec![pin_at(theirs)])],
+            );
+            assert_changed(&out[0]);
+            assert_eq!(out[1], writes(0, vec![pin_at(theirs)]));
+        }
+        let mut elsewhere = writes(1, vec![pin_at(own)]);
+        elsewhere.splices[0].0 = FileId(1);
+        assert_changed(&guarded(&p, &groups, vec![elsewhere])[0]);
     }
 }

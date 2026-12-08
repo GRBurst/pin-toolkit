@@ -185,7 +185,8 @@ fn changed<T>(
 
 /// What use `k` (`u`) must compose to after the edits: its planned text
 /// when it is one of an edited group's uses and its tail holds that
-/// group's splice (the old text with the group's plan applied), else its
+/// group's splice, or its tail holds none and its own site does (a site
+/// group's pin, D419): the old text with the group's plan applied, else its
 /// old value (L1: a use outside the group keeps it). `None`: the plan does
 /// not apply.
 fn expected<T>(
@@ -202,6 +203,7 @@ fn expected<T>(
         Some(Leaf::Literal { at, .. }) => sp.group_in(at),
         _ => None,
     };
+    let group = group.or_else(|| sp.group_in(&u.at));
     let group = group.filter(|&r| member(k, m.routed[r].group));
 
     match group {
@@ -381,6 +383,7 @@ mod tests {
     use crate::run::pass::fake::{
         FakeModel, FakeTarget, Model, exceeded, fake_digest, pin_plan, sel, var,
     };
+    use crate::run::pass::site_edit::tests::uses_model;
     use crate::run::pass::{Planned, Routed, UseState};
 
     const CHANGED: &str = "internal: edit changes another reference";
@@ -688,6 +691,37 @@ mod tests {
         let out = run(&fake, &files, &first, merged(vec![group], Vec::new()));
         assert_blocked(&out.routed[0]);
         assert_eq!(out.routed[0].plan.status, Status::Unresolved);
+    }
+
+    /// V §5.4 step 7 (c), D419: a site group's pin at its use's own site:
+    /// the use composes to its planned text, the digest included, and the
+    /// group keeps its pin and its comment.
+    #[test]
+    fn post_check_accepts_site_group_pin() {
+        let text = "variables:\n  TAG: \"2.4.1\"\na:\n  image: reg/app:$TAG\n";
+        let defs = [("TAG", "\"2.4.1\"")];
+        let files = MemFiles::new().run("ci.yml", text);
+        let pin = format!("@{}", fake_digest("reg/app:2.4.1"));
+        let at = text.find("$TAG\n").unwrap() + "$TAG".len();
+        let splices = vec![
+            Splice::insert(at, pin.clone()),
+            Splice::insert(at, "  # 2.4.1"),
+        ];
+        let edited = MemFiles::new().run("ci.yml", &crate::edit::apply(text, &splices));
+        let second = uses_model(&edited, &defs, &[&format!("reg/app:$TAG{pin}")]);
+        assert_eq!(
+            second.uses[0].value.as_ref().unwrap().text(),
+            format!("reg/app:2.4.1{pin}")
+        );
+        let fake = FakeModel::new(vec![uses_model(&files, &defs, &["reg/app:$TAG"]), second]);
+        let first = first_of(&fake, &files);
+        let splices = splices.into_iter().map(|s| (FileId(0), s)).collect();
+        let m = merged(
+            vec![routed(0, pin_plan("reg/app:2.4.1"), splices)],
+            Vec::new(),
+        );
+        assert_eq!(run(&fake, &files, &first, m.clone()), m);
+        assert_eq!(fake.calls.get().project, 2);
     }
 
     const FAILED: &str =
