@@ -108,8 +108,7 @@ fn route<T>(
     }
     let mut splices = first.unwrap_or_default();
     if let Some(t) = &plan.comment {
-        let rep = g.rep.and_then(|i| project.uses[i].value.as_ref().ok());
-        let recorded = rep.is_some_and(|c| replaces_commit(&c.text(), &plan.edits));
+        let recorded = recorded(project, g, &plan.edits);
         let lines = text.map(|text| {
             (
                 text,
@@ -118,41 +117,60 @@ fn route<T>(
                     .or_insert_with(|| LineIndex::new(text)),
             )
         });
-        splices.push((site.file, comment(site, lines, t, recorded)?));
+        let c = comment(site, lines, t, recorded)?;
+        splices.extend(c.map(|c| (site.file, c)));
     }
     Ok(splices)
 }
 
-/// Whether `edits` replace a commit in `composed`: only then is the comment
-/// after the version part the tag it records (gitlab-ci `policy.rs`
-/// `current`); after any other token it is user text.
-fn replaces_commit(composed: &str, edits: &[TextEdit]) -> bool {
-    let old = |e: &TextEdit| composed.get(e.range.clone());
-    edits.iter().any(|e| old(e).is_some_and(is_commit_sha))
+/// Whether the comment after the version part is the tag `edits` re-pin
+/// (gitlab-ci `policy.rs` `current`): they replace a commit, or a digest
+/// at the group's own site whose tail is the use's own scalar (an anyway
+/// pin, D420, S62); after any other token it is user text.
+fn recorded<T>(project: &Project<T>, g: &GroupPlan, edits: &[TextEdit]) -> bool {
+    let Some(u) = g.rep.map(|i| &project.uses[i]) else {
+        return false;
+    };
+    let Ok(c) = &u.value else { return false };
+    let text = c.text();
+    let replaces = |is: &dyn Fn(&str) -> bool| {
+        let old = |e: &TextEdit| text.get(e.range.clone());
+        edits.iter().any(|e| old(e).is_some_and(is))
+    };
+    let digest = replaces(&|old| old.starts_with("sha256:"));
+    replaces(&is_commit_sha) || digest && own_tail(u) && u.at == g.group.site
+}
+
+/// Whether the tail leaf of `u`'s value is a literal of its own scalar.
+fn own_tail<T>(u: &Use<T>) -> bool {
+    let tail = u.value.as_ref().ok().and_then(|c| c.tail());
+    matches!(tail, Some(Leaf::Literal { at, .. }) if *at == u.at)
 }
 
 /// The edit writing `t` on the line of the edit site, the composed tail
 /// leaf (the site the recorded tag is read at), by the per-file rule
 /// (gitlab-ci `policy.rs` `written`), so both paths write the same bytes:
-/// the version comment there is replaced when it is the `recorded` tag of
-/// a commit, else `  # t` is appended, also after a foreign comment of one
-/// word (user text is never dropped). Not `trailing_comment`: it refuses
-/// every line that holds a `#`.
+/// the version comment there is replaced when it is the `recorded` tag
+/// (`None` when it already reads `t`: no splice), else `  # t` is
+/// appended, also after a foreign comment of one word (user text is never
+/// dropped). Not `trailing_comment`: it refuses every line that holds a
+/// `#`.
 fn comment(
     site: &Site,
     text: Option<(&str, &LineIndex)>,
     t: &str,
     recorded: bool,
-) -> Result<Splice, Refusal> {
+) -> Result<Option<Splice>, Refusal> {
     let (line, end) = (site.line, site.span.end);
-    let place = text.filter(|_| site.comment_ok).and_then(|(text, lines)| {
-        match version_comment(text, lines, line, end) {
-            Some(r) if recorded => Some(Splice::replace(r.start, r.end, t)),
-            _ => comment_insert(lines, line, end, t),
-        }
-    });
-    let no_place = || Skip::new(ReasonClass::Policy, "no safe place for comment");
-    place.ok_or_else(|| Refusal::Skip(no_place()))
+    let no_place = || Refusal::Skip(Skip::new(ReasonClass::Policy, "no safe place for comment"));
+    let (text, lines) = text.filter(|_| site.comment_ok).ok_or_else(no_place)?;
+    match version_comment(text, lines, line, end) {
+        Some(r) if recorded && text[r.clone()] == *t => Ok(None),
+        Some(r) if recorded => Ok(Some(Splice::replace(r.start, r.end, t))),
+        _ => comment_insert(lines, line, end, t)
+            .map(Some)
+            .ok_or_else(no_place),
+    }
 }
 
 /// `edits` through one use: `Composed::splice`, or `Use::splice_end` for an
@@ -166,7 +184,7 @@ fn use_splices<T>(
         return Err(internal("the use has no value"));
     };
     let len = c.text().len();
-    let own_tail = matches!(c.tail(), Some(Leaf::Literal { at, .. }) if *at == u.at);
+    let own_tail = own_tail(u);
     let one = |e: &TextEdit| {
         if own_tail && e.range == (len..len) {
             let text = text_of(files, u.at.file).unwrap_or_default();
@@ -562,6 +580,85 @@ mod tests {
         let r = route_one(&p, &files, plan);
         assert_eq!(r.row, None);
         let want = format!("include:\n  - project: g/p\n    ref: {SHA}  # foo  # v1.2.3\n");
+        assert_eq!(written(&files, &r), want);
+    }
+
+    const OLD: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+    const NEW: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+
+    /// S62's later run: `<line>` holds `reg.example.com/app:$TAG@<OLD>`, an
+    /// anyway pin whose tail is the use's own scalar, `TAG` bumped to
+    /// `2.5.0`; the plan re-pins the digest and records `2.5.0`.
+    fn repin(line: &str, comment: Option<&str>) -> (MemFiles, Project<FakeTarget>, Plan) {
+        let text = format!("variables:\n  TAG: \"2.5.0\"\na:\n{line}\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut m = Model::over(&files);
+        let tag_at = m.site("ci.yml", "\"2.5.0\"");
+        let tag = m.lit(&tag_at);
+        let d = m.def("TAG", tag_at, "global");
+        let token = format!("reg.example.com/app:$TAG@{OLD}");
+        let at = m.site("ci.yml", &token);
+        let lit = |range: std::ops::Range<usize>| Part::Literal {
+            at: at.clone(),
+            range: range.clone(),
+            text: token[range].to_string(),
+        };
+        let parts = vec![lit(0..20), var(d, vec![tag]), lit(24..token.len())];
+        m.use_ok("image", at, "a", parts);
+        let p = m.build();
+        let plan = sha_plan(Status::Pinned, 26..97, NEW, comment);
+        (files, p, plan)
+    }
+
+    /// D420, plan review H3: a digest re-pin at its own site replaces the
+    /// tag it recorded there, never `# 2.4.1  # 2.5.0`.
+    #[test]
+    fn repin_replaces_recorded_comment() {
+        for indent in ["  image: ", "  services:\n    - "] {
+            let line = format!("{indent}reg.example.com/app:$TAG@{OLD}  # 2.4.1");
+            let (files, p, plan) = repin(&line, Some("2.5.0"));
+            let r = route_one(&p, &files, plan);
+            assert_eq!(r.row, None);
+            let out = written(&files, &r);
+            let want = format!("{indent}reg.example.com/app:$TAG@{NEW}  # 2.5.0\n");
+            assert!(out.ends_with(&want), "{out}");
+            assert_eq!(out.matches("# 2.5.0").count(), 1, "{out}");
+            assert!(!out.contains("2.4.1"), "{out}");
+        }
+    }
+
+    /// `--accept-moved` with an equal comment: only the digest splice.
+    #[test]
+    fn repin_equal_comment_kept() {
+        let line = format!("  image: reg.example.com/app:$TAG@{OLD}  # 2.5.0");
+        let (files, p, plan) = repin(&line, Some("2.5.0"));
+        let r = route_one(&p, &files, plan);
+        assert_eq!(r.splices.len(), 1, "{:?}", r.splices);
+        let want = format!("  image: reg.example.com/app:$TAG@{NEW}  # 2.5.0\n");
+        assert!(written(&files, &r).ends_with(&want));
+    }
+
+    /// Guard: a foreign comment is user text: kept, the tag appended.
+    #[test]
+    fn repin_foreign_comment_appends() {
+        let line = format!("  image: reg.example.com/app:$TAG@{OLD}  # keep me");
+        let (files, p, plan) = repin(&line, Some("2.5.0"));
+        let r = route_one(&p, &files, plan);
+        let want = format!("  image: reg.example.com/app:$TAG@{NEW}  # keep me  # 2.5.0\n");
+        assert!(written(&files, &r).ends_with(&want));
+    }
+
+    /// Guard: a commit re-pin replaces its recorded tag as before.
+    #[test]
+    fn commit_repin_replaces_as_before() {
+        let text = pinned_component(SHA);
+        let files = MemFiles::new().run("ci.yml", &text);
+        let token = format!("gitlab.example.com/g/p/c@{SHA}");
+        let p = tail_model(&files, &token, &token);
+        let plan = sha_plan(Status::Pinned, 25..65, SHA_NEW, Some("1.3.0"));
+        let r = route_one(&p, &files, plan);
+        assert_eq!(r.row, None);
+        let want = format!("a:\n  component: gitlab.example.com/g/p/c@{SHA_NEW}  # 1.3.0\n");
         assert_eq!(written(&files, &r), want);
     }
 }
