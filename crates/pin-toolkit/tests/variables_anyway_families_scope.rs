@@ -680,6 +680,78 @@ fn t45a_shared_comment_row_names_tags_and_remedy() {
     fails.done();
 }
 
+/// T45b (final review 3 L1): `$T` moved to `3.13` over a pin `# 3.12`
+/// whose digest no alpine tag serves (python 3.12's), so the record does
+/// not verify (D427) and the moved-tag guard decides: in the run file
+/// (`twin`), escaped in the run file (`escaped`), or in `tpl.yml` read as
+/// a context file (`context`).
+fn l1_block(shape: &str) -> Vec<(&'static str, String)> {
+    let p = at("python", "3.12");
+    let vars = "variables:\n  T: \"3.13\"\n";
+    match shape {
+        "twin" => vec![(
+            CI,
+            format!("{vars}a: {{image: reg.example.com/alpine:$T{p}}}  # 3.12\n"),
+        )],
+        "escaped" => vec![(
+            CI,
+            format!("{vars}a: {{image: \"reg.example.com/\\x61lpine:$T{p}\"}}  # 3.12\n"),
+        )],
+        _ => vec![
+            (
+                CI,
+                format!("include: [tpl.yml]\n{vars}a:\n  extends: .t\n  script: [x]\n"),
+            ),
+            (
+                "tpl.yml",
+                format!(".t: {{image: reg.example.com/alpine:$T{p}}}  # 3.12\n"),
+            ),
+        ],
+    }
+}
+
+/// T45b (L1; D440), both modes, table on and off, every moved-tag class
+/// `block`: an escaped pin (D438) and a context-file pin (D437) whose
+/// plan is the moved verdict get their run-file twin's row at their own
+/// line (`unresolved (tag moved: …)`), exit 1, `--check` exit 1, nothing
+/// written; never silent.
+#[test]
+fn t45b_blocked_stale_pin_is_never_silent() {
+    let block = "[moved-tags]\nimage-exact = \"block\"\nfloating = \"block\"\n";
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for table in [true, false] {
+            let twin = run(&refs(&l1_block("twin")), block, table, extra, &[]);
+            let rows = twin.rows();
+            let what = format!("{mode} table {table}");
+            let moved = rows
+                .first()
+                .filter(|r| r.contains(" unresolved (tag moved"));
+            fails.eq(
+                &format!("{what} twin: moved row"),
+                moved.is_some(),
+                true,
+                &twin,
+            );
+            let reason = moved.and_then(|r| r.split_once(" image ")).map(|(_, x)| x);
+            for (shape, at) in [("escaped", ".gitlab-ci.yml:3"), ("context", "tpl.yml:1")] {
+                let what = format!("{what} {shape}");
+                let files = l1_block(shape);
+                let r = run(&refs(&files), block, table, extra, &[]);
+                let want = reason.map(|x| format!("{at} image {x}"));
+                let row = want.is_some_and(|w| r.rows().contains(&w));
+                fails.eq(&format!("{what}: the twin's row"), row, true, &r);
+                fails.eq(&format!("{what}: rc"), r.out.code, 1, &r);
+                let same = files.iter().all(|(f, t)| own(&r)[*f] == *t);
+                fails.eq(&format!("{what}: nothing written"), same, true, &r);
+                let check = run(&refs(&files), block, table, extra, &["--check"]);
+                fails.eq(&format!("{what}: --check rc"), check.out.code, 1, &check);
+            }
+        }
+    }
+    fails.done();
+}
+
 /// T41b (security review 3 L1): a flow line holding a per-file literal
 /// (`busybox:1.36`, a foreign line) beside an anyway use of `$T`, and a
 /// second anyway use of `$T` on its own line.

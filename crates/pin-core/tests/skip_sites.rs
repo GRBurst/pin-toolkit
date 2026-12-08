@@ -121,7 +121,7 @@ fn status_mentions_are_the_known_ones() {
     assert_eq!(got, KNOWN_MENTIONS, "{got:#?}");
 }
 
-const KNOWN_MENTIONS: [(&str, &str); 19] = [
+const KNOWN_MENTIONS: [(&str, &str); 20] = [
     // read: the summary counts
     (
         "crates/pin-core/src/diag.rs",
@@ -191,6 +191,11 @@ const KNOWN_MENTIONS: [(&str, &str); 19] = [
     (
         "crates/pin-core/src/run/pass/merge.rs",
         r#"let problem = matches!(f.status, Status::Skipped | Status::Unresolved);"#,
+    ),
+    // read: an unresolved plan of a pin the pass cannot write gives its row (D440)
+    (
+        "crates/pin-core/src/run/pass/stale.rs",
+        r#"let unresolved = plan.status == Status::Unresolved;"#,
     ),
     // read: the pin_file invariant
     (

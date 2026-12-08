@@ -3,7 +3,9 @@
 //! `unresolved (stale pin <sha256:12 hex> kept: <why>)` (exit 1, `--check`
 //! exit 1), whether the line comment cannot hold one tag (D431), routing
 //! refuses the re-pin or the model refused its edit site (D438), or the
-//! use sits in a context file (D437).
+//! use sits in a context file (D437). A plan the pass cannot write that
+//! is `unresolved` itself (the moved verdict under `block`) gives that row
+//! instead, as the use's run-file twin gets (D440).
 
 use std::collections::BTreeMap;
 
@@ -44,6 +46,36 @@ pub(super) fn held<T>(u: &Use<T>, plan: &Plan) -> Option<String> {
     writes.then(|| replaced_pin(u, plan)).flatten()
 }
 
+/// How a use the pass cannot write keeps its pin.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Kept {
+    /// Its plan replaces this held digest: `stale pin <12> kept: <why>`.
+    Held(String),
+    /// Its plan is `unresolved` with this reason (the moved verdict under
+    /// `block`, a registry error): the row its run-file twin gets (D440).
+    Plan(Skip),
+}
+
+/// D440 (final review 3 L1): what `plan` says about `u`'s pin when the
+/// pass cannot write it: the held digest it would replace ([`held`]), or
+/// an `unresolved` plan's own reason, so a stricter `moved-tags` setting
+/// never makes the stale pin silent; `None` for any other plan.
+pub(super) fn kept<T>(u: &Use<T>, plan: Plan) -> Option<Kept> {
+    if let Some(held) = held(u, &plan) {
+        return Some(Kept::Held(held));
+    }
+    let unresolved = plan.status == Status::Unresolved;
+    plan.reason.filter(|_| unresolved).map(Kept::Plan)
+}
+
+/// The row reason of `kept` for a pin kept for `why`.
+pub(super) fn kept_row(kept: &Kept, why: &str) -> Skip {
+    match kept {
+        Kept::Held(held) => stale_pin(held, why),
+        Kept::Plan(s) => s.clone(),
+    }
+}
+
 /// D437 (spot check 3 M-pre): the rows of the uses in context files whose
 /// held pin is stale, as (display, row). Such a use is never written and
 /// has no group row (its own scalar is its edit site, outside the run). A
@@ -52,7 +84,8 @@ pub(super) fn held<T>(u: &Use<T>, plan: &Plan) -> Option<String> {
 /// (`Plugin::record_differs`, no request) is resolved through the plugin's
 /// own path (`resolve_use`, the run's memo, under `sem`); when that plan
 /// would replace the held digest, the row is `unresolved (stale pin <12>
-/// kept: in a context file)`. A use whose record equals its composed tag
+/// kept: in a context file)`; an `unresolved` plan gives its own row
+/// (D440). A use whose record equals its composed tag
 /// costs no request and gets no row (a moved tag there stays unchecked,
 /// as every pin in a context file).
 pub(super) async fn context_rows<P: Plugin>(
@@ -79,7 +112,7 @@ pub(super) async fn context_rows<P: Plugin>(
         .map(|(u, x, d, recorded, file)| async move {
             let _permit = sem.acquire().await.expect("semaphore is never closed");
             let plan = p.resolve_use(ctx, u, x, d, Some(recorded)).await;
-            context_row(u, file, &held(u, &plan)?)
+            context_row(u, file, &kept(u, plan)?)
         })
         .collect();
     let mut rows: Vec<(String, Planned)> = join_all(futures).await.into_iter().flatten().collect();
@@ -87,8 +120,8 @@ pub(super) async fn context_rows<P: Plugin>(
     rows
 }
 
-/// The D437 row of context-file use `u` (in `file`) keeping `held`.
-fn context_row<T>(u: &Use<T>, file: &ProjectFile, held: &str) -> Option<(String, Planned)> {
+/// The D437 row of context-file use `u` (in `file`) keeping its pin.
+fn context_row<T>(u: &Use<T>, file: &ProjectFile, kept: &Kept) -> Option<(String, Planned)> {
     let text = file.text.as_deref().ok()?;
     let range = u.at.verbatim.clone().unwrap_or_else(|| u.at.span.clone());
     let written = text.get(range).unwrap_or_default().to_string();
@@ -107,17 +140,18 @@ fn context_row<T>(u: &Use<T>, file: &ProjectFile, held: &str) -> Option<(String,
         follow_up: None,
         notice: Notice::Plain,
     }
-    .unresolved(stale_pin(held, IN_CONTEXT));
+    .unresolved(kept_row(kept, IN_CONTEXT));
     let var = None;
     Some((file.display.clone(), Planned { finding, var, col }))
 }
 
-/// What D438 found among the failed uses: the held digest of each in a run
-/// file by use index (its `skipped` row becomes the stale-pin row), and
-/// the D437 rows of those in context files.
+/// What D438 found among the failed uses: how each in a run file keeps its
+/// pin, by use index (its `skipped` row becomes the stale-pin row, or the
+/// plan's own `unresolved` row, D440), and the D437 rows of those in
+/// context files.
 #[derive(Debug, Default)]
 pub(super) struct FailedStale {
-    pub(super) run: BTreeMap<usize, String>,
+    pub(super) run: BTreeMap<usize, Kept>,
     pub(super) context: Vec<(String, Planned)>,
 }
 
@@ -128,7 +162,8 @@ pub(super) struct FailedStale {
 /// composed one (no request), it is decided and resolved through
 /// `resolve_use` (the run's memo, under `sem`); a plan that would replace
 /// the held digest makes its row `unresolved (stale pin <12> kept:
-/// <reason>)` in a run file and D437's in a context file. Dropped uses
+/// <reason>)` in a run file and D437's in a context file; an `unresolved`
+/// plan gives its own row (D440). Dropped uses
 /// and an exceeded model are left alone. Each candidate's value is lent
 /// its `as_seen` for the check and restored before returning.
 pub(super) async fn failed<P: Plugin>(
@@ -175,17 +210,17 @@ pub(super) async fn failed<P: Plugin>(
                 .filter(|_| state.seen.off.is_none())?;
             let _permit = sem.acquire().await.expect("semaphore is never closed");
             let plan = p.resolve_use(ctx, u, &x, d, Some(recorded)).await;
-            Some((i, held(u, &plan)?))
+            Some((i, kept(u, plan)?))
         })
         .collect();
-    let found: Vec<(usize, String)> = join_all(futures).await.into_iter().flatten().collect();
+    let found: Vec<(usize, Kept)> = join_all(futures).await.into_iter().flatten().collect();
     let mut out = FailedStale::default();
-    for (i, held) in found {
+    for (i, kept) in found {
         let u = &project.uses[i];
         match files.file(u.at.file) {
-            Some(f) if !f.in_run => out.context.extend(context_row(u, f, &held)),
+            Some(f) if !f.in_run => out.context.extend(context_row(u, f, &kept)),
             _ => {
-                out.run.insert(i, held);
+                out.run.insert(i, kept);
             }
         }
     }

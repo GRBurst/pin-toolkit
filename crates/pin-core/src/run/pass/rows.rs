@@ -13,6 +13,7 @@ use crate::report::{Notice, ReasonClass, Skip, Status, UseAt, VarKeys};
 use crate::share::{NAME_MAX, Outcome, TEXT_MAX, clip};
 use crate::text::LineIndex;
 
+use super::stale::Kept;
 use super::{GroupPlan, Merged, PassOut, Planned, Routed, UseState, exceeded_reason};
 
 /// The file table as the rows read it: displays, token texts and columns
@@ -279,12 +280,13 @@ fn var_keys<T>(
 /// reason)`, at the use site, in run files only (no dedup by site alone:
 /// two reasons at one site are two rows). Reasons are clipped (M4). A use
 /// in `stale` (D438) keeps that held digest although its tag moved: its
-/// row is `unresolved (stale pin <12> kept: <reason>)` instead.
+/// row is `unresolved (stale pin <12> kept: <reason>)` instead, or its
+/// plan's own `unresolved` row (D440).
 fn skips<T>(
     project: &Project<T>,
     table: &mut Table<'_>,
     uses: Vec<(usize, Skip)>,
-    stale: &BTreeMap<usize, String>,
+    stale: &BTreeMap<usize, Kept>,
 ) -> BTreeMap<FileId, Vec<Planned>> {
     let mut seen: BTreeSet<(FileId, usize, Cow<'static, str>)> = BTreeSet::new();
     let mut out: BTreeMap<FileId, Vec<Planned>> = BTreeMap::new();
@@ -301,7 +303,7 @@ fn skips<T>(
         let written = table.token(&u.at);
         let finding = base(u.kind, u.at.line, written, written);
         let finding = match stale.get(&i) {
-            Some(held) => finding.unresolved(super::stale::stale_pin(held, &why.text)),
+            Some(kept) => finding.unresolved(super::stale::kept_row(kept, &why.text)),
             None => finding.skipped(why),
         };
         let col = table.col(&u.at);
@@ -380,7 +382,7 @@ pub(crate) fn assemble<T>(
     groups: &[GroupPlan],
     m: Merged,
     files: &dyn ProjectFiles,
-    stale: &BTreeMap<usize, String>,
+    stale: &BTreeMap<usize, Kept>,
 ) -> PassOut {
     let mut table = Table::new(files);
     let Merged {
@@ -774,7 +776,7 @@ mod tests {
     fn stale_failed_use_is_unresolved() {
         let files = MemFiles::new().run("ci.yml", TWO);
         let p = two_failed(&files, "ci.yml", undefined(), undefined());
-        let stale = BTreeMap::from([(1, format!("sha256:{}", "1".repeat(64)))]);
+        let stale = BTreeMap::from([(1, Kept::Held(format!("sha256:{}", "1".repeat(64))))]);
         let uses = vec![(0, undefined()), (1, undefined())];
         let rows = skips(&p, &mut Table::new(&files), uses, &stale);
         let got: Vec<_> = (rows[&FileId(0)].iter())
