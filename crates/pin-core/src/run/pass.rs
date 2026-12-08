@@ -1,9 +1,11 @@
-//! The project pass (V §5.4 steps 3–10 without 4a; D392): one plugin's
-//! project model turned into rows and edits for every run file of a
-//! round. The driver [`plan`] runs the steps of its modules: `prescan`
-//! (step 2b), `decide` (steps 3–5), `route` (step 6), `merge` (step 8 and
-//! the write guards), `post` (step 7) and `rows` (steps 9–10). The types
-//! here are the vocabulary the steps share (§F.10 of the V1d-2 plan).
+//! The project pass (V §5.4 steps 3–10; D392): one plugin's project model
+//! turned into rows and edits for every run file of a round. The driver
+//! [`plan`] runs the steps of its modules: `prescan` (step 2b), `decide`
+//! (steps 3–5), `dissolve` (step 4a), `notes` (VD68), `route` (step 6;
+//! `site_edit` for site groups), `merge` (step 8 and the write guards),
+//! `site_edit::guard` and `post` (step 7) and `rows` (steps 9–10). The
+//! types here are the vocabulary the steps share (§F.10 of the V1d-2
+//! plan).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, poll_fn};
@@ -26,13 +28,16 @@ use crate::run::{Ctx, UpdatePolicy};
 use crate::share::{Group, Outcome, Seen};
 
 mod decide;
+mod dissolve;
 #[cfg(test)]
 pub(crate) mod fake;
 mod merge;
+mod notes;
 mod post;
 mod prescan;
 mod route;
 mod rows;
+mod site_edit;
 
 /// One plugin's pass over one project in one round (D392, D394).
 pub struct PassIn<'a> {
@@ -256,6 +261,8 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
     };
     let (states, parsed) = decide::uses(p, ctx, &project, &env, i.sel, i.files).await;
     let groups = decide::check(&project, &states, i.files);
+    let groups = dissolve::step4a(p, ctx, &project, &states, &parsed, groups, i.files).await;
+    let notes = notes::notes(p, &project, &states, &groups, i.files); // VD68
     let sem = Semaphore::new(i.concurrency.max(1)); // VD15
     let ((per_file, reserved), plans) = both(
         per_file(p, ctx, &i, &project.claimed, &sem),
@@ -267,13 +274,18 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
         per_file, &reserved, routed, &groups, &project, &states, i.files,
     );
     merge::guard(&mut m, i.files);
+    site_edit::guard(&mut m, &project, &groups); // step 7 (c)
     let drop_pins = |m: &mut Merged, failed: &BTreeSet<usize>| {
         merge::def_pins(m, &project, &states, &groups, failed)
     };
-    // L1 (checkpoint 2b): a group's members are its uses, not its leaves.
-    let member = |k: usize, g: usize| groups.get(g).is_some_and(|p| p.group.uses.contains(&k));
+    // L1 (checkpoint 2b): a group's members are its uses, not its leaves;
+    // a dissolved group's uses belong to its site groups.
+    let member = |k: usize, g: usize| {
+        (groups.get(g)).is_some_and(|p| !p.dissolved && p.group.uses.contains(&k))
+    };
     let m = post::check(p, &i, &env, &project, m, &member, &drop_pins);
-    Some(rows::assemble(&project, &states, &groups, m, i.files))
+    let out = rows::assemble(&project, &states, &groups, m, i.files);
+    Some(PassOut { notes, ..out })
 }
 
 /// Step 5 for the groups (V §5.4 step 5, D389, D395): one `resolve_use` per

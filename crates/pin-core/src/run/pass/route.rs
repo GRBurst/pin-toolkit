@@ -11,7 +11,7 @@ use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
 use crate::text::LineIndex;
 
-use super::{GroupPlan, Routed};
+use super::{GroupPlan, Routed, site_edit};
 
 /// Step 6 (D398; §F.12): one `Routed` per resolved group; `plans` holds
 /// `(group index, the representative's plan)`. A plan that writes is
@@ -25,7 +25,16 @@ pub(crate) fn edits<T>(
 ) -> Vec<Routed> {
     let mut lines = BTreeMap::new();
     let one = |(group, plan): (usize, Plan)| {
-        let splices = match route(project, &groups[group], &plan, files, &mut lines) {
+        let gp = &groups[group];
+        let routed = match gp.anyway.is_empty() {
+            true => route(project, gp, &plan, files, &mut lines),
+            // A site group (C1, C3): an `Error` refusal is internal.
+            false => site_edit::route(project, gp, &plan, files).map_err(|s| match s.class {
+                ReasonClass::Error => Refusal::Internal(s),
+                _ => Refusal::Skip(s),
+            }),
+        };
+        let splices = match routed {
             Ok(splices) => splices,
             Err(why) => return refused(group, why),
         };
