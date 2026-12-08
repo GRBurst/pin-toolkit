@@ -49,7 +49,7 @@ Reviews and docs:
 
 ## 3. V1d-3 — resolve anyway, A3 notes, legacy `run` (≈ 22 tasks) — **built; T45 final review open**
 
-Closed by V1d3.T44 (plan `docs/plans/v1d3-resolve-anyway.md`; T44 close-out ticked, T45 final review still open; decisions D410–D438; main spec §14.1 "V1d-3 close-out"; V §15.1 row 10 **Built**). Items 1–10 below are as built; the item-level task ids are in the plan's Lane sections.
+Closed by V1d3.T44 (plan `docs/plans/v1d3-resolve-anyway.md`; T44 close-out and T45 final review (approve-with-fixes, fixed T45a–g) ticked; decisions D410–D440; main spec §14.1 "V1d-3 close-out"; V §15.1 row 10 **Built**). Items 1–10 below are as built; the item-level task ids are in the plan's Lane sections.
 
 1. Policy: `[pin.resolve-anyway]` (P §8.10, P6-1): per case an on/off key and a `-match` regex (Rust `regex`, whole name), group and repository layers only, no env, no CLI; `Policy::anyway(case, name)`; keys registry rows; PT-C21.
 2. Step 4a (§5.9, VD64, VD65): dissolve a group whose outcomes are all enabled cases (A `different-artifacts`, B `other-readers`, C `outside-run`); nothing changes when the group has no run-file use or already holds a digest; **site groups per site** (rev. 7 M1): formed only when every group with a use at the site is dissolved; edit site = `Use::splice_end`; class `literal`; decision flag `anyway`; rule 4 across jobs on the site group.
@@ -60,7 +60,7 @@ Closed by V1d3.T44 (plan `docs/plans/v1d3-resolve-anyway.md`; T44 close-out tick
 7. A3 notes (VD68, P6-5, PT-V13): with `-v`, one note per variable found but not resolved: `pin-toolkit: note: {file}:{line}: ${NAME} not resolved ({reason})`; S66 fixture `verbose-notes`; row 86; default output and JSON unchanged.
 8. Delete the legacy `run` and `crates/pin-core/tests/run_routes.rs` (D287); `run_project_parity.rs` keeps its non-oracle checks or is retired with a named reason.
 9. Security review if any new value is written from file text (the comment tag) — recommended: yes (one reviewer, D78 focus).
-10. README "Behaviour changes (V1d)" extended (resolve anyway, `-v` notes); close-out: D410–D438, §14.1 "V1d-3 close-out", V §15.1 row 10 **Built**.
+10. README "Behaviour changes (V1d)" extended (resolve anyway, `-v` notes); close-out: D410–D440, §14.1 "V1d-3 close-out", V §15.1 row 10 **Built**.
 
 Acceptance: S55, S56, S58, S61 (a), (b), (d), (e), (f), S62, S66; rows 76–78, 81, 86, 87, 88 (covered by S62 and S61 (e)/(f)); PT-C21, PT-V13; BUILDS shows no build reaches a deleted symbol.
 
@@ -142,7 +142,7 @@ Acceptance: S55, S56, S58, S61 (a), (b), (d), (e), (f), S62, S66; rows 76–78, 
 
 ## 6. Decision ranges
 
-V1d-1: D347–D379 (all used: D347–D377 by the plan, D378 in T37, D379 in T43; T45 amends D357, D363, D366, D373, D379). V1d-2: D380–D409. V1d-3: D410–D438 (D430 is the smoke fix, outside the block; D431–D438 are the T41 review fixes, see the plan's §C). A part that runs out asks main for the next free block; numbers are never reused.
+V1d-1: D347–D379 (all used: D347–D377 by the plan, D378 in T37, D379 in T43; T45 amends D357, D363, D366, D373, D379). V1d-2: D380–D409. V1d-3: D410–D440 (D430 is the smoke fix, outside the block; D431–D438 are the T41 review fixes, see the plan's §C). A part that runs out asks main for the next free block; numbers are never reused.
 
 ## 7. V1d-1 close-out (T46)
 
