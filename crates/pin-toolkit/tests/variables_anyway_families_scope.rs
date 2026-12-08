@@ -168,3 +168,215 @@ fn fam_forward_e3_recorded_repin() {
     }
     fails.done();
 }
+
+// ------------------------------------------------ F5 image-paths waivers
+
+/// The `[image-paths]` waivers of F5 (inside `[plugins.gitlab-ci]`).
+const PATHS_IMG: &str = "image-paths = [\"variables.IMG\"]\n";
+const PATHS_TOOLS: &str = "image-paths = [\"variables.TOOLS_IMAGE\"]\n";
+
+/// F5 (a): the waived `IMG: reg/app:$TAG` read by `image: $IMG`.
+const F5A: &str = "variables:\n  TAG: \"1.0\"\n  IMG: reg.example.com/app:$TAG\na:\n  image: $IMG\n  script:\n    - echo $TAG\n";
+/// F5 (a′): (a) with job b reading `$IMG` opaquely under `TAG` `2.0`.
+const F5A2: &str = "variables:\n  TAG: \"1.0\"\n  IMG: reg.example.com/app:$TAG\na:\n  image: $IMG\n  script:\n    - echo $TAG\nb:\n  variables:\n    TAG: \"2.0\"\n  script:\n    - docker pull $IMG\n";
+/// F5 (b), fix-final S-H1: the waived `IMG` forwarded to a child pipeline
+/// that reads it behind a mirror prefix (an opaque occurrence, never
+/// waived).
+const F5B: &str = "variables:\n  TAG: \"1.0\"\n  IMG: reg.example.com/app:$TAG\na:\n  image: $IMG\n  script:\n    - echo $TAG\nt:\n  trigger:\n    include: /child.gitlab-ci.yml\n";
+const F5B_CHILD: &str = "c:\n  image: mirror.example.com/base/$IMG\n";
+/// F5 (c), security-review-2b H2: the waived `TOOLS_IMAGE: $PFX$IMG`, whose
+/// prefix differs in job j.
+const F5C: &str = "variables:\n  PFX: \"\"\n  TAG: \"1.0\"\n  IMG: reg.example.com/app:$TAG\n  TOOLS_IMAGE: $PFX$IMG\na:\n  image: $IMG\n  script:\n    - echo $TAG\nj:\n  variables:\n    PFX: other.example.com/mirror/\n  script:\n    - docker pull $TOOLS_IMAGE\n";
+
+/// A shape with its waiver.
+type Waived = (&'static str, Files, &'static str, Expect);
+
+/// The E1/E2 shapes of F5 with each mode's expectation.
+fn f5_cells(mode: &str) -> Vec<Waived> {
+    let default = mode == "default";
+    let mirror = "mirror.example.com/base/reg.example.com/app:1.0".to_string();
+    let other = "other.example.com/mirror/reg.example.com/app:1.0".to_string();
+    let also = |tag: usize, img: usize| match default {
+        true => format!(
+            ".gitlab-ci.yml:{tag} image skipped ($TAG is also used at .gitlab-ci.yml:{img} ($IMG))"
+        ),
+        false => format!(".gitlab-ci.yml:{tag} image {OFF}"),
+    };
+    let a = rows_only(
+        &[&match default {
+            true => {
+                ".gitlab-ci.yml:2 image skipped ($TAG is also used at .gitlab-ci.yml:7 (script))"
+                    .to_string()
+            }
+            false => format!(".gitlab-ci.yml:2 image {OFF}"),
+        }],
+        vec![
+            (CI, 3, vec![img("app", "1.0")]),
+            (CI, 5, vec![img("app", "1.0")]),
+        ],
+    );
+    let a2 = rows_only(
+        &[&also(2, 3)],
+        vec![
+            (CI, 3, vec![img("app", "1.0"), img("app", "2.0")]),
+            (CI, 5, vec![img("app", "1.0")]),
+        ],
+    );
+    let b = rows_only(
+        &[
+            &also(2, 3),
+            &format!(
+                "{CHILD}:2 image skipped ($IMG is forwarded from the parent pipeline (not modelled))"
+            ),
+        ],
+        vec![
+            (CI, 3, vec![img("app", "1.0"), mirror]),
+            (CI, 5, vec![img("app", "1.0")]),
+        ],
+    );
+    let c = rows_only(
+        &[&also(3, 4)],
+        vec![
+            (CI, 4, vec![img("app", "1.0"), other]),
+            (CI, 7, vec![img("app", "1.0")]),
+        ],
+    );
+    vec![
+        ("a", vec![(CI, F5A.to_string())], PATHS_IMG, a),
+        ("a′", vec![(CI, F5A2.to_string())], PATHS_IMG, a2),
+        (
+            "b",
+            vec![(CI, F5B.to_string()), (CHILD, F5B_CHILD.to_string())],
+            PATHS_IMG,
+            b,
+        ),
+        ("c", vec![(CI, F5C.to_string())], PATHS_TOOLS, c),
+    ]
+}
+
+/// T38, §G.2 F5 × E1 (site pin), both modes, every A–C key on: the waived
+/// definition is never written, and its per-file row is dropped from the
+/// output (`edit_sites`, §D.1 item 5): exact rows. `$TAG` sits in the
+/// waived definition, so the only site is a definition line: T8 refuses it
+/// (`defs_at`) and nothing is written, not even `image: $IMG@…` ((a′), (b),
+/// (c): the definition is also read differently elsewhere).
+#[test]
+fn fam_waiver_e1_site_pin() {
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for (shape, files, paths, want) in f5_cells(mode) {
+            let r = run(&refs(&files), paths, true, extra, &[]);
+            fails.cell(&format!("F5 ({shape})"), &r, mode, &want);
+        }
+    }
+    fails.done();
+}
+
+/// T38, §G.2 F5 × E2 (site comment): no comment on a definition line, nor
+/// anywhere else.
+#[test]
+fn fam_waiver_e2_site_comment() {
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for (shape, files, paths, want) in f5_cells(mode) {
+            let r = run(&refs(&files), paths, true, extra, &[]);
+            let what = format!("F5 ({shape}) {mode}");
+            fails.eq(
+                &format!("{what} comments"),
+                comments(&r),
+                BTreeMap::new(),
+                &r,
+            );
+            fails.eq(&format!("{what} rows"), r.rows(), want.rows, &r);
+            fails.ctl(&what, &r, mode);
+        }
+    }
+    fails.done();
+}
+
+/// F5's E3 expectation of `shape` in `mode`: `TAG` bumped from `1.0` (digest
+/// `old`) to `1.1` (`new`).
+fn f5_repin(shape: &str, mode: &str, old: &str, new: &str) -> Expect {
+    let (line, from, to) = match shape {
+        "a" => (5, "$IMG", "$IMG"),
+        _ => (3, "reg.example.com/app:$TAG", "reg.example.com/app:$TAG"),
+    };
+    let readers = vec![(CI, line, vec![img("app", "1.1")])];
+    let row = match (shape, mode) {
+        (_, "no_variables") if shape != "a" => {
+            return rows_only(&[&format!(".gitlab-ci.yml:3 image {OFF}")], readers);
+        }
+        ("a″", _) => format!(
+            ".gitlab-ci.yml:3 image pinned (tag moved: 1.1 was {}, now {}; re-pinned (moved-tags.floating = quiet))",
+            &old[..19],
+            &new[..19]
+        ),
+        _ => format!(".gitlab-ci.yml:{line} image pinned"),
+    };
+    let mut rows = match (shape, mode) {
+        ("a", "default") => vec![format!(
+            ".gitlab-ci.yml:2 image unresolved ($TAG is used for different artifacts: reg.example.com/app:$TAG (.gitlab-ci.yml:3), $IMG@{old} (.gitlab-ci.yml:5))"
+        )],
+        ("a", _) => vec![format!(".gitlab-ci.yml:2 image {OFF}")],
+        _ => Vec::new(),
+    };
+    rows.push(row);
+    let comment = if shape == "a″" { "1.0" } else { "1.1" };
+    Expect {
+        rows,
+        edits: vec![edit(
+            CI,
+            &format!("{from}@{old}  # 1.0\n"),
+            &format!("{to}@{new}  # {comment}\n"),
+        )],
+        readers,
+    }
+}
+
+/// T38, §G.2 F5 × E3 (recorded-tag re-pin), `TAG` bumped to `1.1`, both
+/// modes; rows and bytes equal the keys-off run. (a) after its first run
+/// (`image: $IMG@<d 1.0>  # 1.0`): the definition unchanged, the use
+/// re-pinned per file with one comment (default mode also reports the
+/// definition `unresolved`: `$TAG` names different artifacts). (a″) a hand-written definition tail
+/// (`IMG: reg/app:$TAG@<d 1.0>  # 1.0`) without a waiver: the moved-tag
+/// verdict as keys-off (M2; D420: a definition's tail keeps the guard);
+/// (a‴) the same tail waived: the waived definition re-pins per file.
+#[test]
+fn fam_waiver_e3_recorded_repin() {
+    let (old, new) = (dg("app", "1.0"), dg("app", "1.1"));
+    let a = format!(
+        "variables:\n  TAG: \"1.1\"\n  IMG: reg.example.com/app:$TAG\na:\n  image: $IMG@{old}  # 1.0\n  script:\n    - echo $TAG\n"
+    );
+    let a3 = format!(
+        "variables:\n  TAG: \"1.1\"\n  IMG: reg.example.com/app:$TAG@{old}  # 1.0\na:\n  image: $IMG\n"
+    );
+    let cells = [
+        ("a", &a, PATHS_IMG),
+        ("a″", &a3, ""),
+        ("a‴", &a3, PATHS_IMG),
+    ];
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for (shape, text, paths) in cells {
+            let files = [(CI, text.as_str())];
+            let r = run(&files, paths, true, extra, &[]);
+            let off = run(&files, paths, false, extra, &[]);
+            let want = f5_repin(shape, mode, &old, &new);
+            let what = format!("F5 ({shape})");
+            fails.cell(&what, &r, mode, &want);
+            fails.eq(
+                &format!("{what} {mode} keys-off rows"),
+                r.rows(),
+                off.rows(),
+                &r,
+            );
+            fails.eq(
+                &format!("{what} {mode} keys-off bytes"),
+                own(&r),
+                own(&off),
+                &r,
+            );
+        }
+    }
+    fails.done();
+}

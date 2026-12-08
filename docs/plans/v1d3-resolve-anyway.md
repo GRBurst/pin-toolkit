@@ -198,7 +198,7 @@ Same rules as Lane X1.
 
 - [x] V1d3.T37: F4 forwarding to trigger include/project × E1, E2, E3. `fam_forward_e1_site_pin`, `fam_forward_e2_site_comment`, `fam_forward_e3_recorded_repin`. Plants per §G.2 F4; lane control plant once. Size 0.
   files: crates/pin-toolkit/tests/variables_anyway_families_scope.rs · verify: TT fam_forward_ && OPT0 · check: `grep -q 'fn fam_forward_e1_site_pin' crates/pin-toolkit/tests/variables_anyway_families_scope.rs` · depends: Fork B
-- [ ] V1d3.T38: F5 image-paths waivers × E1, E2, E3. `fam_waiver_e1_site_pin`, `fam_waiver_e2_site_comment`, `fam_waiver_e3_recorded_repin` (the S-H1 shape included: waived forwarding occurrences). Plants per §G.2 F5. Size 0.
+- [x] V1d3.T38: F5 image-paths waivers × E1, E2, E3. `fam_waiver_e1_site_pin`, `fam_waiver_e2_site_comment`, `fam_waiver_e3_recorded_repin` (the S-H1 shape included: waived forwarding occurrences). Plants per §G.2 F5. Size 0.
   files: crates/pin-toolkit/tests/variables_anyway_families_scope.rs · verify: TT fam_waiver_ && OPT0 · check: `grep -q 'fn fam_waiver_e3_recorded_repin' crates/pin-toolkit/tests/variables_anyway_families_scope.rs` · depends: T37
 - [ ] V1d3.T39: F6 stopped scans × E1, E2, E3. `fam_stopped_e1_site_pin`, `fam_stopped_e2_site_comment`, `fam_stopped_e3_recorded_repin` (`ScanCut` and `Budget` via low `[limits] project-units`; rows name the cause). Plants per §G.2 F6. Lane X2 runs GATE. Size 0.
   files: crates/pin-toolkit/tests/variables_anyway_families_scope.rs · verify: GATE && OPT0 · check: `grep -q 'fn fam_stopped_e2_site_comment' crates/pin-toolkit/tests/variables_anyway_families_scope.rs` · depends: T38
