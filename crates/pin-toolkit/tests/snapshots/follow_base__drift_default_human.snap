@@ -1,0 +1,47 @@
+---
+source: crates/pin-toolkit/tests/follow_base.rs
+expression: render(&base_view(&out))
+---
+exit: 0
+stdout:
+| p3/.gitlab-ci.yml:8  gitlab-ci:image  pinned  ghcr.io/teamc/golang:1.26 -> ghcr.io/teamc/golang:1.26@sha256:1141554ea8669969cf3898be2026a72dc5bf292f6667ba94537d5c8a181099e8  # ghcr.io/teamc/golang:1.26  ($GO_IMAGE used at p3/.gitlab-ci.yml:16, p3/.gitlab-ci.yml:21)
+| p3/.gitlab-ci.yml:10  gitlab-ci:image  pinned  1.2 -> 1.2@sha256:46cf88ea5aedb95a6a2c51ece31be6d596647300ba03a0e863bbb203628549c1  # ghcr.io/teamc/app:1.2  ($TAG used at p3/.gitlab-ci.yml:26)
+| p3/.gitlab-ci.yml:11  gitlab-ci:image  skipped ($APP_VERSION is also used at p3/.gitlab-ci.yml:31 (script))  ghcr.io/teamc/app:2.0 -> -  # ghcr.io/teamc/app:2.0  ($APP_VERSION used at p3/.gitlab-ci.yml:29)
+| p3/.gitlab-ci.yml:12  gitlab-ci:image  pinned  3.1 -> 3.1@sha256:ee1455160509e935336461958861f3d82cf447b6d713b59f9ec3cd9099ed54cf  # ghcr.io/teamc/app:3.1  ($TAG2 used at p3/.gitlab-ci.yml:34)
+| p3/.gitlab-ci.yml:37  gitlab-ci:image  pinned  $REG/app:1.2 -> $REG/app:1.2@sha256:46cf88ea5aedb95a6a2c51ece31be6d596647300ba03a0e863bbb203628549c1  # ghcr.io/teamc/app:1.2
+| p3/.gitlab-ci.yml:40  gitlab-ci:image  pinned  alpine:3.19 -> alpine:3.19@sha256:2e41168061e75f7ce2beb4ffcf31ae178a49a67f875a4989e0914c34fe84b3b4  # alpine:3.19
+| p4/.gitlab-ci.yml:8  gitlab-ci:image  skipped (pinning off by pin.rules[0] in repo)  ghcr.io/teamc/golang:1.26 -> -  # ghcr.io/teamc/golang:1.26  ($GO_IMAGE used at p4/.gitlab-ci.yml:16, p4/.gitlab-ci.yml:21)
+| p4/.gitlab-ci.yml:10  gitlab-ci:image  skipped (pinning off by pin.rules[1] in repo)  1.2 -> -  # ghcr.io/teamc/app:1.2  ($TAG used at p4/.gitlab-ci.yml:26)
+| p4/.gitlab-ci.yml:11  gitlab-ci:image  skipped (pinning off by pin.rules[0] in repo)  ghcr.io/teamc/app:2.0 -> -  # ghcr.io/teamc/app:2.0  ($APP_VERSION used at p4/.gitlab-ci.yml:29)
+| p4/.gitlab-ci.yml:12  gitlab-ci:image  skipped (pinning off by pin.rules[1] in repo)  3.1 -> -  # ghcr.io/teamc/app:3.1  ($TAG2 used at p4/.gitlab-ci.yml:34)
+| p4/.gitlab-ci.yml:37  gitlab-ci:image  pinned  $REG/app:1.2 -> $REG/app:1.2@sha256:46cf88ea5aedb95a6a2c51ece31be6d596647300ba03a0e863bbb203628549c1  # ghcr.io/teamc/app:1.2
+| p4/.gitlab-ci.yml:40  gitlab-ci:image  pinned  alpine:3.19 -> alpine:3.19@sha256:2e41168061e75f7ce2beb4ffcf31ae178a49a67f875a4989e0914c34fe84b3b4  # alpine:3.19
+| p5/.gitlab-ci.yml:4  gitlab-ci:component  skipped ($CI_SERVER_FQDN cannot be computed here (GitLab host not configured))  $CI_SERVER_FQDN/g/p/name@1.2.0 -> -  # $CI_SERVER_FQDN/g/p/name@1.2.0
+| pinned: 7, ok: 0, updated: 0, skipped: 6, unresolved: 0
+| project p3: pinned: 5, ok: 0, updated: 0, skipped: 1, unresolved: 0
+| project p4: pinned: 2, ok: 0, updated: 0, skipped: 4, unresolved: 0
+| project p5: pinned: 0, ok: 0, updated: 0, skipped: 1, unresolved: 0
+stderr:
+| pin-toolkit: note: project .: group none; repo none
+| pin-toolkit: note: project p3: group none; repo none
+| pin-toolkit: note: project p4: group none; repo p4/.pin-toolkit.toml
+| pin-toolkit: note: project p5: group none; repo none
+| pin-toolkit: note: p3/.gitlab-ci.yml:11: $APP_VERSION not resolved ($APP_VERSION is also used at p3/.gitlab-ci.yml:31 (script))
+| pin-toolkit: note: p4/.gitlab-ci.yml:8: $GO_IMAGE not resolved (pinning off by pin.rules[0] in repo)
+| pin-toolkit: note: p4/.gitlab-ci.yml:9: $REG not resolved (pinning off by pin.rules[1] in repo)
+| pin-toolkit: note: p4/.gitlab-ci.yml:10: $TAG not resolved (pinning off by pin.rules[1] in repo)
+| pin-toolkit: note: p4/.gitlab-ci.yml:11: $APP_VERSION not resolved (pinning off by pin.rules[0] in repo)
+| pin-toolkit: note: p4/.gitlab-ci.yml:12: $TAG2 not resolved (pinning off by pin.rules[1] in repo)
+| pin-toolkit: note: p4/.gitlab-ci.yml:13: $IMG not resolved (pinning off by pin.rules[1] in repo)
+| pin-toolkit: note: p5/.gitlab-ci.yml:4: $CI_SERVER_FQDN not resolved ($CI_SERVER_FQDN cannot be computed here (GitLab host not configured))
+| pin-toolkit: summary: 6 skipped, 0 unresolved, 2 warnings
+| pin-toolkit: summary: shared: 1 skipped (a variable is also read elsewhere): p3/.gitlab-ci.yml:11
+| pin-toolkit: summary: unknown-value: 1 skipped (the value is not known before run time): p5/.gitlab-ci.yml:4
+| pin-toolkit: summary: off: 4 skipped (pinning off by configuration)
+| pin-toolkit: warning: project p4: its pin.rules[0] weakens pin.style compared with the start project .; its own config applies to its files
+| pin-toolkit: warning: project p4: its pin.rules[1] weakens pin.style compared with the start project .; its own config applies to its files
+requests:
+- HEAD /h/docker.io/v2/library/alpine/manifests/3.19
+- HEAD /h/ghcr.io/v2/teamc/app/manifests/1.2
+- HEAD /h/ghcr.io/v2/teamc/app/manifests/3.1
+- HEAD /h/ghcr.io/v2/teamc/golang/manifests/1.26

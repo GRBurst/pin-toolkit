@@ -1,0 +1,16 @@
+---
+source: crates/pin-toolkit/tests/follow_base.rs
+expression: render(&base_view(&out))
+---
+exit: 0
+stdout:
+| .gitlab-ci.yml:2  gitlab-ci:component  skipped (catalog-managed version)  gitlab.com/g/p/c@~latest -> -  # gitlab.com/g/p/c@~latest
+| .gitlab-ci.yml:6  gitlab-ci:image  skipped (include gitlab.com/g/p/c@~latest is not followed in this version)  $REG/app:1.0 -> -  # $REG/app:1.0
+| pinned: 0, ok: 0, updated: 0, skipped: 2, unresolved: 0
+stderr:
+| pin-toolkit: note: project .: group none; repo none
+| pin-toolkit: note: .gitlab-ci.yml:4: $REG not resolved (include gitlab.com/g/p/c@~latest is not followed in this version)
+| pin-toolkit: summary: 2 skipped, 0 unresolved, 0 warnings
+| pin-toolkit: summary: follow: 1 skipped (an include could not be read, is not followed, or needs a remote read that is off): .gitlab-ci.yml:6
+| pin-toolkit: summary: policy: 1 skipped (the tool's rules leave this reference alone): .gitlab-ci.yml:2
+requests:

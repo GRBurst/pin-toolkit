@@ -1,0 +1,299 @@
+---
+source: crates/pin-toolkit/tests/follow_base.rs
+expression: render(&base_view(&out))
+---
+exit: 0
+json:
+| {
+|   "follow_ups": [],
+|   "plugins": {
+|     "gitlab-ci": {
+|       "errors": [],
+|       "summary": {
+|         "ok": 0,
+|         "pinned": 4,
+|         "skipped": 9,
+|         "unresolved": 0,
+|         "updated": 0
+|       }
+|     },
+|     "helm": {
+|       "errors": [],
+|       "summary": {
+|         "ok": 0,
+|         "pinned": 0,
+|         "skipped": 0,
+|         "unresolved": 0,
+|         "updated": 0
+|       }
+|     }
+|   },
+|   "projects": [
+|     {
+|       "group_files": [],
+|       "repo_file": null,
+|       "root": "p3",
+|       "summary": {
+|         "ok": 0,
+|         "pinned": 2,
+|         "skipped": 4,
+|         "unresolved": 0,
+|         "updated": 0
+|       }
+|     },
+|     {
+|       "group_files": [],
+|       "repo_file": "p4/.pin-toolkit.toml",
+|       "root": "p4",
+|       "summary": {
+|         "ok": 0,
+|         "pinned": 2,
+|         "skipped": 4,
+|         "unresolved": 0,
+|         "updated": 0
+|       }
+|     },
+|     {
+|       "group_files": [],
+|       "repo_file": null,
+|       "root": "p5",
+|       "summary": {
+|         "ok": 0,
+|         "pinned": 0,
+|         "skipped": 1,
+|         "unresolved": 0,
+|         "updated": 0
+|       }
+|     }
+|   ],
+|   "results": [
+|     {
+|       "file": "p3/.gitlab-ci.yml",
+|       "kind": "image",
+|       "line": 8,
+|       "new": null,
+|       "old": "ghcr.io/teamc/golang:1.26",
+|       "plugin": "gitlab-ci",
+|       "reason": "pinning off by --no-variables",
+|       "reason_class": "off",
+|       "reference": "ghcr.io/teamc/golang:1.26",
+|       "status": "skipped",
+|       "uses": [
+|         {
+|           "file": "p3/.gitlab-ci.yml",
+|           "line": 16
+|         },
+|         {
+|           "file": "p3/.gitlab-ci.yml",
+|           "line": 21
+|         }
+|       ],
+|       "variable": "GO_IMAGE"
+|     },
+|     {
+|       "file": "p3/.gitlab-ci.yml",
+|       "kind": "image",
+|       "line": 10,
+|       "new": null,
+|       "old": "1.2",
+|       "plugin": "gitlab-ci",
+|       "reason": "pinning off by --no-variables",
+|       "reason_class": "off",
+|       "reference": "ghcr.io/teamc/app:1.2",
+|       "status": "skipped",
+|       "uses": [
+|         {
+|           "file": "p3/.gitlab-ci.yml",
+|           "line": 26
+|         }
+|       ],
+|       "variable": "TAG"
+|     },
+|     {
+|       "file": "p3/.gitlab-ci.yml",
+|       "kind": "image",
+|       "line": 11,
+|       "new": null,
+|       "old": "ghcr.io/teamc/app:2.0",
+|       "plugin": "gitlab-ci",
+|       "reason": "pinning off by --no-variables",
+|       "reason_class": "off",
+|       "reference": "ghcr.io/teamc/app:2.0",
+|       "status": "skipped",
+|       "uses": [
+|         {
+|           "file": "p3/.gitlab-ci.yml",
+|           "line": 29
+|         }
+|       ],
+|       "variable": "APP_VERSION"
+|     },
+|     {
+|       "file": "p3/.gitlab-ci.yml",
+|       "kind": "image",
+|       "line": 12,
+|       "new": null,
+|       "old": "3.1",
+|       "plugin": "gitlab-ci",
+|       "reason": "pinning off by --no-variables",
+|       "reason_class": "off",
+|       "reference": "ghcr.io/teamc/app:3.1",
+|       "status": "skipped",
+|       "uses": [
+|         {
+|           "file": "p3/.gitlab-ci.yml",
+|           "line": 34
+|         }
+|       ],
+|       "variable": "TAG2"
+|     },
+|     {
+|       "file": "p3/.gitlab-ci.yml",
+|       "kind": "image",
+|       "line": 37,
+|       "new": "$REG/app:1.2@sha256:46cf88ea5aedb95a6a2c51ece31be6d596647300ba03a0e863bbb203628549c1",
+|       "old": "$REG/app:1.2",
+|       "plugin": "gitlab-ci",
+|       "reference": "ghcr.io/teamc/app:1.2",
+|       "status": "pinned"
+|     },
+|     {
+|       "file": "p3/.gitlab-ci.yml",
+|       "kind": "image",
+|       "line": 40,
+|       "new": "alpine:3.19@sha256:2e41168061e75f7ce2beb4ffcf31ae178a49a67f875a4989e0914c34fe84b3b4",
+|       "old": "alpine:3.19",
+|       "plugin": "gitlab-ci",
+|       "reference": "alpine:3.19",
+|       "status": "pinned"
+|     },
+|     {
+|       "file": "p4/.gitlab-ci.yml",
+|       "kind": "image",
+|       "line": 8,
+|       "new": null,
+|       "old": "ghcr.io/teamc/golang:1.26",
+|       "plugin": "gitlab-ci",
+|       "reason": "pinning off by --no-variables",
+|       "reason_class": "off",
+|       "reference": "ghcr.io/teamc/golang:1.26",
+|       "status": "skipped",
+|       "uses": [
+|         {
+|           "file": "p4/.gitlab-ci.yml",
+|           "line": 16
+|         },
+|         {
+|           "file": "p4/.gitlab-ci.yml",
+|           "line": 21
+|         }
+|       ],
+|       "variable": "GO_IMAGE"
+|     },
+|     {
+|       "file": "p4/.gitlab-ci.yml",
+|       "kind": "image",
+|       "line": 10,
+|       "new": null,
+|       "old": "1.2",
+|       "plugin": "gitlab-ci",
+|       "reason": "pinning off by --no-variables",
+|       "reason_class": "off",
+|       "reference": "ghcr.io/teamc/app:1.2",
+|       "status": "skipped",
+|       "uses": [
+|         {
+|           "file": "p4/.gitlab-ci.yml",
+|           "line": 26
+|         }
+|       ],
+|       "variable": "TAG"
+|     },
+|     {
+|       "file": "p4/.gitlab-ci.yml",
+|       "kind": "image",
+|       "line": 11,
+|       "new": null,
+|       "old": "ghcr.io/teamc/app:2.0",
+|       "plugin": "gitlab-ci",
+|       "reason": "pinning off by --no-variables",
+|       "reason_class": "off",
+|       "reference": "ghcr.io/teamc/app:2.0",
+|       "status": "skipped",
+|       "uses": [
+|         {
+|           "file": "p4/.gitlab-ci.yml",
+|           "line": 29
+|         }
+|       ],
+|       "variable": "APP_VERSION"
+|     },
+|     {
+|       "file": "p4/.gitlab-ci.yml",
+|       "kind": "image",
+|       "line": 12,
+|       "new": null,
+|       "old": "3.1",
+|       "plugin": "gitlab-ci",
+|       "reason": "pinning off by --no-variables",
+|       "reason_class": "off",
+|       "reference": "ghcr.io/teamc/app:3.1",
+|       "status": "skipped",
+|       "uses": [
+|         {
+|           "file": "p4/.gitlab-ci.yml",
+|           "line": 34
+|         }
+|       ],
+|       "variable": "TAG2"
+|     },
+|     {
+|       "file": "p4/.gitlab-ci.yml",
+|       "kind": "image",
+|       "line": 37,
+|       "new": "$REG/app:1.2@sha256:46cf88ea5aedb95a6a2c51ece31be6d596647300ba03a0e863bbb203628549c1",
+|       "old": "$REG/app:1.2",
+|       "plugin": "gitlab-ci",
+|       "reference": "ghcr.io/teamc/app:1.2",
+|       "status": "pinned"
+|     },
+|     {
+|       "file": "p4/.gitlab-ci.yml",
+|       "kind": "image",
+|       "line": 40,
+|       "new": "alpine:3.19@sha256:2e41168061e75f7ce2beb4ffcf31ae178a49a67f875a4989e0914c34fe84b3b4",
+|       "old": "alpine:3.19",
+|       "plugin": "gitlab-ci",
+|       "reference": "alpine:3.19",
+|       "status": "pinned"
+|     },
+|     {
+|       "file": "p5/.gitlab-ci.yml",
+|       "kind": "component",
+|       "line": 4,
+|       "new": null,
+|       "old": "$CI_SERVER_FQDN/g/p/name@1.2.0",
+|       "plugin": "gitlab-ci",
+|       "reason": "$CI_SERVER_FQDN cannot be computed here (GitLab host not configured)",
+|       "reason_class": "unknown-value",
+|       "reference": "$CI_SERVER_FQDN/g/p/name@1.2.0",
+|       "status": "skipped"
+|     }
+|   ],
+|   "schema_version": 1,
+|   "summary": {
+|     "ok": 0,
+|     "pinned": 4,
+|     "skipped": 9,
+|     "unresolved": 0,
+|     "updated": 0
+|   },
+|   "warnings": []
+| }
+stderr:
+| pin-toolkit: summary: 9 skipped, 0 unresolved, 0 warnings
+| pin-toolkit: summary: unknown-value: 1 skipped (the value is not known before run time): p5/.gitlab-ci.yml:4
+| pin-toolkit: summary: off: 8 skipped (pinning off by configuration)
+requests:
+- HEAD /h/docker.io/v2/library/alpine/manifests/3.19
+- HEAD /h/ghcr.io/v2/teamc/app/manifests/1.2

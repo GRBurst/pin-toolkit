@@ -1,0 +1,27 @@
+---
+source: crates/pin-toolkit/tests/follow_base.rs
+expression: render(&base_view(&out))
+---
+exit: 1
+stdout:
+| .gitlab-ci.yml:2  gitlab-ci:image  pinned  registry.example.com/teamc-docker-virtual/golang:1.26 -> registry.example.com/teamc-docker-virtual/golang:1.26@sha256:30aff5ef8d721da966d0aade4e61a55d4740afb2e7f8a81e9bb6edcefb0c288e  # registry.example.com/teamc-docker-virtual/golang:1.26  ($GO_IMAGE used at .gitlab-ci.yml:12)
+| .gitlab-ci.yml:3  gitlab-ci:image  skipped ($APP_VERSION is also used at .gitlab-ci.yml:8 (script))  1.2.0 -> -  # registry.example.com/teama-docker-dev-local/app:1.2.0  ($APP_VERSION used at .gitlab-ci.yml:14)
+| .gitlab-ci.yml:4  gitlab-ci:image  unresolved ($TAG is used for different artifacts: registry.example.com/teama-docker-dev-local/tools:$TAG (.gitlab-ci.yml:10), registry.example.com/teama-docker-dev-local/app:$TAG (.gitlab-ci.yml:18))  1.0 -> -  # registry.example.com/teama-docker-dev-local/tools:1.0  ($TAG used at .gitlab-ci.yml:10, .gitlab-ci.yml:18)
+| .gitlab-ci.yml:6  gitlab-ci:image  skipped ($DEV_MODEL_VERSION_IMAGE is not defined in the CI files (a settings, group, instance or run-time variable))  $DEV_MODEL_VERSION_IMAGE -> -  # $DEV_MODEL_VERSION_IMAGE
+| .gitlab-ci.yml:20  gitlab-ci:image  skipped ($CI_COMMIT_TAG is set at run time)  reg/x:$CI_COMMIT_TAG -> -  # reg/x:$CI_COMMIT_TAG
+| remote.gitlab-ci.yml:7  gitlab-ci:image  skipped (include teama/shared-ci:ci/unread.yml is not followed in this version)  $REG/app:$T -> -  # $REG/app:$T
+| pinned: 1, ok: 0, updated: 0, skipped: 4, unresolved: 1
+stderr:
+| pin-toolkit: note: project .: group none; repo none
+| pin-toolkit: note: .gitlab-ci.yml:3: $APP_VERSION not resolved ($APP_VERSION is also used at .gitlab-ci.yml:8 (script))
+| pin-toolkit: note: .gitlab-ci.yml:4: $TAG not resolved ($TAG is used for different artifacts: registry.example.com/teama-docker-dev-local/tools:$TAG (.gitlab-ci.yml:10), registry.example.com/teama-docker-dev-local/app:$TAG (.gitlab-ci.yml:18))
+| pin-toolkit: note: .gitlab-ci.yml:6: $DEV_MODEL_VERSION_IMAGE not resolved ($DEV_MODEL_VERSION_IMAGE is not defined in the CI files (a settings, group, instance or run-time variable))
+| pin-toolkit: note: .gitlab-ci.yml:20: $CI_COMMIT_TAG not resolved ($CI_COMMIT_TAG is set at run time)
+| pin-toolkit: note: remote.gitlab-ci.yml:7: $REG not resolved (include teama/shared-ci:ci/unread.yml is not followed in this version)
+| pin-toolkit: note: remote.gitlab-ci.yml:7: $T not resolved (include teama/shared-ci:ci/unread.yml is not followed in this version)
+| pin-toolkit: summary: 4 skipped, 1 unresolved, 0 warnings
+| pin-toolkit: summary: follow: 1 skipped (an include could not be read, is not followed, or needs a remote read that is off): remote.gitlab-ci.yml:7
+| pin-toolkit: summary: shared: 1 skipped, 1 unresolved (a variable is also read elsewhere): .gitlab-ci.yml:3, .gitlab-ci.yml:4
+| pin-toolkit: summary: unknown-value: 2 skipped (the value is not known before run time): .gitlab-ci.yml:6, .gitlab-ci.yml:20
+requests:
+- HEAD /h/registry.example.com/v2/teamc-docker-virtual/golang/manifests/1.26

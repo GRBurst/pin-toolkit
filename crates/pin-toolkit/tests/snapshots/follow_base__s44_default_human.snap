@@ -1,0 +1,10 @@
+---
+source: crates/pin-toolkit/tests/follow_base.rs
+expression: render(&base_view(&out))
+---
+exit: 0
+stdout:
+| pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 0
+stderr:
+| pin-toolkit: note: project .: group none; repo none
+requests:

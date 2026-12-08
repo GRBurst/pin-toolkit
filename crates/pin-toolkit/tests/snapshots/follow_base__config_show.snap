@@ -1,0 +1,69 @@
+---
+source: crates/pin-toolkit/tests/follow_base.rs
+expression: render(&base_view(&out))
+---
+exit: 0
+stdout:
+| # config.global-file = "none"  # default
+| # config.repo-file = "none"  # default
+| # state.remote-reads-file = "[HOME]/state/pin-toolkit/remote-reads.toml"  # env
+| pin.style = "digest"  # default
+| pin.update = false  # default
+| pin.update-major = false  # default
+| pin.min-age-days = 0  # default
+| pin.release-age-unknown = "allow"  # default
+| pin.release-age-releases = true  # default
+| pin.release-age-undated = "unknown"  # default
+| pin.own = []  # default
+| pin.rules = []  # default
+| pin.resolve-anyway.different-artifacts = false  # default
+| pin.resolve-anyway.different-artifacts-match = ""  # default
+| pin.resolve-anyway.other-readers = false  # default
+| pin.resolve-anyway.other-readers-match = ""  # default
+| pin.resolve-anyway.outside-run = false  # default
+| pin.resolve-anyway.outside-run-match = ""  # default
+| pin.resolve-anyway.followed-definition = false  # default
+| pin.resolve-anyway.followed-definition-match = ""  # default
+| pin.resolve-anyway.unseen-include = false  # default
+| pin.resolve-anyway.unseen-include-match = ""  # default
+| moved-tags.git-exact = "block"  # default
+| moved-tags.image-exact = "warn"  # default
+| moved-tags.floating = "quiet"  # default
+| moved-tags.rules = []  # default
+| # moved-tags.accept = false  # default
+| concurrency = 4  # default
+| walk.gitignore = true  # default
+| strict-resolution = true  # default
+| json = false  # default
+| verbosity = "default"  # default
+| summary = true  # default
+| trusted-registries = []  # default
+| trust-gitlab-registry = false  # default
+| own-path-api = false  # default
+| repo-remote-reads.mode = "allow"  # default
+| repo-remote-reads.allow = []  # default
+| repo-remote-reads.deny = []  # default
+| limits.tag-list-pages = 1000  # default
+| limits.tag-list-mib = 64  # default
+| limits.response-mib = 32  # default
+| limits.project-units = 19500000  # default
+| limits.http-timeout-secs = 30  # default
+| limits.helper-timeout-secs = 30  # default
+| limits.retry-attempts = 4  # default
+| limits.retry-base-ms = 1000  # default
+| limits.retry-cap-ms = 8000  # default
+| limits.retry-budget-secs = 60  # default
+| limits.retry-after-max-secs = 30  # default
+| gitlab-host = "gitlab.com"  # default
+| # remote-read-hosts = []  # default
+| plugins.gitlab-ci.run = true  # default
+| plugins.gitlab-ci.files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]  # default
+| plugins.gitlab-ci.ignore = []  # default
+| plugins.gitlab-ci.image-paths = []  # default
+| plugins.gitlab-ci.gitlab-hosts = []  # default
+| plugins.helm.run = true  # default
+| plugins.helm.files = ["**/values.yaml", "**/values.yml", "**/values[-.]*.yaml", "**/values[-.]*.yml"]  # default
+| plugins.helm.ignore = []  # default
+| plugins.helm.values.tag-digest = true  # default
+stderr:
+requests:

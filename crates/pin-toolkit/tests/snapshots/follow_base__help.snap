@@ -1,0 +1,75 @@
+---
+source: crates/pin-toolkit/tests/follow_base.rs
+expression: render(&base_view(&out))
+---
+exit: 0
+stdout:
+| Pin CI references to immutable ids
+|
+| Usage: pin-toolkit [OPTIONS] [PATHS]... [COMMAND]
+|
+| Commands:
+|   gitlab-ci       Run only the gitlab-ci plugin
+|   helm            Run only the helm plugin
+|   github-actions  Run only the github-actions plugin
+|   plugins         List compiled-in plugins, their kinds and enable state
+|   config          Inspect the effective configuration
+|   state           Move remembered remote-read answers into the configuration (see README "Remote reads")
+|   help            Print this message or the help of the given subcommand(s)
+|
+| Arguments:
+|   [PATHS]...  Files or directories (default: the current directory; with --repo-root: the git root)
+|
+| Options:
+|       --dry-run                   Resolve and report without writing files (default false; `dry-run`)
+|       --check                     --dry-run, and exit 1 if anything would change (CI gate) (default false; `check`)
+|       --json                      Print the report as JSON (default false; `json`, PIN_TOOLKIT_JSON)
+|       --no-json                   Turn off --json (`json` = false)
+|       --update                    Bump versioned references to the latest compatible stable tag (default false; `pin.update`, PIN_TOOLKIT_UPDATE)
+|       --no-update                 Turn off --update (`pin.update` = false)
+|       --update-major              With pin.update, also allow a higher major version (default false; `pin.update-major`, PIN_TOOLKIT_UPDATE_MAJOR)
+|       --no-update-major           Turn off --update-major (`pin.update-major` = false)
+|       --own-path-api              Ask the GitLab projects API for this project's own registry path when no offline step finds it (see README "Remote reads") (default false; `own-path-api`, PIN_TOOLKIT_OWN_PATH_API)
+|       --no-own-path-api           Turn off --own-path-api (`own-path-api` = false)
+|       --repo-remote-reads <MODE>  What a repository's own config may switch on (remote reads): allow (default), ask, ask-once or deny; see README "Remote reads" (default allow; `repo-remote-reads.mode`, PIN_TOOLKIT_REPO_REMOTE_READS)
+|       --min-age-days <N>          With pin.update, skip candidates younger than N days (0 = off) (0..=4294967295, default 0; `pin.min-age-days`, PIN_TOOLKIT_MIN_AGE_DAYS)
+|   -v, --verbose                   Output level: quiet shows changes and errors only, verbose adds notes. Set `verbosity` = "verbose" (PIN_TOOLKIT_VERBOSITY)
+|   -q, --quiet                     Output level: quiet shows changes and errors only, verbose adds notes. Set `verbosity` = "quiet" (PIN_TOOLKIT_VERBOSITY)
+|       --summary                   Print the end-of-run summary on stderr (default true; `summary`, PIN_TOOLKIT_SUMMARY)
+|       --no-summary                Turn off --summary (`summary` = false)
+|       --accept-moved              Re-pin moved tags this run even where the guard blocks them (block -> warn) (default false; `moved-tags.accept`)
+|       --concurrency <N>           Max resolutions in flight per plugin pass (1..=256, default 4; `concurrency`, PIN_TOOLKIT_CONCURRENCY)
+|       --tag-list-pages <N>        Max pages per tag list (1..=100000, default 1000; `limits.tag-list-pages`, PIN_TOOLKIT_TAG_LIST_PAGES)
+|       --tag-list-mib <N>          Max MiB of all pages of one tag list (1..=4096, default 64; `limits.tag-list-mib`, PIN_TOOLKIT_TAG_LIST_MIB)
+|       --response-mib <N>          Max MiB per response body (1..=4096, default 32; `limits.response-mib`, PIN_TOOLKIT_RESPONSE_MIB)
+|       --project-units <N>         Max work units of one project model (100000..=100000000, default 19500000; `limits.project-units`, PIN_TOOLKIT_PROJECT_UNITS)
+|       --only <P,…>                Run only these plugins (repeatable; `only`, PIN_TOOLKIT_ONLY)
+|       --skip <P,…>                Do not run these plugins (repeatable; `skip`, PIN_TOOLKIT_SKIP)
+|       --pin <[SELECTOR=]STYLE>    { what, where, whose } selectors with [pin] settings; the closest layer, then the most specific rule wins; `--pin [SELECTOR=]STYLE`; without a selector it sets pin.style (repeatable; `pin.rules`)
+|       --config <FILE>             Repository config file (default .pin-toolkit.toml at each project root; `config.repo-file`, PIN_TOOLKIT_CONFIG)
+|       --no-config                 Do not read the global or repo config file (GITLAB_TOKEN then goes to the primary host from flag/env, GITLAB_URI or CI_SERVER_HOST, else gitlab.com) (default false; `no-config`)
+|       --repo-root                 Walk from the git root instead of the current directory (no PATHS) (default false; `repo-root`)
+|       --gitignore                 Skip git-ignored files when walking directories (default true; `walk.gitignore`, PIN_TOOLKIT_GITIGNORE)
+|       --no-gitignore              Turn off --gitignore (`walk.gitignore` = false)
+|       --strict-resolution         Strict model resolution (e.g. no-match include globs) (default true; `strict-resolution`, PIN_TOOLKIT_STRICT_RESOLUTION)
+|       --no-strict-resolution      Turn off --strict-resolution (`strict-resolution` = false)
+|       --image-path <PATH>         Image-valued keys to pin too (repeatable; `plugins.gitlab-ci.image-paths`)
+|       --gitlab-host <H>           Primary GitLab host (else the GITLAB_URI host, else CI_SERVER_HOST) (default gitlab.com; `gitlab-host`, PIN_TOOLKIT_GITLAB_HOST)
+|       --trusted-registry <ENTRY>  Registry prefixes host[:port][/path] that are ours: they may receive text from followed files and count as own (repeatable; `trusted-registries`, PIN_TOOLKIT_TRUSTED_REGISTRIES)
+|       --debug                     Print debug lines on stderr (requests, retries, credential sources; never a secret) (default false; `debug`, PIN_TOOLKIT_DEBUG)
+|       --variables                 Resolve CI variables (off: two where rules) (default true; `variables`, PIN_TOOLKIT_VARIABLES)
+|       --no-variables              Turn off --variables (`variables` = false)
+|   -h, --help                      Print help
+|   -V, --version                   Print version
+|
+| Security: GitLab tokens go only to their own host: GITLAB_TOKEN to the primary GitLab host,
+| CI_JOB_TOKEN only to CI_SERVER_HOST, a [hosts] token-env only to the host it is bound to.
+| Registry logins go only to the host they are stored for (and to the https token service
+| that host names): Docker/Podman credential files (REGISTRY_AUTH_FILE, config.json,
+| containers auth.json) and their helpers (credHelpers, credsStore),
+| DOCKERHUB_USER/DOCKERHUB_TOKEN to Docker Hub, GITHUB_TOKEN to ghcr.io.
+| Every other host is queried anonymously; a repository config can name hosts to query
+| but never binds a credential to them.
+| See https://github.com/GRBurst/pin-toolkit#security
+stderr:
+requests:
