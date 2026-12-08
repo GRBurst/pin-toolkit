@@ -16,18 +16,53 @@ use crate::share::{self, Group};
 use super::steps;
 use super::{GroupPlan, UseState, decide};
 
-/// Step 4a (§F.2): `groups` with the dissolved ones flagged and one site
-/// group per formed site appended (C1, C2). Async: a site group's literal
-/// decisions come from `Ctx::decide_at` (C7).
+/// Step 4a (§F.2): `groups` with the dissolved ones flagged (no row, no
+/// rep: C2) and one site group per formed site appended in site order,
+/// pinned anyway for its dissolved groups' cases (C1, C3). Unchanged when
+/// no group dissolves (every key off: the opt-in). Async: a site group's
+/// literal decisions come from `Ctx::decide_at` (C7).
 pub(crate) async fn step4a<P: Plugin>(
-    _p: &P,
-    _ctx: &Ctx,
-    _project: &Project<P::Target>,
-    _states: &[UseState],
-    _parsed: &[Option<P::Parsed>],
-    groups: Vec<GroupPlan>,
-    _files: &dyn ProjectFiles,
+    p: &P,
+    ctx: &Ctx,
+    project: &Project<P::Target>,
+    states: &[UseState],
+    parsed: &[Option<P::Parsed>],
+    mut groups: Vec<GroupPlan>,
+    files: &dyn ProjectFiles,
 ) -> Vec<GroupPlan> {
+    let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
+    let can = |gp: &GroupPlan| dissolvable(p, ctx, project, gp, parsed, &in_run);
+    let mut dissolved: Vec<bool> = groups.iter().map(can).collect();
+    if !dissolved.contains(&true) {
+        return groups;
+    }
+    let drafts = sites(project, &groups, &mut dissolved, &in_run);
+    for (gp, _) in groups.iter_mut().zip(&dissolved).filter(|(_, d)| **d) {
+        (gp.dissolved, gp.row, gp.rep) = (true, None, None);
+    }
+    let plans = site_groups(p, ctx, project, states, parsed, &drafts, files).await;
+    let site_group = |(draft, gp): (&SiteDraft, GroupPlan)| {
+        let of: Vec<&GroupPlan> = draft.groups.iter().map(|&g| &groups[g]).collect();
+        let case = |c: &AnywayCase| of.iter().any(|gp| gp.cases.contains(&Some(*c)));
+        let defs = of.iter().filter_map(|gp| gp.group.def);
+        let names: BTreeSet<_> = defs
+            .filter_map(|d| share::def_of(project, d))
+            .map(|d| d.name.clone())
+            .collect();
+        let tag = gp
+            .rep
+            .and_then(|r| parsed[r].as_ref())
+            .and_then(|x| p.pin_tag(x));
+        GroupPlan {
+            cases: Vec::new(),
+            anyway: AnywayCase::ALL.into_iter().filter(case).collect(),
+            names: names.into_iter().collect(),
+            tag,
+            ..gp
+        }
+    };
+    let appended: Vec<GroupPlan> = drafts.iter().zip(plans).map(site_group).collect();
+    groups.extend(appended);
     groups
 }
 
@@ -35,7 +70,6 @@ pub(crate) async fn step4a<P: Plugin>(
 /// outcome is a case enabled for its name, with a use in a run file, and
 /// every use composed and pinnable at its own site (`Plugin::pin_tag`: an
 /// image without a digest). Never in an exceeded model.
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d3.T10
 fn dissolvable<P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -63,7 +97,6 @@ fn dissolvable<P: Plugin>(
 /// A site whose every use belongs to a dissolved group (D415, §F.4): the
 /// use scalar's site, every use of the project there (project order) and
 /// the dissolved groups they belong to.
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d3.T10
 #[derive(Debug, Clone, PartialEq)]
 struct SiteDraft {
     site: Site,
@@ -83,7 +116,6 @@ fn key(at: &Site) -> (FileId, usize) {
 /// uses, §G.2 F5). A dissolved group with a site that formed none keeps
 /// its step-4 row: its flag is cleared, which fails its other sites in
 /// turn (a worklist: each site and group once).
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d3.T10
 fn sites<T>(
     project: &Project<T>,
     groups: &[GroupPlan],
@@ -135,7 +167,6 @@ fn sites<T>(
 /// check then runs on those decisions (rule 4 across jobs, D378, all-off,
 /// styles; the leak guard last). A resolved site group carries its rep's
 /// literal decision (C7).
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d3.T10
 async fn site_groups<P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -566,13 +597,17 @@ mod tests {
         assert_eq!((got, dissolved), (Vec::new(), [false]));
     }
 
-    /// D415 fixpoint: the top `TAG` keeps its row (a failed use shares
-    /// its `reg/worker` site), so `.base` (read with both `TAG`s) fails,
-    /// so job `b`'s `TAG` keeps its row, so its `reg/db` site forms none.
-    #[tokio::test]
-    async fn dissolved_group_unforms_its_other_sites() {
+    /// `.base` (`image: reg/app:$TAG`) read by job a with the top `TAG`
+    /// (`ctx.yml`) and by job b with its own `TAG: "2.0"`, which b also
+    /// reads at `reg/db:$TAG`; with `worker`, job c reads the top `TAG` at
+    /// `reg/worker:$TAG`, a site that a failed use (job d) shares.
+    fn shared_base(worker: bool) -> (MemFiles, Project<FakeTarget>) {
         let b = "  variables:\n    TAG: \"2.0\"\n  services:\n    - reg/db:$TAG\n";
-        let tail = "c:\n  image: reg/worker:$TAG\n";
+        let tail = if worker {
+            "c:\n  image: reg/worker:$TAG\n"
+        } else {
+            ""
+        };
         let ci = format!(
             ".base:\n  image: reg/app:$TAG\na:\n  extends: .base\nb:\n  extends: .base\n{b}{tail}"
         );
@@ -583,26 +618,33 @@ mod tests {
         let top = m.def("TAG", top_at, "global");
         let own = m.def("TAG", b_at, "b");
         let reads = [
-            ("reg/app:", "a", top, &top_lit),
-            ("reg/app:", "b", own, &b_lit),
-            ("reg/db:", "b", own, &b_lit),
-            ("reg/worker:", "c", top, &top_lit),
+            ("reg/app:", "job a", top, &top_lit),
+            ("reg/app:", "job b", own, &b_lit),
+            ("reg/db:", "job b", own, &b_lit),
+            ("reg/worker:", "job c", top, &top_lit),
         ];
-        for (pfx, job, d, lit) in reads {
+        for (pfx, job, d, lit) in reads.into_iter().take(if worker { 4 } else { 3 }) {
             let at = m.site("ci.yml", &format!("{pfx}$TAG"));
             let parts = vec![prefix(&at, pfx), var(d, vec![lit.clone()])];
             m.use_ok("image", at, job, parts);
         }
-        let at = m.site("ci.yml", "reg/worker:$TAG");
-        m.use_err(
-            "image",
-            at,
-            "d",
-            Skip::new(ReasonClass::Error, "unresolved"),
-            &[top],
-        );
+        if worker {
+            let at = m.site("ci.yml", "reg/worker:$TAG");
+            let failed = Skip::new(ReasonClass::Error, "unresolved");
+            m.use_err("image", at, "job d", failed, &[top]);
+        }
+        let p = m.build();
+        (files, p)
+    }
+
+    /// D415 fixpoint: the top `TAG` keeps its row (a failed use shares
+    /// its `reg/worker` site), so `.base` (read with both `TAG`s) fails,
+    /// so job `b`'s `TAG` keeps its row, so its `reg/db` site forms none.
+    #[tokio::test]
+    async fn dissolved_group_unforms_its_other_sites() {
+        let (files, p) = shared_base(true);
         let mut dissolved = [true, true];
-        let got = drafts(m.build(), &files, &mut dissolved).await;
+        let got = drafts(p, &files, &mut dissolved).await;
         assert_eq!((got, dissolved), (Vec::new(), [false, false]));
     }
 
@@ -795,5 +837,109 @@ mod tests {
         let plans = site_groups(&fake, &ctx, p, states, parsed, &drafts, &files).await;
         steps::budget(usize::MAX);
         assert_eq!(plans.len(), n);
+    }
+
+    /// Step 4a over `project` under `spec`: the step-4 groups, then the
+    /// groups `step4a` returns.
+    async fn step4a_of(
+        project: Project<FakeTarget>,
+        files: &MemFiles,
+        spec: Spec,
+    ) -> (Decided, Vec<GroupPlan>) {
+        let fake = FakeModel::new(vec![project.clone()]);
+        let ctx = ctx(spec);
+        let d = decided(&fake, &ctx, project, files).await;
+        let (p, states, parsed) = (&d.project, &d.states, &d.parsed);
+        let groups = d.groups.clone();
+        let out = step4a(&fake, &ctx, p, states, parsed, groups, files).await;
+        (d, out)
+    }
+
+    /// §F.2: site groups come after the step-4 groups in the order of
+    /// their sites, not of their uses: job a extends `.t2` (line 3), job b
+    /// `.t1` (line 1), and the uses are modelled a first.
+    #[tokio::test]
+    async fn step4a_appends_site_groups_in_site_order() {
+        let ci = ".t1:\n  image: reg/one:$TAG\n.t2:\n  image: reg/two:$TAG\na:\n  extends: .t2\nb:\n  extends: .t1\n";
+        let files = corpus("ctx.yml", ci, "");
+        let p = tag_model(
+            &files,
+            "ctx.yml",
+            &[("ci.yml", "reg/two:"), ("ci.yml", "reg/one:")],
+        );
+        let at = p.uses[1].at.clone();
+        assert!(
+            p.uses[0].at.line > at.line,
+            "uses modelled against site order"
+        );
+        let (_, out) = step4a_of(p, &files, on(&[A, C])).await;
+        let uses: Vec<_> = out.iter().map(|gp| gp.group.uses.clone()).collect();
+        assert_eq!(uses, vec![vec![1, 0], vec![1], vec![0]]);
+        assert_eq!(out[1].group.site, at);
+        let flags = (out[0].dissolved, out[0].row.clone(), out[0].rep);
+        assert_eq!(flags, (true, None, None));
+    }
+
+    /// C1: a site group's `anyway` is the union of its dissolved groups'
+    /// cases in table order (A–E), not in group order; its names sorted
+    /// and deduped. `.base` holds the top `TAG` (case C) and b's `TAG`
+    /// (case A: b also reads it as `reg/db`).
+    #[tokio::test]
+    async fn step4a_keys_in_table_order() {
+        let (files, p) = shared_base(false);
+        let (d, out) = step4a_of(p, &files, on(&[A, C])).await;
+        assert_eq!(
+            (d.groups[0].cases.clone(), d.groups[1].cases.clone()),
+            (vec![Some(C)], vec![Some(A)])
+        );
+        assert_eq!(out.len(), 4, "two step-4 groups, two sites");
+        assert_eq!(
+            (out[2].group.uses.clone(), out[2].anyway.clone()),
+            (vec![0, 1], vec![A, C])
+        );
+        assert_eq!(
+            (out[3].group.uses.clone(), out[3].anyway.clone()),
+            (vec![2], vec![A])
+        );
+        assert_eq!(out[2].names, vec!["TAG".to_string()]);
+    }
+
+    /// C1, C3, C7: a resolved site group has its rep, its literal decision
+    /// (update off), its comment tag, no cases and no definition.
+    #[tokio::test]
+    async fn step4a_site_group_carries_tag_and_decision() {
+        let (files, p) = s25();
+        let (_, out) = step4a_of(p, &files, on(&[A, C])).await;
+        assert_eq!(out.len(), 3);
+        let gp = &out[1];
+        assert_eq!(
+            (gp.rep, gp.row.clone(), gp.tag.as_deref()),
+            (Some(0), None, Some("1.0"))
+        );
+        let decision = gp.decision.as_ref().expect("site group decision");
+        assert_eq!(
+            (decision.style, decision.update.enabled),
+            (Style::Digest, false)
+        );
+        assert_eq!(
+            (gp.cases.clone(), gp.anyway.clone()),
+            (Vec::new(), vec![A, C])
+        );
+        assert_eq!(
+            (gp.group.def, gp.names.clone()),
+            (None, vec!["TAG".to_string()])
+        );
+        let dissolved = &out[0];
+        assert_eq!((&dissolved.decision, &dissolved.tag), (&None, &None));
+    }
+
+    /// Guard (opt-in): with every key off `step4a` returns the step-4
+    /// groups unchanged.
+    #[tokio::test]
+    async fn step4a_off_returns_groups_unchanged() {
+        for (files, p) in [s25(), s55(), shared_base(false), shared_base(true)] {
+            let (d, out) = step4a_of(p, &files, OFF).await;
+            assert_eq!(format!("{out:?}"), format!("{:?}", d.groups));
+        }
     }
 }
