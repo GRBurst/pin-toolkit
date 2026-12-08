@@ -97,7 +97,7 @@ fn internal(text: &str) -> Skip {
 pub(crate) fn guard(_m: &mut Merged, _project: &Project<impl Sized>, _groups: &[GroupPlan]) {}
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::edit::apply;
     use crate::files::MemFiles;
@@ -106,10 +106,16 @@ mod tests {
     use crate::run::pass::fake::{FakeTarget, Model, fake_digest, pin_plan, var};
     use crate::share::Group;
 
-    /// Use `use_token` of `ci.yml` reading `defs` (`(name, token)`, each a
-    /// whole literal) by `$NAME` or `${NAME}`, its other bytes literal at
-    /// the use (`index` of its use is 0; its comment is allowed).
-    fn model(files: &MemFiles, defs: &[(&str, &str)], use_token: &str) -> Project<FakeTarget> {
+    /// One use per token of `ci.yml` (use `k` at `tokens[k]`'s first
+    /// occurrence) reading `defs` (`(name, token)`, each a whole literal)
+    /// by `$NAME` or `${NAME}`, its other bytes literal at the use; every
+    /// use site may hold a comment (the fake refuses one on a line with `{`
+    /// or `[`, which `${NAME}` and S55's flow sequence have).
+    pub(in crate::run::pass) fn uses_model(
+        files: &MemFiles,
+        defs: &[(&str, &str)],
+        tokens: &[&str],
+    ) -> Project<FakeTarget> {
         let mut m = Model::over(files);
         let defs: Vec<(&str, Part, crate::origin::DefId)> = (defs.iter())
             .map(|&(name, token)| {
@@ -118,51 +124,67 @@ mod tests {
                 (name, lit, m.def(name, at, "global"))
             })
             .collect();
-        // The fake refuses comments on a line with `{`; `${NAME}` is not
-        // a flow mapping.
-        let at = Site {
-            comment_ok: true,
-            ..m.site("ci.yml", use_token)
-        };
-        let value = m.value(&at);
-        let lit = |range: std::ops::Range<usize>| Part::Literal {
-            at: at.clone(),
-            range: range.clone(),
-            text: value[range].to_string(),
-        };
         let name = regex::Regex::new(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?").unwrap();
-        let (mut parts, mut rest) = (Vec::new(), 0);
-        for c in name.captures_iter(&value) {
-            let whole = c.get(0).unwrap();
-            if whole.start() > rest {
-                parts.push(lit(rest..whole.start()));
+        for token in tokens {
+            let at = Site {
+                comment_ok: true,
+                ..m.site("ci.yml", token)
+            };
+            let value = m.value(&at);
+            let lit = |range: std::ops::Range<usize>| Part::Literal {
+                at: at.clone(),
+                range: range.clone(),
+                text: value[range].to_string(),
+            };
+            let (mut parts, mut rest) = (Vec::new(), 0);
+            for c in name.captures_iter(&value) {
+                let whole = c.get(0).unwrap();
+                if whole.start() > rest {
+                    parts.push(lit(rest..whole.start()));
+                }
+                let (_, l, d) = defs.iter().find(|(n, ..)| *n == &c[1]).unwrap();
+                parts.push(var(*d, vec![l.clone()]));
+                rest = whole.end();
             }
-            let (_, l, d) = defs.iter().find(|(n, ..)| *n == &c[1]).unwrap();
-            parts.push(var(*d, vec![l.clone()]));
-            rest = whole.end();
+            if rest < value.len() {
+                parts.push(lit(rest..value.len()));
+            }
+            m.use_ok("image", at.clone(), "job", parts);
         }
-        if rest < value.len() {
-            parts.push(lit(rest..value.len()));
-        }
-        m.use_ok("image", at.clone(), "job", parts);
         m.build()
     }
 
-    /// The site group of every use of `p` (one site), tagged `tag`.
-    fn site_group(p: &Project<FakeTarget>, tag: Option<&str>) -> GroupPlan {
+    /// [`uses_model`] of one use.
+    fn model(files: &MemFiles, defs: &[(&str, &str)], token: &str) -> Project<FakeTarget> {
+        uses_model(files, defs, &[token])
+    }
+
+    /// The site group of use `k` of `p` alone, tagged `tag`.
+    pub(in crate::run::pass) fn site_group_at(
+        p: &Project<FakeTarget>,
+        k: usize,
+        tag: Option<&str>,
+    ) -> GroupPlan {
         let group = Group {
-            site: p.uses[0].at.clone(),
+            site: p.uses[k].at.clone(),
             def: None,
             class: Class::Literal,
-            uses: (0..p.uses.len()).collect(),
+            uses: vec![k],
             mark: None,
         };
         GroupPlan {
-            rep: Some(0),
+            rep: Some(k),
             anyway: vec![AnywayCase::DifferentArtifacts],
             tag: tag.map(str::to_string),
             ..GroupPlan::new(group)
         }
+    }
+
+    /// The site group of every use of `p` (one site), tagged `tag`.
+    fn site_group(p: &Project<FakeTarget>, tag: Option<&str>) -> GroupPlan {
+        let mut gp = site_group_at(p, 0, tag);
+        gp.group.uses = (0..p.uses.len()).collect();
+        gp
     }
 
     /// The composed text of the site group's representative.

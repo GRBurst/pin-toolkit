@@ -16,7 +16,8 @@ use super::{GroupPlan, Routed, site_edit};
 /// Step 6 (D398; §F.12): one `Routed` per resolved group; `plans` holds
 /// `(group index, the representative's plan)`. A plan that writes is
 /// routed through every use of its group, its comment written at the
-/// edit site; a refusal sets the row and plan and keeps no splice.
+/// edit site; a refusal sets the row and plan and keeps no splice. The
+/// comments of one line are settled last ([`per_line`]).
 pub(crate) fn edits<T>(
     project: &Project<T>,
     groups: &[GroupPlan],
@@ -28,29 +29,90 @@ pub(crate) fn edits<T>(
         let gp = &groups[group];
         let routed = match gp.anyway.is_empty() {
             true => route(project, gp, &plan, files, &mut lines),
-            // A site group (C1, C3): an `Error` refusal is internal.
-            false => site_edit::route(project, gp, &plan, files).map_err(|s| match s.class {
-                ReasonClass::Error => Refusal::Internal(s),
-                _ => Refusal::Skip(s),
-            }),
+            // A site group (C1, C3): the pin, then the comment; an `Error`
+            // refusal is internal.
+            false => (site_edit::route(project, gp, &plan, files))
+                .map(|s| {
+                    let c = s.get(1).map(|(_, c)| c.clone());
+                    (s, c)
+                })
+                .map_err(|s| match s.class {
+                    ReasonClass::Error => Refusal::Internal(s),
+                    _ => Refusal::Skip(s),
+                }),
         };
-        let splices = match routed {
-            Ok(splices) => splices,
-            Err(why) => return refused(group, why),
+        let (splices, comment) = match routed {
+            Ok(routed) => routed,
+            Err(why) => return (refused(group, why), None),
         };
         debug_assert!(
             (splices.iter()).all(|(f, _)| files.file(*f).is_some_and(|f| f.in_run)),
             "a resolved group edits a context file"
         );
         let row = None;
-        Routed {
+        let r = Routed {
             group,
             plan,
             splices,
             row,
-        }
+        };
+        (r, comment)
     };
-    plans.into_iter().map(one).collect()
+    let mut out: Vec<(Routed, Option<Splice>)> = plans.into_iter().map(one).collect();
+    per_line(groups, &mut out);
+    out.into_iter().map(|(r, _)| r).collect()
+}
+
+/// A routed group with the comment splice it writes, if any.
+type Commented = (Routed, Option<Splice>);
+
+/// A group's splices with the comment splice among them, if any.
+type Written = (Vec<(FileId, Splice)>, Option<Splice>);
+
+/// The comments of one line (D418; S55 H1, §L L13), keyed by the edit
+/// site's line: the site groups of a line write one `  # <tag>` when their
+/// tags are equal (the first holds it), else each is refused, as is every
+/// site group on a line another group comments too; equal replacements of
+/// one recorded comment collapse to one, different ones are each refused.
+/// Never `coalesce_comments`' `# a, b`: a recorded tag stays one word.
+fn per_line(groups: &[GroupPlan], out: &mut [Commented]) {
+    let mut lines: BTreeMap<(FileId, usize), Vec<usize>> = BTreeMap::new();
+    for (k, (r, c)) in out.iter().enumerate() {
+        let site = &groups[r.group].group.site;
+        if c.is_some() {
+            lines.entry((site.file, site.line)).or_default().push(k);
+        }
+    }
+    for members in lines.into_values() {
+        let is_site = |k: &usize| !groups[out[*k].0.group].anyway.is_empty();
+        let (sites, others): (Vec<usize>, Vec<usize>) = members.into_iter().partition(is_site);
+        let refuse = !others.is_empty() || !same(out, &sites);
+        settle(out, &sites, refuse);
+        let replaces = |k: &usize| out[*k].1.as_ref().is_some_and(|c| c.start < c.end);
+        let replaces: Vec<usize> = others.into_iter().filter(replaces).collect();
+        settle(out, &replaces, !same(out, &replaces));
+    }
+}
+
+fn same(out: &[Commented], members: &[usize]) -> bool {
+    members.windows(2).all(|w| out[w[0]].1 == out[w[1]].1)
+}
+
+/// `members` write one comment: each is refused when `refuse`, else the
+/// first keeps it and the others drop theirs.
+fn settle(out: &mut [Commented], members: &[usize], refuse: bool) {
+    for (n, &k) in members.iter().enumerate() {
+        let (r, c) = &mut out[k];
+        if refuse {
+            *r = refused(r.group, Refusal::Skip(no_place()));
+        } else if n > 0 {
+            r.splices.retain(|(_, s)| Some(s) != c.as_ref());
+        }
+    }
+}
+
+fn no_place() -> Skip {
+    Skip::new(ReasonClass::Policy, site_edit::NO_COMMENT)
 }
 
 fn refused(group: usize, why: Refusal) -> Routed {
@@ -78,17 +140,18 @@ fn internal(text: &str) -> Refusal {
 }
 
 /// The splices of `plan` for group `g`: the same for every use, else
-/// `internal: uses route differently` (V §5.4 step 6).
+/// `internal: uses route differently` (V §5.4 step 6); with the comment
+/// splice among them.
 fn route<T>(
     project: &Project<T>,
     g: &GroupPlan,
     plan: &Plan,
     files: &dyn ProjectFiles,
     lines: &mut BTreeMap<FileId, LineIndex>,
-) -> Result<Vec<(FileId, Splice)>, Refusal> {
+) -> Result<Written, Refusal> {
     let writes = matches!(plan.status, Status::Pinned | Status::Updated);
     if !writes || plan.edits.is_empty() && plan.comment.is_none() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
     let site = &g.group.site;
     let text = text_of(files, site.file);
@@ -106,7 +169,7 @@ fn route<T>(
             Some(_) => return Err(internal("uses route differently")),
         }
     }
-    let mut splices = first.unwrap_or_default();
+    let (mut splices, mut written) = (first.unwrap_or_default(), None);
     if let Some(t) = &plan.comment {
         let recorded = recorded(project, g, &plan.edits);
         let lines = text.map(|text| {
@@ -117,10 +180,10 @@ fn route<T>(
                     .or_insert_with(|| LineIndex::new(text)),
             )
         });
-        let c = comment(site, lines, t, recorded)?;
-        splices.extend(c.map(|c| (site.file, c)));
+        written = comment(site, lines, t, recorded)?;
+        splices.extend(written.clone().map(|c| (site.file, c)));
     }
-    Ok(splices)
+    Ok((splices, written))
 }
 
 /// Whether the comment after the version part is the tag `edits` re-pin
@@ -162,7 +225,7 @@ fn comment(
     recorded: bool,
 ) -> Result<Option<Splice>, Refusal> {
     let (line, end) = (site.line, site.span.end);
-    let no_place = || Refusal::Skip(Skip::new(ReasonClass::Policy, "no safe place for comment"));
+    let no_place = || Refusal::Skip(no_place());
     let (text, lines) = text.filter(|_| site.comment_ok).ok_or_else(no_place)?;
     match version_comment(text, lines, line, end) {
         Some(r) if recorded && text[r.clone()] == *t => Ok(None),
@@ -222,6 +285,7 @@ mod tests {
     use crate::origin::{FileId, Part, TextEdit};
     use crate::report::{ReasonClass, Skip, Status};
     use crate::run::pass::fake::{FakeTarget, Model, fake_digest, pin_plan, var};
+    use crate::run::pass::site_edit::tests::{site_group_at, uses_model};
     use crate::share::{self, Seen};
 
     /// The groups of `p` as step 5 leaves them: every group resolved by its
@@ -660,5 +724,138 @@ mod tests {
         assert_eq!(r.row, None);
         let want = format!("a:\n  component: gitlab.example.com/g/p/c@{SHA_NEW}  # 1.3.0\n");
         assert_eq!(written(&files, &r), want);
+    }
+
+    const S55: &str = "variables:\n  SVC_VERSION: \"2.4.1\"\na:\n  services: [reg.example.com/api:$SVC_VERSION, reg.example.com/worker:$SVC_VERSION]\n";
+    const API: &str = "reg.example.com/api:$SVC_VERSION";
+    const WORKER: &str = "reg.example.com/worker:$SVC_VERSION";
+
+    /// One site group per use of `p` (`tags[k]` for use `k`), routed with
+    /// the default plans.
+    fn route_sites(p: &Project<FakeTarget>, files: &MemFiles, tags: &[&str]) -> Vec<Routed> {
+        let at = |(k, t): (usize, &&str)| site_group_at(p, k, Some(t));
+        let groups: Vec<GroupPlan> = tags.iter().enumerate().map(at).collect();
+        let text = |k: usize| p.uses[k].value.as_ref().unwrap().text();
+        let plans = (0..tags.len()).map(|k| (k, pin_plan(&text(k)))).collect();
+        edits(p, &groups, plans, files)
+    }
+
+    /// `ci.yml` with every routed splice applied.
+    fn written_all(files: &MemFiles, routed: &[Routed]) -> String {
+        let text = files.get("ci.yml").unwrap().text.as_deref().unwrap();
+        let splices: Vec<Splice> = (routed.iter())
+            .flat_map(|r| r.splices.iter().map(|(_, s)| s.clone()))
+            .collect();
+        apply(text, &splices)
+    }
+
+    fn assert_no_place(r: &Routed) {
+        assert_refused(r, ReasonClass::Policy, "no safe place for comment");
+        assert_eq!(r.plan.status, Status::Skipped);
+    }
+
+    /// S55 (H1): two site groups on one flow line with equal tags write one
+    /// `  # 2.4.1`, held by the first.
+    #[test]
+    fn site_comments_coalesce_equal_tags() {
+        let files = MemFiles::new().run("ci.yml", S55);
+        let p = uses_model(&files, &[("SVC_VERSION", "\"2.4.1\"")], &[API, WORKER]);
+        let r = route_sites(&p, &files, &["2.4.1", "2.4.1"]);
+        assert!(r.iter().all(|r| r.row.is_none()), "{r:?}");
+        let pin = |t: &str| format!("{t}@{}", fake_digest(&t.replace("$SVC_VERSION", "2.4.1")));
+        let want = (S55.replace(API, &pin(API)))
+            .replace(WORKER, &pin(WORKER))
+            .replace("]\n", "]  # 2.4.1\n");
+        assert_eq!(written_all(&files, &r), want);
+        assert_eq!((r[0].splices.len(), r[1].splices.len()), (2, 1));
+    }
+
+    const AB: &str = "variables:\n  A: \"2.4.1\"\n  B: \"3.0.0\"\na:\n  services: [reg.example.com/api:$A, reg.example.com/worker:$B]\n";
+
+    /// S55 variant: different tags on one line: each site group refused,
+    /// its pin dropped (never `# 2.4.1, 3.0.0`).
+    #[test]
+    fn site_comments_different_tags_refused() {
+        let files = MemFiles::new().run("ci.yml", AB);
+        let defs = [("A", "\"2.4.1\""), ("B", "\"3.0.0\"")];
+        let p = uses_model(
+            &files,
+            &defs,
+            &["reg.example.com/api:$A", "reg.example.com/worker:$B"],
+        );
+        let r = route_sites(&p, &files, &["2.4.1", "3.0.0"]);
+        r.iter().for_each(assert_no_place);
+    }
+
+    /// A site-group comment on a line that also gets another group's
+    /// comment: the site group is refused, the other kept.
+    #[test]
+    fn site_comment_beside_component_comment_refused() {
+        let component = "gitlab.example.com/g/p/c@1.2.0";
+        let text = format!(
+            "variables:\n  TAG: \"2.4.1\"\na:\n  services: [reg.example.com/app:$TAG, {component}]\n"
+        );
+        let files = MemFiles::new().run("ci.yml", &text);
+        let defs = [("TAG", "\"2.4.1\"")];
+        let p = uses_model(&files, &defs, &["reg.example.com/app:$TAG", component]);
+        let other = share::Group {
+            site: p.uses[1].at.clone(),
+            def: None,
+            class: crate::origin::Class::Literal,
+            uses: vec![1],
+            mark: None,
+        };
+        let other = GroupPlan {
+            rep: Some(1),
+            ..GroupPlan::new(other)
+        };
+        let groups = vec![site_group_at(&p, 0, Some("2.4.1")), other];
+        let plans = vec![
+            (0, pin_plan("reg.example.com/app:2.4.1")),
+            (1, sha_plan(Status::Pinned, 25..30, SHA, Some("1.2.0"))),
+        ];
+        let r = edits(&p, &groups, plans, &files);
+        assert_no_place(&r[0]);
+        assert_eq!((r[1].row.as_ref(), r[1].splices.len()), (None, 2), "{r:?}");
+    }
+
+    /// The flow line of S62's later run: `api` and `worker` hold anyway
+    /// pins recording `2.4.1` in the line's one comment; `V` is `2.5.0`.
+    fn flow_repins(comments: [&str; 2]) -> (MemFiles, Vec<Routed>) {
+        let (api, worker) = (
+            format!("reg.example.com/api:$V@{OLD}"),
+            format!("reg.example.com/worker:$V@{OLD}"),
+        );
+        let text =
+            format!("variables:\n  V: \"2.5.0\"\na:\n  services: [{api}, {worker}]  # 2.4.1\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let p = uses_model(&files, &[("V", "\"2.5.0\"")], &[&api, &worker]);
+        let groups = groups_of(&p);
+        let plans = vec![
+            (0, sha_plan(Status::Pinned, 26..97, NEW, Some(comments[0]))),
+            (1, sha_plan(Status::Pinned, 29..100, NEW, Some(comments[1]))),
+        ];
+        let r = edits(&p, &groups, plans, &files);
+        (files, r)
+    }
+
+    /// Two re-pins replacing one comment with the same tag: one splice.
+    #[test]
+    fn repin_comments_equal_collapse() {
+        let (files, r) = flow_repins(["2.5.0", "2.5.0"]);
+        assert!(r.iter().all(|r| r.row.is_none()), "{r:?}");
+        let n: usize = r.iter().map(|r| r.splices.len()).sum();
+        assert_eq!(n, 3, "{r:?}");
+        let out = written_all(&files, &r);
+        assert!(out.ends_with(&format!("@{NEW}]  # 2.5.0\n")), "{out}");
+        assert_eq!(out.matches(NEW).count(), 2, "{out}");
+    }
+
+    /// §L L13 caveat: one line tag shared by tokens of different composed
+    /// tags: each re-pin refused.
+    #[test]
+    fn repin_comments_different_refused() {
+        let (_, r) = flow_repins(["2.5.0", "2.6.0"]);
+        r.iter().for_each(assert_no_place);
     }
 }
