@@ -92,6 +92,11 @@ pub enum PinTarget {
         comment_ok: bool,
         /// See [`PinTarget::shared_line`].
         shared_line: bool,
+        /// L1 (T35c): 0-based line of the first alias at another include
+        /// entry that reads this `ref` (its anchor or its entry's): that
+        /// entry's project would read this project's commit, so the row is
+        /// `skipped`.
+        alias_read: Option<usize>,
     },
     /// An `oci://` Helm chart word of a `helm install|upgrade|template|pull|
     /// fetch|show|inspect` command in a script item (C5, D86): `start..end`
@@ -283,6 +288,16 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
     let mut dests: Vec<(String, String)> = Vec::new();
     // include mappings by their collection id: (first `project`, first `ref`)
     let mut includes: BTreeMap<usize, (Option<&ScalarRef>, Option<&ScalarRef>)> = BTreeMap::new();
+    // L1 (T35c): each alias inside an include entry: (its anchor id, its
+    // entry's path, its 0-based line)
+    let entry_aliases: Vec<(usize, &[PathSeg], usize)> = (nodes.iter())
+        .filter_map(|n| match n {
+            Node::Alias { path, id, span, .. } => {
+                Some((*id, include_entry(path)?, lines.line_of(span.start)))
+            }
+            _ => None,
+        })
+        .collect();
     for node in &nodes {
         let Node::Scalar(s) = node else { continue };
         if s.span.is_empty() {
@@ -314,6 +329,14 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
         let (Some(project), Some(git_ref)) = (project, git_ref) else {
             continue;
         };
+        let (own, anchors) = (
+            include_entry(&git_ref.path),
+            [git_ref.anchor, git_ref.parent_anchor],
+        );
+        let alias_read = (entry_aliases.iter())
+            .filter(|(id, entry, _)| anchors.contains(&Some(*id)) && Some(*entry) != own)
+            .map(|(.., line)| *line)
+            .min();
         out.push(
             unsupported(text, git_ref, INCLUDE).unwrap_or_else(|| PinTarget::IncludeRef {
                 line: git_ref.line,
@@ -324,6 +347,7 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
                 flow: git_ref.in_flow,
                 comment_ok: comment_ok(git_ref.line),
                 shared_line: false,
+                alias_read,
             }),
         );
     }
@@ -448,6 +472,15 @@ pub(crate) fn is_include_mapping(p: &[PathSeg]) -> bool {
         [PathSeg::Key(k)] | [PathSeg::Key(k), PathSeg::Index(_)] => k == "include",
         _ => false,
     }
+}
+
+/// The include entry `p` lies in (its path: `include` itself, or
+/// `include[n]`), if any.
+fn include_entry(p: &[PathSeg]) -> Option<&[PathSeg]> {
+    (1..=p.len().min(2))
+        .rev()
+        .map(|n| &p[..n])
+        .find(|m| is_include_mapping(m))
 }
 
 /// Exactly the root key `component`.
@@ -701,6 +734,42 @@ mod tests {
                 assert!(*flow);
             }
             other => panic!("expected IncludeRef, got {other:?}"),
+        }
+    }
+
+    /// L1 (T35c): an alias at another include entry that reads a `ref`'s
+    /// anchor, or its entry's, marks the ref (first alias line); an alias
+    /// outside `include:` or none does not.
+    #[test]
+    fn include_ref_alias_read_by_another_entry() {
+        let e = |p: &str, r: &str| format!("  - project: {p}\n    ref: {r}\n    file: /x.yml\n");
+        let rows: [(String, Option<usize>); 6] = [
+            (format!("include:\n{}{}", e("a/b", "&t v1"), e("c/d", "*t")), Some(5)),
+            (
+                "include:\n  - &e\n    project: a/b\n    ref: v1\n  - <<: *e\n    project: c/d\n"
+                    .into(),
+                Some(4),
+            ),
+            (
+                "include: [{project: a/b, ref: &t v1}, {project: c/d, ref: *t}, {project: e/f, ref: *t}]\n".into(),
+                Some(0),
+            ),
+            (format!("include:\n{}x:\n  variables:\n    R: *t\n", e("a/b", "&t v1")), None),
+            (format!("include:\n{}{}", e("a/b", "&t v1"), e("c/d", "v2")), None),
+            (format!("include:\n{}", e("a/b", "v1")), None),
+        ];
+        for (text, want) in rows {
+            let got: Vec<_> = (discover(&text).unwrap().into_iter())
+                .filter_map(|t| match t {
+                    PinTarget::IncludeRef {
+                        line: 2 | 3 | 0,
+                        alias_read,
+                        ..
+                    } => Some(alias_read),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(got.first().copied().flatten(), want, "{text}");
         }
     }
 

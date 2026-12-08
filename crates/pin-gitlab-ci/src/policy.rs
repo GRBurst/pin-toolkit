@@ -546,6 +546,19 @@ pub(crate) async fn resolve_include(
     if d.style == Style::Off {
         return f.skipped(Skip::new(ReasonClass::Off, off_reason(&d)));
     }
+    // L1 (T35c): another entry's project reads this `ref` through an alias.
+    if let PinTarget::IncludeRef {
+        alias_read: Some(l),
+        ..
+    } = t
+    {
+        let why = format!(
+            "the reference is also read through an alias at {}:{}",
+            src.display,
+            l + 1
+        );
+        return f.skipped(Skip::new(ReasonClass::Policy, why));
+    }
     let Some(cur) = current(src, t, t.value()) else {
         return with(f, Done::Ok, None);
     };

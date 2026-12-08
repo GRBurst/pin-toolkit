@@ -1027,6 +1027,34 @@ fn adv_include_ref_alias_reader_of_computed_project() {
     ran.row(".gitlab-ci.yml:3", &format!("gitlab-ci:include  {why}"));
 }
 
+/// L1 (T35c, security review 2b): two literal include entries share one `ref:`
+/// through an anchor, read by an alias at the other entry, either at its `ref`
+/// or through a merge of the whole entry. `grp`'s commit at the anchor would
+/// be read by `platform`: the anchored `ref` is skipped per file
+/// (`--no-variables`) and in the pass, and nothing is written at it.
+#[test]
+fn adv_include_ref_anchor_read_by_another_literal_entry() {
+    let by_ref = "include:\n  - project: grp/ci-templates\n    ref: &tpl v3.1.0\n    file: /build.yml\n  - project: platform/ci-templates\n    ref: *tpl\n    file: /deploy.yml\n";
+    let by_merge = "include:\n  - &e\n    project: grp/ci-templates\n    ref: v3.1.0\n    file: /build.yml\n  - <<: *e\n    project: platform/ci-templates\n    file: /deploy.yml\n";
+    let grp = common::fake_hex("grp%2Fci-templates@v3.1.0", 40);
+    for (text, site, alias) in [(by_ref, 3, 6), (by_merge, 4, 6)] {
+        for args in [GL, &["--no-variables", "gitlab-ci"]] {
+            let ran = run_shape_gitlab(&[(CI, text)], args);
+            let out = format!("{args:?}\n{}\n{}", ran.out.stdout, ran.out.stderr);
+            assert!(!ran.after[CI].contains(&grp), "{out}");
+            let at = |t: &str| t.lines().nth(site - 1).unwrap().to_string();
+            assert_eq!(at(&ran.after[CI]), at(text), "{out}");
+            let why = format!(
+                "skipped (the reference is also read through an alias at .gitlab-ci.yml:{alias})"
+            );
+            ran.row(
+                &format!(".gitlab-ci.yml:{site}"),
+                &format!("gitlab-ci:include  {why}"),
+            );
+        }
+    }
+}
+
 /// H1 (T35a, security review 2b P1R): the literal `platform` entry anchors its
 /// `ref:` and the `$` entry reads it through an alias. The `$` entry's use
 /// sits at the anchor's site, yet it must not take `platform`'s per-file
@@ -1038,15 +1066,11 @@ fn adv_include_ref_alias_use_claims_literal_entry() {
     );
     let ran = run_shape_gitlab(&[(CI, &text)], GL);
     let group = common::fake_hex("Group%2Fci-templates@v3.1.0", 40);
-    let platform = common::fake_hex("platform%2Fci-templates@v3.1.0", 40);
     let out = format!("{}\n{}", ran.out.stdout, ran.out.stderr);
     assert!(!ran.after[CI].contains(&group), "{out}");
+    // L1 (T35c): `platform`'s commit is not written either (the alias reads it).
     let line = ran.after[CI].lines().nth(2).unwrap().to_string();
-    let kept = [
-        "    ref: &tpl v3.1.0",
-        &format!("    ref: &tpl {platform}  # v3.1.0"),
-    ];
-    assert!(kept.contains(&line.as_str()), "{line:?}\n{out}");
+    assert_eq!(line, "    ref: &tpl v3.1.0", "{out}");
     let why = "skipped (no editable position: the value comes from an anchor or !reference)";
     let row = format!(".gitlab-ci.yml:3  gitlab-ci:include  {why}");
     assert!(ran.out.stdout.lines().any(|l| l.starts_with(&row)), "{out}");

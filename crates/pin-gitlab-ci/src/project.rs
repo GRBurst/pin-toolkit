@@ -491,6 +491,7 @@ mod tests {
             flow: false,
             comment_ok: true,
             shared_line: false,
+            alias_read: None,
         };
         use_of(t, INCLUDE, &[project, reference])
     }
@@ -556,6 +557,7 @@ mod tests {
             flow: false,
             comment_ok: true,
             shared_line: false,
+            alias_read: None,
         };
         let u = use_of(t, INCLUDE, &["group/proj", "v1", "x"]);
         let got = parse_of(&u, &env());
