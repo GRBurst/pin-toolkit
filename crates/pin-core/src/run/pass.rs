@@ -196,7 +196,6 @@ fn group_finding(plan: &Plan, edits: Vec<Splice>) -> Finding {
 /// The one source of the exceeded texts (T26 F5, T30 M2; wording §L.1c
 /// Q1). Rows of an exceeded first model: `skipped (<this>)` (B.T5b); of an
 /// exceeded post-check model: `unresolved (internal: <this>)` (B.T10).
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d2b.T5b
 pub(crate) fn exceeded_reason(c: Exceeded) -> &'static str {
     match c {
         Exceeded::Budget => "the project model exceeds its limit (raise limits.project-units)",
