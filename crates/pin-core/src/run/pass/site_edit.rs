@@ -193,7 +193,7 @@ fn own_splice<T>(
             && on_line(project, site, s.start)
             && (files.file(f).and_then(|x| x.text.as_deref().ok()))
                 .and_then(|t| t.get(site.span.end..s.start))
-                .is_some_and(|gap| !gap.contains('\n'))
+                .is_some_and(|gap| !gap.contains(['\n', '\r']))
     };
     f == site.file && s.start == s.end && (pin() || comment())
 }
@@ -782,6 +782,24 @@ pub(super) mod tests {
         let ok = writes(0, vec![pin.clone(), comment(end_of(text, token))]);
         assert_eq!(guarded(&files, &p, &gp, vec![ok.clone()]), vec![ok]);
         let bad = writes(0, vec![pin, comment(end_of(text, "[x]"))]);
+        assert_changed(&guarded(&files, &p, &gp, vec![bad])[0]);
+    }
+
+    /// T26i: `\r` alone is a line break as well (`line_end`, `after_token`):
+    /// a comment on the next line of a CR-only file is refused.
+    #[test]
+    fn anyway_guard_refuses_comment_after_cr() {
+        let text =
+            "variables:\r  TAG: 2.4.1\ra:\r  image: reg.example.com/app:$TAG\r  script: [x]\r";
+        let token = "reg.example.com/app:$TAG";
+        let files = MemFiles::new().run("ci.yml", text);
+        let p = uses_model(&files, &[("TAG", "2.4.1")], &[token]);
+        let gp = [site_group_at(&p, 0, Some("2.4.1"))];
+        let pin = pin_at(end_of(text, token));
+        let bad = writes(
+            0,
+            vec![pin, Splice::insert(end_of(text, "[x]"), "  # 2.4.1")],
+        );
         assert_changed(&guarded(&files, &p, &gp, vec![bad])[0]);
     }
 
