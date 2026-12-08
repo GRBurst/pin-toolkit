@@ -492,3 +492,134 @@ fn fam_alias_e3_recorded_repin() {
     }
     fails.done();
 }
+
+// ------------------------------------------------------- F2 !reference
+
+/// F2 (a): `.tpl: {image: reg/app:$TAG}` extended by job a (top `TAG`,
+/// case B by its script); job b (`TAG: "2.0"`) reads the same scalar with
+/// `!reference [.tpl, image]` in its script.
+const F2A: &str = "variables:\n  TAG: \"1.0\"\n.tpl:\n  image: reg.example.com/app:$TAG\na:\n  extends: .tpl\n  script: [echo $TAG]\nb:\n  variables:\n    TAG: \"2.0\"\n  script:\n    - !reference [.tpl, image]\n";
+/// F2 (b): as (a), job b reading it through `IMG: !reference [.tpl,
+/// image]` pulled by its script.
+const F2B: &str = "variables:\n  TAG: \"1.0\"\n.tpl:\n  image: reg.example.com/app:$TAG\na:\n  extends: .tpl\n  script: [echo $TAG]\nb:\n  variables:\n    TAG: \"2.0\"\n    IMG: !reference [.tpl, image]\n  script: [docker pull $IMG]\n";
+/// F2 (c): `variables: !reference [.vars, variables]` reads the
+/// definition `TAG` into job a, whose image and service share it (case
+/// different-artifacts).
+const F2C: &str = ".vars:\n  variables:\n    TAG: \"1.0\"\na:\n  variables: !reference [.vars, variables]\n  image: reg.example.com/app:$TAG\n  services: [reg.example.com/db:$TAG]\n";
+
+/// The E1/E2 shapes of F2 with each mode's expectation.
+fn f2_cells(mode: &str) -> Vec<(&'static str, &'static str, Expect)> {
+    let (a10, a20, db10) = (img("app", "1.0"), img("app", "2.0"), img("db", "1.0"));
+    let also = |line: usize| {
+        format!(
+            ".gitlab-ci.yml:4 image skipped (the reference is also read through !reference at .gitlab-ci.yml:{line})"
+        )
+    };
+    let both = || vec![(CI, 4, vec![a10.clone(), a20.clone()])];
+    let c_readers = vec![(CI, 6, vec![a10.clone()]), (CI, 7, vec![db10.clone()])];
+    let c = match mode == "default" {
+        true => Expect {
+            rows: vec![
+                ".gitlab-ci.yml:6 image pinned anyway different-artifacts".to_string(),
+                ".gitlab-ci.yml:7 service pinned anyway different-artifacts".to_string(),
+            ],
+            edits: vec![
+                edit(
+                    CI,
+                    "  image: reg.example.com/app:$TAG\n",
+                    &format!(
+                        "  image: reg.example.com/app:$TAG@{}  # 1.0\n",
+                        dg("app", "1.0")
+                    ),
+                ),
+                edit(
+                    CI,
+                    "  services: [reg.example.com/db:$TAG]\n",
+                    &format!(
+                        "  services: [reg.example.com/db:$TAG@{}]  # 1.0\n",
+                        dg("db", "1.0")
+                    ),
+                ),
+            ],
+            readers: c_readers,
+        },
+        false => rows_only(
+            &[".gitlab-ci.yml:3 image skipped (pinning off by --no-variables)"],
+            c_readers,
+        ),
+    };
+    vec![
+        ("a", F2A, rows_only(&[&also(12)], both())),
+        ("b", F2B, rows_only(&[&also(11)], both())),
+        ("c", F2C, c),
+    ]
+}
+
+/// T35, §G.2 F2 × E1 (site pin), both modes, every A–C key on. (a), (b):
+/// PI `also_read` (D385) fails the `.tpl` use read through `!reference`,
+/// so T8 forms no site: nothing written, the PI row in both modes. (c)
+/// `variables: !reference [.vars, variables]` only supplies the
+/// definition: the image and service of job a are pinned at their sites
+/// (different-artifacts), the definition's bytes unchanged.
+#[test]
+fn fam_reference_e1_site_pin() {
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for (shape, text, want) in f2_cells(mode) {
+            let r = run(&[(CI, text)], "", true, extra, &[]);
+            fails.cell(&format!("F2 ({shape})"), &r, mode, &want);
+        }
+    }
+    fails.done();
+}
+
+/// T35, §G.2 F2 × E2 (site comment): no comment on (a), (b); (c) one
+/// `  # 1.0` per pinned line.
+#[test]
+fn fam_reference_e2_site_comment() {
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for (shape, text, want) in f2_cells(mode) {
+            let r = run(&[(CI, text)], "", true, extra, &[]);
+            let what = format!("F2 ({shape}) {mode}");
+            let want_comments = match (shape, mode) {
+                ("c", "default") => comment_map(&[(CI, &[(6, "  # 1.0"), (7, "  # 1.0")])]),
+                _ => BTreeMap::new(),
+            };
+            fails.eq(&format!("{what} comments"), comments(&r), want_comments, &r);
+            fails.eq(&format!("{what} rows"), r.rows(), want.rows, &r);
+        }
+    }
+    fails.done();
+}
+
+/// F2 E3: (a) after a first run, `.tpl`'s image holding `app:1.0`'s
+/// digest with `  # 1.0`, the top `TAG` `a` and job b's `b`.
+fn f2a3(a: &str, b: &str) -> String {
+    F2A.replace("\"1.0\"", &format!("\"{a}\""))
+        .replace("\"2.0\"", &format!("\"{b}\""))
+        .replace(
+            "app:$TAG\n",
+            &format!("app:$TAG@{}  # 1.0\n", dg("app", "1.0")),
+        )
+}
+
+/// T35, §G.2 F2 × E3 (recorded-tag re-pin), both modes: whichever job
+/// holds the bumped `TAG`, the `.tpl` use still fails by `also_read`, so
+/// nothing is re-pinned (a re-pin for job a's tag would hand job b's
+/// `!reference` reader the wrong digest).
+#[test]
+fn fam_reference_e3_recorded_repin() {
+    let row = ".gitlab-ci.yml:4 image skipped (the reference is also read through !reference at .gitlab-ci.yml:12)";
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for (a, b) in [("2.0", "1.0"), ("1.0", "2.0")] {
+            let text = f2a3(a, b);
+            let r = run(&[(CI, &text)], "", true, extra, &[]);
+            let readers = vec![(CI, 4, vec![img("app", a), img("app", b)])];
+            let want = rows_only(&[row], readers);
+            fails.cell(&format!("F2 (a) {a}/{b}"), &r, mode, &want);
+        }
+    }
+    fails.done();
+}

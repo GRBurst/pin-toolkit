@@ -187,7 +187,7 @@ Every test here: every A–C key on (`ANYWAY_ALL`), both modes (default and `--n
 
 - [x] V1d3.T34: F1 aliases × E1, E2, E3. `fam_alias_e1_site_pin`, `fam_alias_e2_site_comment`, `fam_alias_e3_recorded_repin` (shapes §G.2 F1). Plants per §G.2 F1; lane control plant (no `[pin.resolve-anyway]` table) → every test of the lane red once. Size 0.
   files: crates/pin-toolkit/tests/variables_anyway_families.rs · verify: TT fam_alias_ && OPT0 · check: `grep -q 'fn fam_alias_e3_recorded_repin' crates/pin-toolkit/tests/variables_anyway_families.rs` · depends: Fork B
-- [ ] V1d3.T35: F2 `!reference` × E1, E2, E3. `fam_reference_e1_site_pin`, `fam_reference_e2_site_comment`, `fam_reference_e3_recorded_repin`. Plants per §G.2 F2. Size 0.
+- [x] V1d3.T35: F2 `!reference` × E1, E2, E3. `fam_reference_e1_site_pin`, `fam_reference_e2_site_comment`, `fam_reference_e3_recorded_repin`. Plants per §G.2 F2. Size 0.
   files: crates/pin-toolkit/tests/variables_anyway_families.rs · verify: TT fam_reference_ && OPT0 · check: `grep -q 'fn fam_reference_e1_site_pin' crates/pin-toolkit/tests/variables_anyway_families.rs` · depends: T34
 - [ ] V1d3.T36: F3 anchors on include entries × E1, E2, E3. `fam_include_anchor_e1_site_pin`, `fam_include_anchor_e2_site_comment`, `fam_include_anchor_e3_recorded_repin` (include bytes and include rows equal to the keys-off run). Plants per §G.2 F3. Lane X1 runs GATE. Size 0.
   files: crates/pin-toolkit/tests/variables_anyway_families.rs · verify: GATE && OPT0 · check: `grep -q 'fn fam_include_anchor_e2_site_comment' crates/pin-toolkit/tests/variables_anyway_families.rs` · depends: T35
