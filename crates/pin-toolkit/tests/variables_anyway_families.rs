@@ -285,6 +285,18 @@ impl Fails {
         }
     }
 
+    /// The §G.3 lane control: pinned at its use sites in default mode,
+    /// unchanged with `--no-variables`.
+    fn ctl(&mut self, what: &str, r: &Ran, mode: &str) {
+        let ctl = ctl_anyway();
+        let want = match mode {
+            "default" => ctl.pinned,
+            _ => ctl.file.1.to_string(),
+        };
+        let got = r.after[ctl.file.0].clone();
+        self.eq(&format!("{what} lane control"), got, want, r);
+    }
+
     fn done(self) {
         assert!(self.0.is_empty(), "{}", self.0.join("\n\n"));
     }
@@ -429,6 +441,7 @@ fn fam_alias_e2_site_comment() {
                 _ => BTreeMap::new(),
             };
             fails.eq(&format!("{what} comments"), comments(&r), want_comments, &r);
+            fails.ctl(&what, &r, mode);
             fails.eq(&format!("{what} rows"), r.rows(), want.rows, &r);
         }
     }
@@ -587,6 +600,7 @@ fn fam_reference_e2_site_comment() {
                 _ => BTreeMap::new(),
             };
             fails.eq(&format!("{what} comments"), comments(&r), want_comments, &r);
+            fails.ctl(&what, &r, mode);
             fails.eq(&format!("{what} rows"), r.rows(), want.rows, &r);
         }
     }
@@ -619,6 +633,244 @@ fn fam_reference_e3_recorded_repin() {
             let readers = vec![(CI, 4, vec![img("app", a), img("app", b)])];
             let want = rows_only(&[row], readers);
             fails.cell(&format!("F2 (a) {a}/{b}"), &r, mode, &want);
+        }
+    }
+    fails.done();
+}
+
+// ------------------------------------------- F3 anchors on include entries
+
+/// F3 (a), S-M1: the include's `ref: &r v1.0` read again as `REF: *r`.
+const F3A: &str = "include:\n  - project: g/p\n    ref: &r v1.0\n    file: a.yml\nvariables:\n  REF: *r\n  TAG: \"1.0\"\na:\n  image: reg.example.com/app:$TAG\n  services: [reg.example.com/db:$TAG]\n  script: [echo $REF]\n";
+/// F3 (b), final-review-2b H1: `<<: *e` of an anchored `$` include entry
+/// into a literal entry.
+const F3B: &str = "variables:\n  REF: v1.0\n  TAG: \"1.0\"\ninclude:\n  - &e {project: g/p, ref: $REF, file: a.yml}\n  - <<: *e\n    ref: v1.0\n    file: b.yml\na:\n  image: reg.example.com/app:$TAG\n  services: [reg.example.com/db:$TAG]\n";
+/// F3 (c), S-L1 (D424): a trigger include's `ref: !reference [include,
+/// ref]`.
+const F3C: &str = "include:\n  - project: g/p\n    ref: v1.0\n    file: /x.yml\nvariables:\n  TAG: \"1.0\"\na:\n  image: reg.example.com/app:$TAG\n  services: [reg.example.com/db:$TAG]\nchild:\n  trigger:\n    include:\n      - project: g/q\n        ref: !reference [include, ref]\n        file: /child.yml\n";
+/// F3 (d): `ref: $REF` with `REF: v1.0` also read by a script.
+const F3D: &str = "include:\n  - project: g/p\n    ref: $REF\n    file: a.yml\nvariables:\n  REF: v1.0\n  TAG: \"1.0\"\na:\n  image: reg.example.com/app:$TAG\n  services: [reg.example.com/db:$TAG]\n  script: [echo $REF]\n";
+
+/// The commit id the GitLab fake serves for `<project>@<tag>`.
+fn sha(project: &str, tag: &str) -> String {
+    common::fake_hex(&format!("{}@{tag}", project.replace('/', "%2F")), 40)
+}
+
+/// F3 (e): a flow include holding `g/p@v1.0`'s commit with `  # v1.0`.
+fn f3e() -> String {
+    format!(
+        "include: [{{project: g/p, ref: {}, file: a.yml}}]  # v1.0\nvariables:\n  TAG: \"1.0\"\na:\n  image: reg.example.com/app:$TAG\n  services: [reg.example.com/db:$TAG]\n",
+        sha("g/p", "v1.0")
+    )
+}
+
+/// The rows of the image and service beside an include of `g/p@<at>`:
+/// a project include is not followed in this version.
+fn beside(image: usize, at: &str) -> [String; 2] {
+    let why = format!("skipped (include g/p@{at} is not followed in this version)");
+    [
+        format!(".gitlab-ci.yml:{image} image {why}"),
+        format!(".gitlab-ci.yml:{} service {why}", image + 1),
+    ]
+}
+
+/// One F3 shape: `(shape, text, rows, edits, the image's line)`.
+type F3Cell = (&'static str, String, Vec<String>, Vec<Edit>, usize);
+
+/// The E1/E2 shapes of F3, the same in both modes: `(shape, text, rows,
+/// edits, the image's line)` (the service on the next line).
+fn f3_cells() -> Vec<F3Cell> {
+    let dollar = "skipped ($REF in include: (CI-file variables do not apply here; GitLab reads it as empty))";
+    let row = |first: String, image: usize, at: &str| {
+        let [i, s] = beside(image, at);
+        vec![first, i, s]
+    };
+    let c_pin = Edit {
+        file: CI,
+        from: "    ref: v1.0\n".to_string(),
+        to: format!("    ref: {}  # v1.0\n", sha("g/p", "v1.0")),
+        image: false,
+    };
+    let e_sha = sha("g/p", "v1.0");
+    vec![
+        (
+            "a",
+            F3A.to_string(),
+            row(
+                ".gitlab-ci.yml:3 include skipped (the reference is also read through an alias at .gitlab-ci.yml:6)".to_string(),
+                9,
+                "v1.0:a.yml",
+            ),
+            Vec::new(),
+            9,
+        ),
+        (
+            "b",
+            F3B.to_string(),
+            row(format!(".gitlab-ci.yml:5 include {dollar}"), 10, "$REF:a.yml"),
+            Vec::new(),
+            10,
+        ),
+        (
+            "c",
+            F3C.to_string(),
+            row(".gitlab-ci.yml:3 include pinned".to_string(), 8, "v1.0:/x.yml"),
+            vec![c_pin],
+            8,
+        ),
+        (
+            "d",
+            F3D.to_string(),
+            row(format!(".gitlab-ci.yml:3 include {dollar}"), 9, "$REF:a.yml"),
+            Vec::new(),
+            9,
+        ),
+        (
+            "e",
+            f3e(),
+            row(
+                ".gitlab-ci.yml:1 include ok".to_string(),
+                5,
+                &format!("{e_sha}:a.yml"),
+            ),
+            Vec::new(),
+            5,
+        ),
+    ]
+}
+
+/// The files of `r` outside the lane control.
+fn own(r: &Ran) -> BTreeMap<String, String> {
+    let ctl = ctl_anyway().file.0;
+    (r.after.iter())
+        .filter(|(f, _)| *f != ctl)
+        .map(|(f, t)| (f.clone(), t.clone()))
+        .collect()
+}
+
+/// Every F3 cell: the run with every A–C key on matches `want`, and its
+/// rows and bytes (lane control aside) equal the keys-off run's.
+fn f3_check(
+    fails: &mut Fails,
+    what: &str,
+    files: &[(&str, &str)],
+    mode: (&str, &[&str]),
+    want: &Expect,
+) {
+    let (mode, extra) = mode;
+    let on = run(files, "", true, extra, &[]);
+    fails.cell(what, &on, mode, want);
+    let off = run(files, "", false, extra, &[]);
+    fails.eq(
+        &format!("{what} {mode} rows = keys-off"),
+        on.rows(),
+        off.rows(),
+        &on,
+    );
+    fails.eq(
+        &format!("{what} {mode} bytes = keys-off"),
+        own(&on),
+        own(&off),
+        &on,
+    );
+}
+
+/// T36, §G.2 F3 × E1 (site pin), both modes, every A–C key on: include
+/// rows and bytes equal the keys-off run's (a literal include `ref` is
+/// pinned per file, a `$` one refused at parse, an alias read refused by
+/// the PI); the image and service beside a project include are skipped
+/// (not followed in this version), the lane control's anyway pin aside.
+/// Every shape is a guard (T42): no include `ref` forms a definition group
+/// that could dissolve — a literal has none, a `$REF` is refused at parse
+/// (CI-file variables do not apply), an alias read is refused by the PI —
+/// so `pin_tag` is never consulted for an include (planted `Some`: green).
+#[test]
+fn fam_include_anchor_e1_site_pin() {
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for (shape, text, rows, edits, image) in f3_cells() {
+            let readers = vec![
+                (CI, image, vec![img("app", "1.0")]),
+                (CI, image + 1, vec![img("db", "1.0")]),
+            ];
+            let want = Expect {
+                rows,
+                edits,
+                readers,
+            };
+            let what = format!("F3 ({shape})");
+            f3_check(&mut fails, &what, &[(CI, &text)], (mode, extra), &want);
+        }
+    }
+    fails.done();
+}
+
+/// T36, §G.2 F3 × E2 (site comment): no comment on an include line but
+/// (c)'s per-file include pin (`  # v1.0`, as keys-off).
+#[test]
+fn fam_include_anchor_e2_site_comment() {
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for (shape, text, rows, _, _) in f3_cells() {
+            let r = run(&[(CI, &text)], "", true, extra, &[]);
+            let what = format!("F3 ({shape}) {mode}");
+            let want_comments = match shape {
+                "c" => comment_map(&[(CI, &[(3, "  # v1.0")])]),
+                _ => BTreeMap::new(),
+            };
+            fails.eq(&format!("{what} comments"), comments(&r), want_comments, &r);
+            fails.ctl(&what, &r, mode);
+            fails.eq(&format!("{what} rows"), r.rows(), rows, &r);
+        }
+    }
+    fails.done();
+}
+
+/// T36, §G.2 F3 × E3 (recorded-tag re-pin), both modes: (e) beside a
+/// bumped anyway pin in `img.gitlab-ci.yml` (re-pinned to `1.1`); (e′)
+/// the include's project is `$CI_PROJECT_NAMESPACE/p` (a pass use through
+/// the variable path) holding `v0.9`'s commit with `  # v1.0`. An
+/// include's line comment after the flow sequence is not its recorded tag
+/// (S62, D420): both stay `ok`, the include bytes unchanged.
+#[test]
+fn fam_include_anchor_e3_recorded_repin() {
+    const IMG: &str = "img.gitlab-ci.yml";
+    let held = dg("app", "1.0");
+    let bumped = format!(
+        "variables:\n  TAG: \"1.1\"\nimg:\n  image: reg.example.com/app:$TAG@{held}  # 1.0\n"
+    );
+    let e_var = format!(
+        "include: [{{project: $CI_PROJECT_NAMESPACE/p, ref: {}, file: a.yml}}]  # v1.0\n",
+        sha("Group/p", "v0.9")
+    );
+    let repin = edit(
+        IMG,
+        &format!("app:$TAG@{held}  # 1.0\n"),
+        &format!("app:$TAG@{}  # 1.1\n", dg("app", "1.1")),
+    );
+    let ok = ".gitlab-ci.yml:1 include ok".to_string();
+    let img_row = format!("{IMG}:4 image pinned");
+    let [i, s] = beside(5, &format!("{}:a.yml", sha("g/p", "v1.0")));
+    let cells = [
+        ("e", f3e(), vec![ok.clone(), i, s, img_row.clone()]),
+        ("e′", e_var, vec![ok, img_row]),
+    ];
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for (shape, text, rows) in &cells {
+            let want = Expect {
+                rows: rows.clone(),
+                edits: vec![edit(IMG, &repin.from, &repin.to)],
+                readers: vec![(IMG, 4, vec![img("app", "1.1")])],
+            };
+            let files = [(CI, text.as_str()), (IMG, bumped.as_str())];
+            f3_check(
+                &mut fails,
+                &format!("F3 ({shape})"),
+                &files,
+                (mode, extra),
+                &want,
+            );
         }
     }
     fails.done();
