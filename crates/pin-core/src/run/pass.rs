@@ -17,7 +17,6 @@ use tokio::sync::Semaphore;
 
 use crate::edit::Splice;
 use crate::files::ProjectFile;
-use crate::moved::short_id;
 use crate::origin::{CROSSES, Exceeded, FileId, Leaf, Plan, Project, TextEdit, Use};
 use crate::plugin::{
     Finding, KindSet, Plugin, ProjectEnv, ProjectFiles, ScanError, Selection, Source, join_all,
@@ -39,6 +38,7 @@ mod prescan;
 mod route;
 mod rows;
 mod site_edit;
+mod stale;
 
 /// One plugin's pass over one project in one round (D392, D394).
 pub struct PassIn<'a> {
@@ -61,6 +61,9 @@ pub struct PassOut {
     pub orphans: Vec<(String, usize)>,
     /// The A3 notes (VD68), sorted and deduped (C5).
     pub notes: Vec<VarNote>,
+    /// Rows at uses in context files, as (display, row), sorted: a held
+    /// pin there that is stale (D437). Such a file is never written.
+    pub context: Vec<(String, Planned)>,
 }
 
 /// One row as the pass plans it: the finding (its edits included), the
@@ -274,6 +277,7 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
         ),
     )
     .await;
+    let context = stale::context_rows(p, ctx, &project, &states, &parsed, i.files, &sem).await;
     let routed = route::edits(&project, &groups, plans, i.files, &foreign);
     let mut m = merge::merge(
         per_file, &reserved, routed, &groups, &project, &states, i.files,
@@ -290,7 +294,11 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
     };
     let m = post::check(p, &i, &env, &project, m, &member, &drop_pins);
     let out = rows::assemble(&project, &states, &groups, m, i.files);
-    Some(PassOut { notes, ..out })
+    Some(PassOut {
+        notes,
+        context,
+        ..out
+    })
 }
 
 /// Step 5 for the groups (V §5.4 step 5, D389, D395): one `resolve_use` per
@@ -338,7 +346,7 @@ async fn resolve<P: Plugin>(
             // record leaves a tag in the line comment.
             let reads = p.reads_record(u, x);
             let on_line = on_line.flatten().zip(recorded).filter(|_| reads);
-            let read = |plan: &Plan| on_line.map(|(at, r)| (at, r, replaced_pin(u, plan)));
+            let read = |plan: &Plan| on_line.map(|(at, r)| (at, r, stale::replaced_pin(u, plan)));
             let own = |mut plan: Plan| {
                 plan.comment = plan.comment.filter(|_| !lent);
                 plan
@@ -373,7 +381,7 @@ async fn resolve<P: Plugin>(
 type LinePlace = (FileId, usize);
 
 /// A use's read of its line comment: where, the recorded tag, and the
-/// held digest its plan replaces ([`replaced_pin`]).
+/// held digest its plan replaces ([`stale::replaced_pin`]).
 type LineRead<'f> = (LinePlace, &'f str, Option<String>);
 
 /// §L L13 (T24b): the tokens reading one line comment as their tag must
@@ -404,12 +412,7 @@ fn one_line_tag(plans: &mut [(usize, Plan)], on_line: &[Option<LineRead<'_>>]) {
         let stale = on_line[k].as_ref().and_then(|(_, _, held)| held.as_deref());
         match stale {
             Some(held) if matches!(plan.status, Status::Pinned | Status::Updated) => {
-                let why = format!(
-                    "stale pin {} kept: {}",
-                    short_id(held),
-                    site_edit::NO_COMMENT
-                );
-                *plan = Plan::unresolved(Skip::new(ReasonClass::Policy, why));
+                *plan = Plan::unresolved(stale::stale_pin(held, site_edit::NO_COMMENT));
             }
             _ if matches!(plan.status, Status::Ok | Status::Pinned | Status::Updated) => {
                 *plan = Plan::skipped(Skip::new(ReasonClass::Policy, site_edit::NO_COMMENT));
@@ -417,15 +420,6 @@ fn one_line_tag(plans: &mut [(usize, Plan)], on_line: &[Option<LineRead<'_>>]) {
             _ => {}
         }
     }
-}
-
-/// D431: the held digest `plan` replaces in `u`'s value (`sha256:…`, as a
-/// re-pin or a bump writes it), else `None` (a first pin replaces none).
-fn replaced_pin<T>(u: &Use<T>, plan: &Plan) -> Option<String> {
-    let text = u.value.as_ref().ok()?.text();
-    let mut old = plan.edits.iter().filter_map(|e| text.get(e.range.clone()));
-    let held = old.find_map(|o| o.find("sha256:").map(|i| &o[i..]))?;
-    Some(held.to_string())
 }
 
 /// Whether `plan` is an update whose tag range crosses parts of the value

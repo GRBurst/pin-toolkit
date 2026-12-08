@@ -404,6 +404,7 @@ pub(crate) fn assemble<T>(
         files: per_file,
         orphans,
         notes: Vec::new(),
+        context: Vec::new(),
     }
 }
 

@@ -435,6 +435,13 @@ pub trait Plugin: PluginMeta {
     fn reads_record(&self, _u: &Use<Self::Target>, _p: &Self::Parsed) -> bool {
         true
     }
+    /// Whether `u` holds a pin and `recorded` is not the tag its value
+    /// composes (D420's bump shape), told without a request (D437: only
+    /// then does the pass resolve a use in a context file); `false` when
+    /// the plugin cannot tell.
+    fn record_differs(&self, _u: &Use<Self::Target>, _p: &Self::Parsed, _recorded: &str) -> bool {
+        false
+    }
     /// The variable names `text` reads, without `$`, in order, deduped
     /// (VD68).
     fn names_in(&self, _text: &str) -> Vec<String> {

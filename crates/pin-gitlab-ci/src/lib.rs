@@ -180,6 +180,15 @@ impl Plugin for GitlabCi {
         }
     }
 
+    /// D437 (spot check 3 M-pre): an image holding a digest records a tag
+    /// other than its composed one (`effective_tag`, as `resolve_use`).
+    fn record_differs(&self, _u: &Use<PinTarget>, p: &project::Parsed, recorded: &str) -> bool {
+        match p {
+            project::Parsed::Image(r) => r.digest.is_some() && recorded != r.effective_tag(),
+            project::Parsed::Component(_) | project::Parsed::Include { .. } => false,
+        }
+    }
+
     /// VD68: the `$NAME` and `${NAME}` names of `text`, in order, deduped
     /// (`$$X` is a literal `$`).
     fn names_in(&self, text: &str) -> Vec<String> {

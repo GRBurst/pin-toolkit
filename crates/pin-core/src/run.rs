@@ -35,7 +35,7 @@ use crate::policy::own_path::OwnPathInputs;
 use crate::policy::{
     Decision, Location, OwnPath, Policy, ProjectPath, RegistryPrefix, Subject, Where, Whose,
 };
-use crate::report::{ErrorEntry, Notice, ReasonClass, Report, Row, Skip, Status};
+use crate::report::{ErrorEntry, Notice, ReasonClass, Report, Row, Skip, Status, VarKeys};
 use crate::secret::{Redacted, redact};
 
 mod pass;
@@ -1648,6 +1648,7 @@ async fn project_with(
     let mut written: BTreeMap<FileId, Arc<str>> = BTreeMap::new(); // D291, for the pass
     let mut orphans = Vec::new(); // VD61
     let mut var_notes = Vec::new(); // VD68
+    let mut context_rows: Vec<Row> = Vec::new(); // D437
     let mut ran: Vec<&'static str> = Vec::new();
     for r in routes {
         if !ran.contains(&r.plugin.id()) {
@@ -1691,6 +1692,14 @@ async fn project_with(
                     .map(|p| std::mem::take(&mut p.notes))
                     .unwrap_or_default(),
             );
+            // D437: a context file read in two rounds keeps one row.
+            let context = pass.as_mut().map(|p| std::mem::take(&mut p.context));
+            for (display, p) in context.unwrap_or_default() {
+                let row = row_of(id, &display, p.finding, p.var);
+                if !context_rows.contains(&row) {
+                    context_rows.push(row);
+                }
+            }
             let mut planned = Vec::new();
             for i in round {
                 let r = &routes[i];
@@ -1732,6 +1741,7 @@ async fn project_with(
             Err(e) => errors.push((routes[i].plugin.id(), e.entry(&routes[i].display))),
         }
     }
+    rows.extend(context_rows);
     let mut report = Report::assemble(rows, &ran, errors);
     report.orphans = orphans;
     report.var_notes = var_notes;
@@ -1907,29 +1917,30 @@ fn finish_file(
         written = Some(new);
     }
     let mut rows: Vec<(usize, Row)> = (findings.into_iter().zip(keys))
-        .map(|(f, (var, col))| {
-            (
-                col,
-                Row {
-                    plugin: p.id(),
-                    kind: f.kind,
-                    file: display.to_string(),
-                    line: f.line + 1,
-                    reference: f.reference,
-                    old: f.old,
-                    new: f.new,
-                    status: f.status,
-                    reason: f.reason,
-                    reason_class: f.reason_class,
-                    var,
-                    notice: f.notice,
-                    follow_up: f.follow_up,
-                },
-            )
-        })
+        .map(|(f, (var, col))| (col, row_of(p.id(), display, f, var)))
         .collect();
     rows.sort_by_key(|(col, r)| (r.line, *col));
     Ok((rows.into_iter().map(|(_, r)| r).collect(), written))
+}
+
+/// The report row of finding `f` of plugin `plugin` in the file shown as
+/// `display`, with its variable keys.
+fn row_of(plugin: &'static str, display: &str, f: Finding, var: Option<VarKeys>) -> Row {
+    Row {
+        plugin,
+        kind: f.kind,
+        file: display.to_string(),
+        line: f.line + 1,
+        reference: f.reference,
+        old: f.old,
+        new: f.new,
+        status: f.status,
+        reason: f.reason,
+        reason_class: f.reason_class,
+        var,
+        notice: f.notice,
+        follow_up: f.follow_up,
+    }
 }
 
 /// `text` with every finding's edits applied, in [`ordered_splices`] order.
@@ -4077,6 +4088,7 @@ mod run_in_tests {
                     files,
                     orphans,
                     notes,
+                    context: Vec::new(),
                 })
             })
         }

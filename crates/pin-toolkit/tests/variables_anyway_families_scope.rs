@@ -768,3 +768,64 @@ fn t41d_context_file_use_keeps_the_group_row() {
     }
     fails.done();
 }
+
+/// T41g (spot check 3 M-pre): `$T` bumped to `3.13` after an explicit run
+/// of both files pinned python (the run file) and alpine in `tpl.yml`
+/// (a context file in a directory run) for `3.12`, each with `# 3.12`.
+fn m_pre() -> [(&'static str, String); 2] {
+    [
+        (
+            CI,
+            format!(
+                "include: [tpl.yml]\nvariables:\n  T: \"3.13\"\na:\n  extends: .t\n  services: [reg.example.com/python:$T{}]  # 3.12\n  script: [x]\n",
+                at("python", "3.12")
+            ),
+        ),
+        (
+            "tpl.yml",
+            format!(
+                ".t:\n  image: reg.example.com/alpine:$T{}  # 3.12\n",
+                at("alpine", "3.12")
+            ),
+        ),
+    ]
+}
+
+/// T41g (M-pre), both modes, table on (every A–C key) and off: a
+/// directory run re-pins python and cannot write `tpl.yml`, so the
+/// context use holding alpine's 3.12 pin gets
+/// `unresolved (stale pin <12> kept: in a context file)` at `tpl.yml:2`,
+/// exit 1, and the next `--check` exits 1 too; `tpl.yml` is unchanged.
+/// With `T` back at `3.12` (the held pins correct) no row names
+/// `tpl.yml`.
+#[test]
+fn t41g_context_file_stale_pin_is_unresolved() {
+    let stale = &dg("alpine", "3.12")[..19];
+    let want = format!("tpl.yml:2 image unresolved (stale pin {stale} kept: in a context file)");
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        for table in [true, false] {
+            let what = format!("{mode} table {table}");
+            let files = m_pre();
+            let r = run(&refs(&files), "", table, extra, &[]);
+            let row = r.rows().contains(&want);
+            fails.eq(&format!("{what}: the stale-pin row"), row, true, &r);
+            fails.eq(&format!("{what}: rc"), r.out.code, 1, &r);
+            let tpl = own(&r)["tpl.yml"].clone();
+            fails.eq(&format!("{what}: tpl.yml"), tpl, files[1].1.clone(), &r);
+            let after = [
+                (CI, own(&r)[CI].clone()),
+                ("tpl.yml", own(&r)["tpl.yml"].clone()),
+            ];
+            let check = run(&refs(&after), "", table, extra, &["--check"]);
+            fails.eq(&format!("{what}: --check rc"), check.out.code, 1, &check);
+            let row = check.rows().contains(&want);
+            fails.eq(&format!("{what}: --check row"), row, true, &check);
+            let fresh = files.map(|(f, t)| (f, t.replace("\"3.13\"", "\"3.12\"")));
+            let ok = run(&refs(&fresh), "", table, extra, &[]);
+            let tpl_row = ok.rows().iter().any(|row| row.starts_with("tpl.yml"));
+            fails.eq(&format!("{what}: a correct pin's row"), tpl_row, false, &ok);
+        }
+    }
+    fails.done();
+}
