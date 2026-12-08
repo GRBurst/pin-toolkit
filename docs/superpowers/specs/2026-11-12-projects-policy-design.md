@@ -1386,6 +1386,8 @@ unseen-include-match = ""
 
 ---
 
+**As built (V1d-3, D410–D412, D435; plan `docs/plans/v1d3-resolve-anyway.md` T1a–T5).** The keys are read from the repository layer only (`crates/pin-toolkit/src/config/repo.rs` `resolve_anyway`); the group-layer half of PT-C21 moves to M-G (plan §L L1). A `-match` is compiled alone, then anchored; either failure is the config error `pin.resolve-anyway.<key>-match: invalid regex (<reason>)`, exit 2, never the pattern (D435). `config show` lists the ten `pin.resolve-anyway.*` lines. Cases D and E are parsed, shown and validated, and inert until V1e-1 (D410). The keys are not leak-capable and are unchanged by this section.
+
 ## 9. Interfaces for the variable-resolution design
 
 ### 9.1 Project boundary

@@ -8,7 +8,7 @@ Status: binding outline (main Q2, 2026-11-26). V1d-1 is planned in full in `docs
 |---|---|---|---|---|
 | V1d-1 | `v1d` (from `main` = `e0fcb09`, V1b and V1c merged) | plugin contract, project model of pin-gitlab-ci (claims, occurrences, forwarding, model residuals), `FsFiles`, pure share check, unused types for V1d-2/3 | zero drift | D347–D379 |
 | V1d-2 | `v1d2` (from `v1d`) | the pass in the binary: groups, decisions, share check, leak guard, `resolve_use`, edit routing, post-check, rows and JSON keys, orphan note, settings (`ProjectEnv`, `--no-variables`, strictness keys), VD15 | output changes for files with variables; zero drift for files without | D380–D409 |
-| V1d-3 | `v1d3` (from `v1d2`) | resolve anyway (step 4a, cases A–C), site groups, `splice_end` pins, `# <tag>` comments, recorded tag, A3 notes, legacy `run` deleted | output changes only with `[pin.resolve-anyway]` set or `-v` | D410–D429 |
+| V1d-3 | `v1d3` (from `v1d2`) | resolve anyway (step 4a, cases A–C), site groups, `splice_end` pins, `# <tag>` comments, recorded tag, A3 notes, legacy `run` deleted | output changes only with `[pin.resolve-anyway]` set or `-v` | D410–D429, D431–D438 (T41 fixes) |
 
 Each part is mergeable alone: V1d-1 changes nothing visible; V1d-2 is complete without resolve anyway (the cases keep their V1d-2 rows); V1d-3 only adds opt-in behaviour and removes test-only code.
 
@@ -47,7 +47,9 @@ Reviews and docs:
 20. README "Behaviour changes (V1d)": variables are resolved (classes, `--no-variables`, the reader rule, `variable-part` env caveat R9), the new JSON keys, the orphan note, `strict-resolution` (and that it is not P's rejected `--strict`, PN3). Also (T43 M5, aligned with git in V1d-2 per the T45 decision): an in-repo ignore file (`.gitignore`, `.ignore`) that is a symlink, FIFO/device or larger than 1 MiB is not read: it is treated as absent (as git ≥ 2.32 does for links) and the run prints `pin-toolkit: warning: <path>: ignore file not read (<reason>)`; no error, no exit 2, no directory skip (before T43: a FIFO hung the run, a huge or linked one was read). Normal trees are unchanged; above the git root a linked global ignore file is still followed. Limits: the project model stops (everything skipped) past `[limits] project-units`; the 2 MB extends-heavy configuration (12 000 jobs) uses 12.4 M of the 19.5 M default, as one file or as many; one file above ≈ 2.17 MB (cap / 9 bytes; GitLab allows 2 MiB) is refused; the key raises it knowingly, and the occurrence-scan step cap follows it (T30 M1, M2).
 21. Close-out: main spec §12 D380–D409, §14.1 "V1d-2 close-out"; V §5.4/§8 as built; `V §16 C3b` amended; this outline updated.
 
-## 3. V1d-3 — resolve anyway, A3 notes, legacy `run` (≈ 22 tasks)
+## 3. V1d-3 — resolve anyway, A3 notes, legacy `run` (≈ 22 tasks) — **built; T45 final review open**
+
+Closed by V1d3.T44 (plan `docs/plans/v1d3-resolve-anyway.md`; T44 close-out ticked, T45 final review still open; decisions D410–D438; main spec §14.1 "V1d-3 close-out"; V §15.1 row 10 **Built**). Items 1–10 below are as built; the item-level task ids are in the plan's Lane sections.
 
 1. Policy: `[pin.resolve-anyway]` (P §8.10, P6-1): per case an on/off key and a `-match` regex (Rust `regex`, whole name), group and repository layers only, no env, no CLI; `Policy::anyway(case, name)`; keys registry rows; PT-C21.
 2. Step 4a (§5.9, VD64, VD65): dissolve a group whose outcomes are all enabled cases (A `different-artifacts`, B `other-readers`, C `outside-run`); nothing changes when the group has no run-file use or already holds a digest; **site groups per site** (rev. 7 M1): formed only when every group with a use at the site is dissolved; edit site = `Use::splice_end`; class `literal`; decision flag `anyway`; rule 4 across jobs on the site group.
@@ -71,14 +73,14 @@ Acceptance: S55, S56, S58, S61 (a), (b), (d), (e), (f), S62, S66; rows 76–78, 
 | S2, S11, S16, S17, S35, S51; rows 16–18, 45, 49–57, 66, 72 | V1d-1 share/occur units (rows 16–18, 49, 52–57, 65, 66) | V1d-2 |
 | V1c's S6, S8, S9, S13, S26, S50, S65, S67 (a), (c), (d) | V1c pipeline unit | V1d-2 |
 | PT-C14 (`--no-variables`) | — | V1d-2 |
-| S55, S56, S58, S61 (a), (b), (d), (e), (f), S62, S66; rows 76–78, 81, 86; PT-C21, PT-V13 | V1d-1 `splice_end`/`recorded_tag` units | V1d-3 |
+| S55, S56, S58, S61 (a), (b), (d), (e), (f), S62, S66; rows 76–78, 81, 86; PT-C21 (repository half), PT-V13 | V1d-1 `splice_end`/`recorded_tag` units | V1d-3: **done** (T27–T33; PT-C21's group half to M-G) |
 | S61 (c); §5.9 cases D, E; `Failed.as_seen`; leak guard (followed half) | — | V1e-1 |
 
 ## 5. Carry-overs and where they go
 
 | Carry-over (source) | Part |
 |---|---|
-| Legacy `run` + `run_routes.rs` deleted (V1a, D287) | V1d-3 |
+| Legacy `run` + `run_routes.rs` deleted (V1a, D287) | V1d-3: **done** (T21, T22: `6efde50`, `34302ba`) |
 | VD15 concurrency per pass (V1a, D286) | V1d-2: V1d2b.T3, T6 (D395) |
 | `--no-variables` (V1a, D288) | V1d-2: V1d2a.T13–T14; V1d2b.T29 (PT-C14) |
 | Debug trace multiset (V1a, D289) | V1d-2: V1d2b.T33 (D406) |
@@ -140,7 +142,7 @@ Acceptance: S55, S56, S58, S61 (a), (b), (d), (e), (f), S62, S66; rows 76–78, 
 
 ## 6. Decision ranges
 
-V1d-1: D347–D379 (all used: D347–D377 by the plan, D378 in T37, D379 in T43; T45 amends D357, D363, D366, D373, D379). V1d-2: D380–D409. V1d-3: D410–D429. A part that runs out asks main for the next free block; numbers are never reused.
+V1d-1: D347–D379 (all used: D347–D377 by the plan, D378 in T37, D379 in T43; T45 amends D357, D363, D366, D373, D379). V1d-2: D380–D409. V1d-3: D410–D438 (D430 is the smoke fix, outside the block; D431–D438 are the T41 review fixes, see the plan's §C). A part that runs out asks main for the next free block; numbers are never reused.
 
 ## 7. V1d-1 close-out (T46)
 
