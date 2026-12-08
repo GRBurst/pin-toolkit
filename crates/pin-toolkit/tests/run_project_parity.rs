@@ -1,21 +1,24 @@
-//! VG4 with the real plugins (V §15.1 row 7; plan §E P-VG4, §G.2): over the
-//! gitlab-ci and helm fixtures interleaved in one project, `run_project`
-//! returns the same `Report` and writes the same bytes as the legacy `run`
-//! (D287), in every mode. The routes are built directly, so the names only
-//! decide the order.
+//! VG4 with the real plugins (V §15.1 row 7; plan §E P-VG4, §G.2; D423): over
+//! the gitlab-ci and helm fixtures interleaved in one project, `run_project`
+//! (per file) returns the same `Report` and writes the same bytes as
+//! `run_project_in` (the project pass), in every mode. Only the files with no
+//! `$` are compared: the pass resolves variables, the per-file run does not
+//! (D393). The routes are built directly, so the names only decide the order.
 #![cfg(all(feature = "gitlab-ci", feature = "helm"))]
 
 #[path = "../../pin-gitlab-ci/tests/common/mod.rs"]
 mod common;
 mod support;
 
+use std::io;
 use std::path::Path;
 
 use common::{Fakes, start_fakes};
-use pin_core::plugin::{DynPlugin, KindSet, PluginMeta, Selection};
+use pin_core::files::{MemFiles, ProjectFile};
+use pin_core::plugin::{DynPlugin, KindSet, PluginMeta, ProjectEnv, ProjectFiles, Selection};
 use pin_core::report::{Report, Status};
 use pin_core::run::{
-    Ctx, ResolverEnv, Route, RunOptions, UpdatePolicy, now_unix, run, run_project,
+    Ctx, Repo, ResolverEnv, Route, RunOptions, UpdatePolicy, now_unix, run_project, run_project_in,
 };
 use pin_gitlab_ci::GitlabCi;
 use pin_helm::Helm;
@@ -38,7 +41,8 @@ const EXTRA: &[(&str, &[u8], &str)] = &[
     ("bad.gitlab-ci.yml", b"image: \xff\n", "gitlab-ci"),
 ];
 
-/// Every corpus file as (display name, bytes, plugin id), sorted by name.
+/// Every corpus file with no `$` as (display name, bytes, plugin id), sorted
+/// by name.
 fn corpus() -> Vec<(String, Vec<u8>, &'static str)> {
     let mut all = Vec::new();
     for entry in std::fs::read_dir(GITLAB_FIXTURES).unwrap() {
@@ -52,6 +56,7 @@ fn corpus() -> Vec<(String, Vec<u8>, &'static str)> {
     for (name, bytes, id) in EXTRA {
         all.push((name.to_string(), bytes.to_vec(), *id));
     }
+    all.retain(|(_, bytes, _)| !bytes.contains(&b'$'));
     all.sort();
     let switches = all.windows(2).filter(|w| w[0].2 != w[1].2).count();
     assert!(switches >= 3, "the plugins interleave: {switches} switches");
@@ -99,10 +104,40 @@ fn routes<'a>(
         .collect()
 }
 
-/// P-VG4: for update off and on × write, dry run, check, `run` on copy A
-/// and `run_project` on copy B give equal reports and equal bytes.
+/// The GitLab host of the fakes (also the project's primary host).
+const HOST: &str = "gitlab.com";
+
+/// The project environment of the pass over `root`.
+fn project_env(root: &Path) -> ProjectEnv {
+    ProjectEnv {
+        git_root: root.to_path_buf(),
+        gitlab_primary: HOST.into(),
+        gitlab_explicit: true,
+        gitlab_hosts: vec![HOST.into()],
+        ..ProjectEnv::default()
+    }
+}
+
+/// The reader: the file table as the files of a `MemFiles` (ids = table
+/// order, as `MemFiles` assigns them), as `pin-gitlab-ci/tests/pass_flow.rs`;
+/// an unreadable file stays in the table, so the pass runs over the whole
+/// corpus (an `Err` from the reader would send the project per file).
+fn mem(table: Vec<ProjectFile>) -> io::Result<Box<dyn ProjectFiles + Sync>> {
+    let mut m = MemFiles::new();
+    for f in &table {
+        m = match f.text.as_deref() {
+            Ok(text) => m.run(&f.rel, text),
+            Err(e) => m.unreadable(&f.rel, e),
+        };
+    }
+    Ok(Box::new(m))
+}
+
+/// P-VG4: for update off and on × write, dry run, check, `run_project` on
+/// copy A (per file) and `run_project_in` on copy B (the pass) give equal
+/// reports and equal bytes.
 #[tokio::test]
-async fn run_project_matches_run_over_corpora() {
+async fn run_project_matches_run_project_in_over_corpora() {
     let f = start_fakes().await;
     let corpus = corpus();
     let (gitlab, helm) = (GitlabCi, Helm);
@@ -133,16 +168,22 @@ async fn run_project_matches_run_over_corpora() {
                 Ctx::new(update, now, env(&f))
             };
             let label = format!("update {enabled}, dry_run {dry_run}, check {check}");
-            let (a, b) = (copy("legacy", &corpus), copy("project", &corpus));
-            let legacy = run(&routes(&a, &corpus, &plugins), &ctx(), o).await;
-            let project = run_project(&routes(&b, &corpus, &plugins), &ctx(), o).await;
+            let (a, b) = (copy("file", &corpus), copy("pass", &corpus));
+            let per_file = run_project(&routes(&a, &corpus, &plugins), &ctx(), o).await;
+            let read = |_: &Path, t: Vec<ProjectFile>, _: u32| mem(t);
+            let repo = Repo {
+                root: &b,
+                reader: &read,
+                env: project_env(&b),
+            };
+            let pass = run_project_in(&routes(&b, &corpus, &plugins), &ctx(), o, &repo).await;
 
-            assert_eq!(project, legacy, "report: {label}");
+            assert_eq!(pass, per_file, "report: {label}");
             for (name, _, _) in &corpus {
                 let bytes = |dir: &Path| std::fs::read(dir.join(name)).unwrap();
                 assert!(bytes(&b) == bytes(&a), "bytes of {name}: {label}");
             }
-            note(&project, &mut statuses, &mut ids);
+            note(&pass, &mut statuses, &mut ids);
         }
     }
     // The fakes really resolved: both plugins have rows, and some pinned and
