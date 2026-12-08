@@ -528,6 +528,8 @@ fn base_view(out: &str) -> String {
 - L5 Round 9 (strict default + narrower override): `send-followed-text` stays global/env/CLI only (P §11.5 forbids group configs from loosening the guard); no per-plugin override. Recommend keep.
 - L6 If V1d-3 is squashed into `main`, `BA` becomes that commit and `v1e1` is re-created from it before T0.
 
+**Main's answers (orchestrator, 2026-12-08):** L1 accepted (D442, `base_view` the single reviewed delta). L2 accepted as written (plan review may propose wording). L3 yes. L4 yes. L5 keep (global/env/CLI only; a repository or group can never turn the guard off; a narrower override that only tightens may come later). L6 noted; owner merges with `--ff-only`, so `BA` stays `367b0ab` unless main moves.
+
 ### §M Suggested batches
 
 | Batch | Tasks | Agent |
