@@ -220,6 +220,15 @@ fn adv_h2_conditional_override_reads_definition() {
     r.check(0, &[], &[("base.yml", 2, version), ("base.yml", 3, image)]);
     r.assert_not_pinned("base.yml:2");
 
+    // T39e (acceptance 2b, G08): `ci/arm.yml`'s `IMAGE` reads no
+    // `VERSION`, so only the replaced `IMAGE` (`Shadowed.values`) reads it
+    // as `app`; without that read `VERSION` looks read as `lib` alone.
+    let arm2 = "variables:\n  IMAGE: registry.example.com/app-arm:2.0\n";
+    let r = run(&[(MAIN, main), ("base.yml", VERSION), ("ci/arm.yml", arm2)]);
+    let version: &[&str] = &[app, "registry.example.com/lib:1.0"];
+    r.check(0, &[], &[("base.yml", 2, version), ("base.yml", 3, image)]);
+    r.assert_not_pinned("base.yml:2");
+
     let main = format!(
         "{VERSION}include:\n  - local: ci/arm.yml\n    rules:\n      - if: $ARM\n\
         build:\n  image: $IMAGE\n"

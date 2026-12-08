@@ -3013,18 +3013,23 @@ async fn repo_lenient_strict_resolution_warns() {
 }
 
 /// T26 N5 guard: the same lenient value from the global (user) file
-/// prints nothing.
+/// prints nothing, also beside a repository config file that does not
+/// set the key (T39e, acceptance 2b K04: the global layer decides, so the
+/// repository file present does not make it warn).
 #[cfg(feature = "gitlab-ci")]
 #[tokio::test]
 async fn global_lenient_strict_resolution_silent() {
     for (i, cfg) in LENIENT.iter().enumerate() {
-        let root = repo(&format!("global-lenient-{i}"));
-        let xdg = global_file(&root, cfg);
-        let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
-        let out = lenient_run(&format!("global-lenient-run-{i}"), None, &[], &vars).await;
-        assert_eq!(no_summary(&out.stderr), "", "{cfg}");
-        assert!(out.stderr.contains(", 0 warnings\n"), "{}", out.stderr);
-        std::fs::remove_dir_all(root).unwrap();
+        for (j, repo_cfg) in [None, Some("version = 1\n")].into_iter().enumerate() {
+            let root = repo(&format!("global-lenient-{i}-{j}"));
+            let xdg = global_file(&root, cfg);
+            let vars = [("XDG_CONFIG_HOME", xdg.as_str())];
+            let name = format!("global-lenient-run-{i}-{j}");
+            let out = lenient_run(&name, repo_cfg, &[], &vars).await;
+            assert_eq!(no_summary(&out.stderr), "", "{cfg} {repo_cfg:?}");
+            assert!(out.stderr.contains(", 0 warnings\n"), "{}", out.stderr);
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 }
 

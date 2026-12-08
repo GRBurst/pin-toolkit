@@ -817,6 +817,11 @@ Tests in `crates/pin-toolkit/tests/variables_sources.rs`, as Lane A.
 - [x] V1d2b.T39d: L1 of final review 2b (D397's "no per-file edit in a model file a use reads" was unverified). Verified, no code change: `post::round` blocks every edited file of the read set (`Merged::block`: group splices and per-file pins). Test (binary): `adv_post_check_exceeded_writes_no_edit_in_a_read_file` (variables_adversarial_merge.rs) searches `--project-units` for the window where the first model fits and the second exceeds (no copy of the budget formula), then: both groups `unresolved (internal: <exceeded_reason(Budget)>)`, the literal `lit` in `.gitlab-ci.yml` too, the file unchanged, and `lib.yml` (no use reads it) keeps its pin. Planted: `Merged::block` skipping per-file pins → red (`lit` pinned). D397 drops "unverified".
   files: crates/pin-toolkit/tests/variables_adversarial_merge.rs, docs/superpowers/specs/2026-11-09-pin-toolkit-design.md · verify: `cargo test -p pin-toolkit --test variables_adversarial_merge -- adv_post_check_exceeded` · check: `! grep -q 'unverified; Q2 of' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` · depends: T39
 
+- [x] V1d2b.T39e: test-strength gaps of acceptance 2b, no code. K04: `global_lenient_strict_resolution_silent` also runs beside a repository `.pin-toolkit.toml` that does not set the key (actual behaviour: silent, the global layer decides); planted `|| decides.is_none()` (`config::repo_lenient_strict`) → red. G08: `adv_h2_conditional_override_reads_definition` gains a row where `ci/arm.yml`'s `IMAGE` reads no `VERSION`, so only the replaced `IMAGE` (`Shadowed.values`) reads it as `app`; planted `out.values.push` dropped (`pipeline/merge.rs`) → red (`base.yml:2` pinned with `lib`'s digest).
+  files: crates/pin-toolkit/tests/{config_layers.rs,variables_adversarial_merge.rs} · verify: `cargo test -p pin-toolkit --test config_layers -- lenient_strict && cargo test -p pin-toolkit --test variables_adversarial_merge -- adv_h2_conditional` · check: `grep -q 'T39e' crates/pin-toolkit/tests/config_layers.rs` · depends: T39
+
+  T39 fixes: H1 → T39a, H2 → T39b, M1 → T39c, L1 → T39d; acceptance 2b's K04 and G08 gaps → T39e.
+
 ## Design notes (not router tasks; read first)
 
 ### §A Motivation
