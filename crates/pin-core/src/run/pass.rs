@@ -1159,6 +1159,80 @@ mod driver {
         assert_eq!(fake.max_in_flight(), 2);
     }
 
+    /// V1d3.T24 (plan review H1; D416, D419, C1): the pass-level twin of
+    /// `post_check_accepts_site_group_pin`. S55 through `plan` with case A
+    /// on: the two uses of `SVC_VERSION` on one flow line dissolve into two
+    /// site groups, each sited at its representative's token (C1, else
+    /// `site_edit::guard` refuses it); their pins and the one coalesced
+    /// `  # 2.4.1` survive steps 7–8 (the second model composes the written
+    /// pins), and both rows are pinned with the case's key.
+    #[tokio::test]
+    async fn pass_site_group_pin_survives_post_check() {
+        use super::site_edit::tests::uses_model;
+        use crate::policy::anyway::{AnywayCase, AnywaySettings};
+        use crate::policy::{BaseSettings, Policy, Style};
+        let base = BaseSettings {
+            style: Style::Digest,
+            update: UpdatePolicy::for_tests(),
+        };
+        let mut spec = [(false, ""); 5];
+        spec[AnywayCase::DifferentArtifacts as usize].0 = true;
+        let anyway = AnywaySettings::new(spec).expect("valid settings");
+        let policy = Policy::new(base, Vec::new(), Default::default()).with_anyway(anyway);
+        let ctx = ctx().with_policy(policy);
+        let line = |api: &str, worker: &str, end: &str| {
+            let (v, s) = (
+                "variables:\n  SVC_VERSION: \"2.4.1\"\n",
+                "job:\n  services: ",
+            );
+            format!("{v}{s}[reg/api:$SVC_VERSION{api}, reg/worker:$SVC_VERSION{worker}]{end}\n")
+        };
+        let pin = |app: &str| format!("@{}", fake_digest(&format!("reg/{app}:2.4.1")));
+        let (text, written) = (
+            line("", "", ""),
+            line(&pin("api"), &pin("worker"), "  # 2.4.1"),
+        );
+        let (files, edited) = (
+            MemFiles::new().run("ci.yml", &text),
+            MemFiles::new().run("ci.yml", &written),
+        );
+        let defs = [("SVC_VERSION", "\"2.4.1\"")];
+        let tokens = |api: &str, worker: &str| {
+            [
+                format!("reg/api:$SVC_VERSION{api}"),
+                format!("reg/worker:$SVC_VERSION{worker}"),
+            ]
+        };
+        let model = |files: &MemFiles, [a, w]: [String; 2]| uses_model(files, &defs, &[&a, &w]);
+        let fake = FakeModel::new(vec![
+            model(&files, tokens("", "")),
+            model(&edited, tokens(&pin("api"), &pin("worker"))),
+        ]);
+        let i = PassIn {
+            files: &files,
+            env: &ProjectEnv::default(),
+            sel: &sel(),
+            concurrency: 4,
+        };
+        let out = plan(&fake, &ctx, i).await.expect("a pass");
+        let rows = rows(&out, 0);
+        let findings: Vec<Finding> = rows.iter().map(|p| p.finding.clone()).collect();
+        assert_eq!(crate::run::apply_edits(&text, &findings), written);
+        let seen: Vec<_> = (rows.iter())
+            .map(|p| {
+                let keys = p.var.as_ref().map(|v| v.resolved_anyway.clone());
+                (p.finding.status, p.finding.reason.clone(), keys)
+            })
+            .collect();
+        let want = (Status::Pinned, None, Some(vec!["different-artifacts"]));
+        assert_eq!(seen, [want.clone(), want], "{rows:#?}");
+        assert_eq!(
+            fake.calls.get().project,
+            2,
+            "the post-check rebuilt the model"
+        );
+    }
+
     /// A group with a share outcome is not resolved (row 57; step 4a,
     /// resolving anyway, is V1d-3).
     #[tokio::test]

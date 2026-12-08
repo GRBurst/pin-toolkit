@@ -8,8 +8,16 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use support::{ceiling, run_pass_repo};
+use pin_core::run::ResolverEnv;
+use pin_toolkit::Output;
+use support::{
+    ANYWAY_OFF, PASS_HOSTS, ceiling, ctl_anyway, digest_of, run_pass_repo, run_tuned, scratch_repo,
+    write,
+};
+use wiremock::matchers::path_regex;
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 /// A §G.1 corpus: its files (`{H}` stands for [`H`]) and the paths the run
 /// names after `gitlab-ci` (empty: the whole repository).
@@ -237,10 +245,10 @@ fn redacted(text: &str) -> String {
     root.replace_all(text, "<root>").into_owned()
 }
 
-/// One run of `pin-toolkit gitlab-ci <paths> <extra>` over `corpus`: exit
-/// code, stdout, stderr and every file the run changed, as one text.
-fn rendered(corpus: &Corpus, extra: &[&str]) -> String {
-    let files = files_of(corpus);
+/// One run of `pin-toolkit gitlab-ci <paths> <extra>` over `files`
+/// (`corpus`'s, a config maybe added): exit code, stdout, stderr and every
+/// file of `corpus` the run changed, as one text.
+fn rendered_over(corpus: &Corpus, files: &[(&str, String)], extra: &[&str]) -> String {
     let before: Vec<(&str, &str)> = files.iter().map(|(r, t)| (*r, t.as_str())).collect();
     let args: Vec<&str> = (std::iter::once("gitlab-ci"))
         .chain(corpus.paths.iter().copied())
@@ -255,7 +263,8 @@ fn rendered(corpus: &Corpus, extra: &[&str]) -> String {
         out.stderr
     );
     let before: BTreeMap<&str, &str> = before.into_iter().collect();
-    for (rel, now) in &after {
+    let own = |rel: &&String| corpus.files.iter().any(|(r, _)| r == rel);
+    for (rel, now) in after.iter().filter(|(rel, _)| own(rel)) {
         match before[rel.as_str()] == now.as_str() {
             true => text.push_str(&format!("=== {rel}: unchanged\n")),
             false => text.push_str(&format!("=== {rel}\n{now}")),
@@ -267,8 +276,17 @@ fn rendered(corpus: &Corpus, extra: &[&str]) -> String {
 /// The keys-off golden of `corpus` in one mode: the human run, then the
 /// `--json` run.
 fn golden(corpus: &Corpus, mode: &[&str]) -> String {
+    golden_over(corpus, &files_of(corpus), mode)
+}
+
+/// [`golden`] of a run over `files` ([`rendered_over`]).
+fn golden_over(corpus: &Corpus, files: &[(&str, String)], mode: &[&str]) -> String {
     let json: Vec<&str> = mode.iter().copied().chain(["--json"]).collect();
-    format!("{}{}", rendered(corpus, mode), rendered(corpus, &json))
+    let (human, json) = (
+        rendered_over(corpus, files, mode),
+        rendered_over(corpus, files, &json),
+    );
+    format!("{human}{json}")
 }
 
 /// T0b (plan review M5): every corpus × mode × format at B3 code, frozen as
@@ -279,6 +297,240 @@ fn anyway_off_goldens() {
         for (mode, extra) in MODES {
             let name = format!("off_{}_{mode}", corpus.name);
             insta::assert_snapshot!(name, golden(corpus, extra));
+        }
+    }
+}
+
+/// The repository config file.
+const CONFIG: &str = ".pin-toolkit.toml";
+
+/// A table whose `-match` enables no name of any corpus: anchored,
+/// `VERSION` is neither `SVC_VERSION` nor `APP_VERSION`.
+const NO_NAME: &str = "[pin.resolve-anyway]\ndifferent-artifacts-match = \"VERSION\"\n";
+
+/// S55's `SVC_VERSION` enabled for case A by name.
+const S55_MATCH: &str = "[pin.resolve-anyway]\ndifferent-artifacts-match = \"SVC_VERSION\"\n";
+
+/// `corpus`'s files with `table` appended to its repository config; a
+/// corpus without one gets `version = 1` and `table` (the support tables
+/// hold no `version`, which a config file must have).
+fn files_with(corpus: &Corpus, table: &str) -> Vec<(&'static str, String)> {
+    let mut files = files_of(corpus);
+    match files.iter_mut().find(|(rel, _)| *rel == CONFIG) {
+        Some((_, text)) => text.push_str(table),
+        None => files.push((CONFIG, format!("version = 1\n{table}"))),
+    }
+    files
+}
+
+/// `pin-toolkit <args>` over `files` ([`run_pass_repo`]).
+fn run(files: &[(&str, String)], args: &[&str]) -> (Output, BTreeMap<String, String>) {
+    let files: Vec<(&str, &str)> = files.iter().map(|(r, t)| (*r, t.as_str())).collect();
+    run_pass_repo(&files, args)
+}
+
+/// The rows of a `--json` stdout.
+fn rows(stdout: &str) -> Vec<serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_str(stdout).expect("JSON");
+    v["results"].as_array().expect("results").clone()
+}
+
+/// S55 with `SVC_VERSION: "<tag>"` and both uses pinned at their own
+/// sites (the digests of the composed references) under one `  # <tag>`.
+fn s55_pinned(tag: &str) -> String {
+    let pin = |app: &str| {
+        let digest = digest_of(&format!("{H}/{app}:{tag}"));
+        format!("{H}/{app}:$SVC_VERSION@{digest}")
+    };
+    let line = format!("  services: [{}, {}]  # {tag}\n", pin("api"), pin("worker"));
+    format!("variables:\n  SVC_VERSION: \"{tag}\"\njob:\n{line}")
+}
+
+/// T24 (S55 basic; D410, D416, D419): `different-artifacts-match =
+/// "SVC_VERSION"` pins both services at their use sites on the flow line
+/// under one `  # 2.4.1` (the real plugin's `comment_ok` holds there; the
+/// site group's `site` is its representative's token, C1, or the guard
+/// refuses it as `internal`), the definition unchanged, both rows pinned
+/// with the resolved-anyway keys.
+#[test]
+fn anyway_end_to_end_s55() {
+    let files = files_with(&S55, S55_MATCH);
+    let (out, after) = run(&files, &["gitlab-ci"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], s55_pinned("2.4.1"));
+    let suffix = "  (resolved anyway: different-artifacts; $SVC_VERSION)";
+    let human: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(human.len(), 3, "{}", out.stdout);
+    for (line, app) in human.iter().zip(["api", "worker"]) {
+        let from = format!("{H}/{app}:$SVC_VERSION");
+        let to = format!("{from}@{}", digest_of(&format!("{H}/{app}:2.4.1")));
+        let want = format!(
+            ".gitlab-ci.yml:4  gitlab-ci:service  pinned  {from} -> {to}  # {H}/{app}:2.4.1{suffix}"
+        );
+        assert_eq!(*line, want);
+    }
+    assert_eq!(
+        human[2],
+        "pinned: 2, ok: 0, updated: 0, skipped: 0, unresolved: 0"
+    );
+    let (json, _) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(json.code, 0, "{}", json.stderr);
+    let rows = rows(&json.stdout);
+    let seen: Vec<_> = (rows.iter())
+        .map(|r| (&r["line"], &r["status"], &r["resolved_anyway"]))
+        .collect();
+    let want = (
+        &serde_json::json!(4),
+        &serde_json::json!("pinned"),
+        &serde_json::json!(["different-artifacts"]),
+    );
+    assert_eq!(seen, [want, want]);
+}
+
+/// T24 (S4): without the table S55 stays unresolved (exit 1), nothing
+/// written.
+#[test]
+fn anyway_needs_the_setting() {
+    let (out, after) = run(&files_of(&S55), &["gitlab-ci"]);
+    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], files_of(&S55)[0].1);
+    let row = out.stdout.lines().next().unwrap_or_default();
+    let want = ".gitlab-ci.yml:2  gitlab-ci:service  unresolved ($SVC_VERSION is used for \
+                different artifacts: ";
+    assert!(row.starts_with(want), "{row}");
+}
+
+/// Join item 6 (Lane 0 deviation 5): the §G.3 control's own pipeline
+/// (`ctl.gitlab-ci.yml`, an orphan root) is in the run, so `CTL_TAG` is
+/// case A (`different-artifacts` alone pins it), not case C.
+#[test]
+fn ctl_anyway_is_case_a_in_the_run() {
+    let ctl = ctl_anyway();
+    let table = "version = 1\n[pin.resolve-anyway]\ndifferent-artifacts = true\n";
+    let files = [
+        (ctl.file.0, ctl.file.1.to_string()),
+        (CONFIG, table.to_string()),
+    ];
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[ctl.file.0], ctl.pinned);
+    let keys: Vec<_> = rows(&out.stdout)
+        .iter()
+        .map(|r| r["resolved_anyway"].clone())
+        .collect();
+    let want = serde_json::json!(["different-artifacts"]);
+    assert_eq!(keys, [want.clone(), want]);
+}
+
+/// The fake registry of [`run_tags`]: [`digest_of`] for every manifest,
+/// `tags` for every `…/tags/list` (for `--update`), else 404.
+struct Tagged {
+    tags: Vec<String>,
+}
+
+impl Respond for Tagged {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let path = req.url.path();
+        let Some((host, rest)) = path.strip_prefix("/h/").and_then(|r| r.split_once("/v2/")) else {
+            return ResponseTemplate::new(404);
+        };
+        if let Some((repo, tag)) = rest.split_once("/manifests/") {
+            let digest = digest_of(&format!("{host}/{repo}:{tag}"));
+            return ResponseTemplate::new(200).insert_header("docker-content-digest", digest);
+        }
+        match rest.ends_with("/tags/list") {
+            true => {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "tags": self.tags }))
+            }
+            false => ResponseTemplate::new(404),
+        }
+    }
+}
+
+/// [`run`] against a registry that also lists `tags` (`--update`).
+fn run_tags(
+    files: &[(&str, String)],
+    args: &[&str],
+    tags: &[&str],
+) -> (Output, BTreeMap<String, String>) {
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    let root = scratch_repo(&format!("anyway-{}", RUNS.fetch_add(1, Ordering::SeqCst)));
+    for (rel, text) in files {
+        write(&root, rel, text);
+    }
+    let argv: Vec<&str> = std::iter::once("pin-toolkit")
+        .chain(args.iter().copied())
+        .collect();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let out = rt.block_on(async {
+        let server = MockServer::start().await;
+        let tags = tags.iter().map(|t| t.to_string()).collect();
+        Mock::given(path_regex(r"^/h/.+$"))
+            .respond_with(Tagged { tags })
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let tune = move |env: &mut ResolverEnv| {
+            for host in PASS_HOSTS {
+                let base = format!("{uri}/h/{host}");
+                env.base_urls.registry.insert(host.to_string(), base);
+            }
+        };
+        run_tuned(&root, &argv, &[], tune).await
+    });
+    let after = (files.iter())
+        .map(|(rel, _)| {
+            (
+                rel.to_string(),
+                std::fs::read_to_string(root.join(rel)).unwrap(),
+            )
+        })
+        .collect();
+    (out, after)
+}
+
+/// T24 (plan review H2, C7, VD13): with `--update` and a newer tag served,
+/// the first run pins both S55 uses at their sites under `  # 2.4.1`: the
+/// site group resolves with its literal, update-off decision, so no tag
+/// edit is planned (which the site route would refuse as `internal`) and
+/// `SVC_VERSION` is unchanged.
+#[test]
+fn anyway_update_first_run_pins() {
+    let files = files_with(&S55, S55_MATCH);
+    let tags = ["2.4.1", "2.5.0"];
+    let (out, after) = run_tags(&files, &["gitlab-ci", "--update", "--json"], &tags);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], s55_pinned("2.4.1"));
+    let seen: Vec<_> = (rows(&out.stdout).iter())
+        .map(|r| (r["status"].clone(), r["reason"].clone()))
+        .collect();
+    let want = (serde_json::json!("pinned"), serde_json::Value::Null);
+    assert_eq!(seen, [want.clone(), want], "{}", out.stdout);
+}
+
+/// T24 (opt-in, D410; plan review H4, M5): every corpus × mode × format
+/// renders to its B3 golden with no table, with every key off
+/// ([`ANYWAY_OFF`]) and with a `-match` that enables no name ([`NO_NAME`]).
+/// A config the corpus does not hold is not listed, and its JSON
+/// `repo_file` reads `null` as at B3 (the file exists only for the table).
+#[test]
+fn anyway_keys_false_equal_absent() {
+    for corpus in &CORPORA {
+        let own_config = corpus.files.iter().any(|(rel, _)| *rel == CONFIG);
+        for (mode, extra) in MODES {
+            let name = format!("off_{}_{mode}", corpus.name);
+            for table in [None, Some(ANYWAY_OFF), Some(NO_NAME)] {
+                let files = table.map_or_else(|| files_of(corpus), |t| files_with(corpus, t));
+                let mut text = golden_over(corpus, &files, extra);
+                if table.is_some() && !own_config {
+                    let config = format!("\"repo_file\": \"{CONFIG}\"");
+                    text = text.replace(&config, "\"repo_file\": null");
+                }
+                insta::assert_snapshot!(name.clone(), text);
+            }
         }
     }
 }
