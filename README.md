@@ -2246,6 +2246,16 @@ file; the rule that a CI job reads it only when named comes with M-G.
   started in is named on stderr (names only), and a config file you do not own,
   outside a git repository or in a folder whose `.git` you do not own, is
   ignored with a warning.
+- A pinned variable use with a trailing `# <tag>`
+  (`image: reg/app:$TAG@sha256:…  # 3.20`, as
+  [resolve anyway](#resolve-anyway) writes it) re-pins without the moved-tag
+  guard when the comment names another tag than `TAG` and that tag still
+  resolves to the pinned digest. The check proves that the comment's tag
+  serves the digest today, not that the digest was taken for it. So a
+  hand-written alias comment (`# 3.20` beside `TAG: "3.20.3"`) turns the
+  moved-tag guard off for that use: when `3.20.3` moves and `3.20` does not,
+  the next run re-pins it as a fresh pin. Write the comment as the tool does
+  (the tag `TAG` holds), or none.
 
 ### Debug output
 

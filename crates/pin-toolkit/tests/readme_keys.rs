@@ -539,6 +539,20 @@ fn readme_behaviour_v1d_mentions_resolve_anyway() {
     }
 }
 
+/// T45f (final review 3 N3; T26g): "Guards, and what weakens them" names
+/// the hand-written alias comment residual (D427), as the plan's T26g asks.
+#[test]
+fn readme_guards_name_the_alias_comment_residual() {
+    let text = readme();
+    let sec = section(&text, "### Guards, and what weakens them");
+    for name in ["hand-written", "# <tag>", "moved-tag guard"] {
+        assert!(
+            sec.contains(name),
+            "the guards section does not name {name}"
+        );
+    }
+}
+
 /// T45c (final review 3 L2; D431, D437–D440): the V1d entry documents the
 /// stale-pin row, its exit code, that it needs no table, and its reasons;
 /// the skip lists name it beside the reasons it carries.
