@@ -908,6 +908,46 @@ fn adv_post_check_refusal() {
     r.assert_not_pinned(".gitlab-ci.yml:2");
 }
 
+/// L1 (T39d, final review 2b; D397): the post-check model exceeds while the
+/// first fits. `--project-units` is searched for the window (the first model
+/// fits, the edits' bytes make the second exceed; the budget formula is not
+/// copied here). Then every edited group is `unresolved (internal:
+/// <exceeded_reason(Budget)>)`, nothing is written in `.gitlab-ci.yml` (a
+/// use reads it), its literal `lit` included (the same row), and `lib.yml`,
+/// which no use reads, keeps its per-file pin.
+#[test]
+fn adv_post_check_exceeded_writes_no_edit_in_a_read_file() {
+    let pad = format!("# {}\n", "x".repeat(78)).repeat(250);
+    let main = format!(
+        "include: lib.yml\nvariables:\n  TAG: \"1.0\"\njob:\n  image: reg.example.com/app:$TAG\n\
+        lit:\n  image: reg.example.com/lit:1.0\n{pad}"
+    );
+    let lib = "libjob:\n  image: reg.example.com/lib:1.0\n";
+    let files = [(MAIN, &main[..]), ("lib.yml", lib)];
+    let at = |units: u32| run_with(&files, &["--project-units", &units.to_string()]);
+    let first_over = |r: &Run| r.rows().iter().any(|l| l.contains(&format!("({BUDGET})")));
+    let (mut lo, mut hi) = (100_000u32, 2_000_000u32);
+    assert!(first_over(&at(lo)), "the first model fits at the minimum");
+    while hi - lo > 64 {
+        let mid = lo + (hi - lo) / 2;
+        if first_over(&at(mid)) {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    let r = at(hi);
+    let why = format!("internal: {BUDGET}");
+    r.assert_row(".gitlab-ci.yml:3", "unresolved", &why);
+    r.assert_row(".gitlab-ci.yml:7", "unresolved", &why);
+    r.assert_not_pinned(".gitlab-ci.yml:3");
+    r.assert_not_pinned(".gitlab-ci.yml:7");
+    assert_eq!(r.after[MAIN], r.before[MAIN], "{}", r.report());
+    let pinned = format!("image: {LIB1}@{}", digest_of(LIB1));
+    let want = lib.replace(&format!("image: {LIB1}"), &pinned);
+    assert_eq!(r.after["lib.yml"], want, "{}", r.report());
+}
+
 /// D397: under `--project-units 100000` the model (with 8 `occdense` files;
 /// measured: 2 exceed the limit, 1 does not) exceeds its limit: the
 /// literal `lit` is still pinned, no group is written, every variable row
