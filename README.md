@@ -2900,6 +2900,9 @@ the literal at the anchor is also `a`'s image, so it is not written for `b`:
 places `image-paths` names under `variables:` too (`TOOLS_IMAGE: *i`). A use
 whose own scalar is read through an alias elsewhere is `skipped (the reference
 is also read through an alias at f:l)` (`…through !reference at f:l`).
+The same holds for include entries, with or without variables: an anchored
+`ref` that another include entry reads (`ref: *tpl`, `<<: *entry`, `- *entry`)
+is not pinned, because one commit SHA cannot be right for two projects.
 
 Listing a variable's scalar in `image-paths` declares it an image, and then
 readers of it that only read the same value do not block it (`docker pull
@@ -3025,7 +3028,10 @@ Past a limit the model stops and every variable reference of the project is
 skipped, with the cause named: `skipped (the project model exceeds its limit
 (raise limits.project-units))` for the budget and `… exceeds its scan limit …`
 for the scan. No variable is written. A reference with no `$` is not affected
-and is pinned as usual. If the second model of the check exceeds, every edited
+and is pinned as usual, exactly as with `--no-variables`: an anchored literal
+image that a variable reads through an alias (`IMG: *im`, then
+`image: mirror.example.com/$IMG`) is pinned at the anchor, and the mirror
+reference then carries the anchor's digest. If the second model of the check exceeds, every edited
 group is `unresolved (internal: the project model exceeds …)` and no variable
 edit is written.
 
