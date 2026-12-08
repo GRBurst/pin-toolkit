@@ -383,6 +383,14 @@ impl Composed {
             .map(|p| p.leaf)
     }
 
+    /// Whether the `text()` range `range` lies inside the tail leaf
+    /// ([`Composed::tail`]); `false` for an empty value.
+    pub fn in_tail(&self, range: Range<usize>) -> bool {
+        let placed = self.placed();
+        let tail = placed.iter().rfind(|p| !p.at.is_empty());
+        tail.is_some_and(|p| p.at.start <= range.start && range.end <= p.at.end)
+    }
+
     /// The file site for replacing `range` of `text()` with `with`: the
     /// range must lie inside one verbatim literal leaf (an insertion at
     /// `k` belongs to the leaf ending at `k`, else the one containing `k`).
@@ -477,6 +485,13 @@ impl<T> Use<T> {
 }
 
 impl<T> Use<T> {
+    /// Whether the value's tail leaf is a literal at this use's own token
+    /// (where [`Use::splice_end`] appends a pin; D420).
+    pub fn own_tail(&self) -> bool {
+        let tail = self.value.as_ref().ok().and_then(Composed::tail);
+        matches!(tail, Some(Leaf::Literal { at, .. }) if *at == self.at)
+    }
+
     /// The tag the use's own token records in its trailing comment
     /// ([`Site::recorded_tag`]; V §5.2 rev. 7 H1, S62; D355).
     pub fn recorded_tag<'t>(&self, text: &'t str) -> Option<&'t str> {
@@ -1173,6 +1188,55 @@ mod tests {
         let text = "key: | # 1.0\n  app:$T\n";
         let u = use_at(text, "| # 1.0\n  app:$T\n", "app:$T\n");
         assert_eq!(u.recorded_tag(text), None);
+    }
+
+    /// `reg/app:` + `2.5.0` (read through `TAG`) + `@sha256:d`.
+    #[test]
+    fn composed_in_tail() {
+        let c = composed(vec![
+            lit("reg/app:"),
+            var(1, vec![lit("2.5.0")]),
+            lit("@sha256:d"),
+        ]);
+        assert!(c.in_tail(13..22), "the tail leaf itself");
+        assert!(c.in_tail(14..16), "inside the tail");
+        assert!(!c.in_tail(8..13), "the tag, read through TAG");
+        assert!(!c.in_tail(12..14), "crossing into the tail");
+        let one = composed(vec![lit("reg/app:1.0@sha256:d")]);
+        assert!(one.in_tail(8..11), "a tag written in the one leaf");
+        let trailing = composed(vec![lit("reg/app:1.0"), var(2, vec![lit("")])]);
+        assert!(trailing.in_tail(8..11), "an empty last leaf is no tail");
+        assert!(!Composed::default().in_tail(0..0));
+    }
+
+    /// The tail leaf is a literal at the use's own token: the anyway pin
+    /// `reg/app:$TAG@sha256:d`, not a definition's tail, another site's
+    /// literal, a computed tail or a failed value.
+    #[test]
+    fn use_own_tail() {
+        let text = "image: reg/app:$TAG@sha256:d\n";
+        let token = "reg/app:$TAG@sha256:d";
+        let mut u = use_at(text, token, token);
+        let head = lit_at(&u.at, 0..8, "reg/app:");
+        let own = lit_at(&u.at, 12..21, "@sha256:d");
+        u.value = Ok(composed(vec![
+            head.clone(),
+            var(1, vec![lit("2.5.0")]),
+            own,
+        ]));
+        assert!(u.own_tail(), "the anyway pin");
+        u.value = Ok(composed(vec![var(1, vec![lit("reg/app:1.0@sha256:d")])]));
+        assert!(!u.own_tail(), "a definition's tail");
+        u.value = Ok(composed(vec![lit("reg/app:1.0")]));
+        assert!(!u.own_tail(), "a literal at another site");
+        u.value = Ok(composed(vec![head, computed("SHA")]));
+        assert!(!u.own_tail(), "a computed tail");
+        u.value = Err(Failed {
+            reason: Skip::new(ReasonClass::Error, "x"),
+            defs: BTreeSet::new(),
+            as_seen: None,
+        });
+        assert!(!u.own_tail(), "no value");
     }
 
     #[test]

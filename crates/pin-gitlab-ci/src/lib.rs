@@ -10,11 +10,12 @@ mod script;
 mod shell;
 pub mod vars;
 
+use std::ops::Range;
 use std::path::Path;
 
 use crate::discover::{PinTarget, discover, discover_with};
 use pin_core::files::ProjectFiles;
-use pin_core::oci::{pin_inline_image, plan_image};
+use pin_core::oci::{pin_inline_image, plan_image_recorded};
 use pin_core::origin::{Composed, Plan, Project, Use};
 use pin_core::plugin::{
     Finding, KindSet, KindSpec, Plugin, PluginMeta, ProjectEnv, ScanError, Selection, Source,
@@ -161,11 +162,15 @@ impl Plugin for GitlabCi {
         d: &Decision,
         recorded: Option<&str>,
     ) -> Plan {
-        let Ok(composed) = u.value.as_ref().map(Composed::text) else {
+        let Ok(value) = u.value.as_ref() else {
             return unresolved(NO_VALUE);
         };
+        let composed = value.text();
         match p {
-            project::Parsed::Image(r) => plan_image(ctx, r, d, &composed).await,
+            project::Parsed::Image(r) => {
+                let recorded = recorded.filter(|_| anyway_pin(u, value, &composed));
+                plan_image_recorded(ctx, r, d, &composed, recorded).await
+            }
             project::Parsed::Component(parts) => {
                 policy::component_plan(ctx, parts, d, recorded).await
             }
@@ -203,6 +208,24 @@ impl Plugin for GitlabCi {
 /// The reason of a use whose value failed to compose (the pass resolves
 /// only uses that composed).
 const NO_VALUE: &str = "internal: the use has no composed value";
+
+/// D420 (S62; plan review M2): an image's recorded tag decides only in the
+/// resolve-anyway pin shape, `…/app:$TAG@sha256:…  # 2.4.1`: the tail
+/// leaf is the use's own scalar and the composed tag lies outside it. A
+/// definition's tail, a tag in the use's own text and an untagged value
+/// keep the moved-tag guard.
+fn anyway_pin(u: &Use<PinTarget>, value: &Composed, composed: &str) -> bool {
+    u.own_tail() && tag_range(composed).is_some_and(|tag| !value.in_tail(tag))
+}
+
+/// The tag of an image reference: after the last `:` past the last `/`,
+/// before the last `@`; `None` when untagged.
+fn tag_range(composed: &str) -> Option<Range<usize>> {
+    let end = composed.rfind('@').unwrap_or(composed.len());
+    let name = composed[..end].rfind('/').map_or(0, |slash| slash + 1);
+    let colon = composed[name..end].rfind(':')?;
+    Some(name + colon + 1..end)
+}
 
 /// A plan that decides nothing: `unresolved (<text>)`, an `error`-class reason.
 fn unresolved(text: &'static str) -> Plan {

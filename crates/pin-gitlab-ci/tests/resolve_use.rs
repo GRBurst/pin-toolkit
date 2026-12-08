@@ -13,10 +13,10 @@ use common::*;
 use pin_core::files::MemFiles;
 use pin_core::git::Remote;
 use pin_core::oci::RegistryClient;
-use pin_core::origin::{Plan, TextEdit};
+use pin_core::origin::{Leaf, Plan, TextEdit};
 use pin_core::plugin::{DynPlugin, Finding, KindSet, Plugin, ProjectEnv, Selection};
 use pin_core::policy::{Decision, Style};
-use pin_core::report::{ReasonClass, Status};
+use pin_core::report::{Notice, ReasonClass, Status};
 use pin_core::run::{Ctx, GitlabEnv, ResolverEnv, UpdatePolicy};
 use pin_gitlab_ci::{GitlabCi, KINDS};
 use wiremock::matchers::{header, method, path};
@@ -133,6 +133,101 @@ async fn resolve_use_off_skips_without_request() {
     assert!(plan.edits.is_empty());
     let seen = fakes.registry.received_requests().await.unwrap_or_default();
     assert!(seen.is_empty(), "{seen:?}");
+}
+
+// ---- the recorded tag of an image (D420; S62; plan review M2) ----
+
+/// A digest no fake answers: the pin of another tag.
+fn old() -> String {
+    format!("sha256:{}", "0".repeat(64))
+}
+
+/// The plan for the first use of `text` and the tag the pass reads for it
+/// (`run/pass.rs` `recorded_tag`: the comment after the scalar of its
+/// literal tail leaf); the plan is given that tag when `recorded`.
+async fn plan_tail_recorded(ctx: &Ctx, text: &str, recorded: bool) -> (Plan, Option<String>) {
+    let files = MemFiles::new().run(".gitlab-ci.yml", text);
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    let model = GitlabCi.project(&files, &env(), &sel).expect("a model");
+    let u = &model.uses[0];
+    let c = u.value.as_ref().expect("a composed value");
+    let parsed = GitlabCi.parse_use(u, &c.text(), &env()).expect("parses");
+    let tag = match c.tail() {
+        Some(Leaf::Literal { at, .. }) => at.recorded_tag(text),
+        _ => None,
+    };
+    let given = tag.filter(|_| recorded);
+    let plan = GitlabCi
+        .resolve_use(ctx, u, &parsed, &digest_decision(), given)
+        .await;
+    (plan, tag.map(str::to_string))
+}
+
+/// `text`'s first use records `0.9` or `1.0` and decides as without it:
+/// today's moved verdict, no comment.
+async fn assert_recorded_ignored(f: &Fakes, text: &str) {
+    let (plan, tag) = plan_tail_recorded(&ctx_with_registry(f), text, true).await;
+    assert!(
+        matches!(tag.as_deref(), Some("0.9" | "1.0")),
+        "{text}: {tag:?}"
+    );
+    let (want, _) = plan_tail_recorded(&ctx_with_registry(f), text, false).await;
+    assert_eq!(plan, want, "{text}");
+    let class = plan.reason.as_ref().map(|r| r.class);
+    assert_eq!(class, Some(ReasonClass::Moved), "{text}");
+    assert_eq!(plan.comment, None, "{text}");
+}
+
+/// S62: the anyway-pin shape (the tail leaf is the use's own scalar, the
+/// tag read through `TAG`) after a bump: a fresh pin of `2.5.0` and its
+/// comment, no moved reason.
+#[tokio::test]
+async fn resolve_use_image_recorded_tag_repins() {
+    let fakes = start_fakes().await;
+    let old = old();
+    let text = format!(
+        "variables:\n  TAG: \"2.5.0\"\njob:\n  image: reg.example.com/app:$TAG@{old}  # 2.4.1\n"
+    );
+    let (plan, _) = plan_tail_recorded(&ctx_with_registry(&fakes), &text, true).await;
+    assert_eq!(plan.status, Status::Pinned, "{:?}", plan.reason);
+    let at = "reg.example.com/app:2.5.0@".len();
+    let range = at..at + old.len();
+    let with = digest_of("app", "2.5.0");
+    assert_eq!(plan.edits, [TextEdit { range, with }]);
+    assert_eq!(plan.comment.as_deref(), Some("2.5.0"));
+    assert_eq!((plan.reason, plan.notice), (None, Notice::Plain));
+}
+
+/// The tag lies in the tail leaf: a pinned definition read by `image:
+/// $IMG`, a use whose own scalar holds the tag (`$REG/app:1.0@…`) or is
+/// untagged (`$REG/app@…`: `latest` is no text outside it): the comment is
+/// not a recorded tag (M2). (`$`-free images are per-file targets, no uses.)
+#[tokio::test]
+async fn resolve_use_image_tag_in_tail_ignores_recorded() {
+    let fakes = start_fakes().await;
+    let old = old();
+    for text in [
+        format!(
+            "variables:\n  IMG: \"reg.example.com/app:1.0@{old}\"  # 0.9\njob:\n  image: $IMG\n"
+        ),
+        format!("variables:\n  REG: reg.example.com\njob:\n  image: $REG/app:1.0@{old}  # 0.9\n"),
+        format!("variables:\n  REG: reg.example.com\njob:\n  image: $REG/app@{old}  # 0.9\n"),
+    ] {
+        assert_recorded_ignored(&fakes, &text).await;
+    }
+}
+
+/// M2: a hand-written definition tail (`IMG: reg/app:$TAG@sha256:…  # 1.0`
+/// read by `image: $IMG`) is not the anyway-pin shape: a bumped `TAG`
+/// keeps the moved verdict.
+#[tokio::test]
+async fn resolve_use_definition_tail_ignores_recorded() {
+    let fakes = start_fakes().await;
+    let old = old();
+    let text = format!(
+        "variables:\n  TAG: \"2.0\"\n  IMG: reg.example.com/app:$TAG@{old}  # 1.0\njob:\n  image: $IMG\n"
+    );
+    assert_recorded_ignored(&fakes, &text).await;
 }
 
 // ---- components (N8, D390) ----
