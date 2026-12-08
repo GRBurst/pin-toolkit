@@ -10,7 +10,7 @@ use crate::origin::{FileId, Plan, Project, Site};
 use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
 
-use super::{GroupPlan, Merged, Routed, line_end};
+use super::{GroupPlan, Merged, Routed, line_end, route};
 
 /// Step 6 for a site group (§F.6, C3; D417, D78): the splices of its one
 /// site (the pin, then the comment) or why it is not written. A writing
@@ -47,6 +47,11 @@ pub(crate) fn route<T>(
     let text = text.ok_or_else(|| internal("the site's file is not readable"))?;
     if foreign.contains(&(u.at.file, line_end(text, u.at.span.end))) {
         return Err(Skip::new(ReasonClass::Policy, NO_COMMENT));
+    }
+    // D433 (security review 3 L2): `route.rs`'s row 36 refusal, so the
+    // post-check never sees an edit inside an escaped scalar.
+    if text.get(u.at.span.clone()).is_some_and(route::has_escape) {
+        return Err(Skip::new(ReasonClass::Policy, route::ESCAPES));
     }
     let pin = u.splice_end(text, digest);
     let mut out = vec![pin.map_err(|e| Skip::new(ReasonClass::Policy, e))?];

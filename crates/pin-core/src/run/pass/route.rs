@@ -158,7 +158,7 @@ fn route<T>(
     let text = text_of(files, site.file);
     let token = text.and_then(|t| t.get(site.span.clone()));
     if token.is_some_and(has_escape) {
-        let s = Skip::new(ReasonClass::Policy, "edit site has escapes");
+        let s = Skip::new(ReasonClass::Policy, ESCAPES);
         return Err(Refusal::Skip(s));
     }
     let mut first: Option<Vec<(FileId, Splice)>> = None;
@@ -273,9 +273,12 @@ fn text_of(files: &dyn ProjectFiles, id: FileId) -> Option<&str> {
     files.file(id)?.text.as_deref().ok()
 }
 
+/// The row of an edit site whose bytes may differ from its value (row 36).
+pub(super) const ESCAPES: &str = "edit site has escapes";
+
 /// A quoted token whose value may differ from its bytes: a `\` in double
 /// quotes, a `''` in single quotes (row 36).
-fn has_escape(token: &str) -> bool {
+pub(super) fn has_escape(token: &str) -> bool {
     let inner = token.get(1..token.len().saturating_sub(1)).unwrap_or("");
     match token.as_bytes().first() {
         Some(b'"') => inner.contains('\\'),

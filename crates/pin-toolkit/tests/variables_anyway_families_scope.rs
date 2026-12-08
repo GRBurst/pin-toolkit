@@ -687,3 +687,44 @@ fn t41b_foreign_line_gets_no_site_pin() {
     }
     fails.done();
 }
+
+/// T41c (security review 3 L2): job a's site is a double-quoted scalar
+/// with an escape (`\x61` = `a`), job b's a plain scalar, both reading
+/// `$T` for different artifacts.
+const L2: &str = r#"variables:
+  T: "3.12"
+a: {image: "reg.example.com/\x61lpine:$T"}
+b: {image: reg.example.com/python:$T}
+"#;
+
+/// T41c (L2), both modes: the escaped site is refused alone (`skipped
+/// (edit site has escapes)`, as `route.rs`), and b's site pin survives
+/// (default mode; `--no-variables` writes no site pin); exit 0, no
+/// internal row.
+#[test]
+fn t41c_escaped_site_refused_alone() {
+    let b = format!(
+        "b: {{image: reg.example.com/python:$T{}}}  # 3.12\n",
+        at("python", "3.12")
+    );
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        let r = run(&[(CI, L2)], "", true, extra, &[]);
+        let rows = r.rows();
+        let internal = rows.iter().any(|row| row.contains("internal"));
+        fails.eq(&format!("{mode} an internal row"), internal, false, &r);
+        fails.eq(&format!("{mode} rc"), r.out.code, 0, &r);
+        if mode == "default" {
+            let a = ".gitlab-ci.yml:3 image skipped (edit site has escapes)";
+            fails.eq(
+                &format!("{mode} a's row"),
+                rows.contains(&a.to_string()),
+                true,
+                &r,
+            );
+            let want = L2.replace("b: {image: reg.example.com/python:$T}\n", &b);
+            fails.eq(&format!("{mode} bytes"), own(&r)[CI].clone(), want, &r);
+        }
+    }
+    fails.done();
+}
