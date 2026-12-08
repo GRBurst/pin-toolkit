@@ -1,7 +1,6 @@
 //! One file through one plugin (spec §6.2/§6.3): read, plan (scan → bounded
 //! resolve), overlap check, write, rows; [`run_project`] = every routed file
-//! of a project, one pass per plugin (D284). The legacy `run` is the
-//! test-support oracle of `run_project` (D287). `Ctx` carries the run's
+//! of a project, one pass per plugin (D284). `Ctx` carries the run's
 //! policy.
 
 #[cfg(any(feature = "oci", feature = "gitlab"))]
@@ -1487,32 +1486,6 @@ pub struct Route<'a> {
     pub sel: &'a Selection,
     pub path: PathBuf,
     pub display: String,
-}
-
-/// Legacy per-route driver; the differential oracle of [`run_project`]
-/// (D287); deleted at V1d close-out.
-///
-/// One pass over `routes` (spec §6.3), sequentially in the given order:
-/// [`pin_file`] each; rows' `file` is the route's display path; a file
-/// error becomes an [`ErrorEntry`] under the route's plugin and the next
-/// file still runs. Every routed plugin has a report entry.
-#[doc(hidden)]
-#[cfg(any(test, feature = "test-support"))]
-pub async fn run(routes: &[Route<'_>], ctx: &Ctx, o: RunOptions) -> Report {
-    let mut rows = Vec::new();
-    let mut ran: Vec<&'static str> = Vec::new();
-    let mut errors = Vec::new();
-    for r in routes {
-        let id = r.plugin.id();
-        if !ran.contains(&id) {
-            ran.push(id);
-        }
-        match pin_file(r.plugin, ctx, &r.path, &r.display, r.sel, &o).await {
-            Ok(file_rows) => rows.extend(file_rows),
-            Err(e) => errors.push((id, e.entry(&r.display))),
-        }
-    }
-    Report::assemble(rows, &ran, errors)
 }
 
 /// One physical file of a project (VD43, D291): read once; after each write

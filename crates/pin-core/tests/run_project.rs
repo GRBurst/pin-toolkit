@@ -159,7 +159,7 @@ fn files(report: &pin_core::report::Report) -> Vec<&str> {
     report.results.iter().map(|r| r.file.as_str()).collect()
 }
 
-/// §6.3 (run_routes.rs restated): a file that cannot be read is an error
+/// §6.3: a file that cannot be read is an error
 /// entry under its plugin; the next file is still pinned and written.
 #[tokio::test]
 async fn project_continues_after_file_error() {
@@ -778,19 +778,20 @@ async fn alias_dry_run_plans_on_disk_bytes() {
     assert_eq!(read(&dir, "a.yml"), "image: a\n");
 }
 
-/// The legacy `run` is the oracle of `run_project` (D287): over a table of
-/// route lists, the whole `Report` and every file's bytes are equal.
+/// Over a table of route lists: `run_project` on the Unix identity equals
+/// the path-only identity where no file has two names (L1); the corpora with
+/// links keep their own asserts (D287: the legacy `run` that compared them
+/// is deleted, D423).
 #[cfg(feature = "test-support")]
 mod oracle {
     use super::*;
     use pin_core::report::Report;
-    use pin_core::run::{run, run_project_path_identity};
+    use pin_core::run::run_project_path_identity;
 
-    /// Which driver a comparison runs: the legacy oracle, `run_project` on
-    /// the Unix identity, or `run_project` on the path-only identity (L1).
+    /// Which driver a comparison runs: `run_project` on the Unix identity, or
+    /// `run_project` on the path-only identity (L1).
     #[derive(Clone, Copy)]
     enum Driver {
-        Legacy,
         Project,
         PathOnly,
     }
@@ -811,6 +812,17 @@ mod oracle {
         /// A write error is expected: the case runs under {write} only, and
         /// not when the first read-only file is writable (root).
         write_error: bool,
+        /// A corpus with links that no `alias_*` test holds: what it must
+        /// produce (D287).
+        want: Option<Want>,
+    }
+
+    /// Written: the rows `(plugin, file, status)` and the text of every
+    /// name (the names are one file).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    struct Want {
+        rows: &'static [(&'static str, &'static str, Status)],
+        text: &'static str,
     }
 
     fn case(
@@ -825,6 +837,7 @@ mod oracle {
             perms: &[],
             routes,
             write_error: false,
+            want: None,
         }
     }
 
@@ -915,7 +928,6 @@ mod oracle {
             })
             .collect();
         let report = match driver {
-            Driver::Legacy => run(&routes, &ctx(), o).await,
             Driver::Project => run_project(&routes, &ctx(), o).await,
             Driver::PathOnly => run_project_path_identity(&routes, &ctx(), o).await,
         };
@@ -1005,7 +1017,16 @@ mod oracle {
                 &[("link.yml", "a.yml", true)],
                 &[("fa", "a.yml"), ("fa", "link.yml")],
             ),
-            alias("link-first", SYM, &[("fa", "link.yml"), ("fa", "a.yml")]),
+            Case {
+                want: Some(Want {
+                    rows: &[
+                        ("fa", "link.yml", Status::Pinned),
+                        ("fa", "a.yml", Status::Ok),
+                    ],
+                    text: "image: a@pinned\n",
+                }),
+                ..alias("link-first", SYM, &[("fa", "link.yml"), ("fa", "a.yml")])
+            },
             Case {
                 links: &[("link.yml", "x.yml", false)],
                 ..case("cross-plugin", X, &[("fa", "x.yml"), ("fb", "link.yml")])
@@ -1020,16 +1041,34 @@ mod oracle {
                 )
             },
             // Round k >= 2 (T17 review L3): three names of one file.
-            alias(
-                "three-names",
-                &[("l1.yml", "a.yml", false), ("l2.yml", "a.yml", true)],
-                &[("fa", "a.yml"), ("fa", "l1.yml"), ("fa", "l2.yml")],
-            ),
+            Case {
+                want: Some(Want {
+                    rows: &[
+                        ("fa", "a.yml", Status::Pinned),
+                        ("fa", "l1.yml", Status::Ok),
+                        ("fa", "l2.yml", Status::Ok),
+                    ],
+                    text: "image: a@pinned\n",
+                }),
+                ..alias(
+                    "three-names",
+                    &[("l1.yml", "a.yml", false), ("l2.yml", "a.yml", true)],
+                    &[("fa", "a.yml"), ("fa", "l1.yml"), ("fa", "l2.yml")],
+                )
+            },
             // Each name pins its own line: a name that planned on stale
             // bytes would erase an earlier name's pin.
             Case {
                 files: &[("a.yml", b"a: 1\nl1: 2\nl2: 3\n")],
                 links: &[("l1.yml", "a.yml", false), ("l2.yml", "a.yml", true)],
+                want: Some(Want {
+                    rows: &[
+                        ("fn", "a.yml", Status::Pinned),
+                        ("fn", "l1.yml", Status::Pinned),
+                        ("fn", "l2.yml", Status::Pinned),
+                    ],
+                    text: "a: 1@pinned\nl1: 2@pinned\nl2: 3@pinned\n",
+                }),
                 ..case(
                     "three-names-own-lines",
                     A,
@@ -1040,6 +1079,14 @@ mod oracle {
             Case {
                 links: &[("l.yml", "a.yml", false), ("m.yml", "a.yml", true)],
                 files: &[("a.yml", TWO)],
+                want: Some(Want {
+                    rows: &[
+                        ("fa", "a.yml", Status::Pinned),
+                        ("fa", "l.yml", Status::Ok),
+                        ("fb", "m.yml", Status::Pinned),
+                    ],
+                    text: "image: a@pinned\nchart: b@pinned\n",
+                }),
                 ..case(
                     "d3",
                     A,
@@ -1064,11 +1111,17 @@ mod oracle {
         format!("{:?}", bytes.iter().map(text).collect::<Vec<_>>())
     }
 
+    /// L1: where a corpus has no links, `run_project` on the path-only
+    /// identity equals `run_project` on the Unix identity. (The legacy `run`
+    /// that every corpus was once compared with is gone, D287/D423: a case's
+    /// own results are asserted by the named tests above; a corpus with links
+    /// has no path-only twin, see [`project_alias_corpora_keep_their_asserts`].)
     #[tokio::test]
-    async fn project_matches_legacy_run() {
+    async fn project_matches_path_only_identity() {
         let mut all = cases();
         #[cfg(unix)]
         all.extend(unix_cases());
+        all.retain(|c| c.links.is_empty());
         let (mut compared, mut failures) = (0, Vec::new());
         for c in &all {
             if c.write_error && !read_only_holds(c) {
@@ -1081,44 +1134,103 @@ mod oracle {
                     check,
                     ..opts()
                 };
-                let legacy = drive(c, "legacy", o, Driver::Legacy).await;
                 let project = drive(c, "project", o, Driver::Project).await;
-                // Without aliases the path-only identity must agree too (L1).
-                let path_only = c
-                    .links
-                    .is_empty()
-                    .then(|| drive(c, "path-only", o, Driver::PathOnly));
-                let path_only = match path_only {
-                    Some(f) => Some(f.await),
-                    None => None,
-                };
+                let path_only = drive(c, "path-only", o, Driver::PathOnly).await;
                 let label = format!("{} (dry_run {dry_run}, check {check})", c.name);
-                let mut differ = |what: &str, project: String, legacy: String| {
-                    if project != legacy {
+                let mut differ = |what: &str, path_only: String, project: String| {
+                    if path_only != project {
                         failures.push(format!(
-                            "{what}: {label}\n  project: {project}\n  legacy:  {legacy}"
+                            "{what}: {label}\n  path-only: {path_only}\n  project:   {project}"
                         ));
                     }
                 };
-                differ(
-                    "report",
-                    format!("{:?}", project.0),
-                    format!("{:?}", legacy.0),
-                );
-                differ("bytes", show(&project.1), show(&legacy.1));
-                differ("resolve log", project.2.join(","), legacy.2.join(","));
-                if let Some(p) = path_only {
-                    let what = "path-only identity";
-                    differ(what, format!("{:?}", p.0), format!("{:?}", legacy.0));
-                    differ(what, show(&p.1), show(&legacy.1));
-                    differ(what, p.2.join(","), legacy.2.join(","));
-                    compared += 1;
-                }
+                let (a, b) = (format!("{:?}", path_only.0), format!("{:?}", project.0));
+                differ("report", a, b);
+                differ("bytes", show(&path_only.1), show(&project.1));
+                differ("resolve log", path_only.2.join(","), project.2.join(","));
                 compared += 1;
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         assert!(compared >= 3 * (all.len() - 1), "{compared} comparisons");
+    }
+
+    /// D287: the legacy `run` was also the oracle of the corpora with links
+    /// (a second name of a file plans on the bytes the first name wrote). A
+    /// path-only run cannot stand in (it treats the names as two files), so
+    /// each of these corpora keeps its own asserts: `symlink`, `hard-link`,
+    /// `cross-plugin` and `cross-plugin-pass-order` in `alias_*` above, the
+    /// others here. Written: the rows and the bytes of every name; dry run:
+    /// every name plans on the disk bytes (all `pinned`, nothing written).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn project_alias_corpora_keep_their_asserts() {
+        let all = unix_cases();
+        let wanted: Vec<_> = all.iter().filter(|c| c.want.is_some()).collect();
+        let names: Vec<_> = wanted.iter().map(|c| c.name).collect();
+        assert_eq!(
+            names,
+            ["link-first", "three-names", "three-names-own-lines", "d3"]
+        );
+        for c in wanted {
+            let want = c.want.as_ref().unwrap();
+            let (report, bytes, _) = drive(c, "alias-write", opts(), Driver::Project).await;
+            assert_eq!(row_states(&report), want.rows, "{}: rows", c.name);
+            let text = Some(want.text.as_bytes().to_vec());
+            assert!(
+                bytes.iter().all(|b| *b == text),
+                "{}: {}",
+                c.name,
+                show(&bytes)
+            );
+
+            let dry = RunOptions {
+                dry_run: true,
+                ..opts()
+            };
+            let (report, bytes, _) = drive(c, "alias-dry", dry, Driver::Project).await;
+            let rows = row_states(&report);
+            assert!(
+                rows.iter().all(|r| r.2 == Status::Pinned),
+                "{}: {rows:?}",
+                c.name
+            );
+            assert_eq!(rows.len(), want.rows.len(), "{}: dry rows", c.name);
+            let before = Some(c.files[0].1.to_vec());
+            assert!(bytes.iter().all(|b| *b == before), "{}: dry bytes", c.name);
+        }
+    }
+
+    /// D287: one unreadable file under two names of two plugins: each
+    /// plugin's error names its own route, no row, nothing resolved.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn project_shared_read_error_names_each_route() {
+        let all = unix_cases();
+        let c = all.iter().find(|c| c.name == "shared-read-error").unwrap();
+        let probe = scratch("oracle-shared-read-probe", &[("p", "")]);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::Permissions::from_mode(0o000);
+            std::fs::set_permissions(probe.join("p"), perms).unwrap();
+        }
+        if std::fs::read(probe.join("p")).is_ok() {
+            return; // root reads through 0o000: no read error to see
+        }
+        let (report, _, log) = drive(c, "shared-read", opts(), Driver::Project).await;
+        let errors: Vec<_> = report
+            .plugins
+            .iter()
+            .map(|(id, p)| {
+                (
+                    id.as_str(),
+                    p.errors.iter().map(|e| e.file.as_str()).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(errors, [("fa", vec!["a.yml"]), ("fb", vec!["link.yml"])]);
+        assert!(report.results.is_empty(), "{:?}", report.results);
+        assert!(log.is_empty(), "nothing resolved: {log:?}");
     }
 
     /// Whether the case's first read-only file really refuses a write.
