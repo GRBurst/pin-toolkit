@@ -140,6 +140,9 @@ fn group<T>(
     routed: Option<&Routed>,
     table: &mut Table<'_>,
 ) -> Option<(FileId, Planned)> {
+    if gp.dissolved {
+        return None; // its uses belong to its site groups (§F.2)
+    }
     let fate = fate(gp, routed)?;
     let g = &gp.group;
     let first = &project.uses[*g.uses.first()?];
@@ -189,7 +192,11 @@ fn group<T>(
             }
         }
     }
-    let var = var_keys(project, gp, site, table);
+    let var = if gp.anyway.is_empty() {
+        var_keys(project, gp, site, table)
+    } else {
+        site_keys(gp, f.status)
+    };
     let col = table.col(site);
     Some((
         site.file,
@@ -203,6 +210,26 @@ fn group<T>(
 
 /// The reason of a group whose splices are not all in one file.
 const SPLIT: &str = "internal: edit outside the row's file";
+
+/// The keys of a site group's row (V §5.9, D421, §L L5): only a pinned or
+/// ok row resolved anyway; a refused one is a plain use-site row.
+fn site_keys(gp: &GroupPlan, status: Status) -> Option<VarKeys> {
+    if !matches!(status, Status::Pinned | Status::Ok) {
+        return None;
+    }
+    let mut cases = gp.anyway.clone();
+    cases.sort();
+    cases.dedup();
+    let mut names = gp.names.clone();
+    names.sort();
+    names.dedup();
+    Some(VarKeys {
+        variable: None,
+        uses: Vec::new(),
+        resolved_anyway: cases.into_iter().map(|c| c.key()).collect(),
+        names,
+    })
+}
 
 /// The row's `variable` and `uses` (V §8, D356).
 fn var_keys<T>(
@@ -1005,5 +1032,56 @@ mod tests {
         let out = assemble(&Project::<FakeTarget>::default(), &[], &[], m, &files);
         let rows = out.files[&FileId(0)].as_ref().unwrap();
         assert_eq!(rows[0].finding.reference, "x");
+    }
+
+    /// V1d3.T18 (D421, §L L5): a site group's pinned row is a use-site row
+    /// that names the keys it resolved anyway and the names it read; its
+    /// skipped row is a plain use-site row with no keys.
+    #[test]
+    fn site_group_row_has_resolved_anyway() {
+        use crate::policy::anyway::AnywayCase;
+        let text = ".tpl:\n  image: reg.example.com/app:1.2\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let mut m = Model::over(&files);
+        let at = m.site("ci.yml", "reg.example.com/app:1.2");
+        for job in ["a", "b"] {
+            m.use_ok("image", at.clone(), job, vec![m.lit(&at)]);
+        }
+        let p = m.build();
+        let end = text.find("reg.example.com/app:1.2").unwrap() + "reg.example.com/app:1.2".len();
+        let mut gp = plans(&p);
+        gp[0].anyway = vec![AnywayCase::DifferentArtifacts, AnywayCase::OtherReaders];
+        gp[0].names = vec!["SVC_VERSION".to_string()];
+        let routed = pinned(0, FileId(0), end);
+        let (_, row) = group(&p, &gp[0], Some(&routed), &mut Table::new(&files)).unwrap();
+        let want = VarKeys {
+            variable: None,
+            uses: Vec::new(),
+            resolved_anyway: vec!["different-artifacts", "other-readers"],
+            names: vec!["SVC_VERSION".to_string()],
+        };
+        assert_eq!(row.var, Some(want));
+        assert_eq!(row.finding.status, Status::Pinned);
+        let why = Skip::new(ReasonClass::Outside, "outside");
+        gp[0].row = Some(why.clone());
+        let skipped = group(&p, &gp[0], None, &mut Table::new(&files)).unwrap().1;
+        assert_eq!(skipped.finding.status, Status::Skipped);
+        assert_eq!(skipped.var, None);
+    }
+
+    /// V1d3.T18: a dissolved group has no row of its own; its uses belong
+    /// to its site groups (§F.2).
+    #[test]
+    fn dissolved_group_emits_no_row() {
+        let text = ".tpl:\n  image: reg.example.com/app:1.2\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let mut m = Model::over(&files);
+        let at = m.site("ci.yml", "reg.example.com/app:1.2");
+        m.use_ok("image", at.clone(), "a", vec![m.lit(&at)]);
+        let p = m.build();
+        let mut gp = plans(&p);
+        gp[0].row = Some(Skip::new(ReasonClass::Outside, "outside"));
+        gp[0].dissolved = true;
+        assert!(group(&p, &gp[0], None, &mut Table::new(&files)).is_none());
     }
 }

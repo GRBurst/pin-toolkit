@@ -394,6 +394,16 @@ impl Report {
 /// `, … +{n} more`. `None` without a variable or without use sites. The
 /// name and the files are repository text: [`escape`]d.
 fn suffix(v: &VarKeys) -> Option<String> {
+    if !v.resolved_anyway.is_empty() {
+        let names: Vec<String> = v.names.iter().map(|n| format!("${}", escape(n))).collect();
+        let names = if names.is_empty() {
+            String::new()
+        } else {
+            format!("; {}", names.join(", "))
+        };
+        let keys = v.resolved_anyway.join(", ");
+        return Some(format!("  (resolved anyway: {keys}{names})"));
+    }
     const SHOWN: usize = 3;
     let name = v.variable.as_deref().filter(|_| !v.uses.is_empty())?;
     let site = |u: &UseAt| format!("{}:{}", escape(&u.file), u.line);
@@ -1514,5 +1524,20 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["results"][0]["variable"], "TAG");
         assert_eq!(v["results"][0]["uses"][1]["line"], 7);
+    }
+
+    /// V1d3.T18 (V §5.9, D421): a site row's suffix names the keys it
+    /// resolved anyway and the names it read, escaped.
+    #[test]
+    fn suffix_resolved_anyway() {
+        let v = VarKeys {
+            variable: None,
+            uses: Vec::new(),
+            resolved_anyway: vec!["different-artifacts", "other-readers"],
+            names: vec!["SVC_VERSION".to_string(), "A\u{1b}B".to_string()],
+        };
+        let want =
+            "  (resolved anyway: different-artifacts, other-readers; $SVC_VERSION, $A\\u{1b}B)";
+        assert_eq!(suffix(&v).as_deref(), Some(want));
     }
 }
