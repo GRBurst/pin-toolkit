@@ -728,3 +728,43 @@ fn t41c_escaped_site_refused_alone() {
     }
     fails.done();
 }
+
+/// T41d (security review 3 L3): `$T` read for python in the run file and
+/// for alpine in `tpl.yml`, which a directory run reads as a context file.
+const L3: [(&str, &str); 2] = [
+    (
+        CI,
+        "include: [tpl.yml]\nvariables:\n  T: \"3.12\"\na:\n  extends: .t\n  services: [reg.example.com/python:$T]\n  script: [x]\n",
+    ),
+    ("tpl.yml", ".t:\n  image: reg.example.com/alpine:$T\n"),
+];
+
+/// T41d (L3), both modes: a group with a use in a context file does not
+/// dissolve (D434), so with every A–C key on it keeps the row it has
+/// with the keys off (default: `unresolved ($T is used for different
+/// artifacts: …)`, exit 1), the context reader never drops out of the
+/// report, and nothing is written.
+#[test]
+fn t41d_context_file_use_keeps_the_group_row() {
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        let on = run(&L3, "", true, extra, &[]);
+        let off = run(&L3, "", false, extra, &[]);
+        fails.eq(&format!("{mode} rows on = off"), on.rows(), off.rows(), &on);
+        fails.eq(
+            &format!("{mode} rc on = off"),
+            on.out.code,
+            off.out.code,
+            &on,
+        );
+        fails.eq(&format!("{mode} bytes"), own(&on), own(&off), &on);
+        if mode == "default" {
+            let row = on
+                .rows()
+                .iter()
+                .any(|r| r.contains("is used for different artifacts"));
+            fails.eq(&format!("{mode} group row"), row, true, &on);
+        }
+    }
+    fails.done();
+}

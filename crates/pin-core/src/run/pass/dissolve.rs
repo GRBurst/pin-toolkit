@@ -86,9 +86,11 @@ fn first_not_enabled<T>(ctx: &Ctx, project: &Project<T>, gp: &GroupPlan) -> Opti
 }
 
 /// D414 (V §5.4 step 4a, §5.9): `gp` is a definition group whose every
-/// outcome is a case enabled for its name, with a use in a run file, and
-/// every use composed and pinnable at its own site (`Plugin::pin_tag`: an
-/// image without a digest). Never in an exceeded model.
+/// outcome is a case enabled for its name, every use in a run file (D434,
+/// security review 3 L3: a context-file use would get no site, no row and
+/// no note, so such a group keeps its step-4 row), and every use composed
+/// and pinnable at its own site (`Plugin::pin_tag`: an image without a
+/// digest). Never in an exceeded model.
 fn dissolvable<P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -109,7 +111,7 @@ fn dissolvable<P: Plugin>(
     project.exceeded.is_none()
         && !gp.cases.is_empty()
         && gp.cases.iter().all(enabled)
-        && uses.iter().any(|&u| in_run(project.uses[u].at.file))
+        && uses.iter().all(|&u| in_run(project.uses[u].at.file))
         && uses.iter().all(|&u| pinnable(u))
 }
 
