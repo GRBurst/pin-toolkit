@@ -59,20 +59,32 @@ pub(crate) async fn uses<P: Plugin>(
         for &i in g.uses.iter().filter(|&&i| parsed[i].is_some()) {
             #[cfg(test)]
             steps::tick();
-            let u = &project.uses[i];
-            let shown = files.file(u.at.file).map_or("", |f| f.display.as_str());
-            let at = (shown, u.at.line);
-            let loc = states[i].location.as_ref();
-            let d = ctx.decide_at(at, p.id(), u.kind, where_, loc).await;
-            if d.style == Style::Off {
-                states[i].seen.off = Some(d.rule.clone());
-            } else {
-                states[i].seen.style = Some(d.style.as_str().to_string());
-            }
-            states[i].decision = Some(d);
+            decide_use(p, ctx, &project.uses[i], where_, &mut states[i], files).await;
         }
     }
     (states, parsed)
+}
+
+/// Decides use `u` in its `where_` cell into `state` (its decision, and
+/// the style or the off rule its group's check sees). Step 4a re-decides
+/// a site group's uses with it (D416).
+pub(super) async fn decide_use<P: Plugin>(
+    p: &P,
+    ctx: &Ctx,
+    u: &Use<P::Target>,
+    where_: Where,
+    state: &mut UseState,
+    files: &dyn ProjectFiles,
+) {
+    let shown = files.file(u.at.file).map_or("", |f| f.display.as_str());
+    let loc = state.location.as_ref();
+    let d = ctx
+        .decide_at((shown, u.at.line), p.id(), u.kind, where_, loc)
+        .await;
+    let off = d.style == Style::Off;
+    state.seen.off = off.then(|| d.rule.clone());
+    state.seen.style = (!off).then(|| d.style.as_str().to_string());
+    state.decision = Some(d);
 }
 
 /// The text of a drop (VD9, VD10): the policy turns the use's kind off
@@ -137,6 +149,18 @@ pub(crate) fn check<T>(
     files: &dyn ProjectFiles,
 ) -> Vec<GroupPlan> {
     let seen: Vec<Seen> = states.iter().map(|s| s.seen.clone()).collect();
+    plans(project, states, files, share::groups(project, &seen))
+}
+
+/// Step 4 over `groups` (step 4a's site groups too, D416): each with its
+/// outcomes seen as `states`, its row and its representative.
+pub(super) fn plans<T>(
+    project: &Project<T>,
+    states: &[UseState],
+    files: &dyn ProjectFiles,
+    groups: Vec<Group>,
+) -> Vec<GroupPlan> {
+    let seen: Vec<Seen> = states.iter().map(|s| s.seen.clone()).collect();
     let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
     let display = |id| {
         files
@@ -167,10 +191,7 @@ pub(crate) fn check<T>(
             ..GroupPlan::new(group)
         }
     };
-    share::groups(project, &seen)
-        .into_iter()
-        .map(plan)
-        .collect()
+    groups.into_iter().map(plan).collect()
 }
 
 /// The leak guard of a group without outcome: its representative (the

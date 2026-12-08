@@ -5,15 +5,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::origin::{FileId, Project, Site};
+use crate::origin::{Class, FileId, Project, Site};
 use crate::plugin::{Plugin, ProjectFiles};
+use crate::policy::Where;
 use crate::policy::anyway::AnywayCase;
 use crate::run::Ctx;
-use crate::share;
+use crate::share::{self, Group};
 
 #[cfg(test)]
 use super::steps;
-use super::{GroupPlan, UseState};
+use super::{GroupPlan, UseState, decide};
 
 /// Step 4a (§F.2): `groups` with the dissolved ones flagged and one site
 /// group per formed site appended (C1, C2). Async: a site group's literal
@@ -128,18 +129,58 @@ fn sites<T>(
         .collect()
 }
 
+/// D416 (V §5.6 rule 6, §5.9; §F.4): the site groups of `drafts`,
+/// checked as literal groups. Every use is re-decided in its `literal`
+/// cell, update off (VD13: the tag is not in the tail leaf); step 4's
+/// check then runs on those decisions (rule 4 across jobs, D378, all-off,
+/// styles; the leak guard last). A resolved site group carries its rep's
+/// literal decision (C7).
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1d3.T10
+async fn site_groups<P: Plugin>(
+    p: &P,
+    ctx: &Ctx,
+    project: &Project<P::Target>,
+    states: &[UseState],
+    parsed: &[Option<P::Parsed>],
+    drafts: &[SiteDraft],
+    files: &dyn ProjectFiles,
+) -> Vec<GroupPlan> {
+    let mut literal = states.to_vec();
+    let uses = drafts.iter().flat_map(|d| &d.uses);
+    for &u in uses.filter(|&&u| parsed[u].is_some()) {
+        #[cfg(test)]
+        steps::tick();
+        let state = &mut literal[u];
+        decide::decide_use(p, ctx, &project.uses[u], Where::Literal, state, files).await;
+        if let Some(d) = state.decision.as_mut() {
+            d.update.enabled = false;
+        }
+    }
+    let group = |d: &SiteDraft| Group {
+        site: d.site.clone(),
+        def: None,
+        class: Class::Literal,
+        uses: d.uses.clone(),
+        mark: None,
+    };
+    let mut plans = decide::plans(project, &literal, files, drafts.iter().map(group).collect());
+    for gp in &mut plans {
+        gp.decision = gp.rep.and_then(|r| literal[r].decision.clone());
+    }
+    plans
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use super::super::decide;
     use super::super::fake::{FakeModel, FakeParsed, FakeTarget, Model, sel, var};
     use super::*;
     use crate::files::MemFiles;
     use crate::origin::{Exceeded, Failed, Part, Site};
     use crate::plugin::ProjectEnv;
     use crate::policy::anyway::AnywaySettings;
-    use crate::policy::{BaseSettings, Policy, Rule, Style, Trust};
+    use crate::policy::{BaseSettings, Policy, Rule, Settings, Style, Trust, What, Where};
     use crate::report::{ReasonClass, Skip};
     use crate::run::{ResolverEnv, UpdatePolicy};
 
@@ -424,7 +465,7 @@ mod tests {
         let d = m.def("TAG", top, "global");
         let at = m.site("ci.yml", "reg/app:$TAG");
         let parts = vec![prefix(&at, "reg/app:"), var(d, vec![top_lit])];
-        m.use_ok("image", at.clone(), "a", parts.clone());
+        m.use_ok("image", at.clone(), "job a", parts.clone());
         let parts_b = if override_b {
             let b_at = m.site("ci.yml", "2.0");
             let b_lit = m.lit(&b_at);
@@ -433,7 +474,7 @@ mod tests {
         } else {
             parts
         };
-        m.use_ok("image", at, "b", parts_b);
+        m.use_ok("image", at, "job b", parts_b);
         let p = m.build();
         (files, p)
     }
@@ -565,11 +606,8 @@ mod tests {
         assert_eq!((got, dissolved), (Vec::new(), [false, false]));
     }
 
-    /// Budget (hostile input): `U(S)` comes from one pass over the uses,
-    /// one step per use, not a scan of every use per site.
-    #[tokio::test]
-    async fn site_formation_ticks_once_per_use() {
-        let n = 40;
+    /// `n` jobs `j<k>` reading `TAG` (in `ctx.yml`) at their own site.
+    fn many_sites(n: usize) -> (MemFiles, Project<FakeTarget>) {
         let ci: String = (0..n)
             .map(|k| format!("j{k}:\n  image: reg/app-{k}:$TAG\n"))
             .collect();
@@ -577,6 +615,15 @@ mod tests {
         let pfx: Vec<String> = (0..n).map(|k| format!("reg/app-{k}:")).collect();
         let uses: Vec<(&str, &str)> = pfx.iter().map(|x| ("ci.yml", x.as_str())).collect();
         let p = tag_model(&files, "ctx.yml", &uses);
+        (files, p)
+    }
+
+    /// Budget (hostile input): `U(S)` comes from one pass over the uses,
+    /// one step per use, not a scan of every use per site.
+    #[tokio::test]
+    async fn site_formation_ticks_once_per_use() {
+        let n = 40;
+        let (files, p) = many_sites(n);
         let fake = FakeModel::new(vec![p.clone()]);
         let d = decided(&fake, &ctx(OFF), p, &files).await;
         let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
@@ -585,5 +632,168 @@ mod tests {
         let got = sites(&d.project, &d.groups, &mut dissolved, &in_run);
         steps::budget(usize::MAX);
         assert_eq!(got.len(), n);
+    }
+
+    /// `pin.rules[<index>] in repo` for the fake plugin's `kind` (every
+    /// kind when `None`) in the `where_` cell (every cell when `None`).
+    fn rule(index: u16, kind: Option<&str>, where_: Option<Where>, set: Settings) -> Rule {
+        let what = What {
+            plugin: "fake".into(),
+            kind: kind.map(str::to_string),
+        };
+        Rule {
+            what: Some(what),
+            where_,
+            whose: None,
+            set,
+            key: (0, 0, 0, index),
+            label: format!("pin.rules[{index}] in repo"),
+        }
+    }
+
+    /// Steps 3–4a over `project`: every group flagged dissolved, the site
+    /// groups of the drafts that form.
+    async fn site_plans(
+        fake: &FakeModel,
+        ctx: &Ctx,
+        project: Project<FakeTarget>,
+        files: &MemFiles,
+    ) -> (Decided, Vec<GroupPlan>) {
+        let d = decided(fake, ctx, project, files).await;
+        let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
+        let mut dissolved = vec![true; d.groups.len()];
+        let drafts = sites(&d.project, &d.groups, &mut dissolved, &in_run);
+        let (p, states, parsed) = (&d.project, &d.states, &d.parsed);
+        let plans = site_groups(fake, ctx, p, states, parsed, &drafts, files).await;
+        (d, plans)
+    }
+
+    const RULE4: &str =
+        "resolves to different artifacts per job: reg/app:1.0 (job a), reg/app:2.0 (job b)";
+
+    /// S61 (f): `.base` read with the top `TAG` by job a and with b's own
+    /// `TAG` by job b: rule 4 runs across jobs on the literal site group.
+    #[tokio::test]
+    async fn site_group_rule4_across_jobs() {
+        let (files, p) = s61(true);
+        let at = p.uses[0].at.clone();
+        let fake = FakeModel::new(vec![p.clone()]);
+        let (_, plans) = site_plans(&fake, &ctx(OFF), p, &files).await;
+        assert_eq!(plans.len(), 1);
+        let gp = &plans[0];
+        let group = &gp.group;
+        assert_eq!(
+            (&group.site, group.def, group.class),
+            (&at, None, Class::Literal)
+        );
+        assert_eq!(group.uses, vec![0, 1]);
+        assert_eq!(gp.row, Some(Skip::new(ReasonClass::Shared, RULE4)));
+        assert_eq!((gp.rep, &gp.decision), (None, &None));
+    }
+
+    /// V §5.6 rule 6: a site group is decided in the `literal` cell; a
+    /// rule turning that cell off gives the off row, no representative.
+    #[tokio::test]
+    async fn site_group_off_by_literal_rule() {
+        let (files, p) = s61(false);
+        let off = Settings {
+            style: Some(Style::Off),
+            ..Settings::NONE
+        };
+        let ctx = ctx_with(vec![rule(0, None, Some(Where::Literal), off)], OFF);
+        let fake = FakeModel::new(vec![p.clone()]);
+        let (d, plans) = site_plans(&fake, &ctx, p, &files).await;
+        assert!(
+            d.states.iter().all(|s| s.seen.off.is_none()),
+            "variable cell on"
+        );
+        let off = Skip::new(ReasonClass::Off, "pinning off by pin.rules[0] in repo");
+        assert_eq!((plans[0].row.clone(), plans[0].rep), (Some(off), None));
+    }
+
+    /// C7, VD13 (plan review H2): a resolved site group carries its rep's
+    /// decision in the `literal` cell, update off, which step 5 resolves
+    /// with instead of the variable-class decision (update on).
+    #[tokio::test]
+    async fn site_group_decision_update_off() {
+        let (files, p) = s61(false);
+        let set = Settings {
+            style: Some(Style::Digest),
+            update: Some(true),
+            ..Settings::NONE
+        };
+        let rules = vec![
+            rule(0, None, None, set),
+            rule(1, None, Some(Where::Literal), set),
+        ];
+        let ctx = ctx_with(rules, OFF);
+        let fake = FakeModel::new(vec![p.clone()]);
+        let (d, plans) = site_plans(&fake, &ctx, p, &files).await;
+        let variable = d.states[0].decision.as_ref().expect("decided");
+        assert_eq!(
+            (variable.rule.as_str(), variable.update.enabled),
+            ("pin.rules[0] in repo", true)
+        );
+        assert_eq!((plans[0].row.clone(), plans[0].rep), (None, Some(0)));
+        let literal = plans[0].decision.as_ref().expect("site group decision");
+        let got = (literal.rule.as_str(), literal.update.enabled, literal.style);
+        assert_eq!(got, ("pin.rules[1] in repo", false, Style::Digest));
+    }
+
+    /// D378 on the site group: the scalar is also read as a service, which
+    /// the `literal` cell turns off: blocked, the reader named.
+    #[tokio::test]
+    async fn site_group_blocked_by_reader_at_site() {
+        let (files, mut p) = s61(false);
+        p.uses[1].kind = "services";
+        let off = Settings {
+            style: Some(Style::Off),
+            ..Settings::NONE
+        };
+        let rules = vec![rule(0, Some("services"), Some(Where::Literal), off)];
+        let ctx = ctx_with(rules, OFF);
+        let fake = FakeModel::new(vec![p.clone()]);
+        let (_, plans) = site_plans(&fake, &ctx, p, &files).await;
+        let text = "the reference is also used in job b (pinning off by pin.rules[0] in repo)";
+        let want = Skip::new(ReasonClass::Shared, text);
+        assert_eq!((plans[0].row.clone(), plans[0].rep), (Some(want), None));
+    }
+
+    /// V §5.6: the leak guard comes last: the rep's parse refusal is the
+    /// row only when no outcome is.
+    #[tokio::test]
+    async fn site_group_leak_guard_last() {
+        let refused = Skip::new(ReasonClass::Error, "refused");
+        for (f, want) in [
+            (false, refused.clone()),
+            (true, Skip::new(ReasonClass::Shared, RULE4)),
+        ] {
+            let (files, p) = s61(f);
+            let fake = FakeModel::new(vec![p.clone()]).parse_err(0, refused.clone());
+            let (_, plans) = site_plans(&fake, &ctx(OFF), p, &files).await;
+            assert_eq!(
+                (plans[0].row.clone(), plans[0].rep),
+                (Some(want), None),
+                "{f}"
+            );
+        }
+    }
+
+    /// Budget (hostile input): one literal decision per use, one check per
+    /// site group (`Reach` built once, not per group).
+    #[tokio::test]
+    async fn site_groups_tick_once_per_use_and_group() {
+        let n = 40;
+        let (files, p) = many_sites(n);
+        let fake = FakeModel::new(vec![p.clone()]);
+        let ctx = ctx(OFF);
+        let d = decided(&fake, &ctx, p, &files).await;
+        let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
+        let drafts = sites(&d.project, &d.groups, &mut [true], &in_run);
+        let (p, states, parsed) = (&d.project, &d.states, &d.parsed);
+        steps::budget(2 * n);
+        let plans = site_groups(&fake, &ctx, p, states, parsed, &drafts, &files).await;
+        steps::budget(usize::MAX);
+        assert_eq!(plans.len(), n);
     }
 }
