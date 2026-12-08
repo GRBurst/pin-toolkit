@@ -73,9 +73,7 @@ fn f4_cells(mode: &str) -> Vec<(&'static str, Files, Expect)> {
     );
     let pinned = |var: &str, tag: &str, line: usize| match default {
         true => Expect {
-            rows: vec![format!(
-                ".gitlab-ci.yml:4 image pinned anyway other-readers"
-            )],
+            rows: vec![".gitlab-ci.yml:4 image pinned anyway other-readers".to_string()],
             edits: vec![edit(
                 CI,
                 &format!("  image: reg.example.com/app:${var}\n"),
