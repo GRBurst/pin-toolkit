@@ -1,0 +1,5 @@
+# Read only through `include: project:`, which this run does not follow
+# (no local copy, api-includes off): REG and T are never defined here.
+variables:
+  REG: registry.example.com/teama-docker-dev-local
+  T: "2.0"

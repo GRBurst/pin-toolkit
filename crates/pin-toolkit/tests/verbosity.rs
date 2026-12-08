@@ -9,7 +9,9 @@ mod support;
 
 use common::*;
 use serde_json::Value;
-use support::{fakes, group, no_summary, repo, run_group, run_tuned, write};
+use support::{
+    ANYWAY_ALL, fakes, group, no_summary, repo, run_group, run_pass_repo, run_tuned, write,
+};
 
 /// The ten classes of P §10.2 / D217, as JSON values.
 const CLASSES: [&str; 10] = [
@@ -944,4 +946,85 @@ async fn debug_overrides_quiet() {
     assert_eq!(out.stdout, default.stdout, "stdout as default");
     std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(xdg).unwrap();
+}
+
+/// The `verbose-notes` fixture (S66, row 86): the run file and the include
+/// it does not follow (`ci/unread.yml`, read by no run here).
+const VERBOSE_CI: &str = include_str!("fixtures/verbose-notes/.gitlab-ci.yml");
+const VERBOSE_UNREAD: &str = include_str!("fixtures/verbose-notes/ci/unread.yml");
+
+/// The A3 note lines of `stderr` (VD68: `pin-toolkit: note: <file>:<line>:
+/// $NAME not resolved (<reason>)`), in order.
+fn notes_of(stderr: &str) -> Vec<String> {
+    stderr
+        .lines()
+        .filter(|l| l.contains(": note: ") && l.contains(" not resolved ("))
+        .map(str::to_string)
+        .collect()
+}
+
+/// S66 (row 86, VD68; D422): at `-v`, `--debug` and `verbosity = "verbose"`
+/// (global file) every variable found but not resolved gets one note per
+/// (site, name, reason) with its reason; the default stderr has none; the
+/// global level equals `-v`; stdout and JSON equal across levels.
+#[tokio::test]
+async fn s66_row86_verbose_notes() {
+    let g = group("verbosity-s66");
+    write(&g, ".gitlab-ci.yml", VERBOSE_CI);
+    write(&g, "ci/unread.yml", VERBOSE_UNREAD);
+    let argv = ["pin-toolkit", "--dry-run"];
+    let dflt = run_group(&g, &argv, &[], |_| {}).await;
+    assert!(notes_of(&dflt.stderr).is_empty(), "{}", dflt.stderr);
+    let verbose = run_group(&g, &[&argv[..], &["-v"]].concat(), &[], |_| {}).await;
+    let debug = run_group(&g, &[&argv[..], &["--debug"]].concat(), &[], |_| {}).await;
+    let notes = notes_of(&verbose.stderr);
+    let reason = "include teama/shared-ci:ci/unread.yml is not followed in this version";
+    let want = [
+        (5, "GO_IMAGE"),
+        (6, "APP_VERSION"),
+        (7, "TAG"),
+        (9, "DEV_MODEL_VERSION_IMAGE"),
+        (23, "CI_COMMIT_TAG"),
+        (25, "REG"),
+        (25, "T"),
+    ]
+    .map(|(line, name)| {
+        format!("pin-toolkit: note: .gitlab-ci.yml:{line}: ${name} not resolved ({reason})")
+    });
+    assert_eq!(notes, want, "{}", verbose.stderr);
+    assert_eq!(notes_of(&debug.stderr), want);
+    assert_eq!(verbose.stdout, dflt.stdout);
+    let json = run_group(&g, &[&argv[..], &["--json"]].concat(), &[], |_| {}).await;
+    let json_v = run_group(&g, &[&argv[..], &["--json", "-v"]].concat(), &[], |_| {}).await;
+    assert_eq!(json.stdout, json_v.stdout);
+
+    let xdg = repo("verbosity-s66-xdg");
+    write(
+        &xdg,
+        "pin-toolkit/config.toml",
+        "version = 1\nverbosity = \"verbose\"\n",
+    );
+    let vars = [("XDG_CONFIG_HOME", xdg.to_str().unwrap())];
+    let global = run_group(&g, &argv, &vars, |_| {}).await;
+    assert_eq!(no_summary(&global.stderr), no_summary(&verbose.stderr));
+    std::fs::remove_dir_all(g).unwrap();
+    std::fs::remove_dir_all(xdg).unwrap();
+}
+
+/// S66 (row 86; the resolved name): with `ANYWAY_ALL`, `TAG` (two artifacts,
+/// resolved anyway and pinned) gets no note at `-v`; the undefined `$UNDEF`
+/// still does.
+#[test]
+fn s66_anyway_names_get_no_note() {
+    let ci = "variables:\n  TAG: \"1.2.0\"\na:\n  image: reg.example.com/app:$TAG\nb:\n  image: reg.example.com/tool:$TAG\nc:\n  image: reg.example.com/x:$UNDEF\n";
+    let files = [
+        (".gitlab-ci.yml", ci.to_string()),
+        (".pin-toolkit.toml", format!("version = 1\n{ANYWAY_ALL}")),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(r, t)| (*r, t.as_str())).collect();
+    let (out, _) = run_pass_repo(&files, &["gitlab-ci", "-v"]);
+    let notes = notes_of(&out.stderr);
+    assert_eq!(notes.len(), 1, "{}", out.stderr);
+    assert!(notes[0].contains(":8: $UNDEF not resolved ("), "{notes:?}");
+    assert!(!out.stderr.contains("$TAG not resolved"), "{}", out.stderr);
 }
