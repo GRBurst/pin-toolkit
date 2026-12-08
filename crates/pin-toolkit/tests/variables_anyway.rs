@@ -749,3 +749,30 @@ fn t26b_off_service_unchanged_under_anyway() {
         }
     }
 }
+
+/// T26c (checkpoint 3 L1, P6): `--accept-moved` on an uncommented anyway
+/// pin that shares its flow line with another one writes the re-pin but
+/// no line comment (the comment would become the neighbour's recorded
+/// tag), so the next run finds both current instead of skipping the line
+/// (`no safe place for comment`) on every run. Both modes, `block`.
+#[test]
+fn t26c_accepted_move_on_shared_line_writes_no_comment() {
+    let held = digest_of(&format!("{H}/alpine:3.19"));
+    let new = digest_of(&format!("{H}/alpine:3.20"));
+    let busybox = digest_of(&format!("{H}/busybox:1.36"));
+    let text = format!(
+        "variables:\n  A: \"3.20\"\n  B: \"1.36\"\njob:\n  services: [{H}/alpine:$A@{held}, {H}/busybox:$B@{busybox}]\n"
+    );
+    let files = [(CI, text.clone()), (CONFIG, BLOCK.to_string())];
+    for (mode, extra) in MODES {
+        let (out, after) = run_json(&files, extra, &["--accept-moved"]);
+        assert_eq!(out.code, 0, "{mode}: {}{}", out.stdout, out.stderr);
+        assert_eq!(after[CI], text.replace(&held, &new), "{mode}");
+        let next = [(CI, after[CI].clone()), (CONFIG, BLOCK.to_string())];
+        let (out, again) = run_json(&next, extra, &[]);
+        assert_eq!(out.code, 0, "{mode}: {}{}", out.stdout, out.stderr);
+        assert_eq!(again[CI], after[CI], "{mode}");
+        let seen = classes(&out);
+        assert!(seen.iter().all(|(s, _)| s == "ok"), "{mode}: {seen:?}");
+    }
+}

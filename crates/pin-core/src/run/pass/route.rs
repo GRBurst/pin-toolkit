@@ -172,6 +172,7 @@ fn route<T>(
     let (mut splices, mut written) = (first.unwrap_or_default(), None);
     if let Some(t) = &plan.comment {
         let recorded = recorded(project, g, &plan.edits);
+        let shared = shares_line(project, site);
         let lines = text.map(|text| {
             (
                 text,
@@ -180,10 +181,16 @@ fn route<T>(
                     .or_insert_with(|| LineIndex::new(text)),
             )
         });
-        written = comment(site, lines, t, recorded)?;
+        written = comment(site, lines, t, recorded, shared)?;
         splices.extend(written.clone().map(|c| (site.file, c)));
     }
     Ok((splices, written))
+}
+
+/// Another use's token ends on `site`'s line (T26c).
+fn shares_line<T>(project: &Project<T>, site: &Site) -> bool {
+    (project.uses.iter().map(|u| &u.at))
+        .any(|at| at.file == site.file && at.line == site.line && at.span != site.span)
 }
 
 /// Whether the comment after the version part is the tag `edits` re-pin
@@ -210,13 +217,15 @@ fn recorded<T>(project: &Project<T>, g: &GroupPlan, edits: &[TextEdit]) -> bool 
 /// the version comment there is replaced when it is the `recorded` tag
 /// (`None` when it already reads `t`: no splice), else `  # t` is
 /// appended, also after a foreign comment of one word (user text is never
-/// dropped). Not `trailing_comment`: it refuses every line that holds a
-/// `#`.
+/// dropped). A `recorded` shape without a comment on a line another
+/// use's token shares (`shared`) gets none (T26c). Not
+/// `trailing_comment`: it refuses every line that holds a `#`.
 fn comment(
     site: &Site,
     text: Option<(&str, &LineIndex)>,
     t: &str,
     recorded: bool,
+    shared: bool,
 ) -> Result<Option<Splice>, Refusal> {
     let (line, end) = (site.line, site.span.end);
     let no_place = || Refusal::Skip(no_place());
@@ -224,6 +233,9 @@ fn comment(
     match version_comment(text, lines, line, end) {
         Some(r) if recorded && text[r.clone()] == *t => Ok(None),
         Some(r) if recorded => Ok(Some(Splice::replace(r.start, r.end, t))),
+        // T26c (checkpoint 3 L1): an anyway pin's first comment would
+        // become the other token's recorded tag too.
+        None if recorded && shared => Ok(None),
         _ => comment_insert(lines, line, end, t)
             .map(Some)
             .ok_or_else(no_place),
