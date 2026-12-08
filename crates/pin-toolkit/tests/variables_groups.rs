@@ -1001,6 +1001,51 @@ fn row49_image_path_on_the_definition_an_image_reads() {
     );
 }
 
+/// S-H1 (T39f, spot-check of the T39 fixes): a forwarding occurrence (a
+/// trigger's stand-in for the child or downstream readers this version does
+/// not model, VD19) is never waived by an explicit use (VD11): the child's
+/// `mirror.example.com/base/$IMG` would get the digest of another repository.
+/// So `image-paths` on the definition (`variables.IMG`, the M1 shape) and on
+/// an explicit use (`variables.TOOLS: $IMG`, already open before T39) both
+/// skip `IMG`, for a child include and for a downstream project alike.
+#[test]
+fn row49_image_path_forwarded_variable_is_never_waived() {
+    let child = "c:\n  image: mirror.example.com/base/$IMG\n";
+    let include = (
+        "  trigger:\n    include: /child.yml\n",
+        "child pipeline child.yml",
+    );
+    let project = (
+        "  trigger:\n    project: grp/deploy\n",
+        "downstream grp/deploy (not followed in this version)",
+    );
+    let declared = (
+        "variables:\n  IMG: {H}/app:1.0\na:\n  image: $IMG\n",
+        "IMG",
+        7,
+    );
+    let explicit = (
+        "variables:\n  IMG: {H}/app:1.0\n  TOOLS: $IMG\na:\n  image: $TOOLS\n",
+        "TOOLS",
+        8,
+    );
+    for (head, path, at) in [declared, explicit] {
+        for (trigger, to) in [include, project] {
+            let ci = format!("{head}t:\n{trigger}");
+            let path = format!("variables.{path}");
+            let s = look(
+                &[(CI, &ci), ("child.yml", child)],
+                &["gitlab-ci", "--image-path", &path],
+                &[],
+                &[],
+            );
+            let why = format!("$IMG is also used at .gitlab-ci.yml:{at} (forwarded to {to})");
+            s.expect(".gitlab-ci.yml:2", "skipped", Some(&why));
+            assert!(s.untouched(), "{ci}\n{}", s.human.out.stdout);
+        }
+    }
+}
+
 const ROW50_CI: &str = "variables:\n  V: \"1.2.0\"\na:\n  image: {H}/app:$V-alpine\n";
 
 /// V1d2b.T29 (row 50, VD13): a tag that spans the variable and literal text

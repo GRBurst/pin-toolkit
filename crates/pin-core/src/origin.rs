@@ -174,6 +174,10 @@ pub struct Occurrence {
     pub def: DefId,
     pub at: Site,
     pub what: String,
+    /// S-H1 (T39f): a stand-in for readers this version does not model (a
+    /// variable forwarded to a child or downstream pipeline, a stopped
+    /// scan): no explicit use waives it (VD11).
+    pub opaque: bool,
 }
 
 /// The limit that stopped a project model (T30 M2): what a message names.
@@ -819,6 +823,7 @@ mod tests {
                 def: DefId(0),
                 at,
                 what: "$IMG".to_string(),
+                opaque: false,
             }],
             claimed: BTreeSet::from([(FileId(0), 3)]),
             orphans: BTreeSet::new(),

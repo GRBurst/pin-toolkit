@@ -147,11 +147,25 @@ impl Scan {
 
     /// One occurrence of `def` at `at`, once per `(def, site, what)`.
     fn emit(&mut self, def: DefId, at: &Site, what: &str) {
+        self.record(def, at, what, false);
+    }
+
+    /// S-H1 (T39f): `emit` for a stand-in of readers not modelled (opaque).
+    fn emit_opaque(&mut self, def: DefId, at: &Site, what: &str) {
+        self.record(def, at, what, true);
+    }
+
+    fn record(&mut self, def: DefId, at: &Site, what: &str, opaque: bool) {
         let key = (def, at.file, at.span.start, what.to_string());
         if self.seen.insert(key) {
             budget::spend(budget::occ_units(what.len()));
             let (at, what) = (at.clone(), what.to_string());
-            self.occ.push(Occurrence { def, at, what });
+            self.occ.push(Occurrence {
+                def,
+                at,
+                what,
+                opaque,
+            });
         }
     }
 
@@ -1321,7 +1335,7 @@ pub(super) fn forwarding(
                 return;
             }
             if let Some(d) = read_by(&scope, forwarded) {
-                out.emit(d, &at, &what);
+                out.emit_opaque(d, &at, &what);
             }
         }
     }
@@ -1354,6 +1368,7 @@ pub(super) fn close(uses: &[Use<Target>], scan: Scan, defs: &[Definition]) -> Ve
             def: d.id,
             at: d.at.clone(),
             what: STOPPED.to_string(),
+            opaque: true,
         };
         return scan
             .occ
@@ -1394,7 +1409,12 @@ pub(super) fn close(uses: &[Use<Target>], scan: Scan, defs: &[Definition]) -> Ve
         };
         for d in reads.get(&f).into_iter().flatten() {
             let (at, what) = (at.clone(), what.clone());
-            occ.push(Occurrence { def: *d, at, what });
+            occ.push(Occurrence {
+                def: *d,
+                at,
+                what,
+                opaque: false,
+            });
             work.push((*d, false));
         }
     }

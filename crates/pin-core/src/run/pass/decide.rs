@@ -608,6 +608,7 @@ mod tests {
                 def,
                 at,
                 what: "x".into(),
+                opaque: false,
             });
         }
         let states = blank(&p);

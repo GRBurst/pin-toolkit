@@ -206,9 +206,11 @@ impl Reach {
     /// reads that definition's value, which the uses do not show (never);
     /// else it reads the edit site's value. Either holds only when every use
     /// reads it whole (`whole`, structurally; H2, T35b): a reader in another
-    /// scope may see another value of a part the uses composed.
+    /// scope may see another value of a part the uses composed. An opaque
+    /// occurrence (a forwarded variable, a stopped scan; S-H1, T39f) stands
+    /// for readers not modelled: never.
     fn same_value(&self, o: &Occurrence, g: &Group, ds: &[DefId], whole: bool) -> bool {
-        if !whole {
+        if !whole || o.opaque {
             return false;
         }
         let key = (o.at.file, o.at.span.start);
@@ -875,6 +877,7 @@ mod tests {
             def: DefId(def),
             at: site(file, line, 4),
             what: what.to_string(),
+            opaque: false,
         });
     }
 
@@ -1068,6 +1071,38 @@ mod tests {
         assert!(outcome_texts(&f).is_empty());
     }
 
+    /// S-H1 (T39f): an opaque occurrence (a forwarded variable, a stopped
+    /// scan at the definition's own site) is never waived, whole or not.
+    #[test]
+    fn rule2_explicit_keeps_opaque_occurrences() {
+        let stopped = "the occurrence scan stopped at its limit";
+        for (line, what) in [
+            (Some(3), "forwarded to child pipeline c.yml"),
+            (None, stopped),
+        ] {
+            let (mut f, d) = tag_fx();
+            let a = tag_use(&mut f, d, 10, "");
+            f.p.uses[a].explicit = true;
+            let at = match line {
+                None => f.p.defs[d as usize].at.clone(),
+                Some(l) => site(0, l, 4),
+            };
+            let (def, what, opaque) = (DefId(d), what.to_string(), true);
+            f.p.occurrences.push(Occurrence {
+                def,
+                at,
+                what,
+                opaque,
+            });
+            let l = line.map_or(6, |l| l + 1);
+            let why = format!(
+                "$TAG is also used at .gitlab-ci.yml:{l} ({})",
+                f.p.occurrences[0].what
+            );
+            assert_eq!(outcome_texts(&f), vec![why]);
+        }
+    }
+
     /// F4: the explicit use composes `app:1.0`, the script reads `1.0`: a
     /// reader of another value is never waived.
     #[test]
@@ -1144,6 +1179,7 @@ mod tests {
             def: DefId(d),
             at: f.p.defs[e as usize].at.clone(),
             what: "$E".to_string(),
+            opaque: false,
         });
         assert_eq!(
             outcome_texts(&f),
