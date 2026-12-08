@@ -101,12 +101,17 @@ const CHANGED: &str = "internal: edit changes another reference";
 /// else the group writes nothing and its row is `unresolved (internal:
 /// edit changes another reference)`. The site groups of one comment line
 /// then drop as a unit.
-pub(crate) fn guard(m: &mut Merged, project: &Project<impl Sized>, groups: &[GroupPlan]) {
+pub(crate) fn guard(
+    m: &mut Merged,
+    project: &Project<impl Sized>,
+    groups: &[GroupPlan],
+    files: &dyn ProjectFiles,
+) {
     for r in &mut m.routed {
         let Some(gp) = site_of(groups, r.group) else {
             continue;
         };
-        let own = (r.splices.iter()).all(|(f, s)| own_splice(project, gp, *f, s));
+        let own = (r.splices.iter()).all(|(f, s)| own_splice(project, gp, *f, s, files));
         if !own || r.splices.iter().any(|(f, s)| in_definition(project, *f, s)) {
             let why = Skip::new(ReasonClass::Error, CHANGED);
             refuse(r, Plan::unresolved(why.clone()), why);
@@ -170,8 +175,15 @@ fn refuse(r: &mut Routed, plan: Plan, why: Skip) {
 /// A splice of site group `gp` in file `f` is its own (D417, D418): an
 /// insertion of its digest pin inside its site's token (`splice_end`
 /// writes there), or of its `  # <tag>` after the token on its line
-/// (`comment` puts it at the end of the line's content).
-fn own_splice<T>(project: &Project<T>, gp: &GroupPlan, f: FileId, s: &Splice) -> bool {
+/// (`comment` puts it at the end of the line's content; T26f: no line
+/// break in the file text between the token and the comment).
+fn own_splice<T>(
+    project: &Project<T>,
+    gp: &GroupPlan,
+    f: FileId,
+    s: &Splice,
+    files: &dyn ProjectFiles,
+) -> bool {
     let site = &gp.group.site;
     let tag = gp.tag.as_deref().map(|t| format!("  # {t}"));
     let pin = || site.span.start <= s.start && s.start <= site.span.end && digest_pin(&s.text);
@@ -179,13 +191,16 @@ fn own_splice<T>(project: &Project<T>, gp: &GroupPlan, f: FileId, s: &Splice) ->
         s.start >= site.span.end
             && tag.as_deref() == Some(&s.text[..])
             && on_line(project, site, s.start)
+            && (files.file(f).and_then(|x| x.text.as_deref().ok()))
+                .and_then(|t| t.get(site.span.end..s.start))
+                .is_some_and(|gap| !gap.contains('\n'))
     };
     f == site.file && s.start == s.end && (pin() || comment())
 }
 
-/// Offset `at` past `site` is still on its line as far as the model sees
-/// (the guard has no file text): inside no other token of the project and
-/// before every token of a later line.
+/// Offset `at` past `site` is still on its line as far as the model sees:
+/// inside no other token of the project and before every token of a later
+/// line (`own_splice` also checks the file text).
 fn on_line<T>(project: &Project<T>, site: &Site, at: usize) -> bool {
     let uses = project.uses.iter().map(|u| &u.at);
     let mut tokens = uses.chain(project.defs.iter().map(|d| &d.at));
@@ -600,12 +615,17 @@ pub(super) mod tests {
     }
 
     /// What [`guard`] leaves of `routed` over `groups` of `p`.
-    fn guarded(p: &Project<FakeTarget>, groups: &[GroupPlan], routed: Vec<Routed>) -> Vec<Routed> {
+    fn guarded(
+        files: &MemFiles,
+        p: &Project<FakeTarget>,
+        groups: &[GroupPlan],
+        routed: Vec<Routed>,
+    ) -> Vec<Routed> {
         let mut m = Merged {
             routed,
             per_file: std::collections::BTreeMap::new(),
         };
-        guard(&mut m, p, groups);
+        guard(&mut m, p, groups, files);
         m.routed
     }
 
@@ -647,7 +667,11 @@ pub(super) mod tests {
             let gp = site_group(&p, Some("2.4.1"));
             let r = writes(0, out.unwrap().into_iter().map(|(_, s)| s).collect());
             assert_eq!(r.splices.len(), 2, "{token}");
-            assert_eq!(guarded(&p, &[gp], vec![r.clone()]), vec![r], "{token}");
+            assert_eq!(
+                guarded(&files, &p, &[gp], vec![r.clone()]),
+                vec![r],
+                "{token}"
+            );
         }
     }
 
@@ -672,6 +696,7 @@ pub(super) mod tests {
             vec![own, pin_at(value + 5)],
         ] {
             let out = guarded(
+                &files,
                 &p,
                 &groups,
                 vec![writes(0, bad.clone()), writes(1, bad.clone())],
@@ -692,6 +717,7 @@ pub(super) mod tests {
         let p = uses_model(&files, &[("TAG", "2.4.1")], &["2.4.1"]);
         let gp = site_group_at(&p, 0, Some("2.4.1"));
         let out = guarded(
+            &files,
             &p,
             &[gp],
             vec![writes(0, vec![pin_at(end_of(text, "2.4.1"))])],
@@ -705,7 +731,7 @@ pub(super) mod tests {
         let gp = site_group_at(&p, 0, Some("2.4.1"));
         let comment = Splice::insert(end_of(text, "TAG: 2.4.1"), "  # 2.4.1");
         let splices = vec![pin_at(end_of(text, token)), comment];
-        assert_changed(&guarded(&p, &[gp], vec![writes(0, splices)])[0]);
+        assert_changed(&guarded(&files, &p, &[gp], vec![writes(0, splices)])[0]);
     }
 
     /// (c): a splice that is neither the group's pin at its own site nor its
@@ -727,6 +753,7 @@ pub(super) mod tests {
             vec![Splice::replace(own - 4, own, "@sha256:")],
         ] {
             let out = guarded(
+                &files,
                 &p,
                 &groups,
                 vec![writes(1, bad), writes(0, vec![pin_at(theirs)])],
@@ -736,7 +763,29 @@ pub(super) mod tests {
         }
         let mut elsewhere = writes(1, vec![pin_at(own)]);
         elsewhere.splices[0].0 = FileId(1);
-        assert_changed(&guarded(&p, &groups, vec![elsewhere])[0]);
+        assert_changed(&guarded(&files, &p, &groups, vec![elsewhere])[0]);
+    }
+
+    /// T26f (checkpoint 3 L3): the comment check reads the file text: a
+    /// site group's `  # <tag>` on the next line is refused even where that
+    /// line holds no model token (`script: [x]`); on its own line it passes.
+    #[test]
+    fn anyway_guard_refuses_comment_on_next_line() {
+        let text =
+            "variables:\n  TAG: 2.4.1\na:\n  image: reg.example.com/app:$TAG\n  script: [x]\n";
+        let token = "reg.example.com/app:$TAG";
+        let files = MemFiles::new().run("ci.yml", text);
+        let p = uses_model(&files, &[("TAG", "2.4.1")], &[token]);
+        let gp = site_group_at(&p, 0, Some("2.4.1"));
+        let pin = pin_at(end_of(text, token));
+        let comment = |at: usize| Splice::insert(at, "  # 2.4.1");
+        let ok = writes(0, vec![pin.clone(), comment(end_of(text, token))]);
+        assert_eq!(
+            guarded(&files, &p, &[gp.clone()], vec![ok.clone()]),
+            vec![ok]
+        );
+        let bad = writes(0, vec![pin, comment(end_of(text, "[x]"))]);
+        assert_changed(&guarded(&files, &p, &[gp], vec![bad])[0]);
     }
 
     /// S55's flow line (site groups 0, 1) and a block line (site group 2).
@@ -745,7 +794,7 @@ pub(super) mod tests {
 
     /// [`LINES`]' site groups as T13 routes them: on the flow line, 0 holds
     /// the coalesced comment and 1 only its pin; 2 its pin and comment.
-    fn lines() -> (Project<FakeTarget>, Vec<GroupPlan>, Vec<Routed>) {
+    fn lines() -> (MemFiles, Project<FakeTarget>, Vec<GroupPlan>, Vec<Routed>) {
         let files = MemFiles::new().run("ci.yml", LINES);
         let tokens = ["reg/api:$V", "reg/worker:$V", "reg/app:$V"];
         let p = uses_model(&files, &[("V", "\"2.4.1\"")], &tokens);
@@ -759,7 +808,7 @@ pub(super) mod tests {
             writes(1, vec![pin_at(worker)]),
             writes(2, vec![pin_at(app), comment(app)]),
         ];
-        (p, groups, routed)
+        (files, p, groups, routed)
     }
 
     /// Routed group `group` that an earlier guard dropped: `plan` and `why`.
@@ -776,10 +825,10 @@ pub(super) mod tests {
     /// holder of the line's comment, with the same row.
     #[test]
     fn line_unit_drops_comment_holder_with_partner() {
-        let (p, groups, mut routed) = lines();
+        let (files, p, groups, mut routed) = lines();
         let why = Skip::new(ReasonClass::Error, "internal: overlapping edits");
         routed[1] = dropped(1, Plan::unresolved, &why);
-        let out = guarded(&p, &groups, routed.clone());
+        let out = guarded(&files, &p, &groups, routed.clone());
         assert_eq!(out[0], dropped(0, Plan::unresolved, &why));
         assert_eq!(out[1..], routed[1..]);
     }
@@ -787,10 +836,10 @@ pub(super) mod tests {
     /// §F.10: the holder dropped drops its partner, as the holder's status.
     #[test]
     fn line_unit_drops_partner_with_holder() {
-        let (p, groups, mut routed) = lines();
+        let (files, p, groups, mut routed) = lines();
         let why = Skip::new(ReasonClass::Policy, "policy says no");
         routed[0] = dropped(0, Plan::skipped, &why);
-        let out = guarded(&p, &groups, routed.clone());
+        let out = guarded(&files, &p, &groups, routed.clone());
         assert_eq!(out[1], dropped(1, Plan::skipped, &why));
         assert_eq!(out[0], routed[0]);
         assert_eq!(out[2], routed[2]);
@@ -801,16 +850,16 @@ pub(super) mod tests {
     /// not refused (row `None`) drops no partner.
     #[test]
     fn line_unit_keeps_other_lines() {
-        let (p, groups, routed) = lines();
-        assert_eq!(guarded(&p, &groups, routed.clone()), routed);
+        let (files, p, groups, routed) = lines();
+        assert_eq!(guarded(&files, &p, &groups, routed.clone()), routed);
         let mut one = routed.clone();
         one[2] = dropped(2, Plan::unresolved, &Skip::new(ReasonClass::Error, CHANGED));
-        assert_eq!(guarded(&p, &groups, one.clone()), one);
+        assert_eq!(guarded(&files, &p, &groups, one.clone()), one);
         let mut quiet = routed.clone();
         quiet[1] = Routed {
             plan: Plan::new(Status::Ok),
             ..writes(1, Vec::new())
         };
-        assert_eq!(guarded(&p, &groups, quiet.clone()), quiet);
+        assert_eq!(guarded(&files, &p, &groups, quiet.clone()), quiet);
     }
 }

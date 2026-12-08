@@ -278,7 +278,7 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
         per_file, &reserved, routed, &groups, &project, &states, i.files,
     );
     merge::guard(&mut m, i.files);
-    site_edit::guard(&mut m, &project, &groups); // step 7 (c)
+    site_edit::guard(&mut m, &project, &groups, i.files); // step 7 (c)
     let drop_pins = |m: &mut Merged, failed: &BTreeSet<usize>| {
         merge::def_pins(m, &project, &states, &groups, failed)
     };
