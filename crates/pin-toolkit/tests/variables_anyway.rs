@@ -210,6 +210,18 @@ const S61F: Corpus = Corpus {
     )],
     paths: &[],
 };
+/// S61 (f), both definitions enabled: S61 (f) with a `script:` reader of
+/// job `b`'s `TAG` too, so each `TAG` group has an outcome and every one
+/// is an enabled case (case B; V §5.4 step 4a: a group without outcome is
+/// not dissolved, so S61F's job `b` never forms the site group).
+const S61F_BOTH: Corpus = Corpus {
+    name: "s61f-both",
+    files: &[(
+        CI,
+        "variables:\n  TAG: \"1.0\"\n.base:\n  image: {H}/app:$TAG\na:\n  extends: .base\n  script:\n    - echo $TAG\nb:\n  extends: .base\n  variables:\n    TAG: \"2.0\"\n  script:\n    - echo $TAG\n",
+    )],
+    paths: &[],
+};
 /// The §G.3 lane control: `CTL_TAG` read by two artifacts (case A).
 const CTL: Corpus = Corpus {
     name: "ctl",
@@ -221,7 +233,8 @@ const CTL: Corpus = Corpus {
 };
 
 /// Every §G.1 corpus with a keys-off golden. Not S62's later-run input (it
-/// changes by design, the opt-in exception) and not S66 (T33's fixture).
+/// changes by design, the opt-in exception), not S66 (T33's fixture) and
+/// not S61F_BOTH (one test's variant of S61F).
 const CORPORA: [Corpus; 19] = [
     S55, S55_BLOCK, S55_AB, S56, S18, S19, S20, S35, S57, S38, S58, S25, S61A, S61B, S61C, S61D,
     S61E, S61F, CTL,
@@ -1373,33 +1386,30 @@ fn s61f_row88_override_unresolved_per_job() {
     assert_eq!(on_after[CI], off_after[CI]);
 }
 
-/// T31 (S61 (f), row 88; both definitions enabled, every key on): one
-/// unresolved row at the template, `resolves to different artifacts per
-/// job: …/app:1.0 (job a), …/app:2.0 (job b)`, nothing written for the
-/// template.
-///
-/// BUG (T31, not fixed here): the run emits no such row. The keys-off
-/// rows stand (`TAG` line 2 `skipped (… also used at line 8 (script))`),
-/// and job `b`'s override is pinned at its definition
-/// (`TAG: "2.0@sha256:…"`, the keys-off pin, which is safe: job `b`
-/// composes it), so the bytes differ from "nothing written".
+/// T31 (S61 (f), row 88; both definitions enabled, every key on): both
+/// `TAG` groups have only enabled outcomes (each has a `script:` reader,
+/// case B), so the template's site forms one site group and rule 4 runs
+/// across jobs: one `unresolved (resolves to different artifacts per job:
+/// …/app:1.0 (job a), …/app:2.0 (job b))` row at the template's scalar
+/// (line 4), nothing written, exit 1.
 #[test]
-#[ignore = "BUG: S61 (f) with every key on gives no per-job unresolved row at the template and pins job b's TAG override (S61 (f), row 88)"]
 fn s61f_row88_both_enabled_unresolved() {
-    let files = files_of(&S61F);
+    let files = files_of(&S61F_BOTH);
     let (out, after) = run(&with_all_keys(&files), &["gitlab-ci", "--json"]);
     assert_eq!(after[CI], files[0].1, "{}", out.stdout);
-    let want = "unresolved (resolves to different artifacts per job: \
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    let want = "resolves to different artifacts per job: \
                 registry.example.com/teama-docker-dev-local/app:1.0 (job a), \
-                registry.example.com/teama-docker-dev-local/app:2.0 (job b))";
-    let reasons: Vec<_> = (rows(&out.stdout).iter())
-        .map(|r| r["reason"].as_str().unwrap_or_default().to_string())
+                registry.example.com/teama-docker-dev-local/app:2.0 (job b)";
+    let seen: Vec<_> = (rows(&out.stdout).iter())
+        .map(|r| (r["line"].clone(), r["status"].clone(), r["reason"].clone()))
         .collect();
-    assert!(
-        reasons.iter().any(|r| r.starts_with(want)),
-        "{}",
-        out.stdout
+    let row = (
+        serde_json::json!(4),
+        serde_json::json!("unresolved"),
+        serde_json::json!(want),
     );
+    assert_eq!(seen, [row], "{}", out.stdout);
 }
 
 /// T31 (row 88, `splice_end` `Err`): one block-scalar use site and one plain
