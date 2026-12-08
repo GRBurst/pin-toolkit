@@ -142,7 +142,7 @@ pub(crate) fn notes<P: Plugin>(
         }
     }
     let mut memo = Memo::default();
-    let mut first: BTreeSet<(String, Option<DefId>)> = BTreeSet::new();
+    let mut first: BTreeMap<(String, Option<DefId>), (String, usize)> = BTreeMap::new();
     let mut out: BTreeSet<VarNote> = BTreeSet::new();
     for u in 0..n {
         #[cfg(test)]
@@ -175,14 +175,14 @@ pub(crate) fn notes<P: Plugin>(
                     });
                 }
                 None => {
-                    if !first.insert((name.clone(), def)) {
-                        continue;
-                    }
-                    let file = files.file(at.file).map(|f| f.display.clone());
-                    let file = file.unwrap_or_default();
+                    // The name's site is its first use; every reason goes there.
+                    let site = first.entry((name.clone(), def)).or_insert_with(|| {
+                        let file = files.file(at.file).map(|f| f.display.clone());
+                        (file.unwrap_or_default(), at.line + 1)
+                    });
                     out.insert(VarNote {
-                        file,
-                        line: at.line + 1,
+                        file: site.0.clone(),
+                        line: site.1,
                         name,
                         reason: reason.clone(),
                     });
@@ -426,7 +426,7 @@ mod tests {
         let text = "a:\n  image: $X\nb:\n  image: $X\n";
         let files = MemFiles::new().run("ci.yml", text);
         let mut m = Model::over(&files);
-        for (n, reason) in ["r1", "r2"].into_iter().enumerate() {
+        for (n, reason) in ["r1", "r1"].into_iter().enumerate() {
             let at = m.site_nth("ci.yml", "$X", n);
             m.use_err("image", at, "a", Skip::new(ReasonClass::Error, reason), &[]);
         }
@@ -434,6 +434,26 @@ mod tests {
         let states = states_of(2);
         let gs = groups_of(&p, &states);
         let want = vec![note(2, "X", "r1")];
+        assert_eq!(run_notes(&files, &p, &states, &gs), want);
+    }
+
+    /// T26d (checkpoint 3 L2; VD68 keyed by (site, name, reason)): a later
+    /// use of a name defined outside the run with another reason gets its
+    /// own note, at the name's site (the first use); the same reason again
+    /// adds none.
+    #[test]
+    fn notes_undefined_name_every_reason() {
+        let text = "a:\n  image: $X\nb:\n  image: $X\nc:\n  image: $X\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let mut m = Model::over(&files);
+        for (n, reason) in ["r1", "r2", "r1"].into_iter().enumerate() {
+            let at = m.site_nth("ci.yml", "$X", n);
+            m.use_err("image", at, "a", Skip::new(ReasonClass::Error, reason), &[]);
+        }
+        let p = m.build();
+        let states = states_of(3);
+        let gs = groups_of(&p, &states);
+        let want = vec![note(2, "X", "r1"), note(2, "X", "r2")];
         assert_eq!(run_notes(&files, &p, &states, &gs), want);
     }
 
