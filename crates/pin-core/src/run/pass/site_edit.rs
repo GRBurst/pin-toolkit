@@ -776,16 +776,13 @@ pub(super) mod tests {
         let token = "reg.example.com/app:$TAG";
         let files = MemFiles::new().run("ci.yml", text);
         let p = uses_model(&files, &[("TAG", "2.4.1")], &[token]);
-        let gp = site_group_at(&p, 0, Some("2.4.1"));
+        let gp = [site_group_at(&p, 0, Some("2.4.1"))];
         let pin = pin_at(end_of(text, token));
         let comment = |at: usize| Splice::insert(at, "  # 2.4.1");
         let ok = writes(0, vec![pin.clone(), comment(end_of(text, token))]);
-        assert_eq!(
-            guarded(&files, &p, &[gp.clone()], vec![ok.clone()]),
-            vec![ok]
-        );
+        assert_eq!(guarded(&files, &p, &gp, vec![ok.clone()]), vec![ok]);
         let bad = writes(0, vec![pin, comment(end_of(text, "[x]"))]);
-        assert_changed(&guarded(&files, &p, &[gp], vec![bad])[0]);
+        assert_changed(&guarded(&files, &p, &gp, vec![bad])[0]);
     }
 
     /// S55's flow line (site groups 0, 1) and a block line (site group 2).
