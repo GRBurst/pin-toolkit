@@ -765,14 +765,19 @@ mod tests {
 
     /// Plan review M2: an untagged reference composes the tag `latest`, so
     /// a recorded `latest` is the same tag: the guard decides (no re-pin on
-    /// every run).
+    /// every run). Held `D2` (`latest` moved on) is the moved verdict; held
+    /// `D1` (`latest` serves it, which D427 verifies) must not be taken for
+    /// a bump either: were `latest` compared with the raw (absent) tag, the
+    /// record would differ and re-pin.
     #[tokio::test]
     async fn recorded_tag_latest_equals_untagged() {
         let s = server_recorded().await;
-        let value = format!("ghcr.io/org/app@{D2}");
-        let plan = recorded_plan(&ctx(&s), &value, Some("latest")).await;
-        assert_eq!(plan, recorded_plan(&ctx(&s), &value, None).await);
-        assert_eq!(plan.comment, None);
+        for held in [D2, D1] {
+            let value = format!("ghcr.io/org/app@{held}");
+            let plan = recorded_plan(&ctx(&s), &value, Some("latest")).await;
+            assert_eq!(plan, recorded_plan(&ctx(&s), &value, None).await, "{held}");
+            assert_eq!(plan.comment, None, "{held}");
+        }
     }
 
     /// A record that is not one tag token (tag grammar) is no record.
