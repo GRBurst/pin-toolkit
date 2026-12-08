@@ -151,6 +151,32 @@ impl Plugin for GitlabCi {
         project::parse_use(u, text, env)
     }
 
+    /// V §5.9: a use-site digest pins only an image or service without a
+    /// digest; its tag, `latest` when untagged.
+    fn pin_tag(&self, p: &project::Parsed) -> Option<String> {
+        match p {
+            project::Parsed::Image(r) if r.digest.is_none() => Some(r.effective_tag().to_string()),
+            project::Parsed::Image(_)
+            | project::Parsed::Component(_)
+            | project::Parsed::Include { .. } => None,
+        }
+    }
+
+    /// VD68: the `$NAME` and `${NAME}` names of `text`, in order, deduped
+    /// (`$$X` is a literal `$`).
+    fn names_in(&self, text: &str) -> Vec<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        vars::lex(text, false)
+            .into_iter()
+            .filter_map(|t| match t {
+                vars::Tok::Var { name, .. } => Some(&text[name]),
+                vars::Tok::Lit(_) | vars::Tok::Unsupported(_) => None,
+            })
+            .filter(|name| seen.insert(*name))
+            .map(str::to_string)
+            .collect()
+    }
+
     /// The plan of one use under the decision the pass took for its group
     /// (D389): images through [`plan_image`]; components and includes
     /// follow (V1d2a.T20, T21).

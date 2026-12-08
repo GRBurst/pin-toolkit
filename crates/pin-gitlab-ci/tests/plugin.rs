@@ -3141,3 +3141,75 @@ async fn policy_line_uses_display() {
     assert!(lines.iter().all(|l| !l.contains(&abs)), "{lines:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- resolve-anyway hooks (D414, D422; V §5.9, VD68) ----
+
+/// A project with a primary GitLab host and an origin, so computed hosts
+/// and namespaces compose.
+fn anyway_env() -> pin_core::plugin::ProjectEnv {
+    pin_core::plugin::ProjectEnv {
+        gitlab_primary: "gitlab.example.com".to_string(),
+        gitlab_explicit: true,
+        gitlab_hosts: vec!["gitlab.example.com".to_string()],
+        origin: Some(pin_core::git::Remote {
+            host: "gitlab.example.com".into(),
+            port: None,
+            path: "Group/Proj".into(),
+        }),
+        ..Default::default()
+    }
+}
+
+/// `pin_tag` of the parse of the first use of the run file `text`.
+fn pin_tag_of(text: &str) -> Option<String> {
+    let files = pin_core::files::MemFiles::new().run(".gitlab-ci.yml", text);
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    let model = GitlabCi
+        .project(&files, &anyway_env(), &sel)
+        .expect("a model");
+    let u = &model.uses[0];
+    let composed = u.value.as_ref().expect("a composed value").text();
+    let parsed = GitlabCi
+        .parse_use(u, &composed, &anyway_env())
+        .expect("parses");
+    GitlabCi.pin_tag(&parsed)
+}
+
+/// V §5.9: a use-site digest pins only an image or service without a
+/// digest; its tag is the composed one, `latest` when untagged.
+#[test]
+fn pin_tag_image_without_digest() {
+    let vars = "variables:\n  TAG: \"3.20\"\n  IMG: alpine\n";
+    let digest = format!("sha256:{}", "1".repeat(64));
+    let cases = [
+        (format!("{vars}a:\n  image: alpine:$TAG\n"), Some("3.20")),
+        (format!("{vars}a:\n  services: [reg.example.com/api:$TAG]\n"), Some("3.20")),
+        (format!("{vars}a:\n  image: $IMG\n"), Some("latest")),
+        (format!("{vars}a:\n  image: alpine:$TAG@{digest}\n"), None),
+        (
+            "include:\n  - project: $CI_PROJECT_NAMESPACE/shared\n    ref: v1.2.3\n    file: ci.yml\n"
+                .to_string(),
+            None,
+        ),
+        (
+            "include:\n  - component: $CI_SERVER_FQDN/g/p/name@1.2.0\n".to_string(),
+            None,
+        ),
+    ];
+    for (text, want) in cases {
+        assert_eq!(pin_tag_of(&text).as_deref(), want, "{text}");
+    }
+}
+
+/// VD68: `$NAME` and `${NAME}` in text order, deduped; `$$` is a literal
+/// `$`, so `$$C` names nothing.
+#[test]
+fn names_in_dollar_forms() {
+    let names = |text: &str| GitlabCi.names_in(text);
+    assert_eq!(names("$A"), ["A"]);
+    assert_eq!(names("${B}"), ["B"]);
+    assert_eq!(names("$$C"), Vec::<String>::new());
+    assert_eq!(names("$A$A"), ["A"]);
+    assert_eq!(names("reg/$B:${A}-$$C$B"), ["B", "A"]);
+    assert_eq!(names("no names"), Vec::<String>::new());
+}
