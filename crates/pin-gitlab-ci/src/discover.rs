@@ -475,12 +475,21 @@ pub(crate) fn is_include_mapping(p: &[PathSeg]) -> bool {
 }
 
 /// The include entry `p` lies in (its path: `include` itself, or
-/// `include[n]`), if any.
+/// `include[n]`; H2, T39b: also a job's `trigger: include` or
+/// `trigger: include[n]`), if any.
 fn include_entry(p: &[PathSeg]) -> Option<&[PathSeg]> {
-    (1..=p.len().min(2))
+    (1..=p.len().min(4))
         .rev()
         .map(|n| &p[..n])
-        .find(|m| is_include_mapping(m))
+        .find(|m| is_include_mapping(m) || is_trigger_include(m))
+}
+
+/// A job's `trigger: include` mapping, or one item of its sequence.
+fn is_trigger_include(p: &[PathSeg]) -> bool {
+    match p {
+        [PathSeg::Key(_), PathSeg::Key(t), rest @ ..] => t == "trigger" && is_include_mapping(rest),
+        _ => false,
+    }
 }
 
 /// Exactly the root key `component`.
@@ -739,11 +748,24 @@ mod tests {
 
     /// L1 (T35c): an alias at another include entry that reads a `ref`'s
     /// anchor, or its entry's, marks the ref (first alias line); an alias
-    /// outside `include:` or none does not.
+    /// outside `include:` or none does not. H2 (T39b): an entry of a job's
+    /// `trigger: include:` (item or mapping) is an include entry too.
     #[test]
     fn include_ref_alias_read_by_another_entry() {
         let e = |p: &str, r: &str| format!("  - project: {p}\n    ref: {r}\n    file: /x.yml\n");
-        let rows: [(String, Option<usize>); 6] = [
+        let entry =
+            "include:\n  - &e\n    project: a/b\n    ref: v1\nx:\n  trigger:\n    include:\n";
+        let rows: [(String, Option<usize>); 10] = [
+            (
+                format!("include:\n{}x:\n  trigger:\n    include:\n      - project: c/d\n        ref: *t\n", e("a/b", "&t v1")),
+                Some(8),
+            ),
+            (format!("{entry}      - <<: *e\n        project: c/d\n"), Some(7)),
+            (format!("{entry}      - *e\n"), Some(7)),
+            (
+                "include:\n  - project: a/b\n    ref: &t v1\nx:\n  trigger:\n    include:\n      project: c/d\n      ref: *t\n".into(),
+                Some(7),
+            ),
             (format!("include:\n{}{}", e("a/b", "&t v1"), e("c/d", "*t")), Some(5)),
             (
                 "include:\n  - &e\n    project: a/b\n    ref: v1\n  - <<: *e\n    project: c/d\n"

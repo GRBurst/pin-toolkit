@@ -1094,6 +1094,35 @@ fn adv_include_entry_alias_reads_computed_entry() {
     }
 }
 
+/// H2 (T39b, final review 2b): an alias in a job's `trigger: include:` entry
+/// reads a literal include `ref` (its anchor, or its entry's through a merge
+/// or a sequence alias): the child pipeline would read `grp`'s commit as
+/// `platform`'s. A trigger include entry is an include entry (T35c).
+#[test]
+fn adv_include_ref_anchor_read_by_trigger_include() {
+    let child = "child:\n  trigger:\n    include:\n";
+    let by_ref = format!(
+        "include:\n  - project: grp/ci-templates\n    ref: &tpl v3.1.0\n    file: /build.yml\n{child}      - project: platform/ci-templates\n        ref: *tpl\n        file: /child.yml\n"
+    );
+    let entry =
+        "include:\n  - &e\n    project: grp/ci-templates\n    ref: v3.1.0\n    file: /build.yml\n";
+    let by_merge = format!(
+        "{entry}{child}      - <<: *e\n        project: platform/ci-templates\n        file: /child.yml\n"
+    );
+    let by_seq = format!("{entry}{child}      - *e\n");
+    let grp = common::fake_hex("grp%2Fci-templates@v3.1.0", 40);
+    for (text, site, alias) in [(&by_ref, 3, 9), (&by_merge, 4, 9), (&by_seq, 4, 9)] {
+        include_ref_alias_skipped(text, site, alias, &grp);
+    }
+    // A `$` entry read the same way: a reader in the pass too (an alias
+    // outside a use position reads every scalar it reaches).
+    let computed = format!(
+        "include:\n  - &e\n    project: $CI_PROJECT_ROOT_NAMESPACE/cli\n    ref: v1.36.0\n    file: /x.yml\n{child}      - <<: *e\n        project: platform/ci-templates\n"
+    );
+    let group = common::fake_hex("Group%2Fcli@v1.36.0", 40);
+    include_ref_alias_skipped(&computed, 4, 9, &group);
+}
+
 /// H1 (T35a, security review 2b P1R): the literal `platform` entry anchors its
 /// `ref:` and the `$` entry reads it through an alias. The `$` entry's use
 /// sits at the anchor's site, yet it must not take `platform`'s per-file

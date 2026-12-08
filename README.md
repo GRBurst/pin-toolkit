@@ -2901,8 +2901,8 @@ places `image-paths` names under `variables:` too (`TOOLS_IMAGE: *i`). A use
 whose own scalar is read through an alias elsewhere is `skipped (the reference
 is also read through an alias at f:l)` (`…through !reference at f:l`).
 The same holds for include entries, with or without variables: an anchored
-`ref` that another include entry reads (`ref: *tpl`, `<<: *entry`, `- *entry`)
-is not pinned, because one commit SHA cannot be right for two projects.
+`ref` that another include entry reads (`ref: *tpl`, `<<: *entry`, `- *entry`;
+also an entry of a job's `trigger: include:`) is not pinned, because one commit SHA cannot be right for two projects.
 
 Listing a variable's scalar in `image-paths` declares it an image, and then
 readers of it that only read the same value do not block it (`docker pull
