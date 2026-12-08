@@ -644,3 +644,46 @@ fn t41a_partial_bump_names_the_stale_pin() {
     }
     fails.done();
 }
+
+/// T41b (security review 3 L1): a flow line holding a per-file literal
+/// (`busybox:1.36`, a foreign line) beside an anyway use of `$T`, and a
+/// second anyway use of `$T` on its own line.
+fn l1_shape(t: &str) -> String {
+    format!(
+        "variables:\n  T: \"{t}\"\na:\n  services: [reg.example.com/busybox:1.36, reg.example.com/alpine:$T]\n  image: reg.example.com/python:$T\n  script: [x]\n"
+    )
+}
+
+/// T41b (L1), both modes: no site pin and no site comment on a foreign
+/// line (the per-file literal owns its comment; D418). Run 1, then `T`
+/// bumped to `3.13` and run again under `[moved-tags] floating = "block"`
+/// and under the defaults: no false moved-tag alarm, and no line keeps a
+/// stale `# 3.12`.
+#[test]
+fn t41b_foreign_line_gets_no_site_pin() {
+    let block = "[moved-tags]\nfloating = \"block\"\n";
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        let r1 = run(&[(CI, &l1_shape("3.12"))], "", true, extra, &[]);
+        let services = r1.after[CI].lines().nth(3).unwrap_or_default().to_string();
+        let want = "  services: [reg.example.com/busybox:1.36@";
+        let first =
+            services.starts_with(want) && services.ends_with(", reg.example.com/alpine:$T]");
+        fails.eq(
+            &format!("{mode} run 1: no site pin on the foreign line"),
+            first,
+            true,
+            &r1,
+        );
+        let bumped = r1.after[CI].replace("\"3.12\"", "\"3.13\"");
+        for config in [block, ""] {
+            let r2 = run(&[(CI, &bumped)], config, true, extra, &[]);
+            let what = format!("{mode} run 2 {config:?}");
+            let moved = r2.rows().iter().any(|row| row.contains("tag moved"));
+            fails.eq(&format!("{what}: a moved-tag row"), moved, false, &r2);
+            let stale = own(&r2)[CI].contains("# 3.12");
+            fails.eq(&format!("{what}: a stale # 3.12"), stale, false, &r2);
+        }
+    }
+    fails.done();
+}

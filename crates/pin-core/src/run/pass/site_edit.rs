@@ -3,26 +3,31 @@
 //! comment at the end of its line, and the guard that keeps them at their
 //! own site. Lane R (T11–T14b).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::edit::Splice;
 use crate::origin::{FileId, Plan, Project, Site};
 use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
 
-use super::{GroupPlan, Merged, Routed};
+use super::{GroupPlan, Merged, Routed, line_end};
 
 /// Step 6 for a site group (§F.6, C3; D417, D78): the splices of its one
 /// site (the pin, then the comment) or why it is not written. A writing
 /// plan must append one digest to the representative's value; the pin is
 /// that digest at the end of the use's own scalar (`Use::splice_end`,
 /// never `Composed::splice`, which writes the tail leaf: a definition).
-/// A plan that writes nothing passes through with no splice.
+/// A plan that writes nothing passes through with no splice. D432
+/// (security review 3 L1): on a `foreign` line (a per-file target's,
+/// `pass::foreign_lines`) the line comment is that target's, so the site
+/// is refused (`skipped (no safe place for comment)`; D418: no pin
+/// without its comment).
 pub(crate) fn route<T>(
     project: &Project<T>,
     gp: &GroupPlan,
     plan: &Plan,
     files: &dyn ProjectFiles,
+    foreign: &BTreeSet<(FileId, usize)>,
 ) -> Result<Vec<(FileId, Splice)>, Skip> {
     if !matches!(plan.status, Status::Pinned | Status::Updated) {
         return Ok(Vec::new());
@@ -40,6 +45,9 @@ pub(crate) fn route<T>(
     };
     let text = files.file(u.at.file).and_then(|f| f.text.as_deref().ok());
     let text = text.ok_or_else(|| internal("the site's file is not readable"))?;
+    if foreign.contains(&(u.at.file, line_end(text, u.at.span.end))) {
+        return Err(Skip::new(ReasonClass::Policy, NO_COMMENT));
+    }
     let pin = u.splice_end(text, digest);
     let mut out = vec![pin.map_err(|e| Skip::new(ReasonClass::Policy, e))?];
     out.extend(comment(&u.at, text, tag)?.map(|c| (u.at.file, c)));
@@ -357,7 +365,7 @@ pub(super) mod tests {
     ) -> (Project<FakeTarget>, Out) {
         let p = model(files, defs, token);
         let gp = site_group(&p, Some("2.4.1"));
-        let out = route(&p, &gp, &pin_plan(&composed(&p)), files);
+        let out = route(&p, &gp, &pin_plan(&composed(&p)), files, &BTreeSet::new());
         (p, out)
     }
 
@@ -429,12 +437,24 @@ pub(super) mod tests {
             plan(Status::Pinned, vec![]),
         ];
         for plan in refused {
-            let out = route(&p, &site_group(&p, Some("2.4.1")), &plan, &files);
+            let out = route(
+                &p,
+                &site_group(&p, Some("2.4.1")),
+                &plan,
+                &files,
+                &BTreeSet::new(),
+            );
             let why = out.expect_err(&format!("{plan:?}"));
             assert_eq!(why.class, ReasonClass::Error, "{plan:?}");
             assert!(why.text.starts_with("internal: "), "{why:?}");
         }
-        let untagged = route(&p, &site_group(&p, None), &pin_plan(&composed(&p)), &files);
+        let untagged = route(
+            &p,
+            &site_group(&p, None),
+            &pin_plan(&composed(&p)),
+            &files,
+            &BTreeSet::new(),
+        );
         assert_eq!(untagged.map_err(|s| s.class), Err(ReasonClass::Error));
     }
 
@@ -448,7 +468,13 @@ pub(super) mod tests {
         let down = Plan::unresolved(Skip::new(ReasonClass::Error, "registry down"));
         let trust = Plan::skipped(Skip::new(ReasonClass::Trust, "untrusted"));
         for plan in [down, trust, Plan::new(Status::Ok)] {
-            let out = route(&p, &site_group(&p, Some("2.4.1")), &plan, &files);
+            let out = route(
+                &p,
+                &site_group(&p, Some("2.4.1")),
+                &plan,
+                &files,
+                &BTreeSet::new(),
+            );
             assert_eq!(out, Ok(Vec::new()), "{plan:?}");
         }
     }

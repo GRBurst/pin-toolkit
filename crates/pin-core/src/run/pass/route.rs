@@ -2,7 +2,7 @@
 //! routed through every use of its group to the edit site, and the
 //! comment written at the version part's scalar. Lane T.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::edit::{Splice, comment_insert, version_comment};
 use crate::git::is_commit_sha;
@@ -23,6 +23,7 @@ pub(crate) fn edits<T>(
     groups: &[GroupPlan],
     plans: Vec<(usize, Plan)>,
     files: &dyn ProjectFiles,
+    foreign: &BTreeSet<(FileId, usize)>,
 ) -> Vec<Routed> {
     let mut lines = BTreeMap::new();
     let one = |(group, plan): (usize, Plan)| {
@@ -31,7 +32,7 @@ pub(crate) fn edits<T>(
             true => route(project, gp, &plan, files, &mut lines),
             // A site group (C1, C3): the pin, then the comment; an `Error`
             // refusal is internal.
-            false => (site_edit::route(project, gp, &plan, files))
+            false => (site_edit::route(project, gp, &plan, files, foreign))
                 .map(|s| {
                     let c = s.get(1).map(|(_, c)| c.clone());
                     (s, c)
@@ -310,7 +311,7 @@ mod tests {
     fn route_one(p: &Project<FakeTarget>, files: &MemFiles, plan: Plan) -> Routed {
         let groups = groups_of(p);
         assert_eq!(groups.len(), 1, "{groups:?}");
-        let mut routed = edits(p, &groups, vec![(0, plan)], files);
+        let mut routed = edits(p, &groups, vec![(0, plan)], files, &BTreeSet::new());
         assert_eq!(routed.len(), 1, "one Routed per resolved group");
         routed.remove(0)
     }
@@ -743,7 +744,7 @@ mod tests {
         let groups: Vec<GroupPlan> = tags.iter().enumerate().map(at).collect();
         let text = |k: usize| p.uses[k].value.as_ref().unwrap().text();
         let plans = (0..tags.len()).map(|k| (k, pin_plan(&text(k)))).collect();
-        edits(p, &groups, plans, files)
+        edits(p, &groups, plans, files, &BTreeSet::new())
     }
 
     /// `ci.yml` with every routed splice applied.
@@ -820,7 +821,7 @@ mod tests {
             (0, pin_plan("reg.example.com/app:2.4.1")),
             (1, sha_plan(Status::Pinned, 25..30, SHA, Some("1.2.0"))),
         ];
-        let r = edits(&p, &groups, plans, &files);
+        let r = edits(&p, &groups, plans, &files, &BTreeSet::new());
         assert_no_place(&r[0]);
         assert_eq!((r[1].row.as_ref(), r[1].splices.len()), (None, 2), "{r:?}");
     }
@@ -841,7 +842,7 @@ mod tests {
             (0, sha_plan(Status::Pinned, 26..97, NEW, Some(comments[0]))),
             (1, sha_plan(Status::Pinned, 29..100, NEW, Some(comments[1]))),
         ];
-        let r = edits(&p, &groups, plans, &files);
+        let r = edits(&p, &groups, plans, &files, &BTreeSet::new());
         (files, r)
     }
 
