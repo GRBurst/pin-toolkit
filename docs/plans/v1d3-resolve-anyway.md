@@ -10,8 +10,8 @@ Main's brief (2026-12, spawn of the planner):
 - Plan review (`.superpowers/sdd/2026-12-08-v1d3/plan-review.md`, approve-with-fixes) is applied; see "Plan review resolution" at the end.
 
 Branch and review status:
-- Branch `v1d3` in `/home/pallon/projects/pin-ci-images/.worktrees/v1d3`, from `v1d2b` at `B3 = 287e1c5` (V1d-2b close-out; the owner's merge of `v1d2b` is pending). If it is squashed into `main`, `B3` becomes that `main` commit and `v1d3` is re-created from it (§L L9); the orchestrator re-runs §A.3 there before T0b (T0b's goldens are then taken at the new `B3`).
-- Review files: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/<date>-v1d3/` (not committed; T0 names the directory).
+- Branch `v1d3` in `/home/pallon/projects/pin-ci-images/.worktrees/v1d3`, from `v1d2b` at `B3 = 287e1c5` (V1d-2b close-out; T0: `main` = `287e1c5`, the owner merged `v1d2b` fast-forward, so `B3 = 287e1c5` stands and §A.3 ran there, every line found). If it is squashed into `main`, `B3` becomes that `main` commit and `v1d3` is re-created from it (§L L9); the orchestrator re-runs §A.3 there before T0b (T0b's goldens are then taken at the new `B3`).
+- Review files: `/home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-12-08-v1d3/` (not committed; named at T0).
 
 Invariants:
 - Environment for every cargo command: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=<T>`. `<T>` is **private per worktree**: `/home/pallon/projects/pin-ci-images/.worktrees/.target-v1d3` (serial work) and `.worktrees/.target-v1d3-<lane>` (lane `<lane>`). Never shared across worktrees (V1d-1 §L.1a L4). The orchestrator deletes a lane's target directory at its join and `.target-v1d3` after T45. Nix: `export XDG_CACHE_HOME=/home/pallon/projects/pin-ci-images/.tmp/nixcache`.
@@ -53,7 +53,7 @@ Acceptance:
 
 ### Lane 0 — base and scaffold (serial)
 
-- [ ] V1d3.T0: Base and inventory (no code). Record `B3 = 287e1c5` and the review directory in this plan's header; run §A.3's grep list at `B3` and correct §A.2's line numbers in place (one commit). If a row's piece is missing, stop and report. Size 0.
+- [x] V1d3.T0: Base and inventory (no code). Record `B3 = 287e1c5` and the review directory in this plan's header; run §A.3's grep list at `B3` and correct §A.2's line numbers in place (one commit). If a row's piece is missing, stop and report. Size 0.
   files: docs/plans/v1d3-resolve-anyway.md · verify: §A.3 grep list, every line found · check: `grep -q 'B3 = 287e1c5' docs/plans/v1d3-resolve-anyway.md` · depends: —
 - [ ] V1d3.T0b: Keys-off goldens at BASE (plan review M5; test-only, at B3 code: no production commit precedes it). New file `crates/pin-toolkit/tests/variables_anyway.rs` (`mod support;`, module doc) holding the §G.1 corpora as `const`s (S55 and its block-sequence and `$A`/`$B` variants, S56, S18, S19, S20, S35, S57/S37, S38, S58/S12, S25, S61 (a)–(f), the §G.3 control shape; **not** S62's later-run input, which changes by design (Invariants, opt-in exception), and not S66, whose fixture is T33's and whose default output T25/T33 compare with the run without notes) and `anyway_off_goldens`: ∀ corpus × mode (default, `--no-variables`) × format (human, `--json`): exit code, stdout, stderr (scratch root redacted) and the written files, rendered as one text and `insta::assert_snapshot!("off_<corpus>_<mode>", …)` → new snapshots `crates/pin-toolkit/tests/snapshots/variables_anyway__off_*.snap` (accepted once with `INSTA_UPDATE=always` in this task only; listed in the commit body with their count). From here GOLD0 freezes them; T24 compares every off-state with them. RED: none (a golden is green by construction); planted: edit one corpus's expected stdout in its `.snap` by one byte → `anyway_off_goldens` red, revert. Size 0 production.
   files: crates/pin-toolkit/tests/variables_anyway.rs, crates/pin-toolkit/tests/snapshots/variables_anyway__off_*.snap · verify: TT anyway_off_goldens && OPT0 && `git diff --quiet "$B3" -- crates/*/src` · check: `grep -q 'fn anyway_off_goldens' crates/pin-toolkit/tests/variables_anyway.rs && ls crates/pin-toolkit/tests/snapshots/ | grep -q '^variables_anyway__off_'` · depends: T0
@@ -220,10 +220,10 @@ Same rules as Lane X1.
 | Piece | Where at B3 | Task |
 |---|---|---|
 | `Outcome`, `check`, `conflict`, `context`, `site_failed`, `site_other`, `Group`, `Reach::defs_at` | `crates/pin-core/src/share.rs` l.237, 271, 338, 347, 308, 322, 41, 227 | T6, T8, T9 |
-| `decide::uses`, `where_of`, `check`, `leak_guard` | `crates/pin-core/src/run/pass/decide.rs` l.118, 134 | T6, T9 |
+| `decide::uses`, `where_of`, `check`, `leak_guard` | `crates/pin-core/src/run/pass/decide.rs` l.25, 118, 134, 177 | T6, T9 |
 | `plan()` step order, `GroupPlan`, `Routed`, `PassOut`, `resolve` (reads `states[rep].decision` l.262–266), `recorded_tag` | `crates/pin-core/src/run/pass.rs` l.210, 92, 105, 49, 248, 306 | T1c, T24 |
 | `decide_at` (async; step 3 awaits it, `pass/decide.rs` l.61) | `crates/pin-core/src/run.rs` l.1008 | T9 |
-| `route::edits`, `use_splices` (`own_tail` l.160), `comment` (`recorded` = `replaces_commit` l.101–124) | `crates/pin-core/src/run/pass/route.rs` | T1c, T12b, T13 |
+| `route::edits`, `use_splices` (`own_tail` l.160), `comment` (`recorded` = `replaces_commit` l.120; `comment` l.132) | `crates/pin-core/src/run/pass/route.rs` | T1c, T12b, T13 |
 | `drop_group`, `stop_group`, `edit_sites` (drops per-file rows at a group's edit site when it has no splices, l.72–131) | `crates/pin-core/src/run/pass/merge.rs` l.218, 226, 72 | T14b (read), §D.1 |
 | exceeded model → every use `Err(over())`; PI `also_read` | `crates/pin-gitlab-ci/src/pipeline/mod.rs` l.454–467, l.519–533 | §G.2 F2, F6 plants only |
 | `IncludeRef.alias_read` (S-M1) | `crates/pin-gitlab-ci/src/discover.rs` l.100, 333 | T23 plant only |
@@ -231,7 +231,7 @@ Same rules as Lane X1.
 | `merge::guard` | `crates/pin-core/src/run/pass/merge.rs` l.333 | (unchanged; `site_edit::guard` runs after it) |
 | `post::check`, `expected`, `planned`, `Splices::group_in` | `crates/pin-core/src/run/pass/post.rs` l.27, 191, 222, 309 | T14 |
 | `rows::assemble`, `group`, `var_keys` | `crates/pin-core/src/run/pass/rows.rs` l.341, 137, 208 | T18 |
-| `FakeModel` | `crates/pin-core/src/run/pass/fake.rs` l.336 | T1b, T1c |
+| `FakeModel` | `crates/pin-core/src/run/pass/fake.rs` l.121 (`impl Plugin` l.207) | T1b, T1c |
 | `Site { comment_ok, verbatim }`, `Site::recorded_tag`, `Use::splice_end`, `Use::recorded_tag`, `Composed` | `crates/pin-core/src/origin.rs` l.20, 71, 457, 482 | T11, T12, T16 |
 | `comment_insert` (appends after an existing comment, l.184–192), `version_comment`, `version_in`, `coalesce_comments` | `crates/pin-core/src/edit.rs` | T12, T12b, T13 |
 | `plan_image`, `decide_image` | `crates/pin-core/src/oci/decide.rs` l.289 | T15 |
@@ -243,7 +243,7 @@ Same rules as Lane X1.
 | `VarKeys`, `suffix`, `Report.orphans` | `crates/pin-core/src/report.rs` l.97, 372, 144 | T1b, T18 |
 | `Diagnostics::note` | `crates/pin-core/src/diag.rs` l.237 | T25 |
 | key registry (`name::PIN_OWN`, rows, `PREFIXED_TABLES`) | `crates/pin-core/src/keys.rs` l.224, 725, 259 | T3 |
-| legacy `run`, module doc | `crates/pin-core/src/run.rs` l.1492–1515, l.3–4 | T22 |
+| legacy `run`, module doc | `crates/pin-core/src/run.rs` l.1492–1516 (`pub async fn run` l.1501), l.3–4 | T22 |
 | `run_project_in`, `run_project` | `crates/pin-core/src/run.rs` l.1649; `crates/pin-toolkit/src/lib.rs` l.819, l.862 (off Unix, D393) | (kept) |
 | `resolve_use` (Image → `plan_image`) | `crates/pin-gitlab-ci/src/lib.rs` l.156 | T16, T17 |
 | `vars::lex` | `crates/pin-gitlab-ci/src/vars.rs` l.34 | T17 |
@@ -251,13 +251,13 @@ Same rules as Lane X1.
 | `Node::Tagged` (no args; why S-L1 cannot be built per file) | `crates/pin-core/src/yaml.rs` l.99–105 | T23 (cited) |
 | `PinTable` | `crates/pin-toolkit/src/config/repo.rs` l.99 | T4 |
 | `Policy::new` callers | `crates/pin-toolkit/src/projects.rs:276`, `config/mod.rs:1003`, `enable.rs:154` | T4 |
-| `config show` text | `crates/pin-toolkit/src/show.rs` l.294 | T5 |
+| `config show` text | `crates/pin-toolkit/src/show.rs` l.294 (`pin_rules` call l.363) | T5 |
 | `stderr::moved` | `crates/pin-toolkit/src/stderr.rs` l.30 | T25 |
 | test support (`digest_of`, `run_pass_repo`, `assert_no_wrong_digest`, `scratch_repo`) | `crates/pin-toolkit/tests/support/mod.rs` | T0b (uses), T1b |
 | `verbose_notes` | `crates/pin-toolkit/tests/verbosity.rs` l.120 | T25 |
-| `config show` expectations | `crates/pin-toolkit/tests/cli.rs` l.205, 296, 612, 719 (+ grep) | T5 |
+| `config show` expectations | `crates/pin-toolkit/tests/cli.rs` l.205, 296, 600 (`lines[..41]`), 710–720 (+ grep) | T5 |
 | repo schema (compared by `cli.rs` l.1309) | `crates/pin-toolkit/schemas/repo.schema.json` | T4 |
-| legacy users | `crates/pin-core/tests/run_routes.rs`; `run_project.rs` l.781–1100 `mod oracle`; `crates/pin-toolkit/tests/run_project_parity.rs` | T21, T22 |
+| legacy users | `crates/pin-core/tests/run_routes.rs`; `run_project.rs` l.784–1143 `mod oracle`; `crates/pin-toolkit/tests/run_project_parity.rs` | T21, T22 |
 | README V1d block, Moved tags, defaults block | `README.md` l.~904, l.~2456, l.~1347 | T3, T43 |
 
 **A.3 Grep list** (T0 runs it at `B3`; every line must be found):
