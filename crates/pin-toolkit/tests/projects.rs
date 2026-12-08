@@ -1113,6 +1113,26 @@ mod gitlab {
         );
     }
 
+    /// N2 of security review 2b (T35): a nested project's repository
+    /// `[plugins.gitlab-ci] strict-resolution = false` (or the global key)
+    /// is weaker than a strict start project: D177's warning names
+    /// `strict-resolution` for it (the start project's own repository
+    /// warning, B.T21b, stays the start's).
+    #[tokio::test]
+    async fn nested_lenient_strict_resolution_warns() {
+        let f = start_fakes().await;
+        let lenient = [
+            "version = 1\n[plugins.gitlab-ci]\nstrict-resolution = false\n",
+            "version = 1\nstrict-resolution = false\n",
+        ];
+        for (i, c_cfg) in lenient.into_iter().enumerate() {
+            let a = nested_guard(&format!("proj-lenient-{i}"), "version = 1\n", c_cfg, true);
+            let out = run_group(&a, &UPDATE_JSON, &[], tune(&f)).await;
+            let got = no_summary(&out.stderr);
+            assert_eq!(got, weakens("strict-resolution"), "{c_cfg}");
+        }
+    }
+
     /// `min_age(7)` + `rules` (`[[pin.rules]]` tables).
     fn aged_rules(rules: &str) -> String {
         format!("{}{rules}", min_age(7))
