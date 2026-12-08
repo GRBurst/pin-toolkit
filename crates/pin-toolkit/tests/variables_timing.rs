@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use common::{Fakes, start_fakes};
 use pin_core::run::ResolverEnv;
-use support::{Scratch, fakes, group, run_group};
+use support::{ANYWAY_ALL, Scratch, fakes, group, run_group};
 
 /// The §G.4 extends-heavy config of `budget_memory.rs` (12 000 jobs over 20
 /// included files, about 2 MB), with `USES` jobs whose `image:` is
@@ -76,20 +76,43 @@ fn tune(f: &Fakes) -> impl FnOnce(&mut ResolverEnv) {
     }
 }
 
-/// V1d2b.T34 (D408): the wall time of `--check` over the 2 MB config with
-/// 200 variable uses, in release, ≤ 5 s on this machine. The run must pin
-/// the 200 definitions (a budget that exceeds would pin none and be fast).
-#[tokio::test]
-#[ignore = "release"]
-async fn pass_timing_large_config() {
+/// The 300-job corpus of V1d3.T40 (`anyway_dense_dissolving_within_budget`):
+/// one file, job `k` with `image: ghcr.io/o/app-<k>:$TAG`; the even jobs
+/// override `TAG` (case A fires for every group that dissolves).
+const DENSE: usize = 300;
+
+fn dense_config() -> Vec<(String, String)> {
+    let mut main = String::from("variables:\n  TAG: \"1.0\"\n");
+    for k in 0..DENSE {
+        main += &format!("job{k}:\n  image: ghcr.io/o/app-{k}:$TAG\n");
+        if k % 2 == 0 {
+            main += &format!("  variables:\n    TAG: \"2.{k}\"\n");
+        }
+        main += &format!("  script:\n    - echo {k}\n");
+    }
+    vec![(".gitlab-ci.yml".to_string(), main)]
+}
+
+/// Writes `files` under a fresh project, runs `--check` with `config_toml`
+/// (the repository config, `ANYWAY_ALL` or nothing) and returns the wall
+/// seconds and the output. Prints the `TIMING` line the reports quote.
+async fn timed_check(
+    name: &str,
+    files: Vec<(String, String)>,
+    config_toml: &str,
+) -> (f64, pin_toolkit::Output) {
     let f = start_fakes().await;
-    let root = Scratch(group("timing-large"));
-    let home = Scratch(group("timing-home"));
+    let root = Scratch(group(name));
+    let home = Scratch(group(&format!("{name}-home")));
     std::fs::create_dir_all(root.join("p").join(".git")).unwrap();
-    for (rel, text) in config() {
+    for (rel, text) in files {
         let path = root.join("p").join(&rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+    if !config_toml.is_empty() {
+        let path = root.join("p").join(".pin-toolkit.toml");
+        std::fs::write(path, format!("version = 1\n{config_toml}")).unwrap();
     }
     let h = home.to_str().unwrap();
     let vars = [
@@ -101,16 +124,46 @@ async fn pass_timing_large_config() {
     let start = Instant::now();
     let out = run_group(&root, &["pin-toolkit", "--check"], &vars, tune(&f)).await;
     let secs = start.elapsed().as_secs_f64();
-    println!(
-        "TIMING pass_timing_large_config: {secs:.2} s, exit {}",
-        out.code
-    );
+    println!("TIMING {name}: {secs:.2} s, exit {}", out.code);
+    (secs, out)
+}
+
+/// The rows of `stdout` that pin a use (`  pinned  ` lines).
+fn pinned_rows(stdout: &str) -> usize {
+    stdout.lines().filter(|l| l.contains("  pinned  ")).count()
+}
+
+/// V1d2b.T34 (D408): the wall time of `--check` over the 2 MB config with
+/// 200 variable uses, in release, ≤ 5 s on this machine. The run must pin
+/// the 200 definitions (a budget that exceeds would pin none and be fast).
+#[tokio::test]
+#[ignore = "release"]
+async fn pass_timing_large_config() {
+    let (secs, out) = timed_check("timing-large", config(), "").await;
     assert!(!out.stdout.contains("exceeds its limit"), "{}", out.stdout);
-    let pinned = out
-        .stdout
-        .lines()
-        .filter(|l| l.contains("  pinned  "))
-        .count();
+    let pinned = pinned_rows(&out.stdout);
     assert!(pinned >= USES, "{pinned} pinned rows: {}", out.stdout);
+    assert!(secs <= 5.0, "{secs:.2} s");
+}
+
+/// V1d3.T40: the same 2 MB corpus with every resolve-anyway case on
+/// (`ANYWAY_ALL`): the same ≤ 5 s bound as the keys-off test.
+#[tokio::test]
+#[ignore = "release"]
+async fn anyway_all_keys_within_budget() {
+    let (secs, out) = timed_check("timing-anyway-all", config(), ANYWAY_ALL).await;
+    assert!(!out.stdout.contains("exceeds its limit"), "{}", out.stdout);
+    assert!(secs <= 5.0, "{secs:.2} s: {}", out.stdout);
+}
+
+/// V1d3.T40: a generated corpus whose groups dissolve (every `TAG` group is
+/// dissolvable under `ANYWAY_ALL`; the rows pin the 300 uses), same bound.
+#[tokio::test]
+#[ignore = "release"]
+async fn anyway_dense_dissolving_within_budget() {
+    let (secs, out) = timed_check("timing-anyway-dense", dense_config(), ANYWAY_ALL).await;
+    assert!(!out.stdout.contains("exceeds its limit"), "{}", out.stdout);
+    let pinned = pinned_rows(&out.stdout);
+    assert!(pinned >= DENSE, "{pinned} pinned rows: {}", out.stdout);
     assert!(secs <= 5.0, "{secs:.2} s");
 }
