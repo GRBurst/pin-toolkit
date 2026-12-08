@@ -367,7 +367,7 @@ fn one_line_tag(plans: &mut [(usize, Plan)], on_line: &[Option<(LinePlace, &str)
     let shared = lines.into_values().filter(|(_, tags)| tags.len() > 1);
     for k in shared.flat_map(|(members, _)| members) {
         let plan = &mut plans[k].1;
-        if !matches!(plan.status, Status::Skipped | Status::Unresolved) {
+        if matches!(plan.status, Status::Ok | Status::Pinned | Status::Updated) {
             *plan = Plan::skipped(Skip::new(ReasonClass::Policy, site_edit::NO_COMMENT));
         }
     }
