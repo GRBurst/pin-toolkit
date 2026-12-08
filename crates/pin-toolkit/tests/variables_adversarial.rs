@@ -1123,6 +1123,29 @@ fn adv_include_ref_anchor_read_by_trigger_include() {
     include_ref_alias_skipped(&computed, 4, 9, &group);
 }
 
+/// S-M1 (T39g, spot-check of the T39 fixes): an anchored literal include
+/// `ref` read by an alias anywhere, not only at another include entry, is not
+/// pinned: a global or job variable `R: *tpl` that a child's `trigger:
+/// include:` entry reads (`ref: $R`) would include `platform` at `grp`'s
+/// commit, and a variable read nowhere else would change as a side effect.
+#[test]
+fn adv_include_ref_anchor_read_by_any_alias() {
+    let head =
+        "include:\n  - project: grp/ci-templates\n    ref: &tpl v3.1.0\n    file: /build.yml\n";
+    let trigger = "  trigger:\n    include:\n      - project: platform/ci-templates\n        ref: $R\n        file: /child.yml\n";
+    let global = format!("{head}variables:\n  R: *tpl\nchild:\n{trigger}");
+    let job = format!("{head}child:\n  variables:\n    R: *tpl\n{trigger}");
+    let unread = format!("{head}variables:\n  X: *tpl\n");
+    let grp = common::fake_hex("grp%2Fci-templates@v3.1.0", 40);
+    for (text, alias) in [(&global, 6), (&job, 7), (&unread, 6)] {
+        include_ref_alias_skipped(text, 3, alias, &grp);
+    }
+    // A `$` entry read the same way: the pass's reader rule (PI) already holds.
+    let computed = unread.replace("grp/ci-templates", "$CI_PROJECT_ROOT_NAMESPACE/cli");
+    let group = common::fake_hex("Group%2Fcli@v3.1.0", 40);
+    include_ref_alias_skipped(&computed, 3, 6, &group);
+}
+
 /// H1 (T35a, security review 2b P1R): the literal `platform` entry anchors its
 /// `ref:` and the `$` entry reads it through an alias. The `$` entry's use
 /// sits at the anchor's site, yet it must not take `platform`'s per-file

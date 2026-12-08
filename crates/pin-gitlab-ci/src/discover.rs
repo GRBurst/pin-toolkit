@@ -92,10 +92,11 @@ pub enum PinTarget {
         comment_ok: bool,
         /// See [`PinTarget::shared_line`].
         shared_line: bool,
-        /// L1 (T35c): 0-based line of the first alias at another include
-        /// entry that reads this `ref` (its anchor or its entry's): that
-        /// entry's project would read this project's commit, so the row is
-        /// `skipped`.
+        /// L1 (T35c): 0-based line of the first alias that reads this `ref`
+        /// (its anchor or its entry's): another entry's project would read
+        /// this project's commit, so the row is `skipped`. S-M1 (T39g): an
+        /// alias anywhere counts (`variables: R: *tpl`, which a child's
+        /// `trigger: include:` may read as `ref: $R`), its own entry's too.
         alias_read: Option<usize>,
     },
     /// An `oci://` Helm chart word of a `helm install|upgrade|template|pull|
@@ -288,13 +289,12 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
     let mut dests: Vec<(String, String)> = Vec::new();
     // include mappings by their collection id: (first `project`, first `ref`)
     let mut includes: BTreeMap<usize, (Option<&ScalarRef>, Option<&ScalarRef>)> = BTreeMap::new();
-    // L1 (T35c): each alias inside an include entry: (its anchor id, its
-    // entry's path, its 0-based line)
-    let entry_aliases: Vec<(usize, &[PathSeg], usize)> = (nodes.iter())
+    // L1 (T35c), S-M1 (T39g): each alias, wherever it lies (another include
+    // entry, the ref's own, `variables:`, a job key): (its anchor id, its
+    // 0-based line)
+    let aliases: Vec<(usize, usize)> = (nodes.iter())
         .filter_map(|n| match n {
-            Node::Alias { path, id, span, .. } => {
-                Some((*id, include_entry(path)?, lines.line_of(span.start)))
-            }
+            Node::Alias { id, span, .. } => Some((*id, lines.line_of(span.start))),
             _ => None,
         })
         .collect();
@@ -329,13 +329,10 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
         let (Some(project), Some(git_ref)) = (project, git_ref) else {
             continue;
         };
-        let (own, anchors) = (
-            include_entry(&git_ref.path),
-            [git_ref.anchor, git_ref.parent_anchor],
-        );
-        let alias_read = (entry_aliases.iter())
-            .filter(|(id, entry, _)| anchors.contains(&Some(*id)) && Some(*entry) != own)
-            .map(|(.., line)| *line)
+        let anchors = [git_ref.anchor, git_ref.parent_anchor];
+        let alias_read = (aliases.iter())
+            .filter(|(id, _)| anchors.contains(&Some(*id)))
+            .map(|(_, line)| *line)
             .min();
         out.push(
             unsupported(text, git_ref, INCLUDE).unwrap_or_else(|| PinTarget::IncludeRef {
@@ -470,24 +467,6 @@ pub(crate) fn image_kind(p: &[PathSeg]) -> Option<&'static str> {
 pub(crate) fn is_include_mapping(p: &[PathSeg]) -> bool {
     match p {
         [PathSeg::Key(k)] | [PathSeg::Key(k), PathSeg::Index(_)] => k == "include",
-        _ => false,
-    }
-}
-
-/// The include entry `p` lies in (its path: `include` itself, or
-/// `include[n]`; H2, T39b: also a job's `trigger: include` or
-/// `trigger: include[n]`), if any.
-fn include_entry(p: &[PathSeg]) -> Option<&[PathSeg]> {
-    (1..=p.len().min(4))
-        .rev()
-        .map(|n| &p[..n])
-        .find(|m| is_include_mapping(m) || is_trigger_include(m))
-}
-
-/// A job's `trigger: include` mapping, or one item of its sequence.
-fn is_trigger_include(p: &[PathSeg]) -> bool {
-    match p {
-        [PathSeg::Key(_), PathSeg::Key(t), rest @ ..] => t == "trigger" && is_include_mapping(rest),
         _ => false,
     }
 }
@@ -747,15 +726,16 @@ mod tests {
     }
 
     /// L1 (T35c): an alias at another include entry that reads a `ref`'s
-    /// anchor, or its entry's, marks the ref (first alias line); an alias
-    /// outside `include:` or none does not. H2 (T39b): an entry of a job's
-    /// `trigger: include:` (item or mapping) is an include entry too.
+    /// anchor, or its entry's, marks the ref (first alias line); none does
+    /// not. H2 (T39b): an entry of a job's `trigger: include:` (item or
+    /// mapping) is an include entry too. S-M1 (T39g): so is an alias anywhere
+    /// else (`variables: R: *t`), its own entry's included (`inputs: {v: *t}`).
     #[test]
     fn include_ref_alias_read_by_another_entry() {
         let e = |p: &str, r: &str| format!("  - project: {p}\n    ref: {r}\n    file: /x.yml\n");
         let entry =
             "include:\n  - &e\n    project: a/b\n    ref: v1\nx:\n  trigger:\n    include:\n";
-        let rows: [(String, Option<usize>); 10] = [
+        let rows: [(String, Option<usize>); 11] = [
             (
                 format!("include:\n{}x:\n  trigger:\n    include:\n      - project: c/d\n        ref: *t\n", e("a/b", "&t v1")),
                 Some(8),
@@ -776,7 +756,11 @@ mod tests {
                 "include: [{project: a/b, ref: &t v1}, {project: c/d, ref: *t}, {project: e/f, ref: *t}]\n".into(),
                 Some(0),
             ),
-            (format!("include:\n{}x:\n  variables:\n    R: *t\n", e("a/b", "&t v1")), None),
+            (format!("include:\n{}x:\n  variables:\n    R: *t\n", e("a/b", "&t v1")), Some(6)),
+            (
+                "include:\n  - project: a/b\n    ref: &t v1\n    inputs: {v: *t}\n".into(),
+                Some(3),
+            ),
             (format!("include:\n{}{}", e("a/b", "&t v1"), e("c/d", "v2")), None),
             (format!("include:\n{}", e("a/b", "v1")), None),
         ];
