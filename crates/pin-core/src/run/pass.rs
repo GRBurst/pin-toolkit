@@ -290,7 +290,8 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
 
 /// Step 5 for the groups (V §5.4 step 5, D389, D395): one `resolve_use` per
 /// group with a representative, under `sem` like the per-file targets
-/// (VD15); `(group index, the representative's plan)`. A group with a share
+/// (VD15); `(group index, the representative's plan)`, the tokens of one
+/// line comment settled ([`one_line_tag`]). A group with a share
 /// outcome has no representative and is not resolved (step 4a, resolving
 /// anyway, is V1d-3).
 #[allow(clippy::too_many_arguments)]
@@ -317,12 +318,13 @@ async fn resolve<P: Plugin>(
                 .or(states[rep].decision.as_ref());
             let Some((x, d)) = parsed[rep].as_ref().zip(d) else {
                 let why = Skip::new(ReasonClass::Error, "internal: the use is not decided");
-                return (g, Plan::unresolved(why));
+                return ((g, Plan::unresolved(why)), None);
             };
-            let recorded = recorded_tag(u, files);
+            let (recorded, on_line) = recorded_tag(u, files, p.recorded_on_line(x)).unzip();
+            let on_line = on_line.flatten().zip(recorded);
             let planned = p.resolve_use(ctx, u, x, d, recorded).await;
             if !crosses(project, &groups[g], &planned) {
-                return (g, planned);
+                return ((g, planned), on_line);
             }
             // Row 50 (VD13): the update is not offered; the current tag is
             // pinned, as without `--update`.
@@ -334,10 +336,41 @@ async fn resolve<P: Plugin>(
                 update,
                 ..d.clone()
             };
-            (g, p.resolve_use(ctx, u, x, &d, recorded).await)
+            ((g, p.resolve_use(ctx, u, x, &d, recorded).await), on_line)
         })
         .collect();
-    join_all(futures).await
+    let (mut plans, on_line): (Vec<_>, Vec<_>) = join_all(futures).await.into_iter().unzip();
+    one_line_tag(&mut plans, &on_line);
+    plans
+}
+
+/// Where a use read its tag in the comment ending its line: the file and
+/// the comment's offset ([`recorded_tag`]).
+type LinePlace = (FileId, usize);
+
+/// §L L13 (T24b): the tokens reading one line comment as their tag must
+/// leave it one tag, the comment a plan writes or else the recorded one;
+/// when they would not, each that decided is refused (`skipped (no safe
+/// place for comment)`), so nothing on the line is written.
+fn one_line_tag(plans: &mut [(usize, Plan)], on_line: &[Option<(LinePlace, &str)>]) {
+    let mut lines: BTreeMap<LinePlace, (Vec<usize>, BTreeSet<String>)> = BTreeMap::new();
+    for (k, read) in on_line.iter().enumerate() {
+        let Some((at, recorded)) = read else { continue };
+        let plan = &plans[k].1;
+        let writes = matches!(plan.status, Status::Pinned | Status::Updated);
+        let written = plan.comment.as_deref().filter(|_| writes);
+        let left = written.unwrap_or(recorded);
+        let (members, tags) = lines.entry(*at).or_default();
+        members.push(k);
+        tags.insert(left.to_string());
+    }
+    let shared = lines.into_values().filter(|(_, tags)| tags.len() > 1);
+    for k in shared.flat_map(|(members, _)| members) {
+        let plan = &mut plans[k].1;
+        if !matches!(plan.status, Status::Skipped | Status::Unresolved) {
+            *plan = Plan::skipped(Skip::new(ReasonClass::Policy, site_edit::NO_COMMENT));
+        }
+    }
 }
 
 /// Whether `plan` is an update whose tag range crosses parts of the value
@@ -356,13 +389,23 @@ fn crosses<T>(project: &Project<T>, g: &GroupPlan, plan: &Plan) -> bool {
 /// (T26 L2; D355): the composed tail leaf, when it is a literal, with the
 /// comment after its scalar (the pinned definition's, or the use's own
 /// token). A computed or missing tail records none; neither does a flow
-/// include, whose comment follows `}` and not the token (§J).
-fn recorded_tag<'f, T>(u: &Use<T>, files: &'f dyn ProjectFiles) -> Option<&'f str> {
+/// include, whose comment follows `}` and not the token (§J). `on_line`
+/// (the plugin's `recorded_on_line`; S62, D420) reads the comment ending
+/// the line also past more flow content, and says where it lies.
+fn recorded_tag<'f, T>(
+    u: &Use<T>,
+    files: &'f dyn ProjectFiles,
+    on_line: bool,
+) -> Option<(&'f str, Option<LinePlace>)> {
     let Leaf::Literal { at, .. } = u.value.as_ref().ok()?.tail()? else {
         return None;
     };
     let text = files.file(at.file)?.text.as_deref().ok()?;
-    at.recorded_tag(text)
+    if !on_line {
+        return at.recorded_tag(text).map(|tag| (tag, None));
+    }
+    let r = at.line_tag(text)?;
+    Some((&text[r.clone()], Some((at.file, r.start))))
 }
 
 /// Drives `a` and `b` together on the current task until both are done
@@ -1289,7 +1332,7 @@ mod driver {
 
     /// The recorded tag of use `n` of `text`'s only model `p`.
     fn recorded(files: &MemFiles, p: &Project<FakeTarget>, n: usize) -> Option<String> {
-        recorded_tag(&p.uses[n], files).map(str::to_string)
+        recorded_tag(&p.uses[n], files, false).map(|(tag, _)| tag.to_string())
     }
 
     /// Guard: a literal tail at the use's own site reads the use's comment.

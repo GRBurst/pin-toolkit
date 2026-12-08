@@ -422,6 +422,12 @@ pub trait Plugin: PluginMeta {
     fn pin_tag(&self, _p: &Self::Parsed) -> Option<String> {
         None
     }
+    /// Whether a use records its tag in the comment ending its line also
+    /// past more flow content (S62 on S55's flow line; D420, §L L13);
+    /// `false` keeps V1d-2's rule: the comment right after the token.
+    fn recorded_on_line(&self, _p: &Self::Parsed) -> bool {
+        false
+    }
     /// The variable names `text` reads, without `$`, in order, deduped
     /// (VD68).
     fn names_in(&self, _text: &str) -> Vec<String> {

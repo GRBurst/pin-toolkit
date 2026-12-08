@@ -162,6 +162,13 @@ impl Plugin for GitlabCi {
         }
     }
 
+    /// S62 (D420, §L L13): an image's line comment records its tag on a
+    /// flow line; components and includes keep the comment right after the
+    /// token (a flow include's follows `}`).
+    fn recorded_on_line(&self, p: &project::Parsed) -> bool {
+        matches!(p, project::Parsed::Image(_))
+    }
+
     /// VD68: the `$NAME` and `${NAME}` names of `text`, in order, deduped
     /// (`$$X` is a literal `$`).
     fn names_in(&self, text: &str) -> Vec<String> {
@@ -194,7 +201,10 @@ impl Plugin for GitlabCi {
         let composed = value.text();
         match p {
             project::Parsed::Image(r) => {
-                let recorded = recorded.filter(|_| anyway_pin(u, value, &composed));
+                // Lane T's gap: without a comment an anyway pin records its
+                // composed tag, which an accepted move writes.
+                let anyway = anyway_pin(u, value, &composed);
+                let recorded = anyway.then(|| recorded.unwrap_or(r.effective_tag()));
                 plan_image_recorded(ctx, r, d, &composed, recorded).await
             }
             project::Parsed::Component(parts) => {

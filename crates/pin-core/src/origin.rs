@@ -69,18 +69,29 @@ impl Site {
     /// tag. `None` otherwise, and for a block scalar. `text` is the text of
     /// the token's file.
     pub fn recorded_tag<'t>(&self, text: &'t str) -> Option<&'t str> {
-        let end = self.span.end;
-        if text.as_bytes().get(self.span.start) == Some(&b'|')
-            || text.as_bytes().get(self.span.start) == Some(&b'>')
-        {
-            return None;
-        }
-        let rest = text.get(end..)?;
-        let seg = &rest[..rest.find(['\n', '\r']).unwrap_or(rest.len())];
+        let seg = self.after_token(text)?;
         if !seg.trim_start_matches([' ', '\t']).starts_with('#') {
             return None;
         }
-        crate::edit::version_in(seg).map(|r| &seg[r])
+        self.line_tag(text).map(|r| &text[r])
+    }
+
+    /// Where in `text` the version comment ending the line of the token's
+    /// end lies, also when more flow content follows the token (`, …]`;
+    /// S62 on S55's flow line, D420, §L L13). `None` for a block scalar.
+    pub fn line_tag(&self, text: &str) -> Option<std::ops::Range<usize>> {
+        let (seg, end) = (self.after_token(text)?, self.span.end);
+        crate::edit::version_in(seg).map(|r| end + r.start..end + r.end)
+    }
+
+    /// The bytes after the token up to its line end; `None` for a block
+    /// scalar, whose comment precedes its content.
+    fn after_token<'t>(&self, text: &'t str) -> Option<&'t str> {
+        if matches!(text.as_bytes().get(self.span.start), Some(b'|' | b'>')) {
+            return None;
+        }
+        let rest = text.get(self.span.end..)?;
+        Some(&rest[..rest.find(['\n', '\r']).unwrap_or(rest.len())])
     }
 }
 
@@ -1181,6 +1192,28 @@ mod tests {
         let text = "key: | # 1.0\n  app:$T\n";
         let u = use_at(text, "| # 1.0\n  app:$T\n", "app:$T\n");
         assert_eq!(u.at.recorded_tag(text), None);
+    }
+
+    /// T24b (S62 on a flow line): the line's version comment, also past
+    /// more flow content; never a block scalar's.
+    #[test]
+    fn site_line_tag() {
+        let token = "a:$T@sha256:ab";
+        let tag = |text: &str| {
+            let u = use_at(text, token, token);
+            u.at.line_tag(text).map(|r| text[r].to_string())
+        };
+        let text = format!("s: [{token}, b:$T@sha256:cd]  # 2.4.1\n");
+        assert_eq!(tag(&text).as_deref(), Some("2.4.1"));
+        let text = format!("s: [{token}, b:$T@sha256:cd]\n# 2.4.1\n");
+        assert_eq!(tag(&text), None);
+        let text = format!("s: [{token}, b]  # main, dev\n");
+        assert_eq!(tag(&text), None);
+        let text = format!("image: {token}  # 1.0\n");
+        assert_eq!(tag(&text).as_deref(), Some("1.0"));
+        let text = "key: | # 1.0\n  app:$T\n";
+        let u = use_at(text, "| # 1.0\n  app:$T\n", "app:$T\n");
+        assert_eq!(u.at.line_tag(text), None);
     }
 
     #[test]

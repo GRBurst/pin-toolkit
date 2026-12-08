@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::edit::{Splice, comment_insert, version_comment};
 use crate::git::is_commit_sha;
-use crate::origin::{FileId, Leaf, Plan, Project, Site, TextEdit, Use};
+use crate::origin::{FileId, Plan, Project, Site, TextEdit, Use};
 use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
 use crate::text::LineIndex;
@@ -201,13 +201,7 @@ fn recorded<T>(project: &Project<T>, g: &GroupPlan, edits: &[TextEdit]) -> bool 
         edits.iter().any(|e| old(e).is_some_and(is))
     };
     let digest = replaces(&|old| old.starts_with("sha256:"));
-    replaces(&is_commit_sha) || digest && own_tail(u) && u.at == g.group.site
-}
-
-/// Whether the tail leaf of `u`'s value is a literal of its own scalar.
-fn own_tail<T>(u: &Use<T>) -> bool {
-    let tail = u.value.as_ref().ok().and_then(|c| c.tail());
-    matches!(tail, Some(Leaf::Literal { at, .. }) if *at == u.at)
+    replaces(&is_commit_sha) || digest && u.own_tail() && u.at == g.group.site
 }
 
 /// The edit writing `t` on the line of the edit site, the composed tail
@@ -247,7 +241,7 @@ fn use_splices<T>(
         return Err(internal("the use has no value"));
     };
     let len = c.text().len();
-    let own_tail = own_tail(u);
+    let own_tail = u.own_tail();
     let one = |e: &TextEdit| {
         if own_tail && e.range == (len..len) {
             let text = text_of(files, u.at.file).unwrap_or_default();

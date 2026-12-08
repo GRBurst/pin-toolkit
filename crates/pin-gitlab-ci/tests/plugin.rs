@@ -3162,6 +3162,11 @@ fn anyway_env() -> pin_core::plugin::ProjectEnv {
 
 /// `pin_tag` of the parse of the first use of the run file `text`.
 fn pin_tag_of(text: &str) -> Option<String> {
+    first_parse(text, |parsed| GitlabCi.pin_tag(parsed))
+}
+
+/// `f` of the parse of the first use of the run file `text`.
+fn first_parse<R>(text: &str, f: impl Fn(&<GitlabCi as Plugin>::Parsed) -> R) -> R {
     let files = pin_core::files::MemFiles::new().run(".gitlab-ci.yml", text);
     let sel = Selection::from(KindSet::defaults(&KINDS));
     let model = GitlabCi
@@ -3172,7 +3177,24 @@ fn pin_tag_of(text: &str) -> Option<String> {
     let parsed = GitlabCi
         .parse_use(u, &composed, &anyway_env())
         .expect("parses");
-    GitlabCi.pin_tag(&parsed)
+    f(&parsed)
+}
+
+/// T24b (S62 on a flow line; D420, §L L13): only an image or service reads
+/// its tag in the comment ending its line; components and includes keep
+/// the comment right after the token.
+#[test]
+fn recorded_on_line_images_only() {
+    let on_line = |text: &str| first_parse(text, |parsed| GitlabCi.recorded_on_line(parsed));
+    let digest = format!("sha256:{}", "1".repeat(64));
+    let vars = "variables:\n  TAG: \"3.20\"\n";
+    let image = format!("{vars}a:\n  services: [r.example.com/api:$TAG@{digest}, b]  # 3.20\n");
+    assert!(on_line(&image));
+    assert!(on_line(&format!("{vars}a:\n  image: alpine:$TAG\n")));
+    let include = "include: [{project: $CI_PROJECT_NAMESPACE/p, ref: v1, file: a.yml}]  # v1\n";
+    assert!(!on_line(include));
+    let component = "include: [{component: $CI_SERVER_FQDN/g/p/c@1.0}]  # 1.0\n";
+    assert!(!on_line(component));
 }
 
 /// V §5.9: a use-site digest pins only an image or service without a

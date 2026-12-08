@@ -534,3 +534,66 @@ fn anyway_keys_false_equal_absent() {
         }
     }
 }
+
+/// The `(status, reason)` of every JSON row of `out`.
+fn verdicts(out: &Output) -> Vec<(serde_json::Value, serde_json::Value)> {
+    (rows(&out.stdout).iter())
+        .map(|r| (r["status"].clone(), r["reason"].clone()))
+        .collect()
+}
+
+/// T24b (S62 on S55's flow output; D420, §L L13): S55 pinned at 2.4.1
+/// whose `SVC_VERSION` is then `2.5.0`: the line's `# 2.4.1` is the
+/// recorded tag of both tokens, so both re-pin under one `  # 2.5.0`,
+/// pinned, without the moved reason. One line tag shared by tokens of
+/// different composed tags (`A` bumped beside `B`) is refused: both
+/// skipped, nothing written.
+#[test]
+fn s62_flow_line_bump_repins() {
+    let mut files = files_with(&S55, S55_MATCH);
+    let bumped = s55_pinned("2.4.1").replace("\"2.4.1\"", "\"2.5.0\"");
+    files.iter_mut().find(|(rel, _)| *rel == CI).unwrap().1 = bumped;
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], s55_pinned("2.5.0"));
+    let want = (serde_json::json!("pinned"), serde_json::Value::Null);
+    assert_eq!(verdicts(&out), [want.clone(), want], "{}", out.stdout);
+
+    let pin = |app: &str, var: &str| {
+        let digest = digest_of(&format!("{H}/{app}:1.0"));
+        format!("{H}/{app}:${var}@{digest}")
+    };
+    let text = format!(
+        "variables:\n  A: \"1.1\"\n  B: \"1.0\"\njob:\n  services: [{}, {}]  # 1.0\n",
+        pin("api", "A"),
+        pin("worker", "B")
+    );
+    let (out, after) = run(&[(CI, text.clone())], &["gitlab-ci", "--json"]);
+    assert_eq!(after[CI], text);
+    let reason = serde_json::json!("no safe place for comment");
+    let want = (serde_json::json!("skipped"), reason);
+    assert_eq!(verdicts(&out), [want.clone(), want], "{}", out.stdout);
+}
+
+/// T24b (join item 5, Lane T's gap; S62): an anyway pin without a comment
+/// whose tag moved is the moved verdict (`image-exact = "block"`: nothing
+/// written); `--accept-moved` re-pins it and writes the tag it now
+/// records, `  # 2.4.1`.
+#[test]
+fn s62_no_comment_accept_moved_writes_tag() {
+    let old = digest_of(&format!("{H}/app:2.3.0"));
+    let text = format!("variables:\n  TAG: \"2.4.1\"\njob:\n  image: {H}/app:$TAG@{old}\n");
+    let block = "version = 1\n[moved-tags]\nimage-exact = \"block\"\n";
+    let files = [(CI, text.clone()), (CONFIG, block.to_string())];
+    let (out, after) = run(&files, &["gitlab-ci", "--json"]);
+    assert_eq!(after[CI], text, "{}", out.stdout);
+    let row = &rows(&out.stdout)[0];
+    let moved = (serde_json::json!("unresolved"), serde_json::json!("moved"));
+    assert_eq!((&row["status"], &row["reason_class"]), (&moved.0, &moved.1));
+    let (out, after) = run(&files, &["gitlab-ci", "--accept-moved", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let new = digest_of(&format!("{H}/app:2.4.1"));
+    let want =
+        format!("variables:\n  TAG: \"2.4.1\"\njob:\n  image: {H}/app:$TAG@{new}  # 2.4.1\n");
+    assert_eq!(after[CI], want, "{}", out.stdout);
+}
