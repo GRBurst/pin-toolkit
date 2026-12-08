@@ -763,80 +763,70 @@ pub static KEYS: &[Key] = &[
         Dflt::Bool(false),
         R,
         "Resolve anyway, case A (different artifacts): pin a variable's uses at their use sites for every name (repository file only)",
-    )
-    .show(Show::Hidden),
+    ),
     Key::new(
         name::PIN_RESOLVE_ANYWAY_DIFFERENT_ARTIFACTS_MATCH,
         Kind::Regex,
         Dflt::Str(""),
         R,
         "Resolve anyway, case A (different artifacts): the names this whole-name, case-sensitive regex matches; empty = none",
-    )
-    .show(Show::Hidden),
+    ),
     Key::new(
         name::PIN_RESOLVE_ANYWAY_OTHER_READERS,
         Kind::Bool,
         Dflt::Bool(false),
         R,
         "Resolve anyway, case B (other readers): pin a variable's uses at their use sites for every name (repository file only)",
-    )
-    .show(Show::Hidden),
+    ),
     Key::new(
         name::PIN_RESOLVE_ANYWAY_OTHER_READERS_MATCH,
         Kind::Regex,
         Dflt::Str(""),
         R,
         "Resolve anyway, case B (other readers): the names this whole-name, case-sensitive regex matches; empty = none",
-    )
-    .show(Show::Hidden),
+    ),
     Key::new(
         name::PIN_RESOLVE_ANYWAY_OUTSIDE_RUN,
         Kind::Bool,
         Dflt::Bool(false),
         R,
         "Resolve anyway, case C (outside the run): pin a variable's uses at their use sites for every name (repository file only)",
-    )
-    .show(Show::Hidden),
+    ),
     Key::new(
         name::PIN_RESOLVE_ANYWAY_OUTSIDE_RUN_MATCH,
         Kind::Regex,
         Dflt::Str(""),
         R,
         "Resolve anyway, case C (outside the run): the names this whole-name, case-sensitive regex matches; empty = none",
-    )
-    .show(Show::Hidden),
+    ),
     Key::new(
         name::PIN_RESOLVE_ANYWAY_FOLLOWED_DEFINITION,
         Kind::Bool,
         Dflt::Bool(false),
         R,
         "Resolve anyway, case D (followed definition): pin a variable's uses at their use sites for every name (parsed and shown; inert until V1e-1) (repository file only)",
-    )
-    .show(Show::Hidden),
+    ),
     Key::new(
         name::PIN_RESOLVE_ANYWAY_FOLLOWED_DEFINITION_MATCH,
         Kind::Regex,
         Dflt::Str(""),
         R,
         "Resolve anyway, case D (followed definition): the names this whole-name, case-sensitive regex matches; empty = none (parsed and shown; inert until V1e-1)",
-    )
-    .show(Show::Hidden),
+    ),
     Key::new(
         name::PIN_RESOLVE_ANYWAY_UNSEEN_INCLUDE,
         Kind::Bool,
         Dflt::Bool(false),
         R,
         "Resolve anyway, case E (unseen include): pin a variable's uses at their use sites for every name (parsed and shown; inert until V1e-1) (repository file only)",
-    )
-    .show(Show::Hidden),
+    ),
     Key::new(
         name::PIN_RESOLVE_ANYWAY_UNSEEN_INCLUDE_MATCH,
         Kind::Regex,
         Dflt::Str(""),
         R,
         "Resolve anyway, case E (unseen include): the names this whole-name, case-sensitive regex matches; empty = none (parsed and shown; inert until V1e-1)",
-    )
-    .show(Show::Hidden),
+    ),
     moved(
         name::MOVED_TAGS_GIT_EXACT,
         "PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT",
@@ -1186,6 +1176,16 @@ mod tests {
         "pin.release-age-undated",
         "pin.own",
         "pin.rules",
+        "pin.resolve-anyway.different-artifacts",
+        "pin.resolve-anyway.different-artifacts-match",
+        "pin.resolve-anyway.other-readers",
+        "pin.resolve-anyway.other-readers-match",
+        "pin.resolve-anyway.outside-run",
+        "pin.resolve-anyway.outside-run-match",
+        "pin.resolve-anyway.followed-definition",
+        "pin.resolve-anyway.followed-definition-match",
+        "pin.resolve-anyway.unseen-include",
+        "pin.resolve-anyway.unseen-include-match",
         "moved-tags.git-exact",
         "moved-tags.image-exact",
         "moved-tags.floating",

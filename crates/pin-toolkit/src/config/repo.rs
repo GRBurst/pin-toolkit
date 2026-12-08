@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use super::{Fatal, Layer, PinRuleSpec, PluginLayer, control_free, toml_error, value};
+use super::{AnywayRows, Fatal, Layer, PinRuleSpec, PluginLayer, control_free, toml_error, value};
 use crate::enable::file_glob;
 use crate::known::{KNOWN, known};
 
@@ -127,27 +127,28 @@ struct ResolveAnywayTable {
     unseen_include_match: Option<String>,
 }
 
-/// One case's `(<key>, <key>-match)`; unset = off, no regex.
-fn anyway_row(all: Option<bool>, re: &Option<String>) -> (bool, &str) {
-    (all.unwrap_or(false), re.as_deref().unwrap_or(""))
-}
-
-/// The settings of `[pin.resolve-anyway]`, in the table's case order; the
-/// error names the `-match` key, never the pattern (D412).
-fn resolve_anyway(t: &ResolveAnywayTable) -> Result<AnywaySettings, String> {
-    let spec = [
-        anyway_row(t.different_artifacts, &t.different_artifacts_match),
-        anyway_row(t.other_readers, &t.other_readers_match),
-        anyway_row(t.outside_run, &t.outside_run_match),
-        anyway_row(t.followed_definition, &t.followed_definition_match),
-        anyway_row(t.unseen_include, &t.unseen_include_match),
+/// The per-case rows of `[pin.resolve-anyway]` (`AnywayCase::ALL` order),
+/// each `-match` compiled here: an error names its key, never the pattern
+/// (D412).
+fn resolve_anyway(t: &ResolveAnywayTable) -> Result<AnywayRows, String> {
+    let rows: AnywayRows = [
+        (t.different_artifacts, t.different_artifacts_match.clone()),
+        (t.other_readers, t.other_readers_match.clone()),
+        (t.outside_run, t.outside_run_match.clone()),
+        (t.followed_definition, t.followed_definition_match.clone()),
+        (t.unseen_include, t.unseen_include_match.clone()),
     ];
+    let spec = std::array::from_fn(|i| {
+        let (all, re) = &rows[i];
+        (all.unwrap_or(false), re.as_deref().unwrap_or(""))
+    });
     AnywaySettings::new(spec).map_err(|(case, reason)| {
         format!(
             "pin.resolve-anyway.{}-match: invalid regex ({reason})",
             case.key()
         )
-    })
+    })?;
+    Ok(rows)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -351,12 +352,9 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         layer.unknown_age = p.release_age_unknown.map(Into::into);
         layer.releases = p.release_age_releases;
         layer.undated = p.release_age_undated.map(Into::into);
-        layer.anyway = p
-            .resolve_anyway
-            .as_ref()
-            .map(resolve_anyway)
-            .transpose()
-            .map_err(fatal)?;
+        if let Some(t) = &p.resolve_anyway {
+            layer.anyway = resolve_anyway(t).map_err(fatal)?;
+        }
     }
     if let Some(m) = file.moved {
         layer.moved_git_exact = m.git_exact.map(Into::into);

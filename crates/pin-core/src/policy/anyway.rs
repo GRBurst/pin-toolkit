@@ -39,14 +39,15 @@ impl AnywayCase {
 #[derive(Clone, Debug, Default)]
 struct Anyway {
     all: bool,
+    /// The `-match` text as written (`""` = none).
+    source: String,
     /// `^(?:<re>)$`: the whole name, case-sensitive.
     matching: Option<regex::Regex>,
 }
 
 impl PartialEq for Anyway {
     fn eq(&self, o: &Self) -> bool {
-        let src = |a: &Anyway| a.matching.as_ref().map(|re| re.as_str().to_owned());
-        self.all == o.all && src(self) == src(o)
+        self.all == o.all && self.source == o.source
     }
 }
 
@@ -71,9 +72,20 @@ impl AnywaySettings {
                         .map_err(|e| (AnywayCase::ALL[i], regex_reason(&e)))?,
                 ),
             };
-            cases[i] = Anyway { all, matching };
+            cases[i] = Anyway {
+                all,
+                source: re.to_string(),
+                matching,
+            };
         }
         Ok(Self { cases })
+    }
+
+    /// `case`'s `(<key>, <key>-match)` as written: the bool and the regex
+    /// text (`""` = none).
+    pub fn setting(&self, case: AnywayCase) -> (bool, &str) {
+        let a = &self.cases[case as usize];
+        (a.all, &a.source)
     }
 
     /// `case` may pin the uses of variable `name` at their use sites.

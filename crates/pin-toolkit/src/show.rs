@@ -21,6 +21,7 @@ use pin_core::keys::{self, name};
 use pin_core::moved::RuleSpec;
 use pin_core::plugin::DynPlugin;
 use pin_core::policy::Rule;
+use pin_core::policy::anyway::AnywayCase;
 use pin_core::policy::remote_gate::Entry;
 use pin_core::run::{AgePolicy, Undated};
 use pin_core::term::is_unsafe;
@@ -361,6 +362,14 @@ pub fn render_with(l: &Loaded, primary: &str, origin: bool, extras: &Extras) -> 
     let own: Vec<String> = e.own.iter().map(ToString::to_string).collect();
     out.push(name::PIN_OWN, list(&own), at(|x| x.own.is_some()));
     pin_rules(&mut out, &e.rules);
+    for (i, case) in AnywayCase::ALL.into_iter().enumerate() {
+        let (all, re) = e.anyway.setting(case);
+        let key = |stem: &str| format!("pin.resolve-anyway.{}{stem}", case.key());
+        let all_origin = origin_of(&l.layers, move |x| x.anyway[i].0.is_some());
+        let re_origin = origin_of(&l.layers, move |x| x.anyway[i].1.is_some());
+        out.push(&key(""), all, all_origin);
+        out.push(&key("-match"), re, re_origin);
+    }
     let m = &e.moved;
     let git = at(|x| x.moved_git_exact.is_some());
     out.push(name::MOVED_TAGS_GIT_EXACT, m.git_exact.as_str(), git);
@@ -689,6 +698,16 @@ mod tests {
                 "pin.release-age-undated = \"unknown\"",
                 "pin.own = []",
                 "pin.rules = []",
+                "pin.resolve-anyway.different-artifacts = false",
+                "pin.resolve-anyway.different-artifacts-match = \"\"",
+                "pin.resolve-anyway.other-readers = false",
+                "pin.resolve-anyway.other-readers-match = \"\"",
+                "pin.resolve-anyway.outside-run = false",
+                "pin.resolve-anyway.outside-run-match = \"\"",
+                "pin.resolve-anyway.followed-definition = false",
+                "pin.resolve-anyway.followed-definition-match = \"\"",
+                "pin.resolve-anyway.unseen-include = false",
+                "pin.resolve-anyway.unseen-include-match = \"\"",
                 "moved-tags.git-exact = \"block\"",
                 "moved-tags.image-exact = \"warn\"",
                 "moved-tags.floating = \"quiet\"",
@@ -761,6 +780,16 @@ mod tests {
                 "pin.release-age-undated = \"commit-date\"",
                 "pin.own = []",
                 "pin.rules = []",
+                "pin.resolve-anyway.different-artifacts = false",
+                "pin.resolve-anyway.different-artifacts-match = \"\"",
+                "pin.resolve-anyway.other-readers = false",
+                "pin.resolve-anyway.other-readers-match = \"\"",
+                "pin.resolve-anyway.outside-run = false",
+                "pin.resolve-anyway.outside-run-match = \"\"",
+                "pin.resolve-anyway.followed-definition = false",
+                "pin.resolve-anyway.followed-definition-match = \"\"",
+                "pin.resolve-anyway.unseen-include = false",
+                "pin.resolve-anyway.unseen-include-match = \"\"",
                 "moved-tags.git-exact = \"warn\"",
                 "moved-tags.image-exact = \"block\"",
                 "moved-tags.floating = \"quiet\"",
@@ -1055,6 +1084,16 @@ mod tests {
                 "pin.release-age-undated = \"unknown\"  # default",
                 "pin.own = []  # default",
                 "pin.rules = []  # default",
+                "pin.resolve-anyway.different-artifacts = false  # default",
+                "pin.resolve-anyway.different-artifacts-match = \"\"  # default",
+                "pin.resolve-anyway.other-readers = false  # default",
+                "pin.resolve-anyway.other-readers-match = \"\"  # default",
+                "pin.resolve-anyway.outside-run = false  # default",
+                "pin.resolve-anyway.outside-run-match = \"\"  # default",
+                "pin.resolve-anyway.followed-definition = false  # default",
+                "pin.resolve-anyway.followed-definition-match = \"\"  # default",
+                "pin.resolve-anyway.unseen-include = false  # default",
+                "pin.resolve-anyway.unseen-include-match = \"\"  # default",
                 "moved-tags.git-exact = \"block\"  # default",
                 "moved-tags.image-exact = \"warn\"  # default",
                 "moved-tags.floating = \"quiet\"  # default",
@@ -1238,6 +1277,16 @@ mod tests {
                 "pin.release-age-undated = \"commit-date\"  # env",
                 "pin.own = []  # default",
                 "pin.rules = []  # default",
+                "pin.resolve-anyway.different-artifacts = false  # default",
+                "pin.resolve-anyway.different-artifacts-match = \"\"  # default",
+                "pin.resolve-anyway.other-readers = false  # default",
+                "pin.resolve-anyway.other-readers-match = \"\"  # default",
+                "pin.resolve-anyway.outside-run = false  # default",
+                "pin.resolve-anyway.outside-run-match = \"\"  # default",
+                "pin.resolve-anyway.followed-definition = false  # default",
+                "pin.resolve-anyway.followed-definition-match = \"\"  # default",
+                "pin.resolve-anyway.unseen-include = false  # default",
+                "pin.resolve-anyway.unseen-include-match = \"\"  # default",
                 "moved-tags.git-exact = \"warn\"  # repo",
                 "moved-tags.image-exact = \"quiet\"  # env",
                 "moved-tags.floating = \"quiet\"  # default",

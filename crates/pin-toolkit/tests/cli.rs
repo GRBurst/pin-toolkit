@@ -214,6 +214,16 @@ async fn config_show_prints_defaults() {
          pin.release-age-undated = \"unknown\"\n\
          pin.own = []\n\
          pin.rules = []\n\
+         pin.resolve-anyway.different-artifacts = false\n\
+         pin.resolve-anyway.different-artifacts-match = \"\"\n\
+         pin.resolve-anyway.other-readers = false\n\
+         pin.resolve-anyway.other-readers-match = \"\"\n\
+         pin.resolve-anyway.outside-run = false\n\
+         pin.resolve-anyway.outside-run-match = \"\"\n\
+         pin.resolve-anyway.followed-definition = false\n\
+         pin.resolve-anyway.followed-definition-match = \"\"\n\
+         pin.resolve-anyway.unseen-include = false\n\
+         pin.resolve-anyway.unseen-include-match = \"\"\n\
          moved-tags.git-exact = \"block\"\n\
          moved-tags.image-exact = \"warn\"\n\
          moved-tags.floating = \"quiet\"\n\
@@ -295,6 +305,16 @@ async fn config_show_prints_global_and_repo_values() {
          pin.release-age-undated = \"unknown\"\n\
          pin.own = []\n\
          pin.rules = []\n\
+         pin.resolve-anyway.different-artifacts = false\n\
+         pin.resolve-anyway.different-artifacts-match = \"\"\n\
+         pin.resolve-anyway.other-readers = false\n\
+         pin.resolve-anyway.other-readers-match = \"\"\n\
+         pin.resolve-anyway.outside-run = false\n\
+         pin.resolve-anyway.outside-run-match = \"\"\n\
+         pin.resolve-anyway.followed-definition = false\n\
+         pin.resolve-anyway.followed-definition-match = \"\"\n\
+         pin.resolve-anyway.unseen-include = false\n\
+         pin.resolve-anyway.unseen-include-match = \"\"\n\
          moved-tags.git-exact = \"block\"\n\
          moved-tags.image-exact = \"warn\"\n\
          moved-tags.floating = \"quiet\"\n\
@@ -597,7 +617,7 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..41],
+        lines[..51],
         [
             "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
             "# config.repo-file = \".pin-toolkit.toml\"  # repo",
@@ -611,6 +631,16 @@ async fn config_show_origin_global_repo_env_cli() {
             "pin.release-age-undated = \"unknown\"  # default",
             "pin.own = []  # default",
             "pin.rules = [{ what = \"gitlab-ci:include\", style = \"off\" }]  # cli",
+            "pin.resolve-anyway.different-artifacts = false  # default",
+            "pin.resolve-anyway.different-artifacts-match = \"\"  # default",
+            "pin.resolve-anyway.other-readers = false  # default",
+            "pin.resolve-anyway.other-readers-match = \"\"  # default",
+            "pin.resolve-anyway.outside-run = false  # default",
+            "pin.resolve-anyway.outside-run-match = \"\"  # default",
+            "pin.resolve-anyway.followed-definition = false  # default",
+            "pin.resolve-anyway.followed-definition-match = \"\"  # default",
+            "pin.resolve-anyway.unseen-include = false  # default",
+            "pin.resolve-anyway.unseen-include-match = \"\"  # default",
             "moved-tags.git-exact = \"block\"  # default",
             "moved-tags.image-exact = \"warn\"  # default",
             "moved-tags.floating = \"quiet\"  # default",
@@ -707,7 +737,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[3..33],
+        lines[3..43],
         [
             "pin.style = \"digest\"  # default",
             "pin.update = true  # cli",
@@ -718,6 +748,16 @@ async fn config_show_origin_cli_over_env_repo_global() {
             "pin.release-age-undated = \"unknown\"  # default",
             "pin.own = []  # default",
             "pin.rules = []  # default",
+            "pin.resolve-anyway.different-artifacts = false  # default",
+            "pin.resolve-anyway.different-artifacts-match = \"\"  # default",
+            "pin.resolve-anyway.other-readers = false  # default",
+            "pin.resolve-anyway.other-readers-match = \"\"  # default",
+            "pin.resolve-anyway.outside-run = false  # default",
+            "pin.resolve-anyway.outside-run-match = \"\"  # default",
+            "pin.resolve-anyway.followed-definition = false  # default",
+            "pin.resolve-anyway.followed-definition-match = \"\"  # default",
+            "pin.resolve-anyway.unseen-include = false  # default",
+            "pin.resolve-anyway.unseen-include-match = \"\"  # default",
             "moved-tags.git-exact = \"block\"  # default",
             "moved-tags.image-exact = \"warn\"  # default",
             "moved-tags.floating = \"quiet\"  # default",
@@ -750,7 +790,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     let out = run_config(&root, &["pin-toolkit", "config", "show", "--origin"], &vars).await;
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        (lines[4], lines[6], lines[17], lines[20]),
+        (lines[4], lines[6], lines[27], lines[30]),
         (
             "pin.update = false  # repo",
             "pin.min-age-days = 9  # env",

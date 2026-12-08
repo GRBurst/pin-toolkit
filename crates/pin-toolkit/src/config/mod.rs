@@ -78,6 +78,9 @@ impl Verbosity {
     }
 }
 
+/// `[pin.resolve-anyway]` rows: `(<key>, <key>-match)` per case.
+pub type AnywayRows = [(Option<bool>, Option<String>); 5];
+
 /// One configuration source. `None` (or an empty list/map) = not set here.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Layer {
@@ -101,9 +104,10 @@ pub struct Layer {
     /// `[pin] release-age-releases` / `release-age-undated` (D83, D84).
     pub releases: Option<bool>,
     pub undated: Option<Undated>,
-    /// `[pin.resolve-anyway]` (repo only; V §5.9, D410): the whole table
-    /// of the nearest layer that sets it.
-    pub anyway: Option<AnywaySettings>,
+    /// `[pin.resolve-anyway]` (repo only; V §5.9, D410), per case in
+    /// `AnywayCase::ALL` order: `<key>` and `<key>-match`, each merged
+    /// `Last` on its own (`None` = not set here).
+    pub anyway: AnywayRows,
     /// `[moved-tags]` (repo, env, CLI; D81): the class settings, the
     /// rules (a higher layer's list replaces the lower ones) and
     /// `--accept-moved`.
@@ -337,7 +341,7 @@ impl Effective {
         let d = &defaults::PIN.update;
         Self {
             style: acc.style.unwrap_or(defaults::PIN.style),
-            anyway: acc.anyway.unwrap_or_default(),
+            anyway: anyway_settings(&acc.anyway),
             own: acc.own.unwrap_or_else(|| {
                 let entry = |e: &&str| RegistryPrefix::parse_entry(e).ok();
                 defaults::PIN_OWN.iter().filter_map(entry).collect()
@@ -607,6 +611,17 @@ pub(crate) fn moved_defaults(
     }
 }
 
+/// The folded resolve-anyway settings. Each `-match` was compiled when its
+/// layer was read (repo.rs), so `None` here cannot happen; all off is the
+/// safe answer.
+fn anyway_settings(rows: &[(Option<bool>, Option<String>); 5]) -> AnywaySettings {
+    let spec = std::array::from_fn(|i| {
+        let (all, re) = &rows[i];
+        (all.unwrap_or(false), re.as_deref().unwrap_or(""))
+    });
+    AnywaySettings::new(spec).unwrap_or_default()
+}
+
 /// `*dst = src` when `src` is set.
 fn over<T: Clone>(dst: &mut Option<T>, src: &Option<T>) {
     if src.is_some() {
@@ -625,7 +640,10 @@ impl Layer {
         over(&mut self.unknown_age, &h.unknown_age);
         over(&mut self.releases, &h.releases);
         over(&mut self.undated, &h.undated);
-        over(&mut self.anyway, &h.anyway);
+        for (dst, src) in self.anyway.iter_mut().zip(&h.anyway) {
+            over(&mut dst.0, &src.0);
+            over(&mut dst.1, &src.1);
+        }
         over(&mut self.moved_git_exact, &h.moved_git_exact);
         over(&mut self.moved_image_exact, &h.moved_image_exact);
         over(&mut self.moved_floating, &h.moved_floating);
@@ -1662,6 +1680,7 @@ fn redact(msg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pin_core::policy::anyway::AnywayCase;
     use std::ffi::OsString;
 
     /// One field under test: set layer `k`'s value, read the folded value,
@@ -1676,6 +1695,11 @@ mod tests {
 
     fn b(k: usize) -> bool {
         k.is_multiple_of(2)
+    }
+
+    /// The `-match` text layer `k` sets: a regex when `b(k)`, else none.
+    fn anyway_rx(k: usize) -> &'static str {
+        if b(k) { "^APP_[0-9]+$" } else { "" }
     }
 
     fn plugin(l: &mut Layer) -> &mut PluginLayer {
@@ -1777,6 +1801,86 @@ mod tests {
                 set: |l, k| l.releases = Some(b(k)),
                 get: |e| e.update.releases.to_string(),
                 want: |k| k.map_or(UpdatePolicy::for_tests().releases, b).to_string(),
+            },
+            Field {
+                name: keys::name::PIN_RESOLVE_ANYWAY_DIFFERENT_ARTIFACTS,
+                set: |l, k| l.anyway[0].0 = Some(b(k)),
+                get: |e| {
+                    e.anyway
+                        .setting(AnywayCase::DifferentArtifacts)
+                        .0
+                        .to_string()
+                },
+                want: |k| k.is_some_and(b).to_string(),
+            },
+            Field {
+                name: keys::name::PIN_RESOLVE_ANYWAY_DIFFERENT_ARTIFACTS_MATCH,
+                set: |l, k| l.anyway[0].1 = Some(anyway_rx(k).into()),
+                get: |e| {
+                    e.anyway
+                        .setting(AnywayCase::DifferentArtifacts)
+                        .1
+                        .to_string()
+                },
+                want: |k| k.map_or("", anyway_rx).to_string(),
+            },
+            Field {
+                name: keys::name::PIN_RESOLVE_ANYWAY_OTHER_READERS,
+                set: |l, k| l.anyway[1].0 = Some(b(k)),
+                get: |e| e.anyway.setting(AnywayCase::OtherReaders).0.to_string(),
+                want: |k| k.is_some_and(b).to_string(),
+            },
+            Field {
+                name: keys::name::PIN_RESOLVE_ANYWAY_OTHER_READERS_MATCH,
+                set: |l, k| l.anyway[1].1 = Some(anyway_rx(k).into()),
+                get: |e| e.anyway.setting(AnywayCase::OtherReaders).1.to_string(),
+                want: |k| k.map_or("", anyway_rx).to_string(),
+            },
+            Field {
+                name: keys::name::PIN_RESOLVE_ANYWAY_OUTSIDE_RUN,
+                set: |l, k| l.anyway[2].0 = Some(b(k)),
+                get: |e| e.anyway.setting(AnywayCase::OutsideRun).0.to_string(),
+                want: |k| k.is_some_and(b).to_string(),
+            },
+            Field {
+                name: keys::name::PIN_RESOLVE_ANYWAY_OUTSIDE_RUN_MATCH,
+                set: |l, k| l.anyway[2].1 = Some(anyway_rx(k).into()),
+                get: |e| e.anyway.setting(AnywayCase::OutsideRun).1.to_string(),
+                want: |k| k.map_or("", anyway_rx).to_string(),
+            },
+            Field {
+                name: keys::name::PIN_RESOLVE_ANYWAY_FOLLOWED_DEFINITION,
+                set: |l, k| l.anyway[3].0 = Some(b(k)),
+                get: |e| {
+                    e.anyway
+                        .setting(AnywayCase::FollowedDefinition)
+                        .0
+                        .to_string()
+                },
+                want: |k| k.is_some_and(b).to_string(),
+            },
+            Field {
+                name: keys::name::PIN_RESOLVE_ANYWAY_FOLLOWED_DEFINITION_MATCH,
+                set: |l, k| l.anyway[3].1 = Some(anyway_rx(k).into()),
+                get: |e| {
+                    e.anyway
+                        .setting(AnywayCase::FollowedDefinition)
+                        .1
+                        .to_string()
+                },
+                want: |k| k.map_or("", anyway_rx).to_string(),
+            },
+            Field {
+                name: keys::name::PIN_RESOLVE_ANYWAY_UNSEEN_INCLUDE,
+                set: |l, k| l.anyway[4].0 = Some(b(k)),
+                get: |e| e.anyway.setting(AnywayCase::UnseenInclude).0.to_string(),
+                want: |k| k.is_some_and(b).to_string(),
+            },
+            Field {
+                name: keys::name::PIN_RESOLVE_ANYWAY_UNSEEN_INCLUDE_MATCH,
+                set: |l, k| l.anyway[4].1 = Some(anyway_rx(k).into()),
+                get: |e| e.anyway.setting(AnywayCase::UnseenInclude).1.to_string(),
+                want: |k| k.map_or("", anyway_rx).to_string(),
             },
             Field {
                 name: keys::name::PIN_RELEASE_AGE_UNDATED,
@@ -2353,6 +2457,16 @@ mod tests {
             ("repo-remote-reads.deny", Never),
             ("pin.own", Replace),
             ("pin.rules", Concat),
+            ("pin.resolve-anyway.different-artifacts", Last),
+            ("pin.resolve-anyway.different-artifacts-match", Last),
+            ("pin.resolve-anyway.other-readers", Last),
+            ("pin.resolve-anyway.other-readers-match", Last),
+            ("pin.resolve-anyway.outside-run", Last),
+            ("pin.resolve-anyway.outside-run-match", Last),
+            ("pin.resolve-anyway.followed-definition", Last),
+            ("pin.resolve-anyway.followed-definition-match", Last),
+            ("pin.resolve-anyway.unseen-include", Last),
+            ("pin.resolve-anyway.unseen-include-match", Last),
             ("moved-tags.git-exact", Last),
             ("moved-tags.image-exact", Last),
             ("moved-tags.floating", Last),

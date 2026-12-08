@@ -3100,3 +3100,38 @@ async fn resolve_anyway_keys() {
     assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
     assert!(out.stderr.contains("unknown field `pin`"), "{}", out.stderr);
 }
+
+/// P §8.10 (D410): `config show` lists the ten resolve-anyway keys in
+/// table order after `pin.rules` and before `moved-tags.*`; each carries
+/// its own origin (`default` unless the repository file sets that key).
+#[tokio::test]
+async fn config_show_resolve_anyway() {
+    let root = repo("config-show-resolve-anyway");
+    write(
+        &root,
+        ".pin-toolkit.toml",
+        "version = 1\n[pin.resolve-anyway]\nother-readers = true\noutside-run-match = \"^X$\"\n",
+    );
+    let out = run_in(&root, &["pin-toolkit", "config", "show", "--origin"], &[]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    let at = |prefix: &str| lines.iter().position(|l| l.starts_with(prefix));
+    let first = at("pin.resolve-anyway.").unwrap();
+    assert_eq!(at("pin.rules = "), Some(first - 1));
+    assert_eq!(at("moved-tags.git-exact = "), Some(first + 10));
+    assert_eq!(
+        &lines[first..first + 10],
+        [
+            "pin.resolve-anyway.different-artifacts = false  # default",
+            "pin.resolve-anyway.different-artifacts-match = \"\"  # default",
+            "pin.resolve-anyway.other-readers = true  # repo",
+            "pin.resolve-anyway.other-readers-match = \"\"  # default",
+            "pin.resolve-anyway.outside-run = false  # default",
+            "pin.resolve-anyway.outside-run-match = \"^X$\"  # repo",
+            "pin.resolve-anyway.followed-definition = false  # default",
+            "pin.resolve-anyway.followed-definition-match = \"\"  # default",
+            "pin.resolve-anyway.unseen-include = false  # default",
+            "pin.resolve-anyway.unseen-include-match = \"\"  # default",
+        ]
+    );
+}
