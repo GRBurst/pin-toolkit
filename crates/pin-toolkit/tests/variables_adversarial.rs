@@ -1055,6 +1055,45 @@ fn adv_include_ref_anchor_read_by_another_literal_entry() {
     }
 }
 
+/// `text`'s include `ref` at line `site` is skipped for the alias at line
+/// `alias`, in the pass and with `--no-variables`, and `sha` (the commit of
+/// the anchored entry's project) is written nowhere.
+fn include_ref_alias_skipped(text: &str, site: usize, alias: usize, sha: &str) {
+    for args in [GL, &["--no-variables", "gitlab-ci"]] {
+        let ran = run_shape_gitlab(&[(CI, text)], args);
+        let out = format!("{args:?}\n{text}\n{}\n{}", ran.out.stdout, ran.out.stderr);
+        assert!(!ran.after[CI].contains(sha), "{out}");
+        let at = |t: &str| t.lines().nth(site - 1).unwrap().to_string();
+        assert_eq!(at(&ran.after[CI]), at(text), "{out}");
+        let why = format!(
+            "skipped (the reference is also read through an alias at .gitlab-ci.yml:{alias})"
+        );
+        ran.row(
+            &format!(".gitlab-ci.yml:{site}"),
+            &format!("gitlab-ci:include  {why}"),
+        );
+    }
+}
+
+/// H1 (T39a, final review 2b): the `$` entry is anchored whole and a literal
+/// entry copies it, by a merge (`<<: *e`, also in a flow entry) or a
+/// sequence alias (`- *e`). The alias at the entry reads the anchored `ref`:
+/// a reader, so the `$` entry's use fails (PI) and `Group/cli`'s commit is
+/// not written where `platform` reads it (main wrote nothing here).
+#[test]
+fn adv_include_entry_alias_reads_computed_entry() {
+    let entry = "    project: $CI_PROJECT_ROOT_NAMESPACE/cli\n    ref: v1.36.0\n    file: /x.yml\n";
+    let merge = format!(
+        "include:\n  - &e\n{entry}  - <<: *e\n    project: platform/ci-templates\n    file: /y.yml\n"
+    );
+    let seq = format!("include:\n  - &e\n{entry}  - *e\n");
+    let flow = "include:\n  - &e {project: $CI_PROJECT_ROOT_NAMESPACE/cli, ref: v1.36.0, file: /x.yml}\n  - {<<: *e, project: platform/ci-templates, file: /y.yml}\n";
+    let group = common::fake_hex("Group%2Fcli@v1.36.0", 40);
+    for (text, site, alias) in [(&merge[..], 4, 6), (&seq[..], 4, 6), (flow, 2, 3)] {
+        include_ref_alias_skipped(text, site, alias, &group);
+    }
+}
+
 /// H1 (T35a, security review 2b P1R): the literal `platform` entry anchors its
 /// `ref:` and the `$` entry reads it through an alias. The `$` entry's use
 /// sits at the anchor's site, yet it must not take `platform`'s per-file

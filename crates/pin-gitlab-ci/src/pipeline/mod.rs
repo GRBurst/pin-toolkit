@@ -2058,14 +2058,17 @@ mod tests {
     #[test]
     fn include_entry_alias_reads_its_anchor() {
         // H1 (T35a): an alias directly at an entry's `ref`, `project` or
-        // `component` reads the anchor's scalar; an alias of a whole entry copies
-        // it (guard: no reader).
+        // `component` reads the anchor's scalar; H1 (T39a): so does an alias
+        // at an entry (`- *e`, `<<: *e`, also in a flow entry), as T35c per
+        // file (guard: an anchored entry no alias reads).
         let reads = |text: &str| {
             let files = MemFiles::new().run(MAIN, text);
             let m = Loader::new(&files).load(MAIN).expect("loads");
             let mut also = HashMap::new();
             occur::alias_reads(&m, &mut also);
-            also.into_values().collect::<Vec<_>>()
+            let mut whys = also.into_values().collect::<Vec<_>>();
+            whys.dedup();
+            whys
         };
         let why = |l: usize| {
             vec![format!(
@@ -2078,8 +2081,13 @@ mod tests {
         assert_eq!(reads(p), why(4));
         let c = ".c: &c $X/g/p/c@1\ninclude:\n  - component: *c\n";
         assert_eq!(reads(c), why(3));
-        let whole = "include:\n  - &i\n    project: $X/s\n    ref: v1\n  - *i\n";
-        assert!(reads(whole).is_empty());
+        let entry = "include:\n  - &i\n    project: $X/s\n    ref: v1\n";
+        assert_eq!(reads(&format!("{entry}  - *i\n")), why(5));
+        let merge = format!("{entry}  - <<: *i\n    project: g/b\n");
+        assert_eq!(reads(&merge), why(5));
+        let flow = "include: [&i {project: $X/s, ref: v1}, {<<: *i, project: g/b}]\n";
+        assert_eq!(reads(flow), why(1));
+        assert!(reads(entry).is_empty());
     }
 
     #[test]

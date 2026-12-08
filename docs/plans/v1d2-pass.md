@@ -805,6 +805,9 @@ Tests in `crates/pin-toolkit/tests/variables_sources.rs`, as Lane A.
 - [ ] V1d2b.T39: FINAL REVIEW 2b (review card, Opus read-only: `model: "anthropic/claude-opus-5-5"`). Diff `$B2..v1d2b` against Part B, §C, §E, the outline, V §5.4–§5.7, §8, §10; re-derive two adversarial shapes of its own choosing beyond §G.1 and run them (scratch repo under `.tmp/`). Output `…/2026-11-27-v1d2/final-review-2b.md`; verdict approve / approve-with-fixes / reject. High findings block the owner's merge of `v1d2b`.
   files: none · verify: — · check: `test -s /home/pallon/projects/pin-ci-images/.superpowers/sdd/2026-11-27-v1d2/final-review-2b.md` · depends: T38
 
+- [x] V1d2b.T39a: H1 of final review 2b (a `$` include entry anchored whole and copied by a literal entry, `- *e` or `<<: *e`, also in a flow entry: the pass pinned the `$` entry's `ref` with `Group/cli`'s commit, which the copy's project then reads). `occur::alias_reads`: an alias at an include entry (`include`, `include[n]`; `occur::entry_path`) reads every `component`, `project` and `ref` it reaches, so it is a reader (PI) like T35a's alias at an entry key; T35a's whole-entry guard is reversed. `--no-variables` already skipped the shape (T35c `IncludeRef.alias_read`). REDs (binary, pass and `--no-variables`, fake GitLab): `adv_include_entry_alias_reads_computed_entry` (merge, sequence, flow); unit `include_entry_alias_reads_its_anchor` (the whole-entry guard becomes three reader cases; guard: an anchored entry no alias reads).
+  files: crates/pin-gitlab-ci/src/pipeline/{occur.rs,mod.rs}, crates/pin-toolkit/tests/variables_adversarial.rs · verify: `cargo test -p pin-gitlab-ci && cargo test -p pin-toolkit --test variables_adversarial -- include` · check: `grep -q 'fn adv_include_entry_alias_reads_computed_entry' crates/pin-toolkit/tests/variables_adversarial.rs` · depends: T39
+
 ## Design notes (not router tasks; read first)
 
 ### §A Motivation
