@@ -752,6 +752,30 @@ fn t26h_alias_comment_on_a_current_pin_is_ok() {
     }
 }
 
+/// T26g (spot check M-A, S2; D427, recorded residual risk, §G.2 E3 "hand-written
+/// alias comment"): `TAG` `3.20.3` re-pointed, the pin holds `3.20`'s digest and
+/// the hand-written comment names `3.20`, which still serves it. The check
+/// proves the record serves the held digest today, not that the digest was
+/// taken for it, so under `block` the bump is a fresh pin of `3.20.3`: pinned,
+/// `# 3.20.3`, exit 0, no moved verdict. Documents the residual; a fix turns it
+/// red.
+#[test]
+fn residual_alias_comment_rebumps() {
+    let held = digest_of(&format!("{H}/app:3.20"));
+    let new = digest_of(&format!("{H}/app:3.20.3"));
+    let text = |d: &str, tag: &str| {
+        format!("variables:\n  TAG: \"3.20.3\"\njob:\n  image: {H}/app:$TAG@{d}  # {tag}\n")
+    };
+    let files = [(CI, text(&held, "3.20")), (CONFIG, BLOCK.to_string())];
+    for (mode, extra) in MODES {
+        let (out, after) = run_json(&files, extra, &[]);
+        assert_eq!(out.code, 0, "{mode}: {}{}", out.stdout, out.stderr);
+        assert_eq!(after[CI], text(&new, "3.20.3"), "{mode}");
+        let want = (serde_json::json!("pinned"), serde_json::Value::Null);
+        assert_eq!(verdicts(&out), [want], "{mode}: {}", out.stdout);
+    }
+}
+
 /// T26b (checkpoint 3 M1, P5; D428): S35 with every anyway key on, the
 /// service switched off by `what = "gitlab-ci:service"` alone or scoped
 /// `where = "variable-part"`: the service stays unchanged and its row is
