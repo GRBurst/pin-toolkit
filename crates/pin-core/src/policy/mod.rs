@@ -2,6 +2,7 @@
 //! decision for one reference and the location `whose` is judged by. Pure
 //! data: no I/O, no environment.
 
+pub mod anyway;
 pub mod decide;
 pub mod own_path;
 pub mod project_path;

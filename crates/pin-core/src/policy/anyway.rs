@@ -1,0 +1,139 @@
+//! `[pin.resolve-anyway]` (V §5.9): which resolve-anyway cases may pin a
+//! variable's uses at their use sites, per case for every name (`<key>`) or
+//! for the names an anchored regex matches (`<key>-match`). Pure data.
+
+/// The resolve-anyway cases (V §5.9), in the table's order A–E.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AnywayCase {
+    DifferentArtifacts,
+    OtherReaders,
+    OutsideRun,
+    FollowedDefinition,
+    UnseenInclude,
+}
+
+impl AnywayCase {
+    pub const ALL: [AnywayCase; 5] = [
+        Self::DifferentArtifacts,
+        Self::OtherReaders,
+        Self::OutsideRun,
+        Self::FollowedDefinition,
+        Self::UnseenInclude,
+    ];
+
+    /// The JSON value and the key stem (`different-artifacts`, …).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::DifferentArtifacts => "different-artifacts",
+            Self::OtherReaders => "other-readers",
+            Self::OutsideRun => "outside-run",
+            Self::FollowedDefinition => "followed-definition",
+            Self::UnseenInclude => "unseen-include",
+        }
+    }
+}
+
+/// One case's setting: every name (`all`) or the names `matching` matches.
+#[derive(Clone, Debug, Default)]
+struct Anyway {
+    all: bool,
+    /// `^(?:<re>)$`: the whole name, case-sensitive.
+    matching: Option<regex::Regex>,
+}
+
+/// The settings of every case, indexed by `AnywayCase as usize`; the
+/// default enables nothing.
+#[derive(Clone, Debug, Default)]
+pub struct AnywaySettings {
+    cases: [Anyway; 5],
+}
+
+impl AnywaySettings {
+    /// `spec[i]` = `(<key>, <key>-match)` of `AnywayCase::ALL[i]`; `""` = no
+    /// regex. `Err` names the case whose regex does not compile (never the
+    /// pattern).
+    pub fn new(spec: [(bool, &str); 5]) -> Result<Self, (AnywayCase, String)> {
+        let mut cases: [Anyway; 5] = Default::default();
+        for (i, (all, re)) in spec.into_iter().enumerate() {
+            let matching = match re {
+                "" => None,
+                re => Some(
+                    regex::Regex::new(&format!("^(?:{re})$"))
+                        .map_err(|_| (AnywayCase::ALL[i], "invalid regex".to_string()))?,
+                ),
+            };
+            cases[i] = Anyway { all, matching };
+        }
+        Ok(Self { cases })
+    }
+
+    /// `case` may pin the uses of variable `name` at their use sites.
+    pub fn enabled(&self, case: AnywayCase, name: &str) -> bool {
+        let a = &self.cases[case as usize];
+        a.all || a.matching.as_ref().is_some_and(|re| re.is_match(name))
+    }
+
+    /// Some case can enable some name (step 4a is skipped otherwise).
+    pub fn any(&self) -> bool {
+        self.cases.iter().any(|a| a.all || a.matching.is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn only(case: AnywayCase, all: bool, re: &str) -> AnywaySettings {
+        let mut spec = [(false, ""); 5];
+        spec[case as usize] = (all, re);
+        AnywaySettings::new(spec).unwrap()
+    }
+
+    #[test]
+    fn anyway_case_keys_in_table_order() {
+        assert_eq!(
+            AnywayCase::ALL.map(AnywayCase::key),
+            [
+                "different-artifacts",
+                "other-readers",
+                "outside-run",
+                "followed-definition",
+                "unseen-include",
+            ]
+        );
+    }
+
+    #[test]
+    fn anyway_match_is_anchored() {
+        let s = only(AnywayCase::OtherReaders, false, "APP_VERSION");
+        assert!(s.enabled(AnywayCase::OtherReaders, "APP_VERSION"));
+        assert!(!s.enabled(AnywayCase::OtherReaders, "APP_VERSION_X"));
+        assert!(!s.enabled(AnywayCase::OtherReaders, "MY_APP_VERSION"));
+        assert!(!s.enabled(AnywayCase::DifferentArtifacts, "APP_VERSION"));
+    }
+
+    #[test]
+    fn anyway_true_enables_every_name() {
+        let s = only(AnywayCase::OutsideRun, true, "");
+        for name in ["A", "APP_VERSION", "x_1"] {
+            assert!(s.enabled(AnywayCase::OutsideRun, name));
+            assert!(!s.enabled(AnywayCase::OtherReaders, name));
+        }
+    }
+
+    #[test]
+    fn anyway_any_iff_some_key() {
+        assert!(!AnywaySettings::default().any());
+        assert!(only(AnywayCase::UnseenInclude, true, "").any());
+        assert!(only(AnywayCase::DifferentArtifacts, false, "TAG").any());
+        assert!(!AnywaySettings::new([(false, ""); 5]).unwrap().any());
+    }
+
+    #[test]
+    fn anyway_invalid_regex_names_its_case() {
+        let mut spec = [(false, ""); 5];
+        spec[AnywayCase::FollowedDefinition as usize] = (false, "(");
+        let e = AnywaySettings::new(spec).unwrap_err();
+        assert_eq!(e, (AnywayCase::FollowedDefinition, "invalid regex".into()));
+    }
+}
