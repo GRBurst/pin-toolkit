@@ -551,3 +551,96 @@ fn fam_stopped_scan_cut_e1_e2_e3() {
     f6_e3(&mut fails, &scan_cut());
     fails.done();
 }
+
+// ------------------------------- Security review 3 (V1d3.T41a–T41d)
+
+/// T41a (security review 3 M1): `$REG/busybox:1.36` (an own-tail use whose
+/// tag is in its own literal, so it reads no recorded tag) beside two
+/// anyway pins of `$T` on one flow line; `pins` holds the digests after
+/// each image (`@…`), and `comment` ends the line.
+fn m1_line(t: &str, pins: [&str; 3], comment: &str) -> String {
+    let [b, a, p] = pins;
+    format!(
+        "variables:\n  T: \"{t}\"\n  REG: reg.example.com\na:\n  services: [$REG/busybox:1.36{b}, reg.example.com/alpine:$T{a}, reg.example.com/python:$T{p}]{comment}\n  script: [x]\n"
+    )
+}
+
+/// `@<digest of reg.example.com/<repo>:<tag>>`.
+fn at(repo: &str, tag: &str) -> String {
+    format!("@{}", dg(repo, tag))
+}
+
+/// T41a (M1), both modes: run 1 writes the site comment `# 3.12` on the
+/// busybox line (default mode); after the bump to `3.13`, `--check` fails
+/// and the run re-pins alpine and python with `# 3.13`, busybox unchanged
+/// (it never read the comment, so it leaves no tag there).
+#[test]
+fn t41a_own_tag_use_beside_anyway_pins_bumps() {
+    let bb = at("busybox", "1.36");
+    let pinned = |t: &str| [bb.clone(), at("alpine", t), at("python", t)];
+    let p12 = pinned("3.12");
+    let p12: [&str; 3] = [&p12[0], &p12[1], &p12[2]];
+    let p13 = pinned("3.13");
+    let p13: [&str; 3] = [&p13[0], &p13[1], &p13[2]];
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        let start = m1_line("3.12", ["", "", ""], "");
+        let r1 = run(&[(CI, &start)], "", true, extra, &[]);
+        if mode == "default" {
+            let want = m1_line("3.12", p12, "  # 3.12");
+            fails.eq(
+                &format!("{mode} run 1 bytes"),
+                own(&r1)[CI].clone(),
+                want,
+                &r1,
+            );
+        }
+        let bumped = m1_line("3.13", p12, "  # 3.12");
+        let check = run(&[(CI, &bumped)], "", true, extra, &["--check"]);
+        fails.eq(&format!("{mode} --check rc"), check.out.code, 1, &check);
+        let r2 = run(&[(CI, &bumped)], "", true, extra, &[]);
+        let want = m1_line("3.13", p13, "  # 3.13");
+        fails.eq(
+            &format!("{mode} run 2 bytes"),
+            own(&r2)[CI].clone(),
+            want,
+            &r2,
+        );
+        fails.eq(&format!("{mode} run 2 rc"), r2.out.code, 0, &r2);
+    }
+    fails.done();
+}
+
+/// T41a (M1, the L13 caveat): `[alpine:$A@<3.12>, python:$B@<3.12>]  #
+/// 3.12` with only `B` bumped to `3.13`: the line's comment cannot read
+/// both tags, so python's re-pin is refused; its row is `unresolved`
+/// naming the stale pin (exit 1, `--check` exit 1), nothing written.
+#[test]
+fn t41a_partial_bump_names_the_stale_pin() {
+    let text = format!(
+        "variables:\n  A: \"3.12\"\n  B: \"3.13\"\na:\n  services: [reg.example.com/alpine:$A{}, reg.example.com/python:$B{}]  # 3.12\n  script: [x]\n",
+        at("alpine", "3.12"),
+        at("python", "3.12")
+    );
+    let stale = &dg("python", "3.12")[..19];
+    let mut fails = Fails::default();
+    for (mode, extra) in MODES {
+        let check = run(&[(CI, &text)], "", true, extra, &["--check"]);
+        fails.eq(&format!("{mode} --check rc"), check.out.code, 1, &check);
+        let r = run(&[(CI, &text)], "", true, extra, &[]);
+        fails.eq(&format!("{mode} rc"), r.out.code, 1, &r);
+        fails.eq(
+            &format!("{mode} bytes"),
+            own(&r)[CI].clone(),
+            text.clone(),
+            &r,
+        );
+        let python = r
+            .rows()
+            .into_iter()
+            .find(|row| row.contains(" unresolved ("));
+        let names = python.is_some_and(|row| row.contains(&format!("stale pin {stale}")));
+        fails.eq(&format!("{mode} row names the stale pin"), names, true, &r);
+    }
+    fails.done();
+}

@@ -169,6 +169,17 @@ impl Plugin for GitlabCi {
         matches!(p, project::Parsed::Image(_))
     }
 
+    /// D431 (security review 3 M1): an image consumes its recorded tag only
+    /// in the anyway-pin shape (`anyway_pin`, as `resolve_use`); a tag in
+    /// its own literal never reads the line comment.
+    fn reads_record(&self, u: &Use<PinTarget>, p: &project::Parsed) -> bool {
+        match (p, u.value.as_ref()) {
+            (project::Parsed::Image(_), Ok(value)) => anyway_pin(u, value, &value.text()),
+            (project::Parsed::Image(_), Err(_)) => false,
+            (project::Parsed::Component(_) | project::Parsed::Include { .. }, _) => true,
+        }
+    }
+
     /// VD68: the `$NAME` and `${NAME}` names of `text`, in order, deduped
     /// (`$$X` is a literal `$`).
     fn names_in(&self, text: &str) -> Vec<String> {

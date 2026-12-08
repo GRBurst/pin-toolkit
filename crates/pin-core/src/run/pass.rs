@@ -17,6 +17,7 @@ use tokio::sync::Semaphore;
 
 use crate::edit::Splice;
 use crate::files::ProjectFile;
+use crate::moved::short_id;
 use crate::origin::{CROSSES, Exceeded, FileId, Leaf, Plan, Project, TextEdit, Use};
 use crate::plugin::{
     Finding, KindSet, Plugin, ProjectEnv, ProjectFiles, ScanError, Selection, Source, join_all,
@@ -333,14 +334,19 @@ async fn resolve<P: Plugin>(
                 true => (None, None),
                 false => recorded_tag(u, files, on).unzip(),
             };
-            let on_line = on_line.flatten().zip(recorded);
+            // D431 (security review 3 M1): only a use that consumes the
+            // record leaves a tag in the line comment.
+            let reads = p.reads_record(u, x);
+            let on_line = on_line.flatten().zip(recorded).filter(|_| reads);
+            let read = |plan: &Plan| on_line.map(|(at, r)| (at, r, replaced_pin(u, plan)));
             let own = |mut plan: Plan| {
                 plan.comment = plan.comment.filter(|_| !lent);
                 plan
             };
             let planned = own(p.resolve_use(ctx, u, x, d, recorded).await);
             if !crosses(project, &groups[g], &planned) {
-                return ((g, planned), on_line);
+                let read = read(&planned);
+                return ((g, planned), read);
             }
             // Row 50 (VD13): the update is not offered; the current tag is
             // pinned, as without `--update`.
@@ -352,10 +358,9 @@ async fn resolve<P: Plugin>(
                 update,
                 ..d.clone()
             };
-            (
-                (g, own(p.resolve_use(ctx, u, x, &d, recorded).await)),
-                on_line,
-            )
+            let plan = own(p.resolve_use(ctx, u, x, &d, recorded).await);
+            let read = read(&plan);
+            ((g, plan), read)
         })
         .collect();
     let (mut plans, on_line): (Vec<_>, Vec<_>) = join_all(futures).await.into_iter().unzip();
@@ -367,14 +372,24 @@ async fn resolve<P: Plugin>(
 /// the comment's offset ([`recorded_tag`]).
 type LinePlace = (FileId, usize);
 
+/// A use's read of its line comment: where, the recorded tag, and the
+/// held digest its plan replaces ([`replaced_pin`]).
+type LineRead<'f> = (LinePlace, &'f str, Option<String>);
+
 /// §L L13 (T24b): the tokens reading one line comment as their tag must
 /// leave it one tag, the comment a plan writes or else the recorded one;
 /// when they would not, each that decided is refused (`skipped (no safe
-/// place for comment)`), so nothing on the line is written.
-fn one_line_tag(plans: &mut [(usize, Plan)], on_line: &[Option<(LinePlace, &str)>]) {
+/// place for comment)`), so nothing on the line is written. D431
+/// (security review 3 M1): a refused plan that replaces a held digest (a
+/// bump or a moved re-pin) leaves a pin its tag no longer serves, so its
+/// row is `unresolved (stale pin <digest> kept: no safe place for
+/// comment)` (exit 1), never a quiet skip.
+fn one_line_tag(plans: &mut [(usize, Plan)], on_line: &[Option<LineRead<'_>>]) {
     let mut lines: BTreeMap<LinePlace, (Vec<usize>, BTreeSet<String>)> = BTreeMap::new();
     for (k, read) in on_line.iter().enumerate() {
-        let Some((at, recorded)) = read else { continue };
+        let Some((at, recorded, _)) = read else {
+            continue;
+        };
         let plan = &plans[k].1;
         let writes = matches!(plan.status, Status::Pinned | Status::Updated);
         let written = plan.comment.as_deref().filter(|_| writes);
@@ -386,10 +401,31 @@ fn one_line_tag(plans: &mut [(usize, Plan)], on_line: &[Option<(LinePlace, &str)
     let shared = lines.into_values().filter(|(_, tags)| tags.len() > 1);
     for k in shared.flat_map(|(members, _)| members) {
         let plan = &mut plans[k].1;
-        if matches!(plan.status, Status::Ok | Status::Pinned | Status::Updated) {
-            *plan = Plan::skipped(Skip::new(ReasonClass::Policy, site_edit::NO_COMMENT));
+        let stale = on_line[k].as_ref().and_then(|(_, _, held)| held.as_deref());
+        match stale {
+            Some(held) if matches!(plan.status, Status::Pinned | Status::Updated) => {
+                let why = format!(
+                    "stale pin {} kept: {}",
+                    short_id(held),
+                    site_edit::NO_COMMENT
+                );
+                *plan = Plan::unresolved(Skip::new(ReasonClass::Policy, why));
+            }
+            _ if matches!(plan.status, Status::Ok | Status::Pinned | Status::Updated) => {
+                *plan = Plan::skipped(Skip::new(ReasonClass::Policy, site_edit::NO_COMMENT));
+            }
+            _ => {}
         }
     }
+}
+
+/// D431: the held digest `plan` replaces in `u`'s value (`sha256:…`, as a
+/// re-pin or a bump writes it), else `None` (a first pin replaces none).
+fn replaced_pin<T>(u: &Use<T>, plan: &Plan) -> Option<String> {
+    let text = u.value.as_ref().ok()?.text();
+    let mut old = plan.edits.iter().filter_map(|e| text.get(e.range.clone()));
+    let held = old.find_map(|o| o.find("sha256:").map(|i| &o[i..]))?;
+    Some(held.to_string())
 }
 
 /// Whether `plan` is an update whose tag range crosses parts of the value

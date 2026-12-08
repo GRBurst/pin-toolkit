@@ -428,6 +428,13 @@ pub trait Plugin: PluginMeta {
     fn recorded_on_line(&self, _p: &Self::Parsed) -> bool {
         false
     }
+    /// Whether `u`'s plan consumes the tag it records (D431, security
+    /// review 3 M1): only such a use leaves a tag in the line comment
+    /// [`recorded_on_line`](Plugin::recorded_on_line) reads, so only it
+    /// counts when the line's uses must agree on one tag.
+    fn reads_record(&self, _u: &Use<Self::Target>, _p: &Self::Parsed) -> bool {
+        true
+    }
     /// The variable names `text` reads, without `$`, in order, deduped
     /// (VD68).
     fn names_in(&self, _text: &str) -> Vec<String> {
