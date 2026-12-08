@@ -1342,3 +1342,103 @@ fn row81_not_cases() {
         same_as_off(name, files, args);
     }
 }
+
+/// T31 (S61 (e), row 88; rev. 7 M1): a template `.base` with
+/// `image: …/app:$TAG` extended by two jobs, one `TAG`, a `script:` reader
+/// (case B): one site group, one pin on the template's line under one
+/// `  # 1.0`, one row per use, no `internal` overlap.
+#[test]
+fn s61e_row88_one_site_group_two_jobs() {
+    let files = files_of(&S61E);
+    let (out, after) = run(&with_all_keys(&files), &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(after[CI], at_use_sites(&files[0].1, "1.0", &["app"]));
+    assert!(!out.stdout.contains("internal"), "{}", out.stdout);
+    let seen = verdicts(&out);
+    assert!(!seen.is_empty(), "{}", out.stdout);
+    let pinned = (serde_json::json!("pinned"), serde_json::Value::Null);
+    assert!(seen.iter().all(|v| *v == pinned), "{seen:?}");
+    assert_eq!(
+        comments_added(&files[0].1, &after[CI]),
+        [(4, "  # 1.0".to_string())]
+    );
+}
+
+/// T31 (S61 (f), row 88; rev. 7 M1): S61 (e) with job `b` overriding
+/// `TAG` (`2.0`). Only `other-readers-match = "TAG"` (the rule-4 conflict
+/// group is not enabled, so its groups do not all dissolve): the rows and
+/// the bytes are the keys-off run's (human output, both files), nothing
+/// dissolves into a site group.
+#[test]
+fn s61f_row88_override_unresolved_per_job() {
+    let files = files_of(&S61F);
+    let (off, off_after) = run(&files, &["gitlab-ci"]);
+    let one = "[pin.resolve-anyway]\nother-readers-match = \"TAG\"\n";
+    let (on, on_after) = run(&files_with(&S61F, one), &["gitlab-ci"]);
+    assert_eq!(on.stdout, off.stdout);
+    assert_eq!(on_after[CI], off_after[CI]);
+}
+
+/// T31 (S61 (f), row 88; both definitions enabled, every key on): one
+/// unresolved row at the template, `resolves to different artifacts per
+/// job: …/app:1.0 (job a), …/app:2.0 (job b)`, nothing written for the
+/// template.
+///
+/// BUG (T31, not fixed here): the run emits no such row. The keys-off
+/// rows stand (`TAG` line 2 `skipped (… also used at line 8 (script))`),
+/// and job `b`'s override is pinned at its definition
+/// (`TAG: "2.0@sha256:…"`, the keys-off pin, which is safe: job `b`
+/// composes it), so the bytes differ from "nothing written".
+#[test]
+#[ignore = "BUG: S61 (f) with every key on gives no per-job unresolved row at the template and pins job b's TAG override (S61 (f), row 88)"]
+fn s61f_row88_both_enabled_unresolved() {
+    let files = files_of(&S61F);
+    let (out, after) = run(&with_all_keys(&files), &["gitlab-ci", "--json"]);
+    assert_eq!(after[CI], files[0].1, "{}", out.stdout);
+    let want = "unresolved (resolves to different artifacts per job: \
+                registry.example.com/teama-docker-dev-local/app:1.0 (job a), \
+                registry.example.com/teama-docker-dev-local/app:2.0 (job b))";
+    let reasons: Vec<_> = (rows(&out.stdout).iter())
+        .map(|r| r["reason"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert!(
+        reasons.iter().any(|r| r.starts_with(want)),
+        "{}",
+        out.stdout
+    );
+}
+
+/// T31 (row 88, `splice_end` `Err`): one block-scalar use site and one plain
+/// use site of `TAG` (`other-readers` case B by a `script:` reader): only the
+/// block site is refused (`skipped (edit site has escapes)`, the site-level
+/// splice error of `route.rs`); the plain site is pinned under `  # 1.0`,
+/// the block scalar unchanged.
+#[test]
+fn row88_splice_end_err_skips_only_that_site() {
+    let text = format!(
+        "variables:\n  TAG: \"1.0\"\na:\n  image: {H}/app:$TAG\n  script:\n    - echo $TAG\nb:\n  image: |\n    {H}/app:$TAG\n"
+    );
+    let files = [(CI, text.clone())];
+    let (out, after) = run(&with_all_keys(&files), &["gitlab-ci", "--json"]);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let plain = format!("{H}/app:$TAG@{}  # 1.0", digest_of(&format!("{H}/app:1.0")));
+    let want = text.replace(
+        &format!("{H}/app:$TAG\n  script"),
+        &format!("{plain}\n  script"),
+    );
+    assert_eq!(after[CI], want, "{}", out.stdout);
+    let seen: Vec<_> = (rows(&out.stdout).iter())
+        .map(|r| (r["line"].clone(), r["status"].clone(), r["reason"].clone()))
+        .collect();
+    let block = (
+        serde_json::json!(9),
+        serde_json::json!("skipped"),
+        serde_json::json!("edit site has escapes"),
+    );
+    let pinned = (
+        serde_json::json!(4),
+        serde_json::json!("pinned"),
+        serde_json::Value::Null,
+    );
+    assert_eq!(seen, [pinned, block], "{}", out.stdout);
+}
