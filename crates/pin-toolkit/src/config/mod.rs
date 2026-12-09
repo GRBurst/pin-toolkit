@@ -1716,6 +1716,7 @@ pub fn load_project(
     root: &Path,
     cli: &Cli,
 ) -> Result<Loaded, ErrorEntry> {
+    let groups = group_layers(p, run, root, cli)?;
     let repo = match &run.named {
         Some(named) => Some(named.clone()),
         None => match root_layer(p, root, cli)? {
@@ -1724,8 +1725,9 @@ pub fn load_project(
         },
     };
     let repo_file = repo.as_ref().map(|(shown, _)| shown.clone());
-    let mut layers = Vec::with_capacity(4);
+    let mut layers = Vec::with_capacity(4 + groups.layers.len());
     layers.extend(run.global.clone().map(|l| (Origin::Global, l)));
+    layers.extend(groups.layers.into_iter().map(|l| (Origin::Group, l)));
     let gated = (repo.is_some() && run.named.is_none()).then_some(layers.len());
     layers.extend(repo.map(|(_, l)| (Origin::Repo, l.tagged(Origin::Repo))));
     layers.push((Origin::Env, run.env.clone()));
@@ -1742,11 +1744,82 @@ pub fn load_project(
         state_file: state_path(&p.env),
         ci: pin_core::ci::is_ci(&p.env),
         global: run.source.clone(),
-        group_files: Vec::new(),
-        group_dirs: Vec::new(),
-        group_skips: Vec::new(),
+        group_files: groups.files,
+        group_dirs: groups.dirs,
+        group_skips: groups.skips,
         gated,
     })
+}
+
+/// A project's group layers (P §6.1, §F.8): the layers read, outermost
+/// first, with their files as shown; the group folders, innermost first;
+/// the files not applied.
+#[derive(Default)]
+struct Groups {
+    layers: Vec<Layer>,
+    files: Vec<String>,
+    dirs: Vec<PathBuf>,
+    skips: Vec<GroupSkip>,
+}
+
+/// The group layers of the project at `root` (D518, D537, §F.8): none
+/// with `--no-config`; else the chain of the canonical root (canonical
+/// once, D595: every file is opened beneath canonical folders, so only a
+/// link swapped in later is refused), whose files are read unless
+/// `--config` names the repository file. Each file goes through the
+/// checked opener; a refused or unreadable file is the project's config
+/// error (D520, D540). Files are shown relative to the canonical cwd.
+fn group_layers(
+    p: &Process,
+    run: &RunConfig,
+    root: &Path,
+    cli: &Cli,
+) -> Result<Groups, ErrorEntry> {
+    if cli.opts.no_config {
+        return Ok(Groups::default());
+    }
+    let canonical = std::fs::canonicalize(root).map_err(|e| ErrorEntry {
+        file: crate::walk::shown(&p.cwd, root),
+        line: None,
+        message: e.to_string(),
+    })?;
+    let input = group::ChainInput {
+        root: &canonical,
+        home: run.home.as_deref(),
+        trusted: &run.trusted_groups,
+        ci: run.ci,
+        named_global: run.source.named(),
+        opt_in: run.eff().group_config_in_ci,
+    };
+    let chain = group::chain(&input, &group::FsProbe);
+    let cwd = std::fs::canonicalize(&p.cwd).unwrap_or_else(|_| p.cwd.clone());
+    let shown = |path: &Path| crate::walk::shown(&cwd, path);
+    let mut out = Groups {
+        dirs: chain.dirs.iter().rev().cloned().collect(),
+        ..Groups::default()
+    };
+    if run.named.is_some() {
+        return Ok(out);
+    }
+    for path in &chain.files {
+        let parse = |d: &Path, t: &str| repo::parse_as(FileKind::Group, d, t);
+        let read = read_config(p, path, shown(path), Some(Role::Loose), parse)?;
+        if let Some((file, layer)) = read {
+            out.files.push(file);
+            out.layers.push(layer.tagged(Origin::Group));
+        }
+    }
+    out.skips = (chain.skipped.iter())
+        .map(|(file, why)| GroupSkip {
+            file: shown(file),
+            dir: shown(file.parent().unwrap_or(file)),
+            reason: match why {
+                group::Skip::Untrusted => GroupSkipReason::Untrusted,
+                group::Skip::Ci => GroupSkipReason::Ci,
+            },
+        })
+        .collect();
+    Ok(out)
 }
 
 /// The effective configuration of one run: defaults < global file < repo
@@ -1835,7 +1908,7 @@ fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<RootFile, ErrorEntr
     let path = root.join(REPO_FILE);
     let file = crate::walk::shown(&p.cwd, &path);
     let role = owner_checked(p, root);
-    Ok(match read_config(p, &path, file, role, FileKind::Repo)? {
+    Ok(match read_config(p, &path, file, role, repo::parse)? {
         None => RootFile::Absent,
         Some((file, layer)) => RootFile::Read(file, Box::new(layer)),
     })
@@ -1843,7 +1916,7 @@ fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<RootFile, ErrorEntr
 
 /// The config file at `path`, shown as `file`, opened once by
 /// [`owner::open_config`] (checked where `role` says the owner check
-/// applies: no symbolic link, D595) and parsed as `kind`; `None`: absent.
+/// applies: no symbolic link, D595) and parsed by `parse`; `None`: absent.
 /// A refused file (D520, D521), a read or a parse error is the project's
 /// [`ErrorEntry`].
 fn read_config(
@@ -1851,7 +1924,7 @@ fn read_config(
     path: &Path,
     file: String,
     role: Option<Role>,
-    kind: FileKind,
+    parse: fn(&Path, &str) -> Result<Layer, Fatal>,
 ) -> Result<Option<(String, Layer)>, ErrorEntry> {
     let display = PathBuf::from(&file);
     let entry = |Fatal(text): Fatal| {
@@ -1879,7 +1952,7 @@ fn read_config(
     let mut text = String::new();
     std::io::Read::read_to_string(&mut handle, &mut text)
         .map_err(|e| entry(read_error(&e, &display)))?;
-    let layer = repo::parse_as(kind, &display, &text).map_err(entry)?;
+    let layer = parse(&display, &text).map_err(entry)?;
     Ok(Some((file, layer)))
 }
 

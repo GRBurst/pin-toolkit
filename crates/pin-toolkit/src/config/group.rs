@@ -61,7 +61,6 @@ pub enum Skip {
 /// of the root strictly below `$HOME`, outermost first, up to the first
 /// one with a `.git` entry (condition 3: it and every folder below it lie
 /// inside a repository).
-// build-up: MG.T15 (load_project calls it)
 pub fn chain(input: &ChainInput<'_>, probe: &impl Probe) -> Chain {
     let mut chain = Chain::default();
     let Some(home) = input.home else {
@@ -211,7 +210,6 @@ impl FsProbe {
     }
 }
 
-// build-up: MG.T15 (load_project probes with it)
 impl Probe for FsProbe {
     fn git(&self, dir: &Path) -> bool {
         Self::has(dir, ".git")
