@@ -120,7 +120,13 @@ pub(super) async fn phase<'a, P: Plugin>(
             let reads = join_all(reads.collect()).await;
             for ((w, _), r) in batch.into_iter().zip(reads) {
                 let e = &w.alternatives[stage];
+                // D572: an address already decided under another label (one
+                // file, several spellings) is checked and charged once.
+                let known = f.external(e).is_some();
                 let usable = |t: Arc<str>| {
+                    if known {
+                        return Ok(t);
+                    }
                     let left = paths.get_or_insert_with(|| run_paths_left(files));
                     p.external_ok(&t, left)
                         .map(|()| t)
@@ -733,6 +739,30 @@ mod tests {
         let base = MemFiles::new().run("ci.yml", "a: 1\n");
         assert!(run_paths_left(&base) < MAX_PATH_BYTES);
         assert_eq!(run_paths_left(&MemFiles::new()), MAX_PATH_BYTES);
+    }
+
+    /// T46g (spot check F3, D572): one file included under two spellings
+    /// (`.//f.yml` and `f.yml`, one address) is read once and checked once,
+    /// so it takes its paths from the budget once: a third file still fits
+    /// and no spelling is warned `too large` (before: checked per spelling,
+    /// 2 × 100 MiB taken, `g.yml` refused).
+    #[cfg(feature = "yaml")]
+    #[tokio::test]
+    async fn phase_one_address_checked_once() {
+        let server = serve(|_| ok("!mib100\n")).await;
+        let diag = Arc::default();
+        let wants = vec![
+            want_of(&label(".//f.yml"), vec![ext("f.yml")], 0),
+            want_of(&label("f.yml"), vec![ext("f.yml")], 1),
+            want("g.yml", 2),
+        ];
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let (ctx, files) = (ctx(&server, &diag), files());
+        let f = run(&fake, &ctx, &env(), &files).await;
+        let read = Some(Ok("!mib100\n".to_string()));
+        assert_eq!(rec(&f, &ext("f.yml")), read);
+        assert_eq!(rec(&f, &ext("g.yml")), read);
+        assert_eq!(warnings(&diag), Vec::<String>::new());
     }
 
     /// D504, review M3: 10 000 nested includes: 150 requests, one warning.

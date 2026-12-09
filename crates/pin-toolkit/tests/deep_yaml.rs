@@ -319,3 +319,39 @@ fn path_budget_shared_across_followed_files() {
     let first = (0..n).find(|&k| refused(k)).unwrap();
     assert!((first..n).all(refused), "{}", run.out.stderr);
 }
+
+/// V1e1a.T46g (spot check F3, D572): one followed file included under
+/// three spellings (`f.yml`, `./f.yml`, `.//f.yml`: one address) is read
+/// once and takes its paths (≈ 77–100 MB) from the budget once, so `g.yml`
+/// still fits and no spelling is warned (before: one charge per spelling,
+/// a spelling or `g.yml` `could not be read (too large)`).
+#[test]
+fn path_budget_one_charge_per_address() {
+    let run_file = "include:\n  - project: teama/ci-lib\n    file: f.yml\n  - project: \
+                    teama/ci-lib\n    file: ./f.yml\n  - project: teama/ci-lib\n    file: \
+                    .//f.yml\n  - project: teama/ci-lib\n    file: g.yml\napp:\n  image: \
+                    registry.example.com/teama/app:$TAG\n";
+    let text = |k| -> &'static str { Box::leak(nested_items(k, 100, 30_000).into_boxed_str()) };
+    let served: &'static [Served] = Box::leak(Box::new([
+        ("teama/ci-lib", "f.yml", text(0)),
+        ("teama/ci-lib", "g.yml", text(1)),
+    ]));
+    let t = std::thread::Builder::new().stack_size(2 << 20);
+    let run = t
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let argv = ["pin-toolkit", "-v", HOST[0], HOST[1], "--api-includes"];
+            let files = [(".gitlab-ci.yml", run_file)];
+            rt.block_on(run_stub("paths-spellings", &files, &[], served, &argv))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_no_marker(&run);
+    assert_eq!(run.out.code, 0, "{}", run.out.stderr);
+    assert_eq!(run.files_api.len(), 2, "{:?}", run.files_api);
+    assert!(!run.out.stderr.contains("warning:"), "{}", run.out.stderr);
+}
