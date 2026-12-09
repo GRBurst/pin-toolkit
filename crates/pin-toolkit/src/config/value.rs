@@ -3,8 +3,12 @@
 //! expects, never the value (orchestrator decisions 14/16): a token pasted
 //! into the wrong place must not reach stderr or a CI log.
 
-use pin_core::policy::{EntryError, RegistryPrefix};
-use pin_core::registry_host::{HostName, canonical_host, public_match};
+use std::collections::BTreeMap;
+
+use pin_core::policy::{EntryError, ProjectPath, RegistryPrefix};
+use pin_core::registry_host::{HostName, canonical_host, host_key, public_match};
+use pin_core::share::{TEXT_MAX, clip};
+use pin_core::term::escape;
 
 /// Prefixes of well-known token formats (GitLab, GitHub, Docker Hub): a
 /// `*-env` value starting with one is a pasted secret, not a variable name
@@ -192,9 +196,75 @@ pub enum SourceValue {
 }
 
 /// Validates the `sources` value `v` of setting `name` (D479); the
-/// message names `name`, never `v`. T2's stub refuses every value (T13).
-pub fn source_value(name: &str, _v: &str) -> Result<SourceValue, String> {
-    Err(format!("{name}: not checked yet"))
+/// message names `name`, never `v`. With `://` a URL: `https` only, no
+/// userinfo, query or fragment, the host through `host_key`, the path as
+/// written through `ProjectPath::parse` (no `.git` suffix); else a
+/// non-empty local path.
+pub fn source_value(name: &str, v: &str) -> Result<SourceValue, String> {
+    let Some((scheme, rest)) = v.split_once("://") else {
+        if v.is_empty() {
+            return Err(format!("{name}: a sources value must not be empty"));
+        }
+        return Ok(SourceValue::Local(v.to_string()));
+    };
+    let fail = |what: &str| Err(format!("{name}: a sources URL {what}"));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if !scheme.eq_ignore_ascii_case("https") {
+        return fail("must use https");
+    }
+    if authority.contains('@') {
+        return fail("must not contain credentials");
+    }
+    if rest.contains(['?', '#']) {
+        return fail("must not contain a query or fragment");
+    }
+    let Some(host) = host_key(authority) else {
+        return fail("has an invalid host");
+    };
+    let path = rest[authority.len()..].strip_prefix('/').unwrap_or("");
+    if path.is_empty() || path.ends_with(".git") {
+        return fail("must name a project path (no .git suffix)");
+    }
+    match ProjectPath::parse(path) {
+        Some(p) => Ok(SourceValue::Url {
+            host,
+            project: p.as_str().to_string(),
+        }),
+        None => fail("has an invalid project path"),
+    }
+}
+
+/// `plugins.gitlab-ci.sources."<key>"` as a message names an entry: the
+/// key escaped and clipped (rev. 2 L10: it may come from an untrusted
+/// repository file).
+pub fn source_name(key: &str) -> String {
+    format!(
+        "plugins.gitlab-ci.sources.\"{}\"",
+        escape(&clip(key, TEXT_MAX))
+    )
+}
+
+/// One file's `[plugins.gitlab-ci.sources]` (D479): folded key → (key as
+/// written, value). Keys parse as project paths and fold (ASCII
+/// lowercase, VD75) without duplicates; values go through [`source_value`].
+pub fn sources_table(
+    t: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, (String, SourceValue)>, String> {
+    let mut out: BTreeMap<String, (String, SourceValue)> = BTreeMap::new();
+    for (key, v) in t {
+        let name = source_name(key);
+        let Some(p) = ProjectPath::parse(key) else {
+            return Err(format!("{name} is not a project path"));
+        };
+        let folded = p.as_str().to_ascii_lowercase();
+        if let Some((other, _)) = out.get(&folded) {
+            let other = escape(&clip(other, TEXT_MAX)).into_owned();
+            return Err(format!("{name} names the same project as \"{other}\""));
+        }
+        let value = source_value(&name, v)?;
+        out.insert(folded, (key.clone(), value));
+    }
+    Ok(out)
 }
 
 /// A concrete host of the [`PUBLIC_REGISTRIES`](pin_core::registry_host::PUBLIC_REGISTRIES)
@@ -230,6 +300,131 @@ pub fn registry_prefixes(name: &str, entries: &[String]) -> Result<Vec<RegistryP
 mod tests {
     use super::*;
     use pin_core::keys::{KEYS, Kind};
+
+    const NAME: &str = "plugins.gitlab-ci.sources.\"teama/ci-lib\"";
+
+    fn url(host: &str, project: &str) -> SourceValue {
+        SourceValue::Url {
+            host: host.into(),
+            project: project.into(),
+        }
+    }
+
+    /// V1e1b.T13 (D479, VD74): a URL is `https://host[:port]/<path>`; the
+    /// host through `host_key` (port 443 dropped, case folded), the path as
+    /// written; anything without `://` is a local path.
+    #[test]
+    fn source_value_url_forms() {
+        let ok = |v: &str| source_value(NAME, v).unwrap_or_else(|e| panic!("{v}: {e}"));
+        let gl = "gitlab.example.com";
+        let cases = [
+            (
+                "https://gitlab.example.com/teama/ci-lib",
+                url(gl, "teama/ci-lib"),
+            ),
+            (
+                "https://GitLab.Example.COM:443/TeamA/ci-lib",
+                url(gl, "TeamA/ci-lib"),
+            ),
+            ("HTTPS://gitlab.example.com/a/b/c", url(gl, "a/b/c")),
+            (
+                "https://gitlab.example.com:8443/g/p.x",
+                url("gitlab.example.com:8443", "g/p.x"),
+            ),
+            ("/srv/ci-lib", SourceValue::Local("/srv/ci-lib".into())),
+            ("../ci-lib", SourceValue::Local("../ci-lib".into())),
+        ];
+        for (v, want) in cases {
+            assert_eq!(ok(v), want, "{v}");
+        }
+    }
+
+    /// V1e1b.T13 (D479, VD74, S8): every refusal names the entry, never the
+    /// value (each holds a token); a key is printed escaped and clipped.
+    #[test]
+    fn source_value_refusals_never_echo() {
+        let cases = [
+            (
+                "https://oauth2:glpat-secret@gitlab.example.com/a/b",
+                "must not contain credentials",
+            ),
+            (
+                "https://gitlab.example.com/a/b?private_token=glpat-secret",
+                "must not contain a query or fragment",
+            ),
+            (
+                "https://gitlab.example.com/a/b#glpat-secret",
+                "must not contain a query or fragment",
+            ),
+            ("http://gitlab.example.com/glpat-secret/b", "must use https"),
+            ("ssh://gitlab.example.com/glpat-secret/b", "must use https"),
+            (
+                "https://gitlab.example.com/glpat-secret/b.git",
+                "must name a project path (no .git suffix)",
+            ),
+            (
+                "https://glpat-secret.example.com/",
+                "must name a project path (no .git suffix)",
+            ),
+            (
+                "https://glpat-secret.example.com",
+                "must name a project path (no .git suffix)",
+            ),
+            (
+                "https://gitlab.example.com/acme/../glpat-secret",
+                "has an invalid project path",
+            ),
+            (
+                "https://gitlab.example.com/acme%2Fglpat-secret",
+                "has an invalid project path",
+            ),
+            (
+                "https://gitlab.example.com/glpat-secret",
+                "has an invalid project path",
+            ),
+            (
+                "https://gitlab.example.com/a/glpat-secret/",
+                "has an invalid project path",
+            ),
+            ("https://glpat secret/a/b", "has an invalid host"),
+            // `host_key` refuses a trailing dot.
+            (
+                "https://glpat-secret.example.com./a/b",
+                "has an invalid host",
+            ),
+            ("https:///glpat-secret/b", "has an invalid host"),
+        ];
+        for (v, what) in cases {
+            let got = source_value(NAME, v);
+            assert_eq!(got, Err(format!("{NAME}: a sources URL {what}")), "{v}");
+            assert!(!got.unwrap_err().contains("glpat-secret"), "{v}");
+        }
+        let empty = source_value(NAME, "");
+        assert_eq!(
+            empty,
+            Err(format!("{NAME}: a sources value must not be empty"))
+        );
+        // Keys: control characters escaped, 10 000 chars clipped (L10).
+        let long = "k".repeat(10_000);
+        for key in ["a\u{1b}[31m/b\nfake: line", long.as_str()] {
+            let t = BTreeMap::from([(key.to_string(), "glpat-secret".to_string())]);
+            let err = sources_table(&t).unwrap_err();
+            let shown = escape(&clip(key, TEXT_MAX)).into_owned();
+            assert_eq!(
+                err,
+                format!("plugins.gitlab-ci.sources.\"{shown}\" is not a project path")
+            );
+            assert!(!err.contains(['\u{1b}', '\n']), "{err:?}");
+            assert!(err.chars().count() < 300, "clipped: {}", err.len());
+            assert!(!err.contains("glpat-secret"));
+        }
+        let t = BTreeMap::from([("a/b".to_string(), "http://h/glpat-secret".to_string())]);
+        let err = sources_table(&t).unwrap_err();
+        assert_eq!(
+            err,
+            "plugins.gitlab-ci.sources.\"a/b\": a sources URL must use https"
+        );
+    }
 
     /// T38 N2: the whole-public hint names a concrete host of the matched
     /// constant, never a wildcard.
