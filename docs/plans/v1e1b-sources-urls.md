@@ -442,12 +442,22 @@ fixture into its own directory, never edit it.
 - [ ] V1e1b.T35: README. "Behaviour changes (V1e-1b)" (§D), "Remote reads" (`api-sources` line, host = URL host, the gate,
   the passed-over notes), a `[plugins.gitlab-ci.sources]` section (URL form, layers, S27, local paths from V1e-2, row 73's
   rule in one sentence, credentials per URL host), Security (R20 for `sources` URLs); `scripts/check-readme-anchors.sh`.
+  Also state (T18/T19 reviews): (a) a global `sources` entry's URL host also needs the repository's `gitlab-hosts` (or
+  to be the primary): VD44, the resolve set; the global file has no `gitlab-hosts` key, and without it the include is
+  `could not be read (sources entry … (global config): host not enabled: <h>)` (checkpoint open point, security N1);
+  (b) for a URL-read file the URL's project path appears in its nested includes' warnings, rows, JSON and `--debug`
+  (security N2, accepted under R11; why notes name only the entry: VD74, a path can name a user); (c) a global
+  `api-sources = true` turns repository entries (and repository `gitlab-hosts`) on without a prompt, as `api-includes`
+  does; hosts stay bounded by the global remote-reads list (security N3); (d) `config show` prints a URL as normalised
+  (`https://<host>/<project>`, checkpoint L4).
   RED: `tests/readme_keys.rs` `readme_behaviour_changes_v1e1b`.
   files: README.md, crates/pin-toolkit/tests/readme_keys.rs · verify: TT readme_ && bash scripts/check-readme-anchors.sh · check: `grep -q 'Behaviour changes (V1e-1b)' README.md` · depends: T34
 - [ ] V1e1b.T36: CLOSE-OUT. Main spec §12 rows D471–D485 (+ the overflow block D575–D589); §14.1 "V1e-1b close-out" (built,
   deviations: D477, D482, D483; D474 follows P §9.11/PD71 and V row 91 for a 3xx since rev. 2, recorded as a clarification
   (404 through the same entry; other failures without fallback), so P §9.11 and V row 91 need no annotation; the 1a
-  carry-over of §K R10; carry-overs to V1e-1c and V1e-2; M-G couplings §N); V §15.1 row 11 "V1e-1b built";
+  carry-over of §K R10; carry-overs to V1e-1c and V1e-2, among them (T18/T19 reviews) the possible later widening where a
+  host bound in global `[hosts]` with `remote-reads = true` counts as resolvable for trusted-slot entries (amends
+  VD44/D40; owner decision); M-G couplings §N); V §15.1 row 11 "V1e-1b built";
   outline `docs/plans/v1e1-outline.md` §1 ticked. SPEC0 ends here.
   files: docs/superpowers/specs/2026-11-09-pin-toolkit-design.md, docs/superpowers/specs/2026-11-12-variable-resolution-design.md, docs/plans/v1e1-outline.md · verify: TT readme_keys · check: `grep -q 'V1e-1b close-out' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` · depends: T35
 - [ ] V1e1b.T37: FINAL REVIEW (Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`): `BA..HEAD`
