@@ -14,12 +14,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::diag::{Diagnostics, WarnClass};
 use crate::edit::{Splice, apply, coalesce_comments};
 use crate::files::Overlay;
-use crate::follow::NotRead;
+use crate::follow::{NotRead, overflow_summary};
 #[cfg(feature = "gitlab")]
 use crate::gitlab::{GitLabClient, GitLabHosts};
 use crate::moved::MovedPolicy;
@@ -831,12 +832,17 @@ pub struct Ctx {
     diag: Option<Arc<Diagnostics>>,
     /// The `(label, text)` pairs warned about (D447).
     warned: Mutex<BTreeSet<(String, String)>>,
+    /// The distinct `follow` warnings of the current pass (D505).
+    in_pass: AtomicUsize,
     /// The untrusted hosts followed text was sent to (D448, L5).
     followed_sent: Mutex<BTreeSet<String>>,
     /// One read per `(host, project, ref as sent, file)` and run (§F.4).
-    #[allow(dead_code)] // build-up: V1e1a.T10
+    #[cfg_attr(not(feature = "gitlab"), allow(dead_code))] // no reads without GitLab
     files: Mutex<HashMap<FileKey, FileSlot>>,
 }
+
+/// Distinct `follow` warnings shown per pass (D505).
+const FOLLOW_WARNINGS: usize = 50;
 
 /// A followed file's memo key: host, project, ref as sent, file (§F.4).
 type FileKey = (String, String, String, String);
@@ -874,6 +880,7 @@ impl Ctx {
             gitlab: OnceCell::new(),
             diag: None,
             warned: Mutex::default(),
+            in_pass: AtomicUsize::new(0),
             followed_sent: Mutex::default(),
             files: Mutex::default(),
         }
@@ -888,18 +895,35 @@ impl Ctx {
     }
 
     /// One `follow` warning `include <label> <text>` per `(label, text)`
-    /// and run (D447); nothing without a collector.
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1a.T12
+    /// and run (D447), at most [`FOLLOW_WARNINGS`] per pass (D505);
+    /// nothing without a collector.
     pub(crate) fn warn_follow_once(&self, label: &str, text: &str) {
         let Some(diag) = &self.diag else { return };
         let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
-        if warned.insert((label.to_string(), text.to_string())) {
+        let new = warned.insert((label.to_string(), text.to_string()));
+        if new && self.in_pass.fetch_add(1, Ordering::Relaxed) < FOLLOW_WARNINGS {
             diag.warn(
                 WarnClass::Follow,
                 None,
                 None,
                 format!("include {label} {text}"),
             );
+        }
+    }
+
+    /// Ends a pass's `follow` warnings: one summary of those not shown
+    /// (D505).
+    pub(crate) fn flush_follow_overflow(&self) {
+        let n = self.in_pass.swap(0, Ordering::Relaxed);
+        if n > FOLLOW_WARNINGS {
+            self.warn_follow(overflow_summary(n - FOLLOW_WARNINGS));
+        }
+    }
+
+    /// One `follow` warning `text`: the phase's summary lines (D504).
+    fn warn_follow(&self, text: String) {
+        if let Some(diag) = &self.diag {
+            diag.warn(WarnClass::Follow, None, None, text);
         }
     }
 
@@ -3137,6 +3161,33 @@ mod tests {
         // Without a collector nothing is recorded and nothing fails.
         let bare = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
         bare.warn_follow_once("project:a/b:x.yml", "could not be read (HTTP 500)");
+    }
+
+    /// D505: at most 50 distinct `follow` warnings per pass; the flush ends
+    /// the pass with one summary of the rest, and the next pass warns again.
+    #[test]
+    fn warn_follow_capped_per_pass() {
+        let diag = Arc::new(Diagnostics::default());
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default())
+            .with_diagnostics(Arc::clone(&diag));
+        let take = || {
+            diag.take()
+                .into_iter()
+                .map(|d| d.message)
+                .collect::<Vec<_>>()
+        };
+        for i in 0..60 {
+            ctx.warn_follow_once(&format!("project:a/b:{i:02}.yml"), "could not be read (x)");
+        }
+        ctx.warn_follow_once("project:a/b:59.yml", "could not be read (x)");
+        ctx.flush_follow_overflow();
+        let got = take();
+        assert_eq!(got.len(), 51);
+        assert_eq!(got[49], "include project:a/b:49.yml could not be read (x)");
+        assert_eq!(got[50], crate::follow::overflow_summary(10));
+        ctx.warn_follow_once("project:a/b:x.yml", "could not be read (x)");
+        ctx.flush_follow_overflow();
+        assert_eq!(take(), ["include project:a/b:x.yml could not be read (x)"]);
     }
 
     /// D448: the hosts followed text was sent to, sorted, once each.

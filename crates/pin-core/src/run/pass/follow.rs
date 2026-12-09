@@ -7,13 +7,20 @@ use std::collections::BTreeSet;
 use tokio::sync::Semaphore;
 
 use crate::files::Followed;
-use crate::follow::{External, NotRead, S40_TAIL, Scope, admit};
+use crate::follow::{External, LIMIT, NotRead, S40_TAIL, Scope, Want, admit, limit_summary};
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
 use crate::run::Ctx;
+use crate::run::remote::file_key;
+
+/// Files API requests per pass (VD45, D504); rounds and `externals` parses
+/// stay within `1 + MAX_REQUESTS` (D506).
+const MAX_REQUESTS: usize = 150;
 
 /// The pass's files plus every followed file the rounds read: round 0
 /// walks the run files, each later round only the files the previous one
-/// inserted (D506); a want's alternatives are tried in order (D459).
+/// inserted (D506); a want's alternatives are tried in order (D459). Wants
+/// are decided and given request slots serially in `(pos, label)` order
+/// and read concurrently, so completion order changes nothing (D504).
 pub(super) async fn phase<'a, P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -23,14 +30,32 @@ pub(super) async fn phase<'a, P: Plugin>(
 ) -> Followed<'a> {
     let mut f = Followed::new(files);
     let (mut decided, mut fresh) = (BTreeSet::new(), None::<Vec<_>>);
+    // The reads given a request slot, and the labels at the limit (D504).
+    let (mut keys, mut limited, mut parses) = (BTreeSet::new(), Vec::new(), 0);
     if !env.follow {
         return f;
     }
-    loop {
+    // Bounds checked in release code (D506).
+    for _round in 0..=MAX_REQUESTS {
+        parses += fresh.as_ref().map_or(1, Vec::len);
+        if parses > 1 + MAX_REQUESTS {
+            break;
+        }
         let scope = fresh.as_deref().map_or(Scope::Run, Scope::Followed);
-        let wants = p.externals(&f, env, scope).into_iter();
+        let wants = p.externals(&f, env, scope).into_iter().inspect(|_| {
+            #[cfg(test)]
+            super::steps::tick();
+        });
         let mut open: Vec<_> =
             (wants.filter(|w| decided.insert((w.label.clone(), w.alternatives.clone())))).collect();
+        open.sort_by(|a, b| (a.pos, &a.label).cmp(&(b.pos, &b.label)));
+        if !limited.is_empty() {
+            // The last round's files, walked once more: every want recorded.
+            for w in &open {
+                at_limit(&mut f, &mut limited, w, 0);
+            }
+            break;
+        }
         let mut next = Vec::new();
         for stage in 0.. {
             if open.is_empty() {
@@ -42,7 +67,12 @@ pub(super) async fn phase<'a, P: Plugin>(
                     continue;
                 };
                 match admit(env, e) {
-                    Ok(a) => batch.push((w, a)),
+                    // Only a request takes a slot (D504).
+                    Ok(a) if keys.len() < MAX_REQUESTS || keys.contains(&file_key(&a)) => {
+                        keys.insert(file_key(&a));
+                        batch.push((w, a))
+                    }
+                    Ok(_) => at_limit(&mut f, &mut limited, &w, stage),
                     Err(why) => not_read(ctx, &mut f, &w.label, e, why),
                 }
             }
@@ -74,7 +104,24 @@ pub(super) async fn phase<'a, P: Plugin>(
         }
         fresh = Some(next);
     }
+    if let Some(first) = limited.first() {
+        ctx.warn_follow(limit_summary(limited.len(), first));
+    }
+    ctx.flush_follow_overflow();
     f
+}
+
+/// Records alternative `stage` of `w` as not read at the include limit
+/// (D504); the one summary warning names the first such label.
+fn at_limit(f: &mut Followed<'_>, limited: &mut Vec<String>, w: &Want, stage: usize) {
+    if let Some(e) = w.alternatives.get(stage) {
+        f.insert(
+            e.clone(),
+            &w.label,
+            Err(format!("could not be read ({LIMIT})")),
+        );
+        limited.push(w.label.clone());
+    }
 }
 
 /// Records why `e` (of include `label`) is not read; a `follow` warning
@@ -94,16 +141,19 @@ fn not_read(ctx: &Ctx, f: &mut Followed<'_>, label: &str, e: &External, why: Not
 #[cfg(all(test, feature = "gitlab", feature = "test-support"))]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
-    use wiremock::matchers::path;
+    use wiremock::matchers::{any, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
     use crate::diag::{Diagnostics, WarnClass};
     use crate::files::MemFiles;
-    use crate::follow::{External, Refusal, S40_TAIL, Want};
+    use crate::follow::{External, Refusal, S40_TAIL, Want, limit_summary, overflow_summary};
     use crate::origin::FileId;
     use crate::run::pass::fake::FakeModel;
+    use crate::run::pass::steps;
     use crate::run::{ResolverEnv, UpdatePolicy};
 
     const HOST: &str = "gitlab.example.com";
@@ -421,5 +471,202 @@ mod tests {
         let why = "could not be read (host not enabled: evil.example)".to_string();
         assert_eq!(rec(&f, &unknown), Some(Err(why.clone())));
         assert_eq!(warnings(&diag), [format!("include project:evil {why}")]);
+    }
+
+    const LIMITED: &str = "could not be read (include limit 150 reached)";
+
+    /// The Files API of `HOST` answering file `f` with `answer(f)`.
+    async fn serve<F>(answer: F) -> MockServer
+    where
+        F: Fn(&str) -> ResponseTemplate + Send + Sync + 'static,
+    {
+        let server = MockServer::start().await;
+        let respond = move |r: &wiremock::Request| {
+            answer(r.url.path().split('/').nth_back(1).unwrap_or_default())
+        };
+        Mock::given(any())
+            .respond_with(respond)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn ok(body: impl Into<String>) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_string(body.into())
+    }
+
+    /// `n` run-file wants `f000.yml`, `f001.yml`, … at offsets 0, 1, …
+    fn many(n: usize) -> Vec<Want> {
+        (0..n).map(|i| want(&format!("f{i:03}.yml"), i)).collect()
+    }
+
+    /// Every record (address, label, text or why), in id order.
+    fn records(f: &Followed<'_>) -> Vec<(Option<External>, String, Result<String, String>)> {
+        let ids = f.followed_ids().into_iter();
+        let at = |id| f.file(id).expect("followed id");
+        ids.map(at)
+            .map(|x| {
+                let text = x.text.as_ref().map(|t| t.to_string());
+                (
+                    x.external.clone(),
+                    x.rel.clone(),
+                    text.map_err(Clone::clone),
+                )
+            })
+            .collect()
+    }
+
+    /// D504: 151 includes, 150 requests in include order; the last one is
+    /// recorded at the limit, with one summary warning.
+    #[tokio::test]
+    async fn phase_limit_150() {
+        let (server, diag) = (serve(|_| ok("a: 1\n")).await, Arc::default());
+        let wants = many(151).into_iter().rev().collect();
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let (ctx, files) = (ctx(&server, &diag), files());
+        let f = run(&fake, &ctx, &env(), &files).await;
+        assert_eq!(requested(&server).await.len(), 150);
+        assert_eq!(rec(&f, &ext("f149.yml")), Some(Ok("a: 1\n".into())));
+        assert_eq!(rec(&f, &ext("f150.yml")), Some(Err(LIMITED.into())));
+        assert_eq!(warnings(&diag), [limit_summary(1, &label("f150.yml"))]);
+    }
+
+    /// D504, VD43: the completion order of the reads changes nothing.
+    #[tokio::test]
+    async fn phase_limit_order_independent() {
+        let mut outcomes = Vec::new();
+        for slow in ["f000.yml", "f150.yml"] {
+            let server = serve(move |f| match f == slow {
+                true => ok("a: 1\n").set_delay(Duration::from_millis(400)),
+                false => ok("a: 1\n"),
+            })
+            .await;
+            let diag = Arc::default();
+            let fake = FakeModel::new(vec![]).wants(many(151));
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env(), &files).await;
+            let mut got = requested(&server).await;
+            got.sort();
+            outcomes.push((records(&f), warnings(&diag), got));
+        }
+        assert_eq!(outcomes[0].0.len(), 151);
+        assert_eq!(outcomes[0], outcomes[1]);
+    }
+
+    /// D504, review M3: 10 000 nested includes: 150 requests, one warning.
+    #[tokio::test]
+    async fn phase_limit_one_warning() {
+        let nested: String = (0..10_000)
+            .map(|i| format!("include: n{i:05}.yml\n"))
+            .collect();
+        let server = serve(move |f| match f {
+            "x.yml" => ok(nested.clone()),
+            _ => ok("a: 1\n"),
+        })
+        .await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let (ctx, files) = (ctx(&server, &diag), files());
+        let f = run(&fake, &ctx, &env(), &files).await;
+        assert_eq!(requested(&server).await.len(), 150);
+        assert_eq!(f.count(), 10_001, "every want is recorded");
+        let first = label("n00149.yml");
+        assert_eq!(rec(&f, &ext("n00149.yml")), Some(Err(LIMITED.into())));
+        assert_eq!(warnings(&diag), [limit_summary(9_851, &first)]);
+    }
+
+    /// D504: only requests take slots; an address whose read is already
+    /// reserved (`HEAD` is sent for no ref) is read at the limit.
+    #[tokio::test]
+    async fn phase_reserved_key_takes_no_slot() {
+        let (server, diag) = (serve(|_| ok("a: 1\n")).await, Arc::default());
+        let head = External::Project {
+            host: HOST.into(),
+            project: "a/b".into(),
+            git_ref: Some("HEAD".into()),
+            file: "f000.yml".into(),
+        };
+        let mut wants = many(151);
+        wants.push(want_of("local:again", vec![head.clone()], 999));
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let (ctx, files) = (ctx(&server, &diag), files());
+        let f = run(&fake, &ctx, &env(), &files).await;
+        assert_eq!(requested(&server).await.len(), 150);
+        assert_eq!(rec(&f, &head), Some(Ok("a: 1\n".into())));
+        assert_eq!(rec(&f, &ext("f150.yml")), Some(Err(LIMITED.into())));
+        assert_eq!(warnings(&diag), [limit_summary(1, &label("f150.yml"))]);
+    }
+
+    /// D506, review M4: a 150-deep chain; each followed file is walked
+    /// once and the phase's steps stay linear.
+    #[tokio::test]
+    async fn phase_chain_parses_once() {
+        let server = serve(|f| {
+            let i: usize = f[1..4].parse().expect("cNNN.yml");
+            match i < 149 {
+                true => ok(format!("include: c{:03}.yml\n", i + 1)),
+                false => ok("a: 1\n"),
+            }
+        })
+        .await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("c000.yml", 0)]);
+        let (ctx, files) = (ctx(&server, &diag), files());
+        steps::budget(2 * 150);
+        let f = run(&fake, &ctx, &env(), &files).await;
+        steps::budget(usize::MAX);
+        assert_eq!(f.count(), 150);
+        assert_eq!(requested(&server).await.len(), 150);
+        let walked: Vec<FileId> = (fake.scopes.lock().unwrap().clone())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        let ids: Vec<_> = (0..150)
+            .map(|n| FileId(FileId::EXTERNAL_BASE + n))
+            .collect();
+        assert_eq!(walked, ids, "each followed file is walked once");
+        assert!(warnings(&diag).is_empty());
+    }
+
+    /// D506: every followed file includes a new one; the phase ends at the
+    /// limit within 151 rounds (bounds checked in release code; this test
+    /// also runs with `--release`).
+    #[tokio::test]
+    async fn phase_bounds_checked_in_release() {
+        let served = Arc::new(AtomicUsize::new(0));
+        let n = Arc::clone(&served);
+        let server = serve(move |f| {
+            let i: usize = f[1..f.len() - 4].parse().expect("cN.yml");
+            match n.fetch_add(1, Ordering::SeqCst) < 400 {
+                true => ok(format!("include: c{}.yml\n", i + 1)),
+                false => ok("a: 1\n"), // ends a phase that never stops
+            }
+        })
+        .await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("c0.yml", 0)]);
+        let (ctx, files) = (ctx(&server, &diag), files());
+        let f = run(&fake, &ctx, &env(), &files).await;
+        assert_eq!(served.load(Ordering::SeqCst), 150);
+        assert!(fake.scopes.lock().unwrap().len() <= 151, "rounds");
+        assert_eq!(rec(&f, &ext("c150.yml")), Some(Err(LIMITED.into())));
+        assert_eq!(warnings(&diag), [limit_summary(1, &label("c150.yml"))]);
+    }
+
+    /// D505: 200 distinct warnings: the first 50 and one summary.
+    #[tokio::test]
+    async fn phase_warnings_capped() {
+        let (server, diag) = (stub(&[]).await, Arc::default());
+        let refused = External::Refused(Refusal::NotFollowed);
+        let wants = (0..200).map(|i| want_of(&format!("remote:r{i:03}"), vec![refused.clone()], i));
+        let fake = FakeModel::new(vec![]).wants(wants.rev().collect());
+        let (ctx, files) = (ctx(&server, &diag), files());
+        run(&fake, &ctx, &env(), &files).await;
+        let shown = (0..50).map(|i| format!("include remote:r{i:03} {S40_TAIL}"));
+        let mut want: Vec<String> = shown.collect();
+        want.push(overflow_summary(150));
+        assert_eq!(warnings(&diag), want);
+        assert!(requested(&server).await.is_empty());
     }
 }

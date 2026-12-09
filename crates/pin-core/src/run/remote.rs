@@ -6,23 +6,28 @@ use std::sync::Arc;
 #[cfg(feature = "gitlab")]
 use std::sync::PoisonError;
 
-use super::Ctx;
+use super::{Ctx, FileKey};
 use crate::follow::{Admitted, NotRead};
+
+/// The read of `a`: host, project, ref as sent (`HEAD` for none), file
+/// (§F.4); the follow phase's request slot (D504).
+pub(super) fn file_key(a: &Admitted) -> FileKey {
+    (
+        a.host().to_string(),
+        a.project().as_str().to_string(),
+        a.git_ref().unwrap_or("HEAD").to_string(),
+        a.file().to_string(),
+    )
+}
 
 impl Ctx {
     /// The text of the admitted file, or why it is not read; one read per
     /// `(host, project, ref as sent, file)` and run (§F.4).
     #[cfg(feature = "gitlab")]
     pub(crate) async fn gitlab_file(&self, a: &Admitted) -> Result<Arc<str>, NotRead> {
-        let key = (
-            a.host().to_string(),
-            a.project().as_str().to_string(),
-            a.git_ref().unwrap_or("HEAD").to_string(),
-            a.file().to_string(),
-        );
         let slot = {
             let mut files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
-            Arc::clone(files.entry(key).or_default())
+            Arc::clone(files.entry(file_key(a)).or_default())
         };
         slot.get_or_init(|| self.read_file(a)).await.clone()
     }
