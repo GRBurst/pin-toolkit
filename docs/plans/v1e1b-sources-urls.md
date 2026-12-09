@@ -492,7 +492,7 @@ fixture into its own directory, never edit it.
   entry only (D578, T19f).
   RED: `tests/readme_keys.rs` `readme_behaviour_changes_v1e1b`.
   files: README.md, crates/pin-toolkit/tests/readme_keys.rs · verify: TT readme_ && bash scripts/check-readme-anchors.sh · check: `grep -q 'Behaviour changes (V1e-1b)' README.md` · depends: T34
-- [ ] V1e1b.T36: CLOSE-OUT. Main spec §12 rows D471–D485 (+ the overflow block D575–D589); §14.1 "V1e-1b close-out" (built,
+- [x] V1e1b.T36: CLOSE-OUT. Main spec §12 rows D471–D485 (+ the overflow block D575–D589); §14.1 "V1e-1b close-out" (built,
   deviations: D477, D482, D483; D474 follows P §9.11/PD71 and V row 91 for a 3xx since rev. 2, recorded as a clarification
   (404 through the same entry; other failures without fallback), so P §9.11 and V row 91 need no annotation; the 1a
   carry-over of §K R10; carry-overs to V1e-1c and V1e-2, among them (T18/T19 reviews) the possible later widening where a
