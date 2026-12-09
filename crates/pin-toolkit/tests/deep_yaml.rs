@@ -355,3 +355,46 @@ fn path_budget_one_charge_per_address() {
     assert_eq!(run.files_api.len(), 2, "{:?}", run.files_api);
     assert!(!run.out.stderr.contains("warning:"), "{}", run.out.stderr);
 }
+
+/// V1e1a.T46h (spot check F4, D573): four local run files (≈ 77–100 MB of
+/// paths each) pass the per-file scan but cross the project's shared path
+/// budget together in the model. The file that crosses it is named with
+/// the shared budget's text, never "the key paths of its values" (untrue:
+/// it is not too large alone).
+#[test]
+fn shared_budget_crossed_by_run_files_says_so() {
+    let n = 4;
+    let includes: String = (0..n)
+        .map(|k| format!("  - local: .gitlab/ci/f{k}.yml\n"))
+        .collect();
+    let run_file =
+        format!("include:\n{includes}app:\n  image: registry.example.com/teama/app:$TAG\n");
+    let texts: Vec<String> = (0..n).map(|k| nested_items(k, 100, 30_000)).collect();
+    let t = std::thread::Builder::new().stack_size(2 << 20);
+    let run = t
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let names: Vec<String> = (0..n).map(|k| format!(".gitlab/ci/f{k}.yml")).collect();
+            let mut files = vec![(".gitlab-ci.yml", run_file.as_str())];
+            files.extend(
+                names
+                    .iter()
+                    .map(String::as_str)
+                    .zip(texts.iter().map(String::as_str)),
+            );
+            let argv = ["pin-toolkit", "-v", HOST[0], HOST[1]];
+            rt.block_on(run_stub("paths-run-shared", &files, &[], &[], &argv))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    // The local files are the project's own (their marker is no followed
+    // text), so no marker check.
+    let out = &run.out.stdout;
+    let shared = "too large: the key paths of this project's files exceed 256 MiB";
+    assert!(out.contains(shared), "{out}\n{}", run.out.stderr);
+    assert!(!out.contains("of its values exceed"), "{out}");
+}

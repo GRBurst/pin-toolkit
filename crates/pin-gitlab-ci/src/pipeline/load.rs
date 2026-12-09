@@ -57,6 +57,22 @@ pub(crate) struct Loader<'f> {
     paths: usize,
 }
 
+/// D573: a run file that crosses the project's shared path budget (D567),
+/// not its own: the paths of the project's files together exceed it.
+pub(crate) const PROJECT_PATHS_TOO_LARGE: &str =
+    "too large: the key paths of this project's files exceed 256 MiB";
+
+/// D573: the error of a run file past the path budget when `left` was
+/// left for it: scan's own text only when nothing was taken before (the
+/// file alone is too large), else the shared budget's.
+fn run_paths_too_large(left: usize) -> &'static str {
+    if left < pin_core::yaml::MAX_PATH_BYTES {
+        PROJECT_PATHS_TOO_LARGE
+    } else {
+        pin_core::yaml::PATHS_TOO_LARGE
+    }
+}
+
 impl<'f> Loader<'f> {
     pub(crate) fn new(files: &'f dyn ProjectFiles) -> Self {
         Loader {
@@ -172,11 +188,15 @@ impl<'f> Loader<'f> {
         // VD62, D510: a followed file's error names the line and key path,
         // never the parser's message (it may quote the text). D567: past the
         // shared path budget a run file has scan's error, a followed file is
-        // too large.
+        // too large (D573: a run file says whether the shared budget was).
+        let left = self.paths;
         let docs = pin_core::yaml::tree_within(&text, &mut self.paths).map_err(|e| {
             match (&file.external, e.msg.as_str()) {
                 (Some(_), pin_core::yaml::PATHS_TOO_LARGE) => LoadError::TooLarge,
                 (Some(_), _) => LoadError::Parse(crate::yaml_error(&text, e.line)),
+                (None, pin_core::yaml::PATHS_TOO_LARGE) => {
+                    LoadError::Parse(run_paths_too_large(left).into())
+                }
                 (None, _) => LoadError::Parse(e.msg),
             }
         })?;
@@ -243,8 +263,10 @@ mod tests {
     }
 
     /// D567 (final review H2): the files of one model share the path
-    /// budget in load order: a run file past what is left has scan's error,
-    /// a followed file is `TooLarge`; neither takes from the budget.
+    /// budget in load order: a run file past what is left is too large, a
+    /// followed file is `TooLarge`; neither takes from the budget. T46h
+    /// (D573): a run file that crosses the shared budget, not its own, says
+    /// so (`PROJECT_PATHS_TOO_LARGE`); alone it has scan's error.
     #[test]
     fn loads_share_the_path_budget() {
         let text = "job:\n  script: [a, b]\n";
@@ -270,8 +292,15 @@ mod tests {
             l.load_followed(std::slice::from_ref(&e)),
             Some(Ok(_))
         ));
-        let too_large = LoadError::Parse(pin_core::yaml::PATHS_TOO_LARGE.into());
+        let too_large = LoadError::Parse(PROJECT_PATHS_TOO_LARGE.into());
         assert_eq!(l.load("b.yml").unwrap_err(), too_large);
+        assert_eq!(
+            PROJECT_PATHS_TOO_LARGE,
+            "too large: the key paths of this project's files exceed 256 MiB"
+        );
+        let max = pin_core::yaml::MAX_PATH_BYTES;
+        assert_eq!(run_paths_too_large(max), pin_core::yaml::PATHS_TOO_LARGE);
+        assert_eq!(run_paths_too_large(max - 1), PROJECT_PATHS_TOO_LARGE);
         let mut l = Loader::new(&files);
         l.paths = 2 * one;
         assert!(l.load("a.yml").is_ok() && l.load("b.yml").is_ok());
