@@ -932,3 +932,33 @@ fn wants_ref_variable_refused() {
     };
     assert!(why.contains("not literal"), "{why}");
 }
+
+#[test]
+fn vd55_per_project_superset() {
+    // Review M4 (D552): VD55 is computed over the project's run files, so a
+    // project fetches every pipeline's includes once any pipeline meets it:
+    // never fewer reads than per pipeline (no reader is missed).
+    let quiet = "include:\n  - project: teama/ci-lib\n    file: a.yml\nbuild:\n  image: alpine:3\n";
+    let dollar = "include:\n  - project: teama/ci-lib\n    file: b.yml\nlint:\n  image: app:$TAG\n";
+    let labels = |files: &MemFiles| -> Vec<String> {
+        wants_of(files).iter().map(|w| w.label.clone()).collect()
+    };
+    // Each pipeline alone: the quiet one wants nothing (S39), the other one.
+    let alone = MemFiles::new().run(".gitlab-ci.yml", quiet);
+    assert_eq!(labels(&alone), Vec::<String>::new());
+    let alone = MemFiles::new().run(".gitlab-ci.yml", dollar);
+    assert_eq!(labels(&alone), ["teama/ci-lib:b.yml"]);
+    // Both in one project: the quiet pipeline's include is wanted too.
+    let both = MemFiles::new()
+        .run(".gitlab-ci.yml", quiet)
+        .run("ci/other.yml", dollar);
+    assert_eq!(labels(&both), ["teama/ci-lib:a.yml", "teama/ci-lib:b.yml"]);
+    // A child pipeline with neither: wanted when its parent defines a name
+    // the trigger forwards (VD55's downstream clause, S45).
+    let parent = "variables:\n  X: x\nbridge:\n  trigger:\n    include: child.yml\n";
+    let child = "include:\n  - project: teama/ci-lib\n    file: c.yml\nbuild:\n  image: alpine:3\n";
+    let files = MemFiles::new()
+        .run(".gitlab-ci.yml", parent)
+        .run("child.yml", child);
+    assert_eq!(labels(&files), ["teama/ci-lib:c.yml"]);
+}
