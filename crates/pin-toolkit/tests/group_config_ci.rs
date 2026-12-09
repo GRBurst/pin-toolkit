@@ -322,8 +322,10 @@ async fn trusted_groups_entry_rules() {
         let out = show(&a, &[], &vars(&home, "", &[])).await;
         let ctx = format!("{entry} ({why}): {}", out.stderr);
         assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{ctx}");
-        let want = format!("trusted-groups entry `{entry}` must be a folder below $HOME");
-        assert!(out.stderr.contains(&want), "{ctx}");
+        // D599: named by index, the entry value is not echoed.
+        let want = "trusted-groups[0] must be a folder below $HOME";
+        assert!(out.stderr.contains(want), "{ctx}");
+        assert!(!out.stderr.contains(&format!("`{entry}`")), "{ctx}");
         assert!(out.stderr.contains("config.toml"), "{ctx}");
         if why.starts_with("form") || why.starts_with("relative") {
             // The form is checked at parse time, so `check --global` too.
@@ -332,7 +334,7 @@ async fn trusted_groups_entry_rules() {
             let argv = ["pin-toolkit", "config", "check", "--global", "check.toml"];
             let out = run_in(&dir, &argv, &pairs(&vars(&home, "", &[]))).await;
             assert_eq!(out.code, 2, "{ctx}: {}", out.stdout);
-            assert!(out.stderr.contains(&want), "{ctx}: {}", out.stderr);
+            assert!(out.stderr.contains(want), "{ctx}: {}", out.stderr);
         }
     }
     // A valid list works, so the refusals above are about the entry.
