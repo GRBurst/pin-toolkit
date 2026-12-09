@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use super::{GroupPlan, UseState};
-use crate::origin::{Composed, FileId, Part, Project, Use};
+use crate::origin::{Composed, FileId, Part, Project, Site, Use};
 use crate::plugin::{Plugin, ProjectFiles};
 use crate::policy::Location;
 use crate::report::{ReasonClass, Skip};
@@ -137,20 +137,26 @@ pub(super) async fn may_look_up<T>(ctx: &Ctx, u: &Use<T>, loc: Option<&Location>
 /// followed text, in an output of a group not `looked_up`, shows the use
 /// site as written; else the printer's own text.
 pub(crate) fn shown<T>(u: &Use<T>, files: &dyn ProjectFiles, looked_up: bool) -> Shown {
-    let file = files.file(u.at.file);
     if u.at.file.is_external() {
-        let label = file.map_or("", |f| f.display.as_str());
+        let label = files.file(u.at.file).map_or("", |f| f.display.as_str());
         return Shown::SiteOnly(format!("{label}:{}", u.at.line + 1));
     }
     let holds = u.value.as_ref().ok().and_then(followed).is_some();
     if looked_up || !holds {
         return Shown::Text;
     }
-    let text = file
-        .and_then(|f| f.text.as_deref().ok())
-        .unwrap_or_default();
-    let range = u.at.verbatim.clone().unwrap_or_else(|| u.at.span.clone());
-    Shown::AsWritten(text.get(range).unwrap_or_default().to_string())
+    Shown::AsWritten(written(&u.at, files).unwrap_or_default().to_string())
+}
+
+/// D502: the token of `at` as written (the bytes inside its quotes when
+/// they are the value, else the whole token); `None` for a site in a
+/// followed file, whose text no printer shows.
+pub(crate) fn written<'a>(at: &Site, files: &'a dyn ProjectFiles) -> Option<&'a str> {
+    if at.file.is_external() {
+        return None;
+    }
+    let text = files.file(at.file)?.text.as_deref().ok()?;
+    text.get(at.verbatim.clone().unwrap_or_else(|| at.span.clone()))
 }
 
 /// Followed projects for the tests of the guard, the stale-pin rule and
@@ -528,5 +534,46 @@ mod tests {
             (groups[0].row.clone(), groups[0].rep),
             (Some(refused), None)
         );
+    }
+
+    /// D502: step 3 records, per use, what the reasons may show: the use
+    /// site as written for followed text, `<label>:<line>` for a use in a
+    /// followed file; a looked-up use shows its own text.
+    #[tokio::test]
+    async fn uses_record_shown() {
+        let base = MemFiles::new().run("ci.yml", EXFIL);
+        let (files, ext) = with_followed(&base, VARS);
+        let mut p = exfil(&files, ext);
+        let mut m = super::super::fake::Model::over(&files);
+        let img = site_in(&files, ext, "evil.example.com/y:2");
+        m.use_ok("image", img.clone(), "k", vec![m.lit(&img)]);
+        p.uses.extend(m.build().uses);
+        let fake = FakeModel::new(vec![p]);
+        let (p, states, _) = guarded(&fake, &ctx(&[], &[], false), &files, |_| {}).await;
+        let written = "evil.example.com/x:$T-1".to_string();
+        assert_eq!(states[0].seen.shown, Shown::AsWritten(written));
+        assert_eq!(states[1].seen.shown, Shown::SiteOnly(format!("{LABEL}:3")));
+        assert_eq!(shown(&p.uses[0], &files, true), Shown::Text);
+        assert_eq!(super::written(&p.uses[1].at, &files), None);
+    }
+
+    /// Guard (D502): uses of run text show BA's texts everywhere, with a
+    /// followed file present, looked up or not.
+    #[tokio::test]
+    async fn printers_run_text_unchanged() {
+        let run = "j:\n  image: evil.example.com/x:1\n";
+        let base = MemFiles::new().run("ci.yml", run);
+        let (files, _) = with_followed(&base, VARS);
+        let mut m = super::super::fake::Model::over(&files);
+        let at = m.site("ci.yml", "evil.example.com/x:1");
+        m.use_ok("image", at.clone(), "j", vec![m.lit(&at)]);
+        let fake = FakeModel::new(vec![m.build()]);
+        let (p, states, groups) = guarded(&fake, &ctx(&[], &[], false), &files, |_| {}).await;
+        assert_eq!((groups[0].row.clone(), groups[0].rep), (None, Some(0)));
+        assert_eq!(states[0].seen.shown, Shown::Text);
+        for looked_up in [false, true] {
+            assert_eq!(shown(&p.uses[0], &files, looked_up), Shown::Text);
+        }
+        assert_eq!(super::written(&at, &files), Some("evil.example.com/x:1"));
     }
 }

@@ -36,6 +36,8 @@ pub(crate) async fn uses<P: Plugin>(
     for (i, u) in project.uses.iter().enumerate() {
         #[cfg(test)]
         steps::tick();
+        // D502: what the reasons may show of the use (not looked up yet).
+        states[i].seen.shown = guard::shown(u, files, false);
         let off = off_by
             .entry(u.kind)
             .or_insert_with(|| kind_off(p, ctx, u.kind));

@@ -117,7 +117,7 @@ pub(super) async fn context_rows<P: Plugin>(
             }
             let _permit = sem.acquire().await.expect("semaphore is never closed");
             let plan = p.resolve_use(ctx, u, x, d, Some(recorded)).await;
-            context_row(u, file, &kept(u, plan)?)
+            context_row(u, files, file, &kept(u, plan)?)
         })
         .collect();
     let mut rows: Vec<(String, Planned)> = join_all(futures).await.into_iter().flatten().collect();
@@ -125,17 +125,23 @@ pub(super) async fn context_rows<P: Plugin>(
     rows
 }
 
-/// The D437 row of context-file use `u` (in `file`) keeping its pin.
-fn context_row<T>(u: &Use<T>, file: &ProjectFile, kept: &Kept) -> Option<(String, Planned)> {
+/// The D437 row of context-file use `u` (in `file`) keeping its pin; it
+/// was looked up, and its texts print through `guard::shown` (D502).
+fn context_row<T>(
+    u: &Use<T>,
+    files: &dyn ProjectFiles,
+    file: &ProjectFile,
+    kept: &Kept,
+) -> Option<(String, Planned)> {
     let text = file.text.as_deref().ok()?;
-    let range = u.at.verbatim.clone().unwrap_or_else(|| u.at.span.clone());
-    let written = text.get(range).unwrap_or_default().to_string();
+    let written = guard::written(&u.at, files).unwrap_or_default().to_string();
     let start = u.at.span.start.min(text.len());
     let col = start - text[..start].rfind('\n').map_or(0, |n| n + 1);
+    let composed = || u.value.as_ref().map(|c| c.text()).unwrap_or_default();
     let finding = Finding {
         line: u.at.line,
         kind: u.kind,
-        reference: u.value.as_ref().map(|c| c.text()).unwrap_or_default(),
+        reference: guard::shown(u, files, true).or_text(composed),
         old: written,
         new: None,
         status: Status::Ok,
@@ -227,7 +233,7 @@ pub(super) async fn failed<P: Plugin>(
     for (i, kept) in found {
         let u = &project.uses[i];
         match files.file(u.at.file) {
-            Some(f) if !f.in_run => out.context.extend(context_row(u, f, &kept)),
+            Some(f) if !f.in_run => out.context.extend(context_row(u, files, f, &kept)),
             _ => {
                 out.run.insert(i, kept);
             }
@@ -242,7 +248,7 @@ pub(super) async fn failed<P: Plugin>(
 #[cfg(test)]
 mod tests {
     use super::super::fake::{FakeModel, FakeParsed, FakeTarget, Model, sel, var};
-    use super::super::guard::support::{VARS, ctx, site_in, sub, with_followed};
+    use super::super::guard::support::{MARKER, VARS, ctx, site_in, sub, with_followed};
     use super::super::{UseState, decide};
     use super::*;
     use crate::files::MemFiles;
@@ -401,14 +407,15 @@ mod tests {
         assert_eq!((rows.len(), lookups), (0, 0));
     }
 
-    /// D501 (b), S12: a failed use holding followed text (D438) is not
-    /// looked up for an untrusted host: it keeps its failure row.
-    #[tokio::test]
-    async fn stale_failed_followed_text_untrusted_no_lookup() {
-        let text = format!("j:\n  image: evil.example.com/x:$T@{D}  # 1\n");
-        let base = MemFiles::new().run("ci.yml", &text);
-        let (files, ext) = with_followed(&base, VARS);
-        let mut project = stale_use(&files, "ci.yml", Some(ext));
+    /// D438 over `exfil-stale`'s failed run-file use (its value refused for
+    /// a policy reason, composed with followed `T`): the model after the
+    /// check, what it found and the lookups made.
+    async fn failed_followed(
+        files: &dyn ProjectFiles,
+        ext: FileId,
+        ctx: &Ctx,
+    ) -> (Project<FakeTarget>, FailedStale, usize) {
+        let mut project = stale_use(files, "ci.yml", Some(ext));
         let plan = repin(&project);
         let Ok(c) = project.uses[0].value.clone() else {
             unreachable!()
@@ -420,14 +427,48 @@ mod tests {
             as_seen: Some(c),
         });
         let plugin = Stale(FakeModel::new(vec![]).plan(0, plan));
-        let ctx = ctx(&[], &[], false);
         let states = vec![UseState::default()];
         let sem = Semaphore::new(4);
         let env = ProjectEnv::default();
-        let out = failed(&plugin, &ctx, &mut project, &states, &env, &files, &sem).await;
+        let out = failed(&plugin, ctx, &mut project, &states, &env, files, &sem).await;
+        let lookups = plugin.0.calls.resolve_use.load(Ordering::SeqCst);
+        (project, out, lookups)
+    }
+
+    /// The run file of [`failed_followed`].
+    fn failed_file() -> String {
+        format!("j:\n  image: evil.example.com/x:$T@{D}  # 1\n")
+    }
+
+    /// D501 (b), S12: a failed use holding followed text (D438) is not
+    /// looked up for an untrusted host: it keeps its failure row.
+    #[tokio::test]
+    async fn stale_failed_followed_text_untrusted_no_lookup() {
+        let base = MemFiles::new().run("ci.yml", &failed_file());
+        let (files, ext) = with_followed(&base, VARS);
+        let (project, out, lookups) = failed_followed(&files, ext, &ctx(&[], &[], false)).await;
         assert!(out.run.is_empty() && out.context.is_empty());
-        assert_eq!(plugin.0.calls.resolve_use.load(Ordering::SeqCst), 0);
+        assert_eq!(lookups, 0);
         assert!(project.uses[0].value.is_err());
+    }
+
+    /// D502 (D501): the failure row such a use keeps shows the use site as
+    /// written, never the followed text it composes.
+    #[tokio::test]
+    async fn stale_row_followed_as_written() {
+        let base = MemFiles::new().run("ci.yml", &failed_file());
+        let (files, ext) = with_followed(&base, VARS);
+        let (project, out, _) = failed_followed(&files, ext, &ctx(&[], &[], false)).await;
+        assert!(out.run.is_empty());
+        let rows = super::super::rows::failed(&project, &files);
+        let f = &rows[&FileId(0)][0].finding;
+        let written = format!("evil.example.com/x:$T@{D}");
+        assert_eq!(
+            (f.reference.as_str(), f.old.as_str()),
+            (&*written, &*written)
+        );
+        assert_eq!(f.status, Status::Skipped);
+        assert!(!format!("{rows:?}").contains(MARKER), "{rows:?}");
     }
 
     /// Row 62 (D501): a trusted destination is looked up as BA; nothing

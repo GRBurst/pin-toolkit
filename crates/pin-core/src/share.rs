@@ -35,13 +35,16 @@ pub struct Seen {
     pub artifact: Option<String>,
     /// The decided style's name, for VD35 (`None` when off).
     pub style: Option<String>,
+    /// D502: what the reasons may show of the use (`guard::shown`).
+    pub shown: Shown,
 }
 
 /// D502 (§F.7): what a printer may show of one use; only
 /// `run::pass::guard::shown` decides it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Shown {
     /// The printer's own text (BA's).
+    #[default]
     Text,
     /// The use site's token as written: its composed text holds followed
     /// text and its group was not looked up.
@@ -451,7 +454,9 @@ fn rule4<T>(s: &Scene<T>, g: &Group) -> Option<Skip> {
         .iter()
         .map(|&i| {
             let u = &p.uses[i];
-            let text = u.value.as_ref().map_or(String::new(), Composed::text);
+            // D502: followed text shows as the use site written.
+            let composed = || u.value.as_ref().map_or(String::new(), Composed::text);
+            let text = s.seen[i].shown.clone().or_text(composed);
             format!("{} ({})", clip(&text, TEXT_MAX), clip(&u.context, NAME_MAX))
         })
         .collect();
@@ -608,13 +613,19 @@ fn identity<T>(s: &Scene<T>, i: usize) -> Option<(String, FileId, usize)> {
     Some((text, site.file, site.span.start))
 }
 
-/// A list entry: `<ref> (f:l)`.
+/// A list entry: `<ref> (f:l)`; only `f:l` for a use sited in a followed
+/// file, and followed text as the use site written (D502).
 fn entry<T>(s: &Scene<T>, i: usize) -> String {
     let u = &s.project.uses[i];
-    let written = u
-        .value
-        .as_ref()
-        .map_or(String::new(), |c| written(s.project, c));
+    let as_written = || {
+        u.value
+            .as_ref()
+            .map_or(String::new(), |c| written(s.project, c))
+    };
+    let written = match s.seen[i].shown.clone() {
+        Shown::SiteOnly(_) => return loc(s, i),
+        shown => shown.or_text(as_written),
+    };
     format!("{} ({})", clip(&written, TEXT_MAX), loc(s, i))
 }
 
@@ -893,12 +904,17 @@ mod tests {
 
     const FILES: [&str; 3] = [".gitlab-ci.yml", "ci/build.yml", "ctx.yml"];
 
+    /// A followed file (V1e-1a): its id and its label.
+    const EXT: u32 = FileId::EXTERNAL_BASE;
+    const LABEL: &str = "teama/ci-lib:vars.yml";
+    const MARKER: &str = "glpat-secret::";
+
     fn in_run(f: FileId) -> bool {
-        f.0 != 2
+        f.0 != 2 && !f.is_external()
     }
 
     fn display(f: FileId) -> String {
-        FILES[f.0 as usize].to_string()
+        FILES.get(f.0 as usize).map_or(LABEL, |d| d).to_string()
     }
 
     fn scene(f: &Fx) -> Scene<'_, ()> {
@@ -1345,6 +1361,47 @@ mod tests {
         assert_eq!(
             outcome_texts(&f),
             vec!["resolves to different artifacts per job: ra/app:1.0 (job a), rb/app:1.0 (job b)"]
+        );
+    }
+
+    /// D502 (VD62, S7): a rule-4 entry whose composed text holds followed
+    /// text shows the use site as written (`Seen.shown`), never the text.
+    #[test]
+    fn rule4_reason_followed_as_written() {
+        let mut f = Fx::default();
+        job_use(&mut f, "ra", "job a");
+        let d = f.def("REG", EXT, 1);
+        let parts = vec![
+            var(d, vec![lit(EXT, 1, 0, MARKER)]),
+            lit(0, 30, 4, "/app:1.0"),
+        ];
+        let b = f.use_(0, 30, 4, parts);
+        f.p.uses[b].context = "job b".to_string();
+        f.seen[b].shown = Shown::AsWritten("$REG/app:1.0".to_string());
+        assert_eq!(
+            outcome_texts(&f),
+            vec![
+                "resolves to different artifacts per job: ra/app:1.0 (job a), $REG/app:1.0 (job b)"
+            ]
+        );
+    }
+
+    /// D502: a rule-1 entry of a use sited in a followed file is its
+    /// `<label>:<line>` only, never the literal written there.
+    #[test]
+    fn rule1_entry_followed_site_label_only() {
+        let (mut f, d) = tag_fx();
+        let a = tag_use(&mut f, d, 10, "reg/app:");
+        let tag = var(d, vec![lit(0, 5, 0, "1.0")]);
+        let b = f.use_(EXT, 3, 4, vec![lit(EXT, 3, 4, MARKER), tag]);
+        f.seen[a].artifact = Some("reg/app:1.0".to_string());
+        f.seen[b].artifact = Some("reg/other:1.0".to_string());
+        f.seen[b].shown = Shown::SiteOnly(format!("{LABEL}:4"));
+        assert_eq!(
+            outcome_texts(&f),
+            vec![format!(
+                "$TAG is used for different artifacts: reg/app:$TAG (.gitlab-ci.yml:11), {LABEL}:4"
+            )]
         );
     }
 
