@@ -215,12 +215,19 @@ fn rekeys_of<P: Plugin>(
     env: &ProjectEnv,
     sp: &Splices,
 ) -> Vec<Rekey> {
-    if files.followed_ids().is_empty() {
+    if !holds_followed_text(files) {
         return Vec::new();
     }
     let before = p.externals(files, env, Scope::Run);
     let after = p.externals(overlay, env, Scope::Run);
     rekeys(before, after, |id, at| sp.shift(id, at), files)
+}
+
+/// Whether a followed file holds text (T46d, final L1): an include only
+/// recorded unread (keys off, the default, records every run-file one)
+/// keys nothing, so step 7 walks no includes for it.
+fn holds_followed_text(files: &dyn ProjectFiles) -> bool {
+    (files.followed_ids().iter()).any(|&id| files.file(id).is_some_and(|f| f.text.is_ok()))
 }
 
 /// A run-file include key an edit changed (D560).
@@ -709,13 +716,13 @@ mod tests {
     }
 
     /// The first model, built through the fake (it counts and lives).
-    fn first_of(fake: &FakeModel, files: &MemFiles) -> Project<FakeTarget> {
+    fn first_of(fake: &FakeModel, files: &dyn ProjectFiles) -> Project<FakeTarget> {
         fake.project(files, &ProjectEnv::default(), &sel()).unwrap()
     }
 
     fn run_with(
         fake: &FakeModel,
-        files: &MemFiles,
+        files: &dyn ProjectFiles,
         first: &Project<FakeTarget>,
         m: Merged,
         drop_pins: &dyn Fn(&mut Merged, &BTreeSet<usize>),
@@ -730,7 +737,12 @@ mod tests {
         check(fake, &i, &env, first, m, &|_, _| true, drop_pins)
     }
 
-    fn run(fake: &FakeModel, files: &MemFiles, first: &Project<FakeTarget>, m: Merged) -> Merged {
+    fn run(
+        fake: &FakeModel,
+        files: &dyn ProjectFiles,
+        first: &Project<FakeTarget>,
+        m: Merged,
+    ) -> Merged {
         run_with(fake, files, first, m, &|_, _| {})
     }
 
@@ -1396,14 +1408,23 @@ mod tests {
         assert_eq!(fake.calls.get().project, 1);
     }
 
-    /// Guard (D560): nothing followed, so step 7 walks no includes.
+    /// Guard (D560; T46d, final L1): no followed file holds text, so step 7
+    /// walks no includes; keys off (the default) records each run-file
+    /// include unread (`NOT_READ_OFF`), which is not a followed text.
     #[test]
     fn keys_off_no_externals_walk() {
         let text = format!("c:\n  image: busybox:1.36\n{CI}");
-        let files = MemFiles::new().run("ci.yml", &text);
+        let run_files = MemFiles::new().run("ci.yml", &text);
+        let mut files = crate::files::Followed::new(&run_files);
+        let off = format!("is not read ({})", crate::follow::NOT_READ_OFF);
+        files.insert(
+            project("acme/go", "v1.0", "t.yml"),
+            "acme/go:t.yml",
+            Err(off),
+        );
         let (written, s) = pinned(&text, "busybox:1.36");
         let edited = MemFiles::new().run("ci.yml", &written);
-        let first = two_uses(&files, "golang:1.22", "alpine:3.20");
+        let first = two_uses(&run_files, "golang:1.22", "alpine:3.20");
         let fake = FakeModel::new(vec![first, two_uses(&edited, "golang:1.22", "alpine:3.20")]);
         let first = first_of(&fake, &files);
         let m = merged(Vec::new(), vec![(FileId(0), pin(s))]);
