@@ -1414,15 +1414,28 @@ pub fn repo_lenient_strict(loaded: &Loaded) -> Option<(String, String)> {
         l.strict_resolution.is_some()
             || (l.plugins.get(ID)).is_some_and(|p| p.strict_resolution.is_some())
     };
-    let decides = loaded.layers.iter().rev().find(|(_, l)| sets(l));
-    if loaded.eff.strict_resolution_of(ID) || !matches!(decides, Some((Origin::Repo, _))) {
+    let decides = loaded
+        .layers
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, (_, l))| sets(l));
+    let file = match decides {
+        Some((_, (Origin::Repo, _))) => loaded.repo_file.clone(),
+        // L3 (D592): a trusted loose root's own file is the repository layer.
+        Some((i, (Origin::Group, _))) if loaded.gated == Some(i) => {
+            loaded.gated_file().map(str::to_string)
+        }
+        _ => None,
+    };
+    if loaded.eff.strict_resolution_of(ID) {
         return None;
     }
     let text = format!(
         "{} = false (repository config): an include glob that matches nothing includes nothing",
         keys::name::STRICT_RESOLUTION
     );
-    Some((loaded.repo_file.clone()?, text))
+    Some((file?, text))
 }
 
 /// The stderr warning when `--no-config`, `--config` or `PIN_TOOLKIT_CONFIG`

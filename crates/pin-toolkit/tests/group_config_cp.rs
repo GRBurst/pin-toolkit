@@ -108,3 +108,26 @@ async fn no_group_file_no_group_bypass_line() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(!out.stderr.contains("group config"), "{}", out.stderr);
 }
+
+/// T22c (L3, D592, V1d-2a Q2): a trusted loose root's own file is the
+/// repository layer, so its `strict-resolution = false` gets the once-per-run
+/// lenient warning a repository file gets, naming the file as shown.
+#[tokio::test]
+async fn loose_root_lenient_strict_warns() {
+    let (_dir, home) = home_tree("cp-loose-lenient");
+    global_toml(&home, TRUSTED);
+    let x = home.join("projects").join("x");
+    std::fs::create_dir_all(&x).unwrap();
+    write(&x, ".gitlab-ci.yml", "image: alpine:3.19\n");
+    write(
+        &x,
+        ".pin-toolkit.toml",
+        "version = 1\nstrict-resolution = false\n",
+    );
+
+    let out = run(&x, &["--dry-run"], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let line = "pin-toolkit: warning: .pin-toolkit.toml: strict-resolution = false (repository \
+                config): an include glob that matches nothing includes nothing\n";
+    assert!(out.stderr.contains(line), "{}", out.stderr);
+}
