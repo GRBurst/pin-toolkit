@@ -746,6 +746,7 @@ mod tests {
             group_files: Vec::new(),
             group_dirs: Vec::new(),
             group_skips: Vec::new(),
+            group_dropped: Vec::new(),
         }
     }
 

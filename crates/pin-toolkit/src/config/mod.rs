@@ -1087,6 +1087,9 @@ pub struct Loaded {
     pub group_dirs: Vec<PathBuf>,
     /// The group files not applied (D528).
     pub group_skips: Vec<GroupSkip>,
+    /// The group files `--no-config` or `--config` drops, as shown: they
+    /// would have been read otherwise (D537; L2). None is read.
+    pub group_dropped: Vec<String>,
     /// The index in `layers` of the layer the remote-read gate treats as
     /// the repository file: a discovered root file (D523).
     pub gated: Option<usize>,
@@ -1484,6 +1487,50 @@ pub fn repo_bypassed(
     Some(msg)
 }
 
+/// L2 (D537): the folders `--no-config` would have trusted. It reads no
+/// global file, so the global file the run would read is peeked for its
+/// `trusted-groups` only; nothing else of it is applied, and any error
+/// leaves none (the peek must not fail a run that drops every file).
+fn peeked_trusted(p: &Process, cli: &Cli) -> Vec<PathBuf> {
+    let Ok(source) = global_source_read(p, cli) else {
+        return Vec::new();
+    };
+    let Ok(global) = global_layer(p, &source) else {
+        return Vec::new();
+    };
+    let shown = global.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
+    let entries = global
+        .as_ref()
+        .and_then(|(l, _)| l.trusted_groups.as_deref());
+    let home = group::canonical_home(&p.env);
+    group::resolve_trusted(entries.unwrap_or_default(), home.as_deref(), &shown).unwrap_or_default()
+}
+
+/// The stderr warning when `--no-config`, `--config` or
+/// `PIN_TOOLKIT_CONFIG` drops group files that would otherwise be read
+/// (D537; L2, K D131): the source, the count and the shown names; never a
+/// value. `dropped` is [`Loaded::group_dropped`].
+pub fn group_bypassed(p: &Process, cli: &Cli, dropped: &[String]) -> Option<String> {
+    if dropped.is_empty() {
+        return None;
+    }
+    let flag = |n: &str| keys::get(n).and_then(|k| k.flags.first().copied());
+    let source = if cli.opts.no_config {
+        flag(keys::name::NO_CONFIG)?
+    } else if cli.opts.config.is_some() {
+        flag(keys::name::CONFIG_REPO_FILE)?
+    } else {
+        env::config_path(&p.env)?;
+        env::CONFIG
+    };
+    let noun = if dropped.len() == 1 { "file" } else { "files" };
+    Some(format!(
+        "{source} bypasses {} group config {noun}: {}",
+        dropped.len(),
+        dropped.join(", ")
+    ))
+}
+
 /// The run-level sources of one run (P §5.8, D163): the global file, the
 /// `--config`/`PIN_TOOLKIT_CONFIG` file (parsed once; it replaces every
 /// project's repository file, PD12), the env and the CLI layer. Every error
@@ -1547,8 +1594,11 @@ pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
     let home = group::canonical_home(&p.env);
     let entries = (global.as_ref()).and_then(|(l, _)| l.trusted_groups.as_deref());
     let shown = global_file.as_deref().unwrap_or_default();
-    let trusted_groups =
-        group::resolve_trusted(entries.unwrap_or_default(), home.as_deref(), shown)?;
+    let trusted_groups = if cli.opts.no_config {
+        peeked_trusted(p, cli)
+    } else {
+        group::resolve_trusted(entries.unwrap_or_default(), home.as_deref(), shown)?
+    };
     let non_empty = |var: &str| p.env.get(var).is_some_and(|v| !v.is_empty());
     let mut ignored_gitlab_host = None;
     let global = global.map(|(mut layer, _)| {
@@ -1582,6 +1632,12 @@ pub fn global_source(p: &Process, cli: &Cli) -> Result<GlobalSource, Fatal> {
     if cli.opts.no_config {
         return Ok(GlobalSource::NoConfig);
     }
+    global_source_read(p, cli)
+}
+
+/// [`global_source`] without the `--no-config` check (L2: see
+/// [`peeked_trusted`]).
+fn global_source_read(p: &Process, cli: &Cli) -> Result<GlobalSource, Fatal> {
     let named = (cli.opts.global_config.clone().map(|f| (f, Origin::Cli)))
         .or_else(|| env::global_config_path(&p.env).map(|f| (f, Origin::Env)));
     if let Some((given, origin)) = named {
@@ -1769,6 +1825,7 @@ pub fn load_project(
         group_files: groups.files,
         group_dirs: groups.dirs,
         group_skips: groups.skips,
+        group_dropped: groups.dropped,
         gated,
     })
 }
@@ -1782,6 +1839,8 @@ struct Groups {
     files: Vec<String>,
     dirs: Vec<PathBuf>,
     skips: Vec<GroupSkip>,
+    /// See [`Loaded::group_dropped`].
+    dropped: Vec<String>,
     /// The canonical root (D595); none with `--no-config`.
     canonical: Option<PathBuf>,
     /// The root's own file is the chain's (PD46, D523): read as the
@@ -1806,14 +1865,18 @@ fn group_layers(
     root: &Path,
     cli: &Cli,
 ) -> Result<Groups, ErrorEntry> {
-    if cli.opts.no_config {
-        return Ok(Groups::default());
-    }
-    let canonical = std::fs::canonicalize(root).map_err(|e| ErrorEntry {
-        file: crate::walk::shown(&p.cwd, root),
-        line: None,
-        message: e.to_string(),
-    })?;
+    let canonical = match std::fs::canonicalize(root) {
+        Ok(canonical) => canonical,
+        // Nothing is read with `--no-config`, so nothing needs a chain.
+        Err(_) if cli.opts.no_config => return Ok(Groups::default()),
+        Err(e) => {
+            return Err(ErrorEntry {
+                file: crate::walk::shown(&p.cwd, root),
+                line: None,
+                message: e.to_string(),
+            });
+        }
+    };
     let input = group::ChainInput {
         root: &canonical,
         home: run.home.as_deref(),
@@ -1825,8 +1888,22 @@ fn group_layers(
     let chain = group::chain(&input, &group::FsProbe);
     let cwd = std::fs::canonicalize(&p.cwd).unwrap_or_else(|_| p.cwd.clone());
     let shown = |path: &Path| crate::walk::shown(&cwd, path);
+    // L2: what `--no-config` or `--config` drops (D537) is named, not read.
+    let dropped: Vec<String> = chain
+        .files
+        .iter()
+        .chain(chain.loose.iter())
+        .map(|f| shown(f))
+        .collect();
+    if cli.opts.no_config {
+        return Ok(Groups {
+            dropped,
+            ..Groups::default()
+        });
+    }
     let mut out = Groups {
         dirs: chain.dirs.iter().rev().cloned().collect(),
+        dropped,
         ..Groups::default()
     };
     if run.named.is_some() {

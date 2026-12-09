@@ -377,6 +377,7 @@ mod tests {
             group_files: Vec::new(),
             group_dirs: Vec::new(),
             group_skips: Vec::new(),
+            group_dropped: Vec::new(),
             gated: Some(0),
         };
         let mut projects = [crate::projects::Project {

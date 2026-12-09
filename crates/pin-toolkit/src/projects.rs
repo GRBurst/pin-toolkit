@@ -337,8 +337,9 @@ pub fn config_warnings(p: &Process, cli: &Cli, project: &Project, diag: &Diagnos
         return;
     };
     let bypassed = config::repo_bypassed(p, &project.root, cli, &loaded.layers);
+    let groups = config::group_bypassed(p, cli, &loaded.group_dropped);
     let weakened = config::guard_weakened(&loaded.layers);
-    for text in bypassed.into_iter().chain(weakened) {
+    for text in bypassed.into_iter().chain(groups).chain(weakened) {
         diag.warn(WarnClass::Config, None, None, text);
     }
 }
