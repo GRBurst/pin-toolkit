@@ -665,4 +665,70 @@ mod tests {
         }
         assert!(requests >= 6, "the property holds no request: {requests}");
     }
+
+    /// D503 (row 45b; review H3): with `outside-run-match = "TAG"`, a
+    /// group whose `TAG` is defined in a followed file stays skipped
+    /// (`outside`, read only): case C never dissolves or pins it. Control:
+    /// the same definition in a context file is taken by case C.
+    #[tokio::test]
+    async fn followed_definition_not_case_c() {
+        use crate::policy::anyway::{AnywayCase, AnywaySettings};
+        use crate::policy::{BaseSettings, Policy, Trust};
+        use crate::run::{ResolverEnv, UpdatePolicy};
+        let mut spec = [(false, ""); 5];
+        spec[AnywayCase::OutsideRun as usize] = (false, "TAG");
+        let base = BaseSettings {
+            style: crate::policy::Style::Digest,
+            update: UpdatePolicy::for_tests(),
+        };
+        let anyway = AnywaySettings::new(spec).expect("valid settings");
+        let policy = Policy::new(base, vec![], std::sync::Arc::new(Trust::default()));
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default())
+            .with_policy(policy.with_anyway(anyway));
+        let run = "j:\n  image: reg.example.com/app:$TAG\n";
+        let base = MemFiles::new()
+            .run("ci.yml", run)
+            .repo("ctx.yml", "TAG: \"1.0\"\n");
+        let (files, ext) = with_followed(&base, "TAG: \"1.0\"\n");
+        for followed in [true, false] {
+            let mut m = super::super::fake::Model::over(&files);
+            let at = m.site("ci.yml", "reg.example.com/app:$TAG");
+            let def_at = match followed {
+                true => site_in(&files, ext, "\"1.0\""),
+                false => m.site("ctx.yml", "\"1.0\""),
+            };
+            let lit = m.lit(&def_at);
+            let tag = m.def("TAG", def_at, "global");
+            let parts = vec![
+                sub(&at, 0, "reg.example.com/app:"),
+                super::super::fake::var(tag, vec![lit]),
+            ];
+            m.use_ok("image", at, "j", parts);
+            let fake = FakeModel::new(vec![m.build()]);
+            let (env, sel) = (
+                crate::plugin::ProjectEnv::default(),
+                super::super::fake::sel(),
+            );
+            let project = fake.project(&files, &env, &sel).expect("a model");
+            let (states, parsed) =
+                super::super::decide::uses(&fake, &ctx, &project, &env, &sel, &files).await;
+            let groups = super::super::decide::check(&project, &states, &files);
+            let gs = super::super::dissolve::step4a(
+                &fake, &ctx, &project, &states, &parsed, groups, &files,
+            )
+            .await;
+            let c = Some(AnywayCase::OutsideRun);
+            let tagged = gs.iter().any(|g| g.cases.contains(&c));
+            let skipped = gs.iter().all(|g| g.dissolved || g.rep.is_none());
+            let looked_up = gs.iter().any(|g| g.rep.is_some());
+            if followed {
+                assert!(!tagged && skipped && !looked_up, "{gs:?}");
+                let row = gs[0].row.as_ref().expect("a row");
+                assert_eq!(row.class, ReasonClass::Outside);
+                assert!(row.text.ends_with("an external include (read only)"));
+            } else {
+                assert!(tagged && looked_up, "the control is case C's: {gs:?}");
+            }
+        }
+    }
 }

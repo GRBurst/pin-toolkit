@@ -300,9 +300,10 @@ pub fn check<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<Outcome> {
 }
 
 /// [`check`] with each outcome's resolve-anyway case (V §5.9; D413): rule 1
-/// and the styles are A, rules 2b and 2 B, a definition outside the run C;
-/// every other outcome (rule 4, all-off, the mark, D378's site checks, a
-/// use site outside the run) is none.
+/// and the styles are A, rules 2b and 2 B, a definition outside the run C
+/// (not one in a followed file, D503); every other outcome (rule 4,
+/// all-off, the mark, D378's site checks, a use site outside the run) is
+/// none.
 pub fn check_cases<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<(Outcome, Option<AnywayCase>)> {
     use AnywayCase::{DifferentArtifacts as A, OtherReaders as B, OutsideRun as C};
     if let Some(off) = all_off(s, g) {
@@ -316,7 +317,9 @@ pub fn check_cases<T>(s: &Scene<T>, r: &Reach, g: &Group) -> Vec<(Outcome, Optio
     let mut out = Vec::new();
     let conflict = conflict(s, r, g, &ds);
     out.extend(conflict.map(|(skip, c)| (Outcome::Conflict(skip), c)));
-    let context = context(s, g, name).map(case(name.map(|_| C)));
+    // D503: case C never takes a definition in a followed file.
+    let outside = name.filter(|_| !g.site.file.is_external()).map(|_| C);
+    let context = context(s, g, name).map(case(outside));
     out.extend(context.map(|(skip, c)| (Outcome::Context(skip), c)));
     out.extend(g.mark.clone().map(|skip| (Outcome::Marked(skip), None)));
     let failed = rule2b(s, r, &ds).map(case(Some(B)));
@@ -391,7 +394,7 @@ fn conflict<T>(
 }
 
 /// VD11-adjacent context skip (S12): the edit site is outside the run (V §7;
-/// a use-site group too, L2).
+/// a use-site group too, L2); in a followed file, row 45b (D503).
 fn context<T>(s: &Scene<T>, g: &Group, name: Option<DefId>) -> Option<Skip> {
     if (s.in_run)(g.site.file) {
         return None;
@@ -401,10 +404,12 @@ fn context<T>(s: &Scene<T>, g: &Group, name: Option<DefId>) -> Option<Skip> {
         Some(d) => format!("{} is defined", dollar(s.project, d)),
         None => "the reference is".to_string(),
     };
-    Some(Skip::new(
-        ReasonClass::Outside,
-        format!("{what} in {file}, which is not in this run's files"),
-    ))
+    // D503 (row 45b): a followed file is read only; V1e-1c's case D pins it.
+    let text = match g.site.file.is_external() {
+        true => format!("{what} in {file}, an external include (read only)"),
+        false => format!("{what} in {file}, which is not in this run's files"),
+    };
+    Some(Skip::new(ReasonClass::Outside, text))
 }
 
 /// VD35: the group's decided styles differ; one entry per style, in first-use order.
@@ -1560,6 +1565,67 @@ mod tests {
         assert_eq!(
             outcome_texts(&f),
             vec!["$TAG is defined in ctx.yml, which is not in this run's files"]
+        );
+    }
+
+    /// Every group's outcomes with their resolve-anyway cases, by text.
+    fn cases_of(f: &Fx) -> Vec<(Skip, Option<AnywayCase>)> {
+        let (s, r) = (scene(f), Reach::new(&f.p));
+        let gs = groups(&f.p, &f.seen);
+        let all = gs.iter().flat_map(|g| check_cases(&s, &r, g));
+        let mut out: Vec<_> = all.map(|(o, c)| (o.skip().clone(), c)).collect();
+        out.sort_by(|a, b| a.0.text.cmp(&b.0.text));
+        out
+    }
+
+    /// D503 (V §6.8 row 45b): a definition in a followed file, and a use
+    /// site there: class `outside`, read only, no resolve-anyway case.
+    #[test]
+    fn followed_definition_row_45b() {
+        let mut f = Fx::default();
+        let d = f.def("TAG", EXT, 5);
+        let tag = var(d, vec![lit(EXT, 5, 0, "1.0")]);
+        f.use_(0, 10, 4, vec![lit(0, 10, 4, "reg/app:"), tag]);
+        f.use_(EXT, 20, 4, vec![lit(EXT, 20, 4, "reg/x:1")]);
+        let outside = |t: String| (Skip::new(ReasonClass::Outside, t), None);
+        assert_eq!(
+            cases_of(&f),
+            vec![
+                outside(format!(
+                    "$TAG is defined in {LABEL}, an external include (read only)"
+                )),
+                outside(format!(
+                    "the reference is in {LABEL}, an external include (read only)"
+                )),
+            ]
+        );
+    }
+
+    /// D503: case C (`outside-run-match`) never takes a followed
+    /// definition: its outcome carries no `OutsideRun` tag.
+    #[test]
+    fn followed_definition_not_case_c_tag() {
+        let mut f = Fx::default();
+        let d = f.def("TAG", EXT, 5);
+        f.use_(0, 10, 4, vec![var(d, vec![lit(EXT, 5, 0, "1.0")])]);
+        let cases = cases_of(&f);
+        assert_eq!(cases.len(), 1);
+        assert!(cases.iter().all(|(_, c)| c.is_none()), "{cases:?}");
+    }
+
+    /// Guard (row 45): a definition in a context file keeps BA's text and
+    /// its case C tag.
+    #[test]
+    fn context_file_keeps_row_45() {
+        let (mut f, d) = ctx_tag();
+        ctx_use(&mut f, d, 10, "reg/app:", "reg/app:1");
+        let text = "$TAG is defined in ctx.yml, which is not in this run's files";
+        assert_eq!(
+            cases_of(&f),
+            vec![(
+                Skip::new(ReasonClass::Outside, text),
+                Some(AnywayCase::OutsideRun)
+            )]
         );
     }
 
