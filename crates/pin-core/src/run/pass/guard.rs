@@ -10,6 +10,7 @@ use crate::plugin::{Plugin, ProjectFiles};
 use crate::policy::Location;
 use crate::report::{ReasonClass, Skip};
 use crate::run::Ctx;
+pub(crate) use crate::share::Shown;
 use crate::share::{TEXT_MAX, clip};
 
 /// D446: the followed file of the first leaf of `c` read from one (a
@@ -128,6 +129,28 @@ pub(super) async fn may_look_up<T>(ctx: &Ctx, u: &Use<T>, loc: Option<&Location>
     }
     let holds = u.value.as_ref().ok().and_then(followed).is_some();
     !holds || sendable(ctx, loc).await
+}
+
+/// D502 (VD62, S7; §F.7): what any printer may show of use `u` (rows,
+/// rule-1 and rule-4 reasons, notes, stale rows): a use sited in a
+/// followed file shows `<label>:<line>` only; a composed text holding
+/// followed text, in an output of a group not `looked_up`, shows the use
+/// site as written; else the printer's own text.
+pub(crate) fn shown<T>(u: &Use<T>, files: &dyn ProjectFiles, looked_up: bool) -> Shown {
+    let file = files.file(u.at.file);
+    if u.at.file.is_external() {
+        let label = file.map_or("", |f| f.display.as_str());
+        return Shown::SiteOnly(format!("{label}:{}", u.at.line + 1));
+    }
+    let holds = u.value.as_ref().ok().and_then(followed).is_some();
+    if looked_up || !holds {
+        return Shown::Text;
+    }
+    let text = file
+        .and_then(|f| f.text.as_deref().ok())
+        .unwrap_or_default();
+    let range = u.at.verbatim.clone().unwrap_or_else(|| u.at.span.clone());
+    Shown::AsWritten(text.get(range).unwrap_or_default().to_string())
 }
 
 /// Followed projects for the tests of the guard, the stale-pin rule and

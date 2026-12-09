@@ -14,7 +14,7 @@ use crate::share::{NAME_MAX, Outcome, TEXT_MAX, clip};
 use crate::text::LineIndex;
 
 use super::stale::Kept;
-use super::{GroupPlan, Merged, PassOut, Planned, Routed, UseState, exceeded_reason};
+use super::{GroupPlan, Merged, PassOut, Planned, Routed, UseState, exceeded_reason, guard};
 
 /// The file table as the rows read it: displays, token texts and columns
 /// (each file's line index built once, so a column costs no scan).
@@ -154,7 +154,10 @@ fn group<T>(
         let run = |&&i: &&usize| table.in_run(project.uses[i].at.file);
         &project.uses[*g.uses.iter().find(run)?].at
     };
-    let reference = first.value.as_ref().map(|c| c.text()).unwrap_or_default();
+    // D502: a group not looked up shows followed text as written.
+    let looked_up = matches!(fate, Fate::Routed(_));
+    let composed = || first.value.as_ref().map(|c| c.text()).unwrap_or_default();
+    let reference = guard::shown(first, table.files, looked_up).or_text(composed);
     let old = table.token(site);
     let mut f = base(first.kind, site.line, &reference, old);
     match fate {
@@ -1140,5 +1143,82 @@ mod tests {
         gp[0].row = Some(Skip::new(ReasonClass::Outside, "outside"));
         gp[0].dissolved = true;
         assert!(group(&p, &gp[0], None, &mut Table::new(&files)).is_none());
+    }
+
+    use super::super::fake::FakeModel;
+    use super::super::guard::support::{
+        EXFIL, LABEL, MARKER, VARS, ctx, exfil, guarded, site_in, with_followed,
+    };
+
+    /// The composed and written texts of [`exfil`]'s use.
+    const COMPOSED: &str = "evil.example.com/x:glpat-secret::-1";
+    const WRITTEN: &str = "evil.example.com/x:$T-1";
+
+    /// D502, row 61 (VD62): the row of a group the guard skipped shows the
+    /// reference as written at the use site, never the composed text.
+    #[tokio::test]
+    async fn guarded_row_reference_as_written() {
+        let base = MemFiles::new().run("ci.yml", EXFIL);
+        let (files, ext) = with_followed(&base, VARS);
+        let fake = FakeModel::new(vec![exfil(&files, ext)]);
+        let (p, _, gp) = guarded(&fake, &ctx(&[], &[], false), &files, |_| {}).await;
+        assert_eq!(
+            gp[0].row.as_ref().map(|s| s.class),
+            Some(ReasonClass::Trust)
+        );
+        let (file, row) = group(&p, &gp[0], None, &mut Table::new(&files)).expect("a row");
+        let f = &row.finding;
+        assert_eq!((file, f.status), (FileId(0), Status::Skipped));
+        assert_eq!((f.reference.as_str(), f.old.as_str()), (WRITTEN, WRITTEN));
+        assert!(!format!("{row:?}").contains(MARKER), "{row:?}");
+    }
+
+    /// D502: the `policy` debug line names a use by its site only (a use
+    /// in a followed file by `<label>:<line>`), never by its text.
+    #[tokio::test]
+    async fn guarded_debug_line_as_written() {
+        let base = MemFiles::new().run("ci.yml", EXFIL);
+        let (files, ext) = with_followed(&base, VARS);
+        let mut p = exfil(&files, ext);
+        let mut m = Model::over(&files);
+        let img = site_in(&files, ext, "evil.example.com/y:2");
+        m.use_ok("image", img.clone(), "k", vec![m.lit(&img)]);
+        p.uses.extend(m.build().uses);
+        let fake = FakeModel::new(vec![p]);
+        let mut ctx = ctx(&[], &[], false);
+        let lines: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let sink = std::sync::Arc::clone(&lines);
+        ctx.env.net.trace =
+            crate::net::Trace::to(move |l| sink.lock().unwrap().push(l.to_string()));
+        guarded(&fake, &ctx, &files, |_| {}).await;
+        let lines = lines.lock().unwrap().clone();
+        let policy: Vec<&String> = lines.iter().filter(|l| l.starts_with("policy ")).collect();
+        assert_eq!(policy.len(), 2, "{lines:?}");
+        assert!(policy[0].starts_with("policy ci.yml:2 "), "{policy:?}");
+        assert!(
+            policy[1].starts_with(&format!("policy {LABEL}:3 ")),
+            "{policy:?}"
+        );
+        for l in &lines {
+            assert!(!l.contains(MARKER) && !l.contains("/y:2"), "{l}");
+        }
+    }
+
+    /// Guard: a looked-up group holding followed text keeps BA's row (the
+    /// composed text was sent to a trusted destination).
+    #[tokio::test]
+    async fn looked_up_group_unchanged() {
+        let base = MemFiles::new().run("ci.yml", EXFIL);
+        let (files, ext) = with_followed(&base, VARS);
+        let fake = FakeModel::new(vec![exfil(&files, ext)]);
+        let trusted = ctx(&["evil.example.com"], &[], false);
+        let (p, _, gp) = guarded(&fake, &trusted, &files, |_| {}).await;
+        assert_eq!((gp[0].row.clone(), gp[0].rep), (None, Some(0)));
+        let end = EXFIL.find(WRITTEN).unwrap() + WRITTEN.len();
+        let routed = pinned(0, FileId(0), end);
+        let row = group(&p, &gp[0], Some(&routed), &mut Table::new(&files));
+        let f = row.expect("a row").1.finding;
+        assert_eq!((f.reference.as_str(), f.old.as_str()), (COMPOSED, WRITTEN));
+        assert_eq!(f.status, Status::Pinned);
     }
 }

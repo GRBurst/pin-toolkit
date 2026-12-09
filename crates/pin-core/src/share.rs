@@ -37,6 +37,29 @@ pub struct Seen {
     pub style: Option<String>,
 }
 
+/// D502 (§F.7): what a printer may show of one use; only
+/// `run::pass::guard::shown` decides it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// The printer's own text (BA's).
+    Text,
+    /// The use site's token as written: its composed text holds followed
+    /// text and its group was not looked up.
+    AsWritten(String),
+    /// `<label>:<line>` only: the use is sited in a followed file.
+    SiteOnly(String),
+}
+
+impl Shown {
+    /// The text to print: `text()` for [`Shown::Text`], else the one held.
+    pub fn or_text(self, text: impl FnOnce() -> String) -> String {
+        match self {
+            Shown::Text => text(),
+            Shown::AsWritten(s) | Shown::SiteOnly(s) => s,
+        }
+    }
+}
+
 /// The uses that read one edit site.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
