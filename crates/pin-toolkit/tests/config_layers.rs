@@ -1646,7 +1646,49 @@ async fn remote_switch_layers() {
     let no = [&show[..], &["--no-own-path-api"]].concat();
     let out = run_in(&root, &no, &[on]).await;
     assert_eq!(line(&out).as_deref(), Some("own-path-api = false  # cli"));
+    api_sources_layers(&show).await;
 }
+
+/// V1e1b.T11 (PT-C22, D481): `plugins.gitlab-ci.api-sources` layers like
+/// `own-path-api`: default off in and outside CI; global, repo, env, flag;
+/// env `false` beats a repository's `true`.
+#[cfg(feature = "gitlab-ci")]
+async fn api_sources_layers(show: &[&str]) {
+    const KEY: &str = "plugins.gitlab-ci.api-sources";
+    let line = |out: &pin_toolkit::Output| show_line(out, KEY);
+    let want = |v: &str| Some(format!("{KEY} = {v}"));
+    let root = repo("api-sources-default");
+    for vars in [&[][..], &[("CI", "true"), ("GITLAB_CI", "true")][..]] {
+        let out = run_in(&root, show, vars).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(line(&out), want("false  # default"), "{vars:?}");
+    }
+    let table = "version = 1\n[plugins.gitlab-ci]\napi-sources = true\n";
+    let xdg = global_file(&root, table);
+    let out = run_in(&root, show, &[("XDG_CONFIG_HOME", xdg.as_str())]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(line(&out), want("true  # global"));
+    let flag = [show, &["--api-sources"]].concat();
+    let out = run_in(&root, &flag, &[]).await;
+    assert_eq!(line(&out), want("true  # cli"));
+    let on = ("PIN_TOOLKIT_API_SOURCES", "true");
+    let off = ("PIN_TOOLKIT_API_SOURCES", "false");
+    let out = run_in(&root, show, &[on]).await;
+    assert_eq!(line(&out), want("true  # env"));
+    let root = repo("api-sources-repo");
+    write(&root, ".pin-toolkit.toml", table);
+    let out = run_in(&root, show, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(line(&out), want("true  # repo"));
+    let out = run_in(&root, show, &[off]).await;
+    assert_eq!(line(&out), want("false  # env"));
+    let no = [show, &["--no-api-sources"]].concat();
+    let out = run_in(&root, &no, &[on]).await;
+    assert_eq!(line(&out), want("false  # cli"));
+}
+
+#[cfg(not(feature = "gitlab-ci"))]
+async fn api_sources_layers(_: &[&str]) {}
 
 /// M-C.T25a (P §9.11, D204): a `kind = "gitlab"` binding without
 /// `token-env` loads, shows no token-env line and sends no token.

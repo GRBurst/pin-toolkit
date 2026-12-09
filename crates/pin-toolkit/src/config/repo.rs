@@ -275,6 +275,8 @@ struct GitlabCiTable {
     follow: Option<bool>,
     /// P §9.9: the Files API switch.
     api_includes: Option<bool>,
+    /// D481: the switch of `sources` URL entries.
+    api_sources: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -387,6 +389,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
     if let Some(t) = plugins.gitlab_ci {
         layer.follow = t.follow;
         layer.api_includes = t.api_includes;
+        layer.api_sources = t.api_sources;
         // Decision 17: the entry index locates a bad host, never its value.
         for (i, h) in t.gitlab_hosts.iter().flatten().enumerate() {
             value::host(&format!("plugins.gitlab-ci.gitlab-hosts[{i}]"), h).map_err(fatal)?;

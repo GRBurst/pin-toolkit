@@ -561,8 +561,8 @@ fn plugin(
         let origin = set_in(&|x| x.strict_resolution.is_some());
         out.push(&own("strict-resolution").1, strict, origin);
     }
-    // P §9.6, §9.9: the two gitlab-ci switches of this milestone (folded
-    // at the top level, shown here). Like every plugin key (`own`,
+    // P §9.6, §9.9, D481: the gitlab-ci switches `follow`, `api-includes`,
+    // `api-sources` (folded at the top level, shown here). Like every plugin key (`own`,
     // `strict-resolution`): a built plugin shows its effective value, an
     // unbuilt one only what a layer sets.
     if id == "gitlab-ci" {
@@ -574,6 +574,10 @@ fn plugin(
         let api = origin(|x| x.api_includes.is_some());
         if built.is_some() || api != Origin::Default {
             out.push(name::GITLAB_CI_API_INCLUDES, l.eff.api_includes, api);
+        }
+        let sources = origin(|x| x.api_sources.is_some());
+        if built.is_some() || sources != Origin::Default {
+            out.push(name::GITLAB_CI_API_SOURCES, l.eff.api_sources, sources);
         }
     }
     // [`name::HELM_VALUES_TAG_DIGEST`] (D142): the effective value for a
@@ -947,6 +951,7 @@ mod tests {
                 "plugins.gitlab-ci.gitlab-hosts = []",
                 "plugins.gitlab-ci.follow = true",
                 "plugins.gitlab-ci.api-includes = false",
+                "plugins.gitlab-ci.api-sources = false",
             ]
         );
         let all: Vec<&str> = text.lines().collect();
@@ -992,6 +997,7 @@ mod tests {
                 r#"plugins.gitlab-ci.gitlab-hosts = ["gitlab.example.com"]"#,
                 "plugins.gitlab-ci.follow = true",
                 "plugins.gitlab-ci.api-includes = false",
+                "plugins.gitlab-ci.api-sources = false",
             ]
         );
     }
@@ -1045,12 +1051,14 @@ mod tests {
         let mut set = plugin_layer("gitlab-ci", PluginLayer::default());
         set.follow = Some(false);
         set.api_includes = Some(true);
+        set.api_sources = Some(true);
         let l = loaded(None, None, vec![(Origin::Env, set)]);
         assert_eq!(
             under(&render(&l, "gitlab.com", false), "plugins.gitlab-ci."),
             [
                 "plugins.gitlab-ci.follow = false",
                 "plugins.gitlab-ci.api-includes = true",
+                "plugins.gitlab-ci.api-sources = true",
             ]
         );
         let l = with_plugin(
@@ -1542,6 +1550,7 @@ mod tests {
                 r#"plugins.gitlab-ci.gitlab-hosts = ["gitlab.example.com"]  # repo"#,
                 "plugins.gitlab-ci.follow = true  # default",
                 "plugins.gitlab-ci.api-includes = false  # default",
+                "plugins.gitlab-ci.api-sources = false  # default",
             ]
         );
         let none = loaded(None, None, vec![(Origin::Env, Layer::default())]);

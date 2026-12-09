@@ -48,6 +48,24 @@
           ],
           "x-pin-merge": "last"
         },
+        "api-sources": {
+          "default": false,
+          "description": "Read included files through the URL entries of [plugins.gitlab-ci.sources] (see README \"Remote reads\")",
+          "type": "boolean",
+          "x-pin-class": "leak",
+          "x-pin-env": "PIN_TOOLKIT_API_SOURCES",
+          "x-pin-flags": [
+            "--api-sources",
+            "--no-api-sources"
+          ],
+          "x-pin-layers": [
+            "global",
+            "repo",
+            "env",
+            "cli"
+          ],
+          "x-pin-merge": "last"
+        },
         "strict-resolution": {
           "description": "strict-resolution for gitlab-ci; on the same layer it beats the global key",
           "type": "boolean",

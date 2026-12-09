@@ -175,6 +175,7 @@ fn gitlab_ci_defaults() -> &'static str {
             "plugins.gitlab-ci.gitlab-hosts = []\n",
             "plugins.gitlab-ci.follow = true\n",
             "plugins.gitlab-ci.api-includes = false\n",
+            "plugins.gitlab-ci.api-sources = false\n",
         )
     } else {
         ""
@@ -695,6 +696,7 @@ async fn config_show_origin_global_repo_env_cli() {
         "plugins.gitlab-ci.gitlab-hosts = []  # default",
         "plugins.gitlab-ci.follow = true  # default",
         "plugins.gitlab-ci.api-includes = false  # default",
+        "plugins.gitlab-ci.api-sources = false  # default",
     ] {
         assert!(plugin_lines.contains(&want), "{want}\n{}", out.stdout);
     }

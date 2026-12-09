@@ -161,6 +161,8 @@ pub struct Layer {
     pub follow: Option<bool>,
     /// `plugins.gitlab-ci.api-includes` (every file layer, env, CLI; P §9.9).
     pub api_includes: Option<bool>,
+    /// `plugins.gitlab-ci.api-sources` (every file layer, env, CLI; D481).
+    pub api_sources: Option<bool>,
     /// `[plugins.gitlab-ci.sources]` (global, repository; D479): folded key
     /// → (key as written, value).
     pub sources: BTreeMap<String, (String, value::SourceValue)>,
@@ -324,6 +326,8 @@ pub struct Effective {
     pub follow: bool,
     /// `plugins.gitlab-ci.api-includes` (P §9.9): the Files API may be used.
     pub api_includes: bool,
+    /// `plugins.gitlab-ci.api-sources` (D481): `sources` URL entries are read.
+    pub api_sources: bool,
     /// `[plugins.gitlab-ci.sources]` per slot (D472; T14 folds them).
     pub sources: EffSources,
     /// `send-followed-text` (P §11.5): text of followed files may reach an
@@ -428,6 +432,7 @@ impl Effective {
             own_path_api: acc.own_path_api.unwrap_or(defaults::OWN_PATH_API),
             follow: acc.follow.unwrap_or(defaults::FOLLOW),
             api_includes: acc.api_includes.unwrap_or(defaults::API_INCLUDES),
+            api_sources: acc.api_sources.unwrap_or(defaults::API_SOURCES),
             sources: EffSources::default(),
             send_followed_text: acc
                 .send_followed_text
@@ -699,6 +704,7 @@ impl Layer {
         over(&mut self.own_path_api, &h.own_path_api);
         over(&mut self.follow, &h.follow);
         over(&mut self.api_includes, &h.api_includes);
+        over(&mut self.api_sources, &h.api_sources);
         over(&mut self.send_followed_text, &h.send_followed_text);
         over(&mut self.repo_remote_reads, &h.repo_remote_reads);
         over(&mut self.remote_allow, &h.remote_allow);
@@ -1789,6 +1795,12 @@ mod tests {
                 want: |k| k.map_or(defaults::API_INCLUDES, b).to_string(),
             },
             Field {
+                name: keys::name::GITLAB_CI_API_SOURCES,
+                set: |l, k| l.api_sources = Some(b(k)),
+                get: |e| e.api_sources.to_string(),
+                want: |k| k.map_or(defaults::API_SOURCES, b).to_string(),
+            },
+            Field {
                 name: keys::name::SEND_FOLLOWED_TEXT,
                 set: |l, k| l.send_followed_text = Some(b(k)),
                 get: |e| e.send_followed_text.to_string(),
@@ -2524,6 +2536,7 @@ mod tests {
             ("own-path-api", Last),
             ("plugins.<id>.follow", Last),
             ("plugins.gitlab-ci.api-includes", Last),
+            ("plugins.gitlab-ci.api-sources", Last),
             ("send-followed-text", Last),
             ("repo-remote-reads.mode", Last),
             ("repo-remote-reads.allow", Never),

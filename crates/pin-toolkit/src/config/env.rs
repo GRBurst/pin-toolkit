@@ -89,6 +89,8 @@ pub const OWN_PATH_API: &str = env_of(name::OWN_PATH_API);
 pub const FOLLOW: &str = env_of(name::PLUGINS_FOLLOW);
 /// `plugins.gitlab-ci.api-includes` (P §9.9): a boolean.
 pub const API_INCLUDES: &str = env_of(name::GITLAB_CI_API_INCLUDES);
+/// `plugins.gitlab-ci.api-sources` (D481): a boolean.
+pub const API_SOURCES: &str = env_of(name::GITLAB_CI_API_SOURCES);
 /// `send-followed-text` (P §11.5): a boolean.
 pub const SEND_FOLLOWED_TEXT: &str = env_of(name::SEND_FOLLOWED_TEXT);
 /// `repo-remote-reads.mode` (P §9.10): an ENV_EXCEPTIONS name.
@@ -238,6 +240,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         own_path_api: boolean(vars, OWN_PATH_API)?,
         follow: boolean(vars, FOLLOW)?,
         api_includes: boolean(vars, API_INCLUDES)?,
+        api_sources: boolean(vars, API_SOURCES)?,
         send_followed_text: boolean(vars, SEND_FOLLOWED_TEXT)?,
         repo_remote_reads: choice(vars, REPO_REMOTE_READS, GATE_VALUES)?,
         ..Layer::default()

@@ -146,6 +146,10 @@ pub struct Opts {
     pub api_includes: bool,
     #[arg(long, global = true, overrides_with = "api_includes")]
     pub no_api_includes: bool,
+    #[arg(long, global = true, overrides_with = "no_api_sources")]
+    pub api_sources: bool,
+    #[arg(long, global = true, overrides_with = "api_sources")]
+    pub no_api_sources: bool,
     #[arg(long, global = true, overrides_with = "no_send_followed_text")]
     pub send_followed_text: bool,
     #[arg(long, global = true, overrides_with = "send_followed_text")]
@@ -448,6 +452,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         own_path_api: pair(o.own_path_api, o.no_own_path_api),
         follow: pair(o.follow, o.no_follow),
         api_includes: pair(o.api_includes, o.no_api_includes),
+        api_sources: pair(o.api_sources, o.no_api_sources),
         send_followed_text: pair(o.send_followed_text, o.no_send_followed_text),
         repo_remote_reads: gate_mode(&o.repo_remote_reads)?,
         min_age_days: int_flag("--min-age-days", &o.min_age_days)?,
@@ -959,6 +964,7 @@ mod tests {
                 name::STRICT_RESOLUTION,
                 name::OWN_PATH_API,
                 name::GITLAB_CI_API_INCLUDES,
+                name::GITLAB_CI_API_SOURCES,
                 name::SEND_FOLLOWED_TEXT,
                 name::PIN_UPDATE,
                 name::PIN_UPDATE_MAJOR,
@@ -981,6 +987,7 @@ mod tests {
                     name::VARIABLES => l.variables,
                     name::PLUGINS_FOLLOW => l.follow,
                     name::GITLAB_CI_API_INCLUDES => l.api_includes,
+                    name::GITLAB_CI_API_SOURCES => l.api_sources,
                     name::SEND_FOLLOWED_TEXT => l.send_followed_text,
                     other => panic!("{other}: no layer field mapped"),
                 }

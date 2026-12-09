@@ -88,6 +88,9 @@ pub const FOLLOW: bool = true;
 /// `plugins.gitlab-ci.api-includes` (P §9.9): the Files API is off.
 pub const API_INCLUDES: bool = false;
 
+/// `plugins.gitlab-ci.api-sources` (D481): `sources` URL entries are not read.
+pub const API_SOURCES: bool = false;
+
 /// `send-followed-text` (P §11.5): off.
 pub const SEND_FOLLOWED_TEXT: bool = false;
 
@@ -215,6 +218,7 @@ mod tests {
             (name::OWN_PATH_API, Dflt::Bool(OWN_PATH_API)),
             (name::PLUGINS_FOLLOW, Dflt::Bool(FOLLOW)),
             (name::GITLAB_CI_API_INCLUDES, Dflt::Bool(API_INCLUDES)),
+            (name::GITLAB_CI_API_SOURCES, Dflt::Bool(API_SOURCES)),
             (name::SEND_FOLLOWED_TEXT, Dflt::Bool(SEND_FOLLOWED_TEXT)),
             (
                 name::REPO_REMOTE_READS_MODE,

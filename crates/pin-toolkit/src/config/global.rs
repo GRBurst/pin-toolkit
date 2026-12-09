@@ -166,6 +166,8 @@ struct GitlabCiTable {
     /// P §9.9: every file layer (`follow` is repository and env/CLI only,
     /// P §9.6: a global `follow` is an unknown field).
     api_includes: Option<bool>,
+    /// D481: every file layer, like `api-includes`.
+    api_sources: Option<bool>,
 }
 
 /// `[repo-remote-reads]` (P §9.10, global file only): `mode`, checked in
@@ -436,6 +438,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     let knob = |key: &str, v: Option<u64>| knob(key, v).map_err(fatal);
     let gitlab_ci = file.plugins.and_then(|p| p.gitlab_ci);
     let api_includes = gitlab_ci.as_ref().and_then(|t| t.api_includes);
+    let api_sources = gitlab_ci.as_ref().and_then(|t| t.api_sources);
     let plugins = gitlab_ci
         .map(|t| {
             let pl = PluginLayer {
@@ -461,6 +464,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         own_path_api: file.own_path_api,
         follow: None,
         api_includes,
+        api_sources,
         send_followed_text: file.send_followed_text,
         repo_remote_reads: repo_remote_reads(remote).map_err(fatal)?,
         remote_allow,

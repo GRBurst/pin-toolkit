@@ -215,6 +215,9 @@ pub mod name {
     /// The remote-read switch `api-includes` (its key: `plugins.gitlab-ci.api-includes`).
     pub const API_INCLUDES: &str = "api-includes";
     pub const GITLAB_CI_API_INCLUDES: &str = "plugins.gitlab-ci.api-includes";
+    /// The remote-read switch `api-sources` (its key: `plugins.gitlab-ci.api-sources`; D481).
+    pub const API_SOURCES: &str = "api-sources";
+    pub const GITLAB_CI_API_SOURCES: &str = "plugins.gitlab-ci.api-sources";
     pub const SEND_FOLLOWED_TEXT: &str = "send-followed-text";
     pub const REPO_REMOTE_READS_MODE: &str = "repo-remote-reads.mode";
     pub const REPO_REMOTE_READS_ALLOW: &str = "repo-remote-reads.allow";
@@ -646,6 +649,17 @@ pub static KEYS: &[Key] = &[
     )
     .env("PIN_TOOLKIT_API_INCLUDES")
     .flags(&["--api-includes", "--no-api-includes"])
+    .class(Class::Leak),
+    // P §9.9, §11.6 (D481): the switch of `[plugins.gitlab-ci.sources]` URL entries.
+    Key::new(
+        name::GITLAB_CI_API_SOURCES,
+        Kind::Bool,
+        Dflt::Bool(false),
+        GREC,
+        "Read included files through the URL entries of [plugins.gitlab-ci.sources] (see README \"Remote reads\")",
+    )
+    .env("PIN_TOOLKIT_API_SOURCES")
+    .flags(&["--api-sources", "--no-api-sources"])
     .class(Class::Leak),
     // P §11.5, §11.6: global only; the one text that may reach a registry
     // from a followed file.
@@ -1236,6 +1250,7 @@ mod tests {
         "plugins.<id>.ignore",
         "plugins.<id>.follow",
         "plugins.gitlab-ci.api-includes",
+        "plugins.gitlab-ci.api-sources",
         "plugins.gitlab-ci.gitlab-hosts",
         "plugins.gitlab-ci.image-paths",
         "plugins.gitlab-ci.strict-resolution",
@@ -1350,10 +1365,12 @@ mod tests {
             "PIN_TOOLKIT_FOLLOW",
             "PIN_TOOLKIT_API_INCLUDES",
             "PIN_TOOLKIT_SEND_FOLLOWED_TEXT",
+            // V1e1b.T11 (D481).
+            "PIN_TOOLKIT_API_SOURCES",
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 39);
+        assert_eq!(want.len(), 40);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 
