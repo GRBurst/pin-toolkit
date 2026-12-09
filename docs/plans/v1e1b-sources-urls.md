@@ -112,14 +112,14 @@ T1b's builder and T2's scaffold.
 
 ### Lane C — the source route in the follow phase (`.worktrees/v1e1b-c`; ∥ K; T3–T10; legs C1 T3–T6, C2 T7–T10)
 
-- [ ] V1e1b.T3: `Sources::entry` (D472; VD59, row 73). Lookup by the want's project path, parsed (`ProjectPath::parse`) and
+- [x] V1e1b.T3: `Sources::entry` (D472; VD59, row 73). Lookup by the want's project path, parsed (`ProjectPath::parse`) and
   ASCII-lowercased; the repository slot only for a want with `in_followed_file = false`, else the trusted slot (§F.2).
   RED (`follow.rs` tests): `sources_entry_repo_only_for_run_wants`, `sources_entry_case_insensitive`,
   `sources_entry_trusted_under_repo`, `sources_entry_unparseable_project_none`, property
   `sources_entry_never_repo_for_followed` (∀ subsets of {repo, trusted} entries × both flags × three spellings). Stub: `None`.
   Planted: return the repository slot for a followed want → `sources_entry_never_repo_for_followed` red. Size ≈ 25.
   files: crates/pin-core/src/follow.rs · verify: TC sources_entry && OPT0 · check: `grep -q 'fn sources_entry_never_repo_for_followed' crates/pin-core/src/follow.rs` · depends: T1b
-- [ ] V1e1b.T4: `route` (D473, D475; VD44, VD66, VD71, VD75, row 83, row 91). Order: no `Project` or no entry → `admit`
+- [x] V1e1b.T4: `route` (D473, D475; VD44, VD66, VD71, VD75, row 83, row 91). Order: no `Project` or no entry → `admit`
   (`Via::Api`); a local entry → passed over (`LOCAL_LATER` note); `!api_sources` → passed over (`SOURCES_OFF`); URL host
   outside the resolve set → `NotRead::Unreadable(entry_host_unknown)` (a warning, no fallback, VD44); host not allowed →
   passed over (`remote reads to <h> are not allowed`); prefix not covering → passed over (`… for <p>`); else
@@ -131,7 +131,7 @@ T1b's builder and T2's scaffold.
   test → `route_host_not_allowed_passed_over` red; test the include's host instead of the URL's → `route_url_admitted` red
   (URL host allowed, include host not). Size ≈ 45.
   files: crates/pin-core/src/follow.rs · verify: TC route_ && OPT0 · check: `grep -q 'fn route_note_names_config_key' crates/pin-core/src/follow.rs` · depends: T3
-- [ ] V1e1b.T5: `Followed::insert_as` (D476; VD59). The key stays the written `External` (the model's lookup, step 7's
+- [x] V1e1b.T5: `Followed::insert_as` (D476; VD59). The key stays the written `External` (the model's lookup, step 7's
   aliases); `ProjectFile.external = Some(read_as)` (the file host and project nested wants use). `insert(e, …)` =
   `insert_as(e.clone(), e, …)`. One file per address read (rev. 2 L3): a new key whose `read_as` equals an inserted file's
   `external` maps to that file (`Followed.read: BTreeMap<External, usize>`), so two written keys routed to one URL
@@ -142,14 +142,14 @@ T1b's builder and T2's scaffold.
   id). Stub: T1's. Planted: store `key` as `external` → `insert_as_keeps_key_reads_as` red; a new file per key →
   `insert_as_same_read_as_one_file` red. Size ≈ 20.
   files: crates/pin-core/src/files.rs · verify: TC insert_ && OPT0 · check: `grep -q 'fn insert_as_external_is_read_as' crates/pin-core/src/files.rs` · depends: T1
-- [ ] V1e1b.T6: The phase reads through the route (D473, D478; §F.4). `run.rs`: `Ctx::note_follow_text_once(text)` (one
+- [x] V1e1b.T6: The phase reads through the route (D473, D478; §F.4). `run.rs`: `Ctx::note_follow_text_once(text)` (one
   `verbose` note per distinct text). `run/pass/follow.rs`: admission calls `routed` (§F.4), emits its note, keeps `Via` in the
   batch; an `Ok` read is inserted with `insert_as(e, a.external() or e, …)` and its id recorded in `via: BTreeMap<FileId, Via>`.
   RED (phase tests, two wiremock servers `include` and `url`): `phase_url_read_from_url_host_only`,
   `phase_passed_over_then_api` (api-sources off, api-includes on: the note, then the include host's read),
   `phase_api_sources_alone_reads_url_only`, `phase_sources_note_once`. Stub: T1's route. Size ≈ 45.
   files: crates/pin-core/src/{run.rs,run/pass/follow.rs} · verify: TC phase_ && OPT0 · check: `grep -q 'fn phase_url_read_from_url_host_only' crates/pin-core/src/run/pass/follow.rs` · depends: T4, T5
-- [ ] V1e1b.T7: A URL read's failures (D474 rev. 2; VD76, PD71, row 91). A 404 tries the want's next alternative (D459),
+- [x] V1e1b.T7: A URL read's failures (D474 rev. 2; VD76, PD71, row 91). A 404 tries the want's next alternative (D459),
   which routes through the same entry; a **3xx** through an entry is row 91's form: the `verbose` note `sources entry <K>
   (<layer> config) is not used (project moved)` and the include goes to the next source (`admit`: its own switch and host
   test), queued like a 404's next alternative and charged a slot (D478); the redirect is never followed; any other failure
@@ -161,7 +161,7 @@ T1b's builder and T2's scaffold.
   `phase_url_403_no_fallback`. Stub: T6's (every failure `not_read`). Planted: treat the 3xx as `could not be read` →
   `phase_url_moved_passed_over` red; fall back after a 403 → `phase_url_403_no_fallback` red. Size ≈ 25.
   files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_url_ && OPT0 · check: `grep -q 'fn phase_url_moved_passed_over' crates/pin-core/src/run/pass/follow.rs` · depends: T6
-- [ ] V1e1b.T8: File host and same source (D476, D477; VD59, S47, row 73). A want of a followed file whose alternative has
+- [x] V1e1b.T8: File host and same source (D476, D477; VD59, S47, row 73). A want of a followed file whose alternative has
   its file's (host, project, ref) is read through that file's `Via` without a new lookup (§F.4 `same_source`). RED:
   `phase_nested_project_to_url_host` (S47 unit), `phase_nested_component_other_host_refused_url`,
   `phase_nested_repo_entry_not_applied` (row 73: the `evil` stub gets no request), `phase_nested_trusted_entry_applied`,
@@ -169,7 +169,7 @@ T1b's builder and T2's scaffold.
   project). Planted: no inheritance → `phase_nested_local_same_source` red; `insert` instead of `insert_as` →
   `phase_nested_project_to_url_host` red. Size ≈ 25.
   files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_nested_ && OPT0 · check: `grep -q 'fn phase_nested_local_same_source' crates/pin-core/src/run/pass/follow.rs` · depends: T7
-- [ ] V1e1b.T9: Bounds over both routes (D478; VD45, D504–D506, D567, D572). One slot set (`keys`) of ≤ 150 requests for
+- [x] V1e1b.T9: Bounds over both routes (D478; VD45, D504–D506, D567, D572). One slot set (`keys`) of ≤ 150 requests for
   both routes; the memo and the D572 charge by the admitted (normalised) address (`charged: BTreeSet<FileKey>`), inserted
   for **every** `external_ok` outcome, `Ok` or refused (rev. 2 L3, 1a's F3 class); notes deduplicated by text. RED:
   `phase_slots_shared_across_routes` (100 URL wants + 100 API wants → 150 requests, one limit warning),
@@ -180,7 +180,7 @@ T1b's builder and T2's scaffold.
   route → `phase_slots_shared_across_routes` red; charge by written key → `phase_url_memo_by_effective_address` red;
   charge only on `Ok` → `phase_url_refused_charged_once` red. Size ≈ 15.
   files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_ && OPT0 · check: `grep -q 'fn phase_slots_shared_across_routes' crates/pin-core/src/run/pass/follow.rs` · depends: T8
-- [ ] V1e1b.T10: The model's unrecorded text (D483; D513). `Inputs.api_sources`, `Loader::with_follow(follow,
+- [x] V1e1b.T10: The model's unrecorded text (D483; D513). `Inputs.api_sources`, `Loader::with_follow(follow,
   api_includes, api_sources)`, `merge.rs` l.116: `None if !(api_includes || api_sources)` → row 82's text, else `LIMIT`;
   `project.rs` passes `env.api_sources`. RED (`tests/externals.rs`): `unrecorded_with_api_sources_is_limit`,
   `unrecorded_both_off_is_not_read_off`. Stub: the field unread. Size ≈ 10.
@@ -190,7 +190,7 @@ Lane C ends with TC '' && TG ''.
 
 ### Lane K — settings, gate, toolkit (`.worktrees/v1e1b-k`; ∥ C; T11–T15; legs K1 T11–T13, K2 T14–T15)
 
-- [ ] V1e1b.T11: `api-sources` switch (D481; P §9.9, PT-C22, PD64). Mirrors `api-includes` row for row (§A.2 K list):
+- [x] V1e1b.T11: `api-sources` switch (D481; P §9.9, PT-C22, PD64). Mirrors `api-includes` row for row (§A.2 K list):
   `keys.rs` names `API_SOURCES`, `GITLAB_CI_API_SOURCES`, registry row (`GREC`, env `PIN_TOOLKIT_API_SOURCES`, flags
   `--api-sources`/`--no-api-sources`, `Class::Leak`), names/env lists; serde fields (`repo.rs`, `global.rs`), `env.rs`,
   `cli.rs` pair, `defaults.rs`, fold/`over`, `Effective.api_sources`, the switch and merge tables, `show.rs` line,
@@ -201,7 +201,7 @@ Lane C ends with TC '' && TG ''.
   repo, env, flag; env `false` beats repo `true`); `tests/cli.rs` pair. Stub: none (key absent → red). Split T11a (key,
   layers, env, CLI) / T11b (show, schemas, README, mask) if > 50 lines. Size ≈ 50.
   files: crates/pin-core/src/keys.rs, crates/pin-toolkit/src/{config/mod.rs,config/repo.rs,config/global.rs,config/env.rs,cli.rs,defaults.rs,show.rs}, crates/pin-toolkit/schemas/*.json, README.md (key table, security rows), crates/pin-toolkit/tests/{config_layers.rs,cli.rs,follow_base.rs} · verify: TT remote_switch_layers && TT follow_base && TT readme_keys && OPT0 · check: `grep -q 'PIN_TOOLKIT_API_SOURCES' crates/pin-core/src/keys.rs` · depends: T2
-- [ ] V1e1b.T12: The gate for `api-sources` (D481; P §9.10, VD71, M-R carry-over). `remote_gate.rs` `REMOTE_READ_SWITCHES`
+- [x] V1e1b.T12: The gate for `api-sources` (D481; P §9.10, VD71, M-R carry-over). `remote_gate.rs` `REMOTE_READ_SWITCHES`
   row `{ name: API_SOURCES, prompt: "read \"sources\" URL entries" }` after `api-includes` (P §9.10 l.1688, literal; rev. 2
   M2, §F.6); `terminal.rs` `prompt_text_golden` (l.243, iterates every row) gains the line `pin-toolkit:   api-sources
   read "sources" URL entries` (`{:<14}`, terminal.rs:112) after the `api-includes` line in both bodies — the one permitted
@@ -215,7 +215,7 @@ Lane C ends with TC '' && TG ''.
   "sources" URL entries`. Planted: hosts = `api_includes_hosts` → `api_sources_hosts_are_url_hosts_allowed` and
   `api_sources_gate_covers_reads` red. Size ≈ 35.
   files: crates/pin-core/src/policy/remote_gate.rs, crates/pin-toolkit/src/{gate.rs,terminal.rs}, nix/hm-module.nix · verify: TT gate && TT prompt_text_golden && TC remote_gate && NIX && OPT0 · check: `grep -q 'fn api_sources_hosts' crates/pin-toolkit/src/gate.rs` · depends: T11
-- [ ] V1e1b.T13: `[plugins.gitlab-ci.sources]` parsing (D479, D480; VD48, VD74, S27). `source_value` (§F.7): a value with
+- [x] V1e1b.T13: `[plugins.gitlab-ci.sources]` parsing (D479, D480; VD48, VD74, S27). `source_value` (§F.7): a value with
   `://` is a URL — scheme `https` only, no userinfo, query or fragment, `host[:port]` through `host_key`, path as written
   through `ProjectPath::parse`, no `.git` suffix; anything else a local path (non-empty). Keys parse as project paths; two
   keys of one file that fold to one → error. `repo.rs`: a local path is S27's config error (exact text §F.6
@@ -229,7 +229,7 @@ Lane C ends with TC '' && TG ''.
   `sources_key_invalid_path_error`, `sources_keys_fold_duplicate_error`. Stub: T2's. Planted: accept a repo local path →
   `repo_sources_local_path_is_s27_error` red; echo the value → `source_value_refusals_never_echo` red. Size ≈ 50.
   files: crates/pin-toolkit/src/config/{value.rs,repo.rs,global.rs} · verify: TT sources_ && TT source_value && OPT0 · check: `grep -q 'fn source_value_refusals_never_echo' crates/pin-toolkit/src/config/value.rs` · depends: T11
-- [ ] V1e1b.T14: Fold, `config show`, registry row (D479, D485; V §9 "merge per key", VD74). `Effective.sources`
+- [x] V1e1b.T14: Fold, `config show`, registry row (D479, D485; V §9 "merge per key", VD74). `Effective.sources`
   (`EffSources { repo, trusted }`, nearest per folded key; `slot_of(Origin)` an exhaustive match without `_`, §F.7);
   registry row `plugins.gitlab-ci.sources.<project>` (`G | R`, `Merge::Replace` per key, `Class::Leak`, **`Kind::Url`**
   reused as `HELM_ALIASES` does, `keys.rs:948–955`; rev. 2 M1: no new `Kind`, so no new arm in `readme_keys.rs:23`
@@ -240,7 +240,7 @@ Lane C ends with TC '' && TG ''.
   (`config/mod.rs` tests), `config_show_sources_lines` (`show.rs` tests); `readme_keys` (`readme_security_rows_are_the_sensitive_keys`,
   key table) red until the README rows land. Size ≈ 40.
   files: crates/pin-core/src/keys.rs, crates/pin-toolkit/src/{config/mod.rs,show.rs}, crates/pin-toolkit/schemas/*.json, README.md (key table, security rows), nix/hm-module.nix · verify: TT sources_ && TT config_show && TT readme_keys && NIX && OPT0 · check: `grep -q 'fn slot_of' crates/pin-toolkit/src/config/mod.rs` · depends: T13
-- [ ] V1e1b.T15: `ProjectEnv` from the config (D482). `project_env::build`: `api_sources: eff.api_sources` (after the gate,
+- [x] V1e1b.T15: `ProjectEnv` from the config (D482). `project_env::build`: `api_sources: eff.api_sources` (after the gate,
   whose `off` already cleared it), `sources: core_sources(&eff.sources)` (§F.7: slot, layer label, key as written and
   clipped to `TEXT_MAX`, `Source`). RED (`project_env.rs` tests): `build_sources_slots`, `build_api_sources_after_gate`,
   `build_local_path_kept_unread`, each `assert_eq!(env.sources, expected)` with `expected` built by T1b's
