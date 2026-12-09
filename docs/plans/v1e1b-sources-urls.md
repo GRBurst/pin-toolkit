@@ -470,7 +470,7 @@ fixture into its own directory, never edit it.
 
 ### Serial close
 
-- [ ] V1e1b.T34: ACCEPTANCE SWEEP. Re-plant every §E and §G.2 plant (one at a time, on a scratch branch), each red seen,
+- [x] V1e1b.T34: (done 2026-12-09, acceptance-1.md: ~45 plants all red, no gaps; T24 real plant is `in_run: true` in `Followed::push`, T32 combined plant) ACCEPTANCE SWEEP. Re-plant every §E and §G.2 plant (one at a time, on a scratch branch), each red seen,
   reverted; GATE NIX DRIFT LEGS BUILDS OPT0 SPEC0; no `build-up: V1e1b` marker; visibility greps (`pub(crate) fn route`,
   `pub(crate) fn admit`, `file_raw(` only in `run/remote.rs`); `assert_no_marker` call counts per new test file ≥ the §G.1b
   list; every §E/§G.2 box ticked; log `$RD/acceptance-1.md`.
