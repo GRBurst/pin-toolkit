@@ -28,15 +28,18 @@ pub(super) fn followed(c: &Composed) -> Option<FileId> {
 
 /// D449: whether `l`'s host is written in `c` by followed text: the
 /// composed bytes of the first `/`-segment intersect a followed leaf and
-/// the segment names the host (ASCII case-insensitive; the segment holds
-/// it, so a port or a form the location normalises counts too).
+/// the segment equals the location host (ASCII case-insensitive, port
+/// included; review L3).
 pub(super) fn host_followed(c: &Composed, l: &Location) -> bool {
     let mut spans = Vec::new();
     external_spans(&c.parts, &mut 0, &mut spans);
     let text = c.text();
     let end = text.find('/').unwrap_or(text.len());
-    let segment = text[..end].to_ascii_lowercase();
-    let names = !l.host.is_empty() && segment.contains(&l.host.to_ascii_lowercase());
+    let host = match l.port {
+        Some(p) => format!("{}:{p}", l.host),
+        None => l.host.clone(),
+    };
+    let names = !l.host.is_empty() && text[..end].eq_ignore_ascii_case(&host);
     names && spans.iter().any(|r| r.start < end && r.start < r.end)
 }
 
@@ -380,6 +383,19 @@ mod tests {
         // No followed text at all.
         let run = composed(vec![lit(0, "evil.example.com/x:1")]);
         assert!(!host_followed(&run, &evil));
+    }
+
+    /// D449 (review L3, D553): the segment equals the location host and
+    /// port; a segment that merely holds the host does not name it.
+    #[test]
+    fn host_followed_equals_not_contains() {
+        let evil = registry("evil.example.com", Some(5000));
+        let longer = composed(vec![lit(EXT, "registry.evil.example.com:5000/x:1")]);
+        assert!(!host_followed(&longer, &evil));
+        let no_port = composed(vec![lit(EXT, "evil.example.com/x:1")]);
+        assert!(!host_followed(&no_port, &evil));
+        let equal = composed(vec![lit(EXT, "Evil.Example.com:5000/x:1")]);
+        assert!(host_followed(&equal, &evil));
     }
 
     /// Row 61's text for `label` and `host`.
