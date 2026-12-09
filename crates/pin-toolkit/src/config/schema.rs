@@ -22,11 +22,12 @@ pub enum Scope {
 }
 
 impl Scope {
-    /// The registry layer of this file.
-    fn layer(self) -> Layers {
+    /// `k` may be set in this file: the repository schema describes
+    /// `.pin-toolkit.toml` in both roles, repository and group (D525).
+    fn holds(self, k: &Key) -> bool {
         match self {
-            Scope::Global => Layers::GLOBAL,
-            Scope::Repo => Layers::REPO,
+            Scope::Global => k.layers.has(Layers::GLOBAL),
+            Scope::Repo => k.layers.has(Layers::REPO) || k.layers.has(Layers::GROUP),
         }
     }
 }
@@ -48,7 +49,7 @@ fn generate(scope: Scope) -> Value {
         Scope::Repo => super::repo::schema(g),
     }
     .to_value();
-    for k in KEYS.iter().filter(|k| k.layers.has(scope.layer())) {
+    for k in KEYS.iter().filter(|k| scope.holds(k)) {
         annotate(&mut root, k);
     }
     root
@@ -268,7 +269,7 @@ mod tests {
 
     /// The registry keys `scope`'s file may set.
     fn file_keys(scope: Scope) -> impl Iterator<Item = &'static Key> {
-        KEYS.iter().filter(move |k| k.layers.has(scope.layer()))
+        KEYS.iter().filter(move |k| scope.holds(k))
     }
 
     /// Every leaf of the schema below `v` as a dotted path: `*` for an

@@ -481,8 +481,9 @@ mod gitlab {
         let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
         assert_eq!(out.code, 2, "{}", out.stderr);
         assert_eq!(rows(&out.stdout), ["b/.gitlab-ci.yml:1"]);
-        let want = "pin-toolkit: a/.pin-toolkit.toml: `trusted-registries` is a global-only key; \
-                    it is not allowed in a repository config\n";
+        let want = "pin-toolkit: a/.pin-toolkit.toml: `trusted-registries` is not allowed in a \
+                    repository config (a repository cannot mark destinations as trusted; \
+                    see README \"Trust\")\n";
         assert_eq!(out.stderr, want);
     }
 

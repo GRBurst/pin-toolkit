@@ -21,13 +21,15 @@ use crate::enable::file_glob;
 use crate::known::{KNOWN, known};
 
 /// The top-level keys only the global config may set (§7.2, M5): exit 2
-/// in a repo file. Every first segment of a registry key that is global
-/// and never repo (`global_only_is_derived` keeps segments unmixed).
+/// in a repository or group file. Every first segment of a registry key
+/// that is global and neither repo nor group (`global_only_is_derived`
+/// keeps segments unmixed).
 pub fn global_only() -> Vec<&'static str> {
     let first = |k: &Key| k.name.split('.').next().unwrap_or(k.name);
+    let file = |k: &Key| k.layers.has(Layers::REPO) || k.layers.has(Layers::GROUP);
     let mut out: Vec<&'static str> = keys::KEYS
         .iter()
-        .filter(|k| k.layers.has(Layers::GLOBAL) && !k.layers.has(Layers::REPO))
+        .filter(|k| k.layers.has(Layers::GLOBAL) && !file(k))
         .map(first)
         .collect();
     out.sort_unstable();
@@ -50,6 +52,11 @@ struct RepoFile {
     plugins: Option<PluginsTable>,
     #[serde(rename = "own-path-api")]
     own_path_api: Option<bool>,
+    /// P §11.6: group files only; [`refusal`] refuses it in a repository.
+    #[serde(rename = "trusted-registries")]
+    trusted_registries: Option<Vec<String>>,
+    #[serde(rename = "trust-gitlab-registry")]
+    trust_gitlab_registry: Option<bool>,
 }
 
 /// The structure of the repository file (`config schema --repo`, D115).
@@ -310,8 +317,48 @@ struct GithubActionsTable {
 pub const S27_LOCAL_PATH: &str = "local paths in [plugins.gitlab-ci.sources] are allowed only \
                                   in the global config or a trusted group config";
 
+/// The role of a `.pin-toolkit.toml` (D524, D525): one schema, two roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Repo,
+    Group,
+}
+
+/// D524 (P §6.3, PD65; §F.5): why a `kind` file may not hold the top-level
+/// key `key`, or `None`: allowed, or no file row has that first segment
+/// (the typed parse names the unknown field, review M3).
+fn refusal(kind: FileKind, key: &str) -> Option<String> {
+    let (f, bit) = match kind {
+        FileKind::Repo => ("repository", Layers::REPO),
+        FileKind::Group => ("group", Layers::GROUP),
+    };
+    let rows = || (keys::KEYS.iter()).filter(|k| k.name.split('.').next() == Some(key));
+    if key == "repo-remote-reads" {
+        Some(format!(
+            "`{key}` is a personal setting; it is not allowed in a {f} config (a repository cannot loosen its own gate; see README \"Remote reads\")"
+        ))
+    } else if rows().any(|k| k.layers.has(bit)) {
+        None
+    } else if rows().any(|k| k.layers.has(Layers::GROUP)) {
+        Some(format!(
+            "`{key}` is not allowed in a repository config (a repository cannot mark destinations as trusted; see README \"Trust\")"
+        ))
+    } else if global_only().contains(&key) {
+        Some(format!(
+            "`{key}` is a global-only key; it is not allowed in a {f} config"
+        ))
+    } else {
+        None
+    }
+}
+
 /// Parse the repo config `text` read from `path` (shown in messages).
 pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
+    parse_as(FileKind::Repo, path, text)
+}
+
+/// Parse `text` read from `path` as a `kind` file.
+pub fn parse_as(kind: FileKind, path: &Path, text: &str) -> Result<Layer, Fatal> {
     let p = path.display();
     let fatal = |msg: String| Fatal(format!("{p}: {msg}"));
     let table: toml::Table = toml::from_str(text).map_err(|e| fatal(toml_error(&e, text)))?;
@@ -323,12 +370,8 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
     }
     // Before any message that names a key (decision 20, review L2).
     control_free(&table).map_err(fatal)?;
-    for key in global_only() {
-        if table.contains_key(key) {
-            return Err(fatal(format!(
-                "`{key}` is a global-only key; it is not allowed in a repository config"
-            )));
-        }
+    if let Some(msg) = table.keys().find_map(|key| refusal(kind, key)) {
+        return Err(fatal(msg));
     }
     if let Some(plugins) = table.get("plugins").and_then(toml::Value::as_table) {
         for id in plugins.keys() {
@@ -338,11 +381,17 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         }
     }
     let file: RepoFile = toml::from_str(text).map_err(|e| fatal(toml_error(&e, text)))?;
+    let trusted = (file.trusted_registries.as_deref())
+        .map(|t| value::registry_prefixes(name::TRUSTED_REGISTRIES, t).map_err(fatal))
+        .transpose()?;
 
     let mut layer = Layer {
         gitignore: file.walk.and_then(|w| w.gitignore),
         strict_resolution: file.strict_resolution,
         own_path_api: file.own_path_api,
+        trusted_registries_set: trusted.is_some(),
+        trusted_registries: trusted.unwrap_or_default(),
+        trust_gitlab_registry: file.trust_gitlab_registry,
         ..Layer::default()
     };
     if let Some(p) = file.pin {
@@ -396,7 +445,10 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         layer.sources = value::sources_table(&t.sources).map_err(fatal)?;
         let local =
             (layer.sources.values()).find(|(_, v)| matches!(v, value::SourceValue::Local(_)));
-        if let Some((key, _)) = local {
+        // D593: a group file may name local paths (P §11.6).
+        if kind == FileKind::Repo
+            && let Some((key, _)) = local
+        {
             let name = value::source_name(key);
             return Err(fatal(format!("{name}: {S27_LOCAL_PATH}")));
         }
@@ -1177,15 +1229,155 @@ rules = [
         );
     }
 
+    fn group_text(text: &str) -> Result<Layer, Fatal> {
+        parse_as(FileKind::Group, Path::new(PATH), text)
+    }
+
+    const PERSONAL: &str = "is a personal setting; it is not allowed in a {f} config \
+                            (a repository cannot loosen its own gate; see README \"Remote reads\")";
+
+    /// MG.T4 (D524; P §6.3, PD65, PT-G5; §F.5): ∀ first segment a global
+    /// row holds and no group row does, a group file refuses it with its
+    /// class text; a first segment no file row holds is serde's unknown
+    /// field, never a class.
+    #[test]
+    fn group_file_refusals() {
+        use pin_core::keys::KEYS;
+        let first = |n: &'static str| n.split('.').next().unwrap_or(n);
+        let group_row =
+            |s: &str| (KEYS.iter()).any(|k| first(k.name) == s && k.layers.has(Layers::GROUP));
+        let mut segments: Vec<&str> = KEYS
+            .iter()
+            .filter(|k| k.layers.has(Layers::GLOBAL))
+            .map(|k| first(k.name))
+            .filter(|s| !group_row(s))
+            .collect();
+        segments.sort_unstable();
+        segments.dedup();
+        for s in ["hosts", "limits", "repo-remote-reads", "send-followed-text"] {
+            assert!(segments.contains(&s), "{s}: {segments:?}");
+        }
+        for s in ["trusted-groups", "group-config-in-ci", "json", "verbosity"] {
+            assert!(segments.contains(&s), "{s}: {segments:?}");
+        }
+        for s in &segments {
+            let class = match *s {
+                "repo-remote-reads" => PERSONAL.replace("{f}", "group"),
+                _ => "is a global-only key; it is not allowed in a group config".into(),
+            };
+            let text = format!("version = 1\n{s} = 0\n");
+            let got = group_text(&text).expect_err(&text).0;
+            assert_eq!(got, format!("{PATH}: `{s}` {class}"), "{text}");
+        }
+        assert_eq!(
+            group_text("version = 1\n[hosts.\"g.example\"]\nkind = \"gitlab\"\n"),
+            Err(Fatal(format!(
+                "{PATH}: `hosts` is a global-only key; it is not allowed in a group config"
+            )))
+        );
+        let got = group_text("version = 1\n[repo-remote-reads]\nmode = \"allow\"\n");
+        let want = PERSONAL.replace("{f}", "group");
+        assert_eq!(
+            got,
+            Err(Fatal(format!("{PATH}: `repo-remote-reads` {want}")))
+        );
+        // No file row: the typed parse's unknown field (review M3).
+        for s in ["release_age", "debug", "config", "state"] {
+            let text = format!("version = 1\n{s} = 1\n");
+            let got = group_text(&text).expect_err(&text).0;
+            assert!(
+                got.contains(&format!("unknown field `{s}`")),
+                "{text}: {got}"
+            );
+            assert!(!got.contains("global-only"), "{text}: {got}");
+        }
+        // Every repository key is a group key.
+        let ok = "version = 1\n[pin]\nstyle = \"off\"\nown = [\"r.example/acme\"]\n\
+                  [plugins.gitlab-ci]\nignore = []\napi-sources = true\n";
+        assert!(group_text(ok).is_ok(), "{:?}", group_text(ok));
+    }
+
+    /// MG.T4 (PT-G14, P §11.6): a group file may set the two trust keys;
+    /// its `trusted-registries` is validated like the global one and is
+    /// present when set (`[]` included, D516).
+    #[test]
+    fn group_file_trust_keys() {
+        let text =
+            "version = 1\ntrusted-registries = [\"r.example/x\"]\ntrust-gitlab-registry = true\n";
+        let l = group_text(text).expect("group trust keys");
+        let want = value::registry_prefixes(name::TRUSTED_REGISTRIES, &strings(&["r.example/x"]));
+        assert_eq!(Ok(l.trusted_registries), want);
+        assert!(l.trusted_registries_set);
+        assert_eq!(l.trust_gitlab_registry, Some(true));
+        let l = group_text("version = 1\ntrusted-registries = []\n").expect("empty list");
+        assert!(l.trusted_registries_set && l.trusted_registries.is_empty());
+        assert_eq!(l.trust_gitlab_registry, None);
+        let l = group_text("version = 1\n").expect("no keys");
+        assert!(!l.trusted_registries_set);
+        let got = group_text("version = 1\ntrusted-registries = [\"docker.io\"]\n");
+        let got = got.expect_err("a whole public registry").0;
+        assert!(
+            got.starts_with(&format!("{PATH}: trusted-registries[0] would trust")),
+            "{got}"
+        );
+    }
+
+    /// MG.T4 (D524, §F.5): a repository file refuses the trust keys with
+    /// the Trust text and `[repo-remote-reads]` with the Personal text.
+    #[test]
+    fn repo_file_trust_refusal() {
+        let trust = "is not allowed in a repository config \
+                     (a repository cannot mark destinations as trusted; see README \"Trust\")";
+        for (text, key) in [
+            (
+                "version = 1\ntrusted-registries = [\"r.example/x\"]\n",
+                "trusted-registries",
+            ),
+            (
+                "version = 1\ntrusted-registries = []\n",
+                "trusted-registries",
+            ),
+            (
+                "version = 1\ntrust-gitlab-registry = true\n",
+                "trust-gitlab-registry",
+            ),
+        ] {
+            let want = format!("{PATH}: `{key}` {trust}");
+            assert_eq!(parse_text(text), Err(Fatal(want)), "{text}");
+        }
+        let got = parse_text("version = 1\n[repo-remote-reads]\nmode = \"allow\"\n");
+        let want = PERSONAL.replace("{f}", "repository");
+        assert_eq!(
+            got,
+            Err(Fatal(format!("{PATH}: `repo-remote-reads` {want}")))
+        );
+    }
+
+    /// MG.T4 (D593; P §11.6, V1e-1b §N (3)/(4)): a group file's `sources`
+    /// local path is kept as `Local`; S27 stays the repository file's.
+    #[test]
+    fn group_file_local_source() {
+        let text =
+            "version = 1\n[plugins.gitlab-ci.sources]\n\"x/y\" = \"../../.config/glab-cli\"\n";
+        let l = group_text(text).expect("a group local path");
+        let local = SourceValue::Local("../../.config/glab-cli".into());
+        let want = BTreeMap::from([("x/y".to_string(), ("x/y".to_string(), local))]);
+        assert_eq!(l.sources, want);
+        let want = format!("{PATH}: plugins.gitlab-ci.sources.\"x/y\": {S27_LOCAL_PATH}");
+        assert_eq!(parse_text(text), Err(Fatal(want)));
+    }
+
     /// M5, L4: the global-only keys are derived from the registry; no
-    /// first segment mixes global-only keys and repository keys.
+    /// first segment mixes global-only keys and repository or group keys
+    /// (MG.T4: the two trust keys are group keys, P §11.6).
     #[test]
     fn global_only_is_derived() {
         use pin_core::keys::{KEYS, Layers};
         use std::collections::BTreeSet;
         let first = |n: &'static str| n.split('.').next().unwrap_or(n);
-        let g_only =
-            |k: &pin_core::keys::Key| k.layers.has(Layers::GLOBAL) && !k.layers.has(Layers::REPO);
+        let file =
+            |k: &pin_core::keys::Key| k.layers.has(Layers::REPO) || k.layers.has(Layers::GROUP);
+        let g_only = |k: &pin_core::keys::Key| k.layers.has(Layers::GLOBAL) && !file(k);
         let got: BTreeSet<&str> = global_only().into_iter().collect();
         assert_eq!(
             got,
@@ -1198,9 +1390,7 @@ rules = [
                 "limits",
                 "repo-remote-reads",
                 "send-followed-text",
-                "trust-gitlab-registry",
                 "trusted-groups",
-                "trusted-registries",
                 "verbosity",
                 "summary"
             ])

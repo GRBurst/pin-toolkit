@@ -1602,8 +1602,9 @@ async fn trust_gitlab_registry_layers() {
         "version = 1\ntrust-gitlab-registry = true\n",
     )
     .await;
-    let want = "pin-toolkit: .pin-toolkit.toml: `trust-gitlab-registry` is a global-only key; \
-                it is not allowed in a repository config\n";
+    let want = "pin-toolkit: .pin-toolkit.toml: `trust-gitlab-registry` is not allowed in a \
+                repository config (a repository cannot mark destinations as trusted; \
+                see README \"Trust\")\n";
     assert_eq!(got, (2, String::new(), want.to_string()));
 }
 
@@ -2326,12 +2327,13 @@ async fn repo_remote_reads_flag_redacted() {
 }
 
 /// PT-C26 (M-R.T9, guard): `[repo-remote-reads]` in the repository file
-/// is a global-only key: exit 2, the repository file named, in the
-/// repository file and in `--config F`.
+/// is a personal setting (MG.T4, D524): exit 2, the repository file
+/// named, in the repository file and in `--config F`.
 #[tokio::test]
 async fn repo_file_refuses_repo_remote_reads() {
     let text = "version = 1\n[repo-remote-reads]\nmode = \"allow\"\n";
-    let want = "`repo-remote-reads` is a global-only key; it is not allowed in a repository config";
+    let want = "`repo-remote-reads` is a personal setting; it is not allowed in a repository \
+                config (a repository cannot loosen its own gate; see README \"Remote reads\")";
     let root = scratch_repo("repo-remote-reads-refused");
     write(&root, ".pin-toolkit.toml", text);
     let out = run_in(&root, &["pin-toolkit", "config", "show"], &[]).await;
