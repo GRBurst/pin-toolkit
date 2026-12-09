@@ -93,12 +93,21 @@ pub(super) async fn phase<'a, P: Plugin>(
             dropped.note(&key.0);
         }
         if full {
-            // The last round's files, walked once more: every want counted.
-            for w in &open {
+            // The last round's files, walked once more: every want counted,
+            // unless its route reads an address already read (D577): that
+            // read is shared, as below the limit (D478; its own route per
+            // scope, D575); it takes no slot.
+            let read = |w: &Want| {
+                w.alternatives.first().is_some_and(|e| {
+                    let r = routed(env, &f, &via, w, e, false).read;
+                    r.is_ok_and(|(a, _)| keys.contains(&file_key(&a)))
+                })
+            };
+            let (shared, rest): (Vec<_>, Vec<_>) = open.into_iter().partition(read);
+            for w in &rest {
                 at_limit(&mut f, &mut limited, w, 0);
             }
-            limited.absorb(dropped);
-            break;
+            open = shared;
         }
         let mut next = Vec::new();
         // Each open want with the alternative to try and whether its
@@ -919,6 +928,29 @@ mod tests {
         assert_eq!(warnings(&diag), [limit_summary(1, &label("f150.yml"))]);
     }
 
+    /// D577 (T19e, spot check L1): past the limit, a nested want whose
+    /// route reads an address a run file already read shares that file
+    /// (D478, D575), as below the limit: `f000.yml` includes itself, the
+    /// nested include is read, and only `f150.yml` is counted, as before
+    /// D575.
+    #[tokio::test]
+    async fn phase_limit_nested_read_address_shared() {
+        let server = serve(|f| match f {
+            "f000.yml" => ok("include: f000.yml\n"),
+            _ => ok("a: 1\n"),
+        })
+        .await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(many(151));
+        let (ctx, files) = (ctx(&server, &diag), files());
+        let f = run(&fake, &ctx, &env(), &files).await;
+        assert_eq!(requested(&server).await.len(), 150);
+        let read = Some(Ok("include: f000.yml\n".to_string()));
+        assert_eq!(nested_rec(&f, &ext("f000.yml")), read);
+        assert_eq!(f.count(), 150, "one file per address read");
+        assert_eq!(warnings(&diag), [limit_summary(1, &label("f150.yml"))]);
+    }
+
     /// D546: a later alternative at the limit keeps its record, so the
     /// plugin's last tail is the limit, not the earlier alternative's 404.
     #[tokio::test]
@@ -1546,6 +1578,39 @@ mod tests {
         assert_eq!(paths(&include).await.len(), 50);
         assert_eq!(f.count(), 150);
         let limit = vec![limit_summary(50, "project:c/d:f050.yml")];
+        assert_eq!(notes_warnings(&diag), (vec![], limit));
+    }
+
+    /// D577, D575 (row 73, S1): past the limit, a nested want of the address
+    /// a run file read through a repository entry routes elsewhere (the
+    /// file host), so it shares nothing: it stays counted at the limit,
+    /// with no request and no record.
+    #[tokio::test]
+    async fn phase_limit_nested_repo_entry_read_not_shared() {
+        let include = serve(|f| match f {
+            "f000.yml" => ok("include: project:teama/shared:x.yml\n"),
+            _ => ok("i: 1\n"),
+        })
+        .await;
+        let (url, evil) = (serve(|_| ok("u: 1\n")).await, serve(|_| ok("e: 1\n")).await);
+        let diag = Arc::default();
+        let mut wants = vec![want_in("teama/shared", "x.yml", 0)];
+        wants.extend((0..150).map(|i| want_in("c/d", &format!("f{i:03}.yml"), i + 1)));
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let (ctx, files) = (ctx3(&include, &url, &evil, &diag), files());
+        let env = evil_env(crate::follow::Slot::Repo, "repository");
+        let f = run(&fake, &ctx, &env, &files).await;
+        assert_eq!(paths(&evil).await, [files_api("teama%2Fshared", "x.yml")]);
+        let asked = paths(&include).await;
+        assert_eq!(asked.len(), 149);
+        assert!(asked.iter().all(|p| p.contains("/c%2Fd/")), "{asked:?}");
+        assert!(paths(&url).await.is_empty());
+        assert_eq!(
+            rec(&f, &of("teama/shared", "x.yml")),
+            Some(Ok("e: 1\n".into()))
+        );
+        assert_eq!(nested_rec(&f, &of("teama/shared", "x.yml")), None);
+        let limit = vec![limit_summary(2, "project:c/d:f149.yml")];
         assert_eq!(notes_warnings(&diag), (vec![], limit));
     }
 

@@ -331,6 +331,18 @@ and targets.
   scope and as `TAG: nested` in the followed-file scope: the use is `app:nested`). Plant: `nested = false` in
   `merge.rs` → red (`["app:run"]`).
   files: crates/pin-gitlab-ci/tests/externals.rs · verify: TG followed_nested · check: `grep -q 'fn followed_nested_looked_up_in_followed_scope' crates/pin-gitlab-ci/tests/externals.rs` · depends: T19c
+- [x] V1e1b.T19e: Spot check (fix-a) L1 (D577). At the limit, the phase counted every want of the last walked files
+  without routing it (`if full { for w in &open { at_limit(..) } }`), so a nested want of an address a run file
+  already read (a want of its own since D575) was counted as not read: `2 include(s) not read` instead of 1, and the
+  model said `could not be read (include limit 150 reached)` for a file that was read. Now each such want is routed
+  first; one whose address read is already in `keys` goes through the read path (memoised, no slot, shared file);
+  the rest are counted as before. RED: `phase_limit_nested_read_address_shared` (`many(151)`, `f000.yml` includes
+  itself: 150 requests, the nested record is the text, 150 files, `limit_summary(1, f150)`; before: `None`). Guard:
+  `phase_limit_nested_repo_entry_read_not_shared` (the run file reads `teama/shared` through a repository entry on
+  `EVIL`, a followed file includes it at the limit: no request to the file host, no nested record,
+  `limit_summary(2, …)`). Plants: the fix reverted → the first red; `routed` ignoring the scope
+  (`route(env, e, false)`) → the guard red (`Some(Ok("e: 1"))`).
+  files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_limit && OPT0 · check: `grep -q 'fn phase_limit_nested_read_address_shared' crates/pin-core/src/run/pass/follow.rs` · depends: T19d
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2 first, then A3 ∥ A4): test-only lanes; the planted violation is each task's
 red; lane controls §G.3. Each lane owns one new test file and its fixtures, named per lane (rev. 2 L9):
@@ -596,6 +608,7 @@ file host without the plugin knowing about sources.
 | D485 | `config show` prints each effective entry `plugins.gitlab-ci.sources."<key>" = "<value>"  # <origin>`; notes, warnings, errors never print the value | VD74: "`config show` still shows the value" | hiding the value in `config show`: the user cannot see which mapping won |
 | D575 (T19a) | A written include address is a key **per scope** (`in_followed_file`: whether the repository slot applies): the follow phase decides, memoises (D572) and records a want per (address, scope), and the model looks an include up in its own scope (run file or followed file); a read still is one request, one path-budget charge and one followed file per address read (D478) | row 73, VD59, S1: a repository entry applies to the run files' wants only, so the same address written in a followed file may route elsewhere (its file host, a trusted-slot entry); keyed by the address alone, the run file's routing served the nested want (security review 1 M1, checkpoint M2) | the reviewer's scope `!in_followed_file && the repository slot has the key`: the model would need `Sources` for its lookup; a residual with a pinning test: the repository would redirect a trusted template's include, what S1 forbids |
 | D576 (T19b) | A `sources` URL whose project lies outside its host's `remote-read-paths` is passed over with `sources entry <K> (<layer> config) is not used (the URL's project is outside the host's remote-read-paths)`: no host, no path | VD74 ("never its URL"; a path can name a user) wins over row 91/VD75's `<host>`/`<project path>` for a `sources` note: host plus path is the URL without its scheme (security review 1 L1); the key and the setting still tell the user what to change | row 91's form with the written key as `<project path>`: reads as if the key's path were tested; dropping only the path: the host alone is kept in the host-not-allowed note (D475), but here the text would still have to say which project was tested |
+| D577 (T19e) | Past the 150-request limit (D504), a want of the last walked files is routed as below the limit; when its route reads an address already given a slot (`keys` by `file_key`), it shares that read (one request, one charge, one followed file, D478) and is not counted; every other want is counted at the limit as before | the stage loop already admits a read address at the limit; before D575 `decided` deduplicated such a nested want by (label, alts), so the summary count is the same as before D575 (spot check fix-a L1: `2 include(s) not read`, the model's `could not be read (include limit 150 reached)` for a file that was read). The route keeps D575: a nested want of an address a run file read through a repository entry routes elsewhere and stays counted | share by the written key across scopes: serves a repository entry's read to a followed file (S1, row 73); count every want as before: fails closed but misreports a read file |
 
 ### §D Behaviour (README "Behaviour changes (V1e-1b)")
 
