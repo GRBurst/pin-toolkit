@@ -6,6 +6,7 @@
 use crate::origin::FileId;
 use crate::plugin::ProjectEnv;
 use crate::policy::ProjectPath;
+use crate::registry_host::host_key;
 
 /// What a plugin asks to read (V §5.3; D445 adds `Refused`). Ordered by
 /// host, project, ref, file.
@@ -55,6 +56,38 @@ pub enum Scope<'a> {
 
 /// A read that passed `admit` (D443, D507): no public constructor; `host`
 /// in `host_key` form (D512).
+///
+/// `admitted_type_is_public`, the twin of the two guards below:
+/// ```
+/// fn file(a: &pin_core::follow::Admitted) -> &str {
+///     a.file()
+/// }
+/// let env = pin_core::plugin::ProjectEnv::default();
+/// let e = pin_core::follow::External::Refused(pin_core::follow::Refusal::NotFollowed);
+/// let _ = (file, env, e);
+/// ```
+/// `admitted_has_no_public_constructor`:
+/// ```compile_fail,E0451
+/// fn file(a: &pin_core::follow::Admitted) -> &str {
+///     a.file()
+/// }
+/// let a = pin_core::follow::Admitted {
+///     host: String::new(),
+///     project: pin_core::policy::ProjectPath::parse("a/b").unwrap(),
+///     git_ref: None,
+///     file: String::new(),
+/// };
+/// let _ = file(&a);
+/// ```
+/// `admit_is_crate_private`:
+/// ```compile_fail,E0603
+/// fn file(a: &pin_core::follow::Admitted) -> &str {
+///     a.file()
+/// }
+/// let env = pin_core::plugin::ProjectEnv::default();
+/// let e = pin_core::follow::External::Refused(pin_core::follow::Refusal::NotFollowed);
+/// let _ = pin_core::follow::admit(&env, &e).map(|a| file(&a).len());
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Admitted {
     host: String,
@@ -93,9 +126,47 @@ pub enum NotRead {
 }
 
 /// Admission (§F.3, D444): the only way to an [`Admitted`].
-#[allow(dead_code)] // build-up: V1e1a.T8
-pub(crate) fn admit(_env: &ProjectEnv, _e: &External) -> Result<Admitted, NotRead> {
-    Err(NotRead::Note("internal: not admitted".into()))
+/// Order (D444): `NotFollowed`, the switch, the plugin's own refusal, the
+/// resolve set, the allowed host, the parsed path (VD75), the path prefix.
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1a.T12
+pub(crate) fn admit(env: &ProjectEnv, e: &External) -> Result<Admitted, NotRead> {
+    let (host, project, git_ref, file) = match e {
+        External::Refused(Refusal::NotFollowed) => return Err(NotRead::NotFollowed),
+        _ if !env.api_includes => return Err(NotRead::Note(NOT_READ_OFF.into())),
+        External::Refused(Refusal::Unreadable(w)) => return Err(NotRead::Unreadable(w.clone())),
+        External::Project {
+            host,
+            project,
+            git_ref,
+            file,
+        } => (host, project, git_ref, file),
+    };
+    let Some(key) = host_key(host).filter(|k| in_resolve_set(env, k)) else {
+        return Err(NotRead::Unreadable(unknown_host(host)));
+    };
+    if !env.remote_reads.host_allowed(&key) {
+        return Err(NotRead::Note(not_allowed(&key)));
+    }
+    let Some(p) = ProjectPath::parse(project) else {
+        return Err(NotRead::Note(INVALID_PATH.into()));
+    };
+    if !env.remote_reads.allows(&key, &p) {
+        return Err(NotRead::Note(not_allowed_for(&key, &p)));
+    }
+    Ok(Admitted {
+        host: key,
+        project: p,
+        git_ref: git_ref.clone(),
+        file: file.clone(),
+    })
+}
+
+/// `key` (a `host_key` form) is the primary or in `gitlab_hosts` (D99,
+/// D512).
+fn in_resolve_set(env: &ProjectEnv, key: &str) -> bool {
+    std::iter::once(&env.gitlab_primary)
+        .chain(&env.gitlab_hosts)
+        .any(|h| host_key(h).as_deref() == Some(key))
 }
 
 // The texts (§F.6). A tail goes inside `is not read (…)` or
@@ -146,6 +217,12 @@ pub fn not_allowed_for(h: &str, p: &ProjectPath) -> String {
     )
 }
 
+/// Row 43b: an include host outside the resolve set; C3's `<why>`
+/// (`pin-gitlab-ci` `component_gate`).
+pub fn unknown_host(h: &str) -> String {
+    format!("host not enabled: {h}")
+}
+
 /// D504: the one warning at the include limit.
 pub fn limit_summary(n: usize, first: &str) -> String {
     format!("{LIMIT}: {n} include(s) not read, first {first}")
@@ -164,7 +241,7 @@ pub fn catalog_version(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::RemoteReads;
+    use crate::policy::{PathPrefix, RemoteReads};
 
     fn project(host: &str, project: &str, git_ref: Option<&str>, file: &str) -> External {
         External::Project {
@@ -173,6 +250,155 @@ mod tests {
             git_ref: git_ref.map(Into::into),
             file: file.into(),
         }
+    }
+
+    const PRIMARY: &str = "gitlab.example.com";
+
+    /// Switch on; primary `gitlab.example.com` allowed for any path.
+    fn env() -> ProjectEnv {
+        let mut env = ProjectEnv {
+            gitlab_primary: PRIMARY.into(),
+            api_includes: true,
+            ..ProjectEnv::default()
+        };
+        env.remote_reads.hosts.insert(PRIMARY.into(), None);
+        env
+    }
+
+    fn with_paths(paths: &[&str]) -> ProjectEnv {
+        let mut env = env();
+        let ps = paths
+            .iter()
+            .map(|s| PathPrefix::parse(s).expect("prefix"))
+            .collect();
+        env.remote_reads.hosts.insert(PRIMARY.into(), Some(ps));
+        env
+    }
+
+    fn on(host: &str, path: &str) -> External {
+        project(host, path, Some("v1"), "ci/a.yml")
+    }
+
+    #[test]
+    fn admit_not_followed_whatever_switch() {
+        let e = External::Refused(Refusal::NotFollowed);
+        assert_eq!(admit(&env(), &e), Err(NotRead::NotFollowed));
+        let off = ProjectEnv {
+            api_includes: false,
+            ..env()
+        };
+        assert_eq!(admit(&off, &e), Err(NotRead::NotFollowed));
+    }
+
+    #[test]
+    fn admit_switch_first() {
+        let off = ProjectEnv {
+            api_includes: false,
+            remote_reads: RemoteReads::default(),
+            ..env()
+        };
+        let note = Err(NotRead::Note(NOT_READ_OFF.into()));
+        assert_eq!(admit(&off, &on(PRIMARY, "acme/app")), note);
+        assert_eq!(admit(&off, &on("evil.example", "acme/app")), note);
+        assert_eq!(admit(&off, &on(PRIMARY, "acme/../x")), note);
+    }
+
+    #[test]
+    fn admit_refused_after_switch() {
+        let e = External::Refused(Refusal::Unreadable("why".into()));
+        let off = ProjectEnv {
+            api_includes: false,
+            ..env()
+        };
+        assert_eq!(admit(&off, &e), Err(NotRead::Note(NOT_READ_OFF.into())));
+        assert_eq!(admit(&env(), &e), Err(NotRead::Unreadable("why".into())));
+    }
+
+    #[test]
+    fn admit_unknown_host() {
+        let mut env = env();
+        env.remote_reads.hosts.insert("evil.example".into(), None);
+        env.remote_reads.hosts.insert("other.example".into(), None);
+        env.gitlab_hosts = vec!["Other.example".into()];
+        assert_eq!(
+            admit(&env, &on("evil.example", "acme/app")),
+            Err(NotRead::Unreadable(unknown_host("evil.example")))
+        );
+        assert_eq!(
+            unknown_host("evil.example"),
+            "host not enabled: evil.example"
+        );
+        let a = admit(&env, &on("other.example", "acme/app")).expect("in gitlab_hosts");
+        assert_eq!(a.host(), "other.example");
+    }
+
+    #[test]
+    fn admit_host_not_allowed() {
+        let env = ProjectEnv {
+            remote_reads: RemoteReads::default(),
+            ..env()
+        };
+        assert_eq!(
+            admit(&env, &on(PRIMARY, "acme/app")),
+            Err(NotRead::Note(not_allowed(PRIMARY)))
+        );
+    }
+
+    #[test]
+    fn admit_invalid_paths() {
+        for p in [
+            "acme/../evil/x",
+            "acme/./x",
+            "acme//x",
+            "acme/%2Fevil",
+            "acme/%2E%2E/evil/x",
+            "acme",
+        ] {
+            assert_eq!(
+                admit(&env(), &on(PRIMARY, p)),
+                Err(NotRead::Note(INVALID_PATH.into())),
+                "{p}"
+            );
+        }
+    }
+
+    #[test]
+    fn admit_prefix_segment_bounded() {
+        let env = with_paths(&["acme"]);
+        let evil = ProjectPath::parse("acme-evil/x").expect("valid");
+        assert_eq!(
+            admit(&env, &on(PRIMARY, "acme-evil/x")),
+            Err(NotRead::Note(not_allowed_for(PRIMARY, &evil)))
+        );
+        assert!(admit(&env, &on(PRIMARY, "acme/app")).is_ok());
+        assert!(admit(&with_paths(&["ACME/"]), &on(PRIMARY, "acme/app")).is_ok());
+    }
+
+    #[test]
+    fn admit_carries_parsed_path() {
+        let a = admit(&with_paths(&["acme/"]), &on(PRIMARY, "Acme/App")).expect("admitted");
+        assert_eq!(a.project().as_str(), "Acme/App");
+        assert_eq!(a.project(), &ProjectPath::parse("Acme/App").expect("valid"));
+        assert_eq!(a.git_ref(), Some("v1"));
+        assert_eq!(a.file(), "ci/a.yml");
+        let head = admit(&env(), &project(PRIMARY, "a/b", None, "x.yml")).expect("admitted");
+        assert_eq!(head.git_ref(), None);
+    }
+
+    #[test]
+    fn admit_host_key_form() {
+        let a = admit(&env(), &on("GitLab.Example.com:443", "acme/app")).expect("admitted");
+        assert_eq!(a.host(), PRIMARY);
+        let env = ProjectEnv {
+            gitlab_primary: "GitLab.Example.com:443".into(),
+            ..env()
+        };
+        assert_eq!(
+            admit(&env, &on(PRIMARY, "acme/app"))
+                .expect("admitted")
+                .host(),
+            PRIMARY
+        );
     }
 
     #[test]
