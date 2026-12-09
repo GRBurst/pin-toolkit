@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use crate::edit::Splice;
-use crate::follow::{External, Scope, Want};
+use crate::follow::{External, OTHER_HOST, Refusal, Scope, Want};
 use crate::origin::{
     Composed, DefId, Definition, Exceeded, Failed, FileId, Part, Plan, Project, Site, TextEdit, Use,
 };
@@ -194,7 +194,10 @@ impl FakeModel {
 }
 
 /// The wants of followed file `id`: one per `include: <file>` line, for
-/// `<file>` of the same project on the same host, at `HEAD`.
+/// `<file>` of the same project on the same host, at `HEAD`;
+/// `include: project:<project>:<file>` names another project on the same
+/// host; `include: component:<host>/<path>` stands for a component on
+/// another host, refused as the file-host rule does (VD59, S47).
 fn nested(files: &dyn ProjectFiles, id: FileId) -> Vec<Want> {
     let Some(f) = files.file(id) else {
         return vec![];
@@ -206,14 +209,25 @@ fn nested(files: &dyn ProjectFiles, id: FileId) -> Vec<Want> {
     let mut out = Vec::new();
     for line in text.split_inclusive('\n') {
         if let Some(file) = line.trim_end().strip_prefix("include: ") {
+            let at_host = |project: &str, file: &str| External::Project {
+                host: host.clone(),
+                project: project.into(),
+                git_ref: None,
+                file: file.into(),
+            };
+            let (label, alternative) = if let Some(c) = file.strip_prefix("component:") {
+                let other = External::Refused(Refusal::Unreadable(OTHER_HOST.into()));
+                (format!("component:{c}"), other)
+            } else if let Some((p, file)) =
+                (file.strip_prefix("project:")).and_then(|r| r.split_once(':'))
+            {
+                (format!("project:{p}:{file}"), at_host(p, file))
+            } else {
+                (format!("project:{project}:{file}"), at_host(project, file))
+            };
             out.push(Want {
-                label: format!("project:{project}:{file}"),
-                alternatives: vec![External::Project {
-                    host: host.clone(),
-                    project: project.clone(),
-                    git_ref: None,
-                    file: file.into(),
-                }],
+                label,
+                alternatives: vec![alternative],
                 in_followed_file: true,
                 pos: (id, at),
             });

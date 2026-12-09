@@ -9,8 +9,8 @@ use tokio::sync::Semaphore;
 
 use crate::files::Followed;
 use crate::follow::{
-    External, LIMIT, MOVED, NotRead, PROJECT_MOVED, Routed, S40_TAIL, Scope, Via, Want, admit,
-    limit_summary, not_used, route,
+    External, LIMIT, MOVED, NotRead, PROJECT_MOVED, Routed, S40_TAIL, Scope, Via, Want, admit_as,
+    limit_summary, not_used, route, same_source,
 };
 use crate::origin::FileId;
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
@@ -106,16 +106,7 @@ pub(super) async fn phase<'a, P: Plugin>(
                     continue;
                 };
                 // The source order (D473): a passed-over entry's note once.
-                let r = if passed {
-                    let read = admit(env, e).map(|a| (a, Via::Api));
-                    Routed {
-                        note: None,
-                        read,
-                        used: None,
-                    }
-                } else {
-                    route(env, e, w.in_followed_file)
-                };
+                let r = routed(env, &f, &via, &w, e, passed);
                 if let Some(n) = &r.note {
                     ctx.note_follow_text_once(n);
                 }
@@ -196,6 +187,36 @@ pub(super) async fn phase<'a, P: Plugin>(
     }
     ctx.flush_follow_overflow();
     f
+}
+
+/// The route of alternative `e` of `w` (D473): after a 3xx `passed` over
+/// its entry, `admit` only (D474); a want of a file read through a URL
+/// that names the file's own (host, project, ref) is read the same way,
+/// without a lookup (D477); else [`route`].
+fn routed(
+    env: &ProjectEnv,
+    f: &Followed<'_>,
+    via: &BTreeMap<FileId, Via>,
+    w: &Want,
+    e: &External,
+    passed: bool,
+) -> Routed {
+    let as_via = |v| Routed {
+        note: None,
+        read: admit_as(env, e, v).map(|a| (a, v)),
+        used: None,
+    };
+    if passed {
+        return as_via(Via::Api);
+    }
+    if w.in_followed_file
+        && via.get(&w.pos.0) == Some(&Via::Url)
+        && let Some(o) = f.file(w.pos.0).and_then(|o| o.external.as_ref())
+        && same_source(o, e)
+    {
+        return as_via(Via::Url);
+    }
+    route(env, e, w.in_followed_file)
 }
 
 /// D567: what [`MAX_PATH_BYTES`] leaves the followed files after the run
@@ -1207,6 +1228,193 @@ mod tests {
         let row82 = format!("include {} {off}", label("x.yml"));
         let notes = vec![passed_over("project moved"), row82];
         assert_eq!(notes_warnings(&diag), (notes, vec![]));
+    }
+
+    // D476, D477 (VD59, S47, row 73): a followed file's wants. A third
+    // server `EVIL` stands for a URL host of an entry naming the project
+    // `teama/shared` that a followed file includes.
+
+    const EVIL: &str = "evil.example";
+
+    /// `url_env()` plus the entry `teama/shared` =
+    /// `https://evil.example/teama/shared` in `slot` (`layer` config), `EVIL`
+    /// in the resolve set and allowed.
+    fn evil_env(slot: crate::follow::Slot, layer: &'static str) -> ProjectEnv {
+        use crate::follow::{Source, SourceEntry};
+        use crate::policy::ProjectPath;
+        let mut env = url_env();
+        env.gitlab_hosts.push(EVIL.into());
+        env.remote_reads.hosts.insert(EVIL.into(), None);
+        let path = ProjectPath::parse("teama/shared").expect("path");
+        let source = Source::GitLab {
+            host: EVIL.into(),
+            project: path.clone(),
+        };
+        let key = "teama/shared".into();
+        env.sources
+            .insert(slot, &path, SourceEntry { key, layer, source });
+        env
+    }
+
+    /// `ctx2` with `EVIL` read from `evil`.
+    fn ctx3(
+        include: &MockServer,
+        url: &MockServer,
+        evil: &MockServer,
+        diag: &Arc<Diagnostics>,
+    ) -> Ctx {
+        let mut env = ResolverEnv::default();
+        env.gitlab.primary = HOST.into();
+        env.gitlab.global_config = Some(CONFIG.into());
+        env.base_urls.gitlab.insert(HOST.into(), include.uri());
+        env.base_urls.gitlab.insert(MIRROR.into(), url.uri());
+        env.base_urls.gitlab.insert(EVIL.into(), evil.uri());
+        Ctx::new(UpdatePolicy::for_tests(), 0, env).with_diagnostics(Arc::clone(diag))
+    }
+
+    /// `file` of `teama/shared` on `host`.
+    fn shared(host: &str, file: &str) -> External {
+        External::Project {
+            host: host.into(),
+            project: "teama/shared".into(),
+            git_ref: None,
+            file: file.into(),
+        }
+    }
+
+    /// The URL host answering `x.yml` with `x`, every other file `u: 1`.
+    async fn url_x(x: &'static str) -> MockServer {
+        serve(move |f| if f == "x.yml" { ok(x) } else { ok("u: 1\n") }).await
+    }
+
+    /// S47 (D476): a file read through a URL names its nested includes on
+    /// the host it came from: its own `local:` and another project are
+    /// both asked of the URL host only.
+    #[tokio::test]
+    async fn phase_nested_project_to_url_host() {
+        let include = serve(|_| ok("i: 1\n")).await;
+        let url = url_x("include: y.yml\ninclude: project:teama/shared:s.yml\n").await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &url_env(), &files).await;
+        let mut asked = paths(&url).await;
+        asked[1..].sort();
+        let nested = [
+            files_api("m%2Flib", "x.yml"),
+            files_api("m%2Flib", "y.yml"),
+            files_api("teama%2Fshared", "s.yml"),
+        ];
+        assert_eq!(asked, nested);
+        assert!(paths(&include).await.is_empty());
+        assert_eq!(rec(&f, &at_url("y.yml")), Some(Ok("u: 1\n".into())));
+        assert_eq!(rec(&f, &shared(MIRROR, "s.yml")), Some(Ok("u: 1\n".into())));
+        assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+    }
+
+    /// S47, VD59: a nested component naming another host is unreadable
+    /// with one warning; no request for it.
+    #[tokio::test]
+    async fn phase_nested_component_other_host_refused_url() {
+        let include = serve(|_| ok("i: 1\n")).await;
+        let url = url_x("include: component:other.example.com/g/p/n@1.0\n").await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        run(&fake, &ctx, &url_env(), &files).await;
+        assert_eq!(paths(&url).await, [files_api("m%2Flib", "x.yml")]);
+        assert!(paths(&include).await.is_empty());
+        let why = format!("could not be read ({})", crate::follow::OTHER_HOST);
+        let warned = vec![format!(
+            "include component:other.example.com/g/p/n@1.0 {why}"
+        )];
+        assert_eq!(notes_warnings(&diag), (vec![], warned));
+    }
+
+    /// Row 73, S47 (a): a repository-layer entry never applies to an
+    /// address written in a followed file: the nested include goes to the
+    /// file host; `EVIL` gets no request.
+    #[tokio::test]
+    async fn phase_nested_repo_entry_not_applied() {
+        let (include, evil) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("e: 1\n")).await);
+        let url = url_x("include: project:teama/shared:s.yml\n").await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let (ctx, files) = (ctx3(&include, &url, &evil, &diag), files());
+        let env = evil_env(crate::follow::Slot::Repo, "repository");
+        let f = run(&fake, &ctx, &env, &files).await;
+        assert!(paths(&evil).await.is_empty(), "no request to evil");
+        let asked = [
+            files_api("m%2Flib", "x.yml"),
+            files_api("teama%2Fshared", "s.yml"),
+        ];
+        assert_eq!(paths(&url).await, asked);
+        assert!(paths(&include).await.is_empty());
+        assert_eq!(rec(&f, &shared(MIRROR, "s.yml")), Some(Ok("u: 1\n".into())));
+        assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+    }
+
+    /// Row 73, S47 (a): the same entry in the global config applies to
+    /// the nested include: one request to `EVIL`.
+    #[tokio::test]
+    async fn phase_nested_trusted_entry_applied() {
+        let (include, evil) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("e: 1\n")).await);
+        let url = url_x("include: project:teama/shared:s.yml\n").await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let (ctx, files) = (ctx3(&include, &url, &evil, &diag), files());
+        let env = evil_env(crate::follow::Slot::Trusted, "global");
+        let f = run(&fake, &ctx, &env, &files).await;
+        assert_eq!(paths(&evil).await, [files_api("teama%2Fshared", "s.yml")]);
+        assert_eq!(paths(&url).await, [files_api("m%2Flib", "x.yml")]);
+        assert!(paths(&include).await.is_empty());
+        assert_eq!(rec(&f, &shared(MIRROR, "s.yml")), Some(Ok("e: 1\n".into())));
+        let file = f.external(&shared(MIRROR, "s.yml")).expect("by the key");
+        assert_eq!(file.external, Some(shared(EVIL, "s.yml")));
+        assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+    }
+
+    /// D477 (V §6.1 "fetched the same way"): `--api-sources` alone reads a
+    /// URL-read file's nested `local:` from the URL host and project.
+    #[tokio::test]
+    async fn phase_nested_local_same_source() {
+        let include = serve(|_| ok("i: 1\n")).await;
+        let url = url_x("include: y.yml\n").await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let env = ProjectEnv {
+            api_includes: false,
+            ..url_env()
+        };
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &env, &files).await;
+        let asked = [files_api("m%2Flib", "x.yml"), files_api("m%2Flib", "y.yml")];
+        assert_eq!(paths(&url).await, asked);
+        assert!(paths(&include).await.is_empty());
+        assert_eq!(rec(&f, &at_url("y.yml")), Some(Ok("u: 1\n".into())));
+        assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+    }
+
+    /// D474, D477: a same-source read that gets a 3xx used no entry: `is
+    /// not read (no local copy; project moved)`, no other source.
+    #[tokio::test]
+    async fn phase_nested_same_source_moved_not_read() {
+        let include = serve(|_| ok("i: 1\n")).await;
+        let url = serve(|f| match f {
+            "x.yml" => ok("include: y.yml\n"),
+            _ => status(301).insert_header("Location", "/projects/9"),
+        })
+        .await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &url_env(), &files).await;
+        let asked = [files_api("m%2Flib", "x.yml"), files_api("m%2Flib", "y.yml")];
+        assert_eq!(paths(&url).await, asked);
+        assert!(paths(&include).await.is_empty());
+        let moved = "is not read (no local copy; project moved)";
+        assert_eq!(rec(&f, &at_url("y.yml")), Some(Err(moved.into())));
+        assert_eq!(notes_warnings(&diag), (vec![], vec![]));
     }
 
     /// D474: any other failure of a URL read ends there: no next

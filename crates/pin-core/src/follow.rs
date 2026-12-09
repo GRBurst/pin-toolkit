@@ -239,9 +239,47 @@ pub enum NotRead {
 /// Order (D444): `NotFollowed`, the switch, the plugin's own refusal, the
 /// resolve set, the allowed host, the parsed path (VD75), the path prefix.
 pub(crate) fn admit(env: &ProjectEnv, e: &External) -> Result<Admitted, NotRead> {
+    admit_on(env, e, env.api_includes, NOT_READ_OFF)
+}
+
+/// `admit` with the switch of `via` (`Url`: `api_sources`, `SOURCES_OFF`),
+/// for a same-source read (D477).
+pub(crate) fn admit_as(env: &ProjectEnv, e: &External, via: Via) -> Result<Admitted, NotRead> {
+    match via {
+        Via::Api => admit(env, e),
+        Via::Url => admit_on(env, e, env.api_sources, SOURCES_OFF),
+    }
+}
+
+/// D477: `e` names the (host, project, ref) of `file`, the address a
+/// followed file was read from.
+pub(crate) fn same_source(file: &External, e: &External) -> bool {
+    let (
+        External::Project {
+            host: h1,
+            project: p1,
+            git_ref: r1,
+            ..
+        },
+        External::Project {
+            host: h2,
+            project: p2,
+            git_ref: r2,
+            ..
+        },
+    ) = (file, e)
+    else {
+        return false;
+    };
+    let host = host_key(h1).is_some_and(|k| host_key(h2) == Some(k));
+    host && p1.eq_ignore_ascii_case(p2) && r1 == r2
+}
+
+/// `admit` with the switch `on` (else the note `off`).
+fn admit_on(env: &ProjectEnv, e: &External, on: bool, off: &str) -> Result<Admitted, NotRead> {
     let (host, project, git_ref, file) = match e {
         External::Refused(Refusal::NotFollowed) => return Err(NotRead::NotFollowed),
-        _ if !env.api_includes => return Err(NotRead::Note(NOT_READ_OFF.into())),
+        _ if !on => return Err(NotRead::Note(off.into())),
         External::Refused(Refusal::Unreadable(w)) => return Err(NotRead::Unreadable(w.clone())),
         External::Project {
             host,
@@ -856,6 +894,47 @@ mod tests {
                 assert_eq!(r.used, None);
             }
         }
+    }
+
+    /// D477: same source = the host (`host_key`), the project (ASCII
+    /// case-insensitive) and the ref; never a refused want.
+    #[test]
+    fn same_source_host_project_ref() {
+        let at = |host: &str, project: &str, git_ref: Option<&str>| External::Project {
+            host: host.into(),
+            project: project.into(),
+            git_ref: git_ref.map(Into::into),
+            file: "x.yml".into(),
+        };
+        let o = at(MIRROR, "m/lib", Some("v1"));
+        assert!(same_source(
+            &o,
+            &at("Mirror.Example:443", "M/Lib", Some("v1"))
+        ));
+        assert!(!same_source(&o, &at(PRIMARY, "m/lib", Some("v1"))));
+        assert!(!same_source(&o, &at(MIRROR, "m/other", Some("v1"))));
+        assert!(!same_source(&o, &at(MIRROR, "m/lib", None)));
+        let refused = External::Refused(Refusal::NotFollowed);
+        assert!(!same_source(&o, &refused));
+        assert!(!same_source(&refused, &refused));
+    }
+
+    /// D477: `admit_as(Url)` takes `api-sources` as its switch, `Api` is
+    /// `admit`.
+    #[test]
+    fn admit_as_switch_of_via() {
+        let w = on(PRIMARY, "a/b");
+        let mut env = ProjectEnv {
+            api_includes: false,
+            api_sources: true,
+            ..env()
+        };
+        assert!(admit_as(&env, &w, Via::Url).is_ok());
+        assert_eq!(admit_as(&env, &w, Via::Api), admit(&env, &w));
+        (env.api_includes, env.api_sources) = (true, false);
+        let off = Err(NotRead::Note(SOURCES_OFF.into()));
+        assert_eq!(admit_as(&env, &w, Via::Url), off);
+        assert!(admit_as(&env, &w, Via::Api).is_ok());
     }
 
     /// D473, D476: the URL's host (`host_key`) and project, the want's ref
