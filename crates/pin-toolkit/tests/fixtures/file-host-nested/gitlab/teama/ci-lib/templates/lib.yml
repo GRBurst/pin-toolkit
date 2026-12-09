@@ -1,0 +1,6 @@
+include:
+  - project: teama/shared
+    file: shared.yml
+  - component: other.example.com/g/p/n@1.0
+variables:
+  UNUSED: "glpat-secret::never-sent"

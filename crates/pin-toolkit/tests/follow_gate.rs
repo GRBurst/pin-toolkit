@@ -405,6 +405,7 @@ async fn s68_repo_only_switch_gated() {
     }
     // allow (default)
     let r = run(&s, o(&["-v"])).await;
+    assert_no_marker(&r.run);
     let applied = format!(
         "pin-toolkit: note: {}",
         gate_line("applied (repo-remote-reads = allow)")
@@ -494,6 +495,7 @@ async fn s68_loose_project_prompt() {
         ..Opts::default()
     };
     let r = run(&s, o(Some(&term))).await;
+    assert_no_marker(&r.run);
     let root = std::fs::canonicalize(s.app()).unwrap();
     let shown = format!("({}, no origin)", root.display());
     assert!(term.transcript().contains(&shown), "{}", term.transcript());
@@ -544,6 +546,7 @@ async fn s68_origin_outside_identity() {
         },
     )
     .await;
+    assert_no_marker(&r.run);
     assert!(
         term.transcript().contains("turns on remote reads"),
         "{}",
@@ -687,6 +690,7 @@ async fn notes_only_verbose(s: &Scene, reason: &str) {
 async fn s69_a_host_not_allowed() {
     let s = s69_scene("s69a", "");
     let r = s69(&s, &["-v", "--check"]).await;
+    assert_no_marker(&r.run);
     assert_eq!(r.files_api("gitlab.example.com"), [LIB_READ]);
     assert_eq!(r.files_api("gitlab.com"), Vec::<String>::new());
     assert_eq!(r.at("gitlab.com"), [GO_TAG]);
@@ -710,6 +714,7 @@ async fn s69_a_host_not_allowed() {
 async fn s69_b_hosts_entry_allows() {
     let s = s69_scene("s69b", COM_ON);
     let r = s69(&s, &["-v", "--check"]).await;
+    assert_no_marker(&r.run);
     assert_eq!(r.files_api("gitlab.example.com"), [LIB_READ]);
     assert_eq!(r.files_api("gitlab.com"), [GO_READ]);
     assert_eq!(r.tokens("gitlab.com"), [None]);
@@ -737,6 +742,7 @@ async fn s69_b_hosts_entry_allows() {
 async fn s69b_component_pin_with_read() {
     let s = s69_scene("s69b-pin", COM_ON);
     let r = s69(&s, &["-v", "--check"]).await;
+    assert_no_marker(&r.run);
     assert_eq!(r.files_api("gitlab.com"), [GO_READ]);
     assert!(
         r.stdout().starts_with(&component_pinned(4)),
@@ -775,6 +781,7 @@ async fn s69b_component_pin_minimal() {
         ..Opts::default()
     };
     let r = run(&s, o).await;
+    assert_no_marker(&r.run);
     assert_eq!(r.files_api("gitlab.example.com").len(), 1, "{:?}", r.seen);
     let sha = hex40("acme/go@v1.0");
     let digest = manifest_digest(b"docker.io/v2/library/golang/manifests/1");
@@ -794,6 +801,7 @@ async fn s69b_component_pin_minimal() {
 async fn s69_c_primary_refused() {
     let s = s69_scene("s69c", PRIMARY_OFF);
     let r = s69(&s, &["-v", "--check"]).await;
+    assert_no_marker(&r.run);
     let all_reads: Vec<_> = r
         .seen
         .iter()
@@ -827,6 +835,7 @@ async fn resolution_hosts_allowed() {
             let name = format!("rha-{}-{}", com.len(), primary.len());
             let s = s69_scene(&name, &format!("{com}{primary}"));
             let r = s69(&s, &["--check"]).await;
+            assert_no_marker(&r.run);
             assert!(r.run.out.code <= 1, "{case}: {}", r.stderr());
             let mut read: Vec<&str> = Vec::new();
             for host in GITLAB_HOSTS {
@@ -967,6 +976,7 @@ fn assert_shared_refused(r: &Ran, what: &str) {
 async fn s70_a_e_shared_primary_refused() {
     let s = s70_scene("s70a", "gitlab.com", &[], Some(ALLOW));
     let r = s70(&s, &["-v", "--check"], &[]).await;
+    assert_no_marker(&r.run);
     assert_shared_refused(&r, "(a)");
     let quiet = s70(&s, &["--check"], &[]).await;
     assert!(!quiet.stderr().contains(NOT_ALLOWED), "{}", quiet.stderr());
@@ -989,6 +999,7 @@ async fn s70_b_entry_allows_shared_primary() {
     let g = format!("{ALLOW}{COM_ON}");
     let s = s70_scene("s70b", "gitlab.com", &[], Some(&g));
     let r = s70(&s, &["-v", "--check"], &[]).await;
+    assert_no_marker(&r.run);
     assert_eq!(r.files_api("gitlab.com"), sp_reads("gitlab.com"));
     assert_eq!(r.tokens("gitlab.com"), [None, None]);
     let a = row5(".gitlab-ci.yml", A_IMAGE, &read_only("A_TAG", ACME));
@@ -1007,6 +1018,7 @@ async fn s70_c_f_remote_read_paths() {
     let evil = [("evil.gitlab-ci.yml", SP_EVIL)];
     let s = s70_scene("s70c", "gitlab.com", &evil, Some(&g));
     let r = s70(&s, &["-v", "--check"], &[]).await;
+    assert_no_marker(&r.run);
     let [acme, _] = sp_reads("gitlab.com");
     assert_eq!(r.files_api("gitlab.com"), [acme]);
     let a = row5(".gitlab-ci.yml", A_IMAGE, &read_only("A_TAG", ACME));
@@ -1037,6 +1049,7 @@ async fn s70_d_dedicated_primary_allowed() {
     let s = s70_scene("s70d", TENANT, &[], Some(ALLOW));
     let uri = format!("https://{TENANT}");
     let r = s70(&s, &["-v", "--check"], &[("GITLAB_URI", uri.as_str())]).await;
+    assert_no_marker(&r.run);
     assert_eq!(r.files_api(TENANT), sp_reads(TENANT), "{}", r.stderr());
     assert_eq!(r.files_api("gitlab.com"), Vec::<String>::new());
     let a = row5(".gitlab-ci.yml", A_IMAGE, &read_only("A_TAG", ACME));
@@ -1076,6 +1089,7 @@ async fn ptc34_k_redirect_not_followed() {
             ..Opts::default()
         };
         let r = run(&s, o).await;
+        assert_no_marker(&r.run);
         let [acme, _] = sp_reads("gitlab.com");
         let acme_reads: Vec<_> = (r.files_api("gitlab.com").into_iter())
             .filter(|l| l.contains("acme%2Fci-lib") || l.contains("/projects/123/repository/files"))
@@ -1149,6 +1163,7 @@ async fn ptc34_l_invalid_project_paths() {
         let g = format!("{ALLOW}{COM_ON}{paths}");
         let s = s70_scene(&format!("l{}", paths.len()), "gitlab.com", &files, Some(&g));
         let r = s70(&s, &["-v", "--check"], &[]).await;
+        assert_no_marker(&r.run);
         let reads = r.files_api("gitlab.com");
         let [acme, other] = sp_reads("gitlab.com");
         let want: Vec<String> = if paths.is_empty() {
@@ -1182,5 +1197,164 @@ async fn ptc34_l_invalid_project_paths() {
             "{what}"
         );
         assert!(!r.stderr().contains("warning: "), "{what}: {}", r.stderr());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// T40: row 70 (S47's half without sources; VD59): the addresses a followed
+// file names go only to its file host; S11: a nested label is escaped
+// ---------------------------------------------------------------------------
+
+const FH_APP: &str = include_str!("fixtures/file-host-nested/.gitlab-ci.yml");
+const FH_REPO: &str = include_str!("fixtures/file-host-nested/.pin-toolkit.toml");
+const FH_LIB: &str =
+    include_str!("fixtures/file-host-nested/gitlab/teama/ci-lib/templates/lib.yml");
+const FH_SHARED: &str = include_str!("fixtures/file-host-nested/gitlab/teama/shared/shared.yml");
+/// The file host: allowed for remote reads, in the resolve set.
+const FH_HOST: &str = "[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\nremote-reads = true\n";
+const NESTED: &str = "other.example.com/g/p/n@1.0";
+
+/// `lib` as `teama/ci-lib`'s template on the file host, `teama/shared`
+/// on every GitLab host (so a request to the wrong host would be served).
+fn fh_served(lib: &'static str) -> Vec<Served> {
+    let mut v = vec![(
+        "gitlab.example.com",
+        "teama/ci-lib",
+        "templates/lib.yml",
+        Body::Text(lib),
+    )];
+    for host in GITLAB_HOSTS {
+        v.push((host, "teama/shared", "shared.yml", Body::Text(FH_SHARED)));
+    }
+    v
+}
+
+/// The scene: the run's server is `primary`, not the file host
+/// `gitlab.example.com` the run file's component is read from.
+fn fh_scene(name: &str, primary: &str, extra: &str) -> Scene {
+    let s = Scene::new(name);
+    s.files(&[(".gitlab-ci.yml", FH_APP), (".pin-toolkit.toml", FH_REPO)]);
+    s.git(&format!("https://{primary}/group/app.git"));
+    s.global(&format!(
+        "version = 1\ngitlab-host = \"{primary}\"\n[plugins.gitlab-ci]\napi-includes = true\n\
+         {FH_HOST}{extra}"
+    ));
+    s
+}
+
+async fn fh(s: &Scene, argv: &[&str], lib: &'static str) -> Ran {
+    let served = fh_served(lib);
+    run(
+        s,
+        Opts {
+            argv,
+            served: &served,
+            ..Opts::default()
+        },
+    )
+    .await
+}
+
+/// Row 70 (VD59): the followed `teama/ci-lib` template (file host
+/// `gitlab.example.com`; the run's server is `gitlab.other.example`) names
+/// `project: teama/shared` and `component: other.example.com/g/p/n@1.0`.
+/// The nested project is read from the file host only; the component is
+/// unreadable with one warning (`its host is not the host of the file
+/// that names it`), the pipeline's use is skipped, and nothing reaches
+/// `other.example.com` or the run's server's Files API.
+#[tokio::test]
+async fn row70_nested_addresses_use_file_host() {
+    let s = fh_scene("row70", "gitlab.other.example", "");
+    let r = fh(&s, &["-v", "--check"], FH_LIB).await;
+    assert_no_marker(&r.run);
+    let shared =
+        "GET /gl/gitlab.example.com/projects/teama%2Fshared/repository/files/shared.yml/raw";
+    let lib = "GET /gl/gitlab.example.com/projects/teama%2Fci-lib/repository/files/templates%2Flib.yml/raw";
+    assert_eq!(r.files_api("gitlab.example.com"), [lib, shared]);
+    assert_eq!(r.at("other.example.com"), Vec::<String>::new());
+    assert_eq!(r.files_api("gitlab.other.example"), Vec::<String>::new());
+    let why = format!(
+        "include {NESTED} could not be read (its host is not the host of the file that names it)"
+    );
+    let warned = format!("pin-toolkit: warning: {why}");
+    assert_eq!(
+        lines_with(r.stderr(), "warning: "),
+        [warned],
+        "{}",
+        r.stderr()
+    );
+    let row = format!(
+        ".gitlab-ci.yml:4  gitlab-ci:image  skipped ({why})  \
+         registry.example.com/teama/app:$SHARED_TAG -> -  # registry.example.com/teama/app:$SHARED_TAG\n"
+    );
+    assert!(r.stdout().contains(&row), "{}", r.stdout());
+}
+
+/// Property (VD59): over run servers that differ from the file host (a
+/// self-managed one, and `gitlab.com` allowed for remote reads), every
+/// request for an address written in the followed file (`teama/shared`,
+/// `g/p`) goes to the file host `gitlab.example.com`, and there is one.
+#[tokio::test]
+async fn file_host_property() {
+    let com = "[hosts.\"gitlab.com\"]\nkind = \"gitlab\"\nremote-reads = true\n";
+    for (primary, extra) in [("gitlab.other.example", ""), ("gitlab.com", com)] {
+        let s = fh_scene(&format!("fhp-{}", primary.len()), primary, extra);
+        let r = fh(&s, &["--check"], FH_LIB).await;
+        assert_no_marker(&r.run);
+        let nested: Vec<&Seen> = (r.seen.iter())
+            .filter(|x| x.line.contains("teama%2Fshared") || x.line.contains("/g%2Fp"))
+            .collect();
+        assert!(!nested.is_empty(), "{primary}: {:?}", r.seen);
+        for x in nested {
+            assert!(
+                x.line.starts_with("GET /gl/gitlab.example.com/"),
+                "{primary}: {x:?}"
+            );
+        }
+    }
+}
+
+/// S11 (review L5): a nested include label holding a control character
+/// prints escaped (`term::escape`) in rows, notes and warnings; no raw ESC
+/// byte reaches stdout or stderr (human and JSON).
+#[tokio::test]
+async fn row70_nested_label_escaped() {
+    const LIB: &str = "include:\n  - project: \"teama/x\\e[31m\"\n    file: x.yml\n  - component: \
+                       \"other.example.com/g/p/n\\e[31m@1.0\"\nvariables:\n  UNUSED: \
+                       \"glpat-secret::never-sent\"\n";
+    let s = fh_scene("row70-esc", "gitlab.other.example", "");
+    let shown = pin_core::term::escape("teama/x\u{1b}[31m").into_owned();
+    assert_ne!(shown, "teama/x\u{1b}[31m");
+    let comp = pin_core::term::escape("other.example.com/g/p/n\u{1b}[31m@1.0").into_owned();
+    let reason = format!("include {shown}:x.yml is not read (no local copy; invalid project path)");
+    let warned = format!(
+        "pin-toolkit: warning: include {comp} could not be read (its host is not the host of \
+         the file that names it)"
+    );
+    for argv in [&["-v", "--check"][..], &["--json", "--check"]] {
+        let r = fh(&s, argv, LIB).await;
+        assert_no_marker(&r.run);
+        for (what, text) in [("stdout", r.stdout()), ("stderr", r.stderr())] {
+            assert!(!text.contains('\u{1b}'), "{argv:?} {what}: raw ESC\n{text}");
+        }
+        assert!(r.files_api("gitlab.example.com").len() == 1, "{:?}", r.seen);
+        if argv[0] == "-v" {
+            let row = format!(".gitlab-ci.yml:4  gitlab-ci:image  skipped ({reason})  ");
+            assert!(r.stdout().contains(&row), "{}", r.stdout());
+            let note =
+                format!("pin-toolkit: note: .gitlab-ci.yml:4: $SHARED_TAG not resolved ({reason})");
+            assert_eq!(
+                lines_with(r.stderr(), "not resolved"),
+                [note],
+                "{}",
+                r.stderr()
+            );
+            assert_eq!(
+                lines_with(r.stderr(), "warning: "),
+                [warned.as_str()],
+                "{}",
+                r.stderr()
+            );
+        }
     }
 }
