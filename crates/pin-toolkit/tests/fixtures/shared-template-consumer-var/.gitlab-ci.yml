@@ -1,0 +1,5 @@
+include:
+  - project: teama/ci-templates
+    file: go.yml
+variables:
+  GO_IMAGE: registry.example.com/teamc-docker-virtual/golang:1.26

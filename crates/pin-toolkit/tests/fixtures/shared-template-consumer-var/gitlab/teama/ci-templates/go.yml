@@ -1,0 +1,5 @@
+go-build:
+  stage: build
+  image: $GO_IMAGE
+  variables:
+    UNUSED: "glpat-secret::never-sent"

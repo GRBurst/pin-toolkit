@@ -1,0 +1,9 @@
+include:
+  - project: teama/ci-lib
+    file: fine.yml
+variables:
+  TAG: "1.0"
+app:
+  image: registry.example.com/teama/app:$TAG
+lit:
+  image: registry.example.com/teama/lit:2.0

@@ -356,6 +356,9 @@ async fn trigger_text_followed_no_marker() {
 /// reach no output (D502).
 const NOT_FOUND_BODY: &str = "glpat-secret::404 body";
 
+/// The answer to a tag lookup: the commit the tag points at.
+const TAG_BODY: &str = r#"{"commit":{"id":"0123456789abcdef0123456789abcdef01234567"}}"#;
+
 /// A Files API request the stub saw.
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
@@ -384,9 +387,12 @@ impl Respond for Stub {
                 let (project, file) = (project.replace("%2F", "/"), file.replace("%2F", "/"));
                 self.0.iter().find(|s| s.0 == project && s.1 == file)
             });
+        let tag = path.contains("/repository/tags/");
         match (digest, file) {
             (Some(d), _) => ResponseTemplate::new(200).insert_header("docker-content-digest", d),
             (_, Some(s)) => ResponseTemplate::new(200).set_body_string(s.2),
+            // A component's ref lookup (`GET .../repository/tags/<tag>`).
+            _ if tag => ResponseTemplate::new(200).set_body_string(TAG_BODY),
             _ => ResponseTemplate::new(404).set_body_string(NOT_FOUND_BODY),
         }
     }
@@ -478,7 +484,6 @@ async fn run_with(
         files_api,
         files: written,
     };
-    assert_no_marker(&run);
     (run, seen)
 }
 
@@ -647,6 +652,7 @@ async fn s23_404_unbound() {
     let name = "s23-unbound";
     let ci = &[(".gitlab-ci.yml", UNBOUND)];
     let (run, seen) = run_with(name, ci, None, &[], &[], &ARGV).await;
+    assert_no_marker(&run);
     let why = format!("HTTP 404; bind it in {}", global_path(name));
     let reason = format!("include {BUILD_YML} could not be read ({why})");
     assert_unreadable(&run, UNBOUND, 7, 1, &reason, false);
@@ -672,6 +678,7 @@ async fn s23_404_bound() {
     let ci = &[(".gitlab-ci.yml", UNBOUND)];
     let vars = [("GL_TOKEN", "bound-token")];
     let (run, seen) = run_with("s23-bound", ci, Some(GLOBAL_BOUND), &vars, &[], &ARGV).await;
+    assert_no_marker(&run);
     let reason = format!("include {BUILD_YML} could not be read (HTTP 404)");
     assert_unreadable(&run, UNBOUND, 7, 1, &reason, true);
     let token = Some("bound-token".to_string());
@@ -694,6 +701,7 @@ async fn s23_404_job_token() {
         ("CI_SERVER_HOST", "gitlab.example.com"),
     ];
     let (run, seen) = run_with("s23-job", ci, None, &vars, &[], &ARGV).await;
+    assert_no_marker(&run);
     let hint = "the job token reads only public, internal or allowlisted projects";
     let reason = format!("include {BUILD_YML} could not be read (HTTP 404; {hint})");
     assert_unreadable(&run, UNBOUND, 7, 1, &reason, true);
@@ -712,6 +720,7 @@ async fn s23_404_job_token() {
 async fn s23_unknown_host() {
     let ci = &[(".gitlab-ci.yml", UNKNOWN_HOST)];
     let (run, seen) = run_with("s23-host", ci, None, &[], &[], &ARGV).await;
+    assert_no_marker(&run);
     let label = "other.example.com/g/p/n@1.2.0";
     let reason = format!("include {label} could not be read (host not enabled: other.example.com)");
     assert_unreadable(&run, UNKNOWN_HOST, 6, 2, &reason, true);
@@ -723,6 +732,7 @@ async fn s23_unknown_host() {
 async fn s23_latest() {
     let ci = &[(".gitlab-ci.yml", LATEST)];
     let (run, seen) = run_with("s23-latest", ci, None, &[], &[], &ARGV).await;
+    assert_no_marker(&run);
     let label = "gitlab.example.com/g/p/c@~latest";
     let reason =
         format!("include {label} could not be read (~latest is a catalog version, not a ref)");
@@ -796,6 +806,7 @@ async fn s24_follow_off_three_ways_equal() {
         for (way, files, argv, vars) in ways {
             let name = format!("s24-{way}-{api}{format}");
             let (run, seen) = run_with(&name, files, None, vars, &LIB, &argv).await;
+            assert_no_marker(&run);
             let what = format!("{way} api={api} {format}");
             assert_eq!(run.out.code, 0, "{what}: {}", run.out.stderr);
             assert!(
@@ -855,6 +866,7 @@ async fn s39_no_dollar_no_fetch() {
         ]
         .concat();
         let (run, seen) = run_with(name, &files, None, &[], &LIB, &argv).await;
+        assert_no_marker(&run);
         assert_eq!(run.out.code, 0, "{}", run.out.stderr);
         assert!(seen.is_empty(), "{name}: {seen:?}");
         assert_eq!(
@@ -948,4 +960,247 @@ async fn s40_template_include_warns_once() {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// T33 (S43 API, S44, S34, row 45b; rows 45b, 64, 68; VD56, D503)
+// ---------------------------------------------------------------------------
+
+const BOMB: &str = include_str!("fixtures/follow-budget/gitlab/teama/ci-lib/bomb.yml");
+const FINE: &str = include_str!("fixtures/follow-budget/gitlab/teama/ci-lib/fine.yml");
+const BUDGET_CI: &str = include_str!("fixtures/follow-budget/.gitlab-ci.yml");
+const BUDGET_FINE_CI: &str = include_str!("fixtures/follow-budget/fine.gitlab-ci.yml");
+static BUDGET: [Served; 2] = [
+    ("teama/ci-lib", "bomb.yml", BOMB),
+    ("teama/ci-lib", "fine.yml", FINE),
+];
+
+/// S43 (API variant, VD54): a followed file whose alias expansion is over the
+/// node budget is unreadable (`too large`) though it is a few hundred bytes:
+/// its pipeline's variable uses are skipped, one warning.
+#[tokio::test]
+async fn s43_alias_bomb_too_large() {
+    assert!(BOMB.len() < 1 << 10, "the file is under the byte cap");
+    let files = [(".gitlab-ci.yml", BUDGET_CI)];
+    let (run, seen) = run_with("s43-bomb", &files, None, &[], &BUDGET, &ARGV).await;
+    assert_no_marker(&run);
+    let reason = "include teama/ci-lib:bomb.yml could not be read (too large)";
+    assert_unreadable(&run, BUDGET_CI, 7, 1, reason, true);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].url.contains("/files/bomb.yml/raw"), "{seen:?}");
+}
+
+/// Control for S43: the same shape under the budget is read (the request is
+/// made and the use is not skipped).
+#[tokio::test]
+async fn s43_under_budget_is_read() {
+    let files = [(".gitlab-ci.yml", BUDGET_FINE_CI)];
+    let (run, seen) = run_with("s43-fine", &files, None, &[], &BUDGET, &ARGV).await;
+    assert_no_marker(&run);
+    let (out, err) = (&run.out.stdout, &run.out.stderr);
+    assert_eq!(run.out.code, 0, "{err}");
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].url.contains("/files/fine.yml/raw"), "{seen:?}");
+    assert!(lines_after(err, WARNING).is_empty(), "{err}");
+    assert!(out.contains("skipped: 0"), "{out}");
+    let digest = digest_of("registry.example.com/teama/app:1.0");
+    let row = format!(
+        ".gitlab-ci.yml:5  gitlab-ci:image  pinned  1.0 -> 1.0@{digest}  # registry.example.com/teama/app:1.0  ($TAG used at .gitlab-ci.yml:7)"
+    );
+    assert!(has_line(out, &row), "{out}");
+}
+
+const S44_CI: &str = include_str!("fixtures/shared-template-consumer-var/.gitlab-ci.yml");
+const S44_GO: &str =
+    include_str!("fixtures/shared-template-consumer-var/gitlab/teama/ci-templates/go.yml");
+static S44_SERVED: [Served; 1] = [("teama/ci-templates", "go.yml", S44_GO)];
+const GO_IMAGE: &str = "registry.example.com/teamc-docker-virtual/golang:1.26";
+
+/// S44 (row 68, VD56): the shared template reads the consumer's variable and
+/// no target of the run holds a `$`; with `--api-includes` the include is
+/// fetched once, `GO_IMAGE` is pinned at its definition, and the use sited in
+/// the followed file is listed as external.
+#[tokio::test]
+async fn s44_api_includes_pins_at_definition() {
+    let files = [(".gitlab-ci.yml", S44_CI)];
+    let pinned = format!("{GO_IMAGE}@{}", digest_of(GO_IMAGE));
+    let (run, seen) = run_with("s44-on", &files, None, &[], &S44_SERVED, &ARGV).await;
+    assert_no_marker(&run);
+    assert_eq!(run.out.code, 0, "{}", run.out.stderr);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(
+        seen[0].url,
+        "/gitlab/projects/teama%2Fci-templates/repository/files/go.yml/raw?ref=HEAD"
+    );
+    let row = format!(
+        ".gitlab-ci.yml:5  gitlab-ci:image  pinned  {GO_IMAGE} -> {pinned}  # teama/ci-templates:go.yml:3  ($GO_IMAGE used at teama/ci-templates:go.yml:3)"
+    );
+    assert!(has_line(&run.out.stdout, &row), "{}", run.out.stdout);
+    assert_eq!(
+        run.files[".gitlab-ci.yml"],
+        S44_CI.replace(GO_IMAGE, &pinned)
+    );
+    assert!(
+        lines_after(&run.out.stderr, WARNING).is_empty(),
+        "{}",
+        run.out.stderr
+    );
+    // JSON: the same single result, its use external.
+    let argv = [&ARGV[..], &["--json"]].concat();
+    let (json, _) = run_with("s44-json", &files, None, &[], &S44_SERVED, &argv).await;
+    assert_no_marker(&json);
+    let report: serde_json::Value = serde_json::from_str(&json.out.stdout).unwrap();
+    let results = report["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{}", json.out.stdout);
+    let (result, uses) = (&results[0], &results[0]["uses"]);
+    assert_eq!(
+        (&result["status"], &result["variable"]),
+        (&"pinned".into(), &"GO_IMAGE".into())
+    );
+    let one_use =
+        serde_json::json!([{"file": "teama/ci-templates:go.yml", "line": 3, "external": true}]);
+    assert_eq!(uses, &one_use, "{}", json.out.stdout);
+}
+
+/// S44, default: no request, no row (`GO_IMAGE` has no use the run can see,
+/// so it is never written), no warning.
+#[tokio::test]
+async fn s44_default_no_request_no_row() {
+    let files = [(".gitlab-ci.yml", S44_CI)];
+    let argv = ["pin-toolkit", "-v", "--gitlab-host", "gitlab.example.com"];
+    let (run, seen) = run_with("s44-off", &files, None, &[], &S44_SERVED, &argv).await;
+    assert_no_marker(&run);
+    assert_eq!(run.out.code, 0, "{}", run.out.stderr);
+    assert!(
+        seen.is_empty() && run.requests.is_empty(),
+        "{:?}",
+        run.requests
+    );
+    assert!(
+        !run.out.stdout.contains("gitlab-ci:image"),
+        "{}",
+        run.out.stdout
+    );
+    assert!(
+        run.out
+            .stdout
+            .contains("pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 0")
+    );
+    assert_eq!(run.files[".gitlab-ci.yml"], S44_CI);
+    assert!(
+        lines_after(&run.out.stderr, WARNING).is_empty(),
+        "{}",
+        run.out.stderr
+    );
+}
+
+/// S44, default: the spec's `verbose` note for the include (V S44, rev. 6:
+/// "the `verbose` note `include teama/ci-templates:go.yml is not read (no
+/// local copy; api-includes = false)`"). Notes are per variable use, and
+/// `GO_IMAGE` has no use the run can see, so none is printed: a gap.
+#[tokio::test]
+#[ignore = "V1e1a gap: unread-include note without uses (fix after Join B)"]
+async fn s44_default_notes_unread_include() {
+    let files = [(".gitlab-ci.yml", S44_CI)];
+    let argv = ["pin-toolkit", "-v", "--gitlab-host", "gitlab.example.com"];
+    let (run, _) = run_with("s44-note", &files, None, &[], &S44_SERVED, &argv).await;
+    assert_no_marker(&run);
+    let note =
+        "include teama/ci-templates:go.yml is not read (no local copy; api-includes = false)";
+    let notes = lines_after(&run.out.stderr, NOTE);
+    assert_eq!(
+        notes.iter().filter(|n| n.contains(note)).count(),
+        1,
+        "{}",
+        run.out.stderr
+    );
+}
+
+const S34_CI: &str = include_str!("fixtures/include-entry-exempt/.gitlab-ci.yml");
+const COMPONENT: &str = "$CI_SERVER_FQDN/g/p/n";
+const TAG_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// S34 (row 64, VD5): a component include entry in a pipeline with an
+/// unreadable external include is pinned as without the include; the
+/// pipeline's variable uses (the image) are skipped.
+#[tokio::test]
+async fn s34_include_entry_pinned_image_uses_skipped() {
+    let files = [(".gitlab-ci.yml", S34_CI)];
+    for (name, flags) in [("s34-on", &ARGV[..]), ("s34-off", &ARGV[..4])] {
+        let (run, _) = run_with(name, &files, None, &[], &[], flags).await;
+        assert_no_marker(&run);
+        let (out, err) = (&run.out.stdout, &run.out.stderr);
+        assert_eq!(run.out.code, 0, "{name}: {err}");
+        let row = format!(
+            ".gitlab-ci.yml:2  gitlab-ci:component  pinned  {COMPONENT}@1.2.0 -> {COMPONENT}@{TAG_SHA}  # gitlab.example.com/g/p/n@1.2.0"
+        );
+        assert!(has_line(out, &row), "{name}\n{out}");
+        let image = out.lines().find(|l| l.contains("gitlab-ci:image")).unwrap();
+        let skipped = format!("  skipped (include {COMPONENT}@1.2.0 ");
+        assert!(image.contains(&skipped), "{name}: {image}");
+        assert!(
+            out.contains("pinned: 1, ok: 0, updated: 0, skipped: 1, unresolved: 0"),
+            "{name}\n{out}"
+        );
+        let expect = S34_CI.replace("@1.2.0", &format!("@{TAG_SHA}  # 1.2.0"));
+        assert_eq!(run.files[".gitlab-ci.yml"], expect, "{name}");
+    }
+}
+
+const AW_CI: &str = include_str!("fixtures/anyway-followed/.gitlab-ci.yml");
+const AW_REPO: &str = include_str!("fixtures/anyway-followed/.pin-toolkit.toml");
+const AW_GLOBAL: &str = include_str!("fixtures/anyway-followed/global-config.toml");
+const AW_TAG: &str = include_str!("fixtures/anyway-followed/gitlab/teama/ci-lib/tag.yml");
+static AW_SERVED: [Served; 1] = [("teama/ci-lib", "tag.yml", AW_TAG)];
+
+/// Row 45b (D503): `TAG` is defined in a followed file, `outside-run-match`
+/// names it and its registry is trusted: the use is skipped (class
+/// `outside`), never pinned; nothing is written, no registry is asked and
+/// the result is no `resolved_anyway`.
+#[tokio::test]
+async fn row45b_followed_definition_skipped() {
+    let files = [(".gitlab-ci.yml", AW_CI), (".pin-toolkit.toml", AW_REPO)];
+    let reason = "$TAG is defined in teama/ci-lib:tag.yml, an external include (read only)";
+    let (run, seen) = run_with("row45b", &files, Some(AW_GLOBAL), &[], &AW_SERVED, &ARGV).await;
+    assert_no_marker(&run);
+    let (out, err) = (&run.out.stdout, &run.out.stderr);
+    assert_eq!(run.out.code, 0, "{err}");
+    let target = "registry.example.com/teama-docker-dev-local/app:$TAG";
+    let row =
+        format!(".gitlab-ci.yml:5  gitlab-ci:image  skipped ({reason})  {target} -> -  # {target}");
+    assert!(has_line(out, &row), "{out}");
+    assert_eq!(seen.len(), 1, "only the include is read: {seen:?}");
+    assert_eq!(
+        run.requests.len(),
+        1,
+        "no registry request: {:?}",
+        run.requests
+    );
+    assert_eq!(run.files[".gitlab-ci.yml"], AW_CI);
+    assert!(lines_after(err, WARNING).is_empty(), "{err}");
+    let outside =
+        "outside: 1 skipped (the definition is not in this run's files): .gitlab-ci.yml:5";
+    assert!(lines_after(err, SUMMARY).contains(&outside), "{err}");
+    let argv = [&ARGV[..], &["--json"]].concat();
+    let (json, _) = run_with(
+        "row45b-json",
+        &files,
+        Some(AW_GLOBAL),
+        &[],
+        &AW_SERVED,
+        &argv,
+    )
+    .await;
+    assert_no_marker(&json);
+    let report: serde_json::Value = serde_json::from_str(&json.out.stdout).unwrap();
+    let results = report["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{}", json.out.stdout);
+    assert_eq!(results[0]["status"], "skipped");
+    assert_eq!(results[0]["reason"], reason);
+    assert_eq!(results[0]["reason_class"], "outside");
+    assert!(
+        !json.out.stdout.contains("resolved_anyway"),
+        "{}",
+        json.out.stdout
+    );
 }

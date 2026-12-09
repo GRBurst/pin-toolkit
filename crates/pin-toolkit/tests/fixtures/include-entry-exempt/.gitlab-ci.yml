@@ -1,0 +1,8 @@
+include:
+  - component: $CI_SERVER_FQDN/g/p/n@1.2.0
+  - project: teama/ci-lib
+    file: build.yml
+variables:
+  TAG: "1.0"
+app:
+  image: registry.example.com/teama/app:$TAG

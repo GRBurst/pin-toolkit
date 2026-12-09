@@ -1,0 +1,65 @@
+# 2^20 nodes after alias expansion (VD54)
+variables:
+  UNUSED: "glpat-secret::never-sent"
+.l0: &l0
+  leaf: 1
+.l1: &l1
+  a: *l0
+  b: *l0
+.l2: &l2
+  a: *l1
+  b: *l1
+.l3: &l3
+  a: *l2
+  b: *l2
+.l4: &l4
+  a: *l3
+  b: *l3
+.l5: &l5
+  a: *l4
+  b: *l4
+.l6: &l6
+  a: *l5
+  b: *l5
+.l7: &l7
+  a: *l6
+  b: *l6
+.l8: &l8
+  a: *l7
+  b: *l7
+.l9: &l9
+  a: *l8
+  b: *l8
+.l10: &l10
+  a: *l9
+  b: *l9
+.l11: &l11
+  a: *l10
+  b: *l10
+.l12: &l12
+  a: *l11
+  b: *l11
+.l13: &l13
+  a: *l12
+  b: *l12
+.l14: &l14
+  a: *l13
+  b: *l13
+.l15: &l15
+  a: *l14
+  b: *l14
+.l16: &l16
+  a: *l15
+  b: *l15
+.l17: &l17
+  a: *l16
+  b: *l16
+.l18: &l18
+  a: *l17
+  b: *l17
+.l19: &l19
+  a: *l18
+  b: *l18
+.l20: &l20
+  a: *l19
+  b: *l19
