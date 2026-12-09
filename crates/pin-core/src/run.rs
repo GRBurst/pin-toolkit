@@ -325,8 +325,22 @@ impl GitlabEnv {
     /// drift from the rule order.
     pub fn auth_source(&self, host: &str) -> (GitlabAuth, &'static str) {
         let host = normalise_host(host);
-        let host = host.as_str();
-        if host == self.primary
+        self.auth_by(&|h| h == host)
+    }
+
+    /// [`GitlabEnv::auth_for`] of a host in `host_key` form, the form of a
+    /// followed file's read (D512, D547): each configured host is compared
+    /// in that form too, so `x:443` binds `x`; any other port stays another
+    /// host. Elsewhere D99's exact form holds.
+    #[cfg_attr(not(feature = "gitlab"), allow(dead_code))]
+    pub(crate) fn auth_for_key(&self, key: &str) -> GitlabAuth {
+        let same = |h: &str| crate::registry_host::host_key(h).as_deref() == Some(key);
+        self.auth_by(&same).0
+    }
+
+    /// The credential of the first rule whose configured host is `same`.
+    fn auth_by(&self, same: &dyn Fn(&str) -> bool) -> (GitlabAuth, &'static str) {
+        if same(&self.primary)
             && let Some(t) = &self.gitlab_token
         {
             return (
@@ -334,12 +348,13 @@ impl GitlabEnv {
                 "GITLAB_TOKEN (PRIVATE-TOKEN)",
             );
         }
-        if self.ci_server_host.as_deref() == Some(host)
+        if self.ci_server_host.as_deref().is_some_and(same)
             && let Some(t) = &self.ci_job_token
         {
             return (GitlabAuth::Job(t.clone()), "CI_JOB_TOKEN (JOB-TOKEN)");
         }
-        if let Some(t) = self.bound.get(host).filter(|t| !t.is_empty()) {
+        let bound = self.bound.iter().find(|(k, _)| same(k));
+        if let Some((_, t)) = bound.filter(|(_, t)| !t.is_empty()) {
             return (
                 GitlabAuth::Private(t.clone()),
                 "[hosts] token-env binding (PRIVATE-TOKEN)",
@@ -3595,6 +3610,33 @@ mod tests {
 
     /// Spec §7.3: a `bound` token goes as `PRIVATE-TOKEN` to its own host
     /// only, after the env bindings (they win); `Debug` hides its value.
+    /// T30a (security L1, D547): a followed file's read asks in `host_key`
+    /// form, and a primary, `CI_SERVER_HOST` or binding written with
+    /// `:443` (any case) is that host; another port is another host, and
+    /// `auth_for` keeps D99's exact form.
+    #[test]
+    fn auth_for_key_443_equivalent() {
+        use GitlabAuth::{Anonymous, Job, Private};
+        let key = "gitlab.example.com";
+        for configured in [key, "GitLab.Example.com:443"] {
+            let env = gitlab_env(configured, None, Some("pt"), None);
+            assert_eq!(env.auth_for_key(key), Private("pt".into()), "{configured}");
+            let env = gitlab_env("gitlab.com", Some(configured), None, Some("jt"));
+            assert_eq!(env.auth_for_key(key), Job("jt".into()), "{configured}");
+            let mut env = gitlab_env("gitlab.com", None, None, None);
+            env.bound = BTreeMap::from([(normalise_host(configured), "bt".to_string())]);
+            assert_eq!(env.auth_for_key(key), Private("bt".into()), "{configured}");
+        }
+        let env = gitlab_env("gitlab.example.com:8443", None, Some("pt"), None);
+        assert_eq!(env.auth_for_key(key), Anonymous);
+        assert_eq!(
+            env.auth_for_key("gitlab.example.com:8443"),
+            Private("pt".into())
+        );
+        let env = gitlab_env("gitlab.example.com:443", None, Some("pt"), None);
+        assert_eq!(env.auth_for(key), Anonymous, "D99: auth_for is exact");
+    }
+
     #[test]
     fn auth_for_bound_host() {
         use GitlabAuth::{Anonymous, Job, Private};

@@ -33,14 +33,15 @@ impl Ctx {
     }
 
     /// One Files API read with the credential bound to the host only
-    /// (D31, D37, D45); 401/403/404 carry the D453 hint.
+    /// (D31, D37, D45; compared in `host_key` form, D547); 401/403/404
+    /// carry the D453 hint.
     #[cfg(feature = "gitlab")]
     async fn read_file(&self, a: &Admitted) -> Result<Arc<str>, NotRead> {
         use super::{DEFAULT_GLOBAL_CONFIG, GitlabAuth};
         use crate::follow::{HINT_BIND, HINT_JOB_TOKEN, MOVED, NOT_UTF8, TOO_LARGE};
         use crate::gitlab::{GitLabClient, files_api::FileRead};
         let g = &self.env.gitlab;
-        let auth = g.auth_for(a.host());
+        let auth = g.auth_for_key(a.host());
         let hint = match &auth {
             GitlabAuth::Anonymous => {
                 let path = g.global_config.as_deref().unwrap_or(DEFAULT_GLOBAL_CONFIG);
@@ -217,6 +218,27 @@ mod tests {
         assert_eq!(tokens(&s[0]).await, vec![private("pt")]);
         assert_eq!(tokens(&s[1]).await, vec![private("bt")]);
         assert_eq!(tokens(&s[2]).await, vec![NONE]);
+    }
+
+    /// T30a (security L1, D547): a primary, `CI_SERVER_HOST` or binding
+    /// written with `:443` is the host the read goes to (`host_key` form):
+    /// its token is sent, no anonymous read with a false hint.
+    #[tokio::test]
+    async fn gitlab_file_token_for_443_forms() {
+        let s = servers(ok()).await;
+        let ctx = ctx(&s, |g| {
+            g.primary = format!("{PRIMARY}:443");
+            g.gitlab_token = Some("pt".into());
+            g.bound.insert(format!("{OTHER}:443"), "bt".into());
+            g.ci_server_host = Some(format!("{CI}:443"));
+            g.ci_job_token = Some("jt".into());
+        });
+        for h in [PRIMARY, OTHER, CI] {
+            assert!(ctx.gitlab_file(&file(h)).await.is_ok(), "{h}");
+        }
+        assert_eq!(tokens(&s[0]).await, vec![private("pt")]);
+        assert_eq!(tokens(&s[1]).await, vec![private("bt")]);
+        assert_eq!(tokens(&s[2]).await, vec![(None, Some("jt".into()))]);
     }
 
     #[tokio::test]
