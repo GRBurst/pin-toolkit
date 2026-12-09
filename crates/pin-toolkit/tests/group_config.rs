@@ -386,3 +386,75 @@ async fn config_check_global_form_only() {
         out.stderr
     );
 }
+
+/// PT-G2 (D517; P §6.2): in nested trusted groups H and H/G the inner
+/// file wins where they disagree, and its `[pin]` beats the outer
+/// group's rule for third-party images (one rank per group layer).
+#[tokio::test]
+async fn inner_group_wins() {
+    let (_dir, home) = home_tree("inner-group-wins");
+    global_toml(&home, TRUSTED);
+    let h = home.join("projects");
+    let g = h.join("g");
+    let rule = "[[pin.rules]]\nwhose = \"third-party\"\nstyle = \"off\"\n";
+    write(&h, ".pin-toolkit.toml", &format!("{}{rule}", style("off")));
+    write(&g, ".pin-toolkit.toml", &style("digest"));
+    let a = repo_at(&g.join("a"), "alpine:3.19");
+
+    let out = run(&a, &["config", "show", "--origin"], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let s = &out.stdout;
+    assert!(s.contains("pin.style = \"digest\"  # group\n"), "{s}");
+    let files = "# config.group-files = [\"../../.pin-toolkit.toml\", \"../.pin-toolkit.toml\"]";
+    assert!(s.contains(files), "{s}");
+
+    // The outer rule is one more specific than the inner `[pin] style`,
+    // and still loses: the third-party image is pinned.
+    let out = run(&h, &[], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        ci_file(&a),
+        format!("image: alpine:3.19@{DIGEST}\n"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// PT-G8 (P §6.1 condition 3): a repository's folder is no group folder,
+/// for the repositories inside it too: `Q` (`.git` directory, own file),
+/// its submodule `Q/m` (`.git` file) and `Q/sub/n` below a folder `Q/sub`
+/// with a file. Neither `Q`'s nor `Q/sub`'s file is a group file of `m` or
+/// `n`; the trusted `G` above `Q` applies to both.
+#[tokio::test]
+async fn repo_dirs_are_not_groups() {
+    let (_dir, home) = home_tree("repo-dirs-not-groups");
+    global_toml(&home, TRUSTED);
+    let g = home.join("projects");
+    write(&g, ".pin-toolkit.toml", &style("off"));
+    let q = repo_at(&g.join("q"), "alpine:3.19");
+    write(&q, ".pin-toolkit.toml", &style("digest"));
+    let m = q.join("m");
+    write(&m, ".git", "gitdir: ../.git/modules/m\n");
+    write(&m, ".gitlab-ci.yml", "image: node:20\n");
+    write(&q, "sub/.pin-toolkit.toml", &style("digest"));
+    let n = repo_at(&q.join("sub/n"), "node:20");
+
+    for (cwd, files) in [
+        (&m, "[\"../../.pin-toolkit.toml\"]"),
+        (&n, "[\"../../../.pin-toolkit.toml\"]"),
+        (&q, "[\"../.pin-toolkit.toml\"]"),
+    ] {
+        let out = run(cwd, &["config", "show", "--origin"], &home, &[]).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let s = &out.stdout;
+        let want = format!("# config.group-files = {files}  # group\n");
+        assert!(s.contains(&want), "{want}{s}");
+        let (own, group) = (
+            "pin.style = \"digest\"  # repo",
+            "pin.style = \"off\"  # group",
+        );
+        // `Q` has its own file; `m` and `n` only the group's.
+        assert_eq!(s.contains(own), cwd == &q, "{s}");
+        assert_eq!(s.contains(group), cwd != &q, "{s}");
+    }
+}
