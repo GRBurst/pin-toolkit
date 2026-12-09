@@ -545,6 +545,34 @@ fn followed_definition_merged_later_wins() {
 }
 
 #[test]
+fn followed_nested_looked_up_in_followed_scope() {
+    // D575 (T19d, spot check N1): the merge looks a followed file's include
+    // up under the followed-file scope (`origin.is_some()`), a run file's
+    // under the run-file scope: the same address read differently in each
+    // scope gives the nested include its own file.
+    let main = format!("include:\n{PROJECT}build:\n  image: app:$TAG\n");
+    let base = MemFiles::new().run(".gitlab-ci.yml", &main);
+    let mut files = Followed::new(&base);
+    let lib = "include:\n  - local: x.yml\n";
+    let (build, x) = (project("build.yml", None), project("x.yml", None));
+    let label = "teama/ci-lib:build.yml";
+    files.insert(build, false, label, Ok(lib.into()));
+    let label = "teama/ci-lib:x.yml";
+    files.insert(
+        x.clone(),
+        false,
+        label,
+        Ok("variables:\n  TAG: run\n".into()),
+    );
+    files.insert(x, true, label, Ok("variables:\n  TAG: nested\n".into()));
+    let e = evaluate(&files, &inputs());
+    let used: Vec<_> = (e.project.uses.iter())
+        .filter_map(|u| u.value.as_ref().ok().map(|c| c.text()))
+        .collect();
+    assert_eq!(used, ["app:nested"]);
+}
+
+#[test]
 fn followed_sites_external_ids() {
     // A use in a followed file sits on the external id and names the label
     // and the line (VD42, VD62).

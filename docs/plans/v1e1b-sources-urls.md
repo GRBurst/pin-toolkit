@@ -325,6 +325,12 @@ and targets.
   `teama/shared@v1.0`, the followed file's own `@<hex40>` read, the alias `hex40 -> v1.0`: the followed lookup of
   `hex40` keeps its own file). Plant: alias both scopes (`true | false => self.aliases.get(e)…`) → red (`None`).
   files: crates/pin-core/src/files.rs · verify: TC overlay_alias · check: `grep -q 'fn overlay_alias_run_files_only' crates/pin-core/src/files.rs` · depends: T19b
+- [x] V1e1b.T19d: Spot check (fix-a) N1: the merge's scope flag was covered end to end only (the `externals.rs`
+  `followed` helper inserts both scopes). Test only: `followed_nested_looked_up_in_followed_scope`
+  (tests/externals.rs; the run file includes `build.yml`, whose `local: x.yml` is read as `TAG: run` in the run-file
+  scope and as `TAG: nested` in the followed-file scope: the use is `app:nested`). Plant: `nested = false` in
+  `merge.rs` → red (`["app:run"]`).
+  files: crates/pin-gitlab-ci/tests/externals.rs · verify: TG followed_nested · check: `grep -q 'fn followed_nested_looked_up_in_followed_scope' crates/pin-gitlab-ci/tests/externals.rs` · depends: T19c
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2 first, then A3 ∥ A4): test-only lanes; the planted violation is each task's
 red; lane controls §G.3. Each lane owns one new test file and its fixtures, named per lane (rev. 2 L9):
