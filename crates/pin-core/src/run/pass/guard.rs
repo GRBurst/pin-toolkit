@@ -26,20 +26,23 @@ pub(super) fn followed(c: &Composed) -> Option<FileId> {
     first(&c.parts)
 }
 
-/// D449: whether `l`'s host is written in `c` by followed text: the
-/// composed bytes of the first `/`-segment intersect a followed leaf and
-/// the segment equals the location host (ASCII case-insensitive, port
-/// included; review L3).
+/// D449, D566: whether `l`'s host is written in `c` by followed text: the
+/// composed bytes of the first `/`-segment intersect a followed leaf, and
+/// the segment is the location host in its normalised form
+/// ([`Location::is_host`]: `:443` dropped, case folded) or, fail-safe,
+/// has a host's shape where a host is written first (a `/` follows and the
+/// segment holds `.`, `:` or an upper-case letter, or is `localhost`).
 pub(super) fn host_followed(c: &Composed, l: &Location) -> bool {
     let mut spans = Vec::new();
     external_spans(&c.parts, &mut 0, &mut spans);
     let text = c.text();
     let end = text.find('/').unwrap_or(text.len());
-    let host = match l.port {
-        Some(p) => format!("{}:{p}", l.host),
-        None => l.host.clone(),
-    };
-    let names = !l.host.is_empty() && text[..end].eq_ignore_ascii_case(&host);
+    let seg = &text[..end];
+    let shaped = end < text.len()
+        && (seg.contains(['.', ':'])
+            || seg.chars().any(|ch| ch.is_ascii_uppercase())
+            || seg == "localhost");
+    let names = !l.host.is_empty() && (shaped || l.is_host(seg));
     names && spans.iter().any(|r| r.start < end && r.start < r.end)
 }
 
@@ -390,12 +393,40 @@ mod tests {
     #[test]
     fn host_followed_equals_not_contains() {
         let evil = registry("evil.example.com", Some(5000));
-        let longer = composed(vec![lit(EXT, "registry.evil.example.com:5000/x:1")]);
-        assert!(!host_followed(&longer, &evil));
-        let no_port = composed(vec![lit(EXT, "evil.example.com/x:1")]);
-        assert!(!host_followed(&no_port, &evil));
         let equal = composed(vec![lit(EXT, "Evil.Example.com:5000/x:1")]);
         assert!(host_followed(&equal, &evil));
+        // D566: a host-shaped first segment is value-free even when it is
+        // not the location host (fail-safe; D553's equality alone leaked).
+        let longer = composed(vec![lit(EXT, "registry.evil.example.com:5000/x:1")]);
+        assert!(host_followed(&longer, &evil));
+        // A namespace on the default host is not the host.
+        let ns = composed(vec![lit(EXT, "team/x:1")]);
+        assert!(!host_followed(&ns, &registry("docker.io", None)));
+    }
+
+    /// D566 (final review H1): the segment is compared in the location's
+    /// normalised form: `:443` / `:0443` dropped, case folded; another
+    /// port is kept. A single-label GitLab host is matched by that form.
+    #[test]
+    fn host_followed_normalised_form() {
+        let secret = registry("glpat-secret.example.com", None);
+        for seg in [
+            "glpat-secret.example.com:443",
+            "glpat-secret.example.com:0443",
+            "GLPAT-SECRET.example.com:443",
+        ] {
+            assert!(secret.is_host(seg), "{seg}");
+            let c = composed(vec![lit(EXT, &format!("{seg}/x:1"))]);
+            assert!(host_followed(&c, &secret), "{seg}");
+        }
+        assert!(!secret.is_host("glpat-secret.example.com:5000"));
+        assert!(registry("h.example.com", Some(5000)).is_host("H.example.com:5000"));
+        let gl = Location::project("myhost:443", "g/p");
+        assert!(gl.is_host("MyHost"));
+        let c = composed(vec![lit(EXT, "myhost:443/g/p/c@1")]);
+        assert!(host_followed(&c, &gl));
+        let single = composed(vec![lit(EXT, "myhost/g/p/c@1")]);
+        assert!(host_followed(&single, &gl));
     }
 
     /// Row 61's text for `label` and `host`.

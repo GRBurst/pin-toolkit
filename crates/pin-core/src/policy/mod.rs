@@ -302,6 +302,17 @@ impl Location {
         }
     }
 
+    /// Whether `text`, a `host[:port]` as written, is this location's host
+    /// and port in the form that built it (`:443` dropped, case folded, a
+    /// registry's docker.io aliases folded; D566).
+    pub fn is_host(&self, text: &str) -> bool {
+        let (host, port) = match self.kind {
+            LocationKind::Registry => registry_host(text),
+            LocationKind::GitLabProject => split_host(text),
+        };
+        host.eq_ignore_ascii_case(&self.host) && port == self.port
+    }
+
     fn registry(host: String, port: Option<u16>, path: String) -> Location {
         Location {
             host,

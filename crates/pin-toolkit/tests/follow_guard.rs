@@ -298,6 +298,52 @@ async fn markers_four_placements() {
     }
 }
 
+/// T46a (final review H1, D566; VD62): a followed host written in a form
+/// the location normalises (`:443`, `:0443`, upper case, trailing dot) or
+/// with another port is printed as `a host named in <label>`, never as
+/// written, in the row, the `-v` note and the JSON; no request goes to it.
+#[tokio::test]
+async fn guard_followed_host_normalised_value_free() {
+    const RUN: &str =
+        "include:\n  - project: teama/ci-lib\n    file: vars.yml\nj:\n  image: $H/x:1\n";
+    const NAMED: &str =
+        "would be sent to a host named in teama/ci-lib:vars.yml, which is not a trusted registry";
+    // (host, whether the reference parses: an upper-case host does not).
+    let hosts = [
+        ("glpat-secret.example.com:443", true),
+        ("glpat-secret.example.com:0443", true),
+        ("GLPAT-SECRET.Example.COM:443", false),
+        ("glpat-secret.example.com.", true),
+        ("glpat-secret.example.com.:443", true),
+        ("glpat-secret.example.com:5000", true),
+    ];
+    for (host, parses) in hosts {
+        let vars: &'static str = Box::leak(format!("variables: {{H: \"{host}\"}}\n").into());
+        let served: &'static [Served] = Box::leak(Box::new([("teama/ci-lib", "vars.yml", vars)]));
+        for mode in [&["-v", "--debug"][..], &["--json", "-v"]] {
+            let flags = [&HOST[..], mode].concat();
+            let files = [(".gitlab-ci.yml", RUN)];
+            let r = run("h443", &files, served, &flags, &StubOpts::default()).await;
+            let what = format!("{host} {mode:?}");
+            assert_eq!(r.out.code, 0, "{what}: {}", r.out.stderr);
+            assert_eq!(r.files_api.len(), 1, "{what}: {:?}", r.files_api);
+            let secret = |r: &String| r.to_ascii_lowercase().contains("glpat");
+            assert!(!r.requests.iter().any(secret), "{what}: {:?}", r.requests);
+            let all = format!("{}{}", r.out.stdout, r.out.stderr);
+            assert!(!secret(&all), "{what}: holds the host:\n{all}");
+            if !parses {
+                assert!(all.contains("unparseable reference"), "{what}: {all}");
+                continue;
+            }
+            assert!(all.contains(NAMED), "{what}: want {NAMED}\n{all}");
+            if !mode.contains(&"--json") {
+                let note = format!("$H not resolved (text from teama/ci-lib:vars.yml {NAMED}");
+                assert!(r.out.stderr.contains(&note), "{what}: {}", r.out.stderr);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // T35: S29, S52, S46's guard half (rows 62, 71; D511)
 // ---------------------------------------------------------------------------
