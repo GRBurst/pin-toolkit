@@ -1243,4 +1243,68 @@ mod tests {
         }
         assert_eq!(cases, 81);
     }
+
+    /// V1e1a.T7c (N4, main spec §14.1): over generated settings of the
+    /// switch table, a switch whose gate derives `Ask` names at least one
+    /// host (a `None` host key counts as gated, so it is never dropped).
+    #[test]
+    fn derive_ask_implies_gated_host() {
+        use pin_core::policy::{OwnPath, RemoteReads, derive_own_path};
+        let urls = [
+            "https://gitlab.example.com/g/a.git",
+            "https://gitlab.example.com:8443/g/a.git",
+            "https://GitLab.Example.com:443/g/a.git",
+            "https://Other.Example:9443/g/a.git",
+            "https://other.example/g/a.git",
+            "https://gitlab.com/g/a.git",
+            "git@gitlab.example.com:g/a.git",
+        ];
+        let primaries = [PRIMARY, "bad_host.example", "gitlab.example.com:8443"];
+        let texts = [
+            String::new(),
+            format!("[hosts.\"{PRIMARY}\"]\nkind = \"gitlab\"\nremote-reads = false\n"),
+            format!(
+                "[hosts.\"{PRIMARY}\"]\nkind = \"gitlab\"\nregistry = \"registry.example.com\"\n"
+            ),
+            format!("[hosts.\"{PRIMARY}\"]\nkind = \"gitlab\"\nremote-reads = true\n"),
+        ];
+        let mut asked = 0;
+        for url in urls {
+            for primary in primaries {
+                for text in &texts {
+                    let c = ctx(text, url, primary);
+                    // own-path-api: derives Ask (its own switch on), names the origin host.
+                    let on = OwnPathInputs {
+                        own_path_api: true,
+                        ..c.own.clone()
+                    };
+                    if matches!(derive_own_path(&on), OwnPath::Ask { .. }) {
+                        asked += 1;
+                        let SwitchHosts::Hosts(hs) = own_path_hosts(&c) else {
+                            panic!("{url} {primary}: Ask but unused");
+                        };
+                        assert!(!hs.is_empty(), "{url} {primary} {text:?}: Ask, no host");
+                    }
+                    // api-includes: derives Ask when the primary resolves and
+                    // remote reads may reach it; names the resolve set's hosts.
+                    let key = host_key(primary);
+                    let mut c2 = c.clone();
+                    c2.gitlab = GitlabHosts {
+                        resolve: key.iter().cloned().collect(),
+                        allowed: RemoteReads {
+                            hosts: key.iter().map(|k| (k.clone(), None)).collect(),
+                        },
+                    };
+                    if key.is_some() {
+                        asked += 1;
+                        let SwitchHosts::Hosts(hs) = api_includes_hosts(&c2) else {
+                            panic!("api-includes is never unused");
+                        };
+                        assert!(!hs.is_empty(), "{primary}: api-includes Ask, no host");
+                    }
+                }
+            }
+        }
+        assert!(asked > 0, "the property is not vacuous");
+    }
 }
