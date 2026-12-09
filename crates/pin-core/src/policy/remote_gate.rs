@@ -29,6 +29,11 @@ pub const REMOTE_READ_SWITCHES: &[RemoteRead] = &[
         name: crate::keys::name::API_INCLUDES,
         prompt: "read included files of other projects through the GitLab Files API",
     },
+    // D481; P §9.10 l.1688 (literal).
+    RemoteRead {
+        name: crate::keys::name::API_SOURCES,
+        prompt: "read \"sources\" URL entries",
+    },
 ];
 
 /// `repo-remote-reads.mode`: what a widening repository file gets when no
@@ -539,9 +544,29 @@ mod tests {
             vec![
                 crate::keys::name::OWN_PATH_API,
                 crate::keys::name::API_INCLUDES,
+                crate::keys::name::API_SOURCES,
                 TEST_SWITCH.name
             ]
         );
+    }
+
+    /// V1e1b.T12 (D481; P §9.10 l.1688, rev. 2 M2): `api-sources` follows
+    /// `api-includes`, its prompt literal as P fixes it.
+    #[test]
+    fn api_sources_row_follows_api_includes() {
+        let at = |n: &str| REMOTE_READ_SWITCHES.iter().position(|r| r.name == n);
+        let includes = at(crate::keys::name::API_INCLUDES).expect("api-includes row");
+        let row = REMOTE_READ_SWITCHES
+            .get(includes + 1)
+            .expect("a row after api-includes");
+        assert_eq!(
+            row,
+            &RemoteRead {
+                name: "api-sources",
+                prompt: "read \"sources\" URL entries",
+            }
+        );
+        assert_eq!(row.name, crate::keys::name::API_SOURCES);
     }
 
     #[test]

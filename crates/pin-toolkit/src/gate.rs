@@ -25,6 +25,7 @@ use pin_core::registry_host::host_key;
 use pin_core::run::{GitlabAuth, GitlabEnv};
 use pin_core::term::escape;
 
+use crate::config::value::SourceValue;
 use crate::config::{Effective, Layer, Loaded, Origin};
 use crate::export::{ExportEntry, GlobalFacts, hint_lines};
 use crate::projects::Project;
@@ -67,8 +68,8 @@ pub struct HostCtx {
 pub struct GitlabHosts {
     pub resolve: BTreeSet<String>,
     pub allowed: RemoteReads,
-    /// The hosts of the `sources` URL entries (`api-sources`, D481; T12).
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T2
+    /// The hosts of the `sources` URL entries of both slots (`api-sources`,
+    /// D481), [`host_key`] forms.
     pub sources: BTreeSet<String>,
 }
 
@@ -84,10 +85,18 @@ impl GitlabHosts {
             .chain(listed)
             .filter_map(|h| host_key(&h))
             .collect();
+        let (repo, trusted) = (&eff.sources.repo, &eff.sources.trusted);
+        let values = (repo.values().map(|(_, v)| v)).chain(trusted.values().map(|(_, v, _)| v));
+        let sources = values
+            .filter_map(|v| match v {
+                SourceValue::Url { host, .. } => Some(host.clone()),
+                SourceValue::Local(_) => None,
+            })
+            .collect();
         Self {
             resolve,
             allowed: crate::config::remote_reads(eff, primary),
-            sources: BTreeSet::new(),
+            sources,
         }
     }
 }
@@ -128,6 +137,12 @@ pub const SWITCH_FIELDS: &[SwitchField] = &[
         off: |e| e.api_includes = false,
         hosts: api_includes_hosts,
     },
+    SwitchField {
+        name: name::API_SOURCES,
+        get: |e| e.api_sources,
+        off: |e| e.api_sources = false,
+        hosts: api_sources_hosts,
+    },
 ];
 
 /// `api-includes`' hosts (P §9.9, D454): the resolve set's hosts that
@@ -138,6 +153,21 @@ fn api_includes_hosts(c: &HostCtx) -> SwitchHosts {
             .resolve
             .iter()
             .filter(|h| c.gitlab.allowed.host_allowed(h))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// `api-sources`' hosts (D481, §F.8): none used without a URL entry,
+/// else the URL hosts in the resolve set that remote reads may reach
+/// (VD44 and the host test of `follow::route`).
+fn api_sources_hosts(c: &HostCtx) -> SwitchHosts {
+    if c.gitlab.sources.is_empty() {
+        return SwitchHosts::Unused;
+    }
+    SwitchHosts::Hosts(
+        (c.gitlab.sources.iter())
+            .filter(|h| c.gitlab.resolve.contains(*h) && c.gitlab.allowed.host_allowed(h))
             .cloned()
             .collect(),
     )
@@ -763,6 +793,138 @@ mod tests {
         assert!(GitlabHosts::of(&eff, PRIMARY).sources.is_empty());
     }
 
+    /// A folded `sources` value naming `project` on `host` (D472).
+    fn url(host: &str, project: &str) -> SourceValue {
+        SourceValue::Url {
+            host: host.into(),
+            project: project.into(),
+        }
+    }
+
+    /// `eff` with the URL entries `repo` in the repository slot, `trusted`
+    /// in the trusted slot (global), and one global local path.
+    fn with_sources(repo: &[(&str, &str)], trusted: &[(&str, &str)]) -> Effective {
+        let mut eff = Effective::fold(&[]);
+        for (h, p) in repo {
+            let v = (p.to_string(), url(h, p));
+            eff.sources.repo.insert(p.to_ascii_lowercase(), v);
+        }
+        for (h, p) in trusted {
+            let v = (p.to_string(), url(h, p), Origin::Global);
+            eff.sources.trusted.insert(p.to_ascii_lowercase(), v);
+        }
+        let local = SourceValue::Local("/srv/ci-lib".into());
+        let v = ("l/local".to_string(), local, Origin::Global);
+        eff.sources.trusted.insert("l/local".into(), v);
+        eff
+    }
+
+    /// V1e1b.T12 (D481, §F.8, VD71): the `api-sources` hosts are the URL
+    /// hosts of both slots that are in the resolve set and allowed for
+    /// remote reads; an include host no entry names is not asked.
+    #[test]
+    fn api_sources_hosts_are_url_hosts_allowed() {
+        use pin_core::policy::RemoteReads;
+        let eff = with_sources(
+            &[("url.example", "a/x"), ("listed.example", "b/y")],
+            &[("far.example", "c/z")],
+        );
+        let mut c = ctx("", ORIGIN, PRIMARY);
+        c.gitlab = GitlabHosts::of(&eff, PRIMARY);
+        let want: BTreeSet<String> = ["url.example", "listed.example", "far.example"]
+            .map(String::from)
+            .into();
+        assert_eq!(c.gitlab.sources, want, "GitlabHosts::of: URL hosts only");
+        c.gitlab.resolve = [PRIMARY, "url.example", "listed.example"]
+            .map(String::from)
+            .into();
+        c.gitlab.allowed = RemoteReads {
+            hosts: [
+                (PRIMARY.to_string(), None),
+                ("url.example".to_string(), None),
+            ]
+            .into(),
+        };
+        assert_eq!(api_sources_hosts(&c), hosts(&["url.example"]));
+    }
+
+    /// V1e1b.T12 (D481): without a URL entry (none, or local paths only)
+    /// the switch reads nothing (`Unused`); with one whose host is not
+    /// reachable it names no host.
+    #[test]
+    fn api_sources_unused_without_url() {
+        let mut c = ctx("", ORIGIN, PRIMARY);
+        c.gitlab = GitlabHosts::of(&Effective::fold(&[]), PRIMARY);
+        assert_eq!(api_sources_hosts(&c), SwitchHosts::Unused, "no entry");
+        c.gitlab = GitlabHosts::of(&with_sources(&[], &[]), PRIMARY);
+        assert!(c.gitlab.sources.is_empty(), "a local path has no host");
+        assert_eq!(api_sources_hosts(&c), SwitchHosts::Unused, "local only");
+        c.gitlab = GitlabHosts::of(&with_sources(&[("far.example", "a/x")], &[]), PRIMARY);
+        assert_eq!(api_sources_hosts(&c), hosts(&[]), "URL host outside");
+    }
+
+    /// V1e1b.T12 (L2, the `api-sources` form of N4): over generated URL
+    /// entries, resolve sets and allowed hosts, every URL host a read
+    /// through an entry may reach (resolve set, allowed for its project)
+    /// is a gate host (gate ⊇ reads), and `Unused` iff no URL entry.
+    #[test]
+    fn api_sources_gate_covers_reads() {
+        use pin_core::policy::{PathPrefix, ProjectPath, RemoteReads};
+        let universe = ["a.example", "b.example:8443", "c.example"];
+        let entries = [
+            ("a.example", "teama/x"),
+            ("b.example:8443", "teamb/y"),
+            ("c.example", "teama/z"),
+            ("a.example", "teamb/w"),
+        ];
+        let prefix = || Some(vec![PathPrefix::parse("teama").unwrap()]);
+        let base = ctx("", ORIGIN, PRIMARY);
+        let mut cases = 0;
+        for pick in 0..1usize << entries.len() {
+            let chosen: Vec<(&str, &str)> = (entries.iter().enumerate())
+                .filter(|(i, _)| pick >> i & 1 == 1)
+                .map(|(_, e)| *e)
+                .collect();
+            let (repo, trusted) = chosen.split_at(chosen.len() / 2);
+            let eff = with_sources(repo, trusted);
+            for res in 0..1usize << universe.len() {
+                for allow in 0..3usize.pow(universe.len() as u32) {
+                    let mut c = base.clone();
+                    c.gitlab = GitlabHosts::of(&eff, PRIMARY);
+                    c.gitlab.resolve = (universe.iter().enumerate())
+                        .filter(|(i, _)| res >> i & 1 == 1)
+                        .map(|(_, h)| h.to_string())
+                        .collect();
+                    let mut hosts = BTreeMap::new();
+                    for (i, h) in universe.iter().enumerate() {
+                        match allow / 3usize.pow(i as u32) % 3 {
+                            0 => {}
+                            1 => drop(hosts.insert(h.to_string(), None)),
+                            _ => drop(hosts.insert(h.to_string(), prefix())),
+                        }
+                    }
+                    c.gitlab.allowed = RemoteReads { hosts };
+                    let got = api_sources_hosts(&c);
+                    let reads = chosen.iter().filter(|(h, p)| {
+                        let p = ProjectPath::parse(p).unwrap();
+                        c.gitlab.resolve.contains(*h) && c.gitlab.allowed.allows(h, &p)
+                    });
+                    match &got {
+                        SwitchHosts::Unused => assert!(chosen.is_empty(), "{chosen:?}"),
+                        SwitchHosts::Hosts(hs) => {
+                            assert!(!chosen.is_empty(), "Hosts without a URL entry");
+                            for (h, p) in reads {
+                                assert!(hs.contains(*h), "{h} {p}: read, not gated: {hs:?}");
+                            }
+                        }
+                    }
+                    cases += 1;
+                }
+            }
+        }
+        assert_eq!(cases, 16 * 8 * 27);
+    }
+
     fn layer(origin: Origin, v: Option<bool>) -> (Origin, Layer) {
         let l = Layer {
             origin,
@@ -1038,6 +1200,61 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// V1e1b.T12 (D481; P §9.10, S11): a repository-only
+    /// `api-sources = true` with a URL entry on an allowed host is gated
+    /// under mode `deny`: off after `apply`, with one trust warning.
+    #[test]
+    fn repo_only_api_sources_gated() {
+        let dir = scratch("gate-api-sources");
+        let root = dir.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = "version = 1\n[plugins.gitlab-ci]\napi-sources = true\n";
+        std::fs::write(root.join(".pin-toolkit.toml"), file).unwrap();
+        let env = scratch_env(&dir, &[]);
+        let (p, cli) = process(&root, &env, &dir);
+        let run = crate::config::load_run(&p, &cli).unwrap();
+        let mut loaded = crate::config::load_project(&p, &run, &root, &cli).unwrap();
+        assert!(
+            loaded.eff.api_sources,
+            "premise: the repository turns it on"
+        );
+        // The repository's URL entry on the primary (T13/T14 parse and fold it).
+        let entry = ("teama/ci-lib".to_string(), url(PRIMARY, "teama/ci-lib"));
+        loaded.eff.sources.repo.insert("teama/ci-lib".into(), entry);
+        let mut projects = [Project {
+            root: root.clone(),
+            display: ".".into(),
+            inputs: vec![],
+            loaded: Ok(loaded),
+            origin: None,
+            origin_refused: None,
+        }];
+        let mut eff = run.eff();
+        eff.repo_remote_reads = GateMode::Deny;
+        let auth = GitlabEnv::default();
+        let term = Arc::new(Scripted::new(&[]));
+        let g = RunGate::new(
+            &eff,
+            ModeSource::Global,
+            &env,
+            term,
+            None,
+            "g.toml".into(),
+            false,
+            &auth,
+        );
+        let diag = Diagnostics::default();
+        apply(&mut projects, &g, SWITCH_FIELDS, &eff, PRIMARY, &diag);
+        assert!(!projects[0].loaded.as_ref().unwrap().eff.api_sources);
+        let lines: Vec<String> = diag.take().into_iter().map(|d| d.message).collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("turns on api-sources") && lines[0].contains("not applied"),
+            "{lines:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// D268 (plan review H2; P41): a loose folder (no `.git`, no origin)
     /// whose own file turns on a switch whose hosts need no origin is
     /// asked about as `({root}, no origin)`, and `a` remembers it as
@@ -1207,9 +1424,11 @@ mod tests {
         let fields: Vec<&str> = SWITCH_FIELDS.iter().map(|f| f.name).collect();
         let table: Vec<&str> = REMOTE_READ_SWITCHES.iter().map(|r| r.name).collect();
         assert_eq!(fields, table);
-        // Every switch on: `own-path-api` and `api-includes` (V1e1a.T3).
+        // Every switch on: `own-path-api` and `api-includes` (V1e1a.T3),
+        // `api-sources` (V1e1b.T12).
         let (origin, mut l) = layer(Origin::Repo, Some(true));
         l.api_includes = Some(true);
+        l.api_sources = Some(true);
         let on = loaded(vec![(origin, l)]).eff;
         for f in SWITCH_FIELDS {
             let mut eff = on.clone();

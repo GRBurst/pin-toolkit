@@ -2441,7 +2441,7 @@ async fn global_entries_invalid() {
         (
             "unknown read",
             "root = \"/home/u/app\"\nreads = [\"own-path-ap\"]\n",
-            "repo-remote-reads.allow[1].reads[0]: unknown remote read (expected one of own-path-api, api-includes)",
+            "repo-remote-reads.allow[1].reads[0]: unknown remote read (expected one of own-path-api, api-includes, api-sources)",
         ),
         (
             "empty reads",

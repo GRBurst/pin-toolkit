@@ -541,7 +541,8 @@
                 "items": {
                   "enum": [
                     "own-path-api",
-                    "api-includes"
+                    "api-includes",
+                    "api-sources"
                   ]
                 },
                 "minItems": 1,
@@ -587,7 +588,8 @@
                 "items": {
                   "enum": [
                     "own-path-api",
-                    "api-includes"
+                    "api-includes",
+                    "api-sources"
                   ]
                 },
                 "minItems": 1,
