@@ -493,6 +493,10 @@ async fn run_mode(
         diag.warn(WarnClass::Config, None, None, notice.message());
     }
     report.projects = Some(projects::reports(&projects, reported));
+    // V §5.4 step 10, P §11.5 (V1e1a.T7): the `send-followed-text` warning.
+    if let Some(text) = l5_warning(run_eff.send_followed_text, &ctx.followed_sent()) {
+        diag.warn(WarnClass::Trust, None, None, text);
+    }
     // D237: every diagnostic is pushed before the output is rendered.
     stderr::moved(&report, diag);
     stderr::var_notes(&report, diag);
@@ -1229,5 +1233,52 @@ mod tests {
                 .starts_with("pin-toolkit: a/: walk\npin-toolkit: b.yml: conflict\n")
         );
         assert!(!report.ran.contains("p2"), "seeded entries did not run");
+    }
+}
+
+/// P §11.5 / V §5.4 step 10: the none-sent text (V1e1a.T7, §F.6 `L5_NONE_SENT`).
+pub(crate) const L5_NONE_SENT: &str = "send-followed-text is on: text from followed files may be sent to registries that are not trusted (none was sent in this run)";
+
+/// The text `send-followed-text` prints at the end of a run (V §5.4 step 10,
+/// P §11.5, V1e1a.T7): the hosts text was sent to, or that none was.
+pub(crate) fn l5_warning(on: bool, sent: &[String]) -> Option<String> {
+    if !on {
+        return None;
+    }
+    if sent.is_empty() {
+        return Some(L5_NONE_SENT.to_string());
+    }
+    Some(format!(
+        "send-followed-text is on: text from followed files was sent to {}",
+        sent.join(", ")
+    ))
+}
+
+#[cfg(test)]
+mod l5_tests {
+    use super::*;
+
+    /// V1e1a.T7: the hosts text was sent to, sorted.
+    #[test]
+    fn l5_warning_names_sent_hosts() {
+        let sent = vec!["a.example".to_string(), "b.example".to_string()];
+        assert_eq!(
+            l5_warning(true, &sent).as_deref(),
+            Some(
+                "send-followed-text is on: text from followed files was sent to a.example, b.example"
+            )
+        );
+    }
+
+    /// V1e1a.T7 (P §11.5, review L5): on, nothing sent: the none-sent text.
+    #[test]
+    fn l5_warning_when_nothing_sent() {
+        assert_eq!(l5_warning(true, &[]).as_deref(), Some(L5_NONE_SENT));
+    }
+
+    /// V1e1a.T7 guard: off, no warning.
+    #[test]
+    fn no_l5_warning_when_off() {
+        assert_eq!(l5_warning(false, &[]), None);
     }
 }
