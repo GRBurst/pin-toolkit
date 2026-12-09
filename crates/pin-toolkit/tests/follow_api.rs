@@ -5,6 +5,8 @@
 
 mod support;
 
+use std::path::Path;
+
 use support::{Run, Served, assert_no_marker, run_stub};
 
 /// S22's pipeline: the app defines `TAG`, `build.yml` of `teama/ci-lib`
@@ -37,4 +39,177 @@ async fn s22_api_includes_reads_once() {
     assert_eq!(run.files_api, [FILES_API]);
     assert_eq!(run.requests.len(), 1, "{:?}", run.requests);
     assert!(run.out.stdout.contains(S21_ROW), "{}", run.out.stdout);
+}
+
+// ---------------------------------------------------------------------------
+// T28: the switch is the only thing that makes a request (D442; S63, VD66)
+// ---------------------------------------------------------------------------
+
+const VERBOSE_CI: &str = include_str!("fixtures/verbose-notes/.gitlab-ci.yml");
+const VERBOSE_REMOTE: &str = include_str!("fixtures/verbose-notes/remote.gitlab-ci.yml");
+const VERBOSE_UNREAD: &str = include_str!("fixtures/verbose-notes/ci/unread.yml");
+const DRIFT_VARIABLES: &str = include_str!("fixtures/drift/ci-variables.yml");
+const DRIFT_COMPONENT: &str = include_str!("fixtures/drift/ci-variables-component.yml");
+const VARIABLES_OFF: &str = "version = 1\n[pin]\nrules = [{ where = \"variable\", style = \"off\" }, { where = \"variable-part\", style = \"off\" }]\n";
+/// S39: an external include, no `$` target, no run-file definition.
+const S39: &str = "include:\n  - project: teama/ci-lib\n    file: build.yml\napp:\n  image: registry.example.com/teama/app:1.0\n";
+/// S40: a template include and a `$` target.
+const S40: &str = "include:\n  - template: Security/SAST.gitlab-ci.yml\napp:\n  image: $REG/x\n";
+/// S44: `GO_IMAGE` defined, the reader in the included file.
+const S44: &str = "include:\n  - project: teama/ci-templates\n    file: go.yml\nvariables:\n  GO_IMAGE: registry.example.com/teamc/golang:1.26\n";
+/// S28: the tag's variable comes from the included file.
+const S28: &str = "include:\n  - project: teama/ci-lib\n    file: vars.yml\napp:\n  image: evil.example.com/x:$T-1\n";
+const COMPONENT_LATEST: &str = "include:\n  - component: gitlab.com/g/p/c@~latest\nvariables:\n  REG: registry.example.com/teama\napp:\n  image: $REG/app:1.0\n";
+const REMOTE: &str = "include:\n  - remote: https://example.com/ci/remote.yml\nvariables:\n  REG: registry.example.com/teama\napp:\n  image: $REG/app:1.0\n";
+
+/// A §G.1 corpus: the files (rel, text) and the project folders given a
+/// `.git`; `golden` is the corpus of `follow_base__<golden>_*.snap` whose
+/// request log BASE froze for the same files.
+struct Corpus {
+    name: &'static str,
+    golden: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    repos: &'static [&'static str],
+}
+
+const fn corpus(name: &'static str, files: &'static [(&str, &str)]) -> Corpus {
+    Corpus {
+        name,
+        golden: name,
+        files,
+        repos: &[],
+    }
+}
+
+/// `follow_base.rs`'s corpora, and the E2E fixture (S22's files: BASE's
+/// `s22` log is its golden).
+const CORPORA: &[Corpus] = &[
+    corpus(
+        "verbose_notes",
+        &[
+            (".gitlab-ci.yml", VERBOSE_CI),
+            ("remote.gitlab-ci.yml", VERBOSE_REMOTE),
+            ("ci/unread.yml", VERBOSE_UNREAD),
+        ],
+    ),
+    Corpus {
+        repos: &["p3", "p4", "p5"],
+        ..corpus(
+            "drift",
+            &[
+                ("p3/.gitlab-ci.yml", DRIFT_VARIABLES),
+                ("p4/.gitlab-ci.yml", DRIFT_VARIABLES),
+                ("p4/.pin-toolkit.toml", VARIABLES_OFF),
+                ("p5/.gitlab-ci.yml", DRIFT_COMPONENT),
+            ],
+        )
+    },
+    corpus("s22", &[(".gitlab-ci.yml", APP)]),
+    corpus("s39", &[(".gitlab-ci.yml", S39)]),
+    corpus("s40", &[(".gitlab-ci.yml", S40)]),
+    corpus("s44", &[(".gitlab-ci.yml", S44)]),
+    corpus("s28", &[(".gitlab-ci.yml", S28)]),
+    corpus("component_latest", &[(".gitlab-ci.yml", COMPONENT_LATEST)]),
+    corpus("remote", &[(".gitlab-ci.yml", REMOTE)]),
+    Corpus {
+        name: "follow_api",
+        golden: "s22",
+        ..corpus("s22", &[(".gitlab-ci.yml", APP)])
+    },
+];
+
+/// The `requests:` section of BASE's golden of `corpus` in `mode`
+/// (`default` or `no_variables`, human).
+fn golden_requests(corpus: &str, mode: &str) -> Vec<String> {
+    let file = format!("tests/snapshots/follow_base__{corpus}_{mode}_human.snap");
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+    let (_, log) = text.rsplit_once("\nrequests:\n").unwrap();
+    log.lines()
+        .map(|l| l.strip_prefix("- ").unwrap().to_string())
+        .collect()
+}
+
+/// `argv` of `-v` and `flags`.
+fn verbose<'a>(flags: &[&'a str]) -> Vec<&'a str> {
+    ["pin-toolkit", "-v"].iter().chain(flags).copied().collect()
+}
+
+/// Guard (D442; S63, VD66): with no key a run makes the requests BASE made
+/// (`follow_base`'s frozen log, both modes) and none to the Files API, on
+/// every corpus.
+#[tokio::test]
+async fn default_run_no_files_api_request() {
+    let golden = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots"));
+    let mut frozen: Vec<String> = golden
+        .unwrap()
+        .filter_map(|e| e.unwrap().file_name().into_string().ok())
+        .filter_map(|n| n.strip_suffix("_default_human.snap").map(str::to_string))
+        .filter_map(|n| n.strip_prefix("follow_base__").map(str::to_string))
+        .collect();
+    let mut covered: Vec<String> = CORPORA.iter().map(|c| c.golden.to_string()).collect();
+    frozen.sort();
+    covered.sort();
+    covered.dedup();
+    assert_eq!(covered, frozen, "a frozen corpus is missing here");
+    // `allowed`: a primary host that reads remotely by default, so that only
+    // the switch stands between the run and the Files API (`gitlab.com` is
+    // refused anyway, P §9.11).
+    let allowed = ["--gitlab-host", "gitlab.example.com"];
+    for c in CORPORA {
+        for (mode, flag) in [("default", None), ("no_variables", Some("--no-variables"))] {
+            for (host, hosts) in [("default-host", &[][..]), ("allowed-host", &allowed[..])] {
+                let flags = [hosts, flag.as_slice()].concat();
+                let name = format!("def-{}-{mode}-{host}", c.name);
+                let run = run_stub(&name, c.files, c.repos, &LIB, &verbose(&flags)).await;
+                assert_no_marker(&run);
+                let what = format!("{} {mode} {host}", c.name);
+                // An explicit host also makes BASE's component lookups
+                // (`/repository/tags`); those and the Files API aside, the
+                // log is BASE's.
+                let own = |r: &&String| hosts.is_empty() || !r.contains(" /gitlab/");
+                let log: Vec<_> = run.requests.iter().filter(own).collect();
+                let base = golden_requests(c.golden, mode);
+                assert_eq!(log, base.iter().collect::<Vec<_>>(), "{what}");
+                assert!(run.files_api.is_empty(), "{what}: {:?}", run.files_api);
+            }
+        }
+    }
+}
+
+/// `--api-includes` adds Files API requests and nothing else: every
+/// request of the default run is still made, every other one is a Files
+/// API read. Nothing is served, so each read is a 404 (row 43b): a read
+/// that resolves a variable would add registry requests legitimately.
+#[tokio::test]
+async fn switch_adds_only_its_kind() {
+    let host = ["--gitlab-host", "gitlab.example.com"];
+    let mut added = 0;
+    for c in CORPORA {
+        let (n, files, repos) = (c.name, c.files, c.repos);
+        let off = run_stub(&format!("sw-off-{n}"), files, repos, &[], &verbose(&host)).await;
+        let on_flags = [&host[..], &["--api-includes"]].concat();
+        let on = run_stub(
+            &format!("sw-on-{n}"),
+            files,
+            repos,
+            &[],
+            &verbose(&on_flags),
+        )
+        .await;
+        assert_no_marker(&off);
+        assert_no_marker(&on);
+        assert!(off.files_api.is_empty(), "{}: {:?}", c.name, off.files_api);
+        let mut rest = on.requests.clone();
+        for r in &off.requests {
+            let at = rest.iter().position(|x| x == r);
+            rest.remove(at.unwrap_or_else(|| panic!("{}: `{r}` is no longer made", c.name)));
+        }
+        assert!(
+            rest.iter().all(|r| r.contains("/repository/files/")),
+            "{}: {rest:?}",
+            c.name
+        );
+        added += rest.len();
+    }
+    assert!(added > 0, "the switch added no request anywhere");
 }
