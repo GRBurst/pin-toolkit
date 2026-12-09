@@ -1,0 +1,413 @@
+//! V1e1b.T31–T33 (`docs/plans/v1e1b-sources-urls.md` §G.1, §G.2; S10, S12,
+//! D478, D484, D560, D568, D570, VD45, VD54): a `sources` URL read through
+//! step 7 (pin, update, re-pin) and the limits at the binary. One wiremock
+//! stands for every host: GitLab host `H` is served under `/gl/H`, registry
+//! host `H` under `/h/H`, so the request log names the host each request
+//! went to. Every run calls `assert_no_marker` (D502, §G.1b).
+#![cfg(all(feature = "gitlab-ci", feature = "helm"))]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use pin_core::oci::manifest_digest;
+use pin_core::run::ResolverEnv;
+use pin_toolkit::{Process, execute};
+use support::{Run, Scratch, assert_no_marker, ceiling, group, origin, write};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+/// The GitLab hosts the stub serves (`/gl/{host}`).
+const GITLAB_HOSTS: [&str; 3] = [
+    "gitlab.example.com",
+    "gitlab.other.example",
+    "evil.example.com",
+];
+
+/// The registry hosts the stub serves (`/h/{host}`).
+const REGISTRY_HOSTS: [&str; 2] = ["registry.example.com", "example.com"];
+
+/// The run's primary GitLab host (`PIN_TOOLKIT_GITLAB_HOST`): the server the
+/// run's own includes are read from.
+const PRIMARY: &str = "gitlab.other.example";
+/// The `sources` URL host of `teama/ci-lib` (its file host).
+const FILE_HOST: &str = "gitlab.example.com";
+
+const APP: &str = include_str!("fixtures/sources-a4-ref/.gitlab-ci.yml");
+const REPO: &str = include_str!("fixtures/sources-a4-ref/.pin-toolkit.toml");
+const LIB: &str = include_str!("fixtures/sources-a4-ref/gitlab/teama/ci-lib/templates/lib.yml");
+const X: &str = include_str!("fixtures/sources-a4-ref/gitlab/teama/shared/x.yml");
+
+/// A followed file the stub serves.
+#[derive(Clone)]
+struct Served {
+    host: String,
+    project: String,
+    file: String,
+    text: String,
+}
+
+fn serve(host: &str, project: &str, file: &str, text: &str) -> Served {
+    Served {
+        host: host.into(),
+        project: project.into(),
+        file: file.into(),
+        text: text.into(),
+    }
+}
+
+/// The served files of the fixture: the lib on the file host only; `x.yml`
+/// on every GitLab host, so a request to a wrong host would be answered.
+fn served() -> Vec<Served> {
+    let mut v = vec![serve(FILE_HOST, "teama/ci-lib", "templates/lib.yml", LIB)];
+    for host in GITLAB_HOSTS {
+        v.push(serve(host, "teama/shared", "x.yml", X));
+    }
+    v
+}
+
+/// A 40-hex commit derived from `seed` (the tag lookups' answer).
+fn hex40(seed: &str) -> String {
+    let d = manifest_digest(seed.as_bytes());
+    d.strip_prefix("sha256:").unwrap()[..40].to_string()
+}
+
+/// The stub: registries answer a digest per manifest; GitLab answers a
+/// served file, a tag's commit, a project's tag list (`--update`: v1.1,
+/// v1.0) and 404 for everything else.
+struct Stub(Vec<Served>);
+
+impl Respond for Stub {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let path = req.url.path();
+        if let Some(rest) = path.strip_prefix("/h/") {
+            if rest.ends_with("/tags/list") {
+                let list = serde_json::json!({ "name": "teama/app", "tags": ["1.0"] });
+                return ResponseTemplate::new(200).set_body_json(list);
+            }
+            return match rest.split_once("/manifests/") {
+                Some(_) => ResponseTemplate::new(200)
+                    .insert_header("docker-content-digest", manifest_digest(rest.as_bytes())),
+                None => ResponseTemplate::new(404),
+            };
+        }
+        let Some((host, api)) = path.strip_prefix("/gl/").and_then(|r| r.split_once('/')) else {
+            return ResponseTemplate::new(404);
+        };
+        let Some(rest) = api.strip_prefix("projects/") else {
+            return ResponseTemplate::new(404);
+        };
+        if let Some(project) = rest.strip_suffix("/repository/tags") {
+            let project = project.replace("%2F", "/");
+            let tag = |t: &str| {
+                let commit = hex40(&format!("{project}@{t}"));
+                serde_json::json!({ "name": t, "commit": { "id": commit } })
+            };
+            return ResponseTemplate::new(200).set_body_json(vec![tag("v1.1"), tag("v1.0")]);
+        }
+        if let Some((project, tag)) = rest.split_once("/repository/tags/") {
+            let commit = hex40(&format!("{}@{tag}", project.replace("%2F", "/")));
+            let body = serde_json::json!({ "commit": { "id": commit } });
+            return ResponseTemplate::new(200).set_body_json(body);
+        }
+        let file = rest
+            .strip_suffix("/raw")
+            .and_then(|r| r.split_once("/repository/files/"))
+            .and_then(|(project, file)| {
+                let (project, file) = (project.replace("%2F", "/"), file.replace("%2F", "/"));
+                (self.0.iter()).find(|s| s.host == host && s.project == project && s.file == file)
+            });
+        match file {
+            Some(s) => ResponseTemplate::new(200).set_body_string(s.text.clone()),
+            None => ResponseTemplate::new(404),
+        }
+    }
+}
+
+/// A scene: a scratch folder holding the project `app` and the global
+/// config (`xdg`), the state (`state`) and HOME (`home`).
+struct Scene {
+    dir: Scratch,
+}
+
+impl Scene {
+    fn app(&self) -> std::path::PathBuf {
+        self.dir.join("app")
+    }
+
+    /// A project `app` with `ci` as its run file, `repo` as its
+    /// `.pin-toolkit.toml` and `global` as the global config; the origin is
+    /// the primary's.
+    fn new(name: &str, ci: &str, repo: &str, global: &str) -> Self {
+        let s = Self {
+            dir: Scratch(group(&format!("sources-post-{name}"))),
+        };
+        write(&s.app(), ".gitlab-ci.yml", ci);
+        write(&s.app(), ".pin-toolkit.toml", repo);
+        std::fs::create_dir_all(s.app().join(".git")).unwrap();
+        origin(&s.app(), &format!("https://{PRIMARY}/group/app.git"));
+        write(
+            &s.dir,
+            "xdg/pin-toolkit/config.toml",
+            &format!("version = 1\n{global}"),
+        );
+        s
+    }
+
+    /// The fixture's scene: `ci` as the run file, the repository `sources`
+    /// entry for `teama/ci-lib`, the file host allowed.
+    fn url(name: &str, ci: &str) -> Self {
+        Self::new(name, ci, REPO, &host_on(FILE_HOST))
+    }
+}
+
+/// One request the stub saw.
+#[derive(Clone, Debug)]
+struct Seen {
+    /// `METHOD path` (query left out).
+    line: String,
+    /// `path?query`.
+    full: String,
+}
+
+/// A run and every request the stub saw.
+struct Ran {
+    run: Run,
+    seen: Vec<Seen>,
+}
+
+impl Ran {
+    /// The sorted `METHOD path?query` lines of every request.
+    fn log(&self) -> Vec<String> {
+        let mut v: Vec<String> = (self.seen.iter()).map(|s| s.full.clone()).collect();
+        v.sort();
+        v
+    }
+
+    /// The sorted Files API reads sent to GitLab host `host` (query left out).
+    fn files_api(&self, host: &str) -> Vec<String> {
+        let at = format!(" /gl/{host}/");
+        let mut v: Vec<String> = (self.seen.iter())
+            .filter(|s| s.line.contains(&at) && s.line.contains("/repository/files/"))
+            .map(|s| s.line.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Every Files API read the stub saw, whatever the host.
+    fn all_files_api(&self) -> Vec<String> {
+        let mut v: Vec<String> = (self.seen.iter())
+            .filter(|s| s.line.contains("/repository/files/"))
+            .map(|s| s.line.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn stdout(&self) -> &str {
+        &self.run.out.stdout
+    }
+
+    fn stderr(&self) -> &str {
+        &self.run.out.stderr
+    }
+
+    /// The run file after the run.
+    fn ci(&self) -> &str {
+        &self.run.files["app/.gitlab-ci.yml"]
+    }
+}
+
+/// Runs `pin-toolkit {argv}` in the scene's `app` against the stub, with
+/// HOME and the XDG dirs in the scene and the primary from the env; asserts
+/// no marker.
+async fn run(s: &Scene, served: Vec<Served>, argv: &[&str]) -> Ran {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(Stub(served))
+        .mount(&server)
+        .await;
+    let uri = server.uri();
+    let tune = {
+        let uri = uri.clone();
+        move |env: &mut ResolverEnv| {
+            for host in REGISTRY_HOSTS {
+                let base = format!("{uri}/h/{host}");
+                env.base_urls.registry.insert(host.to_string(), base);
+            }
+            env.base_urls.hub = Some(format!("{uri}/hub"));
+            for host in GITLAB_HOSTS {
+                let base = format!("{uri}/gl/{host}");
+                env.base_urls.gitlab.insert(host.to_string(), base);
+            }
+        }
+    };
+    let at = |rel: &str| s.dir.join(rel).display().to_string();
+    let mut env: BTreeMap<String, String> = BTreeMap::new();
+    env.insert("HOME".into(), at("home"));
+    env.insert("XDG_CONFIG_HOME".into(), at("xdg"));
+    env.insert("XDG_STATE_HOME".into(), at("state"));
+    env.insert("PIN_TOOLKIT_GITLAB_HOST".into(), PRIMARY.into());
+    let mut args = vec!["pin-toolkit".into()];
+    args.extend(argv.iter().map(std::ffi::OsString::from));
+    let p = Process {
+        args,
+        env,
+        cwd: s.app(),
+        git_ceiling: Some(ceiling()),
+        owner_check: None,
+        terminal: None,
+        store_dir: None,
+    };
+    let out = execute(p, tune).await;
+    let received = server.received_requests().await.unwrap();
+    let mut requests: Vec<String> = (received.iter())
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect();
+    requests.sort();
+    let mut files = BTreeMap::new();
+    collect(&s.dir, &s.dir, &mut files);
+    let run = Run {
+        out,
+        requests,
+        files_api: Vec::new(),
+        files,
+    };
+    assert_no_marker(&run);
+    let seen = (received.iter())
+        .map(|r| Seen {
+            line: format!("{} {}", r.method, r.url.path()),
+            full: match r.url.query() {
+                Some(q) => format!("{} {}?{q}", r.method, r.url.path()),
+                None => format!("{} {}", r.method, r.url.path()),
+            },
+        })
+        .collect();
+    Ran { run, seen }
+}
+
+/// Every file below `dir` (`.git` left out): relative path → text.
+fn collect(base: &Path, dir: &Path, into: &mut BTreeMap<String, String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            if p.file_name().is_some_and(|n| n != ".git") {
+                collect(base, &p, into);
+            }
+        } else {
+            let rel = p.strip_prefix(base).unwrap().display().to_string();
+            let text = String::from_utf8_lossy(&std::fs::read(&p).unwrap()).into();
+            into.insert(rel, text);
+        }
+    }
+}
+
+/// The lines of `stderr` holding `needle`.
+fn lines_with(stderr: &str, needle: &str) -> Vec<String> {
+    (stderr.lines())
+        .filter(|l| l.contains(needle))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The GitLab host block that lets the global config read from `host`.
+fn host_on(host: &str) -> String {
+    format!("[hosts.\"{host}\"]\nkind = \"gitlab\"\nremote-reads = true\n")
+}
+
+/// The Files API read of `project` / `file` (both as in the request path)
+/// on GitLab host `host`.
+fn read_of(host: &str, project: &str, file: &str) -> String {
+    format!(
+        "GET /gl/{host}/projects/{}/repository/files/{}/raw",
+        project.replace('/', "%2F"),
+        file.replace('/', "%2F")
+    )
+}
+
+/// The lib's own read on the file host, and `x.yml` (nested) on it too.
+fn lib_read() -> String {
+    read_of(FILE_HOST, "teama/ci-lib", "templates/lib.yml")
+}
+
+fn x_read() -> String {
+    read_of(FILE_HOST, "teama/shared", "x.yml")
+}
+
+const BOTH: [&str; 3] = ["-v", "--api-sources", "--api-includes"];
+
+// ---------------------------------------------------------------------------
+// T31: a pin through a URL (D560, D484)
+// ---------------------------------------------------------------------------
+
+/// The commit `ref` of `teama/ci-lib` resolves to (the stub's answer).
+fn lib_commit(tag: &str) -> String {
+    hex40(&format!("teama/ci-lib@{tag}"))
+}
+
+/// The registry digest the stub answers for the run's image.
+fn image_digest() -> String {
+    manifest_digest(b"registry.example.com/v2/teama/app/manifests/1.0")
+}
+
+/// The run file's image row at line 6 of the pin run (`$SHARED_TAG` used at line 9).
+fn image_pinned(line: usize, used: usize) -> String {
+    format!(
+        ".gitlab-ci.yml:{line}  gitlab-ci:image  pinned  1.0 -> 1.0@{}  # \
+         registry.example.com/teama/app:1.0  ($SHARED_TAG used at .gitlab-ci.yml:{used})",
+        image_digest()
+    )
+}
+
+/// D560, D484, S12: a `project: teama/ci-lib, ref: v1.0` include read
+/// through its `sources` URL is pinned `ref: <sha>  # v1.0` and the post-check
+/// (step 7) finds it read: the run file's `extends: .lib` (defined in the
+/// URL's file and in the `teama/shared` file it names) and the image resolve
+/// and are pinned. Step 7 makes no request: the request log of the writing
+/// run equals that of the same run with `--check` (which ends after step 2b
+/// and the lookups), the Files API reads are the lib at `v1.0` and the
+/// nested `x.yml` at `HEAD`, both on the file host and none at the commit.
+#[tokio::test]
+async fn sources_pin_aliases_url_read() {
+    let argv: Vec<&str> = BOTH.iter().copied().chain(["--check"]).collect();
+    let checked = run(&Scene::url("pin-check", APP), served(), &argv).await;
+    let s = Scene::url("pin-write", APP);
+    let r = run(&s, served(), &BOTH).await;
+    assert_eq!(r.run.out.code, 0, "{}", r.stderr());
+    let sha = lib_commit("v1.0");
+    let include = format!(".gitlab-ci.yml:3  gitlab-ci:include  pinned  v1.0 -> {sha}  # v1.0");
+    let out = r.stdout();
+    assert!(out.starts_with(&include), "{out}");
+    assert!(out.contains(&image_pinned(6, 9)), "{out}");
+    assert!(!r.run.out.stderr.contains("internal:"), "{}", r.stderr());
+    assert_eq!(lines_with(r.stderr(), "warning: "), Vec::<String>::new());
+    let want = format!(
+        "include:\n  - project: teama/ci-lib\n    ref: {sha}  # v1.0\n    file: templates/lib.yml\n"
+    );
+    assert!(r.ci().starts_with(&want), "{}", r.ci());
+    assert!(r.ci().contains("  extends: .lib\n"), "{}", r.ci());
+    // Step 7 asks nothing: the writing run's log is the checking run's.
+    assert_eq!(checked.ci(), APP, "--check writes nothing");
+    assert_eq!(r.log(), checked.log());
+    // The reads: the URL's file at its ref, the nested one on the file host.
+    let reads = [
+        format!("{}?ref=v1.0", lib_read()),
+        format!("{}?ref=HEAD", x_read()),
+    ];
+    let files: Vec<String> = r
+        .log()
+        .into_iter()
+        .filter(|l| l.contains("/files/"))
+        .collect();
+    assert_eq!(files, reads, "{:?}", r.log());
+    assert_eq!(r.all_files_api(), [lib_read(), x_read()]);
+    assert_eq!(r.files_api(FILE_HOST), [lib_read(), x_read()]);
+    assert!(
+        !files.iter().any(|l| l.contains(&sha)),
+        "no read at the commit"
+    );
+}

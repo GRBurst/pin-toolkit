@@ -1,0 +1,4 @@
+.shared:
+  script: [echo shared]
+variables:
+  UNUSED: "glpat-secret::never-sent"

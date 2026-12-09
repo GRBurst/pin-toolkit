@@ -447,7 +447,7 @@ fixture into its own directory, never edit it.
 
 ### Lane A4 — step 7 and limits (`.worktrees/v1e1b-a4`; `tests/sources_post.rs`; T31–T33)
 
-- [ ] V1e1b.T31: A pin through a URL (D560, D484). `sources_pin_aliases_url_read` (`project: teama/ci-lib, ref: v1.0` mapped
+- [x] V1e1b.T31: A pin through a URL (D560, D484). `sources_pin_aliases_url_read` (`project: teama/ci-lib, ref: v1.0` mapped
   to a URL: the uses resolve with the URL's text; the include is pinned `@<sha> # v1.0`; the post-check passes; the request
   log after the run equals the log after step 2b — step 7 makes no request; the file host of the nested read stays the URL
   host). Planted: alias by the effective address → red (post-check finds the include unread).

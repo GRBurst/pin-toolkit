@@ -1,0 +1,7 @@
+include:
+  - project: teama/shared
+    file: x.yml
+.lib:
+  extends: .shared
+variables:
+  UNUSED: "glpat-secret::never-sent"
