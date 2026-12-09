@@ -758,6 +758,47 @@ mod gitlab {
         assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
     }
 
+    /// D178a (MG.T0a, F1): a loose root's config file that is a symbolic
+    /// link is ignored with a warning naming why, though its target passes
+    /// the owner check (as root-owned store content does); named with
+    /// `--config`, the target is read (a named file is never checked).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn loose_root_symlink_refused() {
+        let f = start_fakes().await;
+        let g = group("proj-loose-link");
+        write(&g, "real.toml", IGNORE_ALPINE);
+        write(&g, "x.gitlab-ci.yml", ALPINE);
+        std::os::unix::fs::symlink("real.toml", g.join(".pin-toolkit.toml")).unwrap();
+        let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::Root).await;
+        let want = "pin-toolkit: warning: .pin-toolkit.toml: is a symbolic link; ignored (a config file is read through a symbolic link only if you or root own the .git entry of its folder)\n";
+        assert_eq!((out.code, no_summary(&out.stderr).as_str()), (0, want));
+        assert_eq!(rows(&out.stdout), ["x.gitlab-ci.yml:1"]);
+        let argv = [DRY_JSON.as_slice(), &["--config", "real.toml"]].concat();
+        let out = run_group_seamed(&g, &argv, &[], tune(&f), |_| Owner::Root).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+        assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
+    }
+
+    /// D178a: a root's `.pin-toolkit.toml` that is not a regular file (a
+    /// FIFO without writer) is ignored with a warning, at a git root too,
+    /// and does not block the run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn root_fifo_config_is_ignored() {
+        use rustix::fs::{CWD, FileType, Mode, mknodat};
+        let f = start_fakes().await;
+        let g = group("proj-root-fifo");
+        std::fs::create_dir_all(g.join(".git")).unwrap();
+        write(&g, "x.gitlab-ci.yml", ALPINE);
+        let fifo = g.join(".pin-toolkit.toml");
+        mknodat(CWD, &fifo, FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap();
+        let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::CurrentUser).await;
+        let want = "pin-toolkit: warning: .pin-toolkit.toml: not a regular file; ignored (a config file is read only if it is a regular file)\n";
+        assert_eq!((out.code, no_summary(&out.stderr).as_str()), (0, want));
+        assert_eq!(rows(&out.stdout), ["x.gitlab-ci.yml:1"]);
+    }
+
     /// The `root` of each JSON `projects` entry.
     fn roots(v: &serde_json::Value) -> Vec<String> {
         let all = v["projects"]

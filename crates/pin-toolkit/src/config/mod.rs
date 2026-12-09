@@ -28,6 +28,7 @@ use self::global::HostBinding;
 
 pub mod env;
 pub mod global;
+pub mod owner;
 pub mod repo;
 pub mod schema;
 pub mod value;
@@ -843,9 +844,10 @@ pub struct Loaded {
     pub ignored_gitlab_host: Option<String>,
     /// A project root's config file the owner check refuses (a loose
     /// root's, or one whose `.git` entry neither the current user nor root
-    /// owns; the file not the current user's or root's), as shown in
-    /// messages: ignored, no repo layer (D178, D182).
-    pub ignored_repo_file: Option<String>,
+    /// owns; the file not the current user's or root's, or a symbolic
+    /// link) or that is not a regular file, as shown in messages, and
+    /// why: ignored, no repo layer (D178, D182, D178a).
+    pub ignored_repo_file: Option<(String, owner::Refusal)>,
     /// The state file of remembered remote-read answers, with its origin
     /// (`None`: no absolute `XDG_STATE_HOME` or `HOME`); shown by `config
     /// show` (P §6.6, F.12).
@@ -1423,7 +1425,7 @@ pub fn load_project(
         Some(named) => (Some(named.clone()), None),
         None => match root_layer(p, root, cli)? {
             RootFile::Absent => (None, None),
-            RootFile::Foreign(shown) => (None, Some(shown)),
+            RootFile::Foreign(shown, why) => (None, Some((shown, why))),
             RootFile::Read(shown, layer) => (Some((shown, *layer)), None),
         },
     };
@@ -1509,15 +1511,17 @@ fn named_layer(p: &Process, cli: &Cli) -> Result<Option<(String, Layer)>, Fatal>
 enum RootFile {
     /// None there, or `--no-config`.
     Absent,
-    /// Owned by a user the owner check refuses: ignored; as shown in
-    /// messages.
-    Foreign(String),
+    /// Refused by the owner check, or not a regular file (D178a):
+    /// ignored; as shown in messages, and why.
+    Foreign(String, owner::Refusal),
     /// Read: as shown in messages, and its layer.
     Read(String, Box<Layer>),
 }
 
 /// `<root>/.pin-toolkit.toml`, if it exists; none with `--no-config`.
-/// Opened once: the owner check ([`owner_checked`], D178, D182) sees the
+/// Opened once by [`owner::open_config`]: not through a symbolic link
+/// where the owner check ([`owner_checked`], D178, D182) applies, never
+/// blocking; a refused file is ignored (D178a). The owner check sees the
 /// open handle, and that handle is read (T11 review L1). A read or parse
 /// error is the project's [`ErrorEntry`].
 fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<RootFile, ErrorEntry> {
@@ -1536,14 +1540,15 @@ fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<RootFile, ErrorEntr
             message,
         }
     };
-    let mut handle = match std::fs::File::open(&path) {
-        Ok(handle) => handle,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(RootFile::Absent),
+    let checked = owner_checked(p, root);
+    let mut handle = match owner::open_config(&path, checked) {
+        Ok(owner::Opened::File(handle)) => handle,
+        Ok(owner::Opened::Absent) => return Ok(RootFile::Absent),
+        Ok(owner::Opened::Refused(why)) => return Ok(RootFile::Foreign(file, why)),
         Err(e) => return Err(entry(read_error(&e, &display))),
     };
-    let regular = handle.metadata().is_ok_and(|m| m.is_file());
-    if regular && owner_checked(p, root) && !owner(p, &path, || owner_of(&handle)).trusted() {
-        return Ok(RootFile::Foreign(file));
+    if checked && !owner(p, &path, || owner_of(&handle)).trusted() {
+        return Ok(RootFile::Foreign(file, owner::Refusal::NotOwned));
     }
     let mut text = String::new();
     std::io::Read::read_to_string(&mut handle, &mut text)

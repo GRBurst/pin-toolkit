@@ -561,7 +561,11 @@ each by its own rules:
   count). Otherwise it is ignored with
   `pin-toolkit: warning: {file}: not owned by you or root; ignored (…)`. In a
   shared folder such as `/tmp` another user could plant a config that adds
-  `gitlab-hosts` or weakens guards. A file named with `--config` or
+  `gitlab-hosts` or weakens guards. Where this check applies, a
+  `.pin-toolkit.toml` that is a symbolic link is ignored too (`… is a symbolic
+  link; ignored (…)`), and at any project root one that is not a regular
+  file (a FIFO, a folder) is ignored with `… not a regular file; ignored (…)`.
+  A file named with `--config` or
   `PIN_TOOLKIT_CONFIG` is never checked: you chose it, so that is the way to
   use a file someone else owns. Other platforms read the file.
 - **GitLab hosts.** A project's `gitlab-hosts` enable those hosts for that

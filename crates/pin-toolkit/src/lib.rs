@@ -747,16 +747,26 @@ fn global_shown(p: &Process) -> String {
 /// project's config file that neither the current user nor root owns while
 /// its folder has no `.git` entry of theirs (ignored); nothing without one.
 /// One text for a loose folder and for a folder whose `.git` another user
-/// owns.
+/// owns. A symbolic link there, or a file that is not a regular file at
+/// any root, is ignored the same way, the warning naming why (D178a).
 fn foreign_warning(loaded: &config::Loaded, diag: &Diagnostics) {
-    if let Some(file) = loaded.ignored_repo_file.as_deref() {
-        diag.warn(
-            WarnClass::Trust,
-            Some(file.to_string()),
-            None,
-            "not owned by you or root; ignored (a config file is read only if you or \
-             root own it, or own the .git entry of its folder)",
-        );
+    use config::owner::Refusal;
+    if let Some((file, why)) = loaded.ignored_repo_file.as_ref() {
+        let text = match why {
+            Refusal::NotOwned => {
+                "not owned by you or root; ignored (a config file is read only if you or \
+                 root own it, or own the .git entry of its folder)"
+            }
+            Refusal::Symlink => {
+                "is a symbolic link; ignored (a config file is read through a symbolic \
+                 link only if you or root own the .git entry of its folder)"
+            }
+            Refusal::NotRegular => {
+                "not a regular file; ignored (a config file is read only if it is a \
+                 regular file)"
+            }
+        };
+        diag.warn(WarnClass::Trust, Some(file.clone()), None, text);
     }
 }
 
