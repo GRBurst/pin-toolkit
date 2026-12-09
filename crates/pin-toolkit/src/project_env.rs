@@ -119,18 +119,75 @@ mod tests {
         assert!(env.api_includes);
     }
 
-    /// V1e1a.T5: the switch is the value after the gate (`gate::apply`
-    /// turns it off in the project's `eff`; the build reads that value).
+    /// V1e1a.T5, review M3 (D551): the switch is the value after the gate.
+    /// A repository-only `api-includes = true` runs through `gate::apply`
+    /// (mode `deny`, then `allow`) and `build` reads the project's `eff`.
     #[test]
     fn project_env_switch_after_gate() {
-        let layer = Layer {
+        use crate::config::Origin;
+        use crate::gate::{RunGate, SWITCH_FIELDS, apply};
+        use crate::terminal::Scripted;
+        use pin_core::diag::Diagnostics;
+        use pin_core::policy::remote_gate::{GateMode, ModeSource};
+        let repo = Layer {
+            origin: Origin::Repo,
             api_includes: Some(true),
             ..Layer::default()
         };
-        let mut eff = eff_of(layer);
-        eff.api_includes = false;
-        let env = build(Path::new("/repo"), &GitlabEnv::default(), &eff, None);
-        assert!(!env.api_includes);
+        let env_vars = std::collections::BTreeMap::new();
+        let auth = GitlabEnv::default();
+        let gated = |mode: GateMode| {
+            let loaded = crate::config::Loaded {
+                eff: eff_of(repo.clone()),
+                global_file: None,
+                repo_file: Some(".pin-toolkit.toml".into()),
+                repo_named: false,
+                layers: vec![(Origin::Repo, repo.clone())],
+                env_primary: false,
+                ignored_gitlab_host: None,
+                ignored_repo_file: None,
+                state_file: None,
+                ci: false,
+            };
+            let mut projects = [crate::projects::Project {
+                root: "/nonexistent/app".into(),
+                display: ".".into(),
+                inputs: vec![],
+                loaded: Ok(loaded),
+                origin: None,
+                origin_refused: None,
+            }];
+            let run = Effective {
+                repo_remote_reads: mode,
+                ..eff_of(Layer::default())
+            };
+            let term = std::sync::Arc::new(Scripted::new(&[]));
+            let g = RunGate::new(
+                &run,
+                ModeSource::Global,
+                &env_vars,
+                term,
+                None,
+                "g.toml".into(),
+                false,
+                &auth,
+            );
+            // A self-managed primary: remote reads may reach it (not SaaS).
+            let primary = "gitlab.example.com";
+            apply(
+                &mut projects,
+                &g,
+                SWITCH_FIELDS,
+                &run,
+                primary,
+                &Diagnostics::default(),
+            );
+            let [pr] = projects;
+            let eff = pr.loaded.unwrap().eff;
+            build(Path::new("/repo"), &auth, &eff, None).api_includes
+        };
+        assert!(!gated(GateMode::Deny), "a denied repository switch");
+        assert!(gated(GateMode::Allow), "guard: an allowed one stays on");
     }
 
     /// V1e1a.T5: a host with `remote-reads = true` is allowed in the env.
