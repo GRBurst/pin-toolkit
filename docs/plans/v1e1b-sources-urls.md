@@ -422,7 +422,7 @@ fixture into its own directory, never edit it.
 
 ### Lane A3 — configuration and gate (`.worktrees/v1e1b-a3`; `tests/sources_config.rs`; T27–T30)
 
-- [ ] V1e1b.T27: S27. `s27_repo_local_path_config_error` (group run of two repositories: the one with `"x/y" =
+- [x] V1e1b.T27: S27. `s27_repo_local_path_config_error` (group run of two repositories: the one with `"x/y" =
   "../../.config/glab-cli"` gets the config error naming its file and key with S27's text, its files are not processed, exit 2
   at the end; the other is processed; no file under `../../.config` is opened). Planted: accept a repository local path →
   red.

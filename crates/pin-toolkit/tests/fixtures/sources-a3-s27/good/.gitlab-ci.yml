@@ -1,0 +1,2 @@
+good-app:
+  image: registry.example.com/teama/good:1.0

@@ -1,0 +1,3 @@
+version = 1
+[plugins.gitlab-ci.sources]
+"x/y" = "../../.config/glab-cli"

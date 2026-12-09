@@ -1,0 +1,2 @@
+canary:
+  image: registry.example.com/a3-canary-not-read/app:1.0

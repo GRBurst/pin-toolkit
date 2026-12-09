@@ -1,0 +1,6 @@
+include:
+  - project: teama/ci-lib
+    ref: v1.0
+    file: templates/lib.yml
+bad-app:
+  image: registry.example.com/teama/bad:1.0
