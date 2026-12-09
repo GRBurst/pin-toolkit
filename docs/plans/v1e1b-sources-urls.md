@@ -122,7 +122,8 @@ T1b's builder and T2's scaffold.
 - [x] V1e1b.T4: `route` (D473, D475; VD44, VD66, VD71, VD75, row 83, row 91). Order: no `Project` or no entry → `admit`
   (`Via::Api`); a local entry → passed over (`LOCAL_LATER` note); `!api_sources` → passed over (`SOURCES_OFF`); URL host
   outside the resolve set → `NotRead::Unreadable(entry_host_unknown)` (a warning, no fallback, VD44); host not allowed →
-  passed over (`remote reads to <h> are not allowed`); prefix not covering → passed over (`… for <p>`); else
+  passed over (`remote reads to <h> are not allowed`); prefix not covering → passed over (`… for <p>`; since T19b/D576
+  `PATH_NOT_ALLOWED`, no host, no path); else
   `Ok((Admitted { host: host_key(url host), project: url project, git_ref, file }, Via::Url))`. A passed-over note names the
   entry's **config key** and layer (VD74), then `admit` decides the include (§F.3). RED: `route_no_entry_is_admit` (property
   over the `admit` test envs), `route_switch_first`, `route_vd44_unreadable`, `route_host_not_allowed_passed_over`,
@@ -302,6 +303,14 @@ and targets.
   include; without the entry one `teama/shared` request). Unit: `keys_per_scope` (`files.rs`). Plant: `Followed`'s
   scopes collapsed → the `$NESTED_TAG` row red (`is not defined in the CI files`).
   files: crates/pin-core/src/{files.rs,run/pass/follow.rs,run/pass/post.rs,run/pass/fake.rs}, crates/pin-gitlab-ci/src/pipeline/{load.rs,merge.rs}, tests touching `Followed` · verify: `cargo test -p pin-toolkit --test sources_api` && TT keys_per_scope && OPT0 · check: `grep -q 'fn s1_run_file_url_entry_not_reused_by_followed_nested' crates/pin-toolkit/tests/sources_api.rs` · depends: T19
+- [x] V1e1b.T19b: Security L1 (VD74, row 91; D576). The passed-over note for a URL whose project lies outside its host's
+  `remote-read-paths` printed the URL's host and project path (`… is not used (remote reads to gitlab.example.com are not
+  allowed for jdoe-…/ci-lib)`), i.e. the URL without its scheme. It now names the entry only: `sources entry <K> (<layer>
+  config) is not used (the URL's project is outside the host's remote-read-paths)` (`follow::PATH_NOT_ALLOWED`;
+  `reads_not_allowed_for` removed, it had no other caller). RED: `row91_sources_note_names_entry_only`
+  (tests/sources_api.rs; URL `https://gitlab.example.com/jdoe-private/ci-lib`, `remote-read-paths = ["teama"]`, `-v
+  --api-sources`: the exact note; stderr holds neither the host nor `jdoe`; no Files API request).
+  files: crates/pin-core/src/follow.rs, crates/pin-toolkit/tests/sources_api.rs · verify: `cargo test -p pin-toolkit --test sources_api` && TT route_prefix_passed_over && OPT0 · check: `grep -q 'fn row91_sources_note_names_entry_only' crates/pin-toolkit/tests/sources_api.rs` · depends: T19a
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2 first, then A3 ∥ A4): test-only lanes; the planted violation is each task's
 red; lane controls §G.3. Each lane owns one new test file and its fixtures, named per lane (rev. 2 L9):
@@ -327,7 +336,8 @@ fixture into its own directory, never edit it.
 - [ ] V1e1b.T22: Row 91 and S69's `api-sources` host test. `s69_sources_url_host_not_allowed` (passed over: `sources entry
   … is not used (remote reads to <h> are not allowed)`; then the include host per `api-includes`), `s69_sources_url_host_tested`
   (URL host allowed, include host not: read through the URL), `row91_sources_prefix` (`remote-read-paths` not covering the URL
-  project: `… not allowed for <p>`), `sources_host_spellings_normalised` (`GitLab.Example.com`, `:443`, `:0443`, trailing dot
+  project: `… is not used (the URL's project is outside the host's remote-read-paths)`, no host, no path; D576),
+  `sources_host_spellings_normalised` (`GitLab.Example.com`, `:443`, `:0443`, trailing dot
   with and without `:443`: one request, notes print the `host_key` form or the config error of T13). Planted: test the
   include host → `s69_sources_url_host_tested` red; skip the host test → `s69_sources_url_host_not_allowed` red.
   files: crates/pin-toolkit/tests/sources_hosts.rs · verify: TT s69_sources && TT row91_sources && OPT0 · check: `grep -q 'fn s69_sources_url_host_tested' crates/pin-toolkit/tests/sources_hosts.rs` · depends: T21
@@ -555,6 +565,7 @@ file host without the plugin knowing about sources.
 | D484 | Step 7 is unchanged: aliases stay on written keys (D560), so a pinned ref reads the URL's text at the old ref; the pinned commit comes from the include's host (core lookup), the text from the URL — accepted like D560's residual | a mirror that disagrees with its origin is the user's mapping; the moved-tag guard covers the pin across runs | resolving the pin through the URL host: changes a core lookup (not a switch, VD66) |
 | D485 | `config show` prints each effective entry `plugins.gitlab-ci.sources."<key>" = "<value>"  # <origin>`; notes, warnings, errors never print the value | VD74: "`config show` still shows the value" | hiding the value in `config show`: the user cannot see which mapping won |
 | D575 (T19a) | A written include address is a key **per scope** (`in_followed_file`: whether the repository slot applies): the follow phase decides, memoises (D572) and records a want per (address, scope), and the model looks an include up in its own scope (run file or followed file); a read still is one request, one path-budget charge and one followed file per address read (D478) | row 73, VD59, S1: a repository entry applies to the run files' wants only, so the same address written in a followed file may route elsewhere (its file host, a trusted-slot entry); keyed by the address alone, the run file's routing served the nested want (security review 1 M1, checkpoint M2) | the reviewer's scope `!in_followed_file && the repository slot has the key`: the model would need `Sources` for its lookup; a residual with a pinning test: the repository would redirect a trusted template's include, what S1 forbids |
+| D576 (T19b) | A `sources` URL whose project lies outside its host's `remote-read-paths` is passed over with `sources entry <K> (<layer> config) is not used (the URL's project is outside the host's remote-read-paths)`: no host, no path | VD74 ("never its URL"; a path can name a user) wins over row 91/VD75's `<host>`/`<project path>` for a `sources` note: host plus path is the URL without its scheme (security review 1 L1); the key and the setting still tell the user what to change | row 91's form with the written key as `<project path>`: reads as if the key's path were tested; dropping only the path: the host alone is kept in the host-not-allowed note (D475), but here the text would still have to say which project was tested |
 
 ### §D Behaviour (README "Behaviour changes (V1e-1b)")
 
@@ -680,7 +691,7 @@ pub(crate) fn route(env: &ProjectEnv, e: &External, in_followed_file: bool) -> R
         return Routed { note: None, read: Err(NotRead::Unreadable(entry_host_unknown(entry, host))), used: None };
     }
     if !env.remote_reads.host_allowed(host) { return passed(&reads_not_allowed(host)) }
-    if !env.remote_reads.allows(host, up) { return passed(&reads_not_allowed_for(host, up)) }
+    if !env.remote_reads.allows(host, up) { return passed(PATH_NOT_ALLOWED) }          // D576 (T19b): no host, no path
     let a = Admitted { host: host.clone(), project: up.clone(), git_ref: git_ref.clone(), file: file.clone() };
     Routed { note: None, read: Ok((a, Via::Url)), used: Some(entry.clone()) }
 }
@@ -732,9 +743,10 @@ pub const PROJECT_MOVED: &str = "project moved";
 pub fn not_used(e: &SourceEntry, why: &str) -> String;
 /// VD44: `sources entry <K> (<layer> config): host not enabled: <h>` (a `could not be read` tail).
 pub fn entry_host_unknown(e: &SourceEntry, h: &str) -> String;
-/// Row 91 without `<local>`: `remote reads to <h> are not allowed` / `… for <p>`.
+/// Row 91 without `<local>`: `remote reads to <h> are not allowed`.
 pub fn reads_not_allowed(h: &str) -> String;
-pub fn reads_not_allowed_for(h: &str, p: &ProjectPath) -> String;
+/// Row 91's sources form for a URL project outside `remote-read-paths` (D576, T19b; was `reads_not_allowed_for`).
+pub const PATH_NOT_ALLOWED: &str = "the URL's project is outside the host's remote-read-paths";
 ```
 The `api-sources` gate prompt (D481, T12) is the `REMOTE_READ_SWITCHES` row's `prompt` in `policy/remote_gate.rs`, no
 const: `read "sources" URL entries` (P §9.10 l.1688, literal; rev. 2 M2 — rev. 1's own wording dropped).

@@ -359,7 +359,7 @@ pub(crate) fn route(env: &ProjectEnv, e: &External, in_followed_file: bool) -> R
         return passed(&reads_not_allowed(&key));
     }
     if !env.remote_reads.allows(&key, up) {
-        return passed(&reads_not_allowed_for(&key, up));
+        return passed(PATH_NOT_ALLOWED);
     }
     let (project, git_ref, file) = (up.clone(), git_ref.clone(), file.clone());
     let a = Admitted {
@@ -459,6 +459,10 @@ pub const SOURCES_OFF: &str = "api-sources = false";
 pub const LOCAL_LATER: &str = "local paths are not read in this version";
 /// Row 91 / PD71's sources form for a 3xx: `… is not used (project moved)`.
 pub const PROJECT_MOVED: &str = "project moved";
+/// Row 91's sources form for a URL project outside its host's
+/// `remote-read-paths` (D576): neither the URL's host nor its path, which
+/// together are the URL (VD74).
+pub const PATH_NOT_ALLOWED: &str = "the URL's project is outside the host's remote-read-paths";
 
 /// `sources entry <K> (<layer> config) is not used (<why>)` (D475, VD74).
 pub fn not_used(e: &SourceEntry, why: &str) -> String {
@@ -480,11 +484,6 @@ pub fn entry_host_unknown(e: &SourceEntry, h: &str) -> String {
 /// Row 91 without `no local copy`: remote reads to `h` are not allowed.
 pub fn reads_not_allowed(h: &str) -> String {
     format!("remote reads to {h} are not allowed")
-}
-
-/// Row 91 without `no local copy`: … not allowed for `p`.
-pub fn reads_not_allowed_for(h: &str, p: &ProjectPath) -> String {
-    format!("remote reads to {h} are not allowed for {}", p.as_str())
 }
 
 #[cfg(test)]
@@ -863,8 +862,7 @@ mod tests {
         env.remote_reads.hosts.insert(MIRROR.into(), Some(ps));
         let w = on(PRIMARY, "teama/lib");
         let r = route(&env, &w, false);
-        let why = reads_not_allowed_for(MIRROR, &path("m/lib"));
-        assert_eq!(r.note, Some(not_used(&lib_entry(), &why)));
+        assert_eq!(r.note, Some(not_used(&lib_entry(), PATH_NOT_ALLOWED)));
         assert_eq!(r.read, api(&env, &w));
         assert_eq!(r.used, None);
     }
@@ -1008,8 +1006,9 @@ mod tests {
         );
         assert_eq!(reads_not_allowed("h"), "remote reads to h are not allowed");
         assert_eq!(
-            reads_not_allowed_for("h", &p),
-            "remote reads to h are not allowed for teama/ci-lib"
+            not_used(&e, PATH_NOT_ALLOWED),
+            "sources entry teamA/ci-lib (repository config) is not used \
+             (the URL's project is outside the host's remote-read-paths)"
         );
     }
 

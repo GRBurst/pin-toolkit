@@ -731,3 +731,36 @@ async fn s1_run_file_url_entry_not_reused_by_followed_nested() {
     assert_eq!(r.all_files_api(), [lib, shared], "{:?}", r.seen);
     assert_eq!(lines_with(r.stderr(), "warning: "), Vec::<String>::new());
 }
+
+// ---------------------------------------------------------------------------
+// T19b: security review 1 L1 (VD74, row 91; D576)
+// ---------------------------------------------------------------------------
+
+/// VD74, row 91 (D576): a URL whose project is outside its host's
+/// `remote-read-paths` is passed over with a `-v` note naming the entry
+/// only: neither the URL's host nor its project path (`jdoe-private/…`, a
+/// path a user name; not [`support::MARKER`], which the config file holds
+/// here) reaches stderr; the include then goes to the next source (row 82
+/// without `api-includes`).
+#[tokio::test]
+async fn row91_sources_note_names_entry_only() {
+    let repo = "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"gitlab.example.com\"]\n\
+                [plugins.gitlab-ci.sources]\n\
+                \"teama/ci-lib\" = \"https://gitlab.example.com/jdoe-private/ci-lib\"\n";
+    let global = format!("{}remote-read-paths = [\"teama\"]\n", host_on(FILE_HOST));
+    let s = Scene::url("row91", repo, &global);
+    let argv = ["-v", "--check", "--api-sources"];
+    let r = run(&s, served(), Opts { argv: &argv }).await;
+    assert_eq!(r.all_files_api(), Vec::<String>::new(), "{:?}", r.seen);
+    let note = "pin-toolkit: note: sources entry teama/ci-lib (repository config) is not used \
+                (the URL's project is outside the host's remote-read-paths)";
+    assert_eq!(
+        lines_with(r.stderr(), "sources entry"),
+        [note],
+        "{}",
+        r.stderr()
+    );
+    for url_part in [FILE_HOST, "jdoe"] {
+        assert!(!r.stderr().contains(url_part), "{url_part}: {}", r.stderr());
+    }
+}
