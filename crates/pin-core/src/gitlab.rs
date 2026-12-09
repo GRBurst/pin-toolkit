@@ -29,6 +29,8 @@ use tokio::sync::Mutex;
 use crate::git::REF_NOT_FOUND;
 use crate::run::Limits;
 
+pub(crate) mod files_api;
+
 /// Errors from GitLab lookups.
 #[derive(Debug)]
 pub enum GitLabError {
