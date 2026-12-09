@@ -1515,3 +1515,98 @@ async fn gate_loose_trusted_group() {
     assert_eq!(gate_lines(&out.stderr), [want], "{}", out.stderr);
     assert_eq!(fakes.hits().await, 0, "{}", out.stderr);
 }
+
+/// A trusted group `~/projects` (global config: [`GLOBAL`], `trusted-groups`,
+/// `extra`) holding `group_file`, and the repository `app` below it with
+/// origin [`ORIGIN`], a CI file and `repo_file` (M-G).
+fn group_scene(home: &Path, extra: &str, group_file: &str, repo_file: &str) -> (PathBuf, PathBuf) {
+    let trusted = "trusted-groups = [\"~/projects\"]\n";
+    let global = global_toml(home, &format!("{GLOBAL}{trusted}{extra}"));
+    let g = home.join("projects");
+    write(&g, ".pin-toolkit.toml", group_file);
+    let app = g.join("app");
+    std::fs::create_dir_all(app.join(".git")).unwrap();
+    write(&app, ".gitlab-ci.yml", IMAGE);
+    write(&app, ".pin-toolkit.toml", repo_file);
+    origin(&app, ORIGIN);
+    (app, global)
+}
+
+/// Every path the GitLab fake received.
+async fn paths(fakes: &Fakes) -> Vec<String> {
+    let seen = fakes.gitlab.received_requests().await.unwrap_or_default();
+    seen.iter().map(|r| r.url.path().to_string()).collect()
+}
+
+/// PT-C26 trusted group (M-G.T33; D590, P §9.10): a trusted group's file is
+/// trusted like the global: `api-includes`, `api-sources` and
+/// `own-path-api` set there are not gated under `mode = "deny"` (no gate
+/// line, the reads are made), whereas the same switches in the repository's
+/// own file are denied.
+#[tokio::test]
+async fn gate_trusted_group_not_gated() {
+    let (_dir, home) = home_tree("gate-trusted-group");
+    // Top-level key first, then the rule that needs the own path.
+    let file = "version = 1\nown-path-api = true\n[[pin.rules]]\nwhose = \"own\"\n\
+                update = true\n[plugins.gitlab-ci]\napi-includes = true\napi-sources = true\n\
+                gitlab-hosts = [\"gitlab.example.com\"]\n[plugins.gitlab-ci.sources]\n\
+                \"team/lib\" = \"https://gitlab.example.com/team/lib\"\n";
+    let (app, global) = group_scene(&home, DENY, file, "version = 1\n");
+    let vars = home_env(&home, "");
+    let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+
+    let fakes = Fakes::start().await;
+    let out = run_group(&app, &["pin-toolkit", "-v", "--check"], &vars, fakes.tune()).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    assert_eq!(
+        gate_lines(&out.stderr),
+        Vec::<String>::new(),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("not applied"), "{}", out.stderr);
+    // The own path is read (own-path-api).
+    assert_eq!(paths(&fakes).await, [PROJECT], "{}", out.stderr);
+    // api-sources applies: the group's `sources` entry is not passed over.
+    assert!(!out.stderr.contains("sources entry"), "{}", out.stderr);
+
+    // Control: the same switches in the repository's own file are gated.
+    write(&app, ".pin-toolkit.toml", file);
+    write(&home.join("projects"), ".pin-toolkit.toml", "version = 1\n");
+    let fakes = Fakes::start().await;
+    let out = run_group(&app, &["pin-toolkit", "--check"], &vars, fakes.tune()).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let lines = gate_lines(&out.stderr);
+    assert_eq!(lines.len(), 1, "{}", out.stderr);
+    let on = "turns on own-path-api, api-includes, api-sources for gitlab.example.com";
+    assert!(lines[0].contains(on), "{}", lines[0]);
+    assert!(
+        lines[0].contains(&deny_rest(&global.display().to_string())),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(fakes.hits().await, 0, "{}", out.stderr);
+}
+
+/// PT-C26 (M-G.T33; P §9.10, D524): `[repo-remote-reads]` in a group file is
+/// a config error naming the key and the layer (a group cannot loosen the
+/// gate), whatever the mode; no remote read is made.
+#[tokio::test]
+async fn gate_group_rejects_repo_remote_reads() {
+    let (_dir, home) = home_tree("gate-group-rejects");
+    let (app, _) = group_scene(&home, "", "version = 1\n", REPO);
+    let vars = home_env(&home, "");
+    let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let want = "pin-toolkit: ../.pin-toolkit.toml: `repo-remote-reads` is a personal setting; it is \
+                not allowed in a group config (a repository cannot loosen its own gate; see \
+                README \"Remote reads\")";
+    for mode in ["allow", "deny"] {
+        let text = format!("version = 1\n[repo-remote-reads]\nmode = \"{mode}\"\n");
+        write(&home.join("projects"), ".pin-toolkit.toml", &text);
+        let fakes = Fakes::start().await;
+        let out = run_group(&app, &["pin-toolkit", "--check"], &vars, fakes.tune()).await;
+        assert_eq!(out.code, 2, "{mode}: {}", out.stderr);
+        assert!(out.stderr.contains(want), "{mode}: {}", out.stderr);
+        assert_eq!(fakes.hits().await, 0, "{mode}: {}", out.stderr);
+    }
+}
