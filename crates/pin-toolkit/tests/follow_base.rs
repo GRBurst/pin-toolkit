@@ -77,7 +77,7 @@ enum Stdout {
 /// D442 as code (§F.9): `out` with the listed V1e-1a deltas mapped back to
 /// BASE, every other byte as given. Exit code and request log pass as given.
 fn base_view(out: &Out) -> Out {
-    let (stderr, dropped) = drop_s40_lines(&row82_back(&out.stderr));
+    let (stderr, dropped) = drop_s40_lines(&row82_back(&drop_unread_notes(&out.stderr)));
     let stdout = match &out.stdout {
         Stdout::Text(t) => Stdout::Text(drop_new_lines(&row82_back(t))),
         Stdout::Json(v) => Stdout::Json(json_view(v)),
@@ -140,6 +140,19 @@ fn drop_s40_lines(s: &str) -> (String, usize) {
         })
         .collect();
     (kept, dropped)
+}
+
+/// Rule 5 (D563): drops every `pin-toolkit: note: include <L> is not read
+/// (…)` line of a row-82 label `<L>`, the unread include's own note.
+fn drop_unread_notes(s: &str) -> String {
+    let note = |l: &str| {
+        let body = l.strip_suffix('\n').unwrap_or(l);
+        let label = body
+            .strip_prefix("pin-toolkit: note: include ")
+            .and_then(|m| m.strip_suffix(ROW82_TAIL));
+        label.is_some_and(row82_label)
+    };
+    s.split_inclusive('\n').filter(|l| !note(l)).collect()
 }
 
 /// Rule 2 (summary): the header `<S> skipped, <U> unresolved, <W>

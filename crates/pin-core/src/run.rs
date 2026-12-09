@@ -847,6 +847,8 @@ pub struct Ctx {
     diag: Option<Arc<Diagnostics>>,
     /// The `(label, text)` pairs warned about (D447).
     warned: Mutex<BTreeSet<(String, String)>>,
+    /// The `(label, text)` pairs of unread-include notes (D563).
+    noted: Mutex<BTreeSet<(String, String)>>,
     /// The distinct `follow` warnings of the current pass (D505).
     in_pass: AtomicUsize,
     /// The untrusted hosts followed text was sent to (D448, L5).
@@ -895,6 +897,7 @@ impl Ctx {
             gitlab: OnceCell::new(),
             diag: None,
             warned: Mutex::default(),
+            noted: Mutex::default(),
             in_pass: AtomicUsize::new(0),
             followed_sent: Mutex::default(),
             files: Mutex::default(),
@@ -923,6 +926,16 @@ impl Ctx {
                 None,
                 format!("include {label} {text}"),
             );
+        }
+    }
+
+    /// One `verbose` note `include <label> <text>` per `(label, text)` and
+    /// run (D563); nothing without a collector.
+    pub(crate) fn note_follow_once(&self, label: &str, text: &str) {
+        let Some(diag) = &self.diag else { return };
+        let mut noted = self.noted.lock().unwrap_or_else(PoisonError::into_inner);
+        if noted.insert((label.to_string(), text.to_string())) {
+            diag.note(None, None, format!("include {label} {text}"));
         }
     }
 

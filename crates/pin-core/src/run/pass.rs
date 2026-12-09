@@ -291,6 +291,7 @@ async fn over<'a, P: Plugin>(
     let groups = dissolve::step4a(p, ctx, &project, &states, &parsed, groups, i.files).await;
     let groups = guard::check(p, ctx, &project, &states, &parsed, groups, i.files).await;
     let notes = notes::notes(p, &project, &states, &groups, i.files); // VD68
+    follow::unread_notes(p, ctx, i.env, &followed, &notes); // D563
     let scans = scans(p, ctx, &i, &project.claimed);
     let foreign = foreign_lines(p, &scans);
     let ((per_file, reserved), plans) = both(

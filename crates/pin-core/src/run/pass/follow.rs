@@ -8,7 +8,9 @@ use tokio::sync::Semaphore;
 
 use crate::files::Followed;
 use crate::follow::{External, LIMIT, NotRead, S40_TAIL, Scope, Want, admit, limit_summary};
+use crate::origin::FileId;
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
+use crate::report::VarNote;
 use crate::run::Ctx;
 use crate::run::remote::file_key;
 
@@ -182,13 +184,53 @@ fn at_limit(f: &mut Followed<'_>, limited: &mut Limited, w: &Want, stage: usize)
 fn not_read(ctx: &Ctx, f: &mut Followed<'_>, label: &str, e: &External, why: NotRead) {
     let (text, warn) = match why {
         NotRead::NotFollowed => return ctx.warn_follow_once(label, S40_TAIL),
-        NotRead::Note(t) => (format!("is not read ({t})"), false),
+        NotRead::Note(t) => (format!("{NOTE_PREFIX}{t})"), false),
         NotRead::Unreadable(t) => (format!("could not be read ({t})"), true),
     };
     if warn {
         ctx.warn_follow_once(label, &text);
     }
     f.insert(e.clone(), label, Err(text));
+}
+
+/// The text of a [`NotRead::Note`] record (`not_read`).
+const NOTE_PREFIX: &str = "is not read (";
+
+/// D563 (S44, S63): one `verbose` note per include of a run file that the
+/// phase did not read for a note reason (`is not read (…)`, no warning),
+/// unless a variable note (VD68) already carries `include <label> <text>`
+/// (D447: no duplicate). Nested includes are left out: their labels are
+/// text of a followed file that no request carried (VD62). The run-file
+/// wants are walked again only when a record is left.
+pub(super) fn unread_notes<P: Plugin>(
+    p: &P,
+    ctx: &Ctx,
+    env: &ProjectEnv,
+    f: &Followed<'_>,
+    notes: &[VarNote],
+) {
+    let left: Vec<(&str, &str)> = (0..f.count() as u32)
+        .filter_map(|k| f.file(FileId(FileId::EXTERNAL_BASE + k)))
+        .filter_map(|r| match &r.text {
+            Err(t) if t.starts_with(NOTE_PREFIX) => Some((r.display.as_str(), t.as_str())),
+            _ => None,
+        })
+        .filter(|(l, t)| {
+            let carried = format!("include {l} {t}");
+            !notes.iter().any(|n| n.reason.contains(&carried))
+        })
+        .collect();
+    if left.is_empty() {
+        return;
+    }
+    let run: BTreeSet<String> = p
+        .externals(f, env, Scope::Run)
+        .into_iter()
+        .map(|w| w.label)
+        .collect();
+    for (label, text) in left.into_iter().filter(|(l, _)| run.contains(*l)) {
+        ctx.note_follow_once(label, text);
+    }
 }
 
 #[cfg(all(test, feature = "gitlab", feature = "test-support"))]

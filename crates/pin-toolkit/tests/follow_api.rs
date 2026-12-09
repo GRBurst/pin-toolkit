@@ -1096,10 +1096,9 @@ async fn s44_default_no_request_no_row() {
 
 /// S44, default: the spec's `verbose` note for the include (V S44, rev. 6:
 /// "the `verbose` note `include teama/ci-templates:go.yml is not read (no
-/// local copy; api-includes = false)`"). Notes are per variable use, and
-/// `GO_IMAGE` has no use the run can see, so none is printed: a gap.
+/// local copy; api-includes = false)`"). `GO_IMAGE` has no use the run can
+/// see, so no variable note carries it: the include's own note (D563).
 #[tokio::test]
-#[ignore = "V1e1a gap: unread-include note without uses (fix after Join B)"]
 async fn s44_default_notes_unread_include() {
     let files = [(".gitlab-ci.yml", S44_CI)];
     let argv = ["pin-toolkit", "-v", "--gitlab-host", "gitlab.example.com"];
@@ -1113,6 +1112,49 @@ async fn s44_default_notes_unread_include() {
         1,
         "{}",
         run.out.stderr
+    );
+}
+
+/// D563 with a use: the variable note (VD68) carries the include's text,
+/// so no second note names it (D447), and no warning.
+#[tokio::test]
+async fn s44_default_with_use_one_note() {
+    let ci = format!("{S44_CI}app:\n  image: $GO_IMAGE\n");
+    let files = [(".gitlab-ci.yml", ci.as_str())];
+    let argv = ["pin-toolkit", "-v", "--gitlab-host", "gitlab.example.com"];
+    let (run, _) = run_with("s44-use", &files, None, &[], &S44_SERVED, &argv).await;
+    assert_no_marker(&run);
+    let text =
+        "include teama/ci-templates:go.yml is not read (no local copy; api-includes = false)";
+    let notes = lines_after(&run.out.stderr, NOTE);
+    let err = &run.out.stderr;
+    assert_eq!(
+        notes.iter().filter(|n| n.contains(text)).count(),
+        1,
+        "{err}"
+    );
+    assert!(notes.iter().all(|n| !n.starts_with("include ")), "{err}");
+    assert!(lines_after(err, WARNING).is_empty(), "{err}");
+}
+
+/// D563, nested: an include written in a followed file and not read for a
+/// note reason gets no include note; its label is followed text no
+/// request carried (VD62).
+#[tokio::test]
+async fn s44_nested_unread_include_no_note() {
+    let go: &'static str =
+        format!("include:\n  - project: \"t/x y\"\n    file: a.yml\n{S44_GO}").leak();
+    let served: &'static [Served] = Vec::leak(vec![("teama/ci-templates", "go.yml", go)]);
+    let files = [(".gitlab-ci.yml", S44_CI)];
+    let (run, _) = run_with("s44-nested", &files, None, &[], served, &ARGV).await;
+    assert_no_marker(&run);
+    let err = &run.out.stderr;
+    assert!(!err.contains("t/x y"), "{err}");
+    assert!(
+        lines_after(err, NOTE)
+            .iter()
+            .all(|n| !n.starts_with("include ")),
+        "{err}"
     );
 }
 
