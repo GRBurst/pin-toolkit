@@ -1492,6 +1492,8 @@ pub struct RunConfig {
     pub source: GlobalSource,
     /// `trusted-groups`, canonical (P §6.1, D519).
     pub trusted_groups: Vec<PathBuf>,
+    /// The canonical `$HOME` groups lie below (D538: never `/`).
+    pub home: Option<PathBuf>,
     /// `pin_core::ci::is_ci` of the run's env.
     pub ci: bool,
 }
@@ -1526,8 +1528,14 @@ impl RunConfig {
 /// The run-level sources (see [`load_sources`] for the file rules); every
 /// error is fatal, texts as [`load_sources`] reports them.
 pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
-    let global = global_layer(p, cli)?;
+    let source = global_source(p, cli)?;
+    let global = read_global(p, &source)?;
     let global_file = global.as_ref().map(|(_, shown)| shown.clone());
+    let home = group::canonical_home(&p.env);
+    let entries = (global.as_ref()).and_then(|(l, _)| l.trusted_groups.as_deref());
+    let shown = global_file.as_deref().unwrap_or_default();
+    let trusted_groups =
+        group::resolve_trusted(entries.unwrap_or_default(), home.as_deref(), shown)?;
     let non_empty = |var: &str| p.env.get(var).is_some_and(|v| !v.is_empty());
     let mut ignored_gitlab_host = None;
     let global = global.map(|(mut layer, _)| {
@@ -1537,14 +1545,6 @@ pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
         layer
     });
     let named = named_layer(p, cli)?.map(|(shown, l)| (shown, l.tagged(Origin::Repo)));
-    let source = match (cli.opts.no_config, &global) {
-        (true, _) => GlobalSource::NoConfig,
-        (false, read) => GlobalSource::Default(
-            global_path(&p.env)
-                .filter(|_| read.is_some())
-                .map(|g| p.cwd.join(g)),
-        ),
-    };
     Ok(RunConfig {
         global: global.map(|l| l.tagged(Origin::Global)),
         global_file,
@@ -1554,8 +1554,35 @@ pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
         env_primary: ["GITLAB_URI", "CI_SERVER_HOST"].into_iter().any(non_empty),
         ignored_gitlab_host,
         source,
-        trusted_groups: Vec::new(),
+        trusted_groups,
+        home,
         ci: pin_core::ci::is_ci(&p.env),
+    })
+}
+
+/// Where the run's global config comes from (P §6.5, PD44, PD68; D522,
+/// §F.7): none with `--no-config` (named files unchecked); else the file
+/// `--global-config` or else `PIN_TOOLKIT_GLOBAL_CONFIG` names (relative
+/// to the cwd; it must exist); else the default file ([`global_path`], if
+/// it exists), which a CI job does not read (`GLOBAL_CONFIG_IN_CI`).
+pub fn global_source(p: &Process, cli: &Cli) -> Result<GlobalSource, Fatal> {
+    if cli.opts.no_config {
+        return Ok(GlobalSource::NoConfig);
+    }
+    let named = (cli.opts.global_config.clone().map(|f| (f, Origin::Cli)))
+        .or_else(|| env::global_config_path(&p.env).map(|f| (f, Origin::Env)));
+    if let Some((given, origin)) = named {
+        let path = p.cwd.join(&given);
+        std::fs::metadata(&path).map_err(|e| read_error(&e, &given))?;
+        return Ok(GlobalSource::Named { path, origin });
+    }
+    let default_file = global_path(&p.env)
+        .map(|g| p.cwd.join(g))
+        .filter(|g| g.exists());
+    let ci = pin_core::ci::is_ci(&p.env) && !defaults::GLOBAL_CONFIG_IN_CI;
+    Ok(match ci {
+        true => GlobalSource::SkippedCi(default_file),
+        false => GlobalSource::Default(default_file),
     })
 }
 
@@ -1743,21 +1770,25 @@ pub fn load_sources(p: &Process, root: &Path, cli: &Cli) -> Result<Loaded, Fatal
 }
 
 /// The global layer and its file as shown in messages, if a global file
-/// applies: not with `--no-config`, and only when [`global_path`] names a
-/// file that exists. An unreadable file or one that does not parse is
-/// fatal, named relative to the cwd.
+/// applies ([`global_source`]).
 pub(crate) fn global_layer(p: &Process, cli: &Cli) -> Result<Option<(Layer, String)>, Fatal> {
-    if cli.opts.no_config {
-        return Ok(None);
-    }
-    let Some(path) = global_path(&p.env).map(|g| p.cwd.join(g)) else {
+    read_global(p, &global_source(p, cli)?)
+}
+
+/// The layer of `source`'s file, if it reads one. An unreadable file, one
+/// that does not parse and a named file that is gone are fatal, named
+/// relative to the cwd; a default file that is gone is none.
+fn read_global(p: &Process, source: &GlobalSource) -> Result<Option<(Layer, String)>, Fatal> {
+    let Some(path) = source.file() else {
         return Ok(None);
     };
-    let display = PathBuf::from(crate::walk::shown(&p.cwd, &path));
-    let text = match std::fs::read_to_string(&path) {
+    let display = PathBuf::from(crate::walk::shown(&p.cwd, path));
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Fatal(format!("{}: {e}", display.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !source.named() => {
+            return Ok(None);
+        }
+        Err(e) => return Err(read_error(&e, &display)),
     };
     let layer = global::parse(&display, &text)?;
     Ok(Some((layer, display.display().to_string())))

@@ -136,7 +136,6 @@ pub fn is_group_dir(dir: &Path, home: &Path, trusted: &[PathBuf], probe: &impl P
 /// The canonical absolute `$HOME` of `vars`, `None` for a relative,
 /// missing or `/` home (D538: "strictly below `/`" would be every
 /// folder). Absolute as `config::global_path` wants it.
-// build-up: MG.T14 (load_run calls it)
 pub fn canonical_home(vars: &BTreeMap<String, String>) -> Option<PathBuf> {
     let home = vars
         .get("HOME")
@@ -152,7 +151,6 @@ pub fn canonical_home(vars: &BTreeMap<String, String>) -> Option<PathBuf> {
 /// existing ancestor canonical, the rest as written (it never matches a
 /// chain folder until it exists). Only `load_run` calls it, never
 /// `config check` (D536, F2); `global::parse` checked the form.
-// build-up: MG.T14 (load_run calls it)
 pub fn resolve_trusted(
     entries: &[String],
     home: Option<&Path>,

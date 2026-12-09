@@ -737,7 +737,12 @@ async fn state_file_ci() {
     );
     let path = state_path(&s);
     let before = snapshot(&path);
-    let (out, hits) = run(&s, &app, &["-v"], &[("CI", "true")]).await;
+    // PD44: CI reads the global config only when it is named.
+    let named = [
+        ("CI", "true"),
+        ("PIN_TOOLKIT_GLOBAL_CONFIG", &s.global_path()),
+    ];
+    let (out, hits) = run(&s, &app, &["-v"], &named).await;
     assert_eq!(state_warnings(&out.stderr), Vec::<String>::new());
     let applied = note(".", "applied (repo-remote-reads = allow)");
     assert_eq!(gate_lines(&out.stderr), [applied]);
@@ -786,7 +791,12 @@ fn no_terminal(s: &Scene, mode: &str) -> String {
 async fn no_terminal_variants() {
     let s = Scene::new("no-terminal");
     let app = s.app();
-    let ci = [("CI", "true")];
+    // PD44: CI reads the global config only when it is named.
+    let global = s.global_path();
+    let ci = [
+        ("CI", "true"),
+        ("PIN_TOOLKIT_GLOBAL_CONFIG", global.as_str()),
+    ];
     let variants: [(&str, bool, bool, Vars); 4] = [
         ("stdin not a tty", false, true, &[]),
         ("stderr not a tty", true, false, &[]),
