@@ -256,17 +256,11 @@ fn var_keys<T>(
             #[cfg(test)]
             super::steps::tick();
         })
-        .map(|at| UseAt {
-            file: table.display(at.file),
-            line: at.line + 1,
-        })
+        .map(|at| UseAt::new(table.display(at.file), at.line + 1, at.file))
         .collect();
     uses.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     uses.dedup();
-    let here = UseAt {
-        file: table.display(site.file),
-        line: site.line + 1,
-    };
+    let here = UseAt::new(table.display(site.file), site.line + 1, site.file);
     if uses.iter().all(|u| *u == here) {
         uses.clear();
     }
@@ -486,6 +480,7 @@ mod tests {
         UseAt {
             file: file.to_string(),
             line,
+            external: false,
         }
     }
 
@@ -1220,5 +1215,30 @@ mod tests {
         let f = row.expect("a row").1.finding;
         assert_eq!((f.reference.as_str(), f.old.as_str()), (COMPOSED, WRITTEN));
         assert_eq!(f.status, Status::Pinned);
+    }
+
+    /// D466 (VD56): a group's `uses` marks a use in a followed file
+    /// `external` (its `<label>:<line>` only).
+    #[test]
+    fn var_keys_external_use() {
+        let base = MemFiles::new().run("ci.yml", GO);
+        let (files, ext) = with_followed(&base, "k:\n  image: $GO_IMAGE\n");
+        let mut m = Model::over(&files);
+        let def_at = m.site("ci.yml", "golang:1.22");
+        let lit = m.lit(&def_at);
+        let d = m.def("GO_IMAGE", def_at, "global");
+        let a = m.site_nth("ci.yml", "$GO_IMAGE", 0);
+        m.use_ok("image", a, "a", vec![var(d, vec![lit.clone()])]);
+        let k = site_in(&files, ext, "$GO_IMAGE");
+        m.use_ok("image", k, "k", vec![var(d, vec![lit])]);
+        let p = m.build();
+        let gp = plans(&p);
+        let end = GO.find("golang:1.22").unwrap() + "golang:1.22".len();
+        let routed = pinned(0, FileId(0), end);
+        let row = group(&p, &gp[0], Some(&routed), &mut Table::new(&files));
+        let keys = row.expect("a row").1.var.expect("variable keys");
+        let followed = UseAt::new(LABEL.to_string(), 2, ext);
+        assert!(followed.external);
+        assert_eq!(keys.uses, vec![at("ci.yml", 4), followed]);
     }
 }

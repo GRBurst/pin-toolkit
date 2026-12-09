@@ -84,11 +84,30 @@ pub struct Row {
     pub follow_up: Option<String>,
 }
 
-/// One use of a group's variable (V §8): file as displayed, 1-based line.
+/// One use of a group's variable (V §8): file as displayed, 1-based line,
+/// and whether that file is a followed one (D466; in the JSON only when
+/// `true`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UseAt {
     pub file: String,
     pub line: usize,
+    #[serde(skip_serializing_if = "is_false")]
+    pub external: bool,
+}
+
+impl UseAt {
+    /// The use at `line` (1-based) of file `id`, displayed as `file`.
+    pub fn new(file: String, line: usize, id: crate::origin::FileId) -> Self {
+        Self {
+            file,
+            line,
+            external: id.is_external(),
+        }
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// The keys a row of a variable group or a resolve-anyway pin adds
@@ -961,6 +980,33 @@ mod tests {
         UseAt {
             file: file.into(),
             line,
+            external: false,
+        }
+    }
+
+    /// D466 (VD56): a use in a followed file carries `"external": true`.
+    #[test]
+    fn use_at_external_true_for_followed() {
+        let ext = crate::origin::FileId(crate::origin::FileId::EXTERNAL_BASE);
+        let at = UseAt::new("teama/ci-lib:vars.yml".into(), 3, ext);
+        assert!(at.external);
+        assert_eq!(
+            serde_json::to_value(&at).unwrap(),
+            serde_json::json!({"file": "teama/ci-lib:vars.yml", "line": 3, "external": true})
+        );
+    }
+
+    /// Guard (D466): a use in a run or context file serializes as BA's
+    /// (no `external` key).
+    #[test]
+    fn use_at_json_unchanged_for_run_files() {
+        for id in [0, 1] {
+            let at = UseAt::new("a.yml".into(), 3, crate::origin::FileId(id));
+            assert_eq!(at, use_at("a.yml", 3));
+            assert_eq!(
+                serde_json::to_value(&at).unwrap(),
+                serde_json::json!({"file": "a.yml", "line": 3})
+            );
         }
     }
 

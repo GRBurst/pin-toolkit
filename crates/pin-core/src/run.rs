@@ -4305,6 +4305,7 @@ mod run_in_tests {
             uses: vec![crate::report::UseAt {
                 file: "a".into(),
                 line: 2,
+                external: false,
             }],
             resolved_anyway: Vec::new(),
             names: Vec::new(),
