@@ -427,7 +427,7 @@ fixture into its own directory, never edit it.
   at the end; the other is processed; no file under `../../.config` is opened). Planted: accept a repository local path →
   red.
   files: crates/pin-toolkit/tests/sources_config.rs, crates/pin-toolkit/tests/fixtures/sources-a3-*/** (two repositories) · verify: TT s27_ && OPT0 · check: `grep -q 'fn s27_repo_local_path_config_error' crates/pin-toolkit/tests/sources_config.rs` · depends: Join A, T17
-- [ ] V1e1b.T28: VD74. `vd74_url_never_echoed` (each refused form of T13 in the repository and the global file: exit 2,
+- [x] V1e1b.T28: VD74. `vd74_url_never_echoed` (each refused form of T13 in the repository and the global file: exit 2,
   the message names key and layer; `glpat-secret` in the value appears in no output), `vd74_notes_name_entry_only` (every
   `sources entry` note at `-v` holds no URL), `vd74_config_show_shows_value`. Planted: a note that prints the URL →
   `vd74_notes_name_entry_only` red.

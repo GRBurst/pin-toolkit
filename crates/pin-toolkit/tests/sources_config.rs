@@ -163,12 +163,6 @@ impl Scene {
         );
     }
 
-    /// The path of the global config file.
-    fn global_path(&self) -> String {
-        let at = self.dir.join("xdg/pin-toolkit/config.toml");
-        at.display().to_string()
-    }
-
     /// The project `rel` below the scene: `ci` as its pipeline, `repo` as
     /// its `.pin-toolkit.toml`, origin on the primary.
     fn project(&mut self, rel: &str, ci: &str, repo: &str) {
@@ -196,6 +190,9 @@ struct Opts<'a> {
     vars: &'a [(&'a str, &'a str)],
     /// Files the stub serves beyond [`served`] (`None`: only those).
     extra_files: Vec<Served>,
+    /// More GitLab hosts the stub serves (and logs) under `/gl/{host}`, so a
+    /// request to one shows in the log instead of reaching the network.
+    hosts: &'a [&'a str],
     /// A scripted terminal, if the run has one.
     term: Option<&'a Arc<ScriptedTerminal>>,
 }
@@ -254,15 +251,16 @@ async fn run(s: &Scene, o: Opts<'_>) -> Ran {
         .mount(&server)
         .await;
     let uri = server.uri();
+    let more: Vec<String> = o.hosts.iter().map(|h| h.to_string()).collect();
     let tune = move |env: &mut ResolverEnv| {
         for host in REGISTRY_HOSTS {
             let base = format!("{uri}/h/{host}");
             env.base_urls.registry.insert(host.to_string(), base);
         }
         env.base_urls.hub = Some(format!("{uri}/hub"));
-        for host in GITLAB_HOSTS {
+        for host in GITLAB_HOSTS.iter().map(|h| h.to_string()).chain(more) {
             let base = format!("{uri}/gl/{host}");
-            env.base_urls.gitlab.insert(host.to_string(), base);
+            env.base_urls.gitlab.insert(host, base);
         }
     };
     let at = |rel: &str| s.dir.join(rel).display().to_string();
@@ -382,5 +380,265 @@ async fn s27_repo_local_path_config_error() {
     for text in [r.stdout(), r.stderr()] {
         assert!(!text.contains(CANARY), "{text}");
         assert!(!text.contains("glab-cli"), "{text}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// T28: VD74 (S8)
+// ---------------------------------------------------------------------------
+
+/// The refused URL forms of T13 (value, what the message says). Every value
+/// carries the marker in the part that is refused: userinfo, query,
+/// fragment, scheme, path or host.
+const REFUSED: [(&str, &str); 14] = [
+    (
+        "https://oauth2:glpat-secret@gitlab.example.com/a/b",
+        "must not contain credentials",
+    ),
+    (
+        "https://gitlab.example.com/a/b?private_token=glpat-secret",
+        "must not contain a query or fragment",
+    ),
+    (
+        "https://gitlab.example.com/a/b#glpat-secret",
+        "must not contain a query or fragment",
+    ),
+    ("http://gitlab.example.com/glpat-secret/b", "must use https"),
+    ("ssh://gitlab.example.com/glpat-secret/b", "must use https"),
+    (
+        "https://gitlab.example.com/glpat-secret/b.git",
+        "must name a project path (no .git suffix)",
+    ),
+    (
+        "https://glpat-secret.example.com/",
+        "must name a project path (no .git suffix)",
+    ),
+    (
+        "https://gitlab.example.com/acme/../glpat-secret",
+        "has an invalid project path",
+    ),
+    (
+        "https://gitlab.example.com/acme%2Fglpat-secret",
+        "has an invalid project path",
+    ),
+    (
+        "https://gitlab.example.com/glpat-secret",
+        "has an invalid project path",
+    ),
+    (
+        "https://gitlab.example.com/a/glpat-secret/",
+        "has an invalid project path",
+    ),
+    ("https://glpat secret/a/b", "has an invalid host"),
+    (
+        "https://glpat-secret.example.com./a/b",
+        "has an invalid host",
+    ),
+    ("https:///glpat-secret/b", "has an invalid host"),
+];
+
+/// VD74 (S8): each refused form of T13 in the repository file and in the
+/// global file: exit 2, the message names the file (the layer) and the key
+/// with T13's text, and neither the value nor the marker it carries is in
+/// any output.
+#[tokio::test]
+async fn vd74_url_never_echoed() {
+    for (i, (value, what)) in REFUSED.iter().enumerate() {
+        let table = format!("[plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"{value}\"\n");
+        for layer in ["repository", "global"] {
+            let name = format!("vd74-{layer}-{i}");
+            let repo = match layer {
+                "repository" => format!("version = 1\n{table}"),
+                _ => "version = 1\n".to_string(),
+            };
+            let global = if layer == "global" {
+                table.as_str()
+            } else {
+                ""
+            };
+            let s = Scene::url(&name, &repo, global);
+            let r = run(
+                &s,
+                Opts {
+                    argv: &["-v", "--check", "--api-sources"],
+                    ..Opts::default()
+                },
+            )
+            .await;
+            // The file as the message shows it (relative to the run's cwd).
+            let file = match layer {
+                "repository" => ".pin-toolkit.toml",
+                _ => "../xdg/pin-toolkit/config.toml",
+            };
+            let want = format!(
+                "pin-toolkit: {file}: plugins.gitlab-ci.sources.\"teama/ci-lib\": a sources URL {what}"
+            );
+            let got = lines_with(r.stderr(), "plugins.gitlab-ci.sources");
+            assert_eq!(got, [want], "{layer}: {value}: {}", r.stderr());
+            assert_eq!(r.code(), 2, "{layer}: {value}");
+            // A repository's error fails its project (a zero summary), the
+            // global one the run (nothing on stdout).
+            let out = match layer {
+                "repository" => "pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 0\n",
+                _ => "",
+            };
+            assert_eq!(r.stdout(), out, "{layer}: {value}");
+            let host = value.split("://").nth(1).unwrap_or("");
+            for text in [r.stdout(), r.stderr()] {
+                assert!(!text.contains(value), "{layer}: {value}");
+                assert!(!text.contains("glpat"), "{layer}: {value}");
+                assert!(host.is_empty() || !text.contains(host), "{layer}: {value}");
+            }
+            assert!(r.seen.is_empty(), "{layer}: {value}: {:?}", r.seen);
+        }
+    }
+}
+
+/// A GitLab host block (kind `gitlab`) for `host` with `reads` and
+/// `extra` lines.
+fn host_block(host: &str, reads: bool, extra: &str) -> String {
+    format!("[hosts.\"{host}\"]\nkind = \"gitlab\"\nremote-reads = {reads}\n{extra}")
+}
+
+/// The repository file with the entry `"teama/ci-lib" = <url>` and the
+/// repository's `gitlab-hosts` (the URL's host).
+fn repo_url(url: &str) -> String {
+    format!(
+        "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{FILE_HOST}\"]\n\
+         [plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"{url}\"\n"
+    )
+}
+
+/// The host no resolve set holds (VD44).
+const UNKNOWN: &str = "unknown.example.org";
+
+/// VD74: every `sources entry` note (and warning) at `-v` names the entry
+/// (key and layer) and at most the host of the reason, never the URL or
+/// the local path: the entries' paths carry the marker, so `run` also
+/// catches a leak. One scene per reason of D475/D576/VD44.
+#[tokio::test]
+async fn vd74_notes_name_entry_only() {
+    let url = format!("https://{FILE_HOST}/teama/glpat-secret-lib");
+    let on = host_block(FILE_HOST, true, "");
+    let all = ["-v", "--check", "--api-sources", "--api-includes"];
+    let local = "/glpat-secret-dir/glab-cli";
+    let global_entry =
+        |value: &str| format!("[plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"{value}\"\n{on}");
+    // (name, repository file, global file, argv, what a line must say)
+    let scenes: [(&str, String, String, &[&str], &str); 7] = [
+        (
+            "off",
+            repo_url(&url),
+            on.clone(),
+            &["-v", "--check"],
+            "sources entry teama/ci-lib (repository config) is not used (api-sources = false)",
+        ),
+        (
+            "off-global",
+            "version = 1\n".into(),
+            global_entry(&url),
+            &["-v", "--check"],
+            "sources entry teama/ci-lib (global config) is not used (api-sources = false)",
+        ),
+        (
+            "host-off",
+            repo_url(&url),
+            host_block(FILE_HOST, false, ""),
+            &all,
+            "sources entry teama/ci-lib (repository config) is not used (remote reads to gitlab.example.com are not allowed)",
+        ),
+        (
+            "prefix",
+            repo_url(&url),
+            host_block(FILE_HOST, true, "remote-read-paths = [\"zzz\"]\n"),
+            &all,
+            "sources entry teama/ci-lib (repository config) is not used (the URL's project is outside the host's remote-read-paths)",
+        ),
+        (
+            "unknown-host",
+            repo_url(&format!("https://{UNKNOWN}/teama/glpat-secret-lib")),
+            host_block(UNKNOWN, true, ""),
+            &all[..3],
+            "sources entry teama/ci-lib (repository config): host not enabled: unknown.example.org",
+        ),
+        (
+            "local",
+            "version = 1\n".into(),
+            global_entry(local),
+            &all,
+            "sources entry teama/ci-lib (global config) is not used (local paths are not read in this version)",
+        ),
+        (
+            "read",
+            repo_url(&url),
+            on.clone(),
+            &all,
+            "could not be read (HTTP 404",
+        ),
+    ];
+    for (name, repo, global, argv, say) in scenes {
+        let s = Scene::url(&format!("vd74-notes-{name}"), &repo, &global);
+        let r = run(
+            &s,
+            Opts {
+                argv,
+                hosts: &[UNKNOWN],
+                ..Opts::default()
+            },
+        )
+        .await;
+        let said = r.stderr().lines().any(|l| l.contains(say));
+        assert!(said, "{name}: {say}\n{}", r.stderr());
+        for text in [r.stdout(), r.stderr()] {
+            for part in ["://", "glpat", "secret-lib", "glab-cli", "secret-dir"] {
+                assert!(!text.contains(part), "{name}: {part}\n{text}");
+            }
+            assert!(!text.contains(&format!("{FILE_HOST}/teama")), "{name}");
+            assert!(!text.contains(&format!("{UNKNOWN}/")), "{name}");
+        }
+        assert_eq!(r.at(UNKNOWN), Vec::<String>::new(), "{name}: {:?}", r.seen);
+    }
+}
+
+/// VD74, D485: `config show` is the one place a `sources` value is
+/// printed: the repository's URL as `https://<host>/<project>` (the host
+/// in its `host_key` form, the key as written), the global local path as
+/// written, each with its layer; a note never is (the same entries under
+/// `-v` print no value).
+#[tokio::test]
+async fn vd74_config_show_shows_value() {
+    let repo = "version = 1\n[plugins.gitlab-ci.sources]\n\
+                \"TeamA/Ci-Lib\" = \"https://GitLab.Example.com:443/teama/ci-lib\"\n";
+    let global = "[plugins.gitlab-ci.sources]\n\"teama/web\" = \"/srv/ci/web\"\n";
+    let s = Scene::url("vd74-show", repo, global);
+    let r = run(
+        &s,
+        Opts {
+            argv: &["config", "show", "--origin"],
+            ..Opts::default()
+        },
+    )
+    .await;
+    assert_eq!(r.code(), 0, "{}", r.stderr());
+    let want = [
+        r#"plugins.gitlab-ci.sources."TeamA/Ci-Lib" = "https://gitlab.example.com/teama/ci-lib"  # repo"#,
+        r#"plugins.gitlab-ci.sources."teama/web" = "/srv/ci/web"  # global"#,
+    ];
+    let got = lines_with(r.stdout(), "plugins.gitlab-ci.sources.");
+    assert_eq!(got, want, "{}", r.stdout());
+    assert!(r.seen.is_empty(), "{:?}", r.seen);
+    // The same entries under a run: the notes hold neither value.
+    let r = run(
+        &s,
+        Opts {
+            argv: &["-v", "--check", "--api-sources"],
+            ..Opts::default()
+        },
+    )
+    .await;
+    for text in [r.stdout(), r.stderr()] {
+        for part in ["://", "/srv/ci", "gitlab.example.com/teama"] {
+            assert!(!text.contains(part), "{part}\n{text}");
+        }
     }
 }
