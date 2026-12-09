@@ -277,6 +277,10 @@ struct GitlabCiTable {
     api_includes: Option<bool>,
     /// D481: the switch of `sources` URL entries.
     api_sources: Option<bool>,
+    /// D479: `"group/project" = "<url>"` (URLs only here, S27).
+    #[serde(default)]
+    #[schemars(skip)] // build-up: V1e1b.T14 (its registry row and schema)
+    sources: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -306,6 +310,10 @@ struct GithubActionsTable {
     #[serde(default)]
     ignore: Vec<String>,
 }
+
+/// S27 (VD48, D479): a repository config names `sources` URLs only.
+pub const S27_LOCAL_PATH: &str = "local paths in [plugins.gitlab-ci.sources] are allowed only \
+                                  in the global config or a trusted group config";
 
 /// Parse the repo config `text` read from `path` (shown in messages).
 pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
@@ -390,6 +398,13 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         layer.follow = t.follow;
         layer.api_includes = t.api_includes;
         layer.api_sources = t.api_sources;
+        layer.sources = value::sources_table(&t.sources).map_err(fatal)?;
+        let local =
+            (layer.sources.values()).find(|(_, v)| matches!(v, value::SourceValue::Local(_)));
+        if let Some((key, _)) = local {
+            let name = value::source_name(key);
+            return Err(fatal(format!("{name}: {S27_LOCAL_PATH}")));
+        }
         // Decision 17: the entry index locates a bad host, never its value.
         for (i, h) in t.gitlab_hosts.iter().flatten().enumerate() {
             value::host(&format!("plugins.gitlab-ci.gitlab-hosts[{i}]"), h).map_err(fatal)?;
@@ -567,8 +582,67 @@ pub fn unknown_kind(id: &str, kind: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::value::SourceValue;
 
     const PATH: &str = "repo/.pin-toolkit.toml";
+
+    /// `[plugins.gitlab-ci.sources]` with `entries` (TOML `key = value` lines).
+    fn sources(entries: &str) -> Result<Layer, Fatal> {
+        parse_text(&format!(
+            "version = 1\n[plugins.gitlab-ci.sources]\n{entries}"
+        ))
+    }
+
+    /// V1e1b.T13 (S27, VD48, S9): a repository config names URLs only; a
+    /// local path is S27's config error naming the file and the key.
+    #[test]
+    fn repo_sources_local_path_is_s27_error() {
+        let got = sources("\"x/y\" = \"../../.config/glab-cli\"\n");
+        let want = format!("{PATH}: plugins.gitlab-ci.sources.\"x/y\": {S27_LOCAL_PATH}");
+        assert_eq!(got, Err(Fatal(want)));
+        assert_eq!(
+            S27_LOCAL_PATH,
+            "local paths in [plugins.gitlab-ci.sources] are allowed only in the global \
+             config or a trusted group config"
+        );
+        // A URL entry is kept: folded key → (key as written, value).
+        let layer = sources("\"TeamA/ci-lib\" = \"https://GitLab.example.com/teama/ci-lib\"\n");
+        let url = SourceValue::Url {
+            host: "gitlab.example.com".into(),
+            project: "teama/ci-lib".into(),
+        };
+        let want = BTreeMap::from([(
+            "teama/ci-lib".to_string(),
+            ("TeamA/ci-lib".to_string(), url),
+        )]);
+        assert_eq!(layer.unwrap().sources, want);
+    }
+
+    /// V1e1b.T13 (D479): a key that is not a project path is an error naming
+    /// the file and the key, never the value.
+    #[test]
+    fn sources_key_invalid_path_error() {
+        for key in ["app", "acme/", "a b/c", "acme/../x", "acme%2Fx"] {
+            let got = sources(&format!(
+                "\"{key}\" = \"https://h.example/glpat-secret/x\"\n"
+            ));
+            let want = format!("{PATH}: plugins.gitlab-ci.sources.\"{key}\" is not a project path");
+            assert_eq!(got, Err(Fatal(want)), "{key}");
+        }
+    }
+
+    /// V1e1b.T13 (D479, D472): two keys of one file that fold to one
+    /// project are an error.
+    #[test]
+    fn sources_keys_fold_duplicate_error() {
+        let got = sources(
+            "\"TeamA/ci-lib\" = \"https://a.example/g/x\"\n\"teama/ci-lib\" = \"https://b.example/g/y\"\n",
+        );
+        let want = format!(
+            "{PATH}: plugins.gitlab-ci.sources.\"teama/ci-lib\" names the same project as \"TeamA/ci-lib\""
+        );
+        assert_eq!(got, Err(Fatal(want)));
+    }
 
     /// The schema from the plan's Snippets, verbatim.
     const FULL: &str = r#"version = 1                                   # required, must be 1

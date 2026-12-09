@@ -168,6 +168,10 @@ struct GitlabCiTable {
     api_includes: Option<bool>,
     /// D481: every file layer, like `api-includes`.
     api_sources: Option<bool>,
+    /// D479, D480: `"group/project" = "<url>" | "<local path>"`.
+    #[serde(default)]
+    #[schemars(skip)] // build-up: V1e1b.T14 (its registry row and schema)
+    sources: BTreeMap<String, String>,
 }
 
 /// `[repo-remote-reads]` (P §9.10, global file only): `mode`, checked in
@@ -439,6 +443,11 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     let gitlab_ci = file.plugins.and_then(|p| p.gitlab_ci);
     let api_includes = gitlab_ci.as_ref().and_then(|t| t.api_includes);
     let api_sources = gitlab_ci.as_ref().and_then(|t| t.api_sources);
+    let sources = (gitlab_ci.as_ref())
+        .map(|t| value::sources_table(&t.sources))
+        .transpose()
+        .map_err(fatal)?
+        .unwrap_or_default();
     let plugins = gitlab_ci
         .map(|t| {
             let pl = PluginLayer {
@@ -465,6 +474,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         follow: None,
         api_includes,
         api_sources,
+        sources,
         send_followed_text: file.send_followed_text,
         repo_remote_reads: repo_remote_reads(remote).map_err(fatal)?,
         remote_allow,
@@ -538,6 +548,38 @@ pub(crate) mod tests {
 
     fn parse_text(text: &str) -> Result<Layer, Fatal> {
         parse(Path::new(PATH), text)
+    }
+
+    /// V1e1b.T13 (D480, VD48): the global config accepts a local path (kept
+    /// as written, not read until V1e-2) and URLs; values are checked like
+    /// the repository's.
+    #[test]
+    fn global_sources_local_path_ok() {
+        use crate::config::value::SourceValue;
+        let layer = parse_text(
+            "version = 1\n[plugins.gitlab-ci.sources]\n\"g/lib\" = \"../ci-lib\"\n\
+             \"g/web\" = \"https://gitlab.example.com:8443/mirror/web\"\n",
+        )
+        .unwrap();
+        let url = SourceValue::Url {
+            host: "gitlab.example.com:8443".into(),
+            project: "mirror/web".into(),
+        };
+        let want = BTreeMap::from([
+            (
+                "g/lib".to_string(),
+                ("g/lib".to_string(), SourceValue::Local("../ci-lib".into())),
+            ),
+            ("g/web".to_string(), ("g/web".to_string(), url)),
+        ]);
+        assert_eq!(layer.sources, want);
+        let bad = parse_text(
+            "version = 1\n[plugins.gitlab-ci.sources]\n\"g/web\" = \"https://glpat-secret@h.example/g/w\"\n",
+        );
+        let want = format!(
+            "{PATH}: plugins.gitlab-ci.sources.\"g/web\": a sources URL must not contain credentials"
+        );
+        assert_eq!(bad, Err(Fatal(want)));
     }
 
     #[test]
