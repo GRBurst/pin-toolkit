@@ -340,3 +340,109 @@ async fn trusted_groups_entry_rules() {
     let out = show(&a, &[], &vars(&home, "", &[])).await;
     assert_eq!(out.code, 0, "{}", out.stderr);
 }
+
+/// A scenario: label, argv, extra env, whether G's file applies.
+type Case<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a str)], bool);
+
+/// Whether `config show --origin` in `a` (CI) shows G's file as applied.
+fn applied(out: &pin_toolkit::Output) -> bool {
+    out.stdout.contains(STYLE_APPLIED)
+        && out
+            .stdout
+            .contains("# config.group-files = [\"../.pin-toolkit.toml\"]  # group\n")
+}
+
+/// PT-G11, PD44 (P §6.1 condition 6): in CI with a named global `F`
+/// listing G, group files apply only with the opt-in — `group-config-in-ci
+/// = true` in F, `PIN_TOOLKIT_GROUP_CONFIG_IN_CI`, `--group-config-in-ci`
+/// — and the later of the flag pair wins; the env and the flags beat F.
+/// With no named global the opt-in is not honoured (the default global is
+/// unread in CI): one note naming `--global-config`. The key is global-only:
+/// in a group file it is a config error.
+#[tokio::test]
+async fn group_config_in_ci_opt_in() {
+    let (_dir, home) = home_tree("group-config-in-ci");
+    let (g, a, _) = group_tree(&home);
+    let plain = named_global(&home, TRUSTED);
+    let opted = format!("{TRUSTED}group-config-in-ci = true\n");
+    let opted = {
+        write(&home, "ci/opted.toml", &opted);
+        home.join("ci/opted.toml").display().to_string()
+    };
+    let (env_on, env_off) = (
+        [("PIN_TOOLKIT_GROUP_CONFIG_IN_CI", "true")],
+        [("PIN_TOOLKIT_GROUP_CONFIG_IN_CI", "false")],
+    );
+    let (on, off) = ("--group-config-in-ci", "--no-group-config-in-ci");
+    #[rustfmt::skip]
+    let cases: [Case; 11] = [
+        ("no opt-in", &["--global-config", &plain], &[], false),
+        ("opt-in in F", &["--global-config", &opted], &[], true),
+        ("env", &["--global-config", &plain], &env_on, true),
+        ("flag", &["--global-config", &plain, on], &[], true),
+        ("flag then no-flag", &["--global-config", &plain, on, off], &[], false),
+        ("no-flag then flag", &["--global-config", &plain, off, on], &[], true),
+        ("F opted, no-flag", &["--global-config", &opted, off], &[], false),
+        ("F opted, env false", &["--global-config", &opted], &env_off, false),
+        ("env on, no-flag", &["--global-config", &plain, off], &env_on, false),
+        ("env names F", &[], &[("PIN_TOOLKIT_GLOBAL_CONFIG", &opted)], true),
+        ("env names F, env off", &[], &[("PIN_TOOLKIT_GLOBAL_CONFIG", &opted),
+            ("PIN_TOOLKIT_GROUP_CONFIG_IN_CI", "false")], false),
+    ];
+    for (what, argv, extra, want) in cases {
+        let out = show(&a, argv, &vars(&home, "true", extra)).await;
+        assert_eq!(out.code, 0, "{what}: {}", out.stderr);
+        assert_eq!(applied(&out), want, "{what}:\n{}", out.stdout);
+        if !want {
+            assert!(!out.stdout.contains("# group"), "{what}:\n{}", out.stdout);
+        }
+    }
+
+    // No named global: the opt-in (env, flag) is not honoured, even where
+    // the default global trusts G and sets it; one note names the flag.
+    global_toml(&home, &format!("{TRUSTED}group-config-in-ci = true\n"));
+    let note = "group config ignored in CI (it needs group-config-in-ci and a global config \
+        named with --global-config";
+    for (what, argv, extra) in [
+        ("default global", &[][..], &[][..]),
+        ("env", &[], &env_on[..]),
+        ("flag", &[on][..], &[]),
+    ] {
+        let out = show(&a, argv, &vars(&home, "true", extra)).await;
+        assert_eq!(out.code, 0, "{what}: {}", out.stderr);
+        assert!(!applied(&out), "{what}:\n{}", out.stdout);
+        let mut all = vec!["pin-toolkit", "-v"];
+        all.extend_from_slice(argv);
+        let vs = vars(&home, "true", extra);
+        let out = run_in(&a, &all, &pairs(&vs)).await;
+        assert_eq!(out.code, 0, "{what}: {}", out.stderr);
+        assert_eq!(
+            out.stderr.matches(note).count(),
+            1,
+            "{what}: {}",
+            out.stderr
+        );
+    }
+
+    // The key in a group file: a config error naming key and layer.
+    write(
+        &g,
+        ".pin-toolkit.toml",
+        "version = 1\ngroup-config-in-ci = true\n[pin]\nstyle = \"off\"\n",
+    );
+    for (what, argv, ci) in [
+        ("CI, opted", &["--global-config", &opted][..], "true"),
+        ("local", &[][..], ""),
+    ] {
+        let out = show(&a, argv, &vars(&home, ci, &[])).await;
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (2, ""),
+            "{what}: {}",
+            out.stderr
+        );
+        let want = ".pin-toolkit.toml: `group-config-in-ci` is a global-only key; it is not \
+            allowed in a group config";
+        assert!(out.stderr.contains(want), "{what}: {}", out.stderr);
+    }
+}
