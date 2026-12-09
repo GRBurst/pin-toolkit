@@ -267,10 +267,14 @@ fn trigger_child(
         return child_of_path(path, scope, defs, computed, files);
     }
     match trigger_project(job) {
-        Some(project) => Child::Downstream(project),
+        Some(project) => Child::Downstream {
+            project: project.value.clone(),
+            followed: project.site.file.is_external(),
+        },
         None => Child::Unread {
             path: String::new(),
             cause: "the trigger names no local include or project".to_owned(),
+            followed: false,
         },
     }
 }
@@ -284,20 +288,36 @@ fn child_of_path(
     computed: &Computed,
     files: &dyn ProjectFiles,
 ) -> Child {
-    let unread = |path: String, cause: &str| Child::Unread {
+    // D556: the path is followed text when its scalar is a followed file's
+    // (an `extends` or `!reference` may bring it) or a leaf it composes is.
+    let mut followed = path.site.file.is_external();
+    let unread = |path: String, cause: &str, followed: bool| Child::Unread {
         path,
         cause: cause.to_owned(),
+        followed,
     };
     let text = match compose(path, scope, defs, &Env::new(computed)) {
-        Ok(c) => c.text(),
-        Err(f) => return unread(path.value.clone(), &f.reason.text),
+        Ok(c) => {
+            followed |= followed_leaf(&c.parts);
+            c.text()
+        }
+        Err(f) => return unread(path.value.clone(), &f.reason.text, followed),
     };
     match normalize(&text) {
-        Err(Cause::Outside) => unread(text, "outside the repository"),
-        Err(_) => unread(text, "not found"),
+        Err(Cause::Outside) => unread(text, "outside the repository", followed),
+        Err(_) => unread(text, "not found", followed),
         Ok(rel) if files.get(&rel).is_some() => Child::Read(rel),
-        Ok(_) => unread(text, "not found"),
+        Ok(_) => unread(text, "not found", followed),
     }
+}
+
+/// Whether a leaf of `parts` is a followed file's literal (D556).
+fn followed_leaf(parts: &[Part]) -> bool {
+    parts.iter().any(|part| match part {
+        Part::Literal { at, .. } => at.file.is_external(),
+        Part::Var { parts, .. } => followed_leaf(parts),
+        Part::Computed { .. } => false,
+    })
 }
 
 /// Evaluates the project's pipelines (V1b, §F.8): every root, children
@@ -1299,8 +1319,8 @@ mod tests {
         let scope = job_scope(job, written, j, &global, &mut defs, &ctx, lists);
         match trigger_child(j, &scope, &defs, &inputs.computed, files) {
             Child::Read(rel) => format!("read {rel}"),
-            Child::Unread { path, cause } => format!("unread {path} ({cause})"),
-            Child::Downstream(project) => format!("downstream {project}"),
+            Child::Unread { path, cause, .. } => format!("unread {path} ({cause})"),
+            Child::Downstream { project, .. } => format!("downstream {project}"),
         }
     }
 

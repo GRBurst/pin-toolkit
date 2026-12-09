@@ -585,10 +585,14 @@ pub(crate) fn trigger_includes(job: &Map) -> Vec<String> {
 }
 
 /// The project of a downstream trigger: `trigger: group/p` or `trigger: {project: group/p}`.
-pub(crate) fn trigger_project(job: &Map) -> Option<String> {
-    match job.get("trigger")? {
-        Value::Map(t) => text_of(t.get("project")?).map(String::from),
-        other => text_of(other).map(String::from),
+pub(crate) fn trigger_project(job: &Map) -> Option<Rc<Scalar>> {
+    let v = match job.get("trigger")? {
+        Value::Map(t) => t.get("project")?,
+        other => other,
+    };
+    match v {
+        Value::Scalar(s) if !s.null => Some(Rc::clone(s)),
+        _ => None,
     }
 }
 

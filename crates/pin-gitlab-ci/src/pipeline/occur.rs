@@ -23,11 +23,20 @@ use pin_core::yaml::{PathSeg, Tree};
 
 /// Where a trigger job's `trigger:` leads (§F.9, D365, D371): the child
 /// pipeline read, a child that cannot be read and why, or a downstream
-/// project (not followed in this version).
+/// project (not followed in this version). `followed` (D556): the printed
+/// path or project is followed text (its scalar, or a leaf it composes, is
+/// a followed file's), so the description leaves it out.
 pub(super) enum Child {
     Read(String),
-    Unread { path: String, cause: String },
-    Downstream(String),
+    Unread {
+        path: String,
+        cause: String,
+        followed: bool,
+    },
+    Downstream {
+        project: String,
+        followed: bool,
+    },
 }
 
 /// The steps one project's scan may take (D366 B2); reaching it stops the scan
@@ -1381,21 +1390,20 @@ pub(super) fn forwarding(
         };
         let Some(at) = at else { continue };
         let scope = scope(Some(name));
-        // D550 (VD62 rev. 5): a trigger in a followed file is described
-        // without its child path or downstream project.
-        let followed = at.file.is_external();
+        // D550, D556 (VD62 rev. 5): a child path or downstream project that
+        // is followed text is left out, wherever the trigger is written.
         let what = match child(job, &scope) {
             Child::Read(rel) => format!("forwarded to child pipeline {rel}"),
-            Child::Unread { .. } if followed => {
+            Child::Unread { followed: true, .. } => {
                 "forwarded to a child pipeline, which cannot be read".to_owned()
             }
-            Child::Downstream(_) if followed => {
+            Child::Downstream { followed: true, .. } => {
                 "forwarded to a downstream project (not followed in this version)".to_owned()
             }
-            Child::Unread { path, cause } => {
+            Child::Unread { path, cause, .. } => {
                 format!("forwarded to child pipeline {path}, which cannot be read ({cause})")
             }
-            Child::Downstream(project) => {
+            Child::Downstream { project, .. } => {
                 format!("forwarded to downstream {project} (not followed in this version)")
             }
         };
@@ -2016,6 +2024,7 @@ mod tests {
         let unread = |_: &Map, _: &Scope| Child::Unread {
             path: "gone.yml".to_string(),
             cause: "no such file".to_string(),
+            followed: false,
         };
         assert_eq!(
             forwarded(FWD, &unread),
@@ -2031,7 +2040,10 @@ mod tests {
     #[test]
     fn fwd_downstream_text() {
         let text = "variables:\n  TAG: g\nup:\n  trigger: group/proj\n";
-        let down = |_: &Map, _: &Scope| Child::Downstream("group/proj".to_string());
+        let down = |_: &Map, _: &Scope| Child::Downstream {
+            project: "group/proj".to_string(),
+            followed: false,
+        };
         assert_eq!(
             forwarded(text, &down),
             [row(
@@ -2066,7 +2078,10 @@ mod tests {
     fn fwd_site_per_trigger() {
         // each trigger job is reported at its own `trigger:`.
         let text = "variables:\n  TAG: g\na:\n  trigger: g/a\nb:\n  trigger: g/b\n";
-        let down = |_: &Map, _: &Scope| Child::Downstream("g".to_string());
+        let down = |_: &Map, _: &Scope| Child::Downstream {
+            project: "g".to_string(),
+            followed: false,
+        };
         let lines: Vec<usize> = forwarded(text, &down).iter().map(|r| r.2).collect();
         assert_eq!(lines, [3, 5]);
     }

@@ -281,3 +281,63 @@ async fn model_reasons_no_marker() {
         }
     }
 }
+
+/// The run file's head for D556's shapes: `f` reads `$TAG`, which `bridge`
+/// forwards.
+const TRIGGER_HEAD: &str = "include:\n  - project: teama/ci-lib\n    file: vars.yml\nvariables:\n  TAG: \"1\"\nf:\n  image: evil.example.com/f:$TAG\n";
+
+lib!(M_TRIG_B, ".b:\n  trigger:\n    project: glpat-secret/x\n");
+lib!(M_TRIG_P, ".b:\n  p: glpat-secret/y\n");
+lib!(M_TRIG_I, ".b:\n  p: ci/glpat-secret-z.yml\n");
+lib!(M_TRIG_V, "variables:\n  CHILD: glpat-secret-w\n");
+
+/// D556 (spot check 1a, H1): a run-file trigger whose printed project or
+/// child path comes from followed text (through `extends`, `!reference` or
+/// a followed variable) is described value-free, although the trigger map's
+/// first scalar is the run file's.
+#[tokio::test]
+async fn trigger_text_followed_no_marker() {
+    let down = "(forwarded to a downstream project (not followed in this version))";
+    let child = "(forwarded to a child pipeline, which cannot be read)";
+    let cases: [(&'static [Served], &str, &str); 4] = [
+        (
+            &M_TRIG_B,
+            ".a:\n  trigger:\n    strategy: depend\nbridge:\n  extends: [.a, .b]\n",
+            down,
+        ),
+        (
+            &M_TRIG_P,
+            "bridge:\n  trigger:\n    strategy: depend\n    project: !reference [.b, p]\n",
+            down,
+        ),
+        (
+            &M_TRIG_I,
+            "bridge:\n  trigger:\n    strategy: depend\n    include: !reference [.b, p]\n",
+            child,
+        ),
+        (
+            &M_TRIG_V,
+            "bridge:\n  trigger:\n    include: ci/$CHILD.yml\n",
+            child,
+        ),
+    ];
+    for (i, (served, tail, want)) in cases.iter().enumerate() {
+        let app = format!("{TRIGGER_HEAD}{tail}");
+        for out in ["-v", "--json"] {
+            let argv = [
+                "pin-toolkit",
+                out,
+                "--gitlab-host",
+                "gitlab.example.com",
+                "--api-includes",
+            ];
+            let files = [(".gitlab-ci.yml", app.as_str())];
+            let run = run_stub(&format!("trig-{i}{out}"), &files, &[], served, &argv).await;
+            assert_no_marker(&run);
+            let all = format!("{}{}", run.out.stdout, run.out.stderr);
+            let used = "$TAG is also used at .gitlab-ci.yml:";
+            assert!(all.contains(used), "{i}{out}: want {used}\n{all}");
+            assert!(all.contains(want), "{i}{out}: want {want}\n{all}");
+        }
+    }
+}
