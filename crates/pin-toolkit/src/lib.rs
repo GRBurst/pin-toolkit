@@ -359,18 +359,40 @@ async fn run_mode(
         diag.warn(WarnClass::Config, Some(w.file), w.line, w.message);
     }
     let mut projects = projects::collect(p, cli, &run_cfg, start, found.files);
-    // P §10.2, D233: each project and its repo file (group files: M-G).
+    // P §10.2, D233: each project, its group files and its repo file.
+    let mut skips = BTreeMap::new();
     for project in &projects {
-        let repo = match &project.loaded {
-            Ok(loaded) => loaded.repo_file.as_deref(),
-            Err(e) => Some(e.file.as_str()),
+        let (groups, repo) = match &project.loaded {
+            Ok(loaded) => {
+                skips.extend((loaded.group_skips.iter()).map(|s| (s.file.clone(), s.clone())));
+                (loaded.group_files.join(", "), loaded.repo_file.as_deref())
+            }
+            Err(e) => (String::new(), Some(e.file.as_str())),
         };
-        let text = format!(
-            "project {}: group none; repo {}",
-            project.display,
-            repo.unwrap_or("none")
+        let groups = if groups.is_empty() { "none" } else { &groups };
+        let (display, repo) = (&project.display, repo.unwrap_or("none"));
+        diag.note(
+            None,
+            None,
+            format!("project {display}: group {groups}; repo {repo}"),
         );
-        diag.note(None, None, text);
+    }
+    // D528 (§F.9): each group file not applied, once per run.
+    let global = global_shown(&run_cfg.source, p);
+    for (file, skip) in skips {
+        let dir = &skip.dir;
+        match skip.reason {
+            config::GroupSkipReason::Untrusted => {
+                let text =
+                    format!("group config ignored: {dir} is not in trusted-groups ({global})");
+                diag.warn(WarnClass::Trust, Some(file), None, text);
+            }
+            config::GroupSkipReason::Ci => {
+                let text = "group config ignored in CI (it needs group-config-in-ci and a global \
+                            config named with --global-config whose trusted-groups lists its folder)";
+                diag.note(Some(file), None, text);
+            }
+        }
     }
     projects::gitignore_warnings(&projects, &root, opts.gitignore, diag);
     // I-PROMPT (D245): the remote-read gate decides every project before

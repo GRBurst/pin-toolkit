@@ -244,3 +244,46 @@ async fn loose_root_through_symlinked_parent() {
         );
     }
 }
+
+/// PT-G9 (D528; P §6.1, §10.2, D233): an untrusted group G above the
+/// repositories `a` and `b` is not applied, with exactly one trust
+/// warning naming G's file and the global config; at `-v` with G trusted
+/// the project note names the group file.
+#[tokio::test]
+async fn untrusted_group_ignored() {
+    let (_dir, home) = home_tree("untrusted-group");
+    let global = global_toml(&home, "version = 1\n");
+    let g = home.join("projects");
+    write(&g, ".pin-toolkit.toml", &style("off"));
+    let a = repo_at(&g.join("a"), "alpine:3.19");
+    let b = repo_at(&g.join("b"), "node:20");
+
+    let out = run(&home, &["projects"], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let pinned = |image: &str| format!("image: {image}@{DIGEST}\n");
+    assert_eq!(ci_file(&a), pinned("alpine:3.19"), "{}", out.stderr);
+    assert_eq!(ci_file(&b), pinned("node:20"), "{}", out.stderr);
+    let want = format!(
+        "pin-toolkit: warning: projects/.pin-toolkit.toml: group config ignored: \
+         projects is not in trusted-groups ({})\n",
+        global.display()
+    );
+    assert!(out.stderr.contains(&want), "{want}{}", out.stderr);
+    let lines = out.stderr.matches("group config ignored").count();
+    assert_eq!(lines, 1, "{}", out.stderr);
+
+    global_toml(&home, TRUSTED);
+    let out = run(&a, &["-v", "--check"], &home, &[]).await;
+    let note = "pin-toolkit: note: project .: group ../.pin-toolkit.toml; repo none\n";
+    assert!(out.stderr.contains(note), "{}", out.stderr);
+
+    // In CI, named but no opt-in: a note at `-v`, once.
+    let named = global.display().to_string();
+    let argv = ["-v", "--check", "--global-config", &named];
+    let out = run(&g, &argv, &home, &[("CI", "true")]).await;
+    let note = "pin-toolkit: note: .pin-toolkit.toml: group config ignored in CI (it needs \
+                group-config-in-ci and a global config named with --global-config whose \
+                trusted-groups lists its folder)\n";
+    assert_eq!(out.stderr.matches(note).count(), 1, "{}", out.stderr);
+    assert!(!out.stderr.contains("warning: "), "{}", out.stderr);
+}
