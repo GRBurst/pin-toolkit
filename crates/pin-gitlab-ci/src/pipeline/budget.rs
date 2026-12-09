@@ -131,6 +131,11 @@ struct Expand<'a> {
 }
 
 impl<'a> Expand<'a> {
+    /// Recursive, bounded (D545): a tree nests at most
+    /// [`pin_core::yaml::MAX_DEPTH`] levels, and an alias adds one frame at
+    /// most, as its anchor's node (written before it) is memoised in
+    /// pre-order unless it is an ancestor (`busy`) or the cap stopped the
+    /// count.
     fn count(&mut self, t: &'a Tree) -> usize {
         #[cfg(test)]
         super::value::steps::tick();
@@ -173,7 +178,8 @@ impl<'a> Expand<'a> {
     }
 }
 
-/// Every anchored node of `t`, by anchor id.
+/// Every anchored node of `t`, by anchor id. Recursive, at most
+/// [`pin_core::yaml::MAX_DEPTH`] deep (D545).
 fn anchored<'a>(t: &'a Tree, out: &mut HashMap<usize, &'a Tree>) {
     if let Some(a) = t.anchor() {
         out.insert(a, t);

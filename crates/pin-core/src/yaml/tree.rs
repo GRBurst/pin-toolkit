@@ -165,6 +165,7 @@ pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError> {
             docs_seen: 0,
             skip: None,
             nodes: Vec::new(),
+            depth: 0,
         },
         open: Vec::new(),
         docs: Vec::new(),
@@ -847,5 +848,41 @@ mod tests {
         assert_eq!(ds[0].anchored(m), Some(&entries[0].value));
         assert!(matches!(ds[0].anchored(q), Some(Tree::Scalar(s)) if s.value == "v"));
         assert_eq!(ds[0].anchored(usize::MAX), None);
+    }
+
+    /// T29b (checkpoint H2, D545): nesting deeper than [`MAX_DEPTH`] is a
+    /// parse error (scan's walker, which the builder drives) naming the line
+    /// of the first collection past the cap, value-free; the cap parses. Block and flow alike, run on a
+    /// 2 MiB thread (a tokio worker's stack): `"- " * 20000` overflowed it.
+    #[test]
+    fn tree_nesting_capped() {
+        let deep = |n: usize| format!("{}glpat-secret", "- ".repeat(n));
+        let at_cap = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let ok = tree(&deep(MAX_DEPTH)).map(drop);
+                let over = tree(&deep(20_000)).map(drop);
+                let mut lines = String::from("a:\n");
+                for i in 1..=MAX_DEPTH {
+                    lines += &format!("{}-\n", "  ".repeat(i));
+                }
+                lines += &format!("{}x\n", "  ".repeat(MAX_DEPTH + 1));
+                let multi = tree(&lines).map(drop);
+                let flow = tree(&format!("{}1{}", "[".repeat(300), "]".repeat(300))).map(drop);
+                (ok, over, multi, flow)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let (ok, over, multi, flow) = at_cap;
+        assert_eq!(ok, Ok(()));
+        let want = |line| ScanError {
+            line: Some(line),
+            msg: format!("invalid YAML: nesting deeper than {MAX_DEPTH} levels"),
+        };
+        assert_eq!(over, Err(want(1)));
+        // `a:` is level 1, the sequence on line k is level k: 257 on line 257.
+        assert_eq!(multi, Err(want(MAX_DEPTH + 1)));
+        assert!(flow.is_err(), "{flow:?}");
     }
 }

@@ -1,0 +1,78 @@
+//! V1e1a.T29b (checkpoint H2, D545): hostile nesting through the binary,
+//! on a 2 MiB thread (a tokio worker's stack): a run file and a followed
+//! file of `"- " * 20000` (40 KB) are parse errors naming the line, never
+//! a stack overflow; at the cap (256) both are read.
+#![cfg(all(feature = "gitlab-ci", feature = "helm"))]
+
+mod support;
+
+use support::{MARKER, Run, Served, assert_no_marker, run_stub};
+
+const HOST: [&str; 2] = ["--gitlab-host", "gitlab.example.com"];
+const INCLUDE: &str = "include:\n  - project: teama/ci-lib\n    file: deep.yml\napp:\n  image: registry.example.com/teama/app:$TAG\n";
+
+/// `n` nested block sequences around `leaf`, on one line.
+fn deep(n: usize, leaf: &str) -> String {
+    format!("{}{leaf}", "- ".repeat(n))
+}
+
+/// [`run_stub`] on a fresh 2 MiB thread with its own runtime.
+fn small_stack(name: &'static str, run_file: String, followed: String) -> Run {
+    let served: &'static [Served] = Box::leak(Box::new([(
+        "teama/ci-lib",
+        "deep.yml",
+        &*Box::leak(followed.into_boxed_str()),
+    )]));
+    let t = std::thread::Builder::new().stack_size(2 << 20);
+    let run = t
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let argv = ["pin-toolkit", "-v", HOST[0], HOST[1], "--api-includes"];
+            let files = [(".gitlab-ci.yml", run_file.as_str())];
+            rt.block_on(run_stub(name, &files, &[], served, &argv))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_no_marker(&run);
+    run
+}
+
+#[test]
+fn deep_run_file_is_a_parse_error() {
+    let run = small_stack("deep-run", deep(20_000, "x"), String::new());
+    // Exit 2 and scan's parse error, as for any invalid run file.
+    assert_eq!(run.out.code, 2, "{}", run.out.stderr);
+    let error = "pin-toolkit: .gitlab-ci.yml:1: invalid YAML: nesting deeper than 256 levels\n";
+    assert!(run.out.stderr.contains(error), "{}", run.out.stderr);
+    let at_cap = small_stack("deep-run-cap", deep(256, "x"), String::new());
+    assert_eq!(at_cap.out.code, 0, "{}", at_cap.out.stderr);
+}
+
+#[test]
+fn deep_followed_file_is_not_read() {
+    let run = small_stack("deep-followed", INCLUDE.into(), deep(20_000, MARKER));
+    assert_eq!(run.files_api.len(), 1, "{:?}", run.files_api);
+    let warning = "pin-toolkit: warning: include teama/ci-lib:deep.yml could not be read (invalid YAML at line 1)";
+    assert!(run.out.stderr.contains(warning), "{}", run.out.stderr);
+    // At the cap (a mapping and 255 sequences) the file is read and walked.
+    let capped = format!("k:\n  {}", deep(255, MARKER));
+    let at_cap = small_stack("deep-followed-cap", INCLUDE.into(), capped);
+    assert_eq!(at_cap.files_api.len(), 1, "{:?}", at_cap.files_api);
+    assert!(
+        !at_cap.out.stderr.contains("warning:"),
+        "{}",
+        at_cap.out.stderr
+    );
+    assert!(
+        at_cap
+            .out
+            .stderr
+            .contains("$TAG is not defined in the CI files"),
+        "{}",
+        at_cap.out.stderr
+    );
+}

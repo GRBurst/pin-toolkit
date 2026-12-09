@@ -22,6 +22,11 @@ use crate::text::LineIndex;
 mod tree;
 pub use tree::{Doc, Entry, Key, Tree, Word, tree};
 
+/// The deepest collection nesting a file may hold (D545): every walker of
+/// a [`Tree`] recurses per level and every [`Node`] holds its path, so
+/// deeper text is a parse error, in scan and in the tree alike.
+pub const MAX_DEPTH: usize = 256;
+
 /// One step of a path from the document root.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PathSeg {
@@ -370,6 +375,8 @@ struct Walker<'a> {
     /// was a mapping key)`.
     skip: Option<(usize, bool)>,
     nodes: Vec<Node>,
+    /// Open collections, skipped ones included: at most [`MAX_DEPTH`].
+    depth: usize,
 }
 
 impl Walker<'_> {
@@ -641,6 +648,17 @@ impl Walker<'_> {
     }
 
     fn event(&mut self, ev: Event<'_>, span: &Span) -> Result<(), ScanError> {
+        match ev {
+            Event::MappingStart(..) | Event::SequenceStart(..) if self.depth == MAX_DEPTH => {
+                return Err(ScanError {
+                    line: Some(span.start.line()),
+                    msg: format!("invalid YAML: nesting deeper than {MAX_DEPTH} levels"),
+                });
+            }
+            Event::MappingStart(..) | Event::SequenceStart(..) => self.depth += 1,
+            Event::MappingEnd | Event::SequenceEnd => self.depth = self.depth.saturating_sub(1),
+            _ => {}
+        }
         if let Some((depth, was_key)) = self.skip {
             match ev {
                 Event::MappingStart(..) | Event::SequenceStart(..) => {
@@ -735,6 +753,7 @@ fn walk(
         docs_seen: 0,
         skip: None,
         nodes: Vec::new(),
+        depth: 0,
     };
     for item in Parser::new_from_str(src) {
         let (ev, span) = item.map_err(|e| {
