@@ -289,3 +289,32 @@ async fn untrusted_group_ignored() {
     assert_eq!(out.stderr.matches(note).count(), 1, "{}", out.stderr);
     assert!(!out.stderr.contains("warning: "), "{}", out.stderr);
 }
+
+/// D529, D537 (P §5.6, D167): a project's JSON `group_files` lists the group
+/// files applied to it, outermost first, shown from the cwd; under
+/// `--config` no group file is read, so the list is empty.
+#[tokio::test]
+async fn json_group_files() {
+    let (_dir, home) = home_tree("json-group-files");
+    global_toml(&home, TRUSTED);
+    let g = home.join("projects");
+    write(&g, ".pin-toolkit.toml", &style("off"));
+    let a = repo_at(&g.join("a"), "alpine:3.19");
+
+    let out = run(&a, &["--json", "--dry-run"], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    let want = serde_json::json!(["../.pin-toolkit.toml"]);
+    assert_eq!(v["projects"][0]["group_files"], want, "{v}");
+
+    write(&a, "alt.toml", &style("digest"));
+    let argv = ["--json", "--dry-run", "--config", "alt.toml"];
+    let out = run(&a, &argv, &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(
+        v["projects"][0]["group_files"],
+        serde_json::json!([]),
+        "{v}"
+    );
+}

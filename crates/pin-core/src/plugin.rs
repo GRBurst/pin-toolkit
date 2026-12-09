@@ -363,6 +363,9 @@ pub struct ProjectEnv {
     pub api_sources: bool,
     /// The effective `[plugins.gitlab-ci.sources]` entries (D482).
     pub sources: crate::follow::Sources,
+    /// Group folders of P §6.1 conditions 1–4 and 6, innermost first, with
+    /// or without a file, also under `--config` (V1e-2 reads them).
+    pub group_dirs: Vec<PathBuf>,
 }
 
 impl Default for ProjectEnv {
@@ -380,6 +383,7 @@ impl Default for ProjectEnv {
             remote_reads: RemoteReads::default(),
             api_sources: false,
             sources: crate::follow::Sources::default(),
+            group_dirs: Vec::new(),
         }
     }
 }

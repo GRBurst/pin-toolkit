@@ -292,7 +292,10 @@ pub fn reports(projects: &[Project], mut reported: BTreeMap<&Path, Summary>) -> 
     let report = |project: &Project| {
         Some(ProjectReport {
             root: project.display.clone(),
-            group_files: vec![],
+            group_files: match &project.loaded {
+                Ok(loaded) => loaded.group_files.clone(),
+                Err(_) => Vec::new(),
+            },
             repo_file: match &project.loaded {
                 Ok(loaded) => loaded.repo_file.clone(),
                 Err(e) => Some(e.file.clone()),

@@ -494,7 +494,18 @@ async fn run_mode(
         let routes = routes_of(&pr.plan, pr.routed.routes);
         // A prepared project's config loaded (`prepare`).
         let eff = pr.project.loaded.as_ref().map_or(&run_eff, |l| &l.eff);
-        let env = project_env::build(&pr.project.root, &gitlab, eff, pr.project.origin.clone());
+        let group_dirs = pr
+            .project
+            .loaded
+            .as_ref()
+            .map_or(&[][..], |l| l.group_dirs.as_slice());
+        let env = project_env::build(
+            &pr.project.root,
+            &gitlab,
+            eff,
+            pr.project.origin.clone(),
+            group_dirs,
+        );
         let (r, unread) = run_one(&routes, &ctx, options, &pr.project.root, env).await;
         // D405: the ignore files the pass's listing did not read; the walk's
         // own warning for the same file is the same diagnostic (`settle`).

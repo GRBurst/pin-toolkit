@@ -5,7 +5,7 @@
 //! generic.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pin_core::follow::{Slot, Source, SourceEntry, Sources};
 use pin_core::git::Remote;
@@ -25,6 +25,7 @@ pub(crate) fn build(
     gitlab: &GitlabEnv,
     eff: &Effective,
     origin: Option<Remote>,
+    group_dirs: &[PathBuf],
 ) -> ProjectEnv {
     let (gitlab_primary, gitlab_explicit) = primary_and_explicit(gitlab);
     ProjectEnv {
@@ -40,6 +41,7 @@ pub(crate) fn build(
         api_includes: eff.api_includes,
         api_sources: eff.api_sources,
         sources: core_sources(&eff.sources),
+        group_dirs: group_dirs.to_vec(),
     }
 }
 
@@ -168,6 +170,7 @@ mod tests {
             &GitlabEnv::default(),
             &Effective::fold(&[global, repo]),
             None,
+            &[],
         );
         let mut expected = pin_core::follow::Sources::default();
         expected.insert(
@@ -213,6 +216,7 @@ mod tests {
             &GitlabEnv::default(),
             &Effective::fold(&[global]),
             None,
+            &[],
         );
         let kept = env.sources.entry("team/ci", false).map(|e| &e.source);
         let local = Source::Local {
@@ -245,6 +249,7 @@ mod tests {
             &GitlabEnv::default(),
             &Effective::fold(&[group]),
             None,
+            &[],
         );
         let mut expected = pin_core::follow::Sources::default();
         let entry = |key: &str, source| SourceEntry {
@@ -302,6 +307,7 @@ mod tests {
             &GitlabEnv::default(),
             &eff_of(layer),
             None,
+            &[],
         );
         assert!(!env.follow);
         assert!(env.api_includes);
@@ -319,7 +325,7 @@ mod tests {
         };
         let gated = |mode: GateMode| {
             let eff = gated_eff(repo.clone(), mode);
-            build(Path::new("/repo"), &GitlabEnv::default(), &eff, None).api_includes
+            build(Path::new("/repo"), &GitlabEnv::default(), &eff, None, &[]).api_includes
         };
         assert!(!gated(GateMode::Deny), "a denied repository switch");
         assert!(gated(GateMode::Allow), "guard: an allowed one stays on");
@@ -342,7 +348,7 @@ mod tests {
         };
         let gated = |mode: GateMode| {
             let eff = gated_eff(repo.clone(), mode);
-            build(Path::new("/repo"), &GitlabEnv::default(), &eff, None).api_sources
+            build(Path::new("/repo"), &GitlabEnv::default(), &eff, None, &[]).api_sources
         };
         assert!(!gated(GateMode::Deny), "a denied repository switch");
         assert!(gated(GateMode::Allow), "guard: an allowed one stays on");
@@ -423,6 +429,7 @@ mod tests {
             &GitlabEnv::default(),
             &eff_of(layer),
             None,
+            &[],
         );
         assert!(env.remote_reads.host_allowed("gitlab.example.com"));
         assert!(!env.remote_reads.host_allowed("other.example"));
@@ -466,10 +473,27 @@ mod tests {
             &GitlabEnv::default(),
             &eff,
             Some(remote.clone()),
+            &[],
         );
         assert_eq!(env.origin, Some(remote));
         assert_eq!(env.git_root, Path::new("/repo"));
         assert_eq!(env.registry_image, None);
         assert_eq!(env.gitlab_hosts, ["gitlab.example.com".to_string()]);
+    }
+
+    /// `group_dirs` (D529): the loaded group folders reach the project's
+    /// environment innermost first, in the order given.
+    #[test]
+    fn group_dirs_innermost_first() {
+        let inner = PathBuf::from("/home/u/projects/g/h");
+        let outer = PathBuf::from("/home/u/projects");
+        let env = build(
+            Path::new("/repo"),
+            &GitlabEnv::default(),
+            &Effective::fold(&[]),
+            None,
+            &[inner.clone(), outer.clone()],
+        );
+        assert_eq!(env.group_dirs, [inner, outer]);
     }
 }
