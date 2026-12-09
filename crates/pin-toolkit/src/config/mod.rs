@@ -1092,6 +1092,17 @@ pub struct Loaded {
     pub gated: Option<usize>,
 }
 
+impl Loaded {
+    /// The gated layer's file as shown (D523): the repository file, or a
+    /// trusted loose root's own file, the innermost group file (PD46).
+    pub fn gated_file(&self) -> Option<&str> {
+        match self.layers.get(self.gated?)? {
+            (Origin::Repo, _) => self.repo_file.as_deref(),
+            _ => self.group_files.last().map(String::as_str),
+        }
+    }
+}
+
 /// The highest layer in `layers` (lowest first) where `set` holds, or
 /// [`Origin::Default`] when no layer sets the value.
 pub fn origin_of(layers: &[(Origin, Layer)], set: impl Fn(&Layer) -> bool) -> Origin {

@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use pin_core::run::ResolverEnv;
 use pin_toolkit::Output;
 use support::{
-    ScriptedTerminal, no_summary, origin, repo, run_term, run_term_store, run_tuned, state_file,
-    write,
+    ScriptedTerminal, global_toml, home_env, home_tree, no_summary, origin, repo, run_group,
+    run_term, run_term_store, run_tuned, state_file, write,
 };
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -1482,4 +1482,36 @@ async fn prompt_no_identity() {
     let want = not_remembered(&s, "the root or origin cannot be stored");
     assert_eq!(not_remembered_lines(&out.stderr), [want], "{}", out.stderr);
     assert!(!state_path(&s).exists());
+}
+
+/// PT-C26 loose (D523, D590; P §9.10 rev. 8.1 M2): a trusted loose
+/// root's own file is gated like a repository file — under `deny` its
+/// `api-includes` and `api-sources` are not applied and the warning
+/// names it; for the repository `r` below it is a group layer, never
+/// gated (no gate line).
+#[tokio::test]
+async fn gate_loose_trusted_group() {
+    let (_dir, home) = home_tree("gate-loose-group");
+    let trusted = "trusted-groups = [\"~/projects\"]\n";
+    let global = global_toml(&home, &format!("{GLOBAL}{trusted}{DENY}"));
+    let x = home.join("projects/x");
+    let file = "version = 1\n[plugins.gitlab-ci]\napi-includes = true\napi-sources = true\n\
+                [plugins.gitlab-ci.sources]\n\"x/y\" = \"https://gitlab.example.com/x/y\"\n";
+    write(&x, ".pin-toolkit.toml", file);
+    write(&x, ".gitlab-ci.yml", IMAGE);
+    std::fs::create_dir_all(x.join("r/.git")).unwrap();
+    write(&x, "r/.gitlab-ci.yml", IMAGE);
+
+    let fakes = Fakes::start().await;
+    let vars = home_env(&home, "");
+    let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let out = run_group(&x, &["pin-toolkit", "--check"], &vars, fakes.tune()).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let want = format!(
+        "pin-toolkit: warning: project .: .pin-toolkit.toml turns on api-includes, api-sources \
+         for gitlab.example.com; {}",
+        deny_rest(&global.display().to_string())
+    );
+    assert_eq!(gate_lines(&out.stderr), [want], "{}", out.stderr);
+    assert_eq!(fakes.hits().await, 0, "{}", out.stderr);
 }

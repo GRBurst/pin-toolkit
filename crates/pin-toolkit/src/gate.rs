@@ -26,7 +26,7 @@ use pin_core::run::{GitlabAuth, GitlabEnv};
 use pin_core::term::escape;
 
 use crate::config::value::SourceValue;
-use crate::config::{Effective, Layer, Loaded, Origin};
+use crate::config::{Effective, Layer, Loaded};
 use crate::export::{ExportEntry, GlobalFacts, hint_lines};
 use crate::projects::Project;
 use crate::state::{self, StateFile, StateLoad};
@@ -201,27 +201,27 @@ fn origin_host(o: &Remote) -> Option<String> {
     }
 }
 
-/// The fold of `l`'s layers without the repository's file: v₋.
+/// The fold of `l`'s layers without the gated one (the repository's
+/// file or a trusted loose root's own file, D523): v₋.
 pub fn v_minus(l: &Loaded) -> Effective {
-    let below: Vec<Layer> = (l.layers.iter())
-        .filter(|(o, _)| *o != Origin::Repo)
-        .map(|(_, layer)| layer.clone())
+    let below: Vec<Layer> = (l.layers.iter().enumerate())
+        .filter(|(i, _)| Some(*i) != l.gated)
+        .map(|(_, (_, layer))| layer.clone())
         .collect();
     Effective::fold(&below)
 }
 
 /// The project's request (W, H) and W's table rows, or `None` when
-/// nothing is gated: the repository layer is a named file, there is no
-/// repository file, it widens nothing, or no widened read would contact
-/// a host (P §9.10 What is gated, Request; D244, D247, D248).
+/// nothing is gated: no layer is (a named file, no repository file; a
+/// group layer never is, D523), it widens nothing, or no widened read
+/// would contact a host (P §9.10 What is gated, Request; D244, D247,
+/// D248).
 pub fn request(
     l: &Loaded,
     ctx: &HostCtx,
     fields: &[SwitchField],
 ) -> Option<(Vec<&'static RemoteRead>, Request)> {
-    if l.repo_named || l.repo_file.is_none() {
-        return None;
-    }
+    l.gated?;
     let row = |n: &str| fields.iter().find(|f| f.name == n);
     let minus = v_minus(l);
     let w = widened(
@@ -434,7 +434,7 @@ pub fn apply(
             id: id.as_ref(),
             head: head(pr, l, &w, &req),
             display: &pr.display,
-            file: l.repo_file.as_deref().unwrap_or_default(),
+            file: l.gated_file().unwrap_or_default(),
             root: root.display().to_string(),
             origin,
             w: &w,
@@ -531,7 +531,7 @@ fn head(pr: &Project, l: &Loaded, w: &[&RemoteRead], req: &Request) -> String {
     format!(
         "project {}: {} turns on {} for {}",
         pr.display,
-        l.repo_file.as_deref().unwrap_or_default(),
+        l.gated_file().unwrap_or_default(),
         names.join(", "),
         hosts.join(", "),
     )
@@ -743,7 +743,7 @@ mod tests {
     use super::*;
     use crate::Process;
     use crate::cli::Cli;
-    use crate::config::global;
+    use crate::config::{Origin, global};
     use crate::terminal::Scripted;
     use pin_core::git::parse_remote_url;
 
@@ -1455,10 +1455,8 @@ mod tests {
         let ctx = ctx("", ORIGIN, PRIMARY);
         let mut l = loaded(vec![layer(Origin::Repo, Some(true))]);
         assert!(request(&l, &ctx, FIXED).is_some());
-        l.repo_named = true;
-        assert_eq!(request(&l, &ctx, FIXED), None);
-        l.repo_named = false;
-        l.repo_file = None;
+        // `load_project` gates no named file and no absent one.
+        l.gated = None;
         assert_eq!(request(&l, &ctx, FIXED), None);
     }
 
