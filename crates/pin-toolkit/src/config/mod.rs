@@ -1683,6 +1683,9 @@ enum Role {
     Loose,
     /// Its folder's `.git` entry is another user's (D182).
     ForeignGit,
+    /// A file of the group chain (P §6.4, D520): `--config` drops every
+    /// group file (D537), so the hint names the fix instead.
+    Group,
 }
 
 /// Whether `root`'s config file goes through the owner check (D178,
@@ -1832,7 +1835,7 @@ fn group_layers(
     }
     let parse = |d: &Path, t: &str| repo::parse_as(FileKind::Group, d, t);
     for path in &chain.files {
-        let read = read_config(p, path, shown(path), Some(Role::Loose), parse)?;
+        let read = read_config(p, path, shown(path), Some(Role::Group), parse)?;
         if let Some((file, layer)) = read {
             out.files.push(file);
             out.layers.push(layer.tagged(Origin::Group));
@@ -2012,6 +2015,10 @@ fn refusal_message(why: owner::Refusal, role: Option<Role>) -> &'static str {
         (NotOwned, Some(Role::ForeignGit)) => {
             "not owned by you or root (its folder's .git is not yours or root's; \
              use --config to read it anyway)"
+        }
+        (NotOwned, Some(Role::Group)) => {
+            "not owned by you or root (a group config file must be; fix its owner or \
+             remove the folder from trusted-groups)"
         }
         (NotOwned, _) => {
             "not owned by you or root (a config file outside a git repository must be; \
@@ -5037,5 +5044,20 @@ mod follow_keys_tests {
         assert!(eff.follow);
         assert!(!eff.api_includes);
         assert!(!eff.send_followed_text);
+    }
+
+    /// T22a (L1, D596): a refused group file's text never suggests
+    /// `--config`, which drops every group file (D537); the loose and
+    /// foreign-`.git` texts keep their hint.
+    #[test]
+    fn refused_group_file_hint_has_no_config() {
+        use owner::Refusal::{NotOwned, Symlink};
+        let group = refusal_message(NotOwned, Some(Role::Group));
+        assert!(group.contains("group config file"), "{group}");
+        assert!(group.contains("trusted-groups"), "{group}");
+        assert!(!group.contains("--config"), "{group}");
+        assert!(refusal_message(NotOwned, Some(Role::Loose)).contains("use --config"));
+        assert!(refusal_message(NotOwned, Some(Role::ForeignGit)).contains("use --config"));
+        assert!(!refusal_message(Symlink, Some(Role::Group)).contains("--config"));
     }
 }
