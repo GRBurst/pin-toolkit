@@ -457,7 +457,7 @@ fixture into its own directory, never edit it.
   `sources_repin_skips_old_read` (old ref a commit, moved tag: `… is re-pinned to <short commit>, …`). Planted: alias an
   update → `sources_update_skips_old_read` red.
   files: crates/pin-toolkit/tests/sources_post.rs · verify: TT sources_update && TT sources_repin && OPT0 · check: `grep -q 'fn sources_repin_skips_old_read' crates/pin-toolkit/tests/sources_post.rs` · depends: T31
-- [ ] V1e1b.T33: Limits at the binary (D478, VD45, VD54). `sources_limit_shared` (160 includes, half mapped to URLs: 150
+- [x] V1e1b.T33: Limits at the binary (D478, VD45, VD54). `sources_limit_shared` (160 includes, half mapped to URLs: 150
   Files API requests over both hosts, one limit warning naming the first label), `sources_url_file_too_large` (a URL-read
   file past the path budget: `could not be read (too large)`, one warning), `sources_two_keys_one_url_file` (rev. 2 L3:
   includes `project: teama/ci-lib` and `project: TeamA/CI-Lib`, both mapped to one URL, the file ≈ 60 % of the path

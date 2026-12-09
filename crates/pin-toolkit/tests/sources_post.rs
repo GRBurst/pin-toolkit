@@ -33,6 +33,9 @@ const PRIMARY: &str = "gitlab.other.example";
 /// The `sources` URL host of `teama/ci-lib` (its file host).
 const FILE_HOST: &str = "gitlab.example.com";
 
+/// The marker rides in a value no lookup sends (§G.1b).
+const UNUSED: &str = "variables:\n  UNUSED: \"glpat-secret::never-sent\"\n";
+
 const APP: &str = include_str!("fixtures/sources-a4-ref/.gitlab-ci.yml");
 const REPO: &str = include_str!("fixtures/sources-a4-ref/.pin-toolkit.toml");
 const LIB: &str = include_str!("fixtures/sources-a4-ref/gitlab/teama/ci-lib/templates/lib.yml");
@@ -354,11 +357,11 @@ fn image_digest() -> String {
     manifest_digest(b"registry.example.com/v2/teama/app/manifests/1.0")
 }
 
-/// The run file's image row at line 6 of the pin run (`$SHARED_TAG` used at line 9).
-fn image_pinned(line: usize, used: usize) -> String {
+/// The run file's pinned image row at `line` (`$var` used at line `used`).
+fn image_pinned(line: usize, var: &str, used: usize) -> String {
     format!(
         ".gitlab-ci.yml:{line}  gitlab-ci:image  pinned  1.0 -> 1.0@{}  # \
-         registry.example.com/teama/app:1.0  ($SHARED_TAG used at .gitlab-ci.yml:{used})",
+         registry.example.com/teama/app:1.0  (${var} used at .gitlab-ci.yml:{used})",
         image_digest()
     )
 }
@@ -382,7 +385,7 @@ async fn sources_pin_aliases_url_read() {
     let include = format!(".gitlab-ci.yml:3  gitlab-ci:include  pinned  v1.0 -> {sha}  # v1.0");
     let out = r.stdout();
     assert!(out.starts_with(&include), "{out}");
-    assert!(out.contains(&image_pinned(6, 9)), "{out}");
+    assert!(out.contains(&image_pinned(6, "SHARED_TAG", 9)), "{out}");
     assert!(!r.run.out.stderr.contains("internal:"), "{}", r.stderr());
     assert_eq!(lines_with(r.stderr(), "warning: "), Vec::<String>::new());
     let want = format!(
@@ -517,4 +520,196 @@ async fn sources_repin_skips_old_read() {
         ]
     );
     assert!(!r.log().iter().any(|l| l.contains(&format!("ref={new}"))));
+}
+
+// ---------------------------------------------------------------------------
+// T33: limits at the binary (D478, VD45, VD54, S10)
+// ---------------------------------------------------------------------------
+
+/// The followed body of a leaf file `name`.
+fn leaf(name: &str) -> String {
+    format!(
+        "{UNUSED}job-{}:\n  script:\n    - echo {name}\n",
+        name.trim_end_matches(".yml")
+    )
+}
+
+/// `f001.yml`, … : the file of include `i` (1-based).
+fn nth(i: usize) -> String {
+    format!("f{i:03}.yml")
+}
+
+/// The run file with `includes` (the text of its `include:` entries).
+fn ci_with(includes: &str) -> String {
+    format!(
+        "include:\n{includes}variables:\n  TAG: \"1.0\"\napp:\n  image: registry.example.com/teama/app:$TAG\n"
+    )
+}
+
+/// VD45, D478, S10: 160 includes, the odd ones `teama/ci-lib` (a `sources`
+/// URL, read on the file host), the even ones `teamb/lib` (read on the
+/// primary): both routes draw on one budget of 150 Files API requests, the
+/// first 150 in include order are read (75 per host), and one warning names
+/// the first of the ten left, the 151st (a budget per route would read all
+/// 160 and warn of none).
+#[tokio::test(flavor = "multi_thread")]
+async fn sources_limit_shared() {
+    let (mut includes, mut files) = (String::new(), Vec::new());
+    for i in 1..=160 {
+        let (host, project) = match i % 2 {
+            1 => (FILE_HOST, "teama/ci-lib"),
+            _ => (PRIMARY, "teamb/lib"),
+        };
+        includes.push_str(&format!("  - project: {project}\n    file: {}\n", nth(i)));
+        files.push(serve(host, project, &nth(i), &leaf(&nth(i))));
+    }
+    let s = Scene::url("limit-shared", &ci_with(&includes));
+    let r = run(&s, files, &BOTH).await;
+    assert_eq!(r.run.out.code, 0, "{}", r.stderr());
+    assert_eq!(r.all_files_api().len(), 150, "{}", r.all_files_api().len());
+    assert_eq!(r.files_api(FILE_HOST).len(), 75);
+    assert_eq!(r.files_api(PRIMARY).len(), 75);
+    assert!(r.files_api("evil.example.com").is_empty());
+    let read: Vec<String> = (1..=150)
+        .map(|i| match i % 2 {
+            1 => read_of(FILE_HOST, "teama/ci-lib", &nth(i)),
+            _ => read_of(PRIMARY, "teamb/lib", &nth(i)),
+        })
+        .collect();
+    let mut want = read;
+    want.sort();
+    assert_eq!(r.all_files_api(), want);
+    let first = "teama/ci-lib:f151.yml";
+    let summary = format!(
+        "pin-toolkit: warning: include limit 150 reached: 10 include(s) not read, first {first}"
+    );
+    assert_eq!(
+        lines_with(r.stderr(), "warning: "),
+        [summary],
+        "{}",
+        r.stderr()
+    );
+}
+
+/// 1 MiB of flow text: `depth` sequences around `first` and `1`s (the
+/// followed file that is past the path budget by itself, D558).
+fn deep_flow(depth: usize, first: &str) -> String {
+    let ones = "1,".repeat(((1 << 20) - 2 * depth - first.len() - 1) / 2);
+    format!("{}{first},{ones}1{}", "[".repeat(depth), "]".repeat(depth))
+}
+
+/// VD54, D567: a file read through a `sources` URL whose key paths pass the
+/// project's path budget by itself is `could not be read (too large)`: one
+/// warning, one request for it, and the run goes on (exit 0).
+#[tokio::test]
+async fn sources_url_file_too_large() {
+    let ci = ci_with("  - project: teama/ci-lib\n    file: deep.yml\n");
+    let text = deep_flow(100, support::MARKER);
+    let files = vec![serve(FILE_HOST, "teama/ci-lib", "deep.yml", &text)];
+    let s = Scene::url("too-large", &ci);
+    let r = run(&s, files, &BOTH).await;
+    assert_eq!(r.run.out.code, 0, "{}", r.stderr());
+    assert_eq!(
+        r.all_files_api(),
+        [read_of(FILE_HOST, "teama/ci-lib", "deep.yml")]
+    );
+    let warning =
+        "pin-toolkit: warning: include teama/ci-lib:deep.yml could not be read (too large)";
+    assert_eq!(
+        lines_with(r.stderr(), "warning: "),
+        [warning],
+        "{}",
+        r.stderr()
+    );
+}
+
+/// A followed file whose key paths take `items` of the path budget: `.x0`
+/// nests 100 flow mappings around a sequence of `items` ones (≈ 0.96 % of
+/// the budget per 1 000 items).
+fn path_heavy(items: usize) -> String {
+    format!(
+        "{UNUSED}.x0:\n  script: [echo]\n  v: {}[{}1]{}\n",
+        "{a: ".repeat(100),
+        "1,".repeat(items - 1),
+        "}".repeat(100)
+    )
+}
+
+/// 62 500 items: ≈ 60 % of the path budget (256 MiB) in one file.
+const SIXTY_PERCENT: usize = 62_500;
+
+/// D478, rev. 2 L3: includes `project: teama/ci-lib` and `project:
+/// TeamA/CI-Lib` (one `sources` entry, keys matched ASCII-case-insensitively)
+/// name one URL address. The file takes ≈ 60 % of the path budget, so a
+/// second charge would be `too large`: the address is one followed file,
+/// one request, one charge, both includes resolve (the run file's `extends:
+/// .x0` and its image are pinned) and nothing is `too large`. Control: the
+/// same text at a second address (`g.yml`) is `too large`, so 60 % is what
+/// the test says it is.
+#[tokio::test]
+async fn sources_two_keys_one_url_file() {
+    let text = path_heavy(SIXTY_PERCENT);
+    let big = serve(FILE_HOST, "teama/ci-lib", "big.yml", &text);
+    let two = "  - project: teama/ci-lib\n    file: big.yml\n  - project: TeamA/CI-Lib\n    \
+               file: big.yml\n";
+    let ci = ci_with(two).replace("app:\n", "app:\n  extends: .x0\n");
+    let s = Scene::url("two-keys", &ci);
+    let r = run(&s, vec![big.clone()], &BOTH).await;
+    assert_eq!(r.run.out.code, 0, "{}", r.stderr());
+    assert_eq!(
+        r.all_files_api(),
+        [read_of(FILE_HOST, "teama/ci-lib", "big.yml")]
+    );
+    assert_eq!(lines_with(r.stderr(), "warning: "), Vec::<String>::new());
+    assert!(!r.stderr().contains("too large"), "{}", r.stderr());
+    assert!(!r.stdout().contains("too large"), "{}", r.stdout());
+    assert!(
+        r.stdout().contains(&image_pinned(7, "TAG", 10)),
+        "{}",
+        r.stdout()
+    );
+    // The control: a second address of the same weight does not fit.
+    let g = serve(FILE_HOST, "teama/ci-lib", "g.yml", &text);
+    let both = "  - project: teama/ci-lib\n    file: big.yml\n  - project: teama/ci-lib\n    \
+                file: g.yml\n";
+    let ci = ci_with(both).replace("app:\n", "app:\n  extends: .x0\n");
+    let s = Scene::url("two-addresses", &ci);
+    let r = run(&s, vec![big, g], &BOTH).await;
+    let warning = "pin-toolkit: warning: include teama/ci-lib:g.yml could not be read (too large)";
+    assert_eq!(
+        lines_with(r.stderr(), "warning: "),
+        [warning],
+        "{}",
+        r.stderr()
+    );
+}
+
+/// GOLD1 (R4, VD66) in a test body: the fixture's `sources` table with every
+/// switch at its default changes nothing a keys-off run shows. `follow_base`'s
+/// corpora run the keys-off view (`base_view`, D442) of a run with no
+/// `sources` entry; here the same run, with and without the table, prints the
+/// same stdout (`-v` and `--json`) and stderr and sends the same requests,
+/// none of them a Files API read; the one difference is the note that names
+/// the unused entry (`sources entry <key> (<layer> config) is not used
+/// (api-sources = false)`, in `-v`).
+#[tokio::test]
+async fn sources_limit_default_is_base() {
+    let bare: String = REPO.lines().take(3).map(|l| format!("{l}\n")).collect();
+    assert!(!bare.contains("sources"), "{bare}");
+    for format in ["-v", "--json"] {
+        let with = Scene::url("gold1-with", APP);
+        let with = run(&with, served(), &[format]).await;
+        let without = Scene::new("gold1-without", APP, &bare, &host_on(FILE_HOST));
+        let without = run(&without, served(), &[format]).await;
+        assert_eq!(with.run.out.code, without.run.out.code, "{format}");
+        assert_eq!(with.stdout(), without.stdout(), "{format}");
+        let note = "pin-toolkit: note: sources entry teama/ci-lib (repository config) is not used \
+                    (api-sources = false)\n";
+        let seen = with.stderr().replace(note, "");
+        assert_eq!(seen, without.stderr(), "{format}");
+        assert_eq!(seen != with.stderr(), format == "-v", "{}", with.stderr());
+        assert_eq!(with.log(), without.log(), "{format}");
+        assert!(with.all_files_api().is_empty(), "{:?}", with.log());
+        assert!(with.stdout().contains("not read"), "{}", with.stdout());
+    }
 }
