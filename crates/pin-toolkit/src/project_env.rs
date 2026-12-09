@@ -24,6 +24,7 @@ pub(crate) fn build(
 ) -> ProjectEnv {
     let (gitlab_primary, gitlab_explicit) = primary_and_explicit(gitlab);
     ProjectEnv {
+        remote_reads: crate::config::remote_reads(eff, &gitlab_primary),
         git_root: root.to_path_buf(),
         gitlab_primary,
         gitlab_explicit,
@@ -31,7 +32,8 @@ pub(crate) fn build(
         origin,
         registry_image: None,
         units: units_from_limits(eff),
-        ..ProjectEnv::default()
+        follow: eff.follow,
+        api_includes: eff.api_includes,
     }
 }
 
@@ -71,6 +73,7 @@ mod tests {
     use pin_core::run::GitlabEnv;
 
     use super::*;
+    use crate::config::global;
     use crate::config::{Effective, Layer, PluginLayer};
 
     /// The effective configuration of one repository layer.
@@ -95,6 +98,57 @@ mod tests {
             hosts_in_config_order(&eff),
             ["b.example", "a.example"].map(String::from)
         );
+    }
+
+    /// V1e1a.T5 (D456): `follow` and the switch come from the effective
+    /// settings, the remote reads from the hosts that allow them.
+    #[test]
+    fn project_env_carries_follow_and_switch() {
+        let layer = Layer {
+            follow: Some(false),
+            api_includes: Some(true),
+            ..Layer::default()
+        };
+        let env = build(
+            Path::new("/repo"),
+            &GitlabEnv::default(),
+            &eff_of(layer),
+            None,
+        );
+        assert!(!env.follow);
+        assert!(env.api_includes);
+    }
+
+    /// V1e1a.T5: the switch is the value after the gate (`gate::apply`
+    /// turns it off in the project's `eff`; the build reads that value).
+    #[test]
+    fn project_env_switch_after_gate() {
+        let layer = Layer {
+            api_includes: Some(true),
+            ..Layer::default()
+        };
+        let mut eff = eff_of(layer);
+        eff.api_includes = false;
+        let env = build(Path::new("/repo"), &GitlabEnv::default(), &eff, None);
+        assert!(!env.api_includes);
+    }
+
+    /// V1e1a.T5: a host with `remote-reads = true` is allowed in the env.
+    #[test]
+    fn project_env_remote_reads_from_hosts() {
+        let layer = global::parse(
+            Path::new("g.toml"),
+            "version = 1\n[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\nremote-reads = true\n",
+        )
+        .unwrap();
+        let env = build(
+            Path::new("/repo"),
+            &GitlabEnv::default(),
+            &eff_of(layer),
+            None,
+        );
+        assert!(env.remote_reads.host_allowed("gitlab.example.com"));
+        assert!(!env.remote_reads.host_allowed("other.example"));
     }
 
     #[test]
