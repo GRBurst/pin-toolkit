@@ -611,9 +611,12 @@ mod gitlab {
     }
 
     /// The D178/D182 refusal, a config error since MG.T0b (D520, P §6.4),
-    /// for a loose folder and for a folder whose `.git` another user owns:
-    /// the project's error line in a run, the fatal line of `config show`.
+    /// for a loose folder: the project's error line in a run, the fatal
+    /// line of `config show`.
     const FOREIGN: &str = ".pin-toolkit.toml: not owned by you or root (a config file outside a git repository must be; use --config to read it anyway)";
+
+    /// The same refusal at a folder whose `.git` another user owns.
+    const FOREIGN_GIT: &str = ".pin-toolkit.toml: not owned by you or root (its folder's .git is not yours or root's; use --config to read it anyway)";
 
     /// Loose G holding a config ignoring `alpine*` and a CI file with it.
     fn foreign_tree(name: &str) -> std::path::PathBuf {
@@ -679,15 +682,42 @@ mod gitlab {
 
     /// D182 (T11 review M1, like git's `safe.directory`): a `.git` entry
     /// another user created (`mkdir /tmp/.git`) does not spare its
-    /// folder's config file: the owner check applies as at a loose root.
+    /// folder's config file: the owner check applies as at a loose root,
+    /// and its config error names the `.git`, not a missing repository.
     #[tokio::test]
     async fn foreign_git_entry_does_not_spare_its_folder() {
         let f = start_fakes().await;
         let g = foreign_tree("proj-foreign-dotgit");
         std::fs::create_dir_all(g.join(".git")).unwrap();
         let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::Other).await;
-        let want = format!("pin-toolkit: {FOREIGN}\n");
+        let want = format!("pin-toolkit: {FOREIGN_GIT}\n");
         assert_eq!((out.code, no_summary(&out.stderr)), (2, want));
+        assert!(!out.stderr.contains("outside a git repository"));
+        assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
+    }
+
+    /// D178a, D520 (MG.T0b follow-up): at a folder whose `.git` another
+    /// user owns, a symbolic link is refused with the `.git` reason.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn foreign_git_symlink_refused() {
+        let f = start_fakes().await;
+        let g = group("proj-foreign-dotgit-link");
+        write(&g, "real.toml", IGNORE_ALPINE);
+        write(&g, "x.gitlab-ci.yml", ALPINE);
+        std::fs::create_dir_all(g.join(".git")).unwrap();
+        std::os::unix::fs::symlink("real.toml", g.join(".pin-toolkit.toml")).unwrap();
+        let other_git = |path: &Path| {
+            if path.ends_with(".git") {
+                Owner::Other
+            } else {
+                Owner::Root
+            }
+        };
+        let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), other_git).await;
+        let want = "pin-toolkit: .pin-toolkit.toml: is a symbolic link (its folder's .git is not yours or root's)\n";
+        assert_eq!((out.code, no_summary(&out.stderr).as_str()), (2, want));
+        assert!(!out.stderr.contains("outside a git repository"));
         assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
     }
 

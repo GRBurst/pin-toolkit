@@ -1576,13 +1576,29 @@ fn owner(p: &Process, path: &Path, real: impl FnOnce() -> Owner) -> Owner {
     p.owner_check.map_or_else(real, |seam| seam(path))
 }
 
+/// Why a root's config file goes through the owner check, for the text
+/// of its refusal ([`refusal_message`]).
+#[derive(Clone, Copy)]
+enum Role {
+    /// Its folder holds no `.git` entry: outside a git repository.
+    Loose,
+    /// Its folder's `.git` entry is another user's (D182).
+    ForeignGit,
+}
+
 /// Whether `root`'s config file goes through the owner check (D178,
-/// D182): unless `root` holds a `.git` entry the current user or root
-/// owns (T11 review M1: anyone may `mkdir /tmp/.git`; git's
+/// D182), and why: unless `root` holds a `.git` entry the current user or
+/// root owns (none; T11 review M1: anyone may `mkdir /tmp/.git`; git's
 /// `safe.directory`, CVE-2022-24765).
-fn owner_checked(p: &Process, root: &Path) -> bool {
+fn owner_checked(p: &Process, root: &Path) -> Option<Role> {
     let git = root.join(".git");
-    !(git.exists() && git_trusted(p, &git))
+    if !git.exists() {
+        Some(Role::Loose)
+    } else if git_trusted(p, &git) {
+        None
+    } else {
+        Some(Role::ForeignGit)
+    }
 }
 
 /// Whether the git directory entry `dir` (a `.git` entry, a worktree's
@@ -1732,8 +1748,9 @@ fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<RootFile, ErrorEntr
             message,
         }
     };
-    let refused = |why| entry(Fatal(refusal_message(why).to_string()));
-    let checked = owner_checked(p, root);
+    let role = owner_checked(p, root);
+    let checked = role.is_some();
+    let refused = |why| entry(Fatal(refusal_message(why, role).to_string()));
     let mut handle = match owner::open_config(&path, checked) {
         Ok(owner::Opened::File(handle)) => handle,
         Ok(owner::Opened::Absent) => return Ok(RootFile::Absent),
@@ -1751,17 +1768,24 @@ fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<RootFile, ErrorEntr
 }
 
 /// The project's config error for a refused root file, after `"{file}: "`
-/// (D520, D521; P §6.4).
-fn refusal_message(why: owner::Refusal) -> &'static str {
-    match why {
-        owner::Refusal::NotOwned => {
+/// (D520, D521; P §6.4). The reason names why the check applied, the
+/// `role` from [`owner_checked`]; without one only `NotRegular` arises.
+fn refusal_message(why: owner::Refusal, role: Option<Role>) -> &'static str {
+    use owner::Refusal::{NotOwned, NotRegular, Symlink};
+    match (why, role) {
+        (NotOwned, Some(Role::ForeignGit)) => {
+            "not owned by you or root (its folder's .git is not yours or root's; \
+             use --config to read it anyway)"
+        }
+        (NotOwned, _) => {
             "not owned by you or root (a config file outside a git repository must be; \
              use --config to read it anyway)"
         }
-        owner::Refusal::Symlink => {
-            "is a symbolic link (a config file outside a git repository must not be)"
+        (Symlink, Some(Role::ForeignGit)) => {
+            "is a symbolic link (its folder's .git is not yours or root's)"
         }
-        owner::Refusal::NotRegular => "not a regular file",
+        (Symlink, _) => "is a symbolic link (a config file outside a git repository must not be)",
+        (NotRegular, _) => "not a regular file",
     }
 }
 

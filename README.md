@@ -560,11 +560,14 @@ each by its own rules:
   folder (git's `safe.directory` rule; a symlink another user made does not
   count). Otherwise it is a config error of that project (exit 2; other
   projects still run):
-  `pin-toolkit: {file}: not owned by you or root (a config file outside a git repository must be; use --config to read it anyway)`.
+  `pin-toolkit: {file}: not owned by you or root (a config file outside a git repository must be; use --config to read it anyway)`,
+  or, in a folder whose `.git` another user owns,
+  `pin-toolkit: {file}: not owned by you or root (its folder's .git is not yours or root's; use --config to read it anyway)`.
   In a shared folder such as `/tmp` another user could plant a config that
   adds `gitlab-hosts` or weakens guards. Where this check applies, a
   `.pin-toolkit.toml` that is a symbolic link is a config error too
-  (`{file}: is a symbolic link (a config file outside a git repository must not be)`),
+  (`{file}: is a symbolic link (a config file outside a git repository must not be)`,
+  or `{file}: is a symbolic link (its folder's .git is not yours or root's)`),
   and at any project root one that is not a regular file (a FIFO, a folder)
   is a config error `{file}: not a regular file`. A file named with
   `--config` or `PIN_TOOLKIT_CONFIG` is never checked: you chose it, so that
