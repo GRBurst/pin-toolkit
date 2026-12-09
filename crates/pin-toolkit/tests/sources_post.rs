@@ -411,3 +411,110 @@ async fn sources_pin_aliases_url_read() {
         "no read at the commit"
     );
 }
+
+// ---------------------------------------------------------------------------
+// T32: update and re-pin through a URL (D568, D570)
+// ---------------------------------------------------------------------------
+
+/// The run file's image row of the update / re-pin runs: `extends: .lib`
+/// read the old include's file, so its group is skipped (D568, D570).
+fn image_row(r: &Ran) -> Vec<&str> {
+    (r.stdout().lines())
+        .filter(|l| l.contains("gitlab-ci:image"))
+        .collect()
+}
+
+/// D568: `--update` moves the include `v1.0` → `v1.1`, a version this run
+/// never read (the URL read was of `v1.0`). The include's update is
+/// written; the image use whose `extends: .lib` read `v1.0`'s file is
+/// skipped naming the update, never pinned from the old text, never
+/// `internal: …`; no request for `v1.1`'s file (the Files API reads are
+/// those of `v1.0` and the nested `x.yml`, on the file host).
+#[tokio::test]
+async fn sources_update_skips_old_read() {
+    let s = Scene::url("update", APP);
+    let argv = ["-v", "--update", "--api-sources", "--api-includes"];
+    let r = run(&s, served(), &argv).await;
+    assert_eq!(r.run.out.code, 0, "{}", r.stderr());
+    let sha = lib_commit("v1.1");
+    let include = format!(".gitlab-ci.yml:3  gitlab-ci:include  updated  v1.0 -> {sha}");
+    let why = "skipped (include teama/ci-lib@v1.0:templates/lib.yml is updated to v1.1, which was \
+               not read in this run; run again)";
+    let out = r.stdout();
+    assert!(out.contains(&include), "{out}");
+    let image = image_row(&r);
+    assert_eq!(image.len(), 1, "{out}");
+    assert!(image[0].contains(why), "{out}");
+    assert!(!out.contains("internal:") && !r.stderr().contains("internal:"));
+    let written = r.ci();
+    assert!(
+        written.contains(&format!("ref: {sha}  # v1.1")),
+        "{written}"
+    );
+    assert!(written.contains("SHARED_TAG: \"1.0\"\n"), "{written}");
+    assert_eq!(r.all_files_api(), [lib_read(), x_read()], "{:?}", r.log());
+    let files: Vec<String> = r
+        .log()
+        .into_iter()
+        .filter(|l| l.contains("/files/"))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            format!("{}?ref=v1.0", lib_read()),
+            format!("{}?ref=HEAD", x_read())
+        ]
+    );
+    assert!(
+        !r.log().iter().any(|l| l.contains("ref=v1.1")),
+        "{:?}",
+        r.log()
+    );
+}
+
+/// D570: the include already is a commit whose tag moved (`ref: <old>
+/// # v1.0`, `moved-tags.floating = quiet`): the re-pin to the tag's new
+/// commit is written without `--update`, the image use that read the old
+/// commit's file is skipped naming the re-pin, never pinned from the old
+/// text; the only read of the lib is at the old commit.
+#[tokio::test]
+async fn sources_repin_skips_old_read() {
+    let old = lib_commit("old");
+    let ci = APP.replace("ref: v1.0", &format!("ref: {old}  # v1.0"));
+    assert_ne!(ci, APP);
+    let s = Scene::url("repin", &ci);
+    let r = run(&s, served(), &BOTH).await;
+    assert_eq!(r.run.out.code, 0, "{}", r.stderr());
+    let new = lib_commit("v1.0");
+    let include = format!(".gitlab-ci.yml:3  gitlab-ci:include  pinned  {old} -> {new}");
+    let why = format!(
+        "skipped (include teama/ci-lib@{old}:templates/lib.yml is re-pinned to {}, which was not \
+         read in this run; run again)",
+        &new[..12]
+    );
+    let out = r.stdout();
+    assert!(out.contains(&include), "{out}");
+    let image = image_row(&r);
+    assert_eq!(image.len(), 1, "{out}");
+    assert!(image[0].contains(&why), "{out}");
+    assert!(!out.contains("internal:") && !r.stderr().contains("internal:"));
+    let written = r.ci();
+    assert!(
+        written.contains(&format!("ref: {new}  # v1.0")),
+        "{written}"
+    );
+    assert!(written.contains("SHARED_TAG: \"1.0\"\n"), "{written}");
+    let files: Vec<String> = r
+        .log()
+        .into_iter()
+        .filter(|l| l.contains("/files/"))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            format!("{}?ref={old}", lib_read()),
+            format!("{}?ref=HEAD", x_read())
+        ]
+    );
+    assert!(!r.log().iter().any(|l| l.contains(&format!("ref={new}"))));
+}

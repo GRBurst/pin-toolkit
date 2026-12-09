@@ -452,7 +452,7 @@ fixture into its own directory, never edit it.
   log after the run equals the log after step 2b — step 7 makes no request; the file host of the nested read stays the URL
   host). Planted: alias by the effective address → red (post-check finds the include unread).
   files: crates/pin-toolkit/tests/sources_post.rs, crates/pin-toolkit/tests/fixtures/sources-a4-*/** (ref variant) · verify: TT sources_pin && OPT0 · check: `grep -q 'fn sources_pin_aliases_url_read' crates/pin-toolkit/tests/sources_post.rs` · depends: Join A, T17
-- [ ] V1e1b.T32: Update and re-pin through a URL (D568, D570). `sources_update_skips_old_read` (`--update` v1.0 → v1.1:
+- [x] V1e1b.T32: Update and re-pin through a URL (D568, D570). `sources_update_skips_old_read` (`--update` v1.0 → v1.1:
   uses `skipped (include <label> is updated to v1.1, which was not read in this run; run again)`; no request for v1.1),
   `sources_repin_skips_old_read` (old ref a commit, moved tag: `… is re-pinned to <short commit>, …`). Planted: alias an
   update → `sources_update_skips_old_read` red.
