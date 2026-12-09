@@ -956,7 +956,6 @@ impl Ctx {
     }
 
     /// `host` received followed text and is not trusted (D448).
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1a.T22
     pub(crate) fn record_followed_sent(&self, host: &str) {
         let sent = self.followed_sent.lock();
         sent.unwrap_or_else(PoisonError::into_inner)
