@@ -360,13 +360,9 @@ async fn run_mode(
     }
     let mut projects = projects::collect(p, cli, &run_cfg, start, found.files);
     // P §10.2, D233: each project, its group files and its repo file.
-    let mut skips = BTreeMap::new();
     for project in &projects {
         let (groups, repo) = match &project.loaded {
-            Ok(loaded) => {
-                skips.extend((loaded.group_skips.iter()).map(|s| (s.file.clone(), s.clone())));
-                (loaded.group_files.join(", "), loaded.repo_file.as_deref())
-            }
+            Ok(loaded) => (loaded.group_files.join(", "), loaded.repo_file.as_deref()),
             Err(e) => (String::new(), Some(e.file.as_str())),
         };
         let groups = if groups.is_empty() { "none" } else { &groups };
@@ -378,19 +374,25 @@ async fn run_mode(
         );
     }
     // D528 (§F.9): each group file not applied, once per run.
+    let skips = group_skips_once(
+        projects
+            .iter()
+            .filter_map(|project| project.loaded.as_ref().ok())
+            .flat_map(|loaded| loaded.group_skips.iter()),
+    );
     let global = global_shown(&run_cfg.source, p);
-    for (file, skip) in skips {
+    for skip in skips {
         let dir = &skip.dir;
         match skip.reason {
             config::GroupSkipReason::Untrusted => {
                 let text =
                     format!("group config ignored: {dir} is not in trusted-groups ({global})");
-                diag.warn(WarnClass::Trust, Some(file), None, text);
+                diag.warn(WarnClass::Trust, Some(skip.file), None, text);
             }
             config::GroupSkipReason::Ci => {
                 let text = "group config ignored in CI (it needs group-config-in-ci and a global \
                             config named with --global-config whose trusted-groups lists its folder)";
-                diag.note(Some(file), None, text);
+                diag.note(Some(skip.file), None, text);
             }
         }
     }
@@ -1102,9 +1104,40 @@ pub fn main_with(p: Process) -> Output {
     }
 }
 
+/// T17 (D528, D233): the group files not applied, once per run: the first
+/// skip of each file across the projects, sorted by file (one message per
+/// file, whichever projects skip it).
+fn group_skips_once<'a>(
+    skips: impl IntoIterator<Item = &'a config::GroupSkip>,
+) -> Vec<config::GroupSkip> {
+    let mut seen = BTreeSet::new();
+    let mut once: Vec<config::GroupSkip> = skips
+        .into_iter()
+        .filter(|skip| seen.insert(skip.file.as_str()))
+        .cloned()
+        .collect();
+    once.sort_by(|a, b| a.file.cmp(&b.file));
+    once
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T22e (T17, D528): two projects that skip the same group file give one
+    /// message for it; a second file is its own. Plant: no `seen` filter →
+    /// three entries → red.
+    #[test]
+    fn group_skips_once_per_file() {
+        use config::{GroupSkip, GroupSkipReason};
+        let skip = |file: &str| GroupSkip {
+            file: file.into(),
+            dir: "G".into(),
+            reason: GroupSkipReason::Untrusted,
+        };
+        let (g, h) = (skip("G/.pin-toolkit.toml"), skip("H/.pin-toolkit.toml"));
+        assert_eq!(group_skips_once([&h, &g, &h]), vec![g.clone(), h.clone()]);
+    }
 
     /// A fresh scratch folder under `.tmp/`.
     #[cfg(unix)]
