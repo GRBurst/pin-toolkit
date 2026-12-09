@@ -53,6 +53,9 @@ type Served = (&'static str, &'static str, &'static str, Body);
 struct Stub {
     served: Vec<Served>,
     moved_tags: Vec<&'static str>,
+    /// Tag lists for `--update`: every GitLab project lists v1.1 and
+    /// v1.0, every repository lists `1`.
+    tag_lists: bool,
 }
 
 /// A 40-hex commit derived from `seed`.
@@ -65,6 +68,10 @@ impl Respond for Stub {
     fn respond(&self, req: &Request) -> ResponseTemplate {
         let path = req.url.path();
         if let Some(rest) = path.strip_prefix("/h/") {
+            if self.tag_lists && rest.ends_with("/tags/list") {
+                let list = serde_json::json!({ "name": "library/golang", "tags": ["1"] });
+                return ResponseTemplate::new(200).set_body_json(list);
+            }
             return match rest.split_once("/manifests/") {
                 Some(_) => ResponseTemplate::new(200)
                     .insert_header("docker-content-digest", manifest_digest(rest.as_bytes())),
@@ -77,6 +84,14 @@ impl Respond for Stub {
         let Some(rest) = api.strip_prefix("projects/") else {
             return ResponseTemplate::new(404);
         };
+        if let Some(project) = rest
+            .strip_suffix("/repository/tags")
+            .filter(|_| self.tag_lists)
+        {
+            let project = project.replace("%2F", "/");
+            let tag = |t: &str| serde_json::json!({ "name": t, "commit": { "id": hex40(&format!("{project}@{t}")) } });
+            return ResponseTemplate::new(200).set_body_json(vec![tag("v1.1"), tag("v1.0")]);
+        }
         if let Some((project, tag)) = rest.split_once("/repository/tags/") {
             let project = project.replace("%2F", "/");
             if self.moved_tags.contains(&project.as_str()) {
@@ -169,6 +184,7 @@ struct Opts<'a> {
     vars: Vars<'a>,
     served: &'a [Served],
     moved_tags: &'a [&'static str],
+    tag_lists: bool,
     term: Option<&'a Arc<ScriptedTerminal>>,
 }
 
@@ -241,6 +257,7 @@ async fn run(s: &Scene, o: Opts<'_>) -> Ran {
     let stub = Stub {
         served: o.served.to_vec(),
         moved_tags: o.moved_tags.to_vec(),
+        tag_lists: o.tag_lists,
     };
     Mock::given(wiremock::matchers::any())
         .respond_with(stub)
@@ -831,6 +848,59 @@ async fn s69b_project_ref_pin_minimal() {
     );
     assert!(r.stdout().contains(&include), "{}", r.stdout());
     assert!(r.stdout().contains(&image), "{}", r.stdout());
+}
+
+/// T46c (D568, final M1): `--update` bumps the read include v1.0 to
+/// v1.1, which this run never read. The include's update is written; the
+/// image use that read v1.0's file is skipped and names the update,
+/// never pinned from v1.0's text and never `internal: edit changes
+/// another reference` (red: the image `pinned`, checked against v1.0).
+#[tokio::test]
+async fn include_update_skips_uses_of_the_old_read() {
+    static GO: [Served; 1] = [(
+        "gitlab.example.com",
+        "acme/go",
+        "templates/build.yml",
+        Body::Text(".go:\n  script: [go build]\n"),
+    )];
+    let s = Scene::new("t46c-update");
+    let ci = "include:\n  - project: acme/go\n    ref: v1.0\n    file: templates/build.yml\n\
+              variables:\n  GO_VERSION: \"1\"\ngo:\n  extends: .go\n  image: golang:$GO_VERSION\n";
+    s.files(&[(".gitlab-ci.yml", ci)]);
+    let argv = [
+        "-v",
+        "--update",
+        "--gitlab-host",
+        "gitlab.example.com",
+        "--api-includes",
+    ];
+    let o = Opts {
+        argv: &argv,
+        served: &GO,
+        tag_lists: true,
+        ..Opts::default()
+    };
+    let r = run(&s, o).await;
+    assert_eq!(r.files_api("gitlab.example.com").len(), 1, "{:?}", r.seen);
+    let sha = hex40("acme/go@v1.1");
+    let include = format!(".gitlab-ci.yml:3  gitlab-ci:include  updated  v1.0 -> {sha}");
+    let why = "skipped (include acme/go@v1.0:templates/build.yml is updated to v1.1, which was \
+               not read in this run; run again)";
+    let out = r.stdout();
+    assert!(out.contains(&include), "{out}");
+    let image: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("gitlab-ci:image"))
+        .collect();
+    assert_eq!(image.len(), 1, "{out}");
+    assert!(image[0].contains(why), "{out}");
+    assert!(!out.contains("internal:"), "{out}");
+    let written = &r.run.files["app/.gitlab-ci.yml"];
+    assert!(
+        written.contains(&format!("ref: {sha}  # v1.1")),
+        "{written}"
+    );
+    assert!(written.contains("GO_VERSION: \"1\"\n"), "{written}");
 }
 
 /// S69 (c): (a) plus `[hosts."gitlab.example.com"] remote-reads = false`:

@@ -964,6 +964,13 @@ control them arrive in this version. What a run prints changes:
   a definition comes with V1e-1c.
 - **Limits.** At most 150 included files are requested per project and plugin
   pass, in include order. Each include past that is `could not be read (include limit 150
+- **An include `--update` moves.** When `--update` moves a read include to
+  another version, that version is not read in the same run. The include's
+  update is written; each use whose value comes from the old version's file
+  is `skipped (include <label> is updated to <version>, which was not read
+  in this run; run again)`, class `follow`.
+- **Limits.** At most 150 included files are requested per run, in include
+  order. Each include past that is `could not be read (include limit 150
   reached)`, and one warning says `include limit 150 reached: <n> include(s)
   not read, first <label>`. At most 50 distinct `follow` warnings are printed;
   the rest end with `<n> more follow warning(s) not shown; each skipped use

@@ -8,8 +8,9 @@ use std::sync::Arc;
 use crate::edit::{Splice, coalesce_comments};
 use crate::files::{Overlay, ProjectFiles};
 use crate::follow::{External, Scope, Want};
-use crate::origin::{DefId, Definition, FileId, Leaf, Project, Site, TextEdit, Use};
+use crate::origin::{DefId, Definition, FileId, Leaf, Plan, Project, Site, TextEdit, Use};
 use crate::plugin::{Plugin, ProjectEnv};
+use crate::report::{ReasonClass, Skip, Status};
 use crate::run::apply_edits;
 
 use super::{Merged, PassIn, exceeded_reason};
@@ -39,7 +40,12 @@ pub(crate) fn check<P: Plugin>(
     if first.exceeded.is_some() {
         return m;
     }
-    let read = read_files(first);
+    let files = read_files(first);
+    let stale = updated(p, i, env, first, &mut m, &files, member);
+    if !stale.is_empty() {
+        drop_pins(&mut m, &BTreeSet::new());
+    }
+    let read = Reads { files, stale };
     let Err(blamed) = round(p, i, env, first, &mut m, &read, member) else {
         return m;
     };
@@ -48,9 +54,103 @@ pub(crate) fn check<P: Plugin>(
     // passing group; then one more round over what remains (B.T10).
     drop_pins(&mut m, &failed);
     if round(p, i, env, first, &mut m, &read, member).is_err() {
-        m.block(&read, CHANGED);
+        m.block(&read.files, CHANGED);
     }
     m
+}
+
+/// What every round checks: `R`, the files of every use's site and of the
+/// definitions it reads, and the uses left out (D568).
+struct Reads {
+    files: BTreeSet<FileId>,
+    /// The uses of the first model that read a file an include update
+    /// replaces with one this run did not read.
+    stale: BTreeSet<usize>,
+}
+
+/// The files of `read` with an edit, each with its text as written.
+fn edited_files(i: &PassIn<'_>, m: &Merged, read: &BTreeSet<FileId>) -> Vec<(FileId, Arc<str>)> {
+    (read.iter())
+        .filter_map(|&id| {
+            let findings = m.file_findings(id);
+            if findings.iter().all(|f| f.edits.is_empty()) {
+                return None;
+            }
+            let text = i.files.file(id)?.text.as_deref().ok()?;
+            Some((id, Arc::from(apply_edits(text, &findings))))
+        })
+        .collect()
+}
+
+/// D568: an edit that updates a read run-file include to another version
+/// makes GitLab read a file this run never read. The uses that read the
+/// old version's file (those whose value changes with the include unread,
+/// edits aside) are left out of the check, and every group of theirs that
+/// writes is skipped, naming the update: never pinned from the old text.
+/// The include's own edit stays. Those uses, by index; empty without such
+/// an update (and then no model is built).
+fn updated<P: Plugin>(
+    p: &P,
+    i: &PassIn<'_>,
+    env: &ProjectEnv,
+    first: &Project<P::Target>,
+    m: &mut Merged,
+    read: &BTreeSet<FileId>,
+    member: &Member<'_>,
+) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    let edited = edited_files(i, m, read);
+    if edited.is_empty() {
+        return out;
+    }
+    let e: BTreeSet<FileId> = edited.iter().map(|(id, _)| *id).collect();
+    let overlay = Overlay::new(i.files, &edited);
+    let changes = rekeys_of(p, i.files, &overlay, env, &Splices::of(m, &e));
+    let ups: Vec<(Rekey, String)> = (changes.into_iter())
+        .filter_map(|r| moved_to(m, i.files, &r).map(|to| (r, to)))
+        .collect();
+    let Some((up, to)) = ups.first() else {
+        return out;
+    };
+    let unread = ups.iter().map(|(r, _)| (r.old.clone(), r.new.clone()));
+    let unread = Overlay::new(i.files, &[]).with_aliases(unread.collect());
+    let Some(without) = p.project(&unread, env, i.sel) else {
+        return out;
+    };
+    if without.exceeded.is_some() {
+        return out;
+    }
+    let mut by_key: BTreeMap<(FileId, usize), VecDeque<usize>> = BTreeMap::new();
+    for (j, u) in without.uses.iter().enumerate() {
+        by_key
+            .entry((u.at.file, u.at.span.start))
+            .or_default()
+            .push_back(j);
+    }
+    for (k, u) in first.uses.iter().enumerate() {
+        let got = by_key.get_mut(&(u.at.file, u.at.span.start));
+        let got = got
+            .and_then(VecDeque::pop_front)
+            .map(|j| composed(&without.uses[j]));
+        if u.value.is_ok() && got != Some(composed(u)) {
+            out.insert(k);
+        }
+    }
+    let why = Skip::new(ReasonClass::Follow, update_not_read(&up.label, to));
+    for r in &mut m.routed {
+        if !r.splices.is_empty() && out.iter().any(|&k| member(k, r.group)) {
+            r.splices.clear();
+            r.plan = Plan::skipped(why.clone());
+            r.row = Some(why.clone());
+        }
+    }
+    out
+}
+
+/// D568: the reason of a group whose uses read the old version of include
+/// `label`, which an edit updates to `to`.
+fn update_not_read(label: &str, to: &str) -> String {
+    format!("include {label} is updated to {to}, which was not read in this run; run again")
 }
 
 /// One round: the files of `read` with an edit (`E`) applied as they would
@@ -65,91 +165,159 @@ fn round<P: Plugin>(
     env: &ProjectEnv,
     first: &Project<P::Target>,
     m: &mut Merged,
-    read: &BTreeSet<FileId>,
+    read: &Reads,
     member: &Member<'_>,
 ) -> Result<(), BTreeSet<FileId>> {
-    let edited: Vec<(FileId, Arc<str>)> = (read.iter())
-        .filter_map(|&id| {
-            let findings = m.file_findings(id);
-            if findings.iter().all(|f| f.edits.is_empty()) {
-                return None;
-            }
-            let text = i.files.file(id)?.text.as_deref().ok()?;
-            Some((id, Arc::from(apply_edits(text, &findings))))
-        })
-        .collect();
+    let edited = edited_files(i, m, &read.files);
     if edited.is_empty() {
         return Ok(());
     }
     let e: BTreeSet<FileId> = edited.iter().map(|(id, _)| *id).collect();
     let splices = Splices::of(m, &e);
     let overlay = Overlay::new(i.files, &edited);
-    let aliases = rekeyed(p, i.files, &overlay, env, &splices);
+    let aliases = rekeyed(p, i.files, &overlay, env, &splices, m);
     let second = p.project(&overlay.with_aliases(aliases), env, i.sel);
     if let Some(c) = second.as_ref().and_then(|s| s.exceeded) {
         m.block(&e, &format!("internal: {}", exceeded_reason(c)));
         return Ok(());
     }
     let blocked = match second {
-        Some(second) => blocked(first, &second, m, &splices, &e, member),
+        Some(second) => blocked(first, &second, m, &splices, &e, (member, &read.stale)),
         None => Some(e),
     };
     blocked.map_or(Ok(()), Err)
 }
 
-/// The run-file include keys an edit changed, each mapped to the key the
-/// phase read it under (D560): GitLab reads a ref pin `@<sha>` as the file
-/// at the commit the old ref resolved to, the file already read. Empty
-/// when nothing was followed (keys off: no walk).
+/// The run-file include keys a pure ref pin changed, each mapped to the
+/// key the phase read it under (D560, D568): GitLab reads a ref pin
+/// `@<sha>` as the file at the commit the old ref resolved to, the file
+/// already read. An update to another version is no alias: its file was
+/// not read (`updated`). Empty when nothing was followed (keys off: no
+/// walk).
 fn rekeyed<P: Plugin>(
     p: &P,
     files: &dyn ProjectFiles,
     overlay: &Overlay<'_>,
     env: &ProjectEnv,
     sp: &Splices,
+    m: &Merged,
 ) -> BTreeMap<External, External> {
+    let changes = rekeys_of(p, files, overlay, env, sp).into_iter();
+    let pins = changes.filter(|r| moved_to(m, files, r).is_none());
+    pins.map(|r| (r.new, r.old)).collect()
+}
+
+/// The run-file include keys the edits of `overlay` change (`rekeys`).
+fn rekeys_of<P: Plugin>(
+    p: &P,
+    files: &dyn ProjectFiles,
+    overlay: &Overlay<'_>,
+    env: &ProjectEnv,
+    sp: &Splices,
+) -> Vec<Rekey> {
     if files.followed_ids().is_empty() {
-        return BTreeMap::new();
+        return Vec::new();
     }
     let before = p.externals(files, env, Scope::Run);
     let after = p.externals(overlay, env, Scope::Run);
-    aliases(before, after, |id, at| sp.shift(id, at), files)
+    rekeys(before, after, |id, at| sp.shift(id, at), files)
 }
 
-/// `new -> old` for each want of `after` paired with a want of `before`
-/// at the same include position (`shift`ed through the edits), alternative
-/// by alternative: only a project include whose ref alone changed, whose
-/// new key the base never saw and whose old key it did (read or recorded
+/// A run-file include key an edit changed (D560).
+#[derive(Debug, Clone, PartialEq)]
+struct Rekey {
+    new: External,
+    old: External,
+    /// The include's label and position before the edits.
+    label: String,
+    pos: (FileId, usize),
+}
+
+/// Each want of `after` paired with a want of `before` at the same
+/// include position (`shift`ed through the edits), alternative by
+/// alternative: only a project include whose ref alone changed, whose new
+/// key the base never saw and whose old key it did (read or recorded
 /// unread). Followed files are never edited (D468), so their wants keep
 /// their keys.
-fn aliases(
+fn rekeys(
     before: Vec<Want>,
     after: Vec<Want>,
     shift: impl Fn(FileId, usize) -> usize,
     base: &dyn ProjectFiles,
-) -> BTreeMap<External, External> {
-    let mut olds: BTreeMap<(FileId, usize), VecDeque<Vec<External>>> = BTreeMap::new();
+) -> Vec<Rekey> {
+    let mut olds: BTreeMap<(FileId, usize), VecDeque<Want>> = BTreeMap::new();
     for w in before {
         let (id, at) = w.pos;
-        olds.entry((id, shift(id, at)))
-            .or_default()
-            .push_back(w.alternatives);
+        olds.entry((id, shift(id, at))).or_default().push_back(w);
     }
-    let mut out = BTreeMap::new();
+    let mut out = Vec::new();
     for w in after {
         let Some(old) = olds.get_mut(&w.pos).and_then(VecDeque::pop_front) else {
             continue;
         };
-        for (n, o) in w.alternatives.into_iter().zip(old) {
+        for (n, o) in w.alternatives.into_iter().zip(old.alternatives) {
             if ref_only_changed(&n, &o)
                 && base.external(&n).is_none()
                 && base.external(&o).is_some()
             {
-                out.insert(n, o);
+                let (label, pos) = (old.label.clone(), old.pos);
+                out.push(Rekey {
+                    new: n,
+                    old: o,
+                    label,
+                    pos,
+                });
             }
         }
     }
     out
+}
+
+/// D568: `None` when the edit of `r` is a pure pin, so the new ref is the
+/// commit the old one resolved to: the finding or group whose splice
+/// first rewrites a scalar ending in the old ref to one ending in the new
+/// one after the include's position
+/// pins, a group recording a version (it pins an unpinned ref; the re-pin of
+/// a moved tag records none, D355). Per-file findings never re-pin a
+/// commit. Else the version it moves to: the recorded one, or the new ref.
+fn moved_to(m: &Merged, files: &dyn ProjectFiles, r: &Rekey) -> Option<String> {
+    let git_ref = |e: &External| match e {
+        External::Project { git_ref, .. } => git_ref.clone(),
+        _ => None,
+    };
+    let (new, old) = (git_ref(&r.new).unwrap_or_default(), git_ref(&r.old));
+    let (id, at) = r.pos;
+    let text = files.file(id).and_then(|f| f.text.as_deref().ok());
+    // The ref is the end of the scalar the splice rewrites (`ref:` alone,
+    // or a whole `component:` value).
+    let was = |s: &Splice| text.and_then(|t| t.get(s.start..s.end));
+    let rewrites = |s: &Splice| {
+        let old = old.as_deref().filter(|o| !o.is_empty());
+        s.start >= at
+            && !new.is_empty()
+            && s.text.ends_with(&new)
+            && old.is_some_and(|o| was(s).is_some_and(|w| w.ends_with(o)))
+    };
+    // (start, pure pin, recorded version) of every edit rewriting the ref.
+    let mut owners: Vec<(usize, bool, Option<String>)> = Vec::new();
+    for g in &m.routed {
+        let pure = g.plan.status == Status::Pinned && g.plan.comment.is_some();
+        let hits = g.splices.iter().filter(|(f, s)| *f == id && rewrites(s));
+        owners.extend(hits.map(|(_, s)| (s.start, pure, g.plan.comment.clone())));
+    }
+    if let Some(Ok(rows)) = m.per_file.get(&id) {
+        for f in rows.iter().map(|p| &p.finding) {
+            let comment = f.edits.iter().find_map(|s| s.text.strip_prefix("  # "));
+            let hits = f.edits.iter().filter(|s| rewrites(s));
+            let pure = f.status == Status::Pinned;
+            owners.extend(hits.map(|s| (s.start, pure, comment.map(str::to_string))));
+        }
+    }
+    match owners.into_iter().min_by_key(|o| o.0) {
+        Some((_, true, _)) => None,
+        Some((_, false, to)) => Some(to.unwrap_or(new)),
+        None => Some(new),
+    }
 }
 
 /// Same host, project and file; another ref.
@@ -189,9 +357,9 @@ fn blocked<T>(
     m: &Merged,
     sp: &Splices,
     e: &BTreeSet<FileId>,
-    member: &Member<'_>,
+    (member, stale): (&Member<'_>, &BTreeSet<usize>),
 ) -> Option<BTreeSet<FileId>> {
-    let failing = changed(first, second, m, sp, member);
+    let failing = changed(first, second, m, sp, member, stale);
     let mut out = BTreeSet::new();
     for c in &failing {
         match blame(*c, first, second, sp) {
@@ -233,13 +401,15 @@ enum Changed {
 
 /// The uses that fail (V §5.4 step 7): (a) a use of an edited group that
 /// does not compose to its planned text; (b) any other use whose key, shifted
-/// through the splices, composes differently, is missing, or is new.
+/// through the splices, composes differently, is missing, or is new. A
+/// `stale` use is left out (D568).
 fn changed<T>(
     first: &Project<T>,
     second: &Project<T>,
     m: &Merged,
     sp: &Splices,
     member: &Member<'_>,
+    stale: &BTreeSet<usize>,
 ) -> Vec<Changed> {
     let mut by_key: BTreeMap<(FileId, usize), VecDeque<usize>> = BTreeMap::new();
     for (j, u) in second.uses.iter().enumerate() {
@@ -252,6 +422,9 @@ fn changed<T>(
         tick();
         let key = (u.at.file, sp.shift(u.at.file, u.at.span.start));
         let got = by_key.get_mut(&key).and_then(|q| q.pop_front());
+        if stale.contains(&k) {
+            continue;
+        }
         let got = got.map(|j| (&second.uses[j].context, composed(&second.uses[j])));
         let want = expected(k, u, m, sp, member).map(|w| (&u.context, w));
         if want.is_none() || got != want {
@@ -1288,7 +1461,59 @@ mod tests {
             want(55, vec![project("acme/y", &sha, "t.yml")]),
             want(66, vec![project("acme/go", &"b".repeat(40), "t.yml")]),
         ];
-        let got = aliases(before, after, |_, at| at + 5, &base);
-        assert_eq!(got, BTreeMap::from([(pinned, read)]));
+        let got = rekeys(before, after, |_, at| at + 5, &base);
+        let got: Vec<(External, External)> = got.into_iter().map(|r| (r.new, r.old)).collect();
+        assert_eq!(got, [(pinned, read)]);
+    }
+
+    /// D568 (final M1): only a pure pin keeps the key read. The group
+    /// or per-file finding whose splice rewrites the include's ref pins (a
+    /// group records a version: `ref: v1.0` -> `@<sha>  # v1.0`); an update
+    /// (`# v1.1`), a re-pin that keeps the comment (a moved tag), an edit
+    /// before the include or none moves to a version this run did not read.
+    #[test]
+    fn moved_to_only_pure_pins() {
+        let sha = "a".repeat(40);
+        let text = "include:\n  - project: acme/go\n    ref: v1.0\n    file: t.yml\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let at = text.find("v1.0").unwrap();
+        let r = Rekey {
+            new: project("acme/go", &sha, "t.yml"),
+            old: project("acme/go", "v1.0", "t.yml"),
+            label: "acme/go:t.yml".into(),
+            pos: (FileId(0), text.find("project").unwrap()),
+        };
+        let group = |status, comment: Option<&str>, at: usize| Routed {
+            group: 0,
+            plan: Plan {
+                comment: comment.map(str::to_string),
+                ..Plan::new(status)
+            },
+            splices: vec![(FileId(0), Splice::replace(at, at + 4, sha.clone()))],
+            row: None,
+        };
+        let moved = |g: Vec<Routed>| moved_to(&merged(g, Vec::new()), &files, &r);
+        assert_eq!(moved(vec![group(Status::Pinned, Some("v1.0"), at)]), None);
+        let to = |v: &str| Some(v.to_string());
+        let update = group(Status::Updated, Some("v1.1"), at);
+        assert_eq!(moved(vec![update]), to("v1.1"));
+        assert_eq!(moved(vec![group(Status::Pinned, None, at)]), to(&sha));
+        assert_eq!(
+            moved(vec![group(Status::Pinned, Some("v1.0"), 0)]),
+            to(&sha)
+        );
+        assert_eq!(moved(Vec::new()), to(&sha));
+        let row = |status, comment: &str| {
+            let mut p = pin(Splice::replace(at, at + 4, sha.clone()));
+            let comment = Splice::replace(at + 4, at + 4, format!("  # {comment}"));
+            p.finding.edits.push(comment);
+            p.finding.status = status;
+            merged(Vec::new(), vec![(FileId(0), p)])
+        };
+        assert_eq!(moved_to(&row(Status::Pinned, "v1.0"), &files, &r), None);
+        assert_eq!(
+            moved_to(&row(Status::Updated, "v1.1"), &files, &r),
+            to("v1.1")
+        );
     }
 }
