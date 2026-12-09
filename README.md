@@ -937,6 +937,49 @@ blocking and must be regular files. Normal trees do not change.
   of its values exceed 256 MiB`), `could not be read (too large)` for a
   followed include. Real files hold a few kilobytes.
 
+Followed includes (`project:` and `component:`) and the three keys that
+control them arrive in this version. What a run prints changes:
+
+- **Unread project and component includes.** With `api-includes` off (the
+  default), each `project:` or `component:` include of a run file is not
+  read. Every variable use of its pipeline is skipped with `skipped (include
+  <label> is not read (no local copy; api-includes = false))`, class `follow`,
+  and there is no warning. Each such include gets one `-v` note per include
+  of a run file (`include <label> is not read (…)`); nested includes get no
+  note. With `--api-includes` the file is read through the GitLab Files API
+  (see [Remote reads](#remote-reads)); a file that cannot be read gives
+  `include <label> could not be read (<why>)`, one warning per include and
+  text.
+- **`remote:` and `template:` includes.** A pipeline whose variables are read
+  and that holds one of them gets one warning per label, `include <label> is
+  not followed in this version; variable uses of this pipeline are skipped`.
+- **`follow = false`.** `plugins.<id>.follow` (`--no-follow`,
+  `PIN_TOOLKIT_FOLLOW`) reads no include, local or remote. Each external
+  include is `include <label> is not followed (follow = false)`, with no
+  warning, also when `--api-includes` is given; its pipeline's variable uses
+  are skipped.
+- **A definition in a followed file.** A variable defined in a followed file
+  is read only and not pinned in this version. Its row reads `$TAG is defined
+  in <label>, an external include (read only)`, class `outside`. Pinning such
+  a definition comes with V1e-1c.
+- **Limits.** At most 150 included files are requested per run, in include
+  order. Each include past that is `could not be read (include limit 150
+  reached)`, and one warning says `include limit 150 reached: <n> include(s)
+  not read, first <label>`. At most 50 distinct `follow` warnings are printed;
+  the rest end with `<n> more follow warning(s) not shown; each skipped use
+  names its include`.
+- **Names in followed text.** A variable used in a followed file that nothing
+  defines is named by its place, `the variable at <label>:<line> is not
+  defined …`, never by its name. Run-file uses keep `$NAME`.
+- **Reference chains.** A `!reference` or `extends:` chain may go 10 references
+  deep. The 11th reference is skipped with `nests more than 10 levels`, as
+  GitLab stops there too.
+- **The three keys.** `plugins.<id>.follow` (default on),
+  `plugins.gitlab-ci.api-includes` (default off, `--api-includes`) and
+  `send-followed-text` (default off, global file, environment or flag) are in
+  the [settings reference](#settings-reference); they are described in
+  [Remote reads](#remote-reads).
+
 **CI variables are resolved.** A reference held by a CI variable
 (`image: $GO_IMAGE`, `image: reg.example.com/app:$TAG`, a component or an
 include whose host, project or ref is a variable) used to be skipped
@@ -1968,9 +2011,27 @@ with a short version of this section.
 
 A *remote read* is a request pin-toolkit makes only because the files it
 reads ask for it, to a GitLab host those files point at, with the
-credential [Credentials](#credentials) gives that host. This build has one:
-the projects API request of `own-path-api`. Its switch is off by default and
-a host list limits where it may go.
+credential [Credentials](#credentials) gives that host. This build has
+two: the projects API request of `own-path-api`, and the GitLab Files API
+requests of `api-includes`. Their switches are off by default and a host list
+limits where they may go.
+
+- **`plugins.<id>.follow`** (default on; `--follow`, `--no-follow`,
+  `PIN_TOOLKIT_FOLLOW`) is the switch of the reads that a run's files ask for:
+  `follow = false` reads no `project:` or `component:` include, local or
+  remote, and skips the variable uses of such pipelines.
+- **`plugins.gitlab-ci.api-includes`** (default off; `--api-includes`,
+  `--no-api-includes`, `PIN_TOOLKIT_API_INCLUDES`) reads the `project:` and
+  `component:` includes of a run file, and the includes inside them, with
+  `GET /projects/{path}/repository/files/{file}/raw?ref={ref}` and the host's
+  credential. Only the include's host is asked, and only where the host is
+  allowed (below). A file of more than 1 MiB, one that is not UTF-8, or one
+  that fails gives `include <label> could not be read (<why>)`. A redirect is
+  not followed, and a run asks at most 150 files.
+- **`send-followed-text`** (default off; global file, environment or flag)
+  lets registry lookups whose text comes from followed files go to registries
+  that are not trusted. A run that sends such text prints a `trust` warning
+  naming the hosts it was sent to.
 
 - **`own-path-api`** (default off; `own-path-api` in the global or the
   repository file, `PIN_TOOLKIT_OWN_PATH_API`, `--own-path-api` and
@@ -3115,13 +3176,16 @@ that references read.
 
 #### Includes, and `strict-resolution`
 
-Only local files are read. A pipeline that holds an include of another project,
-a `remote:`, a `template:` or a `component:` item is incomplete in this
-version: the file may define or redefine variables, so every variable reference
-in that pipeline is `skipped (include <label> is not followed in this version)`
-(class `follow`). The include item itself is still pinned. An include that
-cannot be read (`not found`, `empty file`, `not a mapping`, `include cycle`,
-more than 150 includes, `outside the repository`) skips the pipeline's
+Run files and their local includes are read from the local copy. A
+`remote:` or a `template:` item makes its pipeline incomplete in this version:
+the file may define or redefine variables, so every variable reference in that
+pipeline is `skipped (include <label> is not followed in this version)` (class
+`follow`). A `project:` or `component:` include is read only with
+`api-includes` (see [Remote reads](#remote-reads)); without it the references
+of its pipeline are `skipped (include <label> is not read (no local copy;
+api-includes = false))`. The include item itself is still pinned. An include
+that cannot be read (`not found`, `empty file`, `not a mapping`, `include
+cycle`, more than 150 includes, `outside the repository`) skips the pipeline's
 variable references the same way, with `include <label> cannot be followed
 (<why>)`.
 

@@ -583,3 +583,51 @@ fn readme_documents_stale_pin_row() {
         );
     }
 }
+
+/// The "Behaviour changes (V1e-1a)" entry: from its bold lead to the next `## `.
+fn v1e1a_entry(text: &str) -> &str {
+    let start = text
+        .find("**Behaviour changes (V1e-1a).**")
+        .expect("V1e-1a entry");
+    let entry = &text[start..];
+    &entry[..entry.find("\n## ").unwrap_or(entry.len())]
+}
+
+/// T44 (D442, D503, D504, D505, D557, D558, D563, D562; G1, G2): the V1e-1a
+/// entry names the row-82 note, the S40 warning, row 45b's skip, the
+/// include-limit and warning-cap summaries, the three keys, `--api-includes`,
+/// one `-v` note per unread run-file include, the 11th reference of a chain
+/// and the 256 MiB refusal (planted: drop one of them from the README → red).
+#[test]
+fn readme_behaviour_changes_v1e1a() {
+    let text = readme();
+    // Markdown wraps lines: compare the words, not the line breaks.
+    let flat = v1e1a_entry(&text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let entry = flat.as_str();
+    for name in [
+        "include <label> is not read (no local copy; api-includes = false)",
+        "is not followed in this version; variable uses of this pipeline are skipped",
+        "$TAG is defined in <label>, an external include (read only)",
+        "include limit 150 reached: <n> include(s) not read, first <label>",
+        "more follow warning(s) not shown",
+        "`--api-includes`",
+        "`follow`",
+        "`send-followed-text`",
+        "follow = false",
+        "one `-v` note per include of a run file",
+        "nested includes get no note",
+        "the variable at <label>:<line> is not defined",
+        "nests more than 10 levels",
+        "11th reference",
+        "256 MiB",
+        "too large",
+    ] {
+        assert!(
+            entry.contains(name),
+            "the V1e-1a entry does not name `{name}`"
+        );
+    }
+}
