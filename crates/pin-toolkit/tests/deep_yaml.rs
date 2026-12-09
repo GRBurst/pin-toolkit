@@ -76,3 +76,26 @@ fn deep_followed_file_is_not_read() {
         at_cap.out.stderr
     );
 }
+
+/// `n` anchors, each merging the one before: a chain of `n` alias hops at
+/// nesting depth 2; `variables` merges the last.
+fn chain(n: usize) -> String {
+    let mut text = String::from(".a0: &a0\n  T0: \"1\"\n");
+    for k in 1..n {
+        text += &format!(".a{k}: &a{k}\n  <<: *a{}\n  T{k}: \"1\"\n", k - 1);
+    }
+    text + &format!("variables:\n  <<: *a{}\n  TAG: \"1.0\"\n", n - 1)
+}
+
+/// V1e1a.T29e (D548): 3000 alias hops in a run file (no node budget there;
+/// the nesting cap bounds no hop) are walked without a stack overflow; the
+/// use is skipped by the model's unit budget, as any model that large.
+#[test]
+fn alias_chain_run_file() {
+    let image = "app:\n  image: registry.example.com/teama/app:$TAG\n";
+    let text = format!("{}{image}", chain(3000));
+    let run = small_stack("alias-chain", text, String::new());
+    assert_eq!(run.out.code, 0, "{}", run.out.stderr);
+    let row = ".gitlab-ci.yml:9004  gitlab-ci:image  skipped (the project model exceeds its limit";
+    assert!(run.out.stdout.contains(row), "{}", run.out.stdout);
+}

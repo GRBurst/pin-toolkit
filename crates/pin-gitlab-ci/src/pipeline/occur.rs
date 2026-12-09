@@ -704,30 +704,90 @@ impl<'t> Deep<'t> {
     }
 
     /// `f` on every leaf of `t` but an alias, which continues into its
-    /// anchor's node at the alias's path (`enter`).
+    /// anchor's node at the alias's path (`enter`), in [`visit`]'s order.
+    /// D548: one explicit stack, so a chain of aliases costs heap, not
+    /// stack; `path` is restored.
     fn visit(
         &mut self,
         t: &'t Tree,
         path: &mut Vec<Seg<'t>>,
         f: &mut dyn FnMut(&'t Tree, &[Seg<'t>]),
     ) {
-        visit(t, path, false, &mut |t, path| match t {
-            Tree::Alias { anchor, .. } => self.enter(*anchor, path, f),
-            _ => f(t, path),
-        });
+        let start = path.len();
+        let mut todo = vec![Walk {
+            t,
+            merge: false,
+            at: start,
+            seg: None,
+        }];
+        while let Some(w) = todo.pop() {
+            path.truncate(w.at);
+            path.extend(w.seg);
+            let at = path.len();
+            match w.t {
+                Tree::Map { entries, .. } => todo.extend(entries.iter().rev().map(|e| {
+                    let seg =
+                        (!e.is_merge()).then(|| Seg::Key(e.key.text.as_deref().unwrap_or("")));
+                    let merge = seg.is_none();
+                    Walk {
+                        t: &e.value,
+                        merge,
+                        at,
+                        seg,
+                    }
+                })),
+                Tree::Seq { items, .. } => {
+                    let seg = (!w.merge).then_some(Seg::Item);
+                    todo.extend(items.iter().rev().map(|t| Walk {
+                        t,
+                        merge: false,
+                        at,
+                        seg,
+                    }));
+                }
+                Tree::Alias { anchor, .. } => {
+                    if let Some(t) = self.admit(*anchor, path) {
+                        todo.push(Walk {
+                            t,
+                            merge: false,
+                            at,
+                            seg: None,
+                        });
+                    }
+                }
+                leaf => f(leaf, path),
+            }
+        }
+        path.truncate(start);
     }
 
     /// `visit` of `anchor`'s node at `path`, unless a walk of its kind ran.
     fn enter(&mut self, anchor: usize, path: &[Seg<'t>], f: &mut dyn FnMut(&'t Tree, &[Seg<'t>])) {
-        let Some(&target) = self.anchors.get(&anchor) else {
-            return;
-        };
-        if self.seen.insert((anchor, open(path))) {
-            #[cfg(test)]
-            steps::tick();
+        if let Some(target) = self.admit(anchor, path) {
             self.visit(target, &mut path.to_vec(), f);
         }
     }
+
+    /// `anchor`'s node, unless a walk of its kind at `path` ran.
+    fn admit(&mut self, anchor: usize, path: &[Seg<'t>]) -> Option<&'t Tree> {
+        let &target = self.anchors.get(&anchor)?;
+        if !self.seen.insert((anchor, open(path))) {
+            return None;
+        }
+        #[cfg(test)]
+        steps::tick();
+        Some(target)
+    }
+}
+
+/// One pending step of [`Deep::visit`]: walk `t` with the path cut to `at`
+/// segments plus `seg`; `merge`: `t` is a merge key's value (its items add
+/// no step).
+struct Walk<'t> {
+    t: &'t Tree,
+    merge: bool,
+    at: usize,
+    seg: Option<Seg<'t>>,
 }
 
 /// `f` on every leaf of `t` with its path; a merge key (`<<`, D299) adds no
