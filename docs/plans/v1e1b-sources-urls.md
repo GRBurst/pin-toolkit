@@ -485,7 +485,9 @@ fixture into its own directory, never edit it.
   (security N2, accepted under R11; why notes name only the entry: VD74, a path can name a user); (c) a global
   `api-sources = true` turns repository entries (and repository `gitlab-hosts`) on without a prompt, as `api-includes`
   does; hosts stay bounded by the global remote-reads list (security N3); (d) `config show` prints a URL as normalised
-  (`https://<host>/<project>`, checkpoint L4); (e) to (b)'s list: `--debug`'s HTTP trace line (design §5) shows the request URL
+  (`https://<host>/<project>`, checkpoint L4); (e) when the same address is read in a run file and also included
+  from a followed file, a row `include <label> is not read (…)` can refer to the nested include, not the run file's
+  own (spot check fix-a L3, D575); (f) to (b)'s list: `--debug`'s HTTP trace line (design §5) shows the request URL
   of a read through a `sources` URL, its project path included, while the warnings, rows, JSON and notes name the
   entry only (D578, T19f).
   RED: `tests/readme_keys.rs` `readme_behaviour_changes_v1e1b`.
@@ -496,6 +498,8 @@ fixture into its own directory, never edit it.
   carry-over of §K R10; carry-overs to V1e-1c and V1e-2, among them (T18/T19 reviews) the possible later widening where a
   host bound in global `[hosts]` with `remote-reads = true` counts as resolvable for trusted-slot entries (amends
   VD44/D40; owner decision); M-G couplings §N); V §15.1 row 11 "V1e-1b built";
+  VD74/D576 worded (main, spot check fix-a): "no URL host or path from followed text or from a sources URL in any -v
+  note; the host-not-allowed note (D475) names a host from the user's config in host_key form";
   outline `docs/plans/v1e1-outline.md` §1 ticked. SPEC0 ends here.
   files: docs/superpowers/specs/2026-11-09-pin-toolkit-design.md, docs/superpowers/specs/2026-11-12-variable-resolution-design.md, docs/plans/v1e1-outline.md · verify: TT readme_keys · check: `grep -q 'V1e-1b close-out' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` · depends: T35
 - [ ] V1e1b.T37: FINAL REVIEW (Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`): `BA..HEAD`
