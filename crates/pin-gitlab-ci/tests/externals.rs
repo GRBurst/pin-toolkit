@@ -972,8 +972,9 @@ fn vd55_per_project_superset() {
 }
 
 /// V1e1a.T46b (D567): a usable followed file takes its paths' bytes from
-/// the project's path budget; past what is left it is `too large` and,
-/// like an unusable one, takes nothing.
+/// the project's path budget. T46f (D571): past what is left it is `too
+/// large` and its walk, cut there, took all of it; an invalid one takes at
+/// least its size.
 #[test]
 fn external_ok_takes_from_shared_paths() {
     let text = "job:\n  script: [a, b]\n";
@@ -986,10 +987,47 @@ fn external_ok_takes_from_shared_paths() {
         GitlabCi.external_ok(text, &mut left),
         Err("too large".into())
     );
-    assert_eq!(left, one - 1);
+    assert_eq!(left, 0);
+    let mut left = one;
     assert!(GitlabCi.external_ok("a: [\n", &mut left).is_err());
-    assert_eq!(left, one - 1);
+    assert_eq!(left, one - "a: [\n".len());
     let mut left = one;
     assert_eq!(GitlabCi.external_ok(text, &mut left), Ok(()));
     assert_eq!(left, 0);
+}
+
+/// Five levels of ten aliases each: a small tree whose expansion holds
+/// about 10^6 nodes, past `FOLLOWED_NODES`.
+fn laughs() -> String {
+    let mut text = "l0: &l0 [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n".to_string();
+    for k in 1..6 {
+        let items = vec![format!("*l{}", k - 1); 10].join(", ");
+        text.push_str(&format!("l{k}: &l{k} [{items}]\n"));
+    }
+    text
+}
+
+/// V1e1a.T46f (spot check F2, D571): a followed file refused after its walk
+/// (here the node cap after alias expansion) still takes what its paths
+/// hold, so N such files cost one budget of walking, not N: once the
+/// budget is spent, the next file's walk is cut at its first path and it
+/// is `too large` at once (before: nothing taken, every file walked whole).
+#[test]
+fn external_ok_refused_files_pay() {
+    let bomb = laughs();
+    let mut left = pin_core::yaml::MAX_PATH_BYTES;
+    assert_eq!(
+        GitlabCi.external_ok(&bomb, &mut left),
+        Err("too large".into())
+    );
+    let one = pin_core::yaml::MAX_PATH_BYTES - left;
+    assert!(one > 0, "a refused walk takes what it built");
+    let mut left = 2 * one + one / 2;
+    for want in [one / 2 + one, one / 2, 0, 0] {
+        assert_eq!(
+            GitlabCi.external_ok(&bomb, &mut left),
+            Err("too large".into())
+        );
+        assert_eq!(left, want);
+    }
 }

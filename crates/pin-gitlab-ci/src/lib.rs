@@ -150,20 +150,24 @@ impl Plugin for GitlabCi {
             return Err(TOO_LARGE.into());
         }
         // D558, D567: past what the project's path budget has left the file
-        // is too large, as past the caps; only a usable file takes from it.
-        let mut left = *paths;
-        let docs =
-            pin_core::yaml::tree_within(text, &mut left).map_err(|e| match e.msg.as_str() {
-                pin_core::yaml::PATHS_TOO_LARGE => TOO_LARGE.to_owned(),
-                _ => yaml_error(text, e.line),
-            })?;
+        // is too large, as past the caps. D571: every walk is paid, usable
+        // or not, so refused files cost one budget of walking, not one each:
+        // a walk cut by the budget built all that was left, a file refused
+        // after its walk pays what its paths hold, an invalid one its size.
+        let docs = pin_core::yaml::tree_within(text, paths).map_err(|e| {
+            if e.msg == pin_core::yaml::PATHS_TOO_LARGE {
+                *paths = 0;
+                return TOO_LARGE.to_owned();
+            }
+            *paths = paths.saturating_sub(text.len());
+            yaml_error(text, e.line)
+        })?;
         if budget::expanded_nodes(&docs, budget::FOLLOWED_NODES) > budget::FOLLOWED_NODES {
             return Err(TOO_LARGE.into());
         }
         if let Some(line) = pipeline::value::too_deep(text, &docs) {
             return Err(yaml_error(text, Some(line)));
         }
-        *paths = left;
         Ok(())
     }
 

@@ -347,7 +347,11 @@ impl Plugin for FakeModel {
             .and_then(|(_, n)| n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
         match (text.contains("!bad"), mib.map(|n: usize| n << 20)) {
             (true, _) => Err("fake: the file does not parse".into()),
-            (false, Some(n)) if n > *paths => Err("too large".into()),
+            // D571: a walk cut by the budget took all that was left.
+            (false, Some(n)) if n > *paths => {
+                *paths = 0;
+                Err("too large".into())
+            }
             (false, Some(n)) => {
                 *paths -= n;
                 Ok(())

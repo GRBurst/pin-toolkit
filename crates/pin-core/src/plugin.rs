@@ -436,8 +436,9 @@ pub trait Plugin: PluginMeta {
     }
     /// A fetched external file is usable (D460); `Err` is the
     /// `could not be read` tail. `paths` is what the project's path budget
-    /// has left (D567, [`crate::yaml::tree_within`]): a usable file takes
-    /// its paths' bytes from it, an unusable one nothing.
+    /// has left (D567, [`crate::yaml::tree_within`]): a file takes its
+    /// paths' bytes from it, usable or not (D571: a refused walk is paid
+    /// too, so refused files cost one budget of walking, not one each).
     fn external_ok(&self, _text: &str, _paths: &mut usize) -> Result<(), String> {
         Ok(())
     }

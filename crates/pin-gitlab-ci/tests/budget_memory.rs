@@ -1510,6 +1510,35 @@ fn follow_heavy_paths_far_below_budget() {
     }
 }
 
+/// V1e1a.T46f (spot check F2, D571): 150 followed files refused after a
+/// full walk (the spot check's shape: 110 000 items 80 sequences deep,
+/// 220 KB, past `FOLLOWED_NODES`), checked in want order against one
+/// project budget. Before, each was walked whole and took nothing (1.36 s
+/// each, about 200 s); now the first takes what its paths hold, the second
+/// is cut at what is left and takes the rest, and the others are cut at
+/// their first path.
+#[test]
+#[ignore = "release"]
+fn refused_followed_files_walk_once() {
+    let _lock = serial();
+    let text = format!(
+        "v: {}{}1{}\n",
+        "[".repeat(80),
+        "1,".repeat(109_999),
+        "]".repeat(80)
+    );
+    let mut left = pin_core::yaml::MAX_PATH_BYTES;
+    let start = Instant::now();
+    for _ in 0..FOLLOWED_FILES {
+        let got = GitlabCi.external_ok(&text, &mut left);
+        assert_eq!(got, Err("too large".into()));
+    }
+    let secs = start.elapsed().as_secs_f64();
+    println!("REFUSED {FOLLOWED_FILES} files {secs:.2} s, left {left}");
+    assert_eq!(left, 0);
+    assert!(secs < 10.0, "{secs:.2} s");
+}
+
 /// V1e1a.T46b (final review H2, D567): 14 followed files of 77 KB whose
 /// paths each hold about 245 MB (before: 3.6 GB heap, 7.8 GB VmHWM, 157 s)
 /// share one path budget per model: the first is loaded, the next is too

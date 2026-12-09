@@ -691,8 +691,9 @@ mod tests {
 
     /// D567 (final review H2): the followed files share the project's path
     /// budget in want order, whatever order the reads complete in: 100 +
-    /// 100 MiB are read, the third file's 100 MiB is `too large`, a later
-    /// 50 MiB one still fits; the run files' paths are taken first.
+    /// 100 MiB are read, the third file's 100 MiB is `too large` and (D571)
+    /// its cut walk takes the rest, so a later 50 MiB one is `too large`
+    /// too; the run files' paths are taken first.
     #[cfg(feature = "yaml")]
     #[tokio::test]
     async fn phase_path_budget_shared_in_want_order() {
@@ -722,13 +723,11 @@ mod tests {
             read("!mib100\n"),
             read("!mib100\n"),
             Err(large.clone()),
-            read("!mib50\n"),
+            Err(large.clone()),
         ];
         assert_eq!(texts, want);
-        assert_eq!(
-            warnings,
-            &[format!("include {} {large}", label("f002.yml"))]
-        );
+        let warned = |f: &str| format!("include {} {large}", label(f));
+        assert_eq!(warnings, &[warned("f002.yml"), warned("f003.yml")]);
         // A run file's paths are taken first: with them 100 MiB never fits
         // after 156 MiB (the run file is far below 1 MiB of paths).
         let base = MemFiles::new().run("ci.yml", "a: 1\n");
