@@ -222,6 +222,50 @@ fn unrecorded_with_switch_on_says_limit() {
     }
 }
 
+#[test]
+fn unrecorded_with_api_sources_is_limit() {
+    // D483: `api-sources` alone admits an include through a sources entry,
+    // so nothing recorded is the include limit, never row 82's text.
+    let inputs = Inputs {
+        api_sources: true,
+        ..inputs()
+    };
+    for (entry, label, line) in [
+        (PROJECT, "teama/ci-lib:build.yml", 7),
+        (COMPONENT, "gitlab.example.com/g/p/c@1.0.0", 6),
+    ] {
+        let files = app(entry);
+        assert_eq!(
+            rows(&files, &inputs),
+            [skipped(
+                line,
+                &format!("include {label} could not be read (include limit 150 reached)")
+            )]
+        );
+    }
+}
+
+#[test]
+fn unrecorded_both_off_is_not_read_off() {
+    // D483: row 82's text only when both switches are off.
+    let off = "is not read (no local copy; api-includes = false)";
+    let inputs = Inputs {
+        api_includes: false,
+        api_sources: false,
+        ..inputs()
+    };
+    for (entry, label, line) in [
+        (PROJECT, "teama/ci-lib:build.yml", 7),
+        (COMPONENT, "gitlab.example.com/g/p/c@1.0.0", 6),
+    ] {
+        let files = app(entry);
+        assert_eq!(
+            rows(&files, &inputs),
+            [skipped(line, &format!("include {label} {off}"))]
+        );
+    }
+}
+
 // --- wants (T16: Scope::Run) ---
 
 /// The run's env: the primary is the §6.5 server (`SERVER`).

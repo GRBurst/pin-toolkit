@@ -411,6 +411,7 @@ pub(crate) fn inputs_of(env: &ProjectEnv, sel: &Selection) -> Inputs {
         },
         follow: env.follow,
         api_includes: env.api_includes,
+        api_sources: env.api_sources,
         ..Inputs::new(predefined::computed(&facts_of(env)))
     }
 }
@@ -1026,6 +1027,24 @@ mod tests {
         sel.image_paths = pin_core::plugin::ImagePaths::parse_all(["a.b"]).unwrap();
         let inputs = inputs_of(&env(), &sel);
         assert_eq!(inputs.image_paths, sel.image_paths);
+    }
+
+    #[test]
+    fn inputs_take_api_switches() {
+        // D456, D483: the run's switches reach the inputs.
+        let sel = Selection::from(KindSet::defaults(&KINDS));
+        for (api_includes, api_sources) in [(true, false), (false, true)] {
+            let env = ProjectEnv {
+                api_includes,
+                api_sources,
+                ..env()
+            };
+            let inputs = inputs_of(&env, &sel);
+            assert_eq!(
+                (inputs.api_includes, inputs.api_sources),
+                (api_includes, api_sources)
+            );
+        }
     }
 
     #[test]

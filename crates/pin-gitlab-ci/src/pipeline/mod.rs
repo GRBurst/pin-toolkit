@@ -82,6 +82,10 @@ pub struct Inputs {
     /// `api-includes` (D456): says why an include nothing recorded is not
     /// read; off by default.
     pub api_includes: bool,
+    /// `api-sources` (D483): with either switch on, an include nothing
+    /// recorded was admitted by some route, so the include limit is its
+    /// reason; off by default.
+    pub api_sources: bool,
 }
 
 impl Inputs {
@@ -94,6 +98,7 @@ impl Inputs {
             no_match: NoMatch::Strict,
             follow: true,
             api_includes: false,
+            api_sources: false,
         }
     }
 }
@@ -330,7 +335,8 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
 pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: usize) -> Evaluated {
     let _meter = budget::Meter::start(cap);
     let mut out = Evaluated::default();
-    let mut loader = Loader::new(files).with_follow(inputs.follow, inputs.api_includes);
+    let mut loader =
+        Loader::new(files).with_follow(inputs.follow, inputs.api_includes, inputs.api_sources);
     let walked: Vec<String> = files.run_files().iter().map(|f| f.rel.clone()).collect();
     let main = files.get(MAIN).map(|f| f.rel.clone());
     let g = edges(&mut loader, &walked, main.as_deref(), &inputs.computed);

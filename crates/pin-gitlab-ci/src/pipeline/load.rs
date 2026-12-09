@@ -48,10 +48,11 @@ pub(crate) struct Loader<'f> {
     by_id: HashMap<FileId, Rc<FileModel>>,
     /// The `glob` answers, per pattern (M-1, T45).
     globs: HashMap<String, Rc<Globbed>>,
-    /// `follow` and `api-includes` (D456): what an include nothing records
-    /// says.
+    /// `follow`, `api-includes` (D456) and `api-sources` (D483): what an
+    /// include nothing records says.
     follow: bool,
     api_includes: bool,
+    api_sources: bool,
     /// What the path budget has left (D567): the files of one model share
     /// [`pin_core::yaml::MAX_PATH_BYTES`], since each keeps its tree.
     paths: usize,
@@ -83,14 +84,22 @@ impl<'f> Loader<'f> {
             globs: HashMap::new(),
             follow: true,
             api_includes: false,
+            api_sources: false,
             paths: pin_core::yaml::MAX_PATH_BYTES,
         }
     }
 
-    /// Sets `follow` and `api-includes` (D456); the defaults are on and off.
-    pub(crate) fn with_follow(mut self, follow: bool, api_includes: bool) -> Self {
+    /// Sets `follow`, `api-includes` (D456) and `api-sources` (D483); the
+    /// defaults are on, off and off.
+    pub(crate) fn with_follow(
+        mut self,
+        follow: bool,
+        api_includes: bool,
+        api_sources: bool,
+    ) -> Self {
         self.follow = follow;
         self.api_includes = api_includes;
+        self.api_sources = api_sources;
         self
     }
 
@@ -100,6 +109,10 @@ impl<'f> Loader<'f> {
 
     pub(crate) fn api_includes(&self) -> bool {
         self.api_includes
+    }
+
+    pub(crate) fn api_sources(&self) -> bool {
+        self.api_sources
     }
 
     /// The tail the follow phase stored for the last of `alts` it recorded
