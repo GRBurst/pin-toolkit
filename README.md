@@ -926,7 +926,9 @@ blocking and must be regular files. Normal trees do not change.
 - a CI file nested deeper than 256 levels, also through aliases, is a parse
   error: exit `2` for a run file (`<file>:<line>: invalid YAML: nesting
   deeper than 256 levels[ (through aliases)]`), `could not be read (invalid
-  YAML at line <l>)` for a followed include (GitLab's default limit is 100);
+  YAML at line <l>[, under <keys>])` for a followed include, where `<keys>`
+  are the keys that enclose the line, joined by `.` (GitLab's default limit
+  is 100);
 - a `!reference` whose resolved value would nest deeper than 256 levels is
   skipped with `!reference resolution nests deeper than 256 levels`;
 - a YAML file whose values' key paths (each value's keys and indexes from
