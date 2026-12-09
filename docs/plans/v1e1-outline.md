@@ -93,6 +93,7 @@ outcomes (S60 script-reader variant); `Failed.as_seen` property (only case E set
 | V1d-3 close-out: X1 aliased include `ref` without a row (D426); N3; spot N2 | V1e-1c |
 | V1d-3 close-out: RSS margin measurement ("measure before V1e-1"), `budget_memory`/`pass_peak_memory_dense_services_file` `#[ignore]` | V1e-1a (T0 base, T42 after, plus a follow-heavy case) |
 | V1d-3 close-out: T40 quadratic `dissolve::sites` plant (wall time), `#[ignore]` ScanCut tests | not planned (no change; T44 records) |
+| Owner 2026-12-09 (on D439): allow several images with different tags on one line, one comment naming each tag (e.g. by position, `# 3.12, 3.13`), instead of D439's refusal; keep D439 strict until built | V1e-1c if small (estimate in its plan), else a later follow-up |
 | D365 downstream `forwarded to downstream <project> (not followed in this version)` | V1f (unchanged) |
 | group-layer half of PT-C21 | M-G (unchanged) |
 
