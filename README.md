@@ -1477,6 +1477,8 @@ R repo file, E environment, C command line.
 | `trusted-registries` | strings | [] | G E C | `PIN_TOOLKIT_TRUSTED_REGISTRIES` | `--trusted-registry` | concat | T |
 | `trust-gitlab-registry` | bool | false | G E | `PIN_TOOLKIT_TRUST_GITLAB_REGISTRY` | — | last | T |
 | `own-path-api` | bool | false | G R E C | `PIN_TOOLKIT_OWN_PATH_API` | `--own-path-api`, `--no-own-path-api` | last | L |
+| `plugins.gitlab-ci.api-includes` | bool | false | G R E C | `PIN_TOOLKIT_API_INCLUDES` | `--api-includes`, `--no-api-includes` | last | L |
+| `send-followed-text` | bool | false | G E C | `PIN_TOOLKIT_SEND_FOLLOWED_TEXT` | `--send-followed-text`, `--no-send-followed-text` | last | L |
 | `repo-remote-reads.mode` | allow\|ask\|ask-once\|deny | `allow` | G E C | `PIN_TOOLKIT_REPO_REMOTE_READS` | `--repo-remote-reads` | last | T |
 | `repo-remote-reads.allow` | entries | [] | G | — | — | — | T |
 | `repo-remote-reads.deny` | entries | [] | G | — | — | — | T |
@@ -1505,6 +1507,7 @@ R repo file, E environment, C command line.
 | `moved-tags.floating` | block\|warn\|quiet | `quiet` | R E | `PIN_TOOLKIT_MOVED_TAGS_FLOATING` | — | last | P |
 | `moved-tags.rules` | rules | [] | R | — | — | replace | P |
 | `plugins.<id>.run` | bool | per plugin | R | — | — | last | - |
+| `plugins.<id>.follow` | bool | true | R E C | `PIN_TOOLKIT_FOLLOW` | `--follow`, `--no-follow` | last | L |
 | `plugins.<id>.files` | globs | per plugin | R | — | — | replace | - |
 | `plugins.<id>.ignore` | globs | [] | R | — | — | concat | - |
 | `plugins.gitlab-ci.gitlab-hosts` | hosts | [] | R | — | — | replace | L |
@@ -1775,6 +1778,9 @@ with a short version of this section.
 | `trusted-registries` | registry lookups whose text comes from followed files (another project's files, possibly secrets) may go to these registry prefixes; their references count as own for `whose` rules | the listed registry prefixes | not settable in a repository file (exit `2`); an entry naming a whole public registry (`docker.io`, `*.gcr.io`, …) without a path exits `2`; errors name the key or flag and the entry index, never its value | G E C |
 | `trust-gitlab-registry` | the same as `trusted-registries`, for every path on the registry host of a self-managed GitLab's derived own path (other groups' images included) | that registry host | off by default; never adds a public registry (`registry.gitlab.com` stays per project); not settable in a repository file (exit `2`) | G E |
 | `own-path-api` | one request to the GitLab projects API of the project's origin host for its container registry path, with that host's credential ([Credentials](#credentials)) | the origin host, only when it is the primary GitLab host or bound in the global `[hosts]` and allowed for remote reads | off by default; asked only when gitlab.com, the CI job's `CI_REGISTRY_IMAGE` or `[hosts] registry` give no path; a redirect is not followed | G R E C |
+| `plugins.<id>.follow` | a read of each external include (`project:`, `component:`) from the local copy or, with `api-includes`, the GitLab Files API | the include's GitLab host, only as the API rules allow | `follow = false` reads nothing, local or remote, and the variable uses of such pipelines are skipped; `--no-follow` sets it per run | R E C |
+| `plugins.gitlab-ci.api-includes` | GitLab Files API requests for included `project:` and `component:` files, with that host's credential | the include's GitLab host, only if it is allowed for remote reads | off by default; a repository file's `true` applies only as `repo-remote-reads` decides; a redirect is not followed | G R E C |
+| `send-followed-text` | registry lookups whose text comes from followed files may go to registries that are not trusted | those registries | off by default; global file only; a `trust` warning names the hosts it was sent to | G E C |
 | `repo-remote-reads.mode` | nothing by itself: it decides whether a repository's own remote-read switch (`own-path-api`) may send a request | — | a repository file that sets it exits `2`; `allow` is the default; see [Remote reads](#remote-reads) | G E C |
 | `repo-remote-reads.allow` | nothing by itself: the repositories it names may have their remote-read switches (`own-path-api`) turned on without a prompt | — | global file only (a repository file that sets it exits `2`); an entry is checked when the file is read; see [Remote reads](#remote-reads) | G |
 | `repo-remote-reads.deny` | nothing by itself: the repositories it names have their remote-read switches refused | — | global file only (a repository file that sets it exits `2`); a deny entry wins over an allow entry; see [Remote reads](#remote-reads) | G |
