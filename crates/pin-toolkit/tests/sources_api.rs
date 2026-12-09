@@ -353,10 +353,12 @@ fn variants() -> Vec<Variant> {
             entries: vec![(FILE_HOST, "teama/ci-lib")],
             trusted_shared: None,
         },
+        // T18a (checkpoint M1): `evil` is allowed globally, so only row 73
+        // keeps the repository entry from a followed address.
         Variant {
             name: "repo-shared-evil",
             repo: repo_with("\"gitlab.example.com\", \"evil.example.com\"", evil_shared),
-            global: base_global.clone(),
+            global: format!("{base_global}{}", host_on("evil.example.com")),
             declared: vec![
                 (FILE_HOST, "teama/ci-lib"),
                 ("evil.example.com", "teama/shared"),

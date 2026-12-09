@@ -277,6 +277,12 @@ and targets.
 - [ ] V1e1b.T18: CHECKPOINT REVIEW (fresh read-only subagent, `review` card, not Opus): diff `BA..HEAD`, plan §C–§F, §E.
   Output `$RD/checkpoint-1.md`; fixes `T18a…` (RED first, spot check each), decisions from the overflow block (§L L7).
   files: — · verify: review file exists, verdict line · check: — · depends: T17
+- [x] V1e1b.T18a: Checkpoint M1 (T17's row-73 property was vacuous for S47 (a)'s repository variant). Variant
+  `repo-shared-evil` gets `host_on("evil.example.com")` in its global config, so `evil` is allowed and only row 73 keeps
+  the repository entry from the followed `teama/shared`. Test-only; the red is the plant: `Sources::entry` ignores
+  `in_followed_file` → `every_followed_address_to_its_file_host` and `each_switch_adds_only_its_reads` red (a request to
+  `evil`; seen 2026-12-09, before: 5/5 green).
+  files: crates/pin-toolkit/tests/sources_api.rs · verify: `cargo test -p pin-toolkit --test sources_api` && OPT0 · check: `grep -q 'host_on("evil.example.com")),' crates/pin-toolkit/tests/sources_api.rs` · depends: T18
 - [ ] V1e1b.T19: SECURITY REVIEW (∥ T18; Opus, `model: "anthropic/claude-opus-5-5"`, read-only). Scope: §G.2 S1–S12, the
   route order, the repo/trusted slot rule, `same_source`, credentials per host (D547), redirects, the gate's hosts, every
   new text (VD62, VD74), step 7 aliases. Output `$RD/security-review-1.md`; fixes `T19a…` (RED first, spot check each).
@@ -290,8 +296,9 @@ fixture into its own directory, never edit it.
 ### Lane A1 — hosts and file host (`.worktrees/v1e1b-a1`; `tests/sources_hosts.rs`; T20–T23)
 
 - [ ] V1e1b.T20: S47 (a), row 73. `s47a_repo_url_not_applied_nested` (repository `"teama/shared" =
-  "https://evil.example.com/teama/shared"`, `gitlab-hosts = ["evil.example.com"]`: the nested include goes to the file host
-  only; the `evil` stub logs nothing), `s47a_global_entry_applied` (same entry in the global config, `evil.example.com`
+  "https://evil.example.com/teama/shared"`, `gitlab-hosts = ["evil.example.com"]`, and `evil.example.com` allowed in the global config
+  (`[hosts]` with `remote-reads = true`; T18a: else the host test, not row 73, keeps `evil` out and the plant stays green):
+  the nested include goes to the file host only; the `evil` stub logs nothing), `s47a_global_entry_applied` (same entry in the global config, `evil.example.com`
   allowed: one request to `evil`). Planted: apply repository entries to followed wants → `s47a_repo_url_not_applied_nested` red.
   files: crates/pin-toolkit/tests/sources_hosts.rs, crates/pin-toolkit/tests/fixtures/sources-a1-*/** · verify: TT s47a_ && OPT0 · check: `grep -q 'fn s47a_repo_url_not_applied_nested' crates/pin-toolkit/tests/sources_hosts.rs` · depends: Join A, T17
 - [ ] V1e1b.T21: VD44. `vd44_url_host_outside_resolve_set` (`--api-sources`: `include <label> could not be read (sources
