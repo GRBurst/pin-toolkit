@@ -182,7 +182,7 @@ Acceptance:
 
 ### Lane A1 — following (`.worktrees/v1e1-a1`; ∥ A2–A4; T31–T33)
 
-- [ ] V1e1a.T31: S22 default variant, S63, S23 (rows 43b, 82). Default → no request, row 82, one `-v` note, no warning, summary under `follow`; S23 with `--api-includes`: 404 unbound (D45 hint), 404 bound (no hint), `CI_JOB_TOKEN` (job-token hint), unknown host, `~latest` → one warning each, row 43b. Planted: unreadable = reads nothing → S23 use pinned (red). Size 0.
+- [x] V1e1a.T31: S22 default variant, S63, S23 (rows 43b, 82). Default → no request, row 82, one `-v` note, no warning, summary under `follow`; S23 with `--api-includes`: 404 unbound (D45 hint), 404 bound (no hint), `CI_JOB_TOKEN` (job-token hint), unknown host, `~latest` → one warning each, row 43b. Planted: unreadable = reads nothing → S23 use pinned (red). Size 0.
   files: crates/pin-toolkit/tests/{follow_api.rs,fixtures/follow-unreadable/**} · verify: TT s23_ && TT s22_default && OPT0 · check: `grep -q 'fn s23_' crates/pin-toolkit/tests/follow_api.rs` · depends: Fork B
 - [ ] V1e1a.T32: S24, S39, S40 (rows 43c, 63). S24: key, `PIN_TOOLKIT_FOLLOW=false`, `--no-follow` → equal outputs, no request, no warning, also with `--api-includes`; S39: `--api-includes`, no fetch; S40: template include → D301 row + one warning (§F.6 S40 text). Planted: fetch for every pipeline → S39 request red. Size 0.
   files: crates/pin-toolkit/tests/{follow_api.rs,fixtures/{follow-off,no-dollar-no-fetch,template-include}/**} · verify: TT s24_ && TT s39_ && TT s40_ && OPT0 · check: `grep -q 'fn s39_' crates/pin-toolkit/tests/follow_api.rs` · depends: T31

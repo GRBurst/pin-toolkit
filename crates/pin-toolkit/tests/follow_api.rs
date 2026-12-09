@@ -5,9 +5,15 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use support::{Run, Served, assert_no_marker, run_stub};
+use pin_core::run::ResolverEnv;
+use support::{
+    Run, STUB_GITLAB, STUB_HOSTS, Scratch, Served, assert_no_marker, digest_of, group, run_group,
+    run_stub, write,
+};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 /// S22's pipeline: the app defines `TAG`, `build.yml` of `teama/ci-lib`
 /// reads it.
@@ -340,4 +346,386 @@ async fn trigger_text_followed_no_marker() {
             assert!(all.contains(want), "{i}{out}: want {want}\n{all}");
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// A stub that also sees credentials (T31: S23's hints depend on them)
+// ---------------------------------------------------------------------------
+
+/// What a hostile GitLab answers an unserved read with: the marker must
+/// reach no output (D502).
+const NOT_FOUND_BODY: &str = "glpat-secret::404 body";
+
+/// A Files API request the stub saw.
+#[derive(Debug, PartialEq, Eq)]
+struct Seen {
+    /// `path?query`.
+    url: String,
+    private_token: Option<String>,
+    job_token: Option<String>,
+}
+
+/// [`support::run_stub`]'s stub with a 404 body that holds the marker.
+struct Stub(&'static [Served]);
+
+impl Respond for Stub {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let path = req.url.path();
+        let digest = path.strip_prefix("/h/").and_then(|rest| {
+            let (host, rest) = rest.split_once("/v2/")?;
+            let (repo, tag) = rest.split_once("/manifests/")?;
+            Some(digest_of(&format!("{host}/{repo}:{tag}")))
+        });
+        let file = path
+            .strip_prefix("/gitlab/projects/")
+            .and_then(|rest| rest.strip_suffix("/raw"))
+            .and_then(|rest| rest.split_once("/repository/files/"))
+            .and_then(|(project, file)| {
+                let (project, file) = (project.replace("%2F", "/"), file.replace("%2F", "/"));
+                self.0.iter().find(|s| s.0 == project && s.1 == file)
+            });
+        match (digest, file) {
+            (Some(d), _) => ResponseTemplate::new(200).insert_header("docker-content-digest", d),
+            (_, Some(s)) => ResponseTemplate::new(200).set_body_string(s.2),
+            _ => ResponseTemplate::new(404).set_body_string(NOT_FOUND_BODY),
+        }
+    }
+}
+
+fn read_files(base: &Path, dir: &Path, into: &mut BTreeMap<String, String>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            if p.file_name().is_some_and(|n| n != ".git") {
+                read_files(base, &p, into);
+            }
+        } else {
+            let rel = p.strip_prefix(base).unwrap().display().to_string();
+            let text = String::from_utf8_lossy(&std::fs::read(&p).unwrap()).into_owned();
+            into.insert(rel, text);
+        }
+    }
+}
+
+/// [`run_stub`] with `vars` added to the env and `global` written as the
+/// global config; also the credentials of every Files API request.
+async fn run_with(
+    name: &str,
+    files: &[(&str, &str)],
+    global: Option<&str>,
+    vars: &[(&str, &str)],
+    served: &'static [Served],
+    argv: &[&str],
+) -> (Run, Vec<Seen>) {
+    let root = Scratch(group(&format!("stub-{name}")));
+    let home = Scratch(group(&format!("stub-home-{name}")));
+    for (rel, text) in files {
+        write(&root, rel, text);
+    }
+    let h = home.to_str().unwrap();
+    let (config, state) = (format!("{h}/config"), format!("{h}/state"));
+    if let Some(text) = global {
+        write(&home, "config/pin-toolkit/config.toml", text);
+    }
+    let mut env = vec![
+        ("HOME", h),
+        ("XDG_CONFIG_HOME", config.as_str()),
+        ("XDG_STATE_HOME", state.as_str()),
+    ];
+    env.extend_from_slice(vars);
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(Stub(served))
+        .mount(&server)
+        .await;
+    let uri = server.uri();
+    let tune = move |env: &mut ResolverEnv| {
+        for host in STUB_HOSTS {
+            let base = format!("{uri}/h/{host}");
+            env.base_urls.registry.insert(host.to_string(), base);
+        }
+        env.base_urls.hub = Some(format!("{uri}/hub"));
+        for host in STUB_GITLAB {
+            env.base_urls
+                .gitlab
+                .insert(host.to_string(), format!("{uri}/gitlab"));
+        }
+    };
+    let out = run_group(&root, argv, &env, tune).await;
+    let received = server.received_requests().await.unwrap();
+    let header = |r: &Request, n: &str| r.headers.get(n).map(|v| v.to_str().unwrap().to_string());
+    let mut requests: Vec<String> = (received.iter())
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect();
+    requests.sort();
+    let mut seen: Vec<Seen> = (received.iter())
+        .filter(|r| r.url.path().contains("/repository/files/"))
+        .map(|r| Seen {
+            url: format!("{}?{}", r.url.path(), r.url.query().unwrap_or_default()),
+            private_token: header(r, "PRIVATE-TOKEN"),
+            job_token: header(r, "JOB-TOKEN"),
+        })
+        .collect();
+    seen.sort_by(|a, b| a.url.cmp(&b.url));
+    let files_api = seen.iter().map(|s| s.url.clone()).collect();
+    let mut written = BTreeMap::new();
+    for dir in [&*root, &*home] {
+        read_files(dir, dir, &mut written);
+    }
+    let run = Run {
+        out,
+        requests,
+        files_api,
+        files: written,
+    };
+    assert_no_marker(&run);
+    (run, seen)
+}
+
+/// The lines of `stderr` after `prefix`.
+fn lines_after<'a>(stderr: &'a str, prefix: &str) -> Vec<&'a str> {
+    stderr
+        .lines()
+        .filter_map(|l| l.strip_prefix(prefix))
+        .collect()
+}
+
+const WARNING: &str = "pin-toolkit: warning: ";
+const NOTE: &str = "pin-toolkit: note: ";
+const SUMMARY: &str = "pin-toolkit: summary: ";
+
+// ---------------------------------------------------------------------------
+// T31 (S22 default, S63, S23; rows 43b, 82)
+// ---------------------------------------------------------------------------
+
+const IMAGE: &str = "registry.example.com/teama/app:$TAG";
+/// Row 82's text for `teama/ci-lib:build.yml`.
+const NOT_READ: &str =
+    "include teama/ci-lib:build.yml is not read (no local copy; api-includes = false)";
+const SKIPPED_FOLLOW: &str = "follow: 1 skipped (an include could not be read, is not followed, or needs a remote read that is off): ";
+
+/// The row of `app`'s `image:` at `line`, skipped for `reason`.
+fn skipped_row(line: usize, reason: &str) -> String {
+    format!(".gitlab-ci.yml:{line}  gitlab-ci:image  skipped ({reason})  {IMAGE} -> -  # {IMAGE}")
+}
+
+fn has_line(text: &str, line: &str) -> bool {
+    text.lines().any(|l| l == line)
+}
+
+/// S22 default and S63: no switch, no request; row 82 on every variable use
+/// of the pipeline, one `-v` note, no warning, the summary under `follow`.
+#[tokio::test]
+async fn s22_default_row_82_no_request() {
+    let run = s22("s22-def", &[]).await;
+    let (out, err) = (&run.out.stdout, &run.out.stderr);
+    assert_eq!(run.out.code, 0, "{err}");
+    assert!(run.requests.is_empty(), "{:?}", run.requests);
+    assert!(run.files_api.is_empty(), "{:?}", run.files_api);
+    assert!(has_line(out, &skipped_row(7, NOT_READ)), "{out}");
+    let counts = "pinned: 0, ok: 0, updated: 0, skipped: 1, unresolved: 0";
+    assert!(has_line(out, counts), "{out}");
+    // One `-v` note for the include, and no warning.
+    let notes = lines_after(err, NOTE);
+    let named: Vec<_> = notes.iter().filter(|n| n.contains(NOT_READ)).collect();
+    assert_eq!(named.len(), 1, "{err}");
+    assert_eq!(
+        *named[0],
+        format!(".gitlab-ci.yml:5: $TAG not resolved ({NOT_READ})")
+    );
+    assert!(lines_after(err, WARNING).is_empty(), "{err}");
+    let summary = lines_after(err, SUMMARY);
+    assert_eq!(summary[0], "1 skipped, 0 unresolved, 0 warnings");
+    assert_eq!(summary[1], format!("{SKIPPED_FOLLOW}.gitlab-ci.yml:7"));
+}
+
+/// S63: without `-v` the note is gone; the row stays.
+#[tokio::test]
+async fn s22_default_quiet_keeps_row() {
+    let argv = ["pin-toolkit", "--gitlab-host", "gitlab.example.com"];
+    let run = run_stub("s22-quiet", &[(".gitlab-ci.yml", APP)], &[], &LIB, &argv).await;
+    assert_no_marker(&run);
+    assert!(run.requests.is_empty(), "{:?}", run.requests);
+    assert!(
+        has_line(&run.out.stdout, &skipped_row(7, NOT_READ)),
+        "{}",
+        run.out.stdout
+    );
+    assert!(
+        lines_after(&run.out.stderr, NOTE).is_empty(),
+        "{}",
+        run.out.stderr
+    );
+    assert!(
+        lines_after(&run.out.stderr, WARNING).is_empty(),
+        "{}",
+        run.out.stderr
+    );
+}
+
+const UNBOUND: &str = include_str!("fixtures/follow-unreadable/.gitlab-ci.yml");
+const UNKNOWN_HOST: &str = include_str!("fixtures/follow-unreadable/unknown-host.gitlab-ci.yml");
+const LATEST: &str = include_str!("fixtures/follow-unreadable/latest.gitlab-ci.yml");
+const GLOBAL_BOUND: &str =
+    "version = 1\n[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\ntoken-env = \"GL_TOKEN\"\n";
+const LIT: &str = "registry.example.com/teama/lit:2.0";
+const BUILD_YML: &str = "teama/ci-lib:build.yml";
+const API: &str = "/gitlab/projects/teama%2Fci-lib/repository/files/build.yml/raw?ref=HEAD";
+
+/// The global config path the run `name` of [`run_with`] prints in D45's hint.
+fn global_path(name: &str) -> String {
+    let home = support::ceiling().join(format!("stub-home-{name}-{}", std::process::id()));
+    format!("{}/config/pin-toolkit/config.toml", home.display())
+}
+
+/// S23's postconditions of an `--api-includes` run of `ci` (whose `lit` job
+/// has no variable): exit 0; `skipped` rows skipped, the `$TAG` use at `line` among them, row 43b, with
+/// `reason` (`include <label> could not be read (<why>)`); exactly one
+/// warning with that text and one note; a reference without a variable
+/// pinned as without the include, and nothing else written.
+fn assert_unreadable(
+    run: &Run,
+    ci: &str,
+    line: usize,
+    skipped: usize,
+    reason: &str,
+    exact_row: bool,
+) {
+    let (out, err) = (&run.out.stdout, &run.out.stderr);
+    assert_eq!(run.out.code, 0, "{err}");
+    let row = skipped_row(line, reason);
+    // The row and the note cut a long path of D45's hint with an ellipsis.
+    let shown = if exact_row {
+        reason
+    } else {
+        reason.split_inclusive("bind it in ").next().unwrap()
+    };
+    if exact_row {
+        assert!(has_line(out, &row), "want {row}\n{out}");
+    } else {
+        // The row cuts a long path of D45's hint with an ellipsis.
+        let (head, _) = row.split_once("bind it in ").unwrap();
+        let head = format!("{head}bind it in ");
+        let found = out.lines().any(|l| l.starts_with(&head));
+        assert!(found, "want {head}\n{out}");
+    }
+    assert!(
+        out.contains(&format!("skipped: {skipped}, unresolved: 0")),
+        "{out}"
+    );
+    assert_eq!(lines_after(err, WARNING), [reason], "{err}");
+    let notes: Vec<_> = lines_after(err, NOTE)
+        .into_iter()
+        .filter(|n| n.contains("$TAG"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{err}");
+    assert!(notes[0].contains(shown), "{err}");
+    assert!(
+        lines_after(err, SUMMARY)[0].ends_with(", 1 warning"),
+        "{err}"
+    );
+    let lit_row = out
+        .lines()
+        .find(|l| l.contains(&format!("{LIT} ->")))
+        .expect("lit row");
+    assert!(lit_row.contains("  pinned  "), "{lit_row}");
+    let pinned = ci.replace(LIT, &format!("{LIT}@{}", digest_of(LIT)));
+    assert_eq!(run.files[".gitlab-ci.yml"], pinned);
+}
+
+const ARGV: [&str; 5] = [
+    "pin-toolkit",
+    "-v",
+    "--gitlab-host",
+    "gitlab.example.com",
+    "--api-includes",
+];
+
+/// S23, 404 without a credential: D45's hint names the global config.
+#[tokio::test]
+async fn s23_404_unbound() {
+    let name = "s23-unbound";
+    let ci = &[(".gitlab-ci.yml", UNBOUND)];
+    let (run, seen) = run_with(name, ci, None, &[], &[], &ARGV).await;
+    let why = format!("HTTP 404; bind it in {}", global_path(name));
+    let reason = format!("include {BUILD_YML} could not be read ({why})");
+    assert_unreadable(&run, UNBOUND, 7, 1, &reason, false);
+    assert_eq!(
+        seen,
+        [Seen {
+            url: API.into(),
+            private_token: None,
+            job_token: None
+        }]
+    );
+    assert_eq!(
+        run.requests.len(),
+        2,
+        "one read and the pin of `lit`: {:?}",
+        run.requests
+    );
+}
+
+/// S23, 404 with the host's token bound: the same skip, no hint.
+#[tokio::test]
+async fn s23_404_bound() {
+    let ci = &[(".gitlab-ci.yml", UNBOUND)];
+    let vars = [("GL_TOKEN", "bound-token")];
+    let (run, seen) = run_with("s23-bound", ci, Some(GLOBAL_BOUND), &vars, &[], &ARGV).await;
+    let reason = format!("include {BUILD_YML} could not be read (HTTP 404)");
+    assert_unreadable(&run, UNBOUND, 7, 1, &reason, true);
+    let token = Some("bound-token".to_string());
+    assert_eq!(
+        seen,
+        [Seen {
+            url: API.into(),
+            private_token: token,
+            job_token: None
+        }]
+    );
+}
+
+/// S23, 404 with `CI_JOB_TOKEN` only: the job-token hint.
+#[tokio::test]
+async fn s23_404_job_token() {
+    let ci = &[(".gitlab-ci.yml", UNBOUND)];
+    let vars = [
+        ("CI_JOB_TOKEN", "jt"),
+        ("CI_SERVER_HOST", "gitlab.example.com"),
+    ];
+    let (run, seen) = run_with("s23-job", ci, None, &vars, &[], &ARGV).await;
+    let hint = "the job token reads only public, internal or allowlisted projects";
+    let reason = format!("include {BUILD_YML} could not be read (HTTP 404; {hint})");
+    assert_unreadable(&run, UNBOUND, 7, 1, &reason, true);
+    assert_eq!(
+        seen,
+        [Seen {
+            url: API.into(),
+            private_token: None,
+            job_token: Some("jt".into())
+        }]
+    );
+}
+
+/// S23, a component on a host that is not enabled: no request.
+#[tokio::test]
+async fn s23_unknown_host() {
+    let ci = &[(".gitlab-ci.yml", UNKNOWN_HOST)];
+    let (run, seen) = run_with("s23-host", ci, None, &[], &[], &ARGV).await;
+    let label = "other.example.com/g/p/n@1.2.0";
+    let reason = format!("include {label} could not be read (host not enabled: other.example.com)");
+    assert_unreadable(&run, UNKNOWN_HOST, 6, 2, &reason, true);
+    assert!(seen.is_empty(), "{seen:?}");
+}
+
+/// S23, `~latest`: a catalog version is no ref; no request.
+#[tokio::test]
+async fn s23_latest() {
+    let ci = &[(".gitlab-ci.yml", LATEST)];
+    let (run, seen) = run_with("s23-latest", ci, None, &[], &[], &ARGV).await;
+    let label = "gitlab.example.com/g/p/c@~latest";
+    let reason =
+        format!("include {label} could not be read (~latest is a catalog version, not a ref)");
+    assert_unreadable(&run, LATEST, 6, 2, &reason, true);
+    assert!(seen.is_empty(), "{seen:?}");
 }
