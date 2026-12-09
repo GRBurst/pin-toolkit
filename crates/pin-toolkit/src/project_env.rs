@@ -7,12 +7,16 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use pin_core::follow::{Slot, Source, SourceEntry, Sources};
 use pin_core::git::Remote;
 use pin_core::keys::DEFAULT_GITLAB_HOST;
 use pin_core::plugin::ProjectEnv;
+use pin_core::policy::ProjectPath;
 use pin_core::run::{GitlabEnv, normalise_host};
+use pin_core::share::{TEXT_MAX, clip};
 
-use crate::config::Effective;
+use crate::config::value::SourceValue;
+use crate::config::{EffSources, Effective, Origin};
 
 /// The project environment of the repository at `root` (D391). `registry_image`
 /// stays `None`: the pass's pre-scan fills it (V1d2b.T16).
@@ -34,9 +38,55 @@ pub(crate) fn build(
         units: units_from_limits(eff),
         follow: eff.follow,
         api_includes: eff.api_includes,
-        api_sources: false,
-        sources: pin_core::follow::Sources::default(),
+        api_sources: eff.api_sources,
+        sources: core_sources(&eff.sources),
     }
+}
+
+/// The `sources` of the run (D482, §F.7): per slot, the entries as the
+/// follow phase reads them. A repository entry is in the repository slot
+/// (layer `repository`), a trusted one in the trusted slot (its layer
+/// `global`). A local path stays `Source::Local` (not read, D480).
+fn core_sources(eff: &EffSources) -> Sources {
+    let mut out = Sources::default();
+    for (written, v) in eff.repo.values() {
+        insert(&mut out, Slot::Repo, written, "repository", v);
+    }
+    for (written, v, origin) in eff.trusted.values() {
+        if let Some(layer) = layer_label(*origin) {
+            insert(&mut out, Slot::Trusted, written, layer, v);
+        }
+    }
+    out
+}
+
+/// The label of a layer's entries in the notes (`<layer> config`).
+fn layer_label(origin: Origin) -> Option<&'static str> {
+    match origin {
+        Origin::Repo => Some("repository"),
+        Origin::Global => Some("global"),
+        Origin::Default | Origin::Env | Origin::Cli => None,
+    }
+}
+
+/// Adds one entry; a key or URL project that does not parse is left out
+/// (T13 refuses them, so none is expected).
+fn insert(out: &mut Sources, slot: Slot, written: &str, layer: &'static str, v: &SourceValue) {
+    let Some(project) = ProjectPath::parse(written) else {
+        return;
+    };
+    let source = match v {
+        SourceValue::Url { host, project } => match ProjectPath::parse(project) {
+            Some(project) => Source::GitLab {
+                host: host.clone(),
+                project,
+            },
+            None => return,
+        },
+        SourceValue::Local(path) => Source::Local { path: path.clone() },
+    };
+    let key = clip(written, TEXT_MAX);
+    out.insert(slot, &project, SourceEntry { key, layer, source });
 }
 
 /// `plugins.gitlab-ci.gitlab-hosts` in config order (D339), normalised (D99)
@@ -76,7 +126,96 @@ mod tests {
 
     use super::*;
     use crate::config::global;
+    use crate::config::value::SourceValue;
     use crate::config::{Effective, Layer, PluginLayer};
+    use pin_core::policy::remote_gate::GateMode;
+
+    fn url(host: &str, project: &str) -> SourceValue {
+        SourceValue::Url {
+            host: host.into(),
+            project: project.into(),
+        }
+    }
+
+    fn path(s: &str) -> ProjectPath {
+        ProjectPath::parse(s).expect("path")
+    }
+
+    /// V1e1b.T15 (D482): `sources` of the run's config, built per slot.
+    #[test]
+    fn build_sources_slots() {
+        let global = Layer {
+            origin: Origin::Global,
+            sources: [(
+                "team/ci".into(),
+                ("team/ci".into(), SourceValue::Local("/srv/ci".into())),
+            )]
+            .into(),
+            ..Layer::default()
+        };
+        let repo = Layer {
+            origin: Origin::Repo,
+            sources: [(
+                "team/lib".into(),
+                ("Team/Lib".into(), url("gitlab.example.com", "team/lib")),
+            )]
+            .into(),
+            ..Layer::default()
+        };
+        let env = build(
+            Path::new("/repo"),
+            &GitlabEnv::default(),
+            &Effective::fold(&[global, repo]),
+            None,
+        );
+        let mut expected = pin_core::follow::Sources::default();
+        expected.insert(
+            Slot::Repo,
+            &path("Team/Lib"),
+            SourceEntry {
+                key: "Team/Lib".into(),
+                layer: "repository",
+                source: Source::GitLab {
+                    host: "gitlab.example.com".into(),
+                    project: path("team/lib"),
+                },
+            },
+        );
+        expected.insert(
+            Slot::Trusted,
+            &path("team/ci"),
+            SourceEntry {
+                key: "team/ci".into(),
+                layer: "global",
+                source: Source::Local {
+                    path: "/srv/ci".into(),
+                },
+            },
+        );
+        assert_eq!(env.sources, expected);
+    }
+
+    /// V1e1b.T15: a local path is kept as `Source::Local`, never a URL.
+    #[test]
+    fn build_local_path_kept_unread() {
+        let global = Layer {
+            origin: Origin::Global,
+            sources: [(
+                "team/ci".into(),
+                ("team/ci".into(), SourceValue::Local("/srv/ci".into())),
+            )]
+            .into(),
+            ..Layer::default()
+        };
+        let env = build(
+            Path::new("/repo"),
+            &GitlabEnv::default(),
+            &Effective::fold(&[global]),
+            None,
+        );
+        assert!(env.sources.url_hosts().is_empty());
+        assert!(!env.sources.is_empty());
+    }
 
     /// The effective configuration of one repository layer.
     fn eff_of(layer: Layer) -> Effective {
@@ -126,70 +265,98 @@ mod tests {
     /// (mode `deny`, then `allow`) and `build` reads the project's `eff`.
     #[test]
     fn project_env_switch_after_gate() {
-        use crate::config::Origin;
-        use crate::gate::{RunGate, SWITCH_FIELDS, apply};
-        use crate::terminal::Scripted;
-        use pin_core::diag::Diagnostics;
-        use pin_core::policy::remote_gate::{GateMode, ModeSource};
         let repo = Layer {
             origin: Origin::Repo,
             api_includes: Some(true),
             ..Layer::default()
         };
-        let env_vars = std::collections::BTreeMap::new();
-        let auth = GitlabEnv::default();
         let gated = |mode: GateMode| {
-            let loaded = crate::config::Loaded {
-                eff: eff_of(repo.clone()),
-                global_file: None,
-                repo_file: Some(".pin-toolkit.toml".into()),
-                repo_named: false,
-                layers: vec![(Origin::Repo, repo.clone())],
-                env_primary: false,
-                ignored_gitlab_host: None,
-                ignored_repo_file: None,
-                state_file: None,
-                ci: false,
-            };
-            let mut projects = [crate::projects::Project {
-                root: "/nonexistent/app".into(),
-                display: ".".into(),
-                inputs: vec![],
-                loaded: Ok(loaded),
-                origin: None,
-                origin_refused: None,
-            }];
-            let run = Effective {
-                repo_remote_reads: mode,
-                ..eff_of(Layer::default())
-            };
-            let term = std::sync::Arc::new(Scripted::new(&[]));
-            let g = RunGate::new(
-                &run,
-                ModeSource::Global,
-                &env_vars,
-                term,
-                None,
-                "g.toml".into(),
-                false,
-                &auth,
-            );
-            // A self-managed primary: remote reads may reach it (not SaaS).
-            let primary = "gitlab.example.com";
-            apply(
-                &mut projects,
-                &g,
-                SWITCH_FIELDS,
-                &run,
-                primary,
-                &Diagnostics::default(),
-            );
-            let [pr] = projects;
-            let eff = pr.loaded.unwrap().eff;
-            build(Path::new("/repo"), &auth, &eff, None).api_includes
+            let eff = gated_eff(repo.clone(), mode);
+            build(Path::new("/repo"), &GitlabEnv::default(), &eff, None).api_includes
         };
         assert!(!gated(GateMode::Deny), "a denied repository switch");
         assert!(gated(GateMode::Allow), "guard: an allowed one stays on");
+    }
+
+    /// V1e1b.T15: the repository's `api-sources = true` is the value after the
+    /// gate, as `api-includes` is.
+    #[test]
+    fn build_api_sources_after_gate() {
+        // A URL entry on the primary host: the gate's hosts (D481).
+        let repo = Layer {
+            origin: Origin::Repo,
+            api_sources: Some(true),
+            sources: [(
+                "team/lib".into(),
+                ("team/lib".into(), url("gitlab.example.com", "team/lib")),
+            )]
+            .into(),
+            ..Layer::default()
+        };
+        let gated = |mode: GateMode| {
+            let eff = gated_eff(repo.clone(), mode);
+            build(Path::new("/repo"), &GitlabEnv::default(), &eff, None).api_sources
+        };
+        assert!(!gated(GateMode::Deny), "a denied repository switch");
+        assert!(gated(GateMode::Allow), "guard: an allowed one stays on");
+    }
+
+    /// The effective configuration of `repo` (a repository layer) after the
+    /// gate in `mode` (V1e1a.T5, D551).
+    fn gated_eff(repo: Layer, mode: GateMode) -> Effective {
+        use crate::gate::{RunGate, SWITCH_FIELDS, apply};
+        use crate::terminal::Scripted;
+        use pin_core::diag::Diagnostics;
+        use pin_core::policy::remote_gate::ModeSource;
+        let env_vars = std::collections::BTreeMap::new();
+        let auth = GitlabEnv::default();
+        let loaded = crate::config::Loaded {
+            eff: eff_of(repo.clone()),
+            global_file: None,
+            repo_file: Some(".pin-toolkit.toml".into()),
+            repo_named: false,
+            layers: vec![(Origin::Repo, repo)],
+            env_primary: false,
+            ignored_gitlab_host: None,
+            ignored_repo_file: None,
+            state_file: None,
+            ci: false,
+        };
+        let mut projects = [crate::projects::Project {
+            root: "/nonexistent/app".into(),
+            display: ".".into(),
+            inputs: vec![],
+            loaded: Ok(loaded),
+            origin: None,
+            origin_refused: None,
+        }];
+        let run = Effective {
+            repo_remote_reads: mode,
+            ..eff_of(Layer::default())
+        };
+        let term = std::sync::Arc::new(Scripted::new(&[]));
+        let g = RunGate::new(
+            &run,
+            ModeSource::Global,
+            &env_vars,
+            term,
+            None,
+            "g.toml".into(),
+            false,
+            &auth,
+        );
+        // A self-managed primary: remote reads may reach it (not SaaS).
+        let primary = "gitlab.example.com";
+        apply(
+            &mut projects,
+            &g,
+            SWITCH_FIELDS,
+            &run,
+            primary,
+            &Diagnostics::default(),
+        );
+        let [pr] = projects;
+        pr.loaded.unwrap().eff
     }
 
     /// V1e1a.T5: a host with `remote-reads = true` is allowed in the env.
