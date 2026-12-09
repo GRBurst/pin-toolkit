@@ -729,3 +729,223 @@ async fn s23_latest() {
     assert_unreadable(&run, LATEST, 6, 2, &reason, true);
     assert!(seen.is_empty(), "{seen:?}");
 }
+
+// ---------------------------------------------------------------------------
+// T32 (S24, S39, S40; rows 43c, 63)
+// ---------------------------------------------------------------------------
+
+const FOLLOW_OFF: &str = include_str!("fixtures/follow-off/.gitlab-ci.yml");
+const FOLLOW_OFF_KEY: &str = include_str!("fixtures/follow-off/.pin-toolkit.toml");
+const NO_DOLLAR: &str = include_str!("fixtures/no-dollar-no-fetch/.gitlab-ci.yml");
+const TEMPLATE: &str = include_str!("fixtures/template-include/.gitlab-ci.yml");
+const REMOTE_INCLUDE: &str = include_str!("fixtures/template-include/remote.gitlab-ci.yml");
+
+/// `stderr` without the note that names the layers a project's settings came
+/// from (`repo .pin-toolkit.toml` or `repo none`): the one line the way of
+/// switching `follow` off may change.
+fn without_layers(stderr: &str) -> String {
+    let notes = |l: &&str| !l.starts_with("pin-toolkit: note: project ");
+    stderr.lines().filter(notes).collect::<Vec<_>>().join("\n")
+}
+
+/// `stdout` with the report's `projects[].repo_file` (which names the file
+/// the key was in) removed, parsed when it is JSON.
+fn same_stdout(run: &Run) -> String {
+    let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&run.out.stdout) else {
+        return run.out.stdout.clone();
+    };
+    for project in json["projects"].as_array_mut().unwrap() {
+        project.as_object_mut().unwrap().remove("repo_file");
+    }
+    json.to_string()
+}
+
+/// S24 (row 43c): `follow = false` by key, by `PIN_TOOLKIT_FOLLOW=false` and
+/// by `--no-follow` give equal output, no request and no warning, also with
+/// `--api-includes`.
+#[tokio::test]
+async fn s24_follow_off_three_ways_equal() {
+    let reason = format!("include {BUILD_YML} is not followed (follow = false)");
+    for (api, format) in [
+        (false, "-v"),
+        (true, "-v"),
+        (false, "--json"),
+        (true, "--json"),
+    ] {
+        let mut base = vec!["pin-toolkit", format, "--gitlab-host", "gitlab.example.com"];
+        if api {
+            base.push("--api-includes");
+        }
+        let plain: &[(&str, &str)] = &[(".gitlab-ci.yml", FOLLOW_OFF)];
+        let keyed: &[(&str, &str)] = &[
+            (".gitlab-ci.yml", FOLLOW_OFF),
+            (".pin-toolkit.toml", FOLLOW_OFF_KEY),
+        ];
+        let flag = [&base[..], &["--no-follow"]].concat();
+        let ways = [
+            ("key", keyed, base.clone(), &[][..]),
+            (
+                "env",
+                plain,
+                base.clone(),
+                &[("PIN_TOOLKIT_FOLLOW", "false")][..],
+            ),
+            ("flag", plain, flag, &[][..]),
+        ];
+        let mut runs = vec![];
+        for (way, files, argv, vars) in ways {
+            let name = format!("s24-{way}-{api}{format}");
+            let (run, seen) = run_with(&name, files, None, vars, &LIB, &argv).await;
+            let what = format!("{way} api={api} {format}");
+            assert_eq!(run.out.code, 0, "{what}: {}", run.out.stderr);
+            assert!(
+                seen.is_empty() && run.requests.is_empty(),
+                "{what}: {:?}",
+                run.requests
+            );
+            assert!(
+                lines_after(&run.out.stderr, WARNING).is_empty(),
+                "{what}: {}",
+                run.out.stderr
+            );
+            assert_eq!(run.files[".gitlab-ci.yml"], FOLLOW_OFF, "{what}");
+            if format == "-v" {
+                assert!(
+                    has_line(&run.out.stdout, &skipped_row(7, &reason)),
+                    "{what}\n{}",
+                    run.out.stdout
+                );
+                let summary = lines_after(&run.out.stderr, SUMMARY);
+                assert_eq!(summary[0], "1 skipped, 0 unresolved, 0 warnings", "{what}");
+            } else {
+                let json: serde_json::Value = serde_json::from_str(&run.out.stdout).unwrap();
+                assert!(
+                    json["warnings"].as_array().is_none_or(Vec::is_empty),
+                    "{what}"
+                );
+                assert!(
+                    run.out.stdout.contains(&reason),
+                    "{what}\n{}",
+                    run.out.stdout
+                );
+            }
+            runs.push((way, run));
+        }
+        for (way, run) in &runs[1..] {
+            let first = &runs[0].1;
+            let what = format!("{way} vs key, api={api} {format}");
+            assert_eq!(same_stdout(run), same_stdout(first), "{what}");
+            let (a, b) = (&run.out.stderr, &first.out.stderr);
+            assert_eq!(without_layers(a), without_layers(b), "{what}");
+        }
+    }
+}
+
+/// S39 (VD55): with `--api-includes`, a pipeline with an external include, no
+/// `$` target and no run-file definition fetches nothing and reads as without
+/// following: the output of the run without the switch.
+#[tokio::test]
+async fn s39_no_dollar_no_fetch() {
+    let files = [(".gitlab-ci.yml", NO_DOLLAR)];
+    let mut runs = vec![];
+    for (name, flags) in [("s39-off", &[][..]), ("s39-on", &["--api-includes"][..])] {
+        let argv = [
+            &["pin-toolkit", "-v", "--gitlab-host", "gitlab.example.com"][..],
+            flags,
+        ]
+        .concat();
+        let (run, seen) = run_with(name, &files, None, &[], &LIB, &argv).await;
+        assert_eq!(run.out.code, 0, "{}", run.out.stderr);
+        assert!(seen.is_empty(), "{name}: {seen:?}");
+        assert_eq!(
+            run.requests,
+            ["HEAD /h/registry.example.com/v2/teama/app/manifests/1.0"]
+        );
+        assert!(
+            lines_after(&run.out.stderr, WARNING).is_empty(),
+            "{}",
+            run.out.stderr
+        );
+        assert!(
+            run.out
+                .stdout
+                .contains("  pinned  registry.example.com/teama/app:1.0 -> "),
+            "{}",
+            run.out.stdout
+        );
+        runs.push(run);
+    }
+    assert_eq!(runs[0].out.stdout, runs[1].out.stdout);
+    assert_eq!(runs[0].out.stderr, runs[1].out.stderr);
+}
+
+/// S40 (row 63): a `template:` or `remote:` include is not followed whatever
+/// the switch: D301's row on every variable use, one warning with S40's text,
+/// no request.
+#[tokio::test]
+async fn s40_template_include_warns_once() {
+    let cases = [
+        (
+            "template",
+            TEMPLATE,
+            4,
+            "template:Security/SAST.gitlab-ci.yml",
+        ),
+        (
+            "remote",
+            REMOTE_INCLUDE,
+            6,
+            "remote:https://example.com/ci/remote.yml",
+        ),
+    ];
+    for (kind, ci, line, label) in cases {
+        let reason = format!("include {label} is not followed in this version");
+        let warning = format!("{reason}; variable uses of this pipeline are skipped");
+        for (api, format) in [(false, "-v"), (true, "-v"), (true, "--json")] {
+            let mut argv = vec!["pin-toolkit", format, "--gitlab-host", "gitlab.example.com"];
+            if api {
+                argv.push("--api-includes");
+            }
+            let name = format!("s40-{kind}-{api}{format}");
+            let (run, seen) =
+                run_with(&name, &[(".gitlab-ci.yml", ci)], None, &[], &LIB, &argv).await;
+            let what = format!("{kind} api={api} {format}");
+            assert_eq!(run.out.code, 0, "{what}: {}", run.out.stderr);
+            assert!(
+                seen.is_empty() && run.requests.is_empty(),
+                "{what}: {:?}",
+                run.requests
+            );
+            if format == "--json" {
+                let json: serde_json::Value = serde_json::from_str(&run.out.stdout).unwrap();
+                let warnings = json["warnings"].as_array().unwrap();
+                let ours: Vec<_> = warnings
+                    .iter()
+                    .filter(|w| w["message"] == warning)
+                    .collect();
+                assert_eq!(ours.len(), 1, "{what}\n{}", run.out.stdout);
+                assert_eq!(ours[0]["class"], "follow", "{what}");
+                assert!(run.out.stdout.contains(&reason), "{what}");
+                continue;
+            }
+            let (out, err) = (&run.out.stdout, &run.out.stderr);
+            let row = format!("skipped ({reason})");
+            let rows: Vec<_> = out.lines().filter(|l| l.contains(&row)).collect();
+            assert_eq!(rows.len(), 1, "{what}\n{out}");
+            assert!(
+                rows[0].starts_with(&format!(".gitlab-ci.yml:{line}  gitlab-ci:image  ")),
+                "{what}\n{out}"
+            );
+            assert_eq!(
+                lines_after(err, WARNING),
+                [warning.as_str()],
+                "{what}\n{err}"
+            );
+            assert_eq!(
+                lines_after(err, SUMMARY)[0],
+                "1 skipped, 0 unresolved, 1 warning",
+                "{what}"
+            );
+        }
+    }
+}

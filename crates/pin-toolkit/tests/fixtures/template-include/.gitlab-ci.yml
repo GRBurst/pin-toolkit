@@ -1,0 +1,4 @@
+include:
+  - template: Security/SAST.gitlab-ci.yml
+app:
+  image: $REG/x

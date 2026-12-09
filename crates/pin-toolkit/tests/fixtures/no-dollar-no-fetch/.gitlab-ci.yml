@@ -1,0 +1,5 @@
+include:
+  - project: teama/ci-lib
+    file: build.yml
+app:
+  image: registry.example.com/teama/app:1.0

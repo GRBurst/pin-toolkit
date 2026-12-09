@@ -1,0 +1,6 @@
+include:
+  - remote: https://example.com/ci/remote.yml
+variables:
+  REG: registry.example.com/teama
+app:
+  image: $REG/app:1.0
