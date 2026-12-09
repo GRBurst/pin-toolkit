@@ -2,7 +2,7 @@
 //! external includes the plugin wants are admitted, read and added to the
 //! pass's files as [`Followed`] files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use tokio::sync::Semaphore;
 
@@ -15,6 +15,12 @@ use crate::run::remote::file_key;
 /// Files API requests per pass (VD45, D504); rounds and `externals` parses
 /// stay within `1 + MAX_REQUESTS` (D506).
 const MAX_REQUESTS: usize = 150;
+
+/// Wants decided per followed file (D546): GitLab expands at most 150
+/// includes per pipeline (the model's `MAX_INCLUDES`), so a followed
+/// file's later wants are only counted as not read at the limit. Run files
+/// are the project's own, metered with its model.
+const MAX_WANTS_PER_FILE: usize = MAX_REQUESTS + 1;
 
 /// The pass's files plus every followed file the rounds read: round 0
 /// walks the run files, each later round only the files the previous one
@@ -30,8 +36,10 @@ pub(super) async fn phase<'a, P: Plugin>(
 ) -> Followed<'a> {
     let mut f = Followed::new(files);
     let (mut decided, mut fresh) = (BTreeSet::new(), None::<Vec<_>>);
-    // The reads given a request slot, and the labels at the limit (D504).
-    let (mut keys, mut limited, mut parses) = (BTreeSet::new(), Vec::new(), 0);
+    // The reads given a request slot, the includes not read at the limit
+    // (a count, D546), whether a request found no slot, and the parses.
+    let (mut keys, mut limited, mut full, mut parses) =
+        (BTreeSet::new(), Limited::default(), false, 0);
     if !env.follow {
         return f;
     }
@@ -42,18 +50,35 @@ pub(super) async fn phase<'a, P: Plugin>(
             break;
         }
         let scope = fresh.as_deref().map_or(Scope::Run, Scope::Followed);
-        let wants = p.externals(&f, env, scope).into_iter().inspect(|_| {
+        let mut wants = p.externals(&f, env, scope);
+        wants.sort_by(|a, b| (a.pos, &a.label).cmp(&(b.pos, &b.label)));
+        let (mut open, mut dropped, mut per_file) =
+            (Vec::new(), Limited::default(), HashMap::new());
+        let mut over = Vec::new();
+        for w in wants {
+            let n = per_file.entry(w.pos.0).or_insert(0usize);
+            *n += 1;
+            if w.in_followed_file && *n > MAX_WANTS_PER_FILE {
+                over.push((w.label, w.alternatives));
+                continue;
+            }
             #[cfg(test)]
             super::steps::tick();
-        });
-        let mut open: Vec<_> =
-            (wants.filter(|w| decided.insert((w.label.clone(), w.alternatives.clone())))).collect();
-        open.sort_by(|a, b| (a.pos, &a.label).cmp(&(b.pos, &b.label)));
-        if !limited.is_empty() {
-            // The last round's files, walked once more: every want recorded.
+            if decided.insert((w.label.clone(), w.alternatives.clone())) {
+                open.push(w);
+            }
+        }
+        // A followed file's wants past the cap: counted once each, unless
+        // decided.
+        for key in over.into_iter().filter(|k| !decided.contains(k)) {
+            dropped.note(&key.0);
+        }
+        if full {
+            // The last round's files, walked once more: every want counted.
             for w in &open {
                 at_limit(&mut f, &mut limited, w, 0);
             }
+            limited.absorb(dropped);
             break;
         }
         let mut next = Vec::new();
@@ -72,7 +97,10 @@ pub(super) async fn phase<'a, P: Plugin>(
                         keys.insert(file_key(&a));
                         batch.push((w, a))
                     }
-                    Ok(_) => at_limit(&mut f, &mut limited, &w, stage),
+                    Ok(_) => {
+                        full = true;
+                        at_limit(&mut f, &mut limited, &w, stage)
+                    }
                     Err(why) => not_read(ctx, &mut f, &w.label, e, why),
                 }
             }
@@ -99,28 +127,53 @@ pub(super) async fn phase<'a, P: Plugin>(
                 }
             }
         }
+        limited.absorb(dropped);
         if next.is_empty() {
             break;
         }
         fresh = Some(next);
     }
-    if let Some(first) = limited.first() {
-        ctx.warn_follow(limit_summary(limited.len(), first));
+    if let Some(first) = &limited.first {
+        ctx.warn_follow(limit_summary(limited.count, first));
     }
     ctx.flush_follow_overflow();
     f
 }
 
-/// Records alternative `stage` of `w` as not read at the include limit
-/// (D504); the one summary warning names the first such label.
-fn at_limit(f: &mut Followed<'_>, limited: &mut Vec<String>, w: &Want, stage: usize) {
+/// The includes not read at the limit (D504, D546): a count and the first
+/// label (the summary warning names it), nothing per include.
+#[derive(Default)]
+struct Limited {
+    count: usize,
+    first: Option<String>,
+}
+
+impl Limited {
+    fn note(&mut self, label: &str) {
+        self.count += 1;
+        self.first.get_or_insert_with(|| label.to_string());
+    }
+
+    /// Adds `later`'s count; its first label only if this has none.
+    fn absorb(&mut self, later: Limited) {
+        self.count += later.count;
+        if self.first.is_none() {
+            self.first = later.first;
+        }
+    }
+}
+
+/// Counts alternative `stage` of `w` as not read at the include limit
+/// (D504). Only a later alternative is recorded (D546): the earlier one's
+/// record would otherwise give the plugin its tail; an include with no
+/// record reads `could not be read (LIMIT)` (D513).
+fn at_limit(f: &mut Followed<'_>, limited: &mut Limited, w: &Want, stage: usize) {
     if let Some(e) = w.alternatives.get(stage) {
-        f.insert(
-            e.clone(),
-            &w.label,
-            Err(format!("could not be read ({LIMIT})")),
-        );
-        limited.push(w.label.clone());
+        if stage > 0 {
+            let why = Err(format!("could not be read ({LIMIT})"));
+            f.insert(e.clone(), &w.label, why);
+        }
+        limited.note(&w.label);
     }
 }
 
@@ -527,7 +580,8 @@ mod tests {
         let f = run(&fake, &ctx, &env(), &files).await;
         assert_eq!(requested(&server).await.len(), 150);
         assert_eq!(rec(&f, &ext("f149.yml")), Some(Ok("a: 1\n".into())));
-        assert_eq!(rec(&f, &ext("f150.yml")), Some(Err(LIMITED.into())));
+        // D546: counted, not recorded (the plugin says LIMIT, D513).
+        assert_eq!(rec(&f, &ext("f150.yml")), None);
         assert_eq!(warnings(&diag), [limit_summary(1, &label("f150.yml"))]);
     }
 
@@ -549,7 +603,7 @@ mod tests {
             got.sort();
             outcomes.push((records(&f), warnings(&diag), got));
         }
-        assert_eq!(outcomes[0].0.len(), 151);
+        assert_eq!(outcomes[0].0.len(), 150);
         assert_eq!(outcomes[0], outcomes[1]);
     }
 
@@ -569,9 +623,34 @@ mod tests {
         let (ctx, files) = (ctx(&server, &diag), files());
         let f = run(&fake, &ctx, &env(), &files).await;
         assert_eq!(requested(&server).await.len(), 150);
-        assert_eq!(f.count(), 10_001, "every want is recorded");
+        assert_eq!(f.count(), 150, "only a count past the limit (D546)");
         let first = label("n00149.yml");
-        assert_eq!(rec(&f, &ext("n00149.yml")), Some(Err(LIMITED.into())));
+        assert_eq!(warnings(&diag), [limit_summary(9_851, &first)]);
+    }
+
+    /// T29c (checkpoint M1, D546): past the limit the phase keeps a count
+    /// and the first label, not a record per want, and decides at most 151
+    /// wants per file: 10 000 nested includes cost 1 + 151 want steps and
+    /// 150 records; the summary still counts the 9 851 includes not read.
+    #[tokio::test]
+    async fn phase_limit_state_bounded() {
+        let nested: String = (0..10_000)
+            .map(|i| format!("include: n{i:05}.yml\n"))
+            .collect();
+        let server = serve(move |f| match f {
+            "x.yml" => ok(nested.clone()),
+            _ => ok("a: 1\n"),
+        })
+        .await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let (ctx, files) = (ctx(&server, &diag), files());
+        steps::budget(1 + 151);
+        let f = run(&fake, &ctx, &env(), &files).await;
+        steps::budget(usize::MAX);
+        assert_eq!(f.count(), 150, "x.yml and the 149 read");
+        assert_eq!(rec(&f, &ext("n00149.yml")), None);
+        let first = label("n00149.yml");
         assert_eq!(warnings(&diag), [limit_summary(9_851, &first)]);
     }
 
@@ -593,8 +672,31 @@ mod tests {
         let f = run(&fake, &ctx, &env(), &files).await;
         assert_eq!(requested(&server).await.len(), 150);
         assert_eq!(rec(&f, &head), Some(Ok("a: 1\n".into())));
-        assert_eq!(rec(&f, &ext("f150.yml")), Some(Err(LIMITED.into())));
+        assert_eq!(rec(&f, &ext("f150.yml")), None);
         assert_eq!(warnings(&diag), [limit_summary(1, &label("f150.yml"))]);
+    }
+
+    /// D546: a later alternative at the limit keeps its record, so the
+    /// plugin's last tail is the limit, not the earlier alternative's 404.
+    #[tokio::test]
+    async fn phase_limit_later_alternative_recorded() {
+        let server = serve(|f| match f {
+            "gone.yml" => ResponseTemplate::new(404),
+            _ => ok("a: 1\n"),
+        })
+        .await;
+        let diag = Arc::default();
+        let alts = vec![ext("gone.yml"), ext("next.yml")];
+        let mut wants = vec![want_of("project:a/b:w", alts, 0)];
+        wants.extend((0..150).map(|i| want(&format!("f{i:03}.yml"), i + 1)));
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let (ctx, files) = (ctx(&server, &diag), files());
+        let f = run(&fake, &ctx, &env(), &files).await;
+        assert_eq!(requested(&server).await.len(), 150);
+        assert_eq!(rec(&f, &ext("next.yml")), Some(Err(LIMITED.into())));
+        assert_eq!(rec(&f, &ext("f149.yml")), None);
+        let ws = warnings(&diag);
+        assert_eq!(ws.last(), Some(&limit_summary(2, &label("f149.yml"))));
     }
 
     /// D506, review M4: a 150-deep chain; each followed file is walked
@@ -650,7 +752,7 @@ mod tests {
         let f = run(&fake, &ctx, &env(), &files).await;
         assert_eq!(served.load(Ordering::SeqCst), 150);
         assert!(fake.scopes.lock().unwrap().len() <= 151, "rounds");
-        assert_eq!(rec(&f, &ext("c150.yml")), Some(Err(LIMITED.into())));
+        assert_eq!(rec(&f, &ext("c150.yml")), None);
         assert_eq!(warnings(&diag), [limit_summary(1, &label("c150.yml"))]);
     }
 
