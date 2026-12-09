@@ -275,7 +275,7 @@ pub(super) mod support {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fake::FakeModel;
+    use super::super::fake::{FakeModel, FakeTarget};
     use super::support::*;
     use super::*;
     use crate::files::MemFiles;
@@ -575,5 +575,94 @@ mod tests {
             assert_eq!(shown(&p.uses[0], &files, looked_up), Shown::Text);
         }
         assert_eq!(super::written(&at, &files), Some("evil.example.com/x:1"));
+    }
+
+    /// [`exfil`]'s files plus `IMG` (followed) read by two jobs, and a
+    /// literal of run text.
+    const MIXED: &str = "a:\n  image: a.example.com/x:1\nb:\n  image: $IMG\nc:\n  image: $IMG\n";
+
+    fn mixed(files: &dyn ProjectFiles, ext: FileId) -> Project<FakeTarget> {
+        let mut m = super::super::fake::Model::over(files);
+        let at = m.site("ci.yml", "a.example.com/x:1");
+        m.use_ok("image", at.clone(), "a", vec![m.lit(&at)]);
+        let def_at = site_in(files, ext, "evil.example.com/y:2");
+        let lit = m.lit(&def_at);
+        let img = m.def("IMG", def_at, "global");
+        for (n, job) in ["b", "c"].into_iter().enumerate() {
+            let at = m.site_nth("ci.yml", "$IMG", n);
+            m.use_ok(
+                "image",
+                at,
+                job,
+                vec![super::super::fake::var(img, vec![lit.clone()])],
+            );
+        }
+        m.build()
+    }
+
+    const SHARED: &str =
+        "variables:\n  IMG: reg.example.com/app:1\nj:\n  image: $IMG\nk:\n  image: $IMG\n";
+
+    fn shared(files: &dyn ProjectFiles, _: FileId) -> Project<FakeTarget> {
+        let mut m = super::super::fake::Model::over(files);
+        let def_at = m.site("ci.yml", "reg.example.com/app:1");
+        let lit = m.lit(&def_at);
+        let img = m.def("IMG", def_at, "global");
+        for (n, job) in ["j", "k"].into_iter().enumerate() {
+            let at = m.site_nth("ci.yml", "$IMG", n);
+            m.use_ok(
+                "image",
+                at,
+                job,
+                vec![super::super::fake::var(img, vec![lit.clone()])],
+            );
+        }
+        m.build()
+    }
+
+    type Build = fn(&dyn ProjectFiles, FileId) -> Project<FakeTarget>;
+
+    /// VD63, S4 (property over fake projects and policies): the whole pass
+    /// parses each use once, and every request goes to the host of the
+    /// location of that one parse (the composed text's).
+    #[tokio::test]
+    async fn request_host_is_location_host() {
+        use super::super::fake::{location_of, sel};
+        use super::super::{PassIn, over};
+        use crate::plugin::ProjectEnv;
+        use std::sync::atomic::Ordering::SeqCst;
+        use tokio::sync::Semaphore;
+        let cases: [(&str, Build); 3] = [(EXFIL, exfil), (MIXED, mixed), (SHARED, shared)];
+        let policies: [(&[&str], bool); 3] =
+            [(&[], false), (&["evil.example.com"], false), (&[], true)];
+        let mut requests = 0;
+        for (run, build) in cases {
+            for (trusted, send) in policies {
+                let base = MemFiles::new().run("ci.yml", run);
+                let (files, ext) = with_followed(&base, VARS);
+                let project = build(&files, ext);
+                let fake = FakeModel::new(vec![project.clone()]);
+                let (env, sel) = (ProjectEnv::default(), sel());
+                let i = PassIn {
+                    files: &base,
+                    env: &env,
+                    sel: &sel,
+                    concurrency: 4,
+                };
+                let phase = async |_: &Semaphore| with_followed(&base, VARS).0;
+                over(&fake, &ctx(trusted, &[], send), i, phase)
+                    .await
+                    .expect("a pass");
+                let ok = project.uses.iter().filter(|u| u.value.is_ok()).count();
+                let case = format!("{run:?} {trusted:?} {send}");
+                assert_eq!(fake.calls.parse_use.load(SeqCst), ok, "{case}");
+                for (index, _, loc) in fake.asked.lock().unwrap().iter() {
+                    let c = project.uses[*index].value.as_ref().expect("a composed use");
+                    assert_eq!(loc.host, location_of(&c.text()).host, "{case}");
+                    requests += 1;
+                }
+            }
+        }
+        assert!(requests >= 6, "the property holds no request: {requests}");
     }
 }
