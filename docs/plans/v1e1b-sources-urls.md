@@ -275,7 +275,7 @@ and targets.
   in a followed file F: host = F's `external` host, or the URL host of the **trusted-slot** entry for that address's
   project; never a repository-slot entry's host; expectations derived from the fixture's config, not literals). Planted: `route` ignores `api_sources` → `sources_default_variants_no_files_api` red.
   files: crates/pin-toolkit/tests/sources_api.rs · verify: `cargo test -p pin-toolkit --test sources_api` (the whole file; T18b: `TT sources_ && TT each_switch` missed `every_followed_address_to_its_file_host`) && OPT0 · check: `grep -q 'fn each_switch_adds_only_its_reads' crates/pin-toolkit/tests/sources_api.rs` · depends: T16
-- [ ] V1e1b.T18: CHECKPOINT REVIEW (fresh read-only subagent, `review` card, not Opus): diff `BA..HEAD`, plan §C–§F, §E.
+- [x] V1e1b.T18: CHECKPOINT REVIEW (fresh read-only subagent, `review` card, not Opus): diff `BA..HEAD`, plan §C–§F, §E.
   Output `$RD/checkpoint-1.md`; fixes `T18a…` (RED first, spot check each), decisions from the overflow block (§L L7).
   files: — · verify: review file exists, verdict line · check: — · depends: T17
 - [x] V1e1b.T18a: Checkpoint M1 (T17's row-73 property was vacuous for S47 (a)'s repository variant). Variant
@@ -292,7 +292,7 @@ and targets.
   (`GitlabHosts::of`), one source of truth; `build_local_path_kept_unread` checks the kept `Source::Local` through
   `entry`. L4: the stale doc of `route_without_sources_is_admit` ("for T1's stub"). No behaviour change.
   files: crates/pin-core/src/follow.rs, crates/pin-toolkit/src/{gate.rs,project_env.rs}, docs/plans/v1e1b-sources-urls.md · verify: TC follow && TT project_env && TT gate && OPT0 · check: `! grep -q 'pub fn url_hosts' crates/pin-core/src/follow.rs` · depends: T18a
-- [ ] V1e1b.T19: SECURITY REVIEW (∥ T18; Opus, `model: "anthropic/claude-opus-5-5"`, read-only). Scope: §G.2 S1–S12, the
+- [x] V1e1b.T19: SECURITY REVIEW (∥ T18; Opus, `model: "anthropic/claude-opus-5-5"`, read-only). Scope: §G.2 S1–S12, the
   route order, the repo/trusted slot rule, `same_source`, credentials per host (D547), redirects, the gate's hosts, every
   new text (VD62, VD74), step 7 aliases. Output `$RD/security-review-1.md`; fixes `T19a…` (RED first, spot check each).
   files: — · verify: review file exists, verdict line · check: — · depends: T17
