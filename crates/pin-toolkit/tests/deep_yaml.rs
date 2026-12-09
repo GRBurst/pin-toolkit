@@ -77,6 +77,75 @@ fn deep_followed_file_is_not_read() {
     );
 }
 
+/// `n` hidden anchors, each nesting the one before (`.a<k>: &a<k> [*a<k-1>]`, or
+/// `{x: *a<k-1>}` as a map): through aliases `a<k>` is `k + 1` levels deep,
+/// written two deep. `job` uses the last in `script` and `variables`.
+fn nested_aliases(n: usize, map: bool, leaf: &str) -> String {
+    let wrap = |inner: &str| match map {
+        true => format!("{{x: {inner}}}"),
+        false => format!("[{inner}]"),
+    };
+    let mut text = format!(".a0: &a0 {}\n", wrap(leaf));
+    for k in 1..n {
+        text += &format!(".a{k}: &a{k} {}\n", wrap(&format!("*a{}", k - 1)));
+    }
+    let job = "job:\n  image: registry.example.com/teama/app:$TAG\n";
+    let last = n - 1;
+    text + job + &format!("  script: *a{last}\n  variables: {{V: *a{last}}}\n")
+}
+
+/// V1e1a.T29k (D549): 3000 nested aliases build a value 3000 levels deep; the
+/// first alias past 256 levels (`.a255`, line 256: the root, its own
+/// collection and `a254`'s 255) makes the run file a parse error.
+#[test]
+fn alias_nesting_run_file_is_a_parse_error() {
+    for map in [false, true] {
+        let run = small_stack(
+            "alias-deep-run",
+            nested_aliases(3000, map, "x"),
+            String::new(),
+        );
+        assert_eq!(run.out.code, 2, "map {map}: {}", run.out.stderr);
+        let error = "pin-toolkit: .gitlab-ci.yml:256: invalid YAML: nesting deeper than 256 levels (through aliases)\n";
+        assert!(
+            run.out.stderr.contains(error),
+            "map {map}: {}",
+            run.out.stderr
+        );
+    }
+    // At the cap: `job.variables.V` is 3 + 253 levels deep, and walked.
+    let at_cap = small_stack(
+        "alias-deep-cap",
+        nested_aliases(253, false, "x"),
+        String::new(),
+    );
+    assert_eq!(at_cap.out.code, 0, "{}", at_cap.out.stderr);
+}
+
+/// V1e1a.T29k (D549): such a followed file is not read, by line. At 300
+/// anchors it stays under the node cap (3000 are `too large` first).
+#[test]
+fn alias_nesting_followed_file_is_not_read() {
+    for map in [false, true] {
+        let deep = nested_aliases(300, map, MARKER);
+        let run = small_stack("alias-deep-followed", INCLUDE.into(), deep);
+        assert_eq!(run.files_api.len(), 1, "{:?}", run.files_api);
+        let warning = "pin-toolkit: warning: include teama/ci-lib:deep.yml could not be read (invalid YAML at line 256)";
+        assert!(
+            run.out.stderr.contains(warning),
+            "map {map}: {}",
+            run.out.stderr
+        );
+    }
+    let capped = nested_aliases(253, true, MARKER);
+    let at_cap = small_stack("alias-deep-followed-cap", INCLUDE.into(), capped);
+    assert!(
+        !at_cap.out.stderr.contains("warning:"),
+        "{}",
+        at_cap.out.stderr
+    );
+}
+
 /// `n` anchors, each merging the one before: a chain of `n` alias hops at
 /// nesting depth 2; `variables` merges the last.
 fn chain(n: usize) -> String {

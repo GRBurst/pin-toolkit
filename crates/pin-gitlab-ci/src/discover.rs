@@ -276,6 +276,18 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
             mask_templates: false,
         },
     )?;
+    // D549: a value nested past the cap through aliases is a parse error too;
+    // only a file with an alias is built to check it.
+    if nodes.iter().any(|n| matches!(n, Node::Alias { .. })) {
+        let docs = yaml::tree(text).ok();
+        if let Some(line) = docs.and_then(|d| crate::pipeline::value::too_deep(text, &d)) {
+            let msg = crate::pipeline::value::too_deep_msg();
+            return Err(ScanError {
+                line: Some(line),
+                msg,
+            });
+        }
+    }
     let lines = LineIndex::new(text);
     // T43 M2: which line ends lie inside a token, in one pass.
     let inside = lines.ends_inside(nodes.iter().filter_map(|n| match n {

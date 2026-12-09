@@ -123,8 +123,19 @@ impl Map {
     }
 }
 
+/// D549: a value built through aliases nests at most as deep as written text
+/// may (D545), so every recursive walk of a [`Value`] is bounded by it.
+pub(crate) const MAX_DEPTH: usize = pin_core::yaml::MAX_DEPTH;
+
+/// The parse error of a value nested past [`MAX_DEPTH`] through aliases
+/// (D549); value-free, like D545's.
+pub(crate) fn too_deep_msg() -> String {
+    format!("invalid YAML: nesting deeper than {MAX_DEPTH} levels (through aliases)")
+}
+
 /// The merged value of `docs[index]` of a file (`None` without a root);
-/// `label` names a followed file in reasons (D550).
+/// `label` names a followed file in reasons (D550). An alias whose value
+/// would nest past [`MAX_DEPTH`] is `Opaque` (D549).
 pub(crate) fn file_value(
     file: FileId,
     label: &str,
@@ -132,7 +143,22 @@ pub(crate) fn file_value(
     docs: &[Doc],
     index: usize,
 ) -> Option<Value> {
-    let doc = docs.get(index)?;
+    file_value_checked(file, label, text, docs, index).unwrap_or_else(|(v, _)| v)
+}
+
+/// [`file_value`], or `Err` with the 1-based line of the first alias whose
+/// value would nest past [`MAX_DEPTH`] (D549), and the capped value.
+#[allow(clippy::type_complexity)]
+pub(crate) fn file_value_checked(
+    file: FileId,
+    label: &str,
+    text: &str,
+    docs: &[Doc],
+    index: usize,
+) -> Result<Option<Value>, (Option<Value>, usize)> {
+    let Some(doc) = docs.get(index) else {
+        return Ok(None);
+    };
     let label = label_of(file, label);
     let mut cx = Ctx {
         file,
@@ -143,8 +169,42 @@ pub(crate) fn file_value(
         inside: ends_inside(text, docs),
         memo: HashMap::new(),
         busy: Vec::new(),
+        depth: 0,
+        too_deep: None,
+        check: false,
     };
-    doc.root.as_ref().map(|t| cx.value(t))
+    let v = doc.root.as_ref().map(|t| {
+        let (v, height) = cx.value(t);
+        debug_assert!(height <= MAX_DEPTH, "D549: {height} levels");
+        v
+    });
+    match cx.too_deep {
+        Some(line) => Err((v, line)),
+        None => Ok(v),
+    }
+}
+
+/// The 1-based line of the first alias, in any document, whose value would
+/// nest past [`MAX_DEPTH`] (D549). Only heights are computed (`Ctx::check`):
+/// linear in the text, nothing built, nothing spent.
+pub(crate) fn too_deep(text: &str, docs: &[Doc]) -> Option<usize> {
+    docs.iter().find_map(|doc| {
+        let mut cx = Ctx {
+            file: FileId(0),
+            label: None,
+            lines: None,
+            text,
+            doc,
+            inside: Vec::new(),
+            memo: HashMap::new(),
+            busy: Vec::new(),
+            depth: 0,
+            too_deep: None,
+            check: true,
+        };
+        doc.root.as_ref().map(|t| cx.value(t));
+        cx.too_deep
+    })
 }
 
 /// The one YAML → `Map` test helper (L8).
@@ -283,8 +343,19 @@ struct Ctx<'a> {
     doc: &'a Doc,
     /// Per line: its end lies inside a multi-line token.
     inside: Vec<bool>,
-    memo: HashMap<usize, Value>,
+    /// Each anchor's value and its height (D549).
+    memo: HashMap<usize, (Value, usize)>,
     busy: Vec<usize>,
+    /// Open collections above the node being built, counted from the root
+    /// of this build: the document's, or the anchor's node in `anchor`.
+    depth: usize,
+    /// D549: the 1-based line of the first alias whose value would nest
+    /// past [`MAX_DEPTH`] there.
+    too_deep: Option<usize>,
+    /// D549: heights only. Collections stay empty and leaves are `Opaque`;
+    /// a merge is still told from its value's kind, so every height, and
+    /// `too_deep`, is the full build's.
+    check: bool,
 }
 
 impl Ctx<'_> {
@@ -292,9 +363,16 @@ impl Ctx<'_> {
         !self.inside.get(line).copied().unwrap_or(false)
     }
 
-    fn value(&mut self, t: &Tree) -> Value {
-        budget::spend(budget::node_units());
-        match t {
+    /// The value of `t` and its height: the collections on its longest path
+    /// (0 for a scalar). An alias that would put its value deeper than
+    /// [`MAX_DEPTH`] is `Opaque` and noted in `too_deep` (D549), so no value
+    /// is higher than that.
+    fn value(&mut self, t: &Tree) -> (Value, usize) {
+        if !self.check {
+            budget::spend(budget::node_units());
+        }
+        let v = match t {
+            Tree::Scalar(_) | Tree::Tagged { .. } if self.check => Value::Opaque,
             Tree::Scalar(s) => {
                 let comment_ok = self.comment_ok(s.line);
                 let mut v = scalar(self.file, self.label.as_ref(), self.text, s, comment_ok);
@@ -305,22 +383,54 @@ impl Ctx<'_> {
                 Value::Scalar(v)
             }
             Tree::Map { entries, .. } => {
-                let mut m = Map::default();
+                self.depth += 1;
+                let (mut m, mut below) = (Map::default(), 0);
                 for e in entries {
-                    let v = self.value(&e.value);
-                    if e.is_merge() && merge_into(&mut m, &v) {
+                    let (v, h) = self.value(&e.value);
+                    // A merged map's entries are one level below it, a merged
+                    // sequence's two (an upper bound: a later key may replace one).
+                    let merged = e.is_merge()
+                        && match self.check {
+                            true => matches!(v, Value::Map(_) | Value::Seq(_)),
+                            false => merge_into(&mut m, &v),
+                        };
+                    if merged {
+                        let lift = if matches!(v, Value::Seq(_)) { 2 } else { 1 };
+                        below = below.max(h.saturating_sub(lift));
                         continue;
                     }
-                    if let Some(k) = &e.key.text {
+                    if let Some(k) = e.key.text.as_ref().filter(|_| !self.check) {
                         m.insert(k.clone(), v);
                     }
+                    if e.key.text.is_some() {
+                        below = below.max(h);
+                    }
                 }
-                Value::Map(Rc::new(m))
+                self.depth -= 1;
+                return (Value::Map(Rc::new(m)), below + 1);
             }
             Tree::Seq { items, .. } => {
-                Value::Seq(Rc::new(items.iter().map(|t| self.value(t)).collect()))
+                self.depth += 1;
+                let (mut out, mut below) = (Vec::with_capacity(items.len()), 0);
+                for t in items {
+                    let (v, h) = self.value(t);
+                    if !self.check {
+                        out.push(v);
+                    }
+                    below = below.max(h);
+                }
+                self.depth -= 1;
+                return (Value::Seq(Rc::new(out)), below + 1);
             }
-            Tree::Alias { anchor, .. } => self.anchor(*anchor),
+            Tree::Alias { anchor, span } => {
+                let (v, h) = self.anchor(*anchor);
+                if self.depth + h <= MAX_DEPTH {
+                    return (v, h);
+                }
+                let line = self.text[..span.start].matches('\n').count() + 1;
+                self.too_deep.get_or_insert(line);
+                Value::Opaque
+            }
             Tree::Tagged {
                 tag, args, span, ..
             } if tag == "!reference" => {
@@ -353,12 +463,14 @@ impl Ctx<'_> {
                 }
             }
             Tree::Tagged { .. } => Value::Opaque,
-        }
+        };
+        (v, 0)
     }
 
-    /// The value of the node carrying `anchor`, built once; an alias that is
-    /// still being built is `Opaque`.
-    fn anchor(&mut self, anchor: usize) -> Value {
+    /// The value of the node carrying `anchor` and its height, built once
+    /// from depth 0 (the height does not depend on where the alias is); an
+    /// alias that is still being built is `Opaque`.
+    fn anchor(&mut self, anchor: usize) -> (Value, usize) {
         if let Some(v) = self.memo.get(&anchor) {
             return v.clone();
         }
@@ -366,12 +478,14 @@ impl Ctx<'_> {
         match doc.anchored(anchor) {
             Some(target) if !self.busy.contains(&anchor) => {
                 self.busy.push(anchor);
+                let depth = std::mem::take(&mut self.depth);
                 let v = self.value(target);
+                self.depth = depth;
                 self.busy.pop();
                 self.memo.insert(anchor, v.clone());
                 v
             }
-            _ => Value::Opaque,
+            _ => (Value::Opaque, 0),
         }
     }
 }
@@ -749,6 +863,73 @@ mod tests {
                 m.get(k)
             );
         }
+    }
+
+    /// `n` hidden anchors, each nesting the one before (`a<k>` is `k + 1`
+    /// levels deep), and `j.v.V: *a<n-1>` on line `n + 2`.
+    fn nested(n: usize) -> String {
+        let mut text = ".a0: &a0 [x]\n".to_string();
+        text += &(1..n)
+            .map(|k| format!(".a{k}: &a{k} [*a{}]\n", k - 1))
+            .collect::<String>();
+        text + &format!("j:\n  v: {{V: *a{}}}\n", n - 1)
+    }
+
+    /// The collections on the longest path of `v`.
+    fn height(v: &Value) -> usize {
+        match v {
+            Value::Map(m) => 1 + m.iter().map(|(_, w)| height(w)).max().unwrap_or(0),
+            Value::Seq(xs) => 1 + xs.iter().map(height).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// V1e1a.T29k (D549): through aliases a value nests at most `MAX_DEPTH`
+    /// levels. `j.v.V` is 3 + 253 levels at the cap; one more and its alias
+    /// is `Opaque` and named by line, so no walker sees a deeper value.
+    #[test]
+    fn alias_nesting_capped() {
+        let at_cap = nested(253);
+        let docs = pin_core::yaml::tree(&at_cap).unwrap();
+        assert_eq!(too_deep(&at_cap, &docs), None);
+        assert_eq!(height(&Value::Map(Rc::new(parse_map(&at_cap)))), MAX_DEPTH);
+        let over = nested(254);
+        let docs = pin_core::yaml::tree(&over).unwrap();
+        assert_eq!(too_deep(&over, &docs), Some(256));
+        // The full build notes the same line as the heights-only check.
+        let built = file_value_checked(FileId(0), "", &over, &docs, 0);
+        assert_eq!(built.err().map(|(_, line)| line), Some(256));
+        let m = parse_map(&over);
+        assert!(matches!(m.get("j"), Some(Value::Map(j)) if matches!(
+            j.get("v"), Some(Value::Map(v)) if matches!(v.get("V"), Some(Value::Opaque)))));
+        // 3000 links on a 2 MiB stack: `.a255` (line 256) is the first past it.
+        let t = std::thread::Builder::new().stack_size(2 << 20);
+        let (line, h) = t
+            .spawn(|| {
+                let text = nested(3000);
+                let docs = pin_core::yaml::tree(&text).unwrap();
+                let h = height(&Value::Map(Rc::new(parse_map(&text))));
+                (too_deep(&text, &docs), h)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!((line, h), (Some(256), MAX_DEPTH));
+    }
+
+    /// D549: a merge key's entries join its map, so a merge chain longer
+    /// than the cap stays shallow (T29e's `alias_chain_run_file` is read).
+    #[test]
+    fn merge_chain_not_too_deep() {
+        let mut text = ".m0: &m0 {K0: x}\n".to_string();
+        for k in 1..400 {
+            text += &format!(".m{k}: &m{k} {{<<: *m{}, K{k}: x}}\n", k - 1);
+        }
+        text += "j: {v: {<<: *m399}}\n";
+        let docs = pin_core::yaml::tree(&text).unwrap();
+        assert_eq!(too_deep(&text, &docs), None);
+        let m = parse_map(&text);
+        assert_eq!(height(m.get("j").unwrap()), 2);
     }
 
     #[test]

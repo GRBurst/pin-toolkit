@@ -141,16 +141,20 @@ impl Plugin for GitlabCi {
     }
 
     /// A fetched include is usable (D460, D510): at most 1 MiB and 100 000
-    /// nodes after alias and merge-key expansion, and valid YAML. The tails
-    /// name no value (VD62).
+    /// nodes after alias and merge-key expansion, and valid YAML, also
+    /// through aliases (D549: checked last, on a file the node cap bounds).
+    /// The tails name no value (VD62).
     fn external_ok(&self, text: &str) -> Result<(), String> {
         if text.len() > budget::FOLLOWED_BYTES {
             return Err(TOO_LARGE.into());
         }
         let docs = pin_core::yaml::tree(text).map_err(|e| yaml_error(text, e.line))?;
-        match budget::expanded_nodes(&docs, budget::FOLLOWED_NODES) > budget::FOLLOWED_NODES {
-            true => Err(TOO_LARGE.into()),
-            false => Ok(()),
+        if budget::expanded_nodes(&docs, budget::FOLLOWED_NODES) > budget::FOLLOWED_NODES {
+            return Err(TOO_LARGE.into());
+        }
+        match pipeline::value::too_deep(text, &docs) {
+            Some(line) => Err(yaml_error(text, Some(line))),
+            None => Ok(()),
         }
     }
 

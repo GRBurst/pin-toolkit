@@ -27,3 +27,29 @@ fn external_ok_deep_nesting_is_error() {
     let aliased = format!("a: &a\n  {}x\nb: [*a, *a]\n", "- ".repeat(250));
     assert_eq!(small_stack(move || GitlabCi.external_ok(&aliased)), Ok(()));
 }
+
+/// `n` hidden anchors, each nesting the one before in a sequence or a map:
+/// `a<k>` is `k + 1` levels deep through aliases, written two deep.
+fn nested_aliases(n: usize, map: bool) -> String {
+    let wrap = |inner: &str| match map {
+        true => format!("{{x: {inner}}}"),
+        false => format!("[{inner}]"),
+    };
+    let mut text = format!(".a0: &a0 {}\n", wrap("glpat-secret"));
+    for k in 1..n {
+        text += &format!(".a{k}: &a{k} {}\n", wrap(&format!("*a{}", k - 1)));
+    }
+    text
+}
+
+/// V1e1a.T29k (D549): 300 nested aliases (90 000 nodes expanded, under the
+/// node cap) nest past 256 levels at `.a255` (line 256): refused by line.
+#[test]
+fn external_ok_alias_nesting_is_error() {
+    for map in [false, true] {
+        let err = small_stack(move || GitlabCi.external_ok(&nested_aliases(300, map)));
+        assert_eq!(err, Err("invalid YAML at line 256".into()), "map {map}");
+        let ok = small_stack(move || GitlabCi.external_ok(&nested_aliases(255, map)));
+        assert_eq!(ok, Ok(()), "map {map}");
+    }
+}
