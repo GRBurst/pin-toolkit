@@ -359,6 +359,10 @@ pub struct ProjectEnv {
     pub api_includes: bool,
     /// The hosts and project paths remote reads may go to (M-C, D456).
     pub remote_reads: RemoteReads,
+    /// `api-sources`: `sources` URL entries are read (D481, V1e-1b).
+    pub api_sources: bool,
+    /// The effective `[plugins.gitlab-ci.sources]` entries (D482).
+    pub sources: crate::follow::Sources,
 }
 
 impl Default for ProjectEnv {
@@ -374,6 +378,8 @@ impl Default for ProjectEnv {
             follow: true,
             api_includes: false,
             remote_reads: RemoteReads::default(),
+            api_sources: false,
+            sources: crate::follow::Sources::default(),
         }
     }
 }

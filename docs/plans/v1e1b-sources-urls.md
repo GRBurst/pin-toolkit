@@ -81,7 +81,7 @@ Acceptance:
   planning, none without; a miss joins T2's `files:`) and that `ProjectEnv { … }` without `..` occurs only in
   `pin-toolkit/src/project_env.rs` `build` (T1's file); record free disk. No production code.
   files: docs/plans/v1e1b-sources-urls.md · verify: GATE · check: `grep -q '^A.2 verified at BA (' docs/plans/v1e1b-sources-urls.md` · depends: —
-- [ ] V1e1b.T1: pin-core vocabulary and stubs (D471, D476, D482; §F.1, §F.2, §F.6). `follow.rs`: `Slot`, `Source`,
+- [x] V1e1b.T1: pin-core vocabulary and stubs (D471, D476, D482; §F.1, §F.2, §F.6). `follow.rs`: `Slot`, `Source`,
   `SourceEntry`, `Sources` (pub), `Via` (pub(crate)), `Admitted::external()` (pub(crate)), the §F.6 texts; `route` (pub(crate))
   as a typed wrong stub that returns `admit`'s outcome with `Via::Api` (behaviour unchanged); `Sources::entry` stub returning
   `None`; `insert`, `url_hosts`, `is_empty` as typed wrong stubs (no-op, empty, `true`) that T1b implements.

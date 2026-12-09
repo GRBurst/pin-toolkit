@@ -274,6 +274,19 @@ impl<'a> Followed<'a> {
         id
     }
 
+    /// Records the read of written key `key` through address `read_as`
+    /// (D476): `key` is the model's lookup, `read_as` the file's
+    /// `external`. T1's stub ignores `read_as`.
+    pub fn insert_as(
+        &mut self,
+        key: External,
+        _read_as: External,
+        label: &str,
+        text: Result<Arc<str>, String>,
+    ) -> FileId {
+        self.insert(key, label, text)
+    }
+
     /// How many followed files (read or not) were inserted.
     pub fn count(&self) -> usize {
         self.files.len()

@@ -3,6 +3,8 @@
 //! why a file is not read ([`NotRead`]) and the user-visible texts of the
 //! follow phase (§F.6 of the V1e-1a plan). Generic: no GitLab words.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::origin::FileId;
 use crate::plugin::ProjectEnv;
 use crate::policy::ProjectPath;
@@ -54,6 +56,67 @@ pub enum Scope<'a> {
     Followed(&'a [FileId]),
 }
 
+/// Which layers an entry came from (D472): `Repo` serves only wants of the
+/// repository's own files (VD59, row 73).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Repo,
+    Trusted,
+}
+
+/// What a `[plugins.gitlab-ci.sources]` entry names (V §5.3, D482).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A local path (global or trusted group layer): not read until V1e-2 (D480).
+    Local { path: String },
+    /// A URL: `project` on `host` (`host_key` form; VD44 checks the resolve set at read time).
+    GitLab { host: String, project: ProjectPath },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceEntry {
+    /// The key as written in the config: the notes print it (VD74, D475).
+    pub key: String,
+    /// `"global"`, `"group"` or `"repository"`, rendered `<layer> config`.
+    pub layer: &'static str,
+    pub source: Source,
+}
+
+/// Per project (parsed, ASCII-lowercased): `(repo, trusted)` (D472).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sources(
+    #[allow(dead_code)] // build-up: V1e1b.T1
+    BTreeMap<String, (Option<SourceEntry>, Option<SourceEntry>)>,
+);
+
+impl Sources {
+    /// The builder calls it nearest layer first; a slot keeps its first entry.
+    pub fn insert(&mut self, _slot: Slot, _project: &ProjectPath, _e: SourceEntry) {}
+
+    /// The entry for a want of `project`; `in_followed_file` sees only the
+    /// trusted slot (row 73).
+    pub fn entry(&self, _project: &str, _in_followed_file: bool) -> Option<&SourceEntry> {
+        None
+    }
+
+    /// The hosts of the URL entries in both slots (the gate's hosts, D481).
+    pub fn url_hosts(&self) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        true
+    }
+}
+
+/// Which source a read went through (D477).
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T1
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Via {
+    Api,
+    Url,
+}
+
 /// A read that passed `admit` (D443, D507): no public constructor; `host`
 /// in `host_key` form (D512).
 ///
@@ -88,6 +151,27 @@ pub enum Scope<'a> {
 /// let e = pin_core::follow::External::Refused(pin_core::follow::Refusal::NotFollowed);
 /// let _ = pin_core::follow::admit(&env, &e).map(|a| file(&a).len());
 /// ```
+/// `route_is_crate_private` (V1e-1b, D471):
+/// ```compile_fail,E0603
+/// let env = pin_core::plugin::ProjectEnv::default();
+/// let e = pin_core::follow::External::Refused(pin_core::follow::Refusal::NotFollowed);
+/// let _ = pin_core::follow::route(&env, &e, false);
+/// ```
+/// `sources_types_are_public` (V1e-1b, D482), the twin of `route_is_crate_private`:
+/// ```
+/// use pin_core::follow::{Slot, Source, SourceEntry, Sources};
+/// let p = pin_core::policy::ProjectPath::parse("teama/ci-lib").unwrap();
+/// let url = Source::GitLab { host: "gitlab.example.com".into(), project: p.clone() };
+/// let local = Source::Local { path: "/srv/ci-lib".into() };
+/// let mut sources = Sources::default();
+/// for (slot, source) in [(Slot::Repo, url), (Slot::Trusted, local)] {
+///     let layer = "global";
+///     sources.insert(slot, &p, SourceEntry { key: "teama/ci-lib".into(), layer, source });
+/// }
+/// let _ = (sources.entry("teama/ci-lib", false), sources.url_hosts(), sources.is_empty());
+/// let env = pin_core::plugin::ProjectEnv { api_sources: true, sources, ..Default::default() };
+/// let _ = env;
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Admitted {
     host: String,
@@ -111,6 +195,17 @@ impl Admitted {
 
     pub fn file(&self) -> &str {
         &self.file
+    }
+
+    /// The address read, as a followed file's `external` (D476).
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T1
+    pub(crate) fn external(&self) -> External {
+        External::Project {
+            host: self.host.clone(),
+            project: self.project.as_str().into(),
+            git_ref: self.git_ref.clone(),
+            file: self.file.clone(),
+        }
     }
 }
 
@@ -158,6 +253,25 @@ pub(crate) fn admit(env: &ProjectEnv, e: &External) -> Result<Admitted, NotRead>
         git_ref: git_ref.clone(),
         file: file.clone(),
     })
+}
+
+/// A want's route (D473): `used` is the entry a `Via::Url` read went
+/// through; `None` for `Api` and same-source reads.
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T1
+pub(crate) struct Routed {
+    pub note: Option<String>,
+    pub read: Result<(Admitted, Via), NotRead>,
+    pub used: Option<SourceEntry>,
+}
+
+/// The source order (D473); T1's stub: `admit` through the API.
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T1
+pub(crate) fn route(env: &ProjectEnv, e: &External, _in_followed_file: bool) -> Routed {
+    Routed {
+        note: None,
+        read: admit(env, e).map(|a| (a, Via::Api)),
+        used: None,
+    }
 }
 
 /// `key` (a `host_key` form) is the primary or in `gitlab_hosts` (D99,
@@ -237,6 +351,41 @@ pub fn catalog_version(v: &str) -> String {
     format!("{v} is a catalog version, not a ref")
 }
 
+// The `sources` texts (V1e-1b §F.6, D475): they name the entry's config
+// key and layer, never the want's spelling or the URL (VD74).
+
+pub const SOURCES_OFF: &str = "api-sources = false";
+pub const LOCAL_LATER: &str = "local paths are not read in this version";
+/// Row 91 / PD71's sources form for a 3xx: `… is not used (project moved)`.
+pub const PROJECT_MOVED: &str = "project moved";
+
+/// `sources entry <K> (<layer> config) is not used (<why>)` (D475, VD74).
+pub fn not_used(e: &SourceEntry, why: &str) -> String {
+    format!(
+        "sources entry {} ({} config) is not used ({why})",
+        e.key, e.layer
+    )
+}
+
+/// VD44: `sources entry <K> (<layer> config): host not enabled: <h>` (a
+/// `could not be read` tail).
+pub fn entry_host_unknown(e: &SourceEntry, h: &str) -> String {
+    format!(
+        "sources entry {} ({} config): host not enabled: {h}",
+        e.key, e.layer
+    )
+}
+
+/// Row 91 without `no local copy`: remote reads to `h` are not allowed.
+pub fn reads_not_allowed(h: &str) -> String {
+    format!("remote reads to {h} are not allowed")
+}
+
+/// Row 91 without `no local copy`: … not allowed for `p`.
+pub fn reads_not_allowed_for(h: &str, p: &ProjectPath) -> String {
+    format!("remote reads to {h} are not allowed for {}", p.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +425,60 @@ mod tests {
 
     fn on(host: &str, path: &str) -> External {
         project(host, path, Some("v1"), "ci/a.yml")
+    }
+
+    /// Without a `sources` entry `route` is `admit` through the API, for
+    /// T1's stub and for T4's `route` alike.
+    #[test]
+    fn route_without_sources_is_admit() {
+        let wants = [
+            on(PRIMARY, "acme/app"),
+            on("evil.example", "acme/app"),
+            External::Refused(Refusal::NotFollowed),
+        ];
+        for e in &wants {
+            for in_followed_file in [false, true] {
+                let r = route(&env(), e, in_followed_file);
+                assert_eq!(r.read, admit(&env(), e).map(|a| (a, Via::Api)));
+                assert!(r.read.iter().all(|(_, v)| *v != Via::Url));
+                assert_eq!((r.note, r.used), (None, None));
+            }
+        }
+    }
+
+    /// §F.6 (D475): the entry's key and layer, never the URL.
+    #[test]
+    fn sources_texts_as_in_f6() {
+        let p = ProjectPath::parse("teama/ci-lib").expect("path");
+        let e = SourceEntry {
+            key: "teamA/ci-lib".into(),
+            layer: "repository",
+            source: Source::GitLab {
+                host: "mirror.example".into(),
+                project: p.clone(),
+            },
+        };
+        assert_eq!(
+            not_used(&e, SOURCES_OFF),
+            "sources entry teamA/ci-lib (repository config) is not used (api-sources = false)"
+        );
+        assert_eq!(
+            entry_host_unknown(&e, "mirror.example"),
+            "sources entry teamA/ci-lib (repository config): host not enabled: mirror.example"
+        );
+        assert_eq!(reads_not_allowed("h"), "remote reads to h are not allowed");
+        assert_eq!(
+            reads_not_allowed_for("h", &p),
+            "remote reads to h are not allowed for teama/ci-lib"
+        );
+    }
+
+    /// D476: the address read, in the form a followed file keeps it.
+    #[test]
+    fn admitted_external_is_the_address_read() {
+        let a = admit(&env(), &on("GitLab.Example.com:443", "acme/app")).expect("admitted");
+        let want = project(PRIMARY, "acme/app", Some("v1"), "ci/a.yml");
+        assert_eq!(a.external(), want);
     }
 
     #[test]
