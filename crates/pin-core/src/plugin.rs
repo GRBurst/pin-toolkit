@@ -438,7 +438,8 @@ pub trait Plugin: PluginMeta {
     /// `could not be read` tail. `paths` is what the project's path budget
     /// has left (D567, [`crate::yaml::tree_within`]): a file takes its
     /// paths' bytes from it, usable or not (D571: a refused walk is paid
-    /// too, so refused files cost one budget of walking, not one each).
+    /// too, a walk cut by the budget takes all that is left, and an
+    /// invalid file takes at least its size).
     fn external_ok(&self, _text: &str, _paths: &mut usize) -> Result<(), String> {
         Ok(())
     }

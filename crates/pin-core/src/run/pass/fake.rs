@@ -346,7 +346,11 @@ impl Plugin for FakeModel {
         let mib = (text.split_once("!mib"))
             .and_then(|(_, n)| n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
         match (text.contains("!bad"), mib.map(|n: usize| n << 20)) {
-            (true, _) => Err("fake: the file does not parse".into()),
+            // D571: an invalid file takes at least its size.
+            (true, _) => {
+                *paths = paths.saturating_sub(text.len());
+                Err("fake: the file does not parse".into())
+            }
             // D571: a walk cut by the budget took all that was left.
             (false, Some(n)) if n > *paths => {
                 *paths = 0;

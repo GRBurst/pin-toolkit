@@ -195,7 +195,8 @@ fn round<P: Plugin>(
 /// key the phase read it under (D560, D568): GitLab reads a ref pin
 /// `@<sha>` as the file at the commit the old ref resolved to, the file
 /// already read. An update to another version is no alias: its file was
-/// not read (`updated`). Empty when nothing was followed (keys off: no
+/// not read (`updated`); nor is a re-pin of a ref that already was a
+/// commit (D570). Empty when nothing was followed (keys off: no
 /// walk).
 fn rekeyed<P: Plugin>(
     p: &P,
