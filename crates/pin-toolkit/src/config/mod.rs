@@ -1529,7 +1529,7 @@ impl RunConfig {
 /// error is fatal, texts as [`load_sources`] reports them.
 pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
     let source = global_source(p, cli)?;
-    let global = read_global(p, &source)?;
+    let global = global_layer(p, &source)?;
     let global_file = global.as_ref().map(|(_, shown)| shown.clone());
     let home = group::canonical_home(&p.env);
     let entries = (global.as_ref()).and_then(|(l, _)| l.trusted_groups.as_deref());
@@ -1769,16 +1769,20 @@ pub fn load_sources(p: &Process, root: &Path, cli: &Cli) -> Result<Loaded, Fatal
     load_project(p, &run, root, cli).map_err(|e| Fatal(format!("{}: {}", e.file, e.message)))
 }
 
-/// The global layer and its file as shown in messages, if a global file
-/// applies ([`global_source`]).
-pub(crate) fn global_layer(p: &Process, cli: &Cli) -> Result<Option<(Layer, String)>, Fatal> {
-    read_global(p, &global_source(p, cli)?)
+/// The global config file a hint names (D45, D522): the file read, else
+/// the default path where one would be created ([`global_path`]).
+pub fn global_hint(source: &GlobalSource, env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    (source.file().map(Path::to_path_buf)).or_else(|| global_path(env))
 }
 
-/// The layer of `source`'s file, if it reads one. An unreadable file, one
-/// that does not parse and a named file that is gone are fatal, named
-/// relative to the cwd; a default file that is gone is none.
-fn read_global(p: &Process, source: &GlobalSource) -> Result<Option<(Layer, String)>, Fatal> {
+/// The global layer of `source` ([`global_source`]) and its file as shown
+/// in messages, if it reads one. An unreadable file, one that does not
+/// parse and a named file that is gone are fatal, named relative to the
+/// cwd; a default file that is gone is none.
+pub(crate) fn global_layer(
+    p: &Process,
+    source: &GlobalSource,
+) -> Result<Option<(Layer, String)>, Fatal> {
     let Some(path) = source.file() else {
         return Ok(None);
     };

@@ -118,3 +118,68 @@ async fn ci_ignores_global_config() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stdout.contains("reg.example/team"), "{}", out.stdout);
 }
+
+/// A repository at `home/projects/app` whose file turns on a remote read
+/// (`own-path-api`, origin on `gitlab.example.com`), as `remote_gate.rs`.
+fn widening_app(home: &Path) -> std::path::PathBuf {
+    let app = home.join("projects/app");
+    std::fs::create_dir_all(app.join(".git")).unwrap();
+    write(
+        &app,
+        ".gitlab-ci.yml",
+        "image: registry.example.com/group/app/x:1.0\n",
+    );
+    let repo = "version = 1\nown-path-api = true\n[[pin.rules]]\nwhose = \"own\"\nupdate = true\n";
+    write(&app, ".pin-toolkit.toml", repo);
+    support::origin(&app, "https://gitlab.example.com/group/app.git");
+    app
+}
+
+/// A run of `argv` in `cwd`, not interactive, every request refused at
+/// once (a closed local port): only its messages matter.
+async fn run_offline(cwd: &Path, argv: &[&str], vars: &[(String, String)]) -> pin_toolkit::Output {
+    let pairs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut all = vec!["pin-toolkit"];
+    all.extend_from_slice(argv);
+    let term = support::ScriptedTerminal::with(false, false, &[]);
+    support::run_term(cwd, &all, &pairs, &term, |env| {
+        let closed = "http://127.0.0.1:9".to_string();
+        (env.base_urls.registry).insert("registry.example.com".into(), closed.clone());
+        (env.base_urls.gitlab).insert("gitlab.example.com".into(), format!("{closed}/api/v4"));
+    })
+    .await
+}
+
+/// PT-G15, D522 (review M2): every reader of the global file follows the
+/// source. Outside CI, `--global-config F` under `ask-once` with no
+/// terminal: the hint names F, not the default path. In CI, unnamed,
+/// with a default global file: the `-v` note says it was not read.
+#[tokio::test]
+async fn global_config_flag_names_file_read() {
+    let (_dir, home) = home_tree("global-flag-names-file");
+    let default = global_toml(&home, "version = 1\n");
+    let named = "version = 1\ngitlab-host = \"gitlab.example.com\"\n\
+        [repo-remote-reads]\nmode = \"ask-once\"\n";
+    write(&home, "ci/pin-global.toml", named);
+    let f = home.join("ci/pin-global.toml").display().to_string();
+    let app = widening_app(&home);
+
+    let out = run_offline(&app, &["--global-config", &f], &vars(&home, "", &[])).await;
+    let hint = format!("add a [[repo-remote-reads.allow]] entry for it to {f};");
+    assert!(out.stderr.contains(&hint), "{}", out.stderr);
+    assert!(
+        !out.stderr.contains(&default.display().to_string()),
+        "{}",
+        out.stderr
+    );
+
+    let out = run_offline(&app, &["-v"], &vars(&home, "true", &[])).await;
+    let note = "global config ignored in CI (name it with --global-config or \
+        PIN_TOOLKIT_GLOBAL_CONFIG)";
+    let lines: Vec<&str> = out.stderr.lines().filter(|l| l.contains(note)).collect();
+    assert_eq!(lines.len(), 1, "{}", out.stderr);
+    assert!(lines[0].contains("config.toml"), "{}", out.stderr);
+    // Without `-v` the note is not shown.
+    let out = run_offline(&app, &[], &vars(&home, "true", &[])).await;
+    assert!(!out.stderr.contains(note), "{}", out.stderr);
+}

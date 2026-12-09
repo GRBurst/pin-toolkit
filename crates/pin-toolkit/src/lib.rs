@@ -283,6 +283,12 @@ async fn run_mode(
     let run_cfg = config::load_run(p, cli)?;
     let run_eff = run_cfg.eff();
     end.level = Some(run_eff.level());
+    // PD44, §F.9: a default global file a CI job did not read (`-v`).
+    if let config::GlobalSource::SkippedCi(Some(path)) = &run_cfg.source {
+        let text = "global config ignored in CI (name it with --global-config or \
+                    PIN_TOOLKIT_GLOBAL_CONFIG)";
+        diag.note(Some(walk::shown(&p.cwd, path)), None, text);
+    }
     let start = Project::new(
         p,
         root.clone(),
@@ -299,7 +305,8 @@ async fn run_mode(
     // The path D45 names in its hint (composed in pin-core). Set even with
     // `--no-config`, where the hint cannot occur: `gitlab-hosts` is a
     // repository key, so no non-primary host is enabled (decision A).
-    renv.gitlab.global_config = config::global_path(&p.env).map(|g| g.display().to_string());
+    renv.gitlab.global_config =
+        config::global_hint(&run_cfg.source, &p.env).map(|g| g.display().to_string());
     // Final review L1, decision 21 (a): a run names every env/CLI value
     // that weakens a guard below the files and defaults (stderr and the
     // JSON `warnings`, D220; never a row or the human stdout). First the
@@ -374,13 +381,12 @@ async fn run_mode(
         &p.env,
         p.terminal(),
         config::state_path(&p.env).map(|(path, _)| path),
-        global_shown(p),
+        global_shown(&run_cfg.source, p),
         // D255: probed only where a hint can follow (an `ask-once` run
         // outside CI), not on every run.
         run_eff.repo_remote_reads == pin_core::policy::remote_gate::GateMode::AskOnce
             && !pin_core::ci::is_ci(&p.env)
-            && config::global_path(&p.env)
-                .is_some_and(|g| gate::config_is_managed(&g, p.store_dir.as_deref())),
+            && managed(&run_cfg.source, p),
         &renv.gitlab,
     );
     gate::apply(
@@ -581,7 +587,7 @@ fn show_extras(
         &p.env,
         Arc::new(NoTerminal),
         config::state_path(&p.env).map(|(path, _)| path),
-        global_shown(p),
+        global_shown(&run_cfg.source, p),
         false,
         auth,
     );
@@ -605,7 +611,8 @@ fn state_cmd(p: &Process, cli: &Cli, mode: Mode, stderr: &mut String) -> Result<
             "error: the remote-read state is not used in CI".into(),
         ));
     }
-    let global = config::global_layer(p, cli)?;
+    let source = config::global_source(p, cli)?;
+    let global = config::global_layer(p, &source)?;
     let (allow, deny) = global.map_or_else(Default::default, |(l, _)| {
         (
             l.remote_allow.unwrap_or_default(),
@@ -642,9 +649,9 @@ fn state_cmd(p: &Process, cli: &Cli, mode: Mode, stderr: &mut String) -> Result<
             } else {
                 outside
             };
-            let global = (!cli.opts.no_config).then(|| global_shown(p));
+            let global = (!cli.opts.no_config).then(|| global_shown(&source, p));
             Ok(state_export(
-                p,
+                managed(&source, p),
                 &f,
                 &picked,
                 (format, all),
@@ -661,7 +668,7 @@ fn state_cmd(p: &Process, cli: &Cli, mode: Mode, stderr: &mut String) -> Result<
 /// a Home Manager module, `format` defaulting to Nix iff Home Manager
 /// manages the global config (D255); nothing picked: the stderr line.
 fn state_export(
-    p: &Process,
+    managed: bool,
     f: &state::StateFile,
     picked: &[usize],
     (format, all): (Option<Format>, bool),
@@ -675,11 +682,7 @@ fn state_export(
         ));
         return String::new();
     }
-    let format = format.unwrap_or_else(|| {
-        let managed = config::global_path(&p.env)
-            .is_some_and(|g| gate::config_is_managed(&g, p.store_dir.as_deref()));
-        if managed { Format::Nix } else { Format::Toml }
-    });
+    let format = format.unwrap_or(if managed { Format::Nix } else { Format::Toml });
     let entries: Vec<ExportEntry> = (picked.iter().map(|&i| &f.entries[i]))
         .map(|m| ExportEntry {
             answer: m.answer,
@@ -742,13 +745,19 @@ fn state_prune(path: &Path, f: state::StateFile, keep: &[usize]) -> Result<Strin
     Ok(out)
 }
 
-/// The global config path as the gate's lines show it: the default path's
-/// text when no absolute `XDG_CONFIG_HOME` or `HOME` names one.
-fn global_shown(p: &Process) -> String {
-    config::global_path(&p.env).map_or_else(
+/// The global config path as the gate's lines show it
+/// ([`config::global_hint`]): the default path's text when no absolute
+/// `XDG_CONFIG_HOME` or `HOME` names one.
+fn global_shown(source: &config::GlobalSource, p: &Process) -> String {
+    config::global_hint(source, &p.env).map_or_else(
         || pin_core::run::DEFAULT_GLOBAL_CONFIG.to_string(),
         |g| g.display().to_string(),
     )
+}
+
+/// Home Manager manages the global file read (D255).
+fn managed(source: &config::GlobalSource, p: &Process) -> bool {
+    (source.file()).is_some_and(|g| gate::config_is_managed(g, p.store_dir.as_deref()))
 }
 
 /// The resolver env of every mode, from the run-level settings in `eff`

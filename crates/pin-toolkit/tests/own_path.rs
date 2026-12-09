@@ -371,8 +371,11 @@ async fn derived_own_path_registry_key() {
     }
     let xdg = global("own-path-key-ci", &[PRIMARY, API_ON, &key].concat());
     let job = "registry.gitlab.example.com/group/app";
+    // PD44: CI reads the global config only when it is named.
+    let named = format!("{xdg}/pin-toolkit/config.toml");
     let vars = [
         ("XDG_CONFIG_HOME", xdg.as_str()),
+        ("PIN_TOOLKIT_GLOBAL_CONFIG", named.as_str()),
         ("CI", "true"),
         ("GITLAB_CI", "true"),
         ("CI_PROJECT_PATH", "Group/App"),
