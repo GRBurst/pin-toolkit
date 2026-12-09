@@ -1,0 +1,795 @@
+# Plan: v1e1b-sources-urls
+
+<!-- task-router plan v1. Edit only checkboxes; change the plan with amend_plan. -->
+
+Request: build V1e-1b of `docs/plans/v1e1-outline.md` (row V1e-1b, §3 acceptance, decisions D471–D485): `[plugins.gitlab-ci.sources]`
+URL entries and the `api-sources` remote read, opt-in. Spec: V `docs/superpowers/specs/2026-11-12-variable-resolution-design.md`
+§5.3 (`Source`, `ProjectEnv.sources`, `api_sources`), §5.4 step 2b, §6.1 "Sources" (1) and (4) and "File host", §9
+(`[plugins.gitlab-ci.sources]`, remote-reads table), VD39, VD44, VD48, VD59, VD66, VD71, VD74–VD76, S27, S46, S47 (incl. (a)),
+S69, rows 73, 83, 91, PT-C22; P `docs/superpowers/specs/2026-11-12-projects-policy-design.md` §9.9–§9.11, §11.6, PD56–PD58, PD64,
+PD69–PD71; main spec `docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` §14.1 "V1e-1a close-out" (carry-overs to V1e-1b).
+
+Main's brief (2026-12, `plan-v1e1b`):
+- Style template `docs/plans/v1e1a-follow-api.md` (§A–§M, lanes, Lane 0 scaffold, joins, checkpoint + security review,
+  acceptance sweep, README, close-out, final review).
+- V1e-1a lessons baked in: every new output path of followed/remote text goes through the guard and gets a no-marker test
+  per sink (rows, notes, warnings, JSON, `--debug`, error texts; variable names; hosts spelled with `:443`, case, trailing
+  dot); hostile-input bounds for every new fetch path (shared budgets, deterministic order, memo by normalised address);
+  step 7 (pin vs update vs re-pin, D560/D568/D570) through a `sources` URL; credentials (file host = URL host, VD59; tokens
+  D37/D45/D547; no redirects, PD71); private `CARGO_TARGET_DIR`s, disk budget; router checks grep-only.
+
+Branch and review status:
+- Branch `v1e1b`, worktree `/home/pallon/projects/pin-ci-images/.worktrees/v1e1b`, from `v1e1` at `43fffc78` (V1e-1a complete,
+  its merge to `main` pending the owner). **BA = `43fffc78`** (a named commit, never `merge-base`, D343).
+- Review dir `$RD = /home/pallon/projects/pin-ci-images/.superpowers/sdd/<T0 date>-v1e1b/` (not committed).
+- Plan review: pending (a fresh read-only subagent, AGENTS.md SDLC); its fixes land as "Plan review resolution" at the end.
+
+Invariants (as V1e-1a §Invariants, with these values):
+- Cargo env: `export CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=<T>`;
+  `<T>` private per worktree: `/home/pallon/projects/pin-ci-images/.worktrees/.target-v1e1b` (serial),
+  `.target-v1e1b-<lane>` (lanes). Nix: `export XDG_CACHE_HOME=/home/pallon/projects/pin-ci-images/.tmp/nixcache`.
+- **Disk** (149 GB free at planning; a target is 20–40 GB): at most **three** targets exist at once. Before a Fork the
+  orchestrator runs `df --output=avail -BG /home/pallon/projects/pin-ci-images | tail -1` and needs ≥ 45 GB per lane it opens;
+  Fork A opens C and K (the serial target stays); Fork B opens two lanes at a time (A1 ∥ A2, then A3 ∥ A4) and deletes each
+  lane target at its join. `.target-mg` belongs to M-G; never delete it.
+- Gates after `git add -N crates docs nix`; every task has two commands: `check:` grep-only (no cargo in the router env; a
+  prefix ≤ 100 columns that survives rustfmt) and `verify:` (targeted), both quoted in the commit body. GATE only at joins
+  and in T34. Abbreviations V_CORE, V_HELM, V_TK, LEGS, BUILDS, DRIFT, GATE (`bash scripts/gate.sh`) verbatim as in
+  `docs/plans/v1b-pipeline-merge.md` §Invariants; NIX = `bash scripts/nix-check.sh --fallback`.
+- TC `<f>` = `cargo test -p pin-core --all-features -- <f> && cargo clippy -p pin-core --all-targets --all-features -- -D warnings`;
+  TG `<f>` = `INSTA_UPDATE=no cargo test -p pin-gitlab-ci -- <f> && cargo clippy -p pin-gitlab-ci --all-targets -- -D warnings`;
+  TT `<f>` = `INSTA_UPDATE=no cargo test -p pin-toolkit -- <f> && cargo clippy -p pin-toolkit --all-targets -- -D warnings`.
+- SNAP0: no `.snap` modified or deleted vs BA; added only with prefix `sources_`; no `.snap.new`.
+  GOLD1: `git diff --quiet "$BA" -- 'crates/pin-toolkit/tests/snapshots/follow_base__*'` and
+  `test -z "$(git diff "$BA" -- crates/pin-toolkit/tests/follow_base.rs | grep '^-[^-]' | grep -v 'NEW_KEYS\|SHOW_NEW\|HELP_NEW')"`
+  (the goldens never change; `follow_base.rs` changes only its mask lists, T11).
+  DRIFT1 `test -z "$(git diff "$BA" -- crates/pin-toolkit/tests/drift.rs | grep '^-[^-]')"`; CARGO0
+  `git diff --quiet "$BA" -- Cargo.lock '*Cargo.toml'`; SPEC0 `git diff --quiet "$BA" -- docs/superpowers` (until T36);
+  OPT0 = SNAP0 && GOLD1 && DRIFT1 && CARGO0.
+- One commit per task, `git -c commit.gpgsign=false commit`, message `V1e1b.Tn: <summary>`; body `red seen: <test>: <failure>`
+  and, for each plant, `planted: <what> -> <test> red seen`.
+- Lanes: Lane 0 serial; a Fork opens `.worktrees/v1e1b-<lane>` (branches of the same names) from a GATE-green commit; each
+  lane owns its files exclusively (§B.3), runs targeted tests and ends with TC ''/TG ''/TT '' for its crates. A Join merges
+  the lanes in the listed order; the orchestrator runs GATE, DRIFT, NIX and removes the lane worktrees, branches and targets.
+  ≤ 8 tasks per lane, ≤ 6 per implementer (legs; the 140-request cap).
+- RED first against a typed wrong stub (no `todo!`); tests of the guard are named `guard_*`; existing tests are preserved —
+  the only permitted changes are listed in the task that makes them.
+- Network: wiremock and fakes only; live only under `PIN_CI_LIVE=1`. Tests write only under `$CARGO_MANIFEST_DIR/.tmp/`;
+  probes and notes only under the worktree's `.tmp/`; never `/tmp`.
+- Layering: pin-core stays generic (no GitLab words beyond `follow.rs`'s existing vocabulary); `[plugins.gitlab-ci.sources]`
+  syntax lives in the toolkit; pin-core receives `ProjectEnv.sources` and `api_sources` (after the gate).
+- Build-up allowance (D337): `#[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.Tn`; T34 checks none is left.
+- Size ≤ 50 production lines per task (else split with a letter suffix). Hostile-input bounds as release `if`s, never
+  `debug_assert` (D506). Every review-fix task gets a spot check by a fresh read-only subagent.
+
+## V1e-1b: sources URLs, opt-in (≈ 480 production lines, ≈ 1 700 test lines; 38 tasks, 15 with production code) (branch: v1e1b; depends: V1e-1a at BA)
+
+Acceptance:
+- S27, S46 (its `sources` half), S47 (with (a)), S69's `api-sources` host test (the URL host), rows 73, 83, 91 (sources
+  forms), VD44, VD74, PT-C22 (`api-sources`, D511), each by the check named in §E; every §E and §G.2 plant seen red.
+- Step 7 through a `sources` URL: a pin aliases (D560), an update and a re-pin skip (D568, D570); step 7 makes no request.
+- A default run reads no external file (V §15.1); each switch alone adds only its own reads (VD66).
+- SNAP0, GOLD1, DRIFT1, CARGO0 at every commit; GATE, NIX, DRIFT, LEGS, BUILDS green at T34; no build-up marker left.
+
+### Lane 0 — base and scaffold (serial; worktree `v1e1b`; target `.target-v1e1b`)
+
+- [ ] V1e1b.T0: Base and inventory. Record BA = `43fffc78`; run GATE and NIX at BA into `$RD/base.md` (counts per test
+  binary); run every §A.3 grep and correct §A.2 in place (line numbers at BA), ending the section with a line that
+  starts `A.2 verified at BA (<date>)`; record free disk. No production code.
+  files: docs/plans/v1e1b-sources-urls.md · verify: GATE · check: `grep -q '^A.2 verified at BA (' docs/plans/v1e1b-sources-urls.md` · depends: —
+- [ ] V1e1b.T1: pin-core vocabulary and stubs (D471, D476, D482; §F.1, §F.2, §F.6). `follow.rs`: `Slot`, `Source`,
+  `SourceEntry`, `Sources` (pub), `Via` (pub(crate)), `Admitted::external()` (pub(crate)), the §F.6 texts; `route` (pub(crate))
+  as a typed wrong stub that returns `admit`'s outcome with `Via::Api` (behaviour unchanged); `Sources::entry` stub returning
+  `None`. `plugin.rs`: `ProjectEnv.api_sources: bool`, `ProjectEnv.sources: Sources` (Default `false`, empty). `files.rs`:
+  `Followed::insert_as(key, read_as, label, text)` stub that ignores `read_as`. Doc tests: `route_is_crate_private`
+  (`compile_fail,E0603`), `sources_types_are_public`. Build-up markers on unused items. Size ≈ 50.
+  files: crates/pin-core/src/{follow.rs,plugin.rs,files.rs} · verify: TC follow && TC files && OPT0 · check: `grep -q 'pub struct Sources' crates/pin-core/src/follow.rs` · depends: T0
+- [ ] V1e1b.T2: Toolkit scaffold (D479, D485; §F.7). `config/value.rs`: `pub enum SourceValue { Url { host, project }, Local(String) }`
+  and `pub fn source_value(name, v) -> Result<SourceValue, String>` as a typed wrong stub (`Err` naming `name`);
+  `config/mod.rs`: `PluginLayer.sources: BTreeMap<String, (String, SourceValue)>` (folded key → key as written, value),
+  `Effective.sources: EffSources` (Default empty); `gate.rs`: `GitlabHosts.sources: BTreeSet<String>` (empty). No registry
+  row yet (rows land with their companions in Lane K, M-G D535's lesson). Size ≈ 35.
+  files: crates/pin-toolkit/src/{config/value.rs,config/mod.rs,gate.rs} · verify: TT config && OPT0 · check: `grep -q 'pub enum SourceValue' crates/pin-toolkit/src/config/value.rs` · depends: T1
+
+**Fork A** (orchestrator; disk rule): open lanes C and K from the T2 commit. Lane C needs only T1's types; lane K only T2's.
+
+### Lane C — the source route in the follow phase (`.worktrees/v1e1b-c`; ∥ K; T3–T10; legs C1 T3–T6, C2 T7–T10)
+
+- [ ] V1e1b.T3: `Sources::entry` (D472; VD59, row 73). Lookup by the want's project path, parsed (`ProjectPath::parse`) and
+  ASCII-lowercased; the repository slot only for a want with `in_followed_file = false`, else the trusted slot (§F.2).
+  RED (`follow.rs` tests): `sources_entry_repo_only_for_run_wants`, `sources_entry_case_insensitive`,
+  `sources_entry_trusted_under_repo`, `sources_entry_unparseable_project_none`, property
+  `sources_entry_never_repo_for_followed` (∀ subsets of {repo, trusted} entries × both flags × three spellings). Stub: `None`.
+  Planted: return the repository slot for a followed want → `sources_entry_never_repo_for_followed` red. Size ≈ 25.
+  files: crates/pin-core/src/follow.rs · verify: TC sources_entry && OPT0 · check: `grep -q 'fn sources_entry_never_repo_for_followed' crates/pin-core/src/follow.rs` · depends: T1
+- [ ] V1e1b.T4: `route` (D473, D475; VD44, VD66, VD71, VD75, row 83, row 91). Order: no `Project` or no entry → `admit`
+  (`Via::Api`); a local entry → passed over (`LOCAL_LATER` note); `!api_sources` → passed over (`SOURCES_OFF`); URL host
+  outside the resolve set → `NotRead::Unreadable(entry_host_unknown)` (a warning, no fallback, VD44); host not allowed →
+  passed over (`remote reads to <h> are not allowed`); prefix not covering → passed over (`… for <p>`); else
+  `Ok((Admitted { host: host_key(url host), project: url project, git_ref, file }, Via::Url))`. A passed-over note names the
+  entry's **config key** and layer (VD74), then `admit` decides the include (§F.3). RED: `route_no_entry_is_admit` (property
+  over the `admit` test envs), `route_switch_first`, `route_vd44_unreadable`, `route_host_not_allowed_passed_over`,
+  `route_prefix_passed_over`, `route_local_passed_over`, `route_url_admitted`, `route_note_names_config_key` (followed
+  spelling `TEAMA/LIB`, key `teamA/lib`: the note holds `teamA/lib`, never `TEAMA/LIB`). Stub: T1's. Planted: skip the host
+  test → `route_host_not_allowed_passed_over` red; test the include's host instead of the URL's → `route_url_admitted` red
+  (URL host allowed, include host not). Size ≈ 45.
+  files: crates/pin-core/src/follow.rs · verify: TC route_ && OPT0 · check: `grep -q 'fn route_note_names_config_key' crates/pin-core/src/follow.rs` · depends: T3
+- [ ] V1e1b.T5: `Followed::insert_as` (D476; VD59). The key stays the written `External` (the model's lookup, step 7's
+  aliases); `ProjectFile.external = Some(read_as)` (the file host and project nested wants use). `insert(e, …)` =
+  `insert_as(e.clone(), e, …)`. RED (`files.rs` tests): `insert_as_keeps_key_reads_as`, `insert_is_insert_as_same`, property
+  `insert_as_external_is_read_as` (∀ (key, read_as) pairs, repeated keys keep the first). Stub: T1's. Planted: store `key`
+  as `external` → `insert_as_keeps_key_reads_as` red. Size ≈ 12.
+  files: crates/pin-core/src/files.rs · verify: TC insert_ && OPT0 · check: `grep -q 'fn insert_as_external_is_read_as' crates/pin-core/src/files.rs` · depends: T1
+- [ ] V1e1b.T6: The phase reads through the route (D473, D478; §F.4). `run.rs`: `Ctx::note_follow_text_once(text)` (one
+  `verbose` note per distinct text). `run/pass/follow.rs`: admission calls `routed` (§F.4), emits its note, keeps `Via` in the
+  batch; an `Ok` read is inserted with `insert_as(e, a.external() or e, …)` and its id recorded in `via: BTreeMap<FileId, Via>`.
+  RED (phase tests, two wiremock servers `include` and `url`): `phase_url_read_from_url_host_only`,
+  `phase_passed_over_then_api` (api-sources off, api-includes on: the note, then the include host's read),
+  `phase_api_sources_alone_reads_url_only`, `phase_sources_note_once`. Stub: T1's route. Size ≈ 45.
+  files: crates/pin-core/src/{run.rs,run/pass/follow.rs} · verify: TC phase_ && OPT0 · check: `grep -q 'fn phase_url_read_from_url_host_only' crates/pin-core/src/run/pass/follow.rs` · depends: T4, T5
+- [ ] V1e1b.T7: A used URL decides (D474; VD76, PD71). After a request through a URL no other source is tried: a 404 tries
+  the want's next alternative (D459), which routes through the same entry; a 3xx is `is not read (no local copy; project
+  moved)`; any other failure `could not be read (…)`. RED: `phase_url_404_next_alternative_same_url` (component: both
+  template paths asked of the URL host only), `phase_url_moved_no_fallback` (301: one request in the log, no request to the
+  include host even with api-includes), `phase_url_403_no_fallback`. Planted: fall back to `admit` after a failed URL read
+  → `phase_url_moved_no_fallback` red. Size ≈ 15.
+  files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_url_ && OPT0 · check: `grep -q 'fn phase_url_moved_no_fallback' crates/pin-core/src/run/pass/follow.rs` · depends: T6
+- [ ] V1e1b.T8: File host and same source (D476, D477; VD59, S47, row 73). A want of a followed file whose alternative has
+  its file's (host, project, ref) is read through that file's `Via` without a new lookup (§F.4 `same_source`). RED:
+  `phase_nested_project_to_url_host` (S47 unit), `phase_nested_component_other_host_refused_url`,
+  `phase_nested_repo_entry_not_applied` (row 73: the `evil` stub gets no request), `phase_nested_trusted_entry_applied`,
+  `phase_nested_local_same_source` (`--api-sources` alone reads a nested `local:` of a URL-read file from the URL host and
+  project). Planted: no inheritance → `phase_nested_local_same_source` red; `insert` instead of `insert_as` →
+  `phase_nested_project_to_url_host` red. Size ≈ 25.
+  files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_nested_ && OPT0 · check: `grep -q 'fn phase_nested_local_same_source' crates/pin-core/src/run/pass/follow.rs` · depends: T7
+- [ ] V1e1b.T9: Bounds over both routes (D478; VD45, D504–D506, D567, D572). One slot set (`keys`) of ≤ 150 requests for
+  both routes; the memo and the D572 charge by the admitted (normalised) address (`charged: BTreeSet<FileKey>`); notes
+  deduplicated by text. RED: `phase_slots_shared_across_routes` (100 URL wants + 100 API wants → 150 requests, one limit
+  warning), `phase_url_memo_by_effective_address` (keys `teama/lib` and `TeamA/Lib` → one request, path budget charged
+  once), `phase_sources_order_independent` (shuffled wants → equal records and note order), `phase_sources_notes_bounded`
+  (10 000 entries, 150 wants → notes ≤ distinct entries touched; time ≤ the existing `steps` bound). Planted: a counter per
+  route → `phase_slots_shared_across_routes` red; charge by written key → `phase_url_memo_by_effective_address` red. Size ≈ 15.
+  files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_ && OPT0 · check: `grep -q 'fn phase_slots_shared_across_routes' crates/pin-core/src/run/pass/follow.rs` · depends: T8
+- [ ] V1e1b.T10: The model's unrecorded text (D483; D513). `Inputs.api_sources`, `Loader::with_follow(follow,
+  api_includes, api_sources)`, `merge.rs` l.116: `None if !(api_includes || api_sources)` → row 82's text, else `LIMIT`;
+  `project.rs` passes `env.api_sources`. RED (`tests/externals.rs`): `unrecorded_with_api_sources_is_limit`,
+  `unrecorded_both_off_is_not_read_off`. Stub: the field unread. Size ≈ 10.
+  files: crates/pin-gitlab-ci/src/{pipeline/merge.rs,pipeline/load.rs,pipeline/mod.rs,project.rs}, crates/pin-gitlab-ci/tests/externals.rs · verify: TG unrecorded_ && OPT0 · check: `grep -q 'fn unrecorded_with_api_sources_is_limit' crates/pin-gitlab-ci/tests/externals.rs` · depends: T1
+
+Lane C ends with TC '' && TG ''.
+
+### Lane K — settings, gate, toolkit (`.worktrees/v1e1b-k`; ∥ C; T11–T15; legs K1 T11–T13, K2 T14–T15)
+
+- [ ] V1e1b.T11: `api-sources` switch (D481; P §9.9, PT-C22, PD64). Mirrors `api-includes` row for row (§A.2 K list):
+  `keys.rs` names `API_SOURCES`, `GITLAB_CI_API_SOURCES`, registry row (`GREC`, env `PIN_TOOLKIT_API_SOURCES`, flags
+  `--api-sources`/`--no-api-sources`, `Class::Leak`), names/env lists; serde fields (`repo.rs`, `global.rs`), `env.rs`,
+  `cli.rs` pair, `defaults.rs`, fold/`over`, `Effective.api_sources`, the switch and merge tables, `show.rs` line,
+  schemas regenerated, README key-table row; `tests/follow_base.rs` masks the new lines (`NEW_KEYS`, `SHOW_NEW`, `HELP_NEW`;
+  GOLD1). RED: `tests/config_layers.rs` `remote_switch_layers` extended (default `false  # default` in and outside CI; global,
+  repo, env, flag; env `false` beats repo `true`); `tests/cli.rs` pair. Stub: none (key absent → red). Split T11a (key,
+  layers, env, CLI) / T11b (show, schemas, README, mask) if > 50 lines. Size ≈ 50.
+  files: crates/pin-core/src/keys.rs, crates/pin-toolkit/src/{config/mod.rs,config/repo.rs,config/global.rs,config/env.rs,cli.rs,defaults.rs,show.rs}, crates/pin-toolkit/schemas/*.json, README.md (key table), crates/pin-toolkit/tests/{config_layers.rs,cli.rs,follow_base.rs} · verify: TT remote_switch_layers && TT follow_base && TT readme_keys && OPT0 · check: `grep -q 'PIN_TOOLKIT_API_SOURCES' crates/pin-core/src/keys.rs` · depends: T2
+- [ ] V1e1b.T12: The gate for `api-sources` (D481; P §9.10, VD71, M-R carry-over). `remote_gate.rs` row (prompt
+  `API_SOURCES_PROMPT`, §F.6); `gate.rs` `SWITCH_FIELDS` row, `api_sources_hosts` (§F.8: `Unused` without a URL entry, else
+  URL hosts ∩ resolve set ∩ allowed), `GitlabHosts::of` fills `sources` from `Effective.sources`; `nix/hm-module.nix`
+  `remoteReadSwitches` gains `"api-sources"` and the `plugins.gitlab-ci.api-sources` option. RED (`gate.rs` tests):
+  `api_sources_hosts_are_url_hosts_allowed`, `api_sources_unused_without_url`, `repo_only_api_sources_gated`, the N4
+  property extended (`derive Ask ⇒ hosts ≠ ∅` for `api-sources`); `remote_gate.rs` table-order test. Planted: hosts =
+  `api_includes_hosts` → `api_sources_hosts_are_url_hosts_allowed` red. Size ≈ 35.
+  files: crates/pin-core/src/policy/remote_gate.rs, crates/pin-toolkit/src/gate.rs, nix/hm-module.nix · verify: TT gate && TC remote_gate && NIX && OPT0 · check: `grep -q 'fn api_sources_hosts' crates/pin-toolkit/src/gate.rs` · depends: T11
+- [ ] V1e1b.T13: `[plugins.gitlab-ci.sources]` parsing (D479, D480; VD48, VD74, S27). `source_value` (§F.7): a value with
+  `://` is a URL — scheme `https` only, no userinfo, query or fragment, `host[:port]` through `host_key`, path as written
+  through `ProjectPath::parse`, no `.git` suffix; anything else a local path (non-empty). Keys parse as project paths; two
+  keys of one file that fold to one → error. `repo.rs`: a local path is S27's config error (exact text §F.6
+  `S27_LOCAL_PATH`); `global.rs` accepts both. Every message names `plugins.gitlab-ci.sources."<key>"` and the file, never the
+  value. RED (`config/value.rs`, `repo.rs`, `global.rs` tests): `source_value_url_forms` (port, `:443`, case → `host_key`),
+  `source_value_refusals_never_echo` (userinfo, query, fragment, `http`, `.git`, `acme/../x`, `%2F`, empty; each value holds
+  `glpat-secret`, no message does), `repo_sources_local_path_is_s27_error`, `global_sources_local_path_ok`,
+  `sources_key_invalid_path_error`, `sources_keys_fold_duplicate_error`. Stub: T2's. Planted: accept a repo local path →
+  `repo_sources_local_path_is_s27_error` red; echo the value → `source_value_refusals_never_echo` red. Size ≈ 50.
+  files: crates/pin-toolkit/src/config/{value.rs,repo.rs,global.rs} · verify: TT sources_ && TT source_value && OPT0 · check: `grep -q 'fn source_value_refusals_never_echo' crates/pin-toolkit/src/config/value.rs` · depends: T11
+- [ ] V1e1b.T14: Fold, `config show`, registry row (D479, D485; V §9 "merge per key", VD74). `Effective.sources`
+  (`EffSources { repo, trusted }`, nearest per folded key; `slot_of(Origin)` an exhaustive match without `_`, §F.7);
+  registry row `plugins.gitlab-ci.sources.<project>` (`G | R`, `Merge::Replace` per key, `Class::Leak`, `Kind::Source`
+  new: "a sources URL or local path"); `config show` prints each effective entry `plugins.gitlab-ci.sources."<key>" =
+  "<value>"  # <origin>` (the one place the value is printed, VD74); every exhaustive `match` on `Kind` gets its arm
+  (schema type `string`, README type `url or path`); schema; README key-table row; HM option
+  `plugins.gitlab-ci.sources` (`attrsOf str`, global). RED: `sources_merge_per_key_nearest`, `sources_repo_keeps_trusted_slot`
+  (`config/mod.rs` tests), `config_show_sources_lines` (`show.rs` tests). Size ≈ 45.
+  files: crates/pin-core/src/keys.rs, crates/pin-toolkit/src/{config/mod.rs,show.rs}, crates/pin-toolkit/schemas/*.json, README.md (key table), nix/hm-module.nix · verify: TT sources_ && TT config_show && TT readme_keys && NIX && OPT0 · check: `grep -q 'fn slot_of' crates/pin-toolkit/src/config/mod.rs` · depends: T13
+- [ ] V1e1b.T15: `ProjectEnv` from the config (D482). `project_env::build`: `api_sources: eff.api_sources` (after the gate,
+  whose `off` already cleared it), `sources: core_sources(&eff.sources)` (§F.7: slot, layer label, key as written, `Source`).
+  RED (`project_env.rs` tests): `build_sources_slots`, `build_api_sources_after_gate`, `build_local_path_kept_unread`.
+  Size ≈ 25.
+  files: crates/pin-toolkit/src/project_env.rs · verify: TT build_ && OPT0 · check: `grep -q 'fn build_sources_slots' crates/pin-toolkit/src/project_env.rs` · depends: T14
+
+Lane K ends with TT '' && TC keys && NIX.
+
+**Join A** (orchestrator): merge C, then K into `v1e1b`; GATE, DRIFT, NIX; remove `.worktrees/v1e1b-{c,k}`, their branches
+and targets.
+
+### Serial after Join A
+
+- [ ] V1e1b.T16: First end-to-end read through a URL (S47 main; D471–D477). Fixture `sources-url` (§G.1); new
+  `tests/sources_api.rs`: `s47_url_file_host` (one Files API request per file, all on `gitlab.example.com`; the nested
+  component unreadable with one warning; no Files API request to `gitlab.other.example` or `other.example.com`; rows as with
+  both files read), `s47_default_no_request` (no Files API request; `-v` notes `sources entry teama/ci-lib (repository
+  config) is not used (api-sources = false)` and row 82's note). Test-only; the red is the plant. Planted: `insert` for URL
+  reads → `s47_url_file_host` red (the nested request goes to the include host).
+  files: crates/pin-toolkit/tests/sources_api.rs, crates/pin-toolkit/tests/fixtures/sources-url/** · verify: TT s47_ && OPT0 · check: `grep -q 'fn s47_url_file_host' crates/pin-toolkit/tests/sources_api.rs` · depends: Join A
+- [ ] V1e1b.T17: Opt-in properties (VD66, VD71, VD59). In `tests/sources_api.rs`: `sources_default_variants_no_files_api`
+  (∀ fixture with a `sources` entry, default variant: the GitLab logs hold no Files API request; S63 extended),
+  `each_switch_adds_only_its_reads` (∀ fixture: `--api-sources` alone adds only requests to URL hosts for URL projects or
+  their same-source files; `--api-includes` alone adds no request to a URL host for a mapped project),
+  `every_followed_address_to_its_file_host` (∀ request for an address written in a followed file: host = that file's
+  `external` host). Planted: `route` ignores `api_sources` → `sources_default_variants_no_files_api` red.
+  files: crates/pin-toolkit/tests/sources_api.rs · verify: TT sources_ && TT each_switch && OPT0 · check: `grep -q 'fn each_switch_adds_only_its_reads' crates/pin-toolkit/tests/sources_api.rs` · depends: T16
+- [ ] V1e1b.T18: CHECKPOINT REVIEW (fresh read-only subagent, `review` card, not Opus): diff `BA..HEAD`, plan §C–§F, §E.
+  Output `$RD/checkpoint-1.md`; fixes `T18a…` (RED first, spot check each), decisions from the overflow block (§L L7).
+  files: — · verify: — · check: `test -f /home/pallon/projects/pin-ci-images/.superpowers/sdd/*-v1e1b/checkpoint-1.md` · depends: T17
+- [ ] V1e1b.T19: SECURITY REVIEW (∥ T18; Opus, `model: "anthropic/claude-opus-5-5"`, read-only). Scope: §G.2 S1–S12, the
+  route order, the repo/trusted slot rule, `same_source`, credentials per host (D547), redirects, the gate's hosts, every
+  new text (VD62, VD74), step 7 aliases. Output `$RD/security-review-1.md`; fixes `T19a…` (RED first, spot check each).
+  files: — · verify: — · check: `test -f /home/pallon/projects/pin-ci-images/.superpowers/sdd/*-v1e1b/security-review-1.md` · depends: T17
+
+**Fork B** (orchestrator; disk rule: A1 ∥ A2 first, then A3 ∥ A4): test-only lanes; the planted violation is each task's
+red; lane controls §G.3. Each lane owns one new test file and its fixtures.
+
+### Lane A1 — hosts and file host (`.worktrees/v1e1b-a1`; `tests/sources_hosts.rs`; T20–T23)
+
+- [ ] V1e1b.T20: S47 (a), row 73. `s47a_repo_url_not_applied_nested` (repository `"teama/shared" =
+  "https://evil.example.com/teama/shared"`, `gitlab-hosts = ["evil.example.com"]`: the nested include goes to the file host
+  only; the `evil` stub logs nothing), `s47a_global_entry_applied` (same entry in the global config, `evil.example.com`
+  allowed: one request to `evil`). Planted: apply repository entries to followed wants → `s47a_repo_url_not_applied_nested` red.
+  files: crates/pin-toolkit/tests/sources_hosts.rs, fixtures `sources-url` variants · verify: TT s47a_ && OPT0 · check: `grep -q 'fn s47a_repo_url_not_applied_nested' crates/pin-toolkit/tests/sources_hosts.rs` · depends: Join A, T17
+- [ ] V1e1b.T21: VD44. `vd44_url_host_outside_resolve_set` (`--api-sources`: `include <label> could not be read (sources
+  entry teama/ci-lib (repository config): host not enabled: <h>)`, one `follow` warning, no request anywhere for it, the
+  pipeline's uses skipped), `vd44_switch_off_note_only` (default: the `api-sources = false` note, no warning). Planted: read
+  an unknown URL host → `vd44_url_host_outside_resolve_set` red.
+  files: crates/pin-toolkit/tests/sources_hosts.rs · verify: TT vd44_ && OPT0 · check: `grep -q 'fn vd44_url_host_outside_resolve_set' crates/pin-toolkit/tests/sources_hosts.rs` · depends: T20
+- [ ] V1e1b.T22: Row 91 and S69's `api-sources` host test. `s69_sources_url_host_not_allowed` (passed over: `sources entry
+  … is not used (remote reads to <h> are not allowed)`; then the include host per `api-includes`), `s69_sources_url_host_tested`
+  (URL host allowed, include host not: read through the URL), `row91_sources_prefix` (`remote-read-paths` not covering the URL
+  project: `… not allowed for <p>`), `sources_host_spellings_normalised` (`GitLab.Example.com`, `:443`, `:0443`, trailing dot
+  with and without `:443`: one request, notes print the `host_key` form or the config error of T13). Planted: test the
+  include host → `s69_sources_url_host_tested` red; skip the host test → `s69_sources_url_host_not_allowed` red.
+  files: crates/pin-toolkit/tests/sources_hosts.rs · verify: TT s69_sources && TT row91_sources && OPT0 · check: `grep -q 'fn s69_sources_url_host_tested' crates/pin-toolkit/tests/sources_hosts.rs` · depends: T21
+- [ ] V1e1b.T23: S46, the `sources` half. `exfil-derived-path` plus the repository entry `"teama/ci-lib" =
+  "https://gitlab.example.com/teama/ci-lib"`, run `--api-sources --api-includes --own-path-api`: `s46_sources_no_request_to_evil`
+  (no request reaches `evil.example.com`; the use `skipped (text from teama/ci-lib… would be sent to evil.example.com, … (leak
+  guard; …))`), `s46_sources_default_no_request`. Planted: derive the own path through the projects API on a host only
+  `gitlab-hosts` adds → `s46_sources_no_request_to_evil` red.
+  files: crates/pin-toolkit/tests/sources_hosts.rs, fixtures `exfil-derived-path` variant (a copy under `sources-exfil-path`) · verify: TT s46_sources && OPT0 · check: `grep -q 'fn s46_sources_no_request_to_evil' crates/pin-toolkit/tests/sources_hosts.rs` · depends: T22
+
+### Lane A2 — guard, markers, credentials (`.worktrees/v1e1b-a2`; `tests/sources_guard.rs`; T24–T26)
+
+- [ ] V1e1b.T24: No marker in any sink through a URL (VD47, VD62; D502, D566). Fixture `sources-markers` = 1a's
+  `follow-markers` texts read through a `sources` URL (markers in values, variable names, image hosts spelled
+  `glpat-secret.example.com:443`, `GLPAT-SECRET.example.com`, `glpat-secret.example.com.`, `….:443`; a nested `local:`).
+  `guard_sources_markers_every_sink`: default, `-v`, `--debug`, `--json`, `--check`, `--update`; with and without
+  `--send-followed-text` (VG6: a marker leaves only with the opt-in or a trusted destination); `assert_no_marker` on stdout,
+  stderr, JSON, error texts. `guard_sources_note_no_followed_spelling` (a nested `project: TEAMA/LIB` matched by key
+  `teamA/lib`). Planted: treat URL-read files as run files (`in_run = true` in `insert_as`) → `guard_sources_markers_every_sink` red.
+  files: crates/pin-toolkit/tests/sources_guard.rs, crates/pin-toolkit/tests/fixtures/sources-markers/** · verify: TT guard_sources && OPT0 · check: `grep -q 'fn guard_sources_markers_every_sink' crates/pin-toolkit/tests/sources_guard.rs` · depends: Join A, T17
+- [ ] V1e1b.T25: Credentials per host (D31, D37, D45, D547; VD59). `sources_token_bound_to_url_host_only` (a token bound to the
+  include host is not sent to the URL host; one bound to the URL host is), `sources_gitlab_token_primary_only`,
+  `sources_job_token_ci_host_only` (`CI_JOB_TOKEN` only when the URL host is the CI host), `sources_anonymous_hint`
+  (401 without a binding: the D453 hint names the global config, not the URL). Planted: auth by the include host →
+  `sources_token_bound_to_url_host_only` red.
+  files: crates/pin-toolkit/tests/sources_guard.rs · verify: TT sources_token && TT sources_job && OPT0 · check: `grep -q 'fn sources_token_bound_to_url_host_only' crates/pin-toolkit/tests/sources_guard.rs` · depends: T24
+- [ ] V1e1b.T26: Redirects (PD71, VD76, D474). `sources_url_301_project_moved` (one request; `include <label> is not read (no
+  local copy; project moved)` note; no request to the include host or the redirect target, with `--api-includes`).
+  Planted: a client that follows redirects for URL reads → `sources_url_301_project_moved` red.
+  files: crates/pin-toolkit/tests/sources_guard.rs · verify: TT sources_url_301 && OPT0 · check: `grep -q 'fn sources_url_301_project_moved' crates/pin-toolkit/tests/sources_guard.rs` · depends: T25
+
+### Lane A3 — configuration and gate (`.worktrees/v1e1b-a3`; `tests/sources_config.rs`; T27–T30)
+
+- [ ] V1e1b.T27: S27. `s27_repo_local_path_config_error` (group run of two repositories: the one with `"x/y" =
+  "../../.config/glab-cli"` gets the config error naming its file and key with S27's text, its files are not processed, exit 2
+  at the end; the other is processed; no file under `../../.config` is opened). Planted: accept a repository local path →
+  red.
+  files: crates/pin-toolkit/tests/sources_config.rs · verify: TT s27_ && OPT0 · check: `grep -q 'fn s27_repo_local_path_config_error' crates/pin-toolkit/tests/sources_config.rs` · depends: Join A, T17
+- [ ] V1e1b.T28: VD74. `vd74_url_never_echoed` (each refused form of T13 in the repository and the global file: exit 2,
+  the message names key and layer; `glpat-secret` in the value appears in no output), `vd74_notes_name_entry_only` (every
+  `sources entry` note at `-v` holds no URL), `vd74_config_show_shows_value`. Planted: a note that prints the URL →
+  `vd74_notes_name_entry_only` red.
+  files: crates/pin-toolkit/tests/sources_config.rs · verify: TT vd74_ && OPT0 · check: `grep -q 'fn vd74_url_never_echoed' crates/pin-toolkit/tests/sources_config.rs` · depends: T27
+- [ ] V1e1b.T29: PT-C22 (`api-sources`), row 83, the gate. `ptc22_api_sources_show` (`plugins.gitlab-ci.api-sources = false
+  # default` in and outside CI), `row83_api_sources_off_passed_over` (the note; no URL-host request; with `--api-includes`
+  the include is read from its own host), `gate_repo_api_sources_deny` (`--repo-remote-reads deny`: not applied, rows equal
+  the run with `PIN_TOOLKIT_API_SOURCES=false`), `gate_repo_api_sources_prompt` (terminal store: the prompt line names
+  `api-sources` and the URL hosts). Planted: default `true` → `ptc22_api_sources_show` red; use the URL with the switch off
+  → `row83_api_sources_off_passed_over` red.
+  files: crates/pin-toolkit/tests/sources_config.rs · verify: TT ptc22_api_sources && TT row83_ && TT gate_repo_api_sources && OPT0 · check: `grep -q 'fn row83_api_sources_off_passed_over' crates/pin-toolkit/tests/sources_config.rs` · depends: T28
+- [ ] V1e1b.T30: Global local path until V1e-2 (D480; V R5-9). `global_local_path_noted_not_read` (`-v` note `sources entry
+  teama/ci-lib (global config) is not used (local paths are not read in this version)`; the next source decides; no file
+  under the path is opened — the path points at a directory with a marker file). Planted: read the local path's file →
+  red.
+  files: crates/pin-toolkit/tests/sources_config.rs · verify: TT global_local_path && OPT0 · check: `grep -q 'fn global_local_path_noted_not_read' crates/pin-toolkit/tests/sources_config.rs` · depends: T29
+
+### Lane A4 — step 7 and limits (`.worktrees/v1e1b-a4`; `tests/sources_post.rs`; T31–T33)
+
+- [ ] V1e1b.T31: A pin through a URL (D560, D484). `sources_pin_aliases_url_read` (`project: teama/ci-lib, ref: v1.0` mapped
+  to a URL: the uses resolve with the URL's text; the include is pinned `@<sha> # v1.0`; the post-check passes; the request
+  log after the run equals the log after step 2b — step 7 makes no request; the file host of the nested read stays the URL
+  host). Planted: alias by the effective address → red (post-check finds the include unread).
+  files: crates/pin-toolkit/tests/sources_post.rs, fixtures `sources-url` ref variant · verify: TT sources_pin && OPT0 · check: `grep -q 'fn sources_pin_aliases_url_read' crates/pin-toolkit/tests/sources_post.rs` · depends: Join A, T17
+- [ ] V1e1b.T32: Update and re-pin through a URL (D568, D570). `sources_update_skips_old_read` (`--update` v1.0 → v1.1:
+  uses `skipped (include <label> is updated to v1.1, which was not read in this run; run again)`; no request for v1.1),
+  `sources_repin_skips_old_read` (old ref a commit, moved tag: `… is re-pinned to <short commit>, …`). Planted: alias an
+  update → `sources_update_skips_old_read` red.
+  files: crates/pin-toolkit/tests/sources_post.rs · verify: TT sources_update && TT sources_repin && OPT0 · check: `grep -q 'fn sources_repin_skips_old_read' crates/pin-toolkit/tests/sources_post.rs` · depends: T31
+- [ ] V1e1b.T33: Limits at the binary (D478, VD45, VD54). `sources_limit_shared` (160 includes, half mapped to URLs: 150
+  Files API requests over both hosts, one limit warning naming the first label), `sources_url_file_too_large` (a URL-read
+  file past the path budget: `could not be read (too large)`, one warning), GOLD1 asserted in the test body by re-running
+  `follow_base`'s base view on one URL fixture. Planted: a separate 150 per route → `sources_limit_shared` red.
+  files: crates/pin-toolkit/tests/sources_post.rs · verify: TT sources_limit && TT sources_url_file && OPT0 · check: `grep -q 'fn sources_limit_shared' crates/pin-toolkit/tests/sources_post.rs` · depends: T32
+
+**Join B** (orchestrator): merge A1–A4 in order; GATE, DRIFT, NIX; remove the lane worktrees, branches and targets.
+
+### Serial close
+
+- [ ] V1e1b.T34: ACCEPTANCE SWEEP. Re-plant every §E and §G.2 plant (one at a time, on a scratch branch), each red seen,
+  reverted; GATE NIX DRIFT LEGS BUILDS OPT0 SPEC0; no `build-up: V1e1b` marker; visibility greps (`pub(crate) fn route`,
+  `pub(crate) fn admit`, `file_raw(` only in `run/remote.rs`); `assert_no_marker` call counts per new test file ≥ the §G.1b
+  list; every §E/§G.2 box ticked; log `$RD/acceptance-1.md`.
+  files: docs/plans/v1e1b-sources-urls.md (boxes) · verify: GATE && NIX && OPT0 && SPEC0 · check: `! grep -q '^|.*\[ \]' docs/plans/v1e1b-sources-urls.md && grep -q '^|.*\[x\]' docs/plans/v1e1b-sources-urls.md` · depends: Join B, T18*, T19*
+- [ ] V1e1b.T35: README. "Behaviour changes (V1e-1b)" (§D), "Remote reads" (`api-sources` line, host = URL host, the gate,
+  the passed-over notes), a `[plugins.gitlab-ci.sources]` section (URL form, layers, S27, local paths from V1e-2, row 73's
+  rule in one sentence, credentials per URL host), Security (R20 for `sources` URLs); `scripts/check-readme-anchors.sh`.
+  RED: `tests/readme_keys.rs` `readme_behaviour_changes_v1e1b`.
+  files: README.md, crates/pin-toolkit/tests/readme_keys.rs · verify: TT readme_ && bash scripts/check-readme-anchors.sh · check: `grep -q 'Behaviour changes (V1e-1b)' README.md` · depends: T34
+- [ ] V1e1b.T36: CLOSE-OUT. Main spec §12 rows D471–D485 (+ the overflow block); §14.1 "V1e-1b close-out" (built,
+  deviations: D474, D477, D482, D483; carry-overs to V1e-1c and V1e-2; M-G couplings §N); V §15.1 row 11 "V1e-1b built";
+  outline `docs/plans/v1e1-outline.md` §1 ticked. SPEC0 ends here.
+  files: docs/superpowers/specs/2026-11-09-pin-toolkit-design.md, docs/superpowers/specs/2026-11-12-variable-resolution-design.md, docs/plans/v1e1-outline.md · verify: TT readme_keys · check: `grep -q 'V1e-1b close-out' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` · depends: T35
+- [ ] V1e1b.T37: FINAL REVIEW (Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`): `BA..HEAD`
+  against this plan, the spec rows of §E and the lessons of main's brief. Output `$RD/final-review-1.md`; fixes `T37a…`
+  (RED first, spot check each).
+  files: — · verify: — · check: `test -f /home/pallon/projects/pin-ci-images/.superpowers/sdd/*-v1e1b/final-review-1.md` · depends: T36
+
+## Design notes (not router tasks; read first)
+
+### §A Motivation
+
+**A.1 Requirement.** A user maps a project to a GitLab URL (`[plugins.gitlab-ci.sources] "teama/ci-lib" =
+"https://gitlab.example.com/teama/ci-lib"`) so that its includes are read from that host and path (a mirror, another
+instance). V1e-1a reads followed files only through the include's own host (`api-includes`). V1e-1b adds source (1) of
+V §6.1 for URLs: the entry wins over the API fallback (4), is a remote read of its own (`api-sources`, default off, gated,
+host-tested on the URL host), makes the URL's host the **file host** of what it reads (VD59), and — because a repository
+writes its own config — applies a repository-layer URL only to addresses in the repository's own files (row 73). A local
+path in a repository config is a config error (S27); a global local path is accepted and noted, read from V1e-2.
+
+**A.2 Touch points at BA** (`43fffc78`; T0 corrects in place).
+- pin-core `src/follow.rs`: `admit` l.127–157, `in_resolve_set` l.161, texts l.170–245, tests l.250 ff.
+- `src/run/pass/follow.rs`: `phase` l.35–166 (admission l.103–113; read loop l.118–147, D572 `known` l.122), `at_limit`
+  l.219, `not_read` l.231, `unread_notes` l.252; tests l.300 ff (`stub`, `ctx`, `requested`).
+- `src/files.rs`: `ProjectFile.external` l.26, `Followed` l.239–321 (`insert` l.259), `Overlay::with_aliases` l.375.
+- `src/run.rs`: `warn_follow_once` l.918, `note_follow_once` l.934. `src/run/remote.rs`: `file_key` l.14, `gitlab_file`
+  l.27, `read_file` l.39 (`auth_for_key`, D547).
+- `src/plugin.rs`: `ProjectEnv` l.342–377 (manual `Default`).
+- `src/keys.rs`: names l.216–217, `HELM_ALIASES` l.261, `api-includes` row l.640–649, `HELM_ALIASES` row l.947–955,
+  `GREC` l.365, name list l.1238, env list l.1351. `src/policy/remote_gate.rs`: `REMOTE_READ_SWITCHES` l.24–33.
+- `src/run/pass/post.rs`: `rekeyed` l.201, `rekeys_of` l.215, `holds_followed_text` l.233, `moved_to` l.296 (no change).
+- pin-gitlab-ci: `pipeline/external.rs` `followed_wants` l.47 (origin = `f.external`), `reads_of` l.91,
+  `nested_alternatives` l.122 (no change); `pipeline/merge.rs` l.116; `pipeline/load.rs` l.54, 85, 91, 101;
+  `pipeline/mod.rs` l.84, 96, 333; `project.rs` l.413.
+- pin-toolkit (K list, each `api_includes` site has an `api_sources` twin): `config/repo.rs` `GitlabCiTable` l.265–278,
+  l.389, helm alias validation l.411; `config/global.rs` l.168, 438, 463; `config/env.rs` l.91, 240; `config/mod.rs`
+  `Layer.api_includes` l.163, `PluginLayer` l.201–224, `Effective.api_includes` l.323, fold l.425, `over` l.695, `Origin`
+  l.823, switch table l.1772, merge table l.2500, helm alias row l.2717; `config/value.rs` `repo_url` l.159; `cli.rs`
+  l.145–148, 450, 961, 983; `defaults.rs` l.89, 217; `show.rs` l.574; `gate.rs` `GitlabHosts` l.66–89, `SWITCH_FIELDS`
+  l.115–128, `api_includes_hosts` l.131, `request` l.183–211, N4 property l.1335–1356; `project_env.rs` `build` l.18–37;
+  `terminal.rs` l.249, 265 (prompt lines in tests); `schemas/repo.schema.json` l.64, `schemas/global.schema.json` l.33, 526,
+  572; `nix/hm-module.nix` l.54, 147; README key table l.1560, "Remote reads" l.2034–2045, texts table l.3173.
+- tests: `tests/follow_base.rs` `NEW_KEYS` l.42, `SHOW_NEW` l.689, `HELP_NEW` l.691, l.800; `tests/support/mod.rs`
+  `run_stub_with` l.697 (`env.base_urls.gitlab.insert(host, base)`), `assert_no_marker` l.794; `tests/config_layers.rs`
+  `remote_switch_layers` l.1613; `tests/own_path.rs` l.231; `tests/follow_gate.rs` row 70 l.1372; fixtures
+  `file-host-nested`, `exfil-derived-path`, `follow-markers`.
+
+**A.3 Greps T0 runs** (each must hit; a miss means the line moved): `grep -n 'pub(crate) fn admit' crates/pin-core/src/follow.rs`;
+`grep -n 'match admit(env, e)' crates/pin-core/src/run/pass/follow.rs`; `grep -n 'let known = f.external(e)' crates/pin-core/src/run/pass/follow.rs`;
+`grep -n 'pub fn insert' crates/pin-core/src/files.rs`; `grep -n 'pub struct ProjectEnv' crates/pin-core/src/plugin.rs`;
+`grep -n 'None if !self.loader.api_includes()' crates/pin-gitlab-ci/src/pipeline/merge.rs`;
+`grep -n 'pub const SWITCH_FIELDS' crates/pin-toolkit/src/gate.rs`; `grep -n 'remoteReadSwitches' nix/hm-module.nix`;
+`grep -n 'const NEW_KEYS' crates/pin-toolkit/tests/follow_base.rs`; `grep -n 'pub enum Origin' crates/pin-toolkit/src/config/mod.rs`;
+`grep -rn 'sources' crates/pin-toolkit/src/config/ | grep -v load_sources` (expected: no `[plugins.gitlab-ci.sources]` code).
+
+**A.4 Consumers of the new state.** `ProjectEnv.sources` → `follow::route` only. `ProjectEnv.api_sources` → `route`,
+`same_source` (via `admit_as`), the model's unrecorded text (T10). `ProjectFile.external` (now the address read) →
+`external.rs` `followed_wants`, `merge.rs` nested lookup, guard labels (unchanged: labels come from `display`).
+`Effective.sources` → `project_env::build`, `GitlabHosts::of`, `show.rs`.
+
+### §B Approach
+
+**B.1 Data flow.** config layers → `source_value` per entry (T13) → fold into `EffSources { repo, trusted }` (T14) →
+gate (`api-sources` row; hosts = URL hosts) → `ProjectEnv { api_sources, sources }` (T15) → follow phase: for each want's
+alternative, `routed` (§F.4) = same source as its followed file, else `route` (§F.3) = the entry's URL (switch → VD44 →
+host → prefix) or passed over → `admit` (unchanged) → one slot set, one memo, one path budget → `insert_as(written key,
+address read)` → the model (keys unchanged) → guard (by file id, unchanged) → step 7 (aliases on written keys, unchanged).
+
+**B.2 Why here.** The source order is a follow-phase concern (V §10 "Unit, follow phase": source order, row 73,
+passed-over notes), so it lives next to `admit` in pin-core; the plugin keeps writing the addresses its files name
+(`Want`, `External`), which keeps step 7's rekeying (D560) and the model's lookup untouched. The only GitLab-model change is
+D483's text. The written key vs address-read split (D476) is the one structural change: it is what makes the URL host the
+file host without the plugin knowing about sources.
+
+**B.3 Lane file ownership.**
+
+| Lane | Files (exclusive) |
+|---|---|
+| 0 | pin-core `follow.rs`, `plugin.rs`, `files.rs` (stubs); toolkit `config/value.rs`, `config/mod.rs`, `gate.rs` (scaffold fields) |
+| C | pin-core `follow.rs`, `files.rs`, `run.rs`, `run/pass/follow.rs`; pin-gitlab-ci `pipeline/{merge,load,mod}.rs`, `project.rs`, `tests/externals.rs` |
+| K | pin-core `keys.rs`, `policy/remote_gate.rs`; toolkit `config/*`, `cli.rs`, `defaults.rs`, `show.rs`, `gate.rs`, `project_env.rs`, `schemas/*.json`; `nix/hm-module.nix`; README key table only; tests `config_layers.rs`, `cli.rs`, `follow_base.rs` (mask lists) |
+| serial | `tests/sources_api.rs`, fixture `sources-url` |
+| A1 | `tests/sources_hosts.rs`, fixture variants under `tests/fixtures/sources-*` it creates |
+| A2 | `tests/sources_guard.rs`, fixture `sources-markers` |
+| A3 | `tests/sources_config.rs` |
+| A4 | `tests/sources_post.rs` |
+| close | README (prose), `tests/readme_keys.rs`, specs, outline |
+
+`tests/support/mod.rs` is touched by no lane; a helper a lane needs lives in its own test file.
+
+### §C Decisions (D471–D485; overflow per §L L7)
+
+| # | Choice | Rationale | Rejected alternative, why |
+|---|---|---|---|
+| D471 | The `sources` lookup lives in pin-core's follow phase (`follow::route`), between the plugin's wants and `admit`; plugins write addresses as their files name them | V §10 puts source order, row 73 and the passed-over notes in the follow phase; step 7 and the model keep their keys | mapping in pin-gitlab-ci `reads_of`: the model and step 7 would see URL addresses, D560's rekeying would need the mapping too |
+| D472 | `Sources` keyed by the parsed project path, ASCII-lowercased (GitLab compares paths case-insensitively, VD75); per key two slots: the nearest repository-layer entry and the nearest global/trusted-group entry ("the builder keeps both"); a want with `in_followed_file` sees only the trusted slot | row 73 needs both; a case-variant spelling must not bypass the user's mapping | exact-string keys: `TeamA/ci-lib` would bypass a mapping; one slot: row 73's fallback to a global entry impossible |
+| D473 | Route order: no entry → `admit`; local entry → passed over; `api-sources` off → passed over; URL host ∉ resolve set → `could not be read` (warning, no fallback, VD44); host not allowed / prefix not covering → passed over (row 91); else read through the URL. Passed over = one `verbose` note, then `admit` decides | the switch first keeps an off switch's reason (V §10); VD44 says unreadable; row 91 says passed over | VD44 as passed over: a stale mapping would silently read another host |
+| D474 | A URL entry that passes D473 is **used**: no other source after its request. 404 → the want's next alternative (through the same entry, D459); 3xx → `is not read (no local copy; project moved)`; other failures → `could not be read (…)` | the user's mapping first (VD39); one host per include; no request to a second host after the first answered | P §9.11's literal "other forms" (`sources entry … is not used (project moved)` and fall back): a second host asked for a project the user re-pointed (§L L1) |
+| D475 | Texts (§F.6): `sources entry <K> (<layer> config) is not used (<why>)` with `<K>` the key as written in the config and `<layer>` ∈ {`global`, `group`, `repository`}; VD44's tail `sources entry <K> (<layer> config): host not enabled: <h>`; hosts in `host_key` form | VD74 (names only), PD58's form; a followed spelling never reaches the note | the want's project spelling: followed text in a note (VD62) |
+| D476 | `Followed::insert_as(key, read_as, …)`: the written `External` stays the key, `ProjectFile.external` = the address read (`host_key(url host)`, URL project, ref, file) | the file host of a URL-read file is the URL host (VD59) without the plugin knowing sources | a second map beside `Followed`: two sources of truth for one file |
+| D477 | A want of a followed file whose alternative has that file's (host, project, ref) is read through the same `Via` as its file, without a new lookup | V §6.1 "fetched the same way": a nested `local:` is part of the file's source; otherwise `--api-sources` alone could not read a URL project's own `local:` includes, and a repository-slot entry (passed over for followed wants) would send them to the API | requiring `api-includes` for nested locals of a URL-read file (§L L2) |
+| D478 | One slot set (≤ 150 requests), one memo and one path-budget charge per **admitted** address (`file_key`: `host_key`, parsed path, ref as sent, file) for both routes; passed-over notes deduplicated by text; order = wants' `(pos, label)` order | VD45, D504–D506, D567, D572 hold per pass, not per route; hostile configs gain no budget | a budget per route: a mapped repository doubles its requests |
+| D479 | `[plugins.gitlab-ci.sources]` values: with `://` a URL — `https` only, no userinfo/query/fragment, `host[:port]` through `host_key`, path as written through `ProjectPath::parse`, no `.git` suffix — else a non-empty local path; keys parse as project paths, two keys of one file folding to one are an error; messages name `plugins.gitlab-ci.sources."<key>"` and the file, never the value; a repository local path is S27's error | VD74, PD70 ("checked as written"), S27; `http` would carry tokens in clear | accepting `http` (token leak) or stripping `.git` (a second normalisation of the sent path) |
+| D480 | A global (M-G: trusted group) local path is kept (`Source::Local { path }`, raw text) and passed over with `local paths are not read in this version`; V1e-2 resolves and reads it | V R5-9; no untested resolution code | resolving the directory now: unused code, owner checks belong to V1e-2 |
+| D481 | `api-sources`: `GREC`, env `PIN_TOOLKIT_API_SOURCES`, pair `--api-sources`/`--no-api-sources` (PD64), `Class::Leak`, gated (`REMOTE_READ_SWITCHES` row, prompt §F.6); gate hosts = URL hosts of the effective entries ∩ resolve set ∩ allowed, `Unused` without a URL entry | P §9.9–§9.11, M-R carry-over ("H = resolve set ∩ §9.11" with the URL host for `api-sources`, VD71) | the include hosts (`api_includes_hosts`): asks about hosts the switch never reaches |
+| D482 | `ProjectEnv { api_sources: bool, sources: Sources }` with `Sources` = map of slot pairs and `Source::{Local { path }, GitLab { host, project: ProjectPath }}`; `from_repo` is the slot | the slot pair encodes VD59's rule once; `ProjectPath` keeps VD75's parse | V §5.3's `BTreeMap<String, Source>` with `from_repo`: row 73's trusted fallback needs a second entry per key anyway (deviation, recorded at T36) |
+| D483 | The model's unrecorded want reads row 82's text only when **both** `api-includes` and `api-sources` are off, else `LIMIT` | an unrecorded want was admitted by some route, so the limit is its reason (D513) | keep `!api_includes`: a URL-mapped include at the limit would claim `api-includes = false` |
+| D484 | Step 7 is unchanged: aliases stay on written keys (D560), so a pinned ref reads the URL's text at the old ref; the pinned commit comes from the include's host (core lookup), the text from the URL — accepted like D560's residual | a mirror that disagrees with its origin is the user's mapping; the moved-tag guard covers the pin across runs | resolving the pin through the URL host: changes a core lookup (not a switch, VD66) |
+| D485 | `config show` prints each effective entry `plugins.gitlab-ci.sources."<key>" = "<value>"  # <origin>`; notes, warnings, errors never print the value | VD74: "`config show` still shows the value" | hiding the value in `config show`: the user cannot see which mapping won |
+
+### §D Behaviour (README "Behaviour changes (V1e-1b)")
+
+1. `[plugins.gitlab-ci.sources] "group/project" = "https://host[:port]/path"` in the global or repository config (group:
+   with M-G) maps a project's includes to a GitLab project by URL. Used only with `api-sources` (default off).
+2. Default: nothing changes; with an entry and the switch off, `-v` shows `sources entry <P> (<layer> config) is not used
+   (api-sources = false)` and the include behaves as before (row 82, or read with `api-includes`).
+3. With `--api-sources` the include is read through the GitLab Files API **on the URL's host**, with that host's credential
+   only; files it includes are asked of that host only. A URL host the user did not allow for remote reads is passed over
+   (note naming the host); a host outside the resolve set makes the include unreadable (one `follow` warning).
+4. A repository's own entries never redirect an include written in a followed file.
+5. A local path in a repository config is a config error (S27); in the global config it is accepted and not read yet.
+6. A repository that turns `api-sources` on passes `[repo-remote-reads]` (prompt names the URL hosts).
+
+### §E Scenario coverage
+
+| Scenario/row | Check (task) | Planted violation → red | Seen |
+|---|---|---|---|
+| S27 | `repo_sources_local_path_is_s27_error` (T13), `s27_repo_local_path_config_error` (T27) | accept a repository local path | [ ] |
+| S46 (`sources` half) | `s46_sources_no_request_to_evil`, `s46_sources_default_no_request` (T23) | projects API on a host only `gitlab-hosts` adds | [ ] |
+| S47 | `phase_nested_project_to_url_host` (T8), `s47_url_file_host` (T16) | `insert` without `read_as` | [ ] |
+| S47 (a), row 73 | `sources_entry_never_repo_for_followed` (T3), `phase_nested_repo_entry_not_applied` (T8), `s47a_repo_url_not_applied_nested`, `s47a_global_entry_applied` (T20) | repository entry applied to a followed want | [ ] |
+| S69 (`api-sources` host test), row 91 (sources forms) | `route_host_not_allowed_passed_over`, `route_url_admitted`, `route_prefix_passed_over` (T4); `s69_sources_url_host_not_allowed`, `s69_sources_url_host_tested`, `row91_sources_prefix` (T22) | skip the host test; test the include host | [ ] |
+| row 83 (unit equivalent of S64) | `phase_passed_over_then_api` (T6), `row83_api_sources_off_passed_over` (T29) | URL used with `api-sources` off | [ ] |
+| VD44 | `route_vd44_unreadable` (T4), `vd44_url_host_outside_resolve_set`, `vd44_switch_off_note_only` (T21) | read an unknown URL host | [ ] |
+| VD74 | `source_value_refusals_never_echo` (T13), `vd74_url_never_echoed`, `vd74_notes_name_entry_only`, `vd74_config_show_shows_value` (T28) | echo the value / a note with the URL | [ ] |
+| PT-C22 (`api-sources`) | `remote_switch_layers` (T11), `ptc22_api_sources_show` (T29) | default `true` | [ ] |
+| Gate (VD71, P §9.10) | `api_sources_hosts_are_url_hosts_allowed`, `repo_only_api_sources_gated` (T12), `gate_repo_api_sources_deny`, `gate_repo_api_sources_prompt` (T29) | hosts = include hosts | [ ] |
+| VD66 (opt-in, default no request) | `sources_default_variants_no_files_api`, `each_switch_adds_only_its_reads` (T17) | `route` ignores `api_sources` | [ ] |
+| VD59 property | `every_followed_address_to_its_file_host` (T17) | `insert` without `read_as` | [ ] |
+| D474 / PD71 | `phase_url_moved_no_fallback` (T7), `sources_url_301_project_moved` (T26) | fall back after a URL read; follow the redirect | [ ] |
+| D477 | `phase_nested_local_same_source` (T8) | no inheritance | [ ] |
+| D478 | `phase_slots_shared_across_routes`, `phase_url_memo_by_effective_address` (T9), `sources_limit_shared` (T33) | a budget per route; charge by written key | [ ] |
+| D483 | `unrecorded_with_api_sources_is_limit` (T10) | keep `!api_includes` | [ ] |
+| D480 | `global_local_path_noted_not_read` (T30) | read the local path | [ ] |
+| Step 7 (D560, D568, D570, D484) | `sources_pin_aliases_url_read` (T31), `sources_update_skips_old_read`, `sources_repin_skips_old_read` (T32) | alias by the address read; alias an update | [ ] |
+| VD47/VD62 all sinks | `guard_sources_markers_every_sink`, `guard_sources_note_no_followed_spelling` (T24), `route_note_names_config_key` (T4) | URL-read file treated as a run file; note with the want's spelling | [ ] |
+| Credentials (D547) | `sources_token_bound_to_url_host_only`, `sources_gitlab_token_primary_only`, `sources_job_token_ci_host_only` (T25) | auth by the include host | [ ] |
+
+### §F Snippets
+
+**F.1 Vocabulary** (`pin-core/src/follow.rs`, T1):
+```rust
+/// Which layers an entry came from (D472): `Repo` serves only wants of the
+/// repository's own files (VD59, row 73).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot { Repo, Trusted }
+
+/// What a `[plugins.gitlab-ci.sources]` entry names (V §5.3, D482).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A local path (global or trusted group layer): not read until V1e-2 (D480).
+    Local { path: String },
+    /// A URL: `project` on `host` (`host_key` form; VD44 checks the resolve set at read time).
+    GitLab { host: String, project: ProjectPath },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceEntry {
+    /// The key as written in the config: the notes print it (VD74, D475).
+    pub key: String,
+    /// `"global"`, `"group"` or `"repository"`, rendered `<layer> config`.
+    pub layer: &'static str,
+    pub source: Source,
+}
+
+/// Per project (parsed, ASCII-lowercased): `(repo, trusted)` (D472).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sources(BTreeMap<String, (Option<SourceEntry>, Option<SourceEntry>)>);
+
+impl Sources {
+    /// The builder calls it nearest layer first; a slot keeps its first entry.
+    pub fn insert(&mut self, slot: Slot, project: &ProjectPath, e: SourceEntry);
+    pub fn entry(&self, project: &str, in_followed_file: bool) -> Option<&SourceEntry>;
+    pub fn url_hosts(&self) -> BTreeSet<String>;
+    pub fn is_empty(&self) -> bool;
+}
+
+/// Which source a read went through (D477).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Via { Api, Url }
+
+impl Admitted {
+    /// The address read, as a followed file's `external` (D476).
+    pub(crate) fn external(&self) -> External {
+        External::Project { host: self.host.clone(), project: self.project.as_str().into(),
+                            git_ref: self.git_ref.clone(), file: self.file.clone() }
+    }
+}
+```
+
+**F.2 Lookup** (T3):
+```rust
+pub fn entry(&self, project: &str, in_followed_file: bool) -> Option<&SourceEntry> {
+    let key = ProjectPath::parse(project)?.as_str().to_ascii_lowercase();
+    let (repo, trusted) = self.0.get(&key)?;
+    repo.as_ref().filter(|_| !in_followed_file).or(trusted.as_ref())
+}
+```
+
+**F.3 Route** (T4; `admit` unchanged, `admit_as` = `admit` with the switch of `via`):
+```rust
+pub(crate) struct Routed { pub note: Option<String>, pub read: Result<(Admitted, Via), NotRead> }
+
+pub(crate) fn route(env: &ProjectEnv, e: &External, in_followed_file: bool) -> Routed {
+    let api = |note| Routed { note, read: admit(env, e).map(|a| (a, Via::Api)) };
+    let External::Project { project, git_ref, file, .. } = e else { return api(None) };
+    let Some(entry) = env.sources.entry(project, in_followed_file) else { return api(None) };
+    let passed = |why: &str| api(Some(not_used(entry, why)));
+    let Source::GitLab { host, project: up } = &entry.source else { return passed(LOCAL_LATER) };
+    if !env.api_sources { return passed(SOURCES_OFF) }
+    if !in_resolve_set(env, host) {
+        return Routed { note: None, read: Err(NotRead::Unreadable(entry_host_unknown(entry, host))) };
+    }
+    if !env.remote_reads.host_allowed(host) { return passed(&reads_not_allowed(host)) }
+    if !env.remote_reads.allows(host, up) { return passed(&reads_not_allowed_for(host, up)) }
+    let a = Admitted { host: host.clone(), project: up.clone(), git_ref: git_ref.clone(), file: file.clone() };
+    Routed { note: None, read: Ok((a, Via::Url)) }
+}
+
+/// `admit` with the switch of `via` (`Url`: `api_sources`, `SOURCES_OFF`), for D477.
+pub(crate) fn admit_as(env: &ProjectEnv, e: &External, via: Via) -> Result<Admitted, NotRead>;
+```
+
+**F.4 Phase** (T6–T9; changes only, inside `phase`):
+```text
+state += via: BTreeMap<FileId, Via>, charged: BTreeSet<FileKey>
+admission (per want w, alternative e at stage):
+  r = routed(env, &f, &via, &w, e)
+      where routed = match (w.in_followed_file, f.file(w.pos.0)) {
+        (true, Some(o)) if via[o.id] == Url && same_source(o.external, e) =>
+            Routed { note: None, read: admit_as(env, e, Url).map(|a| (a, Url)) },   // D477
+        _ => route(env, e, w.in_followed_file) }
+      same_source(o, e) = both Project ∧ host_key equal ∧ project eq_ignore_ascii_case ∧ git_ref equal
+  if let Some(n) = r.note { ctx.note_follow_text_once(&n) }
+  match r.read { Ok((a, v)) if slot free or key known => batch.push((w, a, v)),   // one slot set (D478)
+                 Ok(_) => { full = true; at_limit(..) },
+                 Err(why) => not_read(ctx, &mut f, &w.label, e, why) }
+read results (per (w, a, v)):
+  known = f.external(e).is_some() || charged.contains(&file_key(&a))             // D572 by address (D478)
+  on Ok(t) passing external_ok: charged.insert(file_key(&a));
+      id = f.insert_as(e.clone(), if v == Url { a.external() } else { e.clone() }, &w.label, Ok(t));
+      via.insert(id, v); next.push(id)
+  404 with a next alternative: as today (the next alternative routes again → same entry, D474)
+  every other Err: not_read (no other source, D474)
+```
+
+**F.5 Step 7 (no change, D484).** `post.rs` `rekeys_of` compares the plugin's run-file wants before and after the edits;
+those are written keys, so a URL mapping is invisible there and `Overlay::with_aliases(new → old)` returns the file read
+through the URL (its `external` = the URL address, so the second model's nested lookups match the first's). `moved_to`
+is unchanged: an update or a re-pin skips the uses (D568, D570). Step 7 never calls the phase, so it makes no request
+(T31 asserts the request log).
+
+**F.6 Texts** (`follow.rs`, T1; exact):
+```rust
+pub const SOURCES_OFF: &str = "api-sources = false";
+pub const LOCAL_LATER: &str = "local paths are not read in this version";
+/// `sources entry <K> (<layer> config) is not used (<why>)` (D475, VD74).
+pub fn not_used(e: &SourceEntry, why: &str) -> String;
+/// VD44: `sources entry <K> (<layer> config): host not enabled: <h>` (a `could not be read` tail).
+pub fn entry_host_unknown(e: &SourceEntry, h: &str) -> String;
+/// Row 91 without `<local>`: `remote reads to <h> are not allowed` / `… for <p>`.
+pub fn reads_not_allowed(h: &str) -> String;
+pub fn reads_not_allowed_for(h: &str, p: &ProjectPath) -> String;
+/// The `api-sources` gate prompt (D481), in `remote_gate.rs`.
+pub const API_SOURCES_PROMPT: &str = "read files of other projects through the sources URLs of the configuration";
+```
+Toolkit (T13): `S27_LOCAL_PATH = "local paths in [plugins.gitlab-ci.sources] are allowed only in the global config or a
+trusted group config"`; URL refusals `a sources URL must use https`, `… must not contain credentials`, `… must not contain a
+query or fragment`, `… must name a project path (no .git suffix)`, `… has an invalid host`, `… has an invalid project path`;
+key `… is not a project path`; fold duplicate `… names the same project as "<other key>"`.
+
+**F.7 Config** (T2, T13–T15):
+```rust
+// config/value.rs
+pub enum SourceValue { Url { host: String /* host_key */, project: String /* parsed */ }, Local(String) }
+pub fn source_value(name: &str, v: &str) -> Result<SourceValue, String>;
+// config/mod.rs
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EffSources { pub repo: BTreeMap<String, (String, SourceValue)>,
+                        pub trusted: BTreeMap<String, (String, SourceValue, Origin)> }
+/// Exhaustive, no `_`: M-G's `Origin::Group` must decide here (§N).
+fn slot_of(o: Origin) -> Option<Slot> {
+    match o { Origin::Repo => Some(Slot::Repo), Origin::Global => Some(Slot::Trusted),
+              Origin::Default | Origin::Env | Origin::Cli => None }
+}
+// project_env.rs
+fn core_sources(s: &EffSources) -> pin_core::follow::Sources; // layer label from slot/origin; Url → Source::GitLab
+```
+
+**F.8 Gate** (T12):
+```rust
+fn api_sources_hosts(c: &HostCtx) -> SwitchHosts {
+    if c.gitlab.sources.is_empty() { return SwitchHosts::Unused }
+    SwitchHosts::Hosts(c.gitlab.sources.iter()
+        .filter(|h| c.gitlab.resolve.contains(*h) && c.gitlab.allowed.host_allowed(h))
+        .cloned().collect())
+}
+```
+
+### §G Test data
+
+**G.1 Fixtures.** `sources-url` (S47): `.gitlab-ci.yml` includes `{project: teama/ci-lib, ref: v1.0, file: templates/lib.yml}`
+and `app: image: registry.example.com/teama/app:$SHARED_TAG`; `.pin-toolkit.toml` `gitlab-hosts = ["gitlab.example.com"]`,
+`[plugins.gitlab-ci.sources] "teama/ci-lib" = "https://gitlab.example.com/teama/ci-lib"`; primary `gitlab.other.example`
+(env); global `[hosts."gitlab.example.com"] kind = "gitlab"`, `remote-reads = true`; served `gitlab/teama/ci-lib/templates/lib.yml`
+(1a's `file-host-nested` lib: nested `project: teama/shared` and `component: other.example.com/g/p/n@1.0`),
+`gitlab/teama/shared/shared.yml` served on **every** GitLab stub (a wrong host would answer). Variants by test: (a) entry
+`"teama/shared" = "https://evil.example.com/teama/shared"` in repo / global; ref variants for T31–T32; 160 includes for T33.
+`sources-markers`: 1a's `follow-markers` texts behind a URL entry. `sources-exfil-path`: copy of `exfil-derived-path` + the
+repository entry. Wiremock: one server per host via `env.base_urls.gitlab.insert(host, base)` (`run_stub_with`).
+
+**G.1b Marker rule.** Followed texts carry `glpat-secret` in values, names and image hosts (`:443`, case, trailing dot);
+config values under VD74 tests carry it in userinfo, query, fragment and path. `assert_no_marker` on every run of T16, T17,
+T20–T26, T29–T33 (at least one per test function).
+
+**G.2 Security checklist.**
+
+| Invariant | Check | Plant | Seen |
+|---|---|---|---|
+| S1 a repository entry never serves an address written in a followed file | T3 property, T8, T20 | apply the repo slot to followed wants | [ ] |
+| S2 a URL read goes to the URL host; nested addresses to the file host | T8, T16, T17 property | `insert` without `read_as` | [ ] |
+| S3 no request to a host outside resolve set ∩ allowed | T4, T21, T22 | skip VD44 / the host test | [ ] |
+| S4 `api-sources` off ⇒ no URL-host request | T6, T17, T29 | ignore the switch | [ ] |
+| S5 a token only to the host it is bound to | T25 | auth by the include host | [ ] |
+| S6 no redirect followed, no fallback after a request | T7, T26 | follow / fall back | [ ] |
+| S7 followed text from URL reads is guarded in every sink | T24 | URL-read file as a run file | [ ] |
+| S8 a URL value never printed except by `config show` | T13, T28 | echo the value | [ ] |
+| S9 no local path read; a repository local path is a config error | T13, T27, T30 | accept / read it | [ ] |
+| S10 ≤ 150 requests per pass over both routes, one memo per address | T9, T33 | a budget per route | [ ] |
+| S11 a repository's `api-sources` passes the gate; its hosts are URL hosts | T12, T29 | include hosts | [ ] |
+| S12 step 7 makes no request and keeps the file host | T31 | alias by the address read | [ ] |
+
+**G.3 Lane controls.** Each A lane first runs its file's tests against the Join A commit (green), then plants per task,
+sees red, reverts, commits the test with `planted: … red seen`. A lane never edits production code; a test that cannot go
+green without one stops the lane and is reported (a fix task `T18x`/`T19x` is opened by the orchestrator).
+
+### §H Type checking and testing strategy
+
+- **Type checker** (clippy `-D warnings`): T1's new `ProjectEnv` fields fail every struct literal without `..Default`
+  (the compiler lists them; expected: tests in `follow.rs`, `run/pass/follow.rs`, `project_env.rs`); `slot_of`'s exhaustive
+  match rejects a new `Origin` (M-G); `Admitted` keeps no public constructor (doc test); `route`/`admit_as` stay
+  `pub(crate)` (doc test `route_is_crate_private`).
+- **Units**: pin-core `follow.rs` (lookup, route, texts), `files.rs` (`insert_as`), `run/pass/follow.rs` (wiremock, two
+  servers; steps bound); pin-gitlab-ci `tests/externals.rs` (D483); toolkit `config/{value,repo,global,mod}.rs`, `show.rs`,
+  `gate.rs`, `project_env.rs`.
+- **Pass level**: the phase tests run the fake plugin (`run/pass/fake.rs`) with `Ctx` over wiremock.
+- **Binary**: `tests/sources_{api,hosts,guard,config,post}.rs` through `run_stub_with`; snapshots only with prefix
+  `sources_` (SNAP0); the follow_base goldens never change (GOLD1).
+- **Properties**: T3 (slot rule), T5 (`insert_as`), T9 (order independence), T17 (no request by default; per-switch
+  requests; file host), T24 (no marker); expectations derived from the request logs and the config, literals only for user
+  texts (§F.6).
+- **Nix**: NIX at T12, T14 (HM options, `remoteReadSwitches`), joins, T34.
+- **Live**: none new (`PIN_CI_LIVE=1` unchanged).
+
+### §J Coverage gap (human runs)
+
+- A real GitLab mirror (URL on another instance than the include's) with a real token per host: credentials and file host.
+- A real 301 from a renamed project through a URL entry.
+- The `api-sources` prompt in a terminal (`ask`, `ask-once`).
+- Step 7 against a mirror whose tag differs from the origin's (D484's residual).
+- M-G's group layer for `sources` (local path in a trusted group config) — exercised after M-G (§N).
+
+### §K Risks
+
+- R1 written key vs address read (D476) confuses a later reader of `ProjectFile.external` — doc comment on the field; T8,
+  T17 property.
+- R2 a new sink prints followed text (notes for followed wants) — D475 prints only config text; T4, T24.
+- R3 budgets per route drift apart — one slot set (D478); T9, T33.
+- R4 `follow_base` goldens: new keys must be masked, never re-recorded — GOLD1 at every commit.
+- R5 the 1a residual N3 (`transport_error` embeds the request URL, label-equivalent, no token) now also covers URL reads;
+  unchanged (the label already names the include); T24 covers it with markers only in values/names/hosts.
+- R6 M-G conflicts in shared settings files — §N order; `slot_of` forces the group decision at compile time.
+- R7 disk: two waves of lane targets — the disk rule in §Invariants.
+- R8 scope creep into V1e-2 (local paths) — D480 keeps the raw text only.
+- R9 deviations from the spec text (D474, D477, D482, D483) — recorded at T36, §L.
+
+### §L Open for main (recommended defaults)
+
+- L1 (D474) A used URL that answers 3xx: the include is `is not read (no local copy; project moved)` and no other source is
+  tried. **Recommended.** Alternative (P §9.11 literal): `sources entry … is not used (project moved)` and fall back to the
+  include host with `api-includes`.
+- L2 (D477) Nested `local:` (same project, same ref) of a URL-read file is read through the URL under `api-sources` alone.
+  **Recommended.** Alternative: require `api-includes` for every nested include.
+- L3 (D475, D480) Texts: `… is not used (local paths are not read in this version)`; VD44 tail `sources entry <K> (<layer>
+  config): host not enabled: <h>`. **Recommended** as written.
+- L4 (D479) Only `https`; no `.git` suffix; case-insensitive keys; folding duplicates in one file are an error.
+  **Recommended.**
+- L5 (D484) Step 7's residual (pinned commit from the include host, text from the URL) accepted like D560. **Recommended.**
+- L6 (§N) Merge order with M-G: V1e-1b first, M-G rebases at its T0. **Recommended.**
+- L7 Decision overflow block for review fixes: **D575–D589** (D471–D485 are all used by this plan). Please confirm the block.
+
+### §M Suggested batches
+
+| Batch | Tasks | Agent |
+|---|---|---|
+| Lane 0 | T0–T2 | sonnet high |
+| C1 | T3–T6 | opus high |
+| C2 | T7–T10 | opus high |
+| K1 | T11–T13 | sonnet high |
+| K2 | T14–T15 | sonnet high |
+| serial | T16–T17 | sonnet high |
+| reviews | T18 (review card), T19 (Opus) | — |
+| A1, A2 | T20–T23, T24–T26 | sonnet high (A2: guard tests, high) |
+| A3, A4 | T27–T30, T31–T33 | sonnet medium |
+| close | T34–T36 | sonnet high; T37 Opus |
+
+### §N Interaction with M-G (`docs/plans/mg-group-config.md` on branch `mg`, D514–D543)
+
+**Files both touch:** README (key table, defaults block, Behaviour changes, Remote reads); pin-core `keys.rs` (rows,
+consts, env names), `plugin.rs` (`ProjectEnv`), `policy/remote_gate.rs`; pin-toolkit `config/{mod,repo,global,env}.rs`,
+`cli.rs`, `defaults.rs`, `show.rs`, `gate.rs` (incl. its tests module, M-G lane Y), `project_env.rs`,
+`schemas/{global,repo}.schema.json`; `nix/hm-module.nix`; tests `config_layers.rs`, `cli.rs`, `readme_keys.rs`,
+`follow_base.rs` (mask lists, if M-G adds keys there). V1e-1b-only: pin-core `follow.rs`, `files.rs`, `run.rs`,
+`run/pass/follow.rs`, pin-gitlab-ci, the new `tests/sources_*.rs`.
+
+**Semantic couplings** (for M-G's T0 re-inventory): (1) M-G T1's `Layers::GROUP` on the consts holding `REPO` gives
+`api-sources` (GREC) and `plugins.gitlab-ci.sources.<project>` (G R) the group layer — as P §11.6 wants; (2) `N_E` rises by
+one more (`PIN_TOOLKIT_API_SOURCES`); (3) `slot_of(Origin::Group)` → `Slot::Trusted` (compile error until decided); a
+loose project's own root file (PD46, D523 `Loaded::gated`) is the repository slot for that project (its local paths are
+S27's error) and the trusted slot for the repositories below it; (4) a group-layer local path is accepted and noted
+(D480), layer label `group`; (5) M-G T18's `gated` must keep `api-sources` gated; (6) PT-C22's trusted-group variant for
+`api-sources` and a group `sources` entry joins M-G lanes X/Y.
+
+**Suggested order (recommended):** V1e-1b first, then M-G rebases at its T0 (M-G's R2 already plans the re-inventory) and adds one task
+for couplings (3)–(4) plus the (6) variants. Reason: V1e-1b's shared-file delta is two keys and a table (additive rows next
+to `api-includes`); M-G's is ≈ 940 lines including the rank renumbering (D517); V1e-1c builds on V1e-1b, while V §15.1
+lets M-G move to just before V1e-2. **Conflict risk: medium** in `config/mod.rs` (fold/merge tables), `gate.rs`, `keys.rs`,
+README (adjacent additive rows; textual, resolved by keeping both); **low** elsewhere; the semantic couplings are caught by
+`slot_of`'s exhaustive match and M-G's own GATE.
+
+### §O Decisions taken alone (planner, not asked; main may overrule by number)
+
+- Design: D471 (lookup in pin-core's phase, plugins unchanged), D472 (case-insensitive parsed keys, two slots), D473 (route
+  order: switch → VD44 → host → prefix), D475 (texts name the config key, `host_key` hosts), D476 (written key vs address
+  read), D478 (one budget, memo and charge per admitted address for both routes), D480 (global local path kept raw, noted),
+  D481 (`api-sources` row, prompt text, gate hosts = URL hosts, `Unused` without URL entries), D482 (slot-pair `Sources`
+  instead of `from_repo`), D483 (unrecorded text needs both switches off), D485 (`config show` prints the value).
+- Asked in §L although decided in the plan: D474 (L1), D477 (L2), the texts of D475/D480 (L3), D479's strictness (L4),
+  D484 (L5), the M-G order (L6), the overflow block (L7).
+- Process: the disk rule (≤ 3 targets; Fork B in two waves); GOLD1 instead of GOLD0 (the goldens stay, `follow_base.rs`
+  may change only its mask lists); five new test files, one per lane, and no change to `tests/support/mod.rs`; registry
+  rows land with their companions in Lane K, not in Lane 0 (M-G D535's lesson); the 1a residual N3 left unchanged (R5); no
+  env or CLI for `sources` (V §9 names none).
