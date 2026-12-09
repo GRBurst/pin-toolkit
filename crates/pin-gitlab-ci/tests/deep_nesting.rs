@@ -53,3 +53,18 @@ fn external_ok_alias_nesting_is_error() {
         assert_eq!(ok, Ok(()), "map {map}");
     }
 }
+
+/// V1e1a.T29o (D558): 1 MiB of flow text 100 sequences deep holds paths of
+/// about 1.2 GB; past the parse's path budget it is `too large`.
+#[test]
+fn external_ok_path_budget_too_large() {
+    let depth = 100;
+    let ones = "1,".repeat(((1 << 20) - 2 * depth - 13) / 2);
+    let text = format!(
+        "{}glpat-secret,{ones}1{}",
+        "[".repeat(depth),
+        "]".repeat(depth)
+    );
+    assert!(text.len() <= 1 << 20);
+    assert_eq!(GitlabCi.external_ok(&text), Err("too large".into()));
+}

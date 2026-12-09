@@ -229,3 +229,29 @@ fn reference_and_extends_chains_bounded() {
         assert!(out.stdout.contains(why), "{why}: {}", out.stdout);
     }
 }
+
+/// 1 MiB of flow text: `depth` sequences around `first` and `1`s.
+fn deep_flow(depth: usize, first: &str) -> String {
+    let ones = "1,".repeat(((1 << 20) - 2 * depth - first.len() - 1) / 2);
+    format!("{}{first},{ones}1{}", "[".repeat(depth), "]".repeat(depth))
+}
+
+/// V1e1a.T29o (D558): past the parse's path budget (1 MiB at depth 100) a
+/// run file exits 2 and a followed file is `too large`, both quickly.
+#[test]
+fn path_budget_run_and_followed() {
+    let run = small_stack("paths-run", deep_flow(100, "x"), String::new());
+    assert_eq!(run.out.code, 2, "{}", run.out.stderr);
+    let error =
+        "pin-toolkit: .gitlab-ci.yml:1: too large: the key paths of its values exceed 256 MiB\n";
+    assert!(run.out.stderr.contains(error), "{}", run.out.stderr);
+    let followed = small_stack("paths-followed", INCLUDE.into(), deep_flow(100, MARKER));
+    assert_eq!(followed.files_api.len(), 1, "{:?}", followed.files_api);
+    let warning =
+        "pin-toolkit: warning: include teama/ci-lib:deep.yml could not be read (too large)";
+    assert!(
+        followed.out.stderr.contains(warning),
+        "{}",
+        followed.out.stderr
+    );
+}

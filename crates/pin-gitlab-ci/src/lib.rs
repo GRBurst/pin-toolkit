@@ -140,15 +140,20 @@ impl Plugin for GitlabCi {
         pipeline::external::wants(files, env, scope)
     }
 
-    /// A fetched include is usable (D460, D510): at most 1 MiB and 100 000
-    /// nodes after alias and merge-key expansion, and valid YAML, also
+    /// A fetched include is usable (D460, D510): at most 1 MiB, within the
+    /// parse's path budget (D558) and 100 000 nodes after alias and
+    /// merge-key expansion, and valid YAML, also
     /// through aliases (D549: checked last, on a file the node cap bounds).
     /// The tails name no value (VD62).
     fn external_ok(&self, text: &str) -> Result<(), String> {
         if text.len() > budget::FOLLOWED_BYTES {
             return Err(TOO_LARGE.into());
         }
-        let docs = pin_core::yaml::tree(text).map_err(|e| yaml_error(text, e.line))?;
+        // D558: past the path budget the file is too large, as past the caps.
+        let docs = pin_core::yaml::tree(text).map_err(|e| match e.msg.as_str() {
+            pin_core::yaml::PATHS_TOO_LARGE => TOO_LARGE.to_owned(),
+            _ => yaml_error(text, e.line),
+        })?;
         if budget::expanded_nodes(&docs, budget::FOLLOWED_NODES) > budget::FOLLOWED_NODES {
             return Err(TOO_LARGE.into());
         }

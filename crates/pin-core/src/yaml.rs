@@ -27,6 +27,17 @@ pub use tree::{Doc, Entry, Key, Tree, Word, tree};
 /// deeper text is a parse error, in scan and in the tree alike.
 pub const MAX_DEPTH: usize = 256;
 
+/// The bytes the paths of one walk's nodes may hold (D558): each [`Node`]
+/// holds its path from the root, `size_of::<PathSeg>()` per step plus the
+/// bytes of its keys, so a file costs depth × values. 4 × the largest
+/// realistic shape (100 000 values at depth 20: 62 MB); 1 MiB of text at
+/// depth 100 is refused after about 110 000 values. Past it the file is a
+/// [`ScanError`] with [`PATHS_TOO_LARGE`].
+pub const MAX_PATH_BYTES: usize = 256 << 20;
+
+/// The text of a file past [`MAX_PATH_BYTES`]: names no value.
+pub const PATHS_TOO_LARGE: &str = "too large: the key paths of its values exceed 256 MiB";
+
 /// One step of a path from the document root.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PathSeg {
@@ -377,6 +388,8 @@ struct Walker<'a> {
     nodes: Vec<Node>,
     /// Open collections, skipped ones included: at most [`MAX_DEPTH`].
     depth: usize,
+    /// The bytes the paths of `nodes` hold: at most [`MAX_PATH_BYTES`].
+    path_bytes: usize,
 }
 
 impl Walker<'_> {
@@ -503,14 +516,32 @@ impl Walker<'_> {
         }
     }
 
-    fn path(&self) -> Vec<PathSeg> {
-        self.stack
-            .iter()
+    /// The path of a node starting at `span`, counted against
+    /// [`MAX_PATH_BYTES`] (D558) before it is built.
+    fn path(&mut self, span: &Span) -> Result<Vec<PathSeg>, ScanError> {
+        let keys: usize = (self.stack.iter())
+            .map(|f| match f {
+                Frame::Map {
+                    key: Some(PathSeg::Key(k)),
+                    ..
+                } => k.len(),
+                _ => 0,
+            })
+            .sum();
+        let cost = self.stack.len() * std::mem::size_of::<PathSeg>() + keys;
+        self.path_bytes = self.path_bytes.saturating_add(cost);
+        if self.path_bytes > MAX_PATH_BYTES {
+            return Err(ScanError {
+                line: Some(span.start.line()),
+                msg: PATHS_TOO_LARGE.to_owned(),
+            });
+        }
+        Ok((self.stack.iter())
             .map(|f| match f {
                 Frame::Map { key, .. } => key.clone().unwrap_or(PathSeg::Complex),
                 Frame::Seq { idx, .. } => PathSeg::Index(*idx),
             })
-            .collect()
+            .collect())
     }
 
     fn parent(&self) -> usize {
@@ -543,8 +574,9 @@ impl Walker<'_> {
             return Ok(());
         }
         if let Some(tag) = opaque_tag(tag) {
+            let path = self.path(span)?;
             self.nodes.push(Node::Tagged {
-                path: self.path(),
+                path,
                 tag,
                 parent: self.parent(),
             });
@@ -594,8 +626,9 @@ impl Walker<'_> {
             return Ok(());
         }
         if let Some(tag) = opaque_tag(tag) {
+            let path = self.path(span)?;
             self.nodes.push(Node::Tagged {
-                path: self.path(),
+                path,
                 tag,
                 parent: self.parent(),
             });
@@ -629,8 +662,9 @@ impl Walker<'_> {
             && !templated
             && self.text.as_bytes().get(range.start) == Some(&b':'))
         .then_some(range.start + 1);
+        let path = self.path(span)?;
         self.nodes.push(Node::Scalar(ScalarRef {
-            path: self.path(),
+            path,
             doc: self.docs_seen.saturating_sub(1),
             line: self.lines.line_of(range.start),
             span: range,
@@ -690,8 +724,9 @@ impl Walker<'_> {
                     self.complex_key();
                 } else {
                     let (s, e) = self.bytes(span)?;
+                    let path = self.path(span)?;
                     self.nodes.push(Node::Alias {
-                        path: self.path(),
+                        path,
                         id,
                         span: s..e,
                         parent: self.parent(),
@@ -754,6 +789,7 @@ fn walk(
         skip: None,
         nodes: Vec::new(),
         depth: 0,
+        path_bytes: 0,
     };
     for item in Parser::new_from_str(src) {
         let (ev, span) = item.map_err(|e| {

@@ -928,7 +928,12 @@ blocking and must be regular files. Normal trees do not change.
   deeper than 256 levels[ (through aliases)]`), `could not be read (invalid
   YAML at line <l>)` for a followed include (GitLab's default limit is 100);
 - a `!reference` whose resolved value would nest deeper than 256 levels is
-  skipped with `!reference resolution nests deeper than 256 levels`.
+  skipped with `!reference resolution nests deeper than 256 levels`;
+- a YAML file whose values' key paths (each value's keys and indexes from
+  the root) hold more than 256 MiB, such as 1 MiB of text 100 levels deep, is
+  refused: exit `2` for a run file (`<file>:<line>: too large: the key paths
+  of its values exceed 256 MiB`), `could not be read (too large)` for a
+  followed include. Real files hold a few kilobytes.
 
 **CI variables are resolved.** A reference held by a CI variable
 (`image: $GO_IMAGE`, `image: reg.example.com/app:$TAG`, a component or an

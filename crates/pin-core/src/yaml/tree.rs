@@ -166,6 +166,7 @@ pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError> {
             skip: None,
             nodes: Vec::new(),
             depth: 0,
+            path_bytes: 0,
         },
         open: Vec::new(),
         docs: Vec::new(),
@@ -239,6 +240,8 @@ fn style_of(style: ScalarStyle) -> Style {
 impl Builder<'_> {
     fn event(&mut self, ev: Event<'_>, span: &Span) -> Result<(), ScanError> {
         let at_key = matches!(self.open.last(), Some(Open::Map { key: None, .. }));
+        // D558: a scalar node moves into the tree; the walker keeps none.
+        self.w.nodes.clear();
         let before = self.w.nodes.len();
         let kind = ev.clone();
         let is_map = matches!(kind, Event::MappingStart(..));
@@ -266,11 +269,10 @@ impl Builder<'_> {
                     })?;
                 } else {
                     debug_assert_eq!(self.w.nodes.len(), before + 1);
-                    let Some(Node::Scalar(s)) = self.w.nodes.last() else {
+                    let Some(Node::Scalar(s)) = self.w.nodes.pop() else {
                         return Err(internal("no scalar node"));
                     };
-                    let t = Tree::Scalar(s.clone());
-                    self.attach(t)?;
+                    self.attach(Tree::Scalar(s))?;
                 }
             }
             Event::MappingStart(anchor, tag) | Event::SequenceStart(anchor, tag) => {
