@@ -1007,6 +1007,31 @@ fn laughs() -> String {
     text
 }
 
+/// V1e1a.T46i (review M1, D574): a followed file whose tab retries end in a
+/// YAML error pays every walk they repeated, bounded by what is left in
+/// total: with ten walks' worth left, 41 walks spend it, and the next file
+/// is `too large` at once (before: each walk bounded alone, only the size
+/// taken).
+#[test]
+fn external_ok_tab_retries_pay() {
+    let deep = format!(
+        "v: {}{}1{}\n",
+        "[".repeat(8),
+        "1,".repeat(999),
+        "]".repeat(8)
+    );
+    let mut left = pin_core::yaml::MAX_PATH_BYTES;
+    GitlabCi.external_ok(&deep, &mut left).unwrap();
+    let one = pin_core::yaml::MAX_PATH_BYTES - left;
+    let tabs: String = (0..40).map(|i| format!("k{i}:\tx\n")).collect();
+    let hostile = format!("{deep}{tabs}]\n");
+    let mut left = 10 * one;
+    let too_large = Err("too large".into());
+    assert_eq!(GitlabCi.external_ok(&hostile, &mut left), too_large);
+    assert_eq!(left, 0);
+    assert_eq!(GitlabCi.external_ok(&deep, &mut left), too_large);
+}
+
 /// V1e1a.T46f (spot check F2, D571): a followed file refused after its walk
 /// (here the node cap after alias expansion) still takes what its paths
 /// hold, so N such files cost one budget of walking, not N: once the

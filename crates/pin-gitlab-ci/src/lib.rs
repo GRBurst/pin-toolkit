@@ -153,7 +153,9 @@ impl Plugin for GitlabCi {
         // is too large, as past the caps. D571: every walk is paid, usable
         // or not, so refused files cost one budget of walking, not one each:
         // a walk cut by the budget built all that was left, a file refused
-        // after its walk pays what its paths hold, an invalid one its size.
+        // after its walk pays what its paths hold, an invalid one its size
+        // too. D574: `tree_within` takes what the failed walks (tab retries)
+        // built, so the retries are bounded by what is left in total.
         let docs = pin_core::yaml::tree_within(text, paths).map_err(|e| {
             if e.msg == pin_core::yaml::PATHS_TOO_LARGE {
                 *paths = 0;

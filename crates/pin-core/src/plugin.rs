@@ -439,7 +439,8 @@ pub trait Plugin: PluginMeta {
     /// has left (D567, [`crate::yaml::tree_within`]): a file takes its
     /// paths' bytes from it, usable or not (D571: a refused walk is paid
     /// too, a walk cut by the budget takes all that is left, and an
-    /// invalid file takes at least its size).
+    /// invalid file takes at least its size; D574: so do the walks its tab
+    /// retries repeat).
     fn external_ok(&self, _text: &str, _paths: &mut usize) -> Result<(), String> {
         Ok(())
     }

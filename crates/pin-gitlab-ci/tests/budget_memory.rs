@@ -1539,6 +1539,46 @@ fn refused_followed_files_walk_once() {
     assert!(secs < 10.0, "{secs:.2} s");
 }
 
+/// V1e1a.T46i (review M1, D574): 150 followed files of the T46f shape plus
+/// 400 tab separators (`kN:\tx`): each tab is a failed walk and a retry,
+/// until `RETRY_BUDGET` runs out and the error stands. Before, each walk
+/// was bounded alone and the file took only its size (24.7 s each, about
+/// 62 min per pass); now the retries draw on the project budget, so the
+/// first file spends it and the others are cut at their first path. Also
+/// prints what one run file of this shape costs `scan` (unchanged: run
+/// files keep a per-walk bound) and the loader's `tree_within` (charged).
+#[test]
+#[ignore = "release"]
+fn tab_retry_followed_files_walk_once() {
+    let _lock = serial();
+    let tabs: String = (0..400).map(|i| format!("k{i}:\tx\n")).collect();
+    let text = format!(
+        "v: {}{}1{}\n{tabs}",
+        "[".repeat(80),
+        "1,".repeat(109_999),
+        "]".repeat(80)
+    );
+    let mut left = pin_core::yaml::MAX_PATH_BYTES;
+    let start = Instant::now();
+    for _ in 0..FOLLOWED_FILES {
+        let got = GitlabCi.external_ok(&text, &mut left);
+        assert_eq!(got, Err("too large".into()));
+    }
+    let secs = start.elapsed().as_secs_f64();
+    println!("TAB RETRIES {FOLLOWED_FILES} files {secs:.2} s, left {left}");
+    let start = Instant::now();
+    let mut run = pin_core::yaml::MAX_PATH_BYTES;
+    let tree = pin_core::yaml::tree_within(&text, &mut run).map(|_| ());
+    let tree_secs = start.elapsed().as_secs_f64();
+    println!("RUN FILE tree_within {tree_secs:.2} s, left {run}, {tree:?}");
+    let start = Instant::now();
+    let scan = pin_core::yaml::scan(&text, pin_core::yaml::ScanOpts::default()).map(|_| ());
+    let scan_secs = start.elapsed().as_secs_f64();
+    println!("RUN FILE scan {scan_secs:.2} s, {scan:?}");
+    assert_eq!(left, 0);
+    assert!(secs < 10.0, "{secs:.2} s");
+}
+
 /// V1e1a.T46b (final review H2, D567): 14 followed files of 77 KB whose
 /// paths each hold about 245 MB (before: 3.6 GB heap, 7.8 GB VmHWM, 157 s)
 /// share one path budget per model: the first is loaded, the next is too

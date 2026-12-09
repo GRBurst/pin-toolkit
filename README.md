@@ -937,9 +937,10 @@ blocking and must be regular files. Normal trees do not change.
   of its values exceed 256 MiB`), `could not be read (too large)` for a
   followed include. Real files hold a few kilobytes. The 256 MiB are the
   project's: its run files take their paths first, then the followed
-  includes in include order. A followed include refused after its check
-  still takes what its check walked (all that is left when the budget
-  stopped it, an invalid one at least its size); once the budget is spent,
+  includes in include order. A file takes what its check walked, also the
+  walks a tab after `key:` makes it repeat. A followed include refused
+  after its check still takes it (all that is left when the budget
+  stopped it, an invalid one also its size); once the budget is spent,
   later ones are `could not be read (too large)`.
   Run files that cross the budget only together skip the uses that read
   the file that crosses it, `include <file> cannot be followed (too large:

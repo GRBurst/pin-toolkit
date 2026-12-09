@@ -767,9 +767,10 @@ pub fn inside_token(nodes: &[Node], at: usize) -> bool {
 /// tab as separation there, saphyr does not (review H1).
 const TAB_AFTER_COLON: &str = "':' must be followed by a valid YAML whitespace";
 
-/// A failed parse: the error, and — when it is [`TAB_AFTER_COLON`] — the
-/// parser's char index of the error (just after the tab run).
-type Failure = (ScanError, Option<usize>);
+/// A failed parse: the error, when it is [`TAB_AFTER_COLON`] the parser's
+/// char index of the error (just after the tab run), and the path bytes
+/// the walk built before it (D574).
+type Failure = (ScanError, Option<usize>, usize);
 
 /// One pass over the events of `src` (the text the parser sees; same bytes
 /// and chars as `text` except for masking and blanked tabs).
@@ -797,15 +798,18 @@ fn walk(
         path_max,
     };
     for item in Parser::new_from_str(src) {
+        let built = walker.path_bytes;
         let (ev, span) = item.map_err(|e| {
             let marker = (e.info() == TAB_AFTER_COLON).then(|| e.marker().index());
             let err = ScanError {
                 line: Some(e.marker().line()),
                 msg: format!("invalid YAML: {}", e.info()),
             };
-            (err, marker)
+            (err, marker, built)
         })?;
-        walker.event(ev, &span).map_err(|e| (e, None))?;
+        walker
+            .event(ev, &span)
+            .map_err(|e| (e, None, walker.path_bytes))?;
     }
     Ok(walker.nodes)
 }
@@ -1032,11 +1036,20 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node
             &[],
             &mut budget,
             MAX_PATH_BYTES,
+            None,
         );
         return plain.map(|(nodes, _)| nodes);
     }
     let (masked, mask) = mask_templates(text);
-    match parse(text, masked, &lines, &mask, &mut budget, MAX_PATH_BYTES) {
+    match parse(
+        text,
+        masked,
+        &lines,
+        &mask,
+        &mut budget,
+        MAX_PATH_BYTES,
+        None,
+    ) {
         Ok((nodes, src)) => match crossing_mask(text, &src, &nodes, &mask, &lines) {
             Some(err) => Err(err),
             None => Ok(nodes),
@@ -1047,7 +1060,11 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node
 }
 
 /// The nodes of `src` (the text the parser sees) and the final scan copy,
-/// with the tab retries of [`scan`] within `budget`.
+/// with the tab retries of [`scan`] within `budget`. `path_max` bounds
+/// each walk; with `spent` (D574: a shared budget) it bounds them in
+/// total: each failed walk adds the path bytes it built to `spent`, and
+/// the next walk gets what is left. A walk cut by the bound adds nothing
+/// (the caller decides).
 fn parse(
     text: &str,
     mut src: String,
@@ -1055,23 +1072,34 @@ fn parse(
     mask: &[Range<usize>],
     budget: &mut usize,
     path_max: usize,
+    mut spent: Option<&mut usize>,
 ) -> Result<(Vec<Node>, String), ScanError> {
     // the parser counts the chars of the text it sees; a blanked tab is
     // one char for one char, so the table serves every retry
     let mut c2b: Vec<usize> = src.char_indices().map(|(b, _)| b).collect();
     c2b.push(src.len());
     loop {
-        match walk(text, &src, &c2b, lines, mask, path_max) {
+        let max = path_max - spent.as_deref().map_or(0, |s| *s);
+        let (err, marker) = match walk(text, &src, &c2b, lines, mask, max) {
             Ok(nodes) => return Ok((nodes, src)),
+            Err((err, marker, built)) => {
+                // built <= max unless cut: `spent` stays within `path_max`
+                if let Some(s) = spent.as_deref_mut().filter(|_| err.msg != PATHS_TOO_LARGE) {
+                    *s += built;
+                }
+                (err, marker)
+            }
+        };
+        match marker {
             // every retry blanks at least one tab: the loop ends
-            Err((err, Some(marker))) if *budget >= src.len() => {
+            Some(marker) if *budget >= src.len() => {
                 let Some(next) = blank_tabs_before(&src, &c2b, marker) else {
                     return Err(err);
                 };
                 *budget -= src.len();
                 src = next;
             }
-            Err((err, _)) => return Err(err),
+            _ => return Err(err),
         }
     }
 }
@@ -1089,7 +1117,16 @@ fn unmasked(
     mask: &[Range<usize>],
     budget: &mut usize,
 ) -> Option<Vec<Node>> {
-    let (nodes, _) = parse(text, text.to_string(), lines, mask, budget, MAX_PATH_BYTES).ok()?;
+    let (nodes, _) = parse(
+        text,
+        text.to_string(),
+        lines,
+        mask,
+        budget,
+        MAX_PATH_BYTES,
+        None,
+    )
+    .ok()?;
     let mut tokens: Vec<&Range<usize>> = nodes
         .iter()
         .filter_map(|n| match n {

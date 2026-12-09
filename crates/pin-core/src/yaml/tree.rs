@@ -151,8 +151,11 @@ pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError> {
 
 /// [`tree`] whose paths draw on `left`, a budget shared by several files
 /// (D567: a project's files share [`MAX_PATH_BYTES`]): past it the file is
-/// [`PATHS_TOO_LARGE`] and `left` is unchanged; else the bytes its paths
-/// hold are taken from `left`.
+/// [`PATHS_TOO_LARGE`]; else the bytes its paths hold are taken from
+/// `left`. D574: the walks that failed first (tab retries, or a YAML
+/// error) take what they built from `left` as well, error or not, so the
+/// retries are bounded by it in total; a walk cut by the budget takes
+/// nothing (the caller decides).
 pub fn tree_within(text: &str, left: &mut usize) -> Result<Vec<Doc>, ScanError> {
     if let Some(e) = bare_cr(text) {
         return Err(e);
@@ -160,7 +163,18 @@ pub fn tree_within(text: &str, left: &mut usize) -> Result<Vec<Doc>, ScanError> 
     let lines = LineIndex::new(text);
     let mut budget = RETRY_BUDGET;
     // D567: the validating walk is bounded by what is left as well.
-    let (_, src) = parse(text, text.to_string(), &lines, &[], &mut budget, *left)?;
+    let mut spent = 0;
+    let parsed = parse(
+        text,
+        text.to_string(),
+        &lines,
+        &[],
+        &mut budget,
+        *left,
+        Some(&mut spent),
+    );
+    *left -= spent;
+    let (_, src) = parsed?;
     let mut c2b: Vec<usize> = src.char_indices().map(|(b, _)| b).collect();
     c2b.push(src.len());
     let mut b = Builder {
@@ -562,6 +576,48 @@ mod tests {
         let mut left = one - 1;
         let err = tree_within(text, &mut left).unwrap_err();
         assert_eq!((err.msg.as_str(), left), (PATHS_TOO_LARGE, one - 1));
+    }
+
+    /// `deep` (1000 values 8 levels down), then `tabs` tab separators: each
+    /// one is a failed walk over `deep` and a retry (review H1).
+    fn tab_retries(tabs: usize, tail: &str) -> (String, usize) {
+        let deep = format!(
+            "v: {}{}1{}\n",
+            "[".repeat(8),
+            "1,".repeat(999),
+            "]".repeat(8)
+        );
+        let mut left = MAX_PATH_BYTES;
+        tree_within(&deep, &mut left).unwrap();
+        let one = MAX_PATH_BYTES - left;
+        let lines: String = (0..tabs).map(|i| format!("k{i}:\tx\n")).collect();
+        (format!("{deep}{lines}{tail}"), one)
+    }
+
+    /// V1e1a.T46i (D574): the walks the tab retries repeat are paid from the
+    /// shared budget and bounded by it in total: 40 retries over a file
+    /// whose walk takes a tenth of what is left use it all up.
+    #[test]
+    fn tree_within_tab_retries_draw_on_the_budget() {
+        let (text, one) = tab_retries(40, "");
+        let mut left = MAX_PATH_BYTES;
+        tree_within(&text, &mut left).unwrap();
+        assert!(MAX_PATH_BYTES - left >= 40 * one, "retries paid");
+        let mut left = 10 * one;
+        let err = tree_within(&text, &mut left).unwrap_err();
+        assert_eq!(err.msg, PATHS_TOO_LARGE);
+        assert!(left < one, "retries took what was left: {left}");
+    }
+
+    /// V1e1a.T46i (D574): a file the retries do not make valid pays its
+    /// failed walks too.
+    #[test]
+    fn tree_within_invalid_file_pays_its_walks() {
+        let (text, one) = tab_retries(40, "]\n");
+        let mut left = MAX_PATH_BYTES;
+        let err = tree_within(&text, &mut left).unwrap_err();
+        assert!(err.msg.starts_with("invalid YAML"), "{}", err.msg);
+        assert!(MAX_PATH_BYTES - left >= 41 * one, "walks paid");
     }
 
     /// V1e1a.T29w (D565): a closed collection holds its nodes and no spare
