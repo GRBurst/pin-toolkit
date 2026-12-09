@@ -82,6 +82,15 @@ pub const TRUST_GITLAB_REGISTRY: bool = false;
 /// registry path only when switched on.
 pub const OWN_PATH_API: bool = false;
 
+/// `plugins.gitlab-ci.follow` (P §9.6): external includes are read.
+pub const FOLLOW: bool = true;
+
+/// `plugins.gitlab-ci.api-includes` (P §9.9): the Files API is off.
+pub const API_INCLUDES: bool = false;
+
+/// `send-followed-text` (P §11.5): off.
+pub const SEND_FOLLOWED_TEXT: bool = false;
+
 /// `repo-remote-reads.mode` (P §9.10, D250): what a repository's own
 /// remote-read switches get when no entry decides.
 pub const REPO_REMOTE_READS: GateMode = GateMode::Allow;
@@ -204,6 +213,9 @@ mod tests {
                 Dflt::Bool(TRUST_GITLAB_REGISTRY),
             ),
             (name::OWN_PATH_API, Dflt::Bool(OWN_PATH_API)),
+            (name::PLUGINS_FOLLOW, Dflt::Bool(FOLLOW)),
+            (name::GITLAB_CI_API_INCLUDES, Dflt::Bool(API_INCLUDES)),
+            (name::SEND_FOLLOWED_TEXT, Dflt::Bool(SEND_FOLLOWED_TEXT)),
             (
                 name::REPO_REMOTE_READS_MODE,
                 Dflt::Str(REPO_REMOTE_READS.as_str()),

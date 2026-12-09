@@ -137,6 +137,19 @@ pub struct Opts {
     pub own_path_api: bool,
     #[arg(long, global = true, overrides_with = "own_path_api")]
     pub no_own_path_api: bool,
+    // P §9.6, §9.9, §11.5 (PD64): pairs, last wins.
+    #[arg(long, global = true, overrides_with = "no_follow")]
+    pub follow: bool,
+    #[arg(long, global = true, overrides_with = "follow")]
+    pub no_follow: bool,
+    #[arg(long, global = true, overrides_with = "no_api_includes")]
+    pub api_includes: bool,
+    #[arg(long, global = true, overrides_with = "api_includes")]
+    pub no_api_includes: bool,
+    #[arg(long, global = true, overrides_with = "no_send_followed_text")]
+    pub send_followed_text: bool,
+    #[arg(long, global = true, overrides_with = "send_followed_text")]
+    pub no_send_followed_text: bool,
     // `repo-remote-reads.mode` (P §9.10): text, checked in [`layer`]: clap
     // would quote a bad value in its error (D275, security review L1).
     #[arg(long, global = true, value_name = "MODE")]
@@ -433,6 +446,9 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         update: pair(o.update, o.no_update),
         update_major: pair(o.update_major, o.no_update_major),
         own_path_api: pair(o.own_path_api, o.no_own_path_api),
+        follow: pair(o.follow, o.no_follow),
+        api_includes: pair(o.api_includes, o.no_api_includes),
+        send_followed_text: pair(o.send_followed_text, o.no_send_followed_text),
         repo_remote_reads: gate_mode(&o.repo_remote_reads)?,
         min_age_days: int_flag("--min-age-days", &o.min_age_days)?,
         accept_moved: flag(o.accept_moved),
@@ -942,10 +958,13 @@ mod tests {
                 name::WALK_GITIGNORE,
                 name::STRICT_RESOLUTION,
                 name::OWN_PATH_API,
+                name::GITLAB_CI_API_INCLUDES,
+                name::SEND_FOLLOWED_TEXT,
                 name::PIN_UPDATE,
                 name::PIN_UPDATE_MAJOR,
+                name::PLUGINS_FOLLOW,
                 name::SUMMARY,
-                name::VARIABLES
+                name::VARIABLES,
             ]
         );
         for k in pairs {
@@ -960,6 +979,9 @@ mod tests {
                     name::PIN_UPDATE_MAJOR => l.update_major,
                     name::SUMMARY => l.summary,
                     name::VARIABLES => l.variables,
+                    name::PLUGINS_FOLLOW => l.follow,
+                    name::GITLAB_CI_API_INCLUDES => l.api_includes,
+                    name::SEND_FOLLOWED_TEXT => l.send_followed_text,
                     other => panic!("{other}: no layer field mapped"),
                 }
             };

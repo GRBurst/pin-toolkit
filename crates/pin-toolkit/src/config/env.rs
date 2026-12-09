@@ -85,6 +85,12 @@ pub const TRUSTED_REGISTRIES: &str = env_of(name::TRUSTED_REGISTRIES);
 pub const TRUST_GITLAB_REGISTRY: &str = env_of(name::TRUST_GITLAB_REGISTRY);
 /// `own-path-api` (P §9.9).
 pub const OWN_PATH_API: &str = env_of(name::OWN_PATH_API);
+/// `plugins.<id>.follow` (P §9.6): a boolean.
+pub const FOLLOW: &str = env_of(name::PLUGINS_FOLLOW);
+/// `plugins.gitlab-ci.api-includes` (P §9.9): a boolean.
+pub const API_INCLUDES: &str = env_of(name::GITLAB_CI_API_INCLUDES);
+/// `send-followed-text` (P §11.5): a boolean.
+pub const SEND_FOLLOWED_TEXT: &str = env_of(name::SEND_FOLLOWED_TEXT);
 /// `repo-remote-reads.mode` (P §9.10): an ENV_EXCEPTIONS name.
 pub const REPO_REMOTE_READS: &str = "PIN_TOOLKIT_REPO_REMOTE_READS";
 /// `[moved-tags]` class settings (D81); `--accept-moved` has no env twin.
@@ -230,6 +236,9 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         trusted_registries,
         trust_gitlab_registry: boolean(vars, TRUST_GITLAB_REGISTRY)?,
         own_path_api: boolean(vars, OWN_PATH_API)?,
+        follow: boolean(vars, FOLLOW)?,
+        api_includes: boolean(vars, API_INCLUDES)?,
+        send_followed_text: boolean(vars, SEND_FOLLOWED_TEXT)?,
         repo_remote_reads: choice(vars, REPO_REMOTE_READS, GATE_VALUES)?,
         ..Layer::default()
     })

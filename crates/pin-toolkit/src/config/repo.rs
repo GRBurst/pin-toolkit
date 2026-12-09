@@ -271,6 +271,10 @@ struct GitlabCiTable {
     #[serde(default)]
     image_paths: Vec<String>,
     strict_resolution: Option<bool>,
+    /// P §9.6 (repository only, not global): read external includes.
+    follow: Option<bool>,
+    /// P §9.9: the Files API switch.
+    api_includes: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -381,6 +385,8 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         return Ok(layer);
     };
     if let Some(t) = plugins.gitlab_ci {
+        layer.follow = t.follow;
+        layer.api_includes = t.api_includes;
         // Decision 17: the entry index locates a bad host, never its value.
         for (i, h) in t.gitlab_hosts.iter().flatten().enumerate() {
             value::host(&format!("plugins.gitlab-ci.gitlab-hosts[{i}]"), h).map_err(fatal)?;
@@ -1080,6 +1086,7 @@ rules = [
                 "json",
                 "limits",
                 "repo-remote-reads",
+                "send-followed-text",
                 "trust-gitlab-registry",
                 "trusted-registries",
                 "verbosity",

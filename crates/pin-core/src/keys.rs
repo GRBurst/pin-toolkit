@@ -212,6 +212,10 @@ pub mod name {
     pub const TRUSTED_REGISTRIES: &str = "trusted-registries";
     pub const TRUST_GITLAB_REGISTRY: &str = "trust-gitlab-registry";
     pub const OWN_PATH_API: &str = "own-path-api";
+    /// The remote-read switch `api-includes` (its key: `plugins.gitlab-ci.api-includes`).
+    pub const API_INCLUDES: &str = "api-includes";
+    pub const GITLAB_CI_API_INCLUDES: &str = "plugins.gitlab-ci.api-includes";
+    pub const SEND_FOLLOWED_TEXT: &str = "send-followed-text";
     pub const REPO_REMOTE_READS_MODE: &str = "repo-remote-reads.mode";
     pub const REPO_REMOTE_READS_ALLOW: &str = "repo-remote-reads.allow";
     pub const REPO_REMOTE_READS_DENY: &str = "repo-remote-reads.deny";
@@ -249,6 +253,7 @@ pub mod name {
     pub const MOVED_TAGS_RULES: &str = "moved-tags.rules";
     pub const PLUGINS_RUN: &str = "plugins.<id>.run";
     pub const PLUGINS_FILES: &str = "plugins.<id>.files";
+    pub const PLUGINS_FOLLOW: &str = "plugins.<id>.follow";
     pub const PLUGINS_IGNORE: &str = "plugins.<id>.ignore";
     pub const GITLAB_CI_GITLAB_HOSTS: &str = "plugins.gitlab-ci.gitlab-hosts";
     pub const GITLAB_CI_IMAGE_PATHS: &str = "plugins.gitlab-ci.image-paths";
@@ -631,6 +636,29 @@ pub static KEYS: &[Key] = &[
     .env("PIN_TOOLKIT_OWN_PATH_API")
     .flags(&["--own-path-api", "--no-own-path-api"])
     .class(Class::Leak),
+    // P §9.9, §11.6: the Files API switch of `follow` (every file layer).
+    Key::new(
+        name::GITLAB_CI_API_INCLUDES,
+        Kind::Bool,
+        Dflt::Bool(false),
+        GREC,
+        "Read included files of other projects and the includes inside them through the GitLab Files API (see README \"Remote reads\")",
+    )
+    .env("PIN_TOOLKIT_API_INCLUDES")
+    .flags(&["--api-includes", "--no-api-includes"])
+    .class(Class::Leak),
+    // P §11.5, §11.6: global only; the one text that may reach a registry
+    // from a followed file.
+    Key::new(
+        name::SEND_FOLLOWED_TEXT,
+        Kind::Bool,
+        Dflt::Bool(false),
+        GEC,
+        "Look up uses whose text comes from followed files even when the registry is not trusted (see README \"Remote reads\")",
+    )
+    .env("PIN_TOOLKIT_SEND_FOLLOWED_TEXT")
+    .flags(&["--send-followed-text", "--no-send-followed-text"])
+    .class(Class::Leak),
     // P §9.10: the mode of a repository's own remote-read switches (D250).
     // The doc names README "Remote reads" (P §12.1).
     Key::new(
@@ -861,6 +889,18 @@ pub static KEYS: &[Key] = &[
         R,
         "Run this plugin",
     ),
+    // P §9.6: the plugin reads external includes (repository, env, CLI;
+    // the global file refuses it).
+    Key::new(
+        name::PLUGINS_FOLLOW,
+        Kind::Bool,
+        Dflt::Bool(true),
+        REC,
+        "Read external includes (project:, component:) of this plugin; false skips the variable uses of pipelines that have any (see README \"Remote reads\")",
+    )
+    .env("PIN_TOOLKIT_FOLLOW")
+    .flags(&["--follow", "--no-follow"])
+    .class(Class::Leak),
     Key::new(
         name::PLUGINS_FILES,
         Kind::Globs,
@@ -1303,10 +1343,14 @@ mod tests {
             "PIN_TOOLKIT_STRICT_RESOLUTION",
             // D387 (V1d2a.T17).
             "PIN_TOOLKIT_PROJECT_UNITS",
+            // V1e1a.T2-T4 (P §9.6, §9.9, §11.5).
+            "PIN_TOOLKIT_FOLLOW",
+            "PIN_TOOLKIT_API_INCLUDES",
+            "PIN_TOOLKIT_SEND_FOLLOWED_TEXT",
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 36);
+        assert_eq!(want.len(), 39);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 

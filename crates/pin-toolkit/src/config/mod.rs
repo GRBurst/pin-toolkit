@@ -157,6 +157,12 @@ pub struct Layer {
     pub trust_gitlab_registry: Option<bool>,
     /// `own-path-api` (every layer; P §9.9).
     pub own_path_api: Option<bool>,
+    /// `plugins.<id>.follow` (repo, env, CLI; P §9.6): gitlab-ci's.
+    pub follow: Option<bool>,
+    /// `plugins.gitlab-ci.api-includes` (every file layer, env, CLI; P §9.9).
+    pub api_includes: Option<bool>,
+    /// `send-followed-text` (global, env, CLI; P §11.5).
+    pub send_followed_text: Option<bool>,
     /// `repo-remote-reads.mode` (global, env, CLI; P §9.10, D250).
     pub repo_remote_reads: Option<GateMode>,
     /// `repo-remote-reads.allow` / `.deny` (global file only; P §9.10):
@@ -311,6 +317,13 @@ pub struct Effective {
     /// `own-path-api`: ask the projects API for the derived own registry
     /// path (P §9.9, §11.2 step 3).
     pub own_path_api: bool,
+    /// `plugins.gitlab-ci.follow` (P §9.6): external includes are read.
+    pub follow: bool,
+    /// `plugins.gitlab-ci.api-includes` (P §9.9): the Files API may be used.
+    pub api_includes: bool,
+    /// `send-followed-text` (P §11.5): text of followed files may reach an
+    /// untrusted registry.
+    pub send_followed_text: bool,
     /// `repo-remote-reads.mode`: what a repository's own remote-read
     /// switches get (P §9.10, D250).
     pub repo_remote_reads: GateMode,
@@ -408,6 +421,11 @@ impl Effective {
                 .trust_gitlab_registry
                 .unwrap_or(defaults::TRUST_GITLAB_REGISTRY),
             own_path_api: acc.own_path_api.unwrap_or(defaults::OWN_PATH_API),
+            follow: acc.follow.unwrap_or(defaults::FOLLOW),
+            api_includes: acc.api_includes.unwrap_or(defaults::API_INCLUDES),
+            send_followed_text: acc
+                .send_followed_text
+                .unwrap_or(defaults::SEND_FOLLOWED_TEXT),
             repo_remote_reads: acc.repo_remote_reads.unwrap_or(defaults::REPO_REMOTE_READS),
             remote_allow: acc.remote_allow.unwrap_or_default(),
             remote_deny: acc.remote_deny.unwrap_or_default(),
@@ -673,6 +691,9 @@ impl Layer {
             .extend(h.trusted_registries.iter().cloned());
         over(&mut self.trust_gitlab_registry, &h.trust_gitlab_registry);
         over(&mut self.own_path_api, &h.own_path_api);
+        over(&mut self.follow, &h.follow);
+        over(&mut self.api_includes, &h.api_includes);
+        over(&mut self.send_followed_text, &h.send_followed_text);
         over(&mut self.repo_remote_reads, &h.repo_remote_reads);
         over(&mut self.remote_allow, &h.remote_allow);
         over(&mut self.remote_deny, &h.remote_deny);
@@ -1741,6 +1762,24 @@ mod tests {
 
     fn fields() -> Vec<Field> {
         vec![
+            Field {
+                name: keys::name::PLUGINS_FOLLOW,
+                set: |l, k| l.follow = Some(b(k)),
+                get: |e| e.follow.to_string(),
+                want: |k| k.map_or(defaults::FOLLOW, b).to_string(),
+            },
+            Field {
+                name: keys::name::GITLAB_CI_API_INCLUDES,
+                set: |l, k| l.api_includes = Some(b(k)),
+                get: |e| e.api_includes.to_string(),
+                want: |k| k.map_or(defaults::API_INCLUDES, b).to_string(),
+            },
+            Field {
+                name: keys::name::SEND_FOLLOWED_TEXT,
+                set: |l, k| l.send_followed_text = Some(b(k)),
+                get: |e| e.send_followed_text.to_string(),
+                want: |k| k.map_or(defaults::SEND_FOLLOWED_TEXT, b).to_string(),
+            },
             net_field!(keys::name::LIMITS_HTTP_TIMEOUT_SECS, http_timeout_secs, 40),
             net_field!(
                 keys::name::LIMITS_HELPER_TIMEOUT_SECS,
@@ -2457,6 +2496,9 @@ mod tests {
             ("trusted-registries", Concat),
             ("trust-gitlab-registry", Last),
             ("own-path-api", Last),
+            ("plugins.<id>.follow", Last),
+            ("plugins.gitlab-ci.api-includes", Last),
+            ("send-followed-text", Last),
             ("repo-remote-reads.mode", Last),
             ("repo-remote-reads.allow", Never),
             ("repo-remote-reads.deny", Never),
@@ -4079,5 +4121,31 @@ mod tests {
             !reads.allows("gitlab.example.com", &path("other/x")),
             "entry narrows the primary"
         );
+    }
+}
+
+#[cfg(test)]
+mod follow_keys_tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// V1e1a.T2 (P §9.6): `follow` is not a global key: the global file
+    /// refuses it by name.
+    #[test]
+    fn follow_global_is_error() {
+        let text = "version = 1\n[plugins.gitlab-ci]\nfollow = false\n";
+        let err = global::parse(Path::new("g.toml"), text).unwrap_err();
+        assert!(err.0.contains("follow"), "{}", err.0);
+    }
+
+    /// V1e1a.T2 (P §9.6, PD64): `follow` in a repository file, folded; no
+    /// file, `true` (the default).
+    #[test]
+    fn follow_show_default() {
+        let eff = Effective::fold(&[]);
+        assert!(eff.follow);
+        assert!(!eff.api_includes);
+        assert!(!eff.send_followed_text);
     }
 }

@@ -410,6 +410,9 @@ pub fn render_with(l: &Loaded, primary: &str, origin: bool, extras: &Extras) -> 
         Some(note) => out.annotated(name::OWN_PATH_API, e.own_path_api, own_path_api, note),
         None => out.push(name::OWN_PATH_API, e.own_path_api, own_path_api),
     }
+    // P §11.5: global only, shown with the other trust settings.
+    let send = at(|x| x.send_followed_text.is_some());
+    out.push(name::SEND_FOLLOWED_TEXT, e.send_followed_text, send);
     let repo_remote_reads = at(|x| x.repo_remote_reads.is_some());
     out.push(
         name::REPO_REMOTE_READS_MODE,
@@ -557,6 +560,15 @@ fn plugin(
     if let Some(strict) = pl.strict_resolution {
         let origin = set_in(&|x| x.strict_resolution.is_some());
         out.push(&own("strict-resolution").1, strict, origin);
+    }
+    // P §9.6, §9.9: the two gitlab-ci switches of this milestone (folded
+    // at the top level, shown here).
+    if id == "gitlab-ci" {
+        let origin = |set: fn(&Layer) -> bool| origin_of(&l.layers, set);
+        let follow = origin(|x| x.follow.is_some());
+        out.push(&key(name::PLUGINS_FOLLOW, &[id]), l.eff.follow, follow);
+        let api = origin(|x| x.api_includes.is_some());
+        out.push(name::GITLAB_CI_API_INCLUDES, l.eff.api_includes, api);
     }
     // [`name::HELM_VALUES_TAG_DIGEST`] (D142): the effective value for a
     // built helm, else only when a layer sets it.
@@ -722,6 +734,7 @@ mod tests {
                 "trusted-registries = []",
                 "trust-gitlab-registry = false",
                 "own-path-api = false",
+                "send-followed-text = false",
                 "repo-remote-reads.mode = \"allow\"",
                 "repo-remote-reads.allow = []",
                 "repo-remote-reads.deny = []",
@@ -804,6 +817,7 @@ mod tests {
                 "trusted-registries = []",
                 "trust-gitlab-registry = false",
                 "own-path-api = false",
+                "send-followed-text = false",
                 "repo-remote-reads.mode = \"allow\"",
                 "repo-remote-reads.allow = []",
                 "repo-remote-reads.deny = []",
@@ -925,6 +939,8 @@ mod tests {
                 "plugins.gitlab-ci.ignore = []",
                 "plugins.gitlab-ci.image-paths = []",
                 "plugins.gitlab-ci.gitlab-hosts = []",
+                "plugins.gitlab-ci.follow = true",
+                "plugins.gitlab-ci.api-includes = false",
             ]
         );
         let all: Vec<&str> = text.lines().collect();
@@ -968,6 +984,8 @@ mod tests {
                 r#"plugins.gitlab-ci.ignore = ["a/*", "b/*"]"#,
                 "plugins.gitlab-ci.image-paths = []",
                 r#"plugins.gitlab-ci.gitlab-hosts = ["gitlab.example.com"]"#,
+                "plugins.gitlab-ci.follow = true",
+                "plugins.gitlab-ci.api-includes = false",
             ]
         );
     }
@@ -1108,6 +1126,7 @@ mod tests {
                 "trusted-registries = []  # default",
                 "trust-gitlab-registry = false  # default",
                 "own-path-api = false  # default",
+                "send-followed-text = false  # default",
                 "repo-remote-reads.mode = \"allow\"  # default",
                 "repo-remote-reads.allow = []  # default",
                 "repo-remote-reads.deny = []  # default",
@@ -1301,6 +1320,7 @@ mod tests {
                 "trusted-registries = []  # default",
                 "trust-gitlab-registry = false  # default",
                 "own-path-api = false  # default",
+                "send-followed-text = false  # default",
                 "repo-remote-reads.mode = \"allow\"  # default",
                 "repo-remote-reads.allow = []  # default",
                 "repo-remote-reads.deny = []  # default",
@@ -1503,6 +1523,8 @@ mod tests {
                 r#"plugins.gitlab-ci.ignore = ["r/*"]  # repo"#,
                 "plugins.gitlab-ci.image-paths = []  # default",
                 r#"plugins.gitlab-ci.gitlab-hosts = ["gitlab.example.com"]  # repo"#,
+                "plugins.gitlab-ci.follow = true  # default",
+                "plugins.gitlab-ci.api-includes = false  # default",
             ]
         );
         let none = loaded(None, None, vec![(Origin::Env, Layer::default())]);
