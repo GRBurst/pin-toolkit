@@ -4,7 +4,7 @@
 //! (T19), the node budget (T20) and value-free errors (T21).
 
 use pin_core::files::{Followed, MemFiles, ProjectFiles};
-use pin_core::follow::{External, Refusal, Scope, Want};
+use pin_core::follow::{External, OTHER_HOST, PATTERN, Refusal, Scope, Want};
 use pin_core::origin::FileId;
 use pin_core::plugin::{KindSet, Plugin, ProjectEnv, Selection};
 use pin_core::share::{Reach, Scene, Seen, check, groups};
@@ -534,9 +534,125 @@ fn followed_nested_merged_before_includer() {
     let files = followed(&base, &[("build.yml", outer), ("ci/vars.yml", inner)]);
     let rows = rows(&files, &inputs());
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert!(rows[0].contains("include build.yml"), "{rows:?}");
+    assert!(
+        rows[0].contains("include teama/ci-lib:build.yml"),
+        "{rows:?}"
+    );
     // Without the cycle the nested file is merged first.
     let inner = "variables:\n  TAG: inner\nother: {}\n";
     let files = followed(&base, &[("build.yml", outer), ("ci/vars.yml", inner)]);
     assert_eq!(used(&files), ["app:outer"]);
+}
+
+// --- nested includes of followed files (T19) ---
+
+/// The host of the followed files that are not the run's server.
+const OTHER: &str = "git.other.example";
+
+fn at(host: &str, project: &str, git_ref: Option<&str>, file: &str) -> External {
+    External::Project {
+        host: host.into(),
+        project: project.into(),
+        git_ref: git_ref.map(Into::into),
+        file: file.into(),
+    }
+}
+
+/// The nested wants of one followed file read as `origin` with `text`.
+fn nested(origin: External, text: &str) -> (FileId, Vec<Want>) {
+    let base = MemFiles::new().run(".gitlab-ci.yml", "job: {}\n");
+    let mut files = Followed::new(&base);
+    let id = files.insert(origin, "lib:file.yml", Ok(text.into()));
+    (
+        id,
+        GitlabCi.externals(&files, &env(), Scope::Followed(&[id])),
+    )
+}
+
+#[test]
+fn nested_local_same_project_ref() {
+    // D445: `local:` of a followed file is a file of its project and ref.
+    let text = "include:\n  - local: ci/a.yml\n  - local: /b/./c.yml\n";
+    let (id, wants) = nested(project("build.yml", Some("v2")), text);
+    let on = |file: &str| vec![at(SERVER, "teama/ci-lib", Some("v2"), file)];
+    assert_eq!(
+        alts(&wants),
+        [
+            ("teama/ci-lib@v2:ci/a.yml".to_string(), on("ci/a.yml")),
+            ("teama/ci-lib@v2:b/c.yml".to_string(), on("b/c.yml")),
+        ]
+    );
+    assert!(wants.iter().all(|w| w.in_followed_file && w.pos.0 == id));
+    // A ref-less file (HEAD) stays ref-less.
+    let (_, wants) = nested(project("build.yml", None), "include: ci/a.yml\n");
+    assert_eq!(wants[0].alternatives, [project("ci/a.yml", None)]);
+}
+
+#[test]
+fn nested_project_uses_file_host() {
+    // S6: a nested address is asked of the host of the file that names it,
+    // never of the run's server.
+    let text = "include:\n  - project: g/other\n    ref: main\n    file: x.yml\n";
+    let (_, wants) = nested(at(OTHER, "g/lib", Some("v1"), "build.yml"), text);
+    assert_eq!(
+        alts(&wants),
+        [(
+            "g/other@main:x.yml".to_string(),
+            vec![at(OTHER, "g/other", Some("main"), "x.yml")]
+        )]
+    );
+    // A component of the file's own host is read there.
+    let text = format!("include:\n  - component: {OTHER}/g/p/c@1.0.0\n");
+    let (_, wants) = nested(at(OTHER, "g/lib", None, "build.yml"), &text);
+    let on = |f: &str| at(OTHER, "g/p", Some("1.0.0"), f);
+    assert_eq!(
+        wants[0].alternatives,
+        [on("templates/c.yml"), on("templates/c/template.yml")]
+    );
+}
+
+#[test]
+fn nested_component_other_host_refused() {
+    let text = format!("include:\n  - component: {SERVER}/g/p/c@1.0.0\n");
+    let (_, wants) = nested(at(OTHER, "g/lib", None, "build.yml"), &text);
+    assert_eq!(wants[0].alternatives, unreadable(OTHER_HOST));
+    // `remote:` and `template:` are never followed, nested or not.
+    let text = "include:\n  - remote: https://example.com/x.yml\n  - template: A.yml\n";
+    let (_, wants) = nested(project("build.yml", None), text);
+    let not_followed = vec![External::Refused(Refusal::NotFollowed)];
+    assert_eq!(wants.len(), 2);
+    assert!(wants.iter().all(|w| w.alternatives == not_followed));
+}
+
+#[test]
+fn nested_local_pattern_refused() {
+    // D513: a path with a wildcard or a variable is not read.
+    let text = "include:\n  - local: '*.yml'\n  - local: $DIR/a.yml\n  - local: 'ci/**/*.yml'\n    rules:\n      - if: $X\n";
+    let (_, wants) = nested(project("build.yml", None), text);
+    assert_eq!(wants.len(), 3);
+    assert!(wants.iter().all(|w| w.alternatives == unreadable(PATTERN)));
+}
+
+#[test]
+fn nested_scope_parses_only_given_ids() {
+    // Only the files `Scope::Followed` names are read, each once; a run
+    // file, an unknown id and a file that was not read are skipped.
+    let base = MemFiles::new().run(".gitlab-ci.yml", "include: local.yml\n");
+    let mut files = Followed::new(&base);
+    let text = |file: &str| format!("include:\n  - local: {file}\n");
+    let a = files.insert(project("a.yml", None), "a", Ok(text("x.yml").into()));
+    let b = files.insert(project("b.yml", None), "b", Ok(text("y.yml").into()));
+    let c = files.insert(project("c.yml", None), "c", Err("not read".into()));
+    let run = base.run_files()[0].id;
+    let ask = |ids: &[FileId]| {
+        let wants = GitlabCi.externals(&files, &env(), Scope::Followed(ids));
+        wants.iter().map(|w| w.label.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(ask(&[a]), ["teama/ci-lib:x.yml"]);
+    assert_eq!(
+        ask(&[b, a, a]),
+        ["teama/ci-lib:x.yml", "teama/ci-lib:y.yml"]
+    );
+    assert!(ask(&[c, run, FileId(FileId::EXTERNAL_BASE + 9)]).is_empty());
+    assert!(ask(&[]).is_empty());
 }

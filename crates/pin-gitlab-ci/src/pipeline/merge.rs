@@ -7,7 +7,7 @@ use pin_core::follow::{External, LIMIT, NOT_READ_OFF};
 use pin_core::origin::FileId;
 
 use super::budget;
-use super::external::nested_alternatives;
+use super::external::reads_of;
 use super::include::{
     Cause, IncTarget, Include, NoMatch, Unfollowable, glob_targets, includes, local_targets,
     server_of,
@@ -61,6 +61,7 @@ pub(crate) fn merge_pipeline(
     let mut walk = Walk {
         loader,
         computed,
+        server: server_of(computed),
         no_match,
         stack: Vec::new(),
         outer: Vec::new(),
@@ -81,6 +82,8 @@ pub(crate) fn merge_pipeline(
 struct Walk<'a, 'f> {
     loader: &'a mut Loader<'f>,
     computed: &'a Computed,
+    /// The run's §6.5 server (`CI_SERVER_FQDN`), asked once.
+    server: Result<String, String>,
     no_match: NoMatch,
     stack: Vec<FileId>,
     /// T3d: each enclosing level's accumulator when it expands the include
@@ -145,14 +148,9 @@ impl Walk<'_, '_> {
                 break;
             }
             // D445: a followed file's includes are read from its own project.
-            let alts = match (&origin, &inc.target) {
-                (_, IncTarget::Invalid) => None,
-                (Some(o), t) => Some(nested_alternatives(o, t)),
-                (None, IncTarget::Local(_) | IncTarget::Glob(_)) => None,
-                (None, t) => Some(t.alternatives(&server_of(self.computed))),
-            };
-            if let Some(alts) = alts {
-                self.external(&inc, &alts, &mut acc, conditional);
+            let (label, alts) = reads_of(&inc, origin.as_ref(), &self.server);
+            if !alts.is_empty() {
+                self.external(&inc, (&label, &alts), &mut acc, conditional);
                 continue;
             }
             let (path, found) = match inc.target {
@@ -211,8 +209,14 @@ impl Walk<'_, '_> {
 
     /// One external include `inc` (`alts` its reads): the first alternative
     /// the phase read is merged like a local include (D463); else why not.
-    fn external(&mut self, inc: &Include, alts: &[External], acc: &mut Value, conditional: bool) {
-        if !self.count(&inc.written) {
+    fn external(
+        &mut self,
+        inc: &Include,
+        (label, alts): (&str, &[External]),
+        acc: &mut Value,
+        conditional: bool,
+    ) {
+        if !self.count(label) {
             return;
         }
         let read = self
@@ -221,17 +225,17 @@ impl Walk<'_, '_> {
             .then(|| self.loader.load_followed(alts));
         let file = match read.flatten() {
             Some(Ok(file)) => file,
-            Some(Err(e)) => return self.broken(&inc.written, e.into()),
+            Some(Err(e)) => return self.broken(label, e.into()),
             None => {
                 let cause = self.external_cause(&inc.target, alts);
-                return self.broken(&inc.written, cause);
+                return self.broken(label, cause);
             }
         };
         let c = conditional || inc.conditional;
         self.outer.push(acc.clone());
-        let sub = self.merge_file(&file, &inc.written, c);
+        let sub = self.merge_file(&file, label, c);
         self.outer.pop();
-        self.fold(acc, sub, &inc.written, (conditional, c));
+        self.fold(acc, sub, label, (conditional, c));
     }
 
     /// Merges `sub` (an include's configuration) into `acc`; `rel` names the

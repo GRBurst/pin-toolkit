@@ -2,6 +2,7 @@
 //! D458, D506): what `GitLabCi::externals` asks pin-core's follow phase to
 //! read.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use pin_core::files::ProjectFiles;
@@ -10,7 +11,7 @@ use pin_core::origin::FileId;
 use pin_core::plugin::ProjectEnv;
 
 use super::budget;
-use super::include::{Cause, IncTarget, config_doc, includes, normalize, server_of};
+use super::include::{Cause, IncTarget, Include, config_doc, includes, normalize, server_of};
 use super::value::{Map, Value, file_value};
 use crate::discover::{PinTarget, discover};
 use crate::{predefined, project};
@@ -20,7 +21,7 @@ use crate::{predefined, project};
 pub(crate) fn wants(files: &dyn ProjectFiles, env: &ProjectEnv, scope: Scope<'_>) -> Vec<Want> {
     match scope {
         Scope::Run => run_wants(files, env),
-        Scope::Followed(_) => Vec::new(),
+        Scope::Followed(ids) => followed_wants(files, env, ids),
     }
 }
 
@@ -32,18 +33,8 @@ fn run_wants(files: &dyn ProjectFiles, env: &ProjectEnv) -> Vec<Want> {
     let server = server_of(&predefined::computed(&project::facts_of(env)));
     let mut out = Vec::new();
     for f in files.run_files() {
-        let Ok(text) = &f.text else { continue };
-        if !text.contains("include") || !budget::reserve(budget::file_units(text.len())) {
-            continue;
-        }
-        let Some(config) = config_map(f.id, text) else {
-            continue;
-        };
-        for inc in includes(&config) {
-            let alternatives = inc.target.alternatives(&server);
-            if !alternatives.is_empty() {
-                out.push(want(f.id, inc.written, inc.pos, alternatives));
-            }
+        if let Ok(text) = &f.text {
+            out.extend(wants_in(f.id, text, None, &server));
         }
     }
     if out.is_empty() || !needs_fetch(files) {
@@ -53,11 +44,87 @@ fn run_wants(files: &dyn ProjectFiles, env: &ProjectEnv) -> Vec<Want> {
     out
 }
 
+/// The nested includes of the followed files `ids` that were read (`Scope::
+/// Followed`): each file is parsed once, any other id is skipped (D445).
+fn followed_wants(files: &dyn ProjectFiles, env: &ProjectEnv, ids: &[FileId]) -> Vec<Want> {
+    let _meter = budget::Meter::start(env.units.unwrap_or(budget::MAX_UNITS));
+    let ids: BTreeSet<FileId> = ids.iter().copied().collect();
+    let read = ids.into_iter().filter_map(|id| files.file(id));
+    let mut out = Vec::new();
+    for f in read {
+        if let (Some(origin), Ok(text)) = (&f.external, &f.text) {
+            out.extend(wants_in(f.id, text, Some(origin), &Err(String::new())));
+        }
+    }
+    out
+}
+
+/// One want per external include entry of file `id` (`text`): written in a
+/// run file (`origin` `None`, addressed to `server`) or in the followed file
+/// read as `origin`.
+fn wants_in(
+    id: FileId,
+    text: &str,
+    origin: Option<&External>,
+    server: &Result<String, String>,
+) -> Vec<Want> {
+    if !text.contains("include") || !budget::reserve(budget::file_units(text.len())) {
+        return Vec::new();
+    }
+    let Some(config) = config_map(id, text) else {
+        return Vec::new();
+    };
+    let reads = |inc: Include| {
+        let (label, alternatives) = reads_of(&inc, origin, server);
+        let pos = (id, inc.pos);
+        let in_followed_file = origin.is_some();
+        (!alternatives.is_empty()).then_some(Want {
+            label,
+            alternatives,
+            in_followed_file,
+            pos,
+        })
+    };
+    includes(&config).into_iter().filter_map(reads).collect()
+}
+
+/// The label and the reads of `inc`, written in a run file (`origin`
+/// `None`) or in the followed file read as `origin`. A nested `local:` is
+/// labelled by its project (`<project>[@<ref>]:<file>`, as a `project:` include is).
+pub(crate) fn reads_of(
+    inc: &Include,
+    origin: Option<&External>,
+    server: &Result<String, String>,
+) -> (String, Vec<External>) {
+    let Some(origin) = origin else {
+        return (inc.written.clone(), inc.target.alternatives(server));
+    };
+    let alts = nested_alternatives(origin, &inc.target);
+    let label = match (&inc.target, &alts[..]) {
+        (
+            IncTarget::Local(_) | IncTarget::Glob(_),
+            [
+                External::Project {
+                    project,
+                    git_ref,
+                    file,
+                    ..
+                },
+            ],
+        ) => {
+            let at = git_ref.as_ref().map_or(String::new(), |r| format!("@{r}"));
+            format!("{project}{at}:{file}")
+        }
+        _ => inc.written.clone(),
+    };
+    (label, alts)
+}
+
 /// The reads an include of the followed file read as `origin` stands for
 /// (D445, D506, D513; VD59): its own host and project; `local:` is a file of
 /// the same project and ref (a wildcard or a `$` is refused); a component of
 /// another host is refused (S6).
-pub(crate) fn nested_alternatives(origin: &External, target: &IncTarget) -> Vec<External> {
+fn nested_alternatives(origin: &External, target: &IncTarget) -> Vec<External> {
     let External::Project {
         host,
         project,
@@ -125,13 +192,4 @@ fn defines_variable(config: &Map) -> bool {
         || config
             .iter()
             .any(|(_, v)| matches!(v, Value::Map(job) if set(job)))
-}
-
-fn want(file: FileId, label: String, pos: usize, alternatives: Vec<External>) -> Want {
-    Want {
-        label,
-        alternatives,
-        in_followed_file: false,
-        pos: (file, pos),
-    }
 }
