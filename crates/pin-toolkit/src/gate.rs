@@ -19,7 +19,7 @@ use pin_core::policy::remote_gate::{
     Answer, Entry, GateInputs, GateMode, Identity, ModeSource, REMOTE_READ_SWITCHES, Remembered,
     RemoteRead, Reply, Request, Step, Why, decide, identity_origin, in_config, widened,
 };
-use pin_core::policy::{OwnPath, OwnPathInputs, derive_own_path};
+use pin_core::policy::{OwnPath, OwnPathInputs, RemoteReads, derive_own_path};
 use pin_core::registry_host::host_key;
 use pin_core::run::{GitlabAuth, GitlabEnv};
 use pin_core::term::escape;
@@ -55,6 +55,36 @@ pub enum SwitchHosts {
 #[derive(Clone, Debug)]
 pub struct HostCtx {
     pub own: OwnPathInputs,
+    /// The GitLab hosts of the project's includes and the hosts the
+    /// remote reads may reach (`api-includes`, P §9.9).
+    pub gitlab: GitlabHosts,
+}
+
+/// The resolve set (the primary and `gitlab-hosts`, [`host_key`] forms)
+/// and the hosts allowed for remote reads (P §9.11).
+#[derive(Clone, Debug, Default)]
+pub struct GitlabHosts {
+    pub resolve: BTreeSet<String>,
+    pub allowed: RemoteReads,
+}
+
+impl GitlabHosts {
+    /// The sets of `eff` with `primary` (the primary resolves always).
+    pub fn of(eff: &Effective, primary: &str) -> Self {
+        let listed = eff
+            .plugins
+            .get("gitlab-ci")
+            .and_then(|p| p.gitlab_hosts.clone())
+            .unwrap_or_default();
+        let resolve = std::iter::once(primary.to_string())
+            .chain(listed)
+            .filter_map(|h| host_key(&h))
+            .collect();
+        Self {
+            resolve,
+            allowed: crate::config::remote_reads(eff, primary),
+        }
+    }
 }
 
 impl HostCtx {
@@ -74,17 +104,39 @@ impl HostCtx {
             origin_refused: pr.origin_refused,
             ..own
         };
-        Self { own }
+        let gitlab = GitlabHosts::of(&l.eff, primary);
+        Self { own, gitlab }
     }
 }
 
 /// The switches of [`REMOTE_READ_SWITCHES`], in its order (P8.1-5).
-pub const SWITCH_FIELDS: &[SwitchField] = &[SwitchField {
-    name: name::OWN_PATH_API,
-    get: |e| e.own_path_api,
-    off: |e| e.own_path_api = false,
-    hosts: own_path_hosts,
-}];
+pub const SWITCH_FIELDS: &[SwitchField] = &[
+    SwitchField {
+        name: name::OWN_PATH_API,
+        get: |e| e.own_path_api,
+        off: |e| e.own_path_api = false,
+        hosts: own_path_hosts,
+    },
+    SwitchField {
+        name: name::API_INCLUDES,
+        get: |e| e.api_includes,
+        off: |e| e.api_includes = false,
+        hosts: api_includes_hosts,
+    },
+];
+
+/// `api-includes`' hosts (P §9.9, D454): the resolve set's hosts that
+/// remote reads may reach.
+fn api_includes_hosts(c: &HostCtx) -> SwitchHosts {
+    SwitchHosts::Hosts(
+        c.gitlab
+            .resolve
+            .iter()
+            .filter(|h| c.gitlab.allowed.host_allowed(h))
+            .cloned()
+            .collect(),
+    )
+}
 
 /// `own-path-api`'s hosts: none used when P §11.2 step 1, 2 or 2b gives
 /// the path; the origin's host when step 3 would ask it; else none.
@@ -703,7 +755,26 @@ mod tests {
                 api_built: true,
                 ..own
             },
+            gitlab: GitlabHosts::default(),
         }
+    }
+
+    /// V1e1a.T3 (D454): the `api-includes` hosts are the resolve set's
+    /// hosts that remote reads may reach (a host listed but not allowed
+    /// is not asked).
+    #[test]
+    fn api_includes_hosts_are_resolve_set_and_allowed() {
+        use pin_core::policy::RemoteReads;
+        let mut c = ctx("", ORIGIN, PRIMARY);
+        c.gitlab = GitlabHosts {
+            resolve: ["gitlab.example.com", "other.example"]
+                .map(String::from)
+                .into(),
+            allowed: RemoteReads {
+                hosts: [("gitlab.example.com".to_string(), None)].into(),
+            },
+        };
+        assert_eq!(api_includes_hosts(&c), hosts(&["gitlab.example.com"]));
     }
 
     fn layer(origin: Origin, v: Option<bool>) -> (Origin, Layer) {
@@ -1098,7 +1169,10 @@ mod tests {
         let fields: Vec<&str> = SWITCH_FIELDS.iter().map(|f| f.name).collect();
         let table: Vec<&str> = REMOTE_READ_SWITCHES.iter().map(|r| r.name).collect();
         assert_eq!(fields, table);
-        let on = loaded(vec![layer(Origin::Repo, Some(true))]).eff;
+        // Every switch on: `own-path-api` and `api-includes` (V1e1a.T3).
+        let (origin, mut l) = layer(Origin::Repo, Some(true));
+        l.api_includes = Some(true);
+        let on = loaded(vec![(origin, l)]).eff;
         for f in SWITCH_FIELDS {
             let mut eff = on.clone();
             assert!((f.get)(&eff), "{}", f.name);

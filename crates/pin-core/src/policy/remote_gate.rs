@@ -20,10 +20,16 @@ pub struct RemoteRead {
 
 /// P §9.9's table, in its order. V1e-1/V1e-2/V1f append rows (and a
 /// `SWITCH_FIELDS` row in the toolkit, and `remoteReadSwitches` in Nix).
-pub const REMOTE_READ_SWITCHES: &[RemoteRead] = &[RemoteRead {
-    name: crate::keys::name::OWN_PATH_API,
-    prompt: "ask the GitLab projects API for this project's registry path",
-}];
+pub const REMOTE_READ_SWITCHES: &[RemoteRead] = &[
+    RemoteRead {
+        name: crate::keys::name::OWN_PATH_API,
+        prompt: "ask the GitLab projects API for this project's registry path",
+    },
+    RemoteRead {
+        name: crate::keys::name::API_INCLUDES,
+        prompt: "read included files of other projects through the GitLab Files API",
+    },
+];
 
 /// `repo-remote-reads.mode`: what a widening repository file gets when no
 /// entry or remembered answer decides.
@@ -516,7 +522,14 @@ mod tests {
             .into_iter()
             .map(|r| r.name)
             .collect();
-        assert_eq!(all, vec![crate::keys::name::OWN_PATH_API, TEST_SWITCH.name]);
+        assert_eq!(
+            all,
+            vec![
+                crate::keys::name::OWN_PATH_API,
+                crate::keys::name::API_INCLUDES,
+                TEST_SWITCH.name
+            ]
+        );
     }
 
     #[test]
@@ -1374,7 +1387,7 @@ mod tests {
                 "unknown second read",
                 ROOT,
                 None,
-                Some(strings(&["own-path-api", "api-includes"])),
+                Some(strings(&["own-path-api", "no-such-read"])),
                 None,
                 Err(EntryErr::Read(1)),
             ),
