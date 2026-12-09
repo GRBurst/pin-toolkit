@@ -14,8 +14,9 @@ use std::ops::Range;
 use std::path::Path;
 
 use crate::discover::{PinTarget, discover, discover_with};
+use crate::pipeline::budget;
 use pin_core::files::ProjectFiles;
-use pin_core::follow::{Scope, Want};
+use pin_core::follow::{Scope, TOO_LARGE, Want};
 use pin_core::oci::{pin_inline_image, plan_image_recorded};
 use pin_core::origin::{Composed, Plan, Project, Use};
 use pin_core::plugin::{
@@ -139,10 +140,18 @@ impl Plugin for GitlabCi {
         pipeline::external::wants(files, env, scope)
     }
 
-    /// A fetched include is usable (D460; the node budget and YAML errors
-    /// are T20's).
-    fn external_ok(&self, _text: &str) -> Result<(), String> {
-        Ok(())
+    /// A fetched include is usable (D460, D510): at most 1 MiB and 100 000
+    /// nodes after alias and merge-key expansion, and valid YAML. The tails
+    /// name no value (VD62).
+    fn external_ok(&self, text: &str) -> Result<(), String> {
+        if text.len() > budget::FOLLOWED_BYTES {
+            return Err(TOO_LARGE.into());
+        }
+        let docs = pin_core::yaml::tree(text).map_err(|e| yaml_error(text, e.line))?;
+        match budget::expanded_nodes(&docs, budget::FOLLOWED_NODES) > budget::FOLLOWED_NODES {
+            true => Err(TOO_LARGE.into()),
+            false => Ok(()),
+        }
     }
 
     fn location(&self, p: &project::Parsed) -> Option<Location> {
@@ -317,4 +326,53 @@ fn target_kind(t: &PinTarget) -> &'static str {
         PinTarget::HelmOci { .. } => HELM_OCI,
         PinTarget::Unsupported { kind, .. } => kind,
     }
+}
+
+/// The text for a YAML error of a followed file (D510, VD62): `invalid YAML
+/// at line <l>[, under <key path>]`. The parser's message may quote the text,
+/// so it is never passed on; the key path is read from the keys of the lines
+/// above (the parse failed: there is no tree), never from the line itself.
+pub(crate) fn yaml_error(text: &str, line: Option<usize>) -> String {
+    let Some(line) = line else {
+        return "invalid YAML".into();
+    };
+    match key_path(text, line).as_slice() {
+        [] => format!("invalid YAML at line {line}"),
+        path => format!("invalid YAML at line {line}, under {}", path.join(".")),
+    }
+}
+
+/// The keys of the mappings that enclose `line` (1-based), outermost first:
+/// each is the nearest line above with a smaller indent. A sequence item
+/// whose content starts at the line's indent or further is a sibling, no
+/// ancestor.
+fn key_path(text: &str, line: usize) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(at) = line.checked_sub(1).filter(|i| *i < lines.len()) else {
+        return Vec::new();
+    };
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let mut limit = indent(lines[at]);
+    let mut path = Vec::new();
+    for l in lines[..at].iter().rev() {
+        let (ind, item) = (indent(l), l.trim_start());
+        if item.is_empty() || item.starts_with('#') || ind >= limit {
+            continue;
+        }
+        let content = item.trim_start_matches(['-', ' ']);
+        let col = ind + item.len() - content.len();
+        limit = ind;
+        if col >= indent(lines[at]) {
+            continue;
+        }
+        let key = content
+            .split_once(':')
+            .filter(|(_, rest)| rest.is_empty() || rest.starts_with(' '));
+        if let Some((key, _)) = key {
+            let key = key.trim().trim_matches(['"', '\'']);
+            path.push(key.chars().filter(|c| !c.is_control()).take(64).collect());
+        }
+    }
+    path.reverse();
+    path
 }

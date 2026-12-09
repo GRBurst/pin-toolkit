@@ -10,6 +10,9 @@
 //! nothing is metered.
 
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+
+use pin_core::yaml::{Doc, Tree};
 
 /// The units one project evaluation may spend: the default of
 /// `limits.project-units`, chosen so that two models alive together (the
@@ -89,6 +92,99 @@ pub(crate) fn occ_units(bytes: usize) -> usize {
     OCC_UNITS + 2 * (1 + bytes / OCC_WHAT_BYTES_PER_UNIT)
 }
 
+/// The most bytes of a followed file (VD54).
+pub(crate) const FOLLOWED_BYTES: usize = 1 << 20;
+
+/// The most nodes of a followed file after alias and merge-key expansion
+/// (VD54, D460).
+pub(crate) const FOLLOWED_NODES: usize = 100_000;
+
+/// The nodes of `docs` with every alias expanded (a merge key is an entry
+/// whose value is an alias), saturating past `cap`. Each tree node is visited
+/// once (an anchor's count is memoised), so an alias bomb costs its text, not
+/// its expansion.
+pub(crate) fn expanded_nodes(docs: &[Doc], cap: usize) -> usize {
+    let mut total = 0usize;
+    for root in docs.iter().filter_map(|d| d.root.as_ref()) {
+        let mut anchors = HashMap::new();
+        anchored(root, &mut anchors);
+        let mut walk = Expand {
+            anchors,
+            memo: HashMap::new(),
+            busy: HashSet::new(),
+            cap,
+        };
+        total = total.saturating_add(walk.count(root));
+        if total > cap {
+            break;
+        }
+    }
+    total
+}
+
+struct Expand<'a> {
+    anchors: HashMap<usize, &'a Tree>,
+    memo: HashMap<usize, usize>,
+    /// The anchors being counted: an alias to one is a cycle, counted once.
+    busy: HashSet<usize>,
+    cap: usize,
+}
+
+impl<'a> Expand<'a> {
+    fn count(&mut self, t: &'a Tree) -> usize {
+        #[cfg(test)]
+        super::value::steps::tick();
+        let anchor = t.anchor();
+        if let Some(a) = anchor {
+            self.busy.insert(a);
+        }
+        let mut n = 1usize;
+        let children: Vec<(usize, &'a Tree)> = match t {
+            Tree::Scalar(_) => Vec::new(),
+            Tree::Tagged { args, .. } => {
+                n += args.len();
+                Vec::new()
+            }
+            Tree::Alias { anchor, .. } => return self.alias(*anchor),
+            Tree::Map { entries, .. } => entries.iter().map(|e| (1, &e.value)).collect(),
+            Tree::Seq { items, .. } => items.iter().map(|i| (0, i)).collect(),
+        };
+        for (own, child) in children {
+            n = n.saturating_add(own).saturating_add(self.count(child));
+            if n > self.cap {
+                break;
+            }
+        }
+        if let Some(a) = anchor {
+            self.busy.remove(&a);
+            self.memo.insert(a, n);
+        }
+        n
+    }
+
+    fn alias(&mut self, anchor: usize) -> usize {
+        if let Some(n) = self.memo.get(&anchor) {
+            return *n;
+        }
+        match self.anchors.get(&anchor) {
+            Some(t) if !self.busy.contains(&anchor) => self.count(t),
+            _ => 1,
+        }
+    }
+}
+
+/// Every anchored node of `t`, by anchor id.
+fn anchored<'a>(t: &'a Tree, out: &mut HashMap<usize, &'a Tree>) {
+    if let Some(a) = t.anchor() {
+        out.insert(a, t);
+    }
+    match t {
+        Tree::Map { entries, .. } => entries.iter().for_each(|e| anchored(&e.value, out)),
+        Tree::Seq { items, .. } => items.iter().for_each(|i| anchored(i, out)),
+        Tree::Scalar(_) | Tree::Alias { .. } | Tree::Tagged { .. } => {}
+    }
+}
+
 /// The reason of every use once the budget is exceeded.
 pub(crate) const OVER: &str = "the project model exceeds its limit";
 
@@ -161,6 +257,29 @@ pub(crate) fn over() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanded_nodes_is_linear_in_the_text() {
+        // An alias DAG of 40 levels has 2^40 paths: counted in a step per
+        // tree node, saturating past the cap (§K R4 step budget).
+        let text = super::super::value::alias_dag(40, "leaf: 1");
+        let docs = pin_core::yaml::tree(&text).expect("valid YAML");
+        super::super::value::steps::budget(1_000);
+        assert!(expanded_nodes(&docs, FOLLOWED_NODES) > FOLLOWED_NODES);
+        // A small DAG is counted exactly enough: far under the cap.
+        let docs = pin_core::yaml::tree(&super::super::value::alias_dag(3, "leaf: 1"))
+            .expect("valid YAML");
+        assert!(expanded_nodes(&docs, FOLLOWED_NODES) < 100);
+        super::super::value::steps::budget(usize::MAX);
+    }
+
+    #[test]
+    fn expanded_nodes_survives_a_cycle() {
+        // An alias to an enclosing anchor counts once, never recurses.
+        if let Ok(docs) = pin_core::yaml::tree("a: &x [*x, 1]\nb: *x\n") {
+            assert!(expanded_nodes(&docs, FOLLOWED_NODES) < 20);
+        }
+    }
 
     #[test]
     fn meter_counts_until_dropped() {

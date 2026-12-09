@@ -656,3 +656,61 @@ fn nested_scope_parses_only_given_ids() {
     assert!(ask(&[c, run, FileId(FileId::EXTERNAL_BASE + 9)]).is_empty());
     assert!(ask(&[]).is_empty());
 }
+
+// --- node budget and YAML errors (T20) ---
+
+/// A YAML alias DAG of `depth` levels: `.l<k>` is `{a: *l<k-1>, b: *l<k-1>}`.
+fn alias_bomb(depth: usize) -> String {
+    let mut text = String::from(".l0: &l0\n  leaf: 1\n");
+    for k in 1..=depth {
+        let prev = k - 1;
+        text += &format!(".l{k}: &l{k}\n  a: *l{prev}\n  b: *l{prev}\n");
+    }
+    text
+}
+
+#[test]
+fn external_ok_alias_bomb_too_large() {
+    // D460, VD54: the nodes after alias and merge-key expansion are counted,
+    // not the bytes: 25 lines expand to 2^20 nodes.
+    assert_eq!(
+        GitlabCi.external_ok(&alias_bomb(20)),
+        Err("too large".into())
+    );
+    // A merge key reads its anchor as an alias does.
+    let text = format!("{}job:\n  <<: *l20\n", alias_bomb(20));
+    assert_eq!(GitlabCi.external_ok(&text), Err("too large".into()));
+    // More than 1 MiB of text, whatever it holds.
+    let big = format!("# {}\njob: {{}}\n", "x".repeat(1 << 20));
+    assert_eq!(GitlabCi.external_ok(&big), Err("too large".into()));
+}
+
+#[test]
+fn external_ok_small_file() {
+    // Guard: a pipeline file, an alias and a merge key are fine.
+    let text = "include: local.yml\n.base: &base\n  image: a:1\nbuild:\n  <<: *base\n  script:\n    - echo hi\n";
+    assert_eq!(GitlabCi.external_ok(text), Ok(()));
+    assert_eq!(GitlabCi.external_ok(&alias_bomb(10)), Ok(()));
+    assert_eq!(GitlabCi.external_ok(""), Ok(()));
+}
+
+#[test]
+fn external_ok_yaml_error_value_free() {
+    // D510, VD62: the error names the line and the keys above it, never the
+    // parser's message (it may quote the text) nor the line's own text.
+    let text = "build:\n  variables:\n    T: glpat-secret:: z: w\n  other: 1\n";
+    let err = GitlabCi.external_ok(text).unwrap_err();
+    assert_eq!(err, "invalid YAML at line 3, under build.variables");
+    assert!(!err.contains("glpat-secret"), "{err}");
+    // A sequence item's own keys are no ancestors; a top-level error has no path.
+    let text = "a:\n  - x: 1\n    y: glpat-secret:: z: w\n";
+    assert_eq!(
+        GitlabCi.external_ok(text),
+        Err("invalid YAML at line 3, under a".into())
+    );
+    let text = "a: 1\nglpat-secret:: z: w\n";
+    assert_eq!(
+        GitlabCi.external_ok(text),
+        Err("invalid YAML at line 2".into())
+    );
+}
