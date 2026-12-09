@@ -285,6 +285,11 @@ async fn defaults_match_registry() {
         let Some(l) = line.strip_suffix("  # default") else {
             continue;
         };
+        // D527: on a `# config.*` file line `default` names where the
+        // file came from, not a value default.
+        if l.starts_with("# config.") {
+            continue;
+        }
         let at = format!("README.md:{}", i + 1);
         let (key, value) = setting(l).unwrap_or_else(|| panic!("{at}: not `key = value`"));
         assert_eq!(value, registry_default(key, &at), "{at}");

@@ -9,10 +9,13 @@
 //! env-var NAMES only, never values (§7.3).
 //!
 //! With `--origin` each line ends `  # <origin>`: the highest layer that
-//! sets the value (default, global, repo, env, cli; `default` when none
-//! does), computed from [`Loaded::layers`]. `ignore` concatenates across
-//! layers: its origin is the contributing layers in layer order (lowest
-//! first, the order the patterns concatenate in), joined by `+`.
+//! sets the value (default, global, group, repo, env, cli; `default` when
+//! none does; any number of group layers is one `group`), computed from
+//! [`Loaded::layers`]. A list the nearest file layer replaces (`ignore`,
+//! `image-paths`, `trusted-registries`; D515) names that file layer and
+//! the env/CLI layers that add to it, in layer order, joined by `+`. In CI
+//! `# ci = true` comes first; `config.global-file`'s origin says why that
+//! file, or none, is read (D527).
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -29,7 +32,9 @@ use pin_core::term::is_unsafe;
 
 use crate::config::global::HostBinding;
 use crate::config::value::SourceValue;
-use crate::config::{self, Effective, Layer, Loaded, Origin, PluginLayer, origin_of, origins_of};
+use crate::config::{
+    self, Effective, GlobalSource, Layer, Loaded, Origin, PluginLayer, origin_of, origins_of,
+};
 use crate::defaults;
 use crate::enable::{files, selection};
 use crate::known::{KNOWN, compiled_plugin};
@@ -321,12 +326,18 @@ pub fn render_with(l: &Loaded, primary: &str, origin: bool, extras: &Extras) -> 
     let file_origin =
         |file: &Option<String>, layer: Origin| file.as_ref().map_or(Origin::Default, |_| layer);
     let file = |f: &Option<String>| f.clone().unwrap_or_else(|| "none".into());
-    let global_origin = file_origin(&l.global_file, Origin::Global);
-    out.meta(
-        name::CONFIG_GLOBAL_FILE,
-        file(&l.global_file),
-        global_origin,
-    );
+    // D527: in CI, first; then why this global file (or none).
+    if l.ci {
+        out.meta("ci", true, "CI");
+    }
+    let global_origin = match &l.global {
+        GlobalSource::Named { origin, .. } => origin.to_string(),
+        GlobalSource::Default(_) => Origin::Default.to_string(),
+        GlobalSource::NoConfig => "--no-config".into(),
+        GlobalSource::SkippedCi(_) => "not read in CI (PD44)".into(),
+    };
+    let global_file = l.global.file().and(l.global_file.clone());
+    out.meta(name::CONFIG_GLOBAL_FILE, file(&global_file), global_origin);
     // D527: the group files read for this project, outermost first.
     let groups = if l.group_files.is_empty() {
         Origin::Default
@@ -414,7 +425,9 @@ pub fn render_with(l: &Loaded, primary: &str, origin: bool, extras: &Extras) -> 
         .iter()
         .map(ToString::to_string)
         .collect();
-    let layers = origins_of(&l.layers, |x| !x.trusted_registries.is_empty());
+    let layers = origins_of(&l.layers, |x| {
+        x.trusted_registries_set || !x.trusted_registries.is_empty()
+    });
     out.push(name::TRUSTED_REGISTRIES, list(&trusted), joined(&layers));
     let trust_gitlab = at(|x| x.trust_gitlab_registry.is_some());
     out.push(
@@ -552,7 +565,7 @@ fn plugin(
     }
     if built.is_some() || !pl.ignore.is_empty() {
         let layers = origins_of(&l.layers, |x| {
-            x.plugins.get(id).is_some_and(|x| !x.ignore.is_empty())
+            (x.plugins.get(id)).is_some_and(|x| x.ignore_set || !x.ignore.is_empty())
         });
         let k = key(name::PLUGINS_IGNORE, &[id]);
         out.push(&k, list(&pl.ignore), joined(&layers));
@@ -560,7 +573,7 @@ fn plugin(
     let (registered, k) = own("image-paths");
     if registered || !pl.image_paths.is_empty() {
         let layers = origins_of(&l.layers, |x| {
-            x.plugins.get(id).is_some_and(|x| !x.image_paths.is_empty())
+            (x.plugins.get(id)).is_some_and(|x| x.image_paths_set || !x.image_paths.is_empty())
         });
         out.push(&k, list(&pl.image_paths), joined(&layers));
     }
@@ -1249,6 +1262,148 @@ mod tests {
         assert_eq!(rank_origin(RANK_REPO), Origin::Repo);
     }
 
+    /// MG.T9 (D527, P §6.6, PD15; review L6): `# ci` first in CI only; the
+    /// global file's line per [`GlobalSource`](crate::config::GlobalSource),
+    /// the group files next; any number of group layers is one `group`;
+    /// the nearest file layer that sets a list ends its origins.
+    #[test]
+    fn show_group_meta() {
+        use crate::config::GlobalSource;
+        use pin_core::policy::{RegistryPrefix, Style};
+        use std::path::PathBuf;
+        let at = |o: Origin, f: &dyn Fn(&mut Layer)| {
+            let mut l = layer_of(f);
+            l.origin = o;
+            (o, l)
+        };
+        let build = |layers: Vec<(Origin, Layer)>| {
+            let mut l = loaded(None, None, Vec::new());
+            let plain: Vec<Layer> = layers.iter().map(|(_, x)| x.clone()).collect();
+            l.eff = Effective::fold(&plain);
+            l.layers = layers;
+            l
+        };
+        let g = "/home/u/g.toml";
+        let file = |p: &str| Some(PathBuf::from(p));
+        for (source, shown, ci, want) in [
+            (
+                GlobalSource::Named {
+                    path: PathBuf::from(g),
+                    origin: Origin::Cli,
+                },
+                Some(g),
+                false,
+                &["# config.global-file = \"/home/u/g.toml\"  # cli"][..],
+            ),
+            (
+                GlobalSource::Named {
+                    path: PathBuf::from(g),
+                    origin: Origin::Env,
+                },
+                Some(g),
+                true,
+                &[
+                    "# ci = true  # CI",
+                    "# config.global-file = \"/home/u/g.toml\"  # env",
+                ],
+            ),
+            (
+                GlobalSource::Default(file(g)),
+                Some(g),
+                false,
+                &["# config.global-file = \"/home/u/g.toml\"  # default"],
+            ),
+            (
+                GlobalSource::Default(None),
+                None,
+                false,
+                &["# config.global-file = \"none\"  # default"],
+            ),
+            (
+                GlobalSource::NoConfig,
+                None,
+                false,
+                &["# config.global-file = \"none\"  # --no-config"],
+            ),
+            (
+                GlobalSource::SkippedCi(file(g)),
+                Some(g),
+                true,
+                &[
+                    "# ci = true  # CI",
+                    "# config.global-file = \"none\"  # not read in CI (PD44)",
+                ],
+            ),
+        ] {
+            let mut l = build(vec![]);
+            (l.global, l.global_file, l.ci) = (source, shown.map(String::from), ci);
+            l.group_files = strings(&["../.pin-toolkit.toml"]);
+            let out = render(&l, "gitlab.com", true);
+            let lines: Vec<&str> = out.lines().collect();
+            assert_eq!(lines[..want.len()], *want, "{out}");
+            let groups = "# config.group-files = [\"../.pin-toolkit.toml\"]  # group";
+            assert_eq!(lines[want.len()], groups, "{out}");
+            assert_eq!(out.contains("# ci"), ci, "{out}");
+            let plain = render(&l, "gitlab.com", false);
+            assert_eq!(plain.starts_with("# ci = true\n"), ci, "{plain}");
+        }
+        let style = |l: &mut Layer| l.style = Some(Style::Off);
+        let parse = |es: &[&str]| -> Vec<RegistryPrefix> {
+            let entry = |e: &&str| RegistryPrefix::parse_entry(e).unwrap();
+            es.iter().map(entry).collect()
+        };
+        let prefixes = |es: &'static [&'static str]| {
+            move |l: &mut Layer| {
+                l.trusted_registries_set = true;
+                l.trusted_registries = parse(es);
+            }
+        };
+        let ignore = |es: &'static [&'static str]| {
+            move |l: &mut Layer| {
+                let mut pl = ignoring(es);
+                pl.ignore_set = true;
+                l.plugins.insert("helm".into(), pl);
+            }
+        };
+        let none = |_: &mut Layer| {};
+        let l = build(vec![
+            at(Origin::Global, &prefixes(&["a.example"])),
+            at(Origin::Group, &|l| (style(l), ignore(&["g/*"])(l)).1),
+            at(Origin::Group, &prefixes(&["b.example"])),
+            at(Origin::Repo, &ignore(&["r/*"])),
+            at(Origin::Env, &none),
+        ]);
+        let out = render(&l, "gitlab.com", true);
+        for want in [
+            "pin.style = \"off\"  # group\n",
+            "plugins.helm.ignore = [\"r/*\"]  # repo\n",
+            "trusted-registries = [\"b.example\"]  # group\n",
+        ] {
+            assert!(out.contains(want), "{want}{out}");
+        }
+        // A file layer's `[]` clears the list: it is the origin.
+        for (env, trusted) in [
+            (&[][..], "[]  # group"),
+            (&["c.example"], "[\"c.example\"]  # group+env"),
+        ] {
+            let l = build(vec![
+                at(Origin::Global, &prefixes(&["a.example"])),
+                at(Origin::Group, &|l| {
+                    (prefixes(&[])(l), ignore(&["g/*"])(l)).1
+                }),
+                at(Origin::Repo, &ignore(&[])),
+                at(Origin::Env, &|l| l.trusted_registries = parse(env)),
+            ]);
+            let out = render(&l, "gitlab.com", true);
+            let want = format!("trusted-registries = {trusted}\n");
+            assert!(out.contains(&want), "{want}{out}");
+            // An empty list prints only for a plugin built in.
+            let helm = "plugins.helm.ignore = []  # repo\n";
+            let built = compiled_plugin("helm").is_some();
+            assert_eq!(out.contains(helm), built, "{out}");
+        }
+    }
+
     /// M-C.T19 (P §8.8, D200, L2): `pin.rules` is one inline array in
     /// ascending precedence, keys in P §8.1 order, one origin per element
     /// (a file rule's with its index in the file, T40 M2); the line reads
@@ -1371,7 +1526,7 @@ mod tests {
         assert_eq!(
             core(&render(&l, "gitlab.com", true)),
             [
-                "# config.global-file = \"g.toml\"  # global",
+                "# config.global-file = \"g.toml\"  # default",
                 "# config.group-files = []  # default",
                 "# config.repo-file = \".pin-toolkit.toml\"  # repo",
                 "# state.remote-reads-file = \"none\"  # default",

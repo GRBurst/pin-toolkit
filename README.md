@@ -1461,7 +1461,7 @@ comes from `GITLAB_URI` or `CI_SERVER_HOST`. Invalid
 
 ```console
 $ pin-toolkit config show --origin
-# config.global-file = ".config/pin-toolkit/config.toml"  # global
+# config.global-file = ".config/pin-toolkit/config.toml"  # default
 # config.repo-file = ".pin-toolkit.toml"  # repo
 pin.style = "digest"  # default
 pin.update = true  # repo

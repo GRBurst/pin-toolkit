@@ -630,7 +630,7 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!(
         lines[..55],
         [
-            "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
+            "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # default",
             "# config.group-files = []  # default",
             "# config.repo-file = \".pin-toolkit.toml\"  # repo",
             "# state.remote-reads-file = \"none\"  # default",
