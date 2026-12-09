@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use super::{GroupPlan, UseState};
-use crate::origin::{Composed, FileId, Part, Project};
+use crate::origin::{Composed, FileId, Part, Project, Use};
 use crate::plugin::{Plugin, ProjectFiles};
 use crate::policy::Location;
 use crate::report::{ReasonClass, Skip};
@@ -87,27 +87,47 @@ pub(super) async fn check<P: Plugin>(
         };
         let Some(file) = followed(c) else { continue };
         let loc = states.get(rep).and_then(|s| s.location.as_ref());
-        let trusted = match loc {
-            Some(l) => ctx.trusted_destination(l).await,
-            None => false,
-        };
-        match loc {
-            Some(_) if trusted => {}
-            Some(l) if ctx.send_followed_text() => ctx.record_followed_sent(&l.host),
-            _ => {
-                let label = files.file(file).map_or("", |f| f.display.as_str());
-                let label = clip(label, TEXT_MAX);
-                let host = match loc {
-                    None => "an unknown host".to_string(),
-                    Some(l) if host_followed(c, l) => format!("a host named in {label}"),
-                    Some(l) => l.port.map_or(l.host.clone(), |p| format!("{}:{p}", l.host)),
-                };
-                g.row = Some(Skip::new(ReasonClass::Trust, guard_text(&label, &host)));
-                g.rep = None;
-            }
+        if sendable(ctx, loc).await {
+            continue;
         }
+        let label = files.file(file).map_or("", |f| f.display.as_str());
+        let label = clip(label, TEXT_MAX);
+        let host = match loc {
+            None => "an unknown host".to_string(),
+            Some(l) if host_followed(c, l) => format!("a host named in {label}"),
+            Some(l) => l.port.map_or(l.host.clone(), |p| format!("{}:{p}", l.host)),
+        };
+        g.row = Some(Skip::new(ReasonClass::Trust, guard_text(&label, &host)));
+        g.rep = None;
     }
     groups
+}
+
+/// VG6 (D448): whether followed text may go to `loc`: a trusted
+/// destination (`pin.own` never makes one, S52), or any host under
+/// `send-followed-text`, which records it for L5. No location: never.
+async fn sendable(ctx: &Ctx, loc: Option<&Location>) -> bool {
+    let Some(l) = loc else { return false };
+    if ctx.trusted_destination(l).await {
+        return true;
+    }
+    let on = ctx.send_followed_text();
+    if on {
+        ctx.record_followed_sent(&l.host);
+    }
+    on
+}
+
+/// D501 (S5, S12): whether a stale-pin lookup of `u` (D437, D438) at
+/// `loc` may go out, by the group rule: never for a use sited in a
+/// followed file (it gets no row either); for a value holding followed
+/// text only where it may be sent ([`sendable`]); else always.
+pub(super) async fn may_look_up<T>(ctx: &Ctx, u: &Use<T>, loc: Option<&Location>) -> bool {
+    if u.at.file.is_external() {
+        return false;
+    }
+    let holds = u.value.as_ref().ok().and_then(followed).is_some();
+    !holds || sendable(ctx, loc).await
 }
 
 /// Followed projects for the tests of the guard, the stale-pin rule and
