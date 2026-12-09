@@ -696,6 +696,40 @@ async fn ptc22_api_sources_show() {
     }
 }
 
+/// MG.T3c (D594; V1e-1b final review L2): in a group run of two
+/// repositories with the same passed-over URL entry, each project gets its
+/// note, named by the project (V1e-1b gave one note per run).
+#[tokio::test]
+async fn passed_over_note_per_project() {
+    let mut s = Scene::new("note-per-project");
+    s.cwd = s.dir.join("work");
+    let repo = repo_url(&file_host_url());
+    s.project("work/a", APP, &repo);
+    s.project("work/b", APP, &repo);
+    s.global(&host_block(FILE_HOST, true, ""));
+    let r = run(
+        &s,
+        Opts {
+            argv: &["-v", "--check"],
+            ..Opts::default()
+        },
+    )
+    .await;
+    let note = |p: &str| {
+        format!(
+            "pin-toolkit: note: project {p}: sources entry teama/ci-lib (repository config) \
+             is not used (api-sources = false)"
+        )
+    };
+    assert_eq!(
+        lines_with(r.stderr(), "sources entry"),
+        [note("a"), note("b")],
+        "{}",
+        r.stderr()
+    );
+    assert_eq!(r.all_files_api(), Vec::<String>::new(), "{:?}", r.seen);
+}
+
 /// Row 83 (S4, unit equivalent of S64): with `api-sources` off (the
 /// default) a repository's URL entry is passed over with the note
 /// `… is not used (api-sources = false)`: no request to the URL host, none

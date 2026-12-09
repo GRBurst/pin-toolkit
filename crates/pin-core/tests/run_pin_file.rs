@@ -163,6 +163,7 @@ fn ctx() -> Ctx {
         moved: MovedPolicy::compile(moved).expect("no rules"),
         hosts: Default::default(),
         own: OwnPathInputs::default(),
+        name: None,
     };
     Ctx::for_run(s, 0, ResolverEnv::default())
 }

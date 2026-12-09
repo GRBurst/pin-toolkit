@@ -776,6 +776,9 @@ pub struct ProjectSettings {
     /// The project's `gitlab-hosts` (the primary always resolves).
     pub hosts: BTreeSet<String>,
     pub own: OwnPathInputs,
+    /// The project's name in its notes (`project {name}: …`) when more
+    /// than one project runs; `None`: unprefixed (MG.T3c, D594).
+    pub name: Option<String>,
 }
 
 impl ProjectSettings {
@@ -795,6 +798,7 @@ impl ProjectSettings {
             moved: MovedPolicy::compile(MovedSpec::for_tests()).expect("no rules"),
             hosts: BTreeSet::new(),
             own: OwnPathInputs::default(),
+            name: None,
         }
     }
 }
@@ -849,8 +853,11 @@ pub struct Ctx {
     warned: Mutex<BTreeSet<(String, String)>>,
     /// The `(label, text)` pairs of unread-include notes (D563).
     noted: Mutex<BTreeSet<(String, String)>>,
-    /// The `sources` notes given (V1e-1b D478): one per text.
+    /// The `sources` notes given (V1e-1b D478): one per text and project
+    /// (D594).
     noted_text: Mutex<BTreeSet<String>>,
+    /// The current project's name in its notes ([`ProjectSettings::name`]).
+    project_name: Option<String>,
     /// The distinct `follow` warnings of the current pass (D505).
     in_pass: AtomicUsize,
     /// The untrusted hosts followed text was sent to (D448, L5).
@@ -901,6 +908,7 @@ impl Ctx {
             warned: Mutex::default(),
             noted: Mutex::default(),
             noted_text: Mutex::default(),
+            project_name: s.name,
             in_pass: AtomicUsize::new(0),
             followed_sent: Mutex::default(),
             files: Mutex::default(),
@@ -942,8 +950,9 @@ impl Ctx {
         }
     }
 
-    /// One `verbose` note `text` per text and run (D478: a `sources` entry
-    /// passed over); nothing without a collector.
+    /// One `verbose` note `text` per text and project (D478: a `sources`
+    /// entry passed over; D594: `project {name}: ` before it when the
+    /// project is named); nothing without a collector.
     pub(crate) fn note_follow_text_once(&self, text: &str) {
         let Some(diag) = &self.diag else { return };
         let noted = self.noted_text.lock();
@@ -951,7 +960,10 @@ impl Ctx {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(text.to_string())
         {
-            diag.note(None, None, text);
+            match &self.project_name {
+                Some(name) => diag.note(None, None, format!("project {name}: {text}")),
+                None => diag.note(None, None, text),
+            }
         }
     }
 
@@ -1004,6 +1016,9 @@ impl Ctx {
         self.project_hosts = Some(s.hosts.iter().map(|h| normalise_host(h)).collect());
         self.own = s.own;
         self.own_path = tokio::sync::OnceCell::new();
+        self.project_name = s.name;
+        let noted = self.noted_text.get_mut();
+        noted.unwrap_or_else(PoisonError::into_inner).clear();
     }
 
     /// `l` may receive pushes as ours (P §11.3): `pin.own` alone never
@@ -3204,6 +3219,40 @@ mod tests {
         // Without a collector nothing is recorded and nothing fails.
         let bare = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
         bare.warn_follow_once("project:a/b:x.yml", "could not be read (HTTP 500)");
+    }
+
+    /// MG.T3c (D594; V1e-1b L2): the passed-over note is once per text and
+    /// project; a named project's note says which project.
+    #[test]
+    fn set_project_notes_per_project() {
+        let diag = Arc::new(Diagnostics::default());
+        let mut ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default())
+            .with_diagnostics(Arc::clone(&diag));
+        let text = "sources entry a/b (repository config) is not used (x)";
+        let take = || {
+            let got = diag.take().into_iter();
+            got.map(|d| (d.severity, d.message)).collect::<Vec<_>>()
+        };
+        ctx.note_follow_text_once(text);
+        ctx.note_follow_text_once(text);
+        assert_eq!(take(), [(crate::diag::Severity::Note, text.to_string())]);
+        let named = |name: &str| ProjectSettings {
+            name: Some(name.to_string()),
+            ..ProjectSettings::for_tests(UpdatePolicy::for_tests())
+        };
+        ctx.set_project(named("b"));
+        ctx.note_follow_text_once(text);
+        ctx.note_follow_text_once(text);
+        assert_eq!(
+            take(),
+            [(crate::diag::Severity::Note, format!("project b: {text}"))]
+        );
+        ctx.set_project(named("c"));
+        ctx.note_follow_text_once(text);
+        assert_eq!(
+            take(),
+            [(crate::diag::Severity::Note, format!("project c: {text}"))]
+        );
     }
 
     /// D505: at most 50 distinct `follow` warnings per pass; the flush ends

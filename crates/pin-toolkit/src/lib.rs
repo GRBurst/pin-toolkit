@@ -451,8 +451,18 @@ async fn run_mode(
         None,
         "CI variables are resolved on Unix only; this run pins per file",
     );
+    // D594: a project's notes name it when more than one project runs.
+    let several = prepared
+        .iter()
+        .filter(|pr| !pr.routed.routes.is_empty())
+        .count()
+        > 1;
     for pr in prepared {
-        ctx.set_project(pr.settings);
+        let name = several.then(|| pr.project.display.clone());
+        ctx.set_project(pin_core::run::ProjectSettings {
+            name,
+            ..pr.settings
+        });
         let routes = routes_of(&pr.plan, pr.routed.routes);
         // A prepared project's config loaded (`prepare`).
         let eff = pr.project.loaded.as_ref().map_or(&run_eff, |l| &l.eff);

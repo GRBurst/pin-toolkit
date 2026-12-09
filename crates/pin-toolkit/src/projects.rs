@@ -281,6 +281,7 @@ pub fn settings(
         moved,
         hosts: hosts.clone(),
         own,
+        name: None,
     })
 }
 
