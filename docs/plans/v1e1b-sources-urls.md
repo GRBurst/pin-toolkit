@@ -439,7 +439,7 @@ fixture into its own directory, never edit it.
   `api-sources` and the URL hosts). Planted: default `true` → `ptc22_api_sources_show` red; use the URL with the switch off
   → `row83_api_sources_off_passed_over` red.
   files: crates/pin-toolkit/tests/sources_config.rs · verify: TT ptc22_api_sources && TT row83_ && TT gate_repo_api_sources && OPT0 · check: `grep -q 'fn row83_api_sources_off_passed_over' crates/pin-toolkit/tests/sources_config.rs` · depends: T28
-- [ ] V1e1b.T30: Global local path until V1e-2 (D480; V R5-9). `global_local_path_noted_not_read` (`-v` note `sources entry
+- [x] V1e1b.T30: Global local path until V1e-2 (D480; V R5-9). `global_local_path_noted_not_read` (`-v` note `sources entry
   teama/ci-lib (global config) is not used (local paths are not read in this version)`; the next source decides; no file
   under the path is opened — the path points at a directory with a marker file). Planted: read the local path's file →
   red.

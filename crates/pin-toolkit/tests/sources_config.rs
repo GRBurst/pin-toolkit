@@ -330,7 +330,7 @@ const GOOD_CI: &str = include_str!("fixtures/sources-a3-s27/good/.gitlab-ci.yml"
 /// global one of T30, point at a folder holding it. Its text is the canary
 /// no output may hold.
 const CANARY_FILE: &str = include_str!("fixtures/sources-a3-local/glab-cli/config.yml");
-const CANARY_CI: &str = include_str!("fixtures/sources-a3-local/glab-cli/lib.yml");
+const CANARY_CI: &str = include_str!("fixtures/sources-a3-local/glab-cli/templates/lib.yml");
 const CANARY: &str = "a3-canary-not-read";
 
 /// S27 (VD48, S9): in a group run of two repositories, the one whose
@@ -345,7 +345,7 @@ async fn s27_repo_local_path_config_error() {
     s.project("work/bad", BAD_CI, BAD_REPO);
     s.project("work/good", GOOD_CI, "version = 1\n");
     s.put(".config/glab-cli/config.yml", CANARY_FILE);
-    s.put(".config/glab-cli/lib.yml", CANARY_CI);
+    s.put(".config/glab-cli/templates/lib.yml", CANARY_CI);
     let r = run(
         &s,
         Opts {
@@ -898,4 +898,76 @@ async fn gate_repo_api_sources_prompt() {
         let read = r.all_files_api().contains(&lib_read(FILE_HOST));
         assert_eq!(read, applied, "{reply}: {:?}", r.seen);
     }
+}
+
+// ---------------------------------------------------------------------------
+// T30: a global local path until V1e-2 (D480; S9)
+// ---------------------------------------------------------------------------
+
+/// D480, S9: the global config's local path is accepted and noted at `-v`
+/// (`… is not used (local paths are not read in this version)`, before the
+/// switch's own reason), and the next source decides: the primary's read
+/// with `--api-includes`, no read without it. The path names a folder that
+/// holds the lib itself and a canary: nothing under it is opened (the
+/// canary is in no output, no pipeline row comes from it).
+#[tokio::test]
+async fn global_local_path_noted_not_read() {
+    let mut s = Scene::new("local");
+    s.project("app", APP, "version = 1\n");
+    s.put("local/glab-cli/config.yml", CANARY_FILE);
+    s.put("local/glab-cli/templates/lib.yml", CANARY_CI);
+    let path = s.dir.join("local/glab-cli").display().to_string();
+    let entry = format!("[plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"{path}\"\n");
+    s.global(&entry);
+    let note = "pin-toolkit: note: sources entry teama/ci-lib (global config) is not used \
+                (local paths are not read in this version)";
+    let go = |argv: &'static [&'static str]| {
+        let s = &s;
+        async move {
+            let on_primary = vec![(PRIMARY, "teama/ci-lib", "templates/lib.yml", LIB)];
+            let o = Opts {
+                argv,
+                extra_files: on_primary,
+                ..Opts::default()
+            };
+            run(s, o).await
+        }
+    };
+    let quiet = |r: &Ran| {
+        for text in [r.stdout(), r.stderr()] {
+            assert!(!text.contains(CANARY), "{text}");
+            assert!(!text.contains(&path), "{text}");
+        }
+        assert_eq!(r.at(FILE_HOST), Vec::<String>::new(), "{:?}", r.seen);
+        let seen: Vec<_> = r.seen.iter().filter(|q| q.line.contains(CANARY)).collect();
+        assert!(seen.is_empty(), "{seen:?}");
+    };
+    // Every switch off: the local path's note, not `api-sources = false`.
+    let r = go(&["-v", "--check", "--api-sources"]).await;
+    assert_eq!(
+        lines_with(r.stderr(), "sources entry"),
+        [note],
+        "{}",
+        r.stderr()
+    );
+    quiet(&r);
+    let why = "include teama/ci-lib@v1.0:templates/lib.yml is not read \
+               (no local copy; api-includes = false)";
+    assert!(r.stdout().contains(why), "{}", r.stdout());
+    assert_eq!(r.all_files_api(), Vec::<String>::new(), "{:?}", r.seen);
+    // `--api-includes`: the next source (the primary) decides.
+    let r = go(&["-v", "--check", "--api-sources", "--api-includes"]).await;
+    assert_eq!(
+        lines_with(r.stderr(), "sources entry"),
+        [note],
+        "{}",
+        r.stderr()
+    );
+    quiet(&r);
+    let reads = r.all_files_api();
+    assert!(reads.contains(&lib_read(PRIMARY)), "{reads:?}");
+    assert!(!r.stdout().contains("skipped (include teama/ci-lib"));
+    let nested = "pin-toolkit: warning: include other.example.com/g/p/n@1.0 could not be read \
+                  (its host is not the host of the file that names it)";
+    assert_eq!(lines_with(r.stderr(), "warning: "), [nested]);
 }
