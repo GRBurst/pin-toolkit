@@ -662,6 +662,14 @@ mod tests {
             "~/",
             "~/gone/../../x",
             "relative/x",
+            // Forms `global::entry_form` (T5) accepts that resolve to no
+            // folder strictly below `$HOME` (lane P's note).
+            "~//etc",
+            "~//",
+            "~/.",
+            "~/./.",
+            "~/..",
+            "~/p/../..",
         ] {
             assert_eq!(ok(&["~/p", e]), refused(e), "{e}");
         }
