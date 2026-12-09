@@ -974,6 +974,58 @@ mod tests {
         env
     }
 
+    /// V1e1a.T3 (D455; P §9.10, S68), review M2: a repository-only
+    /// `api-includes = true` under mode `deny` is gated: the project's
+    /// effective switch is `false` after `apply`, with one trust warning.
+    #[test]
+    fn repo_only_api_includes_gated() {
+        let dir = scratch("gate-api-includes");
+        let root = dir.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = "version = 1\n[plugins.gitlab-ci]\napi-includes = true\n";
+        std::fs::write(root.join(".pin-toolkit.toml"), file).unwrap();
+        let env = scratch_env(&dir, &[]);
+        let (p, cli) = process(&root, &env, &dir);
+        let run = crate::config::load_run(&p, &cli).unwrap();
+        let loaded = crate::config::load_project(&p, &run, &root, &cli).unwrap();
+        assert!(
+            loaded.eff.api_includes,
+            "premise: the repository turns it on"
+        );
+        let mut projects = [Project {
+            root: root.clone(),
+            display: ".".into(),
+            inputs: vec![],
+            loaded: Ok(loaded),
+            origin: None,
+            origin_refused: None,
+        }];
+        let mut eff = run.eff();
+        eff.repo_remote_reads = GateMode::Deny;
+        let auth = GitlabEnv::default();
+        let term = Arc::new(Scripted::new(&[]));
+        let g = RunGate::new(
+            &eff,
+            ModeSource::Global,
+            &env,
+            term,
+            None,
+            "g.toml".into(),
+            false,
+            &auth,
+        );
+        let diag = Diagnostics::default();
+        apply(&mut projects, &g, SWITCH_FIELDS, &eff, PRIMARY, &diag);
+        assert!(!projects[0].loaded.as_ref().unwrap().eff.api_includes);
+        let lines: Vec<String> = diag.take().into_iter().map(|d| d.message).collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("turns on api-includes") && lines[0].contains("not applied"),
+            "{lines:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// D268 (plan review H2; P41): a loose folder (no `.git`, no origin)
     /// whose own file turns on a switch whose hosts need no origin is
     /// asked about as `({root}, no origin)`, and `a` remembers it as
