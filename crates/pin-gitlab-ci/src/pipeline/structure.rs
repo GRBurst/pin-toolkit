@@ -325,7 +325,7 @@ impl Refs<'_> {
             _ if budget::over() => return (v.clone(), 0, 0),
             Value::Map(m) => Rc::as_ptr(m) as *const (),
             Value::Seq(xs) => Rc::as_ptr(xs) as *const (),
-            Value::Reference(p, at) => return self.reference(p, at.as_deref()),
+            Value::Reference(r) => return self.reference(&r.0, r.1.as_deref()),
             _ => return (v.clone(), 0, 0),
         };
         if !self.chain.is_empty() && self.over_budget() {

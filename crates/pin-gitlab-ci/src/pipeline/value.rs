@@ -29,8 +29,9 @@ pub(crate) enum Value {
     Map(Rc<Map>),
     Seq(Rc<Vec<Value>>),
     /// The names, and `<label>:<line>` when the tag is in a followed file
-    /// (D550: a reason names that, never the names).
-    Reference(Rc<Vec<String>>, Option<Rc<str>>),
+    /// (D550: a reason names that, never the names). One `Rc` keeps
+    /// `Value` at two words (D561).
+    Reference(Rc<(Vec<String>, Option<Rc<str>>)>),
     Broken(Rc<Skip>),
     Opaque,
 }
@@ -453,7 +454,7 @@ impl Ctx<'_> {
                 };
                 if after.starts_with(['[', '-']) {
                     let names = args.iter().map(|w| w.value.clone()).collect();
-                    Value::Reference(Rc::new(names), at)
+                    Value::Reference(Rc::new((names, at)))
                 } else {
                     let text = match at {
                         Some(at) => format!("!reference at {at} is not valid"),
@@ -730,11 +731,19 @@ mod tests {
         }
     }
 
+    /// D561: a `Value` stays two words; the merged tree holds millions of
+    /// them at the size caps (71b29226 grew it to four: +~120 MB peak).
+    #[test]
+    fn value_stays_two_words() {
+        assert!(std::mem::size_of::<Value>() <= 16);
+        assert!(std::mem::size_of::<(String, Value)>() <= 40);
+    }
+
     #[test]
     fn reference_tag_kept() {
         let m = parse_map("IMG: !reference [.v, variables, IMG]\n");
         match m.get("IMG") {
-            Some(Value::Reference(r, _)) => assert_eq!(**r, [".v", "variables", "IMG"]),
+            Some(Value::Reference(r)) => assert_eq!(r.0, [".v", "variables", "IMG"]),
             other => panic!("{other:?}"),
         }
     }
