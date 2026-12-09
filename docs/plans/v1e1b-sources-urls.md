@@ -341,7 +341,7 @@ fixture into its own directory, never edit it.
   `Ok((a, Via::Url))` instead of the VD44 branch (no resolve-set or host test) → `vd44_url_host_outside_resolve_set` red
   (a request under `/gl/<h>`, no warning).
   files: crates/pin-toolkit/tests/sources_hosts.rs · verify: TT vd44_ && OPT0 · check: `grep -q 'fn vd44_url_host_outside_resolve_set' crates/pin-toolkit/tests/sources_hosts.rs` · depends: T20
-- [ ] V1e1b.T22: Row 91 and S69's `api-sources` host test. `s69_sources_url_host_not_allowed` (passed over: `sources entry
+- [x] V1e1b.T22: Row 91 and S69's `api-sources` host test. `s69_sources_url_host_not_allowed` (passed over: `sources entry
   … is not used (remote reads to <h> are not allowed)`; then the include host per `api-includes`), `s69_sources_url_host_tested`
   (URL host allowed, include host not: read through the URL), `row91_sources_prefix` (`remote-read-paths` not covering the URL
   project: `… is not used (the URL's project is outside the host's remote-read-paths)`, no host, no path; D576),

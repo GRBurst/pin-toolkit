@@ -349,6 +349,12 @@ fn lib_read() -> String {
 
 const BOTH: [&str; 4] = ["-v", "--check", "--api-sources", "--api-includes"];
 
+/// The GitLab host block that stops the global config reading from `host`
+/// (the primary is allowed by default, else).
+fn host_off(host: &str) -> String {
+    format!("[hosts.\"{host}\"]\nkind = \"gitlab\"\nremote-reads = false\n")
+}
+
 // ---------------------------------------------------------------------------
 // T20: S47 (a), row 73 (D575)
 // ---------------------------------------------------------------------------
@@ -508,4 +514,226 @@ async fn vd44_switch_off_note_only() {
     );
     assert_eq!(lines_with(r.stderr(), "warning: "), Vec::<String>::new());
     assert!(!r.stderr().contains(UNKNOWN), "{}", r.stderr());
+}
+
+// ---------------------------------------------------------------------------
+// T22: row 91 and S69's `api-sources` host test (S3, D576)
+// ---------------------------------------------------------------------------
+
+/// The scene of the host tests: the repository maps `teama/ci-lib` to
+/// `url` (its host is in `gitlab-hosts`), the lib is served on the file
+/// host and on the primary, and `global` is the global config.
+fn url_scene(name: &str, url: &str, global: &str) -> (Scene, Vec<Served>) {
+    let repo = format!(
+        "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{FILE_HOST}\"]\n\
+         [plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"{url}\"\n"
+    );
+    let mut files = served();
+    files.push((PRIMARY, "teama/ci-lib", "templates/lib.yml", LIB));
+    (Scene::url(name, &repo, global), files)
+}
+
+/// The note `sources entry teama/ci-lib (repository config) is not used
+/// (<why>)` as a `-v` line.
+fn not_used_note(why: &str) -> String {
+    format!("pin-toolkit: note: sources entry teama/ci-lib (repository config) is not used ({why})")
+}
+
+/// The URL of the file host's `teama/ci-lib`.
+fn file_host_url() -> String {
+    format!("https://{FILE_HOST}/teama/ci-lib")
+}
+
+/// S69, row 91 (S3): the URL's host is in the resolve set but the global
+/// config does not allow reads from it: the entry is passed over with the
+/// note `remote reads to <h> are not allowed` (no request to that host);
+/// the include goes to the next source by `api-includes`: with it, to the
+/// primary (allowed); without it, not read (row 82); with it but the
+/// primary not allowed either, not read (row 91).
+#[tokio::test]
+async fn s69_sources_url_host_not_allowed() {
+    let note = not_used_note(&format!("remote reads to {FILE_HOST} are not allowed"));
+    let lib = "teama/ci-lib@v1.0:templates/lib.yml";
+    let primary_lib = read_of(PRIMARY, "teama/ci-lib", "templates/lib.yml");
+    let cases: [(&str, &[&str], String, &str); 3] = [
+        ("includes", &BOTH, String::new(), "read from the primary"),
+        (
+            "sources",
+            &BOTH[..3],
+            String::new(),
+            "not read (no local copy; api-includes = false)",
+        ),
+        (
+            "none",
+            &BOTH,
+            host_off(PRIMARY),
+            &format!("not read (no local copy; remote reads to {PRIMARY} are not allowed)"),
+        ),
+    ];
+    for (name, argv, global, then) in cases {
+        let (s, files) = url_scene(&format!("s69-na-{name}"), &file_host_url(), &global);
+        let r = run(
+            &s,
+            files,
+            Opts {
+                argv,
+                ..Opts::default()
+            },
+        )
+        .await;
+        let what = format!("{name}: {}", r.stderr());
+        assert_eq!(r.files_api(FILE_HOST), Vec::<String>::new(), "{what}");
+        assert_eq!(
+            lines_with(r.stderr(), "sources entry"),
+            [note.clone()],
+            "{what}"
+        );
+        if then == "read from the primary" {
+            assert!(r.files_api(PRIMARY).contains(&primary_lib), "{what}");
+        } else {
+            assert_eq!(r.all_files_api(), Vec::<String>::new(), "{what}");
+            let off = format!("include {lib} is {then}");
+            assert!(r.stderr().contains(&off), "{what}");
+        }
+    }
+}
+
+/// S69 (S3): the host test is the URL host's, not the include host's: the
+/// URL host is allowed and the include host (the primary) is not, and the
+/// include is read through the URL (no passed-over note, no request to the
+/// primary).
+#[tokio::test]
+async fn s69_sources_url_host_tested() {
+    let (s, files) = url_scene(
+        "s69-tested",
+        &file_host_url(),
+        &format!("{}{}", host_on(FILE_HOST), host_off(PRIMARY)),
+    );
+    let r = run(
+        &s,
+        files,
+        Opts {
+            argv: &BOTH,
+            ..Opts::default()
+        },
+    )
+    .await;
+    let x = read_of(FILE_HOST, "teama/shared", "x.yml");
+    assert_eq!(r.files_api(FILE_HOST), [lib_read(), x], "{}", r.stderr());
+    assert_eq!(r.files_api(PRIMARY), Vec::<String>::new(), "{:?}", r.seen);
+    assert_eq!(
+        lines_with(r.stderr(), "sources entry"),
+        Vec::<String>::new()
+    );
+}
+
+/// Row 91, VD74 (D576): the URL's project is outside its host's
+/// `remote-read-paths`: the entry is passed over with a note that names
+/// the entry only (no host, no path of the URL), and the include goes to
+/// the primary. The control: a prefix covering the project reads the URL.
+#[tokio::test]
+async fn row91_sources_prefix() {
+    let url = format!("https://{FILE_HOST}/jdoe-private/ci-lib");
+    let paths = |p: &str| format!("{}remote-read-paths = [\"{p}\"]\n", host_on(FILE_HOST));
+    let (s, files) = url_scene("row91-outside", &url, &paths("teama"));
+    let r = run(
+        &s,
+        files,
+        Opts {
+            argv: &BOTH,
+            ..Opts::default()
+        },
+    )
+    .await;
+    let why = "the URL's project is outside the host's remote-read-paths";
+    assert_eq!(
+        lines_with(r.stderr(), "sources entry"),
+        [not_used_note(why)],
+        "{}",
+        r.stderr()
+    );
+    assert_eq!(r.files_api(FILE_HOST), Vec::<String>::new(), "{:?}", r.seen);
+    assert!(
+        r.files_api(PRIMARY)
+            .contains(&read_of(PRIMARY, "teama/ci-lib", "templates/lib.yml"))
+    );
+    for url_part in [FILE_HOST, "jdoe"] {
+        assert!(!r.stderr().contains(url_part), "{url_part}: {}", r.stderr());
+    }
+    // The control: the prefix covers the URL's project.
+    let mut files = served();
+    files.push((FILE_HOST, "jdoe-private/ci-lib", "templates/lib.yml", LIB));
+    let (s, _) = url_scene("row91-inside", &url, &paths("jdoe-private"));
+    let r = run(
+        &s,
+        files,
+        Opts {
+            argv: &BOTH,
+            ..Opts::default()
+        },
+    )
+    .await;
+    let read = read_of(FILE_HOST, "jdoe-private/ci-lib", "templates/lib.yml");
+    assert!(r.files_api(FILE_HOST).contains(&read), "{:?}", r.seen);
+    assert_eq!(
+        lines_with(r.stderr(), "sources entry"),
+        Vec::<String>::new()
+    );
+}
+
+/// The spellings of the URL host (§F.7, T13), as written in the config:
+/// the first three fold to the `host_key` form `gitlab.example.com`; a
+/// trailing dot, with or without the port, is a config error.
+const SPELLINGS: [(&str, bool); 5] = [
+    ("GitLab.Example.com", true),
+    ("gitlab.example.com:443", true),
+    ("gitlab.example.com:0443", true),
+    ("gitlab.example.com.", false),
+    ("gitlab.example.com.:443", false),
+];
+
+/// S3 (D512, T13): a URL host is compared in `host_key` form. Each
+/// accepted spelling makes one request to the file host and, when the host
+/// is not allowed, a note printing the `host_key` form (never the
+/// spelling); each refused one is the config error (exit 2, no request,
+/// the value not echoed).
+#[tokio::test]
+async fn sources_host_spellings_normalised() {
+    for (spelling, accepted) in SPELLINGS {
+        let url = format!("https://{spelling}/teama/ci-lib");
+        let (s, files) = url_scene("spell", &url, &host_on(FILE_HOST));
+        let opts = || Opts {
+            argv: &BOTH,
+            ..Opts::default()
+        };
+        let r = run(&s, files, opts()).await;
+        let x = read_of(FILE_HOST, "teama/shared", "x.yml");
+        let (s_off, files) = url_scene("spell-off", &url, "");
+        let off = run(&s_off, files, opts()).await;
+        if accepted {
+            assert_eq!(
+                r.all_files_api(),
+                [lib_read(), x],
+                "{spelling}: {:?}",
+                r.seen
+            );
+            let note = not_used_note(&format!("remote reads to {FILE_HOST} are not allowed"));
+            assert_eq!(
+                lines_with(off.stderr(), "sources entry"),
+                [note],
+                "{spelling}: {}",
+                off.stderr()
+            );
+            assert_eq!(off.files_api(FILE_HOST), Vec::<String>::new(), "{spelling}");
+            continue;
+        }
+        for r in [&r, &off] {
+            assert_eq!(r.run.out.code, 2, "{spelling}: {}", r.stderr());
+            assert_eq!(r.all_files_api(), Vec::<String>::new(), "{spelling}");
+            let err = "pin-toolkit: .pin-toolkit.toml: plugins.gitlab-ci.sources.\"teama/ci-lib\": \
+                       a sources URL has an invalid host";
+            assert!(r.stderr().contains(err), "{spelling}: {}", r.stderr());
+            assert!(!r.stderr().contains(spelling), "{spelling}: {}", r.stderr());
+        }
+    }
 }
