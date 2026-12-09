@@ -262,8 +262,15 @@ impl<'a> Followed<'a> {
 
     /// Records the read of `e` under `label` (`Err`: why it is not read);
     /// its id. A key already inserted keeps its id and its first read.
+    /// Never shares a file of [`insert_as`](Self::insert_as): a record
+    /// without a read (a refusal, a note) is the key's own (1a's behaviour).
     pub fn insert(&mut self, e: External, label: &str, text: Result<Arc<str>, String>) -> FileId {
-        self.insert_as(e.clone(), e, label, text)
+        if let Some(&k) = self.keys.get(&e) {
+            return self.files[k].id;
+        }
+        let k = self.push(e.clone(), label, text);
+        self.keys.insert(e, k);
+        self.files[k].id
     }
 
     /// Records the read of written key `key` through address `read_as`
@@ -281,19 +288,27 @@ impl<'a> Followed<'a> {
         if let Some(&k) = self.keys.get(&key) {
             return self.files[k].id;
         }
-        let k = *self.read.entry(read_as.clone()).or_insert(self.files.len());
-        if k == self.files.len() {
-            self.files.push(ProjectFile {
-                id: FileId(FileId::EXTERNAL_BASE + k as u32),
-                rel: label.to_owned(),
-                display: label.to_owned(),
-                in_run: false,
-                text,
-                external: Some(read_as),
-            });
-        }
+        let k = match self.read.get(&read_as) {
+            Some(&k) => k,
+            None => self.push(read_as.clone(), label, text),
+        };
+        self.read.entry(read_as).or_insert(k);
         self.keys.insert(key, k);
         self.files[k].id
+    }
+
+    /// A new followed file read as `external`; its index.
+    fn push(&mut self, external: External, label: &str, text: Result<Arc<str>, String>) -> usize {
+        let k = self.files.len();
+        self.files.push(ProjectFile {
+            id: FileId(FileId::EXTERNAL_BASE + k as u32),
+            rel: label.to_owned(),
+            display: label.to_owned(),
+            in_run: false,
+            text,
+            external: Some(external),
+        });
+        k
     }
 
     /// How many followed files (read or not) were inserted.
@@ -869,7 +884,8 @@ mod tests {
         assert!(f.external(&url).is_none(), "the address read is not a key");
     }
 
-    /// `insert(e)` is `insert_as(e, e)`: 1a's behaviour unchanged.
+    /// `insert(e)` records as `insert_as(e, e)` does: 1a's behaviour
+    /// unchanged.
     #[test]
     fn insert_is_insert_as_same() {
         let base = followed_base();
@@ -912,6 +928,28 @@ mod tests {
             (got.display.as_str(), got.text.as_deref()),
             ("first", Ok("x\n"))
         );
+    }
+
+    /// A record without a read (`insert`: a refusal, a note) never shares
+    /// a read file, nor does a later read share it, in either order.
+    #[test]
+    fn insert_never_shares() {
+        let base = followed_base();
+        let url = at("mirror.example", "m/lib");
+        let key = at("gitlab.example.com", "teama/lib");
+        let note = || Err("is not read (no local copy; api-includes = false)".to_string());
+        let mut f = Followed::new(&base);
+        let read = f.insert_as(key.clone(), url.clone(), "lib", Ok("x\n".into()));
+        let refused = f.insert(url.clone(), "url", note());
+        assert_ne!(read, refused);
+        let mut g = Followed::new(&base);
+        let refused = g.insert(url.clone(), "url", note());
+        let read = g.insert_as(key.clone(), url.clone(), "lib", Ok("x\n".into()));
+        assert_ne!(read, refused);
+        for f in [&f, &g] {
+            assert_eq!(f.external(&key).expect("key").text.as_deref(), Ok("x\n"));
+            assert_eq!(f.external(&url).expect("url").text, note());
+        }
     }
 
     /// D476 over every sequence of up to three (key, read_as) pairs from

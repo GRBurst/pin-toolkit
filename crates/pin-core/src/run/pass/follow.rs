@@ -2,13 +2,13 @@
 //! external includes the plugin wants are admitted, read and added to the
 //! pass's files as [`Followed`] files.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use tokio::sync::Semaphore;
 
 use crate::files::Followed;
-use crate::follow::{External, LIMIT, NotRead, S40_TAIL, Scope, Want, admit, limit_summary};
+use crate::follow::{External, LIMIT, NotRead, S40_TAIL, Scope, Via, Want, limit_summary, route};
 use crate::origin::FileId;
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
 use crate::report::VarNote;
@@ -49,6 +49,8 @@ pub(super) async fn phase<'a, P: Plugin>(
     // first (once a followed text is checked), then by each followed file in
     // want order.
     let mut paths = None;
+    // The source each followed file was read through (D477).
+    let mut via = BTreeMap::new();
     if !env.follow {
         return f;
     }
@@ -100,11 +102,17 @@ pub(super) async fn phase<'a, P: Plugin>(
                 let Some(e) = w.alternatives.get(stage) else {
                     continue;
                 };
-                match admit(env, e) {
-                    // Only a request takes a slot (D504).
-                    Ok(a) if keys.len() < MAX_REQUESTS || keys.contains(&file_key(&a)) => {
+                // The source order (D473): a passed-over entry's note once.
+                let r = route(env, e, w.in_followed_file);
+                if let Some(n) = &r.note {
+                    ctx.note_follow_text_once(n);
+                }
+                match r.read {
+                    // Only a request takes a slot (D504), one set for both
+                    // routes (D478).
+                    Ok((a, v)) if keys.len() < MAX_REQUESTS || keys.contains(&file_key(&a)) => {
                         keys.insert(file_key(&a));
-                        batch.push((w, a))
+                        batch.push((w, a, v))
                     }
                     Ok(_) => {
                         full = true;
@@ -113,12 +121,12 @@ pub(super) async fn phase<'a, P: Plugin>(
                     Err(why) => not_read(ctx, &mut f, &w.label, e, why),
                 }
             }
-            let reads = batch.iter().map(|(_, a)| async move {
+            let reads = batch.iter().map(|(_, a, _)| async move {
                 let _permit = sem.acquire().await.expect("semaphore is never closed");
                 ctx.gitlab_file(a).await
             });
             let reads = join_all(reads.collect()).await;
-            for ((w, _), r) in batch.into_iter().zip(reads) {
+            for ((w, a, v), r) in batch.into_iter().zip(reads) {
                 let e = &w.alternatives[stage];
                 // D572: an address already decided under another label (one
                 // file, several spellings) is checked and charged once.
@@ -133,8 +141,16 @@ pub(super) async fn phase<'a, P: Plugin>(
                         .map_err(NotRead::Unreadable)
                 };
                 match r.and_then(usable) {
+                    // D476: the written key, read as the address read.
                     Ok(t) if f.external(e).is_none() => {
-                        next.push(f.insert(e.clone(), &w.label, Ok(t)))
+                        let read_as = if v == Via::Url {
+                            a.external()
+                        } else {
+                            e.clone()
+                        };
+                        let id = f.insert_as(e.clone(), read_as, &w.label, Ok(t));
+                        via.insert(id, v);
+                        next.push(id)
                     }
                     Ok(_) => {} // read under another label: walked once
                     // D459: a 404 tries the next alternative, nothing else does.
@@ -913,6 +929,180 @@ mod tests {
         assert!(fake.scopes.lock().unwrap().len() <= 151, "rounds");
         assert_eq!(rec(&f, &ext("c150.yml")), None);
         assert_eq!(warnings(&diag), [limit_summary(1, &label("c150.yml"))]);
+    }
+
+    // V1e-1b: the `sources` route (D473, D476, D478). Two servers: the
+    // include host `HOST` and the URL host `MIRROR`, each serving every
+    // file (a wrong host would answer) and logging every request.
+
+    const MIRROR: &str = "mirror.example";
+
+    /// `sources entry a/b (repository config) is not used (<why>)`.
+    fn passed_over(why: &str) -> String {
+        format!("sources entry a/b (repository config) is not used ({why})")
+    }
+
+    /// `env()` (`api-includes` on) with `api-sources` on, `MIRROR` in the
+    /// resolve set and allowed, and the repository entry `a/b` =
+    /// `https://mirror.example/m/lib`.
+    fn url_env() -> ProjectEnv {
+        use crate::follow::{Slot, Source, SourceEntry};
+        use crate::policy::ProjectPath;
+        let mut env = ProjectEnv {
+            api_sources: true,
+            gitlab_hosts: vec![MIRROR.into()],
+            ..env()
+        };
+        env.remote_reads.hosts.insert(MIRROR.into(), None);
+        let path = |p| ProjectPath::parse(p).expect("path");
+        let source = Source::GitLab {
+            host: MIRROR.into(),
+            project: path("m/lib"),
+        };
+        let (key, layer) = ("a/b".into(), "repository");
+        let entry = SourceEntry { key, layer, source };
+        env.sources.insert(Slot::Repo, &path("a/b"), entry);
+        env
+    }
+
+    /// `file` of `m/lib` on `MIRROR`, as a URL read records it (D476).
+    fn at_url(file: &str) -> External {
+        External::Project {
+            host: MIRROR.into(),
+            project: "m/lib".into(),
+            git_ref: None,
+            file: file.into(),
+        }
+    }
+
+    /// A `Ctx` reading `HOST` from `include` and `MIRROR` from `url`.
+    fn ctx2(include: &MockServer, url: &MockServer, diag: &Arc<Diagnostics>) -> Ctx {
+        let mut env = ResolverEnv::default();
+        env.gitlab.primary = HOST.into();
+        env.gitlab.global_config = Some(CONFIG.into());
+        env.base_urls.gitlab.insert(HOST.into(), include.uri());
+        env.base_urls.gitlab.insert(MIRROR.into(), url.uri());
+        Ctx::new(UpdatePolicy::for_tests(), 0, env).with_diagnostics(Arc::clone(diag))
+    }
+
+    /// The request paths `server` received, in arrival order.
+    async fn paths(server: &MockServer) -> Vec<String> {
+        let reqs = server.received_requests().await.expect("recorded");
+        reqs.iter().map(|r| r.url.path().to_string()).collect()
+    }
+
+    fn files_api(project: &str, file: &str) -> String {
+        format!("/projects/{project}/repository/files/{file}/raw")
+    }
+
+    /// The `verbose` notes and the `follow` warnings, in push order.
+    fn notes_warnings(diag: &Diagnostics) -> (Vec<String>, Vec<String>) {
+        use crate::diag::Severity;
+        let (notes, warns): (Vec<_>, Vec<_>) = diag
+            .take()
+            .into_iter()
+            .partition(|d| d.severity == Severity::Note);
+        let follow = warns.into_iter().filter(|d| d.class == WarnClass::Follow);
+        let text = |d: crate::diag::Diagnostic| d.message;
+        (
+            notes.into_iter().map(text).collect(),
+            follow.map(text).collect(),
+        )
+    }
+
+    /// D473, D476 (VD59): an include with a URL entry is read from the URL
+    /// host and project only (`api-includes` on too); the record keeps the
+    /// written key and the address read.
+    #[tokio::test]
+    async fn phase_url_read_from_url_host_only() {
+        let (include, url) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("u: 1\n")).await);
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &url_env(), &files).await;
+        assert_eq!(paths(&url).await, [files_api("m%2Flib", "x.yml")]);
+        assert!(paths(&include).await.is_empty());
+        assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("u: 1\n".into())));
+        let file = f.external(&ext("x.yml")).expect("by the written key");
+        assert_eq!(file.external, Some(at_url("x.yml")));
+        assert_eq!(file.display, label("x.yml"));
+        assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+    }
+
+    /// Row 83: `api-sources` off passes the entry over (a note), then
+    /// `api-includes` reads the include from its own host.
+    #[tokio::test]
+    async fn phase_passed_over_then_api() {
+        let (include, url) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("u: 1\n")).await);
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let env = ProjectEnv {
+            api_sources: false,
+            ..url_env()
+        };
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &env, &files).await;
+        assert!(paths(&url).await.is_empty());
+        assert_eq!(paths(&include).await, [files_api("a%2Fb", "x.yml")]);
+        assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("i: 1\n".into())));
+        let file = f.external(&ext("x.yml")).expect("by the written key");
+        assert_eq!(file.external, Some(ext("x.yml")));
+        let notes = vec![passed_over("api-sources = false")];
+        assert_eq!(notes_warnings(&diag), (notes, vec![]));
+    }
+
+    /// VD66: `api-sources` alone reads the URL entry and nothing else: an
+    /// include without an entry keeps row 82's note.
+    #[tokio::test]
+    async fn phase_api_sources_alone_reads_url_only() {
+        let (include, url) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("u: 1\n")).await);
+        let diag = Arc::default();
+        let other = External::Project {
+            host: HOST.into(),
+            project: "c/d".into(),
+            git_ref: None,
+            file: "y.yml".into(),
+        };
+        let wants = vec![
+            want("x.yml", 0),
+            want_of("project:c/d:y.yml", vec![other.clone()], 5),
+        ];
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let env = ProjectEnv {
+            api_includes: false,
+            ..url_env()
+        };
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &env, &files).await;
+        assert_eq!(paths(&url).await, [files_api("m%2Flib", "x.yml")]);
+        assert!(paths(&include).await.is_empty());
+        assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("u: 1\n".into())));
+        let off = "is not read (no local copy; api-includes = false)".to_string();
+        assert_eq!(rec(&f, &other), Some(Err(off)));
+        assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+    }
+
+    /// D478: a passed-over note is one `verbose` note per text, however
+    /// many wants pass the entry over.
+    #[tokio::test]
+    async fn phase_sources_note_once() {
+        let (include, url) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("u: 1\n")).await);
+        let diag = Arc::default();
+        let wants = vec![want("x.yml", 0), want("y.yml", 1), want("z.yml", 2)];
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let env = ProjectEnv {
+            api_sources: false,
+            ..url_env()
+        };
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &env, &files).await;
+        assert_eq!(f.count(), 3);
+        assert_eq!(paths(&include).await.len(), 3);
+        let notes = vec![passed_over("api-sources = false")];
+        assert_eq!(notes_warnings(&diag), (notes, vec![]));
+        // A second pass of the run adds no note either.
+        run(&fake, &ctx, &env, &files).await;
+        assert_eq!(notes_warnings(&diag), (vec![], vec![]));
     }
 
     /// D505: 200 distinct warnings: the first 50 and one summary.

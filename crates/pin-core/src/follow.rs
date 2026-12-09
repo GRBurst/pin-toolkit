@@ -127,7 +127,6 @@ impl Sources {
 }
 
 /// Which source a read went through (D477).
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T1
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Via {
     Api,
@@ -215,7 +214,6 @@ impl Admitted {
     }
 
     /// The address read, as a followed file's `external` (D476).
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T1
     pub(crate) fn external(&self) -> External {
         External::Project {
             host: self.host.clone(),
@@ -274,10 +272,10 @@ pub(crate) fn admit(env: &ProjectEnv, e: &External) -> Result<Admitted, NotRead>
 
 /// A want's route (D473): `used` is the entry a `Via::Url` read went
 /// through; `None` for `Api` and same-source reads.
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T1
 pub(crate) struct Routed {
     pub note: Option<String>,
     pub read: Result<(Admitted, Via), NotRead>,
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T7
     pub used: Option<SourceEntry>,
 }
 
@@ -286,7 +284,6 @@ pub(crate) struct Routed {
 /// project → passed over (a note naming the entry, then `admit`); a URL
 /// host outside the resolve set → unreadable, no fallback (VD44); else the
 /// URL's host and project with the want's ref and file.
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T1
 pub(crate) fn route(env: &ProjectEnv, e: &External, in_followed_file: bool) -> Routed {
     let api = |note| Routed {
         note,
