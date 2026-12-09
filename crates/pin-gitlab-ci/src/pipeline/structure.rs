@@ -93,18 +93,29 @@ fn merge(a: &Map, b: &Map) -> Map {
 
 /// The `extends` resolver: [G4]'s checks, with the chain length of each entry
 /// computed up front (`hops`, M2) so that a memo hit checks the same limit.
+/// `hops` holds each count and whether it is exact (below the room it was
+/// counted in) or a lower bound (equal to it).
 struct Extender<'a> {
     config: &'a Map,
-    hops: HashMap<String, usize>,
+    hops: HashMap<String, (usize, bool)>,
     memo: HashMap<String, (Map, usize)>,
 }
 
 impl Extender<'_> {
     /// The `extends` entries on the longest chain from `key`, `key` included,
-    /// capped above the limit. A key already on `stack` stops the count.
-    fn hops(&mut self, key: &str, stack: &mut Vec<String>) -> usize {
-        if let Some(h) = self.hops.get(key) {
-            return *h;
+    /// at most `room` (`EXTENDS_MAX + 1` from `resolve`: capped above the
+    /// limit). D557: the room shrinks by one per level and the walk stops at
+    /// 0 before descending, so it nests at most `room` levels whatever the
+    /// chain's length; a lower bound is counted again for a larger room. A
+    /// key already on `stack` stops the count.
+    fn hops(&mut self, key: &str, stack: &mut Vec<String>, room: usize) -> usize {
+        if room == 0 {
+            return 0;
+        }
+        if let Some(&(h, exact)) = self.hops.get(key)
+            && (exact || h >= room)
+        {
+            return h.min(room);
         }
         let config = self.config;
         let Some(Value::Map(m)) = config.get(key) else {
@@ -115,10 +126,10 @@ impl Extender<'_> {
             return 0;
         }
         stack.push(key.to_string());
-        let deepest = bs.iter().map(|b| self.hops(b, stack)).max().unwrap_or(0);
+        let deepest = bs.iter().map(|b| self.hops(b, stack, room - 1)).max();
         stack.pop();
-        let h = (deepest + 1).min(EXTENDS_MAX + 1);
-        self.hops.insert(key.to_string(), h);
+        let h = (deepest.unwrap_or(0) + 1).min(room);
+        self.hops.insert(key.to_string(), (h, h < room));
         h
     }
 
@@ -154,7 +165,7 @@ impl Extender<'_> {
                 return Err(policy(format!("extends: {b} is not a mapping")));
             }
         }
-        let h = self.hops(key, &mut Vec::new());
+        let h = self.hops(key, &mut Vec::new(), EXTENDS_MAX + 1);
         if ancestors.len() + h > EXTENDS_MAX {
             return Err(policy(
                 "extends: nesting too deep (more than 11 levels)".into(),
@@ -406,6 +417,12 @@ impl Refs<'_> {
             return self.broken(&text, "not found");
         };
         let c = self.chain.len();
+        // D557: the limit is checked before descending, so the walk nests at
+        // most `REFERENCE_MAX` references whatever the chain's length; a
+        // reference this deep would end past the limit whatever its target.
+        if c >= REFERENCE_MAX {
+            return self.broken(&text, "nests more than 10 levels");
+        }
         self.chain.push(p.to_vec());
         let before = std::mem::replace(&mut self.broke, false);
         let (val, dt, h) = self.walk(target);
@@ -732,6 +749,20 @@ mod tests {
             error_of(&ext, "j2"),
             Some("extends: circular dependency (.a -> .b -> .a)")
         );
+    }
+
+    /// D557 (guard): a walk stopped at the limit leaves lower bounds only; a
+    /// key further down the chain keeps its exact count, in either order.
+    #[test]
+    fn extends_long_chain_lower_keys_resolve() {
+        for bases_first in [false, true] {
+            let ext = extend_all(&cfg(&chain(16, bases_first)));
+            let mut failed: Vec<&str> = ext.errors.iter().map(|(k, _)| k.as_str()).collect();
+            failed.sort();
+            assert_eq!(failed, [".l1", ".l2", ".l3", ".l4", "j"], "{bases_first}");
+            assert!(ext.errors.iter().all(|(_, e)| e.text == NEST));
+            assert_eq!(text(&ext.config, &[".l5", "X"]), "leaf", "{bases_first}");
+        }
     }
 
     #[test]

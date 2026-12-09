@@ -191,3 +191,41 @@ fn reference_nesting_is_skipped() {
     let why = "!reference resolution nests deeper than 256 levels";
     assert!(run.out.stdout.contains(why), "{}", run.out.stdout);
 }
+
+/// `n` top-level hops `.r<i>: !reference [.r<i+1>]` (`refs`) or
+/// `.r<i>: {extends: .r<i+1>}`, the last one ending in `leaf`.
+fn hops(n: usize, refs: bool, leaf: &str) -> String {
+    let mut text = String::with_capacity(n * 32);
+    for i in 0..n {
+        let next = i + 1;
+        text += &match refs {
+            true => format!(".r{i}: !reference [.r{next}]\n"),
+            false => format!(".r{i}: {{extends: .r{next}}}\n"),
+        };
+    }
+    text + &format!(".r{n}: {{L: {leaf}}}\n")
+}
+
+/// V1e1a.T29n (D557): 20 000-hop `!reference` and `extends` chains, in a
+/// run file and in a followed file, stop at their limits (10, 11) before
+/// descending: the pipeline's uses are skipped with today's texts, never a
+/// stack overflow (2 MiB thread, debug).
+#[test]
+fn reference_and_extends_chains_bounded() {
+    let job = "job:\n  image: registry.example.com/teama/app:$TAG\n";
+    let cases = [
+        (true, "nests more than 10 levels"),
+        (false, "extends: nesting too deep (more than 11 levels)"),
+    ];
+    for (refs, why) in cases {
+        let run_file = format!("{job}{}", hops(20_000, refs, "x"));
+        let run = small_stack("chain-run", run_file, String::new());
+        assert_eq!(run.out.code, 0, "{}", run.out.stderr);
+        assert!(run.out.stdout.contains(why), "{why}: {}", run.out.stdout);
+        let followed = small_stack("chain-followed", INCLUDE.into(), hops(20_000, refs, MARKER));
+        assert_eq!(followed.files_api.len(), 1, "{:?}", followed.files_api);
+        let out = &followed.out;
+        assert!(!out.stderr.contains("could not be read"), "{}", out.stderr);
+        assert!(out.stdout.contains(why), "{why}: {}", out.stdout);
+    }
+}
