@@ -1,0 +1,5 @@
+include:
+  - project: other/tools
+    file: y.yml
+b:
+  image: registry.example.com/other/b:$B_TAG

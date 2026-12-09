@@ -40,6 +40,8 @@ const REGISTRY_HOSTS: [&str; 4] = [
 enum Body {
     /// 200 with the text.
     Text(&'static str),
+    /// 301 to `Location` (same origin, as GitLab answers a moved project).
+    Moved(&'static str),
 }
 
 /// A followed file the stub serves: (host, project, file, answer).
@@ -94,6 +96,7 @@ impl Respond for Stub {
             });
         match file.map(|s| s.3) {
             Some(Body::Text(t)) => ResponseTemplate::new(200).set_body_string(t),
+            Some(Body::Moved(to)) => ResponseTemplate::new(301).insert_header("Location", to),
             None => ResponseTemplate::new(404),
         }
     }
@@ -846,4 +849,338 @@ async fn resolution_hosts_allowed() {
         }
     }
     assert_eq!(core.unwrap(), [GO_TAG]);
+}
+
+// ---------------------------------------------------------------------------
+// T39: S70 (a)–(f) (row 91; PD69, PD70) and PT-C34 (k), (l) (PD71, VD75,
+// VD76): the shared SaaS primary, `remote-read-paths`, redirects and
+// project paths
+// ---------------------------------------------------------------------------
+
+const SP_APP: &str = include_str!("fixtures/shared-primary/.gitlab-ci.yml");
+const SP_TOOLS: &str = include_str!("fixtures/shared-primary/tools.gitlab-ci.yml");
+const SP_REPO: &str = include_str!("fixtures/shared-primary/.pin-toolkit.toml");
+const SP_X: &str = include_str!("fixtures/shared-primary/gitlab/acme/ci-lib/x.yml");
+const SP_Y: &str = include_str!("fixtures/shared-primary/gitlab/other/tools/y.yml");
+const SP_EVIL: &str = "include:\n  - project: acme-evil/x\n    file: z.yml\ne:\n  image: registry.example.com/acme/e:$E_TAG\n";
+const A_IMAGE: &str = "registry.example.com/acme/a:$A_TAG";
+const B_IMAGE: &str = "registry.example.com/other/b:$B_TAG";
+const ALLOW: &str = "version = 1\n[repo-remote-reads]\nmode = \"allow\"\n";
+const PATHS: &str = "remote-read-paths = [\"acme/\"]\n";
+const TENANT: &str = "tenant.gitlab-dedicated.com";
+
+/// The files `served` on every GitLab host.
+fn sp_served() -> Vec<Served> {
+    let mut v = Vec::new();
+    for host in GITLAB_HOSTS {
+        v.push((host, "acme/ci-lib", "x.yml", Body::Text(SP_X)));
+        v.push((host, "other/tools", "y.yml", Body::Text(SP_Y)));
+        let evil = "variables:\n  E_TAG: \"glpat-secret::evil\"\n";
+        v.push((host, "acme-evil/x", "z.yml", Body::Text(evil)));
+    }
+    v
+}
+
+/// S70's scene: origin on `host`, the repository file turning
+/// `api-includes` on, `files` beside the fixture's two pipelines, and the
+/// global file `global` (none when `None`).
+fn s70_scene(name: &str, host: &str, files: &[(&str, &str)], global: Option<&str>) -> Scene {
+    let s = Scene::new(name);
+    s.files(&[
+        (".gitlab-ci.yml", SP_APP),
+        ("tools.gitlab-ci.yml", SP_TOOLS),
+        (".pin-toolkit.toml", SP_REPO),
+    ]);
+    s.files(files);
+    s.git(&format!("https://{host}/acme/app.git"));
+    if let Some(g) = global {
+        s.global(g);
+    }
+    s
+}
+
+async fn s70(s: &Scene, argv: &[&str], vars: Vars<'_>) -> Ran {
+    let served = sp_served();
+    run(
+        s,
+        Opts {
+            argv,
+            vars,
+            served: &served,
+            ..Opts::default()
+        },
+    )
+    .await
+}
+
+/// A row of image `written` at line 5 of `file`, skipped for `reason`.
+fn row5(file: &str, written: &str, reason: &str) -> String {
+    format!("{file}:5  gitlab-ci:image  skipped ({reason})  {written} -> -  # {written}\n")
+}
+
+fn not_read(label: &str, why: &str) -> String {
+    format!("include {label} is not read (no local copy; {why})")
+}
+
+fn read_only(var: &str, label: &str) -> String {
+    format!("${var} is defined in {label}, an external include (read only)")
+}
+
+const ACME: &str = "acme/ci-lib:x.yml";
+const OTHER: &str = "other/tools:y.yml";
+const NOT_ALLOWED: &str = "remote reads to gitlab.com are not allowed";
+
+/// The Files API reads of `host` for (acme/ci-lib, other/tools).
+fn sp_reads(host: &str) -> [String; 2] {
+    [
+        format!("GET /gl/{host}/projects/acme%2Fci-lib/repository/files/x.yml/raw"),
+        format!("GET /gl/{host}/projects/other%2Ftools/repository/files/y.yml/raw"),
+    ]
+}
+
+/// No Files API read anywhere, the two pipelines skipped as not allowed,
+/// `-v` notes only and no warning (S70 (a), (e)).
+fn assert_shared_refused(r: &Ran, what: &str) {
+    let reads: Vec<_> = (r.seen.iter())
+        .filter(|x| x.line.contains("/repository/files/"))
+        .collect();
+    assert!(reads.is_empty(), "{what}: {reads:?}");
+    let a = row5(".gitlab-ci.yml", A_IMAGE, &not_read(ACME, NOT_ALLOWED));
+    let b = row5(
+        "tools.gitlab-ci.yml",
+        B_IMAGE,
+        &not_read(OTHER, NOT_ALLOWED),
+    );
+    assert!(r.stdout().contains(&a), "{what}: {}", r.stdout());
+    assert!(r.stdout().contains(&b), "{what}: {}", r.stdout());
+    assert!(!r.stderr().contains("warning: "), "{what}: {}", r.stderr());
+    let notes = lines_with(r.stderr(), NOT_ALLOWED);
+    assert_eq!(notes.len(), 2, "{what}: {}", r.stderr());
+    assert!(notes.iter().all(|l| l.starts_with("pin-toolkit: note: ")));
+}
+
+/// S70 (a), (e): the primary is `gitlab.com` (no `CI_SERVER_HOST`, no
+/// `GITLAB_URI`; then a CI job on `gitlab.com` with no named global
+/// config): no request; each use skipped `… remote reads to gitlab.com
+/// are not allowed`, `-v` notes of class `follow`, no warning.
+#[tokio::test]
+async fn s70_a_e_shared_primary_refused() {
+    let s = s70_scene("s70a", "gitlab.com", &[], Some(ALLOW));
+    let r = s70(&s, &["-v", "--check"], &[]).await;
+    assert_shared_refused(&r, "(a)");
+    let quiet = s70(&s, &["--check"], &[]).await;
+    assert!(!quiet.stderr().contains(NOT_ALLOWED), "{}", quiet.stderr());
+    let json = s70(&s, &["--json"], &[]).await.json();
+    assert_eq!(json["warnings"], serde_json::json!([]));
+    for row in json["results"].as_array().unwrap() {
+        assert_eq!(row["reason_class"], "follow", "{row}");
+    }
+    let s = s70_scene("s70e", "gitlab.com", &[], None);
+    let ci = [("CI", "true"), ("CI_SERVER_HOST", "gitlab.com")];
+    let r = s70(&s, &["-v", "--check"], &ci).await;
+    assert_shared_refused(&r, "(e)");
+}
+
+/// S70 (b): `[hosts."gitlab.com"] remote-reads = true`: one anonymous
+/// read per include from `gitlab.com` (no token configured: `GITLAB_TOKEN`
+/// would be the primary's, D40), both rows as with the files read.
+#[tokio::test]
+async fn s70_b_entry_allows_shared_primary() {
+    let g = format!("{ALLOW}{COM_ON}");
+    let s = s70_scene("s70b", "gitlab.com", &[], Some(&g));
+    let r = s70(&s, &["-v", "--check"], &[]).await;
+    assert_eq!(r.files_api("gitlab.com"), sp_reads("gitlab.com"));
+    assert_eq!(r.tokens("gitlab.com"), [None, None]);
+    let a = row5(".gitlab-ci.yml", A_IMAGE, &read_only("A_TAG", ACME));
+    let b = row5("tools.gitlab-ci.yml", B_IMAGE, &read_only("B_TAG", OTHER));
+    assert!(r.stdout().contains(&a), "{}", r.stdout());
+    assert!(r.stdout().contains(&b), "{}", r.stdout());
+    assert!(!r.stderr().contains("warning: "), "{}", r.stderr());
+}
+
+/// S70 (c), (f): (b) plus `remote-read-paths = ["acme/"]`: `acme/ci-lib`
+/// is read; `other/tools` and `acme-evil/x` (whole-segment match, VD75)
+/// are not, each `… not allowed for <path>`.
+#[tokio::test]
+async fn s70_c_f_remote_read_paths() {
+    let g = format!("{ALLOW}{COM_ON}{PATHS}");
+    let evil = [("evil.gitlab-ci.yml", SP_EVIL)];
+    let s = s70_scene("s70c", "gitlab.com", &evil, Some(&g));
+    let r = s70(&s, &["-v", "--check"], &[]).await;
+    let [acme, _] = sp_reads("gitlab.com");
+    assert_eq!(r.files_api("gitlab.com"), [acme]);
+    let a = row5(".gitlab-ci.yml", A_IMAGE, &read_only("A_TAG", ACME));
+    let for_other = format!("{NOT_ALLOWED} for other/tools");
+    let b = row5("tools.gitlab-ci.yml", B_IMAGE, &not_read(OTHER, &for_other));
+    let for_evil = format!("{NOT_ALLOWED} for acme-evil/x");
+    let e_image = "registry.example.com/acme/e:$E_TAG";
+    let e = row5(
+        "evil.gitlab-ci.yml",
+        e_image,
+        &not_read("acme-evil/x:z.yml", &for_evil),
+    );
+    for want in [a, b, e] {
+        assert!(r.stdout().contains(&want), "{want}\n{}", r.stdout());
+    }
+    assert!(!r.stderr().contains("warning: "), "{}", r.stderr());
+    assert!(
+        !r.run.requests.iter().any(|l| l.contains("evil")),
+        "{:?}",
+        r.run.requests
+    );
+}
+
+/// S70 (d): a GitLab Dedicated primary (`GITLAB_URI`) keeps the default:
+/// both includes are read from the tenant host, none from `gitlab.com`.
+#[tokio::test]
+async fn s70_d_dedicated_primary_allowed() {
+    let s = s70_scene("s70d", TENANT, &[], Some(ALLOW));
+    let uri = format!("https://{TENANT}");
+    let r = s70(&s, &["-v", "--check"], &[("GITLAB_URI", uri.as_str())]).await;
+    assert_eq!(r.files_api(TENANT), sp_reads(TENANT), "{}", r.stderr());
+    assert_eq!(r.files_api("gitlab.com"), Vec::<String>::new());
+    let a = row5(".gitlab-ci.yml", A_IMAGE, &read_only("A_TAG", ACME));
+    assert!(r.stdout().contains(&a), "{}", r.stdout());
+}
+
+/// PT-C34 (k) (PD71, VD76): the Files API answers `acme/ci-lib` with a
+/// same-origin 301 (under (c) and under (b)): exactly one request, the
+/// redirect not followed, the include `… (no local copy; project moved)`
+/// as a `-v` note of class `follow`, no warning. Control (D71): the ref
+/// resolution of a pinned `component:` answered with a same-origin 301 is
+/// followed and the component is pinned (a run with `--no-api-includes`
+/// in the same scene: with the switch on, the component's own file would
+/// be read too (VD55 per project, D552), and its pin would hit gap G4).
+#[tokio::test]
+async fn ptc34_k_redirect_not_followed() {
+    let moved = "/gl/gitlab.com/projects/123/repository/files/x.yml/raw";
+    let served: Vec<Served> = (sp_served().into_iter())
+        .map(|s| match s {
+            ("gitlab.com", "acme/ci-lib", f, _) => {
+                ("gitlab.com", "acme/ci-lib", f, Body::Moved(moved))
+            }
+            s => s,
+        })
+        .collect();
+    let comp = [(
+        "comp.gitlab-ci.yml",
+        "include:\n  - component: gitlab.com/acme/comp/c@v1.0\n",
+    )];
+    for (what, paths) in [("(c)", PATHS), ("(b)", "")] {
+        let g = format!("{ALLOW}{COM_ON}{paths}");
+        let s = s70_scene(&format!("k{}", paths.len()), "gitlab.com", &[], Some(&g));
+        let o = Opts {
+            argv: &["-v", "--check"],
+            served: &served,
+            moved_tags: &["acme/comp"],
+            ..Opts::default()
+        };
+        let r = run(&s, o).await;
+        let [acme, _] = sp_reads("gitlab.com");
+        let acme_reads: Vec<_> = (r.files_api("gitlab.com").into_iter())
+            .filter(|l| l.contains("acme%2Fci-lib") || l.contains("/projects/123/repository/files"))
+            .collect();
+        assert_eq!(acme_reads, [acme], "{what}");
+        let a = row5(".gitlab-ci.yml", A_IMAGE, &not_read(ACME, "project moved"));
+        assert!(r.stdout().contains(&a), "{what}: {}", r.stdout());
+        let notes = lines_with(r.stderr(), "project moved");
+        assert_eq!(notes.len(), 1, "{what}: {}", r.stderr());
+        assert!(notes[0].starts_with("pin-toolkit: note: "), "{what}");
+        assert!(!r.stderr().contains("warning: "), "{what}: {}", r.stderr());
+        assert!(
+            !r.run.requests.iter().any(|l| l.contains("/projects/123/")),
+            "{what}"
+        );
+        // the control: the core lookup follows the same-origin 301
+        s.files(&comp);
+        let o = Opts {
+            argv: &["-v", "--check", "--no-api-includes"],
+            served: &served,
+            moved_tags: &["acme/comp"],
+            ..Opts::default()
+        };
+        let r = run(&s, o).await;
+        let tags = [
+            "GET /gl/gitlab.com/projects/123/repository/tags/v1.0",
+            "GET /gl/gitlab.com/projects/acme%2Fcomp/repository/tags/v1.0",
+        ];
+        let seen: Vec<_> = r
+            .at("gitlab.com")
+            .into_iter()
+            .filter(|l| l.contains("/tags/"))
+            .collect();
+        assert_eq!(seen, tags, "{what}");
+        let sha = hex40("123@v1.0");
+        let pinned = format!(
+            "comp.gitlab-ci.yml:2  gitlab-ci:component  pinned  gitlab.com/acme/comp/c@v1.0 -> \
+             gitlab.com/acme/comp/c@{sha}  # gitlab.com/acme/comp/c@v1.0\n"
+        );
+        assert!(r.stdout().contains(&pinned), "{what}: {}", r.stdout());
+    }
+}
+
+/// PT-C34 (l) (VD75): project paths that are not plain segments
+/// (`..`, `.`, empty, percent-encoded) are not read, under (c) and (b):
+/// no request for any (the log holds no `evil` path and no read built
+/// from a normalised path), each `… (no local copy; invalid project
+/// path)` as a `-v` note of class `follow`.
+#[tokio::test]
+async fn ptc34_l_invalid_project_paths() {
+    const BAD: [&str; 5] = [
+        "acme/../evil/x",
+        "acme/./x",
+        "acme//x",
+        "acme/%2E%2E/evil/x",
+        "acme/%2Fevil",
+    ];
+    let files: Vec<(String, String)> = (BAD.iter().enumerate())
+        .map(|(i, p)| {
+            let ci = format!(
+                "include:\n  - project: '{p}'\n    file: x.yml\nj:\n  image: registry.example.com/acme/j{i}:$L_TAG\n"
+            );
+            (format!("l{i}.gitlab-ci.yml"), ci)
+        })
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    for (what, paths) in [("(c)", PATHS), ("(b)", "")] {
+        let g = format!("{ALLOW}{COM_ON}{paths}");
+        let s = s70_scene(&format!("l{}", paths.len()), "gitlab.com", &files, Some(&g));
+        let r = s70(&s, &["-v", "--check"], &[]).await;
+        let reads = r.files_api("gitlab.com");
+        let [acme, other] = sp_reads("gitlab.com");
+        let want: Vec<String> = if paths.is_empty() {
+            vec![acme, other]
+        } else {
+            vec![acme]
+        };
+        assert_eq!(
+            reads, want,
+            "{what}: only the fixture's own includes are read"
+        );
+        assert!(
+            !r.run.requests.iter().any(|l| l.contains("evil")),
+            "{what}: {:?}",
+            r.run.requests
+        );
+        for (i, p) in BAD.iter().enumerate() {
+            let image = format!("registry.example.com/acme/j{i}:$L_TAG");
+            let label = format!("{p}:x.yml");
+            let row = row5(
+                &format!("l{i}.gitlab-ci.yml"),
+                &image,
+                &not_read(&label, "invalid project path"),
+            );
+            assert!(r.stdout().contains(&row), "{what} {p}: {}", r.stdout());
+        }
+        let notes = lines_with(r.stderr(), "invalid project path");
+        assert_eq!(notes.len(), BAD.len(), "{what}: {}", r.stderr());
+        assert!(
+            notes.iter().all(|l| l.starts_with("pin-toolkit: note: ")),
+            "{what}"
+        );
+        assert!(!r.stderr().contains("warning: "), "{what}: {}", r.stderr());
+    }
 }

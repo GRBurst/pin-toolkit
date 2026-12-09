@@ -1,0 +1,4 @@
+version = 1
+[plugins.gitlab-ci]
+api-includes = true
+gitlab-hosts = ["gitlab.com"]

@@ -1,0 +1,5 @@
+include:
+  - project: acme/ci-lib
+    file: x.yml
+a:
+  image: registry.example.com/acme/a:$A_TAG
