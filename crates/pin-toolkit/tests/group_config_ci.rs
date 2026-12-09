@@ -186,3 +186,157 @@ async fn global_config_flag_names_file_read() {
     let out = run_offline(&app, &[], &vars(&home, "true", &[])).await;
     assert!(!out.stderr.contains(note), "{}", out.stderr);
 }
+
+/// A global config trusting `~/projects` (G).
+const TRUSTED: &str = "version = 1\ntrusted-groups = [\"~/projects\"]\n";
+const STYLE_OFF: &str = "version = 1\n[pin]\nstyle = \"off\"\n";
+const STYLE_APPLIED: &str = "pin.style = \"off\"  # group\n";
+
+/// `home/projects` (G) with a group file and a repository `G/a` (no CI
+/// file: a `-v` run reads no registry), plus a default global trusting G.
+/// Returns (G, a, the default global's path).
+fn group_tree(home: &Path) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let default = global_toml(home, TRUSTED);
+    let g = home.join("projects");
+    write(&g, ".pin-toolkit.toml", STYLE_OFF);
+    let a = g.join("a");
+    std::fs::create_dir_all(a.join(".git")).unwrap();
+    (g, a, default)
+}
+
+/// A named global at `home/ci/pin-global.toml` with `text`; its path.
+fn named_global(home: &Path, text: &str) -> String {
+    write(home, "ci/pin-global.toml", text);
+    home.join("ci/pin-global.toml").display().to_string()
+}
+
+/// PT-G10, D263 (P §6.1 condition 6): the PT-G1 tree with `CI=true`: the
+/// group file does not apply — unnamed (the default global is unread, so
+/// nothing trusts G) and named without the opt-in; `-v` gives one note
+/// naming the file, `config show` starts with `# ci = true  # CI`.
+/// `CI=false`, `CI=0` and `CI=` behave as unset: the group applies.
+#[tokio::test]
+async fn ci_ignores_group_config() {
+    let (_dir, home) = home_tree("ci-ignores-group");
+    let (_g, a, _) = group_tree(&home);
+    let named = named_global(&home, TRUSTED);
+
+    // Not CI: applied, no `# ci` line.
+    let out = show(&a, &[], &vars(&home, "", &[])).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains(STYLE_APPLIED), "{}", out.stdout);
+    assert!(!out.stdout.contains("# ci = "), "{}", out.stdout);
+
+    // CI unnamed, and CI with a named global that trusts G but no opt-in.
+    let note = "group config ignored in CI";
+    for argv in [&[][..], &["--global-config", &named][..]] {
+        let out = show(&a, argv, &vars(&home, "true", &[])).await;
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+        assert!(
+            out.stdout.starts_with("# ci = true  # CI\n"),
+            "{}",
+            out.stdout
+        );
+        assert!(!out.stdout.contains("# group"), "{}", out.stdout);
+        assert!(
+            out.stdout
+                .contains("# config.group-files = []  # default\n"),
+            "{}",
+            out.stdout
+        );
+        let mut all = vec!["-v"];
+        all.extend_from_slice(argv);
+        let out = run_in(
+            &a,
+            &[&["pin-toolkit"][..], &all].concat(),
+            &pairs(&vars(&home, "true", &[])),
+        )
+        .await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(out.stderr.matches(note).count(), 1, "{}", out.stderr);
+        let line = out.stderr.lines().find(|l| l.contains(note)).unwrap();
+        assert!(line.contains(".pin-toolkit.toml"), "{line}");
+        // Not shown without `-v`.
+        let out = run_in(
+            &a,
+            &[&["pin-toolkit"][..], argv].concat(),
+            &pairs(&vars(&home, "true", &[])),
+        )
+        .await;
+        assert!(!out.stderr.contains(note), "{}", out.stderr);
+    }
+
+    // `CI` values that are not CI: the default global is read, G applies.
+    for ci in ["false", "0", ""] {
+        let out = show(&a, &[], &vars(&home, ci, &[])).await;
+        assert_eq!(out.code, 0, "CI={ci:?}: {}", out.stderr);
+        assert!(
+            out.stdout.contains(STYLE_APPLIED),
+            "CI={ci:?}: {}",
+            out.stdout
+        );
+        assert!(!out.stdout.contains("# ci = "), "CI={ci:?}: {}", out.stdout);
+    }
+}
+
+fn pairs(v: &[(String, String)]) -> Vec<(&str, &str)> {
+    v.iter().map(|(k, x)| (k.as_str(), x.as_str())).collect()
+}
+
+/// PT-G13 (D519, D536): a `trusted-groups` entry that is relative (form,
+/// checked when the file is parsed) or not below `$HOME` (`/etc`, checked
+/// when a run resolves it) is a global config error: exit 2, nothing on
+/// stdout, the entry named. A relative entry that would resolve below
+/// `$HOME` from the process's cwd is refused all the same (trust must not
+/// depend on the cwd); `config check --global` checks the form only.
+#[tokio::test]
+async fn trusted_groups_entry_rules() {
+    let (dir, home) = home_tree("trusted-groups-entry-rules");
+    let a = home.join("projects/a");
+    std::fs::create_dir_all(a.join(".git")).unwrap();
+    // The tests run with the crate folder as cwd: this entry, relative to
+    // it, names `home/projects`.
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let below_home = home.join("projects");
+    let cwd_relative = match below_home.strip_prefix(manifest) {
+        Ok(rel) => rel.display().to_string(),
+        Err(_) => panic!(
+            "{} is not below {}",
+            below_home.display(),
+            manifest.display()
+        ),
+    };
+    assert_eq!(
+        std::env::current_dir().unwrap().canonicalize().unwrap(),
+        manifest
+    );
+    for (entry, why) in [
+        ("relative/x", "form"),
+        (cwd_relative.as_str(), "relative, below HOME from the cwd"),
+        ("/etc", "below HOME"),
+        ("~", "form"),
+        ("~/../x", "form"),
+    ] {
+        let text = format!("version = 1\ntrusted-groups = [\"{entry}\"]\n");
+        global_toml(&home, &text);
+        let out = show(&a, &[], &vars(&home, "", &[])).await;
+        let ctx = format!("{entry} ({why}): {}", out.stderr);
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{ctx}");
+        let want = format!("trusted-groups entry `{entry}` must be a folder below $HOME");
+        assert!(out.stderr.contains(&want), "{ctx}");
+        assert!(out.stderr.contains("config.toml"), "{ctx}");
+        if why.starts_with("form") || why.starts_with("relative") {
+            // The form is checked at parse time, so `check --global` too.
+            let file = dir.join("check.toml");
+            std::fs::write(&file, &text).unwrap();
+            let argv = ["pin-toolkit", "config", "check", "--global", "check.toml"];
+            let out = run_in(&dir, &argv, &pairs(&vars(&home, "", &[]))).await;
+            assert_eq!(out.code, 2, "{ctx}: {}", out.stdout);
+            assert!(out.stderr.contains(&want), "{ctx}: {}", out.stderr);
+        }
+    }
+    // A valid list works, so the refusals above are about the entry.
+    global_toml(&home, TRUSTED);
+    let out = show(&a, &[], &vars(&home, "", &[])).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+}
