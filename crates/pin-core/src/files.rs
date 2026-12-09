@@ -2,7 +2,7 @@
 //! D296). [`ProjectFiles`] is the contract; [`include_glob`] is GitLab's
 //! include-glob conversion, shared by every implementation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use regex::Regex;
@@ -223,6 +223,65 @@ impl ProjectFiles for MemFiles {
             scanned,
             incomplete: false,
         }
+    }
+}
+
+/// The pass's files plus the followed external files (D446, D450): run
+/// files, `get`, `glob` and `first_read` are the base's; a followed file
+/// is found by `external` and by its id.
+pub struct Followed<'a> {
+    base: &'a dyn ProjectFiles,
+    files: BTreeMap<External, ProjectFile>,
+}
+
+impl<'a> Followed<'a> {
+    /// No followed file yet.
+    pub fn new(base: &'a dyn ProjectFiles) -> Self {
+        Self {
+            base,
+            files: BTreeMap::new(),
+        }
+    }
+
+    /// Records the read of `e` under `label` (`Err`: why it is not read).
+    pub fn insert(&mut self, e: External, label: &str, text: Result<Arc<str>, String>) -> FileId {
+        let id = FileId(FileId::EXTERNAL_BASE + self.files.len() as u32);
+        let file = ProjectFile {
+            id,
+            rel: label.to_owned(),
+            display: label.to_owned(),
+            in_run: false,
+            text,
+            external: Some(e.clone()),
+        };
+        self.files.insert(e, file);
+        id
+    }
+}
+
+impl ProjectFiles for Followed<'_> {
+    fn run_files(&self) -> &[ProjectFile] {
+        self.base.run_files()
+    }
+
+    fn get(&self, rel: &str) -> Option<&ProjectFile> {
+        self.base.get(rel)
+    }
+
+    fn glob(&self, pattern: &str) -> Globbed {
+        self.base.glob(pattern)
+    }
+
+    fn file(&self, id: FileId) -> Option<&ProjectFile> {
+        self.base.file(id)
+    }
+
+    fn first_read(&self) -> FileId {
+        self.base.first_read()
+    }
+
+    fn external(&self, e: &External) -> Option<&ProjectFile> {
+        self.files.get(e)
     }
 }
 

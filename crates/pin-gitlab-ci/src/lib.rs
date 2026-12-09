@@ -15,6 +15,7 @@ use std::path::Path;
 
 use crate::discover::{PinTarget, discover, discover_with};
 use pin_core::files::ProjectFiles;
+use pin_core::follow::{Scope, Want};
 use pin_core::oci::{pin_inline_image, plan_image_recorded};
 use pin_core::origin::{Composed, Plan, Project, Use};
 use pin_core::plugin::{
@@ -131,6 +132,17 @@ impl Plugin for GitlabCi {
         sel: &Selection,
     ) -> Option<Project<PinTarget>> {
         Some(project::project(files, env, sel))
+    }
+
+    /// The external includes to follow (D458, D506): `pipeline::external`.
+    fn externals(&self, files: &dyn ProjectFiles, env: &ProjectEnv, scope: Scope<'_>) -> Vec<Want> {
+        pipeline::external::wants(files, env, scope)
+    }
+
+    /// A fetched include is usable (D460; the node budget and YAML errors
+    /// are T20's).
+    fn external_ok(&self, _text: &str) -> Result<(), String> {
+        Ok(())
     }
 
     fn location(&self, p: &project::Parsed) -> Option<Location> {

@@ -5,6 +5,7 @@
 
 pub(crate) mod budget;
 pub(crate) mod entries;
+pub(crate) mod external;
 pub(crate) mod include;
 pub(crate) mod load;
 pub(crate) mod merge;

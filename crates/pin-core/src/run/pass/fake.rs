@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use crate::edit::Splice;
+use crate::follow::{Scope, Want};
 use crate::origin::{
     Composed, DefId, Definition, Exceeded, Failed, FileId, Part, Plan, Project, Site, TextEdit, Use,
 };
@@ -140,6 +141,11 @@ pub(crate) struct FakeModel {
     pub live_at_entry: Mutex<Vec<usize>>,
     /// The run files' texts at each `project()` entry.
     pub seen: Mutex<Vec<BTreeMap<FileId, String>>>,
+    /// What `externals` returns for `Scope::Run`.
+    pub wants: Vec<Want>,
+    /// At each `project()` entry: how many first alternatives of `wants`
+    /// the files hold as followed files.
+    pub followed_seen: Mutex<Vec<usize>>,
 }
 
 impl FakeModel {
@@ -150,6 +156,12 @@ impl FakeModel {
             models: Mutex::new(models.into()),
             ..Self::default()
         }
+    }
+
+    /// `externals` with `Scope::Run` returns `wants`.
+    pub(crate) fn wants(mut self, wants: Vec<Want>) -> Self {
+        self.wants = wants;
+        self
     }
 
     /// `resolve_use` of use `index` returns `plan`.
@@ -279,6 +291,18 @@ impl Plugin for FakeModel {
         }
     }
 
+    fn externals(
+        &self,
+        _files: &dyn ProjectFiles,
+        _env: &ProjectEnv,
+        scope: Scope<'_>,
+    ) -> Vec<Want> {
+        match scope {
+            Scope::Run => self.wants.clone(),
+            Scope::Followed(_) => vec![],
+        }
+    }
+
     fn project(
         &self,
         files: &dyn ProjectFiles,
@@ -293,6 +317,10 @@ impl Plugin for FakeModel {
             Some((f.id, text.to_string()))
         });
         self.seen.lock().unwrap().push(texts.collect());
+        let followed = (self.wants.iter())
+            .filter(|w| (w.alternatives.first()).is_some_and(|e| files.external(e).is_some()))
+            .count();
+        self.followed_seen.lock().unwrap().push(followed);
         let mut models = self.models.lock().unwrap();
         let mut p = if models.len() > 1 {
             models.pop_front()?

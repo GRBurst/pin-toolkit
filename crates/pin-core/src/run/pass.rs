@@ -16,7 +16,7 @@ use std::task::Poll;
 use tokio::sync::Semaphore;
 
 use crate::edit::Splice;
-use crate::files::ProjectFile;
+use crate::files::{Followed, ProjectFile};
 use crate::origin::{CROSSES, Exceeded, FileId, Leaf, Plan, Project, TextEdit, Use};
 use crate::plugin::{
     Finding, KindSet, Plugin, ProjectEnv, ProjectFiles, ScanError, Selection, Source, join_all,
@@ -31,6 +31,8 @@ mod decide;
 mod dissolve;
 #[cfg(test)]
 pub(crate) mod fake;
+mod follow;
+mod guard;
 mod merge;
 mod notes;
 mod post;
@@ -254,6 +256,27 @@ pub(crate) fn exceeded_reason(c: Exceeded) -> &'static str {
 /// The pass of plugin `p` over one project (V §5.4, D392): `None` when
 /// `p` has no project model; the caller then plans every file alone.
 pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<PassOut> {
+    let (env, files) = (i.env, i.files);
+    let phase = async |sem: &Semaphore| follow::phase(p, ctx, env, files, sem).await;
+    over(p, ctx, i, phase).await
+}
+
+/// [`plan`] with the follow phase `phase` (§F.2): the phase runs first,
+/// under the pass's semaphore, and every later step sees its files.
+async fn over<'a, P: Plugin>(
+    p: &P,
+    ctx: &Ctx,
+    i: PassIn<'a>,
+    phase: impl AsyncFnOnce(&Semaphore) -> Followed<'a>,
+) -> Option<PassOut> {
+    let sem = Semaphore::new(i.concurrency.max(1)); // VD15
+    let followed = phase(&sem).await;
+    let i = PassIn {
+        files: &followed,
+        env: i.env,
+        sel: i.sel,
+        concurrency: i.concurrency,
+    };
     let env = prescan::env(ctx, i.files, i.env).await;
     let mut project = p.project(i.files, &env, i.sel)?;
     let env = match prescan::again(ctx, i.files, &env).await {
@@ -266,8 +289,8 @@ pub(crate) async fn plan<P: Plugin>(p: &P, ctx: &Ctx, i: PassIn<'_>) -> Option<P
     let (states, parsed) = decide::uses(p, ctx, &project, &env, i.sel, i.files).await;
     let groups = decide::check(&project, &states, i.files);
     let groups = dissolve::step4a(p, ctx, &project, &states, &parsed, groups, i.files).await;
+    let groups = guard::check(p, ctx, &project, &states, &parsed, groups, i.files).await;
     let notes = notes::notes(p, &project, &states, &groups, i.files); // VD68
-    let sem = Semaphore::new(i.concurrency.max(1)); // VD15
     let scans = scans(p, ctx, &i, &project.claimed);
     let foreign = foreign_lines(p, &scans);
     let ((per_file, reserved), plans) = both(
@@ -873,8 +896,10 @@ mod driver {
     use super::fake::{FakeModel, FakeTarget, Model, computed, fake_digest, sel, var};
     use super::*;
     use crate::files::MemFiles;
+    use crate::follow::{External, Scope, Want};
     use crate::origin::Part;
     use crate::run::{ResolverEnv, UpdatePolicy};
+    use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
     fn ctx() -> Ctx {
@@ -1072,6 +1097,74 @@ mod driver {
         assert_eq!(asked[0].0, 0);
         // The plugin parsed each use once (step 3) and the pass no more.
         assert_eq!(fake.calls.get().parse_use, 5);
+    }
+
+    /// One want of `project:a/b:x.yml`.
+    fn one_want() -> Want {
+        let e = External::Project {
+            host: "gitlab.example.com".into(),
+            project: "a/b".into(),
+            git_ref: None,
+            file: "x.yml".into(),
+        };
+        Want {
+            label: "project:a/b:x.yml".into(),
+            alternatives: vec![e],
+            in_followed_file: false,
+            pos: (FileId(0), 0),
+        }
+    }
+
+    /// §F.2 (D450): the phase runs before the model, so the model sees the
+    /// followed files (a phase double reads every first alternative).
+    #[tokio::test]
+    async fn pass_model_sees_followed_files() {
+        let files = MemFiles::new().run("ci.yml", &shared_text(2));
+        let fake = FakeModel::new(vec![shared(&files, 2)]).wants(vec![one_want()]);
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let i = PassIn {
+            files: &files,
+            env: &env,
+            sel: &sel,
+            concurrency: 4,
+        };
+        let (fake_ref, base): (&FakeModel, &dyn ProjectFiles) = (&fake, &files);
+        let phase = async |_: &Semaphore| {
+            let mut f = Followed::new(base);
+            for w in fake_ref.externals(&f, &env, Scope::Run) {
+                f.insert(w.alternatives[0].clone(), &w.label, Ok(Arc::from("x: 1\n")));
+            }
+            f
+        };
+        over(&fake, &ctx(), i, phase).await.expect("a pass");
+        // The first model (step 3); step 7's model is over an `Overlay`.
+        assert_eq!(fake.followed_seen.lock().unwrap().first(), Some(&1));
+    }
+
+    /// guard: a plugin without wants gets BA's pass (the phase adds
+    /// nothing; `Followed` delegates every lookup to the base).
+    #[tokio::test]
+    async fn pass_unchanged_without_wants() {
+        let files = MemFiles::new()
+            .run("ci.yml", &shared_text(3))
+            .run("b.yml", "image: c:3\n");
+        let base = FakeModel::new(vec![shared(&files, 3)]);
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let i = PassIn {
+            files: &files,
+            env: &env,
+            sel: &sel,
+            concurrency: 4,
+        };
+        let files_ref: &dyn ProjectFiles = &files;
+        let identity = async |_: &Semaphore| Followed::new(files_ref);
+        let want = over(&base, &ctx(), i, identity).await;
+        let fake = FakeModel::new(vec![shared(&files, 3)]);
+        let got = run(&fake, &files, 4).await;
+        assert!(want.is_some());
+        assert_eq!(got, want);
+        assert_eq!(fake.calls.get(), base.calls.get());
+        assert!(fake.followed_seen.lock().unwrap().iter().all(|&n| n == 0));
     }
 
     /// VD63: the plugin is asked for the host the representative's
