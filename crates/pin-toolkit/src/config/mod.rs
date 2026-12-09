@@ -372,6 +372,13 @@ impl Effective {
     /// unset fields get the built-in defaults. `check` implies
     /// `dry_run`.
     pub fn fold(layers: &[Layer]) -> Self {
+        Self::fold_at(layers, None)
+    }
+
+    /// [`Effective::fold`] where the `sources` of the layer at `repo_at`
+    /// take the repository slot whatever its origin: the gated root file,
+    /// a loose project's own file in a trusted group (D592, PD46).
+    pub fn fold_at(layers: &[Layer], repo_at: Option<usize>) -> Self {
         let mut acc = Layer::default();
         for l in layers {
             acc.merge(l);
@@ -451,7 +458,7 @@ impl Effective {
             follow: acc.follow.unwrap_or(defaults::FOLLOW),
             api_includes: acc.api_includes.unwrap_or(defaults::API_INCLUDES),
             api_sources: acc.api_sources.unwrap_or(defaults::API_SOURCES),
-            sources: fold_sources(layers),
+            sources: fold_sources(layers, repo_at),
             send_followed_text: acc
                 .send_followed_text
                 .unwrap_or(defaults::SEND_FOLLOWED_TEXT),
@@ -873,20 +880,24 @@ pub struct EffSources {
 fn slot_of(o: Origin) -> Option<Slot> {
     match o {
         Origin::Repo => Some(Slot::Repo),
-        Origin::Global => Some(Slot::Trusted),
-        // No group layer before MG.T15; MG.T3c decides its slot (V1e-1b §N (3)).
-        Origin::Group => None,
+        // A trusted group is trusted like the global (D591, P §11.6).
+        Origin::Global | Origin::Group => Some(Slot::Trusted),
         Origin::Default | Origin::Env | Origin::Cli => None,
     }
 }
 
 /// The effective `sources` of `layers` (lowest first): per slot and folded
-/// key the nearest layer's entry (V §9 "merge per key", D472).
-fn fold_sources(layers: &[Layer]) -> EffSources {
+/// key the nearest layer's entry (V §9 "merge per key", D472); the layer at
+/// `repo_at` is in the repository slot (D592).
+fn fold_sources(layers: &[Layer], repo_at: Option<usize>) -> EffSources {
     let mut out = EffSources::default();
-    for l in layers.iter().rev() {
+    for (i, l) in layers.iter().enumerate().rev() {
+        let slot = match repo_at == Some(i) {
+            true => Some(Slot::Repo),
+            false => slot_of(l.origin),
+        };
         for (key, (written, v)) in &l.sources {
-            match slot_of(l.origin) {
+            match slot {
                 Some(Slot::Repo) => {
                     let entry = (written.clone(), v.clone());
                     out.repo.entry(key.clone()).or_insert(entry);
@@ -1644,7 +1655,7 @@ pub fn load_project(
     layers.push((Origin::Cli, run.cli.clone()));
     let folded: Vec<Layer> = layers.iter().map(|(_, l)| l.clone()).collect();
     Ok(Loaded {
-        eff: Effective::fold(&folded),
+        eff: Effective::fold_at(&folded, gated),
         global_file: run.global_file.clone(),
         repo_file,
         repo_named: run.named.is_some(),
@@ -2613,6 +2624,43 @@ mod tests {
         let repo = |k: &str, p: &str| (k.to_ascii_lowercase(), (k.to_string(), source_url(p)));
         let want: BTreeMap<_, _> = [repo("E/F", "high/ef"), repo("g/h", "g/h")].into();
         assert_eq!(eff.sources.repo, want);
+    }
+
+    /// MG.T3c (D591, D592): a group layer's entries take the trusted slot
+    /// with origin `Group`; the layer at `repo_at` (a loose project's own
+    /// file) takes the repository slot, the others keep theirs.
+    #[test]
+    fn fold_group_sources_slots() {
+        use value::SourceValue::Local;
+        let global = with_sources(Origin::Global, &[("a/b", Local("/g/ab".into()))]);
+        let outer = with_sources(
+            Origin::Group,
+            &[
+                ("c/d", source_url("outer/cd")),
+                ("e/f", Local("/o/ef".into())),
+            ],
+        );
+        let loose = with_sources(Origin::Group, &[("C/d", source_url("loose/cd"))]);
+        let layers = [global, outer, loose];
+        let trusted =
+            |k: &str, v: value::SourceValue, o| (k.to_ascii_lowercase(), (k.into(), v, o));
+        let eff = Effective::fold_at(&layers, Some(2));
+        let want: BTreeMap<_, _> = [
+            trusted("a/b", Local("/g/ab".into()), Origin::Global),
+            trusted("c/d", source_url("outer/cd"), Origin::Group),
+            trusted("e/f", Local("/o/ef".into()), Origin::Group),
+        ]
+        .into();
+        assert_eq!(eff.sources.trusted, want);
+        let repo = ("C/d".to_string(), source_url("loose/cd"));
+        assert_eq!(eff.sources.repo, [("c/d".to_string(), repo)].into());
+        // Below the loose project its file is a group layer: nearest wins.
+        let eff = Effective::fold_at(&layers, None);
+        assert_eq!(eff.sources, Effective::fold(&layers).sources);
+        assert!(eff.sources.repo.is_empty());
+        let got = eff.sources.trusted.get("c/d");
+        let want = ("C/d".to_string(), source_url("loose/cd"), Origin::Group);
+        assert_eq!(got, Some(&want));
     }
 
     /// V1e1b.T14 (D472, row 73): a repository entry does not replace the

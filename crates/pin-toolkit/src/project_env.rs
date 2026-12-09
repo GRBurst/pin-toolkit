@@ -65,8 +65,7 @@ fn layer_label(origin: Origin) -> Option<&'static str> {
     match origin {
         Origin::Repo => Some("repository"),
         Origin::Global => Some("global"),
-        // No group layer before MG.T15; MG.T3c decides its label.
-        Origin::Group => None,
+        Origin::Group => Some("group"),
         Origin::Default | Origin::Env | Origin::Cli => None,
     }
 }
@@ -220,6 +219,49 @@ mod tests {
             path: "/srv/ci".into(),
         };
         assert_eq!(kept, Some(&local));
+    }
+
+    /// MG.T3c (D591, D593; V1e-1b L5): a group layer's entries are in the
+    /// trusted slot, labelled `group`; a local path stays unread.
+    #[test]
+    fn build_group_sources_label() {
+        let group = Layer {
+            origin: Origin::Group,
+            sources: [
+                (
+                    "team/lib".into(),
+                    ("team/lib".into(), url("gitlab.example.com", "team/lib")),
+                ),
+                (
+                    "team/ci".into(),
+                    ("team/ci".into(), SourceValue::Local("/srv/ci".into())),
+                ),
+            ]
+            .into(),
+            ..Layer::default()
+        };
+        let env = build(
+            Path::new("/repo"),
+            &GitlabEnv::default(),
+            &Effective::fold(&[group]),
+            None,
+        );
+        let mut expected = pin_core::follow::Sources::default();
+        let entry = |key: &str, source| SourceEntry {
+            key: key.into(),
+            layer: "group",
+            source,
+        };
+        let lib = Source::GitLab {
+            host: "gitlab.example.com".into(),
+            project: path("team/lib"),
+        };
+        expected.insert(Slot::Trusted, &path("team/lib"), entry("team/lib", lib));
+        let local = Source::Local {
+            path: "/srv/ci".into(),
+        };
+        expected.insert(Slot::Trusted, &path("team/ci"), entry("team/ci", local));
+        assert_eq!(env.sources, expected);
     }
 
     /// The effective configuration of one repository layer.
