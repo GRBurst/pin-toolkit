@@ -146,15 +146,56 @@ pub fn canonical_home(vars: &BTreeMap<String, String>) -> Option<PathBuf> {
     (canonical != Path::new("/")).then_some(canonical)
 }
 
-/// The canonical `trusted-groups` entries, each strictly below `home`;
-/// `global` names the global file in the error (D519).
-// build-up: MG.T12
+/// The canonical `trusted-groups` entries, each strictly below `home`
+/// (canonical, [`canonical_home`]); `global` names the global file in the
+/// error (D519). `~/x` is `home/x`. A missing folder is kept: its longest
+/// existing ancestor canonical, the rest as written (it never matches a
+/// chain folder until it exists). Only `load_run` calls it, never
+/// `config check` (D536, F2); `global::parse` checked the form.
+// build-up: MG.T14 (load_run calls it)
 pub fn resolve_trusted(
-    _entries: &[String],
-    _home: Option<&Path>,
-    _global: &str,
+    entries: &[String],
+    home: Option<&Path>,
+    global: &str,
 ) -> Result<Vec<PathBuf>, Fatal> {
-    Ok(Vec::new())
+    let refuse = |e: &str| {
+        Fatal(format!(
+            "{global}: trusted-groups entry `{e}` must be a folder below $HOME"
+        ))
+    };
+    let resolve = |e: &String| {
+        let home = home.ok_or_else(|| refuse(e))?;
+        let path = match e.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None => PathBuf::from(e),
+        };
+        if !path.is_absolute() {
+            return Err(refuse(e));
+        }
+        match canonical_prefix(&path) {
+            Some(c) if c != home && c.starts_with(home) => Ok(c),
+            _ => Err(refuse(e)),
+        }
+    };
+    entries.iter().map(resolve).collect()
+}
+
+/// `path` (absolute) with its longest existing ancestor canonical and
+/// the missing rest appended; `None` on any other error or where the
+/// missing rest holds a `..` (it cannot be resolved).
+fn canonical_prefix(path: &Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut at = path;
+    loop {
+        match std::fs::canonicalize(at) {
+            Ok(c) => return Some(missing.iter().rev().fold(c, |c, n| c.join(n))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(at.file_name()?);
+                at = at.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 /// The real filesystem, entries not followed (`symlink_metadata`): a
@@ -569,6 +610,69 @@ mod tests {
         assert_eq!(home(Some(Path::new(""))), None);
         assert_eq!(home(Some(&dir.join("missing"))), None);
         assert_eq!(home(None), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D519 (P §6.1, PT-G3's unit half): each entry canonical and
+    /// strictly below the canonical `$HOME`; a missing folder is kept in
+    /// its lexical form; anything else is fatal, naming the global file.
+    #[cfg(unix)]
+    #[test]
+    fn trusted_groups_entry_rules_unit() {
+        let dir = scratch("group-trusted");
+        let home = dir.join("home");
+        for d in ["home/p/q", "outside"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::os::unix::fs::symlink(dir.join("outside"), home.join("out")).unwrap();
+        std::os::unix::fs::symlink(&home, dir.join("home-link")).unwrap();
+        let g = "/cfg/config.toml";
+        let resolve = |entries: &[&str], home: Option<&Path>| {
+            let entries: Vec<String> = entries.iter().map(|e| e.to_string()).collect();
+            resolve_trusted(&entries, home, g)
+        };
+        let ok = |entries: &[&str]| resolve(entries, Some(&home));
+        let refused = |e: &str| {
+            Err(Fatal(format!(
+                "{g}: trusted-groups entry `{e}` must be a folder below $HOME"
+            )))
+        };
+        let abs = |rel: &str| dir.join(rel).display().to_string();
+        let (p, q) = (home.join("p"), home.join("p/q"));
+        assert_eq!(ok(&["~/p"]), Ok(vec![p.clone()]));
+        assert_eq!(ok(&[&abs("home/p"), "~/p/q"]), Ok(vec![p.clone(), q]));
+        assert_eq!(
+            ok(&[&abs("home-link/p")]),
+            Ok(vec![p.clone()]),
+            "through a link"
+        );
+        assert_eq!(
+            ok(&["~/gone"]),
+            Ok(vec![home.join("gone")]),
+            "missing: lexical"
+        );
+        assert_eq!(ok(&[]), Ok(vec![]));
+        assert_eq!(resolve(&[], None), Ok(vec![]));
+        assert_eq!(resolve(&["~/p"], None), refused("~/p"), "no $HOME");
+        for e in [
+            "/etc",
+            "/",
+            "~/out",
+            "~/out/x",
+            "~/",
+            "~/gone/../../x",
+            "relative/x",
+        ] {
+            assert_eq!(ok(&["~/p", e]), refused(e), "{e}");
+        }
+        for e in [
+            abs("home"),
+            abs("home/out"),
+            abs("outside"),
+            abs("home/../outside"),
+        ] {
+            assert_eq!(ok(&[&e]), refused(&e), "{e}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
