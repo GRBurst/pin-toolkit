@@ -595,3 +595,175 @@ pub fn ctl_anyway() -> CtlAnyway {
         pinned,
     }
 }
+
+// ---------------------------------------------------------------------------
+// V1e-1a A-lane scenarios (V1e1a.T27): a run with a GitLab stub that serves
+// the Files API, its request log and every file it wrote.
+// ---------------------------------------------------------------------------
+
+/// The D502 marker: followed bodies of every A-lane fixture carry it in a
+/// value no lookup of the scenario sends (§G.1b).
+pub const MARKER: &str = "glpat-secret";
+
+/// The registry hosts [`run_stub`] maps to its stub (`/h/{host}`), as in
+/// `follow_base.rs`; any other host would reach the network.
+pub const STUB_HOSTS: [&str; 6] = [
+    "docker.io",
+    "ghcr.io",
+    "registry.example.com",
+    "reg.example.com",
+    "evil.example.com",
+    "example.com",
+];
+
+/// The GitLab hosts [`run_stub`] maps to its `/gitlab` (`gitlab.com` is a
+/// shared SaaS host that reads nothing remote by default (P §9.11); a
+/// scenario that follows names `--gitlab-host gitlab.example.com`).
+pub const STUB_GITLAB: [&str; 2] = ["gitlab.com", "gitlab.example.com"];
+
+/// One run of [`run_stub`].
+pub struct Run {
+    pub out: Output,
+    /// `METHOD path` of every stub request, sorted (the format of the
+    /// `requests:` section of `follow_base__*.snap`).
+    pub requests: Vec<String>,
+    /// `path?query` of the requests that are Files API reads, sorted.
+    pub files_api: Vec<String>,
+    /// Every file below the project and HOME folders after the run (`.git`
+    /// left out): relative path → text.
+    pub files: BTreeMap<String, String>,
+}
+
+/// A followed file the stub serves: (project path, file, body).
+pub type Served = (&'static str, &'static str, &'static str);
+
+/// The stub: `/h/{host}/v2/{repo}/manifests/{tag}` answers a digest;
+/// `/gitlab/projects/{project}/repository/files/{file}/raw` answers the
+/// body of the matching [`Served`] entry (any ref); everything else is 404.
+struct StubGitlab(&'static [Served]);
+
+impl Respond for StubGitlab {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let path = req.url.path();
+        let digest = path.strip_prefix("/h/").and_then(|rest| {
+            let (host, rest) = rest.split_once("/v2/")?;
+            let (repo, tag) = rest.split_once("/manifests/")?;
+            Some(served(host, repo, tag))
+        });
+        let file = path
+            .strip_prefix("/gitlab/projects/")
+            .and_then(|rest| rest.strip_suffix("/raw"))
+            .and_then(|rest| rest.split_once("/repository/files/"))
+            .and_then(|(project, file)| {
+                let (project, file) = (project.replace("%2F", "/"), file.replace("%2F", "/"));
+                self.0.iter().find(|s| s.0 == project && s.1 == file)
+            });
+        match (digest, file) {
+            (Some(d), _) => ResponseTemplate::new(200).insert_header("docker-content-digest", d),
+            (_, Some(s)) => ResponseTemplate::new(200).set_body_string(s.2),
+            _ => ResponseTemplate::new(404),
+        }
+    }
+}
+
+/// Writes `files` (rel, text) into a fresh loose folder, makes each of
+/// `repos` a project (`.git`), and runs `argv` there with HOME and the XDG
+/// dirs in a scratch folder against the stub: registries under
+/// `/h/{host}` ([`STUB_HOSTS`]), [`STUB_GITLAB`] under `/gitlab` serving
+/// `served`. `name` keeps parallel tests apart.
+pub async fn run_stub(
+    name: &str,
+    files: &[(&str, &str)],
+    repos: &[&str],
+    served: &'static [Served],
+    argv: &[&str],
+) -> Run {
+    let root = Scratch(group(&format!("stub-{name}")));
+    let home = Scratch(group(&format!("stub-home-{name}")));
+    for (rel, text) in files {
+        write(&root, rel, text);
+    }
+    for r in repos {
+        std::fs::create_dir_all(root.join(r).join(".git")).unwrap();
+    }
+    let h = home.to_str().unwrap();
+    let (config, state) = (format!("{h}/config"), format!("{h}/state"));
+    let vars = [
+        ("HOME", h),
+        ("XDG_CONFIG_HOME", config.as_str()),
+        ("XDG_STATE_HOME", state.as_str()),
+    ];
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(StubGitlab(served))
+        .mount(&server)
+        .await;
+    let uri = server.uri();
+    let tune = {
+        let uri = uri.clone();
+        move |env: &mut ResolverEnv| {
+            for host in STUB_HOSTS {
+                let base = format!("{uri}/h/{host}");
+                env.base_urls.registry.insert(host.to_string(), base);
+            }
+            env.base_urls.hub = Some(format!("{uri}/hub"));
+            let gitlab = format!("{uri}/gitlab");
+            for host in STUB_GITLAB {
+                let base = gitlab.clone();
+                env.base_urls.gitlab.insert(host.to_string(), base);
+            }
+        }
+    };
+    let out = run_group(&root, argv, &vars, tune).await;
+    let seen = server.received_requests().await.unwrap();
+    let mut requests: Vec<String> = seen
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect();
+    requests.sort();
+    let mut files_api: Vec<String> = (seen.iter())
+        .filter(|r| r.url.path().contains("/repository/files/"))
+        .map(|r| format!("{}?{}", r.url.path(), r.url.query().unwrap_or_default()))
+        .collect();
+    files_api.sort();
+    let mut written = BTreeMap::new();
+    for dir in [&*root, &*home] {
+        collect(dir, dir, &mut written);
+    }
+    Run {
+        out,
+        requests,
+        files_api,
+        files: written,
+    }
+}
+
+fn collect(base: &Path, dir: &Path, into: &mut BTreeMap<String, String>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            if p.file_name().is_some_and(|n| n != ".git") {
+                collect(base, &p, into);
+            }
+        } else {
+            let rel = p.strip_prefix(base).unwrap().display().to_string();
+            into.insert(
+                rel,
+                String::from_utf8_lossy(&std::fs::read(&p).unwrap()).into(),
+            );
+        }
+    }
+}
+
+/// D502, §G.1b: stdout (JSON included), stderr and every file the run
+/// wrote hold no [`MARKER`]. Every A-lane scenario test calls it on every
+/// run.
+pub fn assert_no_marker(run: &Run) {
+    let texts = [("stdout", &run.out.stdout), ("stderr", &run.out.stderr)];
+    for (what, text) in texts {
+        assert!(!text.contains(MARKER), "{what} holds {MARKER}:\n{text}");
+    }
+    for (rel, text) in &run.files {
+        assert!(!text.contains(MARKER), "{rel} holds {MARKER}:\n{text}");
+    }
+}

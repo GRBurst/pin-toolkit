@@ -1,0 +1,7 @@
+variables:
+  UNUSED: "glpat-secret::never-sent"
+lib-build:
+  stage: build
+  script:
+    - echo start
+    - echo $TAG
