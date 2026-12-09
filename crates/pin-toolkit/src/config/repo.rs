@@ -265,11 +265,9 @@ struct PluginsTable {
 struct GitlabCiTable {
     run: Option<bool>,
     files: Option<Vec<String>>,
-    #[serde(default)]
-    ignore: Vec<String>,
+    ignore: Option<Vec<String>>,
     gitlab_hosts: Option<Vec<String>>,
-    #[serde(default)]
-    image_paths: Vec<String>,
+    image_paths: Option<Vec<String>>,
     strict_resolution: Option<bool>,
     /// P §9.6 (repository only, not global): read external includes.
     follow: Option<bool>,
@@ -287,8 +285,7 @@ struct GitlabCiTable {
 struct HelmTable {
     run: Option<bool>,
     files: Option<Vec<String>>,
-    #[serde(default)]
-    ignore: Vec<String>,
+    ignore: Option<Vec<String>>,
     /// Kept in [`PluginLayer::options`] as `{aliases = …}` (O8).
     aliases: Option<BTreeMap<String, String>>,
     values: Option<HelmValues>,
@@ -306,8 +303,7 @@ struct HelmValues {
 struct GithubActionsTable {
     run: Option<bool>,
     files: Option<Vec<String>>,
-    #[serde(default)]
-    ignore: Vec<String>,
+    ignore: Option<Vec<String>>,
 }
 
 /// S27 (VD48, D479): a repository config names `sources` URLs only.
@@ -408,16 +404,17 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         for (i, h) in t.gitlab_hosts.iter().flatten().enumerate() {
             value::host(&format!("plugins.gitlab-ci.gitlab-hosts[{i}]"), h).map_err(fatal)?;
         }
-        let image_paths_parsed = ImagePaths::parse_all(t.image_paths.iter().map(String::as_str))
-            .map_err(|e| fatal(format!("plugins.gitlab-ci.image-paths: {e}")))?;
+        let image_paths_parsed =
+            ImagePaths::parse_all(t.image_paths.iter().flatten().map(String::as_str))
+                .map_err(|e| fatal(format!("plugins.gitlab-ci.image-paths: {e}")))?;
         let pl = PluginLayer {
             run: t.run,
             files: t.files,
-            ignore: t.ignore,
-            ignore_set: false,
+            ignore_set: t.ignore.is_some(),
+            ignore: t.ignore.unwrap_or_default(),
             gitlab_hosts: t.gitlab_hosts,
-            image_paths: t.image_paths,
-            image_paths_set: false,
+            image_paths_set: t.image_paths.is_some(),
+            image_paths: t.image_paths.unwrap_or_default(),
             image_paths_parsed,
             tag_digest: None,
             strict_resolution: t.strict_resolution,
@@ -439,8 +436,8 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         let pl = PluginLayer {
             run: t.run,
             files: t.files,
-            ignore: t.ignore,
-            ignore_set: false,
+            ignore_set: t.ignore.is_some(),
+            ignore: t.ignore.unwrap_or_default(),
             gitlab_hosts: None,
             image_paths: Vec::new(),
             image_paths_set: false,
@@ -455,8 +452,8 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
         let pl = PluginLayer {
             run: t.run,
             files: t.files,
-            ignore: t.ignore,
-            ignore_set: false,
+            ignore_set: t.ignore.is_some(),
+            ignore: t.ignore.unwrap_or_default(),
             gitlab_hosts: None,
             image_paths: Vec::new(),
             image_paths_set: false,
@@ -695,7 +692,7 @@ run = true
                     ".gitlab/ci/**/*.yml",
                 ])),
                 ignore: strings(&["registry.example.com/legacy/*"]),
-                ignore_set: false,
+                ignore_set: true,
                 image_paths: Vec::new(),
                 image_paths_set: false,
                 image_paths_parsed: ImagePaths::default(),
@@ -827,6 +824,35 @@ rules = [
             "{m}"
         );
         assert!(!m.contains("s3cr3t"), "echoes the value: {m}");
+    }
+
+    /// D516: a present list (`[]` included) is set, an absent one is not,
+    /// so the nearest file's empty list can clear the outer ones (P §6.2).
+    #[test]
+    fn lists_record_presence() {
+        let pl = |plugin: &str, body: &str| {
+            let text = format!("version = 1\n[plugins.{plugin}]\n{body}");
+            let l = parse_text(&text).unwrap_or_else(|e| panic!("{text}: {}", e.0));
+            l.plugins[plugin].clone()
+        };
+        for plugin in ["gitlab-ci", "helm", "github-actions"] {
+            let p = pl(plugin, "ignore = []\n");
+            assert!(p.ignore_set && p.ignore.is_empty(), "{plugin}: ignore = []");
+            let p = pl(plugin, "ignore = [\"a/*\"]\n");
+            assert!(p.ignore_set, "{plugin}: ignore = [..]");
+            assert_eq!(p.ignore, strings(&["a/*"]), "{plugin}");
+            let p = pl(plugin, "run = true\n");
+            assert!(!p.ignore_set && p.ignore.is_empty(), "{plugin}: no ignore");
+            assert!(!p.image_paths_set, "{plugin}: no image-paths");
+        }
+        let p = pl("gitlab-ci", "image-paths = []\n");
+        assert!(
+            p.image_paths_set && p.image_paths.is_empty(),
+            "image-paths = []"
+        );
+        let p = pl("gitlab-ci", "image-paths = [\"job.image\"]\n");
+        assert!(p.image_paths_set, "image-paths = [..]");
+        assert_eq!(p.image_paths, strings(&["job.image"]));
     }
 
     #[test]

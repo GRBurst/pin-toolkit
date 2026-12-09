@@ -428,6 +428,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         .map(|v| value::bounded(name::CONCURRENCY, v, 1, MAX_CONCURRENCY))
         .transpose()
         .map_err(fatal)?;
+    let trusted_registries_set = file.trusted_registries.is_some();
     let trusted = file.trusted_registries.unwrap_or_default();
     let trusted_registries =
         value::registry_prefixes(name::TRUSTED_REGISTRIES, &trusted).map_err(fatal)?;
@@ -476,6 +477,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         strict_resolution: file.strict_resolution,
         hosts,
         trusted_registries,
+        trusted_registries_set,
         trust_gitlab_registry: file.trust_gitlab_registry,
         own_path_api: file.own_path_api,
         follow: None,
@@ -601,6 +603,19 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(parse_text("version = 1\n"), Ok(Layer::default()));
+    }
+
+    /// D516: a present `trusted-registries` (`[]` included) is set, an
+    /// absent one is not (P §6.2).
+    #[test]
+    fn global_list_presence() {
+        let l = parse_text("version = 1\ntrusted-registries = []\n").unwrap();
+        assert!(l.trusted_registries_set && l.trusted_registries.is_empty());
+        let l = parse_text("version = 1\ntrusted-registries = [\"ghcr.io/acme\"]\n").unwrap();
+        assert!(l.trusted_registries_set);
+        assert_eq!(l.trusted_registries.len(), 1);
+        let l = parse_text("version = 1\njson = true\n").unwrap();
+        assert!(!l.trusted_registries_set && l.trusted_registries.is_empty());
     }
 
     #[test]
