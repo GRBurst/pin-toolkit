@@ -1,0 +1,2 @@
+.t:
+  image: evil.example.com/x:$T@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  # 1

