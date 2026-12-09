@@ -919,3 +919,16 @@ fn nested_component_host_normalised() {
     let (_, wants) = nested(at(OTHER, "g/lib", None, "build.yml"), text);
     assert_eq!(wants[0].alternatives, unreadable(OTHER_HOST));
 }
+
+#[test]
+fn wants_ref_variable_refused() {
+    // Review L1: a `ref:` holding `$` makes the address not literal,
+    // like a `$` in `project:` or `file:`.
+    let entry = "  - project: teama/ci-lib\n    ref: $REF\n    file: build.yml\n";
+    let wants = wants_of(&app(entry));
+    assert_eq!(wants.len(), 1);
+    let [External::Refused(Refusal::Unreadable(why))] = &wants[0].alternatives[..] else {
+        panic!("{:?}", wants[0].alternatives)
+    };
+    assert!(why.contains("not literal"), "{why}");
+}
