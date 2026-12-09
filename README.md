@@ -1572,7 +1572,9 @@ variable and flags, its merge rule and its security class (C credential
 binding, T trust, L leak-capable, P supply-chain guard, R resource cap).
 Generated from `pin_core::keys::KEYS`; `crates/pin-toolkit/tests/readme_keys.rs`
 fails when this table and the registry differ. Layers: G global file,
-R repo file, E environment, C command line.
+F group file, R repo file, E environment, C command line. Merge `nearest`:
+the nearest file that sets the list replaces it (`[]` clears); environment
+and command line add.
 
 <!-- keys:begin -->
 | Key | Values | Default | Layers | Env | Flags | Merge | Class |
@@ -1580,8 +1582,8 @@ R repo file, E environment, C command line.
 | `json` | bool | false | G E C | `PIN_TOOLKIT_JSON` | `--json`, `--no-json` | last | - |
 | `concurrency` | 1..=256 | 4 | G E C | `PIN_TOOLKIT_CONCURRENCY` | `--concurrency` | last | R |
 | `gitlab-host` | host | `gitlab.com` | G E C | `PIN_TOOLKIT_GITLAB_HOST` | `--gitlab-host` | last | C |
-| `walk.gitignore` | bool | true | G R E C | `PIN_TOOLKIT_GITIGNORE` | `--gitignore`, `--no-gitignore` | last | - |
-| `strict-resolution` | bool | true | G R E C | `PIN_TOOLKIT_STRICT_RESOLUTION` | `--strict-resolution`, `--no-strict-resolution` | last | P |
+| `walk.gitignore` | bool | true | G F R E C | `PIN_TOOLKIT_GITIGNORE` | `--gitignore`, `--no-gitignore` | last | - |
+| `strict-resolution` | bool | true | G F R E C | `PIN_TOOLKIT_STRICT_RESOLUTION` | `--strict-resolution`, `--no-strict-resolution` | last | P |
 | `limits.tag-list-pages` | 1..=100000 | 1000 | G E C | `PIN_TOOLKIT_TAG_LIST_PAGES` | `--tag-list-pages` | last | R |
 | `limits.tag-list-mib` | 1..=4096 | 64 | G E C | `PIN_TOOLKIT_TAG_LIST_MIB` | `--tag-list-mib` | last | R |
 | `limits.response-mib` | 1..=4096 | 32 | G E C | `PIN_TOOLKIT_RESPONSE_MIB` | `--response-mib` | last | R |
@@ -1601,50 +1603,50 @@ R repo file, E environment, C command line.
 | `hosts.<host>.registry` | registry host | — | G | — | — | replace | T |
 | `hosts.<host>.remote-reads` | bool | primary: true; others and shared SaaS: false | G | — | — | replace | L |
 | `hosts.<host>.remote-read-paths` | strings | — | G | — | — | replace | L |
-| `trusted-registries` | strings | [] | G E C | `PIN_TOOLKIT_TRUSTED_REGISTRIES` | `--trusted-registry` | concat | T |
-| `trust-gitlab-registry` | bool | false | G E | `PIN_TOOLKIT_TRUST_GITLAB_REGISTRY` | — | last | T |
-| `own-path-api` | bool | false | G R E C | `PIN_TOOLKIT_OWN_PATH_API` | `--own-path-api`, `--no-own-path-api` | last | L |
-| `plugins.gitlab-ci.api-includes` | bool | false | G R E C | `PIN_TOOLKIT_API_INCLUDES` | `--api-includes`, `--no-api-includes` | last | L |
-| `plugins.gitlab-ci.api-sources` | bool | false | G R E C | `PIN_TOOLKIT_API_SOURCES` | `--api-sources`, `--no-api-sources` | last | L |
-| `plugins.gitlab-ci.sources.<project>` | URL | — | G R | — | — | replace | L |
+| `trusted-registries` | strings | [] | G F E C | `PIN_TOOLKIT_TRUSTED_REGISTRIES` | `--trusted-registry` | nearest | T |
+| `trust-gitlab-registry` | bool | false | G F E | `PIN_TOOLKIT_TRUST_GITLAB_REGISTRY` | — | last | T |
+| `own-path-api` | bool | false | G F R E C | `PIN_TOOLKIT_OWN_PATH_API` | `--own-path-api`, `--no-own-path-api` | last | L |
+| `plugins.gitlab-ci.api-includes` | bool | false | G F R E C | `PIN_TOOLKIT_API_INCLUDES` | `--api-includes`, `--no-api-includes` | last | L |
+| `plugins.gitlab-ci.api-sources` | bool | false | G F R E C | `PIN_TOOLKIT_API_SOURCES` | `--api-sources`, `--no-api-sources` | last | L |
+| `plugins.gitlab-ci.sources.<project>` | URL | — | G F R | — | — | replace | L |
 | `send-followed-text` | bool | false | G E C | `PIN_TOOLKIT_SEND_FOLLOWED_TEXT` | `--send-followed-text`, `--no-send-followed-text` | last | L |
 | `repo-remote-reads.mode` | allow\|ask\|ask-once\|deny | `allow` | G E C | `PIN_TOOLKIT_REPO_REMOTE_READS` | `--repo-remote-reads` | last | T |
 | `repo-remote-reads.allow` | entries | [] | G | — | — | — | T |
 | `repo-remote-reads.deny` | entries | [] | G | — | — | — | T |
 | `state.remote-reads-file` | path | $XDG_STATE_HOME/pin-toolkit/remote-reads.toml | — | — | — | — | T |
-| `pin.style` | digest\|off | `digest` | R C | — | — | last | - |
-| `pin.update` | bool | false | R E C | `PIN_TOOLKIT_UPDATE` | `--update`, `--no-update` | last | - |
-| `pin.update-major` | bool | false | R E C | `PIN_TOOLKIT_UPDATE_MAJOR` | `--update-major`, `--no-update-major` | last | - |
-| `pin.min-age-days` | 0..=4294967295 | 0 | R E C | `PIN_TOOLKIT_MIN_AGE_DAYS` | `--min-age-days` | last | P |
-| `pin.release-age-unknown` | allow\|block | `allow` | R E | `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN` | — | last | P |
-| `pin.release-age-releases` | bool | true | R E | `PIN_TOOLKIT_RELEASE_AGE_RELEASES` | — | last | L |
-| `pin.release-age-undated` | unknown\|commit-date | `unknown` | R E | `PIN_TOOLKIT_RELEASE_AGE_UNDATED` | — | last | P |
-| `pin.own` | strings | [] | R | — | — | replace | T |
-| `pin.rules` | rules | [] | R C | — | `--pin` | concat | - |
-| `pin.resolve-anyway.different-artifacts` | bool | false | R | — | — | last | - |
-| `pin.resolve-anyway.different-artifacts-match` | regex | `` | R | — | — | last | - |
-| `pin.resolve-anyway.other-readers` | bool | false | R | — | — | last | - |
-| `pin.resolve-anyway.other-readers-match` | regex | `` | R | — | — | last | - |
-| `pin.resolve-anyway.outside-run` | bool | false | R | — | — | last | - |
-| `pin.resolve-anyway.outside-run-match` | regex | `` | R | — | — | last | - |
-| `pin.resolve-anyway.followed-definition` | bool | false | R | — | — | last | - |
-| `pin.resolve-anyway.followed-definition-match` | regex | `` | R | — | — | last | - |
-| `pin.resolve-anyway.unseen-include` | bool | false | R | — | — | last | - |
-| `pin.resolve-anyway.unseen-include-match` | regex | `` | R | — | — | last | - |
-| `moved-tags.git-exact` | block\|warn\|quiet | `block` | R E | `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT` | — | last | P |
-| `moved-tags.image-exact` | block\|warn\|quiet | `warn` | R E | `PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT` | — | last | P |
-| `moved-tags.floating` | block\|warn\|quiet | `quiet` | R E | `PIN_TOOLKIT_MOVED_TAGS_FLOATING` | — | last | P |
-| `moved-tags.rules` | rules | [] | R | — | — | replace | P |
-| `plugins.<id>.run` | bool | per plugin | R | — | — | last | - |
-| `plugins.<id>.follow` | bool | true | R E C | `PIN_TOOLKIT_FOLLOW` | `--follow`, `--no-follow` | last | L |
-| `plugins.<id>.files` | globs | per plugin | R | — | — | replace | - |
-| `plugins.<id>.ignore` | globs | [] | R | — | — | concat | - |
-| `plugins.gitlab-ci.gitlab-hosts` | hosts | [] | R | — | — | replace | L |
-| `plugins.gitlab-ci.image-paths` | strings | [] | R C | — | `--image-path` | concat+dedup | - |
-| `plugins.gitlab-ci.strict-resolution` | bool | strict-resolution | G R | — | — | last | - |
-| `plugins.helm.aliases.<name>` | URL | — | R | — | — | replace | L |
-| `plugins.helm.values.tag-digest` | bool | true | R | — | — | last | - |
-| `version` | const 1 | 1 | G R | — | — | — | - |
+| `pin.style` | digest\|off | `digest` | F R C | — | — | last | - |
+| `pin.update` | bool | false | F R E C | `PIN_TOOLKIT_UPDATE` | `--update`, `--no-update` | last | - |
+| `pin.update-major` | bool | false | F R E C | `PIN_TOOLKIT_UPDATE_MAJOR` | `--update-major`, `--no-update-major` | last | - |
+| `pin.min-age-days` | 0..=4294967295 | 0 | F R E C | `PIN_TOOLKIT_MIN_AGE_DAYS` | `--min-age-days` | last | P |
+| `pin.release-age-unknown` | allow\|block | `allow` | F R E | `PIN_TOOLKIT_RELEASE_AGE_UNKNOWN` | — | last | P |
+| `pin.release-age-releases` | bool | true | F R E | `PIN_TOOLKIT_RELEASE_AGE_RELEASES` | — | last | L |
+| `pin.release-age-undated` | unknown\|commit-date | `unknown` | F R E | `PIN_TOOLKIT_RELEASE_AGE_UNDATED` | — | last | P |
+| `pin.own` | strings | [] | F R | — | — | replace | T |
+| `pin.rules` | rules | [] | F R C | — | `--pin` | concat | - |
+| `pin.resolve-anyway.different-artifacts` | bool | false | F R | — | — | last | - |
+| `pin.resolve-anyway.different-artifacts-match` | regex | `` | F R | — | — | last | - |
+| `pin.resolve-anyway.other-readers` | bool | false | F R | — | — | last | - |
+| `pin.resolve-anyway.other-readers-match` | regex | `` | F R | — | — | last | - |
+| `pin.resolve-anyway.outside-run` | bool | false | F R | — | — | last | - |
+| `pin.resolve-anyway.outside-run-match` | regex | `` | F R | — | — | last | - |
+| `pin.resolve-anyway.followed-definition` | bool | false | F R | — | — | last | - |
+| `pin.resolve-anyway.followed-definition-match` | regex | `` | F R | — | — | last | - |
+| `pin.resolve-anyway.unseen-include` | bool | false | F R | — | — | last | - |
+| `pin.resolve-anyway.unseen-include-match` | regex | `` | F R | — | — | last | - |
+| `moved-tags.git-exact` | block\|warn\|quiet | `block` | F R E | `PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT` | — | last | P |
+| `moved-tags.image-exact` | block\|warn\|quiet | `warn` | F R E | `PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT` | — | last | P |
+| `moved-tags.floating` | block\|warn\|quiet | `quiet` | F R E | `PIN_TOOLKIT_MOVED_TAGS_FLOATING` | — | last | P |
+| `moved-tags.rules` | rules | [] | F R | — | — | replace | P |
+| `plugins.<id>.run` | bool | per plugin | F R | — | — | last | - |
+| `plugins.<id>.follow` | bool | true | F R E C | `PIN_TOOLKIT_FOLLOW` | `--follow`, `--no-follow` | last | L |
+| `plugins.<id>.files` | globs | per plugin | F R | — | — | replace | - |
+| `plugins.<id>.ignore` | globs | [] | F R | — | — | nearest | - |
+| `plugins.gitlab-ci.gitlab-hosts` | hosts | [] | F R | — | — | replace | L |
+| `plugins.gitlab-ci.image-paths` | strings | [] | F R C | — | `--image-path` | nearest+dedup | - |
+| `plugins.gitlab-ci.strict-resolution` | bool | strict-resolution | G F R | — | — | last | - |
+| `plugins.helm.aliases.<name>` | URL | — | F R | — | — | replace | L |
+| `plugins.helm.values.tag-digest` | bool | true | F R | — | — | last | - |
+| `version` | const 1 | 1 | G F R | — | — | — | - |
 | `moved-tags.accept` | bool | false | C | — | `--accept-moved` | last | P |
 | `verbosity` | quiet\|default\|verbose | `default` | G E C | `PIN_TOOLKIT_VERBOSITY` | `--verbose`, `--quiet` | last | - |
 | `summary` | bool | true | G E C | `PIN_TOOLKIT_SUMMARY` | `--summary`, `--no-summary` | last | - |
@@ -1907,21 +1909,21 @@ with a short version of this section.
 | `hosts.<host>.registry` | registry lookups whose text comes from followed files may go to `{registry}/{project path}` of a project on that GitLab host (its own registry path in a local run) | that registry path | `kind = "gitlab"` only; `host[:port]`; a public registry, a secret-looking value or a binding of gitlab.com exits `2`; errors name the key, never the value | G |
 | `hosts.<host>.remote-reads` | remote reads (requests a repository's files turn on, `own-path-api`) with the token bound to that host, if any | that GitLab host | `kind = "gitlab"` only; without it only the primary GitLab host is allowed, and not gitlab.com (a shared SaaS host); `false` refuses the primary; `config show` prints the allowed hosts as `# remote-read-hosts` | G |
 | `hosts.<host>.remote-read-paths` | remote reads to that host, only for projects below one of the prefixes | that GitLab host | `kind = "gitlab"` only; whole path segments, no globs or percent-decoding; an invalid entry, `[]` or `remote-reads = false` exits `2` without printing the entry; set, it implies `remote-reads = true` (shown as `# global (remote-read-paths)`); recommended on gitlab.com | G |
-| `trusted-registries` | registry lookups whose text comes from followed files (another project's files, possibly secrets) may go to these registry prefixes; their references count as own for `whose` rules | the listed registry prefixes | not settable in a repository file (exit `2`); an entry naming a whole public registry (`docker.io`, `*.gcr.io`, …) without a path exits `2`; errors name the key or flag and the entry index, never its value | G E C |
-| `trust-gitlab-registry` | the same as `trusted-registries`, for every path on the registry host of a self-managed GitLab's derived own path (other groups' images included) | that registry host | off by default; never adds a public registry (`registry.gitlab.com` stays per project); not settable in a repository file (exit `2`) | G E |
-| `own-path-api` | one request to the GitLab projects API of the project's origin host for its container registry path, with that host's credential ([Credentials](#credentials)) | the origin host, only when it is the primary GitLab host or bound in the global `[hosts]` and allowed for remote reads | off by default; asked only when gitlab.com, the CI job's `CI_REGISTRY_IMAGE` or `[hosts] registry` give no path; a redirect is not followed | G R E C |
-| `plugins.<id>.follow` | a read of each external include (`project:`, `component:`) from the local copy or, with `api-includes`, the GitLab Files API | the include's GitLab host, only as the API rules allow | `follow = false` reads nothing, local or remote, and the variable uses of such pipelines are skipped; `--no-follow` sets it per run | R E C |
-| `plugins.gitlab-ci.api-includes` | GitLab Files API requests for included `project:` and `component:` files, with that host's credential | the include's GitLab host, only if it is allowed for remote reads | off by default; a repository file's `true` applies only as `repo-remote-reads` decides; a redirect is not followed | G R E C |
-| `plugins.gitlab-ci.api-sources` | GitLab Files API requests for included files through the URL entries of `[plugins.gitlab-ci.sources]`, with the URL host's credential | the URL's GitLab host, only if it is allowed for remote reads | off by default; a repository file's `true` applies only as `repo-remote-reads` decides; a redirect is not followed | G R E C |
-| `plugins.gitlab-ci.sources.<project>` | nothing by itself: with `api-sources`, included files of that project are read from the URL's GitLab host, with that host's credential | the URL's GitLab host, only if it is allowed for remote reads | `https` only; no credentials, query, fragment or `.git` suffix; a repository file names URLs only (a local path exits `2`); merged per project key; errors and notes name the key, never the value; `config show` prints the value | G R |
+| `trusted-registries` | registry lookups whose text comes from followed files (another project's files, possibly secrets) may go to these registry prefixes; their references count as own for `whose` rules | the listed registry prefixes | not settable in a repository file (exit `2`); an entry naming a whole public registry (`docker.io`, `*.gcr.io`, …) without a path exits `2`; errors name the key or flag and the entry index, never its value | G F E C |
+| `trust-gitlab-registry` | the same as `trusted-registries`, for every path on the registry host of a self-managed GitLab's derived own path (other groups' images included) | that registry host | off by default; never adds a public registry (`registry.gitlab.com` stays per project); not settable in a repository file (exit `2`) | G F E |
+| `own-path-api` | one request to the GitLab projects API of the project's origin host for its container registry path, with that host's credential ([Credentials](#credentials)) | the origin host, only when it is the primary GitLab host or bound in the global `[hosts]` and allowed for remote reads | off by default; asked only when gitlab.com, the CI job's `CI_REGISTRY_IMAGE` or `[hosts] registry` give no path; a redirect is not followed | G F R E C |
+| `plugins.<id>.follow` | a read of each external include (`project:`, `component:`) from the local copy or, with `api-includes`, the GitLab Files API | the include's GitLab host, only as the API rules allow | `follow = false` reads nothing, local or remote, and the variable uses of such pipelines are skipped; `--no-follow` sets it per run | F R E C |
+| `plugins.gitlab-ci.api-includes` | GitLab Files API requests for included `project:` and `component:` files, with that host's credential | the include's GitLab host, only if it is allowed for remote reads | off by default; a repository file's `true` applies only as `repo-remote-reads` decides; a redirect is not followed | G F R E C |
+| `plugins.gitlab-ci.api-sources` | GitLab Files API requests for included files through the URL entries of `[plugins.gitlab-ci.sources]`, with the URL host's credential | the URL's GitLab host, only if it is allowed for remote reads | off by default; a repository file's `true` applies only as `repo-remote-reads` decides; a redirect is not followed | G F R E C |
+| `plugins.gitlab-ci.sources.<project>` | nothing by itself: with `api-sources`, included files of that project are read from the URL's GitLab host, with that host's credential | the URL's GitLab host, only if it is allowed for remote reads | `https` only; no credentials, query, fragment or `.git` suffix; a repository file names URLs only (a local path exits `2`); merged per project key; errors and notes name the key, never the value; `config show` prints the value | G F R |
 | `send-followed-text` | registry lookups whose text comes from followed files may go to registries that are not trusted | those registries | off by default; global file only; a `trust` warning names the hosts it was sent to | G E C |
 | `repo-remote-reads.mode` | nothing by itself: it decides whether a repository's own remote-read switch (`own-path-api`) may send a request | — | a repository file that sets it exits `2`; `allow` is the default; see [Remote reads](#remote-reads) | G E C |
 | `repo-remote-reads.allow` | nothing by itself: the repositories it names may have their remote-read switches (`own-path-api`) turned on without a prompt | — | global file only (a repository file that sets it exits `2`); an entry is checked when the file is read; see [Remote reads](#remote-reads) | G |
 | `repo-remote-reads.deny` | nothing by itself: the repositories it names have their remote-read switches refused | — | global file only (a repository file that sets it exits `2`); a deny entry wins over an allow entry; see [Remote reads](#remote-reads) | G |
-| `pin.release-age-releases` | a request to the GitLab Releases API for each project, with that host's token | the host of the tag list (same token) | `false` turns it off; only requested with `--update`, `--min-age-days` > 0 and a candidate tag | R E |
-| `pin.own` | nothing: it marks references on these registry prefixes as own for `whose` rules | — | own, not trusted: it never makes a registry a trusted destination; an entry naming a whole public registry (`docker.io`, `*.gcr.io`, …) without a path exits `2`; errors name the entry index, never its value | R |
-| `plugins.gitlab-ci.gitlab-hosts` | requests to each listed host, with the credential [Credentials](#credentials) gives that host (`CI_JOB_TOKEN` if it is `CI_SERVER_HOST`, else a `[hosts]` binding, else anonymous) | the listed hosts | a list carries no credential; a repository file can name a host but cannot bind one | R |
-| `plugins.helm.aliases.<name>` | nothing yet: unused in this build (no kind reads it yet) | — | no credentials, query or fragment in the URL; `https`, `http` or `oci` only | R |
+| `pin.release-age-releases` | a request to the GitLab Releases API for each project, with that host's token | the host of the tag list (same token) | `false` turns it off; only requested with `--update`, `--min-age-days` > 0 and a candidate tag | F R E |
+| `pin.own` | nothing: it marks references on these registry prefixes as own for `whose` rules | — | own, not trusted: it never makes a registry a trusted destination; an entry naming a whole public registry (`docker.io`, `*.gcr.io`, …) without a path exits `2`; errors name the entry index, never its value | F R |
+| `plugins.gitlab-ci.gitlab-hosts` | requests to each listed host, with the credential [Credentials](#credentials) gives that host (`CI_JOB_TOKEN` if it is `CI_SERVER_HOST`, else a `[hosts]` binding, else anonymous) | the listed hosts | a list carries no credential; a repository file can name a host but cannot bind one | F R |
+| `plugins.helm.aliases.<name>` | nothing yet: unused in this build (no kind reads it yet) | — | no credentials, query or fragment in the URL; `https`, `http` or `oci` only | F R |
 | `debug` | stderr: request URLs (hosts, repository and project paths; user info and fragment removed, query values outside a fixed list redacted), retries, local file paths, and which source each credential came from — never a request header, a body or a credential value | whoever reads the terminal or CI log | off by default; see [Debugging](#debugging---debug) | E C |
 | `config.repo-file` | nothing sent; the file decides which hosts, plugins and guards apply | — | the file is reviewed with the code; it cannot bind a credential or set the primary host | E C |
 | `config.global-file` | nothing sent; its `[hosts]` bindings and `ca-file` are trusted | — | read only from `$XDG_CONFIG_HOME/pin-toolkit/config.toml` or `$HOME/.config/pin-toolkit/config.toml` (absolute paths) | — |

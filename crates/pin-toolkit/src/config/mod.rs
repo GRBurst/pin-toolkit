@@ -2620,7 +2620,7 @@ mod tests {
     /// §D.5 (K.T15, M3): the merge rule of every file key, literally.
     #[test]
     fn merge_rule_matches_registry() {
-        use keys::Merge::{Concat, ConcatDedup, Last, Never, Replace};
+        use keys::Merge::{Concat, Last, Nearest, NearestDedup, Never, Replace};
         let want: BTreeMap<&str, keys::Merge> = [
             ("json", Last),
             ("verbosity", Last),
@@ -2655,7 +2655,7 @@ mod tests {
             ("pin.release-age-unknown", Last),
             ("pin.release-age-releases", Last),
             ("pin.release-age-undated", Last),
-            ("trusted-registries", Concat),
+            ("trusted-registries", Nearest),
             ("trust-gitlab-registry", Last),
             ("own-path-api", Last),
             ("plugins.<id>.follow", Last),
@@ -2684,9 +2684,9 @@ mod tests {
             ("moved-tags.rules", Replace),
             ("plugins.<id>.run", Last),
             ("plugins.<id>.files", Replace),
-            ("plugins.<id>.ignore", Concat),
+            ("plugins.<id>.ignore", Nearest),
             ("plugins.gitlab-ci.gitlab-hosts", Replace),
-            ("plugins.gitlab-ci.image-paths", ConcatDedup),
+            ("plugins.gitlab-ci.image-paths", NearestDedup),
             ("plugins.gitlab-ci.strict-resolution", Last),
             ("plugins.helm.aliases.<name>", Replace),
             ("plugins.helm.values.tag-digest", Last),
@@ -2945,21 +2945,25 @@ mod tests {
         }
     }
 
-    /// K.T15: ∀ `Merge::Concat` key, the layers' lists concatenate in
-    /// layer order, duplicates kept.
+    /// K.T15: ∀ `Merge::Concat` key, and ∀ `Merge::Nearest` key between
+    /// layers that are no file (env and CLI add, D515; `fold2`'s layers have
+    /// origin `Default`), the layers' lists concatenate in layer order,
+    /// duplicates kept.
     #[test]
     fn merge_concat() {
-        for c in rows_for(keys::Merge::Concat) {
+        let nearest = rows_for(keys::Merge::Nearest);
+        for c in rows_for(keys::Merge::Concat).into_iter().chain(nearest) {
             let got = fold2(&c, &["a", "b"], &["b", "c"]);
             assert_eq!(got, ["a", "b", "b", "c"], "{}", c.name);
         }
     }
 
-    /// K.T15: ∀ `Merge::ConcatDedup` key, the lists concatenate in layer
-    /// order, a repeated entry kept at its first place.
+    /// K.T15: ∀ `Merge::NearestDedup` key between layers that are no file
+    /// (env and CLI add, D515), the lists concatenate in layer order, a
+    /// repeated entry kept at its first place.
     #[test]
     fn merge_concat_dedup() {
-        for c in rows_for(keys::Merge::ConcatDedup) {
+        for c in rows_for(keys::Merge::NearestDedup) {
             let got = fold2(&c, &["a", "b"], &["b", "c"]);
             assert_eq!(got, ["a", "b", "c"], "{}", c.name);
         }

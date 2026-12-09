@@ -27,6 +27,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "replace"
@@ -41,9 +42,10 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
-          "x-pin-merge": "concat"
+          "x-pin-merge": "nearest"
         },
         "run": {
           "description": "Run this plugin",
@@ -51,6 +53,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -73,6 +76,7 @@
           ],
           "x-pin-layers": [
             "global",
+            "group",
             "repo",
             "env",
             "cli"
@@ -91,6 +95,7 @@
           ],
           "x-pin-layers": [
             "global",
+            "group",
             "repo",
             "env",
             "cli"
@@ -106,6 +111,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "replace"
@@ -121,6 +127,7 @@
             "--no-follow"
           ],
           "x-pin-layers": [
+            "group",
             "repo",
             "env",
             "cli"
@@ -137,6 +144,7 @@
           "x-pin-class": "leak",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "replace"
@@ -151,9 +159,10 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
-          "x-pin-merge": "concat"
+          "x-pin-merge": "nearest"
         },
         "image-paths": {
           "default": [],
@@ -167,10 +176,11 @@
             "--image-path"
           ],
           "x-pin-layers": [
+            "group",
             "repo",
             "cli"
           ],
-          "x-pin-merge": "concat-dedup"
+          "x-pin-merge": "nearest-dedup"
         },
         "run": {
           "description": "Run this plugin",
@@ -178,6 +188,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -190,6 +201,7 @@
             "x-pin-flags": [],
             "x-pin-layers": [
               "global",
+              "group",
               "repo"
             ],
             "x-pin-merge": "replace"
@@ -203,6 +215,7 @@
           "x-pin-flags": [],
           "x-pin-layers": [
             "global",
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -220,6 +233,7 @@
             "x-pin-class": "leak",
             "x-pin-flags": [],
             "x-pin-layers": [
+              "group",
               "repo"
             ],
             "x-pin-merge": "replace"
@@ -235,6 +249,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "replace"
@@ -249,9 +264,10 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
-          "x-pin-merge": "concat"
+          "x-pin-merge": "nearest"
         },
         "run": {
           "description": "Run this plugin",
@@ -259,6 +275,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -279,6 +296,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -302,6 +320,7 @@
           "x-pin-env": "PIN_TOOLKIT_MOVED_TAGS_FLOATING",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo",
             "env"
           ],
@@ -320,6 +339,7 @@
           "x-pin-env": "PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo",
             "env"
           ],
@@ -338,6 +358,7 @@
           "x-pin-env": "PIN_TOOLKIT_MOVED_TAGS_IMAGE_EXACT",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo",
             "env"
           ],
@@ -353,6 +374,7 @@
           "x-pin-class": "guard",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "replace"
@@ -414,6 +436,7 @@
             "--min-age-days"
           ],
           "x-pin-layers": [
+            "group",
             "repo",
             "env",
             "cli"
@@ -430,6 +453,7 @@
           "x-pin-class": "trust",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "replace"
@@ -442,6 +466,7 @@
           "x-pin-env": "PIN_TOOLKIT_RELEASE_AGE_RELEASES",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo",
             "env"
           ],
@@ -459,6 +484,7 @@
           "x-pin-env": "PIN_TOOLKIT_RELEASE_AGE_UNDATED",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo",
             "env"
           ],
@@ -476,6 +502,7 @@
           "x-pin-env": "PIN_TOOLKIT_RELEASE_AGE_UNKNOWN",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo",
             "env"
           ],
@@ -496,6 +523,7 @@
             "--pin"
           ],
           "x-pin-layers": [
+            "group",
             "repo",
             "cli"
           ],
@@ -512,6 +540,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo",
             "cli"
           ],
@@ -528,6 +557,7 @@
             "--no-update"
           ],
           "x-pin-layers": [
+            "group",
             "repo",
             "env",
             "cli"
@@ -545,6 +575,7 @@
             "--no-update-major"
           ],
           "x-pin-layers": [
+            "group",
             "repo",
             "env",
             "cli"
@@ -579,6 +610,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -590,6 +622,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -601,6 +634,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -612,6 +646,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -623,6 +658,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -634,6 +670,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -645,6 +682,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -656,6 +694,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -667,6 +706,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -678,6 +718,7 @@
           "x-pin-class": "none",
           "x-pin-flags": [],
           "x-pin-layers": [
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -730,6 +771,7 @@
           ],
           "x-pin-layers": [
             "global",
+            "group",
             "repo",
             "env",
             "cli"
@@ -773,6 +815,7 @@
       ],
       "x-pin-layers": [
         "global",
+        "group",
         "repo",
         "env",
         "cli"
@@ -797,6 +840,7 @@
       ],
       "x-pin-layers": [
         "global",
+        "group",
         "repo",
         "env",
         "cli"
@@ -812,6 +856,7 @@
       "x-pin-flags": [],
       "x-pin-layers": [
         "global",
+        "group",
         "repo"
       ],
       "x-pin-merge": "never"

@@ -56,6 +56,7 @@ fn default(d: Dflt) -> String {
 fn layers(l: Layers) -> String {
     let set: Vec<&str> = [
         (Layers::GLOBAL, "G"),
+        (Layers::GROUP, "F"),
         (Layers::REPO, "R"),
         (Layers::ENV, "E"),
         (Layers::CLI, "C"),
@@ -77,6 +78,8 @@ fn merge(m: Merge) -> &'static str {
         Merge::Replace => "replace",
         Merge::Concat => "concat",
         Merge::ConcatDedup => "concat+dedup",
+        Merge::Nearest => "nearest",
+        Merge::NearestDedup => "nearest+dedup",
         Merge::Never => "—",
     }
 }

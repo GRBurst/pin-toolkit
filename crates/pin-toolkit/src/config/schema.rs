@@ -119,6 +119,7 @@ fn metadata(k: &Key) -> Map<String, Value> {
     m.insert("x-pin-flags".into(), json!(k.flags));
     let layers = [
         (Layers::GLOBAL, "global"),
+        (Layers::GROUP, "group"),
         (Layers::REPO, "repo"),
         (Layers::ENV, "env"),
         (Layers::CLI, "cli"),
@@ -140,6 +141,8 @@ fn metadata(k: &Key) -> Map<String, Value> {
         Merge::Replace => "replace",
         Merge::Concat => "concat",
         Merge::ConcatDedup => "concat-dedup",
+        Merge::Nearest => "nearest",
+        Merge::NearestDedup => "nearest-dedup",
         Merge::Never => "never",
     };
     m.insert("x-pin-merge".into(), merge.into());
@@ -418,6 +421,7 @@ mod tests {
                     assert_eq!(s["x-pin-flags"], json!(k.flags), "{at}");
                     let layers = [
                         (Layers::GLOBAL, "global"),
+                        (Layers::GROUP, "group"),
                         (Layers::REPO, "repo"),
                         (Layers::ENV, "env"),
                         (Layers::CLI, "cli"),
@@ -442,6 +446,8 @@ mod tests {
                         Merge::Replace => "replace",
                         Merge::Concat => "concat",
                         Merge::ConcatDedup => "concat-dedup",
+                        Merge::Nearest => "nearest",
+                        Merge::NearestDedup => "nearest-dedup",
                         Merge::Never => "never",
                     };
                     assert_eq!(s["x-pin-merge"], merge, "{at}");

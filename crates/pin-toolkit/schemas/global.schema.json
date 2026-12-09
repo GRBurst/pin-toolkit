@@ -42,6 +42,7 @@
           ],
           "x-pin-layers": [
             "global",
+            "group",
             "repo",
             "env",
             "cli"
@@ -60,6 +61,7 @@
           ],
           "x-pin-layers": [
             "global",
+            "group",
             "repo",
             "env",
             "cli"
@@ -74,6 +76,7 @@
             "x-pin-flags": [],
             "x-pin-layers": [
               "global",
+              "group",
               "repo"
             ],
             "x-pin-merge": "replace"
@@ -87,6 +90,7 @@
           "x-pin-flags": [],
           "x-pin-layers": [
             "global",
+            "group",
             "repo"
           ],
           "x-pin-merge": "last"
@@ -676,6 +680,7 @@
           ],
           "x-pin-layers": [
             "global",
+            "group",
             "repo",
             "env",
             "cli"
@@ -778,6 +783,7 @@
       ],
       "x-pin-layers": [
         "global",
+        "group",
         "repo",
         "env",
         "cli"
@@ -819,6 +825,7 @@
       ],
       "x-pin-layers": [
         "global",
+        "group",
         "repo",
         "env",
         "cli"
@@ -851,6 +858,7 @@
       "x-pin-flags": [],
       "x-pin-layers": [
         "global",
+        "group",
         "env"
       ],
       "x-pin-merge": "last"
@@ -869,10 +877,11 @@
       ],
       "x-pin-layers": [
         "global",
+        "group",
         "env",
         "cli"
       ],
-      "x-pin-merge": "concat"
+      "x-pin-merge": "nearest"
     },
     "verbosity": {
       "$ref": "#/$defs/Verbosity",
@@ -905,6 +914,7 @@
       "x-pin-flags": [],
       "x-pin-layers": [
         "global",
+        "group",
         "repo"
       ],
       "x-pin-merge": "never"

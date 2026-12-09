@@ -95,6 +95,9 @@ impl Layers {
     pub const REPO: Self = Self(2);
     pub const ENV: Self = Self(4);
     pub const CLI: Self = Self(8);
+    /// A group `.pin-toolkit.toml` in a trusted folder above a repository
+    /// (P §6.1).
+    pub const GROUP: Self = Self(16);
 
     /// Both sets.
     pub const fn or(self, o: Self) -> Self {
@@ -130,6 +133,11 @@ pub enum Merge {
     Concat,
     /// Lists concatenate, duplicates dropped.
     ConcatDedup,
+    /// The nearest file layer that sets the list replaces it (`[]`
+    /// clears); env and command line add (P §6.2).
+    Nearest,
+    /// As `Nearest`; env and command line add without duplicates.
+    NearestDedup,
     /// Not merged (one source only).
     Never,
 }
@@ -360,7 +368,10 @@ impl Key {
 }
 
 const G: Layers = Layers::GLOBAL;
-const R: Layers = Layers::REPO;
+/// A `.pin-toolkit.toml`: repository and group files (P §11.6, D514).
+const R: Layers = Layers::REPO.or(Layers::GROUP);
+/// A group file only: the trust keys a repository file may not set.
+const F: Layers = Layers::GROUP;
 const E: Layers = Layers::ENV;
 const C: Layers = Layers::CLI;
 const GEC: Layers = G.or(E).or(C);
@@ -614,18 +625,18 @@ pub static KEYS: &[Key] = &[
         name::TRUSTED_REGISTRIES,
         Kind::Strings,
         Dflt::Empty,
-        GEC,
+        GEC.or(F),
         "Registry prefixes host[:port][/path] that are ours: they may receive text from followed files and count as own",
     )
     .env("PIN_TOOLKIT_TRUSTED_REGISTRIES")
     .flags(&["--trusted-registry"])
     .class(Class::Trust)
-    .merge(Merge::Concat),
+    .merge(Merge::Nearest),
     Key::new(
         name::TRUST_GITLAB_REGISTRY,
         Kind::Bool,
         Dflt::Bool(false),
-        GE,
+        GE.or(F),
         "Trust the whole container registry of a self-managed GitLab host (never gitlab.com)",
     )
     .env("PIN_TOOLKIT_TRUST_GITLAB_REGISTRY")
@@ -942,7 +953,7 @@ pub static KEYS: &[Key] = &[
         R,
         "Files this plugin skips",
     )
-    .merge(Merge::Concat),
+    .merge(Merge::Nearest),
     Key::new(
         name::GITLAB_CI_GITLAB_HOSTS,
         Kind::Hosts,
@@ -960,7 +971,7 @@ pub static KEYS: &[Key] = &[
         "Image-valued keys to pin too",
     )
     .flags(&["--image-path"])
-    .merge(Merge::ConcatDedup),
+    .merge(Merge::NearestDedup),
     // D349: the highest layer of this key and `strict-resolution` decides;
     // on the same layer this one.
     Key::new(
@@ -1272,8 +1283,37 @@ mod tests {
         "version",
     ];
 
-    /// Resolve anyway (P §8.10, D410, D411): ten rows, A–E, repository layer
-    /// only, no env, not sensitive; each row's `-match` follows its key.
+    /// D514 (P §11.6): every repository key is a group key, and so are the
+    /// two trust keys a group file may set.
+    #[test]
+    fn group_iff_repo_or_trust() {
+        non_vacuous();
+        let trust = [name::TRUSTED_REGISTRIES, name::TRUST_GITLAB_REGISTRY];
+        for k in KEYS {
+            let want = k.layers.has(Layers::REPO) || trust.contains(&k.name);
+            assert_eq!(k.layers.has(Layers::GROUP), want, "{}", k.name);
+        }
+    }
+
+    /// D515 (P §6.2): exactly these lists take the nearest file layer.
+    #[test]
+    fn nearest_rows() {
+        let got: Vec<(&str, Merge)> = KEYS
+            .iter()
+            .filter(|k| matches!(k.merge, Merge::Nearest | Merge::NearestDedup))
+            .map(|k| (k.name, k.merge))
+            .collect();
+        let want = [
+            (name::TRUSTED_REGISTRIES, Merge::Nearest),
+            (name::PLUGINS_IGNORE, Merge::Nearest),
+            (name::GITLAB_CI_IMAGE_PATHS, Merge::NearestDedup),
+        ];
+        assert_eq!(got, want);
+    }
+
+    /// Resolve anyway (P §8.10, D410, D411): ten rows, A–E, repository and
+    /// group files only (M-G, P §11.6), no env, not sensitive; each row's
+    /// `-match` follows its key.
     #[test]
     fn resolve_anyway_keys_registered() {
         let names = [
@@ -1299,7 +1339,7 @@ mod tests {
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
         for n in names {
             let k = get(n).unwrap();
-            assert_eq!(k.layers, Layers::REPO, "{n}");
+            assert_eq!(k.layers, Layers::REPO.or(Layers::GROUP), "{n}");
             assert_eq!((k.env, k.class), (None, Class::None), "{n}");
         }
     }
