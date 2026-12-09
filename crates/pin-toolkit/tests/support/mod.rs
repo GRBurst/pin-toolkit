@@ -678,6 +678,30 @@ pub async fn run_stub(
     served: &'static [Served],
     argv: &[&str],
 ) -> Run {
+    run_stub_with(name, files, repos, served, argv, &StubOpts::default()).await
+}
+
+/// What [`run_stub_with`] adds to a [`run_stub`] run (V1e1a.T34–T36).
+#[derive(Default)]
+pub struct StubOpts<'a> {
+    /// The global config file's text (`$XDG_CONFIG_HOME/pin-toolkit/config.toml`).
+    pub global: Option<&'a str>,
+    /// Env vars beside HOME and the XDG dirs.
+    pub vars: &'a [(&'a str, &'a str)],
+    /// More GitLab hosts, each under `/gl/{host}` of the stub (404 there),
+    /// so a request to one is logged instead of reaching the network.
+    pub gitlab: &'a [&'a str],
+}
+
+/// [`run_stub`] with `opts`.
+pub async fn run_stub_with(
+    name: &str,
+    files: &[(&str, &str)],
+    repos: &[&str],
+    served: &'static [Served],
+    argv: &[&str],
+    opts: &StubOpts<'_>,
+) -> Run {
     let root = Scratch(group(&format!("stub-{name}")));
     let home = Scratch(group(&format!("stub-home-{name}")));
     for (rel, text) in files {
@@ -686,13 +710,17 @@ pub async fn run_stub(
     for r in repos {
         std::fs::create_dir_all(root.join(r).join(".git")).unwrap();
     }
+    if let Some(text) = opts.global {
+        write(&home, "config/pin-toolkit/config.toml", text);
+    }
     let h = home.to_str().unwrap();
     let (config, state) = (format!("{h}/config"), format!("{h}/state"));
-    let vars = [
+    let mut vars = vec![
         ("HOME", h),
         ("XDG_CONFIG_HOME", config.as_str()),
         ("XDG_STATE_HOME", state.as_str()),
     ];
+    vars.extend_from_slice(opts.vars);
     let server = MockServer::start().await;
     Mock::given(wiremock::matchers::any())
         .respond_with(StubGitlab(served))
@@ -701,6 +729,7 @@ pub async fn run_stub(
     let uri = server.uri();
     let tune = {
         let uri = uri.clone();
+        let extra: Vec<String> = opts.gitlab.iter().map(|h| h.to_string()).collect();
         move |env: &mut ResolverEnv| {
             for host in STUB_HOSTS {
                 let base = format!("{uri}/h/{host}");
@@ -710,6 +739,10 @@ pub async fn run_stub(
             let gitlab = format!("{uri}/gitlab");
             for host in STUB_GITLAB {
                 let base = gitlab.clone();
+                env.base_urls.gitlab.insert(host.to_string(), base);
+            }
+            for host in extra {
+                let base = format!("{uri}/gl/{host}");
                 env.base_urls.gitlab.insert(host.to_string(), base);
             }
         }

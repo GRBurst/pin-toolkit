@@ -1,0 +1,7 @@
+include:
+  - project: teama/ci-lib
+    file: broken.yml
+variables:
+  L: "1.0"
+lint:
+  image: registry.example.com/lint:$L
