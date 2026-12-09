@@ -148,6 +148,8 @@ pub(crate) struct FakeModel {
     pub followed_seen: Mutex<Vec<usize>>,
     /// Every `externals` scope, in call order (`None`: `Scope::Run`).
     pub scopes: Mutex<Vec<Option<Vec<FileId>>>>,
+    /// `external_ok` calls.
+    pub checked: AtomicUsize,
 }
 
 impl FakeModel {
@@ -357,6 +359,7 @@ impl Plugin for FakeModel {
     /// A followed text holding `!bad` is not usable; one holding `!mib<n>`
     /// holds `n` MiB of paths (D567: `too large` past what is left).
     fn external_ok(&self, text: &str, paths: &mut usize) -> Result<(), String> {
+        self.checked.fetch_add(1, Ordering::SeqCst);
         let mib = (text.split_once("!mib"))
             .and_then(|(_, n)| n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
         match (text.contains("!bad"), mib.map(|n: usize| n << 20)) {

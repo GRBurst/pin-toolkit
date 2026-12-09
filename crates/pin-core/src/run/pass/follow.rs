@@ -3,7 +3,6 @@
 //! pass's files as [`Followed`] files.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use tokio::sync::Semaphore;
 
@@ -52,8 +51,9 @@ pub(super) async fn phase<'a, P: Plugin>(
     // first (once a followed text is checked), then by each followed file in
     // want order.
     let mut paths = None;
-    // The source each followed file was read through (D477).
-    let mut via = BTreeMap::new();
+    // The source each followed file was read through (D477), and the
+    // `external_ok` outcome per address read (D478, D572).
+    let (mut via, mut charged) = (BTreeMap::new(), BTreeMap::new());
     if !env.follow {
         return f;
     }
@@ -131,31 +131,38 @@ pub(super) async fn phase<'a, P: Plugin>(
             let reads = join_all(reads.collect()).await;
             for ((w, stage, a, v, used), r) in batch.into_iter().zip(reads) {
                 let e = &w.alternatives[stage];
-                // D572: an address already decided under another label (one
-                // file, several spellings) is checked and charged once.
-                let known = f.external(e).is_some();
-                let usable = |t: Arc<str>| {
-                    if known {
-                        return Ok(t);
-                    }
-                    let left = paths.get_or_insert_with(|| run_paths_left(files));
-                    p.external_ok(&t, left)
-                        .map(|()| t)
-                        .map_err(NotRead::Unreadable)
-                };
-                match r.and_then(usable) {
+                match r {
+                    // D572: read under another label: walked once.
+                    Ok(_) if f.external(e).is_some() => {}
                     // D476: the written key, read as the address read.
-                    Ok(t) if f.external(e).is_none() => {
+                    Ok(t) => {
+                        // D572, D478: one check and one charge per address
+                        // read, whatever key or route reads it; its outcome,
+                        // `Ok` or refused, holds for every later key.
+                        let checked = charged.entry(file_key(&a)).or_insert_with(|| {
+                            let left = paths.get_or_insert_with(|| run_paths_left(files));
+                            p.external_ok(&t, left)
+                        });
+                        let text = checked.clone().map(|()| t).map_err(|why| {
+                            let text = format!("could not be read ({why})");
+                            ctx.warn_follow_once(&w.label, &text);
+                            text
+                        });
                         let read_as = if v == Via::Url {
                             a.external()
                         } else {
                             e.clone()
                         };
-                        let id = f.insert_as(e.clone(), read_as, &w.label, Ok(t));
-                        via.insert(id, v);
-                        next.push(id)
+                        let (before, walk) = (f.count(), text.is_ok());
+                        let id = f.insert_as(e.clone(), read_as, &w.label, text);
+                        // A file shared with an earlier key is walked once.
+                        if f.count() > before {
+                            via.insert(id, v);
+                            if walk {
+                                next.push(id);
+                            }
+                        }
                     }
-                    Ok(_) => {} // read under another label: walked once
                     // D459: a 404 tries the next alternative, nothing else does.
                     Err(NotRead::Unreadable(t))
                         if t.starts_with("HTTP 404") && stage + 1 < w.alternatives.len() =>
@@ -1442,6 +1449,229 @@ mod tests {
         assert_eq!(rec(&f, &ext("y.yml")), None);
         let warned = vec![format!("include {} {why}", label("x.yml"))];
         assert_eq!(notes_warnings(&diag), (vec![], warned));
+    }
+
+    // D478 (VD45, D504–D506, D567, D572): bounds over both routes.
+
+    /// `file` of `project` on `HOST`.
+    fn of(project: &str, file: &str) -> External {
+        External::Project {
+            host: HOST.into(),
+            project: project.into(),
+            git_ref: None,
+            file: file.into(),
+        }
+    }
+
+    /// `env` plus the repository entry `key` = `source`.
+    fn with_entry(mut env: ProjectEnv, key: &str, source: crate::follow::Source) -> ProjectEnv {
+        use crate::follow::{Slot, SourceEntry};
+        let path = crate::policy::ProjectPath::parse(key).expect("path");
+        let (key, layer) = (key.into(), "repository");
+        let entry = SourceEntry { key, layer, source };
+        env.sources.insert(Slot::Repo, &path, entry);
+        env
+    }
+
+    /// `https://<host>/<project>`.
+    fn gitlab(host: &str, project: &str) -> crate::follow::Source {
+        let project = crate::policy::ProjectPath::parse(project).expect("path");
+        let host = host.into();
+        crate::follow::Source::GitLab { host, project }
+    }
+
+    /// `url_env()` plus the repository entry `teama/lib` =
+    /// `https://mirror.example/m/lib`.
+    fn lib_env() -> ProjectEnv {
+        with_entry(url_env(), "teama/lib", gitlab(MIRROR, "m/lib"))
+    }
+
+    /// A run-file want of `file` of `project` on `HOST`, at offset `n`.
+    fn want_in(project: &str, file: &str, n: usize) -> Want {
+        want_of(
+            &format!("project:{project}:{file}"),
+            vec![of(project, file)],
+            n,
+        )
+    }
+
+    /// D478: one slot set for both routes: 100 URL wants and 100 API
+    /// wants make 150 requests and one limit warning.
+    #[tokio::test]
+    async fn phase_slots_shared_across_routes() {
+        let (include, url) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("u: 1\n")).await);
+        let diag = Arc::default();
+        let api = (0..100).map(|i| want_in("c/d", &format!("f{i:03}.yml"), 100 + i));
+        let wants = many(100).into_iter().chain(api).collect();
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &url_env(), &files).await;
+        assert_eq!(paths(&url).await.len(), 100);
+        assert_eq!(paths(&include).await.len(), 50);
+        assert_eq!(f.count(), 150);
+        let limit = vec![limit_summary(50, "project:c/d:f050.yml")];
+        assert_eq!(notes_warnings(&diag), (vec![], limit));
+    }
+
+    /// D478, D572: two written keys of one URL address (`teama/lib`,
+    /// `TeamA/Lib`) make one request and one `FileId`, and charge the path
+    /// budget once: a third file still fits.
+    #[cfg(feature = "yaml")]
+    #[tokio::test]
+    async fn phase_url_memo_by_effective_address() {
+        let (include, url) = (
+            serve(|_| ok("i: 1\n")).await,
+            serve(|_| ok("!mib100\n")).await,
+        );
+        let diag = Arc::default();
+        let wants = vec![
+            want_in("teama/lib", "x.yml", 0),
+            want_in("TeamA/Lib", "x.yml", 1),
+            want("g.yml", 2),
+        ];
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &lib_env(), &files).await;
+        let mut asked = paths(&url).await;
+        asked.sort();
+        let one = [files_api("m%2Flib", "g.yml"), files_api("m%2Flib", "x.yml")];
+        assert_eq!(asked, one);
+        assert!(paths(&include).await.is_empty());
+        let id = |e: External| f.external(&e).map(|o| o.id);
+        assert!(id(of("teama/lib", "x.yml")).is_some());
+        assert_eq!(id(of("teama/lib", "x.yml")), id(of("TeamA/Lib", "x.yml")));
+        assert_eq!(f.count(), 2);
+        assert_eq!(fake.checked.load(Ordering::SeqCst), 2);
+        let read = Some(Ok("!mib100\n".to_string()));
+        assert_eq!(rec(&f, &ext("g.yml")), read, "the budget charged once");
+        assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+    }
+
+    /// D478 (rev. 2 L3): a URL file `external_ok` refuses, under two
+    /// written keys: one request, one check, one followed file.
+    #[tokio::test]
+    async fn phase_url_refused_charged_once() {
+        let (include, url) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("!bad\n")).await);
+        let diag = Arc::default();
+        let wants = vec![
+            want_in("teama/lib", "x.yml", 0),
+            want_in("TeamA/Lib", "x.yml", 1),
+        ];
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &lib_env(), &files).await;
+        assert_eq!(paths(&url).await, [files_api("m%2Flib", "x.yml")]);
+        assert!(paths(&include).await.is_empty());
+        assert_eq!(fake.checked.load(Ordering::SeqCst), 1);
+        assert_eq!(f.count(), 1);
+        let why = "could not be read (fake: the file does not parse)";
+        assert_eq!(rec(&f, &of("teama/lib", "x.yml")), Some(Err(why.into())));
+        assert_eq!(rec(&f, &of("TeamA/Lib", "x.yml")), Some(Err(why.into())));
+        let warned = vec![
+            format!("include project:teama/lib:x.yml {why}"),
+            format!("include project:TeamA/Lib:x.yml {why}"),
+        ];
+        assert_eq!(notes_warnings(&diag), (vec![], warned));
+    }
+
+    /// D572, D478: two spellings of one API address (`host_key`) share the
+    /// first check's outcome: a refused text never reaches the model under
+    /// the second spelling, and is checked once.
+    #[tokio::test]
+    async fn phase_api_refused_spellings_stay_refused() {
+        let (server, diag) = (serve(|_| ok("!bad\n")).await, Arc::default());
+        let loud = External::Project {
+            host: "GitLab.Example.com:443".into(),
+            project: "a/b".into(),
+            git_ref: None,
+            file: "x.yml".into(),
+        };
+        let wants = vec![
+            want("x.yml", 0),
+            want_of("project:loud", vec![loud.clone()], 1),
+        ];
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let (ctx, files) = (ctx(&server, &diag), files());
+        let f = run(&fake, &ctx, &env(), &files).await;
+        assert_eq!(requested(&server).await, ["x.yml"]);
+        assert_eq!(fake.checked.load(Ordering::SeqCst), 1);
+        let why = "could not be read (fake: the file does not parse)";
+        assert_eq!(rec(&f, &ext("x.yml")), Some(Err(why.into())));
+        assert_eq!(rec(&f, &loud), Some(Err(why.into())));
+    }
+
+    /// D504, D478: the order the plugin lists its wants in changes no
+    /// record, note or warning.
+    #[tokio::test]
+    async fn phase_sources_order_independent() {
+        let (include, url) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("u: 1\n")).await);
+        let local = crate::follow::Source::Local {
+            path: "../c-d".into(),
+        };
+        let mut env = with_entry(lib_env(), "c/d", local);
+        env.gitlab_hosts.push(EVIL.into());
+        let env = with_entry(env, "e/f", gitlab(EVIL, "e/f"));
+        let refused = External::Refused(Refusal::NotFollowed);
+        let wants = vec![
+            want("x.yml", 0),
+            want_in("c/d", "y.yml", 1),
+            want_in("e/f", "z.yml", 2),
+            want_in("k/l", "w.yml", 3),
+            want_in("TeamA/Lib", "x.yml", 4),
+            want_in("teama/lib", "x.yml", 4),
+            want_of("remote:r", vec![refused], 5),
+            want_in("c/d", "v.yml", 6),
+        ];
+        let mut seen = Vec::new();
+        for order in 0..3 {
+            let mut wants = wants.clone();
+            match order {
+                1 => wants.reverse(),
+                2 => wants.rotate_left(3),
+                _ => {}
+            }
+            let diag = Arc::default();
+            let fake = FakeModel::new(vec![]).wants(wants);
+            let (ctx, files) = (ctx2(&include, &url, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            seen.push((records(&f), notes_warnings(&diag)));
+        }
+        let (_, (notes, _)) = &seen[0];
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(seen[1], seen[0]);
+        assert_eq!(seen[2], seen[0]);
+    }
+
+    /// D478: 10 000 entries and 150 wants over 15 of them: one note per
+    /// entry touched, within the phase's step bound.
+    #[tokio::test]
+    async fn phase_sources_notes_bounded() {
+        let (include, url) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("u: 1\n")).await);
+        let diag = Arc::default();
+        let mut env = ProjectEnv {
+            api_sources: false,
+            api_includes: false,
+            ..url_env()
+        };
+        for i in 0..10_000 {
+            let key = format!("k/p{i:05}");
+            env = with_entry(env, &key, gitlab(MIRROR, &key));
+        }
+        let project = |i: usize| format!("k/p{:05}", i % 15 * 7);
+        let wants = (0..150).map(|i| want_in(&project(i), &format!("f{i:03}.yml"), i));
+        let fake = FakeModel::new(vec![]).wants(wants.collect());
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        steps::budget(150);
+        let f = run(&fake, &ctx, &env, &files).await;
+        steps::budget(usize::MAX);
+        assert!(paths(&url).await.is_empty());
+        assert!(paths(&include).await.is_empty());
+        assert_eq!(f.count(), 150);
+        let touched = (0..15).map(project);
+        let not_used =
+            |k| format!("sources entry {k} (repository config) is not used (api-sources = false)");
+        let notes: Vec<_> = touched.map(not_used).collect();
+        assert_eq!(notes_warnings(&diag), (notes, vec![]));
     }
 
     /// D505: 200 distinct warnings: the first 50 and one summary.
