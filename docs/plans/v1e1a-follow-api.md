@@ -67,6 +67,8 @@ Acceptance:
 - [x] V1e1a.T11: `Followed` overlay (D446, D468, D508; moved into Lane 0 by review M2, so lanes P and G test over real followed files). Real `Followed`: `insert(e, label, Result<Arc<str>, String>) -> FileId` (an existing key returns its id; new ids `EXTERNAL_BASE + n` in insertion order; `rel` = `display` = label; `in_run = false`; `external = Some(e)`), `external(e)`, `file(id)` for external ids, `count()`, `followed_ids()` (insertion order; trait method `ProjectFiles::followed_ids` with default `vec![]`); run files, `get`, `glob` and `first_read` = the base's. RED (`files.rs` tests): `followed_contract` (`test_support::files_contract` over a `Followed`), `followed_ids_disjoint_from_reads`, `followed_files_not_run_files`, `followed_first_read_is_base`, `followed_ids_in_insertion_order`. Stub: T1c's. Size ≈ 45.
   files: crates/pin-core/src/files.rs · verify: TC followed_ && GATE && OPT0 · check: `grep -q 'fn followed_contract' crates/pin-core/src/files.rs && grep -q 'fn followed_ids' crates/pin-core/src/files.rs` · depends: T1c
 
+**Main (Lane 0 finding b):** `entry_uses_not_gated` (pin-gitlab-ci `src/pipeline/mod.rs` ~l.1422, asserts "is not followed in this version") joins T15's §Invariants list; Lane P may edit that one test line in `pipeline/mod.rs` (no other change to that file).
+
 **Fork A** (orchestrator): open lanes K, F, P, G from `v1e1` after T11. Join A order: K, F, P, G.
 
 ### Lane K — settings and toolkit (`.worktrees/v1e1-k`; ∥ F, P, G; T2–T7c; legs K1 T2–T5, K2 T6–T7c)
