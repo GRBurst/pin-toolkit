@@ -102,8 +102,12 @@ impl Sources {
 
     /// The entry for a want of `project`; `in_followed_file` sees only the
     /// trusted slot (row 73).
-    pub fn entry(&self, _project: &str, _in_followed_file: bool) -> Option<&SourceEntry> {
-        None
+    pub fn entry(&self, project: &str, in_followed_file: bool) -> Option<&SourceEntry> {
+        let key = ProjectPath::parse(project)?.as_str().to_ascii_lowercase();
+        let (repo, trusted) = self.0.get(&key)?;
+        repo.as_ref()
+            .filter(|_| !in_followed_file)
+            .or(trusted.as_ref())
     }
 
     /// The hosts of the URL entries in both slots (the gate's hosts, D481).
@@ -555,6 +559,85 @@ mod tests {
         s.insert(Slot::Trusted, &path("e/f"), src("e/f", "global", local));
         assert!(!s.is_empty());
         assert!(s.url_hosts().is_empty());
+    }
+
+    /// Both slots of `a/b` (the given ones), keyed as written `A/b`.
+    fn sources_of(repo: Option<&SourceEntry>, trusted: Option<&SourceEntry>) -> Sources {
+        let mut s = Sources::default();
+        for (slot, e) in [(Slot::Repo, repo), (Slot::Trusted, trusted)] {
+            if let Some(e) = e {
+                s.insert(slot, &path("A/b"), e.clone());
+            }
+        }
+        s
+    }
+
+    fn repo_entry() -> SourceEntry {
+        src("A/b", "repository", url("repo.example", "r/b"))
+    }
+
+    fn trusted_entry() -> SourceEntry {
+        src("a/B", "global", url("trusted.example", "t/b"))
+    }
+
+    /// Row 73 (VD59): the repository slot serves only the run's own files.
+    #[test]
+    fn sources_entry_repo_only_for_run_wants() {
+        let s = sources_of(Some(&repo_entry()), None);
+        assert_eq!(s.entry("a/b", false), Some(&repo_entry()));
+        assert_eq!(s.entry("a/b", true), None);
+    }
+
+    /// D472, VD75: GitLab compares paths case-insensitively.
+    #[test]
+    fn sources_entry_case_insensitive() {
+        let s = sources_of(None, Some(&trusted_entry()));
+        for spelling in ["a/b", "A/B", "A/b"] {
+            for followed in [false, true] {
+                assert_eq!(s.entry(spelling, followed), Some(&trusted_entry()));
+            }
+        }
+        assert_eq!(s.entry("a/bb", false), None);
+    }
+
+    /// D472: a followed want falls back to the trusted slot under a
+    /// repository entry; a run want takes the repository's.
+    #[test]
+    fn sources_entry_trusted_under_repo() {
+        let s = sources_of(Some(&repo_entry()), Some(&trusted_entry()));
+        assert_eq!(s.entry("A/B", false), Some(&repo_entry()));
+        assert_eq!(s.entry("A/B", true), Some(&trusted_entry()));
+    }
+
+    /// VD75: the want's project is parsed first; what does not parse has no
+    /// entry (and `admit` refuses it later).
+    #[test]
+    fn sources_entry_unparseable_project_none() {
+        let s = sources_of(Some(&repo_entry()), Some(&trusted_entry()));
+        assert_eq!(s.entry("a/b", false), Some(&repo_entry()));
+        for p in ["a/b/", "/a/b", "a//b", "a/./b", "a/%62", "a", "", "a/b "] {
+            for followed in [false, true] {
+                assert_eq!(s.entry(p, followed), None, "{p:?}");
+            }
+        }
+    }
+
+    /// Row 73 (S1) over every slot subset, both flags and three spellings.
+    #[test]
+    fn sources_entry_never_repo_for_followed() {
+        let (r, t) = (repo_entry(), trusted_entry());
+        for repo in [None, Some(&r)] {
+            for trusted in [None, Some(&t)] {
+                let s = sources_of(repo, trusted);
+                for spelling in ["a/b", "A/B", "a/B"] {
+                    let run = s.entry(spelling, false);
+                    let followed = s.entry(spelling, true);
+                    assert_eq!(run, repo.or(trusted), "{repo:?} {trusted:?} {spelling}");
+                    assert_eq!(followed, trusted, "{repo:?} {trusted:?} {spelling}");
+                    assert!(followed.is_none_or(|e| e.layer != "repository"));
+                }
+            }
+        }
     }
 
     /// §F.6 (D475): the entry's key and layer, never the URL.
