@@ -18,6 +18,8 @@ each keeps "a default run reads no external file" (V §15.1: true until V1e-2).
 | V1e-1b | `v1e1b` (from `v1e1` after merge) | `[plugins.gitlab-ci.sources]` (URL entries; S27's repository-layer local-path config error; a global or group local path ignored with a `verbose` note until V1e-2), `api-sources` (switch row, gate, host test on the URL host), VD44, VD74, source order (1) then (4), URL host as file host, repository-layer URL only for wants without `in_followed_file` (VD59, row 73); PT-C22's `api-sources` switch | sources URLs, opt-in | D471–D485 |
 | V1e-1c | `v1e1c` (from `v1e1b` after merge) | resolve-anyway cases D and E (V §5.9; case D pins the followed definitions that 1a skips with row 45b's text; `Failed.as_seen` reserved for case E; `tail_check`'s `as_seen` fixed), E as one more outcome of the use's group, `<local>` reasons (L2), S59, S60, S61 (c); V1d-3 close-out residuals N3, spot N2, X1 | cases D, E built; D410's inert keys become live | D486–D500 |
 
+**[x] V1e-1a built** (T45 close-out: plan `docs/plans/v1e1a-follow-api.md`; main spec §14.1 "V1e-1a close-out"; V §15.1 row 11). V1e-1b and V1e-1c remain open.
+
 Why this order: the guard must merge with the first read of followed text (a part that reads and does
 not guard is not mergeable); sources URLs only add a source to a working read path; cases D and E pin
 uses whose definitions the read path supplies (D) or whose includes it reports unread (E).
