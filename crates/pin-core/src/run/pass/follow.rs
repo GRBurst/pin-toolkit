@@ -33,7 +33,11 @@ const MAX_WANTS_PER_FILE: usize = MAX_REQUESTS + 1;
 /// walks the run files, each later round only the files the previous one
 /// inserted (D506); a want's alternatives are tried in order (D459). Wants
 /// are decided and given request slots serially in `(pos, label)` order
-/// and read concurrently, so completion order changes nothing (D504).
+/// and read concurrently, so completion order changes nothing (D504). A
+/// want is decided once per scope (D575): the same address written in a
+/// run file and in a followed file is routed twice, as a repository
+/// `sources` entry applies to the first only (row 73); one request and one
+/// charge per address read stay (D478, D572).
 pub(super) async fn phase<'a, P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -72,13 +76,14 @@ pub(super) async fn phase<'a, P: Plugin>(
         for w in wants {
             let n = per_file.entry(w.pos.0).or_insert(0usize);
             *n += 1;
+            let key = (w.label.clone(), w.alternatives.clone(), w.in_followed_file);
             if w.in_followed_file && *n > MAX_WANTS_PER_FILE {
-                over.push((w.label, w.alternatives));
+                over.push(key);
                 continue;
             }
             #[cfg(test)]
             super::steps::tick();
-            if decided.insert((w.label.clone(), w.alternatives.clone())) {
+            if decided.insert(key) {
                 open.push(w);
             }
         }
@@ -121,7 +126,7 @@ pub(super) async fn phase<'a, P: Plugin>(
                         full = true;
                         at_limit(&mut f, &mut limited, &w, stage)
                     }
-                    Err(why) => not_read(ctx, &mut f, &w.label, e, why),
+                    Err(why) => not_read(ctx, &mut f, &w, e, why),
                 }
             }
             let reads = batch.iter().map(|(_, _, a, _, _)| async move {
@@ -132,8 +137,9 @@ pub(super) async fn phase<'a, P: Plugin>(
             for ((w, stage, a, v, used), r) in batch.into_iter().zip(reads) {
                 let e = &w.alternatives[stage];
                 match r {
-                    // D572: read under another label: walked once.
-                    Ok(_) if f.external(e).is_some() => {}
+                    // D572: read under another label in this scope
+                    // (D575): walked once.
+                    Ok(_) if f.external(e, w.in_followed_file).is_some() => {}
                     // D476: the written key, read as the address read.
                     Ok(t) => {
                         // D572, D478: one check and one charge per address
@@ -154,7 +160,8 @@ pub(super) async fn phase<'a, P: Plugin>(
                             e.clone()
                         };
                         let (before, walk) = (f.count(), text.is_ok());
-                        let id = f.insert_as(e.clone(), read_as, &w.label, text);
+                        let id =
+                            f.insert_as(e.clone(), w.in_followed_file, read_as, &w.label, text);
                         // A file shared with an earlier key is walked once.
                         if f.count() > before {
                             via.insert(id, v);
@@ -167,7 +174,8 @@ pub(super) async fn phase<'a, P: Plugin>(
                     Err(NotRead::Unreadable(t))
                         if t.starts_with("HTTP 404") && stage + 1 < w.alternatives.len() =>
                     {
-                        f.insert(e.clone(), &w.label, Err(format!("could not be read ({t})")));
+                        let why = Err(format!("could not be read ({t})"));
+                        f.insert(e.clone(), w.in_followed_file, &w.label, why);
                         open.push((w, stage + 1, false));
                     }
                     // D474 rev. 2 (row 91, PD71): a 3xx through an entry
@@ -179,7 +187,7 @@ pub(super) async fn phase<'a, P: Plugin>(
                         }
                         open.push((w, stage, true));
                     }
-                    Err(why) => not_read(ctx, &mut f, &w.label, e, why),
+                    Err(why) => not_read(ctx, &mut f, &w, e, why),
                 }
             }
         }
@@ -285,15 +293,16 @@ fn at_limit(f: &mut Followed<'_>, limited: &mut Limited, w: &Want, stage: usize)
     if let Some(e) = w.alternatives.get(stage) {
         if stage > 0 {
             let why = Err(format!("could not be read ({LIMIT})"));
-            f.insert(e.clone(), &w.label, why);
+            f.insert(e.clone(), w.in_followed_file, &w.label, why);
         }
         limited.note(&w.label);
     }
 }
 
-/// Records why `e` (of include `label`) is not read; a `follow` warning
-/// unless it is a note (D447).
-fn not_read(ctx: &Ctx, f: &mut Followed<'_>, label: &str, e: &External, why: NotRead) {
+/// Records why `e` (an alternative of `w`) is not read; a `follow`
+/// warning unless it is a note (D447).
+fn not_read(ctx: &Ctx, f: &mut Followed<'_>, w: &Want, e: &External, why: NotRead) {
+    let label = w.label.as_str();
     let (text, warn) = match why {
         NotRead::NotFollowed => return ctx.warn_follow_once(label, S40_TAIL),
         NotRead::Note(t) => (format!("{NOTE_PREFIX}{t})"), false),
@@ -302,7 +311,7 @@ fn not_read(ctx: &Ctx, f: &mut Followed<'_>, label: &str, e: &External, why: Not
     if warn {
         ctx.warn_follow_once(label, &text);
     }
-    f.insert(e.clone(), label, Err(text));
+    f.insert(e.clone(), w.in_followed_file, label, Err(text));
 }
 
 /// The text of a [`NotRead::Note`] record (`not_read`).
@@ -312,8 +321,9 @@ const NOTE_PREFIX: &str = "is not read (";
 /// phase did not read for a note reason (`is not read (…)`, no warning),
 /// unless a variable note (VD68) already carries `include <label> <text>`
 /// (D447: no duplicate). Nested includes are left out: their labels are
-/// text of a followed file that no request carried (VD62). The run-file
-/// wants are walked again only when a record is left.
+/// text of a followed file that no request carried (VD62), and their
+/// records are their own even under a run file's label (D575). The
+/// run-file wants are walked again only when a record is left.
 pub(super) fn unread_notes<P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -321,13 +331,13 @@ pub(super) fn unread_notes<P: Plugin>(
     f: &Followed<'_>,
     notes: &[VarNote],
 ) {
-    let left: Vec<(&str, &str)> = (0..f.count() as u32)
+    let left: Vec<(FileId, &str, &str)> = (0..f.count() as u32)
         .filter_map(|k| f.file(FileId(FileId::EXTERNAL_BASE + k)))
         .filter_map(|r| match &r.text {
-            Err(t) if t.starts_with(NOTE_PREFIX) => Some((r.display.as_str(), t.as_str())),
+            Err(t) if t.starts_with(NOTE_PREFIX) => Some((r.id, r.display.as_str(), t.as_str())),
             _ => None,
         })
-        .filter(|(l, t)| {
+        .filter(|(_, l, t)| {
             let carried = format!("include {l} {t}");
             !notes.iter().any(|n| n.reason.contains(&carried))
         })
@@ -335,12 +345,11 @@ pub(super) fn unread_notes<P: Plugin>(
     if left.is_empty() {
         return;
     }
-    let run: BTreeSet<String> = p
-        .externals(f, env, Scope::Run)
-        .into_iter()
-        .map(|w| w.label)
+    let run: BTreeSet<FileId> = (p.externals(f, env, Scope::Run).iter())
+        .flat_map(|w| &w.alternatives)
+        .filter_map(|e| f.external(e, false).map(|r| r.id))
         .collect();
-    for (label, text) in left.into_iter().filter(|(l, _)| run.contains(*l)) {
+    for (_, label, text) in left.into_iter().filter(|(id, _, _)| run.contains(id)) {
         ctx.note_follow_once(label, text);
     }
 }
@@ -441,9 +450,19 @@ mod tests {
         follow.map(|d| d.message).collect()
     }
 
-    /// The record of `e`: the text, or why it is not read.
+    /// The record of `e` written in a run file: the text, or why it is not
+    /// read.
     fn rec(f: &Followed<'_>, e: &External) -> Option<Result<String, String>> {
-        let file = f.external(e)?;
+        rec_in(f, e, false)
+    }
+
+    /// The record of `e` written in a followed file (D575).
+    fn nested_rec(f: &Followed<'_>, e: &External) -> Option<Result<String, String>> {
+        rec_in(f, e, true)
+    }
+
+    fn rec_in(f: &Followed<'_>, e: &External, nested: bool) -> Option<Result<String, String>> {
+        let file = f.external(e, nested)?;
         Some(
             file.text
                 .as_ref()
@@ -498,7 +517,7 @@ mod tests {
         let (ctx, files) = (ctx(&server, &diag), files());
         let f = run(&fake, &ctx, &env(), &files).await;
         assert_eq!(requested(&server).await, ["x.yml", "y.yml", "z.yml"]);
-        assert_eq!(rec(&f, &ext("z.yml")), Some(Ok("a: 1\n".into())));
+        assert_eq!(nested_rec(&f, &ext("z.yml")), Some(Ok("a: 1\n".into())));
         let id = |n| FileId(FileId::EXTERNAL_BASE + n);
         let scopes = fake.scopes.lock().unwrap().clone();
         let want = [
@@ -1072,7 +1091,9 @@ mod tests {
         assert_eq!(paths(&url).await, [files_api("m%2Flib", "x.yml")]);
         assert!(paths(&include).await.is_empty());
         assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("u: 1\n".into())));
-        let file = f.external(&ext("x.yml")).expect("by the written key");
+        let file = f
+            .external(&ext("x.yml"), false)
+            .expect("by the written key");
         assert_eq!(file.external, Some(at_url("x.yml")));
         assert_eq!(file.display, label("x.yml"));
         assert_eq!(notes_warnings(&diag), (vec![], vec![]));
@@ -1094,7 +1115,9 @@ mod tests {
         assert!(paths(&url).await.is_empty());
         assert_eq!(paths(&include).await, [files_api("a%2Fb", "x.yml")]);
         assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("i: 1\n".into())));
-        let file = f.external(&ext("x.yml")).expect("by the written key");
+        let file = f
+            .external(&ext("x.yml"), false)
+            .expect("by the written key");
         assert_eq!(file.external, Some(ext("x.yml")));
         let notes = vec![passed_over("api-sources = false")];
         assert_eq!(notes_warnings(&diag), (notes, vec![]));
@@ -1207,7 +1230,9 @@ mod tests {
         assert_eq!(paths(&include).await, [files_api("a%2Fb", "x.yml")]);
         assert!(paths(&target).await.is_empty(), "no redirect followed");
         assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("i: 1\n".into())));
-        let file = f.external(&ext("x.yml")).expect("by the written key");
+        let file = f
+            .external(&ext("x.yml"), false)
+            .expect("by the written key");
         assert_eq!(file.external, Some(ext("x.yml")));
         let notes = vec![passed_over("project moved")];
         assert_eq!(notes_warnings(&diag), (notes, vec![]));
@@ -1314,8 +1339,11 @@ mod tests {
         ];
         assert_eq!(asked, nested);
         assert!(paths(&include).await.is_empty());
-        assert_eq!(rec(&f, &at_url("y.yml")), Some(Ok("u: 1\n".into())));
-        assert_eq!(rec(&f, &shared(MIRROR, "s.yml")), Some(Ok("u: 1\n".into())));
+        assert_eq!(nested_rec(&f, &at_url("y.yml")), Some(Ok("u: 1\n".into())));
+        assert_eq!(
+            nested_rec(&f, &shared(MIRROR, "s.yml")),
+            Some(Ok("u: 1\n".into()))
+        );
         assert_eq!(notes_warnings(&diag), (vec![], vec![]));
     }
 
@@ -1357,7 +1385,10 @@ mod tests {
         ];
         assert_eq!(paths(&url).await, asked);
         assert!(paths(&include).await.is_empty());
-        assert_eq!(rec(&f, &shared(MIRROR, "s.yml")), Some(Ok("u: 1\n".into())));
+        assert_eq!(
+            nested_rec(&f, &shared(MIRROR, "s.yml")),
+            Some(Ok("u: 1\n".into()))
+        );
         assert_eq!(notes_warnings(&diag), (vec![], vec![]));
     }
 
@@ -1375,8 +1406,13 @@ mod tests {
         assert_eq!(paths(&evil).await, [files_api("teama%2Fshared", "s.yml")]);
         assert_eq!(paths(&url).await, [files_api("m%2Flib", "x.yml")]);
         assert!(paths(&include).await.is_empty());
-        assert_eq!(rec(&f, &shared(MIRROR, "s.yml")), Some(Ok("e: 1\n".into())));
-        let file = f.external(&shared(MIRROR, "s.yml")).expect("by the key");
+        assert_eq!(
+            nested_rec(&f, &shared(MIRROR, "s.yml")),
+            Some(Ok("e: 1\n".into()))
+        );
+        let file = f
+            .external(&shared(MIRROR, "s.yml"), true)
+            .expect("by the key");
         assert_eq!(file.external, Some(shared(EVIL, "s.yml")));
         assert_eq!(notes_warnings(&diag), (vec![], vec![]));
     }
@@ -1398,7 +1434,7 @@ mod tests {
         let asked = [files_api("m%2Flib", "x.yml"), files_api("m%2Flib", "y.yml")];
         assert_eq!(paths(&url).await, asked);
         assert!(paths(&include).await.is_empty());
-        assert_eq!(rec(&f, &at_url("y.yml")), Some(Ok("u: 1\n".into())));
+        assert_eq!(nested_rec(&f, &at_url("y.yml")), Some(Ok("u: 1\n".into())));
         assert_eq!(notes_warnings(&diag), (vec![], vec![]));
     }
 
@@ -1420,7 +1456,7 @@ mod tests {
         assert_eq!(paths(&url).await, asked);
         assert!(paths(&include).await.is_empty());
         let moved = "is not read (no local copy; project moved)";
-        assert_eq!(rec(&f, &at_url("y.yml")), Some(Err(moved.into())));
+        assert_eq!(nested_rec(&f, &at_url("y.yml")), Some(Err(moved.into())));
         assert_eq!(notes_warnings(&diag), (vec![], vec![]));
     }
 
@@ -1537,7 +1573,7 @@ mod tests {
         let one = [files_api("m%2Flib", "g.yml"), files_api("m%2Flib", "x.yml")];
         assert_eq!(asked, one);
         assert!(paths(&include).await.is_empty());
-        let id = |e: External| f.external(&e).map(|o| o.id);
+        let id = |e: External| f.external(&e, false).map(|o| o.id);
         assert!(id(of("teama/lib", "x.yml")).is_some());
         assert_eq!(id(of("teama/lib", "x.yml")), id(of("TeamA/Lib", "x.yml")));
         assert_eq!(f.count(), 2);
@@ -1723,7 +1759,7 @@ mod written {
         };
         let followed = || {
             let mut f = Followed::new(&files);
-            f.insert(e.clone(), "project:a/b:lib.yml", Ok(Arc::from(LIB)));
+            f.insert(e.clone(), false, "project:a/b:lib.yml", Ok(Arc::from(LIB)));
             f
         };
         let f = followed();

@@ -287,6 +287,21 @@ and targets.
   route order, the repo/trusted slot rule, `same_source`, credentials per host (D547), redirects, the gate's hosts, every
   new text (VD62, VD74), step 7 aliases. Output `$RD/security-review-1.md`; fixes `T19a…` (RED first, spot check each).
   files: — · verify: review file exists, verdict line · check: — · depends: T17
+- [x] V1e1b.T19a: Security M1 = checkpoint M2 (S1, VD59, row 73; D575). A repository entry served an address written in a
+  followed file when a run file wrote the same address: the phase decided (`decided`), memoised (D572, `f.external(e)`)
+  and recorded (`Followed.keys`) wants by the written address alone, and the model looked them up the same way. The
+  written key is now kept per scope (`in_followed_file`, i.e. whether the repository slot applies): `decided` and the
+  memo in `run/pass/follow.rs`, `Followed::insert`/`insert_as`/`ProjectFiles::external(e, in_followed_file)` in
+  `files.rs`, the model's `load_followed`/`unread_tail` (`merge.rs` passes `origin.is_some()`), `unread_notes` by the
+  run-file wants' records, `Overlay`'s step-7 aliases for run-file keys only. A nested want with a run file's address
+  gets its own route (file host, or a trusted-slot entry; S47 (a)); one request, one charge and one followed file per
+  address read stay (D478, D572). RED: `s1_run_file_url_entry_not_reused_by_followed_nested` (repository
+  `"teama/shared" = "https://gitlab.other.example/attacker/shared"`, the primary; the run file includes `teama/shared`
+  and `teama/ci-lib`, whose lib includes `teama/shared` again; `--api-sources --api-includes`: requests `attacker/shared`,
+  `teama/ci-lib`, `teama/shared`, before only the first two; the rows name `$RUN_TAG` and `$NESTED_TAG` defined in the
+  include; without the entry one `teama/shared` request). Unit: `keys_per_scope` (`files.rs`). Plant: `Followed`'s
+  scopes collapsed → the `$NESTED_TAG` row red (`is not defined in the CI files`).
+  files: crates/pin-core/src/{files.rs,run/pass/follow.rs,run/pass/post.rs,run/pass/fake.rs}, crates/pin-gitlab-ci/src/pipeline/{load.rs,merge.rs}, tests touching `Followed` · verify: `cargo test -p pin-toolkit --test sources_api` && TT keys_per_scope && OPT0 · check: `grep -q 'fn s1_run_file_url_entry_not_reused_by_followed_nested' crates/pin-toolkit/tests/sources_api.rs` · depends: T19
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2 first, then A3 ∥ A4): test-only lanes; the planted violation is each task's
 red; lane controls §G.3. Each lane owns one new test file and its fixtures, named per lane (rev. 2 L9):
@@ -539,6 +554,7 @@ file host without the plugin knowing about sources.
 | D483 | The model's unrecorded want reads row 82's text only when **both** `api-includes` and `api-sources` are off, else `LIMIT` | an unrecorded want was admitted by some route, so the limit is its reason (D513) | keep `!api_includes`: a URL-mapped include at the limit would claim `api-includes = false` |
 | D484 | Step 7 is unchanged: aliases stay on written keys (D560), so a pinned ref reads the URL's text at the old ref; the pinned commit comes from the include's host (core lookup), the text from the URL — accepted like D560's residual | a mirror that disagrees with its origin is the user's mapping; the moved-tag guard covers the pin across runs | resolving the pin through the URL host: changes a core lookup (not a switch, VD66) |
 | D485 | `config show` prints each effective entry `plugins.gitlab-ci.sources."<key>" = "<value>"  # <origin>`; notes, warnings, errors never print the value | VD74: "`config show` still shows the value" | hiding the value in `config show`: the user cannot see which mapping won |
+| D575 (T19a) | A written include address is a key **per scope** (`in_followed_file`: whether the repository slot applies): the follow phase decides, memoises (D572) and records a want per (address, scope), and the model looks an include up in its own scope (run file or followed file); a read still is one request, one path-budget charge and one followed file per address read (D478) | row 73, VD59, S1: a repository entry applies to the run files' wants only, so the same address written in a followed file may route elsewhere (its file host, a trusted-slot entry); keyed by the address alone, the run file's routing served the nested want (security review 1 M1, checkpoint M2) | the reviewer's scope `!in_followed_file && the repository slot has the key`: the model would need `Sources` for its lookup; a residual with a pinning test: the repository would redirect a trusted template's include, what S1 forbids |
 
 ### §D Behaviour (README "Behaviour changes (V1e-1b)")
 

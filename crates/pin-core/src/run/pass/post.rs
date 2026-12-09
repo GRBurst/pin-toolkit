@@ -268,8 +268,8 @@ fn rekeys(
         };
         for (n, o) in w.alternatives.into_iter().zip(old.alternatives) {
             if ref_only_changed(&n, &o)
-                && base.external(&n).is_none()
-                && base.external(&o).is_some()
+                && base.external(&n, w.in_followed_file).is_none()
+                && base.external(&o, w.in_followed_file).is_some()
             {
                 let (label, pos) = (old.label.clone(), old.pos);
                 out.push(Rekey {
@@ -1436,6 +1436,7 @@ mod tests {
         let off = format!("is not read ({})", crate::follow::NOT_READ_OFF);
         files.insert(
             project("acme/go", "v1.0", "t.yml"),
+            false,
             "acme/go:t.yml",
             Err(off),
         );
@@ -1481,7 +1482,7 @@ mod tests {
         let base_files = MemFiles::new().run("ci.yml", "");
         let mut base = crate::files::Followed::new(&base_files);
         for e in [&read, &known, &known_pinned] {
-            base.insert(e.clone(), "l", Ok(Arc::from("x: 1\n")));
+            base.insert(e.clone(), false, "l", Ok(Arc::from("x: 1\n")));
         }
         let before = vec![
             want(10, vec![read.clone()]),

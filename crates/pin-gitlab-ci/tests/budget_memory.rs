@@ -1435,7 +1435,7 @@ fn child_follow_cost() {
             git_ref: None,
             file: file.clone(),
         };
-        files.insert(e, &format!("teama/ci-lib:{file}"), Ok(text.into()));
+        files.insert(e, false, &format!("teama/ci-lib:{file}"), Ok(text.into()));
     }
     let sel = Selection::from(KindSet::defaults(&KINDS));
     let kept: Vec<_> = (0..2)

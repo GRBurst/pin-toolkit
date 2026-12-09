@@ -1133,7 +1133,12 @@ mod driver {
         let phase = async |_: &Semaphore| {
             let mut f = Followed::new(base);
             for w in fake_ref.externals(&f, &env, Scope::Run) {
-                f.insert(w.alternatives[0].clone(), &w.label, Ok(Arc::from("x: 1\n")));
+                f.insert(
+                    w.alternatives[0].clone(),
+                    false,
+                    &w.label,
+                    Ok(Arc::from("x: 1\n")),
+                );
             }
             f
         };

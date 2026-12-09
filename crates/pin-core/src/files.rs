@@ -46,8 +46,10 @@ pub trait ProjectFiles {
     fn glob(&self, pattern: &str) -> Globbed;
     /// The file with this id: a run file, or one an earlier `get` returned.
     fn file(&self, id: FileId) -> Option<&ProjectFile>;
-    /// The followed file read for `e` (D446); `None`: not followed.
-    fn external(&self, _e: &External) -> Option<&ProjectFile> {
+    /// The followed file read for `e` written in a run file
+    /// (`in_followed_file` false) or in a followed file (D446; D575: the two
+    /// scopes are routed apart, row 73); `None`: not followed.
+    fn external(&self, _e: &External, _in_followed_file: bool) -> Option<&ProjectFile> {
         None
     }
     /// The followed files' ids in insertion order (D508); empty for files
@@ -237,13 +239,17 @@ impl ProjectFiles for MemFiles {
 /// run files, `get`, `glob` and `first_read` are the base's; followed file
 /// `n` (in insertion order) has id `EXTERNAL_BASE + n` and is found by
 /// `file`, `external` and `followed_ids`. A followed file is a context
-/// file (`in_run = false`, D468, D509).
+/// file (`in_run = false`, D468, D509). A written key is kept per scope
+/// (D575): an address written in a run file and the same address written
+/// in a followed file are two keys, since a repository `sources` entry
+/// applies to the first only (row 73, VD59).
 pub struct Followed<'a> {
     base: &'a dyn ProjectFiles,
     /// In insertion order.
     files: Vec<ProjectFile>,
-    /// Each written key's index in `files`.
-    keys: BTreeMap<External, usize>,
+    /// Each written key's index in `files`, per scope: `keys[0]` for the
+    /// run files' keys, `keys[1]` for the followed files' (D575).
+    keys: [BTreeMap<External, usize>; 2],
     /// Each address read's index in `files` (D476, D478): one file per
     /// address, however many written keys route to it.
     read: BTreeMap<External, usize>,
@@ -255,37 +261,50 @@ impl<'a> Followed<'a> {
         Self {
             base,
             files: Vec::new(),
-            keys: BTreeMap::new(),
+            keys: Default::default(),
             read: BTreeMap::new(),
         }
     }
 
-    /// Records the read of `e` under `label` (`Err`: why it is not read);
-    /// its id. A key already inserted keeps its id and its first read.
-    /// Never shares a file of [`insert_as`](Self::insert_as): a record
-    /// without a read (a refusal, a note) is the key's own (1a's behaviour).
-    pub fn insert(&mut self, e: External, label: &str, text: Result<Arc<str>, String>) -> FileId {
-        if let Some(&k) = self.keys.get(&e) {
+    /// Records the read of `e`, written in a run file or a followed file
+    /// (`in_followed_file`, D575), under `label` (`Err`: why it is not
+    /// read); its id. A key already inserted in that scope keeps its id and
+    /// its first read. Never shares a file of [`insert_as`](Self::insert_as):
+    /// a record without a read (a refusal, a note) is the key's own (1a's
+    /// behaviour).
+    pub fn insert(
+        &mut self,
+        e: External,
+        in_followed_file: bool,
+        label: &str,
+        text: Result<Arc<str>, String>,
+    ) -> FileId {
+        let scope = usize::from(in_followed_file);
+        if let Some(&k) = self.keys[scope].get(&e) {
             return self.files[k].id;
         }
         let k = self.push(e.clone(), label, text);
-        self.keys.insert(e, k);
+        self.keys[scope].insert(e, k);
         self.files[k].id
     }
 
-    /// Records the read of written key `key` through address `read_as`
-    /// (D476): `key` is the model's lookup (and step 7's aliases), `read_as`
-    /// the file's `external`. A key already inserted keeps its id and its
+    /// Records the read of written key `key` (in the scope
+    /// `in_followed_file`, D575) through address `read_as` (D476): `key` is
+    /// the model's lookup (and step 7's aliases), `read_as` the file's
+    /// `external`. A key already inserted in that scope keeps its id and its
     /// first read; a new key whose `read_as` was read already shares that
-    /// file (D478: one model load, one path-budget charge per address).
+    /// file, whichever scope read it (D478: one model load, one path-budget
+    /// charge per address).
     pub fn insert_as(
         &mut self,
         key: External,
+        in_followed_file: bool,
         read_as: External,
         label: &str,
         text: Result<Arc<str>, String>,
     ) -> FileId {
-        if let Some(&k) = self.keys.get(&key) {
+        let scope = usize::from(in_followed_file);
+        if let Some(&k) = self.keys[scope].get(&key) {
             return self.files[k].id;
         }
         let k = match self.read.get(&read_as) {
@@ -293,7 +312,7 @@ impl<'a> Followed<'a> {
             None => self.push(read_as.clone(), label, text),
         };
         self.read.entry(read_as).or_insert(k);
-        self.keys.insert(key, k);
+        self.keys[scope].insert(key, k);
         self.files[k].id
     }
 
@@ -341,8 +360,9 @@ impl ProjectFiles for Followed<'_> {
         self.base.first_read()
     }
 
-    fn external(&self, e: &External) -> Option<&ProjectFile> {
-        self.keys.get(e).map(|&k| &self.files[k])
+    fn external(&self, e: &External, in_followed_file: bool) -> Option<&ProjectFile> {
+        let keys = &self.keys[usize::from(in_followed_file)];
+        keys.get(e).map(|&k| &self.files[k])
     }
 
     fn followed_ids(&self) -> Vec<FileId> {
@@ -448,9 +468,14 @@ impl ProjectFiles for Overlay<'_> {
 
     /// The base's followed files: step 7's model sees them (D468: an edit
     /// of an external id is ignored, as of every non-run id), an aliased
-    /// key under its old key (D560).
-    fn external(&self, e: &External) -> Option<&ProjectFile> {
-        self.base.external(self.aliases.get(e).unwrap_or(e))
+    /// run-file key under its old key (D560). The aliases are edits of run
+    /// files, so a key written in a followed file is never aliased (D575).
+    fn external(&self, e: &External, in_followed_file: bool) -> Option<&ProjectFile> {
+        let e = match in_followed_file {
+            true => e,
+            false => self.aliases.get(e).unwrap_or(e),
+        };
+        self.base.external(e, in_followed_file)
     }
 
     fn followed_ids(&self) -> Vec<FileId> {
@@ -776,8 +801,18 @@ mod tests {
                 }
             });
             let mut f = Followed::new(Box::leak(Box::new(base)));
-            f.insert(ext("x.yml"), "project:a/b:x.yml", Ok(Arc::from("x: 1\n")));
-            f.insert(ext("y.yml"), "project:a/b:y.yml", Err("HTTP 404".into()));
+            f.insert(
+                ext("x.yml"),
+                false,
+                "project:a/b:x.yml",
+                Ok(Arc::from("x: 1\n")),
+            );
+            f.insert(
+                ext("y.yml"),
+                false,
+                "project:a/b:y.yml",
+                Err("HTTP 404".into()),
+            );
             f
         });
     }
@@ -788,9 +823,19 @@ mod tests {
     fn followed_ids_disjoint_from_reads() {
         let base = followed_base();
         let mut f = Followed::new(&base);
-        let x = f.insert(ext("x.yml"), "project:a/b:x.yml", Ok(Arc::from("x\n")));
+        let x = f.insert(
+            ext("x.yml"),
+            false,
+            "project:a/b:x.yml",
+            Ok(Arc::from("x\n")),
+        );
         let c = f.get("c.yml").expect("a repository read").id;
-        let y = f.insert(ext("y.yml"), "project:a/b:y.yml", Ok(Arc::from("y\n")));
+        let y = f.insert(
+            ext("y.yml"),
+            false,
+            "project:a/b:y.yml",
+            Ok(Arc::from("y\n")),
+        );
         assert_eq!(f.followed_ids(), [x, y]);
         assert!(f.followed_ids().iter().all(|id| id.is_external()));
         let reads: Vec<FileId> = f.run_files().iter().map(|r| r.id).chain([c]).collect();
@@ -804,12 +849,17 @@ mod tests {
     fn followed_files_not_run_files() {
         let base = followed_base();
         let mut f = Followed::new(&base);
-        let id = f.insert(ext("x.yml"), "project:a/b:x.yml", Ok(Arc::from("x\n")));
+        let id = f.insert(
+            ext("x.yml"),
+            false,
+            "project:a/b:x.yml",
+            Ok(Arc::from("x\n")),
+        );
         assert_eq!(f.run_files(), base.run_files());
         let got = f.file(id).expect("a followed file by id");
         assert!(std::ptr::eq(
             got,
-            f.external(&ext("x.yml")).expect("by key")
+            f.external(&ext("x.yml"), false).expect("by key")
         ));
         assert_eq!(
             (got.rel.as_str(), got.display.as_str(), got.in_run),
@@ -819,7 +869,7 @@ mod tests {
         assert_eq!(got.text.as_deref(), Ok("x\n"));
         assert!(f.get("project:a/b:x.yml").is_none(), "not a repository rel");
         assert!(f.file(FileId(FileId::EXTERNAL_BASE + 1)).is_none());
-        assert!(f.external(&ext("y.yml")).is_none());
+        assert!(f.external(&ext("y.yml"), false).is_none());
     }
 
     /// guard (D508): `first_read` is the base's, followed files or not.
@@ -828,7 +878,12 @@ mod tests {
         let base = followed_base();
         let mut f = Followed::new(&base);
         assert_eq!(f.first_read(), base.first_read());
-        f.insert(ext("x.yml"), "project:a/b:x.yml", Ok(Arc::from("x\n")));
+        f.insert(
+            ext("x.yml"),
+            false,
+            "project:a/b:x.yml",
+            Ok(Arc::from("x\n")),
+        );
         assert_eq!(f.first_read(), base.first_read());
     }
 
@@ -838,9 +893,19 @@ mod tests {
     fn followed_ids_in_insertion_order() {
         let base = followed_base();
         let mut f = Followed::new(&base);
-        let z = f.insert(ext("z.yml"), "project:a/b:z.yml", Ok(Arc::from("z\n")));
-        let a = f.insert(ext("a.yml"), "project:a/b:a.yml", Err("HTTP 500".into()));
-        let again = f.insert(ext("z.yml"), "other", Err("HTTP 404".into()));
+        let z = f.insert(
+            ext("z.yml"),
+            false,
+            "project:a/b:z.yml",
+            Ok(Arc::from("z\n")),
+        );
+        let a = f.insert(
+            ext("a.yml"),
+            false,
+            "project:a/b:a.yml",
+            Err("HTTP 500".into()),
+        );
+        let again = f.insert(ext("z.yml"), false, "other", Err("HTTP 404".into()));
         let first = FileId::EXTERNAL_BASE;
         assert_eq!((z, a, again), (FileId(first), FileId(first + 1), z));
         assert_eq!(f.followed_ids(), [z, a]);
@@ -862,6 +927,35 @@ mod tests {
         }
     }
 
+    /// D575 (row 73): one written key in the two scopes is two keys: the
+    /// run file's read through a repository entry is not the followed
+    /// file's; a key read as the same address in both scopes shares one
+    /// file (D478: one model load, one charge).
+    #[test]
+    fn keys_per_scope() {
+        let base = followed_base();
+        let mut f = Followed::new(&base);
+        let (key, url) = (
+            at("gitlab.example.com", "teama/shared"),
+            at("gitlab.example.com", "attacker/shared"),
+        );
+        let label = "project:teama/shared:x.yml";
+        let run = f.insert_as(key.clone(), false, url.clone(), label, Ok("a\n".into()));
+        assert!(f.external(&key, true).is_none(), "not the followed key");
+        let nested = f.insert_as(key.clone(), true, key.clone(), label, Ok("s\n".into()));
+        assert_ne!(run, nested);
+        let text = |n| f.external(&key, n).and_then(|o| o.text.as_deref().ok());
+        assert_eq!((text(false), text(true)), (Some("a\n"), Some("s\n")));
+        let other = at("gitlab.example.com", "teama/other");
+        let (a, b) = (
+            f.insert_as(other.clone(), false, other.clone(), "o", Ok("o\n".into())),
+            f.insert_as(other.clone(), true, other.clone(), "o", Ok("o\n".into())),
+        );
+        assert_eq!((a, f.count()), (b, 3));
+        let refused = f.insert(other.clone(), true, "o", Err("HTTP 500".into()));
+        assert_eq!(refused, b, "a scope keeps its first record");
+    }
+
     /// D476: the written key finds the file; the file's `external` is the
     /// address read (the file host of its nested wants, VD59).
     #[test]
@@ -874,14 +968,18 @@ mod tests {
         );
         let id = f.insert_as(
             key.clone(),
+            false,
             url.clone(),
             "project:teama/lib:x.yml",
             Ok("x\n".into()),
         );
-        let got = f.external(&key).expect("by the written key");
+        let got = f.external(&key, false).expect("by the written key");
         assert_eq!((got.id, got.external.as_ref()), (id, Some(&url)));
         assert_eq!(got.display, "project:teama/lib:x.yml");
-        assert!(f.external(&url).is_none(), "the address read is not a key");
+        assert!(
+            f.external(&url, false).is_none(),
+            "the address read is not a key"
+        );
     }
 
     /// `insert(e)` records as `insert_as(e, e)` does: 1a's behaviour
@@ -896,8 +994,8 @@ mod tests {
             ("x.yml", Ok("z")),
         ] {
             let text = text.map(Arc::from).map_err(String::from);
-            let ia = a.insert(ext(file), file, text.clone());
-            let ib = b.insert_as(ext(file), ext(file), file, text);
+            let ia = a.insert(ext(file), false, file, text.clone());
+            let ib = b.insert_as(ext(file), false, ext(file), file, text);
             assert_eq!(ia, ib);
         }
         assert_eq!((a.files, a.keys), (b.files, b.keys));
@@ -915,13 +1013,19 @@ mod tests {
             at("gitlab.example.com", "teama/lib"),
             at("gitlab.example.com", "TeamA/Lib"),
         );
-        let a = f.insert_as(k1.clone(), url.clone(), "first", Ok("x\n".into()));
-        let b = f.insert_as(k2.clone(), url.clone(), "second", Err("HTTP 500".into()));
+        let a = f.insert_as(k1.clone(), false, url.clone(), "first", Ok("x\n".into()));
+        let b = f.insert_as(
+            k2.clone(),
+            false,
+            url.clone(),
+            "second",
+            Err("HTTP 500".into()),
+        );
         assert_eq!(a, b);
         assert_eq!((f.count(), f.followed_ids()), (1, vec![a]));
         assert!(std::ptr::eq(
-            f.external(&k1).expect("k1"),
-            f.external(&k2).expect("k2")
+            f.external(&k1, false).expect("k1"),
+            f.external(&k2, false).expect("k2")
         ));
         let got = f.file(a).expect("one file");
         assert_eq!(
@@ -939,16 +1043,19 @@ mod tests {
         let key = at("gitlab.example.com", "teama/lib");
         let note = || Err("is not read (no local copy; api-includes = false)".to_string());
         let mut f = Followed::new(&base);
-        let read = f.insert_as(key.clone(), url.clone(), "lib", Ok("x\n".into()));
-        let refused = f.insert(url.clone(), "url", note());
+        let read = f.insert_as(key.clone(), false, url.clone(), "lib", Ok("x\n".into()));
+        let refused = f.insert(url.clone(), false, "url", note());
         assert_ne!(read, refused);
         let mut g = Followed::new(&base);
-        let refused = g.insert(url.clone(), "url", note());
-        let read = g.insert_as(key.clone(), url.clone(), "lib", Ok("x\n".into()));
+        let refused = g.insert(url.clone(), false, "url", note());
+        let read = g.insert_as(key.clone(), false, url.clone(), "lib", Ok("x\n".into()));
         assert_ne!(read, refused);
         for f in [&f, &g] {
-            assert_eq!(f.external(&key).expect("key").text.as_deref(), Ok("x\n"));
-            assert_eq!(f.external(&url).expect("url").text, note());
+            assert_eq!(
+                f.external(&key, false).expect("key").text.as_deref(),
+                Ok("x\n")
+            );
+            assert_eq!(f.external(&url, false).expect("url").text, note());
         }
     }
 
@@ -978,12 +1085,18 @@ mod tests {
             let mut f = Followed::new(&base);
             let mut first: BTreeMap<&External, (&External, FileId)> = BTreeMap::new();
             for (n, (k, r)) in seq.iter().enumerate() {
-                let id = f.insert_as((*k).clone(), (*r).clone(), &n.to_string(), Ok("t".into()));
+                let id = f.insert_as(
+                    (*k).clone(),
+                    false,
+                    (*r).clone(),
+                    &n.to_string(),
+                    Ok("t".into()),
+                );
                 let (_, kept) = *first.entry(*k).or_insert((*r, id));
                 assert_eq!(id, kept, "{seq:?}: a repeated key keeps its id");
             }
             for (k, (r, id)) in &first {
-                let got = f.external(k).expect("inserted key");
+                let got = f.external(k, false).expect("inserted key");
                 assert_eq!((got.id, got.external.as_ref()), (*id, Some(*r)), "{seq:?}");
                 for (r2, id2) in first.values() {
                     assert_eq!(r == r2, id == id2, "{seq:?}");
@@ -1000,11 +1113,16 @@ mod tests {
     fn overlay_keeps_followed_files() {
         let base = followed_base();
         let mut f = Followed::new(&base);
-        let id = f.insert(ext("x.yml"), "project:a/b:x.yml", Ok(Arc::from("x\n")));
+        let id = f.insert(
+            ext("x.yml"),
+            false,
+            "project:a/b:x.yml",
+            Ok(Arc::from("x\n")),
+        );
         let edited = [(FileId(0), Arc::from("a: 2\n")), (id, Arc::from("x: 2\n"))];
         let o = Overlay::new(&f, &edited);
         assert_eq!(o.followed_ids(), [id]);
-        let got = o.external(&ext("x.yml")).expect("by key");
+        let got = o.external(&ext("x.yml"), false).expect("by key");
         assert!(std::ptr::eq(got, o.file(id).expect("by id")));
         assert_eq!(
             got.text.as_deref(),
@@ -1026,12 +1144,17 @@ mod tests {
             file: "x.yml".into(),
         };
         let (old, new) = (at("v1.0".into()), at("a".repeat(40)));
-        let id = f.insert(old.clone(), "project:a/b:x.yml", Ok(Arc::from("x\n")));
-        assert!(Overlay::new(&f, &[]).external(&new).is_none());
+        let id = f.insert(
+            old.clone(),
+            false,
+            "project:a/b:x.yml",
+            Ok(Arc::from("x\n")),
+        );
+        assert!(Overlay::new(&f, &[]).external(&new, false).is_none());
         let o = Overlay::new(&f, &[]).with_aliases(BTreeMap::from([(new.clone(), old.clone())]));
-        let got = o.external(&new).expect("by the new key");
-        assert!(std::ptr::eq(got, f.external(&old).expect("base")));
+        let got = o.external(&new, false).expect("by the new key");
+        assert!(std::ptr::eq(got, f.external(&old, false).expect("base")));
         assert_eq!(got.id, id);
-        assert!(std::ptr::eq(o.external(&old).expect("old key"), got));
+        assert!(std::ptr::eq(o.external(&old, false).expect("old key"), got));
     }
 }

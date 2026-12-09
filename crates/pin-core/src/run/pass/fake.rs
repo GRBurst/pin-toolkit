@@ -396,7 +396,10 @@ impl Plugin for FakeModel {
         });
         self.seen.lock().unwrap().push(texts.collect());
         let followed = (self.wants.iter())
-            .filter(|w| (w.alternatives.first()).is_some_and(|e| files.external(e).is_some()))
+            .filter(|w| {
+                (w.alternatives.first())
+                    .is_some_and(|e| files.external(e, w.in_followed_file).is_some())
+            })
             .count();
         self.followed_seen.lock().unwrap().push(followed);
         let mut models = self.models.lock().unwrap();

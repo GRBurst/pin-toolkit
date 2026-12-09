@@ -171,6 +171,7 @@ fn phase_tail_rendered() {
     let tail = "is not read (no local copy; remote reads to gitlab.example.com are not allowed)";
     files.insert(
         project("build.yml", None),
+        false,
         "teama/ci-lib:build.yml",
         Err(tail.into()),
     );
@@ -187,12 +188,17 @@ fn phase_tail_rendered() {
     let label = "gitlab.example.com/g/p/c@1.0.0";
     let a = "could not be read (HTTP 404)";
     let b = "could not be read (HTTP 403)";
-    files.insert(template("templates/c.yml"), label, Err(a.into()));
+    files.insert(template("templates/c.yml"), false, label, Err(a.into()));
     assert_eq!(
         rows(&files, &inputs()),
         [skipped(6, &format!("include {label} {a}"))]
     );
-    files.insert(template("templates/c/template.yml"), label, Err(b.into()));
+    files.insert(
+        template("templates/c/template.yml"),
+        false,
+        label,
+        Err(b.into()),
+    );
     assert_eq!(
         rows(&files, &inputs()),
         [skipped(6, &format!("include {label} {b}"))]
@@ -435,12 +441,15 @@ fn wants_need_dollar_or_run_definition() {
 // --- followed files merged (T18) ---
 
 /// `files` with `file` of the library followed as `text`, labelled as the
-/// phase labels it (`<project>:<file>`).
+/// phase labels it (`<project>:<file>`): one file per address, found by
+/// its key written in a run file and in a followed file (D575).
 fn followed<'a>(base: &'a MemFiles, reads: &[(&str, &str)]) -> Followed<'a> {
     let mut files = Followed::new(base);
     for (file, text) in reads {
-        let label = format!("teama/ci-lib:{file}");
-        files.insert(project(file, None), &label, Ok((*text).into()));
+        let (label, e) = (format!("teama/ci-lib:{file}"), project(file, None));
+        for nested in [false, true] {
+            files.insert_as(e.clone(), nested, e.clone(), &label, Ok((*text).into()));
+        }
     }
     files
 }
@@ -612,7 +621,7 @@ fn at(host: &str, project: &str, git_ref: Option<&str>, file: &str) -> External 
 fn nested(origin: External, text: &str) -> (FileId, Vec<Want>) {
     let base = MemFiles::new().run(".gitlab-ci.yml", "job: {}\n");
     let mut files = Followed::new(&base);
-    let id = files.insert(origin, "lib:file.yml", Ok(text.into()));
+    let id = files.insert(origin, false, "lib:file.yml", Ok(text.into()));
     (
         id,
         GitlabCi.externals(&files, &env(), Scope::Followed(&[id])),
@@ -690,9 +699,9 @@ fn nested_scope_parses_only_given_ids() {
     let base = MemFiles::new().run(".gitlab-ci.yml", "include: local.yml\n");
     let mut files = Followed::new(&base);
     let text = |file: &str| format!("include:\n  - local: {file}\n");
-    let a = files.insert(project("a.yml", None), "a", Ok(text("x.yml").into()));
-    let b = files.insert(project("b.yml", None), "b", Ok(text("y.yml").into()));
-    let c = files.insert(project("c.yml", None), "c", Err("not read".into()));
+    let a = files.insert(project("a.yml", None), false, "a", Ok(text("x.yml").into()));
+    let b = files.insert(project("b.yml", None), false, "b", Ok(text("y.yml").into()));
+    let c = files.insert(project("c.yml", None), false, "c", Err("not read".into()));
     let run = base.run_files()[0].id;
     let ask = |ids: &[FileId]| {
         let wants = GitlabCi.externals(&files, &env(), Scope::Followed(ids));

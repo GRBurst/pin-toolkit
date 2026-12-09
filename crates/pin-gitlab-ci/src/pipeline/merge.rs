@@ -105,14 +105,14 @@ impl Walk<'_, '_> {
     /// else the tail the phase stored for the last alternative it tried; with
     /// nothing stored, row 82's text when both `api-includes` and
     /// `api-sources` are off, else the include limit (D483).
-    fn external_cause(&self, target: &IncTarget, alts: &[External]) -> Cause {
+    fn external_cause(&self, target: &IncTarget, alts: &[External], nested: bool) -> Cause {
         if !self.loader.follows() {
             return Cause::FollowOff;
         }
         if matches!(target, IncTarget::Remote(_) | IncTarget::Template(_)) {
             return Cause::NotFollowed;
         }
-        match self.loader.unread_tail(alts) {
+        match self.loader.unread_tail(alts, nested) {
             Some(tail) => Cause::Phase(tail),
             None if !(self.loader.api_includes() || self.loader.api_sources()) => {
                 Cause::Phase(format!("is not read ({NOT_READ_OFF})"))
@@ -148,10 +148,12 @@ impl Walk<'_, '_> {
             if self.exhausted {
                 break;
             }
-            // D445: a followed file's includes are read from its own project.
+            // D445: a followed file's includes are read from its own project;
+            // D575: their reads are looked up apart from the run files'.
             let (label, alts) = reads_of(&inc, origin.as_ref(), &self.server);
             if !alts.is_empty() {
-                self.external(&inc, (&label, &alts), &mut acc, conditional);
+                let nested = origin.is_some();
+                self.external(&inc, (&label, &alts, nested), &mut acc, conditional);
                 continue;
             }
             let (path, found) = match inc.target {
@@ -208,12 +210,13 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// One external include `inc` (`alts` its reads): the first alternative
-    /// the phase read is merged like a local include (D463); else why not.
+    /// One external include `inc` (`alts` its reads, `nested`: written in a
+    /// followed file, D575): the first alternative the phase read is merged
+    /// like a local include (D463); else why not.
     fn external(
         &mut self,
         inc: &Include,
-        (label, alts): (&str, &[External]),
+        (label, alts, nested): (&str, &[External], bool),
         acc: &mut Value,
         conditional: bool,
     ) {
@@ -223,12 +226,12 @@ impl Walk<'_, '_> {
         let read = self
             .loader
             .follows()
-            .then(|| self.loader.load_followed(alts));
+            .then(|| self.loader.load_followed(alts, nested));
         let file = match read.flatten() {
             Some(Ok(file)) => file,
             Some(Err(e)) => return self.broken(label, e.into()),
             None => {
-                let cause = self.external_cause(&inc.target, alts);
+                let cause = self.external_cause(&inc.target, alts, nested);
                 return self.broken(label, cause);
             }
         };

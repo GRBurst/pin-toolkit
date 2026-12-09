@@ -194,7 +194,7 @@ pub(super) mod support {
             git_ref: None,
             file: "vars.yml".into(),
         };
-        let id = f.insert(e, LABEL, Ok(Arc::from(text)));
+        let id = f.insert(e, false, LABEL, Ok(Arc::from(text)));
         (f, id)
     }
 

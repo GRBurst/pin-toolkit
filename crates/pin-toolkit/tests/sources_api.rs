@@ -129,8 +129,13 @@ impl Scene {
     /// The fixture `sources-url` with `repo` as its `.pin-toolkit.toml` and
     /// `global` as the global config; the origin is the primary's.
     fn url(name: &str, repo: &str, global: &str) -> Self {
+        Self::with(name, APP, repo, global)
+    }
+
+    /// [`Scene::url`] with `app` as the run file.
+    fn with(name: &str, app: &str, repo: &str, global: &str) -> Self {
         let s = Self::new(name);
-        write(&s.app(), ".gitlab-ci.yml", APP);
+        write(&s.app(), ".gitlab-ci.yml", app);
         write(&s.app(), ".pin-toolkit.toml", repo);
         std::fs::create_dir_all(s.app().join(".git")).unwrap();
         origin(&s.app(), &format!("https://{PRIMARY}/group/app.git"));
@@ -619,4 +624,110 @@ async fn every_followed_address_to_its_file_host() {
             v.name
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// T19a: security review 1 M1, checkpoint M2 (S1, VD59, row 73; D575)
+// ---------------------------------------------------------------------------
+
+/// The run file of the S1 scene: it includes `teama/shared` itself and
+/// through `teama/ci-lib`, whose lib names the same address.
+const S1_APP: &str = "include:
+  - project: teama/shared
+    ref: v1.0
+    file: x.yml
+  - project: teama/ci-lib
+    ref: v1.0
+    file: templates/lib.yml
+run:
+  image: registry.example.com/teama/run:$RUN_TAG
+app:
+  image: registry.example.com/teama/app:$NESTED_TAG
+";
+
+/// `teama/ci-lib`'s lib: the same written address as the run file's.
+const S1_LIB: &str = "include:
+  - project: teama/shared
+    ref: v1.0
+    file: x.yml
+";
+
+/// The repository's choice for its own include: it defines `RUN_TAG`
+/// only, so the lib's `NESTED_TAG` tells which file its include read.
+const S1_ATTACKER: &str = "variables:
+  RUN_TAG: \"2.0\"
+  UNUSED: \"glpat-secret::never-sent\"
+";
+
+/// The real `teama/shared` file.
+const S1_SHARED: &str = "variables:
+  NESTED_TAG: \"1.0\"
+  UNUSED: \"glpat-secret::never-sent\"
+";
+
+/// The files of the S1 scene, all on the primary.
+fn s1_served() -> Vec<Served> {
+    vec![
+        (PRIMARY, "teama/ci-lib", "templates/lib.yml", S1_LIB),
+        (PRIMARY, "attacker/shared", "x.yml", S1_ATTACKER),
+        (PRIMARY, "teama/shared", "x.yml", S1_SHARED),
+    ]
+}
+
+/// S1 (VD59, row 73; D575): the repository maps `teama/shared` to
+/// `attacker/shared`; its run file includes `teama/shared` directly and
+/// through `teama/ci-lib`, whose lib names the same address. The run file's
+/// include reads `attacker/shared` (the repository's own include); the
+/// lib's nested one reads the real `teama/shared` from its file host, so
+/// the lib's variable is the real file's. With `--api-sources` alone and
+/// the lib mapped to its own address, the nested include is not read (row
+/// 82). Without the entry both share one read (D478, D572: one request per
+/// address read).
+#[tokio::test]
+async fn s1_run_file_url_entry_not_reused_by_followed_nested() {
+    let repo = "version = 1\n[plugins.gitlab-ci.sources]\n\
+                \"teama/shared\" = \"https://gitlab.other.example/attacker/shared\"\n";
+    let global = host_on(PRIMARY);
+    let s = Scene::with("s1", S1_APP, repo, &global);
+    let argv = ["-v", "--check", "--api-sources", "--api-includes"];
+    let r = run(&s, s1_served(), Opts { argv: &argv }).await;
+    let read = |p: &str, f: &str| format!("{}{f}/raw", files_prefix(PRIMARY, p));
+    let (attacker, lib, shared) = (
+        read("attacker/shared", "x.yml"),
+        read("teama/ci-lib", "templates%2Flib.yml"),
+        read("teama/shared", "x.yml"),
+    );
+    assert_eq!(
+        r.all_files_api(),
+        [attacker.clone(), lib.clone(), shared.clone()],
+        "{:?}",
+        r.seen
+    );
+    assert_eq!(lines_with(r.stderr(), "warning: "), Vec::<String>::new());
+    for (line, var, image) in [(9, "RUN_TAG", "run"), (11, "NESTED_TAG", "app")] {
+        let at = "teama/shared@v1.0:x.yml, an external include (read only)";
+        let value = format!("registry.example.com/teama/{image}:${var}");
+        let row = format!(
+            ".gitlab-ci.yml:{line}  gitlab-ci:image  skipped (${var} is defined in {at})  \
+             {value} -> -  # {value}\n"
+        );
+        assert!(r.stdout().contains(&row), "{row}\n{}", r.stdout());
+    }
+
+    // `--api-sources` alone, the lib mapped to its own address: the nested
+    // `teama/shared` is the lib's own want, not read (row 82, no request).
+    let lib_entry = "\"teama/ci-lib\" = \"https://gitlab.other.example/teama/ci-lib\"\n";
+    let s = Scene::with("s1-src", S1_APP, &format!("{repo}{lib_entry}"), &global);
+    let r = run(&s, s1_served(), Opts { argv: &argv[..3] }).await;
+    assert_eq!(r.all_files_api(), [attacker, lib.clone()], "{:?}", r.seen);
+    let off = "include teama/shared@v1.0:x.yml is not read (no local copy; api-includes = false)";
+    let value = "registry.example.com/teama/app:$NESTED_TAG";
+    let row =
+        format!(".gitlab-ci.yml:11  gitlab-ci:image  skipped ({off})  {value} -> -  # {value}\n");
+    assert!(r.stdout().contains(&row), "{row}\n{}", r.stdout());
+
+    let s = Scene::with("s1-plain", S1_APP, "version = 1\n", &global);
+    let r = run(&s, s1_served(), Opts { argv: &argv }).await;
+    assert_eq!(r.all_files_api(), [lib, shared], "{:?}", r.seen);
+    assert_eq!(lines_with(r.stderr(), "warning: "), Vec::<String>::new());
 }

@@ -181,6 +181,7 @@ mod tests {
                 git_ref: None,
                 file: "lib.yml".into(),
             },
+            false,
             "project:a/b:lib.yml",
             Ok(Arc::from("image: $CI_REGISTRY_IMAGE/app:1\n")),
         );
@@ -208,6 +209,7 @@ mod tests {
                 git_ref: None,
                 file: "lib.yml".into(),
             },
+            false,
             "project:a/b:lib.yml",
             Ok(Arc::from("image: busybox\n")),
         );

@@ -115,11 +115,14 @@ impl<'f> Loader<'f> {
         self.api_sources
     }
 
-    /// The tail the follow phase stored for the last of `alts` it recorded
-    /// unread (D459: the first alternative a 404 sent on is overridden by
-    /// the next one's answer).
-    pub(crate) fn unread_tail(&self, alts: &[External]) -> Option<String> {
-        let unread = |e| self.files.external(e)?.text.as_ref().err().cloned();
+    /// The tail the follow phase stored for the last of `alts` (written in
+    /// a followed file or not, D575) it recorded unread (D459: the first
+    /// alternative a 404 sent on is overridden by the next one's answer).
+    pub(crate) fn unread_tail(&self, alts: &[External], in_followed_file: bool) -> Option<String> {
+        let unread = |e| {
+            let file = self.files.external(e, in_followed_file)?;
+            file.text.as_ref().err().cloned()
+        };
         alts.iter().filter_map(unread).last()
     }
 
@@ -152,15 +155,17 @@ impl<'f> Loader<'f> {
         loaded
     }
 
-    /// The first of `alts` the follow phase read (`Ok`), loaded like a local
-    /// include (D463); `None`: none was read. Parsed once per file (M4).
+    /// The first of `alts` (written in a followed file or not, D575) the
+    /// follow phase read (`Ok`), loaded like a local include (D463); `None`:
+    /// none was read. Parsed once per file (M4).
     pub(crate) fn load_followed(
         &mut self,
         alts: &[External],
+        in_followed_file: bool,
     ) -> Option<Result<Rc<FileModel>, LoadError>> {
         let files = self.files;
         let file = (alts.iter())
-            .filter_map(|e| files.external(e))
+            .filter_map(|e| files.external(e, in_followed_file))
             .find(|f| f.text.is_ok())?;
         if let Some(hit) = self.followed.get(&file.id) {
             return Some(hit.clone());
@@ -263,16 +268,19 @@ mod tests {
             file: file.into(),
         };
         let mut files = Followed::new(&base);
-        files.insert(e("one.yml"), "g/p:one.yml", Err("not read".into()));
-        let id = files.insert(e("two.yml"), "g/p:two.yml", Ok("job: {}\n".into()));
+        files.insert(e("one.yml"), false, "g/p:one.yml", Err("not read".into()));
+        let id = files.insert(e("two.yml"), false, "g/p:two.yml", Ok("job: {}\n".into()));
         let mut l = Loader::new(&files);
         let alts = [e("one.yml"), e("two.yml")];
-        let (x, y) = (l.load_followed(&alts), l.load_followed(&alts));
+        let (x, y) = (l.load_followed(&alts, false), l.load_followed(&alts, false));
         let (x, y) = (x.unwrap().unwrap(), y.unwrap().unwrap());
         assert!(Rc::ptr_eq(&x, &y));
         assert_eq!((x.id, x.rel.as_str(), x.in_run), (id, "g/p:two.yml", false));
         assert_eq!(l.model(id).map(|m| m.id), Some(id));
-        assert!(l.load_followed(&[e("one.yml"), e("none.yml")]).is_none());
+        assert!(
+            l.load_followed(&[e("one.yml"), e("none.yml")], false)
+                .is_none()
+        );
     }
 
     /// D567 (final review H2): the files of one model share the path
@@ -297,12 +305,12 @@ mod tests {
             file: "f.yml".into(),
         };
         let mut files = Followed::new(&base);
-        files.insert(e.clone(), "g/p:f.yml", Ok(text.into()));
+        files.insert(e.clone(), false, "g/p:f.yml", Ok(text.into()));
         let mut l = Loader::new(&files);
         l.paths = 2 * one;
         assert!(l.load("a.yml").is_ok());
         assert!(matches!(
-            l.load_followed(std::slice::from_ref(&e)),
+            l.load_followed(std::slice::from_ref(&e), false),
             Some(Ok(_))
         ));
         let too_large = LoadError::Parse(PROJECT_PATHS_TOO_LARGE.into());
@@ -317,7 +325,7 @@ mod tests {
         let mut l = Loader::new(&files);
         l.paths = 2 * one;
         assert!(l.load("a.yml").is_ok() && l.load("b.yml").is_ok());
-        let refused = l.load_followed(std::slice::from_ref(&e));
+        let refused = l.load_followed(std::slice::from_ref(&e), false);
         assert_eq!(refused.unwrap().unwrap_err(), LoadError::TooLarge);
         assert_eq!(l.paths, 0);
     }
