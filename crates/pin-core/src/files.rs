@@ -48,6 +48,11 @@ pub trait ProjectFiles {
     fn external(&self, _e: &External) -> Option<&ProjectFile> {
         None
     }
+    /// The followed files' ids in insertion order (D508); empty for files
+    /// that follow nothing.
+    fn followed_ids(&self) -> Vec<FileId> {
+        vec![]
+    }
     /// The first id after the table's run files (every plugin's): the files
     /// read on demand hold it and the later ids. A scoped [`Overlay`]
     /// answers its base's (security review 2b L3).
@@ -226,12 +231,17 @@ impl ProjectFiles for MemFiles {
     }
 }
 
-/// The pass's files plus the followed external files (D446, D450): run
-/// files, `get`, `glob` and `first_read` are the base's; a followed file
-/// is found by `external` and by its id.
+/// The pass's files plus the followed external files (D446, D450, D508):
+/// run files, `get`, `glob` and `first_read` are the base's; followed file
+/// `n` (in insertion order) has id `EXTERNAL_BASE + n` and is found by
+/// `file`, `external` and `followed_ids`. A followed file is a context
+/// file (`in_run = false`, D468, D509).
 pub struct Followed<'a> {
     base: &'a dyn ProjectFiles,
-    files: BTreeMap<External, ProjectFile>,
+    /// In insertion order.
+    files: Vec<ProjectFile>,
+    /// Each `External`'s index in `files`.
+    keys: BTreeMap<External, usize>,
 }
 
 impl<'a> Followed<'a> {
@@ -239,23 +249,34 @@ impl<'a> Followed<'a> {
     pub fn new(base: &'a dyn ProjectFiles) -> Self {
         Self {
             base,
-            files: BTreeMap::new(),
+            files: Vec::new(),
+            keys: BTreeMap::new(),
         }
     }
 
-    /// Records the read of `e` under `label` (`Err`: why it is not read).
+    /// Records the read of `e` under `label` (`Err`: why it is not read);
+    /// its id. A key already inserted keeps its id and its first read.
     pub fn insert(&mut self, e: External, label: &str, text: Result<Arc<str>, String>) -> FileId {
-        let id = FileId(FileId::EXTERNAL_BASE + self.files.len() as u32);
-        let file = ProjectFile {
+        if let Some(&k) = self.keys.get(&e) {
+            return self.files[k].id;
+        }
+        let k = self.files.len();
+        let id = FileId(FileId::EXTERNAL_BASE + k as u32);
+        self.files.push(ProjectFile {
             id,
             rel: label.to_owned(),
             display: label.to_owned(),
             in_run: false,
             text,
             external: Some(e.clone()),
-        };
-        self.files.insert(e, file);
+        });
+        self.keys.insert(e, k);
         id
+    }
+
+    /// How many followed files (read or not) were inserted.
+    pub fn count(&self) -> usize {
+        self.files.len()
     }
 }
 
@@ -273,7 +294,10 @@ impl ProjectFiles for Followed<'_> {
     }
 
     fn file(&self, id: FileId) -> Option<&ProjectFile> {
-        self.base.file(id)
+        if !id.is_external() {
+            return self.base.file(id);
+        }
+        self.files.get((id.0 - FileId::EXTERNAL_BASE) as usize)
     }
 
     fn first_read(&self) -> FileId {
@@ -281,7 +305,11 @@ impl ProjectFiles for Followed<'_> {
     }
 
     fn external(&self, e: &External) -> Option<&ProjectFile> {
-        self.files.get(e)
+        self.keys.get(e).map(|&k| &self.files[k])
+    }
+
+    fn followed_ids(&self) -> Vec<FileId> {
+        self.files.iter().map(|f| f.id).collect()
     }
 }
 
@@ -365,6 +393,16 @@ impl ProjectFiles for Overlay<'_> {
 
     fn first_read(&self) -> FileId {
         self.base.first_read()
+    }
+
+    /// The base's followed files: step 7's model sees them (D468: an edit
+    /// of an external id is ignored, as of every non-run id).
+    fn external(&self, e: &External) -> Option<&ProjectFile> {
+        self.base.external(e)
+    }
+
+    fn followed_ids(&self) -> Vec<FileId> {
+        self.base.followed_ids()
     }
 }
 
@@ -650,5 +688,134 @@ mod tests {
         let re = include_glob("a.b+c/*.yml").unwrap();
         assert!(re.is_match("a.b+c/x.yml"));
         assert!(!re.is_match("aXb+c/x.yml"));
+    }
+
+    /// A followed file of project `a/b`.
+    fn ext(file: &str) -> External {
+        External::Project {
+            host: "gitlab.example.com".into(),
+            project: "a/b".into(),
+            git_ref: None,
+            file: file.into(),
+        }
+    }
+
+    /// Run `a.yml`, `b.yml`; repository `c.yml`.
+    fn followed_base() -> MemFiles {
+        MemFiles::new()
+            .run("a.yml", "a: 1\n")
+            .run("b.yml", "b: 2\n")
+            .repo("c.yml", "c: 3\n")
+    }
+
+    /// D358 over `Followed` (T11): with followed files inserted, the base's
+    /// contract holds unchanged.
+    #[cfg(all(feature = "test-support", feature = "yaml"))]
+    #[test]
+    fn followed_contract() {
+        crate::test_support::files_contract(|entries| {
+            let base = entries.iter().fold(MemFiles::new(), |m, e| {
+                if e.run {
+                    m.run(e.rel, e.text)
+                } else if e.ignored {
+                    m.ignored(e.rel, e.text)
+                } else {
+                    m.repo(e.rel, e.text)
+                }
+            });
+            let mut f = Followed::new(Box::leak(Box::new(base)));
+            f.insert(ext("x.yml"), "project:a/b:x.yml", Ok(Arc::from("x: 1\n")));
+            f.insert(ext("y.yml"), "project:a/b:y.yml", Err("HTTP 404".into()));
+            f
+        });
+    }
+
+    /// D446, D508: followed ids lie at and above `EXTERNAL_BASE`, apart
+    /// from every run file and repository read.
+    #[test]
+    fn followed_ids_disjoint_from_reads() {
+        let base = followed_base();
+        let mut f = Followed::new(&base);
+        let x = f.insert(ext("x.yml"), "project:a/b:x.yml", Ok(Arc::from("x\n")));
+        let c = f.get("c.yml").expect("a repository read").id;
+        let y = f.insert(ext("y.yml"), "project:a/b:y.yml", Ok(Arc::from("y\n")));
+        assert_eq!(f.followed_ids(), [x, y]);
+        assert!(f.followed_ids().iter().all(|id| id.is_external()));
+        let reads: Vec<FileId> = f.run_files().iter().map(|r| r.id).chain([c]).collect();
+        assert!(reads.iter().all(|id| !id.is_external()), "{reads:?}");
+        assert!(f.first_read() <= c && c < FileId(FileId::EXTERNAL_BASE));
+    }
+
+    /// D468: a followed file is a context file (`in_run = false`), found by
+    /// id and by its `External`; `rel` = `display` = its label.
+    #[test]
+    fn followed_files_not_run_files() {
+        let base = followed_base();
+        let mut f = Followed::new(&base);
+        let id = f.insert(ext("x.yml"), "project:a/b:x.yml", Ok(Arc::from("x\n")));
+        assert_eq!(f.run_files(), base.run_files());
+        let got = f.file(id).expect("a followed file by id");
+        assert!(std::ptr::eq(
+            got,
+            f.external(&ext("x.yml")).expect("by key")
+        ));
+        assert_eq!(
+            (got.rel.as_str(), got.display.as_str(), got.in_run),
+            ("project:a/b:x.yml", "project:a/b:x.yml", false)
+        );
+        assert_eq!(got.external, Some(ext("x.yml")));
+        assert_eq!(got.text.as_deref(), Ok("x\n"));
+        assert!(f.get("project:a/b:x.yml").is_none(), "not a repository rel");
+        assert!(f.file(FileId(FileId::EXTERNAL_BASE + 1)).is_none());
+        assert!(f.external(&ext("y.yml")).is_none());
+    }
+
+    /// guard (D508): `first_read` is the base's, followed files or not.
+    #[test]
+    fn followed_first_read_is_base() {
+        let base = followed_base();
+        let mut f = Followed::new(&base);
+        assert_eq!(f.first_read(), base.first_read());
+        f.insert(ext("x.yml"), "project:a/b:x.yml", Ok(Arc::from("x\n")));
+        assert_eq!(f.first_read(), base.first_read());
+    }
+
+    /// D446: ids in insertion order, not key order; an existing key keeps
+    /// its id and its first read.
+    #[test]
+    fn followed_ids_in_insertion_order() {
+        let base = followed_base();
+        let mut f = Followed::new(&base);
+        let z = f.insert(ext("z.yml"), "project:a/b:z.yml", Ok(Arc::from("z\n")));
+        let a = f.insert(ext("a.yml"), "project:a/b:a.yml", Err("HTTP 500".into()));
+        let again = f.insert(ext("z.yml"), "other", Err("HTTP 404".into()));
+        let first = FileId::EXTERNAL_BASE;
+        assert_eq!((z, a, again), (FileId(first), FileId(first + 1), z));
+        assert_eq!(f.followed_ids(), [z, a]);
+        assert_eq!(f.count(), 2);
+        let kept = f.file(z).expect("z");
+        assert_eq!(
+            (kept.display.as_str(), kept.text.as_deref()),
+            ("project:a/b:z.yml", Ok("z\n"))
+        );
+    }
+
+    /// An `Overlay` over `Followed` (step 7's model) sees the followed
+    /// files as its base does.
+    #[test]
+    fn overlay_keeps_followed_files() {
+        let base = followed_base();
+        let mut f = Followed::new(&base);
+        let id = f.insert(ext("x.yml"), "project:a/b:x.yml", Ok(Arc::from("x\n")));
+        let edited = [(FileId(0), Arc::from("a: 2\n")), (id, Arc::from("x: 2\n"))];
+        let o = Overlay::new(&f, &edited);
+        assert_eq!(o.followed_ids(), [id]);
+        let got = o.external(&ext("x.yml")).expect("by key");
+        assert!(std::ptr::eq(got, o.file(id).expect("by id")));
+        assert_eq!(
+            got.text.as_deref(),
+            Ok("x\n"),
+            "a followed file is never edited"
+        );
     }
 }
