@@ -61,7 +61,13 @@ impl Ctx {
                     .with_limits(self.env.limits);
                 c.file_raw(a.project(), a.file(), a.git_ref()).await
             }
-            Err(e) => FileRead::Failed(crate::term::escape(&e).into_owned()),
+            Err(e) => {
+                let text = crate::term::escape(&e).into_owned();
+                FileRead::Failed {
+                    class: text.clone(),
+                    text,
+                }
+            }
         };
         let unreadable = |t: String| Err(NotRead::Unreadable(t));
         match read {
@@ -71,7 +77,7 @@ impl Ctx {
             FileRead::Status(c) => unreadable(format!("HTTP {c}")),
             FileRead::TooLarge => unreadable(TOO_LARGE.into()),
             FileRead::NotUtf8 => unreadable(NOT_UTF8.into()),
-            FileRead::Failed(m) => unreadable(m),
+            FileRead::Failed { text, class } => Err(NotRead::Transport { text, class }),
         }
     }
 

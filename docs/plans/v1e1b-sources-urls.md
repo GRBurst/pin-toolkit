@@ -343,6 +343,18 @@ and targets.
   `limit_summary(2, …)`). Plants: the fix reverted → the first red; `routed` ignoring the scope
   (`route(env, e, false)`) → the guard red (`Some(Ok("e: 1"))`).
   files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_limit && OPT0 · check: `grep -q 'fn phase_limit_nested_read_address_shared' crates/pin-core/src/run/pass/follow.rs` · depends: T19d
+- [x] V1e1b.T19f: Spot check (fix-a) L4 (D578, VD74). A transport error of a read through a `sources` URL printed
+  the request URL (`… could not be read (error sending request for url (http://…/projects/jdoe-private%2Fci-lib/…))`)
+  in the warning, the row, the JSON reason and message and the `-v` note. Now `could not be read (sources entry
+  <K> (<layer> config): <class>)`; other reads keep their text. `files_api::FileRead::Failed { text, class }`,
+  `follow::NotRead::Transport { text, class }`, `follow::entry_failed`; the phase picks the entry form when
+  `used.is_some()`. RED: `vd74_sources_transport_error_names_entry_only` (tests/sources_api.rs; `run_at` makes
+  the URL host unreachable, `http://127.0.0.1:9`; default, `--json`, `--debug`: the exact row, warning and JSON text;
+  no `jdoe`, `127.0.0.1:9` or `for url` in any sink except the `debug: http ` trace lines, whose error part is
+  `-> error: error sending request`). Unit: `phase_url_transport_error_names_entry` (the URL read names the entry;
+  an API read keeps `error sending request for url (…)`). Plant: the entry arm off (`if false && used.is_some()`)
+  → both red.
+  files: crates/pin-core/src/{follow.rs,gitlab/files_api.rs,run/remote.rs,run/pass/follow.rs}, crates/pin-toolkit/tests/sources_api.rs · verify: `cargo test -p pin-toolkit --test sources_api` && TC phase_url_transport && OPT0 · check: `grep -q 'fn vd74_sources_transport_error_names_entry_only' crates/pin-toolkit/tests/sources_api.rs` · depends: T19e
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2 first, then A3 ∥ A4): test-only lanes; the planted violation is each task's
 red; lane controls §G.3. Each lane owns one new test file and its fixtures, named per lane (rev. 2 L9):
@@ -473,7 +485,9 @@ fixture into its own directory, never edit it.
   (security N2, accepted under R11; why notes name only the entry: VD74, a path can name a user); (c) a global
   `api-sources = true` turns repository entries (and repository `gitlab-hosts`) on without a prompt, as `api-includes`
   does; hosts stay bounded by the global remote-reads list (security N3); (d) `config show` prints a URL as normalised
-  (`https://<host>/<project>`, checkpoint L4).
+  (`https://<host>/<project>`, checkpoint L4); (e) to (b)'s list: `--debug`'s HTTP trace line (design §5) shows the request URL
+  of a read through a `sources` URL, its project path included, while the warnings, rows, JSON and notes name the
+  entry only (D578, T19f).
   RED: `tests/readme_keys.rs` `readme_behaviour_changes_v1e1b`.
   files: README.md, crates/pin-toolkit/tests/readme_keys.rs · verify: TT readme_ && bash scripts/check-readme-anchors.sh · check: `grep -q 'Behaviour changes (V1e-1b)' README.md` · depends: T34
 - [ ] V1e1b.T36: CLOSE-OUT. Main spec §12 rows D471–D485 (+ the overflow block D575–D589); §14.1 "V1e-1b close-out" (built,
@@ -609,6 +623,7 @@ file host without the plugin knowing about sources.
 | D575 (T19a) | A written include address is a key **per scope** (`in_followed_file`: whether the repository slot applies): the follow phase decides, memoises (D572) and records a want per (address, scope), and the model looks an include up in its own scope (run file or followed file); a read still is one request, one path-budget charge and one followed file per address read (D478) | row 73, VD59, S1: a repository entry applies to the run files' wants only, so the same address written in a followed file may route elsewhere (its file host, a trusted-slot entry); keyed by the address alone, the run file's routing served the nested want (security review 1 M1, checkpoint M2) | the reviewer's scope `!in_followed_file && the repository slot has the key`: the model would need `Sources` for its lookup; a residual with a pinning test: the repository would redirect a trusted template's include, what S1 forbids |
 | D576 (T19b) | A `sources` URL whose project lies outside its host's `remote-read-paths` is passed over with `sources entry <K> (<layer> config) is not used (the URL's project is outside the host's remote-read-paths)`: no host, no path | VD74 ("never its URL"; a path can name a user) wins over row 91/VD75's `<host>`/`<project path>` for a `sources` note: host plus path is the URL without its scheme (security review 1 L1); the key and the setting still tell the user what to change | row 91's form with the written key as `<project path>`: reads as if the key's path were tested; dropping only the path: the host alone is kept in the host-not-allowed note (D475), but here the text would still have to say which project was tested |
 | D577 (T19e) | Past the 150-request limit (D504), a want of the last walked files is routed as below the limit; when its route reads an address already given a slot (`keys` by `file_key`), it shares that read (one request, one charge, one followed file, D478) and is not counted; every other want is counted at the limit as before | the stage loop already admits a read address at the limit; before D575 `decided` deduplicated such a nested want by (label, alts), so the summary count is the same as before D575 (spot check fix-a L1: `2 include(s) not read`, the model's `could not be read (include limit 150 reached)` for a file that was read). The route keeps D575: a nested want of an address a run file read through a repository entry routes elsewhere and stays counted | share by the written key across scopes: serves a repository entry's read to a followed file (S1, row 73); count every want as before: fails closed but misreports a read file |
+| D578 (T19f) | A read routed through a `sources` entry (`Routed.used`) that fails in transport is recorded and warned as `could not be read (sources entry <K> (<layer> config): <class>)`; `<class>` is the transport error's text without the request URL (reqwest's kind text, plus `: TLS: <why>`; `FileRead::Failed { text, class }` → `NotRead::Transport`). Every other read keeps `could not be read (<text>)`, URL included. The `--debug` HTTP trace (design §5) is unchanged | VD74 ("never its URL"; a path can name a user): the request URL holds the URL's project path, shown at default verbosity in the warning, the row, the JSON and the `-v` notes for the run file's own include (spot check fix-a L4, outside N2's nested scope); main: the `--debug` trace is opt-in, prints every request and is N2's accepted class | strip the URL for every Files API read: changes the texts of reads without an entry (main: keep them); redact the trace line too: a flag through the read memo into the net layer, and the success lines (main: option (a)) |
 
 ### §D Behaviour (README "Behaviour changes (V1e-1b)")
 

@@ -217,6 +217,12 @@ impl Ran {
 /// HOME and the XDG dirs in the scene and the primary from the env; asserts
 /// no marker.
 async fn run(s: &Scene, served: Vec<Served>, o: Opts<'_>) -> Ran {
+    run_at(s, served, o, &[]).await
+}
+
+/// [`run`] with the GitLab hosts in `dead` unreachable (a closed port
+/// under a base path): every read sent to them fails in transport.
+async fn run_at(s: &Scene, served: Vec<Served>, o: Opts<'_>, dead: &[&str]) -> Ran {
     let server = MockServer::start().await;
     Mock::given(wiremock::matchers::any())
         .respond_with(Stub(served))
@@ -232,7 +238,10 @@ async fn run(s: &Scene, served: Vec<Served>, o: Opts<'_>) -> Ran {
             }
             env.base_urls.hub = Some(format!("{uri}/hub"));
             for host in GITLAB_HOSTS {
-                let base = format!("{uri}/gl/{host}");
+                let base = match dead.contains(&host) {
+                    true => format!("http://127.0.0.1:9/gl/{host}"),
+                    false => format!("{uri}/gl/{host}"),
+                };
                 env.base_urls.gitlab.insert(host.to_string(), base);
             }
         }
@@ -763,4 +772,76 @@ async fn row91_sources_note_names_entry_only() {
     for url_part in [FILE_HOST, "jdoe"] {
         assert!(!r.stderr().contains(url_part), "{url_part}: {}", r.stderr());
     }
+}
+
+// ---------------------------------------------------------------------------
+// T19f: spot check (fix-a) L4 (VD74; D578)
+// ---------------------------------------------------------------------------
+
+/// VD74 (D578): a transport error of a read through a `sources` URL names
+/// the entry and the error class, never the request URL: the URL host is
+/// unreachable, and the warning, the row, the JSON reason and message, and
+/// `--debug`'s notes hold neither `jdoe` (the URL's project path) nor the
+/// request's base; only the HTTP trace line of `--debug` (design §5, every
+/// request) shows the request, its error without the URL.
+#[tokio::test]
+async fn vd74_sources_transport_error_names_entry_only() {
+    let repo = "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"gitlab.example.com\"]\n\
+                [plugins.gitlab-ci.sources]\n\
+                \"teama/ci-lib\" = \"https://gitlab.example.com/jdoe-private/ci-lib\"\n";
+    let global = host_on(FILE_HOST);
+    let why = "include teama/ci-lib@v1.0:templates/lib.yml could not be read \
+               (sources entry teama/ci-lib (repository config): error sending request)";
+    let url_free = |text: &str, sink: &str| {
+        for url_part in ["jdoe", "127.0.0.1:9", "for url"] {
+            assert!(!text.contains(url_part), "{sink} {url_part}: {text}");
+        }
+    };
+    let s = Scene::url("vd74-transport", repo, &global);
+    let r = run_at(
+        &s,
+        served(),
+        Opts {
+            argv: &["--check", "--api-sources"],
+        },
+        &[FILE_HOST],
+    )
+    .await;
+    let value = "registry.example.com/teama/app:$SHARED_TAG";
+    let row =
+        format!(".gitlab-ci.yml:6  gitlab-ci:image  skipped ({why})  {value} -> -  # {value}\n");
+    assert!(r.stdout().contains(&row), "{row}\n{}", r.stdout());
+    let warned = format!("pin-toolkit: warning: {why}");
+    assert_eq!(lines_with(r.stderr(), "warning: "), [warned]);
+    url_free(r.stdout(), "stdout");
+    url_free(r.stderr(), "stderr");
+
+    let s = Scene::url("vd74-transport-json", repo, &global);
+    let argv = ["--check", "--api-sources", "--json"];
+    let r = run_at(&s, served(), Opts { argv: &argv }, &[FILE_HOST]).await;
+    let json: serde_json::Value = serde_json::from_str(r.stdout()).expect("JSON");
+    let texts = json.to_string();
+    assert!(
+        texts.contains(&serde_json::to_string(why).unwrap()),
+        "{texts}"
+    );
+    url_free(r.stdout(), "json");
+    url_free(r.stderr(), "json stderr");
+
+    let s = Scene::url("vd74-transport-debug", repo, &global);
+    let argv = ["--check", "--api-sources", "--debug"];
+    let r = run_at(&s, served(), Opts { argv: &argv }, &[FILE_HOST]).await;
+    assert!(r.stderr().contains(why), "{}", r.stderr());
+    let (trace, rest): (Vec<&str>, Vec<&str>) = r
+        .stderr()
+        .lines()
+        .partition(|l| l.starts_with("pin-toolkit: debug: http "));
+    url_free(&rest.join("\n"), "debug");
+    url_free(r.stdout(), "debug stdout");
+    let failed: Vec<_> = trace.iter().filter(|l| l.contains("-> error:")).collect();
+    assert_eq!(failed.len(), 1, "{trace:?}");
+    assert!(
+        failed[0].ends_with("-> error: error sending request"),
+        "{failed:?}"
+    );
 }

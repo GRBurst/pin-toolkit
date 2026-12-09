@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 use crate::files::Followed;
 use crate::follow::{
     External, LIMIT, MOVED, NotRead, PROJECT_MOVED, Routed, S40_TAIL, Scope, Via, Want, admit_as,
-    limit_summary, not_used, route, same_source,
+    entry_failed, limit_summary, not_used, route, same_source,
 };
 use crate::origin::FileId;
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
@@ -196,6 +196,14 @@ pub(super) async fn phase<'a, P: Plugin>(
                         }
                         open.push((w, stage, true));
                     }
+                    // D578 (VD74): through an entry, a transport error
+                    // names the entry and its class, never the request URL.
+                    Err(NotRead::Transport { class, .. }) if used.is_some() => {
+                        if let Some(en) = &used {
+                            let why = NotRead::Unreadable(entry_failed(en, &class));
+                            not_read(ctx, &mut f, &w, e, why);
+                        }
+                    }
                     Err(why) => not_read(ctx, &mut f, &w, e, why),
                 }
             }
@@ -315,7 +323,9 @@ fn not_read(ctx: &Ctx, f: &mut Followed<'_>, w: &Want, e: &External, why: NotRea
     let (text, warn) = match why {
         NotRead::NotFollowed => return ctx.warn_follow_once(label, S40_TAIL),
         NotRead::Note(t) => (format!("{NOTE_PREFIX}{t})"), false),
-        NotRead::Unreadable(t) => (format!("could not be read ({t})"), true),
+        NotRead::Unreadable(t) | NotRead::Transport { text: t, .. } => {
+            (format!("could not be read ({t})"), true)
+        }
     };
     if warn {
         ctx.warn_follow_once(label, &text);
@@ -1579,6 +1589,37 @@ mod tests {
         assert_eq!(f.count(), 150);
         let limit = vec![limit_summary(50, "project:c/d:f050.yml")];
         assert_eq!(notes_warnings(&diag), (vec![], limit));
+    }
+
+    /// D578 (VD74): both hosts unreachable. A read through the URL entry
+    /// names the entry and the error's class; an API read keeps the
+    /// transport error's text with its request URL.
+    #[tokio::test]
+    async fn phase_url_transport_error_names_entry() {
+        let diag = Arc::default();
+        let mut renv = ResolverEnv::default();
+        renv.gitlab.primary = HOST.into();
+        renv.gitlab.global_config = Some(CONFIG.into());
+        for h in [HOST, MIRROR] {
+            let base = "http://127.0.0.1:9".to_string();
+            renv.base_urls.gitlab.insert(h.into(), base);
+        }
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, renv).with_diagnostics(Arc::clone(&diag));
+        let wants = vec![want("x.yml", 0), want_in("c/d", "y.yml", 1)];
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let files = files();
+        let f = run(&fake, &ctx, &url_env(), &files).await;
+        let why =
+            "could not be read (sources entry a/b (repository config): error sending request)";
+        assert_eq!(rec(&f, &ext("x.yml")), Some(Err(why.into())));
+        let (notes, warned) = notes_warnings(&diag);
+        assert_eq!(notes, Vec::<String>::new());
+        assert_eq!(warned.len(), 2, "{warned:?}");
+        assert_eq!(warned[0], format!("include {} {why}", label("x.yml")));
+        assert!(!warned[0].contains("m/lib") && !warned[0].contains("m%2Flib"));
+        let api = "include project:c/d:y.yml could not be read (error sending request for url \
+                   (http://127.0.0.1:9/projects/c%2Fd/repository/files/y.yml/raw?ref=HEAD))";
+        assert_eq!(warned[1], api);
     }
 
     /// D577, D575 (row 73, S1): past the limit, a nested want of the address

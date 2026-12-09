@@ -218,6 +218,10 @@ pub enum NotRead {
     Unreadable(String),
     /// D301 text plus S40's warning.
     NotFollowed,
+    /// A transport error (D578): `could not be read (<text>)`; read
+    /// through a `sources` entry, [`entry_failed`]'s tail instead, so the
+    /// request URL never shows (VD74).
+    Transport { text: String, class: String },
 }
 
 /// Admission (§F.3, D444): the only way to an [`Admitted`].
@@ -455,6 +459,13 @@ pub fn not_used(e: &SourceEntry, why: &str) -> String {
         "sources entry {} ({} config) is not used ({why})",
         e.key, e.layer
     )
+}
+
+/// D578 (VD74): `sources entry <K> (<layer> config): <class>` (a `could
+/// not be read` tail), a read through the entry that failed in transport:
+/// the error's class, never its request URL.
+pub fn entry_failed(e: &SourceEntry, class: &str) -> String {
+    format!("sources entry {} ({} config): {class}", e.key, e.layer)
 }
 
 /// VD44: `sources entry <K> (<layer> config): host not enabled: <h>` (a

@@ -20,8 +20,12 @@ pub enum FileRead {
     /// The body exceeds [`MAX_FILE`].
     TooLarge,
     NotUtf8,
-    /// A transport error (escaped).
-    Failed(String),
+    /// A transport error (escaped): its text, and its class, the text
+    /// without the request URL (D578, VD74).
+    Failed {
+        text: String,
+        class: String,
+    },
 }
 
 impl GitLabClient {
@@ -33,7 +37,12 @@ impl GitLabClient {
         file: &str,
         git_ref: Option<&str>,
     ) -> FileRead {
-        let failed = |e: String| FileRead::Failed(crate::term::escape(&e).into_owned());
+        let failed = |e: reqwest::Error| {
+            let esc = |t: String| crate::term::escape(&t).into_owned();
+            let text = esc(crate::net::http::transport_error(&e));
+            let class = esc(crate::net::http::transport_error(&e.without_url()));
+            FileRead::Failed { text, class }
+        };
         let url = format!(
             "{}/projects/{}/repository/files/{}/raw?ref={}",
             self.base(),
@@ -43,7 +52,7 @@ impl GitLabClient {
         );
         let mut resp = match self.net.send(self.with_token(self.http.get(url))).await {
             Ok(r) => r,
-            Err(e) => return failed(crate::net::http::transport_error(&e)),
+            Err(e) => return failed(e),
         };
         let status = resp.status();
         if status.is_redirection() {
@@ -58,7 +67,7 @@ impl GitLabClient {
                 Ok(Some(c)) if body.len() + c.len() > MAX_FILE => return FileRead::TooLarge,
                 Ok(Some(c)) => body.extend_from_slice(&c),
                 Ok(None) => break,
-                Err(e) => return failed(crate::net::http::transport_error(&e)),
+                Err(e) => return failed(e),
             }
         }
         String::from_utf8(body).map_or(FileRead::NotUtf8, FileRead::Text)
