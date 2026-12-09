@@ -154,6 +154,11 @@ pub struct Opts {
     pub send_followed_text: bool,
     #[arg(long, global = true, overrides_with = "send_followed_text")]
     pub no_send_followed_text: bool,
+    // PD44, D522: inert until MG.T6 maps the pair.
+    #[arg(long, global = true, overrides_with = "no_group_config_in_ci")]
+    pub group_config_in_ci: bool, // build-up: MG.T6
+    #[arg(long, global = true, overrides_with = "group_config_in_ci")]
+    pub no_group_config_in_ci: bool, // build-up: MG.T6
     // `repo-remote-reads.mode` (P §9.10): text, checked in [`layer`]: clap
     // would quote a bad value in its error (D275, security review L1).
     #[arg(long, global = true, value_name = "MODE")]
@@ -963,6 +968,7 @@ mod tests {
                 name::JSON,
                 name::WALK_GITIGNORE,
                 name::STRICT_RESOLUTION,
+                name::GROUP_CONFIG_IN_CI,
                 name::OWN_PATH_API,
                 name::GITLAB_CI_API_INCLUDES,
                 name::GITLAB_CI_API_SOURCES,
@@ -975,6 +981,9 @@ mod tests {
             ]
         );
         for k in pairs {
+            if k.name == name::GROUP_CONFIG_IN_CI {
+                continue; // build-up: MG.T6 (the pair is inert until mapped)
+            }
             let get = |args: &[&str]| {
                 let l = layer(&parsed(args).0).unwrap();
                 match k.name {

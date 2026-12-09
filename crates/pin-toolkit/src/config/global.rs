@@ -148,6 +148,14 @@ struct GlobalFile {
     #[serde(rename = "repo-remote-reads")]
     repo_remote_reads: Option<RepoRemoteReadsTable>,
     plugins: Option<PluginsTable>,
+    /// P §6.1, D519: accepted, not read yet.
+    #[serde(rename = "trusted-groups")]
+    #[allow(dead_code)] // build-up: MG.T5
+    trusted_groups: Option<Vec<String>>,
+    /// PD44, D522: accepted, not read yet.
+    #[serde(rename = "group-config-in-ci")]
+    #[allow(dead_code)] // build-up: MG.T5
+    group_config_in_ci: Option<bool>,
 }
 
 /// `[plugins]` in the global file: `gitlab-ci.strict-resolution` only

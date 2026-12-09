@@ -1530,6 +1530,8 @@ strict-resolution = true
 json = false
 verbosity = "default"
 summary = true
+trusted-groups = []
+group-config-in-ci = false
 trusted-registries = []
 trust-gitlab-registry = false
 own-path-api = false
@@ -1603,6 +1605,8 @@ and command line add.
 | `hosts.<host>.registry` | registry host | — | G | — | — | replace | T |
 | `hosts.<host>.remote-reads` | bool | primary: true; others and shared SaaS: false | G | — | — | replace | L |
 | `hosts.<host>.remote-read-paths` | strings | — | G | — | — | replace | L |
+| `trusted-groups` | strings | [] | G | — | — | replace | T |
+| `group-config-in-ci` | bool | false | G E C | `PIN_TOOLKIT_GROUP_CONFIG_IN_CI` | `--group-config-in-ci`, `--no-group-config-in-ci` | last | T |
 | `trusted-registries` | strings | [] | G F E C | `PIN_TOOLKIT_TRUSTED_REGISTRIES` | `--trusted-registry` | nearest | T |
 | `trust-gitlab-registry` | bool | false | G F E | `PIN_TOOLKIT_TRUST_GITLAB_REGISTRY` | — | last | T |
 | `own-path-api` | bool | false | G F R E C | `PIN_TOOLKIT_OWN_PATH_API` | `--own-path-api`, `--no-own-path-api` | last | L |
@@ -1909,6 +1913,8 @@ with a short version of this section.
 | `hosts.<host>.registry` | registry lookups whose text comes from followed files may go to `{registry}/{project path}` of a project on that GitLab host (its own registry path in a local run) | that registry path | `kind = "gitlab"` only; `host[:port]`; a public registry, a secret-looking value or a binding of gitlab.com exits `2`; errors name the key, never the value | G |
 | `hosts.<host>.remote-reads` | remote reads (requests a repository's files turn on, `own-path-api`) with the token bound to that host, if any | that GitLab host | `kind = "gitlab"` only; without it only the primary GitLab host is allowed, and not gitlab.com (a shared SaaS host); `false` refuses the primary; `config show` prints the allowed hosts as `# remote-read-hosts` | G |
 | `hosts.<host>.remote-read-paths` | remote reads to that host, only for projects below one of the prefixes | that GitLab host | `kind = "gitlab"` only; whole path segments, no globs or percent-decoding; an invalid entry, `[]` or `remote-reads = false` exits `2` without printing the entry; set, it implies `remote-reads = true` (shown as `# global (remote-read-paths)`); recommended on gitlab.com | G |
+| `trusted-groups` | nothing by itself: it names the folders whose group `.pin-toolkit.toml` files (outside a repository) configure the repositories below them, their `trusted-registries` and `trust-gitlab-registry` included | — | global file only (a repository file that sets it exits `2`); entries are folders below `$HOME`; group files are ignored in CI unless `group-config-in-ci` is on | G |
+| `group-config-in-ci` | nothing by itself: in CI it lets the group files of trusted folders above the checkout configure the run | — | off by default; needs a global config named with `--global-config` or `PIN_TOOLKIT_GLOBAL_CONFIG`; anyone who can write a `.pin-toolkit.toml` there configures your CI runs | G E C |
 | `trusted-registries` | registry lookups whose text comes from followed files (another project's files, possibly secrets) may go to these registry prefixes; their references count as own for `whose` rules | the listed registry prefixes | not settable in a repository file (exit `2`); an entry naming a whole public registry (`docker.io`, `*.gcr.io`, …) without a path exits `2`; errors name the key or flag and the entry index, never its value | G F E C |
 | `trust-gitlab-registry` | the same as `trusted-registries`, for every path on the registry host of a self-managed GitLab's derived own path (other groups' images included) | that registry host | off by default; never adds a public registry (`registry.gitlab.com` stays per project); not settable in a repository file (exit `2`) | G F E |
 | `own-path-api` | one request to the GitLab projects API of the project's origin host for its container registry path, with that host's credential ([Credentials](#credentials)) | the origin host, only when it is the primary GitLab host or bound in the global `[hosts]` and allowed for remote reads | off by default; asked only when gitlab.com, the CI job's `CI_REGISTRY_IMAGE` or `[hosts] registry` give no path; a redirect is not followed | G F R E C |

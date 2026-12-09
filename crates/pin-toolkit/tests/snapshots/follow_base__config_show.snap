@@ -37,6 +37,8 @@ stdout:
 | json = false  # default
 | verbosity = "default"  # default
 | summary = true  # default
+| trusted-groups = []  # default
+| group-config-in-ci = false  # default
 | trusted-registries = []  # default
 | trust-gitlab-registry = false  # default
 | own-path-api = false  # default

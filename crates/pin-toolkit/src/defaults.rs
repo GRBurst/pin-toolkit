@@ -35,6 +35,8 @@ pub const VERBOSITY: Verbosity = Verbosity::Default;
 pub const SUMMARY: bool = true;
 /// `plugins.helm.values.tag-digest` (O2).
 pub const HELM_VALUES_TAG_DIGEST: bool = true;
+/// PD44: the default global config is not read in CI.
+pub use pin_core::keys::GLOBAL_CONFIG_IN_CI;
 
 /// `[pin]`: the base settings every layer starts from (P §7.1, D159).
 pub const PIN: BaseSettings = BaseSettings {

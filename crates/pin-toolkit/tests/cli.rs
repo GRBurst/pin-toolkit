@@ -238,6 +238,8 @@ async fn config_show_prints_defaults() {
          json = false\n\
          verbosity = \"default\"\n\
          summary = true\n\
+         trusted-groups = []\n\
+         group-config-in-ci = false\n\
          trusted-registries = []\n\
          trust-gitlab-registry = false\n\
          own-path-api = false\n\
@@ -330,6 +332,8 @@ async fn config_show_prints_global_and_repo_values() {
          json = true\n\
          verbosity = \"default\"\n\
          summary = true\n\
+         trusted-groups = []\n\
+         group-config-in-ci = false\n\
          trusted-registries = []\n\
          trust-gitlab-registry = false\n\
          own-path-api = false\n\
@@ -622,7 +626,7 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..52],
+        lines[..54],
         [
             "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
             "# config.repo-file = \".pin-toolkit.toml\"  # repo",
@@ -657,6 +661,8 @@ async fn config_show_origin_global_repo_env_cli() {
             "json = true  # global",
             "verbosity = \"default\"  # default",
             "summary = true  # default",
+            "trusted-groups = []  # default",
+            "group-config-in-ci = false  # default",
             "trusted-registries = []  # default",
             "trust-gitlab-registry = false  # default",
             "own-path-api = false  # default",
@@ -746,7 +752,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[3..44],
+        lines[3..46],
         [
             "pin.style = \"digest\"  # default",
             "pin.update = true  # cli",
@@ -778,6 +784,8 @@ async fn config_show_origin_cli_over_env_repo_global() {
             "json = true  # cli",
             "verbosity = \"default\"  # default",
             "summary = true  # default",
+            "trusted-groups = []  # default",
+            "group-config-in-ci = false  # default",
             "trusted-registries = []  # default",
             "trust-gitlab-registry = false  # default",
             "own-path-api = false  # default",

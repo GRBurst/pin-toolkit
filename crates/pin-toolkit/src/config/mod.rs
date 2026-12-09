@@ -1973,6 +1973,12 @@ mod tests {
                 get: |e| e.send_followed_text.to_string(),
                 want: |k| k.map_or(defaults::SEND_FOLLOWED_TEXT, b).to_string(),
             },
+            Field {
+                name: keys::name::GROUP_CONFIG_IN_CI,
+                set: |l, k| l.group_config_in_ci = Some(b(k)),
+                get: |e| e.group_config_in_ci.to_string(),
+                want: |k| k.is_some_and(b).to_string(),
+            },
             net_field!(keys::name::LIMITS_HTTP_TIMEOUT_SECS, http_timeout_secs, 40),
             net_field!(
                 keys::name::LIMITS_HELPER_TIMEOUT_SECS,
@@ -2783,6 +2789,8 @@ mod tests {
             ("pin.release-age-unknown", Last),
             ("pin.release-age-releases", Last),
             ("pin.release-age-undated", Last),
+            ("trusted-groups", Replace),
+            ("group-config-in-ci", Last),
             ("trusted-registries", Nearest),
             ("trust-gitlab-registry", Last),
             ("own-path-api", Last),
@@ -2939,6 +2947,13 @@ mod tests {
                     l.own = Some(items.iter().map(entry).collect());
                 },
                 get: |e| e.own.iter().map(ToString::to_string).collect(),
+            },
+            Coll {
+                name: keys::name::TRUSTED_GROUPS,
+                set: |l, items| {
+                    l.trusted_groups = Some(items.iter().map(ToString::to_string).collect());
+                },
+                get: |e| e.trusted_groups.clone(),
             },
             Coll {
                 name: keys::name::TRUSTED_REGISTRIES,

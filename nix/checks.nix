@@ -175,6 +175,8 @@ let
     programs.pin-toolkit.settings."repo-remote-reads".allow = [ { root = "/home/u/hand"; } ];
   };
   noSuchDir = hmConfig { programs.pin-toolkit.settings."repo-remote-reads".allow = [ { root = "/home/u/no-such-dir"; } ]; };
+  # F2 (D536): the build's `config check --global` runs with HOME=/homeless-shelter.
+  groups = hmConfig { programs.pin-toolkit.settings = { trusted-groups = [ "~/projects" "/home/u/work" ]; group-config-in-ci = false; }; };
   trickyAllow = (hmConfig { imports = [ ../crates/pin-toolkit/tests/data/state-export-tricky.nix ]; }).programs.pin-toolkit.settings."repo-remote-reads".allow;
   trickyRoots = [
     "/home/u/$\${y}"
@@ -276,6 +278,8 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
       grep -qF 'root = "/home/u/hand"' state-export.toml
       cat ${noSuchDir.xdg.configFile."pin-toolkit/config.toml".source} > no-such-dir.toml
       grep -qF 'root = "/home/u/no-such-dir"' no-such-dir.toml
+      cat ${groups.xdg.configFile."pin-toolkit/config.toml".source} > groups.toml
+      grep -qF '"~/projects"' groups.toml
       # a public registry evaluates but fails the build's `config check`
       printf 'version = 1\n[hosts."gitlab.example.com"]\nkind = "gitlab"\nregistry = "docker.io"\n' > public.toml
       ! ${pkg}/bin/pin-toolkit config check --global public.toml 2> err

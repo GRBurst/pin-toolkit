@@ -148,6 +148,9 @@ in
           plugins.gitlab-ci.api-sources = nullOpt lib.types.bool "Read included files through the URL entries of [plugins.gitlab-ci.sources] (default false).";
           plugins.gitlab-ci.sources = nullOpt (lib.types.attrsOf lib.types.str) "Per project path: the URL of its GitLab source, or a local path.";
           trust-gitlab-registry = nullOpt lib.types.bool "Trust the whole container registry host of a self-managed GitLab's derived own path, never a public one (default false).";
+          # D536: the build-time `config check --global` never resolves entries against $HOME.
+          trusted-groups = nullOpt (lib.types.listOf lib.types.nonEmptyStr) "Folders below $HOME (`~/x` or absolute) whose .pin-toolkit.toml files outside a repository configure the repositories below them (none by default).";
+          group-config-in-ci = nullOpt lib.types.bool "Apply group configs in CI too; needs a global config named with --global-config (default false).";
           "repo-remote-reads" = {
             mode = nullOpt (lib.types.enum [ "allow" "ask" "ask-once" "deny" ]) "What a repository's own config may switch on (remote reads): allow (default), ask, ask-once or deny.";
             allow = nullOpt (lib.types.listOf remoteReadEntry) "Repositories whose remote-read switches are allowed without a prompt (an entry: root, and optionally origin, reads and hosts).";

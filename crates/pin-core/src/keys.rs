@@ -28,6 +28,9 @@ pub const MIN_PROJECT_UNITS: usize = 100_000;
 pub const MAX_PROJECT_UNITS: usize = 100_000_000;
 /// The primary GitLab host when nothing names one.
 pub const DEFAULT_GITLAB_HOST: &str = "gitlab.com";
+/// PD44: in CI the default global config file is not read; only a file
+/// named with `--global-config`/`PIN_TOOLKIT_GLOBAL_CONFIG` is.
+pub const GLOBAL_CONFIG_IN_CI: bool = false;
 /// The default `limits.http-timeout-secs` (per request).
 pub const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 30;
 /// The default `limits.helper-timeout-secs` (per credential-helper call).
@@ -217,6 +220,8 @@ pub mod name {
     pub const HOSTS_REGISTRY: &str = "hosts.<host>.registry";
     pub const HOSTS_REMOTE_READS: &str = "hosts.<host>.remote-reads";
     pub const HOSTS_REMOTE_READ_PATHS: &str = "hosts.<host>.remote-read-paths";
+    pub const TRUSTED_GROUPS: &str = "trusted-groups";
+    pub const GROUP_CONFIG_IN_CI: &str = "group-config-in-ci";
     pub const TRUSTED_REGISTRIES: &str = "trusted-registries";
     pub const TRUST_GITLAB_REGISTRY: &str = "trust-gitlab-registry";
     pub const OWN_PATH_API: &str = "own-path-api";
@@ -621,6 +626,27 @@ pub static KEYS: &[Key] = &[
     )
     .class(Class::Leak)
     .merge(Merge::Replace),
+    // P §6.1, D519: global only; the folders whose group files apply.
+    Key::new(
+        name::TRUSTED_GROUPS,
+        Kind::Strings,
+        Dflt::Empty,
+        G,
+        "Folders below $HOME (`~/x` or absolute) whose .pin-toolkit.toml files outside a repository configure the repositories below them (see README \"Group config\")",
+    )
+    .class(Class::Trust)
+    .merge(Merge::Replace),
+    // PD44, D522: group files are ignored in CI unless switched on.
+    Key::new(
+        name::GROUP_CONFIG_IN_CI,
+        Kind::Bool,
+        Dflt::Bool(false),
+        GEC,
+        "Apply group configs in CI too (needs --global-config); any .pin-toolkit.toml in a trusted folder above the checkout then configures CI runs (see README \"Group config\")",
+    )
+    .env("PIN_TOOLKIT_GROUP_CONFIG_IN_CI")
+    .flags(&["--group-config-in-ci", "--no-group-config-in-ci"])
+    .class(Class::Trust),
     Key::new(
         name::TRUSTED_REGISTRIES,
         Kind::Strings,
@@ -1238,6 +1264,8 @@ mod tests {
         "hosts.<host>.registry",
         "hosts.<host>.remote-reads",
         "hosts.<host>.remote-read-paths",
+        "trusted-groups",
+        "group-config-in-ci",
         "trusted-registries",
         "trust-gitlab-registry",
         "own-path-api",
@@ -1293,6 +1321,28 @@ mod tests {
             let want = k.layers.has(Layers::REPO) || trust.contains(&k.name);
             assert_eq!(k.layers.has(Layers::GROUP), want, "{}", k.name);
         }
+    }
+
+    /// D522 (P §6.1, PD44): the two group trust keys of the global file;
+    /// the default global config is not read in CI.
+    #[test]
+    fn group_keys_registered() {
+        let k = get(name::TRUSTED_GROUPS).expect("trusted-groups");
+        assert_eq!(k.layers, Layers::GLOBAL);
+        assert_eq!((k.kind, k.default), (Kind::Strings, Dflt::Empty));
+        assert_eq!((k.class, k.merge), (Class::Trust, Merge::Replace));
+        assert_eq!((k.env, k.flags), (None, &[] as &[&str]));
+        assert!(k.doc.contains("see README \"Group config\""), "{}", k.doc);
+        let k = get(name::GROUP_CONFIG_IN_CI).expect("group-config-in-ci");
+        let gec = Layers::GLOBAL.or(Layers::ENV).or(Layers::CLI);
+        assert_eq!(k.layers, gec);
+        assert_eq!((k.kind, k.default), (Kind::Bool, Dflt::Bool(false)));
+        assert_eq!((k.class, k.merge), (Class::Trust, Merge::Last));
+        assert_eq!(k.env, Some("PIN_TOOLKIT_GROUP_CONFIG_IN_CI"));
+        let flags = ["--group-config-in-ci", "--no-group-config-in-ci"];
+        assert_eq!(k.flags, flags);
+        assert!(k.doc.contains("see README \"Group config\""), "{}", k.doc);
+        const { assert!(!GLOBAL_CONFIG_IN_CI) };
     }
 
     /// D515 (P §6.2): exactly these lists take the nearest file layer.
@@ -1406,6 +1456,7 @@ mod tests {
             "PIN_TOOLKIT_RETRY_AFTER_MAX_SECS",
             "PIN_TOOLKIT_TRUSTED_REGISTRIES",
             "PIN_TOOLKIT_TRUST_GITLAB_REGISTRY",
+            "PIN_TOOLKIT_GROUP_CONFIG_IN_CI",
             "PIN_TOOLKIT_OWN_PATH_API",
             "PIN_TOOLKIT_REPO_REMOTE_READS",
             // D288 (V1d2a.T13).
@@ -1423,7 +1474,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 40);
+        assert_eq!(want.len(), 41);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 

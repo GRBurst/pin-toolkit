@@ -31,6 +31,8 @@ stdout:
 |       --no-update-major           Turn off --update-major (`pin.update-major` = false)
 |       --own-path-api              Ask the GitLab projects API for this project's own registry path when no offline step finds it (see README "Remote reads") (default false; `own-path-api`, PIN_TOOLKIT_OWN_PATH_API)
 |       --no-own-path-api           Turn off --own-path-api (`own-path-api` = false)
+|       --group-config-in-ci        Apply group configs in CI too (needs --global-config); any .pin-toolkit.toml in a trusted folder above the checkout then configures CI runs (see README "Group config") (default false; `group-config-in-ci`, PIN_TOOLKIT_GROUP_CONFIG_IN_CI)
+|       --no-group-config-in-ci     Turn off --group-config-in-ci (`group-config-in-ci` = false)
 |       --repo-remote-reads <MODE>  What a repository's own config may switch on (remote reads): allow (default), ask, ask-once or deny; see README "Remote reads" (default allow; `repo-remote-reads.mode`, PIN_TOOLKIT_REPO_REMOTE_READS)
 |       --min-age-days <N>          With pin.update, skip candidates younger than N days (0 = off) (0..=4294967295, default 0; `pin.min-age-days`, PIN_TOOLKIT_MIN_AGE_DAYS)
 |   -v, --verbose                   Output level: quiet shows changes and errors only, verbose adds notes. Set `verbosity` = "verbose" (PIN_TOOLKIT_VERBOSITY)

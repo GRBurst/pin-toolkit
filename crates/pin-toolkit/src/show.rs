@@ -393,6 +393,11 @@ pub fn render_with(l: &Loaded, primary: &str, origin: bool, extras: &Extras) -> 
     let verbosity = e.verbosity.as_str();
     out.push(name::VERBOSITY, verbosity, at(|x| x.verbosity.is_some()));
     out.push(name::SUMMARY, e.summary, at(|x| x.summary.is_some()));
+    // P §6.1, PD44 (§11.6 order): the group trust keys of the global file.
+    let groups = at(|x| x.trusted_groups.is_some());
+    out.push(name::TRUSTED_GROUPS, list(&e.trusted_groups), groups);
+    let group_ci = at(|x| x.group_config_in_ci.is_some());
+    out.push(name::GROUP_CONFIG_IN_CI, e.group_config_in_ci, group_ci);
     // Trust (D201): concatenated across layers, like `ignore`.
     let trusted: Vec<String> = e
         .trusted_registries
@@ -768,6 +773,8 @@ mod tests {
                 "json = false",
                 "verbosity = \"default\"",
                 "summary = true",
+                "trusted-groups = []",
+                "group-config-in-ci = false",
                 "trusted-registries = []",
                 "trust-gitlab-registry = false",
                 "own-path-api = false",
@@ -851,6 +858,8 @@ mod tests {
                 "json = true",
                 "verbosity = \"default\"",
                 "summary = true",
+                "trusted-groups = []",
+                "group-config-in-ci = false",
                 "trusted-registries = []",
                 "trust-gitlab-registry = false",
                 "own-path-api = false",
@@ -1175,6 +1184,8 @@ mod tests {
                 "json = false  # default",
                 "verbosity = \"default\"  # default",
                 "summary = true  # default",
+                "trusted-groups = []  # default",
+                "group-config-in-ci = false  # default",
                 "trusted-registries = []  # default",
                 "trust-gitlab-registry = false  # default",
                 "own-path-api = false  # default",
@@ -1369,6 +1380,8 @@ mod tests {
                 "json = true  # global",
                 "verbosity = \"verbose\"  # env",
                 "summary = true  # default",
+                "trusted-groups = []  # default",
+                "group-config-in-ci = false  # default",
                 "trusted-registries = []  # default",
                 "trust-gitlab-registry = false  # default",
                 "own-path-api = false  # default",

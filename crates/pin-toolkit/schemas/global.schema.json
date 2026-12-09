@@ -745,6 +745,23 @@
         "dckr_oat_"
       ]
     },
+    "group-config-in-ci": {
+      "default": false,
+      "description": "Apply group configs in CI too (needs --global-config); any .pin-toolkit.toml in a trusted folder above the checkout then configures CI runs (see README \"Group config\")",
+      "type": "boolean",
+      "x-pin-class": "trust",
+      "x-pin-env": "PIN_TOOLKIT_GROUP_CONFIG_IN_CI",
+      "x-pin-flags": [
+        "--group-config-in-ci",
+        "--no-group-config-in-ci"
+      ],
+      "x-pin-layers": [
+        "global",
+        "env",
+        "cli"
+      ],
+      "x-pin-merge": "last"
+    },
     "hosts": {
       "additionalProperties": {
         "$ref": "#/$defs/HostBinding"
@@ -862,6 +879,20 @@
         "env"
       ],
       "x-pin-merge": "last"
+    },
+    "trusted-groups": {
+      "default": [],
+      "description": "Folders below $HOME (`~/x` or absolute) whose .pin-toolkit.toml files outside a repository configure the repositories below them (see README \"Group config\")",
+      "items": {
+        "type": "string"
+      },
+      "type": "array",
+      "x-pin-class": "trust",
+      "x-pin-flags": [],
+      "x-pin-layers": [
+        "global"
+      ],
+      "x-pin-merge": "replace"
     },
     "trusted-registries": {
       "default": [],

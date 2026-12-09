@@ -1166,12 +1166,14 @@ rules = [
             BTreeSet::from([
                 "concurrency",
                 "gitlab-host",
+                "group-config-in-ci",
                 "hosts",
                 "json",
                 "limits",
                 "repo-remote-reads",
                 "send-followed-text",
                 "trust-gitlab-registry",
+                "trusted-groups",
                 "trusted-registries",
                 "verbosity",
                 "summary"
