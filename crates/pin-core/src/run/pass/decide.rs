@@ -14,7 +14,7 @@ use crate::share::{self, Group, Reach, Scene, Seen};
 
 #[cfg(test)]
 use super::steps;
-use super::{GroupPlan, UseState};
+use super::{GroupPlan, UseState, guard};
 
 /// Step 3 (D396; §F.11): the state of every use of `project` (in use
 /// order) and its parse (`None`: dropped, failed or not parsed).
@@ -181,7 +181,7 @@ pub(super) fn plans<T>(
         let (outcomes, cases): (Vec<_>, Vec<_>) = tagged.into_iter().unzip();
         let (row, rep) = match outcomes.first() {
             Some(first) => (Some(first.skip().clone()), None),
-            None => leak_guard(&group, states),
+            None => leak_guard(project, &group, states),
         };
         GroupPlan {
             outcomes,
@@ -194,11 +194,21 @@ pub(super) fn plans<T>(
     groups.into_iter().map(plan).collect()
 }
 
-/// The leak guard of a group without outcome: its representative (the
-/// first use, `Group.uses` being in (file, line) order), or the refusal of
-/// its `parse_use` as the group's row.
-fn leak_guard(g: &Group, states: &[UseState]) -> (Option<Skip>, Option<usize>) {
-    let Some(&rep) = g.uses.first() else {
+/// The leak guard of a group without outcome: its representative (VD47,
+/// D450, review M1: the first use without followed text, `Group.uses`
+/// being in (file, line) order; the first use when every use holds some,
+/// which step 4b guards), or the refusal of its `parse_use` as the
+/// group's row.
+fn leak_guard<T>(
+    project: &Project<T>,
+    g: &Group,
+    states: &[UseState],
+) -> (Option<Skip>, Option<usize>) {
+    let run_text = |&&u: &&usize| match &project.uses[u].value {
+        Ok(c) => guard::followed(c).is_none(),
+        Err(_) => false,
+    };
+    let Some(&rep) = g.uses.iter().find(run_text).or(g.uses.first()) else {
         return (None, None);
     };
     match &states[rep].parse_err {
