@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
-use pin_core::follow::{External, LIMIT, NOT_READ_OFF};
+use pin_core::follow::{External, LIMIT, NOT_READ_OFF, TOO_LARGE};
 use pin_core::origin::FileId;
 
 use super::budget;
@@ -371,6 +371,7 @@ impl From<LoadError> for Cause {
             LoadError::NotFound => Cause::NotFound,
             LoadError::Read(m) => Cause::Read(m),
             LoadError::Parse(m) => Cause::Parse(m),
+            LoadError::TooLarge => Cause::Phase(format!("could not be read ({TOO_LARGE})")),
         }
     }
 }

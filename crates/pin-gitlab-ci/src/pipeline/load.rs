@@ -34,6 +34,8 @@ pub(crate) enum LoadError {
     NotFound,
     Read(String),
     Parse(String),
+    /// A followed file past what the path budget has left (D567).
+    TooLarge,
 }
 
 /// Loads each repository file once (`load` is memoised per rel).
@@ -50,6 +52,9 @@ pub(crate) struct Loader<'f> {
     /// says.
     follow: bool,
     api_includes: bool,
+    /// What the path budget has left (D567): the files of one model share
+    /// [`pin_core::yaml::MAX_PATH_BYTES`], since each keeps its tree.
+    paths: usize,
 }
 
 impl<'f> Loader<'f> {
@@ -62,6 +67,7 @@ impl<'f> Loader<'f> {
             globs: HashMap::new(),
             follow: true,
             api_includes: false,
+            paths: pin_core::yaml::MAX_PATH_BYTES,
         }
     }
 
@@ -156,7 +162,7 @@ impl<'f> Loader<'f> {
         self.model(id).map(|m| m.rel.clone())
     }
 
-    fn read(&self, file: &ProjectFile) -> Result<Rc<FileModel>, LoadError> {
+    fn read(&mut self, file: &ProjectFile) -> Result<Rc<FileModel>, LoadError> {
         let text = file.text.clone().map_err(LoadError::Read)?;
         // M2 (T43): parsed only when the budget holds the worst case of its
         // bytes (GitLab reads at most 2 MiB per file; T30 M1).
@@ -164,10 +170,15 @@ impl<'f> Loader<'f> {
             return Err(LoadError::Read(budget::OVER.into()));
         }
         // VD62, D510: a followed file's error names the line and key path,
-        // never the parser's message (it may quote the text).
-        let docs = pin_core::yaml::tree(&text).map_err(|e| match file.external {
-            Some(_) => LoadError::Parse(crate::yaml_error(&text, e.line)),
-            None => LoadError::Parse(e.msg),
+        // never the parser's message (it may quote the text). D567: past the
+        // shared path budget a run file has scan's error, a followed file is
+        // too large.
+        let docs = pin_core::yaml::tree_within(&text, &mut self.paths).map_err(|e| {
+            match (&file.external, e.msg.as_str()) {
+                (Some(_), pin_core::yaml::PATHS_TOO_LARGE) => LoadError::TooLarge,
+                (Some(_), _) => LoadError::Parse(crate::yaml_error(&text, e.line)),
+                (None, _) => LoadError::Parse(e.msg),
+            }
         })?;
         let config_index = config_doc(&docs);
         // D549: a value nested past the cap through aliases is a parse error.
@@ -229,6 +240,44 @@ mod tests {
         assert_eq!((x.id, x.rel.as_str(), x.in_run), (id, "g/p:two.yml", false));
         assert_eq!(l.model(id).map(|m| m.id), Some(id));
         assert!(l.load_followed(&[e("one.yml"), e("none.yml")]).is_none());
+    }
+
+    /// D567 (final review H2): the files of one model share the path
+    /// budget in load order: a run file past what is left has scan's error,
+    /// a followed file is `TooLarge`; neither takes from the budget.
+    #[test]
+    fn loads_share_the_path_budget() {
+        let text = "job:\n  script: [a, b]\n";
+        let mut one = pin_core::yaml::MAX_PATH_BYTES;
+        pin_core::yaml::tree_within(text, &mut one).unwrap();
+        let one = pin_core::yaml::MAX_PATH_BYTES - one;
+        let base = MemFiles::new()
+            .run("a.yml", text)
+            .run("b.yml", text)
+            .run("c.yml", text);
+        let e = External::Project {
+            host: "h".into(),
+            project: "g/p".into(),
+            git_ref: None,
+            file: "f.yml".into(),
+        };
+        let mut files = Followed::new(&base);
+        files.insert(e.clone(), "g/p:f.yml", Ok(text.into()));
+        let mut l = Loader::new(&files);
+        l.paths = 2 * one;
+        assert!(l.load("a.yml").is_ok());
+        assert!(matches!(
+            l.load_followed(std::slice::from_ref(&e)),
+            Some(Ok(_))
+        ));
+        let too_large = LoadError::Parse(pin_core::yaml::PATHS_TOO_LARGE.into());
+        assert_eq!(l.load("b.yml").unwrap_err(), too_large);
+        let mut l = Loader::new(&files);
+        l.paths = 2 * one;
+        assert!(l.load("a.yml").is_ok() && l.load("b.yml").is_ok());
+        let refused = l.load_followed(std::slice::from_ref(&e));
+        assert_eq!(refused.unwrap().unwrap_err(), LoadError::TooLarge);
+        assert_eq!(l.paths, 0);
     }
 
     #[test]

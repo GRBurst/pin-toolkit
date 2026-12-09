@@ -255,3 +255,67 @@ fn path_budget_run_and_followed() {
         followed.out.stderr
     );
 }
+
+/// Followed file `k` of the reviewer's H2 shape: `.x<k>.v` nests `depth`
+/// flow mappings around a flow sequence of `items` ones (the marker rides
+/// in a value nothing reads).
+fn nested_items(k: usize, depth: usize, items: usize) -> String {
+    format!(
+        "variables:\n  UNUSED: \"{MARKER}\"\n.x{k}:\n  v: {}[{}1]{}\n",
+        "{a: ".repeat(depth),
+        "1,".repeat(items - 1),
+        "}".repeat(depth)
+    )
+}
+
+/// V1e1a.T46b (final review H2, D567): the path budget is the project's,
+/// shared by its run files and followed files: medium followed files that
+/// each fit (≈ 77–100 MB of paths) are read in want order until the next
+/// would cross 256 MiB; that one and the later ones `could not be read
+/// (too large)`. Before, each file had its own budget and all were read.
+#[test]
+fn path_budget_shared_across_followed_files() {
+    let n = 4;
+    let includes: String = (0..n)
+        .map(|k| format!("  - project: teama/ci-lib\n    file: f{k}.yml\n"))
+        .collect();
+    let run_file =
+        format!("include:\n{includes}app:\n  image: registry.example.com/teama/app:$TAG\n");
+    let served: Vec<Served> = (0..n)
+        .map(|k| {
+            let text: &'static str = Box::leak(nested_items(k, 100, 30_000).into_boxed_str());
+            let file: &'static str = Box::leak(format!("f{k}.yml").into_boxed_str());
+            ("teama/ci-lib", file, text)
+        })
+        .collect();
+    let served: &'static [Served] = Box::leak(served.into_boxed_slice());
+    let t = std::thread::Builder::new().stack_size(2 << 20);
+    let run = t
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let argv = ["pin-toolkit", "-v", HOST[0], HOST[1], "--api-includes"];
+            let files = [(".gitlab-ci.yml", run_file.as_str())];
+            rt.block_on(run_stub("paths-shared", &files, &[], served, &argv))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_no_marker(&run);
+    assert_eq!(run.out.code, 0, "{}", run.out.stderr);
+    assert_eq!(run.files_api.len(), n, "{:?}", run.files_api);
+    let refused = |k: usize| {
+        let w = format!(
+            "pin-toolkit: warning: include teama/ci-lib:f{k}.yml could not be read (too large)"
+        );
+        run.out.stderr.contains(&w)
+    };
+    // The first two always fit; the last never does; a refused file is
+    // followed only by refused files (want order, not completion order).
+    assert!(!refused(0) && !refused(1), "{}", run.out.stderr);
+    assert!(refused(n - 1), "{}", run.out.stderr);
+    let first = (0..n).find(|&k| refused(k)).unwrap();
+    assert!((first..n).all(refused), "{}", run.out.stderr);
+}

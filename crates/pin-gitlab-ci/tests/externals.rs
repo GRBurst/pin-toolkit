@@ -12,6 +12,12 @@ use pin_gitlab_ci::pipeline::{Inputs, evaluate};
 use pin_gitlab_ci::vars::Computed;
 use pin_gitlab_ci::{GitlabCi, KINDS};
 
+/// `GitlabCi::external_ok` with the whole path budget left (D567).
+fn external_ok(text: &str) -> Result<(), String> {
+    let mut paths = pin_core::yaml::MAX_PATH_BYTES;
+    GitlabCi.external_ok(text, &mut paths)
+}
+
 /// The §6.5 server the run's `project:` includes are addressed to.
 const SERVER: &str = "gitlab.example.com";
 
@@ -673,25 +679,22 @@ fn alias_bomb(depth: usize) -> String {
 fn external_ok_alias_bomb_too_large() {
     // D460, VD54: the nodes after alias and merge-key expansion are counted,
     // not the bytes: 25 lines expand to 2^20 nodes.
-    assert_eq!(
-        GitlabCi.external_ok(&alias_bomb(20)),
-        Err("too large".into())
-    );
+    assert_eq!(external_ok(&alias_bomb(20)), Err("too large".into()));
     // A merge key reads its anchor as an alias does.
     let text = format!("{}job:\n  <<: *l20\n", alias_bomb(20));
-    assert_eq!(GitlabCi.external_ok(&text), Err("too large".into()));
+    assert_eq!(external_ok(&text), Err("too large".into()));
     // More than 1 MiB of text, whatever it holds.
     let big = format!("# {}\njob: {{}}\n", "x".repeat(1 << 20));
-    assert_eq!(GitlabCi.external_ok(&big), Err("too large".into()));
+    assert_eq!(external_ok(&big), Err("too large".into()));
 }
 
 #[test]
 fn external_ok_small_file() {
     // Guard: a pipeline file, an alias and a merge key are fine.
     let text = "include: local.yml\n.base: &base\n  image: a:1\nbuild:\n  <<: *base\n  script:\n    - echo hi\n";
-    assert_eq!(GitlabCi.external_ok(text), Ok(()));
-    assert_eq!(GitlabCi.external_ok(&alias_bomb(10)), Ok(()));
-    assert_eq!(GitlabCi.external_ok(""), Ok(()));
+    assert_eq!(external_ok(text), Ok(()));
+    assert_eq!(external_ok(&alias_bomb(10)), Ok(()));
+    assert_eq!(external_ok(""), Ok(()));
 }
 
 #[test]
@@ -699,20 +702,17 @@ fn external_ok_yaml_error_value_free() {
     // D510, VD62: the error names the line and the keys above it, never the
     // parser's message (it may quote the text) nor the line's own text.
     let text = "build:\n  variables:\n    T: glpat-secret:: z: w\n  other: 1\n";
-    let err = GitlabCi.external_ok(text).unwrap_err();
+    let err = external_ok(text).unwrap_err();
     assert_eq!(err, "invalid YAML at line 3, under build.variables");
     assert!(!err.contains("glpat-secret"), "{err}");
     // A sequence item's own keys are no ancestors; a top-level error has no path.
     let text = "a:\n  - x: 1\n    y: glpat-secret:: z: w\n";
     assert_eq!(
-        GitlabCi.external_ok(text),
+        external_ok(text),
         Err("invalid YAML at line 3, under a".into())
     );
     let text = "a: 1\nglpat-secret:: z: w\n";
-    assert_eq!(
-        GitlabCi.external_ok(text),
-        Err("invalid YAML at line 2".into())
-    );
+    assert_eq!(external_ok(text), Err("invalid YAML at line 2".into()));
 }
 
 // --- values never quoted from followed files (T21) ---
@@ -969,4 +969,27 @@ fn vd55_per_project_superset() {
         .run(".gitlab-ci.yml", parent)
         .run("child.yml", child);
     assert_eq!(labels(&files), ["teama/ci-lib:c.yml"]);
+}
+
+/// V1e1a.T46b (D567): a usable followed file takes its paths' bytes from
+/// the project's path budget; past what is left it is `too large` and,
+/// like an unusable one, takes nothing.
+#[test]
+fn external_ok_takes_from_shared_paths() {
+    let text = "job:\n  script: [a, b]\n";
+    let mut left = pin_core::yaml::MAX_PATH_BYTES;
+    assert_eq!(GitlabCi.external_ok(text, &mut left), Ok(()));
+    let one = pin_core::yaml::MAX_PATH_BYTES - left;
+    assert!(one > 0);
+    let mut left = one - 1;
+    assert_eq!(
+        GitlabCi.external_ok(text, &mut left),
+        Err("too large".into())
+    );
+    assert_eq!(left, one - 1);
+    assert!(GitlabCi.external_ok("a: [\n", &mut left).is_err());
+    assert_eq!(left, one - 1);
+    let mut left = one;
+    assert_eq!(GitlabCi.external_ok(text, &mut left), Ok(()));
+    assert_eq!(left, 0);
 }

@@ -20,7 +20,7 @@ use crate::plugin::ScanError;
 use crate::text::LineIndex;
 
 mod tree;
-pub use tree::{Doc, Entry, Key, Tree, Word, tree};
+pub use tree::{Doc, Entry, Key, Tree, Word, tree, tree_within};
 
 /// The deepest collection nesting a file may hold (D545): every walker of
 /// a [`Tree`] recurses per level and every [`Node`] holds its path, so
@@ -32,7 +32,8 @@ pub const MAX_DEPTH: usize = 256;
 /// bytes of its keys, so a file costs depth × values. 4 × the largest
 /// realistic shape (100 000 values at depth 20: 62 MB); 1 MiB of text at
 /// depth 100 is refused after about 110 000 values. Past it the file is a
-/// [`ScanError`] with [`PATHS_TOO_LARGE`].
+/// [`ScanError`] with [`PATHS_TOO_LARGE`]. D567: also a project's budget,
+/// shared by its run files and the followed files ([`tree_within`]).
 pub const MAX_PATH_BYTES: usize = 256 << 20;
 
 /// The text of a file past [`MAX_PATH_BYTES`]: names no value.
@@ -388,8 +389,10 @@ struct Walker<'a> {
     nodes: Vec<Node>,
     /// Open collections, skipped ones included: at most [`MAX_DEPTH`].
     depth: usize,
-    /// The bytes the paths of `nodes` hold: at most [`MAX_PATH_BYTES`].
+    /// The bytes the paths of `nodes` hold: at most `path_max`.
     path_bytes: usize,
+    /// [`MAX_PATH_BYTES`], or what a shared budget has left (D567).
+    path_max: usize,
 }
 
 impl Walker<'_> {
@@ -530,7 +533,7 @@ impl Walker<'_> {
             .sum();
         let cost = self.stack.len() * std::mem::size_of::<PathSeg>() + keys;
         self.path_bytes = self.path_bytes.saturating_add(cost);
-        if self.path_bytes > MAX_PATH_BYTES {
+        if self.path_bytes > self.path_max {
             return Err(ScanError {
                 line: Some(span.start.line()),
                 msg: PATHS_TOO_LARGE.to_owned(),
@@ -776,6 +779,7 @@ fn walk(
     c2b: &[usize],
     lines: &LineIndex,
     mask: &[Range<usize>],
+    path_max: usize,
 ) -> Result<Vec<Node>, Failure> {
     let mut walker = Walker {
         text,
@@ -790,6 +794,7 @@ fn walk(
         nodes: Vec::new(),
         depth: 0,
         path_bytes: 0,
+        path_max,
     };
     for item in Parser::new_from_str(src) {
         let (ev, span) = item.map_err(|e| {
@@ -1020,10 +1025,18 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node
     }
     let lines = LineIndex::new(text);
     if !opts.mask_templates {
-        return parse(text, text.to_string(), &lines, &[], &mut budget).map(|(nodes, _)| nodes);
+        let plain = parse(
+            text,
+            text.to_string(),
+            &lines,
+            &[],
+            &mut budget,
+            MAX_PATH_BYTES,
+        );
+        return plain.map(|(nodes, _)| nodes);
     }
     let (masked, mask) = mask_templates(text);
-    match parse(text, masked, &lines, &mask, &mut budget) {
+    match parse(text, masked, &lines, &mask, &mut budget, MAX_PATH_BYTES) {
         Ok((nodes, src)) => match crossing_mask(text, &src, &nodes, &mask, &lines) {
             Some(err) => Err(err),
             None => Ok(nodes),
@@ -1041,13 +1054,14 @@ fn parse(
     lines: &LineIndex,
     mask: &[Range<usize>],
     budget: &mut usize,
+    path_max: usize,
 ) -> Result<(Vec<Node>, String), ScanError> {
     // the parser counts the chars of the text it sees; a blanked tab is
     // one char for one char, so the table serves every retry
     let mut c2b: Vec<usize> = src.char_indices().map(|(b, _)| b).collect();
     c2b.push(src.len());
     loop {
-        match walk(text, &src, &c2b, lines, mask) {
+        match walk(text, &src, &c2b, lines, mask, path_max) {
             Ok(nodes) => return Ok((nodes, src)),
             // every retry blanks at least one tab: the loop ends
             Err((err, Some(marker))) if *budget >= src.len() => {
@@ -1075,7 +1089,7 @@ fn unmasked(
     mask: &[Range<usize>],
     budget: &mut usize,
 ) -> Option<Vec<Node>> {
-    let (nodes, _) = parse(text, text.to_string(), lines, mask, budget).ok()?;
+    let (nodes, _) = parse(text, text.to_string(), lines, mask, budget, MAX_PATH_BYTES).ok()?;
     let mut tokens: Vec<&Range<usize>> = nodes
         .iter()
         .filter_map(|n| match n {

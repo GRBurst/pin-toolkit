@@ -145,22 +145,26 @@ impl Plugin for GitlabCi {
     /// merge-key expansion, and valid YAML, also
     /// through aliases (D549: checked last, on a file the node cap bounds).
     /// The tails name no value (VD62).
-    fn external_ok(&self, text: &str) -> Result<(), String> {
+    fn external_ok(&self, text: &str, paths: &mut usize) -> Result<(), String> {
         if text.len() > budget::FOLLOWED_BYTES {
             return Err(TOO_LARGE.into());
         }
-        // D558: past the path budget the file is too large, as past the caps.
-        let docs = pin_core::yaml::tree(text).map_err(|e| match e.msg.as_str() {
-            pin_core::yaml::PATHS_TOO_LARGE => TOO_LARGE.to_owned(),
-            _ => yaml_error(text, e.line),
-        })?;
+        // D558, D567: past what the project's path budget has left the file
+        // is too large, as past the caps; only a usable file takes from it.
+        let mut left = *paths;
+        let docs =
+            pin_core::yaml::tree_within(text, &mut left).map_err(|e| match e.msg.as_str() {
+                pin_core::yaml::PATHS_TOO_LARGE => TOO_LARGE.to_owned(),
+                _ => yaml_error(text, e.line),
+            })?;
         if budget::expanded_nodes(&docs, budget::FOLLOWED_NODES) > budget::FOLLOWED_NODES {
             return Err(TOO_LARGE.into());
         }
-        match pipeline::value::too_deep(text, &docs) {
-            Some(line) => Err(yaml_error(text, Some(line))),
-            None => Ok(()),
+        if let Some(line) = pipeline::value::too_deep(text, &docs) {
+            return Err(yaml_error(text, Some(line)));
         }
+        *paths = left;
+        Ok(())
     }
 
     fn location(&self, p: &project::Parsed) -> Option<Location> {

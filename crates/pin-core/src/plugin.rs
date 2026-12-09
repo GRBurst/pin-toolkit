@@ -435,8 +435,10 @@ pub trait Plugin: PluginMeta {
         vec![]
     }
     /// A fetched external file is usable (D460); `Err` is the
-    /// `could not be read` tail.
-    fn external_ok(&self, _text: &str) -> Result<(), String> {
+    /// `could not be read` tail. `paths` is what the project's path budget
+    /// has left (D567, [`crate::yaml::tree_within`]): a usable file takes
+    /// its paths' bytes from it, an unusable one nothing.
+    fn external_ok(&self, _text: &str, _paths: &mut usize) -> Result<(), String> {
         Ok(())
     }
     /// One parse per use (VD63); `text` is the use's composed value.

@@ -340,11 +340,19 @@ impl Plugin for FakeModel {
         ids.iter().flat_map(|&id| nested(files, id)).collect()
     }
 
-    /// A followed text holding `!bad` is not usable.
-    fn external_ok(&self, text: &str) -> Result<(), String> {
-        match text.contains("!bad") {
-            true => Err("fake: the file does not parse".into()),
-            false => Ok(()),
+    /// A followed text holding `!bad` is not usable; one holding `!mib<n>`
+    /// holds `n` MiB of paths (D567: `too large` past what is left).
+    fn external_ok(&self, text: &str, paths: &mut usize) -> Result<(), String> {
+        let mib = (text.split_once("!mib"))
+            .and_then(|(_, n)| n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
+        match (text.contains("!bad"), mib.map(|n: usize| n << 20)) {
+            (true, _) => Err("fake: the file does not parse".into()),
+            (false, Some(n)) if n > *paths => Err("too large".into()),
+            (false, Some(n)) => {
+                *paths -= n;
+                Ok(())
+            }
+            (false, None) => Ok(()),
         }
     }
 

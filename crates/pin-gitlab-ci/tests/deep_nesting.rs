@@ -4,6 +4,12 @@
 use pin_core::plugin::Plugin;
 use pin_gitlab_ci::GitlabCi;
 
+/// `GitlabCi::external_ok` with the whole path budget left (D567).
+fn external_ok(text: &str) -> Result<(), String> {
+    let mut paths = pin_core::yaml::MAX_PATH_BYTES;
+    GitlabCi.external_ok(text, &mut paths)
+}
+
 /// `f` on a fresh 2 MiB thread.
 fn small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let t = std::thread::Builder::new().stack_size(2 << 20);
@@ -18,14 +24,14 @@ fn deep(n: usize) -> String {
 #[test]
 fn external_ok_deep_nesting_is_error() {
     // 40 KB: refused at the cap, naming the line, never the text.
-    let err = small_stack(|| GitlabCi.external_ok(&deep(20_000)));
+    let err = small_stack(|| external_ok(&deep(20_000)));
     assert_eq!(err, Err("invalid YAML at line 1".into()));
     // At the cap every walker of the check (node count, anchors) runs.
-    let at_cap = small_stack(|| GitlabCi.external_ok(&deep(256)));
+    let at_cap = small_stack(|| external_ok(&deep(256)));
     assert_eq!(at_cap, Ok(()));
     // Anchors and aliases at the cap: the alias walk stays bounded.
     let aliased = format!("a: &a\n  {}x\nb: [*a, *a]\n", "- ".repeat(250));
-    assert_eq!(small_stack(move || GitlabCi.external_ok(&aliased)), Ok(()));
+    assert_eq!(small_stack(move || external_ok(&aliased)), Ok(()));
 }
 
 /// `n` hidden anchors, each nesting the one before in a sequence or a map:
@@ -47,9 +53,9 @@ fn nested_aliases(n: usize, map: bool) -> String {
 #[test]
 fn external_ok_alias_nesting_is_error() {
     for map in [false, true] {
-        let err = small_stack(move || GitlabCi.external_ok(&nested_aliases(300, map)));
+        let err = small_stack(move || external_ok(&nested_aliases(300, map)));
         assert_eq!(err, Err("invalid YAML at line 256".into()), "map {map}");
-        let ok = small_stack(move || GitlabCi.external_ok(&nested_aliases(255, map)));
+        let ok = small_stack(move || external_ok(&nested_aliases(255, map)));
         assert_eq!(ok, Ok(()), "map {map}");
     }
 }
@@ -66,5 +72,5 @@ fn external_ok_path_budget_too_large() {
         "]".repeat(depth)
     );
     assert!(text.len() <= 1 << 20);
-    assert_eq!(GitlabCi.external_ok(&text), Err("too large".into()));
+    assert_eq!(external_ok(&text), Err("too large".into()));
 }

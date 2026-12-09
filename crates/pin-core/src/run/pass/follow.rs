@@ -3,6 +3,7 @@
 //! pass's files as [`Followed`] files.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use tokio::sync::Semaphore;
 
@@ -13,6 +14,7 @@ use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
 use crate::report::VarNote;
 use crate::run::Ctx;
 use crate::run::remote::file_key;
+use crate::yaml::{self, MAX_PATH_BYTES, PATHS_TOO_LARGE};
 
 /// Files API requests per pass (VD45, D504); rounds and `externals` parses
 /// stay within `1 + MAX_REQUESTS` (D506).
@@ -42,6 +44,10 @@ pub(super) async fn phase<'a, P: Plugin>(
     // (a count, D546), whether a request found no slot, and the parses.
     let (mut keys, mut limited, mut full, mut parses) =
         (BTreeSet::new(), Limited::default(), false, 0);
+    // D567: what the project's path budget leaves, taken by the run files
+    // first (once a followed text is checked), then by each followed file in
+    // want order.
+    let mut paths = None;
     if !env.follow {
         return f;
     }
@@ -113,7 +119,13 @@ pub(super) async fn phase<'a, P: Plugin>(
             let reads = join_all(reads.collect()).await;
             for ((w, _), r) in batch.into_iter().zip(reads) {
                 let e = &w.alternatives[stage];
-                match r.and_then(|t| p.external_ok(&t).map(|()| t).map_err(NotRead::Unreadable)) {
+                let usable = |t: Arc<str>| {
+                    let left = paths.get_or_insert_with(|| run_paths_left(files));
+                    p.external_ok(&t, left)
+                        .map(|()| t)
+                        .map_err(NotRead::Unreadable)
+                };
+                match r.and_then(usable) {
                     Ok(t) if f.external(e).is_none() => {
                         next.push(f.insert(e.clone(), &w.label, Ok(t)))
                     }
@@ -140,6 +152,25 @@ pub(super) async fn phase<'a, P: Plugin>(
     }
     ctx.flush_follow_overflow();
     f
+}
+
+/// D567: what [`MAX_PATH_BYTES`] leaves the followed files after the run
+/// files' paths, in run order: a run file that does not parse takes nothing;
+/// run files past the budget together leave nothing.
+fn run_paths_left(files: &dyn ProjectFiles) -> usize {
+    let mut left = MAX_PATH_BYTES;
+    for text in files
+        .run_files()
+        .iter()
+        .filter_map(|f| f.text.as_deref().ok())
+    {
+        if let Err(e) = yaml::tree_within(text, &mut left)
+            && e.msg == PATHS_TOO_LARGE
+        {
+            return 0;
+        }
+    }
+    left
 }
 
 /// The includes not read at the limit (D504, D546): a count and the first
@@ -647,6 +678,52 @@ mod tests {
         }
         assert_eq!(outcomes[0].0.len(), 150);
         assert_eq!(outcomes[0], outcomes[1]);
+    }
+
+    /// D567 (final review H2): the followed files share the project's path
+    /// budget in want order, whatever order the reads complete in: 100 +
+    /// 100 MiB are read, the third file's 100 MiB is `too large`, a later
+    /// 50 MiB one still fits; the run files' paths are taken first.
+    #[tokio::test]
+    async fn phase_path_budget_shared_in_want_order() {
+        let body = |f: &str| match f {
+            "f003.yml" => "!mib50\n",
+            _ => "!mib100\n",
+        };
+        let mut outcomes = Vec::new();
+        for slow in ["f000.yml", "f002.yml"] {
+            let server = serve(move |f| match f == slow {
+                true => ok(body(f)).set_delay(Duration::from_millis(300)),
+                false => ok(body(f)),
+            })
+            .await;
+            let diag = Arc::default();
+            let fake = FakeModel::new(vec![]).wants(many(4));
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env(), &files).await;
+            outcomes.push((records(&f), warnings(&diag)));
+        }
+        assert_eq!(outcomes[0], outcomes[1]);
+        let large = "could not be read (too large)".to_string();
+        let (records, warnings) = &outcomes[0];
+        let texts: Vec<_> = records.iter().map(|r| r.2.clone()).collect();
+        let read = |b: &str| Ok(b.to_string());
+        let want = [
+            read("!mib100\n"),
+            read("!mib100\n"),
+            Err(large.clone()),
+            read("!mib50\n"),
+        ];
+        assert_eq!(texts, want);
+        assert_eq!(
+            warnings,
+            &[format!("include {} {large}", label("f002.yml"))]
+        );
+        // A run file's paths are taken first: with them 100 MiB never fits
+        // after 156 MiB (the run file is far below 1 MiB of paths).
+        let base = MemFiles::new().run("ci.yml", "a: 1\n");
+        assert!(run_paths_left(&base) < MAX_PATH_BYTES);
+        assert_eq!(run_paths_left(&MemFiles::new()), MAX_PATH_BYTES);
     }
 
     /// D504, review M3: 10 000 nested includes: 150 requests, one warning.

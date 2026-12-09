@@ -1371,9 +1371,21 @@ impl Body {
     }
 }
 
-/// The run file: it names the 150 files and reads its own `$TAG`.
-fn follow_heavy_run() -> String {
-    let includes: String = (0..FOLLOWED_FILES)
+/// Followed file `k` of the final review's H2 shape (T46b, D567): 77 KB
+/// within every VD54 cap whose paths hold about 245 MB, near D558's 256 MiB:
+/// `.x<k>.v` nests 250 flow mappings around 38 000 ones.
+fn deep_paths_text(k: usize) -> String {
+    format!(
+        "variables:\n  UNUSED: \"glpat-secret::never-sent\"\n.x{k}:\n  v: {}[{}1]{}\n",
+        "{a: ".repeat(250),
+        "1,".repeat(37_999),
+        "}".repeat(250)
+    )
+}
+
+/// The run file: it names `n` files and reads its own `$TAG`.
+fn follow_run(n: usize) -> String {
+    let includes: String = (0..n)
         .map(|k| format!("  - project: teama/ci-lib\n    file: f{k}.yml\n"))
         .collect();
     format!(
@@ -1397,16 +1409,25 @@ fn child_follow_cost() {
     } else {
         Body::Realistic
     };
+    // `deep<N>` (T46b): N files of the final review's H2 shape.
+    let deep = which
+        .strip_prefix("deep")
+        .map(|n| n.parse::<usize>().unwrap());
+    let n = deep.unwrap_or(FOLLOWED_FILES);
     use pin_core::files::Followed;
     use pin_core::follow::External;
     let before = A.live();
     A.reset_peak();
     let t = Instant::now();
-    let base = MemFiles::new().run(MAIN, &follow_heavy_run());
+    let base = MemFiles::new().run(MAIN, &follow_run(n));
     let mut files = Followed::new(&base);
     let mut bytes = 0;
-    for k in 0..FOLLOWED_FILES {
-        let (file, text) = (format!("f{k}.yml"), body.text(k));
+    for k in 0..n {
+        let text = match deep {
+            Some(_) => deep_paths_text(k),
+            None => body.text(k),
+        };
+        let file = format!("f{k}.yml");
         bytes += text.len();
         let e = External::Project {
             host: "gitlab.example.com".into(),
@@ -1466,6 +1487,45 @@ fn follow_in_child(which: &str) -> (usize, usize, usize, String, String) {
         field("exceeded"),
         line.clone(),
     )
+}
+
+/// V1e1a.T46b (D567): the realistic and dense follow-heavy sets (150 ×
+/// 64 KiB) take a small part of the shared path budget, so the budget
+/// refuses only hostile shapes.
+#[test]
+fn follow_heavy_paths_far_below_budget() {
+    let _lock = serial(); // the allocator counters are the process's
+    for body in [Body::Realistic, Body::Dense] {
+        let mut left = pin_core::yaml::MAX_PATH_BYTES;
+        for k in 0..FOLLOWED_FILES {
+            pin_core::yaml::tree_within(&body.text(k), &mut left).unwrap();
+        }
+        let used = pin_core::yaml::MAX_PATH_BYTES - left;
+        println!("PATHS {} {:.1} MB", body.name(), mb(used));
+        assert!(
+            used <= pin_core::yaml::MAX_PATH_BYTES / 4,
+            "{}: {used}",
+            body.name()
+        );
+    }
+}
+
+/// V1e1a.T46b (final review H2, D567): 14 followed files of 77 KB whose
+/// paths each hold about 245 MB (before: 3.6 GB heap, 7.8 GB VmHWM, 157 s)
+/// share one path budget per model: the first is loaded, the next is too
+/// large, so the pass stays within the 500 MB / 700 MB targets.
+#[test]
+#[ignore = "release"]
+fn pass_peak_memory_follow_deep_paths() {
+    let _lock = serial();
+    let (heap, rss, followed, _, line) = follow_in_child("deep14");
+    println!(
+        "PASS followdeep14 followed {:>5.1} MB  heap {:>6.1} MB  VmHWM {:>6.1} MB  {line}",
+        mb(followed),
+        mb(heap),
+        mb(rss),
+    );
+    assert!(heap <= TARGET_BYTES && rss <= TARGET_RSS, "{line}");
 }
 
 /// V1e1a.T42 (review M4, M6): the follow-heavy case — 150 followed files ×

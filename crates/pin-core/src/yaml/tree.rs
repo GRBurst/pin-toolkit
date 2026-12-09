@@ -145,12 +145,22 @@ impl Tree {
 
 /// The tree of `text`, one [`Doc`] per document. Errors are scan's.
 pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError> {
+    let mut left = MAX_PATH_BYTES;
+    tree_within(text, &mut left)
+}
+
+/// [`tree`] whose paths draw on `left`, a budget shared by several files
+/// (D567: a project's files share [`MAX_PATH_BYTES`]): past it the file is
+/// [`PATHS_TOO_LARGE`] and `left` is unchanged; else the bytes its paths
+/// hold are taken from `left`.
+pub fn tree_within(text: &str, left: &mut usize) -> Result<Vec<Doc>, ScanError> {
     if let Some(e) = bare_cr(text) {
         return Err(e);
     }
     let lines = LineIndex::new(text);
     let mut budget = RETRY_BUDGET;
-    let (_, src) = parse(text, text.to_string(), &lines, &[], &mut budget)?;
+    // D567: the validating walk is bounded by what is left as well.
+    let (_, src) = parse(text, text.to_string(), &lines, &[], &mut budget, *left)?;
     let mut c2b: Vec<usize> = src.char_indices().map(|(b, _)| b).collect();
     c2b.push(src.len());
     let mut b = Builder {
@@ -167,6 +177,7 @@ pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError> {
             nodes: Vec::new(),
             depth: 0,
             path_bytes: 0,
+            path_max: *left,
         },
         open: Vec::new(),
         docs: Vec::new(),
@@ -179,6 +190,7 @@ pub fn tree(text: &str) -> Result<Vec<Doc>, ScanError> {
         })?; // unreachable: parse() accepted src
         b.event(ev, &span)?;
     }
+    *left -= b.w.path_bytes;
     Ok(b.docs)
 }
 
@@ -531,6 +543,25 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// V1e1a.T46b (D567): `tree_within` takes a file's path bytes from a
+    /// shared budget; a file past what is left is `PATHS_TOO_LARGE` and
+    /// takes nothing; `tree` has the whole budget per call.
+    #[test]
+    fn tree_within_shares_one_budget() {
+        let text = "a:\n  b: [1, 2]\n  c: x\n";
+        let mut left = MAX_PATH_BYTES;
+        tree_within(text, &mut left).unwrap();
+        let one = MAX_PATH_BYTES - left;
+        assert!(one > 0);
+        let mut left = 2 * one;
+        assert_eq!(tree_within(text, &mut left), tree(text));
+        tree_within(text, &mut left).unwrap();
+        assert_eq!(left, 0);
+        let mut left = one - 1;
+        let err = tree_within(text, &mut left).unwrap_err();
+        assert_eq!((err.msg.as_str(), left), (PATHS_TOO_LARGE, one - 1));
     }
 
     /// V1e1a.T29w (D565): a closed collection holds its nodes and no spare
