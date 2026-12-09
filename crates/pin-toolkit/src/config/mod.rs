@@ -152,8 +152,8 @@ pub struct Layer {
     pub verbosity: Option<Verbosity>,
     /// `summary` (global, env, CLI; PD41, PD64): the end-of-run summary.
     pub summary: Option<bool>,
-    /// `trusted-registries` (global, env, CLI; P §11.2): concatenated in
-    /// layer order (empty = unset).
+    /// `trusted-registries` (global, group, env, CLI; P §11.2): the nearest
+    /// file layer that sets it replaces it, env and CLI add (D515).
     pub trusted_registries: Vec<RegistryPrefix>,
     /// `trusted-registries` is set in this layer, `[]` included (D516).
     pub trusted_registries_set: bool,
@@ -215,13 +215,14 @@ pub struct PluginLayer {
     pub run: Option<bool>,
     /// Replaces the plugin's default globs (and lower layers' lists).
     pub files: Option<Vec<String>>,
-    /// Concatenated across layers.
+    /// The nearest file layer that sets it replaces it, env and CLI add
+    /// (D515).
     pub ignore: Vec<String>,
     /// `ignore` is set in this layer, `[]` included (D516).
     pub ignore_set: bool,
     /// gitlab-ci: hosts to resolve (replaces lower layers' lists).
     pub gitlab_hosts: Option<Vec<String>>,
-    /// gitlab-ci: `image-paths` (design §4), concatenated, de-duplicated;
+    /// gitlab-ci: `image-paths` (design §4), as `ignore`, de-duplicated;
     /// the text `config show` prints.
     pub image_paths: Vec<String>,
     /// `image-paths` is set in this layer, `[]` included (D516).
@@ -368,7 +369,8 @@ pub struct Effective {
 impl Effective {
     /// Fold `layers`, lowest precedence first (T-D4, T-D5): scalars and the
     /// `files`/`gitlab-hosts`/`only`/`skip` lists and the `hosts` map take
-    /// the last layer that sets them, `ignore` concatenates in layer order;
+    /// the last layer that sets them, the nearest file layer that sets a
+    /// `Nearest*` list (`ignore`) replaces it and env and CLI add (D515);
     /// unset fields get the built-in defaults. `check` implies
     /// `dry_run`.
     pub fn fold(layers: &[Layer]) -> Self {
@@ -733,8 +735,14 @@ impl Layer {
         over(&mut self.strict_resolution, &h.strict_resolution);
         over(&mut self.verbosity, &h.verbosity);
         over(&mut self.summary, &h.summary);
-        self.trusted_registries
-            .extend(h.trusted_registries.iter().cloned());
+        let file = h.origin.is_file();
+        merge_list(
+            &mut self.trusted_registries,
+            &mut self.trusted_registries_set,
+            (&h.trusted_registries, h.trusted_registries_set),
+            file,
+            false,
+        );
         over(&mut self.trust_gitlab_registry, &h.trust_gitlab_registry);
         over(&mut self.trusted_groups, &h.trusted_groups);
         over(&mut self.group_config_in_ci, &h.group_config_in_ci);
@@ -753,23 +761,57 @@ impl Layer {
         over(&mut self.gitlab_host, &h.gitlab_host);
         over(&mut self.hosts, &h.hosts);
         for (id, p) in &h.plugins {
-            self.plugins.entry(id.clone()).or_default().merge(p);
+            self.plugins.entry(id.clone()).or_default().merge(p, file);
+        }
+    }
+}
+
+/// A `Nearest*` list (P §6.2, D515, D516): a file layer that sets it
+/// replaces it (`[]` clears); env and CLI add (`dedup`: a repeated entry
+/// stays at its first place).
+fn merge_list<T: Clone + PartialEq>(
+    acc: &mut Vec<T>,
+    acc_set: &mut bool,
+    (other, other_set): (&[T], bool),
+    file: bool,
+    dedup: bool,
+) {
+    if file {
+        if !other_set {
+            return;
+        }
+        acc.clear();
+        *acc_set = true;
+    }
+    for v in other {
+        if !dedup || !acc.contains(v) {
+            acc.push(v.clone());
         }
     }
 }
 
 impl PluginLayer {
-    /// Apply the higher layer `h` on top of `self`.
-    fn merge(&mut self, h: &PluginLayer) {
+    /// Apply the higher layer `h` on top of `self`; `file`: `h` is a
+    /// config file layer ([`Origin::is_file`]).
+    fn merge(&mut self, h: &PluginLayer, file: bool) {
         over(&mut self.run, &h.run);
         over(&mut self.files, &h.files);
-        self.ignore.extend(h.ignore.iter().cloned());
-        for p in &h.image_paths {
-            if !self.image_paths.contains(p) {
-                self.image_paths.push(p.clone());
-            }
+        let ignore = (&h.ignore[..], h.ignore_set);
+        merge_list(&mut self.ignore, &mut self.ignore_set, ignore, file, false);
+        let paths = (&h.image_paths[..], h.image_paths_set);
+        merge_list(
+            &mut self.image_paths,
+            &mut self.image_paths_set,
+            paths,
+            file,
+            true,
+        );
+        if file && h.image_paths_set {
+            self.image_paths_parsed = ImagePaths::default();
         }
-        self.image_paths_parsed.extend(&h.image_paths_parsed);
+        if !file || h.image_paths_set {
+            self.image_paths_parsed.extend(&h.image_paths_parsed);
+        }
         over(&mut self.gitlab_hosts, &h.gitlab_hosts);
         over(&mut self.tag_digest, &h.tag_digest);
         over(&mut self.strict_resolution, &h.strict_resolution);
@@ -1052,16 +1094,19 @@ pub fn origin_of(layers: &[(Origin, Layer)], set: impl Fn(&Layer) -> bool) -> Or
         .map_or(Origin::Default, |(o, _)| *o)
 }
 
-/// Every layer where `set` holds, highest first: the origins of a value
-/// that concatenates across layers (`ignore`). `config show` prints them
+/// The origins of a `Nearest*` list (`ignore`, D515), highest first: every
+/// layer where `set` holds down to the nearest file layer where it holds
+/// (that one replaced the lists below it). `config show` prints them
 /// reversed (lowest first, in concatenation order), joined by `+`.
 pub fn origins_of(layers: &[(Origin, Layer)], set: impl Fn(&Layer) -> bool) -> Vec<Origin> {
-    layers
-        .iter()
-        .rev()
-        .filter(|(_, l)| set(l))
-        .map(|(o, _)| *o)
-        .collect()
+    let mut out = Vec::new();
+    for (o, l) in layers.iter().rev().filter(|(_, l)| set(l)) {
+        out.push(*o);
+        if l.origin.is_file() {
+            break;
+        }
+    }
+    out
 }
 
 /// One security-relevant key (`guard` in `pin_core::keys::KEYS`, with an
@@ -3032,6 +3077,7 @@ mod tests {
                 set: |l, items| {
                     let entry = |e: &&str| RegistryPrefix::parse_entry(e).unwrap();
                     l.trusted_registries = items.iter().map(entry).collect();
+                    l.trusted_registries_set = true;
                 },
                 get: |e| {
                     let entries = e.trusted_registries.iter();
@@ -3070,7 +3116,11 @@ mod tests {
             },
             Coll {
                 name: keys::name::PLUGINS_IGNORE,
-                set: |l, items| plugin(l).ignore = strings(items),
+                set: |l, items| {
+                    let p = plugin(l);
+                    p.ignore = strings(items);
+                    p.ignore_set = true;
+                },
                 get: |e| e.plugins["x"].ignore.clone(),
             },
             Coll {
@@ -3088,6 +3138,7 @@ mod tests {
                 set: |l, items| {
                     let p = pl(l, "gitlab-ci");
                     p.image_paths = strings(items);
+                    p.image_paths_set = true;
                     p.image_paths_parsed = ImagePaths::parse_all(items.iter().copied()).unwrap();
                 },
                 get: |e| e.plugins["gitlab-ci"].image_paths.clone(),
@@ -3182,6 +3233,103 @@ mod tests {
             let got = fold2(&c, &["a", "b"], &["b", "c"]);
             assert_eq!(got, ["a", "b", "c"], "{}", c.name);
         }
+    }
+
+    /// `layers` (lowest first) as `(origin, items)`, `None` = not set
+    /// there, folded.
+    fn fold_origins(c: &Coll, layers: &[(Origin, Option<&[&str]>)]) -> Effective {
+        let layer = |(origin, items): &(Origin, Option<&[&str]>)| {
+            let mut l = Layer {
+                origin: *origin,
+                ..Layer::default()
+            };
+            if let Some(items) = items {
+                (c.set)(&mut l, items);
+            }
+            l
+        };
+        Effective::fold(&layers.iter().map(layer).collect::<Vec<_>>())
+    }
+
+    /// MG.T7 (P §6.2, D515, D516): ∀ `Merge::Nearest*` key, the nearest file
+    /// layer that sets the list replaces it (`[]` clears, unset keeps the
+    /// lower list); env and CLI add (de-duplicated for `NearestDedup`).
+    #[test]
+    fn nearest_list_replaces_unit() {
+        let dedup = rows_for(keys::Merge::NearestDedup);
+        let n_dedup = dedup.len();
+        let mut rows = rows_for(keys::Merge::Nearest);
+        rows.extend(dedup);
+        let files = [Origin::Global, Origin::Group, Origin::Repo];
+        let (a, b): (&[&str], &[&str]) = (&["a", "b"], &["c"]);
+        for (i, c) in rows.iter().enumerate() {
+            let is_dedup = i >= rows.len() - n_dedup;
+            let get = |layers: &[(Origin, Option<&[&str]>)]| (c.get)(&fold_origins(c, layers));
+            for lo in files {
+                for hi in files {
+                    let n = format!("{} {lo} < {hi}", c.name);
+                    assert_eq!(get(&[(lo, Some(a)), (hi, Some(b))]), ["c"], "{n}");
+                    assert!(get(&[(lo, Some(a)), (hi, Some(&[]))]).is_empty(), "{n} []");
+                    assert_eq!(get(&[(lo, Some(a)), (hi, None)]), ["a", "b"], "{n} unset");
+                }
+                for adds in [Origin::Env, Origin::Cli] {
+                    let n = format!("{} {lo} < {adds}", c.name);
+                    let got = get(&[(lo, Some(a)), (adds, Some(&["b", "c"]))]);
+                    let want: &[&str] = if is_dedup {
+                        &["a", "b", "c"]
+                    } else {
+                        &["a", "b", "b", "c"]
+                    };
+                    assert_eq!(got, want, "{n}");
+                    let three = [(lo, Some(a)), (Origin::Repo, Some(b)), (adds, Some(b))];
+                    let want: &[&str] = if is_dedup { &["c"] } else { &["c", "c"] };
+                    assert_eq!(get(&three), want, "{n} over a nearer file");
+                }
+            }
+        }
+        // The parsed `image-paths` follow the text (P §17 item 33).
+        let c = rows
+            .iter()
+            .find(|c| c.name == keys::name::GITLAB_CI_IMAGE_PATHS);
+        let e = fold_origins(
+            c.unwrap(),
+            &[(Origin::Global, Some(a)), (Origin::Repo, Some(b))],
+        );
+        let p = &e.plugins["gitlab-ci"];
+        assert_eq!(p.image_paths_parsed, ImagePaths::parse_all(["c"]).unwrap());
+    }
+
+    /// MG.T7 (D515, review L6): a `Nearest*` list's origins are the env and
+    /// CLI layers that add to it down to the nearest file layer that sets it
+    /// (`[]` included); the file layers below it do not count.
+    #[test]
+    fn nearest_list_origins() {
+        let layer = |origin, items: &[&str], set| Layer {
+            origin,
+            trusted_registries: items
+                .iter()
+                .map(|e| RegistryPrefix::parse_entry(e).unwrap())
+                .collect(),
+            trusted_registries_set: set,
+            ..Layer::default()
+        };
+        let origins = |ls: Vec<Layer>| {
+            let ls: Vec<(Origin, Layer)> = ls.into_iter().map(|l| (l.origin, l)).collect();
+            origins_of(&ls, |x| {
+                x.trusted_registries_set || !x.trusted_registries.is_empty()
+            })
+        };
+        let (g, gr, r) = (Origin::Global, Origin::Group, Origin::Repo);
+        let global = || layer(g, &["a"], true);
+        assert_eq!(origins(vec![global(), layer(gr, &["b"], true)]), [gr]);
+        let env = layer(Origin::Env, &["c"], false);
+        let got = origins(vec![global(), layer(gr, &["b"], true), env]);
+        assert_eq!(got, [Origin::Env, gr]);
+        assert_eq!(origins(vec![global(), layer(r, &[], true)]), [r]);
+        assert_eq!(origins(vec![global(), layer(r, &[], false)]), [g]);
+        // Layers that are no file add, whatever their place.
+        let d = layer(Origin::Default, &["d"], false);
+        assert_eq!(origins(vec![global(), d]), [Origin::Default, g]);
     }
 
     /// `[limits]` values are integers from 1 to the key's maximum (pages
