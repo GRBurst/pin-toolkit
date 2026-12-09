@@ -224,6 +224,32 @@ const PLACEMENTS: [&str; 10] = [
     "$TAG is also used at teama/ci-lib:trigger.yml:5 (forwarded to a downstream project",
 ];
 
+/// G3 (D564): a note's reason is sited in its own run file: a reason
+/// naming `<label>:` of a followed file never sits at the line of a run
+/// file that does not include that file.
+fn sited_per_pipeline(what: &str, stderr: &str) {
+    let own = [
+        ("m-ref-scalar", "ref-scalar.yml"),
+        ("m-ref-seq", "ref-seq.yml"),
+    ];
+    for line in stderr.lines().filter(|l| l.contains("$A not resolved")) {
+        for (run, followed) in own {
+            let at_run = line.contains(&format!("{run}.gitlab-ci.yml:"));
+            let other = own.iter().any(|(_, f)| *f != followed && line.contains(f));
+            assert!(
+                !(at_run && other),
+                "{what}: foreign reason at {run}: {line}"
+            );
+        }
+    }
+    for (run, followed) in own {
+        let want = format!(
+            "{run}.gitlab-ci.yml:7: $A not resolved (!reference at teama/ci-lib:{followed}"
+        );
+        assert!(stderr.contains(&want), "{what}: want {want}\n{stderr}");
+    }
+}
+
 /// T34b (D502; VD62, S7): `glpat-secret::`-style markers in the ten
 /// placements of `follow-markers`; ∀ run ∈ {default, `--api-includes`} ×
 /// {human `-v --debug`, `--json -v --debug`}: no marker in stdout, JSON,
@@ -256,6 +282,9 @@ async fn markers_four_placements() {
                 assert_eq!(r.files_api.len(), 8, "{what}: {:?}", r.files_api);
                 for want in PLACEMENTS {
                     assert!(all.contains(want), "{what}: want {want}\n{all}");
+                }
+                if !mode.contains(&"--json") {
+                    sited_per_pipeline(&what, &r.out.stderr);
                 }
             } else {
                 assert!(r.files_api.is_empty(), "{what}: {:?}", r.files_api);

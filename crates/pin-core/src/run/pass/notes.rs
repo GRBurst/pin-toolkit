@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::origin::{DefId, Definition, Part, Project, Site};
+use crate::origin::{DefId, Definition, FileId, Part, Project, Site};
 use crate::plugin::{Plugin, ProjectFiles};
 use crate::report::{Skip, VarNote};
 
@@ -139,7 +139,7 @@ pub(crate) fn notes<P: Plugin>(
         }
     }
     let mut memo = Memo::default();
-    let mut first: BTreeMap<(String, Option<DefId>), (String, usize)> = BTreeMap::new();
+    let mut first: BTreeMap<(FileId, String, Option<DefId>), (String, usize)> = BTreeMap::new();
     let mut out: BTreeSet<VarNote> = BTreeSet::new();
     for u in 0..n {
         #[cfg(test)]
@@ -172,11 +172,15 @@ pub(crate) fn notes<P: Plugin>(
                     });
                 }
                 None => {
-                    // The name's site is its first use; every reason goes there.
-                    let site = first.entry((name.clone(), def)).or_insert_with(|| {
-                        let file = files.file(at.file).map(|f| f.display.clone());
-                        (file.unwrap_or_default(), at.line + 1)
-                    });
+                    // The name's site is its first use in this run file (a
+                    // pipeline's own uses, D564); every reason of that
+                    // file goes there.
+                    let site = first
+                        .entry((at.file, name.clone(), def))
+                        .or_insert_with(|| {
+                            let file = files.file(at.file).map(|f| f.display.clone());
+                            (file.unwrap_or_default(), at.line + 1)
+                        });
                     out.insert(VarNote {
                         file: site.0.clone(),
                         line: site.1,
@@ -451,6 +455,32 @@ mod tests {
         let states = states_of(3);
         let gs = groups_of(&p, &states);
         let want = vec![note(2, "X", "r1"), note(2, "X", "r2")];
+        assert_eq!(run_notes(&files, &p, &states, &gs), want);
+    }
+
+    /// G3 (D564): an undefined name read by uses in two run files is noted
+    /// in each file, at that file's first use, with that file's reason; a
+    /// reason never lands at another pipeline's use.
+    #[test]
+    fn notes_undefined_name_sited_per_run_file() {
+        let files = MemFiles::new()
+            .run("a.yml", "a:\n  image: $X\n")
+            .run("b.yml", "# c\nb:\n  image: $X\n");
+        let mut m = Model::over(&files);
+        for (file, reason) in [("a.yml", "ra"), ("b.yml", "rb")] {
+            let at = m.site(file, "$X");
+            m.use_err("image", at, "a", Skip::new(ReasonClass::Error, reason), &[]);
+        }
+        let p = m.build();
+        let states = states_of(2);
+        let gs = groups_of(&p, &states);
+        let at = |file: &str, line, reason: &str| VarNote {
+            file: file.to_string(),
+            line,
+            name: "X".to_string(),
+            reason: reason.to_string(),
+        };
+        let want = vec![at("a.yml", 2, "ra"), at("b.yml", 3, "rb")];
         assert_eq!(run_notes(&files, &p, &states, &gs), want);
     }
 
