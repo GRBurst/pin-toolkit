@@ -162,8 +162,9 @@ pub(super) async fn phase<'a, P: Plugin>(
 }
 
 /// D567: what [`MAX_PATH_BYTES`] leaves the followed files after the run
-/// files' paths, in run order: a run file that does not parse takes nothing;
-/// run files past the budget together leave nothing.
+/// files' paths, in run order: a run file that does not parse pays the walks
+/// its tab retries built (D574); run files past the budget together leave
+/// nothing.
 #[cfg(feature = "yaml")]
 fn run_paths_left(files: &dyn ProjectFiles) -> usize {
     let mut left = MAX_PATH_BYTES;
