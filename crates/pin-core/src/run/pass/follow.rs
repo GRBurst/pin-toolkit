@@ -8,7 +8,10 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 
 use crate::files::Followed;
-use crate::follow::{External, LIMIT, NotRead, S40_TAIL, Scope, Via, Want, limit_summary, route};
+use crate::follow::{
+    External, LIMIT, MOVED, NotRead, PROJECT_MOVED, Routed, S40_TAIL, Scope, Via, Want, admit,
+    limit_summary, not_used, route,
+};
 use crate::origin::FileId;
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
 use crate::report::VarNote;
@@ -93,17 +96,26 @@ pub(super) async fn phase<'a, P: Plugin>(
             break;
         }
         let mut next = Vec::new();
-        for stage in 0.. {
-            if open.is_empty() {
-                break;
-            }
+        // Each open want with the alternative to try and whether its
+        // `sources` entry was passed over after a 3xx (D474).
+        let mut open: Vec<_> = open.into_iter().map(|w| (w, 0, false)).collect();
+        while !open.is_empty() {
             let mut batch = Vec::new();
-            for w in std::mem::take(&mut open) {
+            for (w, stage, passed) in std::mem::take(&mut open) {
                 let Some(e) = w.alternatives.get(stage) else {
                     continue;
                 };
                 // The source order (D473): a passed-over entry's note once.
-                let r = route(env, e, w.in_followed_file);
+                let r = if passed {
+                    let read = admit(env, e).map(|a| (a, Via::Api));
+                    Routed {
+                        note: None,
+                        read,
+                        used: None,
+                    }
+                } else {
+                    route(env, e, w.in_followed_file)
+                };
                 if let Some(n) = &r.note {
                     ctx.note_follow_text_once(n);
                 }
@@ -112,7 +124,7 @@ pub(super) async fn phase<'a, P: Plugin>(
                     // routes (D478).
                     Ok((a, v)) if keys.len() < MAX_REQUESTS || keys.contains(&file_key(&a)) => {
                         keys.insert(file_key(&a));
-                        batch.push((w, a, v))
+                        batch.push((w, stage, a, v, r.used))
                     }
                     Ok(_) => {
                         full = true;
@@ -121,12 +133,12 @@ pub(super) async fn phase<'a, P: Plugin>(
                     Err(why) => not_read(ctx, &mut f, &w.label, e, why),
                 }
             }
-            let reads = batch.iter().map(|(_, a, _)| async move {
+            let reads = batch.iter().map(|(_, _, a, _, _)| async move {
                 let _permit = sem.acquire().await.expect("semaphore is never closed");
                 ctx.gitlab_file(a).await
             });
             let reads = join_all(reads.collect()).await;
-            for ((w, a, v), r) in batch.into_iter().zip(reads) {
+            for ((w, stage, a, v, used), r) in batch.into_iter().zip(reads) {
                 let e = &w.alternatives[stage];
                 // D572: an address already decided under another label (one
                 // file, several spellings) is checked and charged once.
@@ -158,7 +170,16 @@ pub(super) async fn phase<'a, P: Plugin>(
                         if t.starts_with("HTTP 404") && stage + 1 < w.alternatives.len() =>
                     {
                         f.insert(e.clone(), &w.label, Err(format!("could not be read ({t})")));
-                        open.push(w);
+                        open.push((w, stage + 1, false));
+                    }
+                    // D474 rev. 2 (row 91, PD71): a 3xx through an entry
+                    // passes it over; the include goes to the next source
+                    // (`admit`, a slot of its own). No redirect is followed.
+                    Err(NotRead::Note(t)) if t == MOVED && used.is_some() => {
+                        if let Some(en) = &used {
+                            ctx.note_follow_text_once(&not_used(en, PROJECT_MOVED));
+                        }
+                        open.push((w, stage, true));
                     }
                     Err(why) => not_read(ctx, &mut f, &w.label, e, why),
                 }
@@ -1103,6 +1124,116 @@ mod tests {
         // A second pass of the run adds no note either.
         run(&fake, &ctx, &env, &files).await;
         assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+    }
+
+    /// `ResponseTemplate` `status` with an empty body.
+    fn status(code: u16) -> ResponseTemplate {
+        ResponseTemplate::new(code)
+    }
+
+    /// D474, D459: a 404 from the URL host tries the want's next
+    /// alternative (a component's second template path), through the same
+    /// entry: both paths are asked of the URL host only.
+    #[tokio::test]
+    async fn phase_url_404_next_alternative_same_url() {
+        let include = serve(|_| ok("i: 1\n")).await;
+        let url = serve(|f| {
+            if f == "x.yml" {
+                status(404)
+            } else {
+                ok("u: 1\n")
+            }
+        })
+        .await;
+        let diag = Arc::default();
+        let w = want_of(&label("x.yml"), vec![ext("x.yml"), ext("y.yml")], 0);
+        let fake = FakeModel::new(vec![]).wants(vec![w]);
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &url_env(), &files).await;
+        let asked = [files_api("m%2Flib", "x.yml"), files_api("m%2Flib", "y.yml")];
+        assert_eq!(paths(&url).await, asked);
+        assert!(paths(&include).await.is_empty());
+        assert_eq!(rec(&f, &ext("y.yml")), Some(Ok("u: 1\n".into())));
+        let missed = rec(&f, &ext("x.yml")).expect("recorded").expect_err("404");
+        assert!(
+            missed.starts_with("could not be read (HTTP 404"),
+            "{missed}"
+        );
+        assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+    }
+
+    /// D474 rev. 2, row 91, PD71: a 3xx from the URL host passes the entry
+    /// over (`project moved`) and the include goes to the next source, its
+    /// own host under `api-includes`; the redirect is never followed.
+    #[tokio::test]
+    async fn phase_url_moved_passed_over() {
+        let target = serve(|_| ok("t: 1\n")).await;
+        let to = format!("{}{}", target.uri(), files_api("9", "x.yml"));
+        let include = serve(|_| ok("i: 1\n")).await;
+        let url = serve(move |_| status(301).insert_header("Location", to.as_str())).await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &url_env(), &files).await;
+        assert_eq!(paths(&url).await, [files_api("m%2Flib", "x.yml")]);
+        assert_eq!(paths(&include).await, [files_api("a%2Fb", "x.yml")]);
+        assert!(paths(&target).await.is_empty(), "no redirect followed");
+        assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("i: 1\n".into())));
+        let file = f.external(&ext("x.yml")).expect("by the written key");
+        assert_eq!(file.external, Some(ext("x.yml")));
+        let notes = vec![passed_over("project moved")];
+        assert_eq!(notes_warnings(&diag), (notes, vec![]));
+    }
+
+    /// D474 rev. 2: with `api-includes` off the next source is row 82's
+    /// note; no second request.
+    #[tokio::test]
+    async fn phase_url_moved_api_off_not_read() {
+        let include = serve(|_| ok("i: 1\n")).await;
+        let url = serve(|_| status(301).insert_header("Location", "/projects/9")).await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let env = ProjectEnv {
+            api_includes: false,
+            ..url_env()
+        };
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &env, &files).await;
+        unread_notes(&fake, &ctx, &env, &f, &[]);
+        assert_eq!(paths(&url).await, [files_api("m%2Flib", "x.yml")]);
+        assert!(paths(&include).await.is_empty());
+        let off = "is not read (no local copy; api-includes = false)";
+        assert_eq!(rec(&f, &ext("x.yml")), Some(Err(off.into())));
+        let row82 = format!("include {} {off}", label("x.yml"));
+        let notes = vec![passed_over("project moved"), row82];
+        assert_eq!(notes_warnings(&diag), (notes, vec![]));
+    }
+
+    /// D474: any other failure of a URL read ends there: no next
+    /// alternative, no other source.
+    #[tokio::test]
+    async fn phase_url_403_no_fallback() {
+        let include = serve(|_| ok("i: 1\n")).await;
+        let url = serve(|f| {
+            if f == "x.yml" {
+                status(403)
+            } else {
+                ok("u: 1\n")
+            }
+        })
+        .await;
+        let diag = Arc::default();
+        let w = want_of(&label("x.yml"), vec![ext("x.yml"), ext("y.yml")], 0);
+        let fake = FakeModel::new(vec![]).wants(vec![w]);
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &url_env(), &files).await;
+        assert_eq!(paths(&url).await, [files_api("m%2Flib", "x.yml")]);
+        assert!(paths(&include).await.is_empty());
+        let why = format!("could not be read (HTTP 403; bind it in {CONFIG})");
+        assert_eq!(rec(&f, &ext("x.yml")), Some(Err(why.clone())));
+        assert_eq!(rec(&f, &ext("y.yml")), None);
+        let warned = vec![format!("include {} {why}", label("x.yml"))];
+        assert_eq!(notes_warnings(&diag), (vec![], warned));
     }
 
     /// D505: 200 distinct warnings: the first 50 and one summary.

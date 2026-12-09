@@ -275,7 +275,6 @@ pub(crate) fn admit(env: &ProjectEnv, e: &External) -> Result<Admitted, NotRead>
 pub(crate) struct Routed {
     pub note: Option<String>,
     pub read: Result<(Admitted, Via), NotRead>,
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T7
     pub used: Option<SourceEntry>,
 }
 
