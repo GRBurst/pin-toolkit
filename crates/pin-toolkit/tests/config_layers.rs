@@ -3180,6 +3180,137 @@ async fn config_show_resolve_anyway() {
     );
 }
 
+/// A trusted group `home/projects` (G, `trusted-groups = ["~/projects"]`
+/// in the default global config, plus `global_extra`) holding `group` as
+/// its `.pin-toolkit.toml`, and a repository `G/a` holding `repo_text`
+/// (each if given). Returns the scratch guard, `G/a` and the run's env
+/// (`CI` empty, `extra` added); M-G Lane X.
+fn group_world(
+    name: &str,
+    group: Option<&str>,
+    repo_text: Option<&str>,
+    global_extra: &str,
+) -> (support::Scratch, PathBuf, Vec<(String, String)>) {
+    let (dir, home) = support::home_tree(name);
+    let trusted = format!("version = 1\ntrusted-groups = [\"~/projects\"]\n{global_extra}");
+    support::global_toml(&home, &trusted);
+    let (g, a) = (home.join("projects"), home.join("projects/a"));
+    std::fs::create_dir_all(a.join(".git")).unwrap();
+    if let Some(text) = group {
+        write(&g, ".pin-toolkit.toml", text);
+    }
+    if let Some(text) = repo_text {
+        write(&a, ".pin-toolkit.toml", text);
+    }
+    (dir, a, support::home_env(&home, ""))
+}
+
+/// `pin-toolkit argv…` in `cwd` with the env pairs `vars`.
+async fn run_vars(cwd: &Path, argv: &[&str], vars: &[(String, String)]) -> pin_toolkit::Output {
+    let pairs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut all = vec!["pin-toolkit"];
+    all.extend_from_slice(argv);
+    run_in(cwd, &all, &pairs).await
+}
+
+/// PT-C21 group half (P §8.10, §6.2): a trusted group's `[pin.resolve-anyway]`
+/// applies, origin `group`; the repository's key beats the group's per key
+/// (`other-readers = false` over `true`) while a key the repository leaves
+/// alone stays the group's; a bad regex in a group file is a config error
+/// naming the key, never the pattern; no table anywhere: every case off.
+#[tokio::test]
+async fn resolve_anyway_keys_group() {
+    let table = "version = 1\n[pin.resolve-anyway]\nother-readers = true\n\
+                 different-artifacts-match = \"^APP_VERSION$\"\n";
+    let show = ["config", "show", "--origin"];
+    let key =
+        |out: &pin_toolkit::Output, k: &str| show_line(out, &format!("pin.resolve-anyway.{k}"));
+
+    let (_d, a, vars) = group_world("anyway-group", Some(table), None, "");
+    let out = run_vars(&a, &show, &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    assert_eq!(
+        key(&out, "other-readers").as_deref(),
+        Some("pin.resolve-anyway.other-readers = true  # group")
+    );
+    let want = "pin.resolve-anyway.different-artifacts-match = \"^APP_VERSION$\"  # group";
+    assert_eq!(
+        key(&out, "different-artifacts-match").as_deref(),
+        Some(want)
+    );
+    assert_eq!(
+        key(&out, "outside-run").as_deref(),
+        Some("pin.resolve-anyway.outside-run = false  # default")
+    );
+
+    let repo = "version = 1\n[pin.resolve-anyway]\nother-readers = false\n";
+    let (_d, a, vars) = group_world("anyway-group-repo", Some(table), Some(repo), "");
+    let out = run_vars(&a, &show, &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    assert_eq!(
+        key(&out, "other-readers").as_deref(),
+        Some("pin.resolve-anyway.other-readers = false  # repo"),
+        "the repository beats the group"
+    );
+    assert_eq!(
+        key(&out, "different-artifacts-match").as_deref(),
+        Some(want)
+    );
+
+    let bad = "version = 1\n[pin.resolve-anyway]\nother-readers-match = \"((\"\n";
+    let (_d, a, vars) = group_world("anyway-group-regex", Some(bad), None, "");
+    let out = run_vars(&a, &show, &vars).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    let msg = "pin.resolve-anyway.other-readers-match: invalid regex (";
+    assert!(
+        out.stderr.contains(msg) && !out.stderr.contains("(("),
+        "{}",
+        out.stderr
+    );
+
+    let bare = "version = 1\n[pin]\nupdate = true\n";
+    let (_d, a, vars) = group_world("anyway-group-bare", Some(bare), None, "");
+    let out = run_vars(&a, &show, &vars).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    for k in ["different-artifacts", "other-readers", "outside-run"] {
+        let want = format!("pin.resolve-anyway.{k} = false  # default");
+        assert_eq!(key(&out, k), Some(want));
+    }
+}
+
+/// PT-C21 group half (D410): with a group's and a repository's keys the
+/// ten resolve-anyway lines keep their order after `pin.rules` and before
+/// `moved-tags.*`, each with its own origin (`group`, `repo`, `default`).
+#[tokio::test]
+async fn config_show_resolve_anyway_group() {
+    let group = "version = 1\n[pin.resolve-anyway]\nother-readers = true\n\
+                 outside-run-match = \"^G$\"\n";
+    let repo = "version = 1\n[pin.resolve-anyway]\noutside-run-match = \"^X$\"\n";
+    let (_d, a, vars) = group_world("show-anyway-group", Some(group), Some(repo), "");
+    let out = run_vars(&a, &["config", "show", "--origin"], &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    let at = |prefix: &str| lines.iter().position(|l| l.starts_with(prefix));
+    let first = at("pin.resolve-anyway.").unwrap();
+    assert_eq!(at("pin.rules = "), Some(first - 1));
+    assert_eq!(at("moved-tags.git-exact = "), Some(first + 10));
+    assert_eq!(
+        &lines[first..first + 10],
+        [
+            "pin.resolve-anyway.different-artifacts = false  # default",
+            "pin.resolve-anyway.different-artifacts-match = \"\"  # default",
+            "pin.resolve-anyway.other-readers = true  # group",
+            "pin.resolve-anyway.other-readers-match = \"\"  # default",
+            "pin.resolve-anyway.outside-run = false  # default",
+            "pin.resolve-anyway.outside-run-match = \"^X$\"  # repo",
+            "pin.resolve-anyway.followed-definition = false  # default",
+            "pin.resolve-anyway.followed-definition-match = \"\"  # default",
+            "pin.resolve-anyway.unseen-include = false  # default",
+            "pin.resolve-anyway.unseen-include-match = \"\"  # default",
+        ]
+    );
+}
+
 /// T41e (security review 3 N1, D435): `-match = 'X)|(.*'` compiles only
 /// inside the anchor (`^(?:X)|(.*)$`, every name); it is a config error
 /// naming the key, never the pattern, exit 2.
