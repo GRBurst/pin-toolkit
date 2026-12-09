@@ -13,7 +13,7 @@ use crate::run::Ctx;
 
 /// The pass's files plus every followed file the rounds read: round 0
 /// walks the run files, each later round only the files the previous one
-/// inserted (D506).
+/// inserted (D506); a want's alternatives are tried in order (D459).
 pub(super) async fn phase<'a, P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -28,27 +28,45 @@ pub(super) async fn phase<'a, P: Plugin>(
     }
     loop {
         let scope = fresh.as_deref().map_or(Scope::Run, Scope::Followed);
-        let mut batch = Vec::new();
-        for w in p.externals(&f, env, scope) {
-            let new = decided.insert((w.label.clone(), w.alternatives.clone()));
-            let Some(e) = w.alternatives.first().filter(|_| new) else {
-                continue;
-            };
-            match admit(env, e) {
-                Ok(a) => batch.push((w.label.clone(), e.clone(), a)),
-                Err(why) => not_read(ctx, &mut f, &w.label, e, why),
-            }
-        }
-        let reads = batch.iter().map(|(.., a)| async move {
-            let _permit = sem.acquire().await.expect("semaphore is never closed");
-            ctx.gitlab_file(a).await
-        });
+        let wants = p.externals(&f, env, scope).into_iter();
+        let mut open: Vec<_> =
+            (wants.filter(|w| decided.insert((w.label.clone(), w.alternatives.clone())))).collect();
         let mut next = Vec::new();
-        for ((label, e, _), r) in batch.iter().zip(join_all(reads.collect()).await) {
-            match r.and_then(|t| p.external_ok(&t).map(|()| t).map_err(NotRead::Unreadable)) {
-                Ok(t) if f.external(e).is_none() => next.push(f.insert(e.clone(), label, Ok(t))),
-                Ok(_) => {} // read under another label: walked once
-                Err(why) => not_read(ctx, &mut f, label, e, why),
+        for stage in 0.. {
+            if open.is_empty() {
+                break;
+            }
+            let mut batch = Vec::new();
+            for w in std::mem::take(&mut open) {
+                let Some(e) = w.alternatives.get(stage) else {
+                    continue;
+                };
+                match admit(env, e) {
+                    Ok(a) => batch.push((w, a)),
+                    Err(why) => not_read(ctx, &mut f, &w.label, e, why),
+                }
+            }
+            let reads = batch.iter().map(|(_, a)| async move {
+                let _permit = sem.acquire().await.expect("semaphore is never closed");
+                ctx.gitlab_file(a).await
+            });
+            let reads = join_all(reads.collect()).await;
+            for ((w, _), r) in batch.into_iter().zip(reads) {
+                let e = &w.alternatives[stage];
+                match r.and_then(|t| p.external_ok(&t).map(|()| t).map_err(NotRead::Unreadable)) {
+                    Ok(t) if f.external(e).is_none() => {
+                        next.push(f.insert(e.clone(), &w.label, Ok(t)))
+                    }
+                    Ok(_) => {} // read under another label: walked once
+                    // D459: a 404 tries the next alternative, nothing else does.
+                    Err(NotRead::Unreadable(t))
+                        if t.starts_with("HTTP 404") && stage + 1 < w.alternatives.len() =>
+                    {
+                        f.insert(e.clone(), &w.label, Err(format!("could not be read ({t})")));
+                        open.push(w);
+                    }
+                    Err(why) => not_read(ctx, &mut f, &w.label, e, why),
+                }
             }
         }
         if next.is_empty() {
@@ -256,6 +274,36 @@ mod tests {
         let scopes = fake.scopes.lock().unwrap().clone();
         let want = [None, Some(vec![id(0), id(1)]), Some(vec![id(2)])];
         assert_eq!(scopes, want, "a followed file is walked once");
+    }
+
+    #[tokio::test]
+    async fn phase_second_alternative_on_404() {
+        let server = stub(&[("y.yml", 200, "a: 1\n")]).await;
+        let diag = Arc::default();
+        let w = want_of("local:x", vec![ext("x.yml"), ext("y.yml")], 0);
+        let fake = FakeModel::new(vec![]).wants(vec![w]);
+        let (ctx, files) = (ctx(&server, &diag), files());
+        let f = run(&fake, &ctx, &env(), &files).await;
+        let why = format!("could not be read (HTTP 404; bind it in {CONFIG})");
+        assert_eq!(rec(&f, &ext("x.yml")), Some(Err(why)));
+        assert_eq!(rec(&f, &ext("y.yml")), Some(Ok("a: 1\n".into())));
+        assert_eq!(requested(&server).await, ["x.yml", "y.yml"]);
+        assert!(warnings(&diag).is_empty(), "the include was read");
+    }
+
+    #[tokio::test]
+    async fn phase_no_fallback_on_403() {
+        let server = stub(&[("x.yml", 403, ""), ("y.yml", 200, "a: 1\n")]).await;
+        let diag = Arc::default();
+        let w = want_of("local:x", vec![ext("x.yml"), ext("y.yml")], 0);
+        let fake = FakeModel::new(vec![]).wants(vec![w]);
+        let (ctx, files) = (ctx(&server, &diag), files());
+        let f = run(&fake, &ctx, &env(), &files).await;
+        let why = format!("could not be read (HTTP 403; bind it in {CONFIG})");
+        assert_eq!(rec(&f, &ext("x.yml")), Some(Err(why.clone())));
+        assert_eq!(rec(&f, &ext("y.yml")), None);
+        assert_eq!(requested(&server).await, ["x.yml"]);
+        assert_eq!(warnings(&diag), [format!("include local:x {why}")]);
     }
 
     #[tokio::test]
