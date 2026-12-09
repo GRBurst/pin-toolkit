@@ -714,3 +714,50 @@ fn external_ok_yaml_error_value_free() {
         Err("invalid YAML at line 2".into())
     );
 }
+
+// --- values never quoted from followed files (T21) ---
+
+#[test]
+fn parse_use_error_no_followed_value() {
+    // S28 variant, VD62: the composed reference holds followed text and does
+    // not parse; the skip never carries that text.
+    let main = format!("include:\n{PROJECT}build:\n  image: evil.example.com/x:$T-1\n");
+    let base = MemFiles::new().run(".gitlab-ci.yml", &main);
+    let files = followed(
+        &base,
+        &[("build.yml", "variables:\n  T: \"glpat-secret::\"\n")],
+    );
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    let p = GitlabCi.project(&files, &env(), &sel).expect("a model");
+    let [u] = &p.uses[..] else { panic!("one use") };
+    let text = u.value.as_ref().expect("composed").text();
+    assert!(text.contains("glpat-secret::"), "premise: {text}");
+    let err = GitlabCi.parse_use(u, &text, &env()).unwrap_err();
+    assert!(!err.text.contains("glpat-secret"), "{}", err.text);
+    // A run file's use keeps BA's text.
+    let text = "variables:\n  T: \"x::\"\nbuild:\n  image: evil.example.com/x:$T-1\n";
+    let run = MemFiles::new().run(".gitlab-ci.yml", text);
+    let p = GitlabCi.project(&run, &env(), &sel).expect("a model");
+    let text = p.uses[0].value.as_ref().expect("composed").text();
+    let err = GitlabCi.parse_use(&p.uses[0], &text, &env()).unwrap_err();
+    assert_eq!(err.text, "unparseable reference");
+}
+
+#[test]
+fn followed_yaml_error_names_label_line() {
+    // Defensive (`external_ok` rejects such a file first): a followed file
+    // whose syntax error reaches the loader is named by label, line and key
+    // path, never by the parser's message or the line.
+    let lib = "lint:\n  variables:\n    T: glpat-secret:: z: w\n";
+    let base = app(PROJECT);
+    let files = followed(&base, &[("build.yml", lib)]);
+    let why = "include teama/ci-lib:build.yml cannot be followed (invalid YAML at line 3, under lint.variables)";
+    assert_eq!(rows(&files, &inputs()), [skipped(7, why)]);
+    // A run file's include keeps BA's text: the parser's message.
+    let base = app("  - local: bad.yml\n").repo("bad.yml", "a: [\n");
+    let rows = rows(&base, &inputs());
+    assert!(
+        rows[0].contains("include bad.yml cannot be followed (invalid YAML: "),
+        "{rows:?}"
+    );
+}

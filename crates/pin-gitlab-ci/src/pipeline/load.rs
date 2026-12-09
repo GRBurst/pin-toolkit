@@ -163,7 +163,12 @@ impl<'f> Loader<'f> {
         if !budget::reserve(budget::file_units(text.len())) {
             return Err(LoadError::Read(budget::OVER.into()));
         }
-        let docs = pin_core::yaml::tree(&text).map_err(|e| LoadError::Parse(e.msg))?;
+        // VD62, D510: a followed file's error names the line and key path,
+        // never the parser's message (it may quote the text).
+        let docs = pin_core::yaml::tree(&text).map_err(|e| match file.external {
+            Some(_) => LoadError::Parse(crate::yaml_error(&text, e.line)),
+            None => LoadError::Parse(e.msg),
+        })?;
         let config_index = config_doc(&docs);
         let config = config_index.and_then(|i| file_value(file.id, &text, &docs, i));
         Ok(Rc::new(FileModel {
