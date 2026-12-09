@@ -5,12 +5,12 @@
 use std::rc::Rc;
 
 use pin_core::files::ProjectFiles;
-use pin_core::follow::{External, Scope, Want};
+use pin_core::follow::{External, OTHER_HOST, PATTERN, Refusal, Scope, Want};
 use pin_core::origin::FileId;
 use pin_core::plugin::ProjectEnv;
 
 use super::budget;
-use super::include::{config_doc, includes, server_of};
+use super::include::{Cause, IncTarget, config_doc, includes, normalize, server_of};
 use super::value::{Map, Value, file_value};
 use crate::discover::{PinTarget, discover};
 use crate::{predefined, project};
@@ -51,6 +51,40 @@ fn run_wants(files: &dyn ProjectFiles, env: &ProjectEnv) -> Vec<Want> {
     }
     out.sort_by(|a, b| (a.pos, &a.label).cmp(&(b.pos, &b.label)));
     out
+}
+
+/// The reads an include of the followed file read as `origin` stands for
+/// (D445, D506, D513; VD59): its own host and project; `local:` is a file of
+/// the same project and ref (a wildcard or a `$` is refused); a component of
+/// another host is refused (S6).
+pub(crate) fn nested_alternatives(origin: &External, target: &IncTarget) -> Vec<External> {
+    let External::Project {
+        host,
+        project,
+        git_ref,
+        ..
+    } = origin
+    else {
+        return Vec::new();
+    };
+    let refuse = |why: &str| vec![External::Refused(Refusal::Unreadable(why.into()))];
+    match target {
+        IncTarget::Local(path) | IncTarget::Glob(path) if path.contains(['*', '$']) => {
+            refuse(PATTERN)
+        }
+        IncTarget::Local(path) | IncTarget::Glob(path) => match normalize(path) {
+            Ok(file) => vec![External::Project {
+                host: host.clone(),
+                project: project.clone(),
+                git_ref: git_ref.clone(),
+                file,
+            }],
+            Err(Cause::Outside) => refuse("outside the repository"),
+            Err(_) => refuse("not found"),
+        },
+        IncTarget::Component { host: h, .. } if h != host => refuse(OTHER_HOST),
+        other => other.alternatives(&Ok(host.clone())),
+    }
 }
 
 /// The configuration mapping of a run file's text.

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pin_core::files::{Globbed, ProjectFiles};
+use pin_core::files::{Globbed, ProjectFile, ProjectFiles};
 use pin_core::follow::External;
 use pin_core::origin::FileId;
 use pin_core::yaml::Doc;
@@ -40,6 +40,10 @@ pub(crate) enum LoadError {
 pub(crate) struct Loader<'f> {
     files: &'f dyn ProjectFiles,
     cache: HashMap<String, Result<Rc<FileModel>, LoadError>>,
+    /// The followed files, by id: each is parsed once (M4, D463).
+    followed: HashMap<FileId, Result<Rc<FileModel>, LoadError>>,
+    /// Every loaded model, by id.
+    by_id: HashMap<FileId, Rc<FileModel>>,
     /// The `glob` answers, per pattern (M-1, T45).
     globs: HashMap<String, Rc<Globbed>>,
     /// `follow` and `api-includes` (D456): what an include nothing records
@@ -53,6 +57,8 @@ impl<'f> Loader<'f> {
         Loader {
             files,
             cache: HashMap::new(),
+            followed: HashMap::new(),
+            by_id: HashMap::new(),
             globs: HashMap::new(),
             follow: true,
             api_includes: false,
@@ -102,21 +108,55 @@ impl<'f> Loader<'f> {
         if budget::over() {
             return Err(LoadError::Read(budget::OVER.into()));
         }
-        let loaded = self.read(rel);
+        let loaded = self.files.get(rel).ok_or(LoadError::NotFound);
+        let loaded = loaded.and_then(|f| self.read(f));
+        if let Ok(m) = &loaded {
+            self.by_id.insert(m.id, Rc::clone(m));
+        }
         self.cache.insert(rel.to_owned(), loaded.clone());
         loaded
     }
 
-    /// The rel of a file this loader has loaded (`None` otherwise).
-    pub(crate) fn rel_of(&self, id: FileId) -> Option<String> {
-        self.cache.values().find_map(|r| match r {
-            Ok(f) if f.id == id => Some(f.rel.clone()),
-            _ => None,
-        })
+    /// The first of `alts` the follow phase read (`Ok`), loaded like a local
+    /// include (D463); `None`: none was read. Parsed once per file (M4).
+    pub(crate) fn load_followed(
+        &mut self,
+        alts: &[External],
+    ) -> Option<Result<Rc<FileModel>, LoadError>> {
+        let files = self.files;
+        let file = (alts.iter())
+            .filter_map(|e| files.external(e))
+            .find(|f| f.text.is_ok())?;
+        if let Some(hit) = self.followed.get(&file.id) {
+            return Some(hit.clone());
+        }
+        if budget::over() {
+            return Some(Err(LoadError::Read(budget::OVER.into())));
+        }
+        let loaded = self.read(file);
+        if let Ok(m) = &loaded {
+            self.by_id.insert(m.id, Rc::clone(m));
+        }
+        self.followed.insert(file.id, loaded.clone());
+        Some(loaded)
     }
 
-    fn read(&self, rel: &str) -> Result<Rc<FileModel>, LoadError> {
-        let file = self.files.get(rel).ok_or(LoadError::NotFound)?;
+    /// The loaded file `id` (`None`: not loaded).
+    pub(crate) fn model(&self, id: FileId) -> Option<Rc<FileModel>> {
+        self.by_id.get(&id).cloned()
+    }
+
+    /// The external `id` was read from, for a followed file.
+    pub(crate) fn origin(&self, id: FileId) -> Option<External> {
+        self.files.file(id)?.external.clone()
+    }
+
+    /// The rel of a file this loader has loaded (`None` otherwise).
+    pub(crate) fn rel_of(&self, id: FileId) -> Option<String> {
+        self.model(id).map(|m| m.rel.clone())
+    }
+
+    fn read(&self, file: &ProjectFile) -> Result<Rc<FileModel>, LoadError> {
         let text = file.text.clone().map_err(LoadError::Read)?;
         // M2 (T43): parsed only when the budget holds the worst case of its
         // bytes (GitLab reads at most 2 MiB per file; T30 M1).
@@ -142,7 +182,7 @@ impl<'f> Loader<'f> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pin_core::files::MemFiles;
+    use pin_core::files::{Followed, MemFiles};
 
     #[test]
     fn load_memoises() {
@@ -151,6 +191,30 @@ mod tests {
         let (x, y) = (l.load("a.yml").unwrap(), l.load("a.yml").unwrap());
         assert!(Rc::ptr_eq(&x, &y));
         assert_eq!((x.rel.as_str(), x.in_run), ("a.yml", true));
+    }
+
+    #[test]
+    fn load_followed_parses_once() {
+        // M4: a followed file is read as `Ok` text, parsed once and cached;
+        // the first alternative the phase read wins; an unread one is `None`.
+        let base = MemFiles::new().run("a.yml", "job: {}\n");
+        let e = |file: &str| External::Project {
+            host: "h".into(),
+            project: "g/p".into(),
+            git_ref: None,
+            file: file.into(),
+        };
+        let mut files = Followed::new(&base);
+        files.insert(e("one.yml"), "g/p:one.yml", Err("not read".into()));
+        let id = files.insert(e("two.yml"), "g/p:two.yml", Ok("job: {}\n".into()));
+        let mut l = Loader::new(&files);
+        let alts = [e("one.yml"), e("two.yml")];
+        let (x, y) = (l.load_followed(&alts), l.load_followed(&alts));
+        let (x, y) = (x.unwrap().unwrap(), y.unwrap().unwrap());
+        assert!(Rc::ptr_eq(&x, &y));
+        assert_eq!((x.id, x.rel.as_str(), x.in_run), (id, "g/p:two.yml", false));
+        assert_eq!(l.model(id).map(|m| m.id), Some(id));
+        assert!(l.load_followed(&[e("one.yml"), e("none.yml")]).is_none());
     }
 
     #[test]

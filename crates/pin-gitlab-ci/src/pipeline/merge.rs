@@ -3,12 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
-use pin_core::follow::{LIMIT, NOT_READ_OFF};
+use pin_core::follow::{External, LIMIT, NOT_READ_OFF};
 use pin_core::origin::FileId;
 
 use super::budget;
+use super::external::nested_alternatives;
 use super::include::{
-    Cause, IncTarget, NoMatch, Unfollowable, glob_targets, includes, local_targets, server_of,
+    Cause, IncTarget, Include, NoMatch, Unfollowable, glob_targets, includes, local_targets,
+    server_of,
 };
 use super::load::{FileModel, LoadError, Loader};
 use super::value::{Map, Scalar, Value, deep_merge};
@@ -99,15 +101,14 @@ impl Walk<'_, '_> {
     /// side"): `follow = false` first, `remote:`/`template:` never followed,
     /// else the tail the phase stored for the last alternative it tried; with
     /// nothing stored, the switch's text, or the include limit when it is on.
-    fn external_cause(&self, target: &IncTarget) -> Cause {
+    fn external_cause(&self, target: &IncTarget, alts: &[External]) -> Cause {
         if !self.loader.follows() {
             return Cause::FollowOff;
         }
         if matches!(target, IncTarget::Remote(_) | IncTarget::Template(_)) {
             return Cause::NotFollowed;
         }
-        let server = server_of(self.computed);
-        match self.loader.unread_tail(&target.alternatives(&server)) {
+        match self.loader.unread_tail(alts) {
             Some(tail) => Cause::Phase(tail),
             None if !self.loader.api_includes() => {
                 Cause::Phase(format!("is not read ({NOT_READ_OFF})"))
@@ -136,24 +137,25 @@ impl Walk<'_, '_> {
         };
         // [G8]: every local file is a `File::Local` parent, `.gitlab-ci.yml` too.
         let includer = Some(m.rel.as_str());
+        let origin = self.loader.origin(m.id);
         self.stack.push(m.id);
         let mut acc = Value::Map(Rc::new(Map::default()));
         for inc in includes(&own) {
             if self.exhausted {
                 break;
             }
+            // D445: a followed file's includes are read from its own project.
+            let alts = match (&origin, &inc.target) {
+                (_, IncTarget::Invalid) => None,
+                (Some(o), t) => Some(nested_alternatives(o, t)),
+                (None, IncTarget::Local(_) | IncTarget::Glob(_)) => None,
+                (None, t) => Some(t.alternatives(&server_of(self.computed))),
+            };
+            if let Some(alts) = alts {
+                self.external(&inc, &alts, &mut acc, conditional);
+                continue;
+            }
             let (path, found) = match inc.target {
-                IncTarget::Project { .. }
-                | IncTarget::Component { .. }
-                | IncTarget::Unparsed(_)
-                | IncTarget::Remote(_)
-                | IncTarget::Template(_) => {
-                    if self.count(&inc.written) {
-                        let cause = self.external_cause(&inc.target);
-                        self.broken(&inc.written, cause);
-                    }
-                    continue;
-                }
                 IncTarget::Invalid => {
                     if self.count(&inc.written) {
                         self.broken(&inc.written, Cause::Invalid);
@@ -169,6 +171,7 @@ impl Walk<'_, '_> {
                     let found = glob_targets(&path, self.loader, includer);
                     (path, found)
                 }
+                _ => continue,
             };
             match found {
                 // D348, once for the plain and the D335 glob: GitLab includes nothing.
@@ -193,21 +196,7 @@ impl Walk<'_, '_> {
                         self.outer.push(acc.clone());
                         let sub = self.include(&rel, &label(&rel), c);
                         self.outer.pop();
-                        if let Some(sub) = sub {
-                            let sub = Value::Map(Rc::new(sub));
-                            if c {
-                                // T3d: what the conditional sub replaces may
-                                // be merged at any enclosing level; under a
-                                // conditional includer, its own call covers it.
-                                let base = match conditional {
-                                    true => acc.clone(),
-                                    false => self.context(&acc),
-                                };
-                                let out = &mut self.out.shadowed;
-                                overridden(&base, &sub, (&rel, None, ""), out, &mut HashSet::new());
-                            }
-                            acc = deep_merge(&acc, &sub);
-                        }
+                        self.fold(&mut acc, sub, &rel, (conditional, c));
                     }
                 }
             }
@@ -218,6 +207,56 @@ impl Walk<'_, '_> {
             Value::Map(m) => Rc::unwrap_or_clone(m),
             _ => Map::default(),
         }
+    }
+
+    /// One external include `inc` (`alts` its reads): the first alternative
+    /// the phase read is merged like a local include (D463); else why not.
+    fn external(&mut self, inc: &Include, alts: &[External], acc: &mut Value, conditional: bool) {
+        if !self.count(&inc.written) {
+            return;
+        }
+        let read = self
+            .loader
+            .follows()
+            .then(|| self.loader.load_followed(alts));
+        let file = match read.flatten() {
+            Some(Ok(file)) => file,
+            Some(Err(e)) => return self.broken(&inc.written, e.into()),
+            None => {
+                let cause = self.external_cause(&inc.target, alts);
+                return self.broken(&inc.written, cause);
+            }
+        };
+        let c = conditional || inc.conditional;
+        self.outer.push(acc.clone());
+        let sub = self.merge_file(&file, &inc.written, c);
+        self.outer.pop();
+        self.fold(acc, sub, &inc.written, (conditional, c));
+    }
+
+    /// Merges `sub` (an include's configuration) into `acc`; `rel` names the
+    /// include, `c` whether it is conditional, `conditional` its includer.
+    fn fold(
+        &mut self,
+        acc: &mut Value,
+        sub: Option<Map>,
+        rel: &str,
+        (conditional, c): (bool, bool),
+    ) {
+        let Some(sub) = sub else { return };
+        let sub = Value::Map(Rc::new(sub));
+        if c {
+            // T3d: what the conditional sub replaces may be merged at any
+            // enclosing level; under a conditional includer, its own call
+            // covers it.
+            let base = match conditional {
+                true => acc.clone(),
+                false => self.context(acc),
+            };
+            let out = &mut self.out.shadowed;
+            overridden(&base, &sub, (rel, None, ""), out, &mut HashSet::new());
+        }
+        *acc = deep_merge(acc, &sub);
     }
 
     /// What is merged before an include at this level: every enclosing
@@ -243,6 +282,12 @@ impl Walk<'_, '_> {
                 return None;
             }
         };
+        self.merge_file(&file, label, conditional)
+    }
+
+    /// The expanded configuration of a loaded include `file`, or `None` after
+    /// recording why it is not followed.
+    fn merge_file(&mut self, file: &Rc<FileModel>, label: &str, conditional: bool) -> Option<Map> {
         if self.stack.contains(&file.id) {
             self.broken(label, Cause::Cycle);
             return None;
@@ -256,7 +301,7 @@ impl Walk<'_, '_> {
                 if !self.out.files.contains(&file.id) {
                     self.out.files.push(file.id);
                 }
-                return Some(self.expand(&file, conditional));
+                return Some(self.expand(file, conditional));
             }
             Some(_) => self.broken(label, Cause::NotMapping),
         }

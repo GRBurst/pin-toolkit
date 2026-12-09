@@ -6,10 +6,11 @@
 use pin_core::files::{Followed, MemFiles, ProjectFiles};
 use pin_core::follow::{External, Refusal, Scope, Want};
 use pin_core::origin::FileId;
-use pin_core::plugin::{Plugin, ProjectEnv};
-use pin_gitlab_ci::GitlabCi;
+use pin_core::plugin::{KindSet, Plugin, ProjectEnv, Selection};
+use pin_core::share::{Reach, Scene, Seen, check, groups};
 use pin_gitlab_ci::pipeline::{Inputs, evaluate};
 use pin_gitlab_ci::vars::Computed;
+use pin_gitlab_ci::{GitlabCi, KINDS};
 
 /// The §6.5 server the run's `project:` includes are addressed to.
 const SERVER: &str = "gitlab.example.com";
@@ -379,4 +380,163 @@ fn wants_need_dollar_or_run_definition() {
         .run(".gitlab-ci.yml", &format!("{include}{none}"))
         .run("other.yml", "variables:\n  X: y\n");
     assert_eq!(wants_of(&files).len(), 1);
+}
+
+// --- followed files merged (T18) ---
+
+/// `files` with `file` of the library followed as `text`, labelled as the
+/// phase labels it (`<project>:<file>`).
+fn followed<'a>(base: &'a MemFiles, reads: &[(&str, &str)]) -> Followed<'a> {
+    let mut files = Followed::new(base);
+    for (file, text) in reads {
+        let label = format!("teama/ci-lib:{file}");
+        files.insert(project(file, None), &label, Ok((*text).into()));
+    }
+    files
+}
+
+/// The share check's reasons per group of `files`' project model, as
+/// `(f:l of the edit site, reasons)` (the harness of tests/project_model.rs).
+fn reasons(files: &dyn ProjectFiles) -> Vec<(String, Vec<String>)> {
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    let p = GitlabCi.project(files, &env(), &sel).expect("a model");
+    let seen: Vec<Seen> = (p.uses.iter())
+        .map(|u| {
+            let parsed = u.value.as_ref().ok();
+            let parsed = parsed.and_then(|c| GitlabCi.parse_use(u, &c.text(), &env()).ok());
+            let artifact = parsed.and_then(|x| GitlabCi.artifact(&x));
+            Seen {
+                artifact,
+                ..Seen::default()
+            }
+        })
+        .collect();
+    let display = |id| {
+        files
+            .file(id)
+            .map(|f| f.display.clone())
+            .unwrap_or_default()
+    };
+    let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
+    let scene = Scene {
+        project: &p,
+        seen: &seen,
+        in_run: &in_run,
+        display: &display,
+    };
+    let reach = Reach::new(&p);
+    let at = |s: &pin_core::origin::Site| format!("{}:{}", display(s.file), s.line + 1);
+    (groups(&p, &seen).iter())
+        .map(|g| {
+            let texts = check(&scene, &reach, g);
+            let texts = texts.iter().map(|o| o.skip().text.to_string());
+            (at(&g.site), texts.collect())
+        })
+        .collect()
+}
+
+#[test]
+fn followed_reader_blocks() {
+    // S21/S22: the followed file's script pushes the run file's image
+    // (`$TAG`, line 7): the definition is skipped, naming the followed file
+    // by its label.
+    let image = "registry.example.com/teama-docker-dev-local/app";
+    let main =
+        format!("include:\n{PROJECT}variables:\n  TAG: \"1.2.0\"\nbuild:\n  image: {image}:$TAG\n");
+    let base = MemFiles::new().run(".gitlab-ci.yml", &main);
+    let lib = format!(
+        "# the library\nlint:\n  stage: test\n  image: lint:1\n  script:\n    - echo hi\n    - docker push {image}:$TAG\n"
+    );
+    let files = followed(&base, &[("build.yml", &lib)]);
+    let why = "$TAG is also used at teama/ci-lib:build.yml:7 (script)";
+    assert_eq!(
+        reasons(&files),
+        [(".gitlab-ci.yml:5".to_string(), vec![why.to_string()])]
+    );
+    // Guard: a followed file that never reads `$TAG` blocks nothing.
+    let echo = "lint:\n  script:\n    - echo hi\n";
+    let files = followed(&base, &[("build.yml", echo)]);
+    assert_eq!(reasons(&files), [(".gitlab-ci.yml:5".to_string(), vec![])]);
+}
+
+#[test]
+fn followed_definition_merged_later_wins() {
+    // Each include merges after its nested ones, later wins, the root last.
+    let a = "variables:\n  TAG: a\n";
+    let b = "variables:\n  TAG: b\n";
+    let two = "  - project: teama/ci-lib\n    file: [a.yml, b.yml]\n";
+    let text = format!("include:\n{two}build:\n  image: app:$TAG\n");
+    let base = MemFiles::new().run(".gitlab-ci.yml", &text);
+    let files = followed(&base, &[("a.yml", a), ("b.yml", b)]);
+    let used = |files: &dyn ProjectFiles| {
+        let e = evaluate(files, &inputs());
+        e.project
+            .uses
+            .iter()
+            .filter_map(|u| u.value.as_ref().ok())
+            .map(|c| c.text())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(used(&files), ["app:b"]);
+    // The root's own definition is merged last.
+    let root = format!("include:\n{two}variables:\n  TAG: root\nbuild:\n  image: app:$TAG\n");
+    let base = MemFiles::new().run(".gitlab-ci.yml", &root);
+    let files = followed(&base, &[("a.yml", a), ("b.yml", b)]);
+    assert_eq!(used(&files), ["app:root"]);
+}
+
+#[test]
+fn followed_sites_external_ids() {
+    // A use in a followed file sits on the external id and names the label
+    // and the line (VD42, VD62).
+    let lib = "variables:\n  VER: \"2\"\nlint:\n  image: lint:$VER\n";
+    let base = app(PROJECT);
+    let files = followed(&base, &[("build.yml", lib)]);
+    let e = evaluate(&files, &inputs());
+    let at: Vec<_> = e
+        .project
+        .uses
+        .iter()
+        .filter(|u| u.at.file.is_external())
+        .collect();
+    assert_eq!(at.len(), 1, "one use in the followed file");
+    assert_eq!(
+        files.file(at[0].at.file).unwrap().display,
+        "teama/ci-lib:build.yml"
+    );
+    assert_eq!(at[0].at.line, 3);
+    assert_eq!(
+        at[0].value.as_ref().map(|c| c.text()).ok().as_deref(),
+        Some("lint:2")
+    );
+}
+
+#[test]
+fn followed_nested_merged_before_includer() {
+    // A followed file's `local:` include is a file of its project and ref,
+    // merged before the file's own configuration (D445); a cycle through
+    // followed files is recorded, not walked.
+    let main = format!("include:\n{PROJECT}build:\n  image: app:$TAG\n");
+    let base = MemFiles::new().run(".gitlab-ci.yml", &main);
+    let outer = "include:\n  - local: ci/vars.yml\nvariables:\n  TAG: outer\n";
+    let inner = "include:\n  - local: build.yml\nvariables:\n  TAG: inner\nother: {}\n";
+    let used = |files: &dyn ProjectFiles| {
+        let e = evaluate(files, &inputs());
+        let all = e.project.uses.iter();
+        all.filter_map(|u| u.value.as_ref().ok().map(|c| c.text()))
+            .collect::<Vec<_>>()
+    };
+    // Not read: the pipeline is skipped.
+    let files = followed(&base, &[("build.yml", outer)]);
+    assert!(used(&files).is_empty());
+    // Read: the includer's own TAG wins; the cycle back to build.yml is
+    // recorded as the skip reason of the pipeline's uses.
+    let files = followed(&base, &[("build.yml", outer), ("ci/vars.yml", inner)]);
+    let rows = rows(&files, &inputs());
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("include build.yml"), "{rows:?}");
+    // Without the cycle the nested file is merged first.
+    let inner = "variables:\n  TAG: inner\nother: {}\n";
+    let files = followed(&base, &[("build.yml", outer), ("ci/vars.yml", inner)]);
+    assert_eq!(used(&files), ["app:outer"]);
 }

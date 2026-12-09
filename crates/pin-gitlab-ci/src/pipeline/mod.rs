@@ -178,11 +178,7 @@ fn build(loader: &mut Loader, inputs: &Inputs, root: &Rc<FileModel>) -> Built {
         .map(|e| e.1.clone())
         .or(ref_err)
         .or(opaque);
-    let rels: Vec<String> = p.files.iter().filter_map(|id| loader.rel_of(*id)).collect();
-    let models: Vec<_> = rels
-        .iter()
-        .filter_map(|rel| loader.load(rel).ok())
-        .collect();
+    let models: Vec<_> = p.files.iter().filter_map(|id| loader.model(*id)).collect();
     let references = occur::reference_reads(&cfg, &models);
     let bound = occur::reference_bindings(&cfg, &models, &p.conditional);
     apply_default(&mut cfg);
