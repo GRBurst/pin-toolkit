@@ -1237,8 +1237,9 @@ mod tests {
     }
 }
 
-/// P §11.5 / V §5.4 step 10: the none-sent text (V1e1a.T7, §F.6 `L5_NONE_SENT`).
-pub(crate) const L5_NONE_SENT: &str = "send-followed-text is on: text from followed files may be sent to registries that are not trusted (none was sent in this run)";
+/// P §11.5 / V §5.4 step 10: the L5 texts have one home, pin-core (V1e1a.T7,
+/// §F.6; review L2).
+use pin_core::follow::{L5_NONE_SENT, L5_SENT};
 
 /// The text `send-followed-text` prints at the end of a run (V §5.4 step 10,
 /// P §11.5, V1e1a.T7): the hosts text was sent to, or that none was.
@@ -1249,10 +1250,7 @@ pub(crate) fn l5_warning(on: bool, sent: &[String]) -> Option<String> {
     if sent.is_empty() {
         return Some(L5_NONE_SENT.to_string());
     }
-    Some(format!(
-        "send-followed-text is on: text from followed files was sent to {}",
-        sent.join(", ")
-    ))
+    Some(format!("{L5_SENT} {}", sent.join(", ")))
 }
 
 #[cfg(test)]
